@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.7)
+# ZyrOS — Architecture Notes (0.0.8)
 
 ## Current milestone
 
@@ -41,6 +41,12 @@ consume only the ZyrOS memory-region interface.
 - A Limine HHDM response adapter and an x86-64 direct-map view that performs a
   bounded volatile read/write test on an allocated `Usable` frame. This consumes
   the bootloader's existing mapping; it does not create or modify page tables.
+- Architecture-neutral virtual-memory descriptors: `VirtualAddress`,
+  `PhysicalAddress`, `PageSize`, `PagePermissions`, and `PageMapping`.
+- Validation of page-size shape, address alignment, address-range overflow,
+  non-empty permissions, and the common writable-plus-executable prohibition.
+- A QEMU smoke test for mapping-description validation and offset translation.
+  This is metadata validation only; it does not install a page-table entry.
 
 ## Memory boundary
 
@@ -61,9 +67,24 @@ backend uses 4 KiB base frames. A future architecture may select a different
 supported granularity without changing the memory-region model or the allocator
 algorithm.
 
+`FrameSize` and `PageSize` are deliberately separate concepts. A physical
+allocator issues allocation units; a mapping descriptor describes the granularity
+of one virtual mapping. A backend must ensure that the physical range actually
+covers the requested mapping size and that the hardware supports that page size.
+
 The HHDM offset remains in the Limine boot adapter. The x86-64 backend turns
 that offset into a bounded view over allocated usable frames. The generic memory
-core does not know the HHDM ABI, virtual addresses, or page-table layout.
+core does not know the HHDM ABI or page-table layout.
+
+The virtual-memory contract uses ZyrOS-owned address and permission types. It
+validates mapping descriptions but does not determine canonical-address rules,
+physical address width, supported page sizes, cache attributes, or hardware page
+table bits. Those checks belong to the architecture backend. Constructing a
+`PageMapping` does not install a mapping or transfer ownership of physical memory.
+
+This milestone deliberately does not add an empty page-table backend trait. The
+first concrete backend will define the smallest useful interface when it is
+implemented in the next milestone. This avoids freezing an untested abstraction.
 
 This milestone does not introduce a generic plugin system, a universal HAL,
 or a new boot framework.
@@ -97,8 +118,8 @@ memory-management milestone may provide a larger workspace.
 
 ## What does not exist yet
 
-- A ZyrOS-owned physical-to-virtual mapping facility or page-table manager.
-- A virtual memory manager owned by ZyrOS; the current direct map is inherited from the bootloader.
+- A ZyrOS-owned virtual-memory mapping engine or page-table backend; the
+  current direct map is inherited from the bootloader.
 - A heap allocator.
 - A scheduler, processes, threads, or system calls.
 - External IRQ routing, APIC/PIC setup, interrupt-controller drivers, or a
@@ -119,11 +140,13 @@ reads the active CS selector for IDT gates and does not replace the GDT yet.
 2. Keep the kernel independent of UNIX/POSIX design assumptions.
 3. Keep boot-protocol details inside boot adapters.
 4. Keep CPU-specific details inside architecture backends.
-5. Add abstractions only when they isolate a real dependency or enable a
+5. Keep virtual-memory mapping descriptions platform-neutral and hardware
+   page-table operations platform-specific.
+6. Add abstractions only when they isolate a real dependency or enable a
    concrete second implementation.
-6. Validate bootloader-provided structures before using them.
-7. Keep future services outside the kernel wherever practical.
-8. Do not make boot or basic operation depend on the network, `zyros.ir`, or an
+7. Validate bootloader-provided structures before using them.
+8. Keep future services outside the kernel wherever practical.
+9. Do not make boot or basic operation depend on the network, `zyros.ir`, or an
    AI model.
 
 ## Portability strategy

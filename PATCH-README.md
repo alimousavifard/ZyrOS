@@ -1,86 +1,100 @@
-# ZyrOS 0.0.7 — Boot-provided direct-map access
+# ZyrOS 0.0.8 — Portable virtual-memory contracts
+
+## Base revision
+
+Prepared against the uploaded repository snapshot at commit:
+
+`6649e7cbb06e53ea59f2bfd914c8dd8fb4aa4865`
 
 ## Scope
 
-This milestone adds a narrow, tested way to access an allocated physical frame
-through the Higher Half Direct Map (HHDM) already established by the current
-Limine bootloader.
+This milestone adds platform-neutral descriptions and validation for one-page
+virtual-to-physical mappings. It does not create page tables, install mappings,
+or dereference physical memory.
 
-It does **not** create page tables, implement a virtual-memory manager, or make
-the generic memory core depend on Limine or x86-64.
+The generic memory module now provides:
 
-## Changes
+- `VirtualAddress` and `PhysicalAddress` value types;
+- `PageSize`, independent from the physical allocator's `FrameSize`;
+- logical read/write/execute permissions;
+- a validated one-page `PageMapping` descriptor;
+- metadata-only virtual-to-physical offset translation.
 
-- Adds a Limine HHDM request and validated response adapter.
-- Adds `arch::x86_64::direct_map::DirectMapView`.
-- Validates HHDM offset alignment, checked address addition, and canonical
-  canonical-address width from the active paging mode (`CR4.LA57`, 48- or 57-bit).
-- Exposes an exclusive, bounds-checked byte window for an allocated
-  `PhysicalFrame`.
-- Adds a QEMU read/write smoke test at the first and last byte of an allocated
-  usable frame, including out-of-bounds rejection.
-- Requires the new HHDM/direct-map markers in both normal and INT3 test boots.
-- Updates package version and ISO artifact name to 0.0.7.
+Validation covers power-of-two page sizes, address alignment, address-range
+overflow, empty permissions, and writable-plus-executable mappings.
 
-## Important architecture boundary
+The QEMU smoke test checks both 4 KiB and 64 KiB mapping descriptions and
+negative cases. The same check runs in normal and controlled-INT3 boots.
 
-Limine documents that, from base revision 3 onward, usable memory regions are
-included in the HHDM. This patch only accesses frames issued from normalized
-`MemoryRegionKind::Usable` entries by the current Limine-backed allocator.
+## Important boundaries
 
-The HHDM is a mapping supplied by the bootloader. ZyrOS does not own the page
-tables and must not treat `physical + offset` as a universal conversion for
-arbitrary physical addresses.
+- No page table is created or modified.
+- No physical address is dereferenced by the new module.
+- A mapping descriptor does not own its physical backing memory.
+- The architecture backend must validate canonicality, hardware address width,
+  supported page sizes, and hardware-specific permission/cache attributes.
+- No speculative page-table backend trait is added yet. It will be designed
+  alongside the first concrete backend in a later milestone.
 
-## Apply in Codespaces
+## Preserve existing local changes
+
+The uploaded repository already contained local changes to these four scripts:
+
+- `scripts/build.sh`
+- `scripts/fetch-limine.sh`
+- `scripts/make-iso.sh`
+- `scripts/run-qemu.sh`
+
+They are intentionally excluded from this patch. Do not reset or overwrite them.
+
+## Apply in GitHub Codespaces
 
 Extract this ZIP in the repository root:
 
 ```bash
-unzip -o ZyrOS-v0.0.7-direct-map-access-patch.zip -d .
+unzip -o ZyrOS-v0.0.8-portable-virtual-memory.zip -d .
 ```
 
-Review:
+Review the intended changes:
 
 ```bash
 git status --short
-git diff --check
-git diff --stat
+git diff --check -- Cargo.toml README.md docs/ARCHITECTURE.md docs/ROADMAP.md \
+  .github/workflows/ci.yml src/main.rs src/memory/mod.rs \
+  scripts/test-qemu.sh
 ```
 
-Stage the intended files:
+Stage only the files in this milestone:
 
 ```bash
 git add Cargo.toml README.md docs/ARCHITECTURE.md docs/ROADMAP.md \
-  .github/workflows/ci.yml src/main.rs src/boot/limine.rs \
-  src/arch/x86_64/mod.rs src/arch/x86_64/direct_map.rs \
-  scripts/test-qemu.sh
+  .github/workflows/ci.yml src/main.rs src/memory/mod.rs \
+  src/memory/virtual_memory.rs scripts/test-qemu.sh
 
-git update-index --chmod=+x scripts/test-qemu.sh
 git diff --cached --check
 git diff --cached --stat
 ```
 
-If the diff is correct:
+If the staged diff is correct:
 
 ```bash
-git commit -m "Add bounded access to allocated frames through boot HHDM"
+git commit -m "Define portable virtual-memory mapping contracts"
 git push origin main
 ```
 
 ## Acceptance criteria
 
-Both normal and controlled INT3 QEMU runs must report:
+GitHub Actions must pass:
 
-- Limine memory map validated;
-- Limine HHDM response validated;
-- x86-64 boot direct-map view initialized;
-- physical frame direct-map access test passed;
-- all previous physical-frame allocation/release/reuse checks passed.
+- normal kernel build and ISO creation;
+- existing physical-frame and HHDM checks;
+- portable virtual-memory contract validation;
+- controlled INT3 exception test;
+- upload of the `zyros-0.0.8-iso` artifact.
 
 ## Verification status
 
-This package was prepared against the ZyrOS 0.0.6 source tree used for the
-successful CI #11 milestone. The package structure and textual wiring were
-checked. This environment does not have Rust or QEMU installed, so Rust
-compilation and guest execution remain to be verified by GitHub Actions.
+The patch was reviewed for source consistency, the QEMU shell script passed
+`bash -n`, and the changed tracked files passed `git diff --check`.
+This environment does not have `rustc`, `cargo`, or QEMU installed. Therefore
+Rust compilation and guest execution must be confirmed by GitHub Actions.

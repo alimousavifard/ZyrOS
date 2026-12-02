@@ -70,12 +70,23 @@
 - [x] Add an x86-64-specific bounded view over allocated usable frames.
 - [x] Validate address addition and CPU-reported canonical-address width.
 - [x] Test volatile byte writes and reads at the beginning and end of a frame.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
+## 0.0.8 — Define portable virtual-memory mapping contracts
+
+- [x] Add architecture-neutral virtual and physical address value types.
+- [x] Add a page-size type that accepts non-zero power-of-two sizes.
+- [x] Add logical read/write/execute permissions independent of hardware bits.
+- [x] Reject empty permissions and writable-plus-executable combinations.
+- [x] Validate page alignment and virtual/physical address-range overflow.
+- [x] Add a one-page mapping descriptor with metadata-only offset translation.
+- [x] Add QEMU checks for valid mappings and invalid descriptors.
 - [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 ## Later milestones (not implementation commitments yet)
 
 - A larger reusable-frame metadata workspace, once the kernel has a suitable memory backing facility.
-- A deliberate ZyrOS-owned mapping and virtual-memory design; the current HHDM is only inherited boot state.
+- A ZyrOS-owned page-table backend that implements the portable mapping contract; the current HHDM is only inherited boot state.
 - A small heap allocator, only when required by a kernel service.
 - A minimal execution/task model.
 - Communication between isolated services.

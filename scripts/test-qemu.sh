@@ -111,6 +111,11 @@ if ! grep -Fq '[ OK ] Bounded frame reuse workspace test passed' "$SERIAL_LOG" 2
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Portable virtual-memory contract test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: portable virtual-memory contract validation did not pass." >&2
+  exit 1
+fi
+
 if [[ "$EXPECT_EXCEPTION_TEST" == "1" ]]; then
   if ! grep -Fq '[EXCEPTION] vector=3 error=0x0000000000000000' "$SERIAL_LOG" 2>/dev/null; then
     echo "EXCEPTION TEST FAILED: the expected INT3 exception was not reported." >&2

@@ -64,7 +64,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.7 (boot direct-map access)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.8 (portable virtual-memory contracts)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -132,6 +132,13 @@ pub extern "C" fn _start() -> ! {
         }
     };
     arch::x86_64::serial::write_str("[ OK ] x86-64 boot direct-map view initialized\r\n");
+    if direct_map.offset() != hhdm.offset()
+        || direct_map.frame_size().bytes() != frame_size.bytes()
+    {
+        arch::x86_64::serial::write_str("[FAIL] Direct-map view configuration mismatch.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_DIRECT_MAP_CONFIG_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
 
     // The reuse metadata is caller-owned storage. It lives on the bootstrap
     // stack for this smoke test; the allocator itself does not need a heap.
@@ -323,7 +330,7 @@ pub extern "C" fn _start() -> ! {
             }
         };
 
-        if window.len() < 2 {
+        if window.is_empty() || window.len() < 2 {
             arch::x86_64::serial::write_str("[FAIL] Physical frame is too small for direct-map test.\r\n");
             debugcon_write_str("[DEBUG] ZYROS_DIRECT_MAP_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
@@ -351,6 +358,8 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_dec_u64(frame_allocator.allocated_frames());
     arch::x86_64::serial::write_str(" reusable_frames=");
     arch::x86_64::serial::write_dec_u64(frame_allocator.reusable_frames() as u64);
+    arch::x86_64::serial::write_str(" remaining_frames=");
+    arch::x86_64::serial::write_dec_u64(frame_allocator.remaining_frames());
     arch::x86_64::serial::write_str(" issued_frames=");
     arch::x86_64::serial::write_dec_u64(frame_allocator.issued_frames());
     arch::x86_64::serial::write_str("\r\n");
@@ -366,6 +375,14 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("[ OK ] Bounded frame reuse workspace test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_FRAME_WORKSPACE_TEST_PASSED\r\n");
 
+    if !test_virtual_memory_contract() {
+        arch::x86_64::serial::write_str("[FAIL] Portable virtual-memory contract test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_VIRTUAL_MEMORY_CONTRACT_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] Portable virtual-memory contract test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_VIRTUAL_MEMORY_CONTRACT_PASSED\r\n");
+
     #[cfg(feature = "qemu-exception-test")]
     {
         arch::x86_64::serial::write_str("[TEST] Triggering controlled INT3 breakpoint...\r\n");
@@ -373,15 +390,122 @@ pub extern "C" fn _start() -> ! {
             asm!("int3");
         }
         arch::x86_64::serial::write_str("[FAIL] INT3 returned without reaching the exception handler.\r\n");
-        arch::x86_64::halt_forever();
     }
 
-    arch::x86_64::serial::write_str("[ OK ] ZyrOS is alive. CPU halted safely.\r\n");
-    debugcon_write_str("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE\r\n");
+    #[cfg(not(feature = "qemu-exception-test"))]
+    {
+        arch::x86_64::serial::write_str("[ OK ] ZyrOS is alive. CPU halted safely.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE\r\n");
+    }
 
     arch::x86_64::halt_forever();
 }
 
+
+/// Exercise the platform-neutral virtual-memory description contract.
+///
+/// This validates metadata only. It does not create mappings or dereference
+/// physical addresses.
+fn test_virtual_memory_contract() -> bool {
+    use memory::{
+        PageMapping, PagePermissions, PageSize, PhysicalAddress, VirtualAddress,
+        VirtualMemoryError,
+    };
+
+    let page_size = match PageSize::new(4096) {
+        Ok(size) => size,
+        Err(_) => return false,
+    };
+    let permissions = match PagePermissions::new(true, true, false) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    let mapping = match PageMapping::new(
+        VirtualAddress::new(0x4000),
+        PhysicalAddress::new(0x8000),
+        page_size,
+        permissions,
+    ) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+
+    if mapping.virtual_start() != VirtualAddress::new(0x4000)
+        || mapping.physical_start() != PhysicalAddress::new(0x8000)
+        || mapping.virtual_end_exclusive() != VirtualAddress::new(0x5000)
+        || !mapping.permissions().is_readable()
+        || !mapping.permissions().is_writable()
+        || mapping.permissions().is_executable()
+        || mapping.physical_address_at(VirtualAddress::new(0x4000))
+            != Some(PhysicalAddress::new(0x8000))
+        || mapping.physical_address_at(VirtualAddress::new(0x4fff))
+            != Some(PhysicalAddress::new(0x8fff))
+        || mapping.physical_address_at(VirtualAddress::new(0x5000)).is_some()
+    {
+        return false;
+    }
+
+    let larger_page_size = match PageSize::new(0x1_0000) {
+        Ok(size) => size,
+        Err(_) => return false,
+    };
+    let larger_mapping = match PageMapping::new(
+        VirtualAddress::new(0x1_0000),
+        PhysicalAddress::new(0x2_0000),
+        larger_page_size,
+        permissions,
+    ) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+
+    if larger_mapping.page_size().bytes() != 0x1_0000
+        || larger_mapping.physical_address_at(VirtualAddress::new(0x1_ffff))
+            != Some(PhysicalAddress::new(0x2_ffff))
+        || PageSize::new(0).err() != Some(VirtualMemoryError::InvalidPageSize)
+        || PageSize::new(3).err() != Some(VirtualMemoryError::InvalidPageSize)
+        || PagePermissions::new(false, false, false).err()
+            != Some(VirtualMemoryError::NoPermissions)
+        || PagePermissions::new(true, true, true).err()
+            != Some(VirtualMemoryError::WritableExecutable)
+        || PageMapping::new(
+            VirtualAddress::new(0x4001),
+            PhysicalAddress::new(0x8000),
+            page_size,
+            permissions,
+        )
+        .err()
+            != Some(VirtualMemoryError::MisalignedVirtualAddress)
+        || PageMapping::new(
+            VirtualAddress::new(0x4000),
+            PhysicalAddress::new(0x8001),
+            page_size,
+            permissions,
+        )
+        .err()
+            != Some(VirtualMemoryError::MisalignedPhysicalAddress)
+        || PageMapping::new(
+            VirtualAddress::new(u64::MAX - 0x0fff),
+            PhysicalAddress::new(0x8000),
+            page_size,
+            permissions,
+        )
+        .err()
+            != Some(VirtualMemoryError::VirtualAddressOverflow)
+        || PageMapping::new(
+            VirtualAddress::new(0x4000),
+            PhysicalAddress::new(u64::MAX - 0x0fff),
+            page_size,
+            permissions,
+        )
+        .err()
+            != Some(VirtualMemoryError::PhysicalAddressOverflow)
+    {
+        return false;
+    }
+
+    true
+}
 
 /// A tiny synthetic source used to test the caller-provided reuse workspace.
 /// It describes metadata only; no physical address is dereferenced.

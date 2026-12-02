@@ -2,8 +2,14 @@
 
 pub mod frame;
 pub mod map;
+pub mod virtual_memory;
 
 pub use frame::{
-    FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame, PhysicalFrameAllocator,
+    FrameAllocatorError, FrameSize, PhysicalFrame, PhysicalFrameAllocator,
 };
 pub use map::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
+
+pub use virtual_memory::{
+    PageMapping, PagePermissions, PageSize, PhysicalAddress, VirtualAddress,
+    VirtualMemoryError,
+};

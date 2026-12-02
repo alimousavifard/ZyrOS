@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.7 (early development)
+**Version:** 0.0.8 (early development)
 
 **Current test target:** x86-64 in QEMU
 
@@ -28,11 +28,19 @@ This is an experimental kernel, not a usable desktop or mobile operating system.
 
 The kernel boots through the Limine adapter, validates its memory-map response,
 converts entries into ZyrOS-owned memory-region types, installs an IDT for CPU
-exception vectors 0-31, and runs a small physical frame allocator with explicit frame ownership and bounded release/reuse. The x86-64 backend also accesses allocated usable frames through a bounded view of the bootloader-provided HHDM.
+exception vectors 0-31, and runs a small physical frame allocator with explicit
+frame ownership and bounded release/reuse. The x86-64 backend also accesses
+allocated usable frames through a bounded view of the bootloader-provided HHDM.
+The generic memory core now defines validated virtual-to-physical page-mapping
+descriptions and logical page permissions; it still does not install page tables.
 
 The memory core consumes only the `MemoryRegionSource` interface. It does not
 depend on Limine's ABI or numeric memory-map type values. The active architecture
 backend supplies the physical frame granularity.
+
+The virtual-memory module defines architecture-neutral address types, page sizes,
+logical permissions, and one-page mapping descriptions. These descriptions are
+validated metadata only; they do not install hardware mappings.
 
 The allocator:
 - Uses only regions normalized as `MemoryRegionKind::Usable`.
@@ -63,7 +71,10 @@ target/x86_64-unknown-none/release/zyros-kernel
 ./scripts/test-qemu.sh
 ```
 
-The normal QEMU smoke test checks memory-map normalization, HHDM response validation, physical-frame allocation, release/reuse, bounded workspace exhaustion, and bounded read/write access through the boot-provided direct map. CI also builds a separate
+The normal QEMU smoke test checks memory-map normalization, HHDM response
+validation, physical-frame allocation, release/reuse, bounded workspace
+exhaustion, bounded read/write access through the boot-provided direct map, and
+portable virtual-memory mapping validation. CI also builds a separate
 `qemu-exception-test` kernel, triggers `INT3`, and verifies that vector 3 is
 reported. Diagnostic logs are written under `build/`.
 
@@ -77,6 +88,7 @@ reported. Diagnostic logs are written under `build/`.
   or a concrete requirement exists.
 - Do not reclaim bootloader or ACPI memory in this milestone.
 - Do not create page tables or assume arbitrary physical addresses are mapped.
+- Keep virtual-memory descriptions architecture-neutral; only architecture backends may translate them into hardware page-table entries.
 - Access only allocated usable frames through a validated platform mapping view.
 - Release a frame only after all uses and mappings to it have ended.
 - Do not put AI in the kernel.
