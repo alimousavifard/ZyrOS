@@ -1,7 +1,7 @@
-ZyrOS 0.0.15 — Full Source Package
+ZyrOS 0.0.16 — Full Source Package
 
-Milestone: Connect the platform-neutral address-space lifecycle registry to a
-detached native x86-64 page-table hierarchy.
+Milestone: Support simultaneous isolated address spaces with distinct registry
+records and detached x86-64 page-table roots.
 
 The x86-64 RegisteredAddressSpace adapter checks registry/native mapping-count
 consistency, commits mapping changes after successful page-table operations,
@@ -15,6 +15,15 @@ Package contents: complete project source, Rust toolchain configuration,
 Limine boot configuration, build/ISO/QEMU scripts, GitHub Actions workflow,
 and architecture/roadmap/release documentation.
 
-Version: 0.0.15
+Version: 0.0.16
 Build status: source assembled and statically inspected. Rust compilation and
 QEMU execution must be confirmed by GitHub Actions.
+
+
+The QEMU test maps one identical virtual address to two different physical
+frames in two simultaneously attached detached roots. It verifies that each
+root translates independently, unmapping one does not alter the other, and
+both registry records can be retired and destroyed separately.
+
+No CR3 switch, TLB invalidation, scheduler, process model, or active hardware
+address-space isolation is implemented in this milestone.

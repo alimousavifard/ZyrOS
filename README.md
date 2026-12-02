@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.15 (early development)
+**Version:** 0.0.16 (early development)
 
 **Current test target:** x86-64 in QEMU
 
@@ -93,12 +93,16 @@ detached native 4 KiB page-table mappings across shared and newly allocated
 table branches. It also checks non-zero page offsets, mixed effective
 permissions, unmapped pages, duplicate-map rejection, bounded-workspace
 exhaustion, non-canonical address rejection, leaf unmapping, empty-table
-reclamation, and subsequent table-frame reuse. The detached root is not activated. The address-space registry test covers
-bounded creation, monotonic identifiers, mapping accounting, ready/retired
-transitions, retirement guards, destruction, and registry-slot reuse. The
+reclamation, and subsequent table-frame reuse. The detached root is not activated. The address-space registry tests cover bounded creation, monotonic
+identifiers, mapping accounting, ready/retired transitions, retirement guards,
+destruction, registry-slot reuse, exclusive single-record leases, and safe
+simultaneous leases of two distinct records. The
 x86-64 `RegisteredAddressSpace` adapter now synchronizes that portable record
-with a detached native page table. It does not activate the root or switch CR3.
-CI also builds a separate
+with detached native page tables. A QEMU test maps the same virtual address
+to different physical frames in two independent roots, verifies that the
+translations differ, and confirms that unmapping one space does not affect the
+other. These roots remain detached; no CR3 switch or active CPU isolation is
+claimed. CI also builds a separate
 `qemu-exception-test` kernel, triggers `INT3`, and verifies that vector 3 is
 reported. Diagnostic logs are written under `build/`.
 

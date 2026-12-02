@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.15)
+# ZyrOS — Architecture Notes (0.0.16)
 
 ## Current milestone
 
@@ -218,9 +218,10 @@ incompatible CPU instruction sets.
 
 The x86-64 backend now provides `RegisteredAddressSpace`, which composes one
 portable `AddressSpaceRegistry` record with one detached native
-`DetachedPageTable`. The adapter exclusively borrows the registry while it is
-attached, checks that the registry mapping count matches the native hierarchy,
-and commits count changes only after successful native map/unmap operations.
+`DetachedPageTable`. The adapter holds an exclusive handle to its individual
+registry slot while attached, checks that the registry mapping count matches
+the native hierarchy, and commits count changes only after successful native
+map/unmap operations.
 A failed map commit attempts to remove the just-created leaf before returning.
 
 The adapter supports `Building` and `Ready` records for mapping operations,
@@ -237,3 +238,30 @@ address spaces, invalidate TLBs, own mapped backing frames, or free physical
 frames. After the adapter is dropped, the caller still explicitly returns
 page-table frame tokens to the physical allocator. The portable registry
 continues to contain no x86-64 or Limine types.
+
+
+## Concurrent detached address spaces
+
+The portable registry now supports exclusive mutable handles to individual
+records. `lease_mut` borrows one record, while `lease_two_mut` safely borrows
+two distinct records by splitting the caller-owned slot slice. Asking for the
+same identifier twice is rejected. These handles permit two x86-64
+`RegisteredAddressSpace` adapters to remain attached simultaneously without
+requiring unsafe aliasing or a heap.
+
+The QEMU test constructs two distinct detached page-table roots and attaches
+them to two different registry records at the same time. It maps the same
+virtual address in both roots, but uses different allocator-owned physical
+backing frames. The independent walkers must return the corresponding
+different physical addresses. The test then removes the mapping from the
+first root and confirms that the second root's mapping and registry count
+remain unchanged. Both records are independently transitioned through
+`Building -> Ready -> Retired`, destroyed after their mappings reach zero, and
+their page-table frame tokens are explicitly returned after the adapters drop.
+
+This demonstrates independent detached translation structures and
+bookkeeping. It is not yet active CPU-enforced process isolation: neither
+root is loaded into CR3, no context switch occurs, and no TLB invalidation or
+shootdown mechanism exists. The generic registry and record handles remain
+platform-neutral; the native page-table roots remain owned by the x86-64
+backend and caller-supplied frame workspaces.

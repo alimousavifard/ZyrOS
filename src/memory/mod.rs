@@ -6,8 +6,8 @@ pub mod map;
 pub mod virtual_memory;
 
 pub use address_space::{
-    AddressSpaceError, AddressSpaceId, AddressSpaceInfo, AddressSpaceRegistry,
-    AddressSpaceSlot, AddressSpaceState,
+    AddressSpaceError, AddressSpaceId, AddressSpaceInfo, AddressSpaceRecordHandle,
+    AddressSpaceRegistry, AddressSpaceSlot, AddressSpaceState,
 };
 pub use frame::{
     FrameAllocatorError, FrameSize, PhysicalFrame, PhysicalFrameAllocator,

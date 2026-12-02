@@ -77,6 +77,7 @@ pub enum AddressSpaceError {
     MappingsRemain,
     MappingCountOverflow,
     MappingCountUnderflow,
+    SameAddressSpace,
 }
 
 impl AddressSpaceError {
@@ -89,7 +90,96 @@ impl AddressSpaceError {
             Self::MappingsRemain => "address space cannot be retired while mappings remain",
             Self::MappingCountOverflow => "address-space mapping count overflows",
             Self::MappingCountUnderflow => "address-space mapping count is inconsistent",
+            Self::SameAddressSpace => "two mutable address-space handles require distinct identifiers",
         }
+    }
+}
+
+
+
+/// Exclusive handle to one registry record.
+///
+/// Handles borrow individual slots rather than the whole registry. This lets a
+/// caller safely hold mutable handles to two different address spaces at once,
+/// while Rust's borrowing rules prevent aliasing the same slot.
+pub struct AddressSpaceRecordHandle<'slot> {
+    slot: &'slot mut AddressSpaceSlot,
+    id: AddressSpaceId,
+}
+
+impl<'slot> AddressSpaceRecordHandle<'slot> {
+    fn record(&self) -> Result<&AddressSpaceRecord, AddressSpaceError> {
+        match self.slot.record.as_ref() {
+            Some(record) if record.id == self.id => Ok(record),
+            _ => Err(AddressSpaceError::UnknownAddressSpace),
+        }
+    }
+
+    fn record_mut(&mut self) -> Result<&mut AddressSpaceRecord, AddressSpaceError> {
+        match self.slot.record.as_mut() {
+            Some(record) if record.id == self.id => Ok(record),
+            _ => Err(AddressSpaceError::UnknownAddressSpace),
+        }
+    }
+
+    pub const fn id(&self) -> AddressSpaceId {
+        self.id
+    }
+
+    pub fn info(&self) -> Result<AddressSpaceInfo, AddressSpaceError> {
+        let record = self.record()?;
+        Ok(AddressSpaceInfo {
+            id: record.id,
+            state: record.state,
+            mapping_count: record.mapping_count,
+        })
+    }
+
+    /// Commit one successful backend mapping operation to this record.
+    pub fn record_mapping_added(&mut self) -> Result<(), AddressSpaceError> {
+        let record = self.record_mut()?;
+        if record.state == AddressSpaceState::Retired {
+            return Err(AddressSpaceError::InvalidStateTransition);
+        }
+        record.mapping_count = record
+            .mapping_count
+            .checked_add(1)
+            .ok_or(AddressSpaceError::MappingCountOverflow)?;
+        Ok(())
+    }
+
+    /// Commit one successful backend unmapping operation to this record.
+    pub fn record_mapping_removed(&mut self) -> Result<(), AddressSpaceError> {
+        let record = self.record_mut()?;
+        if record.state == AddressSpaceState::Retired {
+            return Err(AddressSpaceError::InvalidStateTransition);
+        }
+        record.mapping_count = record
+            .mapping_count
+            .checked_sub(1)
+            .ok_or(AddressSpaceError::MappingCountUnderflow)?;
+        Ok(())
+    }
+
+    pub fn mark_ready(&mut self) -> Result<(), AddressSpaceError> {
+        let record = self.record_mut()?;
+        if record.state != AddressSpaceState::Building {
+            return Err(AddressSpaceError::InvalidStateTransition);
+        }
+        record.state = AddressSpaceState::Ready;
+        Ok(())
+    }
+
+    pub fn retire(&mut self) -> Result<(), AddressSpaceError> {
+        let record = self.record_mut()?;
+        if record.state == AddressSpaceState::Retired {
+            return Err(AddressSpaceError::InvalidStateTransition);
+        }
+        if record.mapping_count != 0 {
+            return Err(AddressSpaceError::MappingsRemain);
+        }
+        record.state = AddressSpaceState::Retired;
+        Ok(())
     }
 }
 
@@ -136,6 +226,63 @@ impl<'slots> AddressSpaceRegistry<'slots> {
         });
         self.next_id = next_id;
         Ok(id)
+    }
+
+    /// Exclusively borrow one existing record without borrowing the entire registry.
+    pub fn lease_mut<'a>(
+        &'a mut self,
+        id: AddressSpaceId,
+    ) -> Result<AddressSpaceRecordHandle<'a>, AddressSpaceError> {
+        let slot_index = self
+            .find_slot(id)
+            .ok_or(AddressSpaceError::UnknownAddressSpace)?;
+        Ok(AddressSpaceRecordHandle {
+            slot: &mut self.slots[slot_index],
+            id,
+        })
+    }
+
+    /// Exclusively borrow two distinct records at the same time.
+    ///
+    /// The returned handles refer to disjoint registry slots. Requesting the
+    /// same ID twice is rejected before either slot is borrowed.
+    pub fn lease_two_mut<'a>(
+        &'a mut self,
+        first: AddressSpaceId,
+        second: AddressSpaceId,
+    ) -> Result<
+        (AddressSpaceRecordHandle<'a>, AddressSpaceRecordHandle<'a>),
+        AddressSpaceError,
+    > {
+        if first == second {
+            return Err(AddressSpaceError::SameAddressSpace);
+        }
+
+        let first_index = self
+            .find_slot(first)
+            .ok_or(AddressSpaceError::UnknownAddressSpace)?;
+        let second_index = self
+            .find_slot(second)
+            .ok_or(AddressSpaceError::UnknownAddressSpace)?;
+
+        let (first_slot, second_slot) = if first_index < second_index {
+            let (before_second, from_second) = self.slots.split_at_mut(second_index);
+            (&mut before_second[first_index], &mut from_second[0])
+        } else {
+            let (before_first, from_first) = self.slots.split_at_mut(first_index);
+            (&mut from_first[0], &mut before_first[second_index])
+        };
+
+        Ok((
+            AddressSpaceRecordHandle {
+                slot: first_slot,
+                id: first,
+            },
+            AddressSpaceRecordHandle {
+                slot: second_slot,
+                id: second,
+            },
+        ))
     }
 
     /// Mark a fully prepared address space as ready for a future backend.

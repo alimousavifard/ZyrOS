@@ -162,12 +162,26 @@
 - [x] Roll back a native mapping if its registry addition unexpectedly fails.
 - [x] Reject new mappings after retirement.
 - [x] Test duplicate-map failure, missing-page unmap, translation offsets, lifecycle transitions, and explicit frame return.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
+## 0.0.16 — Support concurrent isolated detached address spaces
+
+- [x] Add exclusive handles to individual portable address-space registry slots.
+- [x] Add safe simultaneous mutable leases for two distinct records.
+- [x] Reject attempts to lease the same record twice.
+- [x] Allow two `RegisteredAddressSpace` adapters to remain attached simultaneously.
+- [x] Construct two distinct detached native page-table roots.
+- [x] Map the same virtual address to different physical backing frames in each root.
+- [x] Verify independent translations and independent mapping counts.
+- [x] Verify unmapping one space does not alter the other.
+- [x] Retire and destroy each record independently after removing its mappings.
+- [x] Return both page-table workspaces explicitly after the adapters are dropped.
 - [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 ## Later milestones (not implementation commitments yet)
 
 - A larger reusable-frame metadata workspace, once the kernel has a suitable memory backing facility.
-- A ZyrOS-owned active virtual-memory mapping engine; the current registered address-space adapter still operates on detached hierarchies and does not switch CR3.
+- A ZyrOS-owned active virtual-memory mapping engine; the current concurrent address-space test still uses detached hierarchies and does not switch CR3.
 - A small heap allocator, only when required by a kernel service.
 - A minimal execution/task model.
 - Communication between isolated services.

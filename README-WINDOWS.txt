@@ -1,8 +1,8 @@
-ZyrOS 0.0.15 — Full Source Package
+ZyrOS 0.0.16 — Full Source Package
 
 Windows instructions:
 1. Keep a backup of your existing ZyrOS repository folder.
-2. Extract this ZIP into a temporary folder, for example C:\Projects\ZyrOS-0.0.15.
+2. Extract this ZIP into a temporary folder, for example C:\Projects\ZyrOS-0.0.16.
 3. Copy the extracted project contents into your working repository folder.
 4. Preserve your existing .git directory; do not replace it with archive contents.
 5. Open the repository in VS Code.
@@ -14,5 +14,5 @@ bootable ISO, and runs normal and controlled-exception QEMU smoke tests.
 For local builds, use WSL2 or GitHub Codespaces; the shell scripts and QEMU
 workflow target a Linux environment.
 
-Version: 0.0.15
-Milestone: Registered native x86-64 address-space lifecycle.
+Version: 0.0.16
+Milestone: Two concurrently managed, isolated detached x86-64 address spaces.

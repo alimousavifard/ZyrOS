@@ -6,8 +6,8 @@
 //! remains detached: this module never writes CR3 or invalidates TLB entries.
 
 use crate::memory::{
-    AddressSpaceError, AddressSpaceId, AddressSpaceInfo, AddressSpaceRegistry,
-    AddressSpaceState, PageMapping, PhysicalFrame, VirtualAddress,
+    AddressSpaceError, AddressSpaceId, AddressSpaceInfo, AddressSpaceRecordHandle,
+    AddressSpaceRegistry, AddressSpaceState, PageMapping, PhysicalFrame, VirtualAddress,
 };
 
 use super::paging_build::{
@@ -45,41 +45,50 @@ impl RegisteredAddressSpaceError {
 }
 
 /// A detached x86-64 page-table hierarchy whose lifecycle and mapping count
-/// are synchronized with a portable `AddressSpaceRegistry` record.
+/// are synchronized with one portable registry-record handle.
 ///
-/// The registry is exclusively borrowed for the lifetime of this adapter.
-/// Callers therefore cannot independently change the record while native
-/// mapping operations are in progress.
+/// The adapter exclusively borrows only its own registry slot. Other distinct
+/// address-space records may remain attached through separate handles.
 ///
 /// Dropping this adapter does not free page-table frames. The caller retains
 /// those ownership tokens in the frame workspace and may return them to the
 /// physical allocator after the adapter and page-table borrow have ended.
 pub struct RegisteredAddressSpace<
-    'registry,
-    'registry_slots,
+    'record,
     'view,
     'table_slots,
     'allocator,
 > {
-    registry: &'registry mut AddressSpaceRegistry<'registry_slots>,
-    id: AddressSpaceId,
+    record: AddressSpaceRecordHandle<'record>,
     page_table: DetachedPageTable<'view, 'table_slots, 'allocator>,
 }
 
-impl<'registry, 'registry_slots, 'view, 'table_slots, 'allocator>
-    RegisteredAddressSpace<'registry, 'registry_slots, 'view, 'table_slots, 'allocator>
+impl<'record, 'view, 'table_slots, 'allocator>
+    RegisteredAddressSpace<'record, 'view, 'table_slots, 'allocator>
 {
-    /// Attach a newly constructed, empty native page table to a Building record.
+    /// Attach a native detached page table to one registry record.
     ///
-    /// The registry and page table must begin with identical zero mapping
-    /// counts. This constructor does not activate the page table.
-    pub fn attach(
-        registry: &'registry mut AddressSpaceRegistry<'registry_slots>,
+    /// This convenience constructor borrows the registry for the adapter's
+    /// lifetime. Use `attach_record` with `AddressSpaceRegistry::lease_two_mut`
+    /// when two or more distinct spaces must remain attached simultaneously.
+    pub fn attach<'slots>(
+        registry: &'record mut AddressSpaceRegistry<'slots>,
         id: AddressSpaceId,
         page_table: DetachedPageTable<'view, 'table_slots, 'allocator>,
     ) -> Result<Self, RegisteredAddressSpaceError> {
-        let info = registry
-            .info(id)
+        let record = registry
+            .lease_mut(id)
+            .map_err(RegisteredAddressSpaceError::Registry)?;
+        Self::attach_record(record, page_table)
+    }
+
+    /// Attach using an exclusive handle to one specific registry slot.
+    pub fn attach_record(
+        record: AddressSpaceRecordHandle<'record>,
+        page_table: DetachedPageTable<'view, 'table_slots, 'allocator>,
+    ) -> Result<Self, RegisteredAddressSpaceError> {
+        let info = record
+            .info()
             .map_err(RegisteredAddressSpaceError::Registry)?;
 
         if info.state() != AddressSpaceState::Building {
@@ -91,15 +100,14 @@ impl<'registry, 'registry_slots, 'view, 'table_slots, 'allocator>
         }
 
         Ok(Self {
-            registry,
-            id,
+            record,
             page_table,
         })
     }
 
-    /// Install a native 4 KiB mapping and then commit its count to the registry.
+    /// Install a native 4 KiB mapping and then commit its count to the record.
     ///
-    /// If the registry unexpectedly rejects the commit, the newly installed
+    /// If the record unexpectedly rejects the commit, the newly installed
     /// leaf is rolled back before the error is returned.
     pub fn map_4k(
         &mut self,
@@ -120,7 +128,7 @@ impl<'registry, 'registry_slots, 'view, 'table_slots, 'allocator>
             .map_4k(mapping, backing_frame)
             .map_err(RegisteredAddressSpaceError::PageTable)?;
 
-        if let Err(error) = self.registry.record_mapping_added(self.id) {
+        if let Err(error) = self.record.record_mapping_added() {
             return match self.page_table.unmap_4k(mapping.virtual_start()) {
                 Ok(Some(_)) => Err(RegisteredAddressSpaceError::Registry(error)),
                 _ => Err(RegisteredAddressSpaceError::RegistryCommitFailed),
@@ -130,11 +138,11 @@ impl<'registry, 'registry_slots, 'view, 'table_slots, 'allocator>
         Ok(())
     }
 
-    /// Remove a native 4 KiB mapping and update the registry only when present.
+    /// Remove a native 4 KiB mapping and update the record only when present.
     ///
     /// The returned translation does not transfer or release ownership of the
     /// backing physical frame. A missing page returns `Ok(None)` and leaves
-    /// the registry count unchanged.
+    /// the record count unchanged.
     pub fn unmap_4k(
         &mut self,
         virtual_address: VirtualAddress,
@@ -150,15 +158,15 @@ impl<'registry, 'registry_slots, 'view, 'table_slots, 'allocator>
             .map_err(RegisteredAddressSpaceError::PageTable)?;
 
         if removed.is_some() {
-            self.registry
-                .record_mapping_removed(self.id)
+            self.record
+                .record_mapping_removed()
                 .map_err(|_| RegisteredAddressSpaceError::RegistryCommitFailed)?;
         }
 
         Ok(removed)
     }
 
-    /// Translate an address through the detached native hierarchy.
+    /// Translate an address through this detached native hierarchy.
     pub fn translate(
         &mut self,
         virtual_address: VirtualAddress,
@@ -181,27 +189,27 @@ impl<'registry, 'registry_slots, 'view, 'table_slots, 'allocator>
             .map_err(RegisteredAddressSpaceError::PageTable)
     }
 
-    /// Transition the logical address space from Building to Ready.
+    /// Transition this logical address space from Building to Ready.
     pub fn mark_ready(&mut self) -> Result<(), RegisteredAddressSpaceError> {
         self.checked_info()?;
-        self.registry
-            .mark_ready(self.id)
+        self.record
+            .mark_ready()
             .map_err(RegisteredAddressSpaceError::Registry)
     }
 
-    /// Retire the address space. The registry rejects this while mappings remain.
+    /// Retire this address space. Retirement is rejected while mappings remain.
     ///
     /// Retirement does not free page-table frames or backing frames. The
     /// caller must drop this adapter, then explicitly return owned frame tokens.
     pub fn retire(&mut self) -> Result<(), RegisteredAddressSpaceError> {
         self.checked_info()?;
-        self.registry
-            .retire(self.id)
+        self.record
+            .retire()
             .map_err(RegisteredAddressSpaceError::Registry)
     }
 
     pub fn id(&self) -> AddressSpaceId {
-        self.id
+        self.record.id()
     }
 
     pub fn info(&self) -> Result<AddressSpaceInfo, RegisteredAddressSpaceError> {
@@ -222,8 +230,8 @@ impl<'registry, 'registry_slots, 'view, 'table_slots, 'allocator>
 
     fn checked_info(&self) -> Result<AddressSpaceInfo, RegisteredAddressSpaceError> {
         let info = self
-            .registry
-            .info(self.id)
+            .record
+            .info()
             .map_err(RegisteredAddressSpaceError::Registry)?;
 
         if info.mapping_count() != self.page_table.mapping_count() {

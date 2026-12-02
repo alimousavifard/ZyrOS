@@ -29,6 +29,6 @@ address spaces, invalidate TLBs, or create processes.
 
 ## Validation status
 
-The source package was prepared from the successful 0.0.14 source tree. Static
-file checks are performed during packaging. Rust compilation and QEMU boot
-tests must be confirmed by GitHub Actions.
+GitHub Actions CI #19 completed successfully for the pushed 0.0.15 commit,
+including the kernel build and QEMU boot-test job. The successful result was
+reported by the project owner on 2026-12-02.

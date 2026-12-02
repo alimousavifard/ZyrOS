@@ -91,7 +91,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.15 (registered native address spaces)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.16 (concurrent isolated address spaces)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -834,246 +834,380 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("[ OK ] Detached page-table unmap and empty-table reclamation test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_UNMAP_RECLAIM_TEST_PASSED\r\n");
 
-    // Bind the portable address-space lifecycle registry to a second,
-    // detached native page-table hierarchy. The wrapper commits registry
-    // accounting only after successful page-table changes.
+    // Create two independently backed address spaces and keep both attached
+    // simultaneously. Each receives the same virtual address but a different
+    // physical backing frame and a distinct detached page-table root.
     const REGISTERED_TABLE_FRAME_CAPACITY: usize = 8;
-    let mut registered_table_frames:
+
+    let mut space_a_table_frames:
         [Option<memory::PhysicalFrame<'_>>; REGISTERED_TABLE_FRAME_CAPACITY] =
         [None, None, None, None, None, None, None, None];
-    let mut registered_table_frame_active = [false; REGISTERED_TABLE_FRAME_CAPACITY];
+    let mut space_a_table_frame_active = [false; REGISTERED_TABLE_FRAME_CAPACITY];
 
-    for slot in registered_table_frames.iter_mut() {
+    let mut space_b_table_frames:
+        [Option<memory::PhysicalFrame<'_>>; REGISTERED_TABLE_FRAME_CAPACITY] =
+        [None, None, None, None, None, None, None, None];
+    let mut space_b_table_frame_active = [false; REGISTERED_TABLE_FRAME_CAPACITY];
+
+    for slot in space_a_table_frames.iter_mut() {
         *slot = Some(allocate_frame_or_halt(
             &mut frame_allocator,
-            "Registered address-space table-frame allocation",
-            "[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_FAILED\r\n",
+            "Address-space A page-table frame allocation",
+            "[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n",
+        ));
+    }
+    for slot in space_b_table_frames.iter_mut() {
+        *slot = Some(allocate_frame_or_halt(
+            &mut frame_allocator,
+            "Address-space B page-table frame allocation",
+            "[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n",
         ));
     }
 
-    let mut registered_slots = [memory::AddressSpaceSlot::EMPTY];
+    let mut registered_slots = [
+        memory::AddressSpaceSlot::EMPTY,
+        memory::AddressSpaceSlot::EMPTY,
+    ];
     let mut registered_registry =
         memory::AddressSpaceRegistry::new(&mut registered_slots);
-    let registered_id = match registered_registry.create() {
+
+    let space_a_id = match registered_registry.create() {
         Ok(id) => id,
         Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Registered address-space creation: ");
+            arch::x86_64::serial::write_str("[FAIL] Address-space A registry creation: ");
             arch::x86_64::serial::write_str(error.as_str());
             arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_FAILED\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let space_b_id = match registered_registry.create() {
+        Ok(id) => id,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Address-space B registry creation: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
     };
 
-    let registered_page_table = match unsafe {
+    if space_a_id == space_b_id
+        || registered_registry.lease_two_mut(space_a_id, space_a_id).err()
+            != Some(memory::AddressSpaceError::SameAddressSpace)
+        || registered_registry.lease_mut(space_a_id).map(|record| record.id())
+            != Ok(space_a_id)
+        || registered_registry.lease_two_mut(space_b_id, space_a_id).is_err()
+    {
+        arch::x86_64::serial::write_str("[FAIL] Registry mutable address-space lease validation failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let space_a_page_table = match unsafe {
         arch::x86_64::paging_build::DetachedPageTable::new(
             &direct_map,
-            &mut registered_table_frames,
-            &mut registered_table_frame_active,
+            &mut space_a_table_frames,
+            &mut space_a_table_frame_active,
             page_table_levels,
             page_table_inspector.physical_address_bits(),
         )
     } {
         Ok(table) => table,
         Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Registered native page-table initialization: ");
+            arch::x86_64::serial::write_str("[FAIL] Address-space A page-table initialization: ");
             arch::x86_64::serial::write_str(error.as_str());
             arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_FAILED\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
     };
 
+    let space_b_page_table = match unsafe {
+        arch::x86_64::paging_build::DetachedPageTable::new(
+            &direct_map,
+            &mut space_b_table_frames,
+            &mut space_b_table_frame_active,
+            page_table_levels,
+            page_table_inspector.physical_address_bits(),
+        )
+    } {
+        Ok(table) => table,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Address-space B page-table initialization: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    if space_a_page_table.root_physical_address()
+        == space_b_page_table.root_physical_address()
     {
-        let mut registered_address_space =
-            match arch::x86_64::address_space::RegisteredAddressSpace::attach(
-                &mut registered_registry,
-                registered_id,
-                registered_page_table,
-            ) {
-                Ok(address_space) => address_space,
+        arch::x86_64::serial::write_str("[FAIL] Independent address spaces share a page-table root.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    {
+        let (space_a_record, space_b_record) =
+            match registered_registry.lease_two_mut(space_a_id, space_b_id) {
+                Ok(records) => records,
                 Err(error) => {
-                    arch::x86_64::serial::write_str("[FAIL] Registering native address space: ");
+                    arch::x86_64::serial::write_str("[FAIL] Leasing independent address-space records: ");
                     arch::x86_64::serial::write_str(error.as_str());
                     arch::x86_64::serial::write_str("\r\n");
-                    debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_FAILED\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
                     arch::x86_64::halt_forever();
                 }
             };
 
-        let registered_virtual_address = memory::VirtualAddress::new(
+        let mut space_a =
+            match arch::x86_64::address_space::RegisteredAddressSpace::attach_record(
+                space_a_record,
+                space_a_page_table,
+            ) {
+                Ok(space) => space,
+                Err(error) => {
+                    arch::x86_64::serial::write_str("[FAIL] Attaching address-space A: ");
+                    arch::x86_64::serial::write_str(error.as_str());
+                    arch::x86_64::serial::write_str("\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            };
+
+        let mut space_b =
+            match arch::x86_64::address_space::RegisteredAddressSpace::attach_record(
+                space_b_record,
+                space_b_page_table,
+            ) {
+                Ok(space) => space,
+                Err(error) => {
+                    arch::x86_64::serial::write_str("[FAIL] Attaching address-space B: ");
+                    arch::x86_64::serial::write_str(error.as_str());
+                    arch::x86_64::serial::write_str("\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            };
+
+        let shared_virtual_address = memory::VirtualAddress::new(
             native_base + 0x1000_0000_0000,
         );
-        let registered_backing_frame = native_backing_frames[0].as_ref().unwrap();
-        let registered_mapping = match memory::PageMapping::new(
-            registered_virtual_address,
-            memory::PhysicalAddress::new(registered_backing_frame.start_address()),
+        let space_a_backing = native_backing_frames[0].as_ref().unwrap();
+        let space_b_backing = native_backing_frames[1].as_ref().unwrap();
+
+        if space_a_backing.start_address() == space_b_backing.start_address() {
+            arch::x86_64::serial::write_str("[FAIL] Independent address spaces received the same backing frame.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let space_a_mapping = match memory::PageMapping::new(
+            shared_virtual_address,
+            memory::PhysicalAddress::new(space_a_backing.start_address()),
             native_page_size,
             permissions_read_only,
         ) {
             Ok(mapping) => mapping,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Registered address-space mapping descriptor failed.\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_FAILED\r\n");
+                arch::x86_64::serial::write_str("[FAIL] Address-space A mapping descriptor was rejected.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
         };
-
-        if registered_address_space.map_4k(
-            registered_mapping,
-            registered_backing_frame,
-        ).is_err()
-            || registered_address_space.mapping_count() != 1
-            || registered_address_space.info().map(|info| info.mapping_count()) != Ok(1)
-        {
-            arch::x86_64::serial::write_str("[FAIL] Registered address-space mapping/accounting failed.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-
-        // Duplicate native mapping must fail without incrementing the registry.
-        if registered_address_space.map_4k(
-            registered_mapping,
-            registered_backing_frame,
-        ) != Err(
-            arch::x86_64::address_space::RegisteredAddressSpaceError::PageTable(
-                arch::x86_64::paging_build::PageTableBuildError::EntryAlreadyOccupied,
-            ),
-        ) || registered_address_space.mapping_count() != 1
-            || registered_address_space.info().map(|info| info.mapping_count()) != Ok(1)
-        {
-            arch::x86_64::serial::write_str("[FAIL] Failed mapping changed address-space accounting.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-
-        let translated_virtual_address = match registered_virtual_address.checked_add(0x5a5) {
-            Some(address) => address,
-            None => {
-                arch::x86_64::serial::write_str("[FAIL] Registered translation test address overflowed.\\r\\n");
-                debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_FAILED\\r\\n");
-                arch::x86_64::halt_forever();
-            }
-        };
-        let translated = match registered_address_space.translate(
-            translated_virtual_address,
+        let space_b_mapping = match memory::PageMapping::new(
+            shared_virtual_address,
+            memory::PhysicalAddress::new(space_b_backing.start_address()),
+            native_page_size,
+            permissions_read_only,
         ) {
+            Ok(mapping) => mapping,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Address-space B mapping descriptor was rejected.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        if space_a.map_4k(space_a_mapping, space_a_backing).is_err()
+            || space_b.map_4k(space_b_mapping, space_b_backing).is_err()
+            || space_a.mapping_count() != 1
+            || space_b.mapping_count() != 1
+            || space_a.info().map(|info| info.mapping_count()) != Ok(1)
+            || space_b.info().map(|info| info.mapping_count()) != Ok(1)
+        {
+            arch::x86_64::serial::write_str("[FAIL] Independent address-space mapping/accounting failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        // The same virtual address must resolve to different physical frames
+        // in the two detached roots.
+        let translated_a = match space_a.translate(shared_virtual_address) {
             Ok(Some(translation)) => translation,
             _ => {
-                arch::x86_64::serial::write_str("[FAIL] Registered address-space translation failed.\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_FAILED\r\n");
+                arch::x86_64::serial::write_str("[FAIL] Address-space A translation failed.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
         };
-        if translated.physical_address().value()
-                != registered_backing_frame.start_address() + 0x5a5
-            || translated.is_writable()
-            || translated.is_executable()
-            || translated.is_user_accessible()
-        {
-            arch::x86_64::serial::write_str("[FAIL] Registered address-space translation/permissions mismatch.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-
-        // A missing page is not an accounting event.
-        let missing_virtual_address = match registered_virtual_address.checked_add(0x1000) {
-            Some(address) => address,
-            None => {
-                arch::x86_64::serial::write_str("[FAIL] Registered missing-page test address overflowed.\\r\\n");
-                debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_FAILED\\r\\n");
+        let translated_b = match space_b.translate(shared_virtual_address) {
+            Ok(Some(translation)) => translation,
+            _ => {
+                arch::x86_64::serial::write_str("[FAIL] Address-space B translation failed.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
         };
-        if registered_address_space.unmap_4k(missing_virtual_address) != Ok(None)
-            || registered_address_space.mapping_count() != 1
+
+        if translated_a.physical_address().value() != space_a_backing.start_address()
+            || translated_b.physical_address().value() != space_b_backing.start_address()
+            || translated_a.physical_address() == translated_b.physical_address()
+            || translated_a.is_writable()
+            || translated_b.is_writable()
+            || translated_a.is_executable()
+            || translated_b.is_executable()
+            || translated_a.is_user_accessible()
+            || translated_b.is_user_accessible()
         {
-            arch::x86_64::serial::write_str("[FAIL] Missing-page unmap changed registered mapping count.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_FAILED\r\n");
+            arch::x86_64::serial::write_str("[FAIL] Same virtual address was not isolated between address spaces.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
 
-        if registered_address_space.retire().err()
+        // Duplicate mapping in A must not alter either registry record.
+        if space_a.map_4k(space_a_mapping, space_a_backing)
+            != Err(
+                arch::x86_64::address_space::RegisteredAddressSpaceError::PageTable(
+                    arch::x86_64::paging_build::PageTableBuildError::EntryAlreadyOccupied,
+                ),
+            )
+            || space_a.info().map(|info| info.mapping_count()) != Ok(1)
+            || space_b.info().map(|info| info.mapping_count()) != Ok(1)
+        {
+            arch::x86_64::serial::write_str("[FAIL] Failed mapping changed an address-space registry record.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        if space_a.retire().err()
             != Some(
                 arch::x86_64::address_space::RegisteredAddressSpaceError::Registry(
                     memory::AddressSpaceError::MappingsRemain,
                 ),
             )
-            || registered_address_space.mark_ready().is_err()
-            || registered_address_space.info().map(|info| info.state())
-                != Ok(memory::AddressSpaceState::Ready)
+            || space_a.mark_ready().is_err()
+            || space_b.mark_ready().is_err()
+            || space_a.info().map(|info| info.state()) != Ok(memory::AddressSpaceState::Ready)
+            || space_b.info().map(|info| info.state()) != Ok(memory::AddressSpaceState::Ready)
         {
-            arch::x86_64::serial::write_str("[FAIL] Registered address-space lifecycle transition failed.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_FAILED\r\n");
+            arch::x86_64::serial::write_str("[FAIL] Independent address-space ready transition failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
 
-        let removed = match registered_address_space.unmap_4k(registered_virtual_address) {
+        if space_a.unmap_4k(shared_virtual_address).is_err()
+            || space_a.mapping_count() != 0
+            || space_a.translate(shared_virtual_address) != Ok(None)
+        {
+            arch::x86_64::serial::write_str("[FAIL] Address-space A unmap failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        // Removing A's mapping must not change B's translation or count.
+        let still_mapped_b = match space_b.translate(shared_virtual_address) {
             Ok(Some(translation)) => translation,
             _ => {
-                arch::x86_64::serial::write_str("[FAIL] Registered address-space unmap failed.\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_FAILED\r\n");
+                arch::x86_64::serial::write_str("[FAIL] Address-space A unmap affected address-space B.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
         };
-        if removed.physical_address().value() != registered_backing_frame.start_address()
-            || registered_address_space.mapping_count() != 0
-            || registered_address_space.info().map(|info| info.mapping_count()) != Ok(0)
-            || registered_address_space.translate(registered_virtual_address) != Ok(None)
-            || registered_address_space.retire().is_err()
-            || registered_address_space.info().map(|info| info.state())
-                != Ok(memory::AddressSpaceState::Retired)
+        if still_mapped_b.physical_address().value() != space_b_backing.start_address()
+            || space_b.mapping_count() != 1
+            || space_b.info().map(|info| info.mapping_count()) != Ok(1)
+            || space_a.retire().is_err()
+            || space_a.info().map(|info| info.state()) != Ok(memory::AddressSpaceState::Retired)
+            || space_a.map_4k(space_a_mapping, space_a_backing)
+                != Err(
+                    arch::x86_64::address_space::RegisteredAddressSpaceError::AddressSpaceRetired,
+                )
         {
-            arch::x86_64::serial::write_str("[FAIL] Registered address-space retirement failed.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_FAILED\r\n");
+            arch::x86_64::serial::write_str("[FAIL] Address-space isolation or retirement guard failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
 
-        if registered_address_space.map_4k(
-            registered_mapping,
-            registered_backing_frame,
-        ) != Err(
-            arch::x86_64::address_space::RegisteredAddressSpaceError::AddressSpaceRetired,
-        ) {
-            arch::x86_64::serial::write_str("[FAIL] Retired address space accepted a new mapping.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_FAILED\r\n");
+        if space_b.unmap_4k(shared_virtual_address).is_err()
+            || space_b.mapping_count() != 0
+            || space_b.retire().is_err()
+            || space_b.info().map(|info| info.state()) != Ok(memory::AddressSpaceState::Retired)
+        {
+            arch::x86_64::serial::write_str("[FAIL] Address-space B cleanup failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
     }
 
-    if registered_registry.info(registered_id)
+    if registered_registry.info(space_a_id)
         .map(|info| (info.state(), info.mapping_count()))
         != Ok((memory::AddressSpaceState::Retired, 0))
-        || registered_registry.destroy(registered_id).is_err()
+        || registered_registry.info(space_b_id)
+            .map(|info| (info.state(), info.mapping_count()))
+            != Ok((memory::AddressSpaceState::Retired, 0))
+        || registered_registry.destroy(space_a_id).is_err()
+        || registered_registry.destroy(space_b_id).is_err()
     {
-        arch::x86_64::serial::write_str("[FAIL] Retired address-space record destruction failed.\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_FAILED\r\n");
+        arch::x86_64::serial::write_str("[FAIL] Independent address-space record destruction failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
 
-    // The registered page-table adapter has been dropped, so its table-frame
-    // workspace borrow has ended. Return all owned table tokens explicitly.
-    for slot in registered_table_frames.iter_mut() {
+    // Both adapters are gone. Return their table-frame ownership tokens.
+    for slot in space_a_table_frames.iter_mut() {
         let frame = match slot.take() {
             Some(frame) => frame,
             None => {
-                arch::x86_64::serial::write_str("[FAIL] Registered page-table frame token was missing.\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_FAILED\r\n");
+                arch::x86_64::serial::write_str("[FAIL] Address-space A table-frame token was missing.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
         };
         if let Err(failure) = frame_allocator.free_frame(frame) {
-            arch::x86_64::serial::write_str("[FAIL] Returning registered page-table frame: ");
+            arch::x86_64::serial::write_str("[FAIL] Returning address-space A table frame: ");
             arch::x86_64::serial::write_str(failure.reason().as_str());
             arch::x86_64::serial::write_str("\r\n");
             let _returned_frame = failure.into_frame();
-            debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_FAILED\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    }
+    for slot in space_b_table_frames.iter_mut() {
+        let frame = match slot.take() {
+            Some(frame) => frame,
+            None => {
+                arch::x86_64::serial::write_str("[FAIL] Address-space B table-frame token was missing.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if let Err(failure) = frame_allocator.free_frame(frame) {
+            arch::x86_64::serial::write_str("[FAIL] Returning address-space B table frame: ");
+            arch::x86_64::serial::write_str(failure.reason().as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            let _returned_frame = failure.into_frame();
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
     }
 
     arch::x86_64::serial::write_str("[ OK ] Registered native address-space lifecycle test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_PASSED\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Concurrent isolated address-space test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_PASSED\r\n");
 
     arch::x86_64::serial::write_str("[PAGING] detached_root=");
     arch::x86_64::serial::write_hex_u64(native_page_table.root_physical_address());
