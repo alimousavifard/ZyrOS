@@ -4,6 +4,10 @@ target = "x86_64-unknown-none"
 [target.x86_64-unknown-none]
 rustflags = [
     "-C", "link-arg=-Tlinker.ld",
+    "-C", "link-arg=-z",
+    "-C", "link-arg=max-page-size=0x1000",
+    "-C", "link-arg=-z",
+    "-C", "link-arg=common-page-size=0x1000",
     "-C", "code-model=kernel",
     "-C", "no-redzone=yes",
     "-C", "relocation-model=static",

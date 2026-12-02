@@ -1,31 +1,46 @@
-# ZyrOS boot diagnostics patch
+# ZyrOS ELF PT_LOAD page-permission fix
 
-This patch adds observability to the first QEMU boot test. It does not change
-the linker script, kernel memory layout, or Limine request structures.
+This patch replaces only:
 
-## Files included
+- `linker.ld`
+- `.cargo/config.toml`
 
-- `boot/limine.conf`: enables Limine serial and verbose diagnostics.
-- `src/main.rs`: emits an early marker to QEMU debugcon port `0xE9`, before COM1 setup.
-- `scripts/test-qemu.sh`: captures serial, debugcon, QEMU stdout/stderr, and guest diagnostics.
-- `.github/workflows/ci.yml`: prints ELF metadata and uploads diagnostic logs even when boot testing fails.
+It defines three explicit `PT_LOAD` segments:
 
-## Apply in the repository root
+- `.text`: read + execute (RX)
+- `.limine_requests` and `.rodata`: read-only (R)
+- `.data` and `.bss`: read + write (RW)
 
-Extract this ZIP into the root of the current ZyrOS checkout, preserving the paths.
+Every permission boundary starts on a 4 KiB boundary. The linker is also
+instructed to use 4 KiB maximum/common page sizes. This is intended to prevent
+Limine's ELF loader panic about differently-permissioned program headers
+sharing a memory page.
+
+## Apply
+
+Extract this ZIP at the root of the ZyrOS repository, replacing the two files.
 Then run:
 
 ```bash
-chmod +x scripts/test-qemu.sh
-git add boot/limine.conf src/main.rs scripts/test-qemu.sh .github/workflows/ci.yml
-git update-index --chmod=+x scripts/test-qemu.sh
-git commit -m "Add early boot diagnostics for QEMU"
+cargo clean
+./scripts/build.sh
+file target/x86_64-unknown-none/release/zyros-kernel
+readelf -lW target/x86_64-unknown-none/release/zyros-kernel
+```
+
+Check that the ELF has three `LOAD` entries with flags `R E`, `R`, and `RW`,
+and that each segment has `Align 0x1000`. No two segments with different
+permissions should cover the same 4 KiB virtual page.
+
+If local build passes, commit and push:
+
+```bash
+git add linker.ld .cargo/config.toml
+git commit -m "Fix ELF load segment page permissions"
 git push origin main
 ```
 
-After the workflow finishes, even a failed boot test should produce a
-`zyros-boot-diagnostics` artifact. Download it from the Actions run and inspect
-the four log files.
-
-This patch is diagnostic-first: it deliberately does not guess at a linker or
-entry-point fix before the logs establish where execution stops.
+Then review the GitHub Actions ELF program-header output and QEMU boot test.
+This patch has been validated with GNU ld 2.44 using a representative ELF
+fixture. The actual Rust kernel build and Limine/QEMU boot must still be
+verified by the repository CI.
