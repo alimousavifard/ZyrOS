@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.8 (early development)
+**Version:** 0.0.9 (early development)
 
 **Current test target:** x86-64 in QEMU
 
@@ -39,8 +39,10 @@ depend on Limine's ABI or numeric memory-map type values. The active architectur
 backend supplies the physical frame granularity.
 
 The virtual-memory module defines architecture-neutral address types, page sizes,
-logical permissions, and one-page mapping descriptions. These descriptions are
-validated metadata only; they do not install hardware mappings.
+logical permissions, and one-page mapping descriptions. The x86-64 backend now
+inspects the active CR3 hierarchy read-only, translates addresses, handles 4 KiB,
+2 MiB and 1 GiB pages, and reports effective permissions. It does not modify
+active page tables.
 
 The allocator:
 - Uses only regions normalized as `MemoryRegionKind::Usable`.
@@ -74,9 +76,11 @@ target/x86_64-unknown-none/release/zyros-kernel
 The normal QEMU smoke test checks memory-map normalization, HHDM response
 validation, physical-frame allocation, release/reuse, bounded workspace
 exhaustion, bounded read/write access through the boot-provided direct map, and
-portable virtual-memory mapping validation. CI also builds a separate
-`qemu-exception-test` kernel, triggers `INT3`, and verifies that vector 3 is
-reported. Diagnostic logs are written under `build/`.
+portable virtual-memory mapping validation, and read-only inspection of the
+active x86-64 page tables (CR3, HHDM frame translation, kernel-entry translation,
+and effective permissions). CI also builds a separate `qemu-exception-test`
+kernel, triggers `INT3`, and verifies that vector 3 is reported. Diagnostic
+logs are written under `build/`.
 
 ## Project rules
 
@@ -87,7 +91,8 @@ reported. Diagnostic logs are written under `build/`.
 - Do not add a universal abstraction layer before a second implementation
   or a concrete requirement exists.
 - Do not reclaim bootloader or ACPI memory in this milestone.
-- Do not create page tables or assume arbitrary physical addresses are mapped.
+- Do not modify active page tables in this milestone; inspection is read-only.
+- Do not assume arbitrary physical addresses are mapped.
 - Keep virtual-memory descriptions architecture-neutral; only architecture backends may translate them into hardware page-table entries.
 - Access only allocated usable frames through a validated platform mapping view.
 - Release a frame only after all uses and mappings to it have ended.

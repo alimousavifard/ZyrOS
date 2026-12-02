@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.8)
+# ZyrOS — Architecture Notes (0.0.9)
 
 ## Current milestone
 
@@ -45,8 +45,12 @@ consume only the ZyrOS memory-region interface.
   `PhysicalAddress`, `PageSize`, `PagePermissions`, and `PageMapping`.
 - Validation of page-size shape, address alignment, address-range overflow,
   non-empty permissions, and the common writable-plus-executable prohibition.
-- A QEMU smoke test for mapping-description validation and offset translation.
-  This is metadata validation only; it does not install a page-table entry.
+- A read-only x86-64 active page-table inspector that reads CR3, detects four- or
+  five-level paging, walks 4 KiB/2 MiB/1 GiB mappings, and reports effective
+  writable/executable/user permissions.
+- QEMU checks that the active HHDM maps an allocated frame to its expected
+  physical address, the kernel entry is executable and supervisor-only, and a
+  non-canonical address is rejected. No active page-table entry is modified.
 
 ## Memory boundary
 
@@ -82,9 +86,14 @@ physical address width, supported page sizes, cache attributes, or hardware page
 table bits. Those checks belong to the architecture backend. Constructing a
 `PageMapping` does not install a mapping or transfer ownership of physical memory.
 
-This milestone deliberately does not add an empty page-table backend trait. The
-first concrete backend will define the smallest useful interface when it is
-implemented in the next milestone. This avoids freezing an untested abstraction.
+The x86-64 inspector is deliberately read-only. It consumes the active CR3
+hierarchy and the current Limine HHDM; it does not own the bootloader's page
+tables, allocate page-table pages, change CR3, or invalidate TLB entries.
+It is used on the bootstrap processor before any ZyrOS page-table writer or
+secondary CPU exists, so the inspected hierarchy is not concurrently modified.
+
+No universal page-table backend trait is introduced. A second architecture
+implementation will justify a shared interface only when a concrete need exists.
 
 This milestone does not introduce a generic plugin system, a universal HAL,
 or a new boot framework.
@@ -118,8 +127,8 @@ memory-management milestone may provide a larger workspace.
 
 ## What does not exist yet
 
-- A ZyrOS-owned virtual-memory mapping engine or page-table backend; the
-  current direct map is inherited from the bootloader.
+- A ZyrOS-owned virtual-memory mapping engine or page-table writer; the
+  current inspector only reads the bootloader's active page tables.
 - A heap allocator.
 - A scheduler, processes, threads, or system calls.
 - External IRQ routing, APIC/PIC setup, interrupt-controller drivers, or a

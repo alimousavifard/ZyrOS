@@ -81,12 +81,24 @@
 - [x] Validate page alignment and virtual/physical address-range overflow.
 - [x] Add a one-page mapping descriptor with metadata-only offset translation.
 - [x] Add QEMU checks for valid mappings and invalid descriptors.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
+## 0.0.9 — Inspect active x86-64 page tables
+
+- [x] Read the active CR3 root without modifying it.
+- [x] Detect four-level or five-level paging from the active CR4.LA57 state.
+- [x] Detect the CPU physical-address width.
+- [x] Walk present entries and support 4 KiB, 2 MiB, and 1 GiB translations.
+- [x] Calculate effective writable, executable, and user-accessible permissions.
+- [x] Verify an allocated usable frame through the active HHDM.
+- [x] Verify the kernel entry is executable and supervisor-only.
+- [x] Reject non-canonical virtual addresses.
 - [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 ## Later milestones (not implementation commitments yet)
 
 - A larger reusable-frame metadata workspace, once the kernel has a suitable memory backing facility.
-- A ZyrOS-owned page-table backend that implements the portable mapping contract; the current HHDM is only inherited boot state.
+- A ZyrOS-owned page-table writer that implements the portable mapping contract; the current inspector only reads inherited bootloader tables.
 - A small heap allocator, only when required by a kernel service.
 - A minimal execution/task model.
 - Communication between isolated services.

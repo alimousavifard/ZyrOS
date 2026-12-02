@@ -64,7 +64,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.8 (portable virtual-memory contracts)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.9 (active page-table inspection)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -382,6 +382,116 @@ pub extern "C" fn _start() -> ! {
     }
     arch::x86_64::serial::write_str("[ OK ] Portable virtual-memory contract test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_VIRTUAL_MEMORY_CONTRACT_PASSED\r\n");
+
+    let page_table_inspector = match unsafe {
+        arch::x86_64::paging_inspect::PageTableInspector::current(&direct_map)
+    } {
+        Ok(inspector) => inspector,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Active page-table inspector: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    arch::x86_64::serial::write_str("[PAGING] levels=");
+    arch::x86_64::serial::write_dec_u64(page_table_inspector.levels() as u64);
+    arch::x86_64::serial::write_str(" root=");
+    arch::x86_64::serial::write_hex_u64(page_table_inspector.root_physical_address());
+    arch::x86_64::serial::write_str(" physical_bits=");
+    arch::x86_64::serial::write_dec_u64(page_table_inspector.physical_address_bits() as u64);
+    arch::x86_64::serial::write_str("\r\n");
+
+    let frame_physical_address = reused_frames[0].as_ref().unwrap().start_address();
+    let hhdm_virtual_address = match hhdm.offset().checked_add(frame_physical_address) {
+        Some(address) => address,
+        None => {
+            arch::x86_64::serial::write_str("[FAIL] HHDM virtual address overflow.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    let hhdm_translation = match page_table_inspector.translate(
+        memory::VirtualAddress::new(hhdm_virtual_address)
+    ) {
+        Ok(Some(translation)) => translation,
+        Ok(None) => {
+            arch::x86_64::serial::write_str("[FAIL] Allocated frame is absent from the active HHDM.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] HHDM page-table walk: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    if hhdm_translation.physical_address().value() != frame_physical_address
+        || !hhdm_translation.permissions().is_writable()
+        || hhdm_translation.permissions().is_user_accessible()
+    {
+        arch::x86_64::serial::write_str("[FAIL] HHDM translation or effective permissions are incorrect.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let kernel_virtual_address = memory::VirtualAddress::new(_start as usize as u64);
+    let kernel_translation = match page_table_inspector.translate(kernel_virtual_address) {
+        Ok(Some(translation)) => translation,
+        Ok(None) => {
+            arch::x86_64::serial::write_str("[FAIL] Kernel entry is absent from active page tables.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Kernel page-table walk: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    if !kernel_translation.permissions().is_executable()
+        || kernel_translation.permissions().is_user_accessible()
+    {
+        arch::x86_64::serial::write_str("[FAIL] Kernel entry mapping has unexpected effective permissions.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let noncanonical_address = 1u64 << page_table_inspector.linear_address_bits();
+    if page_table_inspector.translate(memory::VirtualAddress::new(noncanonical_address))
+        .err()
+        != Some(arch::x86_64::paging_inspect::PageTableInspectError::NonCanonicalVirtualAddress)
+    {
+        arch::x86_64::serial::write_str("[FAIL] Non-canonical virtual address was not rejected.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    arch::x86_64::serial::write_str("[PAGING] HHDM page_size=");
+    arch::x86_64::serial::write_hex_u64(hhdm_translation.page_size_bytes());
+    arch::x86_64::serial::write_str(" frame_va=");
+    arch::x86_64::serial::write_hex_u64(hhdm_virtual_address);
+    arch::x86_64::serial::write_str(" -> frame_pa=");
+    arch::x86_64::serial::write_hex_u64(hhdm_translation.physical_address().value());
+    arch::x86_64::serial::write_str("\r\n");
+
+    arch::x86_64::serial::write_str("[PAGING] kernel_va=");
+    arch::x86_64::serial::write_hex_u64(_start as usize as u64);
+    arch::x86_64::serial::write_str(" -> kernel_pa=");
+    arch::x86_64::serial::write_hex_u64(kernel_translation.physical_address().value());
+    arch::x86_64::serial::write_str("\r\n");
+
+    arch::x86_64::serial::write_str("[ OK ] Active x86-64 page-table inspection test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_PASSED\r\n");
 
     #[cfg(feature = "qemu-exception-test")]
     {

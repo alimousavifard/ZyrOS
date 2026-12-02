@@ -121,6 +121,46 @@ impl DirectMapView {
         })
     }
 
+    /// Obtain the HHDM pointer to one physical page-table page.
+    ///
+    /// # Safety
+    /// The caller must prove that the complete physical page belongs to a
+    /// memory-map region mapped by the active HHDM. In the current boot path,
+    /// this is used for Limine page-table pages in BOOTLOADER_RECLAIMABLE
+    /// memory and for allocator-issued USABLE frames. Limine base revision 5
+    /// guarantees both classes are included in the HHDM.
+    pub(crate) unsafe fn mapped_page_entries(
+        &self,
+        physical_address: u64,
+    ) -> Result<NonNull<u64>, DirectMapError> {
+        let size = self.frame_size.bytes();
+
+        if physical_address == 0 || physical_address % size != 0 {
+            return Err(DirectMapError::InvalidFrameAddress);
+        }
+
+        let virtual_start = self
+            .offset
+            .checked_add(physical_address)
+            .ok_or(DirectMapError::AddressOverflow)?;
+        let virtual_end = virtual_start
+            .checked_add(size - 1)
+            .ok_or(DirectMapError::AddressOverflow)?;
+
+        if !is_canonical(virtual_start, self.linear_address_bits)
+            || !is_canonical(virtual_end, self.linear_address_bits)
+        {
+            return Err(DirectMapError::NonCanonicalAddress);
+        }
+
+        let pointer_value = usize::try_from(virtual_start)
+            .map_err(|_| DirectMapError::AddressNotRepresentable)?;
+        let pointer = NonNull::new(pointer_value as *mut u64)
+            .ok_or(DirectMapError::AddressNotRepresentable)?;
+
+        Ok(pointer)
+    }
+
     pub const fn offset(&self) -> u64 {
         self.offset
     }
