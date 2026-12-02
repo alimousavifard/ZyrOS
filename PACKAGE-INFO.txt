@@ -1,23 +1,21 @@
-ZyrOS 0.0.18 — Full Source Package
+ZyrOS 0.0.20 — Full Source Package
 
-Milestone: Shared kernel mapping semantics across two detached x86-64 address
-spaces.
+Milestone: Bounded shared-kernel mapping region management.
 
-Adds a bounded supervisor-only high-half 4 KiB mapping descriptor. The same
-virtual address maps to the same physical backing frame and permissions in two
-independent page-table roots. A second-root failure triggers rollback of the
-first mapping. Pair removal verifies both mappings and attempts restoration if
-the second removal fails.
+Includes complete project source, Rust toolchain configuration, Limine boot
+configuration, linker script, build/ISO/QEMU scripts, GitHub Actions workflow,
+and architecture/roadmap/release documentation.
 
-Each root retains independent page-table structures. The backing frame remains
-owned by the caller until all mappings are removed. No CR3 switch, TLB
-invalidation, or active address-space isolation is implemented.
+New subsystem: a bounded x86-64 kernel mapping region registry with non-overlap
+validation, physical alias permission policy, transactional two-root batch
+mapping/unmapping, and fail-closed inconsistent-state retention.
 
-Package contents: complete project source, Rust toolchain configuration,
-Limine boot configuration, linker script, build/ISO/QEMU scripts, GitHub
-Actions workflow, and architecture/roadmap/release documentation.
+The detached roots remain inactive. No CR3 write, TLB invalidation, scheduler,
+process model, or active kernel/user isolation is implemented.
 
-Version: 0.0.18
-Base source: ZyrOS 0.0.17 full-source package.
-Build status: static checks only. Rust compilation and QEMU execution must be
-confirmed by GitHub Actions.
+Version: 0.0.20
+Build status: source assembled and statically inspected. Rust compilation and
+QEMU execution must be confirmed by GitHub Actions.
+
+Milestone: borrowed supervisor physical pages for detached x86-64 page tables.
+This does not transfer physical-frame ownership or activate the candidate root.

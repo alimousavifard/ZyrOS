@@ -91,7 +91,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.18 (shared kernel mappings)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.20 (borrowed physical pages)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -533,6 +533,7 @@ pub extern "C" fn _start() -> ! {
     // remain untouched. A fixed caller-owned pool bounds the number of tables.
     const TABLE_FRAME_CAPACITY: usize = 12;
     const TEST_MAPPING_COUNT: usize = 5;
+    const NATIVE_BACKING_FRAME_COUNT: usize = 6;
 
     let page_table_levels = page_table_inspector.levels();
     let mut native_table_frames: [Option<memory::PhysicalFrame<'_>>; TABLE_FRAME_CAPACITY] =
@@ -547,8 +548,8 @@ pub extern "C" fn _start() -> ! {
         ));
     }
 
-    let mut native_backing_frames: [Option<memory::PhysicalFrame<'_>>; TEST_MAPPING_COUNT] =
-        [None, None, None, None, None];
+    let mut native_backing_frames: [Option<memory::PhysicalFrame<'_>>; NATIVE_BACKING_FRAME_COUNT] =
+        [None, None, None, None, None, None];
     for slot in native_backing_frames.iter_mut() {
         *slot = Some(allocate_frame_or_halt(
             &mut frame_allocator,
@@ -833,6 +834,166 @@ pub extern "C" fn _start() -> ! {
 
     arch::x86_64::serial::write_str("[ OK ] Detached page-table unmap and empty-table reclamation test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_UNMAP_RECLAIM_TEST_PASSED\r\n");
+
+    // Borrow an existing active kernel-code page without transferring its
+    // ownership, then reproduce it as an RX leaf in the detached candidate.
+    let borrowed_kernel_page =
+        match arch::x86_64::borrowed_frame::BorrowedPhysicalFrame::from_active_mapping(
+            &page_table_inspector,
+            kernel_virtual_address,
+        ) {
+            Ok(frame) => frame,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Borrowing active kernel page: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+    let borrowed_kernel_virtual_page = memory::VirtualAddress::new(
+        kernel_virtual_address.value() & !(4096 - 1),
+    );
+    if borrowed_kernel_page.source_virtual_page() != borrowed_kernel_virtual_page
+        || borrowed_kernel_page.source_permissions().is_user_accessible()
+        || !borrowed_kernel_page.source_permissions().is_executable()
+    {
+        arch::x86_64::serial::write_str("[FAIL] Borrowed kernel page proof has invalid source metadata.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let borrowed_kernel_mapping = match memory::PageMapping::new(
+        borrowed_kernel_virtual_page,
+        borrowed_kernel_page.physical_start(),
+        native_page_size,
+        permissions_read_execute,
+    ) {
+        Ok(mapping) => mapping,
+        Err(_) => {
+            arch::x86_64::serial::write_str("[FAIL] Borrowed kernel mapping descriptor was rejected.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    if unsafe {
+        native_page_table.map_borrowed_4k(
+            borrowed_kernel_mapping,
+            &borrowed_kernel_page,
+        )
+    }.is_err()
+    {
+        arch::x86_64::serial::write_str("[FAIL] Detached page table rejected a valid borrowed kernel page.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let borrowed_translation = match native_page_table.translate(borrowed_kernel_virtual_page) {
+        Ok(Some(translation)) => translation,
+        _ => {
+            arch::x86_64::serial::write_str("[FAIL] Borrowed kernel page translation was not found.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    if borrowed_translation.physical_address() != borrowed_kernel_page.physical_start()
+        || borrowed_translation.page_size_bytes() != 4096
+        || borrowed_translation.is_writable()
+        || !borrowed_translation.is_executable()
+        || borrowed_translation.is_user_accessible()
+        || native_page_table.mapping_count() != 1
+    {
+        arch::x86_64::serial::write_str("[FAIL] Borrowed kernel mapping translation or permissions mismatch.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    if unsafe {
+        native_page_table.map_borrowed_4k(
+            borrowed_kernel_mapping,
+            &borrowed_kernel_page,
+        )
+    } != Err(
+        arch::x86_64::paging_build::PageTableBuildError::EntryAlreadyOccupied,
+    ) || native_page_table.mapping_count() != 1
+    {
+        arch::x86_64::serial::write_str("[FAIL] Duplicate borrowed mapping changed the detached hierarchy.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    // Kernel text is normally not writable. If the active source mapping is
+    // read-only, prove that the borrowed-page API refuses to grant write access.
+    if !borrowed_kernel_page.source_permissions().is_writable() {
+        let writable_permissions = match memory::PagePermissions::new(true, true, false) {
+            Ok(permissions) => permissions,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Writable permission descriptor could not be created.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let escalation_mapping = match memory::PageMapping::new(
+            borrowed_kernel_virtual_page,
+            borrowed_kernel_page.physical_start(),
+            native_page_size,
+            writable_permissions,
+        ) {
+            Ok(mapping) => mapping,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Permission-escalation test descriptor was rejected.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if unsafe {
+            native_page_table.map_borrowed_4k(
+                escalation_mapping,
+                &borrowed_kernel_page,
+            )
+        } != Err(
+            arch::x86_64::paging_build::PageTableBuildError::BorrowedPermissionEscalation,
+        ) || native_page_table.mapping_count() != 1
+        {
+            arch::x86_64::serial::write_str("[FAIL] Borrowed mapping allowed permission escalation.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    }
+
+    let noncanonical_source = memory::VirtualAddress::new(
+        1u64 << page_table_inspector.linear_address_bits(),
+    );
+    if arch::x86_64::borrowed_frame::BorrowedPhysicalFrame::from_active_mapping(
+        &page_table_inspector,
+        noncanonical_source,
+    ).err() != Some(
+        arch::x86_64::borrowed_frame::BorrowedPhysicalFrameError::ActivePageTable(
+            arch::x86_64::paging_inspect::PageTableInspectError::NonCanonicalVirtualAddress,
+        ),
+    ) {
+        arch::x86_64::serial::write_str("[FAIL] Borrowed-frame proof accepted a non-canonical source address.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    match native_page_table.unmap_4k(borrowed_kernel_virtual_page) {
+        Ok(Some(removed))
+            if removed.physical_address() == borrowed_kernel_page.physical_start()
+                && native_page_table.mapping_count() == 0 => {}
+        _ => {
+            arch::x86_64::serial::write_str("[FAIL] Borrowed kernel mapping could not be removed cleanly.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    }
+
+    arch::x86_64::serial::write_str("[ OK ] Borrowed active physical-page mapping test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_PASSED\r\n");
+
 
     // Create two independently backed address spaces and keep both attached
     // simultaneously. Each receives the same virtual address but a different
@@ -1292,6 +1453,398 @@ pub extern "C" fn _start() -> ! {
 
         arch::x86_64::serial::write_str("[ OK ] Shared supervisor kernel mapping and rollback tests passed\r\n");
         debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_PASSED\r\n");
+        // Reserve and transactionally map a two-page kernel region into both
+        // detached roots. The two backing frames are adjacent allocator-issued
+        // frames, and the region manager enforces one permission policy.
+        let region_virtual_start = memory::VirtualAddress::new(
+            shared_kernel_virtual.value() + 0x2000,
+        );
+        let region_backing_first = native_backing_frames[4].as_ref().unwrap();
+        let region_backing_second = native_backing_frames[5].as_ref().unwrap();
+        let region_frames = [region_backing_first, region_backing_second];
+        let region = match arch::x86_64::kernel_region::KernelMappingRegion::new(
+            region_virtual_start,
+            memory::PhysicalAddress::new(region_backing_first.start_address()),
+            2,
+            permissions_read_execute,
+            page_table_levels,
+        ) {
+            Ok(region) => region,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Kernel mapping region descriptor: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        if region.mapping_at(2)
+            != Err(arch::x86_64::kernel_region::KernelMappingRegionError::PageIndexOutOfRange)
+            || arch::x86_64::kernel_region::KernelMappingRegion::new(
+                shared_virtual_address,
+                memory::PhysicalAddress::new(region_backing_first.start_address()),
+                1,
+                permissions_read_execute,
+                page_table_levels,
+            ) != Err(arch::x86_64::kernel_region::KernelMappingRegionError::NotKernelHalf)
+        {
+            arch::x86_64::serial::write_str("[FAIL] Kernel region bounds or supervisor-half validation failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let mut region_slots = [
+            arch::x86_64::kernel_region::KernelMappingRegionSlot::EMPTY,
+            arch::x86_64::kernel_region::KernelMappingRegionSlot::EMPTY,
+        ];
+        let mut region_registry =
+            arch::x86_64::kernel_region::KernelMappingRegionRegistry::new(&mut region_slots);
+        let region_id = match region_registry.reserve(region) {
+            Ok(id) => id,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Kernel mapping region reservation: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        let overlapping_region = match arch::x86_64::kernel_region::KernelMappingRegion::new(
+            memory::VirtualAddress::new(region_virtual_start.value() + 0x1000),
+            memory::PhysicalAddress::new(region_backing_first.start_address()),
+            2,
+            permissions_read_execute,
+            page_table_levels,
+        ) {
+            Ok(region) => region,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Overlap test region descriptor was rejected.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if region_registry.reserve(overlapping_region)
+            != Err(arch::x86_64::kernel_region::KernelMappingRegionError::VirtualOverlap)
+        {
+            arch::x86_64::serial::write_str("[FAIL] Overlapping kernel virtual region was accepted.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let conflicting_alias = match arch::x86_64::kernel_region::KernelMappingRegion::new(
+            memory::VirtualAddress::new(region_virtual_start.value() + 0x5000),
+            memory::PhysicalAddress::new(region_backing_first.start_address()),
+            1,
+            permissions_read_only,
+            page_table_levels,
+        ) {
+            Ok(region) => region,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Physical-alias test region descriptor was rejected.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if region_registry.reserve(conflicting_alias)
+            != Err(arch::x86_64::kernel_region::KernelMappingRegionError::PhysicalAliasPermissionConflict)
+        {
+            arch::x86_64::serial::write_str("[FAIL] Conflicting physical kernel alias was accepted.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let adjacent_region = match arch::x86_64::kernel_region::KernelMappingRegion::new(
+            memory::VirtualAddress::new(region.virtual_end_exclusive().value()),
+            memory::PhysicalAddress::new(region_backing_first.start_address()),
+            1,
+            permissions_read_execute,
+            page_table_levels,
+        ) {
+            Ok(region) => region,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Adjacent kernel region descriptor was rejected.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let adjacent_id = match region_registry.reserve(adjacent_region) {
+            Ok(id) => id,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Adjacent kernel region reservation: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let extra_region = match arch::x86_64::kernel_region::KernelMappingRegion::new(
+            memory::VirtualAddress::new(adjacent_region.virtual_end_exclusive().value() + 0x1000),
+            memory::PhysicalAddress::new(region_backing_first.start_address()),
+            1,
+            permissions_read_execute,
+            page_table_levels,
+        ) {
+            Ok(region) => region,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Registry capacity test descriptor was rejected.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if region_registry.region_count() != 2
+            || region_registry.reserve(extra_region)
+                != Err(arch::x86_64::kernel_region::KernelMappingRegionError::WorkspaceFull)
+        {
+            arch::x86_64::serial::write_str("[FAIL] Bounded kernel region registry capacity test failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let noncontiguous_frames = [region_backing_first, region_backing_first];
+        if region_registry.map_into_two(
+            region_id,
+            &mut space_a,
+            &mut space_b,
+            &noncontiguous_frames,
+        ) != Err(arch::x86_64::kernel_region::KernelMappingRegionError::BackingFramesNotContiguous)
+            || space_a.mapping_count() != 1
+            || space_b.mapping_count() != 1
+        {
+            arch::x86_64::serial::write_str("[FAIL] Non-contiguous kernel region backing frames were accepted.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        // Force the second page to collide in address-space B. The batch must
+        // remove the first page from both roots before returning the error.
+        let region_second_virtual = memory::VirtualAddress::new(
+            region_virtual_start.value() + 0x1000,
+        );
+        let region_conflict_backing = native_backing_frames[3].as_ref().unwrap();
+        let region_conflict_mapping = match memory::PageMapping::new(
+            region_second_virtual,
+            memory::PhysicalAddress::new(region_conflict_backing.start_address()),
+            native_page_size,
+            permissions_read_only,
+        ) {
+            Ok(mapping) => mapping,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Kernel region rollback fixture descriptor was rejected.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if space_b.map_4k(region_conflict_mapping, region_conflict_backing).is_err()
+            || region_registry.map_into_two(
+                region_id,
+                &mut space_a,
+                &mut space_b,
+                &region_frames,
+            ) != Err(arch::x86_64::kernel_region::KernelMappingRegionError::MappingFailed(
+                arch::x86_64::kernel_mapping::SharedKernelMappingError::SecondAddressSpaceMapFailed(
+                    arch::x86_64::address_space::RegisteredAddressSpaceError::PageTable(
+                        arch::x86_64::paging_build::PageTableBuildError::EntryAlreadyOccupied,
+                    ),
+                ),
+            ))
+            || space_a.translate(region_virtual_start) != Ok(None)
+            || space_b.translate(region_virtual_start) != Ok(None)
+            || space_a.mapping_count() != 1
+            || space_b.mapping_count() != 2
+            || region_registry.info(region_id).map(|info| info.state())
+                != Ok(arch::x86_64::kernel_region::KernelMappingRegionState::Reserved)
+        {
+            arch::x86_64::serial::write_str("[FAIL] Failed kernel region batch was not rolled back.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        if space_b.unmap_4k(region_second_virtual).is_err()
+            || space_b.mapping_count() != 1
+        {
+            arch::x86_64::serial::write_str("[FAIL] Kernel region rollback fixture cleanup failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        if region_registry.map_into_two(
+            region_id,
+            &mut space_a,
+            &mut space_b,
+            &region_frames,
+        ).is_err()
+            || region_registry.info(region_id).map(|info| info.state())
+                != Ok(arch::x86_64::kernel_region::KernelMappingRegionState::Mapped)
+            || region_registry.release(region_id)
+                != Err(arch::x86_64::kernel_region::KernelMappingRegionError::RegionStillMapped)
+            || space_a.mapping_count() != 3
+            || space_b.mapping_count() != 3
+        {
+            arch::x86_64::serial::write_str("[FAIL] Kernel region batch mapping or lifecycle accounting failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        for page_index in 0..2usize {
+            let mapping = match region.mapping_at(page_index) {
+                Ok(mapping) => mapping,
+                Err(_) => {
+                    arch::x86_64::serial::write_str("[FAIL] Kernel region page descriptor generation failed.\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            };
+            let expected_physical = region_frames[page_index].start_address();
+            let translated_a = match space_a.translate(mapping.virtual_start()) {
+                Ok(Some(translation)) => translation,
+                _ => {
+                    arch::x86_64::serial::write_str("[FAIL] Kernel region page missing from address-space A.\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            };
+            let translated_b = match space_b.translate(mapping.virtual_start()) {
+                Ok(Some(translation)) => translation,
+                _ => {
+                    arch::x86_64::serial::write_str("[FAIL] Kernel region page missing from address-space B.\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            };
+            if translated_a.physical_address().value() != expected_physical
+                || translated_b.physical_address().value() != expected_physical
+                || !translated_a.is_executable()
+                || !translated_b.is_executable()
+                || translated_a.is_writable()
+                || translated_b.is_writable()
+                || translated_a.is_user_accessible()
+                || translated_b.is_user_accessible()
+            {
+                arch::x86_64::serial::write_str("[FAIL] Kernel region page translation or permissions differ.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        }
+
+        // Make the second page incomplete in B. The region unmap must detect
+        // the mismatch during its full preflight and leave all other leaves
+        // untouched; restore the test leaf before the successful batch unmap.
+        let region_second_mapping = match region.mapping_at(1) {
+            Ok(mapping) => mapping,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Kernel region preflight descriptor failed.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if !matches!(
+            space_b.unmap_4k(region_second_mapping.virtual_start()),
+            Ok(Some(_))
+        ) {
+            arch::x86_64::serial::write_str("[FAIL] Could not prepare kernel region unmap preflight fixture.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        let preflight_result = region_registry.unmap_from_two(
+            region_id,
+            &mut space_a,
+            &mut space_b,
+            &region_frames,
+        );
+        let first_page_present_a = matches!(space_a.translate(region_virtual_start), Ok(Some(_)));
+        let first_page_present_b = matches!(space_b.translate(region_virtual_start), Ok(Some(_)));
+        let second_page_present_a = matches!(
+            space_a.translate(region_second_mapping.virtual_start()),
+            Ok(Some(_))
+        );
+        let second_page_missing_b = space_b.translate(region_second_mapping.virtual_start()) == Ok(None);
+        if preflight_result
+            != Err(arch::x86_64::kernel_region::KernelMappingRegionError::MappingMismatch)
+            || !first_page_present_a
+            || !first_page_present_b
+            || !second_page_present_a
+            || !second_page_missing_b
+            || space_a.mapping_count() != 3
+            || space_b.mapping_count() != 2
+            || region_registry.info(region_id).map(|info| info.state())
+                != Ok(arch::x86_64::kernel_region::KernelMappingRegionState::Mapped)
+        {
+            arch::x86_64::serial::write_str("[FAIL] Kernel region unmap preflight changed a partial region.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        if space_b.map_4k(
+            region_second_mapping,
+            region_backing_second,
+        ).is_err()
+            || space_b.mapping_count() != 3
+        {
+            arch::x86_64::serial::write_str("[FAIL] Kernel region unmap preflight fixture restoration failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        if region_registry.unmap_from_two(
+            region_id,
+            &mut space_a,
+            &mut space_b,
+            &region_frames,
+        ).is_err()
+            || region_registry.info(region_id).map(|info| info.state())
+                != Ok(arch::x86_64::kernel_region::KernelMappingRegionState::Reserved)
+            || space_a.mapping_count() != 1
+            || space_b.mapping_count() != 1
+        {
+            arch::x86_64::serial::write_str("[FAIL] Kernel region transactional unmap failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        for page_index in 0..2usize {
+            let mapping = match region.mapping_at(page_index) {
+                Ok(mapping) => mapping,
+                Err(_) => {
+                    arch::x86_64::serial::write_str("[FAIL] Kernel region cleanup descriptor failed.\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            };
+            if space_a.translate(mapping.virtual_start()) != Ok(None)
+                || space_b.translate(mapping.virtual_start()) != Ok(None)
+            {
+                arch::x86_64::serial::write_str("[FAIL] Kernel region unmap left a stale translation.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        }
+        if region_registry.release(region_id).is_err()
+            || region_registry.release(adjacent_id).is_err()
+            || region_registry.region_count() != 0
+        {
+            arch::x86_64::serial::write_str("[FAIL] Kernel region reservation release failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        let reused_region_id = match region_registry.reserve(extra_region) {
+            Ok(id) => id,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Released kernel region slot was not reusable.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if reused_region_id.value() <= adjacent_id.value()
+            || region_registry.release(reused_region_id).is_err()
+            || region_registry.region_count() != 0
+        {
+            arch::x86_64::serial::write_str("[FAIL] Kernel region identifiers or slot reuse failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        arch::x86_64::serial::write_str("[ OK ] Kernel mapping region reservation and batch transaction tests passed\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_PASSED\r\n");
+
 
         if space_a.unmap_4k(shared_virtual_address).is_err()
             || space_a.mapping_count() != 0

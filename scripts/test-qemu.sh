@@ -186,6 +186,16 @@ if ! grep -Fq '[ OK ] Concurrent isolated address-space test passed' "$SERIAL_LO
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Borrowed active physical-page mapping test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: borrowed active physical-page mapping test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_BORROWED_FRAME_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: borrowed physical-page mapping test did not pass." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: concurrent address-space isolation debug marker was not found." >&2
   exit 1
@@ -208,6 +218,16 @@ fi
 
 if ! grep -Fq '[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: shared kernel mapping debug marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] Kernel mapping region reservation and batch transaction tests passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: kernel mapping region transaction tests did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_KERNEL_MAPPING_REGION_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: kernel mapping region debug marker was not found." >&2
   exit 1
 fi
 

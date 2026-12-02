@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.17)
+# ZyrOS — Architecture Notes (0.0.20)
 
 ## Current milestone
 
@@ -318,3 +318,53 @@ frames and can be modified independently. Sharing mutable page-table branches
 would require a separate ownership, synchronization, and invalidation design
 and is intentionally out of scope. The roots remain detached: this module
 does not write CR3, switch address spaces, or invalidate TLB entries.
+
+
+## Shared kernel region management (0.0.19)
+
+The x86-64 backend now provides a bounded `KernelMappingRegionRegistry` over
+caller-owned slots. A `KernelMappingRegion` describes a contiguous interval of
+4 KiB supervisor pages with one permission policy. Regions are validated for
+four- or five-level canonical high-half placement, alignment, non-empty size,
+and address-range overflow. Virtual intervals may not overlap. Physical
+aliases may overlap only when their permission policies are identical, which
+prevents a read-only or executable alias from silently changing the policy of
+the same backing bytes.
+
+A region record moves through `Reserved -> Mapped -> Reserved`. Mapping and
+unmapping operate page-by-page across two distinct detached address spaces.
+The caller supplies the physical-frame ownership tokens in page order; the
+frames must be contiguous and remain caller-owned. The region manager rolls
+back previously installed or removed pages when a later page operation fails.
+If rollback cannot restore both roots, the record becomes `Inconsistent` and
+cannot be released or reused. A mapped region cannot be released.
+
+The region registry does not allocate frames, own page tables, activate roots,
+write CR3, or invalidate TLB entries. The two address spaces still have
+independent intermediate page-table structures. This is transactional mapping
+metadata and detached page-table composition, not an active kernel address
+space shared by running tasks.
+
+
+## Borrowed active physical pages
+
+The x86-64 backend provides `BorrowedPhysicalFrame`, a non-owning proof derived
+from a 4 KiB sub-page of a supervisor-only mapping observed by the active
+`PageTableInspector`. It records the source virtual page, physical page base,
+and effective source permissions. The proof is lifetime-bound to the inspector
+borrow but does not pin memory or prevent external page-table mutation.
+
+`DetachedPageTable::map_borrowed_4k` installs a leaf using this proof without
+requiring an allocator-issued `PhysicalFrame`. The requested writable and
+executable permissions may not exceed the effective permissions of the active
+source mapping. The normal W^X validation in `PageMapping` remains in force.
+The page-table writer itself is shared with the owned-frame mapping path, so
+both paths use the same bounded preflight, intermediate-table allocation,
+commit ordering, and rollback behavior.
+
+This is required to construct a realistic detached kernel candidate: kernel
+text, the active stack, descriptor tables, and boot-provided direct-map pages
+are existing physical memory and must not be falsely represented as newly
+allocated frames. The caller remains responsible for keeping each source page
+valid until all detached mappings have been removed. No page is activated and
+no CR3 or TLB state is changed in this milestone.

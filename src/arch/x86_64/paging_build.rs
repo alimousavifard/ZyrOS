@@ -8,6 +8,7 @@ use core::arch::{asm, x86_64::__cpuid};
 
 use crate::memory::{PageMapping, PhysicalAddress, PhysicalFrame, VirtualAddress};
 
+use super::borrowed_frame::BorrowedPhysicalFrame;
 use super::direct_map::{DirectMapError, DirectMapView};
 
 const PAGE_BYTES: u64 = 4096;
@@ -36,6 +37,8 @@ pub enum PageTableBuildError {
     PhysicalAddressOutOfRange,
     PhysicalAddressOverflow,
     BackingFrameMismatch,
+    BorrowedBackingFrameMismatch,
+    BorrowedPermissionEscalation,
     ReadPermissionRequired,
     NoExecuteUnavailable,
     TableWorkspaceExhausted,
@@ -62,6 +65,8 @@ impl PageTableBuildError {
             Self::PhysicalAddressOutOfRange => "mapping physical address exceeds the CPU address width",
             Self::PhysicalAddressOverflow => "translated physical address overflows",
             Self::BackingFrameMismatch => "mapping physical address does not match its owned backing frame",
+            Self::BorrowedBackingFrameMismatch => "mapping physical address does not match its borrowed backing page",
+            Self::BorrowedPermissionEscalation => "mapping requests permissions not present on the active source page",
             Self::ReadPermissionRequired => "x86-64 ordinary page mappings cannot express write-only or execute-only access",
             Self::NoExecuteUnavailable => "NX is not supported and enabled by the active processor state",
             Self::TableWorkspaceExhausted => "bounded page-table frame workspace is exhausted",
@@ -228,15 +233,55 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
         })
     }
 
-    /// Install one 4 KiB leaf mapping in this detached hierarchy.
+    /// Install one 4 KiB leaf mapping backed by an allocator-owned frame.
     ///
-    /// Existing intermediate tables are reused. Missing branches consume
-    /// inactive frames from the caller-provided bounded workspace. The backing
-    /// token is borrowed and remains owned by the caller.
+    /// The token remains owned by the caller. Existing intermediate tables are
+    /// reused and missing branches consume the bounded table-frame workspace.
     pub fn map_4k(
         &mut self,
         mapping: PageMapping,
         backing_frame: &PhysicalFrame<'allocator>,
+    ) -> Result<(), PageTableBuildError> {
+        if mapping.physical_start().value() != backing_frame.start_address() {
+            return Err(PageTableBuildError::BackingFrameMismatch);
+        }
+        self.map_4k_at_physical(mapping)
+    }
+
+    /// Install one 4 KiB leaf mapping backed by a borrowed active physical page.
+    ///
+    /// Requested writable or executable access may not exceed the effective
+    /// permissions of the active source mapping.
+    ///
+    /// # Safety
+    /// The caller must keep the source mapping and backing physical page valid
+    /// and unreclaimed until this detached mapping has been removed. The caller
+    /// must also ensure the source page is ordinary RAM with cache attributes
+    /// compatible with this builder; this API does not preserve PAT/PCD/PWT
+    /// attributes and must not be used for MMIO or device memory.
+    pub unsafe fn map_borrowed_4k(
+        &mut self,
+        mapping: PageMapping,
+        backing_frame: &BorrowedPhysicalFrame<'_>,
+    ) -> Result<(), PageTableBuildError> {
+        if mapping.physical_start() != backing_frame.physical_start() {
+            return Err(PageTableBuildError::BorrowedBackingFrameMismatch);
+        }
+
+        let requested = mapping.permissions();
+        let source = backing_frame.source_permissions();
+        if (requested.is_writable() && !source.is_writable())
+            || (requested.is_executable() && !source.is_executable())
+        {
+            return Err(PageTableBuildError::BorrowedPermissionEscalation);
+        }
+
+        self.map_4k_at_physical(mapping)
+    }
+
+    fn map_4k_at_physical(
+        &mut self,
+        mapping: PageMapping,
     ) -> Result<(), PageTableBuildError> {
         if self.mapping_count == usize::MAX {
             return Err(PageTableBuildError::MappingCountOverflow);
@@ -254,10 +299,7 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
         }
 
         let physical_address = mapping.physical_start().value();
-        if physical_address != backing_frame.start_address()
-            || physical_address == 0
-            || physical_address % PAGE_BYTES != 0
-        {
+        if physical_address == 0 || physical_address % PAGE_BYTES != 0 {
             return Err(PageTableBuildError::BackingFrameMismatch);
         }
         if physical_address & !self.physical_address_mask != 0 {

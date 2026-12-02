@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.18 (early development)
+**Version:** 0.0.20 (early development)
 
 **Current test target:** x86-64 in QEMU
 
@@ -105,8 +105,15 @@ other. These roots remain detached; no CR3 switch or active CPU isolation is
 claimed. The x86-64 kernel-mapping adapter can install one supervisor-only
 high-half 4 KiB mapping into two distinct detached address spaces using the
 same physical backing frame and permissions, with rollback if the second
-install fails. Each root retains separate page-table structures; this milestone
-shares mapping semantics and backing memory, not mutable intermediate tables. The QEMU smoke test also verifies that a low-half mapping is rejected, that a conflicting second-root mapping causes the first install to roll back, and that pair removal clears both roots while preserving the caller's backing-frame ownership.
+install fails. The bounded kernel-region registry now reserves non-overlapping
+contiguous virtual intervals, rejects conflicting physical aliases, and applies
+multiple 4 KiB pages transactionally to both roots. Failed batches roll back
+previous pages; a failed rollback poisons the region reservation. The QEMU
+smoke test is configured to check region overlap rejection, physical-alias
+permission policy, bounded registry capacity, two-page translation equality,
+supervisor RX permissions, mapped-release rejection, fail-closed unmap
+preflight on a missing page, pair unmapping, and reservation release. Each root retains
+separate page-table structures; no CR3 switch or active mapping is performed.
 
 The x86-64 activation-preflight module reads CR0, CR3, CR4, and EFER without
 changing them, captures the current IDTR/GDTR, and checks explicitly selected

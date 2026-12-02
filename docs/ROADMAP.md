@@ -200,10 +200,35 @@
 - [x] Test rejection of low-half addresses and rollback after a second-root conflict.
 - [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
+
+## 0.0.19 — Manage bounded shared-kernel mapping regions
+
+- [x] Describe contiguous 4 KiB high-half regions with one permission policy.
+- [x] Validate canonical range boundaries, alignment, and address overflow.
+- [x] Reserve non-overlapping virtual intervals in caller-owned bounded storage.
+- [x] Reject physical aliases with conflicting permission policies.
+- [x] Map a complete region into two distinct detached address spaces.
+- [x] Roll back earlier pages when a later mapping fails.
+- [x] Preflight every page before region unmapping and restore on later failure.
+- [x] Retain an Inconsistent reservation if rollback cannot restore both roots.
+- [x] Test overlap, alias policy, capacity, two-page mapping, permissions, unmap, and release.
+- [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
+## 0.0.20 — Borrow existing supervisor physical pages into detached roots
+
+- [x] Derive a non-owning 4 KiB physical-page proof from the active page-table inspector.
+- [x] Accept 4 KiB sub-pages of larger active mappings.
+- [x] Reject unmapped, non-canonical, user-accessible, zero, and out-of-range sources.
+- [x] Map borrowed pages without manufacturing allocator ownership tokens.
+- [x] Prevent writable or executable permission escalation beyond the active source mapping.
+- [x] Reuse the same bounded page-table writer for owned and borrowed backing pages.
+- [x] Test an actual active kernel-code page, translation, duplicate rejection, conditional permission escalation rejection, and unmap.
+- [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
 ## Later milestones (not implementation commitments yet)
 
 - A larger reusable-frame metadata workspace, once the kernel has a suitable memory backing facility.
-- A ZyrOS-owned active virtual-memory mapping engine; shared kernel mappings are currently installed into detached roots only, and activation preflight remains read-only.
+- A ZyrOS-owned active virtual-memory mapping engine; borrowed and shared kernel mappings are currently installed into detached roots only, and activation preflight remains read-only.
 - A small heap allocator, only when required by a kernel service.
 - A minimal execution/task model.
 - Communication between isolated services.

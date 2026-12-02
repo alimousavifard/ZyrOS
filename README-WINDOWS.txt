@@ -1,22 +1,16 @@
-ZyrOS 0.0.18 — Full Source Package
+ZyrOS 0.0.20 — Full Source Package
 
 Windows instructions:
-1. Back up your current ZyrOS working folder.
+1. Back up your current ZyrOS repository folder.
 2. Extract this ZIP into a temporary folder.
 3. Copy the extracted project contents into your working repository folder.
-4. Preserve the existing .git directory; do not replace it.
+4. Preserve your existing .git directory; do not replace it.
 5. Open the repository in VS Code.
-6. Review the changes using: git status --short
-7. Check whitespace using: git diff --check
-8. Commit and push after reviewing the source.
+6. Review: git status --short
+7. Commit and push after reviewing the complete source changes.
 
-Commands:
-git add -A
-git commit -m "Add shared kernel mappings across detached address spaces"
-git push origin main
+GitHub Actions runs the freestanding Rust build, ISO creation, normal QEMU
+boot-test, and controlled CPU-exception QEMU test. Local build scripts target
+Linux/WSL2 or GitHub Codespaces.
 
-For local builds, use WSL2 or GitHub Codespaces. The build and QEMU scripts
-target Linux. GitHub Actions runs the full build and normal/exception QEMU tests.
-
-Version: 0.0.18
-Milestone: Shared supervisor kernel mappings across detached address spaces.
+Version: 0.0.20
