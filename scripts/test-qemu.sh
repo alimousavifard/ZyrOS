@@ -126,13 +126,18 @@ if ! grep -Fq '[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_PASSED' "$DEBUGCON_LOG" 2>/de
   exit 1
 fi
 
-if ! grep -Fq '[ OK ] Native detached x86-64 page-table mapping test passed' "$SERIAL_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: detached native page-table mapping test did not pass." >&2
+if ! grep -Fq '[ OK ] Native detached x86-64 multi-mapping page-table test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: detached native multi-mapping page-table test did not pass." >&2
   exit 1
 fi
 
 if ! grep -Fq '[DEBUG] ZYROS_NATIVE_PAGING_TEST_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: native page-table mapping debug marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_MULTI_MAPPING_TEST_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: native multi-mapping page-table debug marker was not found." >&2
   exit 1
 fi
 

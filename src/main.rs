@@ -51,6 +51,33 @@ fn debugcon_write_str(message: &str) {
     }
 }
 
+/// Allocate one frame for a bounded boot-time smoke test or stop with a useful diagnostic.
+fn allocate_frame_or_halt<'a, S: memory::MemoryRegionSource + ?Sized>(
+    allocator: &mut memory::PhysicalFrameAllocator<'a, S>,
+    context: &'static str,
+    debug_marker: &'static str,
+) -> memory::PhysicalFrame<'a> {
+    match allocator.allocate_frame() {
+        Ok(Some(frame)) => frame,
+        Ok(None) => {
+            arch::x86_64::serial::write_str("[FAIL] ");
+            arch::x86_64::serial::write_str(context);
+            arch::x86_64::serial::write_str(": no usable frame available\r\n");
+            debugcon_write_str(debug_marker);
+            arch::x86_64::halt_forever();
+        }
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] ");
+            arch::x86_64::serial::write_str(context);
+            arch::x86_64::serial::write_str(": ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str(debug_marker);
+            arch::x86_64::halt_forever();
+        }
+    }
+}
+
 /// Kernel entry point. Limine enters in 64-bit mode and provides an initial stack.
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
@@ -64,7 +91,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.11 (detached page-table walking)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.12 (detached multi-mapping page tables)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -495,35 +522,36 @@ pub extern "C" fn _start() -> ! {
 
     // Build a separate, allocator-owned x86-64 page-table hierarchy.
     // The hierarchy is intentionally detached: CR3 and active Limine tables
-    // remain untouched. Its page-table frames are retained for the lifetime
-    // of the kernel smoke test.
-    let page_table_levels = page_table_inspector.levels();
-    let mut native_table_frames: [Option<memory::PhysicalFrame<'_>>; 5] =
-        [None, None, None, None, None];
+    // remain untouched. A fixed caller-owned pool bounds the number of tables.
+    const TABLE_FRAME_CAPACITY: usize = 12;
+    const TEST_MAPPING_COUNT: usize = 5;
 
-    for index in 0..page_table_levels as usize {
-        let frame = match frame_allocator.allocate_frame() {
-            Ok(Some(frame)) => frame,
-            Ok(None) => {
-                arch::x86_64::serial::write_str("[FAIL] No frame available for native page tables.\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-            Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] Native page-table frame allocation: ");
-                arch::x86_64::serial::write_str(error.as_str());
-                arch::x86_64::serial::write_str("\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
-        native_table_frames[index] = Some(frame);
+    let page_table_levels = page_table_inspector.levels();
+    let mut native_table_frames: [Option<memory::PhysicalFrame<'_>>; TABLE_FRAME_CAPACITY] =
+        [None, None, None, None, None, None, None, None, None, None, None, None];
+
+    for slot in native_table_frames.iter_mut() {
+        *slot = Some(allocate_frame_or_halt(
+            &mut frame_allocator,
+            "Native page-table workspace allocation",
+            "[DEBUG] ZYROS_NATIVE_PAGING_TEST_FAILED\r\n",
+        ));
+    }
+
+    let mut native_backing_frames: [Option<memory::PhysicalFrame<'_>>; TEST_MAPPING_COUNT] =
+        [None, None, None, None, None];
+    for slot in native_backing_frames.iter_mut() {
+        *slot = Some(allocate_frame_or_halt(
+            &mut frame_allocator,
+            "Native mapping backing-frame allocation",
+            "[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n",
+        ));
     }
 
     let mut native_page_table = match unsafe {
         arch::x86_64::paging_build::DetachedPageTable::new(
             &direct_map,
-            &mut native_table_frames[..page_table_levels as usize],
+            &mut native_table_frames,
             page_table_levels,
             page_table_inspector.physical_address_bits(),
         )
@@ -542,90 +570,135 @@ pub extern "C" fn _start() -> ! {
         Ok(size) => size,
         Err(_) => {
             arch::x86_64::serial::write_str("[FAIL] Could not describe native 4 KiB mapping.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_FAILED\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
     };
-    let native_permissions = match memory::PagePermissions::new(true, true, false) {
+    let permissions_read_write = match memory::PagePermissions::new(true, true, false) {
         Ok(permissions) => permissions,
         Err(_) => {
-            arch::x86_64::serial::write_str("[FAIL] Could not describe native page permissions.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_FAILED\r\n");
+            arch::x86_64::serial::write_str("[FAIL] Could not describe read/write page permissions.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
     };
-
-    // This canonical lower-half virtual address is outside the current kernel
-    // and HHDM ranges. The detached hierarchy starts empty, so the mapping is
-    // isolated from all active bootloader mappings.
-    let native_virtual_address = memory::VirtualAddress::new(0x0000_4000_0000_0000);
-    let native_backing_frame = reused_frames[2].as_ref().unwrap();
-    let native_mapping = match memory::PageMapping::new(
-        native_virtual_address,
-        memory::PhysicalAddress::new(native_backing_frame.start_address()),
-        native_page_size,
-        native_permissions,
-    ) {
-        Ok(mapping) => mapping,
+    let permissions_read_only = match memory::PagePermissions::new(true, false, false) {
+        Ok(permissions) => permissions,
         Err(_) => {
-            arch::x86_64::serial::write_str("[FAIL] Native page mapping descriptor was rejected.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_FAILED\r\n");
+            arch::x86_64::serial::write_str("[FAIL] Could not describe read-only page permissions.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let permissions_read_execute = match memory::PagePermissions::new(true, false, true) {
+        Ok(permissions) => permissions,
+        Err(_) => {
+            arch::x86_64::serial::write_str("[FAIL] Could not describe read/execute page permissions.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
     };
 
-    if let Err(error) = native_page_table.map_4k(native_mapping, native_backing_frame) {
-        arch::x86_64::serial::write_str("[FAIL] Native page-table mapping: ");
-        arch::x86_64::serial::write_str(error.as_str());
-        arch::x86_64::serial::write_str("\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
+    // These addresses deliberately exercise progressively different branches:
+    // same PT, new PT, new PD, and new PDPT/PML4 branch. All are canonical in
+    // both four-level and five-level paging modes.
+    let native_base = 0x0000_4000_0000_0000u64;
+    let native_virtual_addresses = [
+        native_base,
+        native_base + 0x1000,
+        native_base + 0x20_0000,
+        native_base + 0x4000_0000,
+        native_base + (1u64 << 39),
+    ];
+    let mut native_mappings: [Option<memory::PageMapping>; TEST_MAPPING_COUNT] =
+        [None, None, None, None, None];
 
-    if let Err(error) = native_page_table.verify_mapping(native_mapping, native_backing_frame) {
-        arch::x86_64::serial::write_str("[FAIL] Native page-table verification: ");
-        arch::x86_64::serial::write_str(error.as_str());
-        arch::x86_64::serial::write_str("\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
+    for index in 0..TEST_MAPPING_COUNT {
+        let backing_frame = native_backing_frames[index].as_ref().unwrap();
+        let permissions = match index {
+            0 | 3 => permissions_read_write,
+            2 => permissions_read_execute,
+            _ => permissions_read_only,
+        };
+        let mapping = match memory::PageMapping::new(
+            memory::VirtualAddress::new(native_virtual_addresses[index]),
+            memory::PhysicalAddress::new(backing_frame.start_address()),
+            native_page_size,
+            permissions,
+        ) {
+            Ok(mapping) => mapping,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Native page mapping descriptor was rejected.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
 
-    // Walk an address with a non-zero in-page offset. This verifies that the
-    // detached walker returns the translated byte address, not only the page
-    // frame base, and reports the effective leaf permissions.
-    let offset_virtual_address = memory::VirtualAddress::new(
-        native_virtual_address.value() + 0x321,
-    );
-    let offset_translation = match native_page_table.translate(offset_virtual_address) {
-        Ok(Some(translation)) => translation,
-        _ => {
-            arch::x86_64::serial::write_str("[FAIL] Detached page-table offset translation failed.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_DETACHED_TRANSLATION_FAILED\r\n");
+        if let Err(error) = native_page_table.map_4k(mapping, backing_frame) {
+            arch::x86_64::serial::write_str("[FAIL] Native multi-mapping page-table construction: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
-    };
-    if offset_translation.physical_address().value()
-        != native_backing_frame.start_address() + 0x321
-        || offset_translation.page_size_bytes() != 4096
-        || !offset_translation.is_writable()
-        || offset_translation.is_executable()
-        || offset_translation.is_user_accessible()
-    {
-        arch::x86_64::serial::write_str("[FAIL] Detached page-table translation or permissions mismatch.\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_DETACHED_TRANSLATION_FAILED\r\n");
+
+        if let Err(error) = native_page_table.verify_mapping(mapping, backing_frame) {
+            arch::x86_64::serial::write_str("[FAIL] Native page mapping verification: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        native_mappings[index] = Some(mapping);
+    }
+
+    if native_page_table.mapping_count() != TEST_MAPPING_COUNT {
+        arch::x86_64::serial::write_str("[FAIL] Detached page-table mapping count is inconsistent.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
 
-    // The adjacent page was not mapped. The walker must report absence rather
-    // than manufacturing a physical address from an empty leaf entry.
-    let unmapped_virtual_address = memory::VirtualAddress::new(
-        native_virtual_address.value() + 4096,
-    );
+    // Independently translate a byte within every mapping and verify the
+    // physical offset plus the effective leaf permissions.
+    let translation_offsets = [0x321u64, 0x101, 0x200, 0x55, 0x777];
+    for index in 0..TEST_MAPPING_COUNT {
+        let mapping = native_mappings[index].unwrap();
+        let backing_frame = native_backing_frames[index].as_ref().unwrap();
+        let offset = translation_offsets[index];
+        let virtual_address = memory::VirtualAddress::new(
+            mapping.virtual_start().value() + offset,
+        );
+        let translation = match native_page_table.translate(virtual_address) {
+            Ok(Some(translation)) => translation,
+            _ => {
+                arch::x86_64::serial::write_str("[FAIL] Detached multi-mapping translation failed.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        let expected_writable = index == 0 || index == 3;
+        let expected_executable = index == 2;
+        if translation.physical_address().value() != backing_frame.start_address() + offset
+            || translation.page_size_bytes() != 4096
+            || translation.is_writable() != expected_writable
+            || translation.is_executable() != expected_executable
+            || translation.is_user_accessible()
+        {
+            arch::x86_64::serial::write_str("[FAIL] Detached mapping translation or permissions mismatch.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    }
+
+    // This page shares an existing PT branch but has no leaf entry.
+    let unmapped_virtual_address = memory::VirtualAddress::new(native_base + 0x2000);
     match native_page_table.translate(unmapped_virtual_address) {
         Ok(None) => {}
         _ => {
             arch::x86_64::serial::write_str("[FAIL] Detached page-table walker accepted an unmapped page.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_DETACHED_TRANSLATION_FAILED\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
     }
@@ -637,36 +710,81 @@ pub extern "C" fn _start() -> ! {
         != Some(arch::x86_64::paging_build::PageTableBuildError::NonCanonicalVirtualAddress)
     {
         arch::x86_64::serial::write_str("[FAIL] Detached page-table walker accepted a non-canonical address.\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_DETACHED_TRANSLATION_FAILED\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    // A second mapping of an occupied virtual page must be rejected without
+    // changing the existing translation or the mapping count.
+    if native_page_table
+        .map_4k(
+            native_mappings[0].unwrap(),
+            native_backing_frames[0].as_ref().unwrap(),
+        )
+        .err()
+        != Some(arch::x86_64::paging_build::PageTableBuildError::EntryAlreadyOccupied)
+    {
+        arch::x86_64::serial::write_str("[FAIL] Duplicate detached mapping was not rejected.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    // A new PML4 branch requires three additional tables. The 12-frame pool
+    // is deliberately sized so this request must fail before modifying it.
+    let exhausted_virtual_address = memory::VirtualAddress::new(native_base + (1u64 << 40));
+    let exhausted_mapping = match memory::PageMapping::new(
+        exhausted_virtual_address,
+        memory::PhysicalAddress::new(
+            native_backing_frames[0].as_ref().unwrap().start_address(),
+        ),
+        native_page_size,
+        permissions_read_only,
+    ) {
+        Ok(mapping) => mapping,
+        Err(_) => {
+            arch::x86_64::serial::write_str("[FAIL] Could not describe workspace-exhaustion test mapping.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let used_frames_before_exhaustion = native_page_table.used_table_frames();
+    let mappings_before_exhaustion = native_page_table.mapping_count();
+    if native_page_table
+        .map_4k(
+            exhausted_mapping,
+            native_backing_frames[0].as_ref().unwrap(),
+        )
+        .err()
+        != Some(arch::x86_64::paging_build::PageTableBuildError::TableWorkspaceExhausted)
+        || native_page_table.used_table_frames() != used_frames_before_exhaustion
+        || native_page_table.mapping_count() != mappings_before_exhaustion
+        || native_page_table.translate(exhausted_virtual_address) != Ok(None)
+    {
+        arch::x86_64::serial::write_str("[FAIL] Page-table workspace exhaustion was not atomic.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
 
     arch::x86_64::serial::write_str("[ OK ] Detached page-table translation test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_DETACHED_TRANSLATION_PASSED\r\n");
-
-    if native_page_table
-        .map_4k(native_mapping, native_backing_frame)
-        .err()
-        != Some(arch::x86_64::paging_build::PageTableBuildError::MappingAlreadyCreated)
-    {
-        arch::x86_64::serial::write_str("[FAIL] Duplicate detached mapping was not rejected.\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
-
     arch::x86_64::serial::write_str("[PAGING] detached_root=");
     arch::x86_64::serial::write_hex_u64(native_page_table.root_physical_address());
     arch::x86_64::serial::write_str(" levels=");
     arch::x86_64::serial::write_dec_u64(native_page_table.levels() as u64);
     arch::x86_64::serial::write_str(" physical_bits=");
     arch::x86_64::serial::write_dec_u64(native_page_table.physical_address_bits() as u64);
-    arch::x86_64::serial::write_str(" va=");
-    arch::x86_64::serial::write_hex_u64(native_virtual_address.value());
-    arch::x86_64::serial::write_str(" -> pa=");
-    arch::x86_64::serial::write_hex_u64(native_backing_frame.start_address());
+    arch::x86_64::serial::write_str(" mappings=");
+    arch::x86_64::serial::write_dec_u64(native_page_table.mapping_count() as u64);
+    arch::x86_64::serial::write_str(" table_frames_used=");
+    arch::x86_64::serial::write_dec_u64(native_page_table.used_table_frames() as u64);
+    arch::x86_64::serial::write_str(" table_frames_capacity=");
+    arch::x86_64::serial::write_dec_u64(native_page_table.table_frame_capacity() as u64);
+    arch::x86_64::serial::write_str(" table_frames_available=");
+    arch::x86_64::serial::write_dec_u64(native_page_table.available_table_frames() as u64);
     arch::x86_64::serial::write_str("\r\n");
 
-    arch::x86_64::serial::write_str("[ OK ] Native detached x86-64 page-table mapping test passed\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Native detached x86-64 multi-mapping page-table test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_PASSED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_PASSED\r\n");
 
     #[cfg(feature = "qemu-exception-test")]

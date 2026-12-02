@@ -116,12 +116,25 @@
 - [x] Report effective writable, executable, and user-accessible permissions.
 - [x] Return no translation for an unmapped page.
 - [x] Reject non-canonical virtual addresses.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
+## 0.0.12 — Support multiple 4 KiB mappings in a bounded detached hierarchy
+
+- [x] Replace the one-mapping flag with an explicit mapping count.
+- [x] Accept a caller-provided table-frame pool larger than the minimum root path.
+- [x] Reuse existing intermediate tables for mappings in the same branch.
+- [x] Allocate new intermediate tables only for missing branches.
+- [x] Keep all mapping and table metadata bounded and heap-free.
+- [x] Verify multiple mappings with read/write, read-only, and read/execute leaves.
+- [x] Reject duplicate virtual pages.
+- [x] Reject workspace exhaustion during preflight without changing the hierarchy.
+- [x] Keep the detached root inactive; do not write CR3 or invalidate TLBs.
 - [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 ## Later milestones (not implementation commitments yet)
 
 - A larger reusable-frame metadata workspace, once the kernel has a suitable memory backing facility.
-- A ZyrOS-owned page-table writer that implements the portable mapping contract; the current inspector only reads inherited bootloader tables.
+- A ZyrOS-owned active virtual-memory mapping engine; the current writer builds detached hierarchies and does not switch CR3.
 - A small heap allocator, only when required by a kernel service.
 - A minimal execution/task model.
 - Communication between isolated services.

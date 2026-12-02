@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.11)
+# ZyrOS — Architecture Notes (0.0.12)
 
 ## Current milestone
 
@@ -48,14 +48,18 @@ consume only the ZyrOS memory-region interface.
 - A read-only x86-64 active page-table inspector that reads CR3, detects four- or
   five-level paging, walks 4 KiB/2 MiB/1 GiB mappings, and reports effective
   writable/executable/user permissions.
-- A detached x86-64 page-table builder that uses allocator-owned 4 KiB frames,
-  initializes a private hierarchy, writes one supervisor-only 4 KiB leaf mapping,
-  and walks the detached hierarchy through the HHDM to verify byte-address
-  translation, effective permissions, unmapped pages, and non-canonical
-  addresses. It does not activate the hierarchy or modify the current CR3.
+- A detached x86-64 page-table builder that uses a caller-provided bounded pool
+  of allocator-owned 4 KiB frames. It creates multiple supervisor-only 4 KiB
+  leaf mappings, shares existing intermediate tables, and allocates new table
+  branches only when needed. The independent walker verifies byte-address
+  translations, mixed effective permissions, unmapped pages, duplicate-map
+  rejection, workspace exhaustion, and non-canonical addresses. It does not
+  activate the hierarchy or modify the current CR3.
 - QEMU checks that the active HHDM maps an allocated frame to its expected
-  physical address, the kernel entry is executable and supervisor-only, and a
-  non-canonical address is rejected. No active page-table entry is modified.
+  physical address, the kernel entry is executable and supervisor-only, and
+  detached multi-mapping translations preserve offsets and effective
+  permissions. Duplicate mappings and insufficient table-frame workspace are
+  rejected. No active page-table entry is modified.
 
 ## Memory boundary
 
@@ -97,11 +101,14 @@ tables, change CR3, or invalidate TLB entries.
 
 The detached page-table builder is the first ZyrOS-owned page-table writer. It
 writes only to newly allocated, zeroed, allocator-owned frames through the HHDM.
-It constructs one 4 KiB mapping in a separate hierarchy and verifies it by
-walking the hierarchy independently, including non-zero page offsets and
-effective permissions. It does not activate that hierarchy, change CR3, invalidate TLBs, or
-alter any active Limine mapping. The caller retains all table-frame ownership
-tokens while the hierarchy exists.
+It constructs multiple 4 KiB mappings in a separate hierarchy. Intermediate
+tables are shared when mappings occupy the same virtual-address branch; new
+branches consume frames from a caller-provided bounded pool. The independent
+walker checks translations and effective permissions. A request that needs more
+table frames than the pool contains is rejected during preflight, before any
+page-table entry is changed. It does not activate the hierarchy, change CR3,
+invalidate TLBs, or alter any active Limine mapping. The caller retains all
+table-frame and backing-frame ownership tokens while the hierarchy exists.
 
 No universal page-table backend trait is introduced. A second architecture
 implementation will justify a shared interface only when a concrete need exists.
@@ -138,9 +145,9 @@ memory-management milestone may provide a larger workspace.
 
 ## What does not exist yet
 
-- A ZyrOS-owned active virtual-memory mapping engine, CR3 switch, TLB shootdown,
-  or multi-mapping page-table manager; the current writer builds one detached
-  test hierarchy only.
+- A ZyrOS-owned active virtual-memory mapping engine, CR3 switch, or TLB
+  shootdown. The current multi-mapping writer still builds detached test
+  hierarchies only.
 - A heap allocator.
 - A scheduler, processes, threads, or system calls.
 - External IRQ routing, APIC/PIC setup, interrupt-controller drivers, or a

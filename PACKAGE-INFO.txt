@@ -1,12 +1,13 @@
-ZyrOS 0.0.11 — Full Source Package
+ZyrOS 0.0.12 — Full Source Package
 
 Complete project source tree, not a patch. No Git history or .git directory is included.
 
-Milestone: Detached native x86-64 page-table walking and translation.
-The kernel constructs one detached 4 KiB mapping, walks the hierarchy through
-the boot-provided direct map, verifies a non-zero in-page offset and effective
-permissions, rejects an unmapped adjacent page, and rejects a non-canonical
-virtual address. The hierarchy remains detached; CR3 is not changed.
+Milestone: Bounded multi-mapping detached native x86-64 page tables. The kernel
+constructs five 4 KiB mappings in a caller-provided table-frame pool, reuses
+shared intermediate tables, checks distinct mapping permissions, translates
+non-zero in-page offsets, rejects duplicate mappings, and verifies that a
+workspace-exhaustion request fails before modifying the hierarchy. The detached
+root remains inactive; CR3 is not changed.
 
 Windows update:
 - Back up the existing repository.
@@ -15,5 +16,6 @@ Windows update:
 - Preserve the existing .git directory.
 - Review git status and the diff before committing or pushing.
 
-Version: 0.0.11
+Version: 0.0.12
 Package: Full source tree
+Build status: source assembled; Rust CI/QEMU validation pending.
