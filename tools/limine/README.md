@@ -1,19 +1,15 @@
 # Limine boot files (external tool)
 
-ZyrOS uses Limine only as a temporary bootloader. Limine is not part of the ZyrOS kernel and can be replaced later without changing the kernel's core design.
+ZyrOS uses Limine as a temporary bootloader. Limine is not part of the ZyrOS
+kernel and can be replaced later without changing the kernel's core design.
 
-For the first ISO build, obtain the official x86-64 binary release from:
+The ISO build script downloads the pinned official Limine binary release
+(v12.11.3), verifies its SHA-256 checksum, and builds the host utility. The
+release is kept under `build/` and is not committed to the repository.
 
-https://github.com/limine-bootloader/limine/releases
+No manual download or copying is required.
 
-Extract the release and place these files directly in this directory:
+Official project and releases:
 
-- `limine` (host utility for Linux/WSL)
-- `limine-bios.sys`
-- `limine-bios-cd.bin`
-- `limine-uefi-cd.bin`
-- `BOOTX64.EFI`
-
-The official release may package files in a subdirectory; copy the named files here. Do not download boot files from unofficial mirrors.
-
-On Windows, use WSL for ISO creation and QEMU testing, or use an equivalent host utility and follow the official Limine instructions.
+- https://github.com/limine-bootloader/limine
+- https://github.com/limine-bootloader/limine/releases/tag/v12.11.3

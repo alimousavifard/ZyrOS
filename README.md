@@ -3,69 +3,81 @@
 **A New Kind of Operating System**  
 Official project home: https://zyros.ir/
 
-ZyrOS is an independent operating-system research and development project. Its long-term direction is a small, modular system with an AI coordination service. The AI service will remain outside the kernel; the kernel must boot and operate without a network connection or AI model.
+ZyrOS is an independent operating-system research and development project.
+Its long-term direction is a small, modular system with an AI coordination
+service. The AI service will remain outside the kernel; the kernel must boot
+and operate without a network connection or an AI model.
 
 ## Current status
 
-**Version:** 0.0.1 (early development)  
-**Current target:** x86-64 in QEMU  
-**Kernel language:** Rust (`no_std`)  
-**Temporary bootloader:** Limine
+- **Version:** 0.0.1 (early development)
+- **Current target:** x86-64 in QEMU
+- **Kernel language:** Rust (`no_std`)
+- **Temporary bootloader:** Limine
 
-This is a minimal kernel starter, not a usable desktop or mobile operating system yet.
+This is a minimal kernel starter, not a usable desktop or mobile operating
+system yet.
 
 ## First milestone
 
-Boot the kernel and print status messages to QEMU's serial console. No heap, scheduler, filesystem, network stack, graphical interface, or AI service is included yet.
+Build a freestanding kernel, create a bootable ISO, and confirm the kernel's
+serial output in QEMU. No heap, scheduler, filesystem, network stack, graphics,
+user interface, or AI service is included yet.
 
-## Requirements
+## Run builds on GitHub
+
+The repository includes a GitHub Actions workflow at
+`.github/workflows/ci.yml`. It runs on pushes to `main`, pull requests targeting
+`main`, and manual dispatches. The workflow:
+
+1. Installs the host build tools and Rust target.
+2. Builds the freestanding kernel.
+3. Downloads and verifies the pinned official Limine binary release.
+4. Creates a bootable ISO.
+5. Boots the ISO in headless QEMU and checks the expected serial message.
+6. Uploads `build/zyros.iso` as a workflow artifact.
+
+To start a run, open the repository's **Actions** tab and select **ZyrOS CI**.
+After a successful run, open that run and download the `zyros-0.0.1-iso`
+artifact. The artifact is a bootable image; it is not a live hosted desktop.
+
+## Develop in GitHub Codespaces
+
+A dev-container configuration is included in `.devcontainer/`. From the
+repository page, choose **Code → Codespaces → Create codespace on main**.
+The environment installs Rust, the `x86_64-unknown-none` target, QEMU, and the
+ISO build tools.
+
+Inside the Codespaces terminal:
+
+```bash
+./scripts/build.sh
+./scripts/make-iso.sh
+./scripts/run-qemu.sh
+```
+
+The first boot output is shown in the terminal through the serial console.
+
+## Requirements for local development
 
 - Rust stable via rustup
 - `x86_64-unknown-none` Rust target
-- Limine official binary release (for ISO creation)
+- `curl`, `make`, and `sha256sum`
 - `xorriso`
-- `qemu-system-x86_64`
-
-## Build the kernel
+- `qemu-system-x86_64` for boot testing
 
 Linux or WSL:
 
 ```bash
 ./scripts/build.sh
-```
-
-Windows PowerShell:
-
-```powershell
-.\scripts\build.ps1
-```
-
-The ELF kernel is written to:
-
-```text
-target/x86_64-unknown-none/release/zyros-kernel
-```
-
-## Build and run an ISO (Linux/WSL)
-
-1. Download the official Limine binary release and place the files listed in `tools/limine/README.md` into `tools/limine/`.
-2. Install `xorriso` and QEMU.
-3. Run:
-
-```bash
 ./scripts/make-iso.sh
 ./scripts/run-qemu.sh
 ```
 
-Expected serial output includes:
+For an automated headless boot smoke test:
 
-```text
-ZyrOS
-Kernel 0.0.1 (early)
-[ OK ] Bootloader handoff received
-[ OK ] Rust kernel entry reached
-[ OK ] COM1 serial output initialized
-[ OK ] ZyrOS is alive. CPU halted safely.
+```bash
+./scripts/test-qemu.sh
 ```
 
 ## Project rules
@@ -74,6 +86,7 @@ Kernel 0.0.1 (early)
 - Do not add speculative subsystems.
 - Do not put AI in the kernel.
 - Do not make boot depend on the internet or the project website.
+- Keep external build tools pinned and verified.
 - Every milestone must have a reproducible test.
 
 See `docs/ARCHITECTURE.md` and `docs/ROADMAP.md`.
