@@ -116,6 +116,16 @@ if ! grep -Fq '[ OK ] Portable virtual-memory contract test passed' "$SERIAL_LOG
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Portable address-space lifecycle test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: portable address-space lifecycle test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_ADDRESS_SPACE_LIFECYCLE_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: address-space lifecycle debug marker was not found." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[ OK ] Active x86-64 page-table inspection test passed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: active x86-64 page-table inspection did not pass." >&2
   exit 1

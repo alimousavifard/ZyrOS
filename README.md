@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.13 (early development)
+**Version:** 0.0.14 (early development)
 
 **Current test target:** x86-64 in QEMU
 
@@ -68,7 +68,7 @@ The allocator:
 ## Build the kernel
 
 ```bash
-./scripts/build.sh
+bash scripts/build.sh
 ```
 
 The ELF kernel is written to:
@@ -80,8 +80,8 @@ target/x86_64-unknown-none/release/zyros-kernel
 ## Build and test an ISO (Linux/WSL)
 
 ```bash
-./scripts/make-iso.sh
-./scripts/test-qemu.sh
+bash scripts/make-iso.sh
+bash scripts/test-qemu.sh
 ```
 
 The normal QEMU smoke test checks memory-map normalization, HHDM response
@@ -93,7 +93,11 @@ detached native 4 KiB page-table mappings across shared and newly allocated
 table branches. It also checks non-zero page offsets, mixed effective
 permissions, unmapped pages, duplicate-map rejection, bounded-workspace
 exhaustion, non-canonical address rejection, leaf unmapping, empty-table
-reclamation, and subsequent table-frame reuse. The detached root is not activated. CI also builds a separate
+reclamation, and subsequent table-frame reuse. The detached root is not activated. The address-space registry test covers
+bounded creation, monotonic identifiers, mapping accounting, ready/retired
+transitions, retirement guards, destruction, and registry-slot reuse. The
+registry is bookkeeping only: it neither owns page tables nor switches CR3.
+CI also builds a separate
 `qemu-exception-test` kernel, triggers `INT3`, and verifies that vector 3 is
 reported. Diagnostic logs are written under `build/`.
 
@@ -107,6 +111,7 @@ reported. Diagnostic logs are written under `build/`.
   or a concrete requirement exists.
 - Do not reclaim bootloader or ACPI memory in this milestone.
 - Do not modify active page tables or load a new CR3 in this milestone; mapping, unmapping, and table reclamation operate on a detached hierarchy only.
+- Keep address-space identity and lifecycle bookkeeping platform-neutral; the registry must not imply that an address space is active or own architecture-specific page tables.
 - Do not assume arbitrary physical addresses are mapped.
 - Keep virtual-memory descriptions architecture-neutral; only architecture backends may translate them into hardware page-table entries.
 - Access only allocated usable frames through a validated platform mapping view.

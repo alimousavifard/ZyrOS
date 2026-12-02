@@ -29,6 +29,5 @@ frame allocator only after all references and mappings have ended.
 
 ## Validation status
 
-Static source/package checks were performed. Rust compilation and QEMU execution
-for 0.0.13 have not yet been run in this environment. GitHub Actions is the
-acceptance gate.
+GitHub Actions CI run #17 succeeded. The normal kernel build and QEMU boot test
+completed, and both the boot-diagnostics artifact and bootable ISO were uploaded.

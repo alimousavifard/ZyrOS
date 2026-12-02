@@ -91,7 +91,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.13 (unmap and table reclamation)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.14 (address-space lifecycle)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -409,6 +409,14 @@ pub extern "C" fn _start() -> ! {
     }
     arch::x86_64::serial::write_str("[ OK ] Portable virtual-memory contract test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_VIRTUAL_MEMORY_CONTRACT_PASSED\r\n");
+
+    if !test_address_space_lifecycle() {
+        arch::x86_64::serial::write_str("[FAIL] Portable address-space lifecycle test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_ADDRESS_SPACE_LIFECYCLE_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] Portable address-space lifecycle test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_ADDRESS_SPACE_LIFECYCLE_PASSED\r\n");
 
     let page_table_inspector = match unsafe {
         arch::x86_64::paging_inspect::PageTableInspector::current(&direct_map)
@@ -963,6 +971,100 @@ fn test_virtual_memory_contract() -> bool {
         )
         .err()
             != Some(VirtualMemoryError::PhysicalAddressOverflow)
+    {
+        return false;
+    }
+
+    true
+}
+
+
+/// Exercise the platform-neutral address-space lifecycle registry.
+///
+/// The test covers bounded creation, monotonic identifiers, mapping accounting,
+/// state transitions, retirement guards, and slot reuse. It does not touch
+/// hardware page tables or switch the active address space.
+fn test_address_space_lifecycle() -> bool {
+    use memory::{
+        AddressSpaceError, AddressSpaceRegistry, AddressSpaceSlot, AddressSpaceState,
+    };
+
+    let mut slots = [AddressSpaceSlot::EMPTY; 2];
+    let mut registry = AddressSpaceRegistry::new(&mut slots);
+
+    if registry.capacity() != 2 || registry.used() != 0 || registry.available() != 2 {
+        return false;
+    }
+
+    let first = match registry.create() {
+        Ok(id) => id,
+        Err(_) => return false,
+    };
+    let second = match registry.create() {
+        Ok(id) => id,
+        Err(_) => return false,
+    };
+
+    if first.value() == 0
+        || second.value() <= first.value()
+        || registry.create().err() != Some(AddressSpaceError::WorkspaceFull)
+        || registry.used() != 2
+        || registry.available() != 0
+    {
+        return false;
+    }
+
+    if registry.info(first).map(|info| info.state()) != Ok(AddressSpaceState::Building)
+        || registry.destroy(first).err() != Some(AddressSpaceError::InvalidStateTransition)
+        || registry.record_mapping_removed(first).err()
+            != Some(AddressSpaceError::MappingCountUnderflow)
+    {
+        return false;
+    }
+
+    if registry.mark_ready(first).is_err()
+        || registry.mark_ready(first).err() != Some(AddressSpaceError::InvalidStateTransition)
+        || registry.record_mapping_added(first).is_err()
+        || registry.record_mapping_added(first).is_err()
+        || registry.info(first).map(|info| info.mapping_count()) != Ok(2)
+        || registry.retire(first).err() != Some(AddressSpaceError::MappingsRemain)
+    {
+        return false;
+    }
+
+    if registry.record_mapping_removed(first).is_err()
+        || registry.retire(first).err() != Some(AddressSpaceError::MappingsRemain)
+        || registry.record_mapping_removed(first).is_err()
+        || registry.info(first).map(|info| info.mapping_count()) != Ok(0)
+        || registry.retire(first).is_err()
+        || registry.info(first).map(|info| info.state()) != Ok(AddressSpaceState::Retired)
+        || registry.record_mapping_added(first).err()
+            != Some(AddressSpaceError::InvalidStateTransition)
+        || registry.destroy(first).is_err()
+        || registry.info(first).err() != Some(AddressSpaceError::UnknownAddressSpace)
+    {
+        return false;
+    }
+
+    // The registry slot is reusable, but the old identifier is never reused.
+    let third = match registry.create() {
+        Ok(id) => id,
+        Err(_) => return false,
+    };
+    if third.value() <= second.value()
+        || registry.used() != 2
+        || registry.available() != 0
+    {
+        return false;
+    }
+
+    if registry.mark_ready(second).is_err()
+        || registry.retire(second).is_err()
+        || registry.destroy(second).is_err()
+        || registry.retire(third).is_err()
+        || registry.destroy(third).is_err()
+        || registry.used() != 0
+        || registry.available() != 2
     {
         return false;
     }

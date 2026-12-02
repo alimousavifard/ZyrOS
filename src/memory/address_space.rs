@@ -1,0 +1,262 @@
+//! Platform-neutral address-space identity and lifecycle bookkeeping.
+//!
+//! This module deliberately does not create page tables, switch address
+//! spaces, or own mapped physical frames. Architecture backends perform those
+//! operations and report successful mapping changes to this small registry.
+//! The registry uses caller-provided storage and never allocates from a heap.
+
+/// Stable identity assigned to one address-space record during this boot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AddressSpaceId(u64);
+
+impl AddressSpaceId {
+    pub const fn value(self) -> u64 {
+        self.0
+    }
+}
+
+/// Logical lifecycle state of an address space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddressSpaceState {
+    /// The address space is being assembled; mappings may be added or removed.
+    Building,
+    /// The address space is complete enough for a backend to consider using.
+    /// This state does not mean that the address space is active on a CPU.
+    Ready,
+    /// No more mappings may be recorded; the mapping count must be zero.
+    Retired,
+}
+
+/// Read-only snapshot of one address-space record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AddressSpaceInfo {
+    id: AddressSpaceId,
+    state: AddressSpaceState,
+    mapping_count: usize,
+}
+
+impl AddressSpaceInfo {
+    pub const fn id(self) -> AddressSpaceId {
+        self.id
+    }
+
+    pub const fn state(self) -> AddressSpaceState {
+        self.state
+    }
+
+    /// Number of mappings the caller has successfully reported to the registry.
+    pub const fn mapping_count(self) -> usize {
+        self.mapping_count
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AddressSpaceRecord {
+    id: AddressSpaceId,
+    state: AddressSpaceState,
+    mapping_count: usize,
+}
+
+/// One caller-owned registry slot. Initialize storage with `AddressSpaceSlot::EMPTY`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AddressSpaceSlot {
+    record: Option<AddressSpaceRecord>,
+}
+
+impl AddressSpaceSlot {
+    pub const EMPTY: Self = Self { record: None };
+}
+
+/// Errors returned by the bounded address-space registry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddressSpaceError {
+    WorkspaceFull,
+    IdentifierExhausted,
+    UnknownAddressSpace,
+    InvalidStateTransition,
+    MappingsRemain,
+    MappingCountOverflow,
+    MappingCountUnderflow,
+}
+
+impl AddressSpaceError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::WorkspaceFull => "address-space registry workspace is full",
+            Self::IdentifierExhausted => "address-space identifier space is exhausted",
+            Self::UnknownAddressSpace => "address-space identifier is not registered",
+            Self::InvalidStateTransition => "address-space lifecycle transition is invalid",
+            Self::MappingsRemain => "address space cannot be retired while mappings remain",
+            Self::MappingCountOverflow => "address-space mapping count overflows",
+            Self::MappingCountUnderflow => "address-space mapping count is inconsistent",
+        }
+    }
+}
+
+/// Fixed-capacity registry for logical address-space lifecycles.
+///
+/// The caller owns the storage. IDs are monotonically increasing and are not
+/// reused after a record is destroyed, preventing an old ID from accidentally
+/// referring to a later address space in the same boot.
+pub struct AddressSpaceRegistry<'slots> {
+    slots: &'slots mut [AddressSpaceSlot],
+    next_id: u64,
+}
+
+impl<'slots> AddressSpaceRegistry<'slots> {
+    /// Initialize a registry over dedicated caller-owned storage.
+    ///
+    /// Existing entries in `slots` are cleared. The storage must not be shared
+    /// with another live registry.
+    pub fn new(slots: &'slots mut [AddressSpaceSlot]) -> Self {
+        for slot in slots.iter_mut() {
+            slot.record = None;
+        }
+
+        Self { slots, next_id: 1 }
+    }
+
+    /// Create a new logical address-space record in the `Building` state.
+    pub fn create(&mut self) -> Result<AddressSpaceId, AddressSpaceError> {
+        let slot_index = self
+            .slots
+            .iter()
+            .position(|slot| slot.record.is_none())
+            .ok_or(AddressSpaceError::WorkspaceFull)?;
+        let next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or(AddressSpaceError::IdentifierExhausted)?;
+        let id = AddressSpaceId(self.next_id);
+
+        self.slots[slot_index].record = Some(AddressSpaceRecord {
+            id,
+            state: AddressSpaceState::Building,
+            mapping_count: 0,
+        });
+        self.next_id = next_id;
+        Ok(id)
+    }
+
+    /// Mark a fully prepared address space as ready for a future backend.
+    pub fn mark_ready(&mut self, id: AddressSpaceId) -> Result<(), AddressSpaceError> {
+        let record = self.record_mut(id)?;
+        if record.state != AddressSpaceState::Building {
+            return Err(AddressSpaceError::InvalidStateTransition);
+        }
+        record.state = AddressSpaceState::Ready;
+        Ok(())
+    }
+
+    /// Record one mapping after the architecture backend successfully installs it.
+    ///
+    /// This updates lifecycle bookkeeping only; it does not modify a page table.
+    pub fn record_mapping_added(
+        &mut self,
+        id: AddressSpaceId,
+    ) -> Result<(), AddressSpaceError> {
+        let record = self.record_mut(id)?;
+        if record.state == AddressSpaceState::Retired {
+            return Err(AddressSpaceError::InvalidStateTransition);
+        }
+        record.mapping_count = record
+            .mapping_count
+            .checked_add(1)
+            .ok_or(AddressSpaceError::MappingCountOverflow)?;
+        Ok(())
+    }
+
+    /// Record one mapping after the architecture backend successfully removes it.
+    ///
+    /// This updates lifecycle bookkeeping only; it does not modify a page table
+    /// or release the physical frame that was previously mapped.
+    pub fn record_mapping_removed(
+        &mut self,
+        id: AddressSpaceId,
+    ) -> Result<(), AddressSpaceError> {
+        let record = self.record_mut(id)?;
+        if record.state == AddressSpaceState::Retired {
+            return Err(AddressSpaceError::InvalidStateTransition);
+        }
+        record.mapping_count = record
+            .mapping_count
+            .checked_sub(1)
+            .ok_or(AddressSpaceError::MappingCountUnderflow)?;
+        Ok(())
+    }
+
+    /// Retire an address space after all mappings have been removed.
+    pub fn retire(&mut self, id: AddressSpaceId) -> Result<(), AddressSpaceError> {
+        let record = self.record_mut(id)?;
+        if record.state == AddressSpaceState::Retired {
+            return Err(AddressSpaceError::InvalidStateTransition);
+        }
+        if record.mapping_count != 0 {
+            return Err(AddressSpaceError::MappingsRemain);
+        }
+        record.state = AddressSpaceState::Retired;
+        Ok(())
+    }
+
+    /// Destroy a retired record and return its registry slot to the workspace.
+    pub fn destroy(&mut self, id: AddressSpaceId) -> Result<(), AddressSpaceError> {
+        let slot_index = self
+            .find_slot(id)
+            .ok_or(AddressSpaceError::UnknownAddressSpace)?;
+        let record = self.slots[slot_index]
+            .record
+            .ok_or(AddressSpaceError::UnknownAddressSpace)?;
+        if record.state != AddressSpaceState::Retired || record.mapping_count != 0 {
+            return Err(AddressSpaceError::InvalidStateTransition);
+        }
+        self.slots[slot_index].record = None;
+        Ok(())
+    }
+
+    /// Return a snapshot of a registered address space.
+    pub fn info(&self, id: AddressSpaceId) -> Result<AddressSpaceInfo, AddressSpaceError> {
+        let record = self
+            .find_record(id)
+            .ok_or(AddressSpaceError::UnknownAddressSpace)?;
+        Ok(AddressSpaceInfo {
+            id: record.id,
+            state: record.state,
+            mapping_count: record.mapping_count,
+        })
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn used(&self) -> usize {
+        self.slots.iter().filter(|slot| slot.record.is_some()).count()
+    }
+
+    pub fn available(&self) -> usize {
+        self.capacity() - self.used()
+    }
+
+    fn find_slot(&self, id: AddressSpaceId) -> Option<usize> {
+        self.slots
+            .iter()
+            .position(|slot| slot.record.as_ref().map(|record| record.id) == Some(id))
+    }
+
+    fn find_record(&self, id: AddressSpaceId) -> Option<AddressSpaceRecord> {
+        self.find_slot(id).and_then(|index| self.slots[index].record)
+    }
+
+    fn record_mut(
+        &mut self,
+        id: AddressSpaceId,
+    ) -> Result<&mut AddressSpaceRecord, AddressSpaceError> {
+        let slot_index = self
+            .find_slot(id)
+            .ok_or(AddressSpaceError::UnknownAddressSpace)?;
+        self.slots[slot_index]
+            .record
+            .as_mut()
+            .ok_or(AddressSpaceError::UnknownAddressSpace)
+    }
+}

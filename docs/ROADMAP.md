@@ -140,6 +140,17 @@
 - [x] Preserve the root table and caller ownership of mapped backing frames.
 - [x] Reuse reclaimed table-frame slots for later mappings.
 - [x] Test missing-page unmap, mapping counters, branch reclamation, and reuse.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
+## 0.0.14 — Track portable address-space lifecycle
+
+- [x] Add stable, monotonically increasing address-space identifiers.
+- [x] Add Building, Ready, and Retired lifecycle states.
+- [x] Use caller-provided bounded registry storage; do not require a heap.
+- [x] Track mapping additions/removals reported after backend success.
+- [x] Reject retirement while mappings remain.
+- [x] Destroy only retired records and reuse slots without reusing identifiers.
+- [x] Test capacity, transitions, accounting, retirement, destruction, and reuse.
 - [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 ## Later milestones (not implementation commitments yet)

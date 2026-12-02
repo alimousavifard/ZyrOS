@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.13)
+# ZyrOS — Architecture Notes (0.0.14)
 
 ## Current milestone
 
@@ -119,6 +119,22 @@ translations and effective permissions. A request that needs more table frames
 than the pool contains is rejected during preflight, before any page-table entry
 is changed. It does not activate the hierarchy, change CR3, invalidate TLBs, or
 alter any active Limine mapping.
+
+## Address-space lifecycle boundary
+
+The platform-neutral memory core now includes an `AddressSpaceRegistry` backed
+by caller-provided `AddressSpaceSlot` storage. It assigns monotonically
+increasing IDs, tracks `Building`, `Ready`, and `Retired` states, records
+mapping-count changes reported by a backend, refuses retirement while mappings
+remain, and allows a retired record to be destroyed. Registry slots can be
+reused, but IDs are not. The QEMU smoke test covers bounded capacity, ID
+monotonicity, mapping-count underflow, state-transition validation, retirement
+guards, destruction, and slot reuse.
+
+This is lifecycle bookkeeping only. It does not create or own page tables,
+switch CR3, invalidate TLBs, release backing frames, or prove that reported
+mapping counts match hardware state. An architecture backend must report a
+mapping change only after the corresponding mapping operation succeeds.
 
 No universal page-table backend trait is introduced. A second architecture
 implementation will justify a shared interface only when a concrete need exists.

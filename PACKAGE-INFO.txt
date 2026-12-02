@@ -1,14 +1,19 @@
-ZyrOS 0.0.13 — Full Source Package
+ZyrOS 0.0.14 — Full Source Package
 
-Milestone: Detached x86-64 page-table unmapping and empty intermediate-table
-reclamation. The builder can remove a 4 KiB leaf mapping, return empty
-intermediate table frames to its bounded workspace, and reuse those frames for
-later mappings. The root remains detached and the active CR3 is unchanged.
+Milestone: Platform-neutral address-space identity and lifecycle bookkeeping.
+The bounded registry tracks monotonically increasing IDs, Building/Ready/Retired
+states, caller-reported mapping counts, retirement guards, record destruction,
+and bounded registry-slot reuse. It uses caller-owned storage and does not
+allocate from a heap.
+
+The registry is metadata only. It does not create, own, or activate page tables,
+switch CR3, invalidate TLB entries, or release mapped physical frames. The
+existing detached x86-64 page-table builder remains inactive.
 
 Package contents: complete project source, Rust toolchain configuration,
 Limine boot configuration, build/ISO/QEMU scripts, GitHub Actions workflow,
-and architecture/roadmap documentation.
+and architecture/roadmap/release documentation.
 
-Version: 0.0.13
-Build status: source assembled and statically inspected; Rust CI/QEMU validation
-must be completed by the next GitHub Actions run.
+Version: 0.0.14
+Build status: source assembled and statically inspected. Rust compilation and
+QEMU execution must be confirmed by the next GitHub Actions run.
