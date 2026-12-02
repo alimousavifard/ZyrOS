@@ -91,7 +91,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.21 (critical kernel mapping set)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.22 (paging workspace exhaustion fix)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -531,15 +531,15 @@ pub extern "C" fn _start() -> ! {
     // Build a separate, allocator-owned x86-64 page-table hierarchy.
     // The hierarchy is intentionally detached: CR3 and active Limine tables
     // remain untouched. A fixed caller-owned pool bounds the number of tables.
-    const TABLE_FRAME_CAPACITY: usize = 20;
+    const TABLE_FRAME_CAPACITY: usize = 12;
     const TEST_MAPPING_COUNT: usize = 5;
     const NATIVE_BACKING_FRAME_COUNT: usize = 6;
 
     let page_table_levels = page_table_inspector.levels();
     let mut native_table_frames: [Option<memory::PhysicalFrame<'_>>; TABLE_FRAME_CAPACITY] =
         [
-            None, None, None, None, None, None, None, None, None, None,
-            None, None, None, None, None, None, None, None, None, None,
+            None, None, None, None, None, None,
+            None, None, None, None, None, None,
         ];
     let mut native_table_frame_active = [false; TABLE_FRAME_CAPACITY];
 
@@ -761,6 +761,23 @@ pub extern "C" fn _start() -> ! {
             arch::x86_64::halt_forever();
         }
     };
+    let available_frames_before_exhaustion =
+        native_page_table.available_table_frames();
+    arch::x86_64::serial::write_str("[PAGING] table_frames_available_before_exhaustion=");
+    arch::x86_64::serial::write_dec_u64(available_frames_before_exhaustion as u64);
+    arch::x86_64::serial::write_str(" required_for_new_branch=3\r\n");
+
+    // The fixture must have fewer than the three frames needed for a new
+    // four-level branch (PDPT, PD, and PT). This remains true in both 4-level
+    // and 5-level paging modes with this 12-frame workspace.
+    if available_frames_before_exhaustion >= 3 {
+        arch::x86_64::serial::write_str(
+            "[FAIL] Workspace-exhaustion fixture has enough frames for the requested branch.\r\n",
+        );
+        debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
     let used_frames_before_exhaustion = native_page_table.used_table_frames();
     let mappings_before_exhaustion = native_page_table.mapping_count();
     if native_page_table

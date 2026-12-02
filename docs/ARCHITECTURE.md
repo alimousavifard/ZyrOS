@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.21)
+# ZyrOS — Architecture Notes (0.0.22)
 
 ## Current milestone
 
@@ -397,3 +397,19 @@ IDT and GDT pages, and the HHDM page containing the active root. It does not
 cover all kernel text/data/BSS, the full stack extent, bootloader responses,
 allocator metadata, device mappings, or per-CPU state. The candidate remains
 detached and no CR3, control-register, or TLB state is modified.
+
+
+## Native page-table workspace exhaustion regression (0.0.22)
+
+The native multi-mapping QEMU fixture allocates a bounded pool of 12 page-table
+frames. Its five initial mappings consume enough intermediate tables that
+fewer than three frames remain. The next test mapping targets a new top-level
+branch requiring three intermediate tables, so the builder must return
+`TableWorkspaceExhausted` before writing any entry.
+
+The 0.0.21 fixture accidentally allocated 20 frames while its comment and
+assertion assumed a 12-frame pool. With 20 frames the requested branch could
+be created, so the test's expected exhaustion result was invalid. Version
+0.0.22 corrects the fixture and reports the available frame count before the
+attempt. This change only repairs the detached page-table test; it does not
+activate the candidate or write CR3.

@@ -1,4 +1,4 @@
-ZyrOS 0.0.21 — Full Source Package
+ZyrOS 0.0.22 — Full Source Package
 
 Windows instructions:
 1. Back up your current ZyrOS repository folder.

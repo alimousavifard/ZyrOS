@@ -1,6 +1,6 @@
-ZyrOS 0.0.21 — Full Source Package
+ZyrOS 0.0.22 — Full Source Package
 
-Milestone: bounded critical kernel mapping set construction.
+Milestone: regression fix for native page-table workspace exhaustion test.
 
 Includes complete project source, Rust toolchain configuration, Limine boot
 configuration, linker script, build/ISO/QEMU scripts, GitHub Actions workflow,
@@ -15,6 +15,13 @@ The mapped set is intentionally incomplete. It is not safe to activate and
 must not be loaded into CR3. No scheduler, process model, user address space,
 TLB invalidation, or active address-space switching is implemented.
 
-Version: 0.0.21
+Version: 0.0.22
 Build status: source assembled and statically inspected. Rust compilation and
 QEMU execution must be confirmed by GitHub Actions.
+
+
+Regression fix:
+The native page-table test previously allocated 20 table frames while its
+workspace-exhaustion assertion assumed a 12-frame pool. The test now allocates
+12 frames, confirms fewer than three remain before requesting a new branch,
+and checks that the failed mapping is atomic. No active page table is changed.

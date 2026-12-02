@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.21 (early development)
+**Version:** 0.0.22 (early development)
 
 **Current test target:** x86-64 in QEMU
 
@@ -163,3 +163,18 @@ role-specific supervisor permissions. The read-only preflight verifies every
 supplied sentinel. This is not a complete kernel mapping and is not activation
 permission: full kernel image/stack/boot/allocator/device/per-CPU coverage is
 still required.
+
+
+## 0.0.22 regression fix
+
+The native detached page-table smoke test now uses the intended 12-frame
+workspace. In 0.0.21 the test comment and expected result assumed that only
+two table frames remained before requesting a new branch requiring three
+frames, but the actual workspace capacity was 20. That made the expected
+`TableWorkspaceExhausted` result impossible on the QEMU paging layout.
+
+The test now verifies before the attempted mapping that fewer than three
+table frames remain, prints the available count, and then checks that the
+failed mapping leaves the page-table hierarchy and mapping count unchanged.
+This is a test-fixture correction; it does not activate the detached root or
+change CR3.

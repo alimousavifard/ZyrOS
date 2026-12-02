@@ -256,3 +256,15 @@ The resulting candidate is still a bounded sentinel set, not a complete kernel a
 A milestone is complete only after the corresponding GitHub Actions build and
 QEMU tests pass on the pushed commit. Later items are directions for evaluation,
 not commitments to implement every listed subsystem.
+
+
+## 0.0.22 — Correct native page-table workspace exhaustion fixture
+
+- [x] Reduce the native detached page-table test pool from 20 to 12 frames,
+      matching the intended exhaustion scenario.
+- [x] Verify fewer than three table frames remain before requesting a new
+      branch that requires three intermediate tables.
+- [x] Print the available table-frame count in QEMU diagnostics.
+- [x] Retain the atomicity assertions: no new leaf, no mapping-count change,
+      and no table-frame consumption after `TableWorkspaceExhausted`.
+- [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
