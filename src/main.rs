@@ -91,7 +91,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.17 (address-space activation preflight)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.18 (shared kernel mappings)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -837,16 +837,22 @@ pub extern "C" fn _start() -> ! {
     // Create two independently backed address spaces and keep both attached
     // simultaneously. Each receives the same virtual address but a different
     // physical backing frame and a distinct detached page-table root.
-    const REGISTERED_TABLE_FRAME_CAPACITY: usize = 8;
+    const REGISTERED_TABLE_FRAME_CAPACITY: usize = 16;
 
     let mut space_a_table_frames:
         [Option<memory::PhysicalFrame<'_>>; REGISTERED_TABLE_FRAME_CAPACITY] =
-        [None, None, None, None, None, None, None, None];
+        [
+            None, None, None, None, None, None, None, None,
+            None, None, None, None, None, None, None, None,
+        ];
     let mut space_a_table_frame_active = [false; REGISTERED_TABLE_FRAME_CAPACITY];
 
     let mut space_b_table_frames:
         [Option<memory::PhysicalFrame<'_>>; REGISTERED_TABLE_FRAME_CAPACITY] =
-        [None, None, None, None, None, None, None, None];
+        [
+            None, None, None, None, None, None, None, None,
+            None, None, None, None, None, None, None, None,
+        ];
     let mut space_b_table_frame_active = [false; REGISTERED_TABLE_FRAME_CAPACITY];
 
     for slot in space_a_table_frames.iter_mut() {
@@ -1107,6 +1113,185 @@ pub extern "C" fn _start() -> ! {
             debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
+
+        // Install one supervisor-only kernel-half mapping into both roots.
+        // Both roots must resolve the same VA to the same physical backing frame.
+        let shared_kernel_virtual = memory::VirtualAddress::new(0xffff_8000_1000_0000);
+        let shared_kernel_backing = native_backing_frames[2].as_ref().unwrap();
+        let shared_kernel_page = match memory::PageMapping::new(
+            shared_kernel_virtual,
+            memory::PhysicalAddress::new(shared_kernel_backing.start_address()),
+            native_page_size,
+            permissions_read_execute,
+        ) {
+            Ok(mapping) => mapping,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Shared kernel mapping descriptor was rejected.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let shared_kernel_mapping = match arch::x86_64::kernel_mapping::SharedKernelMapping::new(
+            shared_kernel_page,
+            page_table_levels,
+        ) {
+            Ok(mapping) => mapping,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Shared kernel mapping validation: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        if arch::x86_64::kernel_mapping::SharedKernelMapping::new(
+            space_a_mapping,
+            page_table_levels,
+        ) != Err(arch::x86_64::kernel_mapping::SharedKernelMappingError::NotKernelHalf)
+        {
+            arch::x86_64::serial::write_str("[FAIL] User-half mapping was accepted as a shared kernel mapping.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        if shared_kernel_mapping
+            .map_into_two(&mut space_a, &mut space_b, shared_kernel_backing)
+            .is_err()
+            || space_a.mapping_count() != 2
+            || space_b.mapping_count() != 2
+        {
+            arch::x86_64::serial::write_str("[FAIL] Shared kernel mapping installation failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let shared_a = match space_a.translate(shared_kernel_virtual) {
+            Ok(Some(translation)) => translation,
+            _ => {
+                arch::x86_64::serial::write_str("[FAIL] Shared kernel mapping missing from address-space A.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let shared_b = match space_b.translate(shared_kernel_virtual) {
+            Ok(Some(translation)) => translation,
+            _ => {
+                arch::x86_64::serial::write_str("[FAIL] Shared kernel mapping missing from address-space B.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if shared_a.physical_address() != shared_b.physical_address()
+            || shared_a.physical_address().value() != shared_kernel_backing.start_address()
+            || shared_a.is_writable()
+            || shared_b.is_writable()
+            || !shared_a.is_executable()
+            || !shared_b.is_executable()
+            || shared_a.is_user_accessible()
+            || shared_b.is_user_accessible()
+        {
+            arch::x86_64::serial::write_str("[FAIL] Shared kernel mapping physical target or permissions differ.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        // Force the second install to fail at an occupied leaf. The first
+        // address space must be rolled back without disturbing the second.
+        let rollback_virtual = memory::VirtualAddress::new(
+            shared_kernel_virtual.value() + 0x1000,
+        );
+        let rollback_existing_backing = native_backing_frames[3].as_ref().unwrap();
+        let rollback_existing_mapping = match memory::PageMapping::new(
+            rollback_virtual,
+            memory::PhysicalAddress::new(rollback_existing_backing.start_address()),
+            native_page_size,
+            permissions_read_only,
+        ) {
+            Ok(mapping) => mapping,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Shared mapping rollback fixture was rejected.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if space_b.map_4k(rollback_existing_mapping, rollback_existing_backing).is_err() {
+            arch::x86_64::serial::write_str("[FAIL] Could not prepare shared mapping rollback fixture.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let rollback_shared_page = match memory::PageMapping::new(
+            rollback_virtual,
+            memory::PhysicalAddress::new(shared_kernel_backing.start_address()),
+            native_page_size,
+            permissions_read_execute,
+        ) {
+            Ok(mapping) => mapping,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Shared mapping rollback descriptor was rejected.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let rollback_shared = match arch::x86_64::kernel_mapping::SharedKernelMapping::new(
+            rollback_shared_page,
+            page_table_levels,
+        ) {
+            Ok(mapping) => mapping,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Shared mapping rollback contract was rejected.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        if rollback_shared.map_into_two(
+            &mut space_a,
+            &mut space_b,
+            shared_kernel_backing,
+        ) != Err(
+            arch::x86_64::kernel_mapping::SharedKernelMappingError::SecondAddressSpaceMapFailed(
+                arch::x86_64::address_space::RegisteredAddressSpaceError::PageTable(
+                    arch::x86_64::paging_build::PageTableBuildError::EntryAlreadyOccupied,
+                ),
+            ),
+        )
+            || space_a.translate(rollback_virtual) != Ok(None)
+            || space_b.translate(rollback_virtual)
+                .map(|translation| translation.map(|value| value.physical_address().value()))
+                != Ok(Some(rollback_existing_backing.start_address()))
+            || space_a.mapping_count() != 2
+            || space_b.mapping_count() != 3
+        {
+            arch::x86_64::serial::write_str("[FAIL] Shared kernel mapping rollback was not atomic.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        if space_b.unmap_4k(rollback_virtual).is_err()
+            || space_b.mapping_count() != 2
+        {
+            arch::x86_64::serial::write_str("[FAIL] Shared mapping rollback fixture cleanup failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        if shared_kernel_mapping
+            .unmap_from_two(&mut space_a, &mut space_b, shared_kernel_backing)
+            .is_err()
+            || space_a.translate(shared_kernel_virtual) != Ok(None)
+            || space_b.translate(shared_kernel_virtual) != Ok(None)
+            || space_a.mapping_count() != 1
+            || space_b.mapping_count() != 1
+        {
+            arch::x86_64::serial::write_str("[FAIL] Shared kernel mapping removal failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        arch::x86_64::serial::write_str("[ OK ] Shared supervisor kernel mapping and rollback tests passed\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_PASSED\r\n");
 
         if space_a.unmap_4k(shared_virtual_address).is_err()
             || space_a.mapping_count() != 0

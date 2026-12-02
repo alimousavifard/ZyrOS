@@ -228,6 +228,10 @@ impl<'record, 'view, 'table_slots, 'allocator>
         self.page_table.levels()
     }
 
+    pub const fn physical_address_bits(&self) -> u8 {
+        self.page_table.physical_address_bits()
+    }
+
     fn checked_info(&self) -> Result<AddressSpaceInfo, RegisteredAddressSpaceError> {
         let info = self
             .record

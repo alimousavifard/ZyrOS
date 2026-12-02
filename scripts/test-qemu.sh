@@ -201,6 +201,16 @@ if ! grep -Fq '[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_PASSED' "$DEBUGCON_LOG" 2>/dev
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Shared supervisor kernel mapping and rollback tests passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: shared supervisor kernel mapping tests did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: shared kernel mapping debug marker was not found." >&2
+  exit 1
+fi
+
 if [[ "$EXPECT_EXCEPTION_TEST" == "1" ]]; then
   if ! grep -Fq '[EXCEPTION] vector=3 error=0x0000000000000000' "$SERIAL_LOG" 2>/dev/null; then
     echo "EXCEPTION TEST FAILED: the expected INT3 exception was not reported." >&2

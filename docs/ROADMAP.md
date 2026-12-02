@@ -176,7 +176,7 @@
 - [x] Verify unmapping one space does not alter the other.
 - [x] Retire and destroy each record independently after removing its mappings.
 - [x] Return both page-table workspaces explicitly after the adapters are dropped.
-- [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 ## 0.0.17 — Read-only address-space activation preflight
 
@@ -186,12 +186,24 @@
 - [x] Define critical mapping roles for kernel code, stack, IDT, GDT, and HHDM.
 - [x] Compare active and detached physical translations and effective permissions.
 - [x] Test that an incomplete candidate root is rejected before activation.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
+## 0.0.18 — Add bounded shared kernel mappings across detached address spaces
+
+- [x] Define a supervisor-only 4 KiB high-half shared-kernel mapping descriptor.
+- [x] Validate canonical high-half placement for four- and five-level paging.
+- [x] Apply the same virtual-to-physical mapping and permissions to two distinct roots.
+- [x] Borrow one physical backing frame without transferring ownership.
+- [x] Roll back the first install if the second address space rejects its mapping.
+- [x] Remove the mapping from both roots with preflight and best-effort restoration.
+- [x] Test identical physical translations and supervisor-only RX permissions.
+- [x] Test rejection of low-half addresses and rollback after a second-root conflict.
 - [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 ## Later milestones (not implementation commitments yet)
 
 - A larger reusable-frame metadata workspace, once the kernel has a suitable memory backing facility.
-- A ZyrOS-owned active virtual-memory mapping engine; the current activation preflight is read-only and all candidate hierarchies remain detached.
+- A ZyrOS-owned active virtual-memory mapping engine; shared kernel mappings are currently installed into detached roots only, and activation preflight remains read-only.
 - A small heap allocator, only when required by a kernel service.
 - A minimal execution/task model.
 - Communication between isolated services.

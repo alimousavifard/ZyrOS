@@ -1,24 +1,23 @@
-ZyrOS 0.0.17 — Full Source Package
+ZyrOS 0.0.18 — Full Source Package
 
-Milestone: Read-only address-space activation preflight.
+Milestone: Shared kernel mapping semantics across two detached x86-64 address
+spaces.
 
-The x86-64 backend captures CR0, CR3, CR4, EFER, IDTR, and GDTR without
-changing processor state. It validates paging prerequisites and compares
-critical active mappings against a detached candidate root.
+Adds a bounded supervisor-only high-half 4 KiB mapping descriptor. The same
+virtual address maps to the same physical backing frame and permissions in two
+independent page-table roots. A second-root failure triggers rollback of the
+first mapping. Pair removal verifies both mappings and attempts restoration if
+the second removal fails.
 
-The QEMU test deliberately uses an incomplete detached root and verifies that
-the preflight rejects it before any activation attempt. No CR3 switch, control
-register write, TLB invalidation, or active address-space isolation is
-implemented.
-
-The generic memory core remains architecture-neutral. x86-64 paging and
-activation checks remain in the architecture backend.
+Each root retains independent page-table structures. The backing frame remains
+owned by the caller until all mappings are removed. No CR3 switch, TLB
+invalidation, or active address-space isolation is implemented.
 
 Package contents: complete project source, Rust toolchain configuration,
 Limine boot configuration, linker script, build/ISO/QEMU scripts, GitHub
 Actions workflow, and architecture/roadmap/release documentation.
 
-Version: 0.0.17
-Base source: ZyrOS 0.0.16 full-source package.
+Version: 0.0.18
+Base source: ZyrOS 0.0.17 full-source package.
 Build status: static checks only. Rust compilation and QEMU execution must be
 confirmed by GitHub Actions.

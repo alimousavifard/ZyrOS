@@ -1,4 +1,4 @@
-ZyrOS 0.0.17 — Full Source Package
+ZyrOS 0.0.18 — Full Source Package
 
 Windows instructions:
 1. Back up your current ZyrOS working folder.
@@ -12,11 +12,11 @@ Windows instructions:
 
 Commands:
 git add -A
-git commit -m "Add read-only address-space activation preflight"
+git commit -m "Add shared kernel mappings across detached address spaces"
 git push origin main
 
 For local builds, use WSL2 or GitHub Codespaces. The build and QEMU scripts
 target Linux. GitHub Actions runs the full build and normal/exception QEMU tests.
 
-Version: 0.0.17
-Milestone: Read-only x86-64 address-space activation preflight.
+Version: 0.0.18
+Milestone: Shared supervisor kernel mappings across detached address spaces.

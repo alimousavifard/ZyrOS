@@ -295,3 +295,26 @@ per-CPU data, or all other state needed after a switch.
 
 No CR3 write, CR0/CR4/EFER update, INVLPG, INVPCID, TLB shootdown, or address-space
 activation is implemented in this milestone.
+
+
+## Shared kernel mapping contract (0.0.18)
+
+The x86-64 backend defines `SharedKernelMapping` for one supervisor-only,
+readable 4 KiB mapping in the canonical high half. Applying it to two distinct
+`RegisteredAddressSpace` instances installs the same virtual-to-physical
+mapping and logical permissions in both detached roots. The backing frame is
+borrowed; the caller remains its owner until all participating mappings have
+been removed.
+
+The pair operation checks that both roots use the same paging depth and
+physical-address width. The first mapping is rolled back if the second install
+fails. Pair removal first verifies that both translations match the descriptor;
+if the second removal fails, the adapter attempts to restore both mappings and
+reports a rollback failure if it cannot re-establish the invariant.
+
+This is shared mapping semantics and shared physical backing, not shared
+intermediate page-table memory. Each address space owns its own page-table
+frames and can be modified independently. Sharing mutable page-table branches
+would require a separate ownership, synchronization, and invalidation design
+and is intentionally out of scope. The roots remain detached: this module
+does not write CR3, switch address spaces, or invalidate TLB entries.

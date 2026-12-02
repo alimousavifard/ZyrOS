@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.17 (early development)
+**Version:** 0.0.18 (early development)
 
 **Current test target:** x86-64 in QEMU
 
@@ -102,7 +102,11 @@ with detached native page tables. A QEMU test maps the same virtual address
 to different physical frames in two independent roots, verifies that the
 translations differ, and confirms that unmapping one space does not affect the
 other. These roots remain detached; no CR3 switch or active CPU isolation is
-claimed.
+claimed. The x86-64 kernel-mapping adapter can install one supervisor-only
+high-half 4 KiB mapping into two distinct detached address spaces using the
+same physical backing frame and permissions, with rollback if the second
+install fails. Each root retains separate page-table structures; this milestone
+shares mapping semantics and backing memory, not mutable intermediate tables. The QEMU smoke test also verifies that a low-half mapping is rejected, that a conflicting second-root mapping causes the first install to roll back, and that pair removal clears both roots while preserving the caller's backing-frame ownership.
 
 The x86-64 activation-preflight module reads CR0, CR3, CR4, and EFER without
 changing them, captures the current IDTR/GDTR, and checks explicitly selected
