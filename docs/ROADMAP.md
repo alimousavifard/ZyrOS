@@ -48,11 +48,24 @@
 - [x] Translate Limine-specific numeric region kinds into ZyrOS-owned values.
 - [x] Make the physical frame allocator consume `MemoryRegionSource`, not Limine.
 - [x] Supply frame size from the active architecture backend.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
+## 0.0.6 — Physical frame release and reuse
+
+- [x] Represent allocated frames as move-only ownership tokens.
+- [x] Require the allocator to exclusively borrow its memory-region source.
+- [x] Accept caller-provided reuse metadata; do not require a heap.
+- [x] Release frames only when their ownership token is returned.
+- [x] Validate allocator ownership, frame alignment, usable-region membership,
+      and whether the frame was previously issued.
+- [x] Return the ownership token when release fails.
+- [x] Reuse released frames before issuing new frames from the memory map.
+- [x] Test release, reuse, uniqueness, counters, and bounded workspace exhaustion.
 - [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 ## Later milestones (not implementation commitments yet)
 
-- Physical frame deallocation and reuse, after ownership rules are designed.
+- A larger reusable-frame metadata workspace, once the kernel has a suitable memory backing facility.
 - A deliberate mapping and virtual-memory design.
 - A small heap allocator, only when required by a kernel service.
 - A minimal execution/task model.

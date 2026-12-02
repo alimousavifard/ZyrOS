@@ -64,7 +64,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.5 (memory source boundary)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.6 (physical frame reuse)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -72,7 +72,7 @@ pub extern "C" fn _start() -> ! {
 
     arch::x86_64::serial::write_str("[INFO] Reading Limine memory map...\r\n");
 
-    let memory_map = match unsafe { boot::limine::LimineMemoryMap::from_handoff() } {
+    let mut memory_map = match unsafe { boot::limine::LimineMemoryMap::from_handoff() } {
         Ok(map) => map,
         Err(error) => {
             arch::x86_64::serial::write_str("[FAIL] Limine memory-map adapter: ");
@@ -102,7 +102,15 @@ pub extern "C" fn _start() -> ! {
         }
     };
 
-    let mut frame_allocator = match memory::PhysicalFrameAllocator::new(&memory_map, frame_size) {
+    // The reuse metadata is caller-owned storage. It lives on the bootstrap
+    // stack for this smoke test; the allocator itself does not need a heap.
+    let mut free_storage = [0u64; 64];
+    let free_storage_capacity = free_storage.len() as u64;
+    let mut frame_allocator = match memory::PhysicalFrameAllocator::new(
+        &mut memory_map,
+        frame_size,
+        &mut free_storage,
+    ) {
         Ok(allocator) => allocator,
         Err(error) => {
             arch::x86_64::serial::write_str("[FAIL] Physical frame allocator: ");
@@ -118,12 +126,16 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_hex_u64(frame_allocator.frame_size().bytes());
     arch::x86_64::serial::write_str(" total_frames=");
     arch::x86_64::serial::write_dec_u64(frame_allocator.total_frames());
+    arch::x86_64::serial::write_str(" free_storage_capacity=");
+    arch::x86_64::serial::write_dec_u64(free_storage_capacity);
     arch::x86_64::serial::write_str("\r\n");
 
-    // This smoke test intentionally allocates three frames and does not free
-    // them. It verifies page alignment, uniqueness, and ordered traversal.
+    // The frame token is move-only: it cannot be copied or cloned in safe Rust.
+    let mut frames: [Option<memory::PhysicalFrame<'_>>; 3] = [None, None, None];
+    let mut original_addresses = [0u64; 3];
     let mut previous_address = 0u64;
-    for index in 0..3u64 {
+
+    for index in 0..3usize {
         let frame = match frame_allocator.allocate_frame() {
             Ok(Some(frame)) => frame,
             Ok(None) => {
@@ -140,8 +152,9 @@ pub extern "C" fn _start() -> ! {
             }
         };
 
-        if frame.start_address % frame_allocator.frame_size().bytes() != 0
-            || (index > 0 && frame.start_address <= previous_address)
+        let address = frame.start_address();
+        if address % frame_allocator.frame_size().bytes() != 0
+            || (index > 0 && address <= previous_address)
         {
             arch::x86_64::serial::write_str("[FAIL] Physical frame alignment or uniqueness check failed.\r\n");
             debugcon_write_str("[DEBUG] ZYROS_FRAME_ALLOCATION_TEST_FAILED\r\n");
@@ -149,22 +162,138 @@ pub extern "C" fn _start() -> ! {
         }
 
         arch::x86_64::serial::write_str("[PMM] allocated[");
-        arch::x86_64::serial::write_dec_u64(index);
+        arch::x86_64::serial::write_dec_u64(index as u64);
         arch::x86_64::serial::write_str("]=");
-        arch::x86_64::serial::write_hex_u64(frame.start_address);
+        arch::x86_64::serial::write_hex_u64(address);
         arch::x86_64::serial::write_str("\r\n");
 
-        previous_address = frame.start_address;
+        original_addresses[index] = address;
+        previous_address = address;
+        frames[index] = Some(frame);
     }
 
-    arch::x86_64::serial::write_str("[PMM] allocated_frames=");
+    // Release the middle frame and verify that the next allocation reuses it.
+    let middle_address = frames[1].as_ref().unwrap().start_address();
+    let middle_frame = frames[1].take().unwrap();
+    if let Err(failure) = frame_allocator.free_frame(middle_frame) {
+        arch::x86_64::serial::write_str("[FAIL] Physical frame release: ");
+        arch::x86_64::serial::write_str(failure.reason().as_str());
+        arch::x86_64::serial::write_str("\r\n");
+        let _returned_frame = failure.into_frame();
+        debugcon_write_str("[DEBUG] ZYROS_FRAME_RELEASE_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    if frame_allocator.allocated_frames() != 2 || frame_allocator.reusable_frames() != 1 {
+        arch::x86_64::serial::write_str("[FAIL] Frame counters are inconsistent after release.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_FRAME_RELEASE_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let reused_middle = match frame_allocator.allocate_frame() {
+        Ok(Some(frame)) => frame,
+        Ok(None) => {
+            arch::x86_64::serial::write_str("[FAIL] Released frame was not available for reuse.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_FRAME_REUSE_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Reusing a released frame: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_FRAME_REUSE_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    if reused_middle.start_address() != middle_address {
+        arch::x86_64::serial::write_str("[FAIL] Allocator did not reuse the released frame.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_FRAME_REUSE_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    frames[1] = Some(reused_middle);
+
+    // Return all three frames, then allocate again and verify uniqueness.
+    for slot in frames.iter_mut() {
+        let frame = slot.take().unwrap();
+        if let Err(failure) = frame_allocator.free_frame(frame) {
+            arch::x86_64::serial::write_str("[FAIL] Returning frame to reuse workspace: ");
+            arch::x86_64::serial::write_str(failure.reason().as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            let _returned_frame = failure.into_frame();
+            debugcon_write_str("[DEBUG] ZYROS_FRAME_RELEASE_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    }
+
+    if frame_allocator.allocated_frames() != 0 || frame_allocator.reusable_frames() != 3 {
+        arch::x86_64::serial::write_str("[FAIL] Frame counters are inconsistent after returning all frames.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_FRAME_RELEASE_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let mut reused_frames: [Option<memory::PhysicalFrame<'_>>; 3] = [None, None, None];
+    let mut reused_addresses = [0u64; 3];
+    for index in 0..3usize {
+        let frame = match frame_allocator.allocate_frame() {
+            Ok(Some(frame)) => frame,
+            Ok(None) => {
+                arch::x86_64::serial::write_str("[FAIL] Reuse workspace unexpectedly empty.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_FRAME_REUSE_TEST_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Reallocating released frame: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_FRAME_REUSE_TEST_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        let address = frame.start_address();
+        if !original_addresses.contains(&address) || reused_addresses[..index].contains(&address) {
+            arch::x86_64::serial::write_str("[FAIL] Reused frame is unknown or duplicated.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_FRAME_REUSE_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        reused_addresses[index] = address;
+        reused_frames[index] = Some(frame);
+    }
+
+    if reused_frames.iter().any(|slot| slot.is_none()) {
+        arch::x86_64::serial::write_str("[FAIL] Reallocated frame ownership tokens were not retained.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_FRAME_REUSE_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    if frame_allocator.allocated_frames() != 3
+        || frame_allocator.reusable_frames() != 0
+        || frame_allocator.issued_frames() != 3
+    {
+        arch::x86_64::serial::write_str("[FAIL] Frame allocator counters failed the reuse test.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_FRAME_REUSE_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    arch::x86_64::serial::write_str("[PMM] active_frames=");
     arch::x86_64::serial::write_dec_u64(frame_allocator.allocated_frames());
-    arch::x86_64::serial::write_str(" remaining_frames=");
-    arch::x86_64::serial::write_dec_u64(frame_allocator.remaining_frames());
+    arch::x86_64::serial::write_str(" reusable_frames=");
+    arch::x86_64::serial::write_dec_u64(frame_allocator.reusable_frames() as u64);
+    arch::x86_64::serial::write_str(" issued_frames=");
+    arch::x86_64::serial::write_dec_u64(frame_allocator.issued_frames());
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("[ OK ] Physical frame allocation smoke test passed\r\n");
-    arch::x86_64::serial::write_str("[INFO] Frames are tracked as physical addresses; no mapping, clearing, or freeing is performed.\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Physical frame release/reuse smoke test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_FRAME_ALLOCATOR_TEST_PASSED\r\n");
+
+    if !test_bounded_reuse_workspace() {
+        arch::x86_64::serial::write_str("[FAIL] Bounded frame reuse workspace test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_FRAME_WORKSPACE_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] Bounded frame reuse workspace test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_FRAME_WORKSPACE_TEST_PASSED\r\n");
 
     #[cfg(feature = "qemu-exception-test")]
     {
@@ -182,6 +311,88 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::halt_forever();
 }
 
+
+/// A tiny synthetic source used to test the caller-provided reuse workspace.
+/// It describes metadata only; no physical address is dereferenced.
+struct SyntheticMemoryMap;
+
+impl MemoryRegionSource for SyntheticMemoryMap {
+    fn region_count(&self) -> usize {
+        1
+    }
+
+    fn region_at(&self, index: usize) -> Option<memory::MemoryRegion> {
+        if index != 0 {
+            return None;
+        }
+
+        Some(memory::MemoryRegion {
+            base: 0x1000,
+            length: 0x3000,
+            kind: memory::MemoryRegionKind::Usable,
+        })
+    }
+}
+
+fn test_bounded_reuse_workspace() -> bool {
+    let mut source = SyntheticMemoryMap;
+    let frame_size = match memory::FrameSize::new(0x1000) {
+        Ok(size) => size,
+        Err(_) => return false,
+    };
+    let mut workspace = [0u64; 1];
+    let mut allocator = match memory::PhysicalFrameAllocator::new(
+        &mut source,
+        frame_size,
+        &mut workspace,
+    ) {
+        Ok(allocator) => allocator,
+        Err(_) => return false,
+    };
+
+    let first = match allocator.allocate_frame() {
+        Ok(Some(frame)) => frame,
+        _ => return false,
+    };
+    let second = match allocator.allocate_frame() {
+        Ok(Some(frame)) => frame,
+        _ => return false,
+    };
+    let first_address = first.start_address();
+    let second_address = second.start_address();
+
+    if allocator.free_frame(first).is_err() {
+        return false;
+    }
+
+    let second = match allocator.free_frame(second) {
+        Err(failure) if failure.reason() == memory::FrameAllocatorError::FreeStorageFull => {
+            failure.into_frame()
+        }
+        _ => return false,
+    };
+
+    let first_again = match allocator.allocate_frame() {
+        Ok(Some(frame)) => frame,
+        _ => return false,
+    };
+    if first_again.start_address() != first_address {
+        return false;
+    }
+
+    if allocator.free_frame(second).is_err() {
+        return false;
+    }
+
+    let second_again = match allocator.allocate_frame() {
+        Ok(Some(frame)) => frame,
+        _ => return false,
+    };
+
+    allocator.allocated_frames() == 2
+        && allocator.reusable_frames() == 0
+        && second_again.start_address() == second_address
+}
 
 /// Print normalized memory-region data without coupling the memory core to
 /// COM1 or any particular hardware backend.

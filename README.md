@@ -1,6 +1,6 @@
 # ZyrOS
 
-**A New Kind of Operating System**  
+**A New Kind of Operating System**
 Official project home: https://zyros.ir/
 
 ZyrOS is an independent operating-system research and development project. Its
@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.5 (early development)
+**Version:** 0.0.6 (early development)
 
 **Current test target:** x86-64 in QEMU
 
@@ -28,7 +28,7 @@ This is an experimental kernel, not a usable desktop or mobile operating system.
 
 The kernel boots through the Limine adapter, validates its memory-map response,
 converts entries into ZyrOS-owned memory-region types, installs an IDT for CPU
-exception vectors 0-31, and runs a small physical frame allocator.
+exception vectors 0-31, and runs a small physical frame allocator with explicit frame ownership and bounded release/reuse.
 
 The memory core consumes only the `MemoryRegionSource` interface. It does not
 depend on Limine's ABI or numeric memory-map type values. The active architecture
@@ -38,8 +38,9 @@ The allocator:
 - Uses only regions normalized as `MemoryRegionKind::Usable`.
 - Skips physical address zero.
 - Aligns ranges to the supplied frame size.
-- Returns physical frame addresses only.
-- Does not map, clear, free, or reclaim frames.
+- Returns move-only physical-frame ownership tokens.
+- Supports release and reuse through caller-provided bounded metadata storage.
+- Does not map, clear, dereference, or reclaim frames.
 - Does not use bootloader-reclaimable, ACPI, reserved, kernel/module,
   framebuffer, or unknown memory regions.
 
@@ -63,7 +64,8 @@ target/x86_64-unknown-none/release/zyros-kernel
 ```
 
 The normal QEMU smoke test checks memory-map normalization, physical-frame
-allocation, and kernel-alive markers. CI also builds a separate
+allocation, release/reuse, bounded workspace exhaustion, and kernel-alive
+markers. CI also builds a separate
 `qemu-exception-test` kernel, triggers `INT3`, and verifies that vector 3 is
 reported. Diagnostic logs are written under `build/`.
 
@@ -78,6 +80,7 @@ reported. Diagnostic logs are written under `build/`.
 - Do not reclaim bootloader or ACPI memory in this milestone.
 - Do not map or dereference physical frame addresses without a separate
   mapping facility.
+- Release a frame only after all uses and mappings to it have ended.
 - Do not put AI in the kernel.
 - Do not make boot depend on the internet or the project website.
 - Every milestone must have a reproducible test.

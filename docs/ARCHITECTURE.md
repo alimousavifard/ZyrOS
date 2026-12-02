@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.5)
+# ZyrOS — Architecture Notes (0.0.6)
 
 ## Current milestone
 
@@ -30,9 +30,14 @@ consume only the ZyrOS memory-region interface.
   before calling a non-returning Rust diagnostic handler.
 - A separate `qemu-exception-test` build that deliberately triggers `INT3`
   (vector 3); the normal kernel does not deliberately raise exceptions.
-- A physical frame allocator that depends only on `MemoryRegionSource` and a
-  supplied `FrameSize`; it does not import boot-protocol or CPU-specific types.
-- A QEMU smoke test that allocates three distinct, aligned physical frames.
+- A physical frame allocator that depends only on `MemoryRegionSource`, a
+  supplied `FrameSize`, and caller-owned reuse metadata; it does not import
+  boot-protocol or CPU-specific types.
+- Move-only `PhysicalFrame` ownership tokens. `free_frame` consumes a token,
+  verifies that it belongs to the allocator, and returns it to the bounded reuse
+  workspace without mapping or touching the frame contents.
+- A QEMU smoke test that allocates, releases, reuses, and reallocates three
+  distinct physical frames, plus a synthetic test for a full reuse workspace.
 
 ## Memory boundary
 
@@ -65,15 +70,27 @@ current memory logic independent from Limine and x86-64 page-size assumptions.
 - Bootloader-reclaimable, ACPI-reclaimable, ACPI NVS, reserved, bad memory,
   executable/modules, framebuffer, reserved-mapped, and unknown regions remain
   unavailable.
-- The allocator is monotonic in this milestone: it has no free operation.
-- It returns physical addresses only. It does not dereference, map, or clear
-  allocated frames.
-- The allocator borrows the memory-region source; it does not reclaim or
-  overwrite bootloader-owned structures.
+- The allocator issues frames from usable regions and can reuse released
+  frames from caller-provided metadata storage.
+- The reuse workspace is bounded. If it is full, a failed release returns the
+  still-owned frame token to the caller.
+- `PhysicalFrame` is a move-only ownership token; its address is exposed for
+  platform code, but it is not a dereferenceable virtual pointer.
+- The caller must ensure all uses and mappings have ended before releasing a
+  frame. The allocator does not map, clear, or dereference frame contents.
+- The allocator exclusively borrows the memory-region source and the caller-owned
+  reuse workspace; it does not reclaim or overwrite bootloader-owned structures.
+- Ownership tokens carry the allocator's borrow lifetime and an allocator
+  identity derived from the borrowed workspace, preventing tokens from being
+  used with another live allocator instance.
+
+The reuse workspace is supplied by the caller as a mutable slice of physical
+address metadata. This avoids a heap dependency and avoids fixing the workspace
+size in the memory core. The current kernel smoke test supplies a small stack buffer; a later
+memory-management milestone may provide a larger workspace.
 
 ## What does not exist yet
 
-- Physical frame deallocation or reuse.
 - A ZyrOS-owned physical-to-virtual mapping facility.
 - Page-table creation or a virtual memory manager owned by ZyrOS.
 - A heap allocator.

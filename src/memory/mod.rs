@@ -4,6 +4,6 @@ pub mod frame;
 pub mod map;
 
 pub use frame::{
-    FrameAllocatorError, FrameSize, PhysicalFrame, PhysicalFrameAllocator,
+    FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame, PhysicalFrameAllocator,
 };
 pub use map::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
