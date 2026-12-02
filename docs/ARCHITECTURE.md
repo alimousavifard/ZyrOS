@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.16)
+# ZyrOS — Architecture Notes (0.0.17)
 
 ## Current milestone
 
@@ -265,3 +265,33 @@ root is loaded into CR3, no context switch occurs, and no TLB invalidation or
 shootdown mechanism exists. The generic registry and record handles remain
 platform-neutral; the native page-table roots remain owned by the x86-64
 backend and caller-supplied frame workspaces.
+
+
+## Read-only address-space activation preflight
+
+The x86-64 backend now snapshots CR0, CR3, CR4, and EFER. It validates the
+currently active long-mode paging prerequisites, including protected mode,
+paging, supervisor write-protect, PAE, long-mode-active, NX-enable, the active
+root address, and the CPU-reported physical-address width. It also records
+paging depth and whether PCID, global pages, SMEP, and SMAP are enabled.
+
+The activation preflight compares a detached candidate against a small explicit
+set of critical addresses in the active root: kernel entry code, the exception
+dispatcher, the current stack, the beginning and end of the IDT and GDT, and
+the HHDM mapping of the active page-table root. It checks physical targets and
+effective writable/executable/user permissions. The active Limine HHDM may
+be RWX under the boot protocol, so the candidate policy is intentionally
+stricter: kernel code RX, stack and HHDM RW/NX, and descriptor tables RO/NX,
+all supervisor-only. Descriptor-table register values are read with SIDT and
+SGDT; none of these instructions changes CPU state.
+
+The current QEMU test deliberately supplies an empty detached candidate and
+expects the preflight to reject it because the kernel-code mapping is missing.
+This verifies that an incomplete candidate fails closed. It does not claim
+that a populated candidate has been fully audited or that a CR3 transition is
+safe. The sentinel list is a necessary early check, not an exhaustive inventory
+of kernel globals, stacks, boot responses, allocator mappings, device mappings,
+per-CPU data, or all other state needed after a switch.
+
+No CR3 write, CR0/CR4/EFER update, INVLPG, INVPCID, TLB shootdown, or address-space
+activation is implemented in this milestone.

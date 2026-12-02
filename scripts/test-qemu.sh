@@ -191,6 +191,16 @@ if ! grep -Fq '[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_PASSED' "$DEBUGCON_LOG" 2>/dev/
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Address-space activation preflight rejected an incomplete root safely' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: activation preflight did not reject the incomplete candidate root." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: activation preflight debug marker was not found." >&2
+  exit 1
+fi
+
 if [[ "$EXPECT_EXCEPTION_TEST" == "1" ]]; then
   if ! grep -Fq '[EXCEPTION] vector=3 error=0x0000000000000000' "$SERIAL_LOG" 2>/dev/null; then
     echo "EXCEPTION TEST FAILED: the expected INT3 exception was not reported." >&2

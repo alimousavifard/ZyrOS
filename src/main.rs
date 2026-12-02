@@ -91,7 +91,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.16 (concurrent isolated address spaces)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.17 (address-space activation preflight)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -1208,6 +1208,182 @@ pub extern "C" fn _start() -> ! {
     debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_PASSED\r\n");
     arch::x86_64::serial::write_str("[ OK ] Concurrent isolated address-space test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_PASSED\r\n");
+
+    // Capture the active CPU paging state and prove that an incomplete
+    // detached root is rejected before any future CR3 transition is attempted.
+    let cpu_paging_state = unsafe {
+        arch::x86_64::activation::PagingCpuState::capture()
+    };
+    if let Err(error) = cpu_paging_state.validate() {
+        arch::x86_64::serial::write_str("[FAIL] CPU paging-state validation: ");
+        arch::x86_64::serial::write_str(error.as_str());
+        arch::x86_64::serial::write_str("\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    if cpu_paging_state.active_root_physical_address()
+            != page_table_inspector.root_physical_address()
+        || cpu_paging_state.paging_levels() != page_table_inspector.levels()
+        || cpu_paging_state.physical_address_bits()
+            != page_table_inspector.physical_address_bits()
+        || !cpu_paging_state.write_protect_enabled()
+        || !cpu_paging_state.nx_enabled()
+    {
+        arch::x86_64::serial::write_str("[FAIL] CPU paging-state snapshot differs from active inspector.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let idtr = unsafe { arch::x86_64::activation::read_current_idtr() };
+    let gdtr = unsafe { arch::x86_64::activation::read_current_gdtr() };
+
+    if idtr.base() == 0
+        || idtr.limit() < 31 * 16
+        || gdtr.base() == 0
+        || gdtr.limit() < 0x37
+    {
+        arch::x86_64::serial::write_str("[FAIL] Current IDTR/GDTR state is incomplete.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let idt_end = match idtr.end_inclusive() {
+        Some(address) => address,
+        None => {
+            arch::x86_64::serial::write_str("[FAIL] IDT range overflowed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let gdt_end = match gdtr.end_inclusive() {
+        Some(address) => address,
+        None => {
+            arch::x86_64::serial::write_str("[FAIL] GDT range overflowed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    let current_stack_pointer: u64;
+    unsafe {
+        asm!(
+            "mov {value}, rsp",
+            value = out(reg) current_stack_pointer,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+
+    let kernel_entry_address = _start as *const () as usize as u64;
+    let exception_dispatch_address =
+        arch::x86_64::exceptions::zyros_exception_dispatch as *const () as usize as u64;
+    let hhdm_active_root_address = match direct_map
+        .offset()
+        .checked_add(cpu_paging_state.active_root_physical_address())
+    {
+        Some(address) => address,
+        None => {
+            arch::x86_64::serial::write_str("[FAIL] HHDM active-root address overflowed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    let critical_mappings = [
+        arch::x86_64::activation::CriticalMapping::new(
+            arch::x86_64::activation::CriticalMappingRole::KernelCode,
+            memory::VirtualAddress::new(kernel_entry_address),
+        ),
+        arch::x86_64::activation::CriticalMapping::new(
+            arch::x86_64::activation::CriticalMappingRole::KernelCode,
+            memory::VirtualAddress::new(exception_dispatch_address),
+        ),
+        arch::x86_64::activation::CriticalMapping::new(
+            arch::x86_64::activation::CriticalMappingRole::KernelStack,
+            memory::VirtualAddress::new(current_stack_pointer),
+        ),
+        arch::x86_64::activation::CriticalMapping::new(
+            arch::x86_64::activation::CriticalMappingRole::InterruptDescriptorTable,
+            memory::VirtualAddress::new(idtr.base()),
+        ),
+        arch::x86_64::activation::CriticalMapping::new(
+            arch::x86_64::activation::CriticalMappingRole::InterruptDescriptorTable,
+            memory::VirtualAddress::new(idt_end),
+        ),
+        arch::x86_64::activation::CriticalMapping::new(
+            arch::x86_64::activation::CriticalMappingRole::GlobalDescriptorTable,
+            memory::VirtualAddress::new(gdtr.base()),
+        ),
+        arch::x86_64::activation::CriticalMapping::new(
+            arch::x86_64::activation::CriticalMappingRole::GlobalDescriptorTable,
+            memory::VirtualAddress::new(gdt_end),
+        ),
+        arch::x86_64::activation::CriticalMapping::new(
+            arch::x86_64::activation::CriticalMappingRole::BootDirectMap,
+            memory::VirtualAddress::new(hhdm_active_root_address),
+        ),
+    ];
+
+    if native_page_table.mapping_count() != 0 {
+        arch::x86_64::serial::write_str("[FAIL] Activation preflight candidate was not empty as expected.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    match arch::x86_64::activation::preflight(
+        &cpu_paging_state,
+        &page_table_inspector,
+        &mut native_page_table,
+        &critical_mappings,
+    ) {
+        Err(
+            arch::x86_64::activation::ActivationError::CandidateMappingMissing(
+                arch::x86_64::activation::CriticalMappingRole::KernelCode,
+            ),
+        ) => {
+            // This is the expected fail-closed result: the current detached
+            // test root has no kernel mappings and must never be activated.
+        }
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Address-space activation preflight: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        Ok(_) => {
+            arch::x86_64::serial::write_str("[FAIL] Incomplete detached root unexpectedly passed activation preflight.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    }
+
+    arch::x86_64::serial::write_str("[CPU] CR0=");
+    arch::x86_64::serial::write_hex_u64(cpu_paging_state.raw_cr0());
+    arch::x86_64::serial::write_str(" CR3=");
+    arch::x86_64::serial::write_hex_u64(cpu_paging_state.raw_cr3());
+    arch::x86_64::serial::write_str(" CR4=");
+    arch::x86_64::serial::write_hex_u64(cpu_paging_state.raw_cr4());
+    arch::x86_64::serial::write_str(" EFER=");
+    arch::x86_64::serial::write_hex_u64(cpu_paging_state.raw_efer());
+    arch::x86_64::serial::write_str("\r\n[CPU] paging_levels=");
+    arch::x86_64::serial::write_dec_u64(cpu_paging_state.paging_levels() as u64);
+    arch::x86_64::serial::write_str(" physical_bits=");
+    arch::x86_64::serial::write_dec_u64(cpu_paging_state.physical_address_bits() as u64);
+    arch::x86_64::serial::write_str(" active_root=");
+    arch::x86_64::serial::write_hex_u64(cpu_paging_state.active_root_physical_address());
+    arch::x86_64::serial::write_str(" PCID=");
+    arch::x86_64::serial::write_dec_u64(cpu_paging_state.pcid_enabled() as u64);
+    arch::x86_64::serial::write_str(" PGE=");
+    arch::x86_64::serial::write_dec_u64(cpu_paging_state.global_pages_enabled() as u64);
+    arch::x86_64::serial::write_str(" SMEP=");
+    arch::x86_64::serial::write_dec_u64(cpu_paging_state.smep_enabled() as u64);
+    arch::x86_64::serial::write_str(" SMAP=");
+    arch::x86_64::serial::write_dec_u64(cpu_paging_state.smap_enabled() as u64);
+    arch::x86_64::serial::write_str("\r\n");
+
+    arch::x86_64::serial::write_str("[ OK ] Address-space activation preflight rejected an incomplete root safely\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_PASSED\r\n");
 
     arch::x86_64::serial::write_str("[PAGING] detached_root=");
     arch::x86_64::serial::write_hex_u64(native_page_table.root_physical_address());

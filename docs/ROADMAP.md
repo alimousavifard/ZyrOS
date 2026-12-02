@@ -178,10 +178,20 @@
 - [x] Return both page-table workspaces explicitly after the adapters are dropped.
 - [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
+## 0.0.17 — Read-only address-space activation preflight
+
+- [x] Snapshot CR0, CR3, CR4, and EFER without modifying processor state.
+- [x] Validate active paging prerequisites and root geometry.
+- [x] Capture current IDTR and GDTR.
+- [x] Define critical mapping roles for kernel code, stack, IDT, GDT, and HHDM.
+- [x] Compare active and detached physical translations and effective permissions.
+- [x] Test that an incomplete candidate root is rejected before activation.
+- [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
 ## Later milestones (not implementation commitments yet)
 
 - A larger reusable-frame metadata workspace, once the kernel has a suitable memory backing facility.
-- A ZyrOS-owned active virtual-memory mapping engine; the current concurrent address-space test still uses detached hierarchies and does not switch CR3.
+- A ZyrOS-owned active virtual-memory mapping engine; the current activation preflight is read-only and all candidate hierarchies remain detached.
 - A small heap allocator, only when required by a kernel service.
 - A minimal execution/task model.
 - Communication between isolated services.

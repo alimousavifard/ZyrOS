@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.16 (early development)
+**Version:** 0.0.17 (early development)
 
 **Current test target:** x86-64 in QEMU
 
@@ -102,7 +102,21 @@ with detached native page tables. A QEMU test maps the same virtual address
 to different physical frames in two independent roots, verifies that the
 translations differ, and confirms that unmapping one space does not affect the
 other. These roots remain detached; no CR3 switch or active CPU isolation is
-claimed. CI also builds a separate
+claimed.
+
+The x86-64 activation-preflight module reads CR0, CR3, CR4, and EFER without
+changing them, captures the current IDTR/GDTR, and checks explicitly selected
+critical mappings against a detached candidate. The QEMU smoke test checks
+kernel code, the current stack, IDT, GDT, and the HHDM page containing the
+active page-table root. Candidate policy requires RX kernel code, RW/NX stack
+and HHDM, and RO/NX descriptor tables. This deliberately tightens data
+permissions rather than copying the bootloader's permissive mappings. The
+intentionally empty candidate is expected to be rejected at the first missing
+kernel-code mapping. This is a fail-closed safety test, not an activation test:
+ZyrOS still does not write CR3, change paging control registers, or invalidate
+TLB entries.
+
+CI also builds a separate
 `qemu-exception-test` kernel, triggers `INT3`, and verifies that vector 3 is
 reported. Diagnostic logs are written under `build/`.
 
@@ -115,7 +129,7 @@ reported. Diagnostic logs are written under `build/`.
 - Do not add a universal abstraction layer before a second implementation
   or a concrete requirement exists.
 - Do not reclaim bootloader or ACPI memory in this milestone.
-- Do not modify active page tables or load a new CR3 in this milestone; mapping, unmapping, and table reclamation operate on a detached hierarchy only.
+- Do not modify active page tables or load a new CR3 in this milestone; mapping, unmapping, activation preflight, and table reclamation operate on detached candidates only.
 - Keep address-space identity and lifecycle bookkeeping platform-neutral; the registry must not imply that an address space is active or own architecture-specific page tables.
 - Do not assume arbitrary physical addresses are mapped.
 - Keep virtual-memory descriptions architecture-neutral; only architecture backends may translate them into hardware page-table entries.

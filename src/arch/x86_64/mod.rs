@@ -1,3 +1,4 @@
+pub mod activation;
 pub mod address_space;
 pub mod direct_map;
 pub mod exceptions;

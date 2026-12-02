@@ -1,29 +1,24 @@
-ZyrOS 0.0.16 — Full Source Package
+ZyrOS 0.0.17 — Full Source Package
 
-Milestone: Support simultaneous isolated address spaces with distinct registry
-records and detached x86-64 page-table roots.
+Milestone: Read-only address-space activation preflight.
 
-The x86-64 RegisteredAddressSpace adapter checks registry/native mapping-count
-consistency, commits mapping changes after successful page-table operations,
-supports Building/Ready/Retired transitions, and rejects new mappings after
-retirement. The generic memory registry remains architecture-neutral.
+The x86-64 backend captures CR0, CR3, CR4, EFER, IDTR, and GDTR without
+changing processor state. It validates paging prerequisites and compares
+critical active mappings against a detached candidate root.
 
-The page-table root remains detached. No CR3 switch, TLB invalidation, process
-model, or backing-frame ownership transfer is implemented.
+The QEMU test deliberately uses an incomplete detached root and verifies that
+the preflight rejects it before any activation attempt. No CR3 switch, control
+register write, TLB invalidation, or active address-space isolation is
+implemented.
+
+The generic memory core remains architecture-neutral. x86-64 paging and
+activation checks remain in the architecture backend.
 
 Package contents: complete project source, Rust toolchain configuration,
-Limine boot configuration, build/ISO/QEMU scripts, GitHub Actions workflow,
-and architecture/roadmap/release documentation.
+Limine boot configuration, linker script, build/ISO/QEMU scripts, GitHub
+Actions workflow, and architecture/roadmap/release documentation.
 
-Version: 0.0.16
-Build status: source assembled and statically inspected. Rust compilation and
-QEMU execution must be confirmed by GitHub Actions.
-
-
-The QEMU test maps one identical virtual address to two different physical
-frames in two simultaneously attached detached roots. It verifies that each
-root translates independently, unmapping one does not alter the other, and
-both registry records can be retired and destroyed separately.
-
-No CR3 switch, TLB invalidation, scheduler, process model, or active hardware
-address-space isolation is implemented in this milestone.
+Version: 0.0.17
+Base source: ZyrOS 0.0.16 full-source package.
+Build status: static checks only. Rust compilation and QEMU execution must be
+confirmed by GitHub Actions.
