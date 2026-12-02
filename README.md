@@ -7,7 +7,7 @@ ZyrOS is an independent operating-system research and development project. Its l
 
 ## Current status
 
-**Version:** 0.0.2 (early development)  
+**Version:** 0.0.3 (early development)  
 **Current target:** x86-64 in QEMU  
 **Kernel language:** Rust (`no_std`)  
 **Temporary bootloader:** Limine
@@ -16,7 +16,7 @@ This is an experimental kernel, not a usable desktop or mobile operating system.
 
 ## Current milestone
 
-The kernel requests the Limine memory map, validates the response and its entries, and prints the regions to the COM1 serial console. It does not allocate, reserve, free, or reclaim memory yet.
+The kernel requests and validates the Limine memory map, prints the regions to COM1, and installs an IDT for CPU exception vectors 0-31. It does not allocate, reserve, free, or reclaim memory, and it does not enable external interrupts yet.
 
 ## Build the kernel
 
@@ -37,7 +37,7 @@ target/x86_64-unknown-none/release/zyros-kernel
 ./scripts/test-qemu.sh
 ```
 
-The QEMU smoke test checks both the memory-map validation marker and the final kernel-alive message. Diagnostic logs are written under `build/`.
+The normal QEMU smoke test checks the memory-map and kernel-alive markers. CI also builds a separate `qemu-exception-test` kernel, triggers `INT3`, and verifies that vector 3 is reported. Diagnostic logs are written under `build/`.
 
 ## Project rules
 
@@ -49,3 +49,4 @@ The QEMU smoke test checks both the memory-map validation marker and the final k
 - Every milestone must have a reproducible test.
 
 See `docs/ARCHITECTURE.md` and `docs/ROADMAP.md`.
+

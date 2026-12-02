@@ -1,8 +1,8 @@
-# ZyrOS — Architecture Notes (0.0.2)
+# ZyrOS — Architecture Notes (0.0.3)
 
 ## Current milestone
 
-The kernel boots through Limine on x86-64, requests the Limine memory map, validates the response and entries, and reports the regions through the existing COM1 serial console.
+The kernel boots through Limine on x86-64, requests and validates the Limine memory map, installs an IDT for CPU exception vectors 0-31, and reports memory and exception diagnostics through COM1.
 
 ## What exists now
 
@@ -14,6 +14,9 @@ The kernel boots through Limine on x86-64, requests the Limine memory map, valid
 - A minimal Limine memory-map request and response definition.
 - An allocation-free `MemoryMapView` that validates the response pointer, entry array, entry pointers, lengths, address overflow, ordering, and required alignment for usable/reclaimable entries.
 - A safe halt loop after the boot report.
+- A minimal IDT with 32 exception gates. Gate selectors use the active CS value; ZyrOS does not install a new GDT in this milestone.
+- Assembly exception stubs normalize error-code and no-error-code stack layouts before calling a non-returning Rust diagnostic handler.
+- A separate `qemu-exception-test` build that deliberately triggers `INT3` (vector 3); the normal kernel does not deliberately raise exceptions.
 
 ## What the memory-map code deliberately does not do
 
@@ -30,12 +33,13 @@ The view continues to reference bootloader-provided memory. ZyrOS does not yet t
 - No physical frame allocator or heap allocator.
 - No virtual memory manager owned by ZyrOS.
 - No scheduler, processes, threads, or system calls.
-- No interrupt descriptor table or interrupt handlers.
+- No external IRQ routing, APIC/PIC setup, interrupt controller driver, or general-purpose interrupt subsystem.
+- No scheduler, processes, threads, or system calls.
 - No device discovery or general-purpose drivers.
 - No filesystem, networking, graphics, user interface, or application runtime.
 - No AI service or agent runtime.
 
-The bootloader still provides the initial execution environment, including long mode, initial page tables, and a bootstrap stack.
+The bootloader still provides the initial execution environment, including long mode, initial page tables, a bootstrap stack, and the active GDT. ZyrOS reads the active CS selector for IDT gates and does not replace the GDT yet.
 
 ## Design constraints
 

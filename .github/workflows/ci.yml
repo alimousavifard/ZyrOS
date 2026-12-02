@@ -60,31 +60,47 @@ jobs:
           echo "===== Program headers ====="
           readelf -l "$ELF"
           echo "===== Relevant symbols ====="
-          nm -n "$ELF" | grep -E ' _start$|LIMINE' || true
+          nm -n "$ELF" | grep -E ' (_start|zyros_isr_0|zyros_exception_dispatch)$'
 
-      - name: Build bootable ISO
+      - name: Build normal bootable ISO
         run: ./scripts/make-iso.sh
 
-      - name: Boot-test kernel in QEMU
+      - name: Boot-test normal kernel in QEMU
+        env:
+          QEMU_TEST_LOG_PREFIX: qemu-normal
+        run: ./scripts/test-qemu.sh
+
+      - name: Build exception-test kernel
+        run: cargo build --release --features qemu-exception-test
+
+      - name: Build exception-test ISO
+        env:
+          KERNEL_PATH: target/x86_64-unknown-none/release/zyros-kernel
+          ISO_ROOT: build/iso-root-exception
+          ISO_OUTPUT: build/zyros-exception-test.iso
+        run: ./scripts/make-iso.sh
+
+      - name: Test CPU exception handler in QEMU
+        env:
+          QEMU_TEST_ISO: build/zyros-exception-test.iso
+          QEMU_TEST_LOG_PREFIX: qemu-exception
+          QEMU_EXPECT_EXCEPTION_TEST: "1"
         run: ./scripts/test-qemu.sh
 
       - name: Upload boot diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: zyros-boot-diagnostics
-          path: |
-            build/qemu-serial.log
-            build/qemu-debugcon.log
-            build/qemu-debug.log
-            build/qemu-stdout.log
+          path: build/qemu-*.log
           if-no-files-found: ignore
           retention-days: 7
 
       - name: Upload bootable ISO
-        uses: actions/upload-artifact@v4
+        if: always()
+        uses: actions/upload-artifact@v6
         with:
-          name: zyros-0.0.2-iso
+          name: zyros-0.0.3-iso
           path: build/zyros.iso
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 14

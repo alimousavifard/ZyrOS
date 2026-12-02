@@ -21,12 +21,17 @@
 
 The checklist above describes the implementation. Treat the milestone as complete only after the GitHub Actions build and QEMU smoke test pass on the pushed commit.
 
-## 0.0.3 — CPU exceptions and diagnostics (planned)
+## 0.0.3 — CPU exceptions and diagnostics
 
-- [ ] Add a minimal Global Descriptor Table only if required by the chosen interrupt setup.
-- [ ] Install an Interrupt Descriptor Table.
-- [ ] Add exception handlers that report vector and error code over serial.
-- [ ] Add a QEMU test that deliberately triggers a controlled exception in a dedicated test build.
+- [x] Implement an Interrupt Descriptor Table for CPU exception vectors 0-31.
+- [x] Use the active CS selector; defer a new GDT until it is actually required.
+- [x] Implement normalized exception stack frames in small assembly stubs.
+- [x] Implement serial reporting for vector, error code, RIP, CS, and RFLAGS.
+- [x] Implement CR2 reporting for page-fault exceptions.
+- [x] Add a dedicated QEMU test build that triggers INT3 (vector 3).
+- [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
+The milestone is complete only after both the normal boot test and the controlled exception test pass in GitHub Actions on the pushed commit.
 
 ## Later milestones (not implementation commitments yet)
 

@@ -1,3 +1,4 @@
+pub mod exceptions;
 pub mod serial;
 
 use core::arch::asm;

@@ -3,12 +3,14 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-ISO="build/zyros.iso"
+ISO="${QEMU_TEST_ISO:-build/zyros.iso}"
 TIMEOUT_SECONDS="${QEMU_TEST_TIMEOUT_SECONDS:-15}"
-SERIAL_LOG="build/qemu-serial.log"
-DEBUGCON_LOG="build/qemu-debugcon.log"
-QEMU_LOG="build/qemu-debug.log"
-QEMU_STDOUT_LOG="build/qemu-stdout.log"
+LOG_PREFIX="${QEMU_TEST_LOG_PREFIX:-qemu}"
+EXPECT_EXCEPTION_TEST="${QEMU_EXPECT_EXCEPTION_TEST:-0}"
+SERIAL_LOG="build/${LOG_PREFIX}-serial.log"
+DEBUGCON_LOG="build/${LOG_PREFIX}-debugcon.log"
+QEMU_LOG="build/${LOG_PREFIX}-debug.log"
+QEMU_STDOUT_LOG="build/${LOG_PREFIX}-stdout.log"
 
 for tool in qemu-system-x86_64 timeout; do
   command -v "$tool" >/dev/null 2>&1 || {
@@ -18,7 +20,7 @@ for tool in qemu-system-x86_64 timeout; do
 done
 
 test -f "$ISO" || {
-  echo "Missing $ISO. Run ./scripts/make-iso.sh first." >&2
+  echo "Missing $ISO. Build the ISO first." >&2
   exit 1
 }
 
@@ -60,31 +62,45 @@ echo "===== QEMU guest diagnostics (last 120 lines) ====="
 if [[ -f "$QEMU_LOG" ]]; then tail -n 120 "$QEMU_LOG"; else echo "(no QEMU debug log)"; fi
 
 if ! grep -Fq '[DEBUG] ZYROS_KERNEL_ENTRY' "$DEBUGCON_LOG" 2>/dev/null; then
-  echo >&2
   echo "BOOT DIAGNOSIS: the kernel entry marker was not reached." >&2
-  echo "Use the Limine serial output and QEMU diagnostics above to locate the handoff failure." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] CPU exception IDT installed (vectors 0-31)' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: CPU exception IDT initialization did not complete." >&2
   exit 1
 fi
 
 if ! grep -Fq '[ OK ] Limine memory map validated' "$SERIAL_LOG" 2>/dev/null; then
-  echo >&2
-  echo "BOOT DIAGNOSIS: kernel entry was reached, but Limine memory-map validation did not complete." >&2
-  echo "Inspect the serial log for the exact validation error." >&2
+  echo "BOOT DIAGNOSIS: kernel entry was reached, but memory-map validation did not complete." >&2
   exit 1
 fi
 
-if ! grep -Fq '[ OK ] ZyrOS is alive. CPU halted safely.' "$SERIAL_LOG" 2>/dev/null; then
-  echo >&2
-  echo "BOOT DIAGNOSIS: the kernel entry was reached, but the expected COM1 message was not completed." >&2
-  echo "Inspect the debugcon markers to distinguish a COM1 issue from a kernel fault." >&2
-  exit 1
+if [[ "$EXPECT_EXCEPTION_TEST" == "1" ]]; then
+  if ! grep -Fq '[EXCEPTION] vector=3 error=0x0000000000000000' "$SERIAL_LOG" 2>/dev/null; then
+    echo "EXCEPTION TEST FAILED: the expected INT3 exception was not reported." >&2
+    exit 1
+  fi
+  if ! grep -Fq '[ OK ] CPU exception handler captured exception' "$SERIAL_LOG" 2>/dev/null; then
+    echo "EXCEPTION TEST FAILED: the common exception handler did not complete its report." >&2
+    exit 1
+  fi
+else
+  if ! grep -Fq '[ OK ] ZyrOS is alive. CPU halted safely.' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: the normal boot-complete marker was not found." >&2
+    exit 1
+  fi
 fi
 
-# The current kernel intentionally halts forever; timeout is the expected stop.
+# Both test kernels intentionally halt forever; timeout is the expected stop.
 if [[ "$QEMU_STATUS" -ne 124 && "$QEMU_STATUS" -ne 137 ]]; then
   echo "QEMU exited unexpectedly with status $QEMU_STATUS." >&2
   exit 1
 fi
 
 echo
-echo "QEMU boot smoke test passed."
+if [[ "$EXPECT_EXCEPTION_TEST" == "1" ]]; then
+  echo "QEMU exception smoke test passed."
+else
+  echo "QEMU normal boot smoke test passed."
+fi

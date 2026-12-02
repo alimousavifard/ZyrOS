@@ -57,10 +57,12 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::initialize();
     debugcon_write_str("[DEBUG] COM1_INITIALIZED\r\n");
 
+    arch::x86_64::exceptions::initialize();
+
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.2 (memory map)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.3 (CPU exceptions)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -87,6 +89,17 @@ pub extern "C" fn _start() -> ! {
 
     debugcon_write_str("[DEBUG] ZYROS_MEMMAP_VALIDATED\r\n");
     arch::x86_64::serial::write_str("[INFO] No memory allocation or reclamation is performed yet.\r\n");
+
+    #[cfg(feature = "qemu-exception-test")]
+    {
+        arch::x86_64::serial::write_str("[TEST] Triggering controlled INT3 breakpoint...\r\n");
+        unsafe {
+            asm!("int3");
+        }
+        arch::x86_64::serial::write_str("[FAIL] INT3 returned without reaching the exception handler.\r\n");
+        arch::x86_64::halt_forever();
+    }
+
     arch::x86_64::serial::write_str("[ OK ] ZyrOS is alive. CPU halted safely.\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE\r\n");
 
