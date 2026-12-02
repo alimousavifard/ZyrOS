@@ -3,90 +3,49 @@
 **A New Kind of Operating System**  
 Official project home: https://zyros.ir/
 
-ZyrOS is an independent operating-system research and development project.
-Its long-term direction is a small, modular system with an AI coordination
-service. The AI service will remain outside the kernel; the kernel must boot
-and operate without a network connection or an AI model.
+ZyrOS is an independent operating-system research and development project. Its long-term direction is a small, modular system with an AI coordination service. The AI service will remain outside the kernel; the kernel must boot and operate without a network connection or AI model.
 
 ## Current status
 
-- **Version:** 0.0.1 (early development)
-- **Current target:** x86-64 in QEMU
-- **Kernel language:** Rust (`no_std`)
-- **Temporary bootloader:** Limine
+**Version:** 0.0.2 (early development)  
+**Current target:** x86-64 in QEMU  
+**Kernel language:** Rust (`no_std`)  
+**Temporary bootloader:** Limine
 
-This is a minimal kernel starter, not a usable desktop or mobile operating
-system yet.
+This is an experimental kernel, not a usable desktop or mobile operating system.
 
-## First milestone
+## Current milestone
 
-Build a freestanding kernel, create a bootable ISO, and confirm the kernel's
-serial output in QEMU. No heap, scheduler, filesystem, network stack, graphics,
-user interface, or AI service is included yet.
+The kernel requests the Limine memory map, validates the response and its entries, and prints the regions to the COM1 serial console. It does not allocate, reserve, free, or reclaim memory yet.
 
-## Run builds on GitHub
-
-The repository includes a GitHub Actions workflow at
-`.github/workflows/ci.yml`. It runs on pushes to `main`, pull requests targeting
-`main`, and manual dispatches. The workflow:
-
-1. Installs the host build tools and Rust target.
-2. Builds the freestanding kernel.
-3. Downloads and verifies the pinned official Limine binary release.
-4. Creates a bootable ISO.
-5. Boots the ISO in headless QEMU and checks the expected serial message.
-6. Uploads `build/zyros.iso` as a workflow artifact.
-
-To start a run, open the repository's **Actions** tab and select **ZyrOS CI**.
-After a successful run, open that run and download the `zyros-0.0.1-iso`
-artifact. The artifact is a bootable image; it is not a live hosted desktop.
-
-## Develop in GitHub Codespaces
-
-A dev-container configuration is included in `.devcontainer/`. From the
-repository page, choose **Code → Codespaces → Create codespace on main**.
-The environment installs Rust, the `x86_64-unknown-none` target, QEMU, and the
-ISO build tools.
-
-Inside the Codespaces terminal:
+## Build the kernel
 
 ```bash
 ./scripts/build.sh
-./scripts/make-iso.sh
-./scripts/run-qemu.sh
 ```
 
-The first boot output is shown in the terminal through the serial console.
+The ELF kernel is written to:
 
-## Requirements for local development
-
-- Rust stable via rustup
-- `x86_64-unknown-none` Rust target
-- `curl`, `make`, and `sha256sum`
-- `xorriso`
-- `qemu-system-x86_64` for boot testing
-
-Linux or WSL:
-
-```bash
-./scripts/build.sh
-./scripts/make-iso.sh
-./scripts/run-qemu.sh
+```text
+target/x86_64-unknown-none/release/zyros-kernel
 ```
 
-For an automated headless boot smoke test:
+## Build and test an ISO (Linux/WSL)
 
 ```bash
+./scripts/make-iso.sh
 ./scripts/test-qemu.sh
 ```
 
+The QEMU smoke test checks both the memory-map validation marker and the final kernel-alive message. Diagnostic logs are written under `build/`.
+
 ## Project rules
 
-- Start with the smallest working kernel.
+- Keep the kernel small and the boot path deterministic.
 - Do not add speculative subsystems.
+- Do not allocate or reclaim memory until a separate allocator milestone is designed and tested.
 - Do not put AI in the kernel.
 - Do not make boot depend on the internet or the project website.
-- Keep external build tools pinned and verified.
 - Every milestone must have a reproducible test.
 
 See `docs/ARCHITECTURE.md` and `docs/ROADMAP.md`.

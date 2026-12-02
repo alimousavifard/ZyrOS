@@ -3,15 +3,16 @@ OUTPUT_ARCH(i386:x86-64)
 ENTRY(_start)
 
 /*
- * Keep loadable regions on separate 4 KiB pages and give each region
- * explicit ELF permissions. This prevents Limine from seeing RX and R
- * (or R and RW) PT_LOAD segments sharing one memory page.
+ * Every loadable region starts on its own 4 KiB page.
+ * The Limine request page is writable because the bootloader fills in
+ * response pointers before transferring control to the kernel.
  */
 PHDRS
 {
-    text   PT_LOAD FLAGS(5); /* PF_R | PF_X */
-    rodata PT_LOAD FLAGS(4); /* PF_R */
-    data   PT_LOAD FLAGS(6); /* PF_R | PF_W */
+    text     PT_LOAD FLAGS(5); /* PF_R | PF_X */
+    requests PT_LOAD FLAGS(6); /* PF_R | PF_W */
+    rodata   PT_LOAD FLAGS(4); /* PF_R */
+    data     PT_LOAD FLAGS(6); /* PF_R | PF_W */
 }
 
 SECTIONS
@@ -24,14 +25,12 @@ SECTIONS
         *(.text .text.*)
     } :text
 
-    /* Limine protocol requests are read-only and must not share a page
-       with the executable .text segment. */
     .limine_requests ALIGN(4K) :
     {
         KEEP(*(.limine_requests_start))
         KEEP(*(.limine_requests))
         KEEP(*(.limine_requests_end))
-    } :rodata
+    } :requests
 
     .rodata ALIGN(4K) :
     {

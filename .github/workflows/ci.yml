@@ -84,7 +84,7 @@ jobs:
       - name: Upload bootable ISO
         uses: actions/upload-artifact@v4
         with:
-          name: zyros-0.0.1-iso
+          name: zyros-0.0.2-iso
           path: build/zyros.iso
           if-no-files-found: error
           retention-days: 14

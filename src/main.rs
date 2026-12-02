@@ -5,6 +5,8 @@ use core::arch::asm;
 use core::panic::PanicInfo;
 
 mod arch;
+mod boot;
+mod memory;
 
 // Limine protocol markers and base revision tag.
 #[used]
@@ -32,7 +34,7 @@ static LIMINE_REQUESTS_END: [u64; 2] = [
 ];
 
 /// Write directly to QEMU's x86 debug console (I/O port 0xE9).
-/// This is intentionally independent of COM1 initialization.
+/// This is independent of COM1 initialization and gives CI an early marker.
 #[inline]
 fn debugcon_write_str(message: &str) {
     for byte in message.bytes() {
@@ -50,7 +52,6 @@ fn debugcon_write_str(message: &str) {
 /// Kernel entry point. Limine enters in 64-bit mode and provides an initial stack.
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
-    // First observable instruction-level milestone after Rust entry.
     debugcon_write_str("[DEBUG] ZYROS_KERNEL_ENTRY\r\n");
 
     arch::x86_64::serial::initialize();
@@ -59,15 +60,36 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.1 (early)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.2 (memory map)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
     arch::x86_64::serial::write_str("[ OK ] COM1 serial output initialized\r\n");
-    arch::x86_64::serial::write_str("[INFO] No heap, scheduler, drivers or AI services yet.\r\n");
-    arch::x86_64::serial::write_str("[ OK ] ZyrOS is alive. CPU halted safely.\r\n");
 
+    arch::x86_64::serial::write_str("[INFO] Reading Limine memory map...\r\n");
+
+    let memory_map = match unsafe { memory::MemoryMapView::from_limine() } {
+        Ok(map) => map,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Memory map validation: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MEMMAP_VALIDATION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    if !memory_map.write_to_serial() {
+        arch::x86_64::serial::write_str("[FAIL] Could not read a validated memory-map entry.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_MEMMAP_READ_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    debugcon_write_str("[DEBUG] ZYROS_MEMMAP_VALIDATED\r\n");
+    arch::x86_64::serial::write_str("[INFO] No memory allocation or reclamation is performed yet.\r\n");
+    arch::x86_64::serial::write_str("[ OK ] ZyrOS is alive. CPU halted safely.\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE\r\n");
+
     arch::x86_64::halt_forever();
 }
 

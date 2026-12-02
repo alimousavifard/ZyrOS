@@ -1,46 +1,34 @@
-# ZyrOS ELF PT_LOAD page-permission fix
+# ZyrOS 0.0.2 — Memory Map milestone patch
 
-This patch replaces only:
+Apply this patch to the v0.0.1 release source tree, not to an older pre-release snapshot.
 
-- `linker.ld`
-- `.cargo/config.toml`
+## Apply in GitHub Codespaces
 
-It defines three explicit `PT_LOAD` segments:
-
-- `.text`: read + execute (RX)
-- `.limine_requests` and `.rodata`: read-only (R)
-- `.data` and `.bss`: read + write (RW)
-
-Every permission boundary starts on a 4 KiB boundary. The linker is also
-instructed to use 4 KiB maximum/common page sizes. This is intended to prevent
-Limine's ELF loader panic about differently-permissioned program headers
-sharing a memory page.
-
-## Apply
-
-Extract this ZIP at the root of the ZyrOS repository, replacing the two files.
-Then run:
+Extract this ZIP in the repository root, preserving paths:
 
 ```bash
-cargo clean
-./scripts/build.sh
-file target/x86_64-unknown-none/release/zyros-kernel
-readelf -lW target/x86_64-unknown-none/release/zyros-kernel
-```
-
-Check that the ELF has three `LOAD` entries with flags `R E`, `R`, and `RW`,
-and that each segment has `Align 0x1000`. No two segments with different
-permissions should cover the same 4 KiB virtual page.
-
-If local build passes, commit and push:
-
-```bash
-git add linker.ld .cargo/config.toml
-git commit -m "Fix ELF load segment page permissions"
+unzip -o ZyrOS-v0.0.2-memory-map-patch.zip -d .
+chmod +x scripts/test-qemu.sh
+git add Cargo.toml README.md linker.ld .github/workflows/ci.yml docs src scripts/test-qemu.sh
+git update-index --chmod=+x scripts/test-qemu.sh
+git commit -m "Add validated Limine memory map inspection"
 git push origin main
 ```
 
-Then review the GitHub Actions ELF program-header output and QEMU boot test.
-This patch has been validated with GNU ld 2.44 using a representative ELF
-fixture. The actual Rust kernel build and Limine/QEMU boot must still be
-verified by the repository CI.
+The linker script now gives the Limine request data its own page-aligned RW
+PT_LOAD segment. This allows the bootloader to populate response pointers and
+keeps the request page separate from executable code and read-only data.
+The `.cargo/config.toml` remains unchanged.
+
+The kernel does not allocate, free, or reclaim memory in this milestone.
+
+## Expected new serial output
+
+The kernel prints `[ OK ] Limine memory map validated`, the number of entries,
+and each region's base, length, and type. The QEMU smoke test now requires
+the validation marker as well as the existing final kernel-alive marker.
+
+The patch has been statically reviewed against the Limine protocol and its
+linker script has been tested with a synthetic ELF object using GNU ld 2.44.
+This environment does not have Rust/QEMU installed, so the Rust build and
+actual QEMU boot must be confirmed by GitHub Actions before tagging v0.0.2.

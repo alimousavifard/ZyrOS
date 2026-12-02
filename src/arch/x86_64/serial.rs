@@ -28,6 +28,37 @@ pub fn write_str(message: &str) {
     }
 }
 
+/// Write a 64-bit value as a fixed-width hexadecimal number.
+pub fn write_hex_u64(value: u64) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    write_str("0x");
+
+    for shift in (0..64).step_by(4).rev() {
+        let digit = ((value >> shift) & 0x0f) as usize;
+        write_byte(HEX[digit]);
+    }
+}
+
+/// Write a 64-bit unsigned integer in decimal without allocation.
+pub fn write_dec_u64(mut value: u64) {
+    let mut buffer = [0u8; 20];
+    let mut cursor = buffer.len();
+
+    loop {
+        cursor -= 1;
+        buffer[cursor] = b'0' + (value % 10) as u8;
+        value /= 10;
+
+        if value == 0 {
+            break;
+        }
+    }
+
+    for byte in &buffer[cursor..] {
+        write_byte(*byte);
+    }
+}
+
 fn write_byte(byte: u8) {
     unsafe {
         while read_port(LINE_STATUS) & 0x20 == 0 {

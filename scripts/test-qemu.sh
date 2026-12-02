@@ -66,6 +66,13 @@ if ! grep -Fq '[DEBUG] ZYROS_KERNEL_ENTRY' "$DEBUGCON_LOG" 2>/dev/null; then
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Limine memory map validated' "$SERIAL_LOG" 2>/dev/null; then
+  echo >&2
+  echo "BOOT DIAGNOSIS: kernel entry was reached, but Limine memory-map validation did not complete." >&2
+  echo "Inspect the serial log for the exact validation error." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[ OK ] ZyrOS is alive. CPU halted safely.' "$SERIAL_LOG" 2>/dev/null; then
   echo >&2
   echo "BOOT DIAGNOSIS: the kernel entry was reached, but the expected COM1 message was not completed." >&2
