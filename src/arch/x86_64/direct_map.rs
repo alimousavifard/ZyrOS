@@ -17,6 +17,7 @@ pub enum DirectMapError {
     InvalidFrameAddress,
     AddressNotRepresentable,
     OffsetOutOfBounds,
+    MisalignedAccess,
 }
 
 impl DirectMapError {
@@ -28,6 +29,7 @@ impl DirectMapError {
             Self::InvalidFrameAddress => "physical frame address is zero or misaligned",
             Self::AddressNotRepresentable => "translated address cannot be represented as a pointer",
             Self::OffsetOutOfBounds => "frame-window byte offset is out of bounds",
+            Self::MisalignedAccess => "frame-window access is not naturally aligned",
         }
     }
 }
@@ -212,6 +214,58 @@ impl FrameWindow<'_, '_, '_> {
         // SAFETY: the DirectMapView constructor and view_frame caller uphold
         // the mapping and ownership requirements; offset is bounds-checked.
         let value = unsafe { self.base.as_ptr().add(offset).read_volatile() };
+        Ok(value)
+    }
+
+    /// Write one naturally aligned 64-bit page-table entry.
+    pub(crate) fn write_u64(
+        &mut self,
+        offset: usize,
+        value: u64,
+    ) -> Result<(), DirectMapError> {
+        let end = offset
+            .checked_add(core::mem::size_of::<u64>())
+            .ok_or(DirectMapError::OffsetOutOfBounds)?;
+        if end > self.length {
+            return Err(DirectMapError::OffsetOutOfBounds);
+        }
+        if offset % core::mem::align_of::<u64>() != 0 {
+            return Err(DirectMapError::MisalignedAccess);
+        }
+
+        // SAFETY: the HHDM base is page-aligned, the offset is 8-byte aligned,
+        // and the complete u64 access is within the borrowed frame window.
+        unsafe {
+            self.base
+                .as_ptr()
+                .add(offset)
+                .cast::<u64>()
+                .write_volatile(value);
+        }
+        Ok(())
+    }
+
+    /// Read one naturally aligned 64-bit page-table entry.
+    pub(crate) fn read_u64(&self, offset: usize) -> Result<u64, DirectMapError> {
+        let end = offset
+            .checked_add(core::mem::size_of::<u64>())
+            .ok_or(DirectMapError::OffsetOutOfBounds)?;
+        if end > self.length {
+            return Err(DirectMapError::OffsetOutOfBounds);
+        }
+        if offset % core::mem::align_of::<u64>() != 0 {
+            return Err(DirectMapError::MisalignedAccess);
+        }
+
+        // SAFETY: the HHDM base is page-aligned, the offset is 8-byte aligned,
+        // and the complete u64 access is within the borrowed frame window.
+        let value = unsafe {
+            self.base
+                .as_ptr()
+                .add(offset)
+                .cast::<u64>()
+                .read_volatile()
+        };
         Ok(value)
     }
 }

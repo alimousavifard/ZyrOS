@@ -1,5 +1,6 @@
 pub mod direct_map;
 pub mod exceptions;
+pub mod paging_build;
 pub mod paging_inspect;
 pub mod serial;
 

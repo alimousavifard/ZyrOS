@@ -64,7 +64,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.9 (active page-table inspection)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.10 (detached page-table construction)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -492,6 +492,126 @@ pub extern "C" fn _start() -> ! {
 
     arch::x86_64::serial::write_str("[ OK ] Active x86-64 page-table inspection test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_PASSED\r\n");
+
+    // Build a separate, allocator-owned x86-64 page-table hierarchy.
+    // The hierarchy is intentionally detached: CR3 and active Limine tables
+    // remain untouched. Its page-table frames are retained for the lifetime
+    // of the kernel smoke test.
+    let page_table_levels = page_table_inspector.levels();
+    let mut native_table_frames: [Option<memory::PhysicalFrame<'_>>; 5] =
+        [None, None, None, None, None];
+
+    for index in 0..page_table_levels as usize {
+        let frame = match frame_allocator.allocate_frame() {
+            Ok(Some(frame)) => frame,
+            Ok(None) => {
+                arch::x86_64::serial::write_str("[FAIL] No frame available for native page tables.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Native page-table frame allocation: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        native_table_frames[index] = Some(frame);
+    }
+
+    let mut native_page_table = match unsafe {
+        arch::x86_64::paging_build::DetachedPageTable::new(
+            &direct_map,
+            &mut native_table_frames[..page_table_levels as usize],
+            page_table_levels,
+            page_table_inspector.physical_address_bits(),
+        )
+    } {
+        Ok(table) => table,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Detached page-table initialization: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    let native_page_size = match memory::PageSize::new(4096) {
+        Ok(size) => size,
+        Err(_) => {
+            arch::x86_64::serial::write_str("[FAIL] Could not describe native 4 KiB mapping.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let native_permissions = match memory::PagePermissions::new(true, true, false) {
+        Ok(permissions) => permissions,
+        Err(_) => {
+            arch::x86_64::serial::write_str("[FAIL] Could not describe native page permissions.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    // This canonical lower-half virtual address is outside the current kernel
+    // and HHDM ranges. The detached hierarchy starts empty, so the mapping is
+    // isolated from all active bootloader mappings.
+    let native_virtual_address = memory::VirtualAddress::new(0x0000_4000_0000_0000);
+    let native_backing_frame = reused_frames[2].as_ref().unwrap();
+    let native_mapping = match memory::PageMapping::new(
+        native_virtual_address,
+        memory::PhysicalAddress::new(native_backing_frame.start_address()),
+        native_page_size,
+        native_permissions,
+    ) {
+        Ok(mapping) => mapping,
+        Err(_) => {
+            arch::x86_64::serial::write_str("[FAIL] Native page mapping descriptor was rejected.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    if let Err(error) = native_page_table.map_4k(native_mapping, native_backing_frame) {
+        arch::x86_64::serial::write_str("[FAIL] Native page-table mapping: ");
+        arch::x86_64::serial::write_str(error.as_str());
+        arch::x86_64::serial::write_str("\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    if let Err(error) = native_page_table.verify_mapping(native_mapping, native_backing_frame) {
+        arch::x86_64::serial::write_str("[FAIL] Native page-table verification: ");
+        arch::x86_64::serial::write_str(error.as_str());
+        arch::x86_64::serial::write_str("\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    if native_page_table
+        .map_4k(native_mapping, native_backing_frame)
+        .err()
+        != Some(arch::x86_64::paging_build::PageTableBuildError::MappingAlreadyCreated)
+    {
+        arch::x86_64::serial::write_str("[FAIL] Duplicate detached mapping was not rejected.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    arch::x86_64::serial::write_str("[PAGING] detached_root=");
+    arch::x86_64::serial::write_hex_u64(native_page_table.root_physical_address());
+    arch::x86_64::serial::write_str(" levels=");
+    arch::x86_64::serial::write_dec_u64(native_page_table.levels() as u64);
+    arch::x86_64::serial::write_str(" va=");
+    arch::x86_64::serial::write_hex_u64(native_virtual_address.value());
+    arch::x86_64::serial::write_str(" -> pa=");
+    arch::x86_64::serial::write_hex_u64(native_backing_frame.start_address());
+    arch::x86_64::serial::write_str("\r\n");
+
+    arch::x86_64::serial::write_str("[ OK ] Native detached x86-64 page-table mapping test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_PASSED\r\n");
 
     #[cfg(feature = "qemu-exception-test")]
     {

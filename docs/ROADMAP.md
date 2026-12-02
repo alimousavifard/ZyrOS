@@ -93,6 +93,19 @@
 - [x] Verify an allocated usable frame through the active HHDM.
 - [x] Verify the kernel entry is executable and supervisor-only.
 - [x] Reject non-canonical virtual addresses.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
+## 0.0.10 — Construct a detached native x86-64 page-table mapping
+
+- [x] Add bounded, aligned 64-bit entry access to allocated frame windows.
+- [x] Allocate one table frame per active paging level (four or five).
+- [x] Zero the allocator-owned table frames before writing entries.
+- [x] Construct supervisor-only parent entries and one 4 KiB leaf mapping.
+- [x] Validate canonical virtual addresses and CPU physical-address width.
+- [x] Enforce readable mappings and W^X-compatible logical permissions.
+- [x] Require NX support and active NXE for non-executable mappings.
+- [x] Verify the detached hierarchy's parent and leaf entries through HHDM.
+- [x] Keep the detached root inactive; do not write CR3 or invalidate TLBs.
 - [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 ## Later milestones (not implementation commitments yet)

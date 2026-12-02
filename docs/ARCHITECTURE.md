@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.9)
+# ZyrOS — Architecture Notes (0.0.10)
 
 ## Current milestone
 
@@ -48,6 +48,10 @@ consume only the ZyrOS memory-region interface.
 - A read-only x86-64 active page-table inspector that reads CR3, detects four- or
   five-level paging, walks 4 KiB/2 MiB/1 GiB mappings, and reports effective
   writable/executable/user permissions.
+- A detached x86-64 page-table builder that uses allocator-owned 4 KiB frames,
+  initializes a private hierarchy, writes one supervisor-only 4 KiB leaf mapping,
+  and verifies the written entries through the HHDM. It does not activate the
+  hierarchy or modify the current CR3.
 - QEMU checks that the active HHDM maps an allocated frame to its expected
   physical address, the kernel entry is executable and supervisor-only, and a
   non-canonical address is rejected. No active page-table entry is modified.
@@ -88,9 +92,14 @@ table bits. Those checks belong to the architecture backend. Constructing a
 
 The x86-64 inspector is deliberately read-only. It consumes the active CR3
 hierarchy and the current Limine HHDM; it does not own the bootloader's page
-tables, allocate page-table pages, change CR3, or invalidate TLB entries.
-It is used on the bootstrap processor before any ZyrOS page-table writer or
-secondary CPU exists, so the inspected hierarchy is not concurrently modified.
+tables, change CR3, or invalidate TLB entries.
+
+The detached page-table builder is the first ZyrOS-owned page-table writer. It
+writes only to newly allocated, zeroed, allocator-owned frames through the HHDM.
+It constructs one 4 KiB mapping in a separate hierarchy and verifies the entry
+contents. It does not activate that hierarchy, change CR3, invalidate TLBs, or
+alter any active Limine mapping. The caller retains all table-frame ownership
+tokens while the hierarchy exists.
 
 No universal page-table backend trait is introduced. A second architecture
 implementation will justify a shared interface only when a concrete need exists.
@@ -127,8 +136,9 @@ memory-management milestone may provide a larger workspace.
 
 ## What does not exist yet
 
-- A ZyrOS-owned virtual-memory mapping engine or page-table writer; the
-  current inspector only reads the bootloader's active page tables.
+- A ZyrOS-owned active virtual-memory mapping engine, CR3 switch, TLB shootdown,
+  or multi-mapping page-table manager; the current writer builds one detached
+  test hierarchy only.
 - A heap allocator.
 - A scheduler, processes, threads, or system calls.
 - External IRQ routing, APIC/PIC setup, interrupt-controller drivers, or a
@@ -154,9 +164,11 @@ reads the active CS selector for IDT gates and does not replace the GDT yet.
 6. Add abstractions only when they isolate a real dependency or enable a
    concrete second implementation.
 7. Validate bootloader-provided structures before using them.
-8. Keep future services outside the kernel wherever practical.
-9. Do not make boot or basic operation depend on the network, `zyros.ir`, or an
-   AI model.
+8. Never activate a newly built page-table hierarchy until the kernel can prove
+   that required kernel, stack, direct-map, and device mappings are preserved.
+9. Keep future services outside the kernel wherever practical.
+10. Do not make boot or basic operation depend on the network, `zyros.ir`, or an
+    AI model.
 
 ## Portability strategy
 

@@ -1,0 +1,9 @@
+# Keep platform-specific source line endings predictable.
+*.rs text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.sh text eol=lf
+*.ps1 text eol=crlf
+*.md text eol=lf
+*.txt text eol=lf

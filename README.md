@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.9 (early development)
+**Version:** 0.0.10 (early development)
 
 **Current test target:** x86-64 in QEMU
 
@@ -32,7 +32,9 @@ exception vectors 0-31, and runs a small physical frame allocator with explicit
 frame ownership and bounded release/reuse. The x86-64 backend also accesses
 allocated usable frames through a bounded view of the bootloader-provided HHDM.
 The generic memory core now defines validated virtual-to-physical page-mapping
-descriptions and logical page permissions; it still does not install page tables.
+descriptions and logical page permissions. The x86-64 backend can construct
+one detached hardware page-table hierarchy for testing, but it does not activate
+that hierarchy or modify the active address space.
 
 The memory core consumes only the `MemoryRegionSource` interface. It does not
 depend on Limine's ABI or numeric memory-map type values. The active architecture
@@ -41,8 +43,9 @@ backend supplies the physical frame granularity.
 The virtual-memory module defines architecture-neutral address types, page sizes,
 logical permissions, and one-page mapping descriptions. The x86-64 backend now
 inspects the active CR3 hierarchy read-only, translates addresses, handles 4 KiB,
-2 MiB and 1 GiB pages, and reports effective permissions. It does not modify
-active page tables.
+2 MiB and 1 GiB pages, and reports effective permissions. It also constructs and
+verifies one detached 4 KiB mapping in allocator-owned page-table frames. It does
+not load the detached root into CR3 or modify active page tables.
 
 The allocator:
 - Uses only regions normalized as `MemoryRegionKind::Usable`.
@@ -75,10 +78,10 @@ target/x86_64-unknown-none/release/zyros-kernel
 
 The normal QEMU smoke test checks memory-map normalization, HHDM response
 validation, physical-frame allocation, release/reuse, bounded workspace
-exhaustion, bounded read/write access through the boot-provided direct map, and
-portable virtual-memory mapping validation, and read-only inspection of the
-active x86-64 page tables (CR3, HHDM frame translation, kernel-entry translation,
-and effective permissions). CI also builds a separate `qemu-exception-test`
+exhaustion, bounded read/write access through the boot-provided direct map,
+portable virtual-memory mapping validation, read-only inspection of the active
+x86-64 page tables, and construction/verification of one detached native 4 KiB
+page-table mapping. The detached root is not activated. CI also builds a separate `qemu-exception-test`
 kernel, triggers `INT3`, and verifies that vector 3 is reported. Diagnostic
 logs are written under `build/`.
 
@@ -91,7 +94,7 @@ logs are written under `build/`.
 - Do not add a universal abstraction layer before a second implementation
   or a concrete requirement exists.
 - Do not reclaim bootloader or ACPI memory in this milestone.
-- Do not modify active page tables in this milestone; inspection is read-only.
+- Do not modify active page tables or load a new CR3 in this milestone; the native mapping test uses a detached hierarchy only.
 - Do not assume arbitrary physical addresses are mapped.
 - Keep virtual-memory descriptions architecture-neutral; only architecture backends may translate them into hardware page-table entries.
 - Access only allocated usable frames through a validated platform mapping view.
