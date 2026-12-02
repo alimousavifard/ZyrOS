@@ -12,9 +12,19 @@ for tool in cargo xorriso; do
   command -v "$tool" >/dev/null 2>&1 || { echo "Missing required tool: $tool" >&2; exit 1; }
 done
 
+# Limine binaries are intentionally not committed to Git. Bootstrap the pinned,
+# checksum-verified official release whenever this clean checkout lacks them.
+if [[ ! -x "$LIMINE_DIR/limine" \
+   || ! -s "$LIMINE_DIR/limine-bios.sys" \
+   || ! -s "$LIMINE_DIR/limine-bios-cd.bin" \
+   || ! -s "$LIMINE_DIR/limine-uefi-cd.bin" \
+   || ! -s "$LIMINE_DIR/BOOTX64.EFI" ]]; then
+  ./scripts/fetch-limine.sh
+fi
+
 for file in limine limine-bios.sys limine-bios-cd.bin limine-uefi-cd.bin BOOTX64.EFI; do
-  test -f "$LIMINE_DIR/$file" || {
-    echo "Missing $LIMINE_DIR/$file. See tools/limine/README.md" >&2
+  test -s "$LIMINE_DIR/$file" || {
+    echo "Missing $LIMINE_DIR/$file after Limine bootstrap." >&2
     exit 1
   }
 done
