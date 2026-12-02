@@ -15,7 +15,7 @@
 - [x] Add the Limine memory-map request.
 - [x] Validate the response pointer and entry array.
 - [x] Validate entry pointers, non-zero lengths, address overflow, ordering,
-      and 4 KiB alignment for usable/reclaimable regions.
+      and Limine alignment for usable/reclaimable regions.
 - [x] Add a small allocation-free kernel-side memory-map view.
 - [x] Print memory-map entries to the serial console.
 - [x] Require memory-map validation in the QEMU smoke test.
@@ -32,26 +32,37 @@
 
 ## 0.0.4 — Minimal physical frame allocator
 
-- [x] Add an allocation-free allocator over the validated Limine memory map.
-- [x] Allocate only from `LIMINE_MEMMAP_USABLE` entries.
-- [x] Skip physical page zero.
-- [x] Return aligned 4 KiB physical frame addresses.
+- [x] Add an allocation-free allocator over the validated boot memory map.
+- [x] Allocate only from usable memory regions.
+- [x] Skip physical address zero.
+- [x] Return aligned physical frame addresses.
 - [x] Keep bootloader-reclaimable and ACPI memory unavailable.
 - [x] Add a QEMU smoke test for three distinct frame allocations.
-- [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
-The checklist for a milestone is complete only after the corresponding
-GitHub Actions build and QEMU tests pass on the pushed commit.
+## 0.0.5 — Separate memory core from boot and architecture details
+
+- [x] Define ZyrOS-owned `MemoryRegion` and `MemoryRegionKind` types.
+- [x] Define the minimal `MemoryRegionSource` input contract.
+- [x] Move Limine ABI parsing and validation into the Limine boot adapter.
+- [x] Translate Limine-specific numeric region kinds into ZyrOS-owned values.
+- [x] Make the physical frame allocator consume `MemoryRegionSource`, not Limine.
+- [x] Supply frame size from the active architecture backend.
+- [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 ## Later milestones (not implementation commitments yet)
 
-- Physical frame deallocation and reuse.
-- A deliberate memory mapping and virtual memory design.
+- Physical frame deallocation and reuse, after ownership rules are designed.
+- A deliberate mapping and virtual-memory design.
 - A small heap allocator, only when required by a kernel service.
-- Minimal scheduler and task model.
-- IPC and isolated user-space services.
+- A minimal execution/task model.
+- Communication between isolated services.
 - Device abstraction and selected drivers.
-- Modular service manager.
-- AI coordination service, outside the kernel.
-- Adaptive user interface and application compatibility layers.
-- Additional architecture ports.
+- A modular service manager.
+- An AI coordination service outside the kernel.
+- An adaptive user interface and application compatibility layers.
+- Additional architecture and boot-adapter ports.
+
+A milestone is complete only after the corresponding GitHub Actions build and
+QEMU tests pass on the pushed commit. Later items are directions for evaluation,
+not commitments to implement every listed subsystem.

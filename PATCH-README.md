@@ -1,83 +1,117 @@
-# ZyrOS 0.0.4 — Physical frame allocator patch
+# ZyrOS 0.0.5 — Memory core boundary patch
 
-This patch is based on the uploaded repository snapshot whose Git HEAD is
-`d15bc544f7a6e217d42cbcedf16cb27bf9a0dc90` (`v0.0.3`, `main`).
+## Baseline inspected
 
-## What it adds
+This patch is based on the uploaded repository snapshot:
 
-- A small monotonic 4 KiB physical frame allocator.
-- It walks the already-validated `MemoryMapView`; it does not allocate metadata.
-- It uses only Limine `MEMMAP_USABLE` regions.
-- It skips physical page zero.
-- It returns physical addresses only; it does not map, clear, free, or
-  dereference those addresses.
-- Bootloader-reclaimable, ACPI, reserved, kernel/module, framebuffer, and
-  unknown memory remain unavailable.
-- Kernel boot allocates three frames and checks their alignment, uniqueness,
-  and ascending order.
-- QEMU CI requires allocator initialization and the allocation smoke-test
-  marker in both the normal and controlled-exception boots.
-- Package metadata, artifact naming, README, architecture notes, and roadmap
-  are updated to version 0.0.4.
+- Git branch: `main`
+- `HEAD`: `56e5c57ebcf0cb34fe638ff47966213ea22c9894`
+- `origin/main`: same commit
+- Latest committed milestone: `Add minimal physical frame allocator`
+
+The snapshot also contains four working-tree-only changes in:
+`scripts/build.sh`, `scripts/fetch-limine.sh`, `scripts/make-iso.sh`, and
+`scripts/run-qemu.sh`. Their contents are identical to `HEAD` after normalizing
+CRLF/LF line endings. This patch does not modify those files. Preserve them and
+do not stage them as part of this milestone unless you intentionally want to
+commit their line-ending conversion.
+
+## Purpose
+
+The current memory map view imports Limine ABI types and constants directly,
+and the physical frame allocator hardcodes a 4 KiB frame size. This milestone
+creates only the boundary needed to remove those two dependencies:
+
+- ZyrOS-owned `MemoryRegion` and `MemoryRegionKind` types.
+- A small `MemoryRegionSource` trait.
+- A Limine adapter that validates its native response and converts numeric
+  Limine types into ZyrOS-owned region kinds.
+- A physical frame allocator that consumes the generic source interface.
+- Frame size supplied by the active architecture backend.
+- Unknown source-specific region kinds preserved as `Unknown(value)` and
+  treated as unavailable.
+
+This does not introduce UNIX/POSIX assumptions, a universal HAL, a plugin
+framework, a new bootloader, or another architecture port. It does not add
+frame deallocation, page mapping, virtual memory, or a heap.
+
+## Files changed
+
+- `Cargo.toml`
+- `README.md`
+- `.github/workflows/ci.yml`
+- `docs/ARCHITECTURE.md`
+- `docs/ROADMAP.md`
+- `src/main.rs`
+- `src/arch/x86_64/mod.rs`
+- `src/boot/limine.rs`
+- `src/memory/map.rs`
+- `src/memory/frame.rs`
+- `src/memory/mod.rs`
 
 ## Apply in GitHub Codespaces
 
 Extract this ZIP into the repository root, preserving paths:
 
 ```bash
-unzip -o ZyrOS-v0.0.4-physical-frame-allocator-patch.zip -d .
-
-git diff --stat
-git diff --check
+unzip -o ZyrOS-v0.0.5-memory-core-boundary-patch.zip -d .
 ```
 
-Review the changes, then stage only the files in this patch:
+Review the patch and the existing working-tree changes:
 
 ```bash
-git add Cargo.toml README.md docs/ARCHITECTURE.md docs/ROADMAP.md \
-  .github/workflows/ci.yml scripts/test-qemu.sh \
-  src/main.rs src/memory/mod.rs src/memory/frame.rs
+git status --short
+git diff --stat
+```
 
-git update-index --chmod=+x scripts/test-qemu.sh
+Stage only the files belonging to this patch. Do not use `git add -A`, because
+the uploaded baseline contains the four line-ending-only working-tree changes
+listed above:
+
+```bash
+git add Cargo.toml README.md .github/workflows/ci.yml \
+  docs/ARCHITECTURE.md docs/ROADMAP.md \
+  src/main.rs src/arch/x86_64/mod.rs src/boot/limine.rs \
+  src/memory/map.rs src/memory/frame.rs src/memory/mod.rs
 
 git diff --cached --check
+git diff --cached --stat
 git diff --cached
 ```
 
 If the staged diff is as expected:
 
 ```bash
-git commit -m "Add minimal physical frame allocator"
+git commit -m "Decouple memory core from boot protocol and architecture"
 git push origin main
 ```
 
-## Expected CI checks
+## CI acceptance criteria
 
-The normal QEMU boot and the controlled INT3 exception test both require:
+The existing CI checks remain in place:
 
-- validated Limine memory map;
-- initialized physical frame allocator;
-- three distinct, 4 KiB-aligned frame addresses;
-- the existing normal boot marker or expected CPU exception marker.
+- Kernel ELF builds.
+- ELF program headers are inspected.
+- Normal ISO builds.
+- Normal QEMU boot reports the validated memory map.
+- The frame allocator allocates three distinct frames aligned to the
+  architecture-provided frame size.
+- The controlled `INT3` exception test still reports vector 3.
+- The ISO artifact is named `zyros-0.0.5-iso`.
 
-The ISO artifact is named `zyros-0.0.4-iso`.
-
-## Important scope
-
-This is intentionally not a complete memory manager. There is no deallocation,
-frame reuse, heap, page-table management, or physical-to-virtual mapping.
-Do not dereference returned physical addresses. The allocator borrows the
-bootloader-owned memory map and only selects `MEMMAP_USABLE` entries. Limine's
-protocol guarantees that usable entries are 4 KiB aligned and do not overlap
-other memory-map entries.
+The existing serial marker `[ OK ] Limine memory map validated` is preserved
+so the current QEMU test script remains compatible.
 
 ## Verification status
 
-- Modified QEMU test script: `bash -n` passed.
-- GitHub Actions YAML: parsed successfully.
-- Kernel/test marker consistency: checked.
-- Allocation algorithm edge-case simulation: page-zero exclusion, reserved
-  region exclusion, alignment, uniqueness, and ascending traversal passed.
-- Rust compilation and QEMU boot: not run in this environment because the
-  Rust toolchain and QEMU are unavailable. GitHub Actions is the acceptance
+- Source-level dependency review: memory core no longer imports Limine or
+  x86-64 modules.
+- Source-level API review: Limine adapter implements `MemoryRegionSource`;
+  allocator accepts any implementation and a validated `FrameSize`.
+- Limine adapter retains the previous response/entry checks and additionally
+  rejects overlapping ranges to satisfy the source contract.
+- The frame allocator validates ordered, non-overlapping regions, checked
+  address arithmetic, and frame-size alignment calculations.
+- Rust compilation and QEMU boot have not been run in this environment because
+  the Rust toolchain and QEMU are unavailable. GitHub Actions is the acceptance
   test for this patch.

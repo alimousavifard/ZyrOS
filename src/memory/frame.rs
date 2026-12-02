@@ -1,17 +1,32 @@
-//! Minimal monotonic physical frame allocator.
+//! Small physical frame allocator independent of any boot protocol or CPU.
 //!
-//! This milestone allocates 4 KiB physical frames from Limine USABLE regions
-//! only. It deliberately does not map, clear, free, or reclaim any frame.
+//! The caller supplies a validated MemoryRegionSource and the frame granularity
+//! selected by the active architecture backend. This milestone remains
+//! monotonic: frames are handed out but are not freed, mapped, cleared, or
+//! dereferenced.
 
-use crate::boot::limine::MEMMAP_USABLE;
+use super::map::MemoryRegionSource;
 
-use super::map::MemoryMapView;
+/// Size of one physical allocation unit, expressed in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameSize(u64);
 
-/// x86-64 base page size used by this early allocator.
-pub const PAGE_SIZE: u64 = 4096;
+impl FrameSize {
+    /// Create a frame size. Physical frame sizes must be non-zero powers of two.
+    pub fn new(bytes: u64) -> Result<Self, FrameAllocatorError> {
+        if bytes != 0 && (bytes & (bytes - 1)) == 0 {
+            Ok(Self(bytes))
+        } else {
+            Err(FrameAllocatorError::InvalidFrameSize)
+        }
+    }
 
-/// A physical 4 KiB frame. This is a physical address, not a dereferenceable
-/// virtual pointer.
+    pub const fn bytes(self) -> u64 {
+        self.0
+    }
+}
+
+/// A physical frame. Its address is not a dereferenceable virtual pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PhysicalFrame {
     pub start_address: u64,
@@ -20,7 +35,8 @@ pub struct PhysicalFrame {
 /// Errors detected while preparing or using the early physical frame allocator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameAllocatorError {
-    InvalidMemoryMapEntry,
+    InvalidFrameSize,
+    InvalidMemoryRegion,
     AddressOverflow,
     FrameCountOverflow,
     NoUsableFrames,
@@ -29,7 +45,8 @@ pub enum FrameAllocatorError {
 impl FrameAllocatorError {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::InvalidMemoryMapEntry => "validated memory-map entry became unreadable",
+            Self::InvalidFrameSize => "frame size must be a non-zero power of two",
+            Self::InvalidMemoryRegion => "memory-region source returned an invalid entry",
             Self::AddressOverflow => "physical memory range overflows the address space",
             Self::FrameCountOverflow => "usable physical frame count overflows",
             Self::NoUsableFrames => "memory map contains no allocatable usable frames",
@@ -37,34 +54,40 @@ impl FrameAllocatorError {
     }
 }
 
-/// A deliberately simple, allocation-free, monotonic physical frame allocator.
+/// A simple allocation-free, monotonic physical frame allocator.
 ///
-/// It borrows the validated Limine memory map and walks its entries in order.
-/// Only `MEMMAP_USABLE` regions are considered. Bootloader-reclaimable, ACPI,
-/// reserved, kernel/module, framebuffer, and unknown regions are never used.
+/// It knows only the ZyrOS MemoryRegionSource contract. It does not know
+/// whether regions came from Limine, firmware, a hypervisor, or another source.
+/// Only regions classified as `MemoryRegionKind::Usable` are eligible.
 ///
-/// There is no free operation in this milestone. Allocated frames are not
-/// mapped or cleared; callers receive physical addresses only.
-pub struct PhysicalFrameAllocator<'a> {
-    memory_map: &'a MemoryMapView,
+/// The frame granularity is supplied by the architecture backend. This avoids
+/// embedding x86-64's 4 KiB base-page assumption in the generic memory core.
+pub struct PhysicalFrameAllocator<'a, S: MemoryRegionSource + ?Sized> {
+    memory_map: &'a S,
+    frame_size: FrameSize,
     region_index: usize,
     next_address: u64,
     total_frames: u64,
     allocated_frames: u64,
 }
 
-impl<'a> PhysicalFrameAllocator<'a> {
+impl<'a, S: MemoryRegionSource + ?Sized> PhysicalFrameAllocator<'a, S> {
     /// Prepare the allocator without allocating or modifying physical memory.
-    pub fn new(memory_map: &'a MemoryMapView) -> Result<Self, FrameAllocatorError> {
+    pub fn new(
+        memory_map: &'a S,
+        frame_size: FrameSize,
+    ) -> Result<Self, FrameAllocatorError> {
+        let size = frame_size.bytes();
         let mut total_frames = 0u64;
+        let mut previous_end = 0u64;
 
-        for index in 0..memory_map.len() {
+        for index in 0..memory_map.region_count() {
             let region = memory_map
-                .get(index)
-                .ok_or(FrameAllocatorError::InvalidMemoryMapEntry)?;
+                .region_at(index)
+                .ok_or(FrameAllocatorError::InvalidMemoryRegion)?;
 
-            if region.kind != MEMMAP_USABLE {
-                continue;
+            if region.length == 0 {
+                return Err(FrameAllocatorError::InvalidMemoryRegion);
             }
 
             let region_end = region
@@ -72,16 +95,24 @@ impl<'a> PhysicalFrameAllocator<'a> {
                 .checked_add(region.length)
                 .ok_or(FrameAllocatorError::AddressOverflow)?;
 
-            // MemoryMapView has already validated 4 KiB alignment for
-            // usable regions, so no additional rounding is required.
-            let start = region.base.max(PAGE_SIZE);
-            let end = region_end;
+            if index > 0 && region.base < previous_end {
+                return Err(FrameAllocatorError::InvalidMemoryRegion);
+            }
+            previous_end = region_end;
+
+            if !region.kind.is_usable() {
+                continue;
+            }
+
+            let start = align_up(region.base.max(size), size)
+                .ok_or(FrameAllocatorError::AddressOverflow)?;
+            let end = align_down(region_end, size);
 
             if start >= end {
                 continue;
             }
 
-            let frames_in_region = (end - start) / PAGE_SIZE;
+            let frames_in_region = (end - start) / size;
             total_frames = total_frames
                 .checked_add(frames_in_region)
                 .ok_or(FrameAllocatorError::FrameCountOverflow)?;
@@ -93,6 +124,7 @@ impl<'a> PhysicalFrameAllocator<'a> {
 
         Ok(Self {
             memory_map,
+            frame_size,
             region_index: 0,
             next_address: 0,
             total_frames,
@@ -100,9 +132,9 @@ impl<'a> PhysicalFrameAllocator<'a> {
         })
     }
 
-    /// Allocate the next 4 KiB physical frame.
+    /// Allocate the next physical frame.
     ///
-    /// Returns `Ok(None)` when all usable frames have been handed out.
+    /// Returns `Ok(None)` when all eligible frames have been handed out.
     /// The returned address must not be dereferenced as a virtual pointer.
     pub fn allocate_frame(
         &mut self,
@@ -111,14 +143,17 @@ impl<'a> PhysicalFrameAllocator<'a> {
             return Ok(None);
         }
 
-        while self.region_index < self.memory_map.len() {
+        let size = self.frame_size.bytes();
+
+        while self.region_index < self.memory_map.region_count() {
             let region = self
                 .memory_map
-                .get(self.region_index)
-                .ok_or(FrameAllocatorError::InvalidMemoryMapEntry)?;
+                .region_at(self.region_index)
+                .ok_or(FrameAllocatorError::InvalidMemoryRegion)?;
 
-            if region.kind != MEMMAP_USABLE {
+            if !region.kind.is_usable() {
                 self.region_index += 1;
+                self.next_address = 0;
                 continue;
             }
 
@@ -127,10 +162,9 @@ impl<'a> PhysicalFrameAllocator<'a> {
                 .checked_add(region.length)
                 .ok_or(FrameAllocatorError::AddressOverflow)?;
 
-            // MemoryMapView has already validated 4 KiB alignment for
-            // usable regions, so no additional rounding is required.
-            let start = region.base.max(PAGE_SIZE);
-            let end = region_end;
+            let start = align_up(region.base.max(size), size)
+                .ok_or(FrameAllocatorError::AddressOverflow)?;
+            let end = align_down(region_end, size);
             let candidate = if self.next_address == 0 {
                 start
             } else {
@@ -139,7 +173,7 @@ impl<'a> PhysicalFrameAllocator<'a> {
 
             if candidate < end {
                 let next_address = candidate
-                    .checked_add(PAGE_SIZE)
+                    .checked_add(size)
                     .ok_or(FrameAllocatorError::AddressOverflow)?;
                 let allocated_frames = self
                     .allocated_frames
@@ -161,6 +195,10 @@ impl<'a> PhysicalFrameAllocator<'a> {
         Ok(None)
     }
 
+    pub const fn frame_size(&self) -> FrameSize {
+        self.frame_size
+    }
+
     pub const fn total_frames(&self) -> u64 {
         self.total_frames
     }
@@ -174,3 +212,11 @@ impl<'a> PhysicalFrameAllocator<'a> {
     }
 }
 
+fn align_up(value: u64, alignment: u64) -> Option<u64> {
+    let mask = alignment - 1;
+    value.checked_add(mask).map(|value| value & !mask)
+}
+
+fn align_down(value: u64, alignment: u64) -> u64 {
+    value & !(alignment - 1)
+}

@@ -1,62 +1,89 @@
-# ZyrOS — Architecture Notes (0.0.4)
+# ZyrOS — Architecture Notes (0.0.5)
 
 ## Current milestone
 
-The kernel boots through Limine on x86-64, validates the Limine memory map,
-installs an IDT for CPU exception vectors 0-31, and provides a minimal
-monotonic physical frame allocator.
+The kernel boots through a Limine boot adapter on the x86-64 QEMU development
+target. The adapter validates the bootloader memory map and translates it into
+ZyrOS-owned memory-region values. The memory core and physical frame allocator
+consume only the ZyrOS memory-region interface.
 
 ## What exists now
 
 - A freestanding `no_std`, `no_main` Rust kernel.
-- Limine protocol markers and base revision 5.
+- Limine protocol markers and base revision 5, isolated in the boot layer.
 - A linker script with separate page-aligned ELF load segments; the Limine
   request page is writable so the bootloader can populate response pointers
   without sharing a page with executable code.
-- A minimal 16550-compatible COM1 serial writer.
+- A minimal 16550-compatible COM1 serial writer in the x86-64 backend.
 - A QEMU debug-console marker for early boot diagnostics.
-- A minimal Limine memory-map request and response definition.
-- An allocation-free `MemoryMapView` that validates the response pointer, entry
-  array, entry pointers, lengths, address overflow, ordering, and required
-  alignment for usable/reclaimable entries.
-- A minimal IDT with 32 exception gates. Gate selectors use the active CS value;
-  ZyrOS does not install a new GDT in this milestone.
+- A Limine-specific boot adapter that validates the response pointer, entry
+  array, entry pointers, lengths, address overflow, ordering, and Limine's
+  alignment requirements for usable/reclaimable entries.
+- ZyrOS-owned `MemoryRegion`, `MemoryRegionKind`, and `MemoryRegionSource`
+  definitions in the platform-neutral memory core.
+- Translation of Limine numeric region types into ZyrOS-owned region kinds.
+  Unknown source-specific values are preserved as `Unknown(value)` and are
+  never considered allocatable.
+- A minimal IDT with 32 exception gates. Gate selectors use the active CS
+  value; ZyrOS does not install a new GDT in this milestone.
 - Assembly exception stubs normalize error-code and no-error-code stack layouts
   before calling a non-returning Rust diagnostic handler.
 - A separate `qemu-exception-test` build that deliberately triggers `INT3`
   (vector 3); the normal kernel does not deliberately raise exceptions.
-- A small physical frame allocator that walks the validated memory map without
-  heap allocation or a metadata bitmap.
-- A QEMU smoke test that allocates three distinct, page-aligned physical frames.
+- A physical frame allocator that depends only on `MemoryRegionSource` and a
+  supplied `FrameSize`; it does not import boot-protocol or CPU-specific types.
+- A QEMU smoke test that allocates three distinct, aligned physical frames.
+
+## Memory boundary
+
+The memory core has one deliberately small input contract:
+
+```rust
+pub trait MemoryRegionSource {
+    fn region_count(&self) -> usize;
+    fn region_at(&self, index: usize) -> Option<MemoryRegion>;
+}
+```
+
+A boot adapter or another future source can implement this contract. The
+current Limine adapter is one implementation, not part of the memory core.
+
+The architecture backend supplies the frame granularity. The current x86-64
+backend uses 4 KiB base frames. A future architecture may select a different
+supported granularity without changing the memory-region model or the allocator
+algorithm.
+
+This milestone does not introduce a generic plugin system, a universal HAL,
+or a new boot framework. It establishes only the boundary required to keep
+current memory logic independent from Limine and x86-64 page-size assumptions.
 
 ## Physical frame allocator constraints
 
-- Only `LIMINE_MEMMAP_USABLE` entries are eligible.
-- Limine guarantees usable entries are 4 KiB aligned and do not overlap any
-  other memory-map entry. The allocator relies on that protocol guarantee.
-- Physical page zero is skipped even if a future Limine base revision reports
-  it as usable.
+- Only regions normalized as `MemoryRegionKind::Usable` are eligible.
+- Physical address zero is skipped.
+- Region starts are rounded up and region ends down to the supplied frame size.
 - Bootloader-reclaimable, ACPI-reclaimable, ACPI NVS, reserved, bad memory,
-  executable/modules, framebuffer, reserved-mapped, and unknown entries remain
+  executable/modules, framebuffer, reserved-mapped, and unknown regions remain
   unavailable.
 - The allocator is monotonic in this milestone: it has no free operation.
 - It returns physical addresses only. It does not dereference, map, or clear
   allocated frames.
-- The allocator borrows the validated `MemoryMapView`; no bootloader memory is
-  reclaimed or overwritten.
+- The allocator borrows the memory-region source; it does not reclaim or
+  overwrite bootloader-owned structures.
 
 ## What does not exist yet
 
-- No physical frame deallocation or reuse.
-- No physical-to-virtual mapping facility owned by ZyrOS.
-- No page-table creation or virtual memory manager owned by ZyrOS.
-- No heap allocator.
-- No scheduler, processes, threads, or system calls.
-- No external IRQ routing, APIC/PIC setup, interrupt controller driver, or
+- Physical frame deallocation or reuse.
+- A ZyrOS-owned physical-to-virtual mapping facility.
+- Page-table creation or a virtual memory manager owned by ZyrOS.
+- A heap allocator.
+- A scheduler, processes, threads, or system calls.
+- External IRQ routing, APIC/PIC setup, interrupt-controller drivers, or a
   general-purpose interrupt subsystem.
-- No device discovery or general-purpose drivers.
-- No filesystem, networking, graphics, user interface, or application runtime.
-- No AI service or agent runtime.
+- Device discovery or general-purpose drivers.
+- A filesystem, networking, graphics, user interface, or application runtime.
+- An AI service or agent runtime.
+- An AArch64, RISC-V, or embedded architecture backend.
 
 The bootloader still provides the initial execution environment, including
 long mode, initial page tables, a bootstrap stack, and the active GDT. ZyrOS
@@ -64,18 +91,21 @@ reads the active CS selector for IDT gates and does not replace the GDT yet.
 
 ## Design constraints
 
-1. Keep the boot path short and deterministic.
-2. Keep the kernel small; do not add features before a milestone requires them.
-3. Validate bootloader-provided structures before using them.
-4. Keep future services outside the kernel wherever practical.
-5. Do not make boot or basic operation depend on the network, `zyros.ir`, or an
+1. Keep the kernel small and the boot path deterministic.
+2. Keep the kernel independent of UNIX/POSIX design assumptions.
+3. Keep boot-protocol details inside boot adapters.
+4. Keep CPU-specific details inside architecture backends.
+5. Add abstractions only when they isolate a real dependency or enable a
+   concrete second implementation.
+6. Validate bootloader-provided structures before using them.
+7. Keep future services outside the kernel wherever practical.
+8. Do not make boot or basic operation depend on the network, `zyros.ir`, or an
    AI model.
-6. Add abstractions only when a second implementation or real requirement needs
-   them.
 
 ## Portability strategy
 
-The first target remains x86-64 in QEMU. Future ports will be separate
-architecture backends (for example AArch64), not assumptions scattered
-throughout generic kernel code. A single binary is not expected to run on
+The first target remains x86-64 in QEMU. Future ports will add separate
+architecture backends (for example AArch64 or RISC-V) and boot adapters as
+needed. Generic memory logic must not contain assumptions about a particular
+boot protocol or CPU page size. A single binary is not expected to run on
 incompatible CPU instruction sets.

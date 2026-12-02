@@ -1,7 +1,9 @@
-//! Early memory-map inspection and physical frame allocation.
+//! Small platform-neutral memory primitives.
 
 pub mod frame;
 pub mod map;
 
-pub use frame::{FrameAllocatorError, PhysicalFrame, PhysicalFrameAllocator, PAGE_SIZE};
-pub use map::{MemoryMapError, MemoryMapView};
+pub use frame::{
+    FrameAllocatorError, FrameSize, PhysicalFrame, PhysicalFrameAllocator,
+};
+pub use map::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};

@@ -1,8 +1,12 @@
-//! Minimal Limine protocol definitions used by the early kernel.
+//! Minimal Limine boot protocol definitions and its memory-map adapter.
 //!
-//! Keep this module small and limited to the features ZyrOS currently needs.
+//! This module is the only place where the memory core knows about Limine's
+//! memory-map ABI. The rest of ZyrOS consumes normalized MemoryRegion values.
 
+use core::mem::{align_of, size_of};
 use core::ptr;
+
+use crate::memory::map::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
 
 /// Limine memory-map request ID (protocol revision 0).
 const MEMMAP_REQUEST_ID: [u64; 4] = [
@@ -35,16 +39,23 @@ pub struct LimineMemmapEntry {
     pub kind: u64,
 }
 
-/// Limine memory-map entry types.
-pub const MEMMAP_USABLE: u64 = 0;
-pub const MEMMAP_RESERVED: u64 = 1;
-pub const MEMMAP_ACPI_RECLAIMABLE: u64 = 2;
-pub const MEMMAP_ACPI_NVS: u64 = 3;
-pub const MEMMAP_BAD_MEMORY: u64 = 4;
-pub const MEMMAP_BOOTLOADER_RECLAIMABLE: u64 = 5;
-pub const MEMMAP_EXECUTABLE_AND_MODULES: u64 = 6;
-pub const MEMMAP_FRAMEBUFFER: u64 = 7;
-pub const MEMMAP_RESERVED_MAPPED: u64 = 8;
+// Limine's memory-map ABI type values. These constants stay private to this
+// adapter so source-specific numeric values do not leak into the memory core.
+const LIMINE_MEMMAP_USABLE: u64 = 0;
+const LIMINE_MEMMAP_RESERVED: u64 = 1;
+const LIMINE_MEMMAP_ACPI_RECLAIMABLE: u64 = 2;
+const LIMINE_MEMMAP_ACPI_NVS: u64 = 3;
+const LIMINE_MEMMAP_BAD_MEMORY: u64 = 4;
+const LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE: u64 = 5;
+const LIMINE_MEMMAP_EXECUTABLE_AND_MODULES: u64 = 6;
+const LIMINE_MEMMAP_FRAMEBUFFER: u64 = 7;
+const LIMINE_MEMMAP_RESERVED_MAPPED: u64 = 8;
+
+/// Limine currently describes memory ranges with 4 KiB alignment.
+const LIMINE_MEMORY_ALIGNMENT: u64 = 4096;
+
+/// A defensive upper bound for bootloader-provided entries.
+const MAX_MEMORY_MAP_ENTRIES: u64 = 1024;
 
 /// The bootloader writes the response pointer into this request before
 /// transferring control to the kernel.
@@ -59,15 +70,215 @@ pub static mut MEMORY_MAP_REQUEST: LimineMemmapRequest = LimineMemmapRequest {
     response: ptr::null_mut(),
 };
 
-/// Read the response pointer populated by Limine.
+/// A validated, read-only adapter over Limine's bootloader-owned memory map.
 ///
-/// # Safety
-/// Must only be called after a successful Limine handoff. The returned pointer
-/// is owned by the bootloader and must remain mapped while it is being read.
-pub unsafe fn memory_map_response() -> *mut LimineMemmapResponse {
-    ptr::addr_of!(MEMORY_MAP_REQUEST.response).read_volatile()
+/// This type contains only the source-specific pointer and entry count. It
+/// does not allocate, copy, reserve, reclaim, or modify any physical memory.
+pub struct LimineMemoryMap {
+    entries: *mut *mut LimineMemmapEntry,
+    entry_count: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimineMemoryMapError {
+    MissingResponse,
+    MisalignedResponse,
+    EmptyMap,
+    TooManyEntries,
+    MissingEntriesArray,
+    MisalignedEntriesArray,
+    NullEntry,
+    MisalignedEntry,
+    EmptyRegion,
+    AddressOverflow,
+    UnsortedEntries,
+    OverlappingEntries,
+    UnalignedReclaimableRegion,
+}
+
+impl LimineMemoryMapError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MissingResponse => "Limine did not provide a memory-map response",
+            Self::MisalignedResponse => "memory-map response pointer is misaligned",
+            Self::EmptyMap => "memory map contains no entries",
+            Self::TooManyEntries => "memory map exceeds the safety limit",
+            Self::MissingEntriesArray => "memory-map entries array is null",
+            Self::MisalignedEntriesArray => "memory-map entries array is misaligned",
+            Self::NullEntry => "memory map contains a null entry pointer",
+            Self::MisalignedEntry => "memory-map entry pointer is misaligned",
+            Self::EmptyRegion => "memory map contains a zero-length region",
+            Self::AddressOverflow => "memory region address range overflows",
+            Self::UnsortedEntries => "memory-map entries are not sorted by base address",
+            Self::OverlappingEntries => "memory-map entries overlap",
+            Self::UnalignedReclaimableRegion => {
+                "usable/reclaimable region is not aligned to Limine's memory granularity"
+            }
+        }
+    }
+}
+
+impl LimineMemoryMap {
+    /// Acquire and validate the memory-map response populated by Limine.
+    ///
+    /// # Safety
+    /// Must only be called after a successful Limine handoff. Limine-provided
+    /// response structures and entry pointers must remain mapped and readable.
+    /// ZyrOS must not reclaim or overwrite those structures while this adapter
+    /// is in use.
+    pub unsafe fn from_handoff() -> Result<Self, LimineMemoryMapError> {
+        let response_ptr = unsafe {
+            ptr::addr_of!(MEMORY_MAP_REQUEST.response).read_volatile()
+        };
+
+        if response_ptr.is_null() {
+            return Err(LimineMemoryMapError::MissingResponse);
+        }
+
+        if (response_ptr as usize) % align_of::<LimineMemmapResponse>() != 0 {
+            return Err(LimineMemoryMapError::MisalignedResponse);
+        }
+
+        if (response_ptr as usize)
+            .checked_add(size_of::<LimineMemmapResponse>())
+            .is_none()
+        {
+            return Err(LimineMemoryMapError::AddressOverflow);
+        }
+
+        let response = unsafe { response_ptr.read_volatile() };
+
+        if response.entry_count == 0 {
+            return Err(LimineMemoryMapError::EmptyMap);
+        }
+
+        if response.entry_count > MAX_MEMORY_MAP_ENTRIES {
+            return Err(LimineMemoryMapError::TooManyEntries);
+        }
+
+        if response.entries.is_null() {
+            return Err(LimineMemoryMapError::MissingEntriesArray);
+        }
+
+        if (response.entries as usize) % align_of::<*mut LimineMemmapEntry>() != 0 {
+            return Err(LimineMemoryMapError::MisalignedEntriesArray);
+        }
+
+        let entry_count = response.entry_count as usize;
+        let entries_size = entry_count
+            .checked_mul(size_of::<*mut LimineMemmapEntry>())
+            .ok_or(LimineMemoryMapError::AddressOverflow)?;
+
+        if (response.entries as usize)
+            .checked_add(entries_size)
+            .is_none()
+        {
+            return Err(LimineMemoryMapError::AddressOverflow);
+        }
+
+        let mut previous_base = 0u64;
+        let mut previous_end = 0u64;
+
+        for index in 0..entry_count {
+            let entry_ptr = unsafe { response.entries.add(index).read_volatile() };
+
+            if entry_ptr.is_null() {
+                return Err(LimineMemoryMapError::NullEntry);
+            }
+
+            if (entry_ptr as usize) % align_of::<LimineMemmapEntry>() != 0 {
+                return Err(LimineMemoryMapError::MisalignedEntry);
+            }
+
+            if (entry_ptr as usize)
+                .checked_add(size_of::<LimineMemmapEntry>())
+                .is_none()
+            {
+                return Err(LimineMemoryMapError::AddressOverflow);
+            }
+
+            let entry = unsafe { entry_ptr.read_volatile() };
+
+            if entry.length == 0 {
+                return Err(LimineMemoryMapError::EmptyRegion);
+            }
+
+            let entry_end = entry
+                .base
+                .checked_add(entry.length)
+                .ok_or(LimineMemoryMapError::AddressOverflow)?;
+
+            if index > 0 && entry.base < previous_base {
+                return Err(LimineMemoryMapError::UnsortedEntries);
+            }
+
+            if index > 0 && entry.base < previous_end {
+                return Err(LimineMemoryMapError::OverlappingEntries);
+            }
+
+            if is_reclaimable(entry.kind)
+                && (entry.base % LIMINE_MEMORY_ALIGNMENT != 0
+                    || entry.length % LIMINE_MEMORY_ALIGNMENT != 0)
+            {
+                return Err(LimineMemoryMapError::UnalignedReclaimableRegion);
+            }
+
+            previous_base = entry.base;
+            previous_end = entry_end;
+        }
+
+        Ok(Self {
+            entries: response.entries,
+            entry_count,
+        })
+    }
+}
+
+impl MemoryRegionSource for LimineMemoryMap {
+    fn region_count(&self) -> usize {
+        self.entry_count
+    }
+
+    fn region_at(&self, index: usize) -> Option<MemoryRegion> {
+        if index >= self.entry_count {
+            return None;
+        }
+
+        // SAFETY: from_handoff validated the array and every entry pointer.
+        // Limine-owned memory remains mapped and is not reclaimed in this
+        // milestone. The kernel only performs volatile reads.
+        let entry_ptr = unsafe { self.entries.add(index).read_volatile() };
+        if entry_ptr.is_null() {
+            return None;
+        }
+
+        let entry = unsafe { entry_ptr.read_volatile() };
+        Some(MemoryRegion {
+            base: entry.base,
+            length: entry.length,
+            kind: normalize_kind(entry.kind),
+        })
+    }
+}
+
+fn is_reclaimable(kind: u64) -> bool {
+    kind == LIMINE_MEMMAP_USABLE || kind == LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE
+}
+
+fn normalize_kind(kind: u64) -> MemoryRegionKind {
+    match kind {
+        LIMINE_MEMMAP_USABLE => MemoryRegionKind::Usable,
+        LIMINE_MEMMAP_RESERVED => MemoryRegionKind::Reserved,
+        LIMINE_MEMMAP_ACPI_RECLAIMABLE => MemoryRegionKind::AcpiReclaimable,
+        LIMINE_MEMMAP_ACPI_NVS => MemoryRegionKind::AcpiNvs,
+        LIMINE_MEMMAP_BAD_MEMORY => MemoryRegionKind::BadMemory,
+        LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE => MemoryRegionKind::BootloaderReclaimable,
+        LIMINE_MEMMAP_EXECUTABLE_AND_MODULES => MemoryRegionKind::ExecutableAndModules,
+        LIMINE_MEMMAP_FRAMEBUFFER => MemoryRegionKind::Framebuffer,
+        LIMINE_MEMMAP_RESERVED_MAPPED => MemoryRegionKind::ReservedMapped,
+        unknown => MemoryRegionKind::Unknown(unknown),
+    }
+}
 
 // Keep the Rust representations in lockstep with Limine's 64-bit C ABI.
 const _: () = assert!(core::mem::size_of::<LimineMemmapRequest>() == 48);

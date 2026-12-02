@@ -1,6 +1,9 @@
 pub mod exceptions;
 pub mod serial;
 
+/// Base physical allocation granularity selected by the x86-64 backend.
+pub const BASE_PAGE_SIZE: u64 = 4096;
+
 use core::arch::asm;
 
 /// Stop the bootstrap processor without enabling interrupts.

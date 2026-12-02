@@ -10,26 +10,38 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.4 (early development)  
-**Current target:** x86-64 in QEMU  
-**Kernel language:** Rust (`no_std`)  
-**Temporary bootloader:** Limine
+**Version:** 0.0.5 (early development)
+
+**Current test target:** x86-64 in QEMU
+
+**Kernel language:** Rust (`no_std`)
+
+**Current boot adapter:** Limine
+
+ZyrOS is not based on UNIX, POSIX, Linux, or another existing operating-system
+architecture. The current x86-64 and Limine setup is only the first development
+platform. It is not a commitment to one CPU family or boot protocol.
 
 This is an experimental kernel, not a usable desktop or mobile operating system.
 
 ## Current milestone
 
-The kernel boots through Limine, validates and reports the Limine memory map,
-installs an IDT for CPU exception vectors 0-31, and runs a small monotonic
-physical frame allocator.
+The kernel boots through the Limine adapter, validates its memory-map response,
+converts entries into ZyrOS-owned memory-region types, installs an IDT for CPU
+exception vectors 0-31, and runs a small physical frame allocator.
+
+The memory core consumes only the `MemoryRegionSource` interface. It does not
+depend on Limine's ABI or numeric memory-map type values. The active architecture
+backend supplies the physical frame granularity.
 
 The allocator:
-- Uses only `LIMINE_MEMMAP_USABLE` regions.
-- Skips physical page zero.
-- Returns aligned 4 KiB physical frame addresses.
+- Uses only regions normalized as `MemoryRegionKind::Usable`.
+- Skips physical address zero.
+- Aligns ranges to the supplied frame size.
+- Returns physical frame addresses only.
 - Does not map, clear, free, or reclaim frames.
-- Does not use bootloader-reclaimable, ACPI, reserved, kernel/module, framebuffer,
-  or unknown memory regions.
+- Does not use bootloader-reclaimable, ACPI, reserved, kernel/module,
+  framebuffer, or unknown memory regions.
 
 ## Build the kernel
 
@@ -50,19 +62,22 @@ target/x86_64-unknown-none/release/zyros-kernel
 ./scripts/test-qemu.sh
 ```
 
-The normal QEMU smoke test checks the memory-map, physical-frame allocation,
-and kernel-alive markers. CI also builds a separate `qemu-exception-test` kernel,
-triggers `INT3`, and verifies that vector 3 is reported. Diagnostic logs are
-written under `build/`.
+The normal QEMU smoke test checks memory-map normalization, physical-frame
+allocation, and kernel-alive markers. CI also builds a separate
+`qemu-exception-test` kernel, triggers `INT3`, and verifies that vector 3 is
+reported. Diagnostic logs are written under `build/`.
 
 ## Project rules
 
 - Keep the kernel small and the boot path deterministic.
-- Do not add speculative subsystems.
+- Do not adopt UNIX/POSIX semantics as an architectural requirement.
+- Keep boot-protocol details inside boot adapters.
+- Keep architecture-specific details inside architecture backends.
+- Do not add a universal abstraction layer before a second implementation
+  or a concrete requirement exists.
 - Do not reclaim bootloader or ACPI memory in this milestone.
-- Do not add a free path until ownership and lifetime rules are designed.
-- Do not map or dereference physical frame addresses without a separate mapping
-  facility.
+- Do not map or dereference physical frame addresses without a separate
+  mapping facility.
 - Do not put AI in the kernel.
 - Do not make boot depend on the internet or the project website.
 - Every milestone must have a reproducible test.
