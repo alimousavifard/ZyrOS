@@ -64,7 +64,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.6 (physical frame reuse)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.7 (boot direct-map access)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -91,6 +91,21 @@ pub extern "C" fn _start() -> ! {
 
     debugcon_write_str("[DEBUG] ZYROS_MEMMAP_VALIDATED\r\n");
 
+    let hhdm = match unsafe { boot::limine::LimineHhdm::from_handoff() } {
+        Ok(response) => response,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Limine HHDM adapter: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_HHDM_RESPONSE_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    arch::x86_64::serial::write_str("[ OK ] Limine HHDM response validated\r\n");
+    arch::x86_64::serial::write_str("[HHDM] offset=");
+    arch::x86_64::serial::write_hex_u64(hhdm.offset());
+    arch::x86_64::serial::write_str("\r\n");
+
     arch::x86_64::serial::write_str("[INFO] Initializing physical frame allocator...\r\n");
     let frame_size = match memory::FrameSize::new(arch::x86_64::BASE_PAGE_SIZE) {
         Ok(size) => size,
@@ -101,6 +116,22 @@ pub extern "C" fn _start() -> ! {
             arch::x86_64::halt_forever();
         }
     };
+
+    // This view consumes the HHDM mapping supplied by the bootloader. It
+    // does not create or modify page tables and is isolated in x86-64 code.
+    let direct_map = match unsafe {
+        arch::x86_64::direct_map::DirectMapView::new(hhdm.offset(), frame_size)
+    } {
+        Ok(view) => view,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] x86-64 direct-map view: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_DIRECT_MAP_INIT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    arch::x86_64::serial::write_str("[ OK ] x86-64 boot direct-map view initialized\r\n");
 
     // The reuse metadata is caller-owned storage. It lives on the bootstrap
     // stack for this smoke test; the allocator itself does not need a heap.
@@ -275,6 +306,46 @@ pub extern "C" fn _start() -> ! {
         debugcon_write_str("[DEBUG] ZYROS_FRAME_REUSE_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
+
+    // Access only an allocated frame from the validated Limine Usable map.
+    // The bounded window performs volatile byte access without exposing a
+    // raw pointer or changing the active page tables.
+    {
+        let test_frame = reused_frames[0].as_mut().unwrap();
+        let mut window = match unsafe { direct_map.view_frame(test_frame) } {
+            Ok(window) => window,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Physical frame direct-map view: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_DIRECT_MAP_TEST_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        if window.len() < 2 {
+            arch::x86_64::serial::write_str("[FAIL] Physical frame is too small for direct-map test.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_DIRECT_MAP_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let last_offset = window.len() - 1;
+        let out_of_bounds = window.len();
+        if window.write_byte(0, 0xA5).is_err()
+            || window.write_byte(last_offset, 0x5A).is_err()
+            || window.read_byte(0) != Ok(0xA5)
+            || window.read_byte(last_offset) != Ok(0x5A)
+            || window.read_byte(out_of_bounds).is_ok()
+            || window.write_byte(out_of_bounds, 0).is_ok()
+        {
+            arch::x86_64::serial::write_str("[FAIL] Physical frame direct-map read/write test failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_DIRECT_MAP_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    }
+
+    arch::x86_64::serial::write_str("[ OK ] Physical frame direct-map access test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_DIRECT_MAP_TEST_PASSED\r\n");
 
     arch::x86_64::serial::write_str("[PMM] active_frames=");
     arch::x86_64::serial::write_dec_u64(frame_allocator.allocated_frames());

@@ -1,3 +1,4 @@
+pub mod direct_map;
 pub mod exceptions;
 pub mod serial;
 

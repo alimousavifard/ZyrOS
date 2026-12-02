@@ -1,0 +1,209 @@
+//! Access to usable physical frames through the bootloader-provided HHDM.
+//!
+//! This is not a page-table manager. It consumes an HHDM offset supplied by
+//! the active boot adapter and never creates or changes mappings.
+
+use core::arch::asm;
+use core::marker::PhantomData;
+use core::ptr::NonNull;
+
+use crate::memory::{FrameSize, PhysicalFrame};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DirectMapError {
+    InvalidOffset,
+    AddressOverflow,
+    NonCanonicalAddress,
+    InvalidFrameAddress,
+    AddressNotRepresentable,
+    OffsetOutOfBounds,
+}
+
+impl DirectMapError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidOffset => "HHDM offset is zero or not frame-aligned",
+            Self::AddressOverflow => "physical-to-virtual address addition overflows",
+            Self::NonCanonicalAddress => "translated address is not canonical",
+            Self::InvalidFrameAddress => "physical frame address is zero or misaligned",
+            Self::AddressNotRepresentable => "translated address cannot be represented as a pointer",
+            Self::OffsetOutOfBounds => "frame-window byte offset is out of bounds",
+        }
+    }
+}
+
+/// A view over the direct map established by the bootloader.
+///
+/// # Safety boundary
+/// Construction is unsafe because the caller must prove that `offset` came
+/// from the active boot handoff and that its HHDM maps all usable physical
+/// frames issued by the allocator. With Limine base revision 3 or newer,
+/// usable memory regions are part of the HHDM mapping contract.
+pub struct DirectMapView {
+    offset: u64,
+    frame_size: FrameSize,
+    linear_address_bits: u8,
+}
+
+impl DirectMapView {
+    /// Create a view over the existing HHDM; no page tables are modified.
+    ///
+    /// # Safety
+    /// `offset` must be the valid HHDM offset for the currently active page
+    /// tables, and those mappings must remain active for the lifetime of this
+    /// view. The caller must only use frames from memory regions covered by
+    /// that HHDM (the current Limine adapter supplies `Usable` frames).
+    pub unsafe fn new(
+        offset: u64,
+        frame_size: FrameSize,
+    ) -> Result<Self, DirectMapError> {
+        let size = frame_size.bytes();
+        if offset == 0 || offset % size != 0 {
+            return Err(DirectMapError::InvalidOffset);
+        }
+
+        let linear_address_bits = detect_linear_address_bits();
+        if !is_canonical(offset, linear_address_bits) {
+            return Err(DirectMapError::NonCanonicalAddress);
+        }
+
+        Ok(Self {
+            offset,
+            frame_size,
+            linear_address_bits,
+        })
+    }
+
+    /// Borrow an allocated frame as a bounded byte window.
+    ///
+    /// # Safety
+    /// `frame` must have been issued by the physical-frame allocator built
+    /// from the same validated Limine memory map and configured with this
+    /// view's frame size. Its region must be `Usable`, and no other alias may
+    /// access the frame while the returned exclusive window is alive.
+    pub unsafe fn view_frame<'view, 'borrow, 'allocator>(
+        &'view self,
+        frame: &'borrow mut PhysicalFrame<'allocator>,
+    ) -> Result<FrameWindow<'view, 'borrow, 'allocator>, DirectMapError> {
+        let physical = frame.start_address();
+        let size = self.frame_size.bytes();
+
+        if physical == 0 || physical % size != 0 {
+            return Err(DirectMapError::InvalidFrameAddress);
+        }
+
+        let virtual_start = self
+            .offset
+            .checked_add(physical)
+            .ok_or(DirectMapError::AddressOverflow)?;
+        let virtual_end = virtual_start
+            .checked_add(size - 1)
+            .ok_or(DirectMapError::AddressOverflow)?;
+
+        if !is_canonical(virtual_start, self.linear_address_bits)
+            || !is_canonical(virtual_end, self.linear_address_bits)
+        {
+            return Err(DirectMapError::NonCanonicalAddress);
+        }
+
+        let pointer_value = usize::try_from(virtual_start)
+            .map_err(|_| DirectMapError::AddressNotRepresentable)?;
+        let base = NonNull::new(pointer_value as *mut u8)
+            .ok_or(DirectMapError::AddressNotRepresentable)?;
+        let length = usize::try_from(size)
+            .map_err(|_| DirectMapError::AddressNotRepresentable)?;
+
+        Ok(FrameWindow {
+            base,
+            length,
+            _view: PhantomData,
+            _frame: PhantomData,
+        })
+    }
+
+    pub const fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    pub const fn frame_size(&self) -> FrameSize {
+        self.frame_size
+    }
+}
+
+/// Exclusive, bounds-checked access to one allocated physical frame.
+///
+/// The mutable borrow prevents the ownership token from being released while
+/// this view exists. Access is volatile because the window represents memory
+/// rather than ordinary Rust-owned storage.
+pub struct FrameWindow<'view, 'borrow, 'allocator> {
+    base: NonNull<u8>,
+    length: usize,
+    _view: PhantomData<&'view DirectMapView>,
+    _frame: PhantomData<&'borrow mut PhysicalFrame<'allocator>>,
+}
+
+impl FrameWindow<'_, '_, '_> {
+    pub const fn len(&self) -> usize {
+        self.length
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+
+    pub fn write_byte(&mut self, offset: usize, value: u8) -> Result<(), DirectMapError> {
+        if offset >= self.length {
+            return Err(DirectMapError::OffsetOutOfBounds);
+        }
+
+        // SAFETY: the DirectMapView constructor and view_frame caller uphold
+        // the mapping and ownership requirements; offset is bounds-checked.
+        unsafe {
+            self.base.as_ptr().add(offset).write_volatile(value);
+        }
+        Ok(())
+    }
+
+    pub fn read_byte(&self, offset: usize) -> Result<u8, DirectMapError> {
+        if offset >= self.length {
+            return Err(DirectMapError::OffsetOutOfBounds);
+        }
+
+        // SAFETY: the DirectMapView constructor and view_frame caller uphold
+        // the mapping and ownership requirements; offset is bounds-checked.
+        let value = unsafe { self.base.as_ptr().add(offset).read_volatile() };
+        Ok(value)
+    }
+}
+
+fn detect_linear_address_bits() -> u8 {
+    // Canonicality depends on the active paging mode, not merely on the
+    // widest mode supported by the CPU. CR4.LA57 selects five-level paging.
+    let cr4: u64;
+    unsafe {
+        asm!(
+            "mov {value}, cr4",
+            value = out(reg) cr4,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+
+    if cr4 & (1 << 12) != 0 { 57 } else { 48 }
+}
+
+fn is_canonical(address: u64, linear_address_bits: u8) -> bool {
+    if !(48..=57).contains(&linear_address_bits) {
+        return false;
+    }
+
+    let lower_mask = (1u64 << linear_address_bits) - 1;
+    let upper_mask = !lower_mask;
+    let sign_bit = 1u64 << (linear_address_bits - 1);
+    let expected_upper = if address & sign_bit == 0 {
+        0
+    } else {
+        upper_mask
+    };
+
+    address & upper_mask == expected_upper
+}

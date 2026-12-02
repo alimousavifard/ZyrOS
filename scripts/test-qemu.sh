@@ -81,6 +81,21 @@ if ! grep -Fq '[ OK ] Physical frame allocator initialized' "$SERIAL_LOG" 2>/dev
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Limine HHDM response validated' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: Limine HHDM response was not validated." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] x86-64 boot direct-map view initialized' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: x86-64 direct-map view was not initialized." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] Physical frame direct-map access test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: physical-frame direct-map access test did not pass." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[ OK ] Physical frame allocation smoke test passed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: physical frame allocation smoke test did not pass." >&2
   exit 1

@@ -284,3 +284,102 @@ fn normalize_kind(kind: u64) -> MemoryRegionKind {
 const _: () = assert!(core::mem::size_of::<LimineMemmapRequest>() == 48);
 const _: () = assert!(core::mem::size_of::<LimineMemmapResponse>() == 24);
 const _: () = assert!(core::mem::size_of::<LimineMemmapEntry>() == 24);
+
+
+/// Limine Higher Half Direct Map (HHDM) request ID.
+const HHDM_REQUEST_ID: [u64; 4] = [
+    0xc7b1_dd30_df4c_8b88,
+    0x0a82_e883_a194_f07b,
+    0x48dc_f1cb_8ad2_b852,
+    0x6398_4e95_9a98_244b,
+];
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LimineHhdmResponse {
+    revision: u64,
+    offset: u64,
+}
+
+#[repr(C)]
+struct LimineHhdmRequest {
+    id: [u64; 4],
+    revision: u64,
+    response: *mut LimineHhdmResponse,
+}
+
+/// The bootloader fills this response during handoff.
+///
+/// SAFETY: Limine owns the response-pointer write before kernel entry. The
+/// kernel reads it only after handoff and does not create references to the
+/// mutable request.
+#[used]
+#[link_section = ".limine_requests"]
+static mut HHDM_REQUEST: LimineHhdmRequest = LimineHhdmRequest {
+    id: HHDM_REQUEST_ID,
+    revision: 0,
+    response: ptr::null_mut(),
+};
+
+/// Validated HHDM information supplied by the current boot adapter.
+///
+/// This value carries only the offset. It does not create page tables or
+/// promise that arbitrary physical addresses are mapped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LimineHhdm {
+    offset: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimineHhdmError {
+    MissingResponse,
+    MisalignedResponse,
+    AddressOverflow,
+}
+
+impl LimineHhdmError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MissingResponse => "Limine did not provide an HHDM response",
+            Self::MisalignedResponse => "HHDM response pointer is misaligned",
+            Self::AddressOverflow => "HHDM response pointer range overflows",
+        }
+    }
+}
+
+impl LimineHhdm {
+    /// Read the HHDM offset populated by Limine.
+    ///
+    /// # Safety
+    /// Must only be called after a successful Limine handoff. The response
+    /// pointer supplied by Limine must remain mapped and readable.
+    pub unsafe fn from_handoff() -> Result<Self, LimineHhdmError> {
+        let response_ptr = unsafe {
+            ptr::addr_of!(HHDM_REQUEST.response).read_volatile()
+        };
+
+        if response_ptr.is_null() {
+            return Err(LimineHhdmError::MissingResponse);
+        }
+
+        if (response_ptr as usize) % align_of::<LimineHhdmResponse>() != 0 {
+            return Err(LimineHhdmError::MisalignedResponse);
+        }
+
+        if (response_ptr as usize)
+            .checked_add(size_of::<LimineHhdmResponse>())
+            .is_none()
+        {
+            return Err(LimineHhdmError::AddressOverflow);
+        }
+
+        let response = unsafe { response_ptr.read_volatile() };
+        Ok(Self {
+            offset: response.offset,
+        })
+    }
+
+    pub const fn offset(self) -> u64 {
+        self.offset
+    }
+}

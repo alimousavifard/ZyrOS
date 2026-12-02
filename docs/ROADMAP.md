@@ -61,12 +61,21 @@
 - [x] Return the ownership token when release fails.
 - [x] Reuse released frames before issuing new frames from the memory map.
 - [x] Test release, reuse, uniqueness, counters, and bounded workspace exhaustion.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
+## 0.0.7 — Access allocated frames through the boot-provided direct map
+
+- [x] Request the HHDM offset through the Limine boot adapter.
+- [x] Keep the HHDM ABI outside the generic memory core.
+- [x] Add an x86-64-specific bounded view over allocated usable frames.
+- [x] Validate address addition and CPU-reported canonical-address width.
+- [x] Test volatile byte writes and reads at the beginning and end of a frame.
 - [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 ## Later milestones (not implementation commitments yet)
 
 - A larger reusable-frame metadata workspace, once the kernel has a suitable memory backing facility.
-- A deliberate mapping and virtual-memory design.
+- A deliberate ZyrOS-owned mapping and virtual-memory design; the current HHDM is only inherited boot state.
 - A small heap allocator, only when required by a kernel service.
 - A minimal execution/task model.
 - Communication between isolated services.

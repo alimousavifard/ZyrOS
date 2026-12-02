@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.6)
+# ZyrOS — Architecture Notes (0.0.7)
 
 ## Current milestone
 
@@ -38,6 +38,9 @@ consume only the ZyrOS memory-region interface.
   workspace without mapping or touching the frame contents.
 - A QEMU smoke test that allocates, releases, reuses, and reallocates three
   distinct physical frames, plus a synthetic test for a full reuse workspace.
+- A Limine HHDM response adapter and an x86-64 direct-map view that performs a
+  bounded volatile read/write test on an allocated `Usable` frame. This consumes
+  the bootloader's existing mapping; it does not create or modify page tables.
 
 ## Memory boundary
 
@@ -58,9 +61,12 @@ backend uses 4 KiB base frames. A future architecture may select a different
 supported granularity without changing the memory-region model or the allocator
 algorithm.
 
+The HHDM offset remains in the Limine boot adapter. The x86-64 backend turns
+that offset into a bounded view over allocated usable frames. The generic memory
+core does not know the HHDM ABI, virtual addresses, or page-table layout.
+
 This milestone does not introduce a generic plugin system, a universal HAL,
-or a new boot framework. It establishes only the boundary required to keep
-current memory logic independent from Limine and x86-64 page-size assumptions.
+or a new boot framework.
 
 ## Physical frame allocator constraints
 
@@ -91,8 +97,8 @@ memory-management milestone may provide a larger workspace.
 
 ## What does not exist yet
 
-- A ZyrOS-owned physical-to-virtual mapping facility.
-- Page-table creation or a virtual memory manager owned by ZyrOS.
+- A ZyrOS-owned physical-to-virtual mapping facility or page-table manager.
+- A virtual memory manager owned by ZyrOS; the current direct map is inherited from the bootloader.
 - A heap allocator.
 - A scheduler, processes, threads, or system calls.
 - External IRQ routing, APIC/PIC setup, interrupt-controller drivers, or a
@@ -103,7 +109,8 @@ memory-management milestone may provide a larger workspace.
 - An AArch64, RISC-V, or embedded architecture backend.
 
 The bootloader still provides the initial execution environment, including
-long mode, initial page tables, a bootstrap stack, and the active GDT. ZyrOS
+long mode, initial page tables, a bootstrap stack, the active GDT, and (for the
+current Limine target) the HHDM used by the x86-64 direct-map view. ZyrOS
 reads the active CS selector for IDT gates and does not replace the GDT yet.
 
 ## Design constraints
