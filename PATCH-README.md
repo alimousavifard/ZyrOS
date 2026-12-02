@@ -1,71 +1,83 @@
-# ZyrOS 0.0.3 — Limine bootstrap fix
+# ZyrOS 0.0.4 — Physical frame allocator patch
 
-## Root cause
+This patch is based on the uploaded repository snapshot whose Git HEAD is
+`d15bc544f7a6e217d42cbcedf16cb27bf9a0dc90` (`v0.0.3`, `main`).
 
-The CI runner checks out a clean Git repository. The repository intentionally
-ignores `tools/limine/*` except for its README, so the Limine host utility and
-boot binaries are not present in a fresh runner. `scripts/make-iso.sh` expected
-those files to exist and stopped with:
+## What it adds
 
-`Missing tools/limine/limine. See tools/limine/README.md`
-
-This patch does not change the kernel, exception handlers, linker layout, or
-the already successful memory-map code.
-
-## Fix
-
-- Adds `scripts/fetch-limine.sh`.
-- Pins the official Limine binary release to `v12.11.3`.
-- Downloads `limine-binary.tar.gz` from the official Limine GitHub release.
-- Verifies SHA-256 before extraction:
-  `1bd3116e73f58024abd4b288e6045aa5b2b74a3be5326820c7b06a0a9a6d30e6`
-- Builds the host-side `limine` utility with `make`, matching the official
-  Limine C/C++ template workflow.
-- Installs the five files expected by the existing ISO builder into
-  `tools/limine/`.
-- Makes `scripts/make-iso.sh` bootstrap Limine automatically when the files
-  are missing. Existing manually provisioned files are reused.
+- A small monotonic 4 KiB physical frame allocator.
+- It walks the already-validated `MemoryMapView`; it does not allocate metadata.
+- It uses only Limine `MEMMAP_USABLE` regions.
+- It skips physical page zero.
+- It returns physical addresses only; it does not map, clear, free, or
+  dereference those addresses.
+- Bootloader-reclaimable, ACPI, reserved, kernel/module, framebuffer, and
+  unknown memory remain unavailable.
+- Kernel boot allocates three frames and checks their alignment, uniqueness,
+  and ascending order.
+- QEMU CI requires allocator initialization and the allocation smoke-test
+  marker in both the normal and controlled-exception boots.
+- Package metadata, artifact naming, README, architecture notes, and roadmap
+  are updated to version 0.0.4.
 
 ## Apply in GitHub Codespaces
 
 Extract this ZIP into the repository root, preserving paths:
 
 ```bash
-unzip -o ZyrOS-v0.0.3-limine-bootstrap-fix.zip -d .
+unzip -o ZyrOS-v0.0.4-physical-frame-allocator-patch.zip -d .
 
-chmod +x scripts/fetch-limine.sh scripts/make-iso.sh
+git diff --stat
+git diff --check
+```
 
-git add scripts/fetch-limine.sh scripts/make-iso.sh tools/limine/README.md
-git update-index --chmod=+x scripts/fetch-limine.sh scripts/make-iso.sh
-git diff --cached --stat
+Review the changes, then stage only the files in this patch:
+
+```bash
+git add Cargo.toml README.md docs/ARCHITECTURE.md docs/ROADMAP.md \
+  .github/workflows/ci.yml scripts/test-qemu.sh \
+  src/main.rs src/memory/mod.rs src/memory/frame.rs
+
+git update-index --chmod=+x scripts/test-qemu.sh
+
+git diff --cached --check
 git diff --cached
 ```
 
-If the diff contains only the intended changes:
+If the staged diff is as expected:
 
 ```bash
-git commit -m "Bootstrap pinned Limine binaries during ISO build"
+git commit -m "Add minimal physical frame allocator"
 git push origin main
 ```
 
-## Local verification
+## Expected CI checks
 
-On a Linux/Codespaces environment with `curl`, `tar`, `make`, `sha256sum`,
-`cargo`, and `xorriso` available:
+The normal QEMU boot and the controlled INT3 exception test both require:
 
-```bash
-./scripts/fetch-limine.sh
-ls -l tools/limine/
-./scripts/make-iso.sh
-```
+- validated Limine memory map;
+- initialized physical frame allocator;
+- three distinct, 4 KiB-aligned frame addresses;
+- the existing normal boot marker or expected CPU exception marker.
 
-The fetch script is idempotent: if all required files already exist and the
-host utility is executable, it does not download again.
+The ISO artifact is named `zyros-0.0.4-iso`.
 
-## Scope and verification status
+## Important scope
 
-This is a build-pipeline repair only. It does not add OS functionality.
-The official release URL and SHA-256 were checked against the Limine v12.11.3
-release page. The patch itself has not been run against the live GitHub
-repository or in a real GitHub Actions run; the next CI run is the acceptance
-test.
+This is intentionally not a complete memory manager. There is no deallocation,
+frame reuse, heap, page-table management, or physical-to-virtual mapping.
+Do not dereference returned physical addresses. The allocator borrows the
+bootloader-owned memory map and only selects `MEMMAP_USABLE` entries. Limine's
+protocol guarantees that usable entries are 4 KiB aligned and do not overlap
+other memory-map entries.
+
+## Verification status
+
+- Modified QEMU test script: `bash -n` passed.
+- GitHub Actions YAML: parsed successfully.
+- Kernel/test marker consistency: checked.
+- Allocation algorithm edge-case simulation: page-zero exclusion, reserved
+  region exclusion, alignment, uniqueness, and ascending traversal passed.
+- Rust compilation and QEMU boot: not run in this environment because the
+  Rust toolchain and QEMU are unavailable. GitHub Actions is the acceptance
+  test for this patch.

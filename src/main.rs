@@ -62,7 +62,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.3 (CPU exceptions)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.4 (physical frames)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -88,7 +88,71 @@ pub extern "C" fn _start() -> ! {
     }
 
     debugcon_write_str("[DEBUG] ZYROS_MEMMAP_VALIDATED\r\n");
-    arch::x86_64::serial::write_str("[INFO] No memory allocation or reclamation is performed yet.\r\n");
+
+    arch::x86_64::serial::write_str("[INFO] Initializing physical frame allocator...\r\n");
+    let mut frame_allocator = match memory::PhysicalFrameAllocator::new(&memory_map) {
+        Ok(allocator) => allocator,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Physical frame allocator: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_FRAME_ALLOCATOR_INIT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    arch::x86_64::serial::write_str("[ OK ] Physical frame allocator initialized\r\n");
+    arch::x86_64::serial::write_str("[PMM] page_size=");
+    arch::x86_64::serial::write_hex_u64(memory::PAGE_SIZE);
+    arch::x86_64::serial::write_str(" total_frames=");
+    arch::x86_64::serial::write_dec_u64(frame_allocator.total_frames());
+    arch::x86_64::serial::write_str("\r\n");
+
+    // This smoke test intentionally allocates three frames and does not free
+    // them. It verifies page alignment, uniqueness, and ordered traversal.
+    let mut previous_address = 0u64;
+    for index in 0..3u64 {
+        let frame = match frame_allocator.allocate_frame() {
+            Ok(Some(frame)) => frame,
+            Ok(None) => {
+                arch::x86_64::serial::write_str("[FAIL] Physical frame allocator ran out during smoke test.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_FRAME_ALLOCATION_TEST_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Physical frame allocation: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_FRAME_ALLOCATION_TEST_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        if frame.start_address % memory::PAGE_SIZE != 0
+            || (index > 0 && frame.start_address <= previous_address)
+        {
+            arch::x86_64::serial::write_str("[FAIL] Physical frame alignment or uniqueness check failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_FRAME_ALLOCATION_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        arch::x86_64::serial::write_str("[PMM] allocated[");
+        arch::x86_64::serial::write_dec_u64(index);
+        arch::x86_64::serial::write_str("]=");
+        arch::x86_64::serial::write_hex_u64(frame.start_address);
+        arch::x86_64::serial::write_str("\r\n");
+
+        previous_address = frame.start_address;
+    }
+
+    arch::x86_64::serial::write_str("[PMM] allocated_frames=");
+    arch::x86_64::serial::write_dec_u64(frame_allocator.allocated_frames());
+    arch::x86_64::serial::write_str(" remaining_frames=");
+    arch::x86_64::serial::write_dec_u64(frame_allocator.remaining_frames());
+    arch::x86_64::serial::write_str("\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Physical frame allocation smoke test passed\r\n");
+    arch::x86_64::serial::write_str("[INFO] Frames are tracked as physical addresses; no mapping, clearing, or freeing is performed.\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_FRAME_ALLOCATOR_TEST_PASSED\r\n");
 
     #[cfg(feature = "qemu-exception-test")]
     {
