@@ -1,17 +1,19 @@
-ZyrOS 0.0.10 — Full Source Package
+ZyrOS 0.0.11 — Full Source Package
 
-Complete project source tree, not a patch. No Git history or .git directory.
+Complete project source tree, not a patch. No Git history or .git directory is included.
 
-Milestone: Detached native x86-64 page-table construction.
-The kernel creates and verifies one 4 KiB mapping in a new hierarchy built from
-allocator-owned frames. It deliberately does not load the hierarchy into CR3 or
-modify the active Limine page tables.
+Milestone: Detached native x86-64 page-table walking and translation.
+The kernel constructs one detached 4 KiB mapping, walks the hierarchy through
+the boot-provided direct map, verifies a non-zero in-page offset and effective
+permissions, rejects an unmapped adjacent page, and rejects a non-canonical
+virtual address. The hierarchy remains detached; CR3 is not changed.
 
 Windows update:
 - Back up the existing repository.
 - Extract this archive to a temporary directory.
 - Copy the extracted project contents into the existing repository root.
 - Preserve the existing .git directory.
-- Review git status and the diff before committing.
+- Review git status and the diff before committing or pushing.
 
-Version: 0.0.10
+Version: 0.0.11
+Package: Full source tree

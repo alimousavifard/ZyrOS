@@ -293,9 +293,9 @@ impl<'a> PageTableInspector<'a> {
 }
 
 fn detect_physical_address_bits() -> u8 {
-    let maximum_extended_leaf = unsafe { __cpuid(0x8000_0000) }.eax;
+    let maximum_extended_leaf = __cpuid(0x8000_0000).eax;
     if maximum_extended_leaf >= 0x8000_0008 {
-        (unsafe { __cpuid(0x8000_0008) }.eax & 0xff) as u8
+        (__cpuid(0x8000_0008).eax & 0xff) as u8
     } else {
         // x86-64's architectural baseline physical-address width.
         36

@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.10 (early development)
+**Version:** 0.0.11 (early development)
 
 **Current test target:** x86-64 in QEMU
 
@@ -33,7 +33,8 @@ frame ownership and bounded release/reuse. The x86-64 backend also accesses
 allocated usable frames through a bounded view of the bootloader-provided HHDM.
 The generic memory core now defines validated virtual-to-physical page-mapping
 descriptions and logical page permissions. The x86-64 backend can construct
-one detached hardware page-table hierarchy for testing, but it does not activate
+one detached hardware page-table hierarchy and independently walk it to
+translate byte addresses and inspect effective permissions. It does not activate
 that hierarchy or modify the active address space.
 
 The memory core consumes only the `MemoryRegionSource` interface. It does not
@@ -43,9 +44,11 @@ backend supplies the physical frame granularity.
 The virtual-memory module defines architecture-neutral address types, page sizes,
 logical permissions, and one-page mapping descriptions. The x86-64 backend now
 inspects the active CR3 hierarchy read-only, translates addresses, handles 4 KiB,
-2 MiB and 1 GiB pages, and reports effective permissions. It also constructs and
-verifies one detached 4 KiB mapping in allocator-owned page-table frames. It does
-not load the detached root into CR3 or modify active page tables.
+2 MiB and 1 GiB pages, and reports effective permissions. It also constructs one
+detached 4 KiB mapping in allocator-owned page-table frames and independently
+walks that hierarchy to validate in-page offsets, effective permissions,
+unmapped pages, and non-canonical addresses. It does not load the detached root
+into CR3 or modify active page tables.
 
 The allocator:
 - Uses only regions normalized as `MemoryRegionKind::Usable`.
@@ -80,10 +83,12 @@ The normal QEMU smoke test checks memory-map normalization, HHDM response
 validation, physical-frame allocation, release/reuse, bounded workspace
 exhaustion, bounded read/write access through the boot-provided direct map,
 portable virtual-memory mapping validation, read-only inspection of the active
-x86-64 page tables, and construction/verification of one detached native 4 KiB
-page-table mapping. The detached root is not activated. CI also builds a separate `qemu-exception-test`
-kernel, triggers `INT3`, and verifies that vector 3 is reported. Diagnostic
-logs are written under `build/`.
+x86-64 page tables, and construction plus hardware-style translation of one
+detached native 4 KiB page-table mapping, including non-zero page offsets,
+effective permission checks, unmapped-page checks, and non-canonical address
+rejection. The detached root is not activated. CI also builds a separate
+`qemu-exception-test` kernel, triggers `INT3`, and verifies that vector 3 is
+reported. Diagnostic logs are written under `build/`.
 
 ## Project rules
 

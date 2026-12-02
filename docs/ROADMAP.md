@@ -106,6 +106,16 @@
 - [x] Require NX support and active NXE for non-executable mappings.
 - [x] Verify the detached hierarchy's parent and leaf entries through HHDM.
 - [x] Keep the detached root inactive; do not write CR3 or invalidate TLBs.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
+## 0.0.11 — Walk and validate a detached native page-table hierarchy
+
+- [x] Preflight all parent and leaf entries before writing the one test mapping.
+- [x] Walk the detached hierarchy independently of the mapping writer.
+- [x] Translate byte addresses with non-zero in-page offsets.
+- [x] Report effective writable, executable, and user-accessible permissions.
+- [x] Return no translation for an unmapped page.
+- [x] Reject non-canonical virtual addresses.
 - [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 ## Later milestones (not implementation commitments yet)

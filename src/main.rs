@@ -64,7 +64,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.10 (detached page-table construction)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.11 (detached page-table walking)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -441,7 +441,7 @@ pub extern "C" fn _start() -> ! {
         arch::x86_64::halt_forever();
     }
 
-    let kernel_virtual_address = memory::VirtualAddress::new(_start as usize as u64);
+    let kernel_virtual_address = memory::VirtualAddress::new(_start as *const () as usize as u64);
     let kernel_translation = match page_table_inspector.translate(kernel_virtual_address) {
         Ok(Some(translation)) => translation,
         Ok(None) => {
@@ -485,7 +485,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
 
     arch::x86_64::serial::write_str("[PAGING] kernel_va=");
-    arch::x86_64::serial::write_hex_u64(_start as usize as u64);
+    arch::x86_64::serial::write_hex_u64(_start as *const () as usize as u64);
     arch::x86_64::serial::write_str(" -> kernel_pa=");
     arch::x86_64::serial::write_hex_u64(kernel_translation.physical_address().value());
     arch::x86_64::serial::write_str("\r\n");
@@ -590,6 +590,60 @@ pub extern "C" fn _start() -> ! {
         arch::x86_64::halt_forever();
     }
 
+    // Walk an address with a non-zero in-page offset. This verifies that the
+    // detached walker returns the translated byte address, not only the page
+    // frame base, and reports the effective leaf permissions.
+    let offset_virtual_address = memory::VirtualAddress::new(
+        native_virtual_address.value() + 0x321,
+    );
+    let offset_translation = match native_page_table.translate(offset_virtual_address) {
+        Ok(Some(translation)) => translation,
+        _ => {
+            arch::x86_64::serial::write_str("[FAIL] Detached page-table offset translation failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_DETACHED_TRANSLATION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    if offset_translation.physical_address().value()
+        != native_backing_frame.start_address() + 0x321
+        || offset_translation.page_size_bytes() != 4096
+        || !offset_translation.is_writable()
+        || offset_translation.is_executable()
+        || offset_translation.is_user_accessible()
+    {
+        arch::x86_64::serial::write_str("[FAIL] Detached page-table translation or permissions mismatch.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_DETACHED_TRANSLATION_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    // The adjacent page was not mapped. The walker must report absence rather
+    // than manufacturing a physical address from an empty leaf entry.
+    let unmapped_virtual_address = memory::VirtualAddress::new(
+        native_virtual_address.value() + 4096,
+    );
+    match native_page_table.translate(unmapped_virtual_address) {
+        Ok(None) => {}
+        _ => {
+            arch::x86_64::serial::write_str("[FAIL] Detached page-table walker accepted an unmapped page.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_DETACHED_TRANSLATION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    }
+
+    let noncanonical_detached_address = memory::VirtualAddress::new(
+        1u64 << page_table_inspector.linear_address_bits(),
+    );
+    if native_page_table.translate(noncanonical_detached_address).err()
+        != Some(arch::x86_64::paging_build::PageTableBuildError::NonCanonicalVirtualAddress)
+    {
+        arch::x86_64::serial::write_str("[FAIL] Detached page-table walker accepted a non-canonical address.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_DETACHED_TRANSLATION_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    arch::x86_64::serial::write_str("[ OK ] Detached page-table translation test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_DETACHED_TRANSLATION_PASSED\r\n");
+
     if native_page_table
         .map_4k(native_mapping, native_backing_frame)
         .err()
@@ -604,6 +658,8 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_hex_u64(native_page_table.root_physical_address());
     arch::x86_64::serial::write_str(" levels=");
     arch::x86_64::serial::write_dec_u64(native_page_table.levels() as u64);
+    arch::x86_64::serial::write_str(" physical_bits=");
+    arch::x86_64::serial::write_dec_u64(native_page_table.physical_address_bits() as u64);
     arch::x86_64::serial::write_str(" va=");
     arch::x86_64::serial::write_hex_u64(native_virtual_address.value());
     arch::x86_64::serial::write_str(" -> pa=");

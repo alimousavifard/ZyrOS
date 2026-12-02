@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.10)
+# ZyrOS — Architecture Notes (0.0.11)
 
 ## Current milestone
 
@@ -50,8 +50,9 @@ consume only the ZyrOS memory-region interface.
   writable/executable/user permissions.
 - A detached x86-64 page-table builder that uses allocator-owned 4 KiB frames,
   initializes a private hierarchy, writes one supervisor-only 4 KiB leaf mapping,
-  and verifies the written entries through the HHDM. It does not activate the
-  hierarchy or modify the current CR3.
+  and walks the detached hierarchy through the HHDM to verify byte-address
+  translation, effective permissions, unmapped pages, and non-canonical
+  addresses. It does not activate the hierarchy or modify the current CR3.
 - QEMU checks that the active HHDM maps an allocated frame to its expected
   physical address, the kernel entry is executable and supervisor-only, and a
   non-canonical address is rejected. No active page-table entry is modified.
@@ -96,8 +97,9 @@ tables, change CR3, or invalidate TLB entries.
 
 The detached page-table builder is the first ZyrOS-owned page-table writer. It
 writes only to newly allocated, zeroed, allocator-owned frames through the HHDM.
-It constructs one 4 KiB mapping in a separate hierarchy and verifies the entry
-contents. It does not activate that hierarchy, change CR3, invalidate TLBs, or
+It constructs one 4 KiB mapping in a separate hierarchy and verifies it by
+walking the hierarchy independently, including non-zero page offsets and
+effective permissions. It does not activate that hierarchy, change CR3, invalidate TLBs, or
 alter any active Limine mapping. The caller retains all table-frame ownership
 tokens while the hierarchy exists.
 
