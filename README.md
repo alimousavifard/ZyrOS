@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.20 (early development)
+**Version:** 0.0.21 (early development)
 
 **Current test target:** x86-64 in QEMU
 
@@ -118,14 +118,16 @@ separate page-table structures; no CR3 switch or active mapping is performed.
 The x86-64 activation-preflight module reads CR0, CR3, CR4, and EFER without
 changing them, captures the current IDTR/GDTR, and checks explicitly selected
 critical mappings against a detached candidate. The QEMU smoke test checks
-kernel code, the current stack, IDT, GDT, and the HHDM page containing the
-active page-table root. Candidate policy requires RX kernel code, RW/NX stack
-and HHDM, and RO/NX descriptor tables. This deliberately tightens data
-permissions rather than copying the bootloader's permissive mappings. The
-intentionally empty candidate is expected to be rejected at the first missing
-kernel-code mapping. This is a fail-closed safety test, not an activation test:
-ZyrOS still does not write CR3, change paging control registers, or invalidate
-TLB entries.
+kernel code, the stack page containing the byte immediately below the current RSP, IDT, GDT, and the HHDM page containing the
+active page-table root. Candidate policy requires RX kernel code and RW/NX stack and HHDM. Descriptor
+table pages retain their active writability for now (they may share pages with
+other data) but are forced NX and remain supervisor-only. This deliberately
+tightens data permissions rather than copying the bootloader's permissive mappings. The test now populates the detached candidate with the explicitly listed
+critical sentinel pages and requires the read-only preflight to pass. This is
+not a complete kernel address space: it omits the full kernel image, full stack,
+boot responses, allocator metadata, device mappings, and per-CPU state. It is
+not an activation test: ZyrOS still does not write CR3, change paging control
+registers, or invalidate TLB entries.
 
 CI also builds a separate
 `qemu-exception-test` kernel, triggers `INT3`, and verifies that vector 3 is
@@ -151,3 +153,13 @@ reported. Diagnostic logs are written under `build/`.
 - Every milestone must have a reproducible test.
 
 See `docs/ARCHITECTURE.md` and `docs/ROADMAP.md`.
+
+
+## 0.0.21 milestone
+
+The x86-64 backend can build a bounded set of critical kernel sentinel pages
+inside an empty detached root, using borrowed active physical pages and
+role-specific supervisor permissions. The read-only preflight verifies every
+supplied sentinel. This is not a complete kernel mapping and is not activation
+permission: full kernel image/stack/boot/allocator/device/per-CPU coverage is
+still required.

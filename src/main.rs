@@ -91,7 +91,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.20 (borrowed physical pages)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.21 (critical kernel mapping set)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -531,13 +531,16 @@ pub extern "C" fn _start() -> ! {
     // Build a separate, allocator-owned x86-64 page-table hierarchy.
     // The hierarchy is intentionally detached: CR3 and active Limine tables
     // remain untouched. A fixed caller-owned pool bounds the number of tables.
-    const TABLE_FRAME_CAPACITY: usize = 12;
+    const TABLE_FRAME_CAPACITY: usize = 20;
     const TEST_MAPPING_COUNT: usize = 5;
     const NATIVE_BACKING_FRAME_COUNT: usize = 6;
 
     let page_table_levels = page_table_inspector.levels();
     let mut native_table_frames: [Option<memory::PhysicalFrame<'_>>; TABLE_FRAME_CAPACITY] =
-        [None, None, None, None, None, None, None, None, None, None, None, None];
+        [
+            None, None, None, None, None, None, None, None, None, None,
+            None, None, None, None, None, None, None, None, None, None,
+        ];
     let mut native_table_frame_active = [false; TABLE_FRAME_CAPACITY];
 
     for slot in native_table_frames.iter_mut() {
@@ -2011,6 +2014,14 @@ pub extern "C" fn _start() -> ! {
             options(nomem, nostack, preserves_flags)
         );
     }
+    let previous_stack_byte = match current_stack_pointer.checked_sub(1) {
+        Some(address) => address,
+        None => {
+            arch::x86_64::serial::write_str("[FAIL] Current stack pointer cannot be decremented safely.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
 
     let kernel_entry_address = _start as *const () as usize as u64;
     let exception_dispatch_address =
@@ -2038,7 +2049,7 @@ pub extern "C" fn _start() -> ! {
         ),
         arch::x86_64::activation::CriticalMapping::new(
             arch::x86_64::activation::CriticalMappingRole::KernelStack,
-            memory::VirtualAddress::new(current_stack_pointer),
+            memory::VirtualAddress::new(previous_stack_byte),
         ),
         arch::x86_64::activation::CriticalMapping::new(
             arch::x86_64::activation::CriticalMappingRole::InterruptDescriptorTable,
@@ -2063,37 +2074,78 @@ pub extern "C" fn _start() -> ! {
     ];
 
     if native_page_table.mapping_count() != 0 {
-        arch::x86_64::serial::write_str("[FAIL] Activation preflight candidate was not empty as expected.\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_FAILED\r\n");
+        arch::x86_64::serial::write_str("[FAIL] Critical mapping candidate was not empty.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_CRITICAL_KERNEL_MAPPING_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
 
-    match arch::x86_64::activation::preflight(
+    let mut undersized_critical_workspace: [u64; 0] = [];
+    if unsafe {
+        arch::x86_64::activation::populate_critical_mappings(
+            &page_table_inspector,
+            &mut native_page_table,
+            &critical_mappings,
+            &mut undersized_critical_workspace,
+        )
+    } != Err(
+        arch::x86_64::activation::CriticalMappingBuildError::WorkspaceTooSmall,
+    ) || native_page_table.mapping_count() != 0
+    {
+        arch::x86_64::serial::write_str("[FAIL] Critical mapping builder did not reject an undersized workspace cleanly.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_CRITICAL_KERNEL_MAPPING_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] Critical mapping builder rejected undersized workspace without writes\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_CRITICAL_MAPPING_WORKSPACE_PASSED\r\n");
+
+    let mut critical_page_workspace = [0u64; 8];
+    let critical_page_count = match unsafe {
+        arch::x86_64::activation::populate_critical_mappings(
+            &page_table_inspector,
+            &mut native_page_table,
+            &critical_mappings,
+            &mut critical_page_workspace,
+        )
+    } {
+        Ok(count) => count,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Critical kernel mapping construction: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_CRITICAL_KERNEL_MAPPING_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    if critical_page_count == 0
+        || critical_page_count != native_page_table.mapping_count()
+        || critical_page_count > critical_page_workspace.len()
+    {
+        arch::x86_64::serial::write_str("[FAIL] Critical kernel mapping count is inconsistent.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_CRITICAL_KERNEL_MAPPING_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let preflight_report = match arch::x86_64::activation::preflight(
         &cpu_paging_state,
         &page_table_inspector,
         &mut native_page_table,
         &critical_mappings,
     ) {
-        Err(
-            arch::x86_64::activation::ActivationError::CandidateMappingMissing(
-                arch::x86_64::activation::CriticalMappingRole::KernelCode,
-            ),
-        ) => {
-            // This is the expected fail-closed result: the current detached
-            // test root has no kernel mappings and must never be activated.
-        }
+        Ok(report) => report,
         Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Address-space activation preflight: ");
+            arch::x86_64::serial::write_str("[FAIL] Populated address-space activation preflight: ");
             arch::x86_64::serial::write_str(error.as_str());
             arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_FAILED\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_CRITICAL_KERNEL_MAPPING_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
-        Ok(_) => {
-            arch::x86_64::serial::write_str("[FAIL] Incomplete detached root unexpectedly passed activation preflight.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
+    };
+
+    if preflight_report.critical_mappings_verified() != critical_mappings.len() {
+        arch::x86_64::serial::write_str("[FAIL] Activation preflight did not verify every critical sentinel.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_CRITICAL_KERNEL_MAPPING_FAILED\r\n");
+        arch::x86_64::halt_forever();
     }
 
     arch::x86_64::serial::write_str("[CPU] CR0=");
@@ -2120,8 +2172,13 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_dec_u64(cpu_paging_state.smap_enabled() as u64);
     arch::x86_64::serial::write_str("\r\n");
 
-    arch::x86_64::serial::write_str("[ OK ] Address-space activation preflight rejected an incomplete root safely\r\n");
-    debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_PASSED\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Detached critical kernel mapping set built and preflight passed\r\n");
+    arch::x86_64::serial::write_str("[PAGING] critical_pages_mapped=");
+    arch::x86_64::serial::write_dec_u64(critical_page_count as u64);
+    arch::x86_64::serial::write_str(" critical_sentinels_verified=");
+    arch::x86_64::serial::write_dec_u64(preflight_report.critical_mappings_verified() as u64);
+    arch::x86_64::serial::write_str("\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_CRITICAL_KERNEL_MAPPING_PASSED\r\n");
 
     arch::x86_64::serial::write_str("[PAGING] detached_root=");
     arch::x86_64::serial::write_hex_u64(native_page_table.root_physical_address());

@@ -1,21 +1,20 @@
-ZyrOS 0.0.20 — Full Source Package
+ZyrOS 0.0.21 — Full Source Package
 
-Milestone: Bounded shared-kernel mapping region management.
+Milestone: bounded critical kernel mapping set construction.
 
 Includes complete project source, Rust toolchain configuration, Limine boot
 configuration, linker script, build/ISO/QEMU scripts, GitHub Actions workflow,
 and architecture/roadmap/release documentation.
 
-New subsystem: a bounded x86-64 kernel mapping region registry with non-overlap
-validation, physical alias permission policy, transactional two-root batch
-mapping/unmapping, and fail-closed inconsistent-state retention.
+New subsystem: caller-bounded construction of selected critical kernel pages
+in a detached x86-64 address space, using non-owning active physical-page proofs
+and role-specific supervisor permissions. The read-only activation preflight
+must verify all supplied sentinel addresses.
 
-The detached roots remain inactive. No CR3 write, TLB invalidation, scheduler,
-process model, or active kernel/user isolation is implemented.
+The mapped set is intentionally incomplete. It is not safe to activate and
+must not be loaded into CR3. No scheduler, process model, user address space,
+TLB invalidation, or active address-space switching is implemented.
 
-Version: 0.0.20
+Version: 0.0.21
 Build status: source assembled and statically inspected. Rust compilation and
 QEMU execution must be confirmed by GitHub Actions.
-
-Milestone: borrowed supervisor physical pages for detached x86-64 page tables.
-This does not transfer physical-frame ownership or activate the candidate root.

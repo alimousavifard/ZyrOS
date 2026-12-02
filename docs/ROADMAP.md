@@ -225,10 +225,25 @@
 - [x] Test an actual active kernel-code page, translation, duplicate rejection, conditional permission escalation rejection, and unmap.
 - [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
+## 0.0.21 — Build a bounded critical kernel mapping set
+
+- [x] Assign role-specific candidate permissions to kernel code, stack, IDT, GDT, and HHDM sentinels.
+- [x] Validate every active source mapping before writing the candidate.
+- [x] Detect conflicting target permissions for same-page roles and physical aliases.
+- [x] Require caller-provided bounded storage for unique mapped page addresses.
+- [x] Test that an undersized workspace is rejected without modifying the candidate.
+- [x] Borrow existing ordinary-RAM pages without transferring frame ownership.
+- [x] Map each unique critical page once into an empty detached candidate.
+- [x] Roll back all pages installed by a failed build operation.
+- [x] Run activation preflight against the populated candidate and verify every supplied sentinel.
+- [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
+The resulting candidate is still a bounded sentinel set, not a complete kernel address space; do not load it into CR3.
+
 ## Later milestones (not implementation commitments yet)
 
 - A larger reusable-frame metadata workspace, once the kernel has a suitable memory backing facility.
-- A ZyrOS-owned active virtual-memory mapping engine; borrowed and shared kernel mappings are currently installed into detached roots only, and activation preflight remains read-only.
+- A ZyrOS-owned active virtual-memory mapping engine; the bounded critical kernel mapping set is installed into detached roots only, and activation preflight remains read-only.
 - A small heap allocator, only when required by a kernel service.
 - A minimal execution/task model.
 - Communication between isolated services.

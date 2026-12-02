@@ -10,8 +10,9 @@
 
 use core::arch::{asm, x86_64::__cpuid};
 
-use crate::memory::VirtualAddress;
+use crate::memory::{PageMapping, PagePermissions, PageSize, VirtualAddress};
 
+use super::borrowed_frame::{BorrowedPhysicalFrame, BorrowedPhysicalFrameError};
 use super::paging_build::{
     DetachedPageTable, DetachedPageTranslation, PageTableBuildError,
 };
@@ -448,6 +449,251 @@ impl ActivationPreflightReport {
     }
 }
 
+/// Errors returned while populating a detached root with critical kernel pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CriticalMappingBuildError {
+    NoCriticalMappings,
+    CandidateNotEmpty,
+    CandidateRootIsActive,
+    PagingLevelMismatch,
+    PhysicalAddressWidthMismatch,
+    ActivePageTable(PageTableInspectError),
+    ActiveMappingMissing(CriticalMappingRole),
+    UnsafeActivePermissions(CriticalMappingRole),
+    ConflictingRolePolicies,
+    WorkspaceTooSmall,
+    BorrowedFrame(BorrowedPhysicalFrameError),
+    InvalidMappingDescriptor,
+    CandidatePageTable(PageTableBuildError),
+    RollbackFailed,
+}
+
+impl CriticalMappingBuildError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoCriticalMappings => "critical kernel mapping list is empty",
+            Self::CandidateNotEmpty => "critical kernel mapping builder requires an empty detached root",
+            Self::CandidateRootIsActive => "critical kernel mapping builder refuses to modify the active root",
+            Self::PagingLevelMismatch => "candidate paging depth differs from the active root",
+            Self::PhysicalAddressWidthMismatch => "candidate physical-address width differs from the active root",
+            Self::ActivePageTable(error) => error.as_str(),
+            Self::ActiveMappingMissing(role) => match role {
+                CriticalMappingRole::KernelCode => "active kernel code mapping is missing",
+                CriticalMappingRole::KernelStack => "active kernel stack mapping is missing",
+                CriticalMappingRole::InterruptDescriptorTable => "active IDT mapping is missing",
+                CriticalMappingRole::GlobalDescriptorTable => "active GDT mapping is missing",
+                CriticalMappingRole::BootDirectMap => "active boot direct-map mapping is missing",
+            },
+            Self::UnsafeActivePermissions(_) => "active critical mapping does not provide the access required by its role",
+            Self::ConflictingRolePolicies => "one virtual page was assigned incompatible critical mapping roles",
+            Self::WorkspaceTooSmall => "caller-provided critical-page workspace is too small",
+            Self::BorrowedFrame(error) => error.as_str(),
+            Self::InvalidMappingDescriptor => "critical page could not be represented as a valid 4 KiB mapping",
+            Self::CandidatePageTable(error) => error.as_str(),
+            Self::RollbackFailed => "critical mapping rollback failed; discard the detached candidate and retain its table frames",
+        }
+    }
+}
+
+fn candidate_permissions_for_role(
+    role: CriticalMappingRole,
+    source: HardwarePagePermissions,
+) -> Result<PagePermissions, CriticalMappingBuildError> {
+    let (writable, executable) = match role {
+        CriticalMappingRole::KernelCode => (false, true),
+        CriticalMappingRole::KernelStack | CriticalMappingRole::BootDirectMap => (true, false),
+        // Descriptor tables may share a 4 KiB page with other kernel/boot
+        // data. Preserve source writability for now, but always enforce NX.
+        // A later linker/boot-layout milestone can isolate and tighten them.
+        CriticalMappingRole::InterruptDescriptorTable
+        | CriticalMappingRole::GlobalDescriptorTable => (source.is_writable(), false),
+    };
+
+    PagePermissions::new(true, writable, executable)
+        .map_err(|_| CriticalMappingBuildError::InvalidMappingDescriptor)
+}
+
+fn rollback_critical_pages(
+    candidate: &mut DetachedPageTable<'_, '_, '_>,
+    mapped_pages: &[u64],
+    mapped_count: usize,
+) -> bool {
+    let mut restored = true;
+    for index in (0..mapped_count).rev() {
+        match candidate.unmap_4k(VirtualAddress::new(mapped_pages[index])) {
+            Ok(Some(_)) => {}
+            _ => restored = false,
+        }
+    }
+    restored
+}
+
+/// Populate an empty detached root with the explicitly supplied critical pages.
+///
+/// Each source page is borrowed from the active page tables and mapped with a
+/// role-specific, supervisor-only policy: kernel code RX, stack/HHDM RW-NX,
+/// and IDT/GDT NX while retaining source writability. Duplicate virtual pages
+/// are installed once; conflicting policies for one page are rejected first.
+///
+/// This is intentionally a bounded sentinel set, not a complete kernel image:
+/// callers must still account for every code/data/BSS page, the full stack
+/// extent, boot responses, allocator metadata, device mappings, and per-CPU
+/// state before any future activation attempt.
+///
+/// # Safety
+/// Every requested source must refer to stable ordinary RAM in the active
+/// address space. The source mappings and physical backing pages must remain
+/// valid until all corresponding candidate mappings have been removed. The
+/// current kernel's code, stack, descriptor tables, and HHDM page-table pages
+/// satisfy this contract while the active root remains unchanged. MMIO and
+/// device memory must not be supplied.
+pub unsafe fn populate_critical_mappings(
+    active: &PageTableInspector<'_>,
+    candidate: &mut DetachedPageTable<'_, '_, '_>,
+    required: &[CriticalMapping],
+    mapped_pages: &mut [u64],
+) -> Result<usize, CriticalMappingBuildError> {
+    if required.is_empty() {
+        return Err(CriticalMappingBuildError::NoCriticalMappings);
+    }
+    if candidate.mapping_count() != 0 {
+        return Err(CriticalMappingBuildError::CandidateNotEmpty);
+    }
+    if candidate.root_physical_address() == active.root_physical_address() {
+        return Err(CriticalMappingBuildError::CandidateRootIsActive);
+    }
+    if candidate.levels() != active.levels() {
+        return Err(CriticalMappingBuildError::PagingLevelMismatch);
+    }
+    if candidate.physical_address_bits() != active.physical_address_bits() {
+        return Err(CriticalMappingBuildError::PhysicalAddressWidthMismatch);
+    }
+
+    let page_size = PageSize::new(PAGE_BYTES)
+        .map_err(|_| CriticalMappingBuildError::InvalidMappingDescriptor)?;
+
+    // Validate all active source mappings and detect conflicting aliases before
+    // touching the candidate hierarchy.
+    let mut unique_count = 0usize;
+    for (index, critical) in required.iter().enumerate() {
+        let active_translation = active
+            .translate(critical.virtual_address())
+            .map_err(CriticalMappingBuildError::ActivePageTable)?
+            .ok_or(CriticalMappingBuildError::ActiveMappingMissing(critical.role()))?;
+        validate_active_role_permissions(critical.role(), active_translation.permissions())
+            .map_err(|_| CriticalMappingBuildError::UnsafeActivePermissions(critical.role()))?;
+
+        let page = critical.virtual_address().value() & !(PAGE_BYTES - 1);
+        let physical_page = active_translation.physical_address().value() & !(PAGE_BYTES - 1);
+        let permissions = candidate_permissions_for_role(
+            critical.role(),
+            active_translation.permissions(),
+        )?;
+        let mut seen_before = false;
+        for previous in &required[..index] {
+            let previous_page = previous.virtual_address().value() & !(PAGE_BYTES - 1);
+            let previous_translation = active
+                .translate(previous.virtual_address())
+                .map_err(CriticalMappingBuildError::ActivePageTable)?
+                .ok_or(CriticalMappingBuildError::ActiveMappingMissing(previous.role()))?;
+            let previous_physical_page =
+                previous_translation.physical_address().value() & !(PAGE_BYTES - 1);
+            let previous_permissions = candidate_permissions_for_role(
+                previous.role(),
+                previous_translation.permissions(),
+            )?;
+
+            // A writable alias of an executable physical page would defeat
+            // the intended W^X policy even when the virtual pages differ.
+            if previous_physical_page == physical_page
+                && previous_permissions != permissions
+            {
+                return Err(CriticalMappingBuildError::ConflictingRolePolicies);
+            }
+
+            if previous_page == page {
+                if previous_permissions != permissions {
+                    return Err(CriticalMappingBuildError::ConflictingRolePolicies);
+                }
+                seen_before = true;
+            }
+        }
+        if !seen_before {
+            unique_count = unique_count
+                .checked_add(1)
+                .ok_or(CriticalMappingBuildError::WorkspaceTooSmall)?;
+        }
+    }
+
+    if unique_count > mapped_pages.len() {
+        return Err(CriticalMappingBuildError::WorkspaceTooSmall);
+    }
+
+    let mut mapped_count = 0usize;
+    for critical in required {
+        let virtual_page = critical.virtual_address().value() & !(PAGE_BYTES - 1);
+        if mapped_pages[..mapped_count].contains(&virtual_page) {
+            continue;
+        }
+
+        let borrowed = match BorrowedPhysicalFrame::from_active_mapping(
+            active,
+            VirtualAddress::new(virtual_page),
+        ) {
+            Ok(frame) => frame,
+            Err(error) => {
+                if !rollback_critical_pages(candidate, mapped_pages, mapped_count) {
+                    return Err(CriticalMappingBuildError::RollbackFailed);
+                }
+                return Err(CriticalMappingBuildError::BorrowedFrame(error));
+            }
+        };
+
+        let permissions = match candidate_permissions_for_role(
+            critical.role(),
+            borrowed.source_permissions(),
+        ) {
+            Ok(value) => value,
+            Err(error) => {
+                if !rollback_critical_pages(candidate, mapped_pages, mapped_count) {
+                    return Err(CriticalMappingBuildError::RollbackFailed);
+                }
+                return Err(error);
+            }
+        };
+
+        let mapping = match PageMapping::new(
+            VirtualAddress::new(virtual_page),
+            borrowed.physical_start(),
+            page_size,
+            permissions,
+        ) {
+            Ok(mapping) => mapping,
+            Err(_) => {
+                if !rollback_critical_pages(candidate, mapped_pages, mapped_count) {
+                    return Err(CriticalMappingBuildError::RollbackFailed);
+                }
+                return Err(CriticalMappingBuildError::InvalidMappingDescriptor);
+            }
+        };
+
+        // SAFETY: upheld by this function's contract; only stable ordinary RAM
+        // pages from the current kernel, descriptor tables, stack, and HHDM are
+        // accepted by the caller.
+        if let Err(error) = unsafe { candidate.map_borrowed_4k(mapping, &borrowed) } {
+            if !rollback_critical_pages(candidate, mapped_pages, mapped_count) {
+                return Err(CriticalMappingBuildError::RollbackFailed);
+            }
+            return Err(CriticalMappingBuildError::CandidatePageTable(error));
+        }
+
+        mapped_pages[mapped_count] = virtual_page;
+        mapped_count += 1;
+    }
+
+    Ok(mapped_count)
+}
+
 /// Compare one detached candidate against the active address space.
 ///
 /// The function checks CPU paging invariants, confirms that the active
@@ -530,6 +776,7 @@ pub fn preflight(
 
         validate_candidate_role_permissions(
             critical.role(),
+            active_translation.permissions(),
             candidate_translation,
         )?;
     }
@@ -576,11 +823,12 @@ fn validate_active_role_permissions(
 
 fn validate_candidate_role_permissions(
     role: CriticalMappingRole,
+    active_permissions: HardwarePagePermissions,
     permissions: DetachedPageTranslation,
 ) -> Result<(), ActivationError> {
     // Candidate mappings must be supervisor-only and never writable+executable.
-    // Code is RX, the current stack and HHDM are RW/NX, and descriptor tables
-    // are RO/NX after their contents have been initialized.
+    // Code is RX, the current stack and HHDM are RW/NX. Descriptor-table
+    // pages retain source writability until they are page-isolated, but are NX.
     let valid = match role {
         CriticalMappingRole::KernelCode => {
             permissions.is_executable()
@@ -594,7 +842,7 @@ fn validate_candidate_role_permissions(
         }
         CriticalMappingRole::InterruptDescriptorTable
         | CriticalMappingRole::GlobalDescriptorTable => {
-            !permissions.is_writable()
+            permissions.is_writable() == active_permissions.is_writable()
                 && !permissions.is_executable()
                 && !permissions.is_user_accessible()
         }

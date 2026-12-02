@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.20)
+# ZyrOS — Architecture Notes (0.0.21)
 
 ## Current milestone
 
@@ -277,21 +277,23 @@ paging depth and whether PCID, global pages, SMEP, and SMAP are enabled.
 
 The activation preflight compares a detached candidate against a small explicit
 set of critical addresses in the active root: kernel entry code, the exception
-dispatcher, the current stack, the beginning and end of the IDT and GDT, and
+dispatcher, the stack page containing the byte below current RSP, the beginning and end of the IDT and GDT, and
 the HHDM mapping of the active page-table root. It checks physical targets and
 effective writable/executable/user permissions. The active Limine HHDM may
 be RWX under the boot protocol, so the candidate policy is intentionally
-stricter: kernel code RX, stack and HHDM RW/NX, and descriptor tables RO/NX,
-all supervisor-only. Descriptor-table register values are read with SIDT and
-SGDT; none of these instructions changes CPU state.
+stricter: kernel code RX and stack/HHDM RW/NX. Descriptor-table sentinel
+pages retain their active writability (they may share a page with other data)
+but are forced NX and remain supervisor-only. Descriptor-table register
+values are read with SIDT and SGDT; none of these instructions changes CPU
+state.
 
-The current QEMU test deliberately supplies an empty detached candidate and
-expects the preflight to reject it because the kernel-code mapping is missing.
-This verifies that an incomplete candidate fails closed. It does not claim
-that a populated candidate has been fully audited or that a CR3 transition is
-safe. The sentinel list is a necessary early check, not an exhaustive inventory
-of kernel globals, stacks, boot responses, allocator mappings, device mappings,
-per-CPU data, or all other state needed after a switch.
+Through 0.0.20 the QEMU test deliberately supplied an empty detached candidate
+and expected the preflight to reject it. In 0.0.21 the test instead populates
+the explicitly listed sentinel pages and requires the preflight to pass. This
+still does not claim that the candidate is a complete kernel address space or
+that a CR3 transition is safe. The sentinel list is not an exhaustive inventory
+of kernel globals, all stack pages, boot responses, allocator mappings, device
+mappings, per-CPU data, or all other state needed after a switch.
 
 No CR3 write, CR0/CR4/EFER update, INVLPG, INVPCID, TLB shootdown, or address-space
 activation is implemented in this milestone.
@@ -368,3 +370,30 @@ are existing physical memory and must not be falsely represented as newly
 allocated frames. The caller remains responsible for keeping each source page
 valid until all detached mappings have been removed. No page is activated and
 no CR3 or TLB state is changed in this milestone.
+
+
+## Bounded critical kernel mapping construction (0.0.21)
+
+The x86-64 activation module can populate an empty detached candidate with the
+explicit critical sentinel pages supplied by the caller. It first validates
+all active source mappings, checks role-specific policy conflicts for aliases,
+and checks that the caller-provided page-address workspace can hold every
+unique page. Only after this read-only pass does it derive non-owning physical
+page proofs and install 4 KiB leaves. A short-workspace QEMU case verifies that
+capacity rejection happens before the candidate is modified.
+
+Candidate policy is intentionally stricter than a permissive boot mapping:
+kernel code is RX, the stack page containing the byte below current RSP and the HHDM sentinel are RW/NX, and IDT/GDT
+sentinels are NX while retaining the source page's writability. This avoids
+making unrelated objects read-only when a descriptor table shares a 4 KiB page
+with other data. Duplicate virtual addresses are installed once, and physical aliases with
+conflicting permissions are rejected to preserve W^X. A failure rolls back
+every leaf installed by the current call; if rollback itself fails, the caller
+must discard the detached candidate and retain its table-frame tokens.
+
+This is not a complete kernel address-space image. It covers only the listed
+sentinel pages: selected code entry points, the stack page containing the byte below current RSP, first/last
+IDT and GDT pages, and the HHDM page containing the active root. It does not
+cover all kernel text/data/BSS, the full stack extent, bootloader responses,
+allocator metadata, device mappings, or per-CPU state. The candidate remains
+detached and no CR3, control-register, or TLB state is modified.

@@ -201,13 +201,23 @@ if ! grep -Fq '[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_PASSED' "$DEBUGCON_LOG" 2>/dev/
   exit 1
 fi
 
-if ! grep -Fq '[ OK ] Address-space activation preflight rejected an incomplete root safely' "$SERIAL_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: activation preflight did not reject the incomplete candidate root." >&2
+if ! grep -Fq '[ OK ] Critical mapping builder rejected undersized workspace without writes' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: critical mapping builder did not fail closed on a short workspace." >&2
   exit 1
 fi
 
-if ! grep -Fq '[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: activation preflight debug marker was not found." >&2
+if ! grep -Fq '[DEBUG] ZYROS_CRITICAL_MAPPING_WORKSPACE_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: critical mapping workspace marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] Detached critical kernel mapping set built and preflight passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: detached critical kernel mapping set did not pass preflight." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_CRITICAL_KERNEL_MAPPING_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: critical kernel mapping debug marker was not found." >&2
   exit 1
 fi
 

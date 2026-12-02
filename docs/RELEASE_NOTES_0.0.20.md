@@ -35,3 +35,6 @@ The package is assembled from the prepared 0.0.19 source tree. ZIP integrity,
 Cargo metadata, CI YAML, required-file checks, and shell syntax are checked
 during packaging. Rust compilation and normal/exception QEMU tests must be
 confirmed by GitHub Actions.
+
+
+The next milestone (0.0.21) adds bounded construction of selected critical sentinel pages; it does not make the detached root safe to activate.
