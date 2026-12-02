@@ -48,7 +48,8 @@ jobs:
           rustup default stable
 
       - name: Build kernel
-        run: ./scripts/build.sh
+        shell: bash
+        run: bash ./scripts/build.sh
 
       - name: Inspect kernel ELF
         shell: bash
@@ -63,29 +64,34 @@ jobs:
           nm -n "$ELF" | grep -E ' (_start|zyros_isr_0|zyros_exception_dispatch)$'
 
       - name: Build normal bootable ISO
-        run: ./scripts/make-iso.sh
+        shell: bash
+        run: bash ./scripts/make-iso.sh
 
       - name: Boot-test normal kernel in QEMU
+        shell: bash
         env:
           QEMU_TEST_LOG_PREFIX: qemu-normal
-        run: ./scripts/test-qemu.sh
+        run: bash ./scripts/test-qemu.sh
 
       - name: Build exception-test kernel
+        shell: bash
         run: cargo build --release --features qemu-exception-test
 
       - name: Build exception-test ISO
+        shell: bash
         env:
           KERNEL_PATH: target/x86_64-unknown-none/release/zyros-kernel
           ISO_ROOT: build/iso-root-exception
           ISO_OUTPUT: build/zyros-exception-test.iso
-        run: ./scripts/make-iso.sh
+        run: bash ./scripts/make-iso.sh
 
       - name: Test CPU exception handler in QEMU
+        shell: bash
         env:
           QEMU_TEST_ISO: build/zyros-exception-test.iso
           QEMU_TEST_LOG_PREFIX: qemu-exception
           QEMU_EXPECT_EXCEPTION_TEST: "1"
-        run: ./scripts/test-qemu.sh
+        run: bash ./scripts/test-qemu.sh
 
       - name: Upload boot diagnostics
         if: always()

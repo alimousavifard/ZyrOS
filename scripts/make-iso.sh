@@ -19,7 +19,7 @@ if [[ ! -x "$LIMINE_DIR/limine" \
    || ! -s "$LIMINE_DIR/limine-bios-cd.bin" \
    || ! -s "$LIMINE_DIR/limine-uefi-cd.bin" \
    || ! -s "$LIMINE_DIR/BOOTX64.EFI" ]]; then
-  ./scripts/fetch-limine.sh
+  bash ./scripts/fetch-limine.sh
 fi
 
 for file in limine limine-bios.sys limine-bios-cd.bin limine-uefi-cd.bin BOOTX64.EFI; do
@@ -34,7 +34,7 @@ if [[ ! -f "$KERNEL" ]]; then
     echo "The requested KERNEL_PATH does not exist: $KERNEL" >&2
     exit 1
   fi
-  ./scripts/build.sh
+  bash ./scripts/build.sh
 fi
 
 case "$ISO_ROOT" in
