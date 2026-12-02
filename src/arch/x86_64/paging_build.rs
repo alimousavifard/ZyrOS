@@ -26,6 +26,7 @@ pub enum PageTableBuildError {
     UnsupportedPagingLevels,
     UnsupportedPhysicalAddressWidth,
     InvalidWorkspaceLength,
+    InvalidActivityWorkspaceLength,
     MissingTableFrame,
     InvalidTableFrame,
     DuplicateTableFrame,
@@ -39,6 +40,7 @@ pub enum PageTableBuildError {
     NoExecuteUnavailable,
     TableWorkspaceExhausted,
     MappingCountOverflow,
+    MappingCountUnderflow,
     EntryAlreadyOccupied,
     InvalidConstructedEntry,
     DirectMap(DirectMapError),
@@ -50,6 +52,7 @@ impl PageTableBuildError {
             Self::UnsupportedPagingLevels => "only four-level and five-level paging are supported",
             Self::UnsupportedPhysicalAddressWidth => "CPU physical-address width is unsupported",
             Self::InvalidWorkspaceLength => "table-frame workspace must contain at least one frame per paging level",
+            Self::InvalidActivityWorkspaceLength => "table-frame activity workspace must match the frame workspace length",
             Self::MissingTableFrame => "page-table workspace contains a missing frame",
             Self::InvalidTableFrame => "page-table frame is zero, misaligned, or outside the physical-address width",
             Self::DuplicateTableFrame => "page-table workspace contains duplicate physical frames",
@@ -63,6 +66,7 @@ impl PageTableBuildError {
             Self::NoExecuteUnavailable => "NX is not supported and enabled by the active processor state",
             Self::TableWorkspaceExhausted => "bounded page-table frame workspace is exhausted",
             Self::MappingCountOverflow => "detached page-table mapping count overflows",
+            Self::MappingCountUnderflow => "detached page-table mapping count is inconsistent",
             Self::EntryAlreadyOccupied => "the requested virtual page is already mapped",
             Self::InvalidConstructedEntry => "constructed page-table entry failed validation",
             Self::DirectMap(error) => error.as_str(),
@@ -107,15 +111,15 @@ impl DetachedPageTranslation {
 
 /// Owns a bounded, detached hierarchy of x86-64 page-table frames.
 ///
-/// The caller supplies all table-frame ownership tokens up front. The first
-/// frame is the root; remaining frames form a bounded pool used as additional
-/// branches are needed. Existing intermediate tables are shared by mappings
-/// whose virtual addresses fall within the same page-table branches.
+/// The caller supplies all table-frame ownership tokens and a parallel
+/// activity bitmap. The first frame is the root; remaining frames form a
+/// bounded pool. Empty intermediate tables can be reclaimed and reused.
 ///
 /// The hierarchy is not active: this type never writes CR3 or invalidates TLBs.
 pub struct DetachedPageTable<'view, 'slots, 'allocator> {
     direct_map: &'view DirectMapView,
     table_frames: &'slots mut [Option<PhysicalFrame<'allocator>>],
+    table_frame_active: &'slots mut [bool],
     levels: u8,
     linear_address_bits: u8,
     physical_address_bits: u8,
@@ -128,8 +132,9 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
     /// Prepare an empty hierarchy using a caller-provided pool of allocator-issued frames.
     ///
     /// At least one frame per paging level is required to create the first
-    /// 4 KiB mapping. Additional frames allow mappings in other page-table
-    /// branches. All supplied frames are validated and cleared during setup.
+    /// 4 KiB mapping. `table_frame_active` must have the same length as the
+    /// frame workspace and is initialized by this constructor. All supplied
+    /// frames are validated and cleared during setup.
     ///
     /// # Safety
     /// Every token in `table_frames` must come from the same live physical
@@ -140,6 +145,7 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
     pub unsafe fn new(
         direct_map: &'view DirectMapView,
         table_frames: &'slots mut [Option<PhysicalFrame<'allocator>>],
+        table_frame_active: &'slots mut [bool],
         levels: u8,
         physical_address_bits: u8,
     ) -> Result<Self, PageTableBuildError> {
@@ -148,6 +154,12 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
         }
         if table_frames.len() < levels as usize {
             return Err(PageTableBuildError::InvalidWorkspaceLength);
+        }
+        if table_frame_active.len() != table_frames.len() {
+            return Err(PageTableBuildError::InvalidActivityWorkspaceLength);
+        }
+        for active in table_frame_active.iter_mut() {
+            *active = false;
         }
         if direct_map.frame_size().bytes() != PAGE_BYTES {
             return Err(PageTableBuildError::UnsupportedFrameSize);
@@ -201,9 +213,12 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
             }
         }
 
+        table_frame_active[0] = true;
+
         Ok(Self {
             direct_map,
             table_frames,
+            table_frame_active,
             levels,
             linear_address_bits: if levels == 5 { 57 } else { 48 },
             physical_address_bits,
@@ -216,9 +231,8 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
     /// Install one 4 KiB leaf mapping in this detached hierarchy.
     ///
     /// Existing intermediate tables are reused. Missing branches consume
-    /// frames from the caller-provided bounded workspace. The backing token is
-    /// borrowed and is not consumed or implicitly freed; the caller must keep
-    /// it allocated for as long as the mapping may later be activated or used.
+    /// inactive frames from the caller-provided bounded workspace. The backing
+    /// token is borrowed and remains owned by the caller.
     pub fn map_4k(
         &mut self,
         mapping: PageMapping,
@@ -266,8 +280,7 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
         let mut current_frame_index = 0usize;
         let mut missing_parent_depth = None;
 
-        // Inspect the existing branch. Every present non-leaf entry must
-        // point to one of this hierarchy's already-used table frames.
+        // Inspect the existing branch before changing any entry.
         for depth in 0..leaf_depth {
             let entry = self.read_entry(current_frame_index, indices[depth])?;
             if entry == 0 {
@@ -282,8 +295,7 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
             let child_frame_index = self
                 .find_used_table_frame(child_physical_address)
                 .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
-            let expected_entry = child_physical_address | PRESENT | WRITABLE;
-            if entry != expected_entry {
+            if entry != (child_physical_address | PRESENT | WRITABLE) {
                 return Err(PageTableBuildError::InvalidConstructedEntry);
             }
 
@@ -291,20 +303,28 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
             current_frame_index = child_frame_index;
         }
 
-        let (leaf_frame_index, additional_frames, missing_depth) =
-            if let Some(depth) = missing_parent_depth {
-                let required = leaf_depth - depth;
-                let new_used_count = self
-                    .used_table_frames
-                    .checked_add(required)
-                    .ok_or(PageTableBuildError::TableWorkspaceExhausted)?;
-                if new_used_count > self.table_frames.len() {
-                    return Err(PageTableBuildError::TableWorkspaceExhausted);
-                }
-                (new_used_count - 1, required, Some(depth))
-            } else {
-                (path_frames[leaf_depth], 0, None)
-            };
+        let additional_frames = missing_parent_depth
+            .map(|depth| leaf_depth - depth)
+            .unwrap_or(0);
+        let mut new_frame_indices = [usize::MAX; 5];
+
+        // Preflight a distinct set of inactive frame slots. Do not mutate the
+        // activity bitmap until the complete branch has been reserved.
+        for selected in 0..additional_frames {
+            let candidate = (0..self.table_frames.len()).find(|index| {
+                !self.table_frame_active[*index]
+                    && !new_frame_indices[..selected].contains(index)
+                    && self.table_frames[*index].is_some()
+            });
+            new_frame_indices[selected] =
+                candidate.ok_or(PageTableBuildError::TableWorkspaceExhausted)?;
+        }
+
+        let leaf_frame_index = if additional_frames > 0 {
+            new_frame_indices[additional_frames - 1]
+        } else {
+            path_frames[leaf_depth]
+        };
 
         let existing_leaf = self.read_entry(leaf_frame_index, indices[leaf_depth])?;
         if existing_leaf != 0 {
@@ -315,50 +335,210 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
             };
         }
 
-        let first_new_frame = self.used_table_frames;
-        if additional_frames > 0 {
-            // Reserve the frames before the first write. If a direct-map access
-            // unexpectedly fails during commit, the partially written frames
-            // remain unavailable and can never be mistaken for empty tables.
-            self.used_table_frames += additional_frames;
+        let new_used_count = self
+            .used_table_frames
+            .checked_add(additional_frames)
+            .ok_or(PageTableBuildError::TableWorkspaceExhausted)?;
+        if new_used_count > self.table_frames.len() {
+            return Err(PageTableBuildError::TableWorkspaceExhausted);
         }
+
+        // An inactive table must be empty before it is reused. This also
+        // validates the invariant established by unmap_4k reclamation.
+        for frame_index in &new_frame_indices[..additional_frames] {
+            if !self.table_is_empty(*frame_index)? {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+        }
+
+        // Reserve selected frames in metadata before publishing any parent
+        // entry. All selected frames are owned by this hierarchy's workspace.
+        for frame_index in &new_frame_indices[..additional_frames] {
+            self.table_frame_active[*frame_index] = true;
+        }
+        self.used_table_frames = new_used_count;
 
         let leaf_flags = PRESENT
             | (if mapping.permissions().is_writable() { WRITABLE } else { 0 })
             | (if executable { 0 } else { NO_EXECUTE });
 
-        // Build the new branch from the leaf upward. The first link into the
-        // existing hierarchy is written last, so an incomplete branch is
-        // never reachable from the root.
-        self.write_entry(
-            leaf_frame_index,
-            indices[leaf_depth],
-            physical_address | leaf_flags,
-        )?;
+        // Build from the leaf upward. The link into the existing hierarchy is
+        // written last, so an incomplete new branch is never root-reachable.
+        let commit_result = (|| {
+            self.write_entry(
+                leaf_frame_index,
+                indices[leaf_depth],
+                physical_address | leaf_flags,
+            )?;
 
-        if let Some(depth) = missing_depth {
-            for child_offset in (1..additional_frames).rev() {
-                let parent_frame_index = first_new_frame + child_offset - 1;
-                let child_frame_index = first_new_frame + child_offset;
-                let parent_depth = depth + child_offset;
-                let child_address = self.table_frame_address(child_frame_index)?;
+            if let Some(depth) = missing_parent_depth {
+                for child_offset in (1..additional_frames).rev() {
+                    let parent_frame_index = new_frame_indices[child_offset - 1];
+                    let child_frame_index = new_frame_indices[child_offset];
+                    let parent_depth = depth + child_offset;
+                    let child_address = self.table_frame_address(child_frame_index)?;
+                    self.write_entry(
+                        parent_frame_index,
+                        indices[parent_depth],
+                        child_address | PRESENT | WRITABLE,
+                    )?;
+                }
+
+                let first_child_address = self.table_frame_address(new_frame_indices[0])?;
                 self.write_entry(
-                    parent_frame_index,
-                    indices[parent_depth],
-                    child_address | PRESENT | WRITABLE,
+                    path_frames[depth],
+                    indices[depth],
+                    first_child_address | PRESENT | WRITABLE,
                 )?;
             }
+            Ok(())
+        })();
 
-            let first_child_address = self.table_frame_address(first_new_frame)?;
-            self.write_entry(
-                path_frames[depth],
-                indices[depth],
-                first_child_address | PRESENT | WRITABLE,
-            )?;
+        if let Err(error) = commit_result {
+            // The parent link is the final write. If it fails, the new branch
+            // is still unreachable; retain any frame whose clearing fails.
+            for frame_index in &new_frame_indices[..additional_frames] {
+                if self.clear_table_frame(*frame_index).is_ok() {
+                    self.table_frame_active[*frame_index] = false;
+                    self.used_table_frames -= 1;
+                }
+            }
+            return Err(error);
         }
 
         self.mapping_count += 1;
         Ok(())
+    }
+
+    /// Remove one 4 KiB mapping from the detached hierarchy.
+    ///
+    /// The returned translation describes the removed leaf. The backing
+    /// physical frame remains owned by the caller and is never released here.
+    /// Empty intermediate tables are detached and returned to this builder's
+    /// bounded table-frame workspace for later reuse. The root is never freed.
+    pub fn unmap_4k(
+        &mut self,
+        virtual_address: VirtualAddress,
+    ) -> Result<Option<DetachedPageTranslation>, PageTableBuildError> {
+        let address = virtual_address.value();
+        if !is_canonical(address, self.linear_address_bits) {
+            return Err(PageTableBuildError::NonCanonicalVirtualAddress);
+        }
+
+        let mut indices = [0usize; 5];
+        for depth in 0..self.levels as usize {
+            indices[depth] = page_table_index(address, self.levels, depth);
+        }
+
+        let leaf_depth = self.levels as usize - 1;
+        let mut path_frames = [usize::MAX; 5];
+        path_frames[0] = 0;
+        let mut current_frame_index = 0usize;
+        let mut effective_writable = true;
+        let mut effective_executable = true;
+        let mut effective_user_accessible = true;
+        let mut leaf_entry = 0u64;
+        let mut deepest_existing_depth = 0usize;
+        let mut stopped_at_missing_entry = false;
+
+        for depth in 0..self.levels as usize {
+            let entry = self.read_entry(current_frame_index, indices[depth])?;
+            if entry == 0 {
+                deepest_existing_depth = depth;
+                stopped_at_missing_entry = true;
+                break;
+            }
+            deepest_existing_depth = depth;
+            if entry & PRESENT == 0 {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+
+            effective_writable &= entry & WRITABLE != 0;
+            effective_executable &= entry & NO_EXECUTE == 0;
+            effective_user_accessible &= entry & USER_ACCESSIBLE != 0;
+
+            if depth == leaf_depth {
+                leaf_entry = entry;
+                break;
+            }
+
+            if entry & HUGE_PAGE != 0 {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+
+            let child_physical_address = entry & self.physical_address_mask;
+            let child_frame_index = self
+                .find_used_table_frame(child_physical_address)
+                .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
+            if entry != (child_physical_address | PRESENT | WRITABLE) {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+
+            path_frames[depth + 1] = child_frame_index;
+            current_frame_index = child_frame_index;
+        }
+
+        let removed = if leaf_entry == 0 {
+            None
+        } else {
+            if self.mapping_count == 0 {
+                return Err(PageTableBuildError::MappingCountUnderflow);
+            }
+
+            let physical_base = leaf_entry & self.physical_address_mask;
+            if physical_base == 0 {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+            let page_offset = address & (PAGE_BYTES - 1);
+            let physical_address = physical_base
+                .checked_add(page_offset)
+                .ok_or(PageTableBuildError::PhysicalAddressOverflow)?;
+            let translation = DetachedPageTranslation {
+                physical_address: PhysicalAddress::new(physical_address),
+                page_size_bytes: PAGE_BYTES,
+                writable: effective_writable,
+                executable: effective_executable,
+                user_accessible: effective_user_accessible,
+            };
+
+            // Clear the leaf first. Only then may now-empty ancestors be detached.
+            self.write_entry(path_frames[leaf_depth], indices[leaf_depth], 0)?;
+            self.mapping_count -= 1;
+            Some(translation)
+        };
+
+        // If the leaf was already absent, still inspect the existing path. This
+        // lets a retry finish reclamation after an earlier recoverable failure.
+        let prune_depth = if stopped_at_missing_entry {
+            deepest_existing_depth
+        } else {
+            leaf_depth
+        };
+
+        // Walk back toward the root. Reclaim only tables that are completely
+        // empty; stop at the first table that still contains another mapping.
+        for child_depth in (1..=prune_depth).rev() {
+            let child_frame_index = path_frames[child_depth];
+            if child_frame_index == usize::MAX {
+                break;
+            }
+            if !self.table_frame_active[child_frame_index] || self.used_table_frames <= 1 {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+            if !self.table_is_empty(child_frame_index)? {
+                break;
+            }
+
+            self.write_entry(
+                path_frames[child_depth - 1],
+                indices[child_depth - 1],
+                0,
+            )?;
+            self.table_frame_active[child_frame_index] = false;
+            self.used_table_frames -= 1;
+        }
+
+        Ok(removed)
     }
 
     /// Walk the detached hierarchy as a hardware page walker would.
@@ -503,19 +683,42 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
     }
 
     fn find_used_table_frame(&self, physical_address: u64) -> Option<usize> {
-        self.table_frames[..self.used_table_frames]
+        self.table_frames
             .iter()
-            .position(|slot| {
+            .enumerate()
+            .find_map(|(index, slot)| {
+                if !self.table_frame_active[index] {
+                    return None;
+                }
                 slot.as_ref()
-                    .map(|frame| frame.start_address() == physical_address)
-                    .unwrap_or(false)
+                    .filter(|frame| frame.start_address() == physical_address)
+                    .map(|_| index)
             })
+    }
+
+    fn table_is_empty(&mut self, frame_index: usize) -> Result<bool, PageTableBuildError> {
+        for entry_index in 0..ENTRY_COUNT {
+            if self.read_entry(frame_index, entry_index)? != 0 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn clear_table_frame(&mut self, frame_index: usize) -> Result<(), PageTableBuildError> {
+        for entry_index in 0..ENTRY_COUNT {
+            self.write_entry(frame_index, entry_index, 0)?;
+        }
+        Ok(())
     }
 
     fn table_frame_address(
         &self,
         frame_index: usize,
     ) -> Result<u64, PageTableBuildError> {
+        if !self.table_frame_active.get(frame_index).copied().unwrap_or(false) {
+            return Err(PageTableBuildError::MissingTableFrame);
+        }
         self.table_frames
             .get(frame_index)
             .and_then(Option::as_ref)

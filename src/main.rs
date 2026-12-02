@@ -91,7 +91,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.12 (detached multi-mapping page tables)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.13 (unmap and table reclamation)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -529,6 +529,7 @@ pub extern "C" fn _start() -> ! {
     let page_table_levels = page_table_inspector.levels();
     let mut native_table_frames: [Option<memory::PhysicalFrame<'_>>; TABLE_FRAME_CAPACITY] =
         [None, None, None, None, None, None, None, None, None, None, None, None];
+    let mut native_table_frame_active = [false; TABLE_FRAME_CAPACITY];
 
     for slot in native_table_frames.iter_mut() {
         *slot = Some(allocate_frame_or_halt(
@@ -552,6 +553,7 @@ pub extern "C" fn _start() -> ! {
         arch::x86_64::paging_build::DetachedPageTable::new(
             &direct_map,
             &mut native_table_frames,
+            &mut native_table_frame_active,
             page_table_levels,
             page_table_inspector.physical_address_bits(),
         )
@@ -767,6 +769,63 @@ pub extern "C" fn _start() -> ! {
 
     arch::x86_64::serial::write_str("[ OK ] Detached page-table translation test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_DETACHED_TRANSLATION_PASSED\r\n");
+    // Remove all test mappings. A backing frame remains owned by the caller;
+    // only empty intermediate page-table frames return to the builder pool.
+    for index in 0..TEST_MAPPING_COUNT {
+        let mapping = native_mappings[index].unwrap();
+        let expected_physical = native_backing_frames[index]
+            .as_ref()
+            .unwrap()
+            .start_address();
+        let removed = match native_page_table.unmap_4k(mapping.virtual_start()) {
+            Ok(Some(translation)) => translation,
+            _ => {
+                arch::x86_64::serial::write_str("[FAIL] Detached page-table unmap failed.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_UNMAP_RECLAIM_TEST_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        if removed.physical_address().value() != expected_physical
+            || removed.page_size_bytes() != 4096
+            || native_page_table.translate(mapping.virtual_start()) != Ok(None)
+            || native_page_table.mapping_count() != TEST_MAPPING_COUNT - index - 1
+        {
+            arch::x86_64::serial::write_str("[FAIL] Unmapped page translation or mapping count mismatch.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_UNMAP_RECLAIM_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    }
+
+    if native_page_table.used_table_frames() != 1
+        || native_page_table.available_table_frames() != TABLE_FRAME_CAPACITY - 1
+        || native_page_table.mapping_count() != 0
+        || native_page_table.unmap_4k(native_mappings[0].unwrap().virtual_start()) != Ok(None)
+    {
+        arch::x86_64::serial::write_str("[FAIL] Empty page-table branches were not fully reclaimed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_UNMAP_RECLAIM_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    // Reuse the reclaimed table-frame slots for a fresh mapping, then remove
+    // it again. This verifies that reclamation is useful, not just accounting.
+    let reuse_mapping = native_mappings[0].unwrap();
+    let reuse_backing = native_backing_frames[0].as_ref().unwrap();
+    if native_page_table.map_4k(reuse_mapping, reuse_backing).is_err()
+        || native_page_table.verify_mapping(reuse_mapping, reuse_backing).is_err()
+        || native_page_table.used_table_frames() != page_table_levels as usize
+        || native_page_table.unmap_4k(reuse_mapping.virtual_start()).is_err()
+        || native_page_table.used_table_frames() != 1
+        || native_page_table.mapping_count() != 0
+    {
+        arch::x86_64::serial::write_str("[FAIL] Reclaimed page-table frame reuse test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_UNMAP_RECLAIM_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    arch::x86_64::serial::write_str("[ OK ] Detached page-table unmap and empty-table reclamation test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_UNMAP_RECLAIM_TEST_PASSED\r\n");
+
     arch::x86_64::serial::write_str("[PAGING] detached_root=");
     arch::x86_64::serial::write_hex_u64(native_page_table.root_physical_address());
     arch::x86_64::serial::write_str(" levels=");

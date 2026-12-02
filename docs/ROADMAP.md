@@ -129,6 +129,17 @@
 - [x] Reject duplicate virtual pages.
 - [x] Reject workspace exhaustion during preflight without changing the hierarchy.
 - [x] Keep the detached root inactive; do not write CR3 or invalidate TLBs.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
+## 0.0.13 — Unmap detached pages and reclaim empty page tables
+
+- [x] Add caller-owned activity metadata for the bounded table-frame workspace.
+- [x] Track active table frames without assuming active slots form a prefix.
+- [x] Add 4 KiB leaf unmapping and return the removed translation.
+- [x] Reclaim empty intermediate tables from leaf toward the root.
+- [x] Preserve the root table and caller ownership of mapped backing frames.
+- [x] Reuse reclaimed table-frame slots for later mappings.
+- [x] Test missing-page unmap, mapping counters, branch reclamation, and reuse.
 - [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 ## Later milestones (not implementation commitments yet)

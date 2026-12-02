@@ -23,6 +23,6 @@ pool.
 
 ## Validation status
 
-Shell syntax, TOML, YAML, version consistency, and Git whitespace checks passed
-when this source package was assembled. Rust compilation and QEMU execution for
-0.0.12 remain pending the next GitHub Actions run.
+GitHub Actions CI #13 completed successfully. The kernel build, ISO creation,
+normal QEMU boot test, controlled-exception QEMU test, diagnostics upload, and
+ISO artifact upload passed on the pushed 0.0.12 commit.

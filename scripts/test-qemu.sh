@@ -141,6 +141,16 @@ if ! grep -Fq '[DEBUG] ZYROS_MULTI_MAPPING_TEST_PASSED' "$DEBUGCON_LOG" 2>/dev/n
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Detached page-table unmap and empty-table reclamation test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: detached page-table unmap/reclamation test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_UNMAP_RECLAIM_TEST_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: detached page-table unmap/reclamation debug marker was not found." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[ OK ] Detached page-table translation test passed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: detached page-table translation test did not pass." >&2
   exit 1

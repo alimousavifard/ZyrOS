@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.12)
+# ZyrOS — Architecture Notes (0.0.13)
 
 ## Current milestone
 
@@ -51,15 +51,21 @@ consume only the ZyrOS memory-region interface.
 - A detached x86-64 page-table builder that uses a caller-provided bounded pool
   of allocator-owned 4 KiB frames. It creates multiple supervisor-only 4 KiB
   leaf mappings, shares existing intermediate tables, and allocates new table
-  branches only when needed. The independent walker verifies byte-address
-  translations, mixed effective permissions, unmapped pages, duplicate-map
-  rejection, workspace exhaustion, and non-canonical addresses. It does not
-  activate the hierarchy or modify the current CR3.
+  branches only when needed. A caller-owned activity bitmap tracks active table
+  frames. `unmap_4k` removes a leaf, then reclaims empty intermediate tables
+  toward—but never including—the root. Reclaimed slots can be reused by later
+  mappings. The independent walker verifies byte-address translations, mixed
+  effective permissions, unmapped pages, duplicate-map rejection, workspace
+  exhaustion, and non-canonical addresses. It does not activate the hierarchy
+  or modify the current CR3.
 - QEMU checks that the active HHDM maps an allocated frame to its expected
   physical address, the kernel entry is executable and supervisor-only, and
   detached multi-mapping translations preserve offsets and effective
   permissions. Duplicate mappings and insufficient table-frame workspace are
-  rejected. No active page-table entry is modified.
+  rejected. QEMU also removes all test mappings, checks mapping counters and
+  missing-page behavior, verifies all empty intermediate tables are reclaimed,
+  and reuses the reclaimed frames for a fresh mapping. No active page-table
+  entry is modified.
 
 ## Memory boundary
 
@@ -100,15 +106,19 @@ hierarchy and the current Limine HHDM; it does not own the bootloader's page
 tables, change CR3, or invalidate TLB entries.
 
 The detached page-table builder is the first ZyrOS-owned page-table writer. It
-writes only to newly allocated, zeroed, allocator-owned frames through the HHDM.
-It constructs multiple 4 KiB mappings in a separate hierarchy. Intermediate
-tables are shared when mappings occupy the same virtual-address branch; new
-branches consume frames from a caller-provided bounded pool. The independent
-walker checks translations and effective permissions. A request that needs more
-table frames than the pool contains is rejected during preflight, before any
-page-table entry is changed. It does not activate the hierarchy, change CR3,
-invalidate TLBs, or alter any active Limine mapping. The caller retains all
-table-frame and backing-frame ownership tokens while the hierarchy exists.
+writes only to allocator-owned frames through the HHDM. It constructs multiple
+4 KiB mappings in a separate hierarchy. Intermediate tables are shared when
+mappings occupy the same virtual-address branch; new branches consume frames
+from a caller-provided bounded pool. A parallel caller-owned activity bitmap
+tracks which table-frame slots are currently reachable. `unmap_4k` clears a leaf
+and reclaims empty intermediate tables from the leaf toward the root. The root
+is retained. Reclaimed frames remain owned by the builder's workspace and may
+be reused for later mappings; the physical frame backing a removed leaf remains
+owned by the caller and is not freed by unmapping. The independent walker checks
+translations and effective permissions. A request that needs more table frames
+than the pool contains is rejected during preflight, before any page-table entry
+is changed. It does not activate the hierarchy, change CR3, invalidate TLBs, or
+alter any active Limine mapping.
 
 No universal page-table backend trait is introduced. A second architecture
 implementation will justify a shared interface only when a concrete need exists.
@@ -146,8 +156,8 @@ memory-management milestone may provide a larger workspace.
 ## What does not exist yet
 
 - A ZyrOS-owned active virtual-memory mapping engine, CR3 switch, or TLB
-  shootdown. The current multi-mapping writer still builds detached test
-  hierarchies only.
+  shootdown. The current mapping/unmapping writer still operates on detached
+  test hierarchies only.
 - A heap allocator.
 - A scheduler, processes, threads, or system calls.
 - External IRQ routing, APIC/PIC setup, interrupt-controller drivers, or a

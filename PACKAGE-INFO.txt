@@ -1,21 +1,14 @@
-ZyrOS 0.0.12 — Full Source Package
+ZyrOS 0.0.13 — Full Source Package
 
-Complete project source tree, not a patch. No Git history or .git directory is included.
+Milestone: Detached x86-64 page-table unmapping and empty intermediate-table
+reclamation. The builder can remove a 4 KiB leaf mapping, return empty
+intermediate table frames to its bounded workspace, and reuse those frames for
+later mappings. The root remains detached and the active CR3 is unchanged.
 
-Milestone: Bounded multi-mapping detached native x86-64 page tables. The kernel
-constructs five 4 KiB mappings in a caller-provided table-frame pool, reuses
-shared intermediate tables, checks distinct mapping permissions, translates
-non-zero in-page offsets, rejects duplicate mappings, and verifies that a
-workspace-exhaustion request fails before modifying the hierarchy. The detached
-root remains inactive; CR3 is not changed.
+Package contents: complete project source, Rust toolchain configuration,
+Limine boot configuration, build/ISO/QEMU scripts, GitHub Actions workflow,
+and architecture/roadmap documentation.
 
-Windows update:
-- Back up the existing repository.
-- Extract this archive to a temporary directory.
-- Copy the extracted project contents into the existing repository root.
-- Preserve the existing .git directory.
-- Review git status and the diff before committing or pushing.
-
-Version: 0.0.12
-Package: Full source tree
-Build status: source assembled; Rust CI/QEMU validation pending.
+Version: 0.0.13
+Build status: source assembled and statically inspected; Rust CI/QEMU validation
+must be completed by the next GitHub Actions run.

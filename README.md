@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.12 (early development)
+**Version:** 0.0.13 (early development)
 
 **Current test target:** x86-64 in QEMU
 
@@ -33,8 +33,9 @@ frame ownership and bounded release/reuse. The x86-64 backend also accesses
 allocated usable frames through a bounded view of the bootloader-provided HHDM.
 The generic memory core now defines validated virtual-to-physical page-mapping
 descriptions and logical page permissions. The x86-64 backend can construct
-multiple mappings in one detached hardware page-table hierarchy and independently
-walk it to translate byte addresses and inspect effective permissions. It does
+multiple mappings in one detached hardware page-table hierarchy, independently
+walk it to translate byte addresses and inspect effective permissions, remove
+individual mappings, and reclaim empty intermediate tables for reuse. It does
 not activate that hierarchy or modify the active address space.
 
 The memory core consumes only the `MemoryRegionSource` interface. It does not
@@ -49,8 +50,10 @@ multiple detached 4 KiB mappings in a caller-provided bounded pool of
 allocator-owned page-table frames. Intermediate tables are shared across
 mappings where possible. An independent walker validates byte offsets,
 effective permissions, unmapped pages, duplicate-map rejection, workspace
-exhaustion, and non-canonical addresses. The detached root is not loaded into
-CR3 and active page tables are not modified.
+exhaustion, and non-canonical addresses. The builder can unmap individual 4 KiB
+pages, reclaim empty intermediate tables, and reuse their bounded workspace
+slots. The detached root is not loaded into CR3 and active page tables are not
+modified.
 
 The allocator:
 - Uses only regions normalized as `MemoryRegionKind::Usable`.
@@ -89,7 +92,8 @@ x86-64 page tables, and construction plus hardware-style translation of five
 detached native 4 KiB page-table mappings across shared and newly allocated
 table branches. It also checks non-zero page offsets, mixed effective
 permissions, unmapped pages, duplicate-map rejection, bounded-workspace
-exhaustion, and non-canonical address rejection. The detached root is not activated. CI also builds a separate
+exhaustion, non-canonical address rejection, leaf unmapping, empty-table
+reclamation, and subsequent table-frame reuse. The detached root is not activated. CI also builds a separate
 `qemu-exception-test` kernel, triggers `INT3`, and verifies that vector 3 is
 reported. Diagnostic logs are written under `build/`.
 
@@ -102,7 +106,7 @@ reported. Diagnostic logs are written under `build/`.
 - Do not add a universal abstraction layer before a second implementation
   or a concrete requirement exists.
 - Do not reclaim bootloader or ACPI memory in this milestone.
-- Do not modify active page tables or load a new CR3 in this milestone; the native mapping test uses a detached hierarchy only.
+- Do not modify active page tables or load a new CR3 in this milestone; mapping, unmapping, and table reclamation operate on a detached hierarchy only.
 - Do not assume arbitrary physical addresses are mapped.
 - Keep virtual-memory descriptions architecture-neutral; only architecture backends may translate them into hardware page-table entries.
 - Access only allocated usable frames through a validated platform mapping view.
