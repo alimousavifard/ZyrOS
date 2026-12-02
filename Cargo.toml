@@ -1,0 +1,16 @@
+[package]
+name = "zyros-kernel"
+version = "0.0.1"
+edition = "2021"
+license = "UNLICENSED"
+description = "The minimal experimental kernel of ZyrOS"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = false
