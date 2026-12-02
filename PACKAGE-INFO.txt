@@ -1,19 +1,20 @@
-ZyrOS 0.0.14 — Full Source Package
+ZyrOS 0.0.15 — Full Source Package
 
-Milestone: Platform-neutral address-space identity and lifecycle bookkeeping.
-The bounded registry tracks monotonically increasing IDs, Building/Ready/Retired
-states, caller-reported mapping counts, retirement guards, record destruction,
-and bounded registry-slot reuse. It uses caller-owned storage and does not
-allocate from a heap.
+Milestone: Connect the platform-neutral address-space lifecycle registry to a
+detached native x86-64 page-table hierarchy.
 
-The registry is metadata only. It does not create, own, or activate page tables,
-switch CR3, invalidate TLB entries, or release mapped physical frames. The
-existing detached x86-64 page-table builder remains inactive.
+The x86-64 RegisteredAddressSpace adapter checks registry/native mapping-count
+consistency, commits mapping changes after successful page-table operations,
+supports Building/Ready/Retired transitions, and rejects new mappings after
+retirement. The generic memory registry remains architecture-neutral.
+
+The page-table root remains detached. No CR3 switch, TLB invalidation, process
+model, or backing-frame ownership transfer is implemented.
 
 Package contents: complete project source, Rust toolchain configuration,
 Limine boot configuration, build/ISO/QEMU scripts, GitHub Actions workflow,
 and architecture/roadmap/release documentation.
 
-Version: 0.0.14
+Version: 0.0.15
 Build status: source assembled and statically inspected. Rust compilation and
-QEMU execution must be confirmed by the next GitHub Actions run.
+QEMU execution must be confirmed by GitHub Actions.

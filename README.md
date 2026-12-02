@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.14 (early development)
+**Version:** 0.0.15 (early development)
 
 **Current test target:** x86-64 in QEMU
 
@@ -96,7 +96,8 @@ exhaustion, non-canonical address rejection, leaf unmapping, empty-table
 reclamation, and subsequent table-frame reuse. The detached root is not activated. The address-space registry test covers
 bounded creation, monotonic identifiers, mapping accounting, ready/retired
 transitions, retirement guards, destruction, and registry-slot reuse. The
-registry is bookkeeping only: it neither owns page tables nor switches CR3.
+x86-64 `RegisteredAddressSpace` adapter now synchronizes that portable record
+with a detached native page table. It does not activate the root or switch CR3.
 CI also builds a separate
 `qemu-exception-test` kernel, triggers `INT3`, and verifies that vector 3 is
 reported. Diagnostic logs are written under `build/`.

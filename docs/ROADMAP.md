@@ -151,12 +151,23 @@
 - [x] Reject retirement while mappings remain.
 - [x] Destroy only retired records and reuse slots without reusing identifiers.
 - [x] Test capacity, transitions, accounting, retirement, destruction, and reuse.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
+## 0.0.15 — Connect address-space lifecycle to detached native page tables
+
+- [x] Add an x86-64 adapter composing a portable registry record with a detached page table.
+- [x] Require registry and native mapping counts to match before each operation.
+- [x] Commit registry mapping additions only after native mapping succeeds.
+- [x] Commit registry mapping removals only after a native leaf is removed.
+- [x] Roll back a native mapping if its registry addition unexpectedly fails.
+- [x] Reject new mappings after retirement.
+- [x] Test duplicate-map failure, missing-page unmap, translation offsets, lifecycle transitions, and explicit frame return.
 - [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 ## Later milestones (not implementation commitments yet)
 
 - A larger reusable-frame metadata workspace, once the kernel has a suitable memory backing facility.
-- A ZyrOS-owned active virtual-memory mapping engine; the current writer builds detached hierarchies and does not switch CR3.
+- A ZyrOS-owned active virtual-memory mapping engine; the current registered address-space adapter still operates on detached hierarchies and does not switch CR3.
 - A small heap allocator, only when required by a kernel service.
 - A minimal execution/task model.
 - Communication between isolated services.

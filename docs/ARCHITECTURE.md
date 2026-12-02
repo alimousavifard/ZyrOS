@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.14)
+# ZyrOS — Architecture Notes (0.0.15)
 
 ## Current milestone
 
@@ -212,3 +212,28 @@ architecture backends (for example AArch64 or RISC-V) and boot adapters as
 needed. Generic memory logic must not contain assumptions about a particular
 boot protocol or CPU page size. A single binary is not expected to run on
 incompatible CPU instruction sets.
+
+
+## Registered native address-space boundary
+
+The x86-64 backend now provides `RegisteredAddressSpace`, which composes one
+portable `AddressSpaceRegistry` record with one detached native
+`DetachedPageTable`. The adapter exclusively borrows the registry while it is
+attached, checks that the registry mapping count matches the native hierarchy,
+and commits count changes only after successful native map/unmap operations.
+A failed map commit attempts to remove the just-created leaf before returning.
+
+The adapter supports `Building` and `Ready` records for mapping operations,
+allows transition to `Ready`, and permits retirement only when the registry
+reports zero mappings. A retired record rejects new mappings. Missing-page
+unmaps do not change accounting. The QEMU test covers successful mapping,
+duplicate-map rejection without count drift, byte-offset translation,
+read-only/supervisor permissions, missing-page unmap, retirement guard,
+successful removal, retirement, and rejection of a post-retirement map.
+
+This is a backend composition boundary, not an active process address space.
+The page-table root remains detached. The adapter does not write CR3, switch
+address spaces, invalidate TLBs, own mapped backing frames, or free physical
+frames. After the adapter is dropped, the caller still explicitly returns
+page-table frame tokens to the physical allocator. The portable registry
+continues to contain no x86-64 or Limine types.

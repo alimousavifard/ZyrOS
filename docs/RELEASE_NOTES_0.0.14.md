@@ -29,6 +29,6 @@ address-space switch.
 
 ## Validation status
 
-The source package has been statically inspected. Rust compilation and QEMU
-execution for 0.0.14 have not yet been run in this environment. GitHub Actions
-is the acceptance gate.
+GitHub Actions CI #18 completed successfully for the pushed 0.0.14 commit,
+including the kernel build and QEMU boot-test job. The successful CI result was
+reported by the project owner on 2026-12-02.
