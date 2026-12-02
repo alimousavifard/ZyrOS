@@ -7,8 +7,6 @@ use core::panic::PanicInfo;
 mod arch;
 
 // Limine protocol markers and base revision tag.
-// Base revision 5 gives x86-64 a well-defined entry state.
-// These values are kept in the ELF image and ordered by linker.ld.
 #[used]
 #[link_section = ".limine_requests_start"]
 static LIMINE_REQUESTS_START: [u64; 4] = [
@@ -33,10 +31,30 @@ static LIMINE_REQUESTS_END: [u64; 2] = [
     0x9572_709f_3176_4c62,
 ];
 
+/// Write directly to QEMU's x86 debug console (I/O port 0xE9).
+/// This is intentionally independent of COM1 initialization.
+#[inline]
+fn debugcon_write_str(message: &str) {
+    for byte in message.bytes() {
+        unsafe {
+            asm!(
+                "out dx, al",
+                in("dx") 0x00e9u16,
+                in("al") byte,
+                options(nomem, nostack, preserves_flags)
+            );
+        }
+    }
+}
+
 /// Kernel entry point. Limine enters in 64-bit mode and provides an initial stack.
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
+    // First observable instruction-level milestone after Rust entry.
+    debugcon_write_str("[DEBUG] ZYROS_KERNEL_ENTRY\r\n");
+
     arch::x86_64::serial::initialize();
+    debugcon_write_str("[DEBUG] COM1_INITIALIZED\r\n");
 
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
@@ -49,18 +67,13 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("[INFO] No heap, scheduler, drivers or AI services yet.\r\n");
     arch::x86_64::serial::write_str("[ OK ] ZyrOS is alive. CPU halted safely.\r\n");
 
+    debugcon_write_str("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE\r\n");
     arch::x86_64::halt_forever();
 }
 
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
+    debugcon_write_str("[PANIC] ZYROS_KERNEL_PANIC\r\n");
     arch::x86_64::serial::write_str("\r\n[PANIC] ZyrOS kernel halted.\r\n");
     arch::x86_64::halt_forever()
-}
-
-// Keep the asm import explicit in this first kernel milestone: the halt path
-// intentionally uses HLT and does not enable interrupts.
-#[allow(dead_code)]
-fn cpu_relax() {
-    unsafe { asm!("pause", options(nomem, nostack, preserves_flags)); }
 }
