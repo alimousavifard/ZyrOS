@@ -584,7 +584,7 @@ Safety boundary: no automatic zero-on-allocation/release, no active page-table
 mutation, no CR3 write, no TLB operation, no interrupt enable, and no CPL3.
 
 
-## 0.0.35 — Detached 4 KiB page protection (candidate)
+## 0.0.35 — Detached 4 KiB page protection (accepted)
 
 - [x] Add a bounded `protect_4k` operation to the detached x86-64 page-table
       builder; change only the leaf writable and NX bits.
@@ -598,10 +598,33 @@ mutation, no CR3 write, no TLB operation, no interrupt enable, and no CPL3.
       without changing its mapping count or allowing updates after retirement.
 - [x] Add QEMU lifecycle checks for RW/NX -> RO/NX -> RX -> RW/NX and for
       missing-page, non-canonical, and 2 MiB fail-closed behavior.
-- [ ] Pass Rust build, ELF inspection, normal boot, controlled exception, IST1,
-      and CR3 rollback QEMU tests on the exact pushed commit.
+- [x] Pass Rust build, ELF inspection, normal boot, controlled exception, IST1,
+      and CR3 rollback QEMU tests on the exact pushed commit (success confirmed by the project maintainer).
 
 Safety boundary: no active page-table mutation, CR3 write, TLB invalidation,
 interrupt enable, or CPL3 transition. The API does not discover all aliases of a
 physical frame; callers must complete an alias/W^X audit before granting execute
 permission.
+
+
+## 0.0.36 — Detached guard-page reservation (candidate)
+
+- [x] Add a canonical, page-aligned 4 KiB guard reservation to detached x86-64
+      page tables using a software marker in a non-present leaf entry.
+- [x] Keep guard reservations separate from present mapping counts and report
+      guard encounters distinctly from ordinary unmapped pages.
+- [x] Reject duplicate guards, mappings over guards, and ordinary protection or
+      unmapping operations that target a guard page.
+- [x] Add explicit guard release and reclaim empty intermediate page-table
+      frames when the final leaf in a branch is removed.
+- [x] Expose guard operations through `RegisteredAddressSpace` and reject
+      retirement while guard reservations remain.
+- [x] Add QEMU checks for guard reservation, collision, release, accounting,
+      non-canonical/misaligned input, and branch reclamation.
+- [ ] Pass Rust build, ELF inspection, normal boot, controlled exception, IST1,
+      CR3 rollback, and guard-page lifecycle QEMU tests on the exact pushed commit.
+
+Safety boundary: guard markers exist only in detached candidate page tables.
+The normal active root, CR3, TLB state, interrupt state, and privilege level
+remain unchanged. This milestone does not install a live stack guard or test a
+hardware fault caused by dereferencing a guard page.

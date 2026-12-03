@@ -24,6 +24,9 @@ const WRITABLE: u64 = 1 << 1;
 const USER_ACCESSIBLE: u64 = 1 << 2;
 const NO_EXECUTE: u64 = 1 << 63;
 const HUGE_PAGE: u64 = 1 << 7;
+// Bit 9 is available for software use when PRESENT is clear. Guard entries
+// remain architecturally non-present and are recognized only by this walker.
+const GUARD_PAGE_MARKER: u64 = 1 << 9;
 
 /// Errors returned by the detached page-table builder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +56,15 @@ pub enum PageTableBuildError {
     LargePageProtectionUnsupported,
     ProtectionVerificationFailed,
     ProtectionRollbackFailed,
+    GuardPageMisaligned,
+    GuardPageAddressOverflow,
+    GuardPageReserved,
+    GuardPageAlreadyReserved,
+    GuardPageNotReserved,
+    GuardPageEncountered,
+    GuardPageCountOverflow,
+    GuardPageCountUnderflow,
+    GuardPageConflictsWithLargeMapping,
     InvalidConstructedEntry,
     DirectMap(DirectMapError),
 }
@@ -85,6 +97,15 @@ impl PageTableBuildError {
             Self::LargePageProtectionUnsupported => "permission updates currently support 4 KiB leaves only",
             Self::ProtectionVerificationFailed => "updated page permissions failed detached page-table verification",
             Self::ProtectionRollbackFailed => "permission update failed and the original leaf could not be restored",
+            Self::GuardPageMisaligned => "guard-page virtual address must be 4 KiB aligned",
+            Self::GuardPageAddressOverflow => "guard-page address range overflows",
+            Self::GuardPageReserved => "mapping request targets a reserved guard page",
+            Self::GuardPageAlreadyReserved => "the requested virtual page is already a guard page",
+            Self::GuardPageNotReserved => "the requested virtual page is not a guard page",
+            Self::GuardPageEncountered => "translation or mapping removal reached a reserved guard page",
+            Self::GuardPageCountOverflow => "guard-page count overflows",
+            Self::GuardPageCountUnderflow => "guard-page count is inconsistent",
+            Self::GuardPageConflictsWithLargeMapping => "guard page overlaps an existing 2 MiB mapping",
             Self::InvalidConstructedEntry => "constructed page-table entry failed validation",
             Self::DirectMap(error) => error.as_str(),
         }
@@ -143,6 +164,7 @@ pub struct DetachedPageTable<'view, 'slots, 'allocator> {
     physical_address_mask: u64,
     used_table_frames: usize,
     mapping_count: usize,
+    guard_count: usize,
 }
 
 impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
@@ -242,6 +264,7 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
             physical_address_mask,
             used_table_frames: 1,
             mapping_count: 0,
+            guard_count: 0,
         })
     }
 
@@ -500,9 +523,6 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
         &mut self,
         mapping: PageMapping,
     ) -> Result<(), PageTableBuildError> {
-        if self.mapping_count == usize::MAX {
-            return Err(PageTableBuildError::MappingCountOverflow);
-        }
         if mapping.page_size().bytes() != PAGE_BYTES {
             return Err(PageTableBuildError::UnsupportedPageSize);
         }
@@ -528,6 +548,57 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
             return Err(PageTableBuildError::NoExecuteUnavailable);
         }
 
+        let leaf_flags = PRESENT
+            | (if mapping.permissions().is_writable() { WRITABLE } else { 0 })
+            | (if executable { 0 } else { NO_EXECUTE });
+
+        self.install_4k_leaf(virtual_address, physical_address | leaf_flags, false)
+    }
+
+    /// Reserve one canonical, page-aligned 4 KiB virtual page as a guard.
+    ///
+    /// The leaf entry remains non-present. Bit 9 is used only as a software
+    /// marker, so hardware page walks still fault on access. Guard pages are
+    /// tracked separately from present mappings and never increase
+    /// `mapping_count`. The hierarchy remains detached; this method does not
+    /// activate CR3 or perform TLB operations.
+    pub fn reserve_guard_4k(
+        &mut self,
+        virtual_address: VirtualAddress,
+    ) -> Result<(), PageTableBuildError> {
+        let address = virtual_address.value();
+        if address % PAGE_BYTES != 0 {
+            return Err(PageTableBuildError::GuardPageMisaligned);
+        }
+        let last_byte = address
+            .checked_add(PAGE_BYTES - 1)
+            .ok_or(PageTableBuildError::GuardPageAddressOverflow)?;
+        if !is_canonical(address, self.linear_address_bits)
+            || !is_canonical(last_byte, self.linear_address_bits)
+        {
+            return Err(PageTableBuildError::NonCanonicalVirtualAddress);
+        }
+
+        self.install_4k_leaf(address, GUARD_PAGE_MARKER, true)
+    }
+
+    /// Install a present mapping or a non-present guard marker into a 4 KiB
+    /// leaf. Missing intermediate tables are prepared privately and linked
+    /// into the detached hierarchy only after the leaf is initialized.
+    fn install_4k_leaf(
+        &mut self,
+        virtual_address: u64,
+        leaf_value: u64,
+        is_guard: bool,
+    ) -> Result<(), PageTableBuildError> {
+        if is_guard {
+            if self.guard_count == usize::MAX {
+                return Err(PageTableBuildError::GuardPageCountOverflow);
+            }
+        } else if self.mapping_count == usize::MAX {
+            return Err(PageTableBuildError::MappingCountOverflow);
+        }
+
         let mut indices = [0usize; 5];
         for depth in 0..self.levels as usize {
             indices[depth] = page_table_index(virtual_address, self.levels, depth);
@@ -546,8 +617,15 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
                 missing_parent_depth = Some(depth);
                 break;
             }
-            if entry & PRESENT == 0 || entry & HUGE_PAGE != 0 {
+            if entry & PRESENT == 0 {
                 return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+            if entry & HUGE_PAGE != 0 {
+                return Err(if is_guard {
+                    PageTableBuildError::GuardPageConflictsWithLargeMapping
+                } else {
+                    PageTableBuildError::InvalidConstructedEntry
+                });
             }
 
             let child_physical_address = entry & self.physical_address_mask;
@@ -586,6 +664,13 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
         };
 
         let existing_leaf = self.read_entry(leaf_frame_index, indices[leaf_depth])?;
+        if existing_leaf == GUARD_PAGE_MARKER {
+            return Err(if is_guard {
+                PageTableBuildError::GuardPageAlreadyReserved
+            } else {
+                PageTableBuildError::GuardPageReserved
+            });
+        }
         if existing_leaf != 0 {
             return if existing_leaf & PRESENT != 0 {
                 Err(PageTableBuildError::EntryAlreadyOccupied)
@@ -603,7 +688,7 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
         }
 
         // An inactive table must be empty before it is reused. This also
-        // validates the invariant established by unmap_4k reclamation.
+        // validates the invariant established by unmap/release reclamation.
         for frame_index in &new_frame_indices[..additional_frames] {
             if !self.table_is_empty(*frame_index)? {
                 return Err(PageTableBuildError::InvalidConstructedEntry);
@@ -617,17 +702,13 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
         }
         self.used_table_frames = new_used_count;
 
-        let leaf_flags = PRESENT
-            | (if mapping.permissions().is_writable() { WRITABLE } else { 0 })
-            | (if executable { 0 } else { NO_EXECUTE });
-
         // Build from the leaf upward. The link into the existing hierarchy is
         // written last, so an incomplete new branch is never root-reachable.
         let commit_result = (|| {
             self.write_entry(
                 leaf_frame_index,
                 indices[leaf_depth],
-                physical_address | leaf_flags,
+                leaf_value,
             )?;
 
             if let Some(depth) = missing_parent_depth {
@@ -665,7 +746,11 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
             return Err(error);
         }
 
-        self.mapping_count += 1;
+        if is_guard {
+            self.guard_count += 1;
+        } else {
+            self.mapping_count += 1;
+        }
         Ok(())
     }
 
@@ -781,6 +866,123 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
         Ok(Some(previous))
     }
 
+    /// Release a previously reserved 4 KiB guard page.
+    ///
+    /// The non-present software marker is cleared and any newly empty
+    /// intermediate tables are reclaimed into the caller-owned table pool.
+    /// Returns `false` when no hierarchy or leaf exists at the requested page.
+    pub fn release_guard_4k(
+        &mut self,
+        virtual_address: VirtualAddress,
+    ) -> Result<bool, PageTableBuildError> {
+        let address = virtual_address.value();
+        if address % PAGE_BYTES != 0 {
+            return Err(PageTableBuildError::GuardPageMisaligned);
+        }
+        let last_byte = address
+            .checked_add(PAGE_BYTES - 1)
+            .ok_or(PageTableBuildError::GuardPageAddressOverflow)?;
+        if !is_canonical(address, self.linear_address_bits)
+            || !is_canonical(last_byte, self.linear_address_bits)
+        {
+            return Err(PageTableBuildError::NonCanonicalVirtualAddress);
+        }
+
+        let mut indices = [0usize; 5];
+        for depth in 0..self.levels as usize {
+            indices[depth] = page_table_index(address, self.levels, depth);
+        }
+
+        let leaf_depth = self.levels as usize - 1;
+        let mut path_frames = [usize::MAX; 5];
+        path_frames[0] = 0;
+        let mut current_frame_index = 0usize;
+        let mut deepest_existing_depth = 0usize;
+        let mut stopped_at_missing_entry = false;
+        let mut found_guard = false;
+
+        for depth in 0..self.levels as usize {
+            let entry = self.read_entry(current_frame_index, indices[depth])?;
+            if entry == 0 {
+                deepest_existing_depth = depth;
+                stopped_at_missing_entry = true;
+                break;
+            }
+            deepest_existing_depth = depth;
+
+            if depth == leaf_depth {
+                if entry == GUARD_PAGE_MARKER {
+                    found_guard = true;
+                } else if entry & PRESENT != 0 {
+                    return Err(PageTableBuildError::GuardPageNotReserved);
+                } else {
+                    return Err(PageTableBuildError::InvalidConstructedEntry);
+                }
+                break;
+            }
+
+            if entry & PRESENT == 0 {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+            if entry & HUGE_PAGE != 0 {
+                return Err(PageTableBuildError::GuardPageConflictsWithLargeMapping);
+            }
+
+            let child_physical_address = entry & self.physical_address_mask;
+            let child_frame_index = self
+                .find_used_table_frame(child_physical_address)
+                .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
+            if entry != (child_physical_address | PRESENT | WRITABLE) {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+
+            path_frames[depth + 1] = child_frame_index;
+            current_frame_index = child_frame_index;
+        }
+
+        if found_guard {
+            if self.guard_count == 0 {
+                return Err(PageTableBuildError::GuardPageCountUnderflow);
+            }
+
+            // Clear the non-present marker before considering any ancestor for
+            // reclamation. The page is now an ordinary unmapped virtual address.
+            self.write_entry(path_frames[leaf_depth], indices[leaf_depth], 0)?;
+            self.guard_count -= 1;
+        }
+
+        // If a previous release cleared the leaf but failed while detaching an
+        // empty parent, a retry can still finish pruning the empty branch.
+        let prune_depth = if stopped_at_missing_entry {
+            deepest_existing_depth
+        } else {
+            leaf_depth
+        };
+
+        for child_depth in (1..=prune_depth).rev() {
+            let child_frame_index = path_frames[child_depth];
+            if child_frame_index == usize::MAX {
+                break;
+            }
+            if !self.table_frame_active[child_frame_index] || self.used_table_frames <= 1 {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+            if !self.table_is_empty(child_frame_index)? {
+                break;
+            }
+
+            self.write_entry(
+                path_frames[child_depth - 1],
+                indices[child_depth - 1],
+                0,
+            )?;
+            self.table_frame_active[child_frame_index] = false;
+            self.used_table_frames -= 1;
+        }
+
+        Ok(found_guard)
+    }
+
     /// Remove one 4 KiB mapping from the detached hierarchy.
     ///
     /// The returned translation describes the removed leaf. The backing
@@ -821,6 +1023,9 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
             }
             deepest_existing_depth = depth;
             if entry & PRESENT == 0 {
+                if depth == leaf_depth && entry == GUARD_PAGE_MARKER {
+                    return Err(PageTableBuildError::GuardPageEncountered);
+                }
                 return Err(PageTableBuildError::InvalidConstructedEntry);
             }
 
@@ -1034,6 +1239,10 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
             if entry == 0 {
                 return Ok(None);
             }
+            let is_leaf = depth + 1 == self.levels as usize;
+            if is_leaf && entry == GUARD_PAGE_MARKER {
+                return Err(PageTableBuildError::GuardPageEncountered);
+            }
             if entry & PRESENT == 0 {
                 return Err(PageTableBuildError::InvalidConstructedEntry);
             }
@@ -1042,7 +1251,6 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
             effective_executable &= entry & NO_EXECUTE == 0;
             effective_user_accessible &= entry & USER_ACCESSIBLE != 0;
 
-            let is_leaf = depth + 1 == self.levels as usize;
             if entry & HUGE_PAGE != 0 {
                 let shift = 12 + 9 * (self.levels as usize - depth - 1);
                 if shift != 21 {
@@ -1229,6 +1437,11 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
 
     pub const fn mapping_count(&self) -> usize {
         self.mapping_count
+    }
+
+    /// Number of reserved non-present guard leaves in this detached hierarchy.
+    pub const fn guard_count(&self) -> usize {
+        self.guard_count
     }
 
     pub const fn used_table_frames(&self) -> usize {

@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.35 (detached 4 KiB page-permission updates; CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.34 (explicit physical-frame zeroing; maintainer-reported successful Build and QEMU boot-test workflow)
+**Current development candidate:** 0.0.36 (detached guard-page reservation and reclamation; CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.35 (detached 4 KiB page-permission updates; maintainer-reported successful Build and QEMU boot-test workflow)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -26,7 +26,8 @@
 - Reservation-aware physical-frame allocation that excludes the union of reserved ranges and rounds partial-page claims outward.
 - Audited admission of unreserved Limine `BootloaderReclaimable` ranges into the PMM, with explicit frame-origin accounting.
 - Explicit non-zeroing allocation contract: consumers initialize frames before use; detached page-table construction clears its supplied table frames.
-- Candidate 0.0.35 adds verified 4 KiB leaf permission changes to detached page tables and exposes the operation through the registered-address-space adapter; it does not modify active roots or flush TLBs.
+- Accepted 0.0.35 adds verified 4 KiB leaf permission changes to detached page tables and exposes the operation through the registered-address-space adapter; it does not modify active roots or flush TLBs.
+- Candidate 0.0.36 adds non-present software guard markers to detached 4 KiB leaves, explicit release/reclamation, separate guard accounting, and a retirement guard in the registered-address-space adapter.
 
 ## Important boundaries
 
@@ -180,7 +181,7 @@ zero-on-allocation or zero-on-release. It does not change active page tables,
 CR3, TLB state, privilege level, or interrupt state.
 
 
-## 0.0.35 candidate — detached 4 KiB page protection
+## 0.0.35 accepted — detached 4 KiB page protection
 
 - Add `DetachedPageTable::protect_4k` to change the writable and NX bits of an
   existing 4 KiB leaf while preserving its physical address and all unrelated
@@ -201,3 +202,24 @@ Safety boundary: the operation is limited to detached page tables. It performs
 no active-root update or TLB invalidation. The caller must audit physical aliases
 before granting executable permissions; this method does not search all roots
 for aliases. It is not a production page-protection transition.
+
+
+## 0.0.36 candidate — detached guard-page reservations
+
+- Guard leaves use bit 9 only while PRESENT is clear. Hardware therefore
+  continues to treat the page as not present; the detached software walker
+  distinguishes a guard marker from an ordinary empty leaf.
+- Guard reservations have a separate count and do not inflate present mapping
+  counts. Mapping over a guard, duplicate reservation, ordinary unmapping, and
+  permission changes on a guard fail closed.
+- `release_guard_4k` clears the marker and prunes empty intermediate tables.
+  Registered address spaces expose the same operations and cannot be retired
+  while guards remain.
+- QEMU fixtures cover collision, duplicate reservation, input validation,
+  release, mapping-count stability, table-frame reclamation, and registered
+  address-space retirement behavior.
+
+This remains a detached-table feature. It does not place a live guard under the
+active bootstrap or IST stacks and does not test a hardware page fault from
+dereferencing a guard page. Active CR3, TLB state, external interrupt state,
+and privilege level remain unchanged.

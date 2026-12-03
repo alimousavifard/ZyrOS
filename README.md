@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.35 (detached 4 KiB permission updates; CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.36 (detached guard-page reservation and reclamation; CI pending; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.34 — explicit physical-frame zeroing; Build and QEMU boot-test workflow reported successful by the project maintainer. The preceding GDT/TSS/IST1 and CR3 rollback checks remain part of the CI workflow.
+**Last completed milestone:** 0.0.35 — detached 4 KiB page-permission updates; Build and QEMU boot-test workflow reported successful by the project maintainer. Frame zeroing, GDT/TSS/IST1, and CR3 rollback checks remain part of the CI workflow.
 
 **Current test target:** x86-64 in QEMU
 
@@ -101,16 +101,24 @@ frame before exposing its contents to a less-trusted consumer. QEMU now seeds
 and verifies every byte of one allocated frame, then leaves that test frame
 clean for subsequent paging tests.
 
-The 0.0.35 candidate adds a detached-only `protect_4k` operation for changing
+The accepted 0.0.35 milestone adds a detached-only `protect_4k` operation for changing
 the writable and NX bits of an existing 4 KiB leaf. It preserves the physical
 translation and mapping count, verifies the resulting effective permissions,
-and attempts to restore the original leaf if verification fails. It rejects
-returns `None` for missing mappings, rejects non-canonical addresses, and refuses to reinterpret a 2 MiB leaf as a
-4 KiB page. The QEMU smoke test exercises RW/NX -> RO/NX -> RX -> RW/NX on a
+and attempts to restore the original leaf if verification fails. It returns
+`None` for missing mappings, rejects non-canonical addresses, and refuses to
+reinterpret a 2 MiB leaf as a 4 KiB page. The QEMU smoke test exercises RW/NX -> RO/NX -> RX -> RW/NX on a
 detached test mapping. This is page-table construction testing, not a live
 protection transition: no active root is modified and no TLB invalidation is
 performed. Callers remain responsible for auditing physical aliases before
 allowing executable permissions.
+
+The 0.0.36 candidate adds detached 4 KiB guard reservations. A guard leaf uses
+a software marker while remaining non-present to hardware; mapping, translation,
+permission changes, and ordinary unmapping cannot silently cross or replace it.
+Explicit release reclaims empty intermediate tables, and a registered address
+space cannot be retired while guards remain. QEMU verifies these software
+lifecycle rules without activating the candidate root or deliberately faulting
+on a guard address.
 
 The memory core consumes only the `MemoryRegionSource` interface. It does not
 depend on Limine's ABI or numeric memory-map type values. The active architecture

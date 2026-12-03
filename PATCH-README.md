@@ -1,21 +1,24 @@
-ZyrOS 0.0.35 — detached 4 KiB page protection patch
+ZyrOS 0.0.36 — detached guard-page reservation patch
 
-Base: the ZyrOS 0.0.34 source package after the maintainer-confirmed successful
-Build and QEMU boot-test workflow.
-
-The patch adds DetachedPageTable::protect_4k, a RegisteredAddressSpace adapter,
-QEMU permission-transition checks, and release/architecture documentation.
-The operation is detached-only and does not flush TLBs. It does not scan all
-physical aliases; callers must audit aliases before granting execute.
+Base: maintainer-reported successful ZyrOS 0.0.35 source package.
 
 Apply from the repository root:
+
   git pull --ff-only origin main
-  git apply --check ZyrOS_0.0.35_detached_page_protection.patch
-  git apply ZyrOS_0.0.35_detached_page_protection.patch
+  git apply --check ZyrOS_0.0.36_guard_pages.patch
+  git apply ZyrOS_0.0.36_guard_pages.patch
   git diff --check
+
+Then commit and push:
+
   git add -A
-  git commit -m "Add detached 4 KiB page protection"
+  git commit -m "Add detached guard-page reservation and reclamation"
   git push origin main
 
-Do not mark 0.0.35 accepted until the exact pushed commit passes the full
-GitHub Actions workflow, including normal boot, exception, IST1, and CR3 rollback.
+The guard marker is a software-only bit in a non-present leaf of a detached
+page table. It does not activate the candidate hierarchy or change the active
+CR3/TLB state. See docs/RELEASE_NOTES_0.0.36.md and
+ZyrOS_0.0.36_APPLY_INSTRUCTIONS.txt for details and validation boundaries.
+
+Rust Build, ELF inspection, and QEMU tests must be confirmed by GitHub Actions
+on the exact pushed commit.

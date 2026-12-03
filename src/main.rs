@@ -431,7 +431,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.35 (detached page protection / frame zeroing / GDT / TSS / IST)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.36 (guard pages / detached protection / frame zeroing / GDT / TSS / IST)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -1888,6 +1888,71 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("[ OK ] Detached 4 KiB page permission-protection lifecycle test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_PASSED\r\n");
 
+    // Reserve an explicitly non-present guard leaf in the same PT branch as
+    // the existing fixtures. Hardware must still see a not-present PTE, while
+    // the detached walker reports the software guard marker distinctly.
+    let guard_test_address = unmapped_virtual_address;
+    let guard_backing = native_backing_frames[5].as_ref().unwrap();
+    let guard_mapping = match memory::PageMapping::new(
+        guard_test_address,
+        memory::PhysicalAddress::new(guard_backing.start_address()),
+        native_page_size,
+        permissions_read_write,
+    ) {
+        Ok(mapping) => mapping,
+        Err(_) => {
+            arch::x86_64::serial::write_str("[FAIL] Guard-page collision fixture could not be described.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_GUARD_PAGE_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let mappings_before_guard = native_page_table.mapping_count();
+    let guards_before_guard = native_page_table.guard_count();
+
+    if native_page_table.reserve_guard_4k(guard_test_address).is_err()
+        || native_page_table.guard_count() != guards_before_guard + 1
+        || native_page_table.mapping_count() != mappings_before_guard
+        || native_page_table.translate(guard_test_address).err()
+            != Some(arch::x86_64::paging_build::PageTableBuildError::GuardPageEncountered)
+        || native_page_table.protect_4k(guard_test_address, permissions_read_only).err()
+            != Some(arch::x86_64::paging_build::PageTableBuildError::GuardPageEncountered)
+        || native_page_table.unmap_4k(guard_test_address).err()
+            != Some(arch::x86_64::paging_build::PageTableBuildError::GuardPageEncountered)
+        || native_page_table.reserve_guard_4k(guard_test_address).err()
+            != Some(arch::x86_64::paging_build::PageTableBuildError::GuardPageAlreadyReserved)
+        || native_page_table.map_4k(guard_mapping, guard_backing).err()
+            != Some(arch::x86_64::paging_build::PageTableBuildError::GuardPageReserved)
+    {
+        arch::x86_64::serial::write_str("[FAIL] Guard-page reservation did not remain non-present and exclusive.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_GUARD_PAGE_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    if native_page_table.release_guard_4k(guard_test_address) != Ok(true)
+        || native_page_table.guard_count() != guards_before_guard
+        || native_page_table.mapping_count() != mappings_before_guard
+        || native_page_table.translate(guard_test_address) != Ok(None)
+        || native_page_table.release_guard_4k(guard_test_address) != Ok(false)
+        || native_page_table.reserve_guard_4k(memory::VirtualAddress::new(native_base + 0x2001))
+            .err()
+            != Some(arch::x86_64::paging_build::PageTableBuildError::GuardPageMisaligned)
+        || native_page_table.reserve_guard_4k(noncanonical_detached_address).err()
+            != Some(arch::x86_64::paging_build::PageTableBuildError::NonCanonicalVirtualAddress)
+        || native_page_table.reserve_guard_4k(native_mappings[0].unwrap().virtual_start()).err()
+            != Some(arch::x86_64::paging_build::PageTableBuildError::EntryAlreadyOccupied)
+        || native_page_table.release_guard_4k(native_mappings[0].unwrap().virtual_start()).err()
+            != Some(arch::x86_64::paging_build::PageTableBuildError::GuardPageNotReserved)
+        || native_page_table.release_guard_4k(noncanonical_detached_address).err()
+            != Some(arch::x86_64::paging_build::PageTableBuildError::NonCanonicalVirtualAddress)
+    {
+        arch::x86_64::serial::write_str("[FAIL] Guard-page release, accounting, or input validation failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_GUARD_PAGE_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    arch::x86_64::serial::write_str("[ OK ] Detached guard-page reservation and release test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_GUARD_PAGE_TEST_PASSED\r\n");
+
     // A second mapping of an occupied virtual page must be rejected without
     // changing the existing translation or the mapping count.
     if native_page_table
@@ -2014,6 +2079,29 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
     arch::x86_64::serial::write_str("[ OK ] Detached page-table unmap and empty-table reclamation test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_UNMAP_RECLAIM_TEST_PASSED\r\n");
+
+    // Guard-only branches own intermediate page-table frames too. Releasing
+    // the final guard must prune the empty branch and return every table frame.
+    let guard_branch_address = exhausted_virtual_address;
+    if native_page_table.used_table_frames() != 1
+        || native_page_table.reserve_guard_4k(guard_branch_address).is_err()
+        || native_page_table.guard_count() != 1
+        || native_page_table.used_table_frames() <= 1
+        || native_page_table.translate(guard_branch_address).err()
+            != Some(arch::x86_64::paging_build::PageTableBuildError::GuardPageEncountered)
+        || native_page_table.release_guard_4k(guard_branch_address) != Ok(true)
+        || native_page_table.guard_count() != 0
+        || native_page_table.used_table_frames() != 1
+        || native_page_table.available_table_frames() != TABLE_FRAME_CAPACITY - 1
+        || native_page_table.translate(guard_branch_address) != Ok(None)
+    {
+        arch::x86_64::serial::write_str("[FAIL] Guard-only page-table branch reclamation failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_GUARD_PAGE_RECLAIM_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    arch::x86_64::serial::write_str("[ OK ] Guard-only page-table branch reclamation test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_GUARD_PAGE_RECLAIM_PASSED\r\n");
 
     // Borrow an existing active kernel-code page without transferring its
     // ownership, then reproduce it as an RX leaf in the detached candidate.
@@ -3065,6 +3153,29 @@ pub extern "C" fn zyros_kernel_main() -> ! {
                 arch::x86_64::halt_forever();
             }
         };
+        let registered_guard_virtual =
+            memory::VirtualAddress::new(shared_virtual_address.value() + 0x1000);
+        if space_a.reserve_guard_4k(registered_guard_virtual).is_err()
+            || space_a.guard_count() != 1
+            || space_a.info().map(|info| info.mapping_count()) != Ok(0)
+            || space_a.retire().err()
+                != Some(arch::x86_64::address_space::RegisteredAddressSpaceError::GuardPagesRemain)
+            || space_a.translate(registered_guard_virtual).err()
+                != Some(
+                    arch::x86_64::address_space::RegisteredAddressSpaceError::PageTable(
+                        arch::x86_64::paging_build::PageTableBuildError::GuardPageEncountered,
+                    ),
+                )
+            || space_a.release_guard_4k(registered_guard_virtual) != Ok(true)
+            || space_a.guard_count() != 0
+        {
+            arch::x86_64::serial::write_str("[FAIL] Registered address-space guard lifecycle failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_REGISTERED_GUARD_PAGE_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        arch::x86_64::serial::write_str("[ OK ] Registered address-space guard lifecycle test passed\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_REGISTERED_GUARD_PAGE_PASSED\r\n");
+
         if still_mapped_b.physical_address().value() != space_b_backing.start_address()
             || space_b.mapping_count() != 1
             || space_b.info().map(|info| info.mapping_count()) != Ok(1)

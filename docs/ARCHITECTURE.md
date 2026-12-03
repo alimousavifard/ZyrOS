@@ -1,11 +1,11 @@
-# ZyrOS — Architecture Notes (0.0.35 candidate)
+# ZyrOS — Architecture Notes (0.0.36 candidate)
 
 ## Current milestone
 
 0.0.34 is accepted after the maintainer reported a successful Build and QEMU
 boot-test GitHub Actions workflow. It adds explicit physical-frame zeroing
 through the HHDM without changing allocator ownership or active paging state.
-The current 0.0.35 candidate adds verified permission changes to detached 4 KiB
+The accepted 0.0.35 milestone adds verified permission changes to detached 4 KiB
 page-table leaves; it still does not modify active page tables.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
@@ -830,7 +830,7 @@ byte is zero, checks out-of-range access, and clears the test bytes again before
 continuing.
 
 
-## 0.0.35 candidate — detached 4 KiB page protection
+## 0.0.35 accepted — detached 4 KiB page protection
 
 `DetachedPageTable::protect_4k` changes the writable and NX bits of one mapped
 4 KiB leaf in a detached page-table hierarchy. It first walks and validates the
@@ -852,3 +852,34 @@ API does not scan every address-space root for physical aliases, so the caller
 must run the existing alias/W^X policy audit before granting executable access.
 The QEMU test verifies RW/NX -> RO/NX -> RX -> RW/NX by walking the detached
 page table; it does not execute the test backing frame.
+
+
+## 0.0.36 candidate — detached guard pages
+
+A guard reservation occupies one aligned 4 KiB virtual page in a detached
+x86-64 hierarchy without making that page present. The leaf contains only the
+software-available bit 9 while PRESENT is clear. Hardware page walks therefore
+continue to report a not-present page; the ZyrOS detached walker reports the
+more specific `GuardPageEncountered` error so software cannot mistake a guard
+for an ordinary empty slot.
+
+Guard reservations are counted separately from present mappings. A mapping
+request cannot replace a guard marker, and ordinary `protect_4k` or `unmap_4k`
+operations cannot silently remove it. `release_guard_4k` is the explicit
+release path: it clears the marker and prunes intermediate tables that become
+empty, returning their owned frame slots to the bounded workspace.
+
+`RegisteredAddressSpace` exposes guard reservation, release, and count
+operations. Retirement is rejected until all guards have been released. Guard
+reservations do not change the registry's present-mapping count.
+
+The QEMU test reserves a guard in an existing page-table branch, checks
+translation/protection/unmap/mapping rejection, releases it, and verifies
+mapping-count stability. A second test creates a guard-only branch and proves
+that releasing the guard returns every newly allocated intermediate table.
+The registered-address-space test proves retirement is blocked while a guard
+remains and succeeds after explicit release.
+
+This is still a detached candidate-table feature. It does not install a guard
+under the active bootstrap stack or IST stack, activate CR3, invalidate TLBs,
+or deliberately dereference the guard to trigger a hardware page fault.

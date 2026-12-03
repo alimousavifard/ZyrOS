@@ -1,4 +1,4 @@
-# ZyrOS 0.0.35 — Detached 4 KiB page protection (candidate)
+# ZyrOS 0.0.35 — Detached 4 KiB page protection (accepted)
 
 ## Purpose
 
@@ -28,9 +28,8 @@ modify the active CR3 hierarchy or perform a live protection transition.
 ## Validation status
 
 Patch application and static repository checks passed in the preparation
-environment. Rust compilation, ELF inspection, normal QEMU boot, controlled
-exception, IST1, and CR3 rollback tests must be confirmed by GitHub Actions on
-the exact pushed commit.
+environment. The project maintainer subsequently confirmed that the pushed
+0.0.35 commit passed the GitHub Actions Build and QEMU boot-test job.
 
 ## Boundaries
 

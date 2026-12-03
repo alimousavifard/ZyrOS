@@ -1,16 +1,19 @@
-ZyrOS 0.0.35 — Full Source Package (development candidate)
+ZyrOS 0.0.36 — Full Source Package (development candidate)
 
-0.0.35 changes:
-- Add detached 4 KiB page permission updates (writable/NX bits only).
-- Verify permission changes and restore the original PTE if verification fails.
-- Return None for missing pages; reject non-canonical addresses and 2 MiB leaves.
-- Expose the operation through the registered detached-address-space adapter.
-- Add QEMU permission-transition and fail-closed tests.
-- Preserve explicit frame zeroing, GDT/TSS/IST1, and CR3 rollback test paths.
+0.0.36 changes:
+- Add 4 KiB guard-page reservations using a non-present software marker in detached x86-64 page tables.
+- Keep guard pages separate from present mapping counts and report guard faults distinctly in the detached walker.
+- Reject mapping, protection, and ordinary unmapping operations that target a guard page.
+- Add explicit guard release and reclaim newly empty intermediate page-table frames.
+- Expose guard reservation/release through RegisteredAddressSpace.
+- Prevent address-space retirement while guard pages remain reserved.
+- Add QEMU lifecycle, collision, validation, table-reclamation, and registered-address-space tests.
+- Preserve detached-only page-table operations, frame zeroing, GDT/TSS/IST1, and CR3 rollback test paths.
 
 Safety boundary:
-- No active page-table mutation or TLB invalidation.
-- No production CR3 activation, CPL3, or external interrupt enable.
-- Physical alias auditing remains the caller's responsibility before granting execute.
+- Guard entries remain non-present; the candidate page-table hierarchy stays detached during normal boot.
+- No active page-table mutation, CR3 activation, or TLB invalidation is introduced.
+- No CPL3 transition or external interrupt enable is introduced.
+- This milestone does not implement a live kernel-stack guard or prove hardware page-fault handling for guard access.
 
-Version: 0.0.35 (development candidate; CI pending)
+Version: 0.0.36 (development candidate; CI pending)
