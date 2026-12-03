@@ -1,35 +1,37 @@
-ZyrOS 0.0.27 — Full Source Package
+ZyrOS 0.0.28 — Full Source Package (development candidate)
 
-Milestone: read-only inventory of the runtime physical-memory dependencies
-that must remain available while the current Limine-provided address space is
-active and while a future address-space transition is evaluated.
+Milestone: explicit physical-memory ownership and reservation records, with
+reservation-aware physical frame allocation.
 
 Includes the complete project source, Rust toolchain configuration, Limine boot
 configuration, linker script, Windows/Linux build scripts, GitHub Actions
 workflow, QEMU tests, and architecture/roadmap/release documentation.
 
 New subsystem:
-- Bounded breadth-first inventory of every distinct active x86-64 page-table
-  frame reachable from CR3, including level information and large-page leaves.
-- Duplicate table references are deduplicated; cross-level aliases and malformed
-  table references are rejected.
-- Active page-table frames are classified against the normalized boot memory
-  map; frames classified as Usable are rejected because the PMM could issue them.
-- Exact supervisor HHDM translations are checked for every active table frame.
-- HHDM coverage is audited across all Usable and BootloaderReclaimable memory
-  regions, advancing by the active 4 KiB, 2 MiB, or 1 GiB mapping size.
-- Physical allocator object and its free-frame metadata workspace are verified
-  to reside inside the ZyrOS-owned bootstrap stack with RW/NX supervisor pages.
-- The generic physical-frame allocator now borrows its immutable memory-map
-  source through a shared reference; its mutable metadata workspace remains
-  explicitly caller-owned.
+- Platform-neutral reservation records with stable IDs, owner, purpose, and
+  descriptive lifetime metadata.
+- Fixed-capacity, base-address-ordered registry backed by caller-owned slots.
+- Same-owner nested sub-object claims are supported; byte-overlapping claims
+  from different owners and cross-owner claims sharing an allocation frame are
+  rejected. Allocator exclusion uses the union without double-subtraction.
+- Physical frame allocation excludes every frame touched by a reservation,
+  rounding partial-page claims outward to the configured frame size.
+- Live claims cover all linker-defined kernel-image pages, the dedicated
+  bootstrap stack, boot snapshot backing storage, active page-table frames,
+  IDT/GDT descriptor tables, and allocator reuse-metadata workspace.
+- A read-only audit checks that every claim is contained in the normalized boot
+  memory map and rejects bad-memory coverage and byte-overlapping owner conflicts;
+  PMM validation also rejects cross-owner claims sharing an allocation frame.
+- Synthetic checks cover ordered insertion, stable IDs, same-owner nested claims,
+  cross-owner and bad-memory rejection, partial-page rounding, allocation
+  exclusion, reuse, capacity, and overflow.
 
 Safety boundary:
-This milestone is inventory and validation only. It does not reclaim
-BootloaderReclaimable memory, modify active page tables, change CR3, invalidate
-TLBs, or activate a detached address space. A complete replacement address
-space still requires an explicit dependency and ownership proof.
+This milestone records ownership only. It does not release reservations or
+reclaim BootloaderReclaimable memory, modify active page tables, change CR3,
+invalidate TLBs, or activate a detached address space.
 
-Version: 0.0.27
-Build status: source assembled and statically inspected. Rust compilation and
-normal/controlled-exception QEMU execution must be confirmed by GitHub Actions.
+Version: 0.0.28
+Build status: source assembled and statically inspected. Rust compilation,
+ELF inspection, and normal/controlled-exception QEMU execution must be
+confirmed by GitHub Actions on the exact pushed commit.

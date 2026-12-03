@@ -157,6 +157,26 @@ if ! grep -Fq '[ OK ] Bounded frame reuse workspace test passed' "$SERIAL_LOG" 2
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Physical memory reservation and allocator exclusion test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: physical-memory reservation and allocator-exclusion test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] Kernel image, bootstrap stack, boot snapshot, active page tables, descriptor tables, and allocator metadata reserved' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: live kernel memory reservations were not registered." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_MEMORY_RESERVATION_TEST_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: memory reservation contract debug marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_MEMORY_RESERVATIONS_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: live memory reservation debug marker was not found." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[ OK ] Portable virtual-memory contract test passed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: portable virtual-memory contract validation did not pass." >&2
   exit 1

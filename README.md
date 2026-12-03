@@ -10,7 +10,10 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.27 (early development)
+**Development line:** 0.0.28 (in progress; CI validation pending)
+
+**Last completed milestone:** 0.0.27 — GitHub Actions #36 passed on commit
+`e30a456` on 2026-12-03.
 
 **Current test target:** x86-64 in QEMU
 
@@ -65,8 +68,8 @@ modified.
 
 The allocator:
 - Uses only regions normalized as `MemoryRegionKind::Usable`.
-- Skips physical address zero.
-- Aligns ranges to the supplied frame size.
+- Excludes the union of all active physical-memory reservations, rounding partial-page claims outward to the allocator's frame size.
+- Skips physical address zero and aligns ranges to the supplied frame size.
 - Returns move-only physical-frame ownership tokens.
 - Supports release and reuse through caller-provided bounded metadata storage.
 - Does not create page tables or own virtual-memory mappings. The current x86-64 backend accesses allocated usable frames through the bootloader-provided HHDM; the generic memory core remains unaware of that mapping.
@@ -94,8 +97,10 @@ bash scripts/test-qemu.sh
 
 The normal QEMU smoke test checks Limine memory-map/HHDM response revision and
 pointer validation, capture into a ZyrOS-owned boot snapshot, snapshot-copy
-contract failures, physical-frame allocation, release/reuse, bounded workspace
-exhaustion, bounded read/write access through the boot-provided direct map,
+contract failures, physical-memory reservation ordering and overlap handling,
+allocator exclusion of reserved frames, physical-frame allocation,
+release/reuse, bounded workspace exhaustion, bounded read/write access through
+the boot-provided direct map,
 portable virtual-memory mapping validation, read-only inspection of the active
 x86-64 page tables, and construction plus hardware-style translation of five
 detached native 4 KiB page-table mappings across shared and newly allocated
@@ -258,10 +263,11 @@ A one-shot boot capture copies the normalized memory regions into a fixed
 1024-entry ZyrOS-owned BSS buffer and copies the HHDM offset as a scalar. The
 copy path independently checks capacity, non-empty ranges, overflow, ordering,
 and overlap. `BootInfoSnapshot` retains only an immutable slice into kernel-owned
-storage and the scalar HHDM offset. After the copy, both response-pointer
-fields in the Limine request records are cleared and verified null; no Limine
-response or entry pointer remains retained by the kernel. The Limine adapter
-is private to the boot module.
+storage and the scalar HHDM offset. The snapshot is deliberately non-Copy and
+is moved into the single physical-memory allocator. After the copy, both
+response-pointer fields in the Limine request records are cleared and verified
+null; no Limine response or entry pointer remains retained by the kernel. The
+Limine adapter is private to the boot module.
 
 The normal and controlled-exception QEMU tests require snapshot-capture and
 copy-contract markers. Synthetic checks cover successful copying, undersized
@@ -295,3 +301,29 @@ This is a read-only dependency inventory. It does not reclaim bootloader memory,
 modify active page tables, write CR3, invalidate TLBs, or activate a detached
 address space. Rust compilation and normal/controlled-exception QEMU execution
 must pass in GitHub Actions before this milestone is considered complete.
+
+## 0.0.28 — Physical memory ownership and reservations (in progress)
+
+The memory core now defines reservation records with stable IDs, an owner, a
+purpose, and descriptive lifetime metadata. A fixed-capacity registry keeps
+records ordered by physical base and permits nested claims only when they have
+the same owner. The registry rejects byte-overlapping claims from different
+owners, and the PMM additionally rejects different-owner claims that touch the
+same allocation frame after rounding. The PMM excludes the union of accepted
+claims and rounds partial-page claims outward to complete allocation frames.
+The allocator owns the non-Copy boot snapshot so that one snapshot cannot
+initialize multiple independent PMMs.
+
+Before allocator initialization, the x86-64 boot path records physical pages
+for the complete linker-defined kernel image, the dedicated bootstrap stack,
+the kernel-owned boot snapshot storage, the active page-table frames, the
+current IDT/GDT descriptor tables, and the allocator reuse-metadata workspace.
+Active page-table and descriptor-table owners are inferred from existing claims
+and the normalized boot memory map. Every record is checked against that map.
+The registry itself is kernel-owned BSS inside the already-reserved kernel image.
+
+This milestone establishes ownership metadata only. It does not release any
+reservation, reclaim bootloader memory, modify active page tables, write CR3,
+invalidate TLBs, or activate a detached address space. The 0.0.28 build and
+normal/controlled-exception QEMU checks remain pending GitHub Actions validation
+on the exact commit.

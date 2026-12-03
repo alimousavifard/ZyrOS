@@ -1,17 +1,20 @@
-ZyrOS 0.0.27 — Full Source Package
+ZyrOS 0.0.28 — Full Source Package (development candidate)
 
 Windows instructions:
 1. Back up your current ZyrOS repository folder.
 2. Extract this ZIP into a temporary folder.
-3. Copy the extracted project contents into your working repository folder.
+3. Compare the extracted source with your current repository before copying.
 4. Preserve your existing .git directory; do not replace it.
-5. Open the repository in VS Code.
+5. Open the repository in VS Code or GitHub Codespaces.
 6. Review: git status --short
-7. Commit and push after reviewing the complete source changes.
+7. Run the Linux/WSL2 build and QEMU test scripts, or push a reviewed commit
+   and wait for the matching GitHub Actions run.
+8. Commit and push only after the complete diff and tests are accepted.
 
 Suggested commit message:
-Inventory active page tables and runtime memory dependencies
+Define physical memory ownership and reservations
 
-GitHub Actions builds the freestanding Rust kernel, creates the ISO, runs the
-normal QEMU boot test, and runs the controlled CPU-exception QEMU test.
+GitHub Actions must build the freestanding Rust kernel, inspect the ELF, create
+the ISO, run the normal QEMU boot test, and run the controlled CPU-exception
+QEMU test on the exact commit.
 Local build scripts target Linux/WSL2 or GitHub Codespaces.

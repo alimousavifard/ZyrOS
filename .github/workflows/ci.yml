@@ -63,7 +63,7 @@ jobs:
           echo "===== Bootstrap stack section ====="
           readelf -S "$ELF" | grep -F ".bootstrap_stack"
           echo "===== Boot snapshot storage symbols ====="
-          nm -n "$ELF" | grep -E "BOOT_MEMORY_REGION_STORAGE|BOOT_INFO_CAPTURED" || true
+          nm -n "$ELF" | grep -E "BOOT_MEMORY_REGION_STORAGE|BOOT_INFO_CAPTURED|ZYROS_MEMORY_RESERVATION_STORAGE" || true
           echo "===== Relevant symbols ====="
           nm -n "$ELF" | grep -E ' (_start|zyros_kernel_main|zyros_isr_0|zyros_exception_dispatch|__zyros_bootstrap_stack_(start|end|top))$'
 
@@ -110,7 +110,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: zyros-0.0.27-iso
+          name: zyros-0.0.28-iso
           path: build/zyros.iso
           if-no-files-found: ignore
           retention-days: 14

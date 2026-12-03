@@ -33,6 +33,6 @@ TLBs are not invalidated, and no detached address space is activated.
 
 ## Validation status
 
-ZIP integrity, Cargo metadata, workflow YAML, shell syntax, and source-level
-inventory assertions are checked while packaging. Rust compilation and
-normal/controlled-exception QEMU execution must be confirmed by GitHub Actions.
+GitHub Actions run #36 passed on commit `e30a456` on 2026-12-03.
+The workflow completed successfully, including the kernel build, ELF
+inspection, normal QEMU boot test, and controlled-exception QEMU test.

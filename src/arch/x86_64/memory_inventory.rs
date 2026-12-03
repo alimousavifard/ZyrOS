@@ -5,7 +5,10 @@
 //! audits HHDM coverage for memory classes used by the kernel, and verifies
 //! that allocator metadata remains inside the owned bootstrap stack.
 
-use crate::memory::{MemoryRegionKind, MemoryRegionSource, VirtualAddress};
+use crate::memory::{
+    MemoryRegionKind, MemoryRegionSource, MemoryReservationOwner,
+    MemoryReservationSource, VirtualAddress,
+};
 
 use super::kernel_image::KernelImageSegment;
 use super::paging_inspect::{PageTableFrameRecord, PageTableInspectError, PageTableInspector};
@@ -23,6 +26,10 @@ pub enum MemoryInventoryError {
     UnexpectedRuntimePagePermissions,
     UnalignedPhysicalPage,
     InvalidMemoryRegion,
+    InvalidReservation,
+    ReservationMissingFromMap,
+    ReservationInBadMemory,
+    ConflictingReservationOwners,
     PageTableFrameMissingFromMap,
     PageTableFrameInUsableMemory,
     MissingDirectMapMapping,
@@ -45,6 +52,10 @@ impl MemoryInventoryError {
             }
             Self::UnalignedPhysicalPage => "translated physical page is not 4 KiB aligned",
             Self::InvalidMemoryRegion => "memory-map source returned an invalid region",
+            Self::InvalidReservation => "memory-reservation source returned an invalid or unordered record",
+            Self::ReservationMissingFromMap => "reserved physical range is not contained in the boot memory map",
+            Self::ReservationInBadMemory => "reserved physical range overlaps memory marked as bad",
+            Self::ConflictingReservationOwners => "overlapping reservation claims have different owners",
             Self::PageTableFrameMissingFromMap => {
                 "active page-table frame is not contained in the boot memory map"
             }
@@ -127,6 +138,224 @@ impl PageTableOwnershipReport {
     pub const fn other_protected_frames(self) -> u64 {
         self.other_protected_frames
     }
+}
+
+/// Summary of reservation records validated against the normalized boot map.
+/// `recorded_bytes` is the sum of claim lengths; overlapping sub-object claims
+/// are intentionally counted more than once and are not a unique-RAM total.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReservationAuditReport {
+    record_count: u64,
+    recorded_bytes: u64,
+    kernel_owned_records: u64,
+    bootloader_owned_records: u64,
+    firmware_owned_records: u64,
+    device_owned_records: u64,
+    unknown_owned_records: u64,
+}
+
+impl ReservationAuditReport {
+    pub const fn record_count(self) -> u64 {
+        self.record_count
+    }
+
+    pub const fn recorded_bytes(self) -> u64 {
+        self.recorded_bytes
+    }
+
+    pub const fn kernel_owned_records(self) -> u64 {
+        self.kernel_owned_records
+    }
+
+    pub const fn bootloader_owned_records(self) -> u64 {
+        self.bootloader_owned_records
+    }
+
+    pub const fn firmware_owned_records(self) -> u64 {
+        self.firmware_owned_records
+    }
+
+    pub const fn device_owned_records(self) -> u64 {
+        self.device_owned_records
+    }
+
+    pub const fn unknown_owned_records(self) -> u64 {
+        self.unknown_owned_records
+    }
+}
+
+/// Validate every reservation against the normalized boot memory map.
+///
+/// Same-owner nested reservation records may overlap, but they must be ordered
+/// by base address, non-empty, non-overflowing, and fully contained in a single
+/// memory-map region. Bad-memory ranges and conflicting-owner overlaps are
+/// rejected. This audit records claims; it does not change region kinds or make
+/// any memory allocatable.
+pub fn audit_reservation_coverage<
+    S: MemoryRegionSource + ?Sized,
+    R: MemoryReservationSource + ?Sized,
+>(
+    source: &S,
+    reservations: &R,
+) -> Result<ReservationAuditReport, MemoryInventoryError> {
+    let mut report = ReservationAuditReport {
+        record_count: 0,
+        recorded_bytes: 0,
+        kernel_owned_records: 0,
+        bootloader_owned_records: 0,
+        firmware_owned_records: 0,
+        device_owned_records: 0,
+        unknown_owned_records: 0,
+    };
+    let mut previous_base = 0u64;
+
+    for reservation_index in 0..reservations.reservation_count() {
+        let reservation = reservations
+            .reservation_at(reservation_index)
+            .ok_or(MemoryInventoryError::InvalidReservation)?;
+        if reservation.length() == 0
+            || (reservation_index > 0 && reservation.base() < previous_base)
+        {
+            return Err(MemoryInventoryError::InvalidReservation);
+        }
+        let reservation_end = reservation
+            .base()
+            .checked_add(reservation.length())
+            .ok_or(MemoryInventoryError::AddressOverflow)?;
+        previous_base = reservation.base();
+
+        for previous_index in 0..reservation_index {
+            let previous = reservations
+                .reservation_at(previous_index)
+                .ok_or(MemoryInventoryError::InvalidReservation)?;
+            let previous_end = previous
+                .base()
+                .checked_add(previous.length())
+                .ok_or(MemoryInventoryError::AddressOverflow)?;
+            if previous.base() < reservation_end
+                && reservation.base() < previous_end
+                && previous.owner() != reservation.owner()
+            {
+                return Err(MemoryInventoryError::ConflictingReservationOwners);
+            }
+        }
+
+        let mut covered = false;
+        for region_index in 0..source.region_count() {
+            let region = source
+                .region_at(region_index)
+                .ok_or(MemoryInventoryError::InvalidMemoryRegion)?;
+            if region.length == 0 {
+                return Err(MemoryInventoryError::InvalidMemoryRegion);
+            }
+            let region_end = region
+                .base
+                .checked_add(region.length)
+                .ok_or(MemoryInventoryError::AddressOverflow)?;
+            if reservation.base() >= region.base && reservation_end <= region_end {
+                if region.kind == MemoryRegionKind::BadMemory {
+                    return Err(MemoryInventoryError::ReservationInBadMemory);
+                }
+                covered = true;
+                break;
+            }
+        }
+        if !covered {
+            return Err(MemoryInventoryError::ReservationMissingFromMap);
+        }
+
+        report.record_count = report
+            .record_count
+            .checked_add(1)
+            .ok_or(MemoryInventoryError::AddressOverflow)?;
+        report.recorded_bytes = report
+            .recorded_bytes
+            .checked_add(reservation.length())
+            .ok_or(MemoryInventoryError::AddressOverflow)?;
+        match reservation.owner() {
+            MemoryReservationOwner::Kernel => {
+                report.kernel_owned_records = report
+                    .kernel_owned_records
+                    .checked_add(1)
+                    .ok_or(MemoryInventoryError::AddressOverflow)?;
+            }
+            MemoryReservationOwner::Bootloader => {
+                report.bootloader_owned_records = report
+                    .bootloader_owned_records
+                    .checked_add(1)
+                    .ok_or(MemoryInventoryError::AddressOverflow)?;
+            }
+            MemoryReservationOwner::Firmware => {
+                report.firmware_owned_records = report
+                    .firmware_owned_records
+                    .checked_add(1)
+                    .ok_or(MemoryInventoryError::AddressOverflow)?;
+            }
+            MemoryReservationOwner::Device => {
+                report.device_owned_records = report
+                    .device_owned_records
+                    .checked_add(1)
+                    .ok_or(MemoryInventoryError::AddressOverflow)?;
+            }
+            MemoryReservationOwner::Unknown => {
+                report.unknown_owned_records = report
+                    .unknown_owned_records
+                    .checked_add(1)
+                    .ok_or(MemoryInventoryError::AddressOverflow)?;
+            }
+        }
+    }
+
+    if report.record_count == 0 {
+        return Err(MemoryInventoryError::InvalidRange);
+    }
+    Ok(report)
+}
+
+/// Infer the logical owner of a physical range from the normalized boot map.
+/// Existing, more specific reservation claims should take precedence over this
+/// broad classification (for example, a kernel IDT page inside the kernel image).
+pub fn owner_for_physical_range<S: MemoryRegionSource + ?Sized>(
+    source: &S,
+    physical_base: u64,
+    byte_length: u64,
+) -> Result<MemoryReservationOwner, MemoryInventoryError> {
+    if byte_length == 0 {
+        return Err(MemoryInventoryError::InvalidRange);
+    }
+    let physical_end = physical_base
+        .checked_add(byte_length)
+        .ok_or(MemoryInventoryError::AddressOverflow)?;
+
+    for index in 0..source.region_count() {
+        let region = source
+            .region_at(index)
+            .ok_or(MemoryInventoryError::InvalidMemoryRegion)?;
+        if region.length == 0 {
+            return Err(MemoryInventoryError::InvalidMemoryRegion);
+        }
+        let region_end = region
+            .base
+            .checked_add(region.length)
+            .ok_or(MemoryInventoryError::AddressOverflow)?;
+        if physical_base >= region.base && physical_end <= region_end {
+            return match region.kind {
+                MemoryRegionKind::BadMemory => Err(MemoryInventoryError::ReservationInBadMemory),
+                MemoryRegionKind::BootloaderReclaimable
+                | MemoryRegionKind::ExecutableAndModules => Ok(MemoryReservationOwner::Bootloader),
+                MemoryRegionKind::AcpiReclaimable | MemoryRegionKind::AcpiNvs => {
+                    Ok(MemoryReservationOwner::Firmware)
+                }
+                MemoryRegionKind::Framebuffer => Ok(MemoryReservationOwner::Device),
+                MemoryRegionKind::Usable
+                | MemoryRegionKind::Reserved
+                | MemoryRegionKind::ReservedMapped
+                | MemoryRegionKind::Unknown(_) => Ok(MemoryReservationOwner::Unknown),
+            };
+        }
+    }
+
+    Err(MemoryInventoryError::ReservationMissingFromMap)
 }
 
 /// Verify that a runtime object is fully backed by supervisor RW/NX pages

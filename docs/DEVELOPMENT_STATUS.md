@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development line:** 0.0.17 (experimental, not a stable operating-system release)  
-**Canonical status source:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
+**Current development line:** 0.0.28 (in progress; not a stable operating-system release)
+**Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
 
@@ -10,23 +10,27 @@
 - Current boot adapter: Limine.
 - The kernel is experimental. It is not a desktop, mobile, or general-purpose operating system.
 
-## Implemented foundations
+## Implemented foundations in the source tree
 
-- Validated boot memory-map normalization and ZyrOS-owned memory-region contracts.
+- Validated boot memory-map normalization and a ZyrOS-owned boot information snapshot.
 - CPU exception IDT and serial diagnostics.
 - Bounded physical-frame allocation with explicit ownership, release, and reuse.
-- Read-only inspection of active x86-64 page tables.
+- Read-only inspection of active x86-64 page tables and a bounded inventory of active table frames.
 - Construction, independent walking, unmapping, and reclamation of detached page-table hierarchies.
 - Address-space lifecycle records and exclusive leases, including two independent detached roots.
-- A read-only activation preflight that snapshots processor state, captures IDTR/GDTR, and checks selected critical mappings and permissions.
+- Read-only activation preflight and a linker-defined audit of kernel-image mappings.
+- Physical reservation records for kernel image pages, bootstrap stack, boot snapshot storage, active page-table frames, IDT/GDT descriptor tables, and allocator metadata.
+- Reservation-aware physical-frame allocation that excludes the union of reserved ranges and rounds partial-page claims outward.
 
 ## Important boundaries
 
 - Candidate page-table roots remain detached.
 - The kernel does not load a candidate root into CR3, switch address spaces, or invalidate TLB entries.
 - The activation preflight is validation only; it is not an activation mechanism and does not establish process isolation.
-- The 0.0.17 roadmap still has the normal-boot and controlled-exception QEMU test gate unchecked.
-- A passing CI run on the exact pushed commit is required before a roadmap milestone is marked complete.
+- Reservation lifetime metadata is descriptive only in 0.0.28; no reservation-release or bootloader-memory-reclamation path is implemented.
+- Bootloader-reclaimable memory remains unavailable to the physical frame allocator.
+- 0.0.27 passed its exact-commit CI gate on `e30a456` (GitHub Actions #36).
+- 0.0.28 remains an unvalidated development candidate until Rust build, ELF inspection, normal QEMU boot, and controlled-exception QEMU tests pass on its exact pushed commit.
 
 ## Not implemented
 

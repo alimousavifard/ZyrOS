@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.27)
+# ZyrOS — Architecture Notes (0.0.28 development)
 
 ## Current milestone
 
@@ -164,8 +164,10 @@ or a new boot framework.
   platform code, but it is not a dereferenceable virtual pointer.
 - The caller must ensure all uses and mappings have ended before releasing a
   frame. The allocator does not map, clear, or dereference frame contents.
-- The allocator exclusively borrows the memory-region source and the caller-owned
-  reuse workspace; it does not reclaim or overwrite bootloader-owned structures.
+- The allocator takes ownership of its normalized memory-region source (the
+  non-Copy boot snapshot cannot back a second PMM) and exclusively borrows the
+  caller-owned reuse workspace and immutable reservation source. It does not
+  reclaim or overwrite bootloader-owned structures.
 - Ownership tokens carry the allocator's borrow lifetime and an allocator
   identity derived from the borrowed workspace, preventing tokens from being
   used with another live allocator instance.
@@ -564,3 +566,48 @@ allocator is alive without weakening ownership of the metadata workspace.
 No memory is reclaimed in this milestone. In particular, bootloader-reclaimable
 pages containing the currently active page tables remain protected. No CR3
 write, TLB invalidation, or address-space activation is performed.
+
+
+## Physical memory ownership and reservations (0.0.28)
+
+The platform-neutral memory core now models physical reservations separately
+from boot memory-map classifications. A reservation contains a stable ID, a
+physical byte range, a purpose (`KernelImage`, `BootstrapStack`,
+`BootInfoSnapshot`, `ActivePageTable`, `DescriptorTable`, `AllocatorMetadata`,
+`BootloaderRuntime`, or another firmware/device-specific purpose), an owner,
+and descriptive lifetime metadata. The lifetime field is
+not a release permission: 0.0.28 has no reservation-release operation.
+
+`MemoryReservationRegistry` uses caller-provided fixed-capacity storage and
+keeps records in nondecreasing physical-base order. Nested claims are permitted
+only when they have the same owner, such as the boot snapshot inside the kernel
+image. The registry rejects byte-overlapping claims by different owners; the
+allocator additionally rejects different-owner claims that touch the same
+allocation frame after rounding. Same-owner claims are treated as a union, so
+overlap does not double-subtract allocatable capacity. Any reservation touching
+part of a frame excludes the complete frame.
+
+The kernel builds the registry before initializing the physical frame
+allocator. It translates every page in the linker-defined kernel image through
+the active page tables, distinguishing the bootstrap stack; adds a specific
+claim for the full boot snapshot backing store; reserves every active page-table
+frame using its boot-map-derived owner until the old address space is retired;
+reserves the current IDT and GDT pages with their existing owner; and reserves
+the allocator's reuse-metadata workspace. The registry storage itself is in the
+writable kernel image and is covered by the kernel-image claims. The PMM takes
+the non-Copy boot snapshot by value, preventing the same boot snapshot from
+being used to initialize multiple independent PMMs.
+
+A read-only audit requires every reservation to be non-empty, non-overflowing,
+ordered, and contained in the normalized boot memory map. The audit rejects
+bad-memory ranges and byte-overlapping cross-owner claims; PMM construction also
+rejects cross-owner claims that touch the same allocation frame after rounding.
+Synthetic QEMU checks cover sorted insertion, stable IDs, same-owner nested
+claims, byte-overlap and allocation-frame owner conflicts, partial-page
+rounding, union accounting, allocator exclusion, frame reuse, capacity
+exhaustion, and invalid ranges.
+
+The reservation ledger is not a reclamation mechanism. Bootloader-reclaimable
+memory remains unavailable, active page tables remain reserved, and no memory
+is released or reused as a result of recording a claim. Active page tables are
+not modified; CR3 and TLB state remain untouched.

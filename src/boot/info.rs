@@ -73,10 +73,12 @@ impl BootInfoCaptureError {
 
 /// Immutable, ZyrOS-owned values required by the current early kernel.
 ///
-/// The memory-region slice points into `BOOT_MEMORY_REGION_STORAGE`, which is
-/// part of the kernel's own BSS. The HHDM value is copied as a scalar. No
-/// Limine response, entry-array, or entry pointer is retained by this type.
-#[derive(Clone, Copy)]
+/// This type intentionally does not implement `Copy` or `Clone`: the physical
+/// frame allocator takes ownership of the single captured snapshot so ordinary
+/// safe code cannot use it to initialize multiple independent PMMs. The
+/// memory-region slice points into `BOOT_MEMORY_REGION_STORAGE`, which is part
+/// of the kernel's own BSS. The HHDM value is copied as a scalar. No Limine
+/// response, entry-array, or entry pointer is retained by this type.
 pub struct BootInfoSnapshot {
     memory_regions: &'static [MemoryRegion],
     hhdm_offset: u64,
@@ -154,6 +156,16 @@ impl BootInfoSnapshot {
     /// Return the HHDM offset copied from the validated Limine response.
     pub const fn hhdm_offset(&self) -> u64 {
         self.hhdm_offset
+    }
+
+    /// Return the virtual byte range of the complete kernel-owned snapshot
+    /// backing store, including unused capacity. The caller must translate
+    /// and reserve every touched physical page before enabling allocation.
+    pub(crate) fn storage_virtual_range() -> (u64, u64) {
+        (
+            ptr::addr_of!(BOOT_MEMORY_REGION_STORAGE) as u64,
+            core::mem::size_of::<[MemoryRegion; MAX_BOOT_MEMORY_REGIONS]>() as u64,
+        )
     }
 }
 

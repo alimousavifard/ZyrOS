@@ -47,7 +47,18 @@ mod arch;
 mod boot;
 mod memory;
 
-use memory::MemoryRegionSource;
+use memory::{MemoryRegionSource, MemoryReservationSource};
+
+const MEMORY_RESERVATION_CAPACITY: usize = 1024;
+
+// Fixed, kernel-owned metadata storage. It is placed in the linker-defined
+// writable image and is itself covered by the KernelImage reservations built
+// before the physical frame allocator is enabled.
+#[used]
+#[link_section = ".bss.zyros_memory_reservations"]
+static mut ZYROS_MEMORY_RESERVATION_STORAGE: core::mem::MaybeUninit<
+    [memory::MemoryReservationSlot; MEMORY_RESERVATION_CAPACITY],
+> = core::mem::MaybeUninit::uninit();
 
 // Limine protocol markers and base revision tag.
 #[used]
@@ -91,7 +102,7 @@ fn debugcon_write_str(message: &str) {
 }
 
 /// Allocate one frame for a bounded boot-time smoke test or stop with a useful diagnostic.
-fn allocate_frame_or_halt<'a, S: memory::MemoryRegionSource + ?Sized>(
+fn allocate_frame_or_halt<'a, S: memory::MemoryRegionSource>(
     allocator: &mut memory::PhysicalFrameAllocator<'a, S>,
     context: &'static str,
     debug_marker: &'static str,
@@ -117,6 +128,129 @@ fn allocate_frame_or_halt<'a, S: memory::MemoryRegionSource + ?Sized>(
     }
 }
 
+/// Translate a virtual byte range through the active page tables and add
+/// one reservation record for every physical 4 KiB page it touches.
+fn reserve_virtual_range(
+    inspector: &arch::x86_64::paging_inspect::PageTableInspector<'_>,
+    registry: &mut memory::MemoryReservationRegistry<'_>,
+    virtual_start: u64,
+    byte_length: u64,
+    kind: memory::MemoryReservationKind,
+    owner: memory::MemoryReservationOwner,
+    lifetime: memory::ReservationLifetime,
+) -> Result<u64, &'static str> {
+    const PAGE_BYTES: u64 = 4096;
+    const PAGE_MASK: u64 = PAGE_BYTES - 1;
+
+    if byte_length == 0 {
+        return Err("reservation virtual range is empty");
+    }
+    let virtual_end = virtual_start
+        .checked_add(byte_length)
+        .ok_or("reservation virtual range overflows")?;
+    let first_page = virtual_start & !PAGE_MASK;
+    let end_page = virtual_end
+        .checked_add(PAGE_MASK)
+        .map(|value| value & !PAGE_MASK)
+        .ok_or("reservation virtual range rounding overflows")?;
+    if end_page <= first_page {
+        return Err("reservation virtual range is invalid");
+    }
+
+    let mut page = first_page;
+    let mut reserved_pages = 0u64;
+    while page < end_page {
+        let translation = inspector
+            .translate(memory::VirtualAddress::new(page))
+            .map_err(|error| error.as_str())?
+            .ok_or("reservation virtual page is not mapped")?;
+        let physical = translation.physical_address().value();
+        if physical & PAGE_MASK != 0 {
+            return Err("reservation translation is not physically page-aligned");
+        }
+        registry
+            .reserve(physical, PAGE_BYTES, kind, owner, lifetime)
+            .map_err(|error| error.as_str())?;
+        reserved_pages = reserved_pages
+            .checked_add(1)
+            .ok_or("reservation page counter overflows")?;
+        page = page
+            .checked_add(PAGE_BYTES)
+            .ok_or("reservation page iteration overflows")?;
+    }
+
+    Ok(reserved_pages)
+}
+
+/// Reserve the physical pages backing a currently loaded descriptor table.
+/// Existing claims determine the owner for nested pages; otherwise ownership
+/// is inferred from the normalized boot memory map.
+fn reserve_descriptor_table_range(
+    inspector: &arch::x86_64::paging_inspect::PageTableInspector<'_>,
+    registry: &mut memory::MemoryReservationRegistry<'_>,
+    memory_map: &impl memory::MemoryRegionSource,
+    virtual_start: u64,
+    byte_length: u64,
+    lifetime: memory::ReservationLifetime,
+) -> Result<u64, &'static str> {
+    const PAGE_BYTES: u64 = 4096;
+    const PAGE_MASK: u64 = PAGE_BYTES - 1;
+
+    if virtual_start == 0 || byte_length == 0 {
+        return Err("descriptor-table range is empty");
+    }
+    let virtual_end = virtual_start
+        .checked_add(byte_length)
+        .ok_or("descriptor-table range overflows")?;
+    let mut virtual_page = virtual_start & !PAGE_MASK;
+    let virtual_end_page = virtual_end
+        .checked_add(PAGE_MASK)
+        .map(|value| value & !PAGE_MASK)
+        .ok_or("descriptor-table range rounding overflows")?;
+    if virtual_end_page <= virtual_page {
+        return Err("descriptor-table range is invalid");
+    }
+
+    let mut reserved_pages = 0u64;
+    while virtual_page < virtual_end_page {
+        let translation = inspector
+            .translate(memory::VirtualAddress::new(virtual_page))
+            .map_err(|error| error.as_str())?
+            .ok_or("descriptor-table page is not mapped")?;
+        let physical_page = translation.physical_address().value();
+        if physical_page & PAGE_MASK != 0 {
+            return Err("descriptor-table translation is not page-aligned");
+        }
+
+        let owner = match registry.owner_for_overlapping_range(physical_page, PAGE_BYTES) {
+            Some(owner) => owner,
+            None => arch::x86_64::memory_inventory::owner_for_physical_range(
+                memory_map,
+                physical_page,
+                PAGE_BYTES,
+            )
+            .map_err(|error| error.as_str())?,
+        };
+        registry
+            .reserve(
+                physical_page,
+                PAGE_BYTES,
+                memory::MemoryReservationKind::DescriptorTable,
+                owner,
+                lifetime,
+            )
+            .map_err(|error| error.as_str())?;
+        reserved_pages = reserved_pages
+            .checked_add(1)
+            .ok_or("descriptor-table page counter overflows")?;
+        virtual_page = virtual_page
+            .checked_add(PAGE_BYTES)
+            .ok_or("descriptor-table page iteration overflows")?;
+    }
+
+    Ok(reserved_pages)
+}
+
 /// Rust kernel entry point, called only after the assembly trampoline has
 /// switched from Limine's temporary stack to the dedicated ZyrOS bootstrap stack.
 #[no_mangle]
@@ -131,7 +265,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.27 (runtime memory dependency inventory)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.28 (physical memory ownership and reservations)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -217,10 +351,414 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let free_storage_capacity = free_storage.len() as u64;
     let free_storage_virtual_start = free_storage.as_ptr() as usize as u64;
     let free_storage_byte_length = core::mem::size_of_val(&free_storage) as u64;
-    let mut frame_allocator = match memory::PhysicalFrameAllocator::new(
+
+    let page_table_inspector = match unsafe {
+        arch::x86_64::paging_inspect::PageTableInspector::current(&direct_map)
+    } {
+        Ok(inspector) => inspector,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Active page-table inspector: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    let kernel_image_layout = match unsafe {
+        arch::x86_64::kernel_image::KernelImageLayout::from_linker_symbols()
+    } {
+        Ok(layout) => layout,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Kernel image linker layout: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    let kernel_image_report = match kernel_image_layout.audit_active(&page_table_inspector) {
+        Ok(report) => report,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Kernel image active mapping audit: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    for index in 0..5usize {
+        let segment = match kernel_image_report.segment(index) {
+            Some(segment) => segment,
+            None => {
+                arch::x86_64::serial::write_str("[FAIL] Kernel image audit report is incomplete.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        arch::x86_64::serial::write_str("[KIMG] ");
+        arch::x86_64::serial::write_str(segment.kind().as_str());
+        arch::x86_64::serial::write_str(" pages=");
+        arch::x86_64::serial::write_dec_u64(segment.page_count());
+        arch::x86_64::serial::write_str(" writable=");
+        arch::x86_64::serial::write_dec_u64(segment.writable_pages());
+        arch::x86_64::serial::write_str(" executable=");
+        arch::x86_64::serial::write_dec_u64(segment.executable_pages());
+        arch::x86_64::serial::write_str(" W+X=");
+        arch::x86_64::serial::write_dec_u64(segment.writable_executable_pages());
+        arch::x86_64::serial::write_str("\r\n");
+    }
+
+    arch::x86_64::serial::write_str("[KIMG] total_pages=");
+    arch::x86_64::serial::write_dec_u64(kernel_image_report.total_pages());
+    arch::x86_64::serial::write_str(" writable_executable_pages=");
+    arch::x86_64::serial::write_dec_u64(kernel_image_report.writable_executable_pages());
+    arch::x86_64::serial::write_str("\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Kernel ELF image layout and active mappings audited\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_PASSED\r\n");
+
+    // Inventory the active CR3 hierarchy before considering any future
+    // address-space transition. The inventory is read-only and bounded.
+    const ACTIVE_PAGE_TABLE_FRAME_CAPACITY: usize = 128;
+    let mut active_page_table_frames = [
+        arch::x86_64::paging_inspect::PageTableFrameRecord::EMPTY;
+        ACTIVE_PAGE_TABLE_FRAME_CAPACITY
+    ];
+    let mut empty_page_table_storage: [
+        arch::x86_64::paging_inspect::PageTableFrameRecord;
+        0
+    ] = [];
+    if page_table_inspector
+        .inventory_table_frames(&mut empty_page_table_storage)
+        != Err(arch::x86_64::paging_inspect::PageTableInspectError::TableInventoryStorageFull)
+    {
+        arch::x86_64::serial::write_str("[FAIL] Empty page-table inventory workspace was not rejected.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let active_page_table_frame_count = match page_table_inspector
+        .inventory_table_frames(&mut active_page_table_frames)
+    {
+        Ok(count) if count > 0 => count,
+        Ok(_) => {
+            arch::x86_64::serial::write_str("[FAIL] Active page-table inventory was empty.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Active page-table inventory: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let active_page_table_records = &active_page_table_frames[..active_page_table_frame_count];
+
+    if active_page_table_records[0].physical_address()
+        != page_table_inspector.root_physical_address()
+        || active_page_table_records[0].level() != page_table_inspector.levels()
+    {
+        arch::x86_64::serial::write_str("[FAIL] Active page-table inventory root record is inconsistent.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    for (index, record) in active_page_table_records.iter().enumerate() {
+        if record.physical_address() == 0
+            || record.physical_address() % arch::x86_64::BASE_PAGE_SIZE != 0
+            || record.level() == 0
+            || record.level() > page_table_inspector.levels()
+        {
+            arch::x86_64::serial::write_str("[FAIL] Active page-table inventory contains an invalid record.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        if active_page_table_records[..index]
+            .iter()
+            .any(|previous| previous.physical_address() == record.physical_address())
+        {
+            arch::x86_64::serial::write_str("[FAIL] Active page-table inventory contains a duplicate frame.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    }
+
+    let page_table_ownership = match arch::x86_64::memory_inventory::audit_page_table_frame_ownership(
         &boot_info,
+        active_page_table_records,
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Active page-table memory ownership: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    if let Err(error) = arch::x86_64::memory_inventory::audit_page_table_frame_hhdm(
+        &page_table_inspector,
+        active_page_table_records,
+        hhdm_offset,
+    ) {
+        arch::x86_64::serial::write_str("[FAIL] Active page-table HHDM audit: ");
+        arch::x86_64::serial::write_str(error.as_str());
+        arch::x86_64::serial::write_str("\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let direct_map_report = match arch::x86_64::memory_inventory::audit_boot_direct_map(
+        &page_table_inspector,
+        &boot_info,
+        hhdm_offset,
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Required HHDM range audit: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    // Capture descriptor-table locations while the current boot environment
+    // is stable. The values are reused by the later activation preflight.
+    let idtr = unsafe { arch::x86_64::activation::read_current_idtr() };
+    let gdtr = unsafe { arch::x86_64::activation::read_current_gdtr() };
+
+    // Build the physical ownership ledger before the PMM is allowed to issue
+    // frames. The registry storage itself is in the writable kernel image and
+    // is therefore covered by the image-page reservations below.
+    let reservation_slots = unsafe {
+        core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(ZYROS_MEMORY_RESERVATION_STORAGE)
+                .cast::<core::mem::MaybeUninit<memory::MemoryReservationSlot>>(),
+            MEMORY_RESERVATION_CAPACITY,
+        )
+    };
+    let mut reservation_registry =
+        memory::MemoryReservationRegistry::new_uninit(reservation_slots);
+
+    let mut kernel_image_reserved_pages = 0u64;
+    let mut bootstrap_stack_reserved_pages = 0u64;
+    for page in kernel_image_layout.pages() {
+        let is_bootstrap_stack = page.kind()
+            == arch::x86_64::kernel_image::KernelImageSegmentKind::BootstrapStack;
+        let kind = if is_bootstrap_stack {
+            memory::MemoryReservationKind::BootstrapStack
+        } else {
+            memory::MemoryReservationKind::KernelImage
+        };
+        let reserved = match reserve_virtual_range(
+            &page_table_inspector,
+            &mut reservation_registry,
+            page.virtual_address().value(),
+            4096,
+            kind,
+            memory::MemoryReservationOwner::Kernel,
+            memory::ReservationLifetime::Permanent,
+        ) {
+            Ok(count) => count,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Kernel image physical reservation: ");
+                arch::x86_64::serial::write_str(error);
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let counter = if is_bootstrap_stack {
+            &mut bootstrap_stack_reserved_pages
+        } else {
+            &mut kernel_image_reserved_pages
+        };
+        *counter = match (*counter).checked_add(reserved) {
+            Some(count) => count,
+            None => {
+                arch::x86_64::serial::write_str("[FAIL] Kernel image reservation counter overflow.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+    }
+
+    let (snapshot_virtual_start, snapshot_byte_length) =
+        boot::BootInfoSnapshot::storage_virtual_range();
+    let snapshot_reserved_pages = match reserve_virtual_range(
+        &page_table_inspector,
+        &mut reservation_registry,
+        snapshot_virtual_start,
+        snapshot_byte_length,
+        memory::MemoryReservationKind::BootInfoSnapshot,
+        memory::MemoryReservationOwner::Kernel,
+        memory::ReservationLifetime::Permanent,
+    ) {
+        Ok(count) => count,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Boot snapshot physical reservation: ");
+            arch::x86_64::serial::write_str(error);
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    let mut active_page_table_reserved_frames = 0u64;
+    for record in active_page_table_records {
+        let physical_page = record.physical_address();
+        let owner = match reservation_registry.owner_for_overlapping_range(physical_page, arch::x86_64::BASE_PAGE_SIZE) {
+            Some(owner) => owner,
+            None => match arch::x86_64::memory_inventory::owner_for_physical_range(
+                &boot_info,
+                physical_page,
+                arch::x86_64::BASE_PAGE_SIZE,
+            ) {
+                Ok(owner) => owner,
+                Err(error) => {
+                    arch::x86_64::serial::write_str("[FAIL] Active page-table owner classification: ");
+                    arch::x86_64::serial::write_str(error.as_str());
+                    arch::x86_64::serial::write_str("\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            },
+        };
+        if let Err(error) = reservation_registry.reserve(
+            physical_page,
+            arch::x86_64::BASE_PAGE_SIZE,
+            memory::MemoryReservationKind::ActivePageTable,
+            owner,
+            memory::ReservationLifetime::UntilActiveAddressSpaceRetired,
+        ) {
+            arch::x86_64::serial::write_str("[FAIL] Active page-table reservation: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        active_page_table_reserved_frames = match active_page_table_reserved_frames.checked_add(1) {
+            Some(count) => count,
+            None => {
+                arch::x86_64::serial::write_str("[FAIL] Active page-table reservation counter overflow.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+    }
+
+    let idt_reserved_pages = match reserve_descriptor_table_range(
+        &page_table_inspector,
+        &mut reservation_registry,
+        &boot_info,
+        idtr.base(),
+        idtr.limit() as u64 + 1,
+        memory::ReservationLifetime::Permanent,
+    ) {
+        Ok(count) => count,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] IDT reservation: ");
+            arch::x86_64::serial::write_str(error);
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let gdt_reserved_pages = match reserve_descriptor_table_range(
+        &page_table_inspector,
+        &mut reservation_registry,
+        &boot_info,
+        gdtr.base(),
+        gdtr.limit() as u64 + 1,
+        memory::ReservationLifetime::UntilReplaced,
+    ) {
+        Ok(count) => count,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] GDT reservation: ");
+            arch::x86_64::serial::write_str(error);
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    let allocator_metadata_reserved_pages = match reserve_virtual_range(
+        &page_table_inspector,
+        &mut reservation_registry,
+        free_storage_virtual_start,
+        free_storage_byte_length,
+        memory::MemoryReservationKind::AllocatorMetadata,
+        memory::MemoryReservationOwner::Kernel,
+        memory::ReservationLifetime::Permanent,
+    ) {
+        Ok(count) => count,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Allocator metadata physical reservation: ");
+            arch::x86_64::serial::write_str(error);
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    let reservation_audit = match arch::x86_64::memory_inventory::audit_reservation_coverage(
+        &boot_info,
+        &reservation_registry,
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Physical reservation audit: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    arch::x86_64::serial::write_str("[RESERVATION] records=");
+    arch::x86_64::serial::write_dec_u64(reservation_audit.record_count());
+    arch::x86_64::serial::write_str(" claim_bytes=");
+    arch::x86_64::serial::write_dec_u64(reservation_audit.recorded_bytes());
+    arch::x86_64::serial::write_str(" kernel_owned_records=");
+    arch::x86_64::serial::write_dec_u64(reservation_audit.kernel_owned_records());
+    arch::x86_64::serial::write_str(" bootloader_owned_records=");
+    arch::x86_64::serial::write_dec_u64(reservation_audit.bootloader_owned_records());
+    arch::x86_64::serial::write_str(" firmware_owned_records=");
+    arch::x86_64::serial::write_dec_u64(reservation_audit.firmware_owned_records());
+    arch::x86_64::serial::write_str(" device_owned_records=");
+    arch::x86_64::serial::write_dec_u64(reservation_audit.device_owned_records());
+    arch::x86_64::serial::write_str(" unknown_owned_records=");
+    arch::x86_64::serial::write_dec_u64(reservation_audit.unknown_owned_records());
+    arch::x86_64::serial::write_str(" kernel_image_pages=");
+    arch::x86_64::serial::write_dec_u64(kernel_image_reserved_pages);
+    arch::x86_64::serial::write_str(" bootstrap_stack_pages=");
+    arch::x86_64::serial::write_dec_u64(bootstrap_stack_reserved_pages);
+    arch::x86_64::serial::write_str(" snapshot_pages=");
+    arch::x86_64::serial::write_dec_u64(snapshot_reserved_pages);
+    arch::x86_64::serial::write_str(" active_table_frames=");
+    arch::x86_64::serial::write_dec_u64(active_page_table_reserved_frames);
+    arch::x86_64::serial::write_str(" allocator_metadata_pages=");
+    arch::x86_64::serial::write_dec_u64(allocator_metadata_reserved_pages);
+    arch::x86_64::serial::write_str(" idt_pages=");
+    arch::x86_64::serial::write_dec_u64(idt_reserved_pages);
+    arch::x86_64::serial::write_str(" gdt_pages=");
+    arch::x86_64::serial::write_dec_u64(gdt_reserved_pages);
+    arch::x86_64::serial::write_str("\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Kernel image, bootstrap stack, boot snapshot, active page tables, descriptor tables, and allocator metadata reserved\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_PASSED\r\n");
+
+    let mut frame_allocator = match memory::PhysicalFrameAllocator::new_with_reservations(
+        boot_info,
         frame_size,
         &mut free_storage,
+        &reservation_registry,
     ) {
         Ok(allocator) => allocator,
         Err(error) => {
@@ -239,6 +777,10 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_dec_u64(frame_allocator.total_frames());
     arch::x86_64::serial::write_str(" free_storage_capacity=");
     arch::x86_64::serial::write_dec_u64(free_storage_capacity);
+    arch::x86_64::serial::write_str(" reserved_frames=");
+    arch::x86_64::serial::write_dec_u64(frame_allocator.reserved_frames());
+    arch::x86_64::serial::write_str(" reservation_records=");
+    arch::x86_64::serial::write_dec_u64(frame_allocator.reservation_count() as u64);
     arch::x86_64::serial::write_str("\r\n");
 
     // The frame token is move-only: it cannot be copied or cloned in safe Rust.
@@ -448,6 +990,14 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("[ OK ] Bounded frame reuse workspace test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_FRAME_WORKSPACE_TEST_PASSED\r\n");
 
+    if !test_memory_reservation_contract() {
+        arch::x86_64::serial::write_str("[FAIL] Physical memory reservation contract test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATION_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] Physical memory reservation and allocator exclusion test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATION_TEST_PASSED\r\n");
+
     if !test_virtual_memory_contract() {
         arch::x86_64::serial::write_str("[FAIL] Portable virtual-memory contract test failed.\r\n");
         debugcon_write_str("[DEBUG] ZYROS_VIRTUAL_MEMORY_CONTRACT_FAILED\r\n");
@@ -471,183 +1021,6 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     }
     arch::x86_64::serial::write_str("[ OK ] Kernel image layout contract test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_LAYOUT_CONTRACT_PASSED\r\n");
-
-    let page_table_inspector = match unsafe {
-        arch::x86_64::paging_inspect::PageTableInspector::current(&direct_map)
-    } {
-        Ok(inspector) => inspector,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Active page-table inspector: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-
-    let kernel_image_layout = match unsafe {
-        arch::x86_64::kernel_image::KernelImageLayout::from_linker_symbols()
-    } {
-        Ok(layout) => layout,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Kernel image linker layout: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-
-    let kernel_image_report = match kernel_image_layout.audit_active(&page_table_inspector) {
-        Ok(report) => report,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Kernel image active mapping audit: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-
-    for index in 0..5usize {
-        let segment = match kernel_image_report.segment(index) {
-            Some(segment) => segment,
-            None => {
-                arch::x86_64::serial::write_str("[FAIL] Kernel image audit report is incomplete.\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
-
-        arch::x86_64::serial::write_str("[KIMG] ");
-        arch::x86_64::serial::write_str(segment.kind().as_str());
-        arch::x86_64::serial::write_str(" pages=");
-        arch::x86_64::serial::write_dec_u64(segment.page_count());
-        arch::x86_64::serial::write_str(" writable=");
-        arch::x86_64::serial::write_dec_u64(segment.writable_pages());
-        arch::x86_64::serial::write_str(" executable=");
-        arch::x86_64::serial::write_dec_u64(segment.executable_pages());
-        arch::x86_64::serial::write_str(" W+X=");
-        arch::x86_64::serial::write_dec_u64(segment.writable_executable_pages());
-        arch::x86_64::serial::write_str("\r\n");
-    }
-
-    arch::x86_64::serial::write_str("[KIMG] total_pages=");
-    arch::x86_64::serial::write_dec_u64(kernel_image_report.total_pages());
-    arch::x86_64::serial::write_str(" writable_executable_pages=");
-    arch::x86_64::serial::write_dec_u64(kernel_image_report.writable_executable_pages());
-    arch::x86_64::serial::write_str("\r\n");
-    arch::x86_64::serial::write_str("[ OK ] Kernel ELF image layout and active mappings audited\r\n");
-    debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_PASSED\r\n");
-
-    // Inventory the active CR3 hierarchy before considering any future
-    // address-space transition. The inventory is read-only and bounded.
-    const ACTIVE_PAGE_TABLE_FRAME_CAPACITY: usize = 128;
-    let mut active_page_table_frames = [
-        arch::x86_64::paging_inspect::PageTableFrameRecord::EMPTY;
-        ACTIVE_PAGE_TABLE_FRAME_CAPACITY
-    ];
-    let mut empty_page_table_storage: [
-        arch::x86_64::paging_inspect::PageTableFrameRecord;
-        0
-    ] = [];
-    if page_table_inspector
-        .inventory_table_frames(&mut empty_page_table_storage)
-        != Err(arch::x86_64::paging_inspect::PageTableInspectError::TableInventoryStorageFull)
-    {
-        arch::x86_64::serial::write_str("[FAIL] Empty page-table inventory workspace was not rejected.\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
-
-    let active_page_table_frame_count = match page_table_inspector
-        .inventory_table_frames(&mut active_page_table_frames)
-    {
-        Ok(count) if count > 0 => count,
-        Ok(_) => {
-            arch::x86_64::serial::write_str("[FAIL] Active page-table inventory was empty.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Active page-table inventory: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-    let active_page_table_records = &active_page_table_frames[..active_page_table_frame_count];
-
-    if active_page_table_records[0].physical_address()
-        != page_table_inspector.root_physical_address()
-        || active_page_table_records[0].level() != page_table_inspector.levels()
-    {
-        arch::x86_64::serial::write_str("[FAIL] Active page-table inventory root record is inconsistent.\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
-
-    for (index, record) in active_page_table_records.iter().enumerate() {
-        if record.physical_address() == 0
-            || record.physical_address() % arch::x86_64::BASE_PAGE_SIZE != 0
-            || record.level() == 0
-            || record.level() > page_table_inspector.levels()
-        {
-            arch::x86_64::serial::write_str("[FAIL] Active page-table inventory contains an invalid record.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-        if active_page_table_records[..index]
-            .iter()
-            .any(|previous| previous.physical_address() == record.physical_address())
-        {
-            arch::x86_64::serial::write_str("[FAIL] Active page-table inventory contains a duplicate frame.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    }
-
-    let page_table_ownership = match arch::x86_64::memory_inventory::audit_page_table_frame_ownership(
-        &boot_info,
-        active_page_table_records,
-    ) {
-        Ok(report) => report,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Active page-table memory ownership: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-
-    if let Err(error) = arch::x86_64::memory_inventory::audit_page_table_frame_hhdm(
-        &page_table_inspector,
-        active_page_table_records,
-        hhdm_offset,
-    ) {
-        arch::x86_64::serial::write_str("[FAIL] Active page-table HHDM audit: ");
-        arch::x86_64::serial::write_str(error.as_str());
-        arch::x86_64::serial::write_str("\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
-
-    let direct_map_report = match arch::x86_64::memory_inventory::audit_boot_direct_map(
-        &page_table_inspector,
-        &boot_info,
-        hhdm_offset,
-    ) {
-        Ok(report) => report,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Required HHDM range audit: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
 
     let bootstrap_stack = kernel_image_layout.bootstrap_stack();
     let allocator_object_virtual_start = core::ptr::addr_of!(frame_allocator) as usize as u64;
@@ -2267,9 +2640,6 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::halt_forever();
     }
 
-    let idtr = unsafe { arch::x86_64::activation::read_current_idtr() };
-    let gdtr = unsafe { arch::x86_64::activation::read_current_gdtr() };
-
     if idtr.base() == 0
         || idtr.limit() < 31 * 16
         || gdtr.base() == 0
@@ -3023,7 +3393,7 @@ fn test_bounded_reuse_workspace() -> bool {
     };
     let mut workspace = [0u64; 1];
     let mut allocator = match memory::PhysicalFrameAllocator::new(
-        &source,
+        source,
         frame_size,
         &mut workspace,
     ) {
@@ -3073,6 +3443,309 @@ fn test_bounded_reuse_workspace() -> bool {
     allocator.allocated_frames() == 2
         && allocator.reusable_frames() == 0
         && second_again.start_address() == second_address
+}
+
+/// Synthetic usable RAM for validating reservation-aware allocation.
+struct SyntheticReservationMemoryMap;
+
+impl MemoryRegionSource for SyntheticReservationMemoryMap {
+    fn region_count(&self) -> usize {
+        1
+    }
+
+    fn region_at(&self, index: usize) -> Option<memory::MemoryRegion> {
+        if index != 0 {
+            return None;
+        }
+        Some(memory::MemoryRegion {
+            base: 0x1000,
+            length: 0x9000,
+            kind: memory::MemoryRegionKind::Usable,
+        })
+    }
+}
+
+struct SyntheticBadReservationMemoryMap;
+
+impl MemoryRegionSource for SyntheticBadReservationMemoryMap {
+    fn region_count(&self) -> usize {
+        1
+    }
+
+    fn region_at(&self, index: usize) -> Option<memory::MemoryRegion> {
+        if index != 0 {
+            return None;
+        }
+        Some(memory::MemoryRegion {
+            base: 0x1000,
+            length: 0x1000,
+            kind: memory::MemoryRegionKind::BadMemory,
+        })
+    }
+}
+
+fn test_memory_reservation_contract() -> bool {
+    use memory::{
+        MemoryReservationError, MemoryReservationKind, MemoryReservationOwner,
+        MemoryReservationRegistry, MemoryReservationSlot, ReservationLifetime,
+    };
+
+    let source = SyntheticReservationMemoryMap;
+    let mut slots = [
+        MemoryReservationSlot::EMPTY,
+        MemoryReservationSlot::EMPTY,
+        MemoryReservationSlot::EMPTY,
+        MemoryReservationSlot::EMPTY,
+    ];
+    let mut registry = MemoryReservationRegistry::new(&mut slots);
+
+    // Insert out of address order. The registry must expose a sorted source,
+    // preserve stable IDs, permit same-owner nested claims, and reject
+    // overlapping claims that assert different physical owners.
+    let active_table_id = match registry.reserve(
+        0x7000,
+        0x1000,
+        MemoryReservationKind::ActivePageTable,
+        MemoryReservationOwner::Bootloader,
+        ReservationLifetime::UntilActiveAddressSpaceRetired,
+    ) {
+        Ok(id) => id,
+        Err(_) => return false,
+    };
+    let broad_claim_id = match registry.reserve(
+        0x3000,
+        0x2000,
+        MemoryReservationKind::KernelImage,
+        MemoryReservationOwner::Kernel,
+        ReservationLifetime::Permanent,
+    ) {
+        Ok(id) => id,
+        Err(_) => return false,
+    };
+    let nested_claim_id = match registry.reserve(
+        0x2800,
+        0x1000,
+        MemoryReservationKind::BootInfoSnapshot,
+        MemoryReservationOwner::Kernel,
+        ReservationLifetime::Permanent,
+    ) {
+        Ok(id) => id,
+        Err(_) => return false,
+    };
+
+    if registry.reserve(
+        0x2800,
+        0x1000,
+        MemoryReservationKind::Other,
+        MemoryReservationOwner::Bootloader,
+        ReservationLifetime::ExplicitReleaseOnly,
+    ) != Err(MemoryReservationError::ConflictingOwners)
+    {
+        return false;
+    }
+
+    if registry.len() != 3
+        || registry.get(active_table_id).is_none()
+        || registry.get(broad_claim_id).is_none()
+        || registry.get(nested_claim_id).is_none()
+        || registry.reservation_at(0).map(|record| record.base()) != Some(0x2800)
+        || registry.reservation_at(1).map(|record| record.base()) != Some(0x3000)
+        || registry.reservation_at(2).map(|record| record.base()) != Some(0x7000)
+        || registry.reservation_at(3).is_some()
+        || registry.owner_at_address(0x2fff) != Some(MemoryReservationOwner::Kernel)
+        || registry.owner_at_address(0x7000) != Some(MemoryReservationOwner::Bootloader)
+    {
+        return false;
+    }
+
+    let audit = match arch::x86_64::memory_inventory::audit_reservation_coverage(
+        &source,
+        &registry,
+    ) {
+        Ok(report) => report,
+        Err(_) => return false,
+    };
+    if audit.record_count() != 3
+        || audit.kernel_owned_records() != 2
+        || audit.bootloader_owned_records() != 1
+        || audit.recorded_bytes() != 0x4000
+    {
+        return false;
+    }
+
+    let frame_size = match memory::FrameSize::new(0x1000) {
+        Ok(size) => size,
+        Err(_) => return false,
+    };
+
+    // Byte-disjoint claims by different owners may still share one allocation
+    // frame. The PMM must reject that ambiguous ownership at its frame size.
+    let mut frame_owner_slots = [
+        MemoryReservationSlot::EMPTY,
+        MemoryReservationSlot::EMPTY,
+    ];
+    let mut frame_owner_registry = MemoryReservationRegistry::new(&mut frame_owner_slots);
+    if frame_owner_registry
+        .reserve(
+            0x2000,
+            0x800,
+            MemoryReservationKind::Other,
+            MemoryReservationOwner::Kernel,
+            ReservationLifetime::Permanent,
+        )
+        .is_err()
+        || frame_owner_registry
+            .reserve(
+                0x2800,
+                0x800,
+                MemoryReservationKind::Other,
+                MemoryReservationOwner::Bootloader,
+                ReservationLifetime::ExplicitReleaseOnly,
+            )
+            .is_err()
+    {
+        return false;
+    }
+    let mut frame_owner_workspace = [0u64; 1];
+    if memory::PhysicalFrameAllocator::new_with_reservations(
+        SyntheticReservationMemoryMap,
+        frame_size,
+        &mut frame_owner_workspace,
+        &frame_owner_registry,
+    )
+    .err()
+        != Some(memory::FrameAllocatorError::InvalidReservationSource)
+    {
+        return false;
+    }
+
+    let mut free_storage = [0u64; 5];
+    let mut allocator = match memory::PhysicalFrameAllocator::new_with_reservations(
+        source,
+        frame_size,
+        &mut free_storage,
+        &registry,
+    ) {
+        Ok(allocator) => allocator,
+        Err(_) => return false,
+    };
+
+    // 9 usable frames minus the union of reservations (three frames in the
+    // overlapping range and one active page-table frame) leaves five.
+    if allocator.total_frames() != 5 || allocator.reserved_frames() != 4
+        || allocator.reservation_count() != 3
+    {
+        return false;
+    }
+
+    let expected = [0x1000, 0x5000, 0x6000, 0x8000, 0x9000];
+    let mut frames: [Option<memory::PhysicalFrame<'_>>; 5] =
+        [None, None, None, None, None];
+    for index in 0..expected.len() {
+        let frame = match allocator.allocate_frame() {
+            Ok(Some(frame)) => frame,
+            _ => return false,
+        };
+        if frame.start_address() != expected[index] {
+            return false;
+        }
+        let frame_end = frame.start_address() + frame_size.bytes();
+        for reservation_index in 0..registry.reservation_count() {
+            let reservation = match registry.reservation_at(reservation_index) {
+                Some(record) => record,
+                None => return false,
+            };
+            let reservation_end = match reservation.end_exclusive() {
+                Some(end) => end,
+                None => return false,
+            };
+            if reservation.base() < frame_end && frame.start_address() < reservation_end {
+                return false;
+            }
+        }
+        frames[index] = Some(frame);
+    }
+    if !matches!(allocator.allocate_frame(), Ok(None)) {
+        return false;
+    }
+
+    let first = match frames[0].take() {
+        Some(frame) => frame,
+        None => return false,
+    };
+    if allocator.free_frame(first).is_err() {
+        return false;
+    }
+    let reused = match allocator.allocate_frame() {
+        Ok(Some(frame)) => frame,
+        _ => return false,
+    };
+    if reused.start_address() != expected[0] {
+        return false;
+    }
+
+    // A bounded registry fails closed on invalid ranges and capacity limits.
+    let mut tiny_slots = [MemoryReservationSlot::EMPTY];
+    let mut tiny_registry = MemoryReservationRegistry::new(&mut tiny_slots);
+    if tiny_registry
+        .reserve(
+            0x1000,
+            0x1000,
+            MemoryReservationKind::Other,
+            MemoryReservationOwner::Unknown,
+            ReservationLifetime::ExplicitReleaseOnly,
+        )
+        .is_err()
+    {
+        return false;
+    }
+    let bad_memory_source = SyntheticBadReservationMemoryMap;
+    if arch::x86_64::memory_inventory::audit_reservation_coverage(
+        &bad_memory_source,
+        &tiny_registry,
+    )
+    .err()
+        != Some(arch::x86_64::memory_inventory::MemoryInventoryError::ReservationInBadMemory)
+    {
+        return false;
+    }
+    if tiny_registry
+            .reserve(
+                0x3000,
+                0x1000,
+                MemoryReservationKind::Other,
+                MemoryReservationOwner::Unknown,
+                ReservationLifetime::ExplicitReleaseOnly,
+            )
+            .err()
+            != Some(MemoryReservationError::CapacityFull)
+        || tiny_registry
+            .reserve(
+                u64::MAX - 0x7ff,
+                0x1000,
+                MemoryReservationKind::Other,
+                MemoryReservationOwner::Unknown,
+                ReservationLifetime::ExplicitReleaseOnly,
+            )
+            .err()
+            != Some(MemoryReservationError::AddressOverflow)
+        || tiny_registry
+            .reserve(
+                0x5000,
+                0,
+                MemoryReservationKind::Other,
+                MemoryReservationOwner::Unknown,
+                ReservationLifetime::ExplicitReleaseOnly,
+            )
+            .err()
+            != Some(MemoryReservationError::EmptyRange)
+    {
+        return false;
+    }
+
+    allocator.allocated_frames() == 5
+        && allocator.issued_frames() == 5
+        && allocator.reusable_frames() == 0
 }
 
 /// Print normalized memory-region data without coupling the memory core to

@@ -1,100 +1,70 @@
-# ZyrOS 0.0.8 — Portable virtual-memory contracts
+# ZyrOS 0.0.28 — Physical memory ownership and reservations
 
 ## Base revision
 
 Prepared against the uploaded repository snapshot at commit:
 
-`6649e7cbb06e53ea59f2bfd914c8dd8fb4aa4865`
+`e30a4565c7f77dcf1385397b391a466f14b2fce4`
 
 ## Scope
 
-This milestone adds platform-neutral descriptions and validation for one-page
-virtual-to-physical mappings. It does not create page tables, install mappings,
-or dereference physical memory.
+This development candidate adds a platform-neutral physical-memory reservation
+registry and makes physical frame allocation reservation-aware. It records the
+kernel image, bootstrap stack, boot snapshot storage, active page-table frames,
+current IDT/GDT descriptor-table pages, and allocator reuse metadata before the
+PMM is initialized.
 
-The generic memory module now provides:
-
-- `VirtualAddress` and `PhysicalAddress` value types;
-- `PageSize`, independent from the physical allocator's `FrameSize`;
-- logical read/write/execute permissions;
-- a validated one-page `PageMapping` descriptor;
-- metadata-only virtual-to-physical offset translation.
-
-Validation covers power-of-two page sizes, address alignment, address-range
-overflow, empty permissions, and writable-plus-executable mappings.
-
-The QEMU smoke test checks both 4 KiB and 64 KiB mapping descriptions and
-negative cases. The same check runs in normal and controlled-INT3 boots.
+Reservations carry stable IDs, physical byte ranges, owner, purpose, and
+descriptive lifetime metadata. Nested sub-object claims are permitted only
+when they have the same owner. Byte-overlapping claims from different owners
+are rejected by the registry; the PMM also rejects different-owner claims that
+share an allocation frame after rounding. The allocator excludes their union
+and rounds partial-page claims outward to complete frames.
+The boot snapshot is moved into the PMM so it cannot be used to initialize a
+second independent allocator.
 
 ## Important boundaries
 
-- No page table is created or modified.
-- No physical address is dereferenced by the new module.
-- A mapping descriptor does not own its physical backing memory.
-- The architecture backend must validate canonicality, hardware address width,
-  supported page sizes, and hardware-specific permission/cache attributes.
-- No speculative page-table backend trait is added yet. It will be designed
-  alongside the first concrete backend in a later milestone.
+- Reservation lifetime metadata is descriptive only; no release API exists.
+- Bootloader-reclaimable memory remains unavailable to the allocator.
+- Active page tables are not modified.
+- CR3 is not written and TLBs are not invalidated.
+- No detached address space is activated.
 
-## Preserve existing local changes
+## Apply and verify
 
-The uploaded repository already contained local changes to these four scripts:
-
-- `scripts/build.sh`
-- `scripts/fetch-limine.sh`
-- `scripts/make-iso.sh`
-- `scripts/run-qemu.sh`
-
-They are intentionally excluded from this patch. Do not reset or overwrite them.
-
-## Apply in GitHub Codespaces
-
-Extract this ZIP in the repository root:
-
-```bash
-unzip -o ZyrOS-v0.0.8-portable-virtual-memory.zip -d .
-```
-
-Review the intended changes:
+The patch applies to the base revision above. From the repository root:
 
 ```bash
 git status --short
-git diff --check -- Cargo.toml README.md docs/ARCHITECTURE.md docs/ROADMAP.md \
-  .github/workflows/ci.yml src/main.rs src/memory/mod.rs \
-  scripts/test-qemu.sh
+git apply ZyrOS-0.0.28.patch
+git diff --check
 ```
 
-Stage only the files in this milestone:
+Review the full diff before committing. Then run:
 
 ```bash
-git add Cargo.toml README.md docs/ARCHITECTURE.md docs/ROADMAP.md \
-  .github/workflows/ci.yml src/main.rs src/memory/mod.rs \
-  src/memory/virtual_memory.rs scripts/test-qemu.sh
-
-git diff --cached --check
-git diff --cached --stat
+bash -n scripts/build.sh scripts/make-iso.sh scripts/test-qemu.sh
+bash scripts/build.sh
+bash scripts/make-iso.sh
+bash scripts/test-qemu.sh
 ```
 
-If the staged diff is correct:
+The CI workflow also builds the controlled-exception kernel and runs its QEMU
+test. The 0.0.28 roadmap gate must remain unchecked until the exact pushed
+commit passes every required CI step.
 
-```bash
-git commit -m "Define portable virtual-memory mapping contracts"
-git push origin main
+## Suggested commit message
+
+```text
+Define physical memory ownership and reservations
 ```
-
-## Acceptance criteria
-
-GitHub Actions must pass:
-
-- normal kernel build and ISO creation;
-- existing physical-frame and HHDM checks;
-- portable virtual-memory contract validation;
-- controlled INT3 exception test;
-- upload of the `zyros-0.0.8-iso` artifact.
 
 ## Verification status
 
-The patch was reviewed for source consistency, the QEMU shell script passed
-`bash -n`, and the changed tracked files passed `git diff --check`.
-This environment does not have `rustc`, `cargo`, or QEMU installed. Therefore
-Rust compilation and guest execution must be confirmed by GitHub Actions.
+The source package was reviewed and statically checked in the current
+container: Git diff whitespace checks, shell syntax checks, workflow YAML
+parsing, version consistency, reservation-union arithmetic, and Rust delimiter
+balance passed. Rust compilation and QEMU execution could not be run here because
+`rustc`, `cargo`, and `qemu-system-x86_64` are not installed. GitHub Actions is
+the required acceptance gate.

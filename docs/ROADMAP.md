@@ -370,20 +370,51 @@ operation is introduced.
       span (4 KiB, 2 MiB, or 1 GiB).
 - [x] Verify the allocator object and free-frame metadata workspace are inside
       the owned bootstrap stack with supervisor RW/NX mappings.
-- [ ] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-
-      exception QEMU tests on the pushed commit.
+- [x] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-
+      exception QEMU tests on the pushed commit (`e30a456`, GitHub Actions #36).
 
 This is a read-only inventory. It does not reclaim bootloader memory or modify
 active paging state. The old CR3 remains active.
 
+## 0.0.28 — Define physical memory ownership and reservations
+
+- [x] Add platform-neutral reservation records with stable identifiers,
+      physical ranges, owner, purpose, and descriptive lifetime metadata.
+- [x] Add a fixed-capacity, ordered reservation registry with caller-owned
+      storage and explicit capacity/overflow failures.
+- [x] Permit nested claims by the same owner; reject byte-overlapping claims
+      from different owners and cross-owner claims sharing an allocation frame.
+      Keep allocator exclusion based on the union of accepted ranges.
+- [x] Make the physical frame allocator exclude every frame touched by a
+      reservation, including partial-page overlaps.
+- [x] Record physical pages for the linker-defined kernel image and bootstrap
+      stack before enabling the allocator.
+- [x] Record the full kernel-owned boot snapshot backing store.
+- [x] Record all active page-table frames using ownership inferred from the
+      normalized boot map until the old address space is retired.
+- [x] Record the current IDT and GDT descriptor-table pages with their existing
+      owner and appropriate lifetime metadata.
+- [x] Record the allocator reuse-metadata workspace.
+- [x] Audit every reservation against the normalized boot memory map and
+      reject missing or bad-memory coverage.
+- [x] Add synthetic tests for ordering, stable IDs, same-owner nested claims,
+      byte-overlap and allocation-frame owner rejection, overlap-union accounting,
+      partial-page rounding,
+      allocator exclusion, reuse, capacity, and overflow.
+- [ ] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-
+      exception QEMU tests on the exact pushed commit.
+
+This milestone records ownership only. It does not release reservations or
+reclaim bootloader memory. The old CR3 remains active and no TLB operation is
+introduced.
+
 ## Next evaluation items
 
-- Define explicit reservation records for the kernel image, bootstrap stack,
-  boot snapshot storage, and active page-table frames.
-- Decide when bootloader-reclaimable memory may become eligible for reuse, and
-  only after the old page tables and all bootloader response dependencies are
-  no longer referenced.
-- Inventory the precise HHDM ranges required by the transition path and future
-  allocator metadata backing before considering a replacement root.
-- Keep CR3 activation disabled until the complete transition dependency graph
-  is represented and tested.
+- Define explicit state transitions for bootloader-reclaimable memory without
+  releasing any frame still referenced by the active page tables or boot path.
+- Prove which bootloader-owned ranges remain referenced after the owned boot
+  snapshot is captured, and which can be released independently.
+- Keep active page-table frames reserved until a replacement address space has
+  passed the complete dependency audit and the old root is no longer active.
+- Keep CR3 activation disabled until the full transition dependency graph is
+  represented and independently tested.

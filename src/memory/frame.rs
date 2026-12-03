@@ -1,11 +1,13 @@
 //! Platform-neutral physical-frame ownership and reuse.
 //!
-//! The allocator works with ZyrOS memory-region descriptions and a caller-
-//! supplied metadata workspace. It does not map, clear, or dereference frames.
+//! The allocator works with ZyrOS memory-region descriptions, an optional
+//! ordered reservation source, and a caller-supplied metadata workspace. It
+//! does not map, clear, or dereference physical frames.
 
 use core::marker::PhantomData;
 
 use super::map::MemoryRegionSource;
+use super::reservation::MemoryReservationSource;
 
 /// Size of one physical allocation unit, expressed in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,11 +52,13 @@ impl<'a> PhysicalFrame<'a> {
 pub enum FrameAllocatorError {
     InvalidFrameSize,
     InvalidMemoryRegion,
+    InvalidReservationSource,
     AddressOverflow,
     FrameCountOverflow,
     NoUsableFrames,
     InvalidFrameAddress,
     FrameNotAllocatable,
+    FrameReserved,
     FrameNotIssued,
     FrameNotAllocated,
     FrameAlreadyFree,
@@ -67,11 +71,13 @@ impl FrameAllocatorError {
         match self {
             Self::InvalidFrameSize => "frame size must be a non-zero power of two",
             Self::InvalidMemoryRegion => "memory-region source returned an invalid entry",
+            Self::InvalidReservationSource => "memory-reservation source is invalid, unordered, or has frame-level owner conflicts",
             Self::AddressOverflow => "physical memory range overflows the address space",
             Self::FrameCountOverflow => "physical frame count overflows",
-            Self::NoUsableFrames => "memory map contains no allocatable usable frames",
+            Self::NoUsableFrames => "memory map contains no unreserved allocatable usable frames",
             Self::InvalidFrameAddress => "physical frame address is zero or misaligned",
             Self::FrameNotAllocatable => "physical frame is outside usable memory",
+            Self::FrameReserved => "physical frame overlaps an active memory reservation",
             Self::FrameNotIssued => "physical frame was not issued by this allocator",
             Self::FrameNotAllocated => "physical frame is not currently allocated",
             Self::FrameAlreadyFree => "physical frame is already in the reuse workspace",
@@ -105,14 +111,22 @@ impl<'a> FrameFreeError<'a> {
 /// many released frames can be held for reuse. If it is full, `free_frame`
 /// returns the still-owned frame token alongside `FreeStorageFull`.
 ///
+/// When supplied, `reservations` is an immutable, base-address-ordered list of
+/// physical byte ranges. The allocator excludes the union of those ranges,
+/// rounding every overlap outward to the allocator's frame size. Nested claims
+/// by the same owner do not double-subtract capacity; conflicting-owner claims
+/// are rejected during validation.
+///
 /// The allocator returns physical addresses only. It does not map, clear,
 /// dereference, or reclaim the memory it manages.
-pub struct PhysicalFrameAllocator<'a, S: MemoryRegionSource + ?Sized> {
-    memory_map: &'a S,
+pub struct PhysicalFrameAllocator<'a, S: MemoryRegionSource> {
+    memory_map: S,
+    reservations: Option<&'a dyn MemoryReservationSource>,
     frame_size: FrameSize,
     region_index: usize,
     next_address: u64,
     total_frames: u64,
+    reserved_frames: u64,
     issued_frames: u64,
     allocated_frames: u64,
     free_storage: &'a mut [u64],
@@ -120,20 +134,43 @@ pub struct PhysicalFrameAllocator<'a, S: MemoryRegionSource + ?Sized> {
     allocator_id: usize,
 }
 
-impl<'a, S: MemoryRegionSource + ?Sized> PhysicalFrameAllocator<'a, S> {
-    /// Prepare the allocator without allocating or modifying physical memory.
+impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
+    /// Prepare the allocator using only memory-map `Usable` regions.
     ///
-    /// The memory-map source is borrowed immutably because allocation only
-    /// reads its validated region descriptions. The caller supplies a mutable
-    /// reusable-frame metadata workspace. An empty workspace is valid but
-    /// disables frame release/reuse.
+    /// This compatibility constructor is useful for isolated allocator tests
+    /// and callers that have no explicit reservations. Kernel initialization
+    /// should prefer `new_with_reservations`.
     pub fn new(
-        memory_map: &'a S,
+        memory_map: S,
         frame_size: FrameSize,
         free_storage: &'a mut [u64],
     ) -> Result<Self, FrameAllocatorError> {
+        Self::new_inner(memory_map, frame_size, free_storage, None)
+    }
+
+    /// Prepare the allocator while excluding all active reservation ranges.
+    /// The normalized memory-map source is moved into the allocator so a
+    /// non-Copy boot snapshot cannot back multiple independent PMMs.
+    pub fn new_with_reservations(
+        memory_map: S,
+        frame_size: FrameSize,
+        free_storage: &'a mut [u64],
+        reservations: &'a dyn MemoryReservationSource,
+    ) -> Result<Self, FrameAllocatorError> {
+        Self::new_inner(memory_map, frame_size, free_storage, Some(reservations))
+    }
+
+    fn new_inner(
+        memory_map: S,
+        frame_size: FrameSize,
+        free_storage: &'a mut [u64],
+        reservations: Option<&'a dyn MemoryReservationSource>,
+    ) -> Result<Self, FrameAllocatorError> {
         let size = frame_size.bytes();
+        validate_reservations(reservations, size)?;
+
         let mut total_frames = 0u64;
+        let mut total_reserved_frames = 0u64;
         let mut previous_end = 0u64;
 
         for index in 0..memory_map.region_count() {
@@ -162,14 +199,25 @@ impl<'a, S: MemoryRegionSource + ?Sized> PhysicalFrameAllocator<'a, S> {
             let start = align_up(region.base.max(size), size)
                 .ok_or(FrameAllocatorError::AddressOverflow)?;
             let end = align_down(region_end, size);
-
             if start >= end {
                 continue;
             }
 
-            let frames_in_region = (end - start) / size;
+            let region_frames = (end - start) / size;
+            let reserved_in_region = count_reserved_frames(
+                start,
+                end,
+                size,
+                reservations,
+            )?;
+            let allocatable_frames = region_frames
+                .checked_sub(reserved_in_region)
+                .ok_or(FrameAllocatorError::InvalidReservationSource)?;
+            total_reserved_frames = total_reserved_frames
+                .checked_add(reserved_in_region)
+                .ok_or(FrameAllocatorError::FrameCountOverflow)?;
             total_frames = total_frames
-                .checked_add(frames_in_region)
+                .checked_add(allocatable_frames)
                 .ok_or(FrameAllocatorError::FrameCountOverflow)?;
         }
 
@@ -181,10 +229,12 @@ impl<'a, S: MemoryRegionSource + ?Sized> PhysicalFrameAllocator<'a, S> {
 
         Ok(Self {
             memory_map,
+            reservations,
             frame_size,
             region_index: 0,
             next_address: 0,
             total_frames,
+            reserved_frames: total_reserved_frames,
             issued_frames: 0,
             allocated_frames: 0,
             free_storage,
@@ -243,13 +293,23 @@ impl<'a, S: MemoryRegionSource + ?Sized> PhysicalFrameAllocator<'a, S> {
             let start = align_up(region.base.max(size), size)
                 .ok_or(FrameAllocatorError::AddressOverflow)?;
             let end = align_down(region_end, size);
-            let candidate = if self.next_address == 0 {
+            let mut candidate = if self.next_address == 0 {
                 start
             } else {
                 self.next_address.max(start)
             };
 
-            if candidate < end {
+            while candidate < end {
+                candidate = skip_reserved_candidate(
+                    candidate,
+                    end,
+                    size,
+                    self.reservations,
+                )?;
+                if candidate >= end {
+                    break;
+                }
+
                 let next_address = candidate
                     .checked_add(size)
                     .ok_or(FrameAllocatorError::AddressOverflow)?;
@@ -342,6 +402,13 @@ impl<'a, S: MemoryRegionSource + ?Sized> PhysicalFrameAllocator<'a, S> {
 
     fn validate_issued_frame(&self, address: u64) -> Result<(), FrameAllocatorError> {
         let size = self.frame_size.bytes();
+        let frame_end = address
+            .checked_add(size)
+            .ok_or(FrameAllocatorError::InvalidFrameAddress)?;
+
+        if range_is_reserved(address, frame_end, self.reservations)? {
+            return Err(FrameAllocatorError::FrameReserved);
+        }
 
         for index in 0..self.memory_map.region_count() {
             let region = self
@@ -360,9 +427,6 @@ impl<'a, S: MemoryRegionSource + ?Sized> PhysicalFrameAllocator<'a, S> {
             let start = align_up(region.base.max(size), size)
                 .ok_or(FrameAllocatorError::AddressOverflow)?;
             let end = align_down(region_end, size);
-            let frame_end = address
-                .checked_add(size)
-                .ok_or(FrameAllocatorError::InvalidFrameAddress)?;
 
             if address < start || frame_end > end {
                 continue;
@@ -391,6 +455,23 @@ impl<'a, S: MemoryRegionSource + ?Sized> PhysicalFrameAllocator<'a, S> {
         self.total_frames
     }
 
+    /// Number of usable-map frames excluded by the reservation union.
+    pub const fn reserved_frames(&self) -> u64 {
+        self.reserved_frames
+    }
+
+    /// Number of reservation records consulted by this allocator.
+    pub fn reservation_count(&self) -> usize {
+        self.reservations
+            .map(|source| source.reservation_count())
+            .unwrap_or(0)
+    }
+
+    /// Read-only access to the uniquely owned normalized memory-map source.
+    pub const fn memory_map(&self) -> &S {
+        &self.memory_map
+    }
+
     /// Number of frames currently held by callers.
     pub const fn allocated_frames(&self) -> u64 {
         self.allocated_frames
@@ -410,6 +491,194 @@ impl<'a, S: MemoryRegionSource + ?Sized> PhysicalFrameAllocator<'a, S> {
     pub const fn issued_frames(&self) -> u64 {
         self.issued_frames
     }
+}
+
+fn validate_reservations(
+    reservations: Option<&dyn MemoryReservationSource>,
+    frame_size: u64,
+) -> Result<(), FrameAllocatorError> {
+    let Some(reservations) = reservations else {
+        return Ok(());
+    };
+
+    let mut previous_base = 0u64;
+    for index in 0..reservations.reservation_count() {
+        let reservation = reservations
+            .reservation_at(index)
+            .ok_or(FrameAllocatorError::InvalidReservationSource)?;
+        if reservation.length() == 0
+            || reservation.base().checked_add(reservation.length()).is_none()
+            || (index > 0 && reservation.base() < previous_base)
+        {
+            return Err(FrameAllocatorError::InvalidReservationSource);
+        }
+        previous_base = reservation.base();
+        let reservation_frame_start = align_down(reservation.base(), frame_size);
+        let reservation_frame_end = align_up(
+            reservation
+                .base()
+                .checked_add(reservation.length())
+                .ok_or(FrameAllocatorError::InvalidReservationSource)?,
+            frame_size,
+        )
+        .ok_or(FrameAllocatorError::AddressOverflow)?;
+
+        for previous_index in 0..index {
+            let previous = reservations
+                .reservation_at(previous_index)
+                .ok_or(FrameAllocatorError::InvalidReservationSource)?;
+            let previous_frame_start = align_down(previous.base(), frame_size);
+            let previous_frame_end = align_up(
+                previous
+                    .base()
+                    .checked_add(previous.length())
+                    .ok_or(FrameAllocatorError::InvalidReservationSource)?,
+                frame_size,
+            )
+            .ok_or(FrameAllocatorError::AddressOverflow)?;
+            let share_allocation_frame = previous_frame_start < reservation_frame_end
+                && reservation_frame_start < previous_frame_end;
+            if share_allocation_frame && previous.owner() != reservation.owner() {
+                return Err(FrameAllocatorError::InvalidReservationSource);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Count the union of reserved frame slots intersecting one aligned usable
+/// region. Partial-page reservations exclude the complete touched frame.
+fn count_reserved_frames(
+    region_start: u64,
+    region_end: u64,
+    frame_size: u64,
+    reservations: Option<&dyn MemoryReservationSource>,
+) -> Result<u64, FrameAllocatorError> {
+    let Some(reservations) = reservations else {
+        return Ok(0);
+    };
+
+    let mut covered_until = region_start;
+    let mut reserved_frames = 0u64;
+
+    for index in 0..reservations.reservation_count() {
+        let reservation = reservations
+            .reservation_at(index)
+            .ok_or(FrameAllocatorError::InvalidReservationSource)?;
+        let reservation_end = reservation
+            .base()
+            .checked_add(reservation.length())
+            .ok_or(FrameAllocatorError::InvalidReservationSource)?;
+
+        if reservation_end <= region_start {
+            continue;
+        }
+        if reservation.base() >= region_end {
+            break;
+        }
+
+        let rounded_start = align_down(reservation.base(), frame_size).max(region_start);
+        let clipped_end = reservation_end.min(region_end);
+        let rounded_end = align_up(clipped_end, frame_size)
+            .ok_or(FrameAllocatorError::AddressOverflow)?
+            .min(region_end);
+
+        if rounded_end <= covered_until {
+            continue;
+        }
+        let union_start = rounded_start.max(covered_until);
+        if union_start < rounded_end {
+            let bytes = rounded_end - union_start;
+            if bytes % frame_size != 0 {
+                return Err(FrameAllocatorError::InvalidReservationSource);
+            }
+            reserved_frames = reserved_frames
+                .checked_add(bytes / frame_size)
+                .ok_or(FrameAllocatorError::FrameCountOverflow)?;
+            covered_until = rounded_end;
+        }
+    }
+
+    Ok(reserved_frames)
+}
+
+/// Advance a candidate to the first frame that does not overlap a reservation.
+fn skip_reserved_candidate(
+    mut candidate: u64,
+    region_end: u64,
+    frame_size: u64,
+    reservations: Option<&dyn MemoryReservationSource>,
+) -> Result<u64, FrameAllocatorError> {
+    let Some(reservations) = reservations else {
+        return Ok(candidate);
+    };
+
+    loop {
+        if candidate >= region_end {
+            return Ok(region_end);
+        }
+        let candidate_end = candidate
+            .checked_add(frame_size)
+            .ok_or(FrameAllocatorError::AddressOverflow)?;
+        let mut next_candidate = None;
+
+        for index in 0..reservations.reservation_count() {
+            let reservation = reservations
+                .reservation_at(index)
+                .ok_or(FrameAllocatorError::InvalidReservationSource)?;
+            let reservation_end = reservation
+                .base()
+                .checked_add(reservation.length())
+                .ok_or(FrameAllocatorError::InvalidReservationSource)?;
+
+            if reservation_end <= candidate {
+                continue;
+            }
+            if reservation.base() >= candidate_end {
+                break;
+            }
+
+            let clipped_end = reservation_end.min(region_end);
+            next_candidate = Some(
+                align_up(clipped_end, frame_size)
+                    .ok_or(FrameAllocatorError::AddressOverflow)?,
+            );
+            break;
+        }
+
+        match next_candidate {
+            Some(next) if next > candidate => candidate = next,
+            Some(_) => return Err(FrameAllocatorError::InvalidReservationSource),
+            None => return Ok(candidate),
+        }
+    }
+}
+
+fn range_is_reserved(
+    range_start: u64,
+    range_end: u64,
+    reservations: Option<&dyn MemoryReservationSource>,
+) -> Result<bool, FrameAllocatorError> {
+    let Some(reservations) = reservations else {
+        return Ok(false);
+    };
+
+    for index in 0..reservations.reservation_count() {
+        let reservation = reservations
+            .reservation_at(index)
+            .ok_or(FrameAllocatorError::InvalidReservationSource)?;
+        let reservation_end = reservation
+            .base()
+            .checked_add(reservation.length())
+            .ok_or(FrameAllocatorError::InvalidReservationSource)?;
+        if reservation.base() >= range_end {
+            break;
+        }
+        if reservation_end > range_start {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn align_up(value: u64, alignment: u64) -> Option<u64> {
