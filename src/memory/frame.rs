@@ -108,7 +108,7 @@ impl<'a> FrameFreeError<'a> {
 /// The allocator returns physical addresses only. It does not map, clear,
 /// dereference, or reclaim the memory it manages.
 pub struct PhysicalFrameAllocator<'a, S: MemoryRegionSource + ?Sized> {
-    memory_map: &'a mut S,
+    memory_map: &'a S,
     frame_size: FrameSize,
     region_index: usize,
     next_address: u64,
@@ -123,10 +123,12 @@ pub struct PhysicalFrameAllocator<'a, S: MemoryRegionSource + ?Sized> {
 impl<'a, S: MemoryRegionSource + ?Sized> PhysicalFrameAllocator<'a, S> {
     /// Prepare the allocator without allocating or modifying physical memory.
     ///
-    /// The caller supplies a reusable-frame metadata workspace. An empty
-    /// workspace is valid but disables frame release/reuse.
+    /// The memory-map source is borrowed immutably because allocation only
+    /// reads its validated region descriptions. The caller supplies a mutable
+    /// reusable-frame metadata workspace. An empty workspace is valid but
+    /// disables frame release/reuse.
     pub fn new(
-        memory_map: &'a mut S,
+        memory_map: &'a S,
         frame_size: FrameSize,
         free_storage: &'a mut [u64],
     ) -> Result<Self, FrameAllocatorError> {

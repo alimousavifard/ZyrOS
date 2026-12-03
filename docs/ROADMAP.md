@@ -338,7 +338,7 @@ The detached candidate remains inactive; do not write CR3.
 - [x] Keep Limine ABI types private to the boot module.
 - [x] Make the physical frame allocator consume `BootInfoSnapshot`.
 - [x] Add synthetic copy-contract tests and mandatory QEMU markers.
-- [ ] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-
+- [x] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-
       exception QEMU tests on the pushed commit.
 
 The snapshot does not reclaim or overwrite Limine response memory. The HHDM
@@ -353,3 +353,37 @@ operation is introduced.
   memory before considering any reclamation.
 - Keep address-space activation disabled until the full transition dependency
   inventory is complete and independently tested.
+
+
+## 0.0.27 — Inventory active paging and runtime memory dependencies
+
+- [x] Add a bounded, allocation-free traversal of every distinct active
+      x86-64 page-table frame reachable from CR3.
+- [x] Record each table frame's physical address and paging level.
+- [x] Handle four- and five-level paging and skip large-page leaves.
+- [x] Deduplicate same-level references and reject cross-level aliases.
+- [x] Reject insufficient inventory storage and malformed child-table frames.
+- [x] Classify active page-table frames against the normalized boot memory map.
+- [x] Reject active page-table frames classified as Usable/allocatable.
+- [x] Verify exact supervisor HHDM translations for all active table frames.
+- [x] Audit every Usable and BootloaderReclaimable HHDM range by actual mapping
+      span (4 KiB, 2 MiB, or 1 GiB).
+- [x] Verify the allocator object and free-frame metadata workspace are inside
+      the owned bootstrap stack with supervisor RW/NX mappings.
+- [ ] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-
+      exception QEMU tests on the pushed commit.
+
+This is a read-only inventory. It does not reclaim bootloader memory or modify
+active paging state. The old CR3 remains active.
+
+## Next evaluation items
+
+- Define explicit reservation records for the kernel image, bootstrap stack,
+  boot snapshot storage, and active page-table frames.
+- Decide when bootloader-reclaimable memory may become eligible for reuse, and
+  only after the old page tables and all bootloader response dependencies are
+  no longer referenced.
+- Inventory the precise HHDM ranges required by the transition path and future
+  allocator metadata backing before considering a replacement root.
+- Keep CR3 activation disabled until the complete transition dependency graph
+  is represented and tested.

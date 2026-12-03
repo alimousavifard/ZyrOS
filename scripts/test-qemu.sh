@@ -192,6 +192,16 @@ if ! grep -Fq '[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_PASSED' "$DEBUGCON_LOG" 2>/de
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Active page-table frames, allocator metadata, and required HHDM ranges inventoried' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: runtime memory dependency inventory did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: runtime memory inventory debug marker was not found." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[ OK ] Kernel ELF image layout and active mappings audited' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: complete linker-defined kernel image mapping audit did not pass." >&2
   exit 1

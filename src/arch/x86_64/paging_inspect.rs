@@ -27,6 +27,9 @@ pub enum PageTableInspectError {
     NonCanonicalVirtualAddress,
     InvalidLargePageEntry,
     PhysicalAddressOverflow,
+    TableInventoryStorageFull,
+    InvalidTableFrameAddress,
+    ConflictingTableLevel,
     DirectMap(DirectMapError),
 }
 
@@ -43,6 +46,12 @@ impl PageTableInspectError {
                 "a large-page bit appeared at an unsupported page-table level",
             Self::PhysicalAddressOverflow =>
                 "translated physical address overflowed",
+            Self::TableInventoryStorageFull =>
+                "caller-provided page-table inventory storage is too small",
+            Self::InvalidTableFrameAddress =>
+                "page-table entry contains an invalid child-table frame address",
+            Self::ConflictingTableLevel =>
+                "one physical page is referenced as page tables at different levels",
             Self::DirectMap(error) => error.as_str(),
         }
     }
@@ -93,6 +102,33 @@ impl PageTranslation {
 
     pub const fn permissions(self) -> HardwarePagePermissions {
         self.permissions
+    }
+}
+
+
+/// One physical page used as a table in the currently active paging hierarchy.
+///
+/// `level` is the architectural level of the table page: four for a PML4 root
+/// in four-level paging, five for a PML5 root in five-level paging, and one
+/// for a final-level page table. Large-page leaves are not table pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageTableFrameRecord {
+    physical_address: u64,
+    level: u8,
+}
+
+impl PageTableFrameRecord {
+    pub const EMPTY: Self = Self {
+        physical_address: 0,
+        level: 0,
+    };
+
+    pub const fn physical_address(self) -> u64 {
+        self.physical_address
+    }
+
+    pub const fn level(self) -> u8 {
+        self.level
     }
 }
 
@@ -273,6 +309,88 @@ impl<'a> PageTableInspector<'a> {
             self.direct_map.mapped_page_entries(physical_address)
         }
         .map_err(PageTableInspectError::DirectMap)
+    }
+
+
+    /// Inventory every distinct table page reachable from the active CR3 root.
+    ///
+    /// The caller supplies all record storage. The first record is always the
+    /// root table; subsequent records are discovered breadth-first. Large-page
+    /// leaves are recorded as mappings, not as child table pages. Duplicate
+    /// references to the same table at the same level are deduplicated. A page
+    /// referenced at two different levels is rejected as a malformed hierarchy.
+    ///
+    /// This is a read-only walk: it does not modify CR3, page-table entries, or
+    /// TLB state. If the workspace is too small, the returned error is explicit
+    /// and the prefix already written to `storage` must not be treated as complete.
+    pub fn inventory_table_frames(
+        &self,
+        storage: &mut [PageTableFrameRecord],
+    ) -> Result<usize, PageTableInspectError> {
+        if storage.is_empty() {
+            return Err(PageTableInspectError::TableInventoryStorageFull);
+        }
+
+        storage[0] = PageTableFrameRecord {
+            physical_address: self.root_physical_address,
+            level: self.levels,
+        };
+        let mut count = 1usize;
+        let mut cursor = 0usize;
+
+        while cursor < count {
+            let current = storage[cursor];
+            let entries = self.table_entries(current.physical_address)?;
+
+            for entry_index in 0..512usize {
+                let entry = unsafe { entries.as_ptr().add(entry_index).read_volatile() };
+                if entry & PRESENT == 0 || current.level == 1 {
+                    continue;
+                }
+
+                if entry & HUGE_PAGE != 0 {
+                    if current.level == 2 || current.level == 3 {
+                        // A 2 MiB or 1 GiB leaf terminates this branch.
+                        continue;
+                    }
+                    return Err(PageTableInspectError::InvalidLargePageEntry);
+                }
+
+                let child_address = entry & self.physical_address_mask;
+                if child_address == 0 || child_address & ((1u64 << PAGE_SHIFT) - 1) != 0 {
+                    return Err(PageTableInspectError::InvalidTableFrameAddress);
+                }
+                let child_level = current.level - 1;
+
+                let mut already_recorded = false;
+                for existing in storage[..count].iter() {
+                    if existing.physical_address == child_address {
+                        if existing.level != child_level {
+                            return Err(PageTableInspectError::ConflictingTableLevel);
+                        }
+                        already_recorded = true;
+                        break;
+                    }
+                }
+
+                if already_recorded {
+                    continue;
+                }
+                if count >= storage.len() {
+                    return Err(PageTableInspectError::TableInventoryStorageFull);
+                }
+
+                storage[count] = PageTableFrameRecord {
+                    physical_address: child_address,
+                    level: child_level,
+                };
+                count += 1;
+            }
+
+            cursor += 1;
+        }
+
+        Ok(count)
     }
 
     pub const fn root_physical_address(&self) -> u64 {

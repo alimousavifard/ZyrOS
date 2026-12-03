@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.26 (early development)
+**Version:** 0.0.27 (early development)
 
 **Current test target:** x86-64 in QEMU
 
@@ -270,3 +270,28 @@ overlapping regions. Bootloader response memory is not reclaimed or reused;
 this milestone only removes ZyrOS's runtime dependency on those response
 pointers after capture. The detached candidate remains inactive and no CR3 or
 TLB operation is introduced.
+
+
+## 0.0.27 — Inventory active paging and runtime memory dependencies
+
+The kernel now performs a bounded, read-only walk of the complete active x86-64
+page-table hierarchy rooted at CR3. Every distinct page-table frame is recorded
+with its paging level; repeated references at the same level are deduplicated,
+while cross-level aliases and insufficient caller storage are rejected.
+
+The inventory is checked against the normalized boot memory map. A page-table
+frame marked `Usable` is rejected because the physical frame allocator could
+otherwise issue it. Bootloader-reclaimable and other protected frames are
+reported separately. Every table frame must also have an exact supervisor HHDM
+translation.
+
+The kernel additionally audits HHDM coverage for every `Usable` and
+`BootloaderReclaimable` memory region, using the active mapping size to avoid
+needlessly walking every 4 KiB page inside large mappings. The physical frame
+allocator object and its free-frame metadata workspace are verified to reside
+inside the ZyrOS-owned bootstrap stack with supervisor RW/NX permissions.
+
+This is a read-only dependency inventory. It does not reclaim bootloader memory,
+modify active page tables, write CR3, invalidate TLBs, or activate a detached
+address space. Rust compilation and normal/controlled-exception QEMU execution
+must pass in GitHub Actions before this milestone is considered complete.

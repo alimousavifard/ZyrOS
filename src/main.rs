@@ -131,7 +131,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.26 (owned boot information snapshot)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.27 (runtime memory dependency inventory)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -139,7 +139,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
     arch::x86_64::serial::write_str("[INFO] Capturing bootloader responses...\r\n");
 
-    let mut boot_info = match unsafe { boot::BootInfoSnapshot::capture_from_limine() } {
+    let boot_info = match unsafe { boot::BootInfoSnapshot::capture_from_limine() } {
         Ok(snapshot) => snapshot,
         Err(error) => {
             arch::x86_64::serial::write_str("[FAIL] Boot information capture: ");
@@ -215,8 +215,10 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     // stack for this smoke test; the allocator itself does not need a heap.
     let mut free_storage = [0u64; 64];
     let free_storage_capacity = free_storage.len() as u64;
+    let free_storage_virtual_start = free_storage.as_ptr() as usize as u64;
+    let free_storage_byte_length = core::mem::size_of_val(&free_storage) as u64;
     let mut frame_allocator = match memory::PhysicalFrameAllocator::new(
-        &mut boot_info,
+        &boot_info,
         frame_size,
         &mut free_storage,
     ) {
@@ -537,6 +539,171 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("[ OK ] Kernel ELF image layout and active mappings audited\r\n");
     debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_PASSED\r\n");
+
+    // Inventory the active CR3 hierarchy before considering any future
+    // address-space transition. The inventory is read-only and bounded.
+    const ACTIVE_PAGE_TABLE_FRAME_CAPACITY: usize = 128;
+    let mut active_page_table_frames = [
+        arch::x86_64::paging_inspect::PageTableFrameRecord::EMPTY;
+        ACTIVE_PAGE_TABLE_FRAME_CAPACITY
+    ];
+    let mut empty_page_table_storage: [
+        arch::x86_64::paging_inspect::PageTableFrameRecord;
+        0
+    ] = [];
+    if page_table_inspector
+        .inventory_table_frames(&mut empty_page_table_storage)
+        != Err(arch::x86_64::paging_inspect::PageTableInspectError::TableInventoryStorageFull)
+    {
+        arch::x86_64::serial::write_str("[FAIL] Empty page-table inventory workspace was not rejected.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let active_page_table_frame_count = match page_table_inspector
+        .inventory_table_frames(&mut active_page_table_frames)
+    {
+        Ok(count) if count > 0 => count,
+        Ok(_) => {
+            arch::x86_64::serial::write_str("[FAIL] Active page-table inventory was empty.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Active page-table inventory: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let active_page_table_records = &active_page_table_frames[..active_page_table_frame_count];
+
+    if active_page_table_records[0].physical_address()
+        != page_table_inspector.root_physical_address()
+        || active_page_table_records[0].level() != page_table_inspector.levels()
+    {
+        arch::x86_64::serial::write_str("[FAIL] Active page-table inventory root record is inconsistent.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    for (index, record) in active_page_table_records.iter().enumerate() {
+        if record.physical_address() == 0
+            || record.physical_address() % arch::x86_64::BASE_PAGE_SIZE != 0
+            || record.level() == 0
+            || record.level() > page_table_inspector.levels()
+        {
+            arch::x86_64::serial::write_str("[FAIL] Active page-table inventory contains an invalid record.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        if active_page_table_records[..index]
+            .iter()
+            .any(|previous| previous.physical_address() == record.physical_address())
+        {
+            arch::x86_64::serial::write_str("[FAIL] Active page-table inventory contains a duplicate frame.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    }
+
+    let page_table_ownership = match arch::x86_64::memory_inventory::audit_page_table_frame_ownership(
+        &boot_info,
+        active_page_table_records,
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Active page-table memory ownership: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    if let Err(error) = arch::x86_64::memory_inventory::audit_page_table_frame_hhdm(
+        &page_table_inspector,
+        active_page_table_records,
+        hhdm_offset,
+    ) {
+        arch::x86_64::serial::write_str("[FAIL] Active page-table HHDM audit: ");
+        arch::x86_64::serial::write_str(error.as_str());
+        arch::x86_64::serial::write_str("\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let direct_map_report = match arch::x86_64::memory_inventory::audit_boot_direct_map(
+        &page_table_inspector,
+        &boot_info,
+        hhdm_offset,
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Required HHDM range audit: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    let bootstrap_stack = kernel_image_layout.bootstrap_stack();
+    let allocator_object_virtual_start = core::ptr::addr_of!(frame_allocator) as usize as u64;
+    let allocator_object_byte_length = core::mem::size_of_val(&frame_allocator) as u64;
+    let allocator_object_audit = match arch::x86_64::memory_inventory::audit_bootstrap_stack_object(
+        &page_table_inspector,
+        bootstrap_stack,
+        allocator_object_virtual_start,
+        allocator_object_byte_length,
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Physical allocator object inventory: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let free_workspace_audit = match arch::x86_64::memory_inventory::audit_bootstrap_stack_object(
+        &page_table_inspector,
+        bootstrap_stack,
+        free_storage_virtual_start,
+        free_storage_byte_length,
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Physical allocator metadata workspace inventory: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    arch::x86_64::serial::write_str("[MEMORY] active_page_table_frames=");
+    arch::x86_64::serial::write_dec_u64(page_table_ownership.total_frames());
+    arch::x86_64::serial::write_str(" bootloader_reclaimable=");
+    arch::x86_64::serial::write_dec_u64(page_table_ownership.bootloader_reclaimable_frames());
+    arch::x86_64::serial::write_str(" other_protected=");
+    arch::x86_64::serial::write_dec_u64(page_table_ownership.other_protected_frames());
+    arch::x86_64::serial::write_str("\r\n");
+    arch::x86_64::serial::write_str("[MEMORY] hhdm_regions=");
+    arch::x86_64::serial::write_dec_u64(direct_map_report.region_count());
+    arch::x86_64::serial::write_str(" mapping_spans=");
+    arch::x86_64::serial::write_dec_u64(direct_map_report.mapping_span_count());
+    arch::x86_64::serial::write_str(" bytes_audited=");
+    arch::x86_64::serial::write_dec_u64(direct_map_report.bytes_audited());
+    arch::x86_64::serial::write_str("\r\n");
+    arch::x86_64::serial::write_str("[ALLOC-META] allocator_object_pages=");
+    arch::x86_64::serial::write_dec_u64(allocator_object_audit.page_count());
+    arch::x86_64::serial::write_str(" free_workspace_pages=");
+    arch::x86_64::serial::write_dec_u64(free_workspace_audit.page_count());
+    arch::x86_64::serial::write_str("\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Active page-table frames, allocator metadata, and required HHDM ranges inventoried\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_PASSED\r\n");
 
     arch::x86_64::serial::write_str("[PAGING] levels=");
     arch::x86_64::serial::write_dec_u64(page_table_inspector.levels() as u64);
@@ -2849,14 +3016,14 @@ impl MemoryRegionSource for SyntheticMemoryMap {
 }
 
 fn test_bounded_reuse_workspace() -> bool {
-    let mut source = SyntheticMemoryMap;
+    let source = SyntheticMemoryMap;
     let frame_size = match memory::FrameSize::new(0x1000) {
         Ok(size) => size,
         Err(_) => return false,
     };
     let mut workspace = [0u64; 1];
     let mut allocator = match memory::PhysicalFrameAllocator::new(
-        &mut source,
+        &source,
         frame_size,
         &mut workspace,
     ) {

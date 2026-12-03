@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.26)
+# ZyrOS — Architecture Notes (0.0.27)
 
 ## Current milestone
 
@@ -536,3 +536,31 @@ need to dereference those structures after capture. The HHDM itself remains an
 active mapping established by the bootloader. The detached candidate includes
 the snapshot buffer as part of the linker-defined writable kernel image, but
 remains inactive; no CR3 write or TLB invalidation occurs.
+
+
+## Runtime physical-memory dependency inventory (0.0.27)
+
+`PageTableInspector::inventory_table_frames` walks the active hierarchy from
+its CR3 root without allocation. The caller supplies a fixed record array.
+Records contain a physical frame address and its paging level. The traversal
+handles four- and five-level paging, skips 2 MiB/1 GiB leaves, deduplicates
+same-level shared table references, and rejects cross-level aliases, invalid
+child frames, or insufficient storage.
+
+`memory_inventory` then:
+
+- classifies every active table frame against the normalized boot memory map;
+- rejects a table frame classified as `Usable`, because the PMM can issue it;
+- verifies exact supervisor HHDM translations for all table frames;
+- audits every `Usable` and `BootloaderReclaimable` HHDM region by mapping span;
+- checks the PMM object and free-frame workspace remain inside the owned
+  bootstrap stack and are mapped supervisor RW/NX.
+
+The physical-frame allocator's memory-map input is now an immutable shared
+borrow. It does not mutate the source map; only its caller-provided reuse
+workspace is mutable. This allows the boot snapshot to be inspected while the
+allocator is alive without weakening ownership of the metadata workspace.
+
+No memory is reclaimed in this milestone. In particular, bootloader-reclaimable
+pages containing the currently active page tables remain protected. No CR3
+write, TLB invalidation, or address-space activation is performed.

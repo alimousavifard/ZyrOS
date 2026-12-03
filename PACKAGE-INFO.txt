@@ -1,33 +1,35 @@
-ZyrOS 0.0.26 — Full Source Package
+ZyrOS 0.0.27 — Full Source Package
 
-Milestone: validate the exact Limine response objects currently consumed by
-the kernel, then copy their useful values into ZyrOS-owned storage.
+Milestone: read-only inventory of the runtime physical-memory dependencies
+that must remain available while the current Limine-provided address space is
+active and while a future address-space transition is evaluated.
 
-Current response inventory:
-- Memory-map response, its entry pointer array, and each memory-map entry.
-- HHDM response and its direct-map offset.
+Includes the complete project source, Rust toolchain configuration, Limine boot
+configuration, linker script, Windows/Linux build scripts, GitHub Actions
+workflow, QEMU tests, and architecture/roadmap/release documentation.
 
-Changes:
-- Validate both response revisions.
-- Validate HHDM offset is non-zero and 4 KiB aligned.
-- Copy normalized memory regions into a fixed 1024-entry kernel-owned BSS
-  buffer without a heap.
-- Copy the HHDM offset as a scalar.
-- Clear and verify both consumed response-pointer fields in the request records.
-- Revalidate copied regions for capacity, non-zero length, overflow, ordering,
-  and overlap.
-- Expose an immutable BootInfoSnapshot implementing MemoryRegionSource.
-- Make the Limine adapter private to the boot module so other kernel layers
-  cannot retain or consume Limine ABI types directly.
-- Add normal and controlled-exception QEMU checks for capture and copy tests.
+New subsystem:
+- Bounded breadth-first inventory of every distinct active x86-64 page-table
+  frame reachable from CR3, including level information and large-page leaves.
+- Duplicate table references are deduplicated; cross-level aliases and malformed
+  table references are rejected.
+- Active page-table frames are classified against the normalized boot memory
+  map; frames classified as Usable are rejected because the PMM could issue them.
+- Exact supervisor HHDM translations are checked for every active table frame.
+- HHDM coverage is audited across all Usable and BootloaderReclaimable memory
+  regions, advancing by the active 4 KiB, 2 MiB, or 1 GiB mapping size.
+- Physical allocator object and its free-frame metadata workspace are verified
+  to reside inside the ZyrOS-owned bootstrap stack with RW/NX supervisor pages.
+- The generic physical-frame allocator now borrows its immutable memory-map
+  source through a shared reference; its mutable metadata workspace remains
+  explicitly caller-owned.
 
 Safety boundary:
-No Limine response pointer escapes the capture function; the consumed request
-pointer fields are cleared and verified null after the copy. This does not reclaim
-or overwrite bootloader response memory. The HHDM mapping is still provided by
-the active bootloader page tables. The detached candidate remains inactive;
-there is no CR3 write or TLB invalidation.
+This milestone is inventory and validation only. It does not reclaim
+BootloaderReclaimable memory, modify active page tables, change CR3, invalidate
+TLBs, or activate a detached address space. A complete replacement address
+space still requires an explicit dependency and ownership proof.
 
-Version: 0.0.26
-Build status: source-level checks and shell/YAML validation only. Rust
-compilation and QEMU execution must be confirmed by GitHub Actions.
+Version: 0.0.27
+Build status: source assembled and statically inspected. Rust compilation and
+normal/controlled-exception QEMU execution must be confirmed by GitHub Actions.
