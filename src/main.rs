@@ -1391,6 +1391,14 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("[ OK ] Bounded frame reuse workspace test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_FRAME_WORKSPACE_TEST_PASSED\r\n");
 
+    if !test_shared_physical_frame_reference_management() {
+        arch::x86_64::serial::write_str("[FAIL] Shared physical-frame reference management test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_SHARED_PHYSICAL_FRAME_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] Shared physical-frame reference management and retryable release test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_SHARED_PHYSICAL_FRAME_TEST_PASSED\r\n");
+
     if !test_memory_reservation_contract() {
         arch::x86_64::serial::write_str("[FAIL] Physical memory reservation contract test failed.\r\n");
         debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATION_TEST_FAILED\r\n");
@@ -5345,6 +5353,188 @@ fn test_bounded_reuse_workspace() -> bool {
     allocator.allocated_frames() == 2
         && allocator.reusable_frames() == 0
         && second_again.start_address() == second_address
+}
+
+fn test_shared_physical_frame_reference_management() -> bool {
+    use memory::{
+        FrameAllocatorError, FrameSize, PhysicalFrameAllocator,
+        SharedPhysicalFrameError, SharedPhysicalFrameRegistry,
+        SharedPhysicalFrameRelease, SharedPhysicalFrameSlot,
+    };
+
+    let frame_size = match FrameSize::new(0x1000) {
+        Ok(size) => size,
+        Err(_) => return false,
+    };
+    let mut free_storage = [0u64; 1];
+    let mut allocator = match PhysicalFrameAllocator::new(
+        SyntheticMemoryMap,
+        frame_size,
+        &mut free_storage,
+    ) {
+        Ok(allocator) => allocator,
+        Err(_) => return false,
+    };
+
+    let shared_frame = match allocator.allocate_frame() {
+        Ok(Some(frame)) => frame,
+        _ => return false,
+    };
+    let filler_frame = match allocator.allocate_frame() {
+        Ok(Some(frame)) => frame,
+        _ => return false,
+    };
+    let shared_address = shared_frame.start_address();
+    let filler_address = filler_frame.start_address();
+
+    let mut slots = [SharedPhysicalFrameSlot::EMPTY];
+    let mut registry = match SharedPhysicalFrameRegistry::new(&mut slots) {
+        Ok(registry) => registry,
+        Err(_) => return false,
+    };
+    if registry.capacity() != 1 || registry.used() != 0 || registry.available() != 1 {
+        return false;
+    }
+
+    let first_reference = match registry.register(shared_frame, &allocator) {
+        Ok(reference) => reference,
+        Err(error) => {
+            let _returned_frame = error.into_frame();
+            return false;
+        }
+    };
+
+    // A full registry must return the original frame token without losing it.
+    let filler_frame = match registry.register(filler_frame, &allocator) {
+        Err(error) if error.reason() == SharedPhysicalFrameError::WorkspaceFull => {
+            error.into_frame()
+        }
+        Err(error) => {
+            let _returned_frame = error.into_frame();
+            return false;
+        }
+        Ok(unexpected_reference) => {
+            let _unexpected_reference = unexpected_reference;
+            return false;
+        }
+    };
+
+    let second_reference = match registry.retain(&first_reference) {
+        Ok(reference) => reference,
+        Err(_) => return false,
+    };
+    let third_reference = match registry.retain(&first_reference) {
+        Ok(reference) => reference,
+        Err(_) => return false,
+    };
+
+    let observed_address = match registry.frame(&first_reference) {
+        Ok(frame) => frame.start_address(),
+        Err(_) => return false,
+    };
+    if observed_address != shared_address
+        || registry
+            .info(&first_reference)
+            .map(|info| info.reference_count())
+            != Ok(3)
+        || registry.used() != 1
+    {
+        return false;
+    }
+
+    // A reference from one registry must be rejected by another registry and
+    // returned intact so its true owner can still release it.
+    let mut foreign_slots = [SharedPhysicalFrameSlot::EMPTY];
+    let mut foreign_registry = match SharedPhysicalFrameRegistry::new(&mut foreign_slots) {
+        Ok(registry) => registry,
+        Err(_) => return false,
+    };
+    let first_reference = match foreign_registry.release(first_reference, &mut allocator) {
+        Err(error)
+            if error.reason()
+                == SharedPhysicalFrameError::ReferenceFromDifferentRegistry =>
+        {
+            error.into_reference()
+        }
+        Err(error) => {
+            let _returned_reference = error.into_reference();
+            return false;
+        }
+        Ok(_) => return false,
+    };
+    if !foreign_registry.is_empty() {
+        return false;
+    }
+
+    if registry.release(first_reference, &mut allocator)
+        != Ok(SharedPhysicalFrameRelease::ReferencesRemain { remaining: 2 })
+        || registry.release(second_reference, &mut allocator)
+            != Ok(SharedPhysicalFrameRelease::ReferencesRemain { remaining: 1 })
+        || allocator.allocated_frames() != 2
+    {
+        return false;
+    }
+
+    // Fill the PMM reuse workspace. The final shared-reference release must
+    // fail transactionally and leave the frame and reference registered.
+    if let Err(failure) = allocator.free_frame(filler_frame) {
+        let _returned_frame = failure.into_frame();
+        return false;
+    }
+    let third_reference = match registry.release(third_reference, &mut allocator) {
+        Err(error)
+            if error.reason()
+                == SharedPhysicalFrameError::FrameAllocator(
+                    FrameAllocatorError::FreeStorageFull,
+                ) =>
+        {
+            error.into_reference()
+        }
+        Err(error) => {
+            let _returned_reference = error.into_reference();
+            return false;
+        }
+        Ok(_) => return false,
+    };
+
+    if registry.used() != 1
+        || registry
+            .info(&third_reference)
+            .map(|info| info.reference_count())
+            != Ok(1)
+        || allocator.allocated_frames() != 1
+        || allocator.reusable_frames() != 1
+    {
+        return false;
+    }
+
+    // Reallocate the filler to make room, then retry the exact same final
+    // release. It must now succeed and return the shared frame to the PMM.
+    let filler_again = match allocator.allocate_frame() {
+        Ok(Some(frame)) if frame.start_address() == filler_address => frame,
+        _ => return false,
+    };
+    if registry.release(third_reference, &mut allocator)
+        != Ok(SharedPhysicalFrameRelease::LastReferenceReleased {
+            physical_address: shared_address,
+        })
+        || !registry.is_empty()
+        || registry.available() != 1
+        || allocator.allocated_frames() != 1
+        || allocator.reusable_frames() != 1
+    {
+        return false;
+    }
+
+    let shared_again = match allocator.allocate_frame() {
+        Ok(Some(frame)) if frame.start_address() == shared_address => frame,
+        _ => return false,
+    };
+
+    allocator.validate_owned_frame(&shared_again).is_ok()
+        && allocator.validate_owned_frame(&filler_again).is_ok()
+        && allocator.allocated_frames() == 2
+        && allocator.reusable_frames() == 0
 }
 
 /// Synthetic usable RAM for validating reservation-aware allocation.

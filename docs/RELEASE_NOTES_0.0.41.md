@@ -35,13 +35,13 @@
 - Added read-only page-table reclaim preflight and integrated lifecycle tests.
 - Rust Build and QEMU results are pending CI on the exact pushed commit.
 
-## CI follow-up
+## CI follow-up: mutable reclaimability preflight
 
 - Changed `DetachedPageTable::validate_reclaimable` to take `&mut self`,
   matching `table_is_empty` and `read_entry`, which require exclusive access
   while inspecting the detached page-table workspace through the direct map.
 - Changed `RegisteredAddressSpace::begin_destruction` to take `mut self` so it
-  can perform that preflight before consuming the registered space.
-- This resolves E0596 without changing the destruction preconditions,
-  ownership transfer, or rollback behavior. Build and QEMU remain pending
-  until the corrected commit passes GitHub Actions.
+  can perform that preflight before consuming the registered address space.
+- This resolves E0596 without changing destruction preconditions, ownership
+  transfer, or rollback behavior. Build and QEMU remain pending until the
+  corrected commit passes GitHub Actions.

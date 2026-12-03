@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.41 (registered detached address-space destruction and resource auditing; CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.42 (bounded shared physical-frame reference management; awaiting CI; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.40 — explicit detached page-table frame reclamation; Build and QEMU boot-test workflow confirmed successful by the project maintainer. Frame zeroing, GDT/TSS/IST1, CR3 rollback, page protection, guard lifecycle, paired-region checks, and branch accounting remain part of the CI workflow.
+**Last completed milestone:** 0.0.41 — registered detached address-space destruction and resource auditing; Build and QEMU boot-test workflow confirmed successful by the project maintainer. Frame zeroing, GDT/TSS/IST1, CR3 rollback, page protection, guard lifecycle, paired-region checks, and branch accounting remain part of the CI workflow.
 
 **Current test target:** x86-64 in QEMU
 
@@ -471,3 +471,18 @@ occupied until all page-table frame tokens are accepted by the PMM. A failed
 live-mapping preflight returns the original adapter unchanged. Mapped data
 frames remain caller-owned. This remains detached-root reclamation only; it
 does not tear down an active CR3 root or provide TLB shootdown/SMP guarantees.
+
+The 0.0.41 milestone adds a destruction transaction for a fully detached,
+registered address space. It rejects destruction while mappings, guards, or
+intermediate branches remain; preserves the registry record during table-frame
+reclamation; and removes the record only after all page-table frame tokens have
+been returned to the PMM. This does not implement active-root teardown.
+
+The 0.0.42 development candidate adds a bounded, platform-neutral shared
+physical-frame registry. The registry owns each physical-frame token, issues
+non-copyable references, and returns the frame to the PMM only after the final
+reference is released. A failed final release preserves both the frame token
+and reference for retry. Callers must currently maintain one reference per
+live mapping/use manually; automatic coupling to page-table map/unmap
+operations, TLB shootdown, SMP synchronization, and context switching remain
+future work.

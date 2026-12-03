@@ -737,3 +737,26 @@ active Limine page tables.
 - Preserve retryability on physical allocator release failures.
 - Keep mapped data-frame ownership with the caller.
 - Do not tear down the active root or perform TLB shootdowns in this milestone.
+
+
+## 0.0.41 — Registered detached address-space destruction
+
+- [x] Preflight mapping, guard, and intermediate page-table branch counts.
+- [x] Reject destruction while any mapping or guard remains.
+- [x] Keep the registry record occupied during page-table frame reclamation.
+- [x] Preserve frame ownership tokens and permit retry after PMM release failure.
+- [x] Remove the registry record only after all page-table frame tokens are returned.
+- [x] Pass the maintainer-confirmed Build and QEMU boot-test workflow.
+
+## 0.0.42 — Shared physical-frame reference management
+
+- [x] Add a bounded platform-neutral registry that owns physical-frame tokens.
+- [x] Issue non-copyable reference tokens and require explicit retain operations.
+- [x] Return a physical frame to the PMM only after its final reference is released.
+- [x] Preserve the frame and reference if the PMM rejects final release; support retry.
+- [x] Reject references from a different registry and validate slot generations.
+- [x] Add QEMU coverage for reference counting, workspace exhaustion, rollback,
+      retry, final release, and frame reuse.
+- [ ] Pass Build and QEMU boot-test CI on the pushed commit.
+- [ ] Integrate reference acquisition/release with page-table map/unmap operations.
+- [ ] Add TLB and SMP-safe lifetime rules before any active-root sharing.

@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.41 (registered detached address-space destruction and resource auditing; CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.40 (explicit detached page-table frame reclamation; maintainer-confirmed successful Build and QEMU boot-test workflow)
+**Current development candidate:** 0.0.42 (bounded shared physical-frame reference management; awaiting CI; not a stable operating-system release)
+**Last accepted milestone:** 0.0.41 (registered detached address-space destruction and resource auditing; maintainer-confirmed successful Build and QEMU boot-test workflow)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -265,3 +265,17 @@ commit pushed by the maintainer.
 
 - Accepted 0.0.40: the maintainer confirms the compile-fix commit passed the complete GitHub Actions Build and QEMU boot-test workflow. `ReclaimedPageTableFrames` returns only detached page-table frame tokens; mapped data-frame tokens remain caller-owned.
 - Candidate 0.0.41 adds a read-only reclaim preflight, a registered-address-space destruction transaction, and a QEMU test that rejects destruction while mappings remain, then returns all page-table tokens before clearing the registry slot. Build and QEMU status are pending CI.
+
+- Accepted 0.0.41 adds a destruction transaction for a fully detached,
+  registered address space. It rejects destruction while mappings, guards, or
+  intermediate page-table branches remain; preserves the registry record
+  during page-table-frame reclamation; and removes the record only after every
+  page-table frame token has been returned to the PMM. The maintainer confirms
+  Build and QEMU boot-test CI passed.
+- Candidate 0.0.42 adds a bounded, platform-neutral shared physical-frame
+  registry. It owns each `PhysicalFrame` token, issues non-copyable reference
+  tokens, and returns a frame to the PMM only after the final reference is
+  released. If the PMM rejects final release, the frame and reference are
+  restored for retry. Callers currently maintain one reference per live
+  mapping/use manually; automatic coupling to page-table map/unmap operations
+  is not yet implemented.
