@@ -1571,7 +1571,6 @@ const ROLLBACK_IN_PROGRESS: u8 = 3;
 const ROLLBACK_RESTORED: u8 = 4;
 const ROLLBACK_FAILED: u8 = 5;
 const CR3_NO_FLUSH: u64 = 1 << 63;
-const CR4_GLOBAL_PAGES: u64 = 1 << 7;
 const CR4_PCID_ENABLE: u64 = 1 << 17;
 
 static TRANSITION_ROLLBACK_STATE: AtomicU8 = AtomicU8::new(ROLLBACK_IDLE);

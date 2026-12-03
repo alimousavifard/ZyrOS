@@ -244,7 +244,12 @@ pub fn audit_candidate_exception_path(
     kernel_text_start: u64,
     kernel_text_end: u64,
 ) -> Result<ExceptionPathAuditReport, ExceptionPathAuditError> {
-    let expected_base = core::ptr::addr_of!(IDT.entries) as u64;
+    // SAFETY: IDT is initialized once by `initialize()` before this audit,
+    // maskable interrupts remain disabled, and the current single-CPU boot
+    // path has no concurrent writer. `addr_of!` creates a raw pointer without
+    // creating a reference to the mutable static.
+    let entries = unsafe { core::ptr::addr_of!(IDT.entries).cast::<IdtEntry>() };
+    let expected_base = entries as u64;
     if idt_base != expected_base {
         return Err(ExceptionPathAuditError::IdtBaseMismatch);
     }
@@ -273,7 +278,6 @@ pub fn audit_candidate_exception_path(
         return Err(ExceptionPathAuditError::IdtPageUnsafe);
     }
 
-    let entries = core::ptr::addr_of!(IDT.entries).cast::<IdtEntry>();
     let mut handler_pages = [0u64; 32];
     let mut distinct_handler_pages = 0usize;
 
