@@ -748,7 +748,7 @@ active Limine page tables.
 - [x] Remove the registry record only after all page-table frame tokens are returned.
 - [x] Pass the maintainer-confirmed Build and QEMU boot-test workflow.
 
-## 0.0.42 — Shared physical-frame reference management
+## 0.0.42 — Shared physical-frame reference management (accepted)
 
 - [x] Add a bounded platform-neutral registry that owns physical-frame tokens.
 - [x] Issue non-copyable reference tokens and require explicit retain operations.
@@ -757,6 +757,18 @@ active Limine page tables.
 - [x] Reject references from a different registry and validate slot generations.
 - [x] Add QEMU coverage for reference counting, workspace exhaustion, rollback,
       retry, final release, and frame reuse.
+- [x] Pass maintainer-confirmed Build and QEMU boot-test CI.
+
+## 0.0.43 — Shared-frame mapping integration
+
+- [x] Add a registered-address-space API that retains a frame reference before
+      installing a 4 KiB shared mapping.
+- [x] Roll back the retained reference when the page-table mapping fails.
+- [x] Return a distinct, non-copyable mapping token for each successful alias.
+- [x] Verify physical-frame identity before removing a shared mapping.
+- [x] Release the mapping token after unmapping; preserve it on failure and
+      report whether the mapping was already removed.
+- [x] Add QEMU coverage for two independent roots, failed-map rollback,
+      mismatched-token rejection, staged unmapping, and final-owner release.
 - [ ] Pass Build and QEMU boot-test CI on the pushed commit.
-- [ ] Integrate reference acquisition/release with page-table map/unmap operations.
 - [ ] Add TLB and SMP-safe lifetime rules before any active-root sharing.

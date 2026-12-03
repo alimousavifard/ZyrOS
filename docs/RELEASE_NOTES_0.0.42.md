@@ -27,6 +27,5 @@
 
 ## Validation status
 
-The source change and patch are prepared against the maintainer-confirmed
-0.0.41 source. Rust Build and QEMU must pass on the pushed commit before this
-milestone is accepted.
+The project maintainer confirms that the pushed 0.0.42 commit passed the
+GitHub Actions Build and QEMU boot-test workflow. This milestone is accepted.

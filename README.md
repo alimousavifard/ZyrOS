@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.42 (bounded shared physical-frame reference management; awaiting CI; not a stable operating-system release)
+**Development candidate:** 0.0.43 (shared physical-frame mapping integration; awaiting CI; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.41 — registered detached address-space destruction and resource auditing; Build and QEMU boot-test workflow confirmed successful by the project maintainer. Frame zeroing, GDT/TSS/IST1, CR3 rollback, page protection, guard lifecycle, paired-region checks, and branch accounting remain part of the CI workflow.
+**Last completed milestone:** 0.0.42 — bounded shared physical-frame reference management; Build and QEMU boot-test workflow confirmed successful by the project maintainer. Frame zeroing, GDT/TSS/IST1, CR3 rollback, page protection, guard lifecycle, paired-region checks, branch accounting, and shared-frame reference accounting remain part of the CI workflow.
 
 **Current test target:** x86-64 in QEMU
 
@@ -478,11 +478,15 @@ intermediate branches remain; preserves the registry record during table-frame
 reclamation; and removes the record only after all page-table frame tokens have
 been returned to the PMM. This does not implement active-root teardown.
 
-The 0.0.42 development candidate adds a bounded, platform-neutral shared
+The accepted 0.0.42 milestone adds a bounded, platform-neutral shared
 physical-frame registry. The registry owns each physical-frame token, issues
 non-copyable references, and returns the frame to the PMM only after the final
 reference is released. A failed final release preserves both the frame token
-and reference for retry. Callers must currently maintain one reference per
-live mapping/use manually; automatic coupling to page-table map/unmap
-operations, TLB shootdown, SMP synchronization, and context switching remain
-future work.
+and reference for retry. The 0.0.43 candidate adds registered-address-space
+`map_shared_4k` and `unmap_shared_4k` operations: each successful mapping owns
+one explicit reference token, mismatched tokens cannot remove another frame,
+and the final mapping release returns the frame to the PMM. Callers must retain
+the returned token until unmapping. Failed map operations preserve a token
+when the page-table state cannot prove the leaf absent. These operations still
+apply only to detached roots; active-root TLB shootdown, SMP synchronization,
+and context switching remain future work.

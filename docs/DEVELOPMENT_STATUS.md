@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.42 (bounded shared physical-frame reference management; awaiting CI; not a stable operating-system release)
-**Last accepted milestone:** 0.0.41 (registered detached address-space destruction and resource auditing; maintainer-confirmed successful Build and QEMU boot-test workflow)
+**Current development candidate:** 0.0.43 (shared physical-frame mapping integration; awaiting CI; not a stable operating-system release)
+**Last accepted milestone:** 0.0.42 (bounded shared physical-frame reference management; maintainer-confirmed successful Build and QEMU boot-test workflow)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -256,15 +256,11 @@ Safety boundary: the guarded-region API operates only on detached roots. It does
 Safety boundary: all changes remain detached. No CR3 switch, TLB invalidation, live stack guard, external interrupt enable, CPL3 transition, or production process-isolation claim is introduced.
 
 
-## Current milestone: 0.0.41
+## Current milestone: 0.0.43
 
-Implementation prepared from the successful 0.0.40 source baseline.
-The new destruction API applies only to detached roots that were never loaded
-into CR3. Build and QEMU status remain pending until CI passes on the exact
-commit pushed by the maintainer.
-
-- Accepted 0.0.40: the maintainer confirms the compile-fix commit passed the complete GitHub Actions Build and QEMU boot-test workflow. `ReclaimedPageTableFrames` returns only detached page-table frame tokens; mapped data-frame tokens remain caller-owned.
-- Candidate 0.0.41 adds a read-only reclaim preflight, a registered-address-space destruction transaction, and a QEMU test that rejects destruction while mappings remain, then returns all page-table tokens before clearing the registry slot. Build and QEMU status are pending CI.
+The 0.0.42 shared-frame registry has passed the maintainer-confirmed Build and
+QEMU boot-test workflow. The 0.0.43 candidate connects that registry to the
+registered detached x86-64 address-space adapter.
 
 - Accepted 0.0.41 adds a destruction transaction for a fully detached,
   registered address space. It rejects destruction while mappings, guards, or
@@ -272,10 +268,20 @@ commit pushed by the maintainer.
   during page-table-frame reclamation; and removes the record only after every
   page-table frame token has been returned to the PMM. The maintainer confirms
   Build and QEMU boot-test CI passed.
-- Candidate 0.0.42 adds a bounded, platform-neutral shared physical-frame
+- Accepted 0.0.42 adds a bounded, platform-neutral shared physical-frame
   registry. It owns each `PhysicalFrame` token, issues non-copyable reference
   tokens, and returns a frame to the PMM only after the final reference is
   released. If the PMM rejects final release, the frame and reference are
-  restored for retry. Callers currently maintain one reference per live
-  mapping/use manually; automatic coupling to page-table map/unmap operations
-  is not yet implemented.
+  restored for retry. The maintainer confirms Build and QEMU boot-test CI passed.
+- Candidate 0.0.43 adds `RegisteredAddressSpace::map_shared_4k` and
+  `unmap_shared_4k`. Each successful mapping receives a distinct reference
+  token; failed maps roll back the temporary reference only after proving the
+  leaf absent, otherwise returning the token for recovery. Unmaps verify the
+  physical-frame identity before removing the leaf; a failed PMM release
+  returns a retryable token with an explicit `mapping_removed` state.
+- The QEMU test maps one registry-owned frame into two independent detached
+  roots, verifies a failed-map rollback and mismatched-token rejection, removes
+  aliases one at a time, and proves that the frame is returned only after the
+  final owner reference is released.
+- Active-root TLB shootdown, SMP synchronization, and context-switch integration
+  remain outside this milestone.

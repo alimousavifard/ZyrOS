@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.42 candidate)
+# ZyrOS — Architecture Notes (0.0.43 candidate)
 
 ## Current milestone
 
@@ -16,9 +16,12 @@ frames below each detached root. The accepted 0.0.40 milestone adds a checked,
 explicit reclamation handoff for a fully empty detached page-table frame
 workspace. The accepted 0.0.41 milestone adds registered detached address-space
 destruction with a retryable page-table-frame reclamation transaction. The
-0.0.42 candidate adds a bounded shared-physical-frame reference registry; its
-references are currently managed by callers and are not yet automatically
-coupled to native page-table map/unmap operations.
+accepted 0.0.42 milestone adds a bounded shared-physical-frame reference
+registry. The 0.0.43 candidate connects that registry to registered detached
+address spaces through explicit 4 KiB shared-map and shared-unmap operations.
+Each successful mapping returns a non-copyable reference token that the caller
+must retain until unmapping. These operations do not switch CR3, invalidate
+TLBs, or provide SMP synchronization.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,

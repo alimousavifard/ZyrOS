@@ -8,7 +8,9 @@
 use crate::memory::{
     AddressSpaceError, AddressSpaceId, AddressSpaceInfo, AddressSpaceRecordHandle,
     AddressSpaceRegistry, AddressSpaceState, FrameAllocatorError, MemoryRegionSource,
-    PageMapping, PagePermissions, PhysicalFrame, PhysicalFrameAllocator, VirtualAddress,
+    PageMapping, PagePermissions, PhysicalFrame, PhysicalFrameAllocator,
+    SharedPhysicalFrameError, SharedPhysicalFrameRef, SharedPhysicalFrameRegistry,
+    VirtualAddress,
 };
 
 use super::paging_build::{
@@ -54,6 +56,114 @@ impl RegisteredAddressSpaceError {
                 "address-space registry commit failed after a native page-table operation"
             }
             Self::FrameAllocator(error) => error.as_str(),
+        }
+    }
+}
+
+/// The original failure when installing a shared-frame mapping.
+///
+/// A failed map releases its temporary reference only after proving that the
+/// attempted leaf is absent. If the leaf may remain, or reference rollback
+/// fails, [`SharedFrameMapError::into_reference`] returns the still-live token
+/// so the caller can complete the matching cleanup safely.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedFrameMapCause {
+    Registry(SharedPhysicalFrameError),
+    AddressSpace(RegisteredAddressSpaceError),
+}
+
+/// Recoverable failure from installing a mapping backed by a registered frame.
+#[must_use = "inspect the cause and recover any retained reference"]
+#[derive(Debug)]
+pub struct SharedFrameMapError {
+    cause: SharedFrameMapCause,
+    rollback_error: Option<SharedPhysicalFrameError>,
+    mapping_may_be_installed: bool,
+    reference: Option<SharedPhysicalFrameRef>,
+}
+
+impl SharedFrameMapError {
+    pub const fn cause(&self) -> SharedFrameMapCause {
+        self.cause
+    }
+
+    /// Present only when releasing a temporary reference after a failed map failed.
+    pub const fn rollback_error(&self) -> Option<SharedPhysicalFrameError> {
+        self.rollback_error
+    }
+
+    /// True when a failed page-table operation may have left the leaf installed.
+    /// In that case the returned reference must be preserved until the caller
+    /// confirms whether the leaf needs to be unmapped.
+    pub const fn mapping_may_be_installed(&self) -> bool {
+        self.mapping_may_be_installed
+    }
+
+    /// Recover the mapping reference if rollback failed or the leaf may remain.
+    pub fn into_reference(self) -> Option<SharedPhysicalFrameRef> {
+        self.reference
+    }
+
+    pub const fn as_str(&self) -> &'static str {
+        match self.cause {
+            SharedFrameMapCause::Registry(error) => error.as_str(),
+            SharedFrameMapCause::AddressSpace(error) => error.as_str(),
+        }
+    }
+}
+
+/// Why a shared-frame mapping could not be removed and released.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedFrameUnmapCause {
+    Registry(SharedPhysicalFrameError),
+    AddressSpace(RegisteredAddressSpaceError),
+    MappingNotFound,
+    UnsupportedPageSize,
+    PhysicalFrameMismatch,
+    Release(SharedPhysicalFrameError),
+}
+
+/// Recoverable failure from removing a mapping and releasing its reference.
+///
+/// `mapping_removed` distinguishes failure before leaf removal (the caller may
+/// retry the complete operation with the returned token) from failure after the
+/// leaf has been removed, including an ancestor-pruning or PMM-release failure
+/// (the caller must retry `SharedPhysicalFrameRegistry::release` directly).
+#[must_use = "recover the reference and follow the mapping_removed state"]
+#[derive(Debug)]
+pub struct SharedFrameUnmapError {
+    cause: SharedFrameUnmapCause,
+    mapping_removed: bool,
+    reference: SharedPhysicalFrameRef,
+}
+
+impl SharedFrameUnmapError {
+    pub const fn cause(&self) -> SharedFrameUnmapCause {
+        self.cause
+    }
+
+    pub const fn mapping_removed(&self) -> bool {
+        self.mapping_removed
+    }
+
+    pub fn into_reference(self) -> SharedPhysicalFrameRef {
+        self.reference
+    }
+
+    pub const fn as_str(&self) -> &'static str {
+        match self.cause {
+            SharedFrameUnmapCause::Registry(error)
+            | SharedFrameUnmapCause::Release(error) => error.as_str(),
+            SharedFrameUnmapCause::AddressSpace(error) => error.as_str(),
+            SharedFrameUnmapCause::MappingNotFound => {
+                "no 4 KiB mapping exists at the requested virtual address"
+            }
+            SharedFrameUnmapCause::UnsupportedPageSize => {
+                "shared-frame unmapping supports 4 KiB leaves only"
+            }
+            SharedFrameUnmapCause::PhysicalFrameMismatch => {
+                "the mapping does not refer to the supplied shared physical frame"
+            }
         }
     }
 }
@@ -228,6 +338,213 @@ impl<'record, 'view, 'table_slots, 'allocator>
         Ok(())
     }
 
+    /// Map a 4 KiB leaf backed by a frame owned by a shared-frame registry.
+    ///
+    /// A new reference is retained before the page-table leaf is published.
+    /// The returned non-copyable token represents this mapping and must be
+    /// supplied to `unmap_shared_4k`. If a failed page-table operation proves
+    /// the leaf absent, the temporary reference is rolled back. If the leaf may
+    /// remain, the error returns the reference for safe caller recovery.
+    pub fn map_shared_4k<S: MemoryRegionSource>(
+        &mut self,
+        mapping: PageMapping,
+        registry: &mut SharedPhysicalFrameRegistry<'_, 'allocator>,
+        source_reference: &SharedPhysicalFrameRef,
+        allocator: &mut PhysicalFrameAllocator<'allocator, S>,
+    ) -> Result<SharedPhysicalFrameRef, SharedFrameMapError> {
+        match self.translate(mapping.virtual_start()) {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                return Err(SharedFrameMapError {
+                    cause: SharedFrameMapCause::AddressSpace(
+                        RegisteredAddressSpaceError::PageTable(
+                            PageTableBuildError::EntryAlreadyOccupied,
+                        ),
+                    ),
+                    rollback_error: None,
+                    mapping_may_be_installed: false,
+                    reference: None,
+                });
+            }
+            Err(error) => {
+                return Err(SharedFrameMapError {
+                    cause: SharedFrameMapCause::AddressSpace(error),
+                    rollback_error: None,
+                    mapping_may_be_installed: false,
+                    reference: None,
+                });
+            }
+        }
+
+        let mapping_reference = registry
+            .retain(source_reference)
+            .map_err(|cause| SharedFrameMapError {
+                cause: SharedFrameMapCause::Registry(cause),
+                rollback_error: None,
+                mapping_may_be_installed: false,
+                reference: None,
+            })?;
+
+        let map_result = match registry.frame(&mapping_reference) {
+            Ok(frame) => self
+                .map_4k(mapping, frame)
+                .map_err(SharedFrameMapCause::AddressSpace),
+            Err(error) => Err(SharedFrameMapCause::Registry(error)),
+        };
+
+        match map_result {
+            Ok(()) => Ok(mapping_reference),
+            Err(cause) => {
+                // If the native operation reports an error, prove that the
+                // attempted leaf is absent before dropping its safety reference.
+                // An unreadable or still-present leaf keeps the token alive.
+                let mapping_may_be_installed = match self.translate(mapping.virtual_start()) {
+                    Ok(None) => false,
+                    Ok(Some(translation)) => {
+                        (translation.physical_address().value() & !0xfff)
+                            == mapping.physical_start().value()
+                    }
+                    Err(_) => true,
+                };
+
+                if mapping_may_be_installed {
+                    return Err(SharedFrameMapError {
+                        cause,
+                        rollback_error: None,
+                        mapping_may_be_installed: true,
+                        reference: Some(mapping_reference),
+                    });
+                }
+
+                match registry.release(mapping_reference, allocator) {
+                    Ok(_) => Err(SharedFrameMapError {
+                        cause,
+                        rollback_error: None,
+                        mapping_may_be_installed: false,
+                        reference: None,
+                    }),
+                    Err(failure) => Err(SharedFrameMapError {
+                        cause,
+                        rollback_error: Some(failure.reason()),
+                        mapping_may_be_installed: false,
+                        reference: Some(failure.into_reference()),
+                    }),
+                }
+            }
+        }
+    }
+
+    /// Remove a 4 KiB shared-frame mapping and release its mapping reference.
+    ///
+    /// The physical frame is checked before the page-table leaf is removed.
+    /// When the last reference is released, the registry returns the owned
+    /// frame to the supplied physical allocator.
+    ///
+    /// If an error occurs after the leaf has been removed (including an
+    /// ancestor-pruning or PMM-release failure), the returned error has
+    /// `mapping_removed() == true`; recover its reference and retry
+    /// `registry.release` directly rather than attempting another unmap.
+    pub fn unmap_shared_4k<S: MemoryRegionSource>(
+        &mut self,
+        virtual_address: VirtualAddress,
+        mapping_reference: SharedPhysicalFrameRef,
+        registry: &mut SharedPhysicalFrameRegistry<'_, 'allocator>,
+        allocator: &mut PhysicalFrameAllocator<'allocator, S>,
+    ) -> Result<DetachedPageTranslation, SharedFrameUnmapError> {
+        let address_info = match self.checked_info() {
+            Ok(info) => info,
+            Err(error) => {
+                return Err(SharedFrameUnmapError {
+                    cause: SharedFrameUnmapCause::AddressSpace(error),
+                    mapping_removed: false,
+                    reference: mapping_reference,
+                });
+            }
+        };
+
+        let info = match registry.info(&mapping_reference) {
+            Ok(info) => info,
+            Err(error) => {
+                return Err(SharedFrameUnmapError {
+                    cause: SharedFrameUnmapCause::Registry(error),
+                    mapping_removed: false,
+                    reference: mapping_reference,
+                });
+            }
+        };
+
+        let current_translation = match self.translate(virtual_address) {
+            Ok(Some(translation)) => translation,
+            Ok(None) => {
+                return Err(SharedFrameUnmapError {
+                    cause: SharedFrameUnmapCause::MappingNotFound,
+                    mapping_removed: false,
+                    reference: mapping_reference,
+                });
+            }
+            Err(error) => {
+                return Err(SharedFrameUnmapError {
+                    cause: SharedFrameUnmapCause::AddressSpace(error),
+                    mapping_removed: false,
+                    reference: mapping_reference,
+                });
+            }
+        };
+
+        if current_translation.page_size_bytes() != 0x1000 {
+            return Err(SharedFrameUnmapError {
+                cause: SharedFrameUnmapCause::UnsupportedPageSize,
+                mapping_removed: false,
+                reference: mapping_reference,
+            });
+        }
+
+        let translated_frame = current_translation.physical_address().value() & !0xfff;
+        if translated_frame != info.physical_address() {
+            return Err(SharedFrameUnmapError {
+                cause: SharedFrameUnmapCause::PhysicalFrameMismatch,
+                mapping_removed: false,
+                reference: mapping_reference,
+            });
+        }
+
+        let removed = match self.unmap_4k(virtual_address) {
+            Ok(Some(translation)) => translation,
+            Ok(None) => {
+                return Err(SharedFrameUnmapError {
+                    cause: SharedFrameUnmapCause::MappingNotFound,
+                    mapping_removed: false,
+                    reference: mapping_reference,
+                });
+            }
+            Err(error) => {
+                // `unmap_4k` can report an ancestor-pruning error after it has
+                // cleared the leaf. Its adapter reconciles mapping counts before
+                // returning, so compare the native count with the pre-call count
+                // to tell the caller whether the data mapping is already gone.
+                let mapping_removed = self
+                    .page_table
+                    .mapping_count()
+                    .checked_add(1)
+                    == Some(address_info.mapping_count());
+                return Err(SharedFrameUnmapError {
+                    cause: SharedFrameUnmapCause::AddressSpace(error),
+                    mapping_removed,
+                    reference: mapping_reference,
+                });
+            }
+        };
+
+        match registry.release(mapping_reference, allocator) {
+            Ok(_) => Ok(removed),
+            Err(failure) => Err(SharedFrameUnmapError {
+                cause: SharedFrameUnmapCause::Release(failure.reason()),
+                mapping_removed: true,
+                reference: failure.into_reference(),
+            }),
+        }
+    }
+
     /// Update permissions on an existing 4 KiB leaf in this detached space.
     /// Mapping accounting is unchanged because the virtual-to-physical mapping
     /// remains installed. No TLB invalidation is performed while the root is
@@ -343,10 +660,26 @@ impl<'record, 'view, 'table_slots, 'allocator>
         }
 
         let previous_branch_count = info.page_table_branch_count();
-        let removed = self
-            .page_table
-            .unmap_4k(virtual_address)
-            .map_err(RegisteredAddressSpaceError::PageTable)?;
+        let removed = match self.page_table.unmap_4k(virtual_address) {
+            Ok(removed) => removed,
+            Err(error) => {
+                // The native walker clears the leaf before pruning empty
+                // ancestors. If pruning then fails, reconcile the portable
+                // mapping/branch counts before returning the native error.
+                let current_mapping_count = self.page_table.mapping_count();
+                if current_mapping_count == info.mapping_count() {
+                    return Err(RegisteredAddressSpaceError::PageTable(error));
+                }
+                if current_mapping_count.checked_add(1) == Some(info.mapping_count()) {
+                    self.record
+                        .record_mapping_removed()
+                        .map_err(|_| RegisteredAddressSpaceError::RegistryCommitFailed)?;
+                    self.sync_page_table_branches(previous_branch_count)?;
+                    return Err(RegisteredAddressSpaceError::PageTable(error));
+                }
+                return Err(RegisteredAddressSpaceError::RegistryCommitFailed);
+            }
+        };
 
         if removed.is_some() {
             self.record

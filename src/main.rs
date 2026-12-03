@@ -2658,6 +2658,323 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
 
+        // Exercise shared-frame references through the real registered
+        // address-space mapping and unmapping APIs. One registry-owned frame is
+        // mapped into both roots; removing either alias must not free it.
+        let shared_allocated_before = frame_allocator.allocated_frames();
+        let shared_backing_frame = allocate_frame_or_halt(
+            &mut frame_allocator,
+            "Shared address-space backing-frame allocation",
+            "[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n",
+        );
+        let shared_backing_address = shared_backing_frame.start_address();
+        let mut shared_frame_slots = [memory::SharedPhysicalFrameSlot::EMPTY];
+        let mut shared_frame_registry =
+            match memory::SharedPhysicalFrameRegistry::new(&mut shared_frame_slots) {
+                Ok(registry) => registry,
+                Err(error) => {
+                    arch::x86_64::serial::write_str("[FAIL] Shared-frame mapping registry creation: ");
+                    arch::x86_64::serial::write_str(error.as_str());
+                    arch::x86_64::serial::write_str("\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            };
+        let shared_owner_reference = match shared_frame_registry
+            .register(shared_backing_frame, &frame_allocator)
+        {
+            Ok(reference) => reference,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Shared-frame ownership registration: ");
+                arch::x86_64::serial::write_str(error.reason().as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                let _returned_frame = error.into_frame();
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        let shared_mapping_virtual = memory::VirtualAddress::new(
+            shared_virtual_address.value() + 0x1000,
+        );
+        let shared_mapping = match memory::PageMapping::new(
+            shared_mapping_virtual,
+            memory::PhysicalAddress::new(shared_backing_address),
+            native_page_size,
+            permissions_read_only,
+        ) {
+            Ok(mapping) => mapping,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Shared-frame mapping descriptor was rejected.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        // A mapping descriptor for a different physical frame must fail after
+        // the temporary reference is retained, then roll that reference back.
+        let mismatched_shared_mapping = match memory::PageMapping::new(
+            shared_mapping_virtual,
+            memory::PhysicalAddress::new(space_a_backing.start_address()),
+            native_page_size,
+            permissions_read_only,
+        ) {
+            Ok(mapping) => mapping,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Mismatched shared-frame mapping descriptor was rejected.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let mismatched_shared_map = space_a.map_shared_4k(
+            mismatched_shared_mapping,
+            &mut shared_frame_registry,
+            &shared_owner_reference,
+            &mut frame_allocator,
+        );
+        match mismatched_shared_map {
+            Err(error) => {
+                let expected_cause =
+                    error.cause()
+                        == arch::x86_64::address_space::SharedFrameMapCause::AddressSpace(
+                            arch::x86_64::address_space::RegisteredAddressSpaceError::PageTable(
+                                arch::x86_64::paging_build::PageTableBuildError::BackingFrameMismatch,
+                            ),
+                        )
+                        && error.rollback_error().is_none()
+                        && !error.mapping_may_be_installed();
+                let retained_reference = error.into_reference();
+                if !expected_cause || retained_reference.is_some() {
+                    let _retained_reference = retained_reference;
+                    arch::x86_64::serial::write_str("[FAIL] Mismatched shared-frame map did not roll back its temporary reference.\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            }
+            Ok(reference) => {
+                let _unexpected_reference = reference;
+                arch::x86_64::serial::write_str("[FAIL] Shared-frame map accepted a mismatched backing address.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        }
+
+        let occupied_shared_mapping = match memory::PageMapping::new(
+            shared_virtual_address,
+            memory::PhysicalAddress::new(shared_backing_address),
+            native_page_size,
+            permissions_read_only,
+        ) {
+            Ok(mapping) => mapping,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Occupied shared-frame mapping descriptor was rejected.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        // A failed mapping at an occupied leaf must release its temporary
+        // reference and leave the owner reference count unchanged.
+        let failed_shared_map = space_a.map_shared_4k(
+            occupied_shared_mapping,
+            &mut shared_frame_registry,
+            &shared_owner_reference,
+            &mut frame_allocator,
+        );
+        match failed_shared_map {
+            Err(error) => {
+                let expected_cause =
+                    error.cause()
+                        == arch::x86_64::address_space::SharedFrameMapCause::AddressSpace(
+                            arch::x86_64::address_space::RegisteredAddressSpaceError::PageTable(
+                                arch::x86_64::paging_build::PageTableBuildError::EntryAlreadyOccupied,
+                            ),
+                        )
+                        && error.rollback_error().is_none()
+                        && !error.mapping_may_be_installed();
+                let retained_reference = error.into_reference();
+                if !expected_cause || retained_reference.is_some() {
+                    let _retained_reference = retained_reference;
+                    arch::x86_64::serial::write_str("[FAIL] Shared-frame failed-map rollback returned an unexpected error.\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            }
+            Ok(reference) => {
+                let _unexpected_reference = reference;
+                arch::x86_64::serial::write_str("[FAIL] Shared-frame mapping replaced an occupied leaf.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        }
+
+        if shared_frame_registry
+            .info(&shared_owner_reference)
+            .map(|info| info.reference_count())
+            != Ok(1)
+        {
+            arch::x86_64::serial::write_str("[FAIL] Failed shared mapping leaked a reference.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let shared_mapping_reference_a = match space_a.map_shared_4k(
+            shared_mapping,
+            &mut shared_frame_registry,
+            &shared_owner_reference,
+            &mut frame_allocator,
+        ) {
+            Ok(reference) => reference,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Mapping shared frame into address-space A: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                let _retained_reference = error.into_reference();
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let shared_mapping_reference_b = match space_b.map_shared_4k(
+            shared_mapping,
+            &mut shared_frame_registry,
+            &shared_owner_reference,
+            &mut frame_allocator,
+        ) {
+            Ok(reference) => reference,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Mapping shared frame into address-space B: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                let _retained_reference = error.into_reference();
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        let shared_translation_a = match space_a.translate(shared_mapping_virtual) {
+            Ok(Some(translation)) => translation,
+            _ => {
+                arch::x86_64::serial::write_str("[FAIL] Shared-frame translation missing from address-space A.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let shared_translation_b = match space_b.translate(shared_mapping_virtual) {
+            Ok(Some(translation)) => translation,
+            _ => {
+                arch::x86_64::serial::write_str("[FAIL] Shared-frame translation missing from address-space B.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        if shared_translation_a.physical_address().value() != shared_backing_address
+            || shared_translation_b.physical_address().value() != shared_backing_address
+            || shared_frame_registry
+                .info(&shared_owner_reference)
+                .map(|info| info.reference_count())
+                != Ok(3)
+            || space_a.mapping_count() != 3
+            || space_b.mapping_count() != 3
+        {
+            arch::x86_64::serial::write_str("[FAIL] Shared-frame aliases or reference count differ between address spaces.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        // A token cannot be used to remove a different physical mapping. The
+        // failed operation returns the token unchanged for the correct unmap.
+        let shared_mapping_reference_a = match space_a.unmap_shared_4k(
+            shared_virtual_address,
+            shared_mapping_reference_a,
+            &mut shared_frame_registry,
+            &mut frame_allocator,
+        ) {
+            Err(error)
+                if error.cause()
+                    == arch::x86_64::address_space::SharedFrameUnmapCause::PhysicalFrameMismatch
+                    && !error.mapping_removed() =>
+            {
+                error.into_reference()
+            }
+            Err(error) => {
+                let _returned_reference = error.into_reference();
+                arch::x86_64::serial::write_str("[FAIL] Shared-frame mismatch guard returned an unexpected error.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+            Ok(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Shared-frame token removed a different physical mapping.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        if space_a.unmap_shared_4k(
+            shared_mapping_virtual,
+            shared_mapping_reference_a,
+            &mut shared_frame_registry,
+            &mut frame_allocator,
+        ).is_err()
+            || shared_frame_registry
+                .info(&shared_owner_reference)
+                .map(|info| info.reference_count())
+                != Ok(2)
+            || frame_allocator.allocated_frames() != shared_allocated_before + 1
+        {
+            arch::x86_64::serial::write_str("[FAIL] Removing the first shared alias released a still-shared frame.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        if space_b.unmap_shared_4k(
+            shared_mapping_virtual,
+            shared_mapping_reference_b,
+            &mut shared_frame_registry,
+            &mut frame_allocator,
+        ).is_err()
+            || shared_frame_registry
+                .info(&shared_owner_reference)
+                .map(|info| info.reference_count())
+                != Ok(1)
+        {
+            arch::x86_64::serial::write_str("[FAIL] Removing the second shared alias changed the owner reference incorrectly.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        match shared_frame_registry.release(shared_owner_reference, &mut frame_allocator) {
+            Ok(memory::SharedPhysicalFrameRelease::LastReferenceReleased {
+                physical_address,
+            }) if physical_address == shared_backing_address => {}
+            Ok(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Final shared-frame reference did not release the frame.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Final shared-frame release failed: ");
+                arch::x86_64::serial::write_str(error.reason().as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                let _returned_reference = error.into_reference();
+                debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        }
+
+        if !shared_frame_registry.is_empty()
+            || frame_allocator.allocated_frames() != shared_allocated_before
+            || space_a.mapping_count() != 2
+            || space_b.mapping_count() != 2
+        {
+            arch::x86_64::serial::write_str("[FAIL] Final shared-frame release or address-space accounting failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        arch::x86_64::serial::write_str("[ OK ] Shared physical-frame mapping lifecycle test passed\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_PASSED\r\n");
+
         // Force the second install to fail at an occupied leaf. The first
         // address space must be rolled back without disturbing the second.
         let rollback_virtual = memory::VirtualAddress::new(

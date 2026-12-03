@@ -213,6 +213,16 @@ if ! grep -Fq '[DEBUG] ZYROS_SHARED_PHYSICAL_FRAME_TEST_PASSED' "$DEBUGCON_LOG" 
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Shared physical-frame mapping lifecycle test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: shared physical-frame map/unmap integration test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_SHARED_FRAME_MAPPING_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: shared physical-frame map/unmap integration marker was not found." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[ OK ] Physical memory reservation and allocator exclusion test passed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: physical-memory reservation and allocator-exclusion test did not pass." >&2
   exit 1
