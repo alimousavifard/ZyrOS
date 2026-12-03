@@ -5,6 +5,20 @@
 Evaluate whether the complete detached kernel address space from 0.0.30 can be
 activated safely. This release does not activate it.
 
+## Compiler compatibility follow-up
+
+The IDT audit now obtains the raw pointer to `IDT.entries` once inside a
+narrowly scoped `unsafe` block and reuses it for the IDTR-base comparison and
+the volatile gate reads. `addr_of!` still avoids creating a Rust reference to
+the mutable static. The safety invariant is explicit: IDT initialization has
+completed on the current single-BSP kernel, and no concurrent IDT writer exists.
+This addresses the `E0133` mutable-static access reported by the current stable
+Rust compiler without changing the IDT layout, installed gates, or audit behavior.
+
+The source correction has been checked for patch whitespace and shell-script
+syntax. Rust compilation, ELF inspection, and both QEMU boot tests remain
+pending verification on the exact updated commit.
+
 ## Implemented
 
 - Read-only before/after snapshots of CR0, CR3, CR4, EFER, descriptor registers,

@@ -244,7 +244,11 @@ pub fn audit_candidate_exception_path(
     kernel_text_start: u64,
     kernel_text_end: u64,
 ) -> Result<ExceptionPathAuditReport, ExceptionPathAuditError> {
-    let expected_base = core::ptr::addr_of!(IDT.entries) as u64;
+    // SAFETY: IDT has static storage duration. `addr_of!` forms a raw pointer
+    // without creating a reference. `initialize()` is its only writer; this
+    // single-BSP kernel completes initialization before running this audit.
+    let entries = unsafe { core::ptr::addr_of!(IDT.entries).cast::<IdtEntry>() };
+    let expected_base = entries as u64;
     if idt_base != expected_base {
         return Err(ExceptionPathAuditError::IdtBaseMismatch);
     }
@@ -273,13 +277,13 @@ pub fn audit_candidate_exception_path(
         return Err(ExceptionPathAuditError::IdtPageUnsafe);
     }
 
-    let entries = core::ptr::addr_of!(IDT.entries).cast::<IdtEntry>();
     let mut handler_pages = [0u64; 32];
     let mut distinct_handler_pages = 0usize;
 
     for vector in 0..32usize {
-        // SAFETY: IDT is a fixed 256-entry static object installed by
-        // initialize(); the current IDTR base/limit were checked above.
+        // SAFETY: `entries` points into the fixed 256-entry IDT. The live
+        // IDTR was checked above, and no IDT writer runs concurrently after
+        // initialize() completes on the current single-BSP kernel.
         let entry = unsafe { core::ptr::read_volatile(entries.add(vector)) };
         let attributes = entry.attributes;
         if attributes & 0x80 == 0 {

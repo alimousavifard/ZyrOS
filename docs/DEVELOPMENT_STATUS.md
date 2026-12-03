@@ -94,3 +94,5 @@ A general-purpose heap, scheduler, task/process and thread execution, system cal
   remain unchanged throughout the rehearsal.
 - [ ] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-exception
   QEMU tests on the exact pushed 0.0.31 commit.
+- A source correction now scopes the IDT mutable-static raw-pointer access in an
+  explicit `unsafe` block; exact-commit compiler and QEMU verification is pending.
