@@ -542,7 +542,7 @@ not establish recovery from double/triple faults, invalid exception-entry
 mappings, SMP/TLB shootdown, external interrupts, CPL3, or process isolation.
 
 
-## 0.0.33 candidate — Kernel-owned GDT/TSS and Double Fault IST1
+## 0.0.33 — Kernel-owned GDT/TSS and Double Fault IST1 (accepted)
 
 - [x] Install an IST0 bootstrap IDT, then copy the active bootloader GDT into
       aligned kernel-owned storage while preserving active CS/SS descriptors
@@ -558,10 +558,28 @@ mappings, SMP/TLB shootdown, external interrupts, CPL3, or process isolation.
       lies inside the dedicated stack.
 - [x] Preserve disabled external interrupts, inactive LDTR, no CPL3 transition,
       and detached-only candidate address spaces.
-- [ ] Pass Rust build, ELF inspection, normal QEMU boot, controlled exception,
-      IST1 stack-switch, and CR3 rollback tests on the exact pushed commit.
+- [x] Pass Rust build, ELF inspection, normal QEMU boot, controlled exception,
+      IST1 stack-switch, and CR3 rollback tests on the exact pushed commit
+      (success confirmed by the maintainer).
 
 Safety boundary: the INT3 test verifies IST stack switching but does not
 intentionally trigger a Double Fault. It does not establish Double Fault or
 triple-fault recovery, external IRQ handling, SMP, CPL3, or production CR3
 activation.
+
+
+## 0.0.34 — Explicit physical-frame zeroing
+
+- [x] Add an explicit volatile zero-fill operation to an exclusively borrowed
+      HHDM frame window; do not expose a raw pointer.
+- [x] Preserve the allocator contract: allocations and reused frames are not
+      implicitly zeroed; callers must initialize memory before less-trusted use.
+- [x] Extend the live QEMU direct-map test to write a non-zero pattern to every
+      byte, zero the complete frame, verify every byte, and leave it clean.
+- [x] Require serial and debug-console markers for the zero-fill test in every
+      normal, exception, IST1, and CR3 rollback QEMU run.
+- [ ] Pass Rust build, ELF inspection, normal boot, controlled exception, IST1,
+      and CR3 rollback tests on the exact pushed commit.
+
+Safety boundary: no automatic zero-on-allocation/release, no active page-table
+mutation, no CR3 write, no TLB operation, no interrupt enable, and no CPL3.

@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.33 (kernel-owned GDT/TSS and IST1; CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.34 (explicit physical-frame zeroing; CI pending; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.32 — controlled CR3 rollback probe; Build and QEMU CI success confirmed by the project maintainer.
+**Last completed milestone:** 0.0.33 — kernel-owned GDT/TSS and Double Fault IST1; all Build, normal boot, controlled exception, IST1, and CR3 rollback CI jobs reported successful by the project maintainer.
 
 **Current test target:** x86-64 in QEMU
 
@@ -87,14 +87,19 @@ still does not activate the candidate; the readiness report remains NO-GO becaus
 production switching still requires broader exception, SMP, interrupt, and
 process-isolation guarantees.
 
-The 0.0.33 candidate copies the active Limine GDT into kernel-owned storage,
+The accepted 0.0.33 milestone copies the active Limine GDT into kernel-owned storage,
 preserves active CS/SS descriptors and selector indices, clears an obsolete
 in-table TR slot when present, appends and loads a 64-bit TSS, configures RSP0
 and a dedicated 16 KiB IST1 stack, and assigns IST1 to the Double Fault
 IDT gate. A separate QEMU build routes INT3 through IST1 and verifies that the
-exception frame resides inside the dedicated stack. This candidate is not
-accepted until Build, normal boot, exception, IST1, and CR3 rollback CI checks
-pass on the exact pushed commit. It does not enable external interrupts or CPL3.
+exception frame resides inside the dedicated stack. The maintainer confirmed that the Build, normal boot, exception, IST1, and CR3 rollback CI workflow passed. It does not enable external interrupts or CPL3.
+
+The 0.0.34 candidate adds an explicit volatile zero-fill operation to an
+exclusively borrowed HHDM frame window. The physical-frame allocator still
+does not clear allocations automatically: callers must explicitly clear a
+frame before exposing its contents to a less-trusted consumer. QEMU now seeds
+and verifies every byte of one allocated frame, then leaves that test frame
+clean for subsequent paging tests.
 
 The memory core consumes only the `MemoryRegionSource` interface. It does not
 depend on Limine's ABI or numeric memory-map type values. The active architecture
@@ -159,7 +164,7 @@ reclamation, and subsequent table-frame reuse. The 0.0.30 path additionally
 constructs borrowed 2 MiB HHDM leaves, verifies 2 MiB unmap/remap and
 first/middle/last translations, audits all allocatable HHDM pages at 4 KiB
 granularity, and checks every candidate page-table workspace frame through the
-candidate HHDM. The detached root is not activated. Version 0.0.31 adds a read-only activation rehearsal; version 0.0.32 adds a QEMU-only post-switch exception rollback probe; the 0.0.33 candidate adds kernel-owned descriptor tables and IST1 testing while keeping normal boot address-space activation disabled. The address-space registry tests cover bounded creation, monotonic
+candidate HHDM. The detached root is not activated. Version 0.0.31 adds a read-only activation rehearsal; version 0.0.32 adds a QEMU-only post-switch exception rollback probe; the accepted 0.0.33 milestone adds kernel-owned descriptor tables and IST1 testing while keeping normal boot address-space activation disabled. The address-space registry tests cover bounded creation, monotonic
 identifiers, mapping accounting, ready/retired transitions, retirement guards,
 destruction, registry-slot reuse, exclusive single-record leases, and safe
 simultaneous leases of two distinct records. The

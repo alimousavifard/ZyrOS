@@ -1,6 +1,11 @@
-# ZyrOS — Architecture Notes (0.0.33 candidate)
+# ZyrOS — Architecture Notes (0.0.34 candidate)
 
 ## Current milestone
+
+0.0.33 is accepted after the maintainer reported success for the Build, normal
+QEMU boot, controlled exception, IST1 stack-switch, and CR3 rollback workflow.
+The current 0.0.34 candidate adds explicit physical-frame zeroing through the
+HHDM without changing allocator ownership or active paging state.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -44,9 +49,10 @@ retain no Limine response pointers.
 - A QEMU smoke test that allocates, releases, reuses, and reallocates three
   distinct physical frames, plus a synthetic test for a full reuse workspace.
 - A copied HHDM offset in `BootInfoSnapshot` and an x86-64 direct-map view that
-  performs a bounded volatile read/write test on an allocated `Usable` frame.
-  This consumes the bootloader's existing mapping; it does not create or modify
-  page tables.
+  performs bounded volatile reads/writes and explicit full-frame zero-fill on an
+  allocated `Usable` frame. The QEMU test seeds and verifies every byte. This
+  consumes the bootloader's existing mapping; it does not create or modify
+  page tables. Allocator-issued frames are not automatically zeroed.
 - Architecture-neutral virtual-memory descriptors: `VirtualAddress`,
   `PhysicalAddress`, `PageSize`, `PagePermissions`, and `PageMapping`.
 - Validation of page-size shape, address alignment, address-range overflow,
@@ -770,7 +776,7 @@ privilege transitions, or general process isolation. No production address
 space activation is enabled by this milestone.
 
 
-## 0.0.33 candidate — kernel-owned GDT, TSS, and IST1
+## 0.0.33 — kernel-owned GDT, TSS, and IST1 (accepted)
 
 The Limine base-revision-5+ entry contract still supplies a no-TSS task-register
 cache at handoff. An IST0-only bootstrap IDT is installed first, preserving
@@ -806,3 +812,18 @@ does not prove recovery from a Double Fault or triple fault.
 
 The normal boot path continues to leave the detached candidate CR3 inactive.
 External interrupts remain disabled, LDTR remains null, and CPL3 is not entered.
+
+
+## 0.0.34 candidate — explicit physical-frame zeroing
+
+The x86-64 `FrameWindow` now provides `zero_fill`, which writes zero to every
+byte through volatile stores while the caller holds the exclusive borrow of an
+allocator-issued frame. The operation does not create a raw pointer API, mutate
+page tables, or alter allocator ownership.
+
+The physical-frame allocator intentionally remains non-zeroing: newly issued
+and reused frames may contain prior data. Any future subsystem that exposes a
+frame to less-trusted code must explicitly clear it first. The current QEMU
+smoke test fills the entire frame with `0xA5`, calls `zero_fill`, verifies every
+byte is zero, checks out-of-range access, and clears the test bytes again before
+continuing.

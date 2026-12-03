@@ -1,0 +1,19 @@
+ZyrOS 0.0.34 candidate — explicit physical-frame zeroing
+
+Base: the accepted ZyrOS 0.0.33 source tree.
+
+Recommended: apply the patch, do not replace the repository with the ZIP.
+
+  git status --short
+  git apply --check ZyrOS_0.0.34_frame_zeroing.patch
+  git apply ZyrOS_0.0.34_frame_zeroing.patch
+  git diff --check
+  git diff --stat
+  git add -A
+  git commit -m "Add explicit physical frame zeroing"
+  git push origin main
+
+The QEMU CI workflow must pass the normal boot, controlled exception, IST1,
+and CR3 rollback runs. The new zero-fill marker is required in each run.
+
+Do not activate the detached address-space candidate or enable CPL3/IRQs.

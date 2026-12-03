@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.33 (kernel-owned GDT/TSS and IST1; CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.32 (controlled CR3 rollback probe; Build and QEMU CI success confirmed by the maintainer)
+**Current development candidate:** 0.0.34 (explicit physical-frame zeroing; CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.33 (kernel-owned GDT/TSS and Double Fault IST1; maintainer-reported Build, normal boot, exception, IST1, and CR3 rollback workflow success)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -17,7 +17,7 @@
 - CPU exception IDT and serial diagnostics.
 - Kernel-owned GDT created by copying the Limine table while preserving selector indices; an IST0 bootstrap IDT remains active during the handoff, then a kernel-owned 64-bit TSS is appended and loaded with LTR before the final IST1 IDT is installed.
 - Dedicated 16 KiB Double Fault IST1 stack; vector 8 uses IST1, while a separate QEMU-only INT3 test exercises the stack-switch path. The active IDT/GDT/TSS/IST1 backing pages are audited supervisor RW/NX before the final IST1 IDT is installed.
-- Bounded physical-frame allocation with explicit ownership, release, and reuse.
+- Bounded physical-frame allocation with explicit ownership, release, and reuse. Allocated/reused frames are not automatically cleared; the x86-64 direct-map window now exposes explicit volatile zero-fill for exclusive frame initialization.
 - Read-only inspection of active x86-64 page tables and a bounded inventory of active table frames.
 - Construction, independent walking, unmapping, and reclamation of detached page-table hierarchies.
 - Address-space lifecycle records and exclusive leases, including two independent detached roots.
@@ -133,7 +133,7 @@ SMP/TLB shootdown, enabled external interrupts, IST/TSS paths, CPL3 transitions,
 or arbitrary process address spaces.
 
 
-## 0.0.33 candidate — kernel-owned GDT/TSS and Double Fault IST1
+## 0.0.33 — kernel-owned GDT/TSS and Double Fault IST1 (accepted)
 
 - Copy the bootloader GDT into aligned kernel-owned storage before changing
   GDTR, preserving active CS/SS descriptors and selector indices; clear an
@@ -150,10 +150,31 @@ or arbitrary process address spaces.
   IST1 pointer, and every candidate mapping page of the IST1 stack.
 - Keep external interrupts disabled, do not enter CPL3, and do not activate the
   detached candidate in normal boot.
-- [ ] Pass Rust build, ELF inspection, normal QEMU boot, controlled exception,
-  dedicated IST1 stack-switch, and CR3 rollback tests on the exact pushed commit.
+- [x] Pass Rust build, ELF inspection, normal QEMU boot, controlled exception,
+  dedicated IST1 stack-switch, and CR3 rollback tests on the exact pushed commit
+  (success confirmed by the maintainer).
 
 Safety boundary: the INT3 IST test proves the CPU's IST stack-switch mechanism
 for a controlled software exception; it is not a deliberately induced Double
 Fault recovery test. The kernel still has no external IRQ subsystem, SMP/TLB
 shootdown, CPL3 execution, or production address-space activation.
+
+
+## 0.0.34 candidate — explicit physical-frame zeroing
+
+- Add a volatile zero-fill operation to an exclusively borrowed HHDM
+  `FrameWindow`; it clears the complete frame without exposing a raw pointer.
+- Keep allocator behavior explicit: `allocate_frame` and reuse do not promise
+  zeroed contents. Callers must clear frames before exposing their contents to
+  less-trusted consumers.
+- Extend the QEMU direct-map smoke test to seed every byte with a non-zero
+  pattern, clear the frame, verify every byte is zero, test bounds, and leave
+  the frame clean for later paging tests.
+- Require the new serial and debug-console success markers in every QEMU test.
+- Preserve the existing detached-address-space and no-CPL3 boundaries.
+- [ ] Pass Rust build, ELF inspection, normal boot, exception, IST1, and CR3
+  rollback QEMU tests on the exact pushed commit.
+
+Safety boundary: this is an explicit initialization primitive, not automatic
+zero-on-allocation or zero-on-release. It does not change active page tables,
+CR3, TLB state, privilege level, or interrupt state.

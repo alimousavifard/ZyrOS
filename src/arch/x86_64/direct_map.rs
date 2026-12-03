@@ -195,6 +195,24 @@ impl FrameWindow<'_, '_, '_> {
         self.length == 0
     }
 
+    /// Volatile-zero every byte in the exclusively borrowed physical frame.
+    ///
+    /// Newly allocated and reused frames are not implicitly cleared by the
+    /// physical-frame allocator. Consumers that may expose frame contents to
+    /// less-trusted code must call this operation before installing such a
+    /// mapping. The operation is deliberately explicit and does not change
+    /// allocator ownership or page-table state.
+    pub fn zero_fill(&mut self) {
+        for offset in 0..self.length {
+            // SAFETY: this window exclusively borrows one allocator-issued
+            // frame, and `offset` is bounded by the frame length. Volatile
+            // writes ensure the physical-memory clearing is not optimized out.
+            unsafe {
+                self.base.as_ptr().add(offset).write_volatile(0);
+            }
+        }
+    }
+
     pub fn write_byte(&mut self, offset: usize, value: u8) -> Result<(), DirectMapError> {
         if offset >= self.length {
             return Err(DirectMapError::OffsetOutOfBounds);

@@ -173,6 +173,16 @@ if ! grep -Fq '[ OK ] x86-64 boot direct-map view initialized' "$SERIAL_LOG" 2>/
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Physical frame zero-fill initialization test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: complete physical-frame zero-fill test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_FRAME_ZERO_FILL_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: physical-frame zero-fill debug marker was not found." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[ OK ] Physical frame direct-map access test passed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: physical-frame direct-map access test did not pass." >&2
   exit 1

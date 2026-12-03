@@ -1,4 +1,4 @@
-# ZyrOS 0.0.33 — Kernel-owned GDT/TSS and Double Fault IST1 (candidate)
+# ZyrOS 0.0.33 — Kernel-owned GDT/TSS and Double Fault IST1 (accepted)
 
 ## Purpose
 
@@ -6,7 +6,7 @@ Replace the Limine entry-time no-TSS runtime assumption with a kernel-owned
 Global Descriptor Table and Task State Segment, then establish and test an
 independent IST1 stack for Double Fault entry.
 
-## Implemented in this candidate
+## Implemented
 
 - Install an IST0-only bootstrap IDT before changing GDTR so ordinary
   exception reporting remains available during the descriptor handoff.
@@ -30,9 +30,9 @@ independent IST1 stack for Double Fault entry.
 
 ## CI acceptance gate
 
-The candidate is not accepted until the exact pushed commit passes: normal Rust
-build, ELF inspection, normal QEMU boot, controlled exception test, dedicated
-IST1 stack-switch test, and CR3 rollback test.
+The maintainer confirmed that the exact pushed commit passed the complete GitHub
+Actions workflow: normal Rust build, ELF inspection, normal QEMU boot, controlled
+exception test, dedicated IST1 stack-switch test, and CR3 rollback test.
 
 ## Explicit limitations
 

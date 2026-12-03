@@ -1,39 +1,25 @@
-ZyrOS 0.0.31 — Full Source Package (activation-readiness candidate)
+ZyrOS 0.0.34 — Full Source Package (development candidate)
 
-Milestone: audited bootloader-memory lifecycle and selective admission of
-unreserved BootloaderReclaimable frames to the physical frame allocator.
+Milestone: explicit physical-frame zeroing through an exclusively borrowed
+HHDM FrameWindow, with a full-frame QEMU verification.
 
-This package includes the Limine base-revision-5+ no-TSS correction:
-- Verify the bootloader acknowledged base revision 5 or newer.
-- Follow the Limine TR base=0 / limit=0 guarantee as "no TSS present", without dereferencing a GDT TSS slot.
-- Retain the active bootloader GDT reservation until it is replaced.
-- Continue strict validation and reservation for any real TSS.
-- Require ZyrOS to install its own GDT/TSS before CPL3 or non-zero IST use.
-- Keep QEMU failure-marker ordering and bootstrap-stack marker checks correct.
+Accepted foundation: 0.0.33 kernel-owned GDT/TSS and Double Fault IST1. The
+maintainer confirmed success for Build, ELF inspection, normal QEMU boot,
+controlled exception, IST1 stack-switch, and CR3 rollback CI checks.
 
-The package retains the 0.0.29 memory-reclamation safety boundaries and adds the 0.0.30 detached-address-space checks:
-- No active page-table entries are modified.
-- CR3 is not written and no TLB invalidation occurs.
-- No AP is started.
-- Active page tables, IDT/GDT, bootstrap stack, boot snapshot, allocator
-  metadata, and any real active TSS backing remain reserved.
-- `ExecutableAndModules`, ACPI, NVS, reserved, bad-memory, framebuffer, and
-  unknown regions remain unavailable to PMM.
-- Allocated frames are not automatically zeroed.
+0.0.34 changes:
+- Add FrameWindow::zero_fill using volatile byte stores.
+- Keep allocation/reuse explicitly non-zeroing; callers must clear before
+  exposing frame contents to less-trusted consumers.
+- Seed every byte of an allocated frame, clear it, verify every byte, run
+  bounds checks, then leave the test frame clean.
+- Require serial and debug-console zero-fill markers in all QEMU runs.
 
-Version: 0.0.31 (activation-readiness candidate)
-Build status: pending exact-commit GitHub Actions acceptance. Rust compilation,
-ELF inspection, normal QEMU boot, read-only activation rehearsal, and
-controlled-exception QEMU execution must pass on the exact pushed commit.
+Safety boundaries:
+- No automatic zero-on-allocation or zero-on-release.
+- No active page-table mutation or CR3 write.
+- No TLB invalidation, interrupt enable, AP startup, or CPL3 transition.
+- Detached address-space candidates remain inactive during normal boot.
 
-0.0.30: Complete allocatable HHDM mapping with 2 MiB leaves where aligned;
-full 4 KiB coverage audit; writable-alias policy audit; candidate table-workspace
-HHDM reachability audit (512 bounded slots). The maintainer confirmed Build and
-QEMU CI success on the exact 0.0.30 commit.
-
-0.0.31: Compare active/candidate dependencies; verify stack, IDT/GDT, code
-descriptor, exception handlers, no-TSS/IST=0, inactive LDT, HHDM, allocator,
-candidate root and rollback-root reachability; evaluate paging depth, PCID and
-global-page TLB strategy; rehearse without changing CR3. Expected decision is
-NO-GO solely because a tested post-switch rollback mechanism is not implemented.
-CR3 remains unchanged.
+Version: 0.0.34 (development candidate)
+Build status: pending exact-commit GitHub Actions acceptance.

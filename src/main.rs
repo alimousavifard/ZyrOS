@@ -431,7 +431,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.33 (kernel-owned GDT/TSS/IST)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.34 (frame zeroing / GDT / TSS / IST)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -1326,8 +1326,29 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
 
-        let last_offset = window.len() - 1;
-        let out_of_bounds = window.len();
+        let frame_length = window.len();
+        let last_offset = frame_length - 1;
+        let out_of_bounds = frame_length;
+
+        // Seed every byte so the test proves that zero_fill covers the entire
+        // frame, not just the first and last locations.
+        for offset in 0..frame_length {
+            if window.write_byte(offset, 0xA5).is_err() {
+                arch::x86_64::serial::write_str("[FAIL] Physical frame zero-fill seed write failed.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_FRAME_ZERO_FILL_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        }
+
+        window.zero_fill();
+        for offset in 0..frame_length {
+            if window.read_byte(offset) != Ok(0) {
+                arch::x86_64::serial::write_str("[FAIL] Physical frame zero-fill left non-zero data.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_FRAME_ZERO_FILL_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        }
+
         if window.write_byte(0, 0xA5).is_err()
             || window.write_byte(last_offset, 0x5A).is_err()
             || window.read_byte(0) != Ok(0xA5)
@@ -1339,8 +1360,13 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             debugcon_write_str("[DEBUG] ZYROS_DIRECT_MAP_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
+
+        // Leave the smoke-test frame clean for subsequent page-table tests.
+        window.zero_fill();
     }
 
+    arch::x86_64::serial::write_str("[ OK ] Physical frame zero-fill initialization test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_FRAME_ZERO_FILL_PASSED\r\n");
     arch::x86_64::serial::write_str("[ OK ] Physical frame direct-map access test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_DIRECT_MAP_TEST_PASSED\r\n");
 
