@@ -21,24 +21,31 @@ SECTIONS
 
     .text ALIGN(4K) :
     {
+        __zyros_text_start = .;
         KEEP(*(.text._start))
         *(.text .text.*)
+        __zyros_text_end = .;
     } :text
 
     .limine_requests ALIGN(4K) :
     {
+        __zyros_requests_start = .;
         KEEP(*(.limine_requests_start))
         KEEP(*(.limine_requests))
         KEEP(*(.limine_requests_end))
+        __zyros_requests_end = .;
     } :requests
 
     .rodata ALIGN(4K) :
     {
+        __zyros_rodata_start = .;
         *(.rodata .rodata.*)
+        __zyros_rodata_end = .;
     } :rodata
 
     .data ALIGN(4K) :
     {
+        __zyros_rw_start = .;
         *(.data .data.*)
         *(.got .got.*)
     } :data
@@ -47,6 +54,7 @@ SECTIONS
     {
         *(COMMON)
         *(.bss .bss.*)
+        __zyros_rw_end = .;
     } :data
 
     /DISCARD/ :

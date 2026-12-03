@@ -1,27 +1,28 @@
-ZyrOS 0.0.22 — Full Source Package
+ZyrOS 0.0.23 — Full Source Package
 
-Milestone: regression fix for native page-table workspace exhaustion test.
+Milestone: linker-defined kernel image layout and active mapping audit.
 
-Includes complete project source, Rust toolchain configuration, Limine boot
-configuration, linker script, build/ISO/QEMU scripts, GitHub Actions workflow,
-and architecture/roadmap/release documentation.
+Includes the complete project source, Rust toolchain configuration, Limine boot
+configuration, linker script, Windows/Linux build scripts, GitHub Actions
+workflow, QEMU tests, and architecture/roadmap/release documentation.
 
-New subsystem: caller-bounded construction of selected critical kernel pages
-in a detached x86-64 address space, using non-owning active physical-page proofs
-and role-specific supervisor permissions. The read-only activation preflight
-must verify all supplied sentinel addresses.
+New subsystem:
+- Linker-exported boundaries for kernel text, Limine requests, read-only data,
+  and writable data plus BSS.
+- Fixed-capacity validation of segment order, page alignment, bounds, and
+  overlap after page rounding.
+- Read-only audit of every 4 KiB page in the complete kernel image using the
+  active x86-64 page-table inspector.
+- Required supervisor access checks and per-segment reporting of writable,
+  executable, and writable+executable pages.
 
-The mapped set is intentionally incomplete. It is not safe to activate and
-must not be loaded into CR3. No scheduler, process model, user address space,
-TLB invalidation, or active address-space switching is implemented.
+Safety boundary:
+This milestone audits the currently active kernel image only. It does not
+construct a complete replacement address space, map the full stack or HHDM,
+activate a detached root, write CR3, or invalidate TLB entries. The critical
+sentinel candidate from earlier milestones remains incomplete and must not be
+activated.
 
-Version: 0.0.22
+Version: 0.0.23
 Build status: source assembled and statically inspected. Rust compilation and
 QEMU execution must be confirmed by GitHub Actions.
-
-
-Regression fix:
-The native page-table test previously allocated 20 table frames while its
-workspace-exhaustion assertion assumed a 12-frame pool. The test now allocates
-12 frames, confirms fewer than three remain before requesting a new branch,
-and checks that the failed mapping is atomic. No active page table is changed.

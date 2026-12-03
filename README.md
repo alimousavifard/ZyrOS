@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.22 (early development)
+**Version:** 0.0.23 (early development)
 
 **Current test target:** x86-64 in QEMU
 
@@ -178,3 +178,21 @@ table frames remain, prints the available count, and then checks that the
 failed mapping leaves the page-table hierarchy and mapping count unchanged.
 This is a test-fixture correction; it does not activate the detached root or
 change CR3.
+
+
+## 0.0.23 — Kernel image mapping audit
+
+The linker now exports the page-aligned boundaries of the kernel's four
+loadable permission regions: executable text, writable Limine requests,
+read-only data, and writable data/BSS. The x86-64 backend validates the
+segment order and page-rounded ranges, then walks every 4 KiB page through the
+active page-table inspector. It requires supervisor-only mappings and the
+minimum access required by each ELF segment, while reporting the actual
+writable, executable, and W+X page counts.
+
+This makes the complete kernel image visible to the memory subsystem without
+changing the active page tables. It is an inventory step, not proof that a
+replacement address space is ready: the full boot stack, bootloader response
+objects, allocator metadata, all required HHDM ranges, device mappings, and
+per-CPU state still need separate treatment. No CR3 switch or TLB operation
+is introduced.

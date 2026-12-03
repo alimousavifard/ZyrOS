@@ -126,6 +126,16 @@ if ! grep -Fq '[DEBUG] ZYROS_ADDRESS_SPACE_LIFECYCLE_PASSED' "$DEBUGCON_LOG" 2>/
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Kernel image layout contract test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: linker-defined kernel image layout contract test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_KERNEL_IMAGE_LAYOUT_CONTRACT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: kernel image layout contract debug marker was not found." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[ OK ] Active x86-64 page-table inspection test passed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: active x86-64 page-table inspection did not pass." >&2
   exit 1
@@ -133,6 +143,16 @@ fi
 
 if ! grep -Fq '[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: active page-table inspection debug marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] Kernel ELF image layout and active mappings audited' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: complete linker-defined kernel image mapping audit did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: kernel image mapping audit debug marker was not found." >&2
   exit 1
 fi
 

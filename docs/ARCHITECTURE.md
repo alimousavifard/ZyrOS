@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.22)
+# ZyrOS — Architecture Notes (0.0.23)
 
 ## Current milestone
 
@@ -413,3 +413,30 @@ be created, so the test's expected exhaustion result was invalid. Version
 0.0.22 corrects the fixture and reports the available frame count before the
 attempt. This change only repairs the detached page-table test; it does not
 activate the candidate or write CR3.
+
+
+## Linker-defined kernel image audit (0.0.23)
+
+The linker exports four half-open virtual ranges:
+- `.text`: executable kernel code.
+- `.limine_requests`: writable boot-protocol request/response storage.
+- `.rodata`: read-only data.
+- `.data` through `.bss`: the writable data/BSS load segment.
+
+`KernelImageLayout::from_linker_symbols` builds a fixed-capacity description
+from those symbols. `from_segments` validates the expected order, non-empty
+ranges, 4 KiB-aligned starts, checked page rounding, and non-overlapping
+page-rounded intervals.
+
+`audit_active` translates every 4 KiB virtual page through the existing
+read-only `PageTableInspector`. It accepts a 2 MiB or 1 GiB active mapping
+when the 4 KiB sub-page is covered, verifies that each page is supervisor-only,
+and checks the minimum permission required by its ELF segment. It reports
+writable, executable, and W+X page counts per segment. Extra active permissions
+are reported rather than silently treated as a candidate policy; a later
+detached mapping builder must apply the intended stricter RX/R/NX/RW-NX policy.
+
+This audit does not enumerate the current boot stack, bootloader response
+objects, allocator metadata, every HHDM range, device mappings, or per-CPU
+state. It does not create mappings, activate a detached root, write CR3, or
+invalidate TLB entries.

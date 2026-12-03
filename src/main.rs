@@ -91,7 +91,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.22 (paging workspace exhaustion fix)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.23 (kernel image mapping audit)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -418,6 +418,14 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("[ OK ] Portable address-space lifecycle test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_ADDRESS_SPACE_LIFECYCLE_PASSED\r\n");
 
+    if !test_kernel_image_layout_contract() {
+        arch::x86_64::serial::write_str("[FAIL] Kernel image layout contract test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_LAYOUT_CONTRACT_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] Kernel image layout contract test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_LAYOUT_CONTRACT_PASSED\r\n");
+
     let page_table_inspector = match unsafe {
         arch::x86_64::paging_inspect::PageTableInspector::current(&direct_map)
     } {
@@ -430,6 +438,61 @@ pub extern "C" fn _start() -> ! {
             arch::x86_64::halt_forever();
         }
     };
+
+    let kernel_image_layout = match unsafe {
+        arch::x86_64::kernel_image::KernelImageLayout::from_linker_symbols()
+    } {
+        Ok(layout) => layout,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Kernel image linker layout: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    let kernel_image_report = match kernel_image_layout.audit_active(&page_table_inspector) {
+        Ok(report) => report,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Kernel image active mapping audit: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    for index in 0..4usize {
+        let segment = match kernel_image_report.segment(index) {
+            Some(segment) => segment,
+            None => {
+                arch::x86_64::serial::write_str("[FAIL] Kernel image audit report is incomplete.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        arch::x86_64::serial::write_str("[KIMG] ");
+        arch::x86_64::serial::write_str(segment.kind().as_str());
+        arch::x86_64::serial::write_str(" pages=");
+        arch::x86_64::serial::write_dec_u64(segment.page_count());
+        arch::x86_64::serial::write_str(" writable=");
+        arch::x86_64::serial::write_dec_u64(segment.writable_pages());
+        arch::x86_64::serial::write_str(" executable=");
+        arch::x86_64::serial::write_dec_u64(segment.executable_pages());
+        arch::x86_64::serial::write_str(" W+X=");
+        arch::x86_64::serial::write_dec_u64(segment.writable_executable_pages());
+        arch::x86_64::serial::write_str("\r\n");
+    }
+
+    arch::x86_64::serial::write_str("[KIMG] total_pages=");
+    arch::x86_64::serial::write_dec_u64(kernel_image_report.total_pages());
+    arch::x86_64::serial::write_str(" writable_executable_pages=");
+    arch::x86_64::serial::write_dec_u64(kernel_image_report.writable_executable_pages());
+    arch::x86_64::serial::write_str("\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Kernel ELF image layout and active mappings audited\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_PASSED\r\n");
 
     arch::x86_64::serial::write_str("[PAGING] levels=");
     arch::x86_64::serial::write_dec_u64(page_table_inspector.levels() as u64);
@@ -2240,6 +2303,114 @@ pub extern "C" fn _start() -> ! {
 ///
 /// This validates metadata only. It does not create mappings or dereference
 /// physical addresses.
+/// Validate linker-style kernel image segment ranges without touching hardware.
+fn test_kernel_image_layout_contract() -> bool {
+    use arch::x86_64::kernel_image::{
+        KernelImageAuditError, KernelImageLayout, KernelImageSegment,
+        KernelImageSegmentKind,
+    };
+
+    let valid = [
+        KernelImageSegment::new(
+            KernelImageSegmentKind::Text,
+            0xffff_ffff_8000_0000,
+            0xffff_ffff_8000_1801,
+        ),
+        KernelImageSegment::new(
+            KernelImageSegmentKind::BootRequests,
+            0xffff_ffff_8000_2000,
+            0xffff_ffff_8000_3000,
+        ),
+        KernelImageSegment::new(
+            KernelImageSegmentKind::ReadOnlyData,
+            0xffff_ffff_8000_3000,
+            0xffff_ffff_8000_4001,
+        ),
+        KernelImageSegment::new(
+            KernelImageSegmentKind::WritableData,
+            0xffff_ffff_8000_5000,
+            0xffff_ffff_8000_7000,
+        ),
+    ];
+
+    if KernelImageLayout::from_segments(valid).is_err() {
+        return false;
+    }
+
+    let overlapping = [
+        KernelImageSegment::new(
+            KernelImageSegmentKind::Text,
+            0xffff_ffff_8000_0000,
+            0xffff_ffff_8000_2001,
+        ),
+        KernelImageSegment::new(
+            KernelImageSegmentKind::BootRequests,
+            0xffff_ffff_8000_2000,
+            0xffff_ffff_8000_3000,
+        ),
+        valid[2],
+        valid[3],
+    ];
+    if !matches!(
+        KernelImageLayout::from_segments(overlapping),
+        Err(KernelImageAuditError::SegmentOverlap(
+            KernelImageSegmentKind::Text,
+            KernelImageSegmentKind::BootRequests,
+        ))
+    ) {
+        return false;
+    }
+
+    let misaligned = [
+        valid[0],
+        KernelImageSegment::new(
+            KernelImageSegmentKind::BootRequests,
+            0xffff_ffff_8000_2001,
+            0xffff_ffff_8000_3000,
+        ),
+        valid[2],
+        valid[3],
+    ];
+    if !matches!(
+        KernelImageLayout::from_segments(misaligned),
+        Err(KernelImageAuditError::UnalignedSegmentStart(
+            KernelImageSegmentKind::BootRequests,
+        ))
+    ) {
+        return false;
+    }
+
+    let reversed_order = [
+        valid[1],
+        valid[0],
+        valid[2],
+        valid[3],
+    ];
+    if !matches!(
+        KernelImageLayout::from_segments(reversed_order),
+        Err(KernelImageAuditError::InvalidSegmentOrder)
+    ) {
+        return false;
+    }
+
+    let empty = [
+        KernelImageSegment::new(
+            KernelImageSegmentKind::Text,
+            0xffff_ffff_8000_0000,
+            0xffff_ffff_8000_0000,
+        ),
+        valid[1],
+        valid[2],
+        valid[3],
+    ];
+    matches!(
+        KernelImageLayout::from_segments(empty),
+        Err(KernelImageAuditError::InvalidSegmentBounds(
+            KernelImageSegmentKind::Text,
+        ))
+    )
+}
+
 fn test_virtual_memory_contract() -> bool {
     use memory::{
         PageMapping, PagePermissions, PageSize, PhysicalAddress, VirtualAddress,

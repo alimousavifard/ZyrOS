@@ -198,7 +198,7 @@
 - [x] Remove the mapping from both roots with preflight and best-effort restoration.
 - [x] Test identical physical translations and supervisor-only RX permissions.
 - [x] Test rejection of low-half addresses and rollback after a second-root conflict.
-- [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 
 ## 0.0.19 — Manage bounded shared-kernel mapping regions
@@ -212,7 +212,7 @@
 - [x] Preflight every page before region unmapping and restore on later failure.
 - [x] Retain an Inconsistent reservation if rollback cannot restore both roots.
 - [x] Test overlap, alias policy, capacity, two-page mapping, permissions, unmap, and release.
-- [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 ## 0.0.20 — Borrow existing supervisor physical pages into detached roots
 
@@ -223,7 +223,7 @@
 - [x] Prevent writable or executable permission escalation beyond the active source mapping.
 - [x] Reuse the same bounded page-table writer for owned and borrowed backing pages.
 - [x] Test an actual active kernel-code page, translation, duplicate rejection, conditional permission escalation rejection, and unmap.
-- [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 ## 0.0.21 — Build a bounded critical kernel mapping set
 
@@ -236,7 +236,7 @@
 - [x] Map each unique critical page once into an empty detached candidate.
 - [x] Roll back all pages installed by a failed build operation.
 - [x] Run activation preflight against the populated candidate and verify every supplied sentinel.
-- [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 The resulting candidate is still a bounded sentinel set, not a complete kernel address space; do not load it into CR3.
 
@@ -267,4 +267,25 @@ not commitments to implement every listed subsystem.
 - [x] Print the available table-frame count in QEMU diagnostics.
 - [x] Retain the atomicity assertions: no new leaf, no mapping-count change,
       and no table-frame consumption after `TableWorkspaceExhausted`.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
+
+## 0.0.23 — Audit the complete linker-defined kernel image
+
+- [x] Export page-aligned linker boundaries for text, Limine requests, rodata,
+      and the combined writable data/BSS load segment.
+- [x] Validate segment order, non-empty ranges, 4 KiB start alignment, and
+      non-overlapping page-rounded ranges.
+- [x] Walk every 4 KiB page in every linker-defined segment through the active
+      page-table inspector, accepting larger active page mappings.
+- [x] Require supervisor-only mappings and the minimum access required by each
+      ELF segment (execute for text, write for requests and writable data).
+- [x] Report per-segment writable, executable, and W+X page counts.
+- [x] Add QEMU checks for valid/invalid synthetic ranges and a live audit that
+      rejects missing pages, user mappings, and missing required permissions.
 - [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
+This is an image inventory and audit, not a complete replacement address space.
+It does not cover the full boot stack, bootloader response objects, allocator
+metadata, all HHDM ranges, device mappings, or per-CPU state. Do not activate
+the detached candidate or write CR3.
