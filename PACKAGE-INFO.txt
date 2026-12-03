@@ -28,3 +28,8 @@ write, TLB invalidation, or address-space activation is performed.
 Version: 0.0.24
 Build status: source assembled and statically inspected. Rust compilation and
 normal/exception QEMU execution must be confirmed by GitHub Actions.
+
+CI correction:
+- Removed obsolete sentinel-only success-marker assertions from the QEMU test
+  script. The new complete-image plan and preflight markers remain mandatory.
+- No kernel behavior or paging implementation changed in this correction.

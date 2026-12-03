@@ -38,3 +38,13 @@ ZIP integrity, Cargo metadata, workflow YAML, shell syntax, role coverage,
 iterator contract markers, and mandatory QEMU assertions are checked while
 packaging. Rust compilation and normal/exception QEMU execution must be
 confirmed by GitHub Actions.
+
+
+## CI assertion correction
+
+The QEMU script previously retained two assertions from the earlier sentinel-only
+milestone after adding the new complete-image success assertions. Since the new
+serial and debug markers were already checked earlier in the same script, the
+stale assertions caused a false-negative CI result after the new preflight had
+passed. The obsolete duplicate checks have been removed; no kernel code or
+paging behavior is changed by this correction.

@@ -251,16 +251,6 @@ if ! grep -Fq '[DEBUG] ZYROS_CRITICAL_MAPPING_WORKSPACE_PASSED' "$DEBUGCON_LOG" 
   exit 1
 fi
 
-if ! grep -Fq '[ OK ] Detached critical kernel mapping set built and preflight passed' "$SERIAL_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: detached critical kernel mapping set did not pass preflight." >&2
-  exit 1
-fi
-
-if ! grep -Fq '[DEBUG] ZYROS_CRITICAL_KERNEL_MAPPING_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: critical kernel mapping debug marker was not found." >&2
-  exit 1
-fi
-
 if ! grep -Fq '[ OK ] Shared supervisor kernel mapping and rollback tests passed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: shared supervisor kernel mapping tests did not pass." >&2
   exit 1
