@@ -4405,6 +4405,193 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_PASSED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_PASSED\r\n");
 
+    // Exercise the complete detached page-table frame ownership lifecycle:
+    // allocate the root and branch workspace, construct a real hierarchy,
+    // remove its only mapping, prove the root is empty, return every table
+    // token to the PMM, then allocate the same frames again.
+    {
+        const TABLE_FRAME_WORKSPACE_CAPACITY: usize = 5;
+        let table_frame_count = page_table_levels as usize;
+        let mut table_frame_slots: [
+            Option<memory::PhysicalFrame<'_>>;
+            TABLE_FRAME_WORKSPACE_CAPACITY
+        ] = core::array::from_fn(|_| None);
+        let mut original_table_frame_addresses = [0u64; TABLE_FRAME_WORKSPACE_CAPACITY];
+
+        for index in 0..table_frame_count {
+            let frame = allocate_frame_or_halt(
+                &mut frame_allocator,
+                "Owned page-table lifecycle frame allocation",
+                "[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n",
+            );
+            original_table_frame_addresses[index] = frame.start_address();
+            table_frame_slots[index] = Some(frame);
+        }
+
+        let mut table_frame_activity = [false; TABLE_FRAME_WORKSPACE_CAPACITY];
+        let backing_frame = allocate_frame_or_halt(
+            &mut frame_allocator,
+            "Owned page-table lifecycle backing-frame allocation",
+            "[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n",
+        );
+        let page_size = match memory::PageSize::new(4096) {
+            Ok(value) => value,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Owned page-table lifecycle page size is invalid.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let page_permissions = match memory::PagePermissions::new(true, true, false) {
+            Ok(value) => value,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Owned page-table lifecycle permissions are invalid.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let table_test_virtual = memory::VirtualAddress::new(0xffff_9000_0000_0000);
+        let table_test_mapping = match memory::PageMapping::new(
+            table_test_virtual,
+            memory::PhysicalAddress::new(backing_frame.start_address()),
+            page_size,
+            page_permissions,
+        ) {
+            Ok(value) => value,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Owned page-table lifecycle mapping descriptor is invalid.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        let mut ownership_test_table = match unsafe {
+            arch::x86_64::paging_build::DetachedPageTable::new(
+                &direct_map,
+                &mut table_frame_slots[..table_frame_count],
+                &mut table_frame_activity[..table_frame_count],
+                page_table_levels,
+                page_table_inspector.physical_address_bits(),
+            )
+        } {
+            Ok(table) => table,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Owned page-table lifecycle initialization: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        if ownership_test_table
+            .map_4k(table_test_mapping, &backing_frame)
+            .is_err()
+            || !matches!(
+                ownership_test_table.unmap_4k(table_test_virtual),
+                Ok(Some(_))
+            )
+            || ownership_test_table.mapping_count() != 0
+            || ownership_test_table.guard_count() != 0
+            || ownership_test_table.used_table_frames() != 1
+        {
+            arch::x86_64::serial::write_str("[FAIL] Owned page-table lifecycle did not return to an empty root.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let mut reclaimed_table_frames = match unsafe {
+            ownership_test_table.into_reclaimable_frames(&mut frame_allocator)
+        } {
+            Ok(frames) => frames,
+            Err((error, _table)) => {
+                arch::x86_64::serial::write_str("[FAIL] Owned page-table frame reclamation preflight: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        let released_table_frames = match reclaimed_table_frames.release_all() {
+            Ok(count) => count,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Returning owned page-table frames to PMM: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if released_table_frames != table_frame_count
+            || reclaimed_table_frames.remaining_frames() != 0
+        {
+            arch::x86_64::serial::write_str("[FAIL] Owned page-table frame release count is inconsistent.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        drop(reclaimed_table_frames);
+
+        if table_frame_slots[..table_frame_count]
+            .iter()
+            .any(Option::is_some)
+        {
+            arch::x86_64::serial::write_str("[FAIL] Released page-table workspace still contains ownership tokens.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let mut reused_table_frames: [
+            Option<memory::PhysicalFrame<'_>>;
+            TABLE_FRAME_WORKSPACE_CAPACITY
+        ] = core::array::from_fn(|_| None);
+        for index in 0..table_frame_count {
+            let frame = allocate_frame_or_halt(
+                &mut frame_allocator,
+                "Reused page-table lifecycle frame allocation",
+                "[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n",
+            );
+            if !original_table_frame_addresses[..table_frame_count]
+                .contains(&frame.start_address())
+                || reused_table_frames[..index]
+                    .iter()
+                    .filter_map(|slot| slot.as_ref())
+                    .any(|previous| previous.start_address() == frame.start_address())
+            {
+                arch::x86_64::serial::write_str("[FAIL] PMM did not uniquely reuse the reclaimed page-table frames.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+            reused_table_frames[index] = Some(frame);
+        }
+
+        for slot in reused_table_frames[..table_frame_count].iter_mut() {
+            let Some(frame) = slot.take() else {
+                arch::x86_64::serial::write_str("[FAIL] Reused page-table frame token disappeared.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            };
+            if let Err(error) = frame_allocator.free_frame(frame) {
+                arch::x86_64::serial::write_str("[FAIL] Returning reused page-table frame: ");
+                arch::x86_64::serial::write_str(error.reason().as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        }
+
+        if let Err(error) = frame_allocator.free_frame(backing_frame) {
+            arch::x86_64::serial::write_str("[FAIL] Returning page-table lifecycle backing frame: ");
+            arch::x86_64::serial::write_str(error.reason().as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        arch::x86_64::serial::write_str("[ OK ] Detached page-table frame ownership, reclamation, and PMM reuse test passed\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_PASSED\r\n");
+    }
+
     #[cfg(feature = "qemu-cr3-rollback-test")]
     {
         if arch::x86_64::activation::interrupts_enabled() {
@@ -4932,7 +5119,16 @@ fn test_bounded_reuse_workspace() -> bool {
     let first_address = first.start_address();
     let second_address = second.start_address();
 
-    if allocator.free_frame(first).is_err() {
+    if allocator.validate_owned_frame(&first).is_err()
+        || allocator.validate_owned_frame(&second).is_err()
+        || allocator.free_storage_remaining() != 1
+    {
+        return false;
+    }
+
+    if allocator.free_frame(first).is_err()
+        || allocator.free_storage_remaining() != 0
+    {
         return false;
     }
 
@@ -4947,7 +5143,10 @@ fn test_bounded_reuse_workspace() -> bool {
         Ok(Some(frame)) => frame,
         _ => return false,
     };
-    if first_again.start_address() != first_address {
+    if first_again.start_address() != first_address
+        || allocator.validate_owned_frame(&first_again).is_err()
+        || allocator.free_storage_remaining() != 1
+    {
         return false;
     }
 

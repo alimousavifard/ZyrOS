@@ -7,7 +7,8 @@
 use core::arch::{asm, x86_64::__cpuid};
 
 use crate::memory::{
-    PageMapping, PagePermissions, PhysicalAddress, PhysicalFrame, VirtualAddress,
+    FrameAllocatorError, MemoryRegionSource, PageMapping, PagePermissions,
+    PhysicalAddress, PhysicalFrame, PhysicalFrameAllocator, VirtualAddress,
 };
 
 use super::borrowed_frame::BorrowedPhysicalFrame;
@@ -66,6 +67,10 @@ pub enum PageTableBuildError {
     GuardPageCountUnderflow,
     GuardPageConflictsWithLargeMapping,
     InvalidConstructedEntry,
+    PageTableNotEmptyForReclaim,
+    IncompleteFrameWorkspace,
+    FrameReleaseWorkspaceInsufficient,
+    FrameAllocator(FrameAllocatorError),
     DirectMap(DirectMapError),
 }
 
@@ -107,6 +112,10 @@ impl PageTableBuildError {
             Self::GuardPageCountUnderflow => "guard-page count is inconsistent",
             Self::GuardPageConflictsWithLargeMapping => "guard page overlaps an existing 2 MiB mapping",
             Self::InvalidConstructedEntry => "constructed page-table entry failed validation",
+            Self::PageTableNotEmptyForReclaim => "page-table hierarchy must have no mappings, guards, or intermediate branches before frame reclamation",
+            Self::IncompleteFrameWorkspace => "page-table frame workspace contains a missing ownership token",
+            Self::FrameReleaseWorkspaceInsufficient => "physical-frame reuse workspace cannot accept every page-table frame",
+            Self::FrameAllocator(error) => error.as_str(),
             Self::DirectMap(error) => error.as_str(),
         }
     }
@@ -1465,6 +1474,124 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
 
     pub const fn available_table_frames(&self) -> usize {
         self.table_frames.len() - self.used_table_frames
+    }
+
+    /// Consume an empty detached hierarchy and transfer its frame workspace to
+    /// an explicit physical-frame reclamation handle.
+    ///
+    /// The method verifies that no mappings, guards, or intermediate branches
+    /// remain; that the root is empty; that every workspace slot contains a
+    /// token issued by `allocator`; and that the allocator has enough bounded
+    /// reuse capacity to accept all tokens. If preflight fails, the original
+    /// builder is returned with the error and all frame tokens remain owned by
+    /// the caller's workspace.
+    ///
+    /// # Safety
+    /// The caller must guarantee that this detached root has never been loaded
+    /// into CR3 on any CPU and that no external code retains or uses any of its
+    /// page-table frame addresses. The builder itself never activates a root,
+    /// but it cannot detect activation performed by external unsafe code.
+    pub unsafe fn into_reclaimable_frames<S: MemoryRegionSource>(
+        mut self,
+        allocator: &'slots mut PhysicalFrameAllocator<'allocator, S>,
+    ) -> Result<
+        ReclaimedPageTableFrames<'slots, 'allocator, S>,
+        (PageTableBuildError, Self),
+    > {
+        if self.mapping_count != 0
+            || self.guard_count != 0
+            || self.used_table_frames != 1
+            || self.table_frame_active.first().copied() != Some(true)
+            || self.table_frame_active.iter().skip(1).any(|active| *active)
+        {
+            return Err((PageTableBuildError::PageTableNotEmptyForReclaim, self));
+        }
+
+        match self.table_is_empty(0) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err((PageTableBuildError::PageTableNotEmptyForReclaim, self));
+            }
+            Err(error) => return Err((error, self)),
+        }
+
+        if self.table_frames.iter().any(Option::is_none) {
+            return Err((PageTableBuildError::IncompleteFrameWorkspace, self));
+        }
+
+        if allocator.free_storage_remaining() < self.table_frames.len() {
+            return Err((
+                PageTableBuildError::FrameReleaseWorkspaceInsufficient,
+                self,
+            ));
+        }
+
+        let mut ownership_error = None;
+        for frame in self.table_frames.iter().filter_map(|slot| slot.as_ref()) {
+            if let Err(error) = allocator.validate_owned_frame(frame) {
+                ownership_error = Some(error);
+                break;
+            }
+        }
+        if let Some(error) = ownership_error {
+            return Err((PageTableBuildError::FrameAllocator(error), self));
+        }
+
+        for active in self.table_frame_active.iter_mut() {
+            *active = false;
+        }
+
+        Ok(ReclaimedPageTableFrames {
+            allocator,
+            frames: self.table_frames,
+        })
+    }
+}
+
+/// A fully detached, empty page-table frame workspace ready to be returned to
+/// the physical-frame allocator.
+///
+/// This value can only be created by consuming a `DetachedPageTable` through
+/// its unsafe `into_reclaimable_frames` method. Its allocator borrow prevents
+/// unrelated allocations while the workspace is being returned. If the handle
+/// is dropped without calling `release_all`, the remaining ownership tokens
+/// stay in the caller's original workspace slots and are not returned to PMM.
+#[must_use = "call release_all to return the owned page-table frames to the allocator"]
+pub struct ReclaimedPageTableFrames<'slots, 'allocator, S: MemoryRegionSource> {
+    allocator: &'slots mut PhysicalFrameAllocator<'allocator, S>,
+    frames: &'slots mut [Option<PhysicalFrame<'allocator>>],
+}
+
+impl<'slots, 'allocator, S: MemoryRegionSource>
+    ReclaimedPageTableFrames<'slots, 'allocator, S>
+{
+    /// Number of page-table ownership tokens not yet returned to the allocator.
+    pub fn remaining_frames(&self) -> usize {
+        self.frames.iter().filter(|slot| slot.is_some()).count()
+    }
+
+    /// Return every remaining page-table frame token to the physical allocator.
+    ///
+    /// On failure, the token that could not be released is restored to its
+    /// original workspace slot. Tokens released by earlier iterations remain
+    /// released, so this method may be called again after handling the error.
+    pub fn release_all(&mut self) -> Result<usize, FrameAllocatorError> {
+        let mut released = 0usize;
+        for slot in self.frames.iter_mut() {
+            let Some(frame) = slot.take() else {
+                continue;
+            };
+
+            match self.allocator.free_frame(frame) {
+                Ok(()) => released += 1,
+                Err(error) => {
+                    *slot = Some(error.into_frame());
+                    return Err(error.reason());
+                }
+            }
+        }
+
+        Ok(released)
     }
 }
 

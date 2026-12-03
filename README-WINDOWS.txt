@@ -1,4 +1,4 @@
-ZyrOS 0.0.39 — Full Source Package (development candidate)
+ZyrOS 0.0.40 — Full Source Package (development candidate)
 
 Windows instructions:
 1. Back up your current ZyrOS repository folder.
@@ -11,12 +11,12 @@ Windows instructions:
 8. Commit and push only after reviewing the complete diff.
 
 Suggested commit message:
-Account for intermediate page-table branches per address space
+Add explicit detached page-table frame reclamation
 
 The GitHub Actions workflow builds the freestanding Rust kernel, inspects the
 ELF, creates the ISO, and runs normal QEMU boot, exception, IST1, CR3 rollback,
-detached guard-page, registered address-space, and guarded shared-region tests.
-The normal QEMU test now also requires the new intermediate table-branch
-accounting marker.
+detached guard-page, registered address-space, guarded shared-region, and
+page-table frame-reclamation tests. The normal QEMU test requires the new
+page-table ownership/reclamation marker.
 
 Local build scripts target Linux/WSL2 or GitHub Codespaces.

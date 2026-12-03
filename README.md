@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.39 (intermediate page-table branch accounting; CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.40 (explicit detached page-table frame reclamation; CI pending; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.38 — portable address-space guard accounting; Build and QEMU boot-test workflow confirmed successful by the project maintainer. Frame zeroing, GDT/TSS/IST1, CR3 rollback, page protection, guard lifecycle, and paired-region checks remain part of the CI workflow.
+**Last completed milestone:** 0.0.39 — intermediate page-table branch accounting; Build and QEMU boot-test workflow confirmed successful by the project maintainer. Frame zeroing, GDT/TSS/IST1, CR3 rollback, page protection, guard lifecycle, paired-region checks, and branch accounting remain part of the CI workflow.
 
 **Current test target:** x86-64 in QEMU
 
@@ -44,13 +44,21 @@ boot does not activate that hierarchy or modify the active address space.
 
 The accepted 0.0.38 milestone synchronizes present-mapping and non-present
 guard counts between the portable address-space registry and each detached
-x86-64 page-table hierarchy. Version 0.0.39 adds a third, separate count for
-active intermediate page-table frames below each root. This count is checked
-against the native hierarchy on attachment and before registered operations;
-retirement is rejected until all intermediate branches have been reclaimed.
-Mapped data frames remain caller-owned tokens and are not transferred to the
-address-space registry. The root frame remains in the caller-owned page-table
-workspace and is returned only after the adapter is dropped.
+x86-64 page-table hierarchy. The accepted 0.0.39 milestone adds a third,
+separate count for active intermediate page-table frames below each root. This
+count is checked against the native hierarchy on attachment and before
+registered operations; retirement is rejected until all intermediate branches
+have been reclaimed. Mapped data frames remain caller-owned tokens and are not
+transferred to the address-space registry.
+
+The 0.0.40 candidate adds an explicit reclamation handoff for a detached
+page-table workspace. It requires zero mappings, zero guards, no active
+intermediate branches, an empty root, allocator-owned frame tokens, and enough
+bounded PMM reuse capacity before the workspace can be released. The handoff
+consumes the detached builder and returns a handle that explicitly returns
+every root and workspace frame token to the physical allocator. It does not
+activate CR3, free mapped data frames, or establish active address-space
+teardown.
 
 At the 0.0.29 milestone, bootloader-reclaimable memory was admitted only after
 the kernel proved that consumed Limine response pointers were cleared, the

@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.39 (intermediate page-table branch accounting; CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.38 (portable address-space guard accounting; maintainer-confirmed successful Build and QEMU boot-test workflow)
+**Current development candidate:** 0.0.40 (explicit detached page-table frame reclamation; CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.39 (intermediate page-table branch accounting; maintainer-confirmed successful Build and QEMU boot-test workflow)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -30,12 +30,14 @@
 - Accepted 0.0.36 adds non-present software guard markers to detached 4 KiB leaves, explicit release/reclamation, separate guard accounting, and a retirement guard in the registered-address-space adapter. The maintainer reports successful Build and QEMU boot-test CI.
 - Accepted 0.0.37 extends shared kernel-region transactions with optional leading/trailing guard pages, full guarded-interval overlap reservations, paired marker installation, two-root guard preflight, and fail-closed cleanup. The maintainer reports successful Build and QEMU boot-test CI; these remain detached page-table operations.
 - Accepted 0.0.38 moves guard-reservation accounting into the portable address-space lifecycle record. Mapping and guard counts are independently synchronized with the x86-64 detached page table, and retirement/destruction reject outstanding guards. Guard operations use rollback if the native table and registry cannot be committed together; the maintainer confirms Build and QEMU boot-test CI passed.
-- Candidate 0.0.39 adds an independently synchronized count of active intermediate page-table frames below each detached root. The x86-64 adapter verifies this count on attachment and before every registered operation, updates it after successful mapping/guard operations and table reclamation, and rejects retirement while branches remain. The root token remains in the caller-owned workspace; mapped data-frame tokens remain caller-owned and are not transferred to the registry.
+- Accepted 0.0.39 adds an independently synchronized count of active intermediate page-table frames below each detached root. The x86-64 adapter verifies this count on attachment and before every registered operation, updates it after successful mapping/guard operations and table reclamation, and rejects retirement while branches remain. The root token remains in the caller-owned workspace; mapped data-frame tokens remain caller-owned and are not transferred to the registry. The maintainer confirms Build and QEMU boot-test CI passed.
+- Candidate 0.0.40 adds a checked handoff from an empty detached page-table builder to `ReclaimedPageTableFrames`. The handoff verifies zero mappings, zero guards, only the empty root active, all workspace tokens present and issued by the supplied PMM, and enough bounded reuse capacity. The reclamation handle returns the root and all inactive workspace frame tokens explicitly; mapped data-frame tokens remain caller-owned.
 
 ## Important boundaries
 
 - Candidate page-table roots remain detached during normal boots.
-- Candidate 0.0.39 branch accounting covers active intermediate table frames only; it does not take ownership of mapped data frames or the root token, and it does not perform active-root teardown.
+- Candidate 0.0.40 reclaims only a consumed detached workspace after an unsafe caller assertion that the root was never loaded into CR3 and no external reference remains. It does not reclaim mapped data frames or active Limine page tables.
+- Accepted 0.0.39 branch accounting covers active intermediate table frames only; it does not take ownership of mapped data frames or the root token, and it does not perform active-root teardown.
 - A dedicated `qemu-cr3-rollback-test` build temporarily loads the candidate root, triggers a controlled exception, and verifies restoration of the old CR3.
 - The normal kernel build does not switch address spaces or invalidate TLB entries. The test-only probe does not establish production activation or process isolation.
 - The activation preflight is validation only; it is not an activation mechanism and does not establish process isolation.

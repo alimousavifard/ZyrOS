@@ -678,7 +678,7 @@ external interrupt enable, CPL3 transition, or production process isolation is
 introduced.
 
 
-## 0.0.39 — Account for intermediate page-table branches (candidate)
+## 0.0.39 — Account for intermediate page-table branches (accepted)
 
 - [x] Add a separate intermediate page-table branch count to portable
       address-space records and read-only snapshots; exclude the root and mapped
@@ -693,11 +693,37 @@ introduced.
       remain.
 - [x] Extend portable lifecycle and QEMU tests for branch-count underflow,
       retirement blocking, two-root synchronization, and full branch reclaim.
-- [ ] Pass Rust build, ELF inspection, normal boot, controlled exception, IST1,
+- [x] Pass Rust build, ELF inspection, normal boot, controlled exception, IST1,
       CR3 rollback, and all registered address-space QEMU tests on the exact
-      pushed commit.
+      pushed commit (success confirmed by the project maintainer).
 
 Safety boundary: this is lifecycle accounting for detached page-table branches.
 It does not transfer mapped data-frame ownership, release the root frame,
 activate an address space, invalidate TLBs, or establish production process
 isolation.
+
+
+## 0.0.40 — Explicit detached page-table frame reclamation (candidate)
+
+- [x] Add allocator-side validation for a live `PhysicalFrame` ownership token
+      and expose the remaining bounded reuse capacity.
+- [x] Add an explicit handoff that consumes a detached page-table builder only
+      when mapping and guard counts are zero, no intermediate branch is active,
+      and the retained root is empty.
+- [x] Verify every root/workspace token belongs to the supplied physical-frame
+      allocator and that the reuse workspace can accept the complete batch.
+- [x] Return a reclamation handle that explicitly frees the root and all
+      inactive page-table workspace tokens while preserving any token whose
+      release fails.
+- [x] Add a QEMU lifecycle test that maps and unmaps a page, reclaims the empty
+      root/workspace, reallocates the same frames, and returns the test frames.
+- [x] Require the new serial and debug-console markers in the normal QEMU test.
+- [ ] Pass Rust build, ELF inspection, normal boot, controlled exception, IST1,
+      CR3 rollback, and page-table frame-reclamation QEMU tests on the exact
+      pushed commit.
+
+Safety boundary: the reclamation handoff is unsafe because the caller must
+guarantee that the detached root was never loaded into CR3 and that no CPU or
+external code retains a reference to its table frames. The handoff does not
+release mapped data frames, activate a new root, invalidate TLBs, or reclaim
+active Limine page tables.

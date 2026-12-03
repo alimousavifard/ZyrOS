@@ -364,6 +364,35 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
         Ok(None)
     }
 
+    /// Validate that `frame` is a currently allocated token issued by this
+    /// allocator. This does not release, map, clear, or dereference the frame.
+    pub fn validate_owned_frame(
+        &self,
+        frame: &PhysicalFrame<'_>,
+    ) -> Result<(), FrameAllocatorError> {
+        if frame.allocator_id != self.allocator_id {
+            return Err(FrameAllocatorError::FrameFromDifferentAllocator);
+        }
+
+        let address = frame.start_address;
+        if address == 0 || address % self.frame_size.bytes() != 0 {
+            return Err(FrameAllocatorError::InvalidFrameAddress);
+        }
+
+        self.validate_issued_frame(address)?;
+        if self.free_storage[..self.free_count].contains(&address) {
+            return Err(FrameAllocatorError::FrameAlreadyFree);
+        }
+
+        Ok(())
+    }
+
+    /// Number of additional released frames that fit in the bounded reuse
+    /// workspace without overwriting existing entries.
+    pub const fn free_storage_remaining(&self) -> usize {
+        self.free_storage.len() - self.free_count
+    }
+
     /// Return an owned frame token to this allocator for later reuse.
     ///
     /// On failure, the original token is returned inside `FrameFreeError`.

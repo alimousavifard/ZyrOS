@@ -1,26 +1,27 @@
-ZyrOS 0.0.39 — Full Source Package (development candidate)
+ZyrOS 0.0.40 — Full Source Package (development candidate)
 
-0.0.39 changes:
-- Add an independent active intermediate page-table branch count to portable
-  address-space records and AddressSpaceInfo snapshots.
-- Exclude the root table frame and mapped data frames from the branch count.
-- Add checked branch add/remove accounting to the registry and exclusive
-  record handles.
-- Synchronize branch counts with DetachedPageTable::used_table_frames() - 1
-  on RegisteredAddressSpace attachment and before each registered operation.
-- Commit branch growth after successful mapping/guard installation.
-- Commit branch reclamation after successful unmap/guard release.
-- Reject retirement and destruction while intermediate branches remain.
-- Extend portable lifecycle and QEMU two-root accounting tests.
+0.0.40 changes:
+- Add PhysicalFrameAllocator::validate_owned_frame to verify allocator identity,
+  issued-range membership, alignment, and that a token is not already reusable.
+- Expose the remaining capacity of the bounded frame-reuse workspace.
+- Add DetachedPageTable::into_reclaimable_frames, which consumes only an empty
+  detached hierarchy after verifying zero mappings, zero guards, no active
+  intermediate branches, an empty retained root, complete frame tokens, PMM
+  ownership, and enough reuse capacity.
+- Add ReclaimedPageTableFrames to explicitly return root and workspace tokens
+  to the PMM, preserving a token in its workspace slot if a release fails.
+- Add a normal-QEMU lifecycle test that maps and unmaps a page, reclaims the
+  empty table workspace, reallocates the same physical frames, and returns them.
+- Require the new serial and debug-console markers in scripts/test-qemu.sh.
 
-Base: ZyrOS 0.0.38 (maintainer-confirmed successful Build and QEMU boot-test).
+Base: ZyrOS 0.0.39 (maintainer-confirmed successful Build and QEMU boot-test).
 
 Safety boundary:
-- Page-table roots remain detached.
-- No active CR3 change or TLB invalidation is introduced.
-- Mapped data-frame tokens remain caller-owned.
-- Root-frame tokens remain in caller-owned page-table workspaces.
-- No CPL3 transition, external interrupt enable, or production
-  process-isolation claim is introduced.
+- Detached page-table roots remain inactive in normal boots.
+- The reclamation handoff is unsafe: callers must guarantee the root was never
+  loaded into CR3 and no CPU or external code retains a reference to its frames.
+- Mapped data-frame tokens remain caller-owned and are not freed by the handoff.
+- No active CR3 change, TLB invalidation, CPL3 transition, external interrupt
+  enable, or production process-isolation claim is introduced.
 
-Version: 0.0.39 (development candidate; CI pending)
+Version: 0.0.40 (development candidate; CI pending)

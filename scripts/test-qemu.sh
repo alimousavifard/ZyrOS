@@ -303,6 +303,16 @@ if ! grep -Fq '[DEBUG] ZYROS_ADDRESS_SPACE_TABLE_BRANCH_ACCOUNTING_PASSED' "$DEB
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Detached page-table frame ownership, reclamation, and PMM reuse test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: detached page-table frame ownership/reclamation test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: page-table frame reclamation debug marker was not found." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[ OK ] Kernel image layout contract test passed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: linker-defined kernel image layout contract test did not pass." >&2
   exit 1

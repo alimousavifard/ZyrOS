@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.39 candidate)
+# ZyrOS — Architecture Notes (0.0.40 candidate)
 
 ## Current milestone
 
@@ -10,9 +10,10 @@ detached guard-page markers and reclamation without modifying active roots.
 The accepted 0.0.37 milestone composes those markers with shared kernel-region
 transactions across two detached address spaces. The accepted 0.0.38 milestone
 extends the portable address-space lifecycle record to account for both present
-mappings and non-present guard reservations. The 0.0.39 candidate adds an
-independently synchronized count of active intermediate page-table frames below
-each detached root.
+mappings and non-present guard reservations. The accepted 0.0.39 milestone
+adds an independently synchronized count of active intermediate page-table
+frames below each detached root. The 0.0.40 candidate adds a checked, explicit
+reclamation handoff for a fully empty detached page-table frame workspace.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -53,6 +54,11 @@ retain no Limine response pointers.
 - Move-only `PhysicalFrame` ownership tokens. `free_frame` consumes a token,
   verifies that it belongs to the allocator, and returns it to the bounded reuse
   workspace without mapping or touching the frame contents.
+- A checked detached page-table reclamation handle. It consumes an empty
+  detached builder only after verifying zero mappings, zero guards, no active
+  intermediate branches, an empty root, allocator ownership for every token,
+  and sufficient bounded reuse capacity. The handle explicitly returns the root
+  and all workspace frame tokens to the PMM; mapped data frames remain caller-owned.
 - A QEMU smoke test that allocates, releases, reuses, and reallocates three
   distinct physical frames, plus a synthetic test for a full reuse workspace.
 - A copied HHDM offset in `BootInfoSnapshot` and an x86-64 direct-map view that
@@ -226,6 +232,19 @@ reads the active CS selector for IDT gates and does not replace the GDT yet.
 9. Keep future services outside the kernel wherever practical.
 10. Do not make boot or basic operation depend on the network, `zyros.ir`, or an
     AI model.
+
+## Detached page-table frame reclamation (0.0.40 candidate)
+
+A detached hierarchy can be consumed for reclamation only after all present
+mappings and guard reservations are removed, all intermediate branches have
+been reclaimed, the root is empty, every workspace slot still contains an
+allocator-issued token, and the PMM reuse workspace can accept the complete
+batch. The unsafe handoff requires the caller to prove that the candidate root
+was never loaded into CR3 and that no CPU or external code retains a reference
+to its table frames. `ReclaimedPageTableFrames` then explicitly returns the root
+and workspace tokens to the allocator. Mapped backing frames are not included.
+This does not provide active-root teardown, TLB invalidation, or production
+address-space destruction.
 
 ## Portability strategy
 
@@ -962,7 +981,7 @@ Retirement and record destruction reject outstanding mappings or guards.
 The project maintainer confirmed that Build and QEMU boot-test CI passed on
 the pushed 0.0.38 commit.
 
-## 0.0.39 candidate — intermediate page-table branch accounting
+## 0.0.39 accepted — intermediate page-table branch accounting
 
 The portable address-space record now includes a third independent resource
 counter: active intermediate page-table frames below the root. The root frame
