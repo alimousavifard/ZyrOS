@@ -773,7 +773,7 @@ active Limine page tables.
 - [x] Pass Build and QEMU boot-test CI on the pushed commit (confirmed by the project maintainer).
 - [ ] Add TLB and SMP-safe lifetime rules before any active-root sharing.
 
-## 0.0.44 — Local TLB invalidation planning (candidate)
+## 0.0.44 — Local TLB invalidation planning (accepted)
 
 - [x] Capture CR3/CR4 and PCID/INVPCID/PGE capability state.
 - [x] Plan page, single-PCID, all-non-global, and all-including-global flushes.
@@ -781,6 +781,18 @@ active Limine page tables.
 - [x] Add capability-gated INVLPG, INVPCID, CR3-reload, and PGE-toggle execution.
 - [x] Require IF=0 and reject stale CPU state before local execution.
 - [x] Add normal-boot QEMU contract tests for planning and fail-closed fallbacks.
-- [ ] Pass Build and QEMU boot-test CI on the exact pushed commit.
+- [x] Pass Build and QEMU boot-test CI on commit `35f1bb0` (GitHub Actions #60, confirmed by the project maintainer).
 - [ ] Add remote CPU shootdown and lifetime coordination before active-root
       mapping mutation or shared-frame reclamation.
+
+
+## 0.0.45 — CPU feature and topology discovery (candidate)
+
+- [x] Add read-only CPUID identity and feature inventory.
+- [x] Decode family, model, stepping, address widths, and topology identifiers.
+- [x] Prefer topology leaf 0x1F, then 0x0B, then legacy CPUID fallback; test each path.
+- [x] Detect APIC/x2APIC, PCID/INVPCID, NX, SMEP/SMAP, LA57, and TSC features.
+- [x] Add deterministic decoder contract tests and QEMU diagnostics.
+- [ ] Pass Build and QEMU boot-test CI on the exact pushed commit.
+- [ ] Add APIC discovery and mapping only after the CPU inventory is accepted.
+- [ ] Add Limine SMP handoff and per-CPU execution state before IPI shootdown.

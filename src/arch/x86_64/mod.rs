@@ -1,4 +1,5 @@
 pub mod borrowed_frame;
+pub mod cpu;
 pub mod activation;
 pub mod activation_readiness;
 pub mod address_space;

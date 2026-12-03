@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.44 (local TLB invalidation planning; awaiting CI; not a stable operating-system release)
-**Last accepted milestone:** 0.0.43 (shared physical-frame mapping integration; maintainer-confirmed successful Build and QEMU boot-test workflow)
+**Current development candidate:** 0.0.45 (CPU feature and topology discovery; awaiting CI; not a stable operating-system release)
+**Last accepted milestone:** 0.0.44 (local x86-64 TLB invalidation planning; GitHub Actions #60 passed on commit `35f1bb0`)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -15,6 +15,8 @@
 
 - Validated boot memory-map normalization and a ZyrOS-owned boot information snapshot.
 - CPU exception IDT and serial diagnostics.
+- Accepted 0.0.44: capability-gated local x86-64 TLB invalidation planning and execution; no remote shootdown.
+- 0.0.45 candidate: read-only CPUID identity, architectural feature, and logical-processor topology discovery.
 - Kernel-owned GDT created by copying the Limine table while preserving selector indices; an IST0 bootstrap IDT remains active during the handoff, then a kernel-owned 64-bit TSS is appended and loaded with LTR before the final IST1 IDT is installed.
 - Dedicated 16 KiB Double Fault IST1 stack; vector 8 uses IST1, while a separate QEMU-only INT3 test exercises the stack-switch path. The active IDT/GDT/TSS/IST1 backing pages are audited supervisor RW/NX before the final IST1 IDT is installed.
 - Bounded physical-frame allocation with explicit ownership, release, and reuse. Allocated/reused frames are not automatically cleared; the x86-64 direct-map window now exposes explicit volatile zero-fill for exclusive frame initialization.
@@ -256,12 +258,13 @@ Safety boundary: the guarded-region API operates only on detached roots. It does
 Safety boundary: all changes remain detached. No CR3 switch, TLB invalidation, live stack guard, external interrupt enable, CPL3 transition, or production process-isolation claim is introduced.
 
 
-## Current milestone: 0.0.44
+## Current milestone: 0.0.45
 
 The maintainer confirms that 0.0.43 passed Build and QEMU boot-test CI. It
 connects the shared-frame registry to the registered detached x86-64 address-
-space adapter. The 0.0.44 candidate adds local TLB invalidation planning and
-capability-gated local execution primitives.
+space adapter. The accepted 0.0.44 milestone adds local TLB invalidation
+planning and capability-gated local execution primitives. GitHub Actions #60
+passed on commit `35f1bb0`.
 
 - Accepted 0.0.41 adds a destruction transaction for a fully detached,
   registered address space. It rejects destruction while mappings, guards, or
@@ -288,7 +291,7 @@ capability-gated local execution primitives.
   remain outside this milestone.
 
 
-## 0.0.44 candidate — local TLB invalidation planning
+## 0.0.44 accepted — local TLB invalidation planning
 
 - Add a read-only CPU snapshot for CR3, CR4, PCID, INVPCID, PGE, and paging depth.
 - Plan page invalidation, one-PCID invalidation, all-non-global invalidation,
@@ -304,3 +307,18 @@ invalidation smoke test (INVLPG, plus INVPCID type 0 when supported). The
 executor is local-CPU only; no IPI shootdown, SMP quiescence, active-root
 mapping update, shared-frame release integration, or production process
 isolation is included.
+
+
+## 0.0.45 candidate — CPU feature and topology discovery
+
+- Read CPUID identity and feature leaves for the bootstrap logical processor.
+- Decode vendor, family, model, stepping, APIC ID, package/core/thread IDs,
+  and logical-processor counts.
+- Prefer topology leaf 0x1F, then 0x0B, with a legacy fallback.
+- Report APIC/x2APIC, PCID/INVPCID, TSC, NX, page-size, FSGSBASE, SMEP, SMAP,
+  LA57, random-number, and SSE2 capabilities.
+- Add synthetic decoder contract tests and QEMU boot markers.
+
+Safety boundary: CPUID only. No APIC activation, MMIO, MSR writes, external
+interrupts, IPI, AP startup, or SMP behavior is implemented. QEMU remains
+configured with one virtual CPU.

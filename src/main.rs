@@ -371,6 +371,87 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::initialize();
     debugcon_write_str("[DEBUG] COM1_INITIALIZED\r\n");
 
+    let boot_cpu = arch::x86_64::cpu::CpuInfo::detect();
+    let boot_cpu_vendor = boot_cpu.vendor_bytes();
+    arch::x86_64::serial::write_str("[CPU] vendor=");
+    match core::str::from_utf8(&boot_cpu_vendor) {
+        Ok(vendor) => arch::x86_64::serial::write_str(vendor),
+        Err(_) => arch::x86_64::serial::write_str("unknown"),
+    }
+    arch::x86_64::serial::write_str(" family=");
+    arch::x86_64::serial::write_dec_u64(boot_cpu.family() as u64);
+    arch::x86_64::serial::write_str(" model=");
+    arch::x86_64::serial::write_dec_u64(boot_cpu.model() as u64);
+    arch::x86_64::serial::write_str(" stepping=");
+    arch::x86_64::serial::write_dec_u64(boot_cpu.stepping() as u64);
+    arch::x86_64::serial::write_str(" max_basic_leaf=");
+    arch::x86_64::serial::write_dec_u64(boot_cpu.max_basic_leaf() as u64);
+    arch::x86_64::serial::write_str(" max_extended_leaf=");
+    arch::x86_64::serial::write_hex_u64(boot_cpu.max_extended_leaf() as u64);
+    arch::x86_64::serial::write_str(" apic_id=");
+    arch::x86_64::serial::write_dec_u64(boot_cpu.topology().apic_id() as u64);
+    arch::x86_64::serial::write_str(" package_id=");
+    arch::x86_64::serial::write_dec_u64(boot_cpu.topology().package_id() as u64);
+    arch::x86_64::serial::write_str(" core_id=");
+    arch::x86_64::serial::write_dec_u64(boot_cpu.topology().core_id() as u64);
+    arch::x86_64::serial::write_str(" thread_id=");
+    arch::x86_64::serial::write_dec_u64(boot_cpu.topology().thread_id() as u64);
+    arch::x86_64::serial::write_str(" topology=");
+    arch::x86_64::serial::write_str(boot_cpu.topology().source().as_str());
+    arch::x86_64::serial::write_str(" logicals_at_topology_level=");
+    arch::x86_64::serial::write_dec_u64(
+        boot_cpu.topology().logical_processors_at_topology_level() as u64,
+    );
+    arch::x86_64::serial::write_str(" logicals_per_core=");
+    arch::x86_64::serial::write_dec_u64(
+        boot_cpu.topology().logical_processors_per_core() as u64,
+    );
+    arch::x86_64::serial::write_str("\r\n");
+
+    let cpu_features = boot_cpu.features();
+    arch::x86_64::serial::write_str("[CPU-FEATURES] apic=");
+    arch::x86_64::serial::write_dec_u64(cpu_features.apic() as u64);
+    arch::x86_64::serial::write_str(" x2apic=");
+    arch::x86_64::serial::write_dec_u64(cpu_features.x2apic() as u64);
+    arch::x86_64::serial::write_str(" pcid=");
+    arch::x86_64::serial::write_dec_u64(cpu_features.pcid() as u64);
+    arch::x86_64::serial::write_str(" invpcid=");
+    arch::x86_64::serial::write_dec_u64(cpu_features.invpcid() as u64);
+    arch::x86_64::serial::write_str(" nx=");
+    arch::x86_64::serial::write_dec_u64(cpu_features.nx() as u64);
+    arch::x86_64::serial::write_str(" smep=");
+    arch::x86_64::serial::write_dec_u64(cpu_features.smep() as u64);
+    arch::x86_64::serial::write_str(" smap=");
+    arch::x86_64::serial::write_dec_u64(cpu_features.smap() as u64);
+    arch::x86_64::serial::write_str(" la57=");
+    arch::x86_64::serial::write_dec_u64(cpu_features.la57() as u64);
+    arch::x86_64::serial::write_str(" tsc=");
+    arch::x86_64::serial::write_dec_u64(cpu_features.tsc() as u64);
+    arch::x86_64::serial::write_str(" tsc_deadline=");
+    arch::x86_64::serial::write_dec_u64(cpu_features.tsc_deadline() as u64);
+    arch::x86_64::serial::write_str(" invariant_tsc=");
+    arch::x86_64::serial::write_dec_u64(cpu_features.invariant_tsc() as u64);
+    arch::x86_64::serial::write_str(" 1g_pages=");
+    arch::x86_64::serial::write_dec_u64(cpu_features.one_gib_pages() as u64);
+    arch::x86_64::serial::write_str(" rdtscp=");
+    arch::x86_64::serial::write_dec_u64(cpu_features.rdtscp() as u64);
+    arch::x86_64::serial::write_str(" long_mode=");
+    arch::x86_64::serial::write_dec_u64(cpu_features.long_mode() as u64);
+    arch::x86_64::serial::write_str(" fsgsbase=");
+    arch::x86_64::serial::write_dec_u64(cpu_features.fsgsbase() as u64);
+    arch::x86_64::serial::write_str(" rdrand=");
+    arch::x86_64::serial::write_dec_u64(cpu_features.rdrand() as u64);
+    arch::x86_64::serial::write_str(" rdseed=");
+    arch::x86_64::serial::write_dec_u64(cpu_features.rdseed() as u64);
+    arch::x86_64::serial::write_str(" sse2=");
+    arch::x86_64::serial::write_dec_u64(cpu_features.sse2() as u64);
+    arch::x86_64::serial::write_str(" physical_bits=");
+    arch::x86_64::serial::write_dec_u64(boot_cpu.physical_address_bits() as u64);
+    arch::x86_64::serial::write_str(" linear_bits=");
+    arch::x86_64::serial::write_dec_u64(boot_cpu.linear_address_bits() as u64);
+    arch::x86_64::serial::write_str("\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_CPU_DISCOVERY_CAPTURED\r\n");
+
     if !arch::x86_64::activation_readiness::test_contract() {
         arch::x86_64::serial::write_str("[FAIL] Activation-readiness decision contract test failed.\r\n");
         debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_READINESS_CONTRACT_FAILED\r\n");
@@ -1398,6 +1479,14 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     }
     arch::x86_64::serial::write_str("[ OK ] Shared physical-frame reference management and retryable release test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_SHARED_PHYSICAL_FRAME_TEST_PASSED\r\n");
+
+    if !arch::x86_64::cpu::test_contract() {
+        arch::x86_64::serial::write_str("[FAIL] x86-64 CPU discovery contract test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_CPU_DISCOVERY_CONTRACT_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] x86-64 CPU feature and topology discovery contract test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_CPU_DISCOVERY_CONTRACT_PASSED\r\n");
 
     if !arch::x86_64::tlb::test_contract() {
         arch::x86_64::serial::write_str("[FAIL] x86-64 TLB invalidation planning contract test failed.\r\n");

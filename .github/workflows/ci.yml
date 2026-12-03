@@ -152,7 +152,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: zyros-0.0.44-iso
+          name: zyros-0.0.45-iso
           path: build/zyros.iso
           if-no-files-found: ignore
           retention-days: 14

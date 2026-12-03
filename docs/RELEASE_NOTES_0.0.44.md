@@ -35,7 +35,6 @@
 
 ## Validation
 
-The patch is prepared against the maintainer-confirmed 0.0.43 source archive.
-Patch application, whitespace, shell syntax, Cargo metadata, and CI YAML checks
-are performed locally. Rust compilation and QEMU execution must pass on the
-exact pushed commit before 0.0.44 is accepted.
+The project maintainer confirmed that GitHub Actions #60 passed on commit
+`35f1bb0` (Build kernel and boot-test in QEMU, 3m 20s). The 0.0.44 milestone
+is accepted, subject to the safety boundaries above.

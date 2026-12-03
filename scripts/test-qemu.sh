@@ -88,6 +88,21 @@ fi
 
 
 
+if ! grep -Fq '[CPU] vendor=' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: CPU vendor and identity discovery output was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[CPU-FEATURES]' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: CPU architectural feature inventory was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_CPU_DISCOVERY_CAPTURED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: read-only CPU discovery did not complete." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[ OK ] Bootstrap CPU exception IDT installed for descriptor-table handoff' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: the bootstrap IST0 exception IDT was not installed before the GDT handoff." >&2
   exit 1
@@ -220,6 +235,16 @@ fi
 
 if ! grep -Fq '[DEBUG] ZYROS_SHARED_FRAME_MAPPING_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: shared physical-frame map/unmap integration marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] x86-64 CPU feature and topology discovery contract test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: x86-64 CPU feature/topology contract test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_CPU_DISCOVERY_CONTRACT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: CPU feature/topology contract marker was not found." >&2
   exit 1
 fi
 

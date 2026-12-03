@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.44 (local TLB invalidation planning; awaiting CI; not a stable operating-system release)
+**Development candidate:** 0.0.45 (CPU feature and topology discovery; awaiting CI; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.43 — shared physical-frame mapping integration; Build and QEMU boot-test workflow confirmed successful by the project maintainer. Frame zeroing, GDT/TSS/IST1, CR3 rollback, page protection, guard lifecycle, paired-region checks, branch accounting, and shared-frame reference accounting remain part of the CI workflow.
+**Last completed milestone:** 0.0.44 — local x86-64 TLB invalidation planning; GitHub Actions #60 passed on commit `35f1bb0`. Frame zeroing, GDT/TSS/IST1, CR3 rollback, page protection, guard lifecycle, paired-region checks, branch accounting, and shared-frame reference accounting remain part of the CI workflow.
 
 **Current test target:** x86-64 in QEMU
 
@@ -491,8 +491,13 @@ when the page-table state cannot prove the leaf absent. These operations still
 apply only to detached roots; active-root TLB shootdown, SMP synchronization,
 and context switching remain future work.
 
-The 0.0.44 candidate adds a capability-gated x86-64 TLB invalidation planner
-and local executor for page, PCID, and all-context scopes. Normal boot exercises
-pure policy tests and a local code-page invalidation smoke test (INVLPG,
+The accepted 0.0.44 milestone adds a capability-gated x86-64 TLB invalidation
+planner and local executor for page, PCID, and all-context scopes. Normal boot
+runs pure policy tests and a local code-page invalidation smoke test (INVLPG,
 and INVPCID type 0 when supported). The executor is local-CPU only and does
 not provide SMP shootdown.
+
+The 0.0.45 candidate adds read-only CPUID identity, feature, and logical
+processor topology discovery. It reports APIC/x2APIC support but does not
+enable either controller or start secondary processors. The QEMU CI target
+continues to use one virtual CPU.

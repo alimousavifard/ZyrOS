@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.44 candidate)
+# ZyrOS — Architecture Notes (0.0.45 candidate)
 
 ## Current milestone
 
@@ -21,9 +21,10 @@ registry. The accepted 0.0.43 milestone connects that registry to registered det
 address spaces through explicit 4 KiB shared-map and shared-unmap operations.
 Each successful mapping returns a non-copyable reference token that the caller
 must retain until unmapping. These operations do not switch CR3, invalidate
-TLBs, or provide SMP synchronization. The 0.0.44 candidate adds a separate
-capability-gated local TLB invalidation planner/executor; it does not wire
-invalidation into detached mapping APIs or provide remote shootdown.
+TLBs, or provide SMP synchronization. The accepted 0.0.44 milestone adds a separate capability-gated local TLB
+invalidation planner/executor; it does not wire invalidation into detached
+mapping APIs or provide remote shootdown. The 0.0.45 candidate adds read-only
+CPUID identity, feature, and topology discovery without enabling APIC/x2APIC.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -40,6 +41,7 @@ retain no Limine response pointers.
   without sharing a page with executable code.
 - A minimal 16550-compatible COM1 serial writer in the x86-64 backend.
 - A QEMU debug-console marker for early boot diagnostics.
+- Read-only CPUID identity and feature discovery for the bootstrap logical processor, including APIC/x2APIC capability and topology leaves 0x1F/0x0B with a legacy fallback. This inventory does not enable an interrupt controller or start secondary processors.
 - A private Limine-specific boot adapter that validates the memory-map and
   HHDM response revisions, pointer alignment/ranges, nested memory-map entry
   pointers, lengths, address overflow, ordering, overlap, and reclaimable-range
@@ -1040,7 +1042,7 @@ code retains references to its table frames. Active-root teardown, TLB
 shootdown, SMP quiescence, and production process isolation are not included.
 
 
-## 0.0.44 candidate — local TLB invalidation planning
+## 0.0.44 accepted — local TLB invalidation planning
 
 The x86-64 TLB module captures CR3/CR4 and CPU feature state, then plans
 page-, PCID-, or all-context invalidation. The planner distinguishes INVLPG,
@@ -1057,3 +1059,19 @@ It does not write CR3/CR4 or perform remote shootdown.
 
 This milestone is a policy and local primitive foundation, not an active
 address-space update, TLB shootdown, scheduler, or process-isolation feature.
+
+
+## 0.0.45 candidate — CPU feature and topology discovery
+
+The x86-64 CPU module captures CPUID leaves for the bootstrap logical processor.
+It decodes vendor identity, family/model/stepping, architectural feature bits,
+physical/linear address widths, and package/core/thread topology. The reported
+logical-processor count is explicitly tied to the highest enumerated topology
+level; it is not mislabeled as a package-wide count when a die/module level exists. It prefers
+CPUID topology leaf 0x1F, falls back to 0x0B, and then uses the legacy leaf-1
+initial APIC ID and logical-processor count with leaf-4 core count.
+
+This is an inventory only. It does not enable APIC or x2APIC, access APIC MMIO
+or MSRs, enable external interrupts, send IPIs, or start application processors.
+The current QEMU job remains `-smp 1`; the reported topology is not a scheduler
+CPU registry and does not imply that secondary processors are online.
