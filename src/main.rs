@@ -1412,7 +1412,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         debugcon_write_str("[DEBUG] ZYROS_ADDRESS_SPACE_LIFECYCLE_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str("[ OK ] Portable address-space lifecycle test passed\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Portable address-space mapping/guard lifecycle test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_ADDRESS_SPACE_LIFECYCLE_PASSED\r\n");
 
     if !test_kernel_image_layout_contract() {
@@ -3407,6 +3407,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             memory::VirtualAddress::new(shared_virtual_address.value() + 0x1000);
         if space_a.reserve_guard_4k(registered_guard_virtual).is_err()
             || space_a.guard_count() != 1
+            || space_a.info().map(|info| info.guard_count()) != Ok(1)
             || space_a.info().map(|info| info.mapping_count()) != Ok(0)
             || space_a.retire().err()
                 != Some(arch::x86_64::address_space::RegisteredAddressSpaceError::GuardPagesRemain)
@@ -3418,6 +3419,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
                 )
             || space_a.release_guard_4k(registered_guard_virtual) != Ok(true)
             || space_a.guard_count() != 0
+            || space_a.info().map(|info| info.guard_count()) != Ok(0)
         {
             arch::x86_64::serial::write_str("[FAIL] Registered address-space guard lifecycle failed.\r\n");
             debugcon_write_str("[DEBUG] ZYROS_REGISTERED_GUARD_PAGE_FAILED\r\n");
@@ -3457,11 +3459,11 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     }
 
     if registered_registry.info(space_a_id)
-        .map(|info| (info.state(), info.mapping_count()))
-        != Ok((memory::AddressSpaceState::Retired, 0))
+        .map(|info| (info.state(), info.mapping_count(), info.guard_count()))
+        != Ok((memory::AddressSpaceState::Retired, 0, 0))
         || registered_registry.info(space_b_id)
-            .map(|info| (info.state(), info.mapping_count()))
-            != Ok((memory::AddressSpaceState::Retired, 0))
+            .map(|info| (info.state(), info.mapping_count(), info.guard_count()))
+            != Ok((memory::AddressSpaceState::Retired, 0, 0))
         || registered_registry.destroy(space_a_id).is_err()
         || registered_registry.destroy(space_b_id).is_err()
     {
@@ -4730,8 +4732,8 @@ fn test_virtual_memory_contract() -> bool {
 /// It does not install page tables or alter active CPU permissions.
 /// Exercise the platform-neutral address-space lifecycle registry.
 ///
-/// The test covers bounded creation, monotonic identifiers, mapping accounting,
-/// state transitions, retirement guards, and slot reuse. It does not touch
+/// The test covers bounded creation, monotonic identifiers, mapping and guard
+/// accounting, state transitions, retirement guards, and slot reuse. It does not touch
 /// hardware page tables or switch the active address space.
 fn test_address_space_lifecycle() -> bool {
     use memory::{
@@ -4767,6 +4769,8 @@ fn test_address_space_lifecycle() -> bool {
         || registry.destroy(first).err() != Some(AddressSpaceError::InvalidStateTransition)
         || registry.record_mapping_removed(first).err()
             != Some(AddressSpaceError::MappingCountUnderflow)
+        || registry.record_guard_removed(first).err()
+            != Some(AddressSpaceError::GuardCountUnderflow)
     {
         return false;
     }
@@ -4785,9 +4789,23 @@ fn test_address_space_lifecycle() -> bool {
         || registry.retire(first).err() != Some(AddressSpaceError::MappingsRemain)
         || registry.record_mapping_removed(first).is_err()
         || registry.info(first).map(|info| info.mapping_count()) != Ok(0)
+        || registry.record_guard_added(first).is_err()
+        || registry.record_guard_added(first).is_err()
+        || registry.info(first).map(|info| info.guard_count()) != Ok(2)
+        || registry.info(second).map(|info| info.guard_count()) != Ok(0)
+        || registry.retire(first).err() != Some(AddressSpaceError::GuardPagesRemain)
+        || registry.destroy(first).err() != Some(AddressSpaceError::InvalidStateTransition)
+        || registry.record_guard_removed(first).is_err()
+        || registry.retire(first).err() != Some(AddressSpaceError::GuardPagesRemain)
+        || registry.record_guard_removed(first).is_err()
+        || registry.info(first).map(|info| info.guard_count()) != Ok(0)
         || registry.retire(first).is_err()
         || registry.info(first).map(|info| info.state()) != Ok(AddressSpaceState::Retired)
         || registry.record_mapping_added(first).err()
+            != Some(AddressSpaceError::InvalidStateTransition)
+        || registry.record_guard_added(first).err()
+            != Some(AddressSpaceError::InvalidStateTransition)
+        || registry.record_guard_removed(first).err()
             != Some(AddressSpaceError::InvalidStateTransition)
         || registry.destroy(first).is_err()
         || registry.info(first).err() != Some(AddressSpaceError::UnknownAddressSpace)

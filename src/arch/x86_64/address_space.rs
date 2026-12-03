@@ -22,6 +22,7 @@ pub enum RegisteredAddressSpaceError {
     PageTable(PageTableBuildError),
     InitialStateMustBeBuilding,
     MappingCountMismatch,
+    GuardCountMismatch,
     AddressSpaceRetired,
     GuardPagesRemain,
     RegistryCommitFailed,
@@ -38,6 +39,9 @@ impl RegisteredAddressSpaceError {
             Self::MappingCountMismatch => {
                 "portable address-space mapping count differs from the native page table"
             }
+            Self::GuardCountMismatch => {
+                "portable address-space guard count differs from the native page table"
+            }
             Self::AddressSpaceRetired => "the address space has already been retired",
             Self::GuardPagesRemain => "guard pages must be released before the address space can be retired",
             Self::RegistryCommitFailed => {
@@ -47,8 +51,8 @@ impl RegisteredAddressSpaceError {
     }
 }
 
-/// A detached x86-64 page-table hierarchy whose lifecycle and mapping count
-/// are synchronized with one portable registry-record handle.
+/// A detached x86-64 page-table hierarchy whose mapping and guard counts,
+/// lifecycle, and identity are synchronized with one portable registry handle.
 ///
 /// The adapter exclusively borrows only its own registry slot. Other distinct
 /// address-space records may remain attached through separate handles.
@@ -100,6 +104,9 @@ impl<'record, 'view, 'table_slots, 'allocator>
 
         if info.mapping_count() != page_table.mapping_count() {
             return Err(RegisteredAddressSpaceError::MappingCountMismatch);
+        }
+        if info.guard_count() != page_table.guard_count() {
+            return Err(RegisteredAddressSpaceError::GuardCountMismatch);
         }
 
         Ok(Self {
@@ -173,9 +180,24 @@ impl<'record, 'view, 'table_slots, 'allocator>
             return Err(RegisteredAddressSpaceError::AddressSpaceRetired);
         }
 
+        if info.guard_count() == usize::MAX {
+            return Err(RegisteredAddressSpaceError::Registry(
+                AddressSpaceError::GuardCountOverflow,
+            ));
+        }
+
         self.page_table
             .reserve_guard_4k(virtual_address)
-            .map_err(RegisteredAddressSpaceError::PageTable)
+            .map_err(RegisteredAddressSpaceError::PageTable)?;
+
+        if let Err(error) = self.record.record_guard_added() {
+            return match self.page_table.release_guard_4k(virtual_address) {
+                Ok(true) => Err(RegisteredAddressSpaceError::Registry(error)),
+                _ => Err(RegisteredAddressSpaceError::RegistryCommitFailed),
+            };
+        }
+
+        Ok(())
     }
 
     /// Release a guard page. Returns `false` if the address has no page-table
@@ -189,9 +211,21 @@ impl<'record, 'view, 'table_slots, 'allocator>
             return Err(RegisteredAddressSpaceError::AddressSpaceRetired);
         }
 
-        self.page_table
+        let released = self
+            .page_table
             .release_guard_4k(virtual_address)
-            .map_err(RegisteredAddressSpaceError::PageTable)
+            .map_err(RegisteredAddressSpaceError::PageTable)?;
+
+        if released {
+            if let Err(error) = self.record.record_guard_removed() {
+                return match self.page_table.reserve_guard_4k(virtual_address) {
+                    Ok(()) => Err(RegisteredAddressSpaceError::Registry(error)),
+                    Err(_) => Err(RegisteredAddressSpaceError::RegistryCommitFailed),
+                };
+            }
+        }
+
+        Ok(released)
     }
 
     /// Remove a native 4 KiB mapping and update the record only when present.
@@ -253,13 +287,14 @@ impl<'record, 'view, 'table_slots, 'allocator>
             .map_err(RegisteredAddressSpaceError::Registry)
     }
 
-    /// Retire this address space. Retirement is rejected while mappings remain.
+    /// Retire this address space. Retirement is rejected while mappings or
+    /// non-present guard reservations remain.
     ///
     /// Retirement does not free page-table frames or backing frames. The
     /// caller must drop this adapter, then explicitly return owned frame tokens.
     pub fn retire(&mut self) -> Result<(), RegisteredAddressSpaceError> {
-        self.checked_info()?;
-        if self.page_table.guard_count() != 0 {
+        let info = self.checked_info()?;
+        if info.guard_count() != 0 {
             return Err(RegisteredAddressSpaceError::GuardPagesRemain);
         }
         self.record
@@ -303,6 +338,9 @@ impl<'record, 'view, 'table_slots, 'allocator>
 
         if info.mapping_count() != self.page_table.mapping_count() {
             return Err(RegisteredAddressSpaceError::MappingCountMismatch);
+        }
+        if info.guard_count() != self.page_table.guard_count() {
+            return Err(RegisteredAddressSpaceError::GuardCountMismatch);
         }
 
         Ok(info)

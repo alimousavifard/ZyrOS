@@ -1,29 +1,26 @@
-ZyrOS 0.0.37 — Full Source Package (development candidate)
+ZyrOS 0.0.38 — Full Source Package (development candidate)
 
-0.0.37 changes:
-- Add optional leading and trailing 4 KiB guard pages to shared kernel regions.
-- Validate guard-page address overflow and canonical supervisor-high-half bounds.
-- Include guard pages in virtual-overlap reservations while keeping physical
-  alias checks scoped to the mapped backing range.
-- Install matching non-present guard markers in both detached address spaces
-  before mapping the region pages.
-- Verify both guard markers during unmap preflight before removing any mapped
-  page from either address space.
-- Release paired guards only after every mapped page is successfully removed.
-- Roll back partial guard installation and mapping failures; retain an
-  Inconsistent region record when rollback cannot restore both roots.
-- Add QEMU tests for overlap, mapping collision, guard mismatch preflight,
-  successful unmap, and paired guard release.
-- Preserve normal boot, detached roots, CR3 rollback, GDT/TSS/IST1, and all
-  existing memory-management tests.
+0.0.38 changes:
+- Extend portable address-space records with an independent guard-reservation count.
+- Expose mapping and guard counts in AddressSpaceInfo snapshots.
+- Add checked guard-add and guard-remove accounting to both registry and
+  exclusive record handles.
+- Reject address-space retirement while present mappings or non-present guard
+  reservations remain.
+- Reject destruction unless the record is retired and both counts are zero.
+- Synchronize RegisteredAddressSpace guard operations with portable registry
+  accounting.
+- Roll back native guard installation if registry accounting cannot commit.
+- Restore a native guard marker if guard-release accounting cannot commit.
+- Verify mapping and guard counts when attaching and before registered operations.
+- Extend portable lifecycle and QEMU guard-lifecycle tests.
 
-Base: ZyrOS 0.0.36 (maintainer-reported successful Build and QEMU boot-test).
+Base: ZyrOS 0.0.37 (maintainer-reported successful Build and QEMU boot-test).
 
 Safety boundary:
-- New guarded-region operations modify detached candidate page tables only.
+- Page-table operations remain detached.
 - No active CR3 change or TLB invalidation is introduced.
-- No live bootstrap/IST stack guard, CPL3 transition, or external interrupt
-  enable is introduced.
-- This is not a production address-space activation or process-isolation claim.
+- No live stack guard, CPL3 transition, external interrupt enable, or
+  production process-isolation claim is introduced.
 
-Version: 0.0.37 (development candidate; CI pending)
+Version: 0.0.38 (development candidate; CI pending)

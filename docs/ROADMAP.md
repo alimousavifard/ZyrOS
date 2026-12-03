@@ -631,7 +631,7 @@ remain unchanged. This milestone does not install a live stack guard or test a
 hardware fault caused by dereferencing a guard page.
 
 
-## 0.0.37 — Guarded shared kernel-region transactions (candidate)
+## 0.0.37 — Guarded shared kernel-region transactions (accepted)
 
 - [x] Extend a shared kernel region with optional leading and trailing guard pages.
 - [x] Validate guard address overflow and canonical supervisor-high-half bounds.
@@ -644,9 +644,35 @@ hardware fault caused by dereferencing a guard page.
       restore both roots.
 - [x] Add QEMU checks for guard overlap, mapping collision, mismatched-guard
       preflight, successful unmap, and paired guard release.
-- [ ] Pass Rust build, ELF inspection, normal boot, controlled exception, IST1,
-      CR3 rollback, and guarded shared-region QEMU tests on the exact pushed commit.
+- [x] Pass Rust build, ELF inspection, normal boot, controlled exception, IST1,
+      CR3 rollback, and guarded shared-region QEMU tests on the exact pushed commit
+      (success confirmed by the project maintainer).
 
 Safety boundary: all guarded-region operations remain in detached page tables.
 No active CR3 change, TLB invalidation, live bootstrap/IST stack guard, external
 interrupt enable, or CPL3 transition is introduced.
+
+
+## 0.0.38 — Portable address-space guard accounting (candidate)
+
+- [x] Add a separate guard-reservation count to portable address-space records
+      and read-only `AddressSpaceInfo` snapshots.
+- [x] Add checked guard add/remove accounting to the registry and exclusive
+      record handles, including overflow, underflow, and retired-state checks.
+- [x] Reject address-space retirement while present mappings or guard
+      reservations remain; require both counts to be zero before destruction.
+- [x] Synchronize registered x86-64 guard reservation/release with the portable
+      record only after native page-table operations succeed.
+- [x] Roll back native guard installation on registry-commit failure and
+      restore a released marker if registry accounting cannot be committed.
+- [x] Verify mapping and guard counts during adapter attachment and before each
+      registered operation.
+- [x] Extend portable lifecycle and QEMU guard-lifecycle assertions.
+- [ ] Pass Rust build, ELF inspection, normal boot, controlled exception, IST1,
+      CR3 rollback, and all address-space/guard QEMU tests on the exact pushed
+      commit.
+
+Safety boundary: the registry remains descriptive bookkeeping for detached
+address spaces. No active CR3 change, TLB invalidation, live stack guard,
+external interrupt enable, CPL3 transition, or production process isolation is
+introduced.

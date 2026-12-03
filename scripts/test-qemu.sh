@@ -283,8 +283,8 @@ if ! grep -Fq '[ OK ] Portable virtual-memory contract test passed' "$SERIAL_LOG
   exit 1
 fi
 
-if ! grep -Fq '[ OK ] Portable address-space lifecycle test passed' "$SERIAL_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: portable address-space lifecycle test did not pass." >&2
+if ! grep -Fq '[ OK ] Portable address-space mapping/guard lifecycle test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: portable address-space mapping/guard lifecycle test did not pass." >&2
   exit 1
 fi
 

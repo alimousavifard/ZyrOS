@@ -1,4 +1,4 @@
-ZyrOS 0.0.37 — Full Source Package (development candidate)
+ZyrOS 0.0.38 — Full Source Package (development candidate)
 
 Windows instructions:
 1. Back up your current ZyrOS repository folder.
@@ -11,10 +11,10 @@ Windows instructions:
 8. Commit and push only after reviewing the complete diff.
 
 Suggested commit message:
-Add guarded shared kernel-region transactions
+Synchronize portable address-space guard accounting
 
 The GitHub Actions workflow builds the freestanding Rust kernel, inspects the
-ELF, creates the ISO, runs normal QEMU boot, exception, IST1, CR3 rollback,
-detached guard-page, and guarded shared-region tests.
+ELF, creates the ISO, and runs normal QEMU boot, exception, IST1, CR3 rollback,
+detached guard-page, registered address-space, and guarded shared-region tests.
 
 Local build scripts target Linux/WSL2 or GitHub Codespaces.

@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.37 (guarded shared kernel-region transactions; CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.36 (detached guard-page reservation and reclamation; maintainer-reported successful Build and QEMU boot-test workflow)
+**Current development candidate:** 0.0.38 (portable address-space guard accounting; CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.37 (guarded shared kernel-region transactions; maintainer-reported successful Build and QEMU boot-test workflow)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -28,7 +28,8 @@
 - Explicit non-zeroing allocation contract: consumers initialize frames before use; detached page-table construction clears its supplied table frames.
 - Accepted 0.0.35 adds verified 4 KiB leaf permission changes to detached page tables and exposes the operation through the registered-address-space adapter; it does not modify active roots or flush TLBs.
 - Accepted 0.0.36 adds non-present software guard markers to detached 4 KiB leaves, explicit release/reclamation, separate guard accounting, and a retirement guard in the registered-address-space adapter. The maintainer reports successful Build and QEMU boot-test CI.
-- Candidate 0.0.37 extends shared kernel-region transactions with optional leading/trailing guard pages, full guarded-interval overlap reservations, paired marker installation, two-root guard preflight, and fail-closed cleanup. These remain detached page-table operations.
+- Accepted 0.0.37 extends shared kernel-region transactions with optional leading/trailing guard pages, full guarded-interval overlap reservations, paired marker installation, two-root guard preflight, and fail-closed cleanup. The maintainer reports successful Build and QEMU boot-test CI; these remain detached page-table operations.
+- Candidate 0.0.38 moves guard-reservation accounting into the portable address-space lifecycle record. Mapping and guard counts are independently synchronized with the x86-64 detached page table, and retirement/destruction reject outstanding guards. Guard operations use rollback if the native table and registry cannot be committed together.
 
 ## Important boundaries
 
@@ -226,7 +227,7 @@ dereferencing a guard page. Active CR3, TLB state, external interrupt state,
 and privilege level remain unchanged.
 
 
-## 0.0.37 candidate — guarded shared kernel regions
+## 0.0.37 accepted — guarded shared kernel regions
 
 - `KernelMappingRegion::with_guard_pages` can describe an optional leading and/or trailing 4 KiB guard around a contiguous mapped kernel region.
 - Virtual-overlap checks include the complete reserved interval, so another kernel region cannot occupy either guard page.
@@ -235,4 +236,17 @@ and privilege level remain unchanged.
 - Missing or mismatched guard markers stop unmap preflight without modifying mapped pages. Failed guard cleanup leaves the region record fail-closed.
 - QEMU tests cover guarded interval overlap, marker presence in both roots, mapping rejection on a guard, mismatch preflight, successful unmap, and guard release.
 
-Safety boundary: the guarded-region API operates only on detached roots. It does not install a live guard around the active bootstrap stack or IST1 stack, switch CR3, invalidate TLBs, enable interrupts, or enter CPL3. Rust compilation, ELF inspection, normal boot, exception, IST1, CR3 rollback, and guarded-region tests require CI confirmation on the exact pushed commit.
+Safety boundary: the guarded-region API operates only on detached roots. It does not install a live guard around the active bootstrap stack or IST1 stack, switch CR3, invalidate TLBs, enable interrupts, or enter CPL3. The project maintainer confirmed the Build and QEMU boot-test workflow succeeded on the pushed 0.0.37 commit.
+
+
+## 0.0.38 candidate — portable address-space guard accounting
+
+- Extend the platform-neutral address-space record and `AddressSpaceInfo` with a separate guard-reservation count.
+- Add checked guard add/remove operations to both the registry and exclusive record handles; reject overflow, underflow, and changes after retirement.
+- Require both present mapping count and guard count to be zero before retirement or record destruction.
+- Synchronize `RegisteredAddressSpace::reserve_guard_4k` and `release_guard_4k` with the portable registry only after native page-table success.
+- Roll back native guard installation when registry commit fails; restore a released native marker when registry removal accounting fails.
+- Verify mapping and guard counts on adapter attachment and before every registered operation.
+- Extend the portable lifecycle test and registered QEMU guard-lifecycle checks to prove per-address-space guard accounting and retirement behavior.
+
+Safety boundary: all changes remain detached. No CR3 switch, TLB invalidation, live stack guard, external interrupt enable, CPL3 transition, or production process-isolation claim is introduced.

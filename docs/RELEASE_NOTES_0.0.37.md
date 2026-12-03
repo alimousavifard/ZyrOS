@@ -1,4 +1,4 @@
-# ZyrOS 0.0.37 — guarded shared kernel-region transactions (candidate)
+# ZyrOS 0.0.37 — guarded shared kernel-region transactions (accepted)
 
 ## Purpose
 
@@ -28,11 +28,10 @@ distinct detached address spaces.
 
 ## Validation status
 
-The source package is based on the maintainer-reported successful 0.0.36
-Build and QEMU workflow. Patch application and structural checks are performed
-in the preparation environment. Rust compilation, ELF inspection, normal boot,
-exception, IST1, CR3 rollback, and guarded-region QEMU tests must be confirmed
-by GitHub Actions on the exact pushed 0.0.37 commit.
+The maintainer confirmed that the Build kernel and boot-test in QEMU GitHub
+Actions job succeeded on the pushed 0.0.37 commit. The workflow's successful
+completion is the acceptance evidence for the build, ELF inspection, normal
+boot, exception, IST1, CR3 rollback, and guarded-region tests.
 
 ## Boundaries
 

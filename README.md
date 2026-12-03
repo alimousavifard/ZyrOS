@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.37 (guarded shared kernel-region transactions; CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.38 (portable address-space guard accounting; CI pending; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.36 — detached guard-page reservation and reclamation; Build and QEMU boot-test workflow reported successful by the project maintainer. Frame zeroing, GDT/TSS/IST1, CR3 rollback, page protection, and guard lifecycle checks remain part of the CI workflow.
+**Last completed milestone:** 0.0.37 — guarded shared kernel-region transactions; Build and QEMU boot-test workflow reported successful by the project maintainer. Frame zeroing, GDT/TSS/IST1, CR3 rollback, page protection, guard lifecycle, and paired-region checks remain part of the CI workflow.
 
 **Current test target:** x86-64 in QEMU
 
@@ -120,15 +120,26 @@ registered address space cannot be retired while guards remain. The maintainer
 reported a successful Build and QEMU boot-test workflow; these remain detached
 software lifecycle checks, not live stack guards.
 
-The 0.0.37 candidate extends the existing shared kernel-region transaction
-with optional leading and trailing guard pages. The region registry reserves
-the entire guarded interval, installs matching non-present guard markers in
-both detached roots before mapping, verifies both markers during unmap
-preflight, and releases them only after all mapped pages have been removed.
-Failures that cannot restore both roots retain an Inconsistent region record.
-QEMU tests exercise guard overlap rejection, mapping collision, guard mismatch
-preflight, and successful paired cleanup. No active root or TLB state is
-modified.
+The accepted 0.0.37 milestone extends the existing shared kernel-region
+transaction with optional leading and trailing guard pages. The region registry
+reserves the entire guarded interval, installs matching non-present guard
+markers in both detached roots before mapping, verifies both markers during
+unmap preflight, and releases them only after all mapped pages have been
+removed. Failures that cannot restore both roots retain an Inconsistent region
+record. The maintainer reported successful Build and QEMU boot-test CI. No
+active root or TLB state is modified.
+
+The 0.0.38 candidate makes guard reservations part of the portable
+address-space lifecycle record rather than relying only on the x86-64 adapter.
+The registry now accounts for present mappings and non-present guards
+independently, rejects retirement while either count is non-zero, and exposes
+both counts in its read-only snapshot. The registered x86-64 adapter commits
+guard reservations only after native page-table success and rolls back the
+native marker if the registry commit fails. Guard release follows the reverse
+transaction and restores the marker if registry accounting cannot be committed.
+The adapter verifies both counts on attach and before every operation. These
+changes remain limited to detached page tables; they do not switch CR3, perform
+TLB invalidation, or establish production process isolation.
 
 The memory core consumes only the `MemoryRegionSource` interface. It does not
 depend on Limine's ABI or numeric memory-map type values. The active architecture
@@ -208,7 +219,7 @@ high-half 4 KiB mapping into two distinct detached address spaces using the
 same physical backing frame and permissions, with rollback if the second
 install fails. The bounded kernel-region registry reserves non-overlapping
 contiguous virtual intervals, rejects conflicting physical aliases, and applies
-multiple 4 KiB pages transactionally to both roots. The 0.0.37 candidate also
+multiple 4 KiB pages transactionally to both roots. The accepted 0.0.37 milestone also
 allows a region to declare a leading and/or trailing guard page; overlap checks
 include those pages, paired guard markers are installed before mapping, and
 unmap preflight verifies both roots before changing either. A failed rollback

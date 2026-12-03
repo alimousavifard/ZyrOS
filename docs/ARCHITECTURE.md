@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.37 candidate)
+# ZyrOS — Architecture Notes (0.0.38 candidate)
 
 ## Current milestone
 
@@ -7,8 +7,10 @@ changing allocator ownership or active paging state. The accepted 0.0.35
 milestone adds verified permission changes to detached 4 KiB page-table leaves.
 The maintainer reports that 0.0.36 passed Build and QEMU boot-test CI; it adds
 detached guard-page markers and reclamation without modifying active roots.
-The current 0.0.37 candidate composes those markers with shared kernel-region
-transactions across two detached address spaces.
+The accepted 0.0.37 milestone composes those markers with shared kernel-region
+transactions across two detached address spaces. The 0.0.38 candidate extends
+the portable address-space lifecycle record to account for both present mappings
+and non-present guard reservations.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -887,7 +889,7 @@ under the active bootstrap stack or IST stack, activate CR3, invalidate TLBs,
 or deliberately dereference the guard to trigger a hardware page fault.
 
 
-## 0.0.37 candidate — guarded shared kernel regions
+## 0.0.37 accepted — guarded shared kernel regions
 
 `KernelMappingRegion` can now be extended with an optional leading and/or
 trailing 4 KiB guard page. The mapped interval remains the source of physical
@@ -912,3 +914,38 @@ The QEMU test checks both guard boundaries, overlap rejection against a guard,
 mapping rejection at a guard address, mismatch preflight with no partial
 unmap, and successful paired cleanup. All operations remain detached. No
 active page-table root is changed and no TLB invalidation is performed.
+
+
+## 0.0.38 candidate — portable address-space guard accounting
+
+The portable `AddressSpaceRecord` now tracks two independent leaf-resource
+counts: present mappings and non-present guard reservations. `AddressSpaceInfo`
+exposes both values without exposing mutable registry internals. Registry and
+exclusive record-handle APIs provide checked guard-add and guard-remove
+operations. Both reject changes after retirement and report overflow or
+underflow distinctly.
+
+Retirement now requires both counts to be zero, and record destruction also
+checks both counts. This closes a lifecycle gap in which a caller using the
+portable registry directly could previously retire a record while a detached
+backend still held non-present guard markers.
+
+`RegisteredAddressSpace` keeps the native page-table guard count synchronized
+with the portable record. Guard installation is committed to the registry only
+after the native leaf marker is installed; if registry commit fails, the native
+marker is removed. Guard release follows the reverse sequence and attempts to
+restore the marker if registry accounting fails. A failed rollback is reported
+as `RegistryCommitFailed`; subsequent operations fail closed because the
+portable/native counts no longer match.
+
+Attachment and every registered operation verify both mapping and guard
+counts. The QEMU guard lifecycle test checks that a reserved guard appears in
+`AddressSpaceInfo`, blocks retirement, and disappears from the snapshot only
+after successful native release. The portable lifecycle test independently
+checks guard underflow, per-record accounting, retirement rejection, and
+post-retirement immutability. Checked arithmetic also rejects guard-count
+overflow, although reaching that bound is not part of the QEMU fixture.
+
+This remains a detached-table lifecycle guarantee. It does not activate the
+address space, invalidate TLB entries, prove CPU-level isolation, or install a
+live guard around any running kernel stack.
