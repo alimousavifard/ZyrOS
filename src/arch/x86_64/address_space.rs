@@ -420,7 +420,7 @@ impl<'record, 'view, 'table_slots, 'allocator>
     /// loaded into CR3 on any CPU and that no CPU or external code retains a
     /// reference to the root or any intermediate page-table frame.
     pub unsafe fn begin_destruction<S: MemoryRegionSource>(
-        self,
+        mut self,
         allocator: &'table_slots mut PhysicalFrameAllocator<'allocator, S>,
     ) -> Result<
         ReclaimedRegisteredAddressSpace<'record, 'table_slots, 'allocator, S>,

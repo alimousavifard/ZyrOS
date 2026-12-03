@@ -1497,7 +1497,7 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
     /// This is a read-only preflight. It is useful to coordinate a higher-level
     /// lifecycle transition before ownership of the hierarchy is consumed.
     pub fn validate_reclaimable<S: MemoryRegionSource>(
-        &self,
+        &mut self,
         allocator: &PhysicalFrameAllocator<'allocator, S>,
     ) -> Result<(), PageTableBuildError> {
         if self.mapping_count != 0
