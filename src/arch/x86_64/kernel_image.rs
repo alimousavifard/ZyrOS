@@ -255,35 +255,33 @@ impl KernelImageLayout {
     /// The linked image must use the ZyrOS linker script, which exports the
     /// five section boundary pairs declared below.
     pub unsafe fn from_linker_symbols() -> Result<Self, KernelImageAuditError> {
-        let segments = unsafe {
-            [
-                KernelImageSegment::new(
-                    KernelImageSegmentKind::Text,
-                    core::ptr::addr_of!(ZYROS_TEXT_START) as u64,
-                    core::ptr::addr_of!(ZYROS_TEXT_END) as u64,
-                ),
-                KernelImageSegment::new(
-                    KernelImageSegmentKind::BootRequests,
-                    core::ptr::addr_of!(ZYROS_REQUESTS_START) as u64,
-                    core::ptr::addr_of!(ZYROS_REQUESTS_END) as u64,
-                ),
-                KernelImageSegment::new(
-                    KernelImageSegmentKind::ReadOnlyData,
-                    core::ptr::addr_of!(ZYROS_RODATA_START) as u64,
-                    core::ptr::addr_of!(ZYROS_RODATA_END) as u64,
-                ),
-                KernelImageSegment::new(
-                    KernelImageSegmentKind::WritableData,
-                    core::ptr::addr_of!(ZYROS_RW_START) as u64,
-                    core::ptr::addr_of!(ZYROS_RW_END) as u64,
-                ),
-                KernelImageSegment::new(
-                    KernelImageSegmentKind::BootstrapStack,
-                    core::ptr::addr_of!(ZYROS_BOOTSTRAP_STACK_START) as u64,
-                    core::ptr::addr_of!(ZYROS_BOOTSTRAP_STACK_END) as u64,
-                ),
-            ]
-        };
+        let segments = [
+            KernelImageSegment::new(
+                KernelImageSegmentKind::Text,
+                core::ptr::addr_of!(ZYROS_TEXT_START) as u64,
+                core::ptr::addr_of!(ZYROS_TEXT_END) as u64,
+            ),
+            KernelImageSegment::new(
+                KernelImageSegmentKind::BootRequests,
+                core::ptr::addr_of!(ZYROS_REQUESTS_START) as u64,
+                core::ptr::addr_of!(ZYROS_REQUESTS_END) as u64,
+            ),
+            KernelImageSegment::new(
+                KernelImageSegmentKind::ReadOnlyData,
+                core::ptr::addr_of!(ZYROS_RODATA_START) as u64,
+                core::ptr::addr_of!(ZYROS_RODATA_END) as u64,
+            ),
+            KernelImageSegment::new(
+                KernelImageSegmentKind::WritableData,
+                core::ptr::addr_of!(ZYROS_RW_START) as u64,
+                core::ptr::addr_of!(ZYROS_RW_END) as u64,
+            ),
+            KernelImageSegment::new(
+                KernelImageSegmentKind::BootstrapStack,
+                core::ptr::addr_of!(ZYROS_BOOTSTRAP_STACK_START) as u64,
+                core::ptr::addr_of!(ZYROS_BOOTSTRAP_STACK_END) as u64,
+            ),
+        ];
 
         Self::from_segments(segments)
     }

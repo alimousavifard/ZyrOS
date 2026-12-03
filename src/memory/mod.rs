@@ -15,14 +15,11 @@ pub use frame::{
     FrameAllocatorError, FrameSize, PhysicalFrame, PhysicalFrameAllocator,
 };
 pub use map::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
-pub use reclaim::{
-    BootloaderReclaimError, BootloaderReclaimEvidence, BootloaderReclaimMap,
-    BootloaderReclaimReport,
-};
+pub use reclaim::{BootloaderReclaimEvidence, BootloaderReclaimMap};
 pub use reservation::{
-    MemoryReservation, MemoryReservationError, MemoryReservationId,
-    MemoryReservationKind, MemoryReservationOwner, MemoryReservationRegistry,
-    MemoryReservationSlot, MemoryReservationSource, ReservationLifetime,
+    MemoryReservationError, MemoryReservationKind, MemoryReservationOwner,
+    MemoryReservationRegistry, MemoryReservationSlot, MemoryReservationSource,
+    ReservationLifetime,
 };
 
 pub use virtual_memory::{

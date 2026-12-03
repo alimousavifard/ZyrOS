@@ -11,6 +11,30 @@
 
 use core::arch::{asm, x86_64::__cpuid};
 
+const RFLAGS_INTERRUPT_ENABLE: u64 = 1 << 9;
+
+/// Return whether maskable interrupts are enabled on the current CPU.
+///
+/// This is a read-only observation of RFLAGS.IF. It does not execute `sti`
+/// or `cli`, and it deliberately does not claim that an interrupt controller
+/// is configured or that an interrupt handler is installed.
+pub fn interrupts_enabled() -> bool {
+    let rflags: u64;
+    unsafe {
+        // PUSHFQ/POP reads the current flags without changing IF. Do not mark
+        // this assembly as `nostack`: PUSHFQ temporarily uses the current
+        // kernel stack, even though POP restores RSP before returning.
+        asm!(
+            "pushfq",
+            "pop {rflags}",
+            rflags = out(reg) rflags,
+            options(preserves_flags)
+        );
+    }
+
+    rflags & RFLAGS_INTERRUPT_ENABLE != 0
+}
+
 use crate::memory::{PageMapping, PagePermissions, PageSize, VirtualAddress};
 
 use super::borrowed_frame::{BorrowedPhysicalFrame, BorrowedPhysicalFrameError};

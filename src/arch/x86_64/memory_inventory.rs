@@ -848,7 +848,7 @@ pub fn audit_page_table_frame_ownership<S: MemoryRegionSource + ?Sized>(
         }
     }
 
-    let total_frames = (frames.len() as u64);
+    let total_frames = frames.len() as u64;
     Ok(PageTableOwnershipReport {
         total_frames,
         bootloader_reclaimable_frames,

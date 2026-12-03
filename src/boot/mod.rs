@@ -3,4 +3,4 @@
 mod limine;
 pub mod info;
 
-pub use info::{BootInfoCaptureError, BootInfoSnapshot, MAX_BOOT_MEMORY_REGIONS};
+pub use info::BootInfoSnapshot;
