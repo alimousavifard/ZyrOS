@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.38 (portable address-space guard accounting; CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.39 (intermediate page-table branch accounting; CI pending; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.37 — guarded shared kernel-region transactions; Build and QEMU boot-test workflow reported successful by the project maintainer. Frame zeroing, GDT/TSS/IST1, CR3 rollback, page protection, guard lifecycle, and paired-region checks remain part of the CI workflow.
+**Last completed milestone:** 0.0.38 — portable address-space guard accounting; Build and QEMU boot-test workflow confirmed successful by the project maintainer. Frame zeroing, GDT/TSS/IST1, CR3 rollback, page protection, guard lifecycle, and paired-region checks remain part of the CI workflow.
 
 **Current test target:** x86-64 in QEMU
 
@@ -41,6 +41,16 @@ multiple mappings in one detached hardware page-table hierarchy, independently
 walk it to translate byte addresses and inspect effective permissions, remove
 individual mappings, and reclaim empty intermediate tables for reuse. Normal
 boot does not activate that hierarchy or modify the active address space.
+
+The accepted 0.0.38 milestone synchronizes present-mapping and non-present
+guard counts between the portable address-space registry and each detached
+x86-64 page-table hierarchy. Version 0.0.39 adds a third, separate count for
+active intermediate page-table frames below each root. This count is checked
+against the native hierarchy on attachment and before registered operations;
+retirement is rejected until all intermediate branches have been reclaimed.
+Mapped data frames remain caller-owned tokens and are not transferred to the
+address-space registry. The root frame remains in the caller-owned page-table
+workspace and is returned only after the adapter is dropped.
 
 At the 0.0.29 milestone, bootloader-reclaimable memory was admitted only after
 the kernel proved that consumed Limine response pointers were cleared, the
@@ -129,7 +139,7 @@ removed. Failures that cannot restore both roots retain an Inconsistent region
 record. The maintainer reported successful Build and QEMU boot-test CI. No
 active root or TLB state is modified.
 
-The 0.0.38 candidate makes guard reservations part of the portable
+The accepted 0.0.38 milestone makes guard reservations part of the portable
 address-space lifecycle record rather than relying only on the x86-64 adapter.
 The registry now accounts for present mappings and non-present guards
 independently, rejects retirement while either count is non-zero, and exposes

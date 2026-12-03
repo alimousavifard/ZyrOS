@@ -23,6 +23,7 @@ pub enum RegisteredAddressSpaceError {
     InitialStateMustBeBuilding,
     MappingCountMismatch,
     GuardCountMismatch,
+    PageTableBranchCountMismatch,
     AddressSpaceRetired,
     GuardPagesRemain,
     RegistryCommitFailed,
@@ -41,6 +42,9 @@ impl RegisteredAddressSpaceError {
             }
             Self::GuardCountMismatch => {
                 "portable address-space guard count differs from the native page table"
+            }
+            Self::PageTableBranchCountMismatch => {
+                "portable address-space page-table branch count differs from the native hierarchy"
             }
             Self::AddressSpaceRetired => "the address space has already been retired",
             Self::GuardPagesRemain => "guard pages must be released before the address space can be retired",
@@ -108,6 +112,13 @@ impl<'record, 'view, 'table_slots, 'allocator>
         if info.guard_count() != page_table.guard_count() {
             return Err(RegisteredAddressSpaceError::GuardCountMismatch);
         }
+        let native_branch_count = page_table
+            .used_table_frames()
+            .checked_sub(1)
+            .ok_or(RegisteredAddressSpaceError::PageTableBranchCountMismatch)?;
+        if info.page_table_branch_count() != native_branch_count {
+            return Err(RegisteredAddressSpaceError::PageTableBranchCountMismatch);
+        }
 
         Ok(Self {
             record,
@@ -134,6 +145,7 @@ impl<'record, 'view, 'table_slots, 'allocator>
             ));
         }
 
+        let previous_branch_count = info.page_table_branch_count();
         self.page_table
             .map_4k(mapping, backing_frame)
             .map_err(RegisteredAddressSpaceError::PageTable)?;
@@ -141,6 +153,15 @@ impl<'record, 'view, 'table_slots, 'allocator>
         if let Err(error) = self.record.record_mapping_added() {
             return match self.page_table.unmap_4k(mapping.virtual_start()) {
                 Ok(Some(_)) => Err(RegisteredAddressSpaceError::Registry(error)),
+                _ => Err(RegisteredAddressSpaceError::RegistryCommitFailed),
+            };
+        }
+
+        if let Err(error) = self.sync_page_table_branches(previous_branch_count) {
+            let rollback = self.page_table.unmap_4k(mapping.virtual_start());
+            let mapping_rollback = self.record.record_mapping_removed();
+            return match (rollback, mapping_rollback) {
+                (Ok(Some(_)), Ok(())) => Err(error),
                 _ => Err(RegisteredAddressSpaceError::RegistryCommitFailed),
             };
         }
@@ -186,6 +207,7 @@ impl<'record, 'view, 'table_slots, 'allocator>
             ));
         }
 
+        let previous_branch_count = info.page_table_branch_count();
         self.page_table
             .reserve_guard_4k(virtual_address)
             .map_err(RegisteredAddressSpaceError::PageTable)?;
@@ -193,6 +215,15 @@ impl<'record, 'view, 'table_slots, 'allocator>
         if let Err(error) = self.record.record_guard_added() {
             return match self.page_table.release_guard_4k(virtual_address) {
                 Ok(true) => Err(RegisteredAddressSpaceError::Registry(error)),
+                _ => Err(RegisteredAddressSpaceError::RegistryCommitFailed),
+            };
+        }
+
+        if let Err(error) = self.sync_page_table_branches(previous_branch_count) {
+            let rollback = self.page_table.release_guard_4k(virtual_address);
+            let guard_rollback = self.record.record_guard_removed();
+            return match (rollback, guard_rollback) {
+                (Ok(true), Ok(())) => Err(error),
                 _ => Err(RegisteredAddressSpaceError::RegistryCommitFailed),
             };
         }
@@ -211,6 +242,7 @@ impl<'record, 'view, 'table_slots, 'allocator>
             return Err(RegisteredAddressSpaceError::AddressSpaceRetired);
         }
 
+        let previous_branch_count = info.page_table_branch_count();
         let released = self
             .page_table
             .release_guard_4k(virtual_address)
@@ -221,6 +253,15 @@ impl<'record, 'view, 'table_slots, 'allocator>
                 return match self.page_table.reserve_guard_4k(virtual_address) {
                     Ok(()) => Err(RegisteredAddressSpaceError::Registry(error)),
                     Err(_) => Err(RegisteredAddressSpaceError::RegistryCommitFailed),
+                };
+            }
+
+            if let Err(error) = self.sync_page_table_branches(previous_branch_count) {
+                let rollback = self.page_table.reserve_guard_4k(virtual_address);
+                let guard_rollback = self.record.record_guard_added();
+                return match (rollback, guard_rollback) {
+                    (Ok(()), Ok(())) => Err(error),
+                    _ => Err(RegisteredAddressSpaceError::RegistryCommitFailed),
                 };
             }
         }
@@ -242,6 +283,7 @@ impl<'record, 'view, 'table_slots, 'allocator>
             return Err(RegisteredAddressSpaceError::AddressSpaceRetired);
         }
 
+        let previous_branch_count = info.page_table_branch_count();
         let removed = self
             .page_table
             .unmap_4k(virtual_address)
@@ -251,6 +293,7 @@ impl<'record, 'view, 'table_slots, 'allocator>
             self.record
                 .record_mapping_removed()
                 .map_err(|_| RegisteredAddressSpaceError::RegistryCommitFailed)?;
+            self.sync_page_table_branches(previous_branch_count)?;
         }
 
         Ok(removed)
@@ -318,6 +361,11 @@ impl<'record, 'view, 'table_slots, 'allocator>
         self.page_table.guard_count()
     }
 
+    /// Number of active intermediate page-table frames below the root.
+    pub const fn page_table_branch_count(&self) -> usize {
+        self.page_table.used_table_frames() - 1
+    }
+
     pub fn root_physical_address(&self) -> u64 {
         self.page_table.root_physical_address()
     }
@@ -342,7 +390,38 @@ impl<'record, 'view, 'table_slots, 'allocator>
         if info.guard_count() != self.page_table.guard_count() {
             return Err(RegisteredAddressSpaceError::GuardCountMismatch);
         }
+        let native_branch_count = self
+            .page_table
+            .used_table_frames()
+            .checked_sub(1)
+            .ok_or(RegisteredAddressSpaceError::PageTableBranchCountMismatch)?;
+        if info.page_table_branch_count() != native_branch_count {
+            return Err(RegisteredAddressSpaceError::PageTableBranchCountMismatch);
+        }
 
         Ok(info)
+    }
+
+    fn sync_page_table_branches(
+        &mut self,
+        previous_count: usize,
+    ) -> Result<(), RegisteredAddressSpaceError> {
+        let current_count = self
+            .page_table
+            .used_table_frames()
+            .checked_sub(1)
+            .ok_or(RegisteredAddressSpaceError::PageTableBranchCountMismatch)?;
+
+        if current_count > previous_count {
+            self.record
+                .record_page_table_branches_added(current_count - previous_count)
+                .map_err(RegisteredAddressSpaceError::Registry)?;
+        } else if current_count < previous_count {
+            self.record
+                .record_page_table_branches_removed(previous_count - current_count)
+                .map_err(RegisteredAddressSpaceError::Registry)?;
+        }
+
+        Ok(())
     }
 }

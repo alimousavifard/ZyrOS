@@ -1,0 +1,41 @@
+ZyrOS 0.0.39 — Intermediate page-table branch accounting
+
+Base source: ZyrOS 0.0.38, whose Build kernel and boot-test in QEMU GitHub
+Actions job was reported successful by the project maintainer.
+
+Recommended: apply the patch to the current repository. Do not replace the
+whole repository with the source ZIP.
+
+From the repository root, after placing the patch file there:
+
+  git pull --ff-only origin main
+  git apply --check ZyrOS_0.0.39_page_table_branch_accounting.patch
+  git apply ZyrOS_0.0.39_page_table_branch_accounting.patch
+  git diff --check
+  git add -A
+  git commit -m "Account for intermediate page-table branches per address space"
+  git push origin main
+
+The patch adds:
+- A portable intermediate page-table branch count to address-space records.
+- Checked branch add/remove accounting on the registry and exclusive handles.
+- Native/portable count validation on adapter attachment and every operation.
+- Branch-count synchronization after mapping, unmapping, guard reservation,
+  and guard release.
+- Retirement/destruction guards while intermediate branches remain.
+- Portable lifecycle tests for branch underflow and retirement blocking.
+- QEMU assertions for two detached roots and complete branch reclamation.
+- Updated version metadata, CI artifact naming, roadmap, and release notes.
+
+Preparation checks include patch application, git diff --check, shell syntax,
+YAML parsing, and static API/marker consistency checks. Rust compilation,
+ELF inspection, and QEMU execution must be confirmed by GitHub Actions on the
+exact pushed 0.0.39 commit.
+
+Safety boundary:
+- All address-space operations remain detached.
+- No active CR3 switch or TLB invalidation is introduced.
+- Mapped data-frame tokens remain caller-owned.
+- The root token remains in the caller-owned table workspace until the adapter
+  is dropped.
+- No live stack guard, CPL3 transition, or external interrupt enable is added.

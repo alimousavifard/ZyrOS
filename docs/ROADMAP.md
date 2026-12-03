@@ -653,7 +653,7 @@ No active CR3 change, TLB invalidation, live bootstrap/IST stack guard, external
 interrupt enable, or CPL3 transition is introduced.
 
 
-## 0.0.38 — Portable address-space guard accounting (candidate)
+## 0.0.38 — Portable address-space guard accounting (accepted)
 
 - [x] Add a separate guard-reservation count to portable address-space records
       and read-only `AddressSpaceInfo` snapshots.
@@ -668,11 +668,36 @@ interrupt enable, or CPL3 transition is introduced.
 - [x] Verify mapping and guard counts during adapter attachment and before each
       registered operation.
 - [x] Extend portable lifecycle and QEMU guard-lifecycle assertions.
-- [ ] Pass Rust build, ELF inspection, normal boot, controlled exception, IST1,
+- [x] Pass Rust build, ELF inspection, normal boot, controlled exception, IST1,
       CR3 rollback, and all address-space/guard QEMU tests on the exact pushed
-      commit.
+      commit (successful workflow confirmed by the project maintainer).
 
 Safety boundary: the registry remains descriptive bookkeeping for detached
 address spaces. No active CR3 change, TLB invalidation, live stack guard,
 external interrupt enable, CPL3 transition, or production process isolation is
 introduced.
+
+
+## 0.0.39 — Account for intermediate page-table branches (candidate)
+
+- [x] Add a separate intermediate page-table branch count to portable
+      address-space records and read-only snapshots; exclude the root and mapped
+      data frames explicitly.
+- [x] Add checked branch add/remove operations to the registry and exclusive
+      record handles, including overflow, underflow, and retired-state checks.
+- [x] Synchronize registered x86-64 branch accounting with the detached native
+      hierarchy on attachment and before each registered operation.
+- [x] Commit branch growth after successful mapping/guard installation and
+      branch reclamation after successful unmap/guard release.
+- [x] Reject retirement and destruction while intermediate page-table branches
+      remain.
+- [x] Extend portable lifecycle and QEMU tests for branch-count underflow,
+      retirement blocking, two-root synchronization, and full branch reclaim.
+- [ ] Pass Rust build, ELF inspection, normal boot, controlled exception, IST1,
+      CR3 rollback, and all registered address-space QEMU tests on the exact
+      pushed commit.
+
+Safety boundary: this is lifecycle accounting for detached page-table branches.
+It does not transfer mapped data-frame ownership, release the root frame,
+activate an address space, invalidate TLBs, or establish production process
+isolation.

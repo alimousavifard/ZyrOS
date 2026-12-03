@@ -1,4 +1,4 @@
-# ZyrOS 0.0.38 — portable address-space guard accounting (candidate)
+# ZyrOS 0.0.38 — portable address-space guard accounting (accepted)
 
 ## Purpose
 
@@ -23,11 +23,9 @@ but the portable registry's retirement invariant only counted present mappings.
 
 ## Validation status
 
-The source package is based on the maintainer-reported successful 0.0.37
-Build and QEMU boot-test workflow. Patch application and structural checks are
-performed during preparation. Rust compilation, ELF inspection, normal boot,
-controlled exception, IST1, CR3 rollback, and all guard/address-space QEMU tests
-must be confirmed by GitHub Actions on the exact pushed 0.0.38 commit.
+The project maintainer confirmed that the Build kernel and boot-test in
+QEMU GitHub Actions job succeeded on the pushed 0.0.38 commit. This confirms
+the configured build and boot workflow, not production address-space activation.
 
 ## Boundaries
 

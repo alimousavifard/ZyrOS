@@ -23,7 +23,9 @@ pub enum AddressSpaceState {
     /// The address space is complete enough for a backend to consider using.
     /// This state does not mean that the address space is active on a CPU.
     Ready,
-    /// No more mappings or guards may be recorded; both counts must be zero.
+    /// No mappings, guards, or intermediate page-table branches remain.
+    /// The detached root token is returned by the architecture owner after the
+    /// adapter is dropped; it is not counted as a branch.
     Retired,
 }
 
@@ -34,6 +36,7 @@ pub struct AddressSpaceInfo {
     state: AddressSpaceState,
     mapping_count: usize,
     guard_count: usize,
+    page_table_branch_count: usize,
 }
 
 impl AddressSpaceInfo {
@@ -54,6 +57,14 @@ impl AddressSpaceInfo {
     pub const fn guard_count(self) -> usize {
         self.guard_count
     }
+
+    /// Number of active intermediate page-table frames below the root.
+    ///
+    /// This is backend-reported lifecycle accounting. It excludes the root
+    /// frame and does not count mapped data frames, which remain caller-owned.
+    pub const fn page_table_branch_count(self) -> usize {
+        self.page_table_branch_count
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +73,7 @@ struct AddressSpaceRecord {
     state: AddressSpaceState,
     mapping_count: usize,
     guard_count: usize,
+    page_table_branch_count: usize,
 }
 
 /// One caller-owned registry slot. Initialize storage with `AddressSpaceSlot::EMPTY`.
@@ -87,6 +99,9 @@ pub enum AddressSpaceError {
     GuardCountOverflow,
     GuardCountUnderflow,
     GuardPagesRemain,
+    PageTableBranchesRemain,
+    PageTableBranchCountOverflow,
+    PageTableBranchCountUnderflow,
     SameAddressSpace,
 }
 
@@ -103,6 +118,9 @@ impl AddressSpaceError {
             Self::GuardCountOverflow => "address-space guard count overflows",
             Self::GuardCountUnderflow => "address-space guard count is inconsistent",
             Self::GuardPagesRemain => "address space cannot be retired while guard reservations remain",
+            Self::PageTableBranchesRemain => "address space cannot be retired while intermediate page-table frames remain",
+            Self::PageTableBranchCountOverflow => "address-space page-table branch count overflows",
+            Self::PageTableBranchCountUnderflow => "address-space page-table branch count is inconsistent",
             Self::SameAddressSpace => "two mutable address-space handles require distinct identifiers",
         }
     }
@@ -146,6 +164,7 @@ impl<'slot> AddressSpaceRecordHandle<'slot> {
             state: record.state,
             mapping_count: record.mapping_count,
             guard_count: record.guard_count,
+            page_table_branch_count: record.page_table_branch_count,
         })
     }
 
@@ -201,6 +220,45 @@ impl<'slot> AddressSpaceRecordHandle<'slot> {
         Ok(())
     }
 
+    /// Commit intermediate page-table frames added by the attached backend.
+    /// The root frame is excluded; mapped data frames are not owned here.
+    pub fn record_page_table_branches_added(
+        &mut self,
+        count: usize,
+    ) -> Result<(), AddressSpaceError> {
+        let record = self.record_mut()?;
+        if record.state == AddressSpaceState::Retired {
+            return Err(AddressSpaceError::InvalidStateTransition);
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        record.page_table_branch_count = record
+            .page_table_branch_count
+            .checked_add(count)
+            .ok_or(AddressSpaceError::PageTableBranchCountOverflow)?;
+        Ok(())
+    }
+
+    /// Commit intermediate page-table frames reclaimed by the attached backend.
+    pub fn record_page_table_branches_removed(
+        &mut self,
+        count: usize,
+    ) -> Result<(), AddressSpaceError> {
+        let record = self.record_mut()?;
+        if record.state == AddressSpaceState::Retired {
+            return Err(AddressSpaceError::InvalidStateTransition);
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        record.page_table_branch_count = record
+            .page_table_branch_count
+            .checked_sub(count)
+            .ok_or(AddressSpaceError::PageTableBranchCountUnderflow)?;
+        Ok(())
+    }
+
     pub fn mark_ready(&mut self) -> Result<(), AddressSpaceError> {
         let record = self.record_mut()?;
         if record.state != AddressSpaceState::Building {
@@ -220,6 +278,9 @@ impl<'slot> AddressSpaceRecordHandle<'slot> {
         }
         if record.guard_count != 0 {
             return Err(AddressSpaceError::GuardPagesRemain);
+        }
+        if record.page_table_branch_count != 0 {
+            return Err(AddressSpaceError::PageTableBranchesRemain);
         }
         record.state = AddressSpaceState::Retired;
         Ok(())
@@ -267,6 +328,7 @@ impl<'slots> AddressSpaceRegistry<'slots> {
             state: AddressSpaceState::Building,
             mapping_count: 0,
             guard_count: 0,
+            page_table_branch_count: 0,
         });
         self.next_id = next_id;
         Ok(id)
@@ -411,6 +473,46 @@ impl<'slots> AddressSpaceRegistry<'slots> {
         Ok(())
     }
 
+    /// Record intermediate page-table frames added by an architecture backend.
+    pub fn record_page_table_branches_added(
+        &mut self,
+        id: AddressSpaceId,
+        count: usize,
+    ) -> Result<(), AddressSpaceError> {
+        let record = self.record_mut(id)?;
+        if record.state == AddressSpaceState::Retired {
+            return Err(AddressSpaceError::InvalidStateTransition);
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        record.page_table_branch_count = record
+            .page_table_branch_count
+            .checked_add(count)
+            .ok_or(AddressSpaceError::PageTableBranchCountOverflow)?;
+        Ok(())
+    }
+
+    /// Record intermediate page-table frames reclaimed by an architecture backend.
+    pub fn record_page_table_branches_removed(
+        &mut self,
+        id: AddressSpaceId,
+        count: usize,
+    ) -> Result<(), AddressSpaceError> {
+        let record = self.record_mut(id)?;
+        if record.state == AddressSpaceState::Retired {
+            return Err(AddressSpaceError::InvalidStateTransition);
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        record.page_table_branch_count = record
+            .page_table_branch_count
+            .checked_sub(count)
+            .ok_or(AddressSpaceError::PageTableBranchCountUnderflow)?;
+        Ok(())
+    }
+
     /// Retire an address space after all mappings and guard reservations are removed.
     pub fn retire(&mut self, id: AddressSpaceId) -> Result<(), AddressSpaceError> {
         let record = self.record_mut(id)?;
@@ -422,6 +524,9 @@ impl<'slots> AddressSpaceRegistry<'slots> {
         }
         if record.guard_count != 0 {
             return Err(AddressSpaceError::GuardPagesRemain);
+        }
+        if record.page_table_branch_count != 0 {
+            return Err(AddressSpaceError::PageTableBranchesRemain);
         }
         record.state = AddressSpaceState::Retired;
         Ok(())
@@ -438,6 +543,7 @@ impl<'slots> AddressSpaceRegistry<'slots> {
         if record.state != AddressSpaceState::Retired
             || record.mapping_count != 0
             || record.guard_count != 0
+            || record.page_table_branch_count != 0
         {
             return Err(AddressSpaceError::InvalidStateTransition);
         }
@@ -455,6 +561,7 @@ impl<'slots> AddressSpaceRegistry<'slots> {
             state: record.state,
             mapping_count: record.mapping_count,
             guard_count: record.guard_count,
+            page_table_branch_count: record.page_table_branch_count,
         })
     }
 

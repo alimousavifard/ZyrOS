@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.38 candidate)
+# ZyrOS — Architecture Notes (0.0.39 candidate)
 
 ## Current milestone
 
@@ -8,9 +8,11 @@ milestone adds verified permission changes to detached 4 KiB page-table leaves.
 The maintainer reports that 0.0.36 passed Build and QEMU boot-test CI; it adds
 detached guard-page markers and reclamation without modifying active roots.
 The accepted 0.0.37 milestone composes those markers with shared kernel-region
-transactions across two detached address spaces. The 0.0.38 candidate extends
-the portable address-space lifecycle record to account for both present mappings
-and non-present guard reservations.
+transactions across two detached address spaces. The accepted 0.0.38 milestone
+extends the portable address-space lifecycle record to account for both present
+mappings and non-present guard reservations. The 0.0.39 candidate adds an
+independently synchronized count of active intermediate page-table frames below
+each detached root.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -916,7 +918,7 @@ unmap, and successful paired cleanup. All operations remain detached. No
 active page-table root is changed and no TLB invalidation is performed.
 
 
-## 0.0.38 candidate — portable address-space guard accounting
+## 0.0.38 accepted — portable address-space guard accounting
 
 The portable `AddressSpaceRecord` now tracks two independent leaf-resource
 counts: present mappings and non-present guard reservations. `AddressSpaceInfo`
@@ -949,3 +951,41 @@ overflow, although reaching that bound is not part of the QEMU fixture.
 This remains a detached-table lifecycle guarantee. It does not activate the
 address space, invalidate TLB entries, prove CPU-level isolation, or install a
 live guard around any running kernel stack.
+
+
+## 0.0.38 accepted — portable address-space guard accounting
+
+The portable address-space record tracks present mappings and non-present
+software guard reservations independently. The x86-64 registered adapter
+synchronizes both values with its detached native page-table hierarchy.
+Retirement and record destruction reject outstanding mappings or guards.
+The project maintainer confirmed that Build and QEMU boot-test CI passed on
+the pushed 0.0.38 commit.
+
+## 0.0.39 candidate — intermediate page-table branch accounting
+
+The portable address-space record now includes a third independent resource
+counter: active intermediate page-table frames below the root. The root frame
+is deliberately excluded because it remains in the caller-owned table-frame
+workspace until the registered adapter and its page-table borrow are dropped.
+Mapped data frames are also excluded: `map_4k` borrows their ownership tokens
+and does not transfer ownership to the address-space record.
+
+`RegisteredAddressSpace` checks the portable branch count against
+`DetachedPageTable::used_table_frames() - 1` at attachment and before every
+registered operation. Successful map and guard installation commits branch
+growth only after the native operation succeeds. Successful unmap and guard
+release commit branch reclamation after the native hierarchy has pruned empty
+tables. Failed map/guard registry commits attempt to roll back the native leaf
+operation; rollback failures are reported as `RegistryCommitFailed`.
+
+Retirement is rejected while any intermediate branch remains. The portable
+registry also rejects direct retirement and destruction while its branch count
+is non-zero. QEMU exercises branch growth on mapping and guard installation,
+branch reclamation on unmap and guard release, count synchronization for two
+independent roots, and the portable overflow/underflow/lifecycle rules.
+
+This is explicit lifecycle accounting, not a transfer of all physical-frame
+ownership into the address-space registry. The roots remain detached; no CR3
+switch, TLB invalidation, active mapping change, or CPU-level process isolation
+is introduced.

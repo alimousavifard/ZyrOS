@@ -293,6 +293,16 @@ if ! grep -Fq '[DEBUG] ZYROS_ADDRESS_SPACE_LIFECYCLE_PASSED' "$DEBUGCON_LOG" 2>/
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Address-space intermediate page-table branch accounting test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: intermediate page-table branch accounting did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_ADDRESS_SPACE_TABLE_BRANCH_ACCOUNTING_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: address-space table-branch accounting marker was not found." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[ OK ] Kernel image layout contract test passed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: linker-defined kernel image layout contract test did not pass." >&2
   exit 1

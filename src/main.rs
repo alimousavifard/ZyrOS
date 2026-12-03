@@ -2472,6 +2472,10 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || space_b.mapping_count() != 1
             || space_a.info().map(|info| info.mapping_count()) != Ok(1)
             || space_b.info().map(|info| info.mapping_count()) != Ok(1)
+            || space_a.info().map(|info| info.page_table_branch_count())
+                != Ok(space_a.page_table_branch_count())
+            || space_b.info().map(|info| info.page_table_branch_count())
+                != Ok(space_b.page_table_branch_count())
         {
             arch::x86_64::serial::write_str("[FAIL] Independent address-space mapping/accounting failed.\r\n");
             debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
@@ -3387,6 +3391,8 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
         if space_a.unmap_4k(shared_virtual_address).is_err()
             || space_a.mapping_count() != 0
+            || space_a.page_table_branch_count() != 0
+            || space_a.info().map(|info| info.page_table_branch_count()) != Ok(0)
             || space_a.translate(shared_virtual_address) != Ok(None)
         {
             arch::x86_64::serial::write_str("[FAIL] Address-space A unmap failed.\r\n");
@@ -3409,6 +3415,8 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || space_a.guard_count() != 1
             || space_a.info().map(|info| info.guard_count()) != Ok(1)
             || space_a.info().map(|info| info.mapping_count()) != Ok(0)
+            || space_a.info().map(|info| info.page_table_branch_count())
+                != Ok(space_a.page_table_branch_count())
             || space_a.retire().err()
                 != Some(arch::x86_64::address_space::RegisteredAddressSpaceError::GuardPagesRemain)
             || space_a.translate(registered_guard_virtual).err()
@@ -3420,6 +3428,8 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || space_a.release_guard_4k(registered_guard_virtual) != Ok(true)
             || space_a.guard_count() != 0
             || space_a.info().map(|info| info.guard_count()) != Ok(0)
+            || space_a.info().map(|info| info.page_table_branch_count())
+                != Ok(space_a.page_table_branch_count())
         {
             arch::x86_64::serial::write_str("[FAIL] Registered address-space guard lifecycle failed.\r\n");
             debugcon_write_str("[DEBUG] ZYROS_REGISTERED_GUARD_PAGE_FAILED\r\n");
@@ -3449,6 +3459,8 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
         if space_b.unmap_4k(shared_virtual_address).is_err()
             || space_b.mapping_count() != 0
+            || space_b.page_table_branch_count() != 0
+            || space_b.info().map(|info| info.page_table_branch_count()) != Ok(0)
             || space_b.retire().is_err()
             || space_b.info().map(|info| info.state()) != Ok(memory::AddressSpaceState::Retired)
         {
@@ -3456,14 +3468,27 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
+
+        arch::x86_64::serial::write_str("[ OK ] Address-space intermediate page-table branch accounting test passed\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_ADDRESS_SPACE_TABLE_BRANCH_ACCOUNTING_PASSED\r\n");
     }
 
     if registered_registry.info(space_a_id)
-        .map(|info| (info.state(), info.mapping_count(), info.guard_count()))
-        != Ok((memory::AddressSpaceState::Retired, 0, 0))
+        .map(|info| (
+            info.state(),
+            info.mapping_count(),
+            info.guard_count(),
+            info.page_table_branch_count(),
+        ))
+        != Ok((memory::AddressSpaceState::Retired, 0, 0, 0))
         || registered_registry.info(space_b_id)
-            .map(|info| (info.state(), info.mapping_count(), info.guard_count()))
-            != Ok((memory::AddressSpaceState::Retired, 0, 0))
+            .map(|info| (
+                info.state(),
+                info.mapping_count(),
+                info.guard_count(),
+                info.page_table_branch_count(),
+            ))
+            != Ok((memory::AddressSpaceState::Retired, 0, 0, 0))
         || registered_registry.destroy(space_a_id).is_err()
         || registered_registry.destroy(space_b_id).is_err()
     {
@@ -4799,6 +4824,15 @@ fn test_address_space_lifecycle() -> bool {
         || registry.retire(first).err() != Some(AddressSpaceError::GuardPagesRemain)
         || registry.record_guard_removed(first).is_err()
         || registry.info(first).map(|info| info.guard_count()) != Ok(0)
+        || registry.record_page_table_branches_removed(first, 1).err()
+            != Some(AddressSpaceError::PageTableBranchCountUnderflow)
+        || registry.record_page_table_branches_added(first, 2).is_err()
+        || registry.info(first).map(|info| info.page_table_branch_count()) != Ok(2)
+        || registry.retire(first).err() != Some(AddressSpaceError::PageTableBranchesRemain)
+        || registry.record_page_table_branches_removed(first, 1).is_err()
+        || registry.retire(first).err() != Some(AddressSpaceError::PageTableBranchesRemain)
+        || registry.record_page_table_branches_removed(first, 1).is_err()
+        || registry.info(first).map(|info| info.page_table_branch_count()) != Ok(0)
         || registry.retire(first).is_err()
         || registry.info(first).map(|info| info.state()) != Ok(AddressSpaceState::Retired)
         || registry.record_mapping_added(first).err()
@@ -4806,6 +4840,10 @@ fn test_address_space_lifecycle() -> bool {
         || registry.record_guard_added(first).err()
             != Some(AddressSpaceError::InvalidStateTransition)
         || registry.record_guard_removed(first).err()
+            != Some(AddressSpaceError::InvalidStateTransition)
+        || registry.record_page_table_branches_added(first, 1).err()
+            != Some(AddressSpaceError::InvalidStateTransition)
+        || registry.record_page_table_branches_removed(first, 1).err()
             != Some(AddressSpaceError::InvalidStateTransition)
         || registry.destroy(first).is_err()
         || registry.info(first).err() != Some(AddressSpaceError::UnknownAddressSpace)
@@ -4825,7 +4863,13 @@ fn test_address_space_lifecycle() -> bool {
         return false;
     }
 
-    if registry.mark_ready(second).is_err()
+    if registry.record_page_table_branches_added(second, usize::MAX).is_err()
+        || registry.record_page_table_branches_added(second, 1).err()
+            != Some(AddressSpaceError::PageTableBranchCountOverflow)
+        || registry.info(second).map(|info| info.page_table_branch_count()) != Ok(usize::MAX)
+        || registry.record_page_table_branches_removed(second, usize::MAX).is_err()
+        || registry.info(second).map(|info| info.page_table_branch_count()) != Ok(0)
+        || registry.mark_ready(second).is_err()
         || registry.retire(second).is_err()
         || registry.destroy(second).is_err()
         || registry.retire(third).is_err()

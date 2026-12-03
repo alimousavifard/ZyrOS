@@ -1,26 +1,26 @@
-ZyrOS 0.0.38 — Full Source Package (development candidate)
+ZyrOS 0.0.39 — Full Source Package (development candidate)
 
-0.0.38 changes:
-- Extend portable address-space records with an independent guard-reservation count.
-- Expose mapping and guard counts in AddressSpaceInfo snapshots.
-- Add checked guard-add and guard-remove accounting to both registry and
-  exclusive record handles.
-- Reject address-space retirement while present mappings or non-present guard
-  reservations remain.
-- Reject destruction unless the record is retired and both counts are zero.
-- Synchronize RegisteredAddressSpace guard operations with portable registry
-  accounting.
-- Roll back native guard installation if registry accounting cannot commit.
-- Restore a native guard marker if guard-release accounting cannot commit.
-- Verify mapping and guard counts when attaching and before registered operations.
-- Extend portable lifecycle and QEMU guard-lifecycle tests.
+0.0.39 changes:
+- Add an independent active intermediate page-table branch count to portable
+  address-space records and AddressSpaceInfo snapshots.
+- Exclude the root table frame and mapped data frames from the branch count.
+- Add checked branch add/remove accounting to the registry and exclusive
+  record handles.
+- Synchronize branch counts with DetachedPageTable::used_table_frames() - 1
+  on RegisteredAddressSpace attachment and before each registered operation.
+- Commit branch growth after successful mapping/guard installation.
+- Commit branch reclamation after successful unmap/guard release.
+- Reject retirement and destruction while intermediate branches remain.
+- Extend portable lifecycle and QEMU two-root accounting tests.
 
-Base: ZyrOS 0.0.37 (maintainer-reported successful Build and QEMU boot-test).
+Base: ZyrOS 0.0.38 (maintainer-confirmed successful Build and QEMU boot-test).
 
 Safety boundary:
-- Page-table operations remain detached.
+- Page-table roots remain detached.
 - No active CR3 change or TLB invalidation is introduced.
-- No live stack guard, CPL3 transition, external interrupt enable, or
-  production process-isolation claim is introduced.
+- Mapped data-frame tokens remain caller-owned.
+- Root-frame tokens remain in caller-owned page-table workspaces.
+- No CPL3 transition, external interrupt enable, or production
+  process-isolation claim is introduced.
 
-Version: 0.0.38 (development candidate; CI pending)
+Version: 0.0.39 (development candidate; CI pending)
