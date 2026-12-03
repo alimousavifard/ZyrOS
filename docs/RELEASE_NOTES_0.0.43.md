@@ -54,6 +54,7 @@
 
 ## Validation status
 
-Prepared against the maintainer-confirmed 0.0.42 source archive. Static source,
-patch-application, and whitespace checks are performed locally. Rust Build and
-QEMU boot-test must pass on the pushed commit before 0.0.43 is accepted.
+The project maintainer confirmed that the corrected 0.0.43 commit passed the
+Build kernel and boot-test in QEMU GitHub Actions workflow. The 0.0.43 milestone
+is accepted; its active-root, TLB shootdown, and SMP limitations remain as
+listed above.

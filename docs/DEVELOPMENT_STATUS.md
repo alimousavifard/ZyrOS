@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.43 (shared physical-frame mapping integration; awaiting CI; not a stable operating-system release)
-**Last accepted milestone:** 0.0.42 (bounded shared physical-frame reference management; maintainer-confirmed successful Build and QEMU boot-test workflow)
+**Current development candidate:** 0.0.44 (local TLB invalidation planning; awaiting CI; not a stable operating-system release)
+**Last accepted milestone:** 0.0.43 (shared physical-frame mapping integration; maintainer-confirmed successful Build and QEMU boot-test workflow)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -256,11 +256,12 @@ Safety boundary: the guarded-region API operates only on detached roots. It does
 Safety boundary: all changes remain detached. No CR3 switch, TLB invalidation, live stack guard, external interrupt enable, CPL3 transition, or production process-isolation claim is introduced.
 
 
-## Current milestone: 0.0.43
+## Current milestone: 0.0.44
 
-The 0.0.42 shared-frame registry has passed the maintainer-confirmed Build and
-QEMU boot-test workflow. The 0.0.43 candidate connects that registry to the
-registered detached x86-64 address-space adapter.
+The maintainer confirms that 0.0.43 passed Build and QEMU boot-test CI. It
+connects the shared-frame registry to the registered detached x86-64 address-
+space adapter. The 0.0.44 candidate adds local TLB invalidation planning and
+capability-gated local execution primitives.
 
 - Accepted 0.0.41 adds a destruction transaction for a fully detached,
   registered address space. It rejects destruction while mappings, guards, or
@@ -273,7 +274,7 @@ registered detached x86-64 address-space adapter.
   tokens, and returns a frame to the PMM only after the final reference is
   released. If the PMM rejects final release, the frame and reference are
   restored for retry. The maintainer confirms Build and QEMU boot-test CI passed.
-- Candidate 0.0.43 adds `RegisteredAddressSpace::map_shared_4k` and
+- Accepted 0.0.43 adds `RegisteredAddressSpace::map_shared_4k` and
   `unmap_shared_4k`. Each successful mapping receives a distinct reference
   token; failed maps roll back the temporary reference only after proving the
   leaf absent, otherwise returning the token for recovery. Unmaps verify the
@@ -285,3 +286,21 @@ registered detached x86-64 address-space adapter.
   final owner reference is released.
 - Active-root TLB shootdown, SMP synchronization, and context-switch integration
   remain outside this milestone.
+
+
+## 0.0.44 candidate — local TLB invalidation planning
+
+- Add a read-only CPU snapshot for CR3, CR4, PCID, INVPCID, PGE, and paging depth.
+- Plan page invalidation, one-PCID invalidation, all-non-global invalidation,
+  and all-including-global invalidation.
+- Validate canonical linear addresses and 12-bit PCID bounds.
+- Select INVLPG, INVPCID types 0–3, same-CR3 reload, or a PGE-toggle fallback
+  only when the current CPU state supports the operation.
+- Add an unsafe local executor that requires IF=0 and rejects stale CPU state.
+- Add QEMU policy tests for supported, fallback, and fail-closed cases.
+
+Safety boundary: normal boot runs pure planner tests and a local code-page
+invalidation smoke test (INVLPG, plus INVPCID type 0 when supported). The
+executor is local-CPU only; no IPI shootdown, SMP quiescence, active-root
+mapping update, shared-frame release integration, or production process
+isolation is included.

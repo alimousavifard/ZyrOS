@@ -1399,6 +1399,22 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("[ OK ] Shared physical-frame reference management and retryable release test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_SHARED_PHYSICAL_FRAME_TEST_PASSED\r\n");
 
+    if !arch::x86_64::tlb::test_contract() {
+        arch::x86_64::serial::write_str("[FAIL] x86-64 TLB invalidation planning contract test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_TLB_INVALIDATION_CONTRACT_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] x86-64 TLB invalidation planning contract test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_TLB_INVALIDATION_CONTRACT_PASSED\r\n");
+
+    if !unsafe { arch::x86_64::tlb::test_local_page_invalidation() } {
+        arch::x86_64::serial::write_str("[FAIL] local x86-64 TLB invalidation smoke test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_TLB_LOCAL_INVALIDATION_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] local x86-64 TLB invalidation smoke test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_TLB_LOCAL_INVALIDATION_PASSED\r\n");
+
     if !test_memory_reservation_contract() {
         arch::x86_64::serial::write_str("[FAIL] Physical memory reservation contract test failed.\r\n");
         debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATION_TEST_FAILED\r\n");

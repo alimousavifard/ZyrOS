@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.43 (shared physical-frame mapping integration; awaiting CI; not a stable operating-system release)
+**Development candidate:** 0.0.44 (local TLB invalidation planning; awaiting CI; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.42 — bounded shared physical-frame reference management; Build and QEMU boot-test workflow confirmed successful by the project maintainer. Frame zeroing, GDT/TSS/IST1, CR3 rollback, page protection, guard lifecycle, paired-region checks, branch accounting, and shared-frame reference accounting remain part of the CI workflow.
+**Last completed milestone:** 0.0.43 — shared physical-frame mapping integration; Build and QEMU boot-test workflow confirmed successful by the project maintainer. Frame zeroing, GDT/TSS/IST1, CR3 rollback, page protection, guard lifecycle, paired-region checks, branch accounting, and shared-frame reference accounting remain part of the CI workflow.
 
 **Current test target:** x86-64 in QEMU
 
@@ -482,7 +482,7 @@ The accepted 0.0.42 milestone adds a bounded, platform-neutral shared
 physical-frame registry. The registry owns each physical-frame token, issues
 non-copyable references, and returns the frame to the PMM only after the final
 reference is released. A failed final release preserves both the frame token
-and reference for retry. The 0.0.43 candidate adds registered-address-space
+and reference for retry. The accepted 0.0.43 milestone adds registered-address-space
 `map_shared_4k` and `unmap_shared_4k` operations: each successful mapping owns
 one explicit reference token, mismatched tokens cannot remove another frame,
 and the final mapping release returns the frame to the PMM. Callers must retain
@@ -490,3 +490,9 @@ the returned token until unmapping. Failed map operations preserve a token
 when the page-table state cannot prove the leaf absent. These operations still
 apply only to detached roots; active-root TLB shootdown, SMP synchronization,
 and context switching remain future work.
+
+The 0.0.44 candidate adds a capability-gated x86-64 TLB invalidation planner
+and local executor for page, PCID, and all-context scopes. Normal boot exercises
+pure policy tests and a local code-page invalidation smoke test (INVLPG,
+and INVPCID type 0 when supported). The executor is local-CPU only and does
+not provide SMP shootdown.

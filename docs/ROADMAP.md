@@ -759,7 +759,7 @@ active Limine page tables.
       retry, final release, and frame reuse.
 - [x] Pass maintainer-confirmed Build and QEMU boot-test CI.
 
-## 0.0.43 — Shared-frame mapping integration
+## 0.0.43 — Shared-frame mapping integration (accepted)
 
 - [x] Add a registered-address-space API that retains a frame reference before
       installing a 4 KiB shared mapping.
@@ -770,5 +770,17 @@ active Limine page tables.
       report whether the mapping was already removed.
 - [x] Add QEMU coverage for two independent roots, failed-map rollback,
       mismatched-token rejection, staged unmapping, and final-owner release.
-- [ ] Pass Build and QEMU boot-test CI on the pushed commit.
+- [x] Pass Build and QEMU boot-test CI on the pushed commit (confirmed by the project maintainer).
 - [ ] Add TLB and SMP-safe lifetime rules before any active-root sharing.
+
+## 0.0.44 — Local TLB invalidation planning (candidate)
+
+- [x] Capture CR3/CR4 and PCID/INVPCID/PGE capability state.
+- [x] Plan page, single-PCID, all-non-global, and all-including-global flushes.
+- [x] Validate canonical linear addresses and PCID bounds.
+- [x] Add capability-gated INVLPG, INVPCID, CR3-reload, and PGE-toggle execution.
+- [x] Require IF=0 and reject stale CPU state before local execution.
+- [x] Add normal-boot QEMU contract tests for planning and fail-closed fallbacks.
+- [ ] Pass Build and QEMU boot-test CI on the exact pushed commit.
+- [ ] Add remote CPU shootdown and lifetime coordination before active-root
+      mapping mutation or shared-frame reclamation.

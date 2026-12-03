@@ -223,6 +223,26 @@ if ! grep -Fq '[DEBUG] ZYROS_SHARED_FRAME_MAPPING_PASSED' "$DEBUGCON_LOG" 2>/dev
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] x86-64 TLB invalidation planning contract test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: x86-64 TLB invalidation planning contract test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_TLB_INVALIDATION_CONTRACT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: x86-64 TLB invalidation planning debug marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] local x86-64 TLB invalidation smoke test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: local x86-64 TLB invalidation smoke test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_TLB_LOCAL_INVALIDATION_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: local x86-64 TLB invalidation debug marker was not found." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[ OK ] Physical memory reservation and allocator exclusion test passed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: physical-memory reservation and allocator-exclusion test did not pass." >&2
   exit 1

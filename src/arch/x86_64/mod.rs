@@ -13,6 +13,7 @@ pub mod paging_build;
 pub mod paging_inspect;
 pub mod memory_inventory;
 pub mod serial;
+pub mod tlb;
 
 /// Base physical allocation granularity selected by the x86-64 backend.
 pub const BASE_PAGE_SIZE: u64 = 4096;

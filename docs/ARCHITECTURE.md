@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.43 candidate)
+# ZyrOS — Architecture Notes (0.0.44 candidate)
 
 ## Current milestone
 
@@ -17,11 +17,13 @@ explicit reclamation handoff for a fully empty detached page-table frame
 workspace. The accepted 0.0.41 milestone adds registered detached address-space
 destruction with a retryable page-table-frame reclamation transaction. The
 accepted 0.0.42 milestone adds a bounded shared-physical-frame reference
-registry. The 0.0.43 candidate connects that registry to registered detached
+registry. The accepted 0.0.43 milestone connects that registry to registered detached
 address spaces through explicit 4 KiB shared-map and shared-unmap operations.
 Each successful mapping returns a non-copyable reference token that the caller
 must retain until unmapping. These operations do not switch CR3, invalidate
-TLBs, or provide SMP synchronization.
+TLBs, or provide SMP synchronization. The 0.0.44 candidate adds a separate
+capability-gated local TLB invalidation planner/executor; it does not wire
+invalidation into detached mapping APIs or provide remote shootdown.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -1036,3 +1038,22 @@ This is only for detached roots. The unsafe caller contract requires proof that
 the root has never been loaded into CR3 on any CPU and that no CPU or external
 code retains references to its table frames. Active-root teardown, TLB
 shootdown, SMP quiescence, and production process isolation are not included.
+
+
+## 0.0.44 candidate — local TLB invalidation planning
+
+The x86-64 TLB module captures CR3/CR4 and CPU feature state, then plans
+page-, PCID-, or all-context invalidation. The planner distinguishes INVLPG,
+INVPCID types 0–3, same-CR3 CR3 reload, and a CR4.PGE-toggle fallback. It
+rejects non-canonical addresses, invalid PCIDs, stale feature assumptions, and
+requests for which the current CPU has no safe local strategy.
+
+The unsafe executor is local to one logical processor. It requires maskable
+interrupts to be disabled, recaptures the CPU state before execution, and
+rejects a plan if CR3/CR4 changed. It does not send IPIs, wait for other CPUs,
+or establish a safe point for shared-frame reclamation. The normal QEMU boot test runs the pure planner contract and a local
+code-page invalidation smoke test (INVLPG, plus INVPCID type 0 when supported).
+It does not write CR3/CR4 or perform remote shootdown.
+
+This milestone is a policy and local primitive foundation, not an active
+address-space update, TLB shootdown, scheduler, or process-isolation feature.
