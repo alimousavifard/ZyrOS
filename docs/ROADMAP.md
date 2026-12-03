@@ -289,3 +289,33 @@ This is an image inventory and audit, not a complete replacement address space.
 It does not cover the full boot stack, bootloader response objects, allocator
 metadata, all HHDM ranges, device mappings, or per-CPU state. Do not activate
 the detached candidate or write CR3.
+
+
+## 0.0.24 — Build every linker-defined kernel image page in a detached root
+
+- [x] Add an allocation-free iterator over all validated image pages.
+- [x] Extend critical mapping roles to text, boot requests, read-only data,
+      and writable data/BSS.
+- [x] Build the candidate from every linker-defined image page.
+- [x] Enforce RX text, RO/NX immutable image pages, and RW/NX writable data.
+- [x] Add current stack, IDT, GDT, code-entry, and HHDM-root sentinels when
+      they are not already covered by an image page.
+- [x] Keep the 12-frame native workspace-exhaustion regression test isolated
+      from the larger complete-image candidate workspace.
+- [x] Preflight every required mapping in the detached candidate.
+- [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+
+The candidate covers the complete linker-defined kernel image, not every
+runtime dependency. Do not activate it or write CR3.
+
+## Next evaluation items
+
+- Determine the full bootstrap stack bounds from a validated boot/runtime
+  contract rather than mapping only the page containing the current RSP.
+- Inventory and validate the exact Limine response objects that remain needed
+  after boot handoff.
+- Identify allocator metadata and every direct-map access required by the
+  transition path.
+- Only after those inventories are complete, evaluate a read-only activation
+  proof. Do not enable CR3 switching merely because the image mapping test
+  passes.

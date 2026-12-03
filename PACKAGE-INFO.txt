@@ -1,28 +1,30 @@
-ZyrOS 0.0.23 — Full Source Package
+ZyrOS 0.0.24 — Full Source Package
 
-Milestone: linker-defined kernel image layout and active mapping audit.
+Milestone: construct a detached mapping set for every page in the
+linker-defined kernel image, plus the currently identified stack, IDT, GDT,
+and one active-root HHDM access page.
 
 Includes the complete project source, Rust toolchain configuration, Limine boot
 configuration, linker script, Windows/Linux build scripts, GitHub Actions
 workflow, QEMU tests, and architecture/roadmap/release documentation.
 
 New subsystem:
-- Linker-exported boundaries for kernel text, Limine requests, read-only data,
-  and writable data plus BSS.
-- Fixed-capacity validation of segment order, page alignment, bounds, and
-  overlap after page rounding.
-- Read-only audit of every 4 KiB page in the complete kernel image using the
-  active x86-64 page-table inspector.
-- Required supervisor access checks and per-segment reporting of writable,
-  executable, and writable+executable pages.
+- Allocation-free iteration over every 4 KiB page in validated image segments.
+- Explicit critical roles for kernel text, boot requests, read-only data, and
+  writable data/BSS.
+- Detached candidate mappings for all linker-defined image pages.
+- RX text, RO/NX boot-request and read-only pages, RW/NX writable data and stack.
+- Deduplication of stack/IDT/GDT/code sentinels already covered by image pages.
+- Expanded bounded page and page-table workspaces.
+- Full-page candidate preflight and mandatory QEMU markers.
 
 Safety boundary:
-This milestone audits the currently active kernel image only. It does not
-construct a complete replacement address space, map the full stack or HHDM,
-activate a detached root, write CR3, or invalidate TLB entries. The critical
-sentinel candidate from earlier milestones remains incomplete and must not be
-activated.
+This is a complete mapping set for the linker-defined kernel image only, plus
+a limited set of runtime sentinels. It does not include the full bootstrap
+stack extent, all Limine response objects, allocator metadata, all HHDM ranges,
+device mappings, or per-CPU state. The candidate remains detached. No CR3
+write, TLB invalidation, or address-space activation is performed.
 
-Version: 0.0.23
+Version: 0.0.24
 Build status: source assembled and statically inspected. Rust compilation and
-QEMU execution must be confirmed by GitHub Actions.
+normal/exception QEMU execution must be confirmed by GitHub Actions.

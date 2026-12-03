@@ -86,6 +86,58 @@ impl KernelImageSegment {
     }
 }
 
+
+/// One 4 KiB virtual page belonging to a linker-defined kernel image segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KernelImagePage {
+    kind: KernelImageSegmentKind,
+    virtual_address: VirtualAddress,
+}
+
+impl KernelImagePage {
+    pub const fn kind(self) -> KernelImageSegmentKind {
+        self.kind
+    }
+
+    pub const fn virtual_address(self) -> VirtualAddress {
+        self.virtual_address
+    }
+}
+
+/// Allocation-free iterator over all pages in a validated kernel image layout.
+pub struct KernelImagePageIter<'a> {
+    layout: &'a KernelImageLayout,
+    segment_index: usize,
+    next_page: u64,
+}
+
+impl Iterator for KernelImagePageIter<'_> {
+    type Item = KernelImagePage;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if self.segment_index >= SEGMENT_COUNT {
+                return None;
+            }
+
+            let segment = self.layout.segments[self.segment_index];
+            if self.next_page < segment.end {
+                let page = self.next_page;
+                self.next_page = self.next_page.checked_add(PAGE_BYTES)?;
+                return Some(KernelImagePage {
+                    kind: segment.kind,
+                    virtual_address: VirtualAddress::new(page),
+                });
+            }
+
+            self.segment_index += 1;
+            if self.segment_index < SEGMENT_COUNT {
+                self.next_page = self.layout.segments[self.segment_index].start;
+            }
+        }
+    }
+}
+
 /// Errors returned while validating the linker layout or active mappings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KernelImageAuditError {
@@ -268,6 +320,19 @@ impl KernelImageLayout {
 
     pub const fn segments(&self) -> &[KernelImageSegment; SEGMENT_COUNT] {
         &self.segments
+    }
+
+    /// Iterate over every 4 KiB page covered by the validated image segments.
+    ///
+    /// Segment starts are page-aligned and each segment was checked for a
+    /// non-overflowing rounded end by `from_segments`, so the iterator can
+    /// advance one base page at a time without allocation.
+    pub fn pages(&self) -> KernelImagePageIter<'_> {
+        KernelImagePageIter {
+            layout: self,
+            segment_index: 0,
+            next_page: self.segments[0].start,
+        }
     }
 
     /// Audit every 4 KiB virtual page covered by the complete kernel image.

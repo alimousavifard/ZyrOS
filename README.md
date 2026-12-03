@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.23 (early development)
+**Version:** 0.0.24 (early development)
 
 **Current test target:** x86-64 in QEMU
 
@@ -196,3 +196,20 @@ replacement address space is ready: the full boot stack, bootloader response
 objects, allocator metadata, all required HHDM ranges, device mappings, and
 per-CPU state still need separate treatment. No CR3 switch or TLB operation
 is introduced.
+
+
+## 0.0.24 — Complete linker-defined kernel image mapping set
+
+The kernel now iterates without allocation over every 4 KiB page covered by
+the validated linker-defined text, Limine request, read-only data, and writable
+data/BSS segments. Each page is assigned an explicit mapping role and added to
+a bounded list of required mappings. The detached x86-64 candidate reproduces
+the complete linker-defined image with RX text, RO/NX boot-request and
+read-only pages, and RW/NX writable data. Runtime stack, IDT, GDT, and one
+HHDM page-table-access page are added when they are not already covered by an
+image page. The candidate is checked against the active mappings page by page.
+
+This is still not a complete replacement address space. The full bootstrap
+stack extent, Limine response objects, allocator metadata, complete HHDM,
+device mappings, and per-CPU state remain outside this milestone. The
+candidate remains detached; ZyrOS does not write CR3 or invalidate TLBs.

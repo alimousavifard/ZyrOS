@@ -1,8 +1,9 @@
 //! Read-only preflight checks for a future x86-64 address-space activation.
 //!
-//! This module captures the active paging control state and verifies a small,
-//! explicit set of critical mappings against a detached candidate root.
-//! It intentionally does not write CR3, change CR0/CR4/EFER, or invalidate TLBs.
+//! This module captures the active paging control state and verifies a bounded,
+//! caller-supplied set of required mappings against a detached candidate root.
+//! Callers can include every page in the linker-defined kernel image plus
+//! non-image runtime pages. It never writes CR3 or invalidates TLBs.
 //!
 //! Passing this preflight is necessary but not sufficient for activation:
 //! callers must also prove that every kernel, boot, allocator, device, and
@@ -41,6 +42,9 @@ const EFER_NO_EXECUTE_ENABLE: u64 = 1 << 11;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CriticalMappingRole {
     KernelCode,
+    KernelBootRequests,
+    KernelReadOnlyData,
+    KernelWritableData,
     KernelStack,
     InterruptDescriptorTable,
     GlobalDescriptorTable,
@@ -51,6 +55,9 @@ impl CriticalMappingRole {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::KernelCode => "kernel code",
+            Self::KernelBootRequests => "kernel boot requests",
+            Self::KernelReadOnlyData => "kernel read-only data",
+            Self::KernelWritableData => "kernel writable data",
             Self::KernelStack => "current kernel stack",
             Self::InterruptDescriptorTable => "interrupt descriptor table",
             Self::GlobalDescriptorTable => "global descriptor table",
@@ -59,10 +66,10 @@ impl CriticalMappingRole {
     }
 }
 
-/// One critical virtual address to compare between the active and candidate roots.
+/// One required virtual page to reproduce and compare between address spaces.
 ///
-/// Multiple entries may use the same role, for example the first and last byte
-/// of a descriptor table or separate kernel code entry points.
+/// Multiple entries may use the same role. The builder deduplicates entries
+/// that refer to the same virtual page and rejects incompatible role policies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CriticalMapping {
     role: CriticalMappingRole,
@@ -371,6 +378,9 @@ impl ActivationError {
             Self::NoCriticalMappings => "activation preflight requires at least one critical mapping",
             Self::ActiveMappingMissing(role) => match role {
                 CriticalMappingRole::KernelCode => "active kernel code mapping is missing",
+                CriticalMappingRole::KernelBootRequests => "active kernel boot-request mapping is missing",
+                CriticalMappingRole::KernelReadOnlyData => "active kernel read-only data mapping is missing",
+                CriticalMappingRole::KernelWritableData => "active kernel writable data mapping is missing",
                 CriticalMappingRole::KernelStack => "active kernel stack mapping is missing",
                 CriticalMappingRole::InterruptDescriptorTable => "active IDT mapping is missing",
                 CriticalMappingRole::GlobalDescriptorTable => "active GDT mapping is missing",
@@ -378,6 +388,9 @@ impl ActivationError {
             },
             Self::CandidateMappingMissing(role) => match role {
                 CriticalMappingRole::KernelCode => "candidate kernel code mapping is missing",
+                CriticalMappingRole::KernelBootRequests => "candidate kernel boot-request mapping is missing",
+                CriticalMappingRole::KernelReadOnlyData => "candidate kernel read-only data mapping is missing",
+                CriticalMappingRole::KernelWritableData => "candidate kernel writable data mapping is missing",
                 CriticalMappingRole::KernelStack => "candidate kernel stack mapping is missing",
                 CriticalMappingRole::InterruptDescriptorTable => "candidate IDT mapping is missing",
                 CriticalMappingRole::GlobalDescriptorTable => "candidate GDT mapping is missing",
@@ -479,6 +492,9 @@ impl CriticalMappingBuildError {
             Self::ActivePageTable(error) => error.as_str(),
             Self::ActiveMappingMissing(role) => match role {
                 CriticalMappingRole::KernelCode => "active kernel code mapping is missing",
+                CriticalMappingRole::KernelBootRequests => "active kernel boot-request mapping is missing",
+                CriticalMappingRole::KernelReadOnlyData => "active kernel read-only data mapping is missing",
+                CriticalMappingRole::KernelWritableData => "active kernel writable data mapping is missing",
                 CriticalMappingRole::KernelStack => "active kernel stack mapping is missing",
                 CriticalMappingRole::InterruptDescriptorTable => "active IDT mapping is missing",
                 CriticalMappingRole::GlobalDescriptorTable => "active GDT mapping is missing",
@@ -501,10 +517,16 @@ fn candidate_permissions_for_role(
 ) -> Result<PagePermissions, CriticalMappingBuildError> {
     let (writable, executable) = match role {
         CriticalMappingRole::KernelCode => (false, true),
-        CriticalMappingRole::KernelStack | CriticalMappingRole::BootDirectMap => (true, false),
-        // Descriptor tables may share a 4 KiB page with other kernel/boot
-        // data. Preserve source writability for now, but always enforce NX.
-        // A later linker/boot-layout milestone can isolate and tighten them.
+        // Boot request records are consumed after handoff. The detached image
+        // keeps them read-only and NX even though Limine needed write access
+        // while populating their response pointers.
+        CriticalMappingRole::KernelBootRequests
+        | CriticalMappingRole::KernelReadOnlyData => (false, false),
+        CriticalMappingRole::KernelWritableData
+        | CriticalMappingRole::KernelStack
+        | CriticalMappingRole::BootDirectMap => (true, false),
+        // Descriptor tables may live outside the linker-defined image. Preserve
+        // source writability for now, but always enforce NX.
         CriticalMappingRole::InterruptDescriptorTable
         | CriticalMappingRole::GlobalDescriptorTable => (source.is_writable(), false),
     };
@@ -528,17 +550,18 @@ fn rollback_critical_pages(
     restored
 }
 
-/// Populate an empty detached root with the explicitly supplied critical pages.
+/// Populate an empty detached root with the explicitly supplied required pages.
 ///
 /// Each source page is borrowed from the active page tables and mapped with a
-/// role-specific, supervisor-only policy: kernel code RX, stack/HHDM RW-NX,
-/// and IDT/GDT NX while retaining source writability. Duplicate virtual pages
-/// are installed once; conflicting policies for one page are rejected first.
+/// role-specific, supervisor-only policy. Kernel text is RX; boot request and
+/// read-only image pages are RO/NX; writable image data, stack, and HHDM pages
+/// are RW/NX. Descriptor-table pages remain NX and preserve source writability.
+/// Duplicate virtual pages are installed once; incompatible role policies and
+/// writable aliases of executable physical pages are rejected before writes.
 ///
-/// This is intentionally a bounded sentinel set, not a complete kernel image:
-/// callers must still account for every code/data/BSS page, the full stack
-/// extent, boot responses, allocator metadata, device mappings, and per-CPU
-/// state before any future activation attempt.
+/// The caller must provide every mapping needed after a future transition.
+/// This function does not discover boot responses, allocator metadata, all HHDM
+/// ranges, device mappings, or per-CPU state on its own.
 ///
 /// # Safety
 /// Every requested source must refer to stable ordinary RAM in the active
@@ -805,10 +828,14 @@ fn validate_active_role_permissions(
         CriticalMappingRole::KernelCode => {
             permissions.is_executable() && !permissions.is_user_accessible()
         }
-        CriticalMappingRole::KernelStack | CriticalMappingRole::BootDirectMap => {
+        CriticalMappingRole::KernelWritableData
+        | CriticalMappingRole::KernelStack
+        | CriticalMappingRole::BootDirectMap => {
             permissions.is_writable() && !permissions.is_user_accessible()
         }
-        CriticalMappingRole::InterruptDescriptorTable
+        CriticalMappingRole::KernelBootRequests
+        | CriticalMappingRole::KernelReadOnlyData
+        | CriticalMappingRole::InterruptDescriptorTable
         | CriticalMappingRole::GlobalDescriptorTable => {
             !permissions.is_user_accessible()
         }
@@ -827,15 +854,23 @@ fn validate_candidate_role_permissions(
     permissions: DetachedPageTranslation,
 ) -> Result<(), ActivationError> {
     // Candidate mappings must be supervisor-only and never writable+executable.
-    // Code is RX, the current stack and HHDM are RW/NX. Descriptor-table
-    // pages retain source writability until they are page-isolated, but are NX.
+    // Code is RX, immutable image data is RO/NX, and writable data, stack, and
+    // HHDM pages are RW/NX. Descriptor-table pages retain source writability.
     let valid = match role {
         CriticalMappingRole::KernelCode => {
             permissions.is_executable()
                 && !permissions.is_writable()
                 && !permissions.is_user_accessible()
         }
-        CriticalMappingRole::KernelStack | CriticalMappingRole::BootDirectMap => {
+        CriticalMappingRole::KernelBootRequests
+        | CriticalMappingRole::KernelReadOnlyData => {
+            !permissions.is_writable()
+                && !permissions.is_executable()
+                && !permissions.is_user_accessible()
+        }
+        CriticalMappingRole::KernelWritableData
+        | CriticalMappingRole::KernelStack
+        | CriticalMappingRole::BootDirectMap => {
             permissions.is_writable()
                 && !permissions.is_executable()
                 && !permissions.is_user_accessible()

@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.23)
+# ZyrOS — Architecture Notes (0.0.24)
 
 ## Current milestone
 
@@ -440,3 +440,28 @@ This audit does not enumerate the current boot stack, bootloader response
 objects, allocator metadata, every HHDM range, device mappings, or per-CPU
 state. It does not create mappings, activate a detached root, write CR3, or
 invalidate TLB entries.
+
+
+## Complete linker-defined image mappings (0.0.24)
+
+`KernelImageLayout::pages()` is an allocation-free iterator over every 4 KiB
+page in the four validated linker segments. The iterator preserves each
+segment kind. The x86-64 activation adapter translates those kinds into
+explicit critical mapping roles:
+
+- text: supervisor RX;
+- Limine request records: supervisor RO/NX after boot handoff;
+- read-only data: supervisor RO/NX;
+- writable data and BSS: supervisor RW/NX.
+
+The runtime appends the current stack, IDT, GDT, kernel entry/exception entry
+points, and one HHDM page for access to the active root, unless a virtual page
+is already covered by the image. A separate bounded detached page-table pool
+is used so the earlier 12-frame workspace-exhaustion regression fixture remains
+unchanged. Candidate mappings are checked against the active source mappings
+and are built transactionally with rollback on failure.
+
+The candidate still is not activatable. It does not yet contain the complete
+bootstrap stack extent, every bootloader response object, allocator metadata,
+the full HHDM, device mappings, or per-CPU state. No CR3 write or TLB
+invalidation is performed in this milestone.

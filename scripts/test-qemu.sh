@@ -156,6 +156,26 @@ if ! grep -Fq '[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_PASSED' "$DEBUGCON_LOG" 2>/dev/n
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Complete linker-defined kernel image pages planned' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: complete kernel image page plan was not produced." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_PLAN_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: complete kernel image page-plan marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] Complete kernel-image and critical runtime mapping set built and preflight passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: complete kernel-image detached mapping set did not pass preflight." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_MAPPING_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: complete kernel-image mapping marker was not found." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[ OK ] Native detached x86-64 multi-mapping page-table test passed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: detached native multi-mapping page-table test did not pass." >&2
   exit 1

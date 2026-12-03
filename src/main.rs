@@ -91,7 +91,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.23 (kernel image mapping audit)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.24 (complete kernel image mappings)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -2118,7 +2118,88 @@ pub extern "C" fn _start() -> ! {
         }
     };
 
-    let critical_mappings = [
+    const CRITICAL_TABLE_FRAME_CAPACITY: usize = 32;
+    const CRITICAL_MAPPING_CAPACITY: usize = 128;
+
+    let mut critical_table_frames:
+        [Option<memory::PhysicalFrame<'_>>; CRITICAL_TABLE_FRAME_CAPACITY] =
+        core::array::from_fn(|_| None);
+    let mut critical_table_frame_active = [false; CRITICAL_TABLE_FRAME_CAPACITY];
+
+    for slot in critical_table_frames.iter_mut() {
+        *slot = Some(allocate_frame_or_halt(
+            &mut frame_allocator,
+            "Complete kernel-image page-table frame allocation",
+            "[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_MAPPING_FAILED\r\n",
+        ));
+    }
+
+    let mut critical_page_table = match unsafe {
+        arch::x86_64::paging_build::DetachedPageTable::new(
+            &direct_map,
+            &mut critical_table_frames,
+            &mut critical_table_frame_active,
+            page_table_levels,
+            page_table_inspector.physical_address_bits(),
+        )
+    } {
+        Ok(table) => table,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Complete kernel-image detached page-table initialization: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_MAPPING_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    let empty_mapping = arch::x86_64::activation::CriticalMapping::new(
+        arch::x86_64::activation::CriticalMappingRole::KernelCode,
+        memory::VirtualAddress::new(0),
+    );
+    let mut critical_mapping_workspace = [empty_mapping; CRITICAL_MAPPING_CAPACITY];
+    let mut critical_mapping_count = 0usize;
+
+    // Expand the validated linker layout into one descriptor per image page.
+    // This is bounded, allocation-free, and preserves each segment's role.
+    for image_page in kernel_image_layout.pages() {
+        let role = match image_page.kind() {
+            arch::x86_64::kernel_image::KernelImageSegmentKind::Text => {
+                arch::x86_64::activation::CriticalMappingRole::KernelCode
+            }
+            arch::x86_64::kernel_image::KernelImageSegmentKind::BootRequests => {
+                arch::x86_64::activation::CriticalMappingRole::KernelBootRequests
+            }
+            arch::x86_64::kernel_image::KernelImageSegmentKind::ReadOnlyData => {
+                arch::x86_64::activation::CriticalMappingRole::KernelReadOnlyData
+            }
+            arch::x86_64::kernel_image::KernelImageSegmentKind::WritableData => {
+                arch::x86_64::activation::CriticalMappingRole::KernelWritableData
+            }
+        };
+
+        if critical_mapping_count >= critical_mapping_workspace.len() {
+            arch::x86_64::serial::write_str("[FAIL] Complete kernel-image mapping workspace is too small.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_MAPPING_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        critical_mapping_workspace[critical_mapping_count] =
+            arch::x86_64::activation::CriticalMapping::new(role, image_page.virtual_address());
+        critical_mapping_count += 1;
+    }
+
+    let kernel_image_pages_planned = critical_mapping_count as u64;
+    if kernel_image_pages_planned != kernel_image_report.total_pages() {
+        arch::x86_64::serial::write_str("[FAIL] Kernel-image page iterator disagrees with active audit count.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_MAPPING_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    // Add non-image runtime sentinels only when their page is not already
+    // represented by a linker-defined image page. This avoids conflicting
+    // role descriptions for an IDT/GDT/stack stored inside .bss or .data.
+    let additional_critical_mappings = [
         arch::x86_64::activation::CriticalMapping::new(
             arch::x86_64::activation::CriticalMappingRole::KernelCode,
             memory::VirtualAddress::new(kernel_entry_address),
@@ -2153,7 +2234,37 @@ pub extern "C" fn _start() -> ! {
         ),
     ];
 
-    if native_page_table.mapping_count() != 0 {
+    for additional in additional_critical_mappings {
+        let page = additional.virtual_address().value() & !0xfff;
+        let mut already_covered = false;
+        for existing in &critical_mapping_workspace[..critical_mapping_count] {
+            if existing.virtual_address().value() & !0xfff == page {
+                already_covered = true;
+                break;
+            }
+        }
+        if !already_covered {
+            if critical_mapping_count >= critical_mapping_workspace.len() {
+                arch::x86_64::serial::write_str("[FAIL] Complete critical mapping workspace is too small.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_MAPPING_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+            critical_mapping_workspace[critical_mapping_count] = additional;
+            critical_mapping_count += 1;
+        }
+    }
+
+    let critical_mappings = &critical_mapping_workspace[..critical_mapping_count];
+
+    arch::x86_64::serial::write_str("[ OK ] Complete linker-defined kernel image pages planned\r\n");
+    arch::x86_64::serial::write_str("[PAGING] kernel_image_pages=");
+    arch::x86_64::serial::write_dec_u64(kernel_image_pages_planned);
+    arch::x86_64::serial::write_str(" total_critical_pages=");
+    arch::x86_64::serial::write_dec_u64(critical_mappings.len() as u64);
+    arch::x86_64::serial::write_str("\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_PLAN_PASSED\r\n");
+
+    if critical_page_table.mapping_count() != 0 {
         arch::x86_64::serial::write_str("[FAIL] Critical mapping candidate was not empty.\r\n");
         debugcon_write_str("[DEBUG] ZYROS_CRITICAL_KERNEL_MAPPING_FAILED\r\n");
         arch::x86_64::halt_forever();
@@ -2163,13 +2274,13 @@ pub extern "C" fn _start() -> ! {
     if unsafe {
         arch::x86_64::activation::populate_critical_mappings(
             &page_table_inspector,
-            &mut native_page_table,
-            &critical_mappings,
+            &mut critical_page_table,
+            critical_mappings,
             &mut undersized_critical_workspace,
         )
     } != Err(
         arch::x86_64::activation::CriticalMappingBuildError::WorkspaceTooSmall,
-    ) || native_page_table.mapping_count() != 0
+    ) || critical_page_table.mapping_count() != 0
     {
         arch::x86_64::serial::write_str("[FAIL] Critical mapping builder did not reject an undersized workspace cleanly.\r\n");
         debugcon_write_str("[DEBUG] ZYROS_CRITICAL_KERNEL_MAPPING_FAILED\r\n");
@@ -2178,12 +2289,12 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("[ OK ] Critical mapping builder rejected undersized workspace without writes\r\n");
     debugcon_write_str("[DEBUG] ZYROS_CRITICAL_MAPPING_WORKSPACE_PASSED\r\n");
 
-    let mut critical_page_workspace = [0u64; 8];
+    let mut critical_page_workspace = [0u64; CRITICAL_MAPPING_CAPACITY];
     let critical_page_count = match unsafe {
         arch::x86_64::activation::populate_critical_mappings(
             &page_table_inspector,
-            &mut native_page_table,
-            &critical_mappings,
+            &mut critical_page_table,
+            critical_mappings,
             &mut critical_page_workspace,
         )
     } {
@@ -2198,7 +2309,7 @@ pub extern "C" fn _start() -> ! {
     };
 
     if critical_page_count == 0
-        || critical_page_count != native_page_table.mapping_count()
+        || critical_page_count != critical_page_table.mapping_count()
         || critical_page_count > critical_page_workspace.len()
     {
         arch::x86_64::serial::write_str("[FAIL] Critical kernel mapping count is inconsistent.\r\n");
@@ -2209,8 +2320,8 @@ pub extern "C" fn _start() -> ! {
     let preflight_report = match arch::x86_64::activation::preflight(
         &cpu_paging_state,
         &page_table_inspector,
-        &mut native_page_table,
-        &critical_mappings,
+        &mut critical_page_table,
+        critical_mappings,
     ) {
         Ok(report) => report,
         Err(error) => {
@@ -2223,7 +2334,7 @@ pub extern "C" fn _start() -> ! {
     };
 
     if preflight_report.critical_mappings_verified() != critical_mappings.len() {
-        arch::x86_64::serial::write_str("[FAIL] Activation preflight did not verify every critical sentinel.\r\n");
+        arch::x86_64::serial::write_str("[FAIL] Activation preflight did not verify every required page.\r\n");
         debugcon_write_str("[DEBUG] ZYROS_CRITICAL_KERNEL_MAPPING_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -2252,28 +2363,28 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_dec_u64(cpu_paging_state.smap_enabled() as u64);
     arch::x86_64::serial::write_str("\r\n");
 
-    arch::x86_64::serial::write_str("[ OK ] Detached critical kernel mapping set built and preflight passed\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Complete kernel-image and critical runtime mapping set built and preflight passed\r\n");
     arch::x86_64::serial::write_str("[PAGING] critical_pages_mapped=");
     arch::x86_64::serial::write_dec_u64(critical_page_count as u64);
-    arch::x86_64::serial::write_str(" critical_sentinels_verified=");
+    arch::x86_64::serial::write_str(" critical_mappings_verified=");
     arch::x86_64::serial::write_dec_u64(preflight_report.critical_mappings_verified() as u64);
     arch::x86_64::serial::write_str("\r\n");
-    debugcon_write_str("[DEBUG] ZYROS_CRITICAL_KERNEL_MAPPING_PASSED\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_MAPPING_PASSED\r\n");
 
     arch::x86_64::serial::write_str("[PAGING] detached_root=");
-    arch::x86_64::serial::write_hex_u64(native_page_table.root_physical_address());
+    arch::x86_64::serial::write_hex_u64(critical_page_table.root_physical_address());
     arch::x86_64::serial::write_str(" levels=");
-    arch::x86_64::serial::write_dec_u64(native_page_table.levels() as u64);
+    arch::x86_64::serial::write_dec_u64(critical_page_table.levels() as u64);
     arch::x86_64::serial::write_str(" physical_bits=");
-    arch::x86_64::serial::write_dec_u64(native_page_table.physical_address_bits() as u64);
+    arch::x86_64::serial::write_dec_u64(critical_page_table.physical_address_bits() as u64);
     arch::x86_64::serial::write_str(" mappings=");
-    arch::x86_64::serial::write_dec_u64(native_page_table.mapping_count() as u64);
+    arch::x86_64::serial::write_dec_u64(critical_page_table.mapping_count() as u64);
     arch::x86_64::serial::write_str(" table_frames_used=");
-    arch::x86_64::serial::write_dec_u64(native_page_table.used_table_frames() as u64);
+    arch::x86_64::serial::write_dec_u64(critical_page_table.used_table_frames() as u64);
     arch::x86_64::serial::write_str(" table_frames_capacity=");
-    arch::x86_64::serial::write_dec_u64(native_page_table.table_frame_capacity() as u64);
+    arch::x86_64::serial::write_dec_u64(critical_page_table.table_frame_capacity() as u64);
     arch::x86_64::serial::write_str(" table_frames_available=");
-    arch::x86_64::serial::write_dec_u64(native_page_table.available_table_frames() as u64);
+    arch::x86_64::serial::write_dec_u64(critical_page_table.available_table_frames() as u64);
     arch::x86_64::serial::write_str("\r\n");
 
     arch::x86_64::serial::write_str("[ OK ] Native detached x86-64 multi-mapping page-table test passed\r\n");
@@ -2334,6 +2445,37 @@ fn test_kernel_image_layout_contract() -> bool {
     ];
 
     if KernelImageLayout::from_segments(valid).is_err() {
+        return false;
+    }
+
+    let layout = match KernelImageLayout::from_segments(valid) {
+        Ok(layout) => layout,
+        Err(_) => return false,
+    };
+
+    let expected_pages = [
+        (KernelImageSegmentKind::Text, 0xffff_ffff_8000_0000),
+        (KernelImageSegmentKind::Text, 0xffff_ffff_8000_1000),
+        (KernelImageSegmentKind::BootRequests, 0xffff_ffff_8000_2000),
+        (KernelImageSegmentKind::ReadOnlyData, 0xffff_ffff_8000_3000),
+        (KernelImageSegmentKind::ReadOnlyData, 0xffff_ffff_8000_4000),
+        (KernelImageSegmentKind::WritableData, 0xffff_ffff_8000_5000),
+        (KernelImageSegmentKind::WritableData, 0xffff_ffff_8000_6000),
+    ];
+
+    let mut pages = layout.pages();
+    for (expected_kind, expected_address) in expected_pages {
+        let page = match pages.next() {
+            Some(page) => page,
+            None => return false,
+        };
+        if page.kind() != expected_kind
+            || page.virtual_address().value() != expected_address
+        {
+            return false;
+        }
+    }
+    if pages.next().is_some() {
         return false;
     }
 
