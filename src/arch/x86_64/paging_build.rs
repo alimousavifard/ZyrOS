@@ -1585,8 +1585,9 @@ impl<'slots, 'allocator, S: MemoryRegionSource>
             match self.allocator.free_frame(frame) {
                 Ok(()) => released += 1,
                 Err(error) => {
+                    let reason = error.reason();
                     *slot = Some(error.into_frame());
-                    return Err(error.reason());
+                    return Err(reason);
                 }
             }
         }

@@ -31,3 +31,14 @@ teardown, CPL3 transition, external interrupt enable, or production process
 isolation is introduced.
 
 Build and QEMU status: pending CI on the exact pushed commit.
+
+## CI follow-up
+
+- Fixed ownership handling in `ReclaimedPageTableFrames::release_all` by
+  copying the allocator error reason before consuming `FrameFreeError` to
+  recover its frame token.
+- Removed unnecessary `unsafe` blocks around `addr_of!` references to the
+  linker-provided bootstrap stack symbol.
+- These changes address the Rust compiler error E0382 and the two
+  `unused_unsafe` warnings reported by CI. Build and QEMU status remain pending
+  until the corrected commit is run through GitHub Actions.

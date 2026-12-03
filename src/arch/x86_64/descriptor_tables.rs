@@ -211,7 +211,7 @@ pub fn initialize() -> Result<(), &'static str> {
 
     let ist_start = double_fault_ist_stack_range().0;
     let ist_end = double_fault_ist_stack_range().1;
-    let bootstrap_stack_top = unsafe { core::ptr::addr_of!(__zyros_bootstrap_stack_top) as u64 };
+    let bootstrap_stack_top = core::ptr::addr_of!(__zyros_bootstrap_stack_top) as u64;
     if ist_end <= ist_start
         || ist_end - ist_start != IST_STACK_BYTES as u64
         || ist_start & 0xf != 0
@@ -357,7 +357,7 @@ pub fn active_contract_valid() -> bool {
     let rsp0 = unsafe { core::ptr::addr_of!((*tss_ptr).rsp[0]).read_unaligned() };
     let ist1 = unsafe { core::ptr::addr_of!((*tss_ptr).ist[0]).read_unaligned() };
     let iomap_base = unsafe { core::ptr::addr_of!((*tss_ptr).iomap_base).read_unaligned() };
-    let expected_rsp0 = unsafe { core::ptr::addr_of!(__zyros_bootstrap_stack_top) as u64 };
+    let expected_rsp0 = core::ptr::addr_of!(__zyros_bootstrap_stack_top) as u64;
     let (_, expected_ist1) = double_fault_ist_stack_range();
 
     size_of::<Tss64>() as u64 == TSS_BYTES
