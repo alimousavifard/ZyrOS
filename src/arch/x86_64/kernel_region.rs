@@ -12,7 +12,8 @@ use crate::memory::{
     VirtualAddress,
 };
 
-use super::address_space::RegisteredAddressSpace;
+use super::address_space::{RegisteredAddressSpace, RegisteredAddressSpaceError};
+use super::paging_build::PageTableBuildError;
 use super::kernel_mapping::{SharedKernelMapping, SharedKernelMappingError};
 
 const PAGE_BYTES: u64 = 4096;
@@ -40,6 +41,8 @@ pub struct KernelMappingRegion {
     byte_length: u64,
     permissions: PagePermissions,
     levels: u8,
+    guard_before: bool,
+    guard_after: bool,
 }
 
 impl KernelMappingRegion {
@@ -108,7 +111,92 @@ impl KernelMappingRegion {
             byte_length,
             permissions,
             levels,
+            guard_before: false,
+            guard_after: false,
         })
+    }
+
+    /// Return a copy configured with optional unmapped guard pages immediately
+    /// before and/or after the mapped interval. Guard addresses are validated
+    /// against the same canonical supervisor-half rules as the mapped region.
+    pub fn with_guard_pages(
+        mut self,
+        guard_before: bool,
+        guard_after: bool,
+    ) -> Result<Self, KernelMappingRegionError> {
+        let linear_address_bits = match self.levels {
+            4 => 48,
+            5 => 57,
+            _ => return Err(KernelMappingRegionError::UnsupportedPagingLevels),
+        };
+
+        if guard_before {
+            let guard_start = self.virtual_start.value()
+                .checked_sub(PAGE_BYTES)
+                .ok_or(KernelMappingRegionError::GuardAddressOverflow)?;
+            let guard_last = self.virtual_start.value() - 1;
+            if !is_kernel_canonical(guard_start, linear_address_bits)
+                || !is_kernel_canonical(guard_last, linear_address_bits)
+            {
+                return Err(KernelMappingRegionError::GuardAddressNotCanonical);
+            }
+        }
+
+        if guard_after {
+            let guard_start = self.virtual_end_exclusive().value();
+            let guard_last = guard_start
+                .checked_add(PAGE_BYTES - 1)
+                .ok_or(KernelMappingRegionError::GuardAddressOverflow)?;
+            guard_start
+                .checked_add(PAGE_BYTES)
+                .ok_or(KernelMappingRegionError::GuardAddressOverflow)?;
+            if !is_kernel_canonical(guard_start, linear_address_bits)
+                || !is_kernel_canonical(guard_last, linear_address_bits)
+            {
+                return Err(KernelMappingRegionError::GuardAddressNotCanonical);
+            }
+        }
+
+        self.guard_before = guard_before;
+        self.guard_after = guard_after;
+        Ok(self)
+    }
+
+    pub const fn has_leading_guard(self) -> bool {
+        self.guard_before
+    }
+
+    pub const fn has_trailing_guard(self) -> bool {
+        self.guard_after
+    }
+
+    pub fn leading_guard_address(self) -> Option<VirtualAddress> {
+        if self.guard_before {
+            Some(VirtualAddress::new(self.virtual_start.value() - PAGE_BYTES))
+        } else {
+            None
+        }
+    }
+
+    pub fn trailing_guard_address(self) -> Option<VirtualAddress> {
+        if self.guard_after {
+            Some(self.virtual_end_exclusive())
+        } else {
+            None
+        }
+    }
+
+    /// Start of the complete reserved interval, including a leading guard.
+    pub fn reserved_virtual_start(self) -> VirtualAddress {
+        self.leading_guard_address().unwrap_or(self.virtual_start)
+    }
+
+    /// Exclusive end of the complete reserved interval, including a trailing guard.
+    pub fn reserved_virtual_end(self) -> VirtualAddress {
+        match self.trailing_guard_address() {
+            Some(address) => VirtualAddress::new(address.value() + PAGE_BYTES),
+            None => self.virtual_end_exclusive(),
+        }
     }
 
     pub const fn virtual_start(self) -> VirtualAddress {
@@ -172,8 +260,8 @@ impl KernelMappingRegion {
     }
 
     fn virtual_overlaps(self, other: Self) -> bool {
-        self.virtual_start.value() < other.virtual_end_exclusive().value()
-            && other.virtual_start.value() < self.virtual_end_exclusive().value()
+        self.reserved_virtual_start().value() < other.reserved_virtual_end().value()
+            && other.reserved_virtual_start().value() < self.reserved_virtual_end().value()
     }
 
     fn physical_overlaps(self, other: Self) -> bool {
@@ -249,6 +337,14 @@ pub enum KernelMappingRegionError {
     UnknownRegion,
     VirtualOverlap,
     PhysicalAliasPermissionConflict,
+    GuardAddressOverflow,
+    GuardAddressNotCanonical,
+    GuardFirstAddressSpace(RegisteredAddressSpaceError),
+    GuardSecondAddressSpace(RegisteredAddressSpaceError),
+    GuardReleaseFirstAddressSpace(RegisteredAddressSpaceError),
+    GuardReleaseSecondAddressSpace(RegisteredAddressSpaceError),
+    GuardMismatch,
+    GuardRollbackFailed,
     RegionAlreadyMapped,
     RegionNotMapped,
     RegionStillMapped,
@@ -280,6 +376,14 @@ impl KernelMappingRegionError {
             Self::UnknownRegion => "kernel mapping region identifier is not registered",
             Self::VirtualOverlap => "kernel mapping region overlaps an existing virtual reservation",
             Self::PhysicalAliasPermissionConflict => "physical memory is aliased with conflicting kernel permissions",
+            Self::GuardAddressOverflow => "guard-page address range overflows",
+            Self::GuardAddressNotCanonical => "guard-page address is not canonical in the supervisor high half",
+            Self::GuardFirstAddressSpace(error) => error.as_str(),
+            Self::GuardSecondAddressSpace(error) => error.as_str(),
+            Self::GuardReleaseFirstAddressSpace(error) => error.as_str(),
+            Self::GuardReleaseSecondAddressSpace(error) => error.as_str(),
+            Self::GuardMismatch => "guard-page markers differ between the participating address spaces",
+            Self::GuardRollbackFailed => "guard-page transaction could not restore both address spaces",
             Self::RegionAlreadyMapped => "kernel mapping region is already mapped",
             Self::RegionNotMapped => "kernel mapping region is not mapped",
             Self::RegionStillMapped => "mapped kernel region cannot be released",
@@ -418,6 +522,20 @@ impl<'slots> KernelMappingRegionRegistry<'slots> {
             KernelMappingRegionState::Inconsistent => return Err(KernelMappingRegionError::RegionInconsistent),
         }
         validate_backing_frames(record.region, backing_frames)?;
+        // Validate every page descriptor before reserving guard markers so no
+        // descriptor-construction error can strand a partially prepared guard.
+        for index in 0..record.region.page_count {
+            let mapping = record.region.mapping_at(index)?;
+            SharedKernelMapping::new(mapping, record.region.levels)
+                .map_err(KernelMappingRegionError::SharedMapping)?;
+        }
+
+        if let Err(error) = reserve_guards_in_both(record.region, first, second) {
+            if matches!(error, KernelMappingRegionError::GuardRollbackFailed) {
+                self.set_state(slot_index, KernelMappingRegionState::Inconsistent);
+            }
+            return Err(error);
+        }
 
         for index in 0..record.region.page_count {
             let mapping = record.region.mapping_at(index)?;
@@ -447,6 +565,10 @@ impl<'slots> KernelMappingRegionRegistry<'slots> {
                         self.set_state(slot_index, KernelMappingRegionState::Inconsistent);
                         return Err(KernelMappingRegionError::RollbackFailed);
                     }
+                }
+                if release_guards_in_both(record.region, first, second).is_err() {
+                    self.set_state(slot_index, KernelMappingRegionState::Inconsistent);
+                    return Err(KernelMappingRegionError::GuardRollbackFailed);
                 }
                 return Err(KernelMappingRegionError::MappingFailed(error));
             }
@@ -481,6 +603,7 @@ impl<'slots> KernelMappingRegionRegistry<'slots> {
             KernelMappingRegionState::Inconsistent => return Err(KernelMappingRegionError::RegionInconsistent),
         }
         validate_backing_frames(record.region, backing_frames)?;
+        verify_guards_in_both(record.region, first, second)?;
 
         // Verify every page in both roots before changing either hierarchy.
         for index in 0..record.region.page_count {
@@ -538,6 +661,11 @@ impl<'slots> KernelMappingRegionRegistry<'slots> {
             }
         }
 
+        if let Err(error) = release_guards_in_both(record.region, first, second) {
+            self.set_state(slot_index, KernelMappingRegionState::Inconsistent);
+            return Err(error);
+        }
+
         self.set_state(slot_index, KernelMappingRegionState::Reserved);
         Ok(())
     }
@@ -553,6 +681,147 @@ impl<'slots> KernelMappingRegionRegistry<'slots> {
             record.state = state;
         }
     }
+}
+
+fn guard_addresses(region: KernelMappingRegion) -> [Option<VirtualAddress>; 2] {
+    [region.leading_guard_address(), region.trailing_guard_address()]
+}
+
+fn reserve_guards_in_both<
+    'record_a, 'view_a, 'table_slots_a,
+    'record_b, 'view_b, 'table_slots_b,
+    'allocator,
+>(
+    region: KernelMappingRegion,
+    first: &mut RegisteredAddressSpace<'record_a, 'view_a, 'table_slots_a, 'allocator>,
+    second: &mut RegisteredAddressSpace<'record_b, 'view_b, 'table_slots_b, 'allocator>,
+) -> Result<(), KernelMappingRegionError> {
+    let guards = guard_addresses(region);
+    let mut completed = [VirtualAddress::new(0); 2];
+    let mut completed_count = 0usize;
+
+    for guard in guards.into_iter().flatten() {
+        if let Err(error) = first.reserve_guard_4k(guard) {
+            if !rollback_guard_pairs(&completed[..completed_count], first, second) {
+                return Err(KernelMappingRegionError::GuardRollbackFailed);
+            }
+            return Err(KernelMappingRegionError::GuardFirstAddressSpace(error));
+        }
+
+        if let Err(error) = second.reserve_guard_4k(guard) {
+            let current_first_released = matches!(first.release_guard_4k(guard), Ok(true));
+            if !current_first_released
+                || !rollback_guard_pairs(&completed[..completed_count], first, second)
+            {
+                return Err(KernelMappingRegionError::GuardRollbackFailed);
+            }
+            return Err(KernelMappingRegionError::GuardSecondAddressSpace(error));
+        }
+
+        completed[completed_count] = guard;
+        completed_count += 1;
+    }
+
+    Ok(())
+}
+
+fn rollback_guard_pairs<
+    'record_a, 'view_a, 'table_slots_a,
+    'record_b, 'view_b, 'table_slots_b,
+    'allocator,
+>(
+    guards: &[VirtualAddress],
+    first: &mut RegisteredAddressSpace<'record_a, 'view_a, 'table_slots_a, 'allocator>,
+    second: &mut RegisteredAddressSpace<'record_b, 'view_b, 'table_slots_b, 'allocator>,
+) -> bool {
+    let mut restored = true;
+    for guard in guards.iter().rev().copied() {
+        let first_result = first.release_guard_4k(guard);
+        let second_result = second.release_guard_4k(guard);
+        restored &= matches!(first_result, Ok(true));
+        restored &= matches!(second_result, Ok(true));
+    }
+    restored
+}
+
+fn guard_is_reserved<
+    'record, 'view, 'table_slots, 'allocator,
+>(
+    space: &mut RegisteredAddressSpace<'record, 'view, 'table_slots, 'allocator>,
+    address: VirtualAddress,
+) -> Result<bool, RegisteredAddressSpaceError> {
+    match space.translate(address) {
+        Err(RegisteredAddressSpaceError::PageTable(
+            PageTableBuildError::GuardPageEncountered,
+        )) => Ok(true),
+        Ok(None) | Ok(Some(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn verify_guards_in_both<
+    'record_a, 'view_a, 'table_slots_a,
+    'record_b, 'view_b, 'table_slots_b,
+    'allocator,
+>(
+    region: KernelMappingRegion,
+    first: &mut RegisteredAddressSpace<'record_a, 'view_a, 'table_slots_a, 'allocator>,
+    second: &mut RegisteredAddressSpace<'record_b, 'view_b, 'table_slots_b, 'allocator>,
+) -> Result<(), KernelMappingRegionError> {
+    for guard in guard_addresses(region).into_iter().flatten() {
+        let first_reserved = guard_is_reserved(first, guard)
+            .map_err(KernelMappingRegionError::GuardFirstAddressSpace)?;
+        let second_reserved = guard_is_reserved(second, guard)
+            .map_err(KernelMappingRegionError::GuardSecondAddressSpace)?;
+        if !first_reserved || !second_reserved {
+            return Err(KernelMappingRegionError::GuardMismatch);
+        }
+    }
+    Ok(())
+}
+
+fn release_guards_in_both<
+    'record_a, 'view_a, 'table_slots_a,
+    'record_b, 'view_b, 'table_slots_b,
+    'allocator,
+>(
+    region: KernelMappingRegion,
+    first: &mut RegisteredAddressSpace<'record_a, 'view_a, 'table_slots_a, 'allocator>,
+    second: &mut RegisteredAddressSpace<'record_b, 'view_b, 'table_slots_b, 'allocator>,
+) -> Result<(), KernelMappingRegionError> {
+    let guards = guard_addresses(region);
+    for index in (0..guards.len()).rev() {
+        let guard = match guards[index] {
+            Some(address) => address,
+            None => continue,
+        };
+        let first_result = first.release_guard_4k(guard);
+        let second_result = second.release_guard_4k(guard);
+
+        match first_result {
+            Ok(true) => {}
+            Ok(false) => return Err(KernelMappingRegionError::GuardMismatch),
+            Err(error) => {
+                return Err(KernelMappingRegionError::GuardReleaseFirstAddressSpace(error));
+            }
+        }
+        match second_result {
+            Ok(true) => {}
+            Ok(false) => return Err(KernelMappingRegionError::GuardMismatch),
+            Err(error) => {
+                return Err(KernelMappingRegionError::GuardReleaseSecondAddressSpace(error));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_kernel_canonical(address: u64, linear_address_bits: u8) -> bool {
+    if !is_canonical(address, linear_address_bits) {
+        return false;
+    }
+    let sign_bit = 1u64 << (linear_address_bits - 1);
+    address & sign_bit != 0
 }
 
 fn validate_backing_frames<'allocator>(

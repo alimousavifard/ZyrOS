@@ -607,7 +607,7 @@ physical frame; callers must complete an alias/W^X audit before granting execute
 permission.
 
 
-## 0.0.36 — Detached guard-page reservation (candidate)
+## 0.0.36 — Detached guard-page reservation (accepted)
 
 - [x] Add a canonical, page-aligned 4 KiB guard reservation to detached x86-64
       page tables using a software marker in a non-present leaf entry.
@@ -621,10 +621,32 @@ permission.
       retirement while guard reservations remain.
 - [x] Add QEMU checks for guard reservation, collision, release, accounting,
       non-canonical/misaligned input, and branch reclamation.
-- [ ] Pass Rust build, ELF inspection, normal boot, controlled exception, IST1,
-      CR3 rollback, and guard-page lifecycle QEMU tests on the exact pushed commit.
+- [x] Pass Rust build, ELF inspection, normal boot, controlled exception, IST1,
+      CR3 rollback, and guard-page lifecycle QEMU tests on the exact pushed commit
+      (success confirmed by the project maintainer).
 
 Safety boundary: guard markers exist only in detached candidate page tables.
 The normal active root, CR3, TLB state, interrupt state, and privilege level
 remain unchanged. This milestone does not install a live stack guard or test a
 hardware fault caused by dereferencing a guard page.
+
+
+## 0.0.37 — Guarded shared kernel-region transactions (candidate)
+
+- [x] Extend a shared kernel region with optional leading and trailing guard pages.
+- [x] Validate guard address overflow and canonical supervisor-high-half bounds.
+- [x] Include guard pages in the region registry's virtual-overlap reservations.
+- [x] Install paired non-present guard markers in both detached roots before
+      mapping the region pages.
+- [x] Verify both guard markers during unmap preflight before removing any page.
+- [x] Release paired guards only after successful removal of all mapped pages.
+- [x] Retain an `Inconsistent` region record if mapping or guard rollback cannot
+      restore both roots.
+- [x] Add QEMU checks for guard overlap, mapping collision, mismatched-guard
+      preflight, successful unmap, and paired guard release.
+- [ ] Pass Rust build, ELF inspection, normal boot, controlled exception, IST1,
+      CR3 rollback, and guarded shared-region QEMU tests on the exact pushed commit.
+
+Safety boundary: all guarded-region operations remain in detached page tables.
+No active CR3 change, TLB invalidation, live bootstrap/IST stack guard, external
+interrupt enable, or CPL3 transition is introduced.

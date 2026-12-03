@@ -573,6 +573,17 @@ if ! grep -Fq '[DEBUG] ZYROS_KERNEL_MAPPING_REGION_PASSED' "$DEBUGCON_LOG" 2>/de
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Guarded shared kernel-region transaction tests passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: guarded shared kernel-region transaction tests did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_GUARDED_KERNEL_REGION_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: guarded kernel-region debug marker was not found." >&2
+  exit 1
+fi
+
+
 if ! grep -Fq '[ OK ] Dedicated 64 KiB bootstrap stack bounds validated' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: the dedicated kernel bootstrap stack was not validated." >&2
   exit 1

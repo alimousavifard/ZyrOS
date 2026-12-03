@@ -1,19 +1,29 @@
-ZyrOS 0.0.36 — Full Source Package (development candidate)
+ZyrOS 0.0.37 — Full Source Package (development candidate)
 
-0.0.36 changes:
-- Add 4 KiB guard-page reservations using a non-present software marker in detached x86-64 page tables.
-- Keep guard pages separate from present mapping counts and report guard faults distinctly in the detached walker.
-- Reject mapping, protection, and ordinary unmapping operations that target a guard page.
-- Add explicit guard release and reclaim newly empty intermediate page-table frames.
-- Expose guard reservation/release through RegisteredAddressSpace.
-- Prevent address-space retirement while guard pages remain reserved.
-- Add QEMU lifecycle, collision, validation, table-reclamation, and registered-address-space tests.
-- Preserve detached-only page-table operations, frame zeroing, GDT/TSS/IST1, and CR3 rollback test paths.
+0.0.37 changes:
+- Add optional leading and trailing 4 KiB guard pages to shared kernel regions.
+- Validate guard-page address overflow and canonical supervisor-high-half bounds.
+- Include guard pages in virtual-overlap reservations while keeping physical
+  alias checks scoped to the mapped backing range.
+- Install matching non-present guard markers in both detached address spaces
+  before mapping the region pages.
+- Verify both guard markers during unmap preflight before removing any mapped
+  page from either address space.
+- Release paired guards only after every mapped page is successfully removed.
+- Roll back partial guard installation and mapping failures; retain an
+  Inconsistent region record when rollback cannot restore both roots.
+- Add QEMU tests for overlap, mapping collision, guard mismatch preflight,
+  successful unmap, and paired guard release.
+- Preserve normal boot, detached roots, CR3 rollback, GDT/TSS/IST1, and all
+  existing memory-management tests.
+
+Base: ZyrOS 0.0.36 (maintainer-reported successful Build and QEMU boot-test).
 
 Safety boundary:
-- Guard entries remain non-present; the candidate page-table hierarchy stays detached during normal boot.
-- No active page-table mutation, CR3 activation, or TLB invalidation is introduced.
-- No CPL3 transition or external interrupt enable is introduced.
-- This milestone does not implement a live kernel-stack guard or prove hardware page-fault handling for guard access.
+- New guarded-region operations modify detached candidate page tables only.
+- No active CR3 change or TLB invalidation is introduced.
+- No live bootstrap/IST stack guard, CPL3 transition, or external interrupt
+  enable is introduced.
+- This is not a production address-space activation or process-isolation claim.
 
-Version: 0.0.36 (development candidate; CI pending)
+Version: 0.0.37 (development candidate; CI pending)

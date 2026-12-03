@@ -1,4 +1,4 @@
-# ZyrOS 0.0.36 — detached guard-page reservation (candidate)
+# ZyrOS 0.0.36 — detached guard-page reservation (accepted)
 
 ## Purpose
 
@@ -27,12 +27,10 @@ distinguishes the marker from an ordinary unmapped page.
 
 ## Validation status
 
-The source package is based on the maintainer-reported successful 0.0.35
-Build and QEMU workflow. Patch application, whitespace checks, shell syntax,
-and workflow YAML validation are performed in the preparation environment.
-Rust compilation, ELF inspection, normal boot, exception, IST1, CR3 rollback,
-and guard-page QEMU tests must be confirmed by GitHub Actions on the exact
-pushed 0.0.36 commit.
+The project maintainer reported that the complete 0.0.36 GitHub Actions
+workflow completed successfully. The workflow's normal QEMU smoke test includes
+the detached guard-page reservation, collision, release, accounting,
+page-table reclamation, and registered-address-space lifecycle assertions.
 
 ## Boundaries
 

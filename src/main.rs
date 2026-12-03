@@ -3131,6 +3131,256 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
 
+        // A guarded kernel region reserves its leading/trailing guard markers
+        // in both detached roots as part of the same lifecycle transaction.
+        let guarded_virtual_start = memory::VirtualAddress::new(
+            region_virtual_start.value() + 0x8000,
+        );
+        let guarded_region = match arch::x86_64::kernel_region::KernelMappingRegion::new(
+            guarded_virtual_start,
+            memory::PhysicalAddress::new(region_backing_first.start_address()),
+            2,
+            permissions_read_execute,
+            page_table_levels,
+        ).and_then(|region| region.with_guard_pages(true, true)) {
+            Ok(region) => region,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Guarded kernel region descriptor: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let kernel_half_start = if page_table_levels == 4 {
+            0xffff_8000_0000_0000
+        } else {
+            0xff00_0000_0000_0000
+        };
+        let invalid_leading_guard = arch::x86_64::kernel_region::KernelMappingRegion::new(
+            memory::VirtualAddress::new(kernel_half_start),
+            memory::PhysicalAddress::new(region_backing_first.start_address()),
+            1,
+            permissions_read_execute,
+            page_table_levels,
+        ).and_then(|region| region.with_guard_pages(true, false));
+        let overflowing_trailing_guard = arch::x86_64::kernel_region::KernelMappingRegion::new(
+            memory::VirtualAddress::new(0xffff_ffff_ffff_e000),
+            memory::PhysicalAddress::new(region_backing_first.start_address()),
+            1,
+            permissions_read_execute,
+            page_table_levels,
+        ).and_then(|region| region.with_guard_pages(false, true));
+        if invalid_leading_guard
+            != Err(arch::x86_64::kernel_region::KernelMappingRegionError::GuardAddressNotCanonical)
+            || overflowing_trailing_guard
+                != Err(arch::x86_64::kernel_region::KernelMappingRegionError::GuardAddressOverflow)
+        {
+            arch::x86_64::serial::write_str("[FAIL] Guarded region canonical-boundary validation failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let leading_guard = match guarded_region.leading_guard_address() {
+            Some(address) => address,
+            None => {
+                arch::x86_64::serial::write_str("[FAIL] Guarded region has no leading guard.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let trailing_guard = match guarded_region.trailing_guard_address() {
+            Some(address) => address,
+            None => {
+                arch::x86_64::serial::write_str("[FAIL] Guarded region has no trailing guard.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if guarded_region.reserved_virtual_start() != leading_guard
+            || guarded_region.reserved_virtual_end().value()
+                != trailing_guard.value() + 0x1000
+        {
+            arch::x86_64::serial::write_str("[FAIL] Guarded region reservation bounds are inconsistent.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let guarded_region_id = match region_registry.reserve(guarded_region) {
+            Ok(id) => id,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Guarded kernel region reservation: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let overlap_guard_region = match arch::x86_64::kernel_region::KernelMappingRegion::new(
+            leading_guard,
+            memory::PhysicalAddress::new(region_backing_first.start_address()),
+            1,
+            permissions_read_execute,
+            page_table_levels,
+        ) {
+            Ok(region) => region,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Guard-overlap fixture descriptor was rejected.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if region_registry.reserve(overlap_guard_region)
+            != Err(arch::x86_64::kernel_region::KernelMappingRegionError::VirtualOverlap)
+        {
+            arch::x86_64::serial::write_str("[FAIL] Guard-page interval overlap was accepted.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        // Force the second mapped page to collide in B. The region operation
+        // must roll back the first page and both guard pairs before returning.
+        let guarded_second_virtual = memory::VirtualAddress::new(
+            guarded_virtual_start.value() + 0x1000,
+        );
+        let guarded_conflict_mapping = match memory::PageMapping::new(
+            guarded_second_virtual,
+            memory::PhysicalAddress::new(region_conflict_backing.start_address()),
+            native_page_size,
+            permissions_read_only,
+        ) {
+            Ok(mapping) => mapping,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Guarded-region rollback fixture was rejected.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if space_b.map_4k(guarded_conflict_mapping, region_conflict_backing).is_err()
+            || region_registry.map_into_two(
+                guarded_region_id,
+                &mut space_a,
+                &mut space_b,
+                &region_frames,
+            ) != Err(
+                arch::x86_64::kernel_region::KernelMappingRegionError::MappingFailed(
+                    arch::x86_64::kernel_mapping::SharedKernelMappingError::SecondAddressSpaceMapFailed(
+                        arch::x86_64::address_space::RegisteredAddressSpaceError::PageTable(
+                            arch::x86_64::paging_build::PageTableBuildError::EntryAlreadyOccupied,
+                        ),
+                    ),
+                ),
+            )
+            || space_a.mapping_count() != 1
+            || space_b.mapping_count() != 2
+            || space_a.guard_count() != 0
+            || space_b.guard_count() != 0
+            || space_a.translate(guarded_virtual_start) != Ok(None)
+            || space_b.translate(guarded_virtual_start) != Ok(None)
+            || space_a.translate(leading_guard) != Ok(None)
+            || space_b.translate(trailing_guard) != Ok(None)
+            || region_registry.info(guarded_region_id).map(|info| info.state())
+                != Ok(arch::x86_64::kernel_region::KernelMappingRegionState::Reserved)
+            || space_b.unmap_4k(guarded_second_virtual).is_err()
+        {
+            arch::x86_64::serial::write_str("[FAIL] Guarded-region mapping rollback did not restore both roots.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        if region_registry.map_into_two(
+            guarded_region_id,
+            &mut space_a,
+            &mut space_b,
+            &region_frames,
+        ).is_err()
+            || space_a.mapping_count() != 3
+            || space_b.mapping_count() != 3
+            || space_a.guard_count() != 2
+            || space_b.guard_count() != 2
+        {
+            arch::x86_64::serial::write_str("[FAIL] Guarded kernel region mapping failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let guard_fault: Result<
+            Option<arch::x86_64::paging_build::DetachedPageTranslation>,
+            arch::x86_64::address_space::RegisteredAddressSpaceError,
+        > = Err(
+            arch::x86_64::address_space::RegisteredAddressSpaceError::PageTable(
+                arch::x86_64::paging_build::PageTableBuildError::GuardPageEncountered,
+            ),
+        );
+        let guard_mapping = match memory::PageMapping::new(
+            leading_guard,
+            memory::PhysicalAddress::new(region_backing_first.start_address()),
+            native_page_size,
+            permissions_read_execute,
+        ) {
+            Ok(mapping) => mapping,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Guard collision mapping descriptor was rejected.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if space_a.translate(leading_guard) != guard_fault
+            || space_b.translate(trailing_guard) != guard_fault
+            || space_a.map_4k(guard_mapping, region_backing_first)
+                != Err(
+                    arch::x86_64::address_space::RegisteredAddressSpaceError::PageTable(
+                        arch::x86_64::paging_build::PageTableBuildError::GuardPageReserved,
+                    ),
+                )
+        {
+            arch::x86_64::serial::write_str("[FAIL] Guard markers were not enforced in both address spaces.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        // A missing guard in either root must stop the whole unmap before any
+        // mapped page is removed. Restore the marker and retry the transaction.
+        if space_b.release_guard_4k(leading_guard) != Ok(true)
+            || region_registry.unmap_from_two(
+                guarded_region_id,
+                &mut space_a,
+                &mut space_b,
+                &region_frames,
+            ) != Err(arch::x86_64::kernel_region::KernelMappingRegionError::GuardMismatch)
+            || space_a.translate(guarded_virtual_start).map(|value| value.is_some()) != Ok(true)
+            || space_b.translate(guarded_virtual_start).map(|value| value.is_some()) != Ok(true)
+            || space_b.reserve_guard_4k(leading_guard).is_err()
+        {
+            arch::x86_64::serial::write_str("[FAIL] Guarded region unmap preflight was not fail-closed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        if region_registry.unmap_from_two(
+            guarded_region_id,
+            &mut space_a,
+            &mut space_b,
+            &region_frames,
+        ).is_err()
+            || space_a.mapping_count() != 1
+            || space_b.mapping_count() != 1
+            || space_a.guard_count() != 0
+            || space_b.guard_count() != 0
+            || space_a.translate(leading_guard) != Ok(None)
+            || space_b.translate(trailing_guard) != Ok(None)
+            || space_a.translate(guarded_virtual_start) != Ok(None)
+            || space_b.translate(guarded_virtual_start) != Ok(None)
+            || region_registry.release(guarded_region_id).is_err()
+        {
+            arch::x86_64::serial::write_str("[FAIL] Guarded kernel region unmap/release transaction failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        arch::x86_64::serial::write_str("[ OK ] Guarded shared kernel-region transaction tests passed\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_PASSED\r\n");
+
         arch::x86_64::serial::write_str("[ OK ] Kernel mapping region reservation and batch transaction tests passed\r\n");
         debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_PASSED\r\n");
 
@@ -4472,6 +4722,12 @@ fn test_virtual_memory_contract() -> bool {
 }
 
 
+
+/// Exercise the platform-neutral virtual-region layout registry.
+///
+/// This validates page alignment, non-overlap, guard metadata, bounded storage,
+/// address-range overflow, lookup boundaries, monotonic IDs, and slot reuse.
+/// It does not install page tables or alter active CPU permissions.
 /// Exercise the platform-neutral address-space lifecycle registry.
 ///
 /// The test covers bounded creation, monotonic identifiers, mapping accounting,

@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.36 (detached guard-page reservation and reclamation; CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.35 (detached 4 KiB page-permission updates; maintainer-reported successful Build and QEMU boot-test workflow)
+**Current development candidate:** 0.0.37 (guarded shared kernel-region transactions; CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.36 (detached guard-page reservation and reclamation; maintainer-reported successful Build and QEMU boot-test workflow)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -27,7 +27,8 @@
 - Audited admission of unreserved Limine `BootloaderReclaimable` ranges into the PMM, with explicit frame-origin accounting.
 - Explicit non-zeroing allocation contract: consumers initialize frames before use; detached page-table construction clears its supplied table frames.
 - Accepted 0.0.35 adds verified 4 KiB leaf permission changes to detached page tables and exposes the operation through the registered-address-space adapter; it does not modify active roots or flush TLBs.
-- Candidate 0.0.36 adds non-present software guard markers to detached 4 KiB leaves, explicit release/reclamation, separate guard accounting, and a retirement guard in the registered-address-space adapter.
+- Accepted 0.0.36 adds non-present software guard markers to detached 4 KiB leaves, explicit release/reclamation, separate guard accounting, and a retirement guard in the registered-address-space adapter. The maintainer reports successful Build and QEMU boot-test CI.
+- Candidate 0.0.37 extends shared kernel-region transactions with optional leading/trailing guard pages, full guarded-interval overlap reservations, paired marker installation, two-root guard preflight, and fail-closed cleanup. These remain detached page-table operations.
 
 ## Important boundaries
 
@@ -204,7 +205,7 @@ before granting executable permissions; this method does not search all roots
 for aliases. It is not a production page-protection transition.
 
 
-## 0.0.36 candidate — detached guard-page reservations
+## 0.0.36 accepted — detached guard-page reservations
 
 - Guard leaves use bit 9 only while PRESENT is clear. Hardware therefore
   continues to treat the page as not present; the detached software walker
@@ -223,3 +224,15 @@ This remains a detached-table feature. It does not place a live guard under the
 active bootstrap or IST stacks and does not test a hardware page fault from
 dereferencing a guard page. Active CR3, TLB state, external interrupt state,
 and privilege level remain unchanged.
+
+
+## 0.0.37 candidate — guarded shared kernel regions
+
+- `KernelMappingRegion::with_guard_pages` can describe an optional leading and/or trailing 4 KiB guard around a contiguous mapped kernel region.
+- Virtual-overlap checks include the complete reserved interval, so another kernel region cannot occupy either guard page.
+- `map_into_two` reserves matching guard markers in both detached address spaces before installing region mappings. Partial guard reservation is rolled back; failed rollback marks the registry record `Inconsistent`.
+- `unmap_from_two` verifies both guard markers in both roots before removing any mapped page. Only after every mapped page is removed are the paired guard markers released.
+- Missing or mismatched guard markers stop unmap preflight without modifying mapped pages. Failed guard cleanup leaves the region record fail-closed.
+- QEMU tests cover guarded interval overlap, marker presence in both roots, mapping rejection on a guard, mismatch preflight, successful unmap, and guard release.
+
+Safety boundary: the guarded-region API operates only on detached roots. It does not install a live guard around the active bootstrap stack or IST1 stack, switch CR3, invalidate TLBs, enable interrupts, or enter CPL3. Rust compilation, ELF inspection, normal boot, exception, IST1, CR3 rollback, and guarded-region tests require CI confirmation on the exact pushed commit.

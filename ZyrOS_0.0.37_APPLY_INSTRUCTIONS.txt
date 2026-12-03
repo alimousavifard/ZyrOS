@@ -1,0 +1,46 @@
+ZyrOS 0.0.37 — Guarded shared kernel-region transactions
+
+Base source: ZyrOS 0.0.36, whose Build and QEMU boot-test workflow was
+reported successful by the project maintainer.
+
+Recommended: apply the patch to the current repository. Do not replace the
+whole repository with the source ZIP.
+
+From the repository root, after placing the patch file there:
+
+  git pull --ff-only origin main
+  git apply --check ZyrOS_0.0.37_guarded_kernel_regions.patch
+  git apply ZyrOS_0.0.37_guarded_kernel_regions.patch
+  git diff --check
+  git add -A
+  git commit -m "Add guarded shared kernel-region transactions"
+  git push origin main
+
+The patch adds:
+- Optional leading/trailing guard pages to KernelMappingRegion.
+- Guard address overflow and canonical supervisor-high-half validation.
+- Virtual overlap reservations that include guard pages.
+- Paired guard marker installation in two detached address spaces.
+- Guard-marker verification before any region unmap.
+- Guard release after successful removal of all mapped pages.
+- Fail-closed Inconsistent state when mapping/guard rollback fails.
+- QEMU checks for guard overlap, mapping collision, mismatch preflight,
+  successful unmap, and paired cleanup.
+- Updated CI assertions, documentation, release notes, and package version.
+
+Preparation checks:
+- Patch application against the exact 0.0.36 source package
+- git diff --check
+- bash -n for changed shell scripts
+- YAML parsing of .github/workflows/ci.yml
+- Static consistency checks for package version and QEMU markers
+
+Rust compilation, ELF inspection, and QEMU execution are not available in the
+preparation environment. Do not mark 0.0.37 accepted until the exact pushed
+commit passes GitHub Actions.
+
+Safety boundary:
+- Guard markers are installed only in detached candidate page tables.
+- No active page-table mutation, CR3 activation, TLB invalidation, CPL3, or
+  external interrupt enable is introduced.
+- This does not install a live guard beneath the active bootstrap or IST stack.

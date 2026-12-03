@@ -1,12 +1,14 @@
-# ZyrOS — Architecture Notes (0.0.36 candidate)
+# ZyrOS — Architecture Notes (0.0.37 candidate)
 
 ## Current milestone
 
-0.0.34 is accepted after the maintainer reported a successful Build and QEMU
-boot-test GitHub Actions workflow. It adds explicit physical-frame zeroing
-through the HHDM without changing allocator ownership or active paging state.
-The accepted 0.0.35 milestone adds verified permission changes to detached 4 KiB
-page-table leaves; it still does not modify active page tables.
+0.0.34 added explicit physical-frame zeroing through the HHDM without
+changing allocator ownership or active paging state. The accepted 0.0.35
+milestone adds verified permission changes to detached 4 KiB page-table leaves.
+The maintainer reports that 0.0.36 passed Build and QEMU boot-test CI; it adds
+detached guard-page markers and reclamation without modifying active roots.
+The current 0.0.37 candidate composes those markers with shared kernel-region
+transactions across two detached address spaces.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -854,7 +856,7 @@ The QEMU test verifies RW/NX -> RO/NX -> RX -> RW/NX by walking the detached
 page table; it does not execute the test backing frame.
 
 
-## 0.0.36 candidate — detached guard pages
+## 0.0.36 accepted — detached guard pages
 
 A guard reservation occupies one aligned 4 KiB virtual page in a detached
 x86-64 hierarchy without making that page present. The leaf contains only the
@@ -883,3 +885,30 @@ remains and succeeds after explicit release.
 This is still a detached candidate-table feature. It does not install a guard
 under the active bootstrap stack or IST stack, activate CR3, invalidate TLBs,
 or deliberately dereference the guard to trigger a hardware page fault.
+
+
+## 0.0.37 candidate — guarded shared kernel regions
+
+`KernelMappingRegion` can now be extended with an optional leading and/or
+trailing 4 KiB guard page. The mapped interval remains the source of physical
+backing and page descriptors, while the registry's virtual-overlap policy
+reserves the larger interval including guards. Guard addresses are checked for
+overflow and for canonical supervisor-high-half membership.
+
+When mapping a guarded region into two detached address spaces, the registry
+first installs matching non-present guard markers in both roots. It then
+applies the existing per-page shared mapping transaction. If a page mapping
+fails and prior pages are successfully rolled back, the guard markers are
+released. If either mapping rollback or guard cleanup fails, the region record
+is retained as `Inconsistent` and cannot be reused.
+
+Before unmapping, the registry verifies every requested mapping and verifies
+that each declared guard is still present in both roots. A missing or replaced
+guard returns `GuardMismatch` before any mapped leaf is removed. After all
+mapped leaves are removed successfully, the registry releases guard markers
+from both roots and returns the region to `Reserved`.
+
+The QEMU test checks both guard boundaries, overlap rejection against a guard,
+mapping rejection at a guard address, mismatch preflight with no partial
+unmap, and successful paired cleanup. All operations remain detached. No
+active page-table root is changed and no TLB invalidation is performed.
