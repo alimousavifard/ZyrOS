@@ -72,11 +72,31 @@ static LIMINE_REQUESTS_START: [u64; 4] = [
 
 #[used]
 #[link_section = ".limine_requests"]
-static LIMINE_BASE_REVISION: [u64; 3] = [
+static mut LIMINE_BASE_REVISION: [u64; 3] = [
     0xf956_2b2d_5c95_a6c8,
     0x6a7b_3849_4453_6bdc,
     5,
 ];
+
+const LIMINE_BASE_REVISION_MAGIC2: u64 = 0x6a7b_3849_4453_6bdc;
+const MINIMUM_LIMINE_BASE_REVISION: u64 = 5;
+
+/// Read the bootloader-updated Limine base-revision tag without allowing the
+/// compiler to fold the boot-time fields back to their initial constants.
+fn loaded_limine_base_revision() -> Option<u64> {
+    let tag = core::ptr::addr_of!(LIMINE_BASE_REVISION).cast::<u64>();
+    let loaded_revision = unsafe { tag.add(1).read_volatile() };
+    let request_status = unsafe { tag.add(2).read_volatile() };
+
+    if request_status == 0
+        && loaded_revision != LIMINE_BASE_REVISION_MAGIC2
+        && loaded_revision >= MINIMUM_LIMINE_BASE_REVISION
+    {
+        Some(loaded_revision)
+    } else {
+        None
+    }
+}
 
 #[used]
 #[link_section = ".limine_requests_end"]
@@ -260,6 +280,20 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
     arch::x86_64::serial::initialize();
     debugcon_write_str("[DEBUG] COM1_INITIALIZED\r\n");
+
+    let limine_base_revision = match loaded_limine_base_revision() {
+        Some(revision) => revision,
+        None => {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Limine base revision 5 or newer was not acknowledged by the bootloader.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_LIMINE_BASE_REVISION_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    arch::x86_64::serial::write_str("[BOOT] Limine base revision=");
+    arch::x86_64::serial::write_dec_u64(limine_base_revision);
+    arch::x86_64::serial::write_str("\r\n");
 
     arch::x86_64::exceptions::initialize();
 
@@ -564,6 +598,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::activation::inspect_current_task_state_segment(
             &page_table_inspector,
             gdtr,
+            limine_base_revision,
         )
     } {
         Ok(tss) => tss,

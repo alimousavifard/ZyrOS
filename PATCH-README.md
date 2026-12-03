@@ -4,7 +4,7 @@
 
 This follow-up patch is based on the complete 0.0.29 candidate source tree.
 
-Expected base tree: `24fa4f9aadfeaea6468b810e16ddd0d54adf381c`
+Expected base tree: `af65df7b6ae4298010ddc6b829bb4eefaf62d9ec`
 
 Before applying, run:
 
@@ -19,35 +19,45 @@ the changes can be reconciled safely.
 
 ## Diagnosis addressed
 
-The uploaded QEMU diagnostics show that boot reached the active TSS audit.
-The pure descriptor contract test passed, then runtime inspection failed with
-`active TSS descriptor has an invalid limit`.
+The latest uploaded QEMU diagnostics show:
 
-The old decoder used the same `InvalidLimit` error both when G (4-KiB
-granularity) was set and when the effective limit was genuinely smaller than
-the required 104-byte long-mode TSS. The uploaded diagnostics do not include
-the raw descriptor words, so they cannot tell which branch fired. The patch
-now applies the G-bit effective-limit semantics, logs the raw descriptor words,
-and continues to reject a genuinely undersized descriptor. It also validates
-reserved descriptor bits, validates the I/O-map base only after checking its
-mapping, and bounds the reserved backing range to the fixed TSS plus the
-8,192-byte I/O-permission bitmap and a conservative 8-byte guard word, subject
-to the effective descriptor limit.
+```text
+TR=0x38
+GDTR.base=0xffff8000000193f8
+GDTR.limit=0x47
+TSS descriptor low=0x00008b0000000000
+TSS descriptor high=0x0000000000000000
+```
 
-The QEMU harness also checked the bootstrap-stack success marker before the
-kernel reached that later stage. It now reports explicit kernel failure
-markers first and checks the stack marker in the correct stage order.
+The raw GDT slot is a busy descriptor with base=0 and limit=0. More
+importantly, the official Limine machine-state contract for base revision 5+
+guarantees that TR is loaded with cached base=0 and limit=0 and that no TSS is
+present. The previous code incorrectly treated the GDT slot as a real TSS and
+and rejected the zero effective limit before any TSS backing memory or I/O-map
+field was read. The correction relies on the protocol guarantee, not on a
+particular GDT slot encoding.
+
+The correction verifies the bootloader-updated base-revision tag and follows
+the protocol guarantee directly: for revision 5+, TR is loaded with cached
+base=0 and limit=0 and no TSS is present. It does not interpret or dereference
+the GDT slot as a TSS. The active GDT is still reserved until replaced. The
+strict descriptor decoder remains available for older protocol revisions.
+
+The kernel remains ring 0, uses exception gates with IST=0, and keeps IF clear.
+It must install a ZyrOS-owned GDT/TSS before any future CPL3 transition or
+non-zero IST use.
 
 ## Files changed
 
 - `src/arch/x86_64/activation.rs`
-  - Correct effective-limit handling for G=0/G=1.
-  - Validate reserved TSS descriptor bits.
-  - Validate and bound the TSS I/O-permission bitmap plus an 8-byte guard word.
-  - Add pure tests for granular limits and I/O-map range calculations.
-  - Emit raw TSS descriptor words for future diagnostics.
+  - Follow the Limine base-revision-5+ no-TSS machine-state guarantee.
+  - Add pure tests for the protocol revision boundary.
+  - Retain strict effective-limit and I/O-map validation for real TSS descriptors.
+  - Avoid dereferencing a GDT TSS slot under the Limine no-TSS contract; retain strict decoding for real-TSS paths.
 - `src/main.rs`
-  - Print TR, GDTR, IDTR, and decoded TSS backing details.
+  - Verify Limine base-revision acknowledgement using volatile reads of the
+    bootloader-updated tag.
+  - Verify the bootloader's base-revision acknowledgement and print the loaded revision.
 - `scripts/test-qemu.sh`
   - Report explicit kernel failure markers before later missing-success checks.
   - Check the bootstrap-stack marker at its actual point in the boot sequence.
@@ -57,8 +67,8 @@ markers first and checks the stack marker in the correct stage order.
 ## Apply and verify
 
 ```bash
-git apply --check ZyrOS-0.0.29-TSS-CI-FIX.patch
-git apply ZyrOS-0.0.29-TSS-CI-FIX.patch
+git apply --check ZyrOS-0.0.29-LIMINE-NO-TSS-FIX.patch
+git apply ZyrOS-0.0.29-LIMINE-NO-TSS-FIX.patch
 git diff --check
 bash -n scripts/build.sh scripts/make-iso.sh scripts/test-qemu.sh
 bash scripts/build.sh
@@ -73,7 +83,7 @@ Actions workflow, including normal and controlled-exception QEMU tests.
 ## Suggested commit message
 
 ```text
-Fix TSS descriptor audit and QEMU failure reporting
+Recognize Limine base-revision-5 no-TSS state
 ```
 
 ## Verification status

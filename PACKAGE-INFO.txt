@@ -3,23 +3,20 @@ ZyrOS 0.0.29 — Full Source Package (corrected development candidate)
 Milestone: audited bootloader-memory lifecycle and selective admission of
 unreserved BootloaderReclaimable frames to the physical frame allocator.
 
-This package includes the 0.0.29 TSS descriptor audit and QEMU diagnostic
-correction:
-- Interpret the G bit using the effective 4-KiB descriptor-limit semantics.
-- Validate the fixed 104-byte long-mode TSS and its I/O-map base field.
-- Reserve the fixed TSS plus the 8,192-byte I/O bitmap and a conservative
-  8-byte guard word, bounded by the effective descriptor limit.
-- Print TR/GDTR/IDTR and raw TSS descriptor diagnostics.
-- Report explicit kernel failure markers before missing later-stage success
-  markers in the QEMU test script.
-- Check the bootstrap-stack success marker after the stages that precede it.
+This package includes the Limine base-revision-5+ no-TSS correction:
+- Verify the bootloader acknowledged base revision 5 or newer.
+- Follow the Limine TR base=0 / limit=0 guarantee as "no TSS present", without dereferencing a GDT TSS slot.
+- Retain the active bootloader GDT reservation until it is replaced.
+- Continue strict validation and reservation for any real TSS.
+- Require ZyrOS to install its own GDT/TSS before CPL3 or non-zero IST use.
+- Keep QEMU failure-marker ordering and bootstrap-stack marker checks correct.
 
 The package retains the 0.0.29 safety boundaries:
 - No active page-table entries are modified.
 - CR3 is not written and no TLB invalidation occurs.
 - No AP is started.
 - Active page tables, IDT/GDT, bootstrap stack, boot snapshot, allocator
-  metadata, and active TSS backing remain reserved.
+  metadata, and any real active TSS backing remain reserved.
 - `ExecutableAndModules`, ACPI, NVS, reserved, bad-memory, framebuffer, and
   unknown regions remain unavailable to PMM.
 - Allocated frames are not automatically zeroed.

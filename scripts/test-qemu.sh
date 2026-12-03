@@ -78,9 +78,20 @@ if grep -Eq '\[DEBUG\] ZYROS_[A-Z0-9_]+_FAILED' "$DEBUGCON_LOG" 2>/dev/null; the
   exit 1
 fi
 
+if ! grep -Eq '\[BOOT\] Limine base revision=[5-9][0-9]*' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: Limine base revision 5+ was not acknowledged." >&2
+  exit 1
+fi
+
+
 
 if ! grep -Fq '[ OK ] CPU exception IDT installed (vectors 0-31)' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: CPU exception IDT initialization did not complete." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[TSS] Limine base revision 5+ guarantees TR base=0 and limit=0; no TSS is present.' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the Limine no-TSS entry state was not validated." >&2
   exit 1
 fi
 

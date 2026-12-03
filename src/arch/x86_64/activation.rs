@@ -346,6 +346,7 @@ impl TaskStateSegment {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskStateSegmentError {
     LocalDescriptorTableSelector,
+    UnexpectedNullTaskRegister,
     SelectorOutsideGdt,
     AddressOverflow,
     InvalidDescriptor,
@@ -360,6 +361,7 @@ impl TaskStateSegmentError {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::LocalDescriptorTableSelector => "TR references an LDT selector; reclaim is deferred",
+            Self::UnexpectedNullTaskRegister => "Limine base revision 5+ requires a loaded TR selector",
             Self::SelectorOutsideGdt => "TR selector is outside the active GDT limit",
             Self::AddressOverflow => "TSS descriptor address or range overflows",
             Self::InvalidDescriptor => "TR does not reference a valid 64-bit TSS descriptor",
@@ -404,22 +406,32 @@ pub unsafe fn read_current_ldtr_selector() -> u16 {
     selector
 }
 
-/// Inspect the currently loaded TR and decode its 64-bit TSS descriptor from
-/// the active GDT. A null TR means there is no active TSS memory dependency.
+/// Inspect the current task-register state. Limine base revision 5+ guarantees
+/// that TR is loaded with cached base=0 and limit=0, meaning no TSS is present;
+/// in that case no TSS descriptor or backing memory is dereferenced. For older
+/// protocol revisions, a non-null TR is decoded through the active GDT. The
+/// caller must keep the active GDT reserved until it is replaced.
 ///
-/// The returned backing range covers the fixed 104-byte long-mode TSS and, if
-/// the descriptor permits an I/O bitmap, at most the 8,193 bytes the processor
-/// reserve the 8,192-byte bitmap plus a conservative 8-byte guard word.
+/// The returned backing range covers the fixed 104-byte long-mode TSS and,
+/// when present, the descriptor-bounded I/O bitmap plus an 8-byte guard word.
 ///
 /// # Safety
-/// The caller must execute at CPL 0 while the active GDT and TSS remain mapped
-/// and stable. The descriptor and TSS are read only; no processor state is
-/// modified.
+/// The caller must execute at CPL 0 while the active GDT and any real TSS remain
+/// mapped and stable. The descriptor and TSS are read only; no processor state
+/// is modified.
 pub unsafe fn inspect_current_task_state_segment(
     inspector: &PageTableInspector<'_>,
     gdtr: DescriptorTableRegister,
+    limine_base_revision: u64,
 ) -> Result<Option<TaskStateSegment>, TaskStateSegmentError> {
     let selector = unsafe { read_current_tr_selector() };
+
+    if limine_no_tss_state(limine_base_revision, selector)? {
+        super::serial::write_str(
+            "[TSS] Limine base revision 5+ guarantees TR base=0 and limit=0; no TSS is present. Active GDT remains reserved until replaced.\r\n",
+        );
+        return Ok(None);
+    }
 
     if selector == 0 {
         return Ok(None);
@@ -454,11 +466,6 @@ pub unsafe fn inspect_current_task_state_segment(
     }
     let low = unsafe { (descriptor_address as *const u64).read_unaligned() };
     let high = unsafe { (upper_address as *const u64).read_unaligned() };
-    super::serial::write_str("[TSS-DESC] low=");
-    super::serial::write_hex_u64(low);
-    super::serial::write_str(" high=");
-    super::serial::write_hex_u64(high);
-    super::serial::write_str("\r\n");
     let mut tss = decode_task_state_segment_descriptor(low, high)?;
 
     // The long-mode TSS has a fixed 104-byte structure. The I/O-map base is
@@ -535,6 +542,24 @@ fn required_tss_backing_length(
     Ok(core::cmp::min(descriptor_length, iomap_end))
 }
 
+/// Limine base revision 5 and newer guarantee that no TSS is present at entry.
+const fn limine_base_revision_has_no_tss(loaded_base_revision: u64) -> bool {
+    loaded_base_revision >= 5
+}
+
+fn limine_no_tss_state(
+    loaded_base_revision: u64,
+    tr_selector: u16,
+) -> Result<bool, TaskStateSegmentError> {
+    if !limine_base_revision_has_no_tss(loaded_base_revision) {
+        return Ok(false);
+    }
+    if tr_selector == 0 {
+        return Err(TaskStateSegmentError::UnexpectedNullTaskRegister);
+    }
+    Ok(true)
+}
+
 fn decode_task_state_segment_descriptor(
     low: u64,
     high: u64,
@@ -595,6 +620,19 @@ fn decode_task_state_segment_descriptor(
 /// Pure descriptor-decoding tests, independent of whether the bootloader has
 /// loaded TR on the current QEMU or hardware platform.
 pub fn test_task_state_segment_descriptor_contract() -> bool {
+    // Limine base revision 5+ defines the active TR cache as base=0,
+    // limit=0, with no TSS present. Do not infer a TSS from its GDT slot.
+    if !limine_base_revision_has_no_tss(5)
+        || !limine_base_revision_has_no_tss(6)
+        || limine_base_revision_has_no_tss(4)
+        || limine_no_tss_state(5, 0x38) != Ok(true)
+        || limine_no_tss_state(6, 0x38) != Ok(true)
+        || limine_no_tss_state(4, 0x38) != Ok(false)
+        || limine_no_tss_state(5, 0) != Err(TaskStateSegmentError::UnexpectedNullTaskRegister)
+    {
+        return false;
+    }
+
     let base = 0xffff_8000_1234_5678u64;
     let limit = 103u64;
     let low = (limit & 0xffff)

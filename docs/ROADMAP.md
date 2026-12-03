@@ -419,11 +419,13 @@ introduced.
       a supervisor HHDM mapping.
 - [x] Require all bootloader-reclaimable HHDM spans to be mapped, supervisor-only,
       and writable before those frames can enter PMM.
-- [x] Require exact reservations for the current IDT/GDT pages and, when TR is
-      loaded, the active 64-bit TSS backing pages.
-- [x] Apply the TSS descriptor's G-bit granularity to its effective limit,
-      validate the I/O-map offset, and reserve the fixed TSS plus all
-      processor-addressable I/O-bitmap bytes.
+- [x] Require exact reservations for the current IDT/GDT pages and, when a
+      real TSS is present, its active 64-bit backing pages.
+- [x] Follow Limine base revision 5+ TR base=0/limit=0 no-TSS machine-state
+      guarantee after verifying the bootloader's revision acknowledgement;
+      do not infer or dereference a TSS from a GDT slot.
+- [x] Keep strict effective-limit, I/O-map, mapping, and reservation checks for
+      any real TSS descriptor.
 - [x] Fail closed when an active LDT or an unknown-owner reservation exists in
       bootloader-reclaimable memory; verify RFLAGS.IF remains clear.
 - [x] Require kernel image, bootstrap stack, boot snapshot, active page tables,
@@ -446,21 +448,21 @@ introduced.
 Safety boundary: this milestone does not release any active page-table frame,
 change CR3, modify active page tables, invalidate TLBs, start APs, or reclaim
 `ExecutableAndModules`/ACPI/firmware/device memory. The current bootloader GDT
-and any loaded TSS remain reserved. A future SMP implementation must provide
-and own its AP startup trampoline before any related bootloader memory is
-considered reclaimable. The current exception IDT uses IST=0, RFLAGS.IF is verified clear, and no
-user-mode transition exists; the active TSS
-structure is retained, but its RSP/IST stacks are not relied upon in this
-ring-0-only milestone. Future privilege/IST paths must inventory or replace
-those stack backings before they are enabled.
+remains reserved until replaced. Limine base revision 5+ specifies that no TSS
+is present at entry (TR base=0, limit=0); this is accepted only after checking
+the acknowledged base revision. The current exception IDT uses IST=0,
+RFLAGS.IF is verified clear, and no user-mode transition exists. Before any
+privilege/IST path is enabled, ZyrOS must install its own GDT/TSS and reserve
+its RSP0/IST backing. A future SMP implementation must provide and own its AP
+startup trampoline before related bootloader memory is considered reclaimable.
 
 ## 0.0.30 — Complete the independent kernel address space
 
 - Build the complete kernel address space from the linker-defined image and
   every inventoried runtime dependency.
-- Include the active IDT/GDT and optional TSS, bootstrap stack, boot snapshot,
-  allocator metadata, active HHDM requirements, and all required page-table
-  structures in the dependency contract.
+- Include the active IDT/GDT and any real TSS (or the verified Limine no-TSS
+  entry state), bootstrap stack, boot snapshot, allocator metadata, active HHDM
+  requirements, and all required page-table structures in the dependency contract.
 - Define ownership and lifetime for every candidate page-table frame.
 - Validate permissions, physical aliases, canonical ranges, and full mapping
   coverage before a candidate can become Ready.
