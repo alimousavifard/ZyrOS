@@ -4592,6 +4592,189 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_PASSED\r\n");
     }
 
+    // Exercise the end-to-end registered address-space destruction transaction.
+    {
+        const DESTROY_TABLE_FRAME_CAPACITY: usize = 5;
+        let allocated_frames_before = frame_allocator.allocated_frames();
+        let table_frame_count = page_table_levels as usize;
+        if table_frame_count == 0 || table_frame_count > DESTROY_TABLE_FRAME_CAPACITY {
+            arch::x86_64::serial::write_str("[FAIL] Registered destruction table-frame capacity is invalid.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let mut table_frame_slots: [Option<memory::PhysicalFrame<'_>>; DESTROY_TABLE_FRAME_CAPACITY] =
+            core::array::from_fn(|_| None);
+        for slot in table_frame_slots[..table_frame_count].iter_mut() {
+            *slot = Some(allocate_frame_or_halt(
+                &mut frame_allocator,
+                "Registered address-space destruction table-frame allocation",
+                "[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n",
+            ));
+        }
+        let mut table_frame_activity = [false; DESTROY_TABLE_FRAME_CAPACITY];
+        let mut registry_slots = [memory::AddressSpaceSlot::EMPTY; 1];
+        let mut registry = memory::AddressSpaceRegistry::new(&mut registry_slots);
+        let address_space_id = match registry.create() {
+            Ok(id) => id,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Registered destruction record creation failed.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        let page_table = match unsafe {
+            arch::x86_64::paging_build::DetachedPageTable::new(
+                &direct_map,
+                &mut table_frame_slots[..table_frame_count],
+                &mut table_frame_activity[..table_frame_count],
+                page_table_levels,
+                page_table_inspector.physical_address_bits(),
+            )
+        } {
+            Ok(table) => table,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Registered destruction page-table initialization: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        let mut registered_space = match arch::x86_64::address_space::RegisteredAddressSpace::attach(
+            &mut registry,
+            address_space_id,
+            page_table,
+        ) {
+            Ok(space) => space,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Registered destruction adapter attach: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        let backing_frame = allocate_frame_or_halt(
+            &mut frame_allocator,
+            "Registered destruction backing-frame allocation",
+            "[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n",
+        );
+        let destroy_virtual = memory::VirtualAddress::new(0xffff_9100_0000_0000);
+        let destroy_page_size = match memory::PageSize::new(4096) {
+            Ok(size) => size,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Registered destruction page size invalid.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let destroy_permissions = match memory::PagePermissions::new(true, true, false) {
+            Ok(permissions) => permissions,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Registered destruction permissions invalid.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let destroy_mapping = match memory::PageMapping::new(
+            destroy_virtual,
+            memory::PhysicalAddress::new(backing_frame.start_address()),
+            destroy_page_size,
+            destroy_permissions,
+        ) {
+            Ok(mapping) => mapping,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Registered destruction mapping descriptor invalid.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        if registered_space.map_4k(destroy_mapping, &backing_frame).is_err()
+            || registered_space.mark_ready().is_err()
+        {
+            arch::x86_64::serial::write_str("[FAIL] Registered destruction setup failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        if registered_space.retire()
+            != Err(
+                arch::x86_64::address_space::RegisteredAddressSpaceError::Registry(
+                    memory::AddressSpaceError::MappingsRemain,
+                ),
+            )
+            || registered_space.info().map(|info| info.state()) != Ok(memory::AddressSpaceState::Ready)
+            || registered_space.info().map(|info| info.mapping_count()) != Ok(1)
+            || registered_space.unmap_4k(destroy_virtual).is_err()
+        {
+            arch::x86_64::serial::write_str("[FAIL] Registered destruction did not safely reject a live mapping.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        if let Err(error) = frame_allocator.free_frame(backing_frame) {
+            arch::x86_64::serial::write_str("[FAIL] Returning registered destruction backing frame: ");
+            arch::x86_64::serial::write_str(error.reason().as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            let _returned_frame = error.into_frame();
+            debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let mut destruction = match unsafe {
+            registered_space.begin_destruction(&mut frame_allocator)
+        } {
+            Ok(destruction) => destruction,
+            Err((error, _space)) => {
+                arch::x86_64::serial::write_str("[FAIL] Registered address-space destruction preflight: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        let released_count = match destruction.release_all() {
+            Ok(count) => count,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Registered address-space resource release: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if released_count != table_frame_count
+            || destruction.remaining_frames() != 0
+            || !destruction.is_destroyed()
+            || destruction.id() != address_space_id
+            || destruction.release_all() != Ok(0)
+        {
+            arch::x86_64::serial::write_str("[FAIL] Registered address-space destruction audit failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        drop(destruction);
+
+        if registry.used() != 0
+            || registry.info(address_space_id).err() != Some(memory::AddressSpaceError::UnknownAddressSpace)
+            || table_frame_slots[..table_frame_count].iter().any(Option::is_some)
+            || frame_allocator.allocated_frames() != allocated_frames_before
+        {
+            arch::x86_64::serial::write_str("[FAIL] Registered address-space resources remained after destruction.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        arch::x86_64::serial::write_str("[ OK ] Registered detached address-space destruction and resource audit test passed\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_PASSED\r\n");
+    }
+
     #[cfg(feature = "qemu-cr3-rollback-test")]
     {
         if arch::x86_64::activation::interrupts_enabled() {
@@ -5032,7 +5215,7 @@ fn test_address_space_lifecycle() -> bool {
             != Some(AddressSpaceError::InvalidStateTransition)
         || registry.record_page_table_branches_removed(first, 1).err()
             != Some(AddressSpaceError::InvalidStateTransition)
-        || registry.destroy(first).is_err()
+        || registry.lease_mut(first).and_then(|mut record| record.destroy_retired()).is_err()
         || registry.info(first).err() != Some(AddressSpaceError::UnknownAddressSpace)
     {
         return false;

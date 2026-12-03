@@ -727,3 +727,13 @@ guarantee that the detached root was never loaded into CR3 and that no CPU or
 external code retains a reference to its table frames. The handoff does not
 release mapped data frames, activate a new root, invalidate TLBs, or reclaim
 active Limine page tables.
+
+
+## 0.0.41 — Registered address-space destruction
+
+- Add a read-only reclaim preflight for detached page-table hierarchies.
+- Coordinate registry retirement with page-table frame reclamation.
+- Keep the registry slot occupied until all table-frame tokens are returned.
+- Preserve retryability on physical allocator release failures.
+- Keep mapped data-frame ownership with the caller.
+- Do not tear down the active root or perform TLB shootdowns in this milestone.

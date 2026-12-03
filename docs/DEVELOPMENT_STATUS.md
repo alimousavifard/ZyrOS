@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.40 (explicit detached page-table frame reclamation; CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.39 (intermediate page-table branch accounting; maintainer-confirmed successful Build and QEMU boot-test workflow)
+**Current development candidate:** 0.0.41 (registered detached address-space destruction and resource auditing; CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.40 (explicit detached page-table frame reclamation; maintainer-confirmed successful Build and QEMU boot-test workflow)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -31,7 +31,7 @@
 - Accepted 0.0.37 extends shared kernel-region transactions with optional leading/trailing guard pages, full guarded-interval overlap reservations, paired marker installation, two-root guard preflight, and fail-closed cleanup. The maintainer reports successful Build and QEMU boot-test CI; these remain detached page-table operations.
 - Accepted 0.0.38 moves guard-reservation accounting into the portable address-space lifecycle record. Mapping and guard counts are independently synchronized with the x86-64 detached page table, and retirement/destruction reject outstanding guards. Guard operations use rollback if the native table and registry cannot be committed together; the maintainer confirms Build and QEMU boot-test CI passed.
 - Accepted 0.0.39 adds an independently synchronized count of active intermediate page-table frames below each detached root. The x86-64 adapter verifies this count on attachment and before every registered operation, updates it after successful mapping/guard operations and table reclamation, and rejects retirement while branches remain. The root token remains in the caller-owned workspace; mapped data-frame tokens remain caller-owned and are not transferred to the registry. The maintainer confirms Build and QEMU boot-test CI passed.
-- Candidate 0.0.40 adds a checked handoff from an empty detached page-table builder to `ReclaimedPageTableFrames`. The handoff verifies zero mappings, zero guards, only the empty root active, all workspace tokens present and issued by the supplied PMM, and enough bounded reuse capacity. The reclamation handle returns the root and all inactive workspace frame tokens explicitly; mapped data-frame tokens remain caller-owned.
+- Accepted 0.0.40 adds a checked handoff from an empty detached page-table builder to `ReclaimedPageTableFrames`. The handoff verifies zero mappings, zero guards, only the empty root active, all workspace tokens present and issued by the supplied PMM, and enough bounded reuse capacity. The reclamation handle returns the root and all inactive workspace frame tokens explicitly; mapped data-frame tokens remain caller-owned.
 
 ## Important boundaries
 
@@ -254,3 +254,14 @@ Safety boundary: the guarded-region API operates only on detached roots. It does
 - Extend the portable lifecycle test and registered QEMU guard-lifecycle checks to prove per-address-space guard accounting and retirement behavior.
 
 Safety boundary: all changes remain detached. No CR3 switch, TLB invalidation, live stack guard, external interrupt enable, CPL3 transition, or production process-isolation claim is introduced.
+
+
+## Current milestone: 0.0.41
+
+Implementation prepared from the successful 0.0.40 source baseline.
+The new destruction API applies only to detached roots that were never loaded
+into CR3. Build and QEMU status remain pending until CI passes on the exact
+commit pushed by the maintainer.
+
+- Accepted 0.0.40: the maintainer confirms the compile-fix commit passed the complete GitHub Actions Build and QEMU boot-test workflow. `ReclaimedPageTableFrames` returns only detached page-table frame tokens; mapped data-frame tokens remain caller-owned.
+- Candidate 0.0.41 adds a read-only reclaim preflight, a registered-address-space destruction transaction, and a QEMU test that rejects destruction while mappings remain, then returns all page-table tokens before clearing the registry slot. Build and QEMU status are pending CI.

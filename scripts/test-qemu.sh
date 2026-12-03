@@ -313,6 +313,16 @@ if ! grep -Fq '[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_PASSED' "$DEBUGCON_L
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Registered detached address-space destruction and resource audit test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: registered detached address-space destruction test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: registered address-space destruction debug marker was not found." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[ OK ] Kernel image layout contract test passed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: linker-defined kernel image layout contract test did not pass." >&2
   exit 1

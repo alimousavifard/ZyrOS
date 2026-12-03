@@ -30,7 +30,7 @@ Normal boot does not activate a candidate root. No TLB invalidation, active-root
 teardown, CPL3 transition, external interrupt enable, or production process
 isolation is introduced.
 
-Build and QEMU status: pending CI on the exact pushed commit.
+Build and QEMU status: the project maintainer confirms the corrected commit passed the complete GitHub Actions workflow.
 
 ## CI follow-up
 
@@ -40,5 +40,5 @@ Build and QEMU status: pending CI on the exact pushed commit.
 - Removed unnecessary `unsafe` blocks around `addr_of!` references to the
   linker-provided bootstrap stack symbol.
 - These changes address the Rust compiler error E0382 and the two
-  `unused_unsafe` warnings reported by CI. Build and QEMU status remain pending
-  until the corrected commit is run through GitHub Actions.
+  `unused_unsafe` warnings reported by CI. The project maintainer confirms the
+  corrected commit subsequently passed Build and QEMU.

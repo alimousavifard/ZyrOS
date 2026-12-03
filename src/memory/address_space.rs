@@ -285,6 +285,44 @@ impl<'slot> AddressSpaceRecordHandle<'slot> {
         record.state = AddressSpaceState::Retired;
         Ok(())
     }
+
+    /// Remove this retired record from its registry slot after backend-owned
+    /// resources have been reclaimed successfully.
+    pub(crate) fn destroy_retired(&mut self) -> Result<(), AddressSpaceError> {
+        let record = self.record()?;
+        if record.state != AddressSpaceState::Retired
+            || record.mapping_count != 0
+            || record.guard_count != 0
+            || record.page_table_branch_count != 0
+        {
+            return Err(AddressSpaceError::InvalidStateTransition);
+        }
+        self.slot.record = None;
+        Ok(())
+    }
+
+    /// Restore the pre-retirement state if a backend reclamation preflight
+    /// unexpectedly fails after the record was retired. The exclusive handle
+    /// prevents any other registry operation from observing the intermediate
+    /// state.
+    pub(crate) fn restore_state_after_failed_destruction(
+        &mut self,
+        previous_state: AddressSpaceState,
+    ) {
+        if previous_state == AddressSpaceState::Retired {
+            return;
+        }
+        if let Some(record) = self.slot.record.as_mut() {
+            if record.id == self.id
+                && record.state == AddressSpaceState::Retired
+                && record.mapping_count == 0
+                && record.guard_count == 0
+                && record.page_table_branch_count == 0
+            {
+                record.state = previous_state;
+            }
+        }
+    }
 }
 
 /// Fixed-capacity registry for logical address-space lifecycles.
@@ -534,21 +572,8 @@ impl<'slots> AddressSpaceRegistry<'slots> {
 
     /// Destroy a retired record and return its registry slot to the workspace.
     pub fn destroy(&mut self, id: AddressSpaceId) -> Result<(), AddressSpaceError> {
-        let slot_index = self
-            .find_slot(id)
-            .ok_or(AddressSpaceError::UnknownAddressSpace)?;
-        let record = self.slots[slot_index]
-            .record
-            .ok_or(AddressSpaceError::UnknownAddressSpace)?;
-        if record.state != AddressSpaceState::Retired
-            || record.mapping_count != 0
-            || record.guard_count != 0
-            || record.page_table_branch_count != 0
-        {
-            return Err(AddressSpaceError::InvalidStateTransition);
-        }
-        self.slots[slot_index].record = None;
-        Ok(())
+        let mut record = self.lease_mut(id)?;
+        record.destroy_retired()
     }
 
     /// Return a snapshot of a registered address space.

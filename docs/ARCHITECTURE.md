@@ -1008,3 +1008,23 @@ This is explicit lifecycle accounting, not a transfer of all physical-frame
 ownership into the address-space registry. The roots remain detached; no CR3
 switch, TLB invalidation, active mapping change, or CPU-level process isolation
 is introduced.
+
+
+## Registered detached address-space destruction (0.0.41 candidate)
+
+The x86-64 `RegisteredAddressSpace::begin_destruction` API coordinates three
+steps for a detached root: audit registry counts, preflight the empty page-table
+workspace against the physical allocator, and retire the logical record. It
+returns a `ReclaimedRegisteredAddressSpace` transaction. The registry slot
+remains occupied until `release_all` has returned every page-table frame token
+to the allocator; only then is the retired record removed.
+
+If the page-table preflight fails, the original adapter is returned and the
+record remains in its prior state. If frame release fails, the failed ownership
+token remains in the caller-owned workspace and the transaction can be retried.
+Mapped data frames are not owned by this operation.
+
+This is only for detached roots. The unsafe caller contract requires proof that
+the root has never been loaded into CR3 on any CPU and that no CPU or external
+code retains references to its table frames. Active-root teardown, TLB
+shootdown, SMP quiescence, and production process isolation are not included.

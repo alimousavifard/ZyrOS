@@ -1491,6 +1491,57 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
     /// into CR3 on any CPU and that no external code retains or uses any of its
     /// page-table frame addresses. The builder itself never activates a root,
     /// but it cannot detect activation performed by external unsafe code.
+    /// Validate that this detached hierarchy can be consumed and every
+    /// page-table frame can be returned to the supplied allocator.
+    ///
+    /// This is a read-only preflight. It is useful to coordinate a higher-level
+    /// lifecycle transition before ownership of the hierarchy is consumed.
+    pub fn validate_reclaimable<S: MemoryRegionSource>(
+        &self,
+        allocator: &PhysicalFrameAllocator<'allocator, S>,
+    ) -> Result<(), PageTableBuildError> {
+        if self.mapping_count != 0
+            || self.guard_count != 0
+            || self.used_table_frames != 1
+            || self.table_frame_active.first().copied() != Some(true)
+            || self.table_frame_active.iter().skip(1).any(|active| *active)
+        {
+            return Err(PageTableBuildError::PageTableNotEmptyForReclaim);
+        }
+
+        match self.table_is_empty(0) {
+            Ok(true) => {}
+            Ok(false) => return Err(PageTableBuildError::PageTableNotEmptyForReclaim),
+            Err(error) => return Err(error),
+        }
+
+        if self.table_frames.iter().any(Option::is_none) {
+            return Err(PageTableBuildError::IncompleteFrameWorkspace);
+        }
+
+        if allocator.free_storage_remaining() < self.table_frames.len() {
+            return Err(PageTableBuildError::FrameReleaseWorkspaceInsufficient);
+        }
+
+        for frame in self.table_frames.iter().filter_map(|slot| slot.as_ref()) {
+            allocator
+                .validate_owned_frame(frame)
+                .map_err(PageTableBuildError::FrameAllocator)?;
+        }
+
+        Ok(())
+    }
+
+    /// Consume an empty detached hierarchy into an explicit frame-reclamation
+    /// handle. The caller must guarantee that the root was never loaded into
+    /// CR3 and that no CPU or external code retains references to its table
+    /// frames.
+    ///
+    /// # Safety
+    /// The caller must guarantee that this detached root has never been loaded
+    /// into CR3 on any CPU and that no external code retains or uses any of its
+    /// page-table frame addresses. The builder itself never activates a root,
+    /// but it cannot detect activation performed by external unsafe code.
     pub unsafe fn into_reclaimable_frames<S: MemoryRegionSource>(
         mut self,
         allocator: &'slots mut PhysicalFrameAllocator<'allocator, S>,
@@ -1498,43 +1549,8 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
         ReclaimedPageTableFrames<'slots, 'allocator, S>,
         (PageTableBuildError, Self),
     > {
-        if self.mapping_count != 0
-            || self.guard_count != 0
-            || self.used_table_frames != 1
-            || self.table_frame_active.first().copied() != Some(true)
-            || self.table_frame_active.iter().skip(1).any(|active| *active)
-        {
-            return Err((PageTableBuildError::PageTableNotEmptyForReclaim, self));
-        }
-
-        match self.table_is_empty(0) {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err((PageTableBuildError::PageTableNotEmptyForReclaim, self));
-            }
-            Err(error) => return Err((error, self)),
-        }
-
-        if self.table_frames.iter().any(Option::is_none) {
-            return Err((PageTableBuildError::IncompleteFrameWorkspace, self));
-        }
-
-        if allocator.free_storage_remaining() < self.table_frames.len() {
-            return Err((
-                PageTableBuildError::FrameReleaseWorkspaceInsufficient,
-                self,
-            ));
-        }
-
-        let mut ownership_error = None;
-        for frame in self.table_frames.iter().filter_map(|slot| slot.as_ref()) {
-            if let Err(error) = allocator.validate_owned_frame(frame) {
-                ownership_error = Some(error);
-                break;
-            }
-        }
-        if let Some(error) = ownership_error {
-            return Err((PageTableBuildError::FrameAllocator(error), self));
+        if let Err(error) = self.validate_reclaimable(allocator) {
+            return Err((error, self));
         }
 
         for active in self.table_frame_active.iter_mut() {
