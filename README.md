@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.40 (explicit detached page-table frame reclamation; CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.41 (registered detached address-space destruction and resource auditing; CI pending; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.39 — intermediate page-table branch accounting; Build and QEMU boot-test workflow confirmed successful by the project maintainer. Frame zeroing, GDT/TSS/IST1, CR3 rollback, page protection, guard lifecycle, paired-region checks, and branch accounting remain part of the CI workflow.
+**Last completed milestone:** 0.0.40 — explicit detached page-table frame reclamation; Build and QEMU boot-test workflow confirmed successful by the project maintainer. Frame zeroing, GDT/TSS/IST1, CR3 rollback, page protection, guard lifecycle, paired-region checks, and branch accounting remain part of the CI workflow.
 
 **Current test target:** x86-64 in QEMU
 
@@ -51,7 +51,7 @@ registered operations; retirement is rejected until all intermediate branches
 have been reclaimed. Mapped data frames remain caller-owned tokens and are not
 transferred to the address-space registry.
 
-The 0.0.40 candidate adds an explicit reclamation handoff for a detached
+The accepted 0.0.40 milestone adds an explicit reclamation handoff for a detached
 page-table workspace. It requires zero mappings, zero guards, no active
 intermediate branches, an empty root, allocator-owned frame tokens, and enough
 bounded PMM reuse capacity before the workspace can be released. The handoff
@@ -463,3 +463,11 @@ This remains a detached candidate: CR3 is not written, TLBs are not invalidated,
 and no privilege-level or interrupt transition is attempted. The project
 maintainer confirmed successful Build and QEMU boot-test CI on the exact pushed
 0.0.30 commit.
+
+
+The 0.0.41 candidate adds a read-only reclaimability audit and an integrated
+registered-address-space destruction transaction. The registry record remains
+occupied until all page-table frame tokens are accepted by the PMM. A failed
+live-mapping preflight returns the original adapter unchanged. Mapped data
+frames remain caller-owned. This remains detached-root reclamation only; it
+does not tear down an active CR3 root or provide TLB shootdown/SMP guarantees.
