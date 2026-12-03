@@ -66,13 +66,15 @@ if ! grep -Fq '[DEBUG] ZYROS_KERNEL_ENTRY' "$DEBUGCON_LOG" 2>/dev/null; then
   exit 1
 fi
 
-if ! grep -Fq '[ OK ] Dedicated 64 KiB bootstrap stack bounds validated' "$SERIAL_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: the dedicated kernel bootstrap stack was not validated." >&2
-  exit 1
-fi
-
-if ! grep -Fq '[DEBUG] ZYROS_BOOTSTRAP_STACK_VALIDATED' "$DEBUGCON_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: the dedicated bootstrap stack validation marker was not found." >&2
+# Report an explicit kernel failure before a missing later-stage success marker
+# can obscure the actual failing subsystem.
+if grep -Eq '\[DEBUG\] ZYROS_[A-Z0-9_]+_FAILED' "$DEBUGCON_LOG" 2>/dev/null; then
+  FAILURE_MARKER="$(grep -E '\[DEBUG\] ZYROS_[A-Z0-9_]+_FAILED' "$DEBUGCON_LOG" | tail -n 1)"
+  FAILURE_LINE="$(grep -F '[FAIL]' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
+  echo "BOOT DIAGNOSIS: kernel emitted failure marker: $FAILURE_MARKER" >&2
+  if [[ -n "$FAILURE_LINE" ]]; then
+    echo "$FAILURE_LINE" >&2
+  fi
   exit 1
 fi
 
@@ -396,6 +398,18 @@ if ! grep -Fq '[DEBUG] ZYROS_KERNEL_MAPPING_REGION_PASSED' "$DEBUGCON_LOG" 2>/de
   echo "BOOT DIAGNOSIS: kernel mapping region debug marker was not found." >&2
   exit 1
 fi
+
+if ! grep -Fq '[ OK ] Dedicated 64 KiB bootstrap stack bounds validated' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the dedicated kernel bootstrap stack was not validated." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_BOOTSTRAP_STACK_VALIDATED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the dedicated bootstrap stack validation marker was not found." >&2
+  exit 1
+fi
+
+
 
 if [[ "$EXPECT_EXCEPTION_TEST" == "1" ]]; then
   if ! grep -Fq '[EXCEPTION] vector=3 error=0x0000000000000000' "$SERIAL_LOG" 2>/dev/null; then

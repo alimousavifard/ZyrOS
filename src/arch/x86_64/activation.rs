@@ -291,7 +291,14 @@ impl DescriptorTableRegister {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TaskStateSegment {
     base: u64,
+    /// Bytes that must remain backed because the active TSS and any reachable
+    /// I/O-permission bitmap may still be consulted by the processor.
     length: u64,
+    /// Inclusive, granularity-adjusted limit from the 64-bit GDT descriptor.
+    descriptor_limit: u64,
+    /// Offset of the I/O-permission bitmap in the TSS; 0xffff commonly means
+    /// that no bitmap is present when it exceeds the descriptor limit.
+    iomap_base: u16,
 }
 
 impl TaskStateSegment {
@@ -301,6 +308,14 @@ impl TaskStateSegment {
 
     pub const fn length(self) -> u64 {
         self.length
+    }
+
+    pub const fn descriptor_limit(self) -> u64 {
+        self.descriptor_limit
+    }
+
+    pub const fn iomap_base(self) -> u16 {
+        self.iomap_base
     }
 }
 
@@ -312,6 +327,7 @@ pub enum TaskStateSegmentError {
     InvalidDescriptor,
     NotPresent,
     InvalidLimit,
+    InvalidIoMapOffset,
     DescriptorUnmapped,
     DescriptorUserAccessible,
 }
@@ -324,25 +340,29 @@ impl TaskStateSegmentError {
             Self::AddressOverflow => "TSS descriptor address or range overflows",
             Self::InvalidDescriptor => "TR does not reference a valid 64-bit TSS descriptor",
             Self::NotPresent => "active TSS descriptor is not present",
-            Self::InvalidLimit => "active TSS descriptor has an invalid limit",
-            Self::DescriptorUnmapped => "active TSS descriptor is not mapped by the current address space",
-            Self::DescriptorUserAccessible => "active TSS descriptor is accessible from user mode",
+            Self::InvalidLimit => "active TSS descriptor has an invalid effective limit",
+            Self::InvalidIoMapOffset => "active TSS I/O-map offset overlaps the fixed TSS structure",
+            Self::DescriptorUnmapped => "active TSS descriptor or I/O-map field is not mapped by the current address space",
+            Self::DescriptorUserAccessible => "active TSS descriptor or I/O-map field is accessible from user mode",
         }
     }
 }
 
-/// Return the current RFLAGS.IF state without changing it.
-pub fn interrupts_enabled() -> bool {
-    let flags: u64;
+/// Return the selector currently held in TR without modifying the task register.
+///
+/// # Safety
+/// The caller must execute at CPL 0, or at a privilege level where STR is
+/// permitted by the active processor configuration.
+pub unsafe fn read_current_tr_selector() -> u16 {
+    let selector: u16;
     unsafe {
         asm!(
-            "pushfq",
-            "pop {flags}",
-            flags = lateout(reg) flags,
-            options(preserves_flags)
+            "str {selector:x}",
+            selector = out(reg) selector,
+            options(nomem, nostack, preserves_flags)
         );
     }
-    flags & (1 << 9) != 0
+    selector
 }
 
 /// Read the active LDTR selector. A non-zero LDT is not reclaimed in this
@@ -363,22 +383,19 @@ pub unsafe fn read_current_ldtr_selector() -> u16 {
 /// Inspect the currently loaded TR and decode its 64-bit TSS descriptor from
 /// the active GDT. A null TR means there is no active TSS memory dependency.
 ///
+/// The returned backing range covers the fixed 104-byte long-mode TSS and, if
+/// the descriptor permits an I/O bitmap, at most the 8,193 bytes the processor
+/// reserve the 8,192-byte bitmap plus a conservative 8-byte guard word.
+///
 /// # Safety
-/// The caller must execute at CPL 0 while the active GDT remains mapped and
-/// stable. The descriptor is read only; no descriptor or processor state is
+/// The caller must execute at CPL 0 while the active GDT and TSS remain mapped
+/// and stable. The descriptor and TSS are read only; no processor state is
 /// modified.
 pub unsafe fn inspect_current_task_state_segment(
     inspector: &PageTableInspector<'_>,
     gdtr: DescriptorTableRegister,
 ) -> Result<Option<TaskStateSegment>, TaskStateSegmentError> {
-    let selector: u16;
-    unsafe {
-        asm!(
-            "str {selector:x}",
-            selector = out(reg) selector,
-            options(nomem, nostack, preserves_flags)
-        );
-    }
+    let selector = unsafe { read_current_tr_selector() };
 
     if selector == 0 {
         return Ok(None);
@@ -413,8 +430,85 @@ pub unsafe fn inspect_current_task_state_segment(
     }
     let low = unsafe { (descriptor_address as *const u64).read_unaligned() };
     let high = unsafe { (upper_address as *const u64).read_unaligned() };
+    super::serial::write_str("[TSS-DESC] low=");
+    super::serial::write_hex_u64(low);
+    super::serial::write_str(" high=");
+    super::serial::write_hex_u64(high);
+    super::serial::write_str("\r\n");
+    let mut tss = decode_task_state_segment_descriptor(low, high)?;
 
-    decode_task_state_segment_descriptor(low, high).map(Some)
+    // The long-mode TSS has a fixed 104-byte structure. The I/O-map base is
+    // the final u16 field at offset 102. Validate every page containing that
+    // field before reading it through the current linear mapping.
+    let iomap_field_address = tss
+        .base
+        .checked_add(TSS_IOMAP_BASE_OFFSET)
+        .ok_or(TaskStateSegmentError::AddressOverflow)?;
+    let iomap_field_end = iomap_field_address
+        .checked_add(core::mem::size_of::<u16>() as u64)
+        .ok_or(TaskStateSegmentError::AddressOverflow)?;
+    let first_field_page = iomap_field_address & !(PAGE_BYTES - 1);
+    let last_field_page = (iomap_field_end - 1) & !(PAGE_BYTES - 1);
+    let mut field_page = first_field_page;
+    loop {
+        let translation = inspector
+            .translate(VirtualAddress::new(field_page))
+            .map_err(|_| TaskStateSegmentError::DescriptorUnmapped)?
+            .ok_or(TaskStateSegmentError::DescriptorUnmapped)?;
+        if translation.permissions().is_user_accessible() {
+            return Err(TaskStateSegmentError::DescriptorUserAccessible);
+        }
+        if field_page == last_field_page {
+            break;
+        }
+        field_page = field_page
+            .checked_add(PAGE_BYTES)
+            .ok_or(TaskStateSegmentError::AddressOverflow)?;
+    }
+
+    let iomap_base = unsafe {
+        (iomap_field_address as *const u16).read_unaligned()
+    };
+    if (iomap_base as u64) < TSS_FIXED_BYTES {
+        return Err(TaskStateSegmentError::InvalidIoMapOffset);
+    }
+
+    let required_length =
+        required_tss_backing_length(tss.descriptor_limit, iomap_base)?;
+    tss.length = required_length;
+    tss.iomap_base = iomap_base;
+    tss.base
+        .checked_add(tss.length)
+        .ok_or(TaskStateSegmentError::AddressOverflow)?;
+
+    Ok(Some(tss))
+}
+
+const TSS_FIXED_BYTES: u64 = 104;
+const TSS_IOMAP_BASE_OFFSET: u64 = 102;
+/// 65,536 ports / 8 bits per byte, plus a conservative 8-byte guard word.
+const TSS_MAX_IO_BITMAP_BYTES: u64 = 8_200;
+
+fn required_tss_backing_length(
+    descriptor_limit: u64,
+    iomap_base: u16,
+) -> Result<u64, TaskStateSegmentError> {
+    if (iomap_base as u64) < TSS_FIXED_BYTES {
+        return Err(TaskStateSegmentError::InvalidIoMapOffset);
+    }
+    let descriptor_length = descriptor_limit
+        .checked_add(1)
+        .ok_or(TaskStateSegmentError::AddressOverflow)?;
+    if descriptor_length < TSS_FIXED_BYTES {
+        return Err(TaskStateSegmentError::InvalidLimit);
+    }
+    if (iomap_base as u64) > descriptor_limit {
+        return Ok(TSS_FIXED_BYTES);
+    }
+    let iomap_end = (iomap_base as u64)
+        .checked_add(TSS_MAX_IO_BITMAP_BYTES)
+        .ok_or(TaskStateSegmentError::AddressOverflow)?;
+    Ok(core::cmp::min(descriptor_length, iomap_end))
 }
 
 fn decode_task_state_segment_descriptor(
@@ -424,8 +518,10 @@ fn decode_task_state_segment_descriptor(
     let system_descriptor = (low >> 44) & 1 == 0;
     let descriptor_type = ((low >> 40) & 0x0f) as u8;
     let present = (low >> 47) & 1 != 0;
+    let reserved_descriptor_bits = (low >> 53) & 0x3;
     if !system_descriptor
         || (descriptor_type != 0x9 && descriptor_type != 0xb)
+        || reserved_descriptor_bits != 0
         || high >> 32 != 0
     {
         return Err(TaskStateSegmentError::InvalidDescriptor);
@@ -435,13 +531,21 @@ fn decode_task_state_segment_descriptor(
     }
 
     let raw_limit = (low & 0xffff) | (((low >> 48) & 0x0f) << 16);
-    if (low >> 55) & 1 != 0 {
-        return Err(TaskStateSegmentError::InvalidLimit);
-    }
-    let length = raw_limit
+    let granularity_4k = (low >> 55) & 1 != 0;
+    // The G bit has the same 4-KiB granularity meaning as in segment
+    // descriptors. It is not itself an invalid TSS descriptor flag.
+    let effective_limit = if granularity_4k {
+        raw_limit
+            .checked_shl(12)
+            .and_then(|limit| limit.checked_add(0xfff))
+            .ok_or(TaskStateSegmentError::AddressOverflow)?
+    } else {
+        raw_limit
+    };
+    let descriptor_length = effective_limit
         .checked_add(1)
         .ok_or(TaskStateSegmentError::AddressOverflow)?;
-    if length < 104 {
+    if descriptor_length < TSS_FIXED_BYTES {
         return Err(TaskStateSegmentError::InvalidLimit);
     }
 
@@ -452,11 +556,16 @@ fn decode_task_state_segment_descriptor(
     if base == 0 {
         return Err(TaskStateSegmentError::InvalidDescriptor);
     }
-    if base.checked_add(length).is_none() {
+    if base.checked_add(descriptor_length).is_none() {
         return Err(TaskStateSegmentError::AddressOverflow);
     }
 
-    Ok(TaskStateSegment { base, length })
+    Ok(TaskStateSegment {
+        base,
+        length: descriptor_length,
+        descriptor_limit: effective_limit,
+        iomap_base: 0,
+    })
 }
 
 /// Pure descriptor-decoding tests, independent of whether the bootloader has
@@ -477,17 +586,50 @@ pub fn test_task_state_segment_descriptor_contract() -> bool {
         Ok(tss) => tss,
         Err(_) => return false,
     };
-    if decoded.base() != base || decoded.length() != 104 {
+    if decoded.base() != base
+        || decoded.length() != TSS_FIXED_BYTES
+        || decoded.descriptor_limit() != 103
+    {
         return false;
     }
 
+    // G=1 scales the 20-bit limit in 4-KiB units; it is not an invalid flag.
+    let granular = match decode_task_state_segment_descriptor(low | (1u64 << 55), high) {
+        Ok(tss) => tss,
+        Err(_) => return false,
+    };
+    if granular.descriptor_limit() != 0x67fff
+        || granular.length() != 0x68000
+    {
+        return false;
+    }
+
+    // A zero raw limit with G=1 still describes one 4-KiB page.
+    let minimum_granular_low = (low & !0xffff) | (1u64 << 55);
+    let minimum_granular =
+        match decode_task_state_segment_descriptor(minimum_granular_low, high) {
+            Ok(tss) => tss,
+            Err(_) => return false,
+        };
+    if minimum_granular.descriptor_limit() != 0xfff
+        || minimum_granular.length() != PAGE_BYTES
+    {
+        return false;
+    }
+
+    let short_low = (low & !0xffff) | 102;
+    if decode_task_state_segment_descriptor(short_low, high)
+        != Err(TaskStateSegmentError::InvalidLimit)
+    {
+        return false;
+    }
     if decode_task_state_segment_descriptor(low & !(1u64 << 47), high)
         != Err(TaskStateSegmentError::NotPresent)
     {
         return false;
     }
-    if decode_task_state_segment_descriptor(low | (1u64 << 55), high)
-        != Err(TaskStateSegmentError::InvalidLimit)
+    if decode_task_state_segment_descriptor(low | (1u64 << 53), high)
+        != Err(TaskStateSegmentError::InvalidDescriptor)
     {
         return false;
     }
@@ -498,6 +640,18 @@ pub fn test_task_state_segment_descriptor_contract() -> bool {
     }
     if decode_task_state_segment_descriptor(low, high | (1u64 << 40))
         != Err(TaskStateSegmentError::InvalidDescriptor)
+    {
+        return false;
+    }
+
+    // The descriptor limit bounds the optional I/O bitmap. Only bytes the
+    // processor can actually consult need to remain reserved.
+    if required_tss_backing_length(103, 104) != Ok(104)
+        || required_tss_backing_length(0x67fff, 104) != Ok(8_304)
+        || required_tss_backing_length(103, u16::MAX) != Ok(104)
+        || required_tss_backing_length(0x1ffff, u16::MAX) != Ok(73_735)
+        || required_tss_backing_length(103, 103)
+            != Err(TaskStateSegmentError::InvalidIoMapOffset)
     {
         return false;
     }

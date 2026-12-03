@@ -1,39 +1,30 @@
-ZyrOS 0.0.29 — Full Source Package (development candidate)
+ZyrOS 0.0.29 — Full Source Package (corrected development candidate)
 
 Milestone: audited bootloader-memory lifecycle and selective admission of
 unreserved BootloaderReclaimable frames to the physical frame allocator.
 
-Includes the complete project source, Rust toolchain configuration, Limine boot
-configuration, linker script, Windows/Linux build scripts, GitHub Actions
-workflow, QEMU tests, and architecture/roadmap/release documentation.
+This package includes the 0.0.29 TSS descriptor audit and QEMU diagnostic
+correction:
+- Interpret the G bit using the effective 4-KiB descriptor-limit semantics.
+- Validate the fixed 104-byte long-mode TSS and its I/O-map base field.
+- Reserve the fixed TSS plus the 8,192-byte I/O bitmap and a conservative
+  8-byte guard word, bounded by the effective descriptor limit.
+- Print TR/GDTR/IDTR and raw TSS descriptor diagnostics.
+- Report explicit kernel failure markers before missing later-stage success
+  markers in the QEMU test script.
+- Check the bootstrap-stack success marker after the stages that precede it.
 
-New subsystem:
-- Add a distinct ReclaimedBootloader memory-map classification produced only
-  after a verified bootloader handoff-readiness audit.
-- Verify every active page-table frame has a matching reservation and a
-  supervisor HHDM translation.
-- Verify the HHDM maps all Usable and BootloaderReclaimable ranges as
-  supervisor-writable memory before admitting reclaimed frames.
-- Require current IDT/GDT physical pages to be reserved and inspect the active
-  TR; reserve the active TSS when present. An active LDT fails closed.
-- Require kernel image, bootstrap stack, boot snapshot, active page tables,
-  descriptor tables, and allocator metadata to be represented in the ledger.
-- Admit only unreserved BootloaderReclaimable frames to PMM; all other memory
-  classes remain non-allocatable.
-- Report usable, reclaimed-bootloader, and bootloader-reserved frame counts.
-- Keep the PMM's non-zeroing contract explicit; page-table consumers clear all
-  supplied table frames before use, and future consumers must initialize frames.
-- Add synthetic reclaim-map tests and normal/exception QEMU acceptance markers.
+The package retains the 0.0.29 safety boundaries:
+- No active page-table entries are modified.
+- CR3 is not written and no TLB invalidation occurs.
+- No AP is started.
+- Active page tables, IDT/GDT, bootstrap stack, boot snapshot, allocator
+  metadata, and active TSS backing remain reserved.
+- `ExecutableAndModules`, ACPI, NVS, reserved, bad-memory, framebuffer, and
+  unknown regions remain unavailable to PMM.
+- Allocated frames are not automatically zeroed.
 
-Safety boundary:
-This milestone does not delete any reservation records. The active bootstrap
-stack, boot snapshot, page tables, IDT/GDT, and optional TSS remain excluded.
-It does not modify active page tables, change CR3, invalidate TLBs, start APs,
-or activate a detached address space.
-ExecutableAndModules, ACPI, NVS, reserved, bad-memory, framebuffer, and unknown
-regions remain non-allocatable.
-
-Version: 0.0.29
-Build status: development candidate. Rust compilation, ELF inspection, and
-normal/controlled-exception QEMU execution must be confirmed by GitHub Actions
-on the exact pushed commit.
+Version: 0.0.29 (corrected development candidate)
+Build status: pending exact-commit GitHub Actions acceptance. Rust compilation,
+ELF inspection, normal QEMU boot, and controlled-exception QEMU execution
+must pass on the exact pushed commit before acceptance.

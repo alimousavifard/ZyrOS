@@ -542,6 +542,18 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
     let idtr = unsafe { arch::x86_64::activation::read_current_idtr() };
     let gdtr = unsafe { arch::x86_64::activation::read_current_gdtr() };
+    let tr_selector = unsafe { arch::x86_64::activation::read_current_tr_selector() };
+    arch::x86_64::serial::write_str("[DESC] TR=");
+    arch::x86_64::serial::write_hex_u64(tr_selector as u64);
+    arch::x86_64::serial::write_str(" GDTR.base=");
+    arch::x86_64::serial::write_hex_u64(gdtr.base());
+    arch::x86_64::serial::write_str(" GDTR.limit=");
+    arch::x86_64::serial::write_hex_u64(gdtr.limit() as u64);
+    arch::x86_64::serial::write_str(" IDTR.base=");
+    arch::x86_64::serial::write_hex_u64(idtr.base());
+    arch::x86_64::serial::write_str(" IDTR.limit=");
+    arch::x86_64::serial::write_hex_u64(idtr.limit() as u64);
+    arch::x86_64::serial::write_str("\r\n");
     let ldtr_selector = unsafe { arch::x86_64::activation::read_current_ldtr_selector() };
     if ldtr_selector != 0 {
         arch::x86_64::serial::write_str("[FAIL] Active LDT is not inventoried; bootloader memory reclaim is unsafe.\r\n");
@@ -565,6 +577,19 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     };
     let task_state_segment_range =
         current_tss.map(|tss| (tss.base(), tss.length()));
+    if let Some(tss) = current_tss {
+        arch::x86_64::serial::write_str("[TSS] base=");
+        arch::x86_64::serial::write_hex_u64(tss.base());
+        arch::x86_64::serial::write_str(" descriptor_limit=");
+        arch::x86_64::serial::write_hex_u64(tss.descriptor_limit());
+        arch::x86_64::serial::write_str(" iomap_base=");
+        arch::x86_64::serial::write_hex_u64(tss.iomap_base() as u64);
+        arch::x86_64::serial::write_str(" reserved_bytes=");
+        arch::x86_64::serial::write_dec_u64(tss.length());
+        arch::x86_64::serial::write_str("\r\n");
+    } else {
+        arch::x86_64::serial::write_str("[TSS] TR is null; no active TSS backing range was reported.\r\n");
+    }
 
     // Build the physical ownership ledger before the PMM is allowed to issue
     // frames. The registry storage itself is in the writable kernel image and

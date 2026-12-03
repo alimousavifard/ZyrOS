@@ -421,6 +421,9 @@ introduced.
       and writable before those frames can enter PMM.
 - [x] Require exact reservations for the current IDT/GDT pages and, when TR is
       loaded, the active 64-bit TSS backing pages.
+- [x] Apply the TSS descriptor's G-bit granularity to its effective limit,
+      validate the I/O-map offset, and reserve the fixed TSS plus all
+      processor-addressable I/O-bitmap bytes.
 - [x] Fail closed when an active LDT or an unknown-owner reservation exists in
       bootloader-reclaimable memory; verify RFLAGS.IF remains clear.
 - [x] Require kernel image, bootstrap stack, boot snapshot, active page tables,

@@ -1,56 +1,64 @@
-# ZyrOS 0.0.29 — Bootloader memory lifecycle
+# ZyrOS 0.0.29 — TSS audit and QEMU diagnosis correction
 
 ## Base revision
 
-Prepared against the completed 0.0.28 source tree. Apply this patch only to a
-clean checkout containing the 0.0.28 reservation registry and allocator changes.
+This follow-up patch is based on the complete 0.0.29 candidate source tree.
 
-Expected base tree: `5ae3b10c8053ba8e4040edfad85c2b672713145f`
-Local assembly commit: `51c9ed9275a27baafe9c380cf58afd0909cae61a` (the tree hash, not the commit hash, is the compatibility check).
+Expected base tree: `24fa4f9aadfeaea6468b810e16ddd0d54adf381c`
 
-Before applying, run `git rev-parse HEAD^{tree}` and compare it with the expected
-base tree above. If it differs, do not force the patch; provide the current
-commit and diff so the changes can be reconciled safely.
-
-## Scope
-
-This patch adds a verified `BootloaderReclaimMap` that changes only Limine
-`BootloaderReclaimable` regions to the distinct `ReclaimedBootloader` class.
-The x86-64 readiness audit verifies active page-table reservations and HHDM
-translations, IDT/GDT page reservations, an optional active TSS, absence of an
-active LDT, and the required kernel runtime reservation categories. Unknown
-ownership inside reclaimable memory fails closed.
-
-The PMM then admits only unreserved frames from those converted regions and
-reports original usable frames, reclaimed bootloader frames, and reservation-
-excluded bootloader frames separately. `ExecutableAndModules`, ACPI, NVS,
-reserved, bad-memory, framebuffer, and unknown regions remain unavailable.
-
-## Safety boundaries
-
-- No reservation records are deleted.
-- The active bootstrap stack, boot snapshot, allocator metadata, page tables,
-  current IDT/GDT pages, and an active TSS remain reserved.
-- Active LDT state causes the readiness audit to fail closed; RFLAGS.IF must
-  remain clear, and the current exception gates use IST=0.
-- No user-mode or IST stack transition is enabled in this milestone; future
-  privilege/IST paths must inventory or replace TSS stack backing first.
-- No active page-table entries are modified.
-- CR3 is not written and TLBs are not invalidated.
-- No AP startup is performed.
-- Allocated frames are not automatically zeroed; consumers must initialize
-  them before use or exposure to another protection domain.
-- The bootloader HHDM may remain executable; W^X for the eventual kernel-owned
-  direct map is deferred to the address-space milestone.
-
-## Apply and verify
-
-Review the complete diff first. Then run:
+Before applying, run:
 
 ```bash
 git status --short
-git apply --check ZyrOS-0.0.29.patch
-git apply ZyrOS-0.0.29.patch
+git rev-parse HEAD^{tree}
+```
+
+The tree hash must match exactly and the working tree must be clean. If it
+differs, do not force-apply the patch; provide the current commit and diff so
+the changes can be reconciled safely.
+
+## Diagnosis addressed
+
+The uploaded QEMU diagnostics show that boot reached the active TSS audit.
+The pure descriptor contract test passed, then runtime inspection failed with
+`active TSS descriptor has an invalid limit`.
+
+The old decoder used the same `InvalidLimit` error both when G (4-KiB
+granularity) was set and when the effective limit was genuinely smaller than
+the required 104-byte long-mode TSS. The uploaded diagnostics do not include
+the raw descriptor words, so they cannot tell which branch fired. The patch
+now applies the G-bit effective-limit semantics, logs the raw descriptor words,
+and continues to reject a genuinely undersized descriptor. It also validates
+reserved descriptor bits, validates the I/O-map base only after checking its
+mapping, and bounds the reserved backing range to the fixed TSS plus the
+8,192-byte I/O-permission bitmap and a conservative 8-byte guard word, subject
+to the effective descriptor limit.
+
+The QEMU harness also checked the bootstrap-stack success marker before the
+kernel reached that later stage. It now reports explicit kernel failure
+markers first and checks the stack marker in the correct stage order.
+
+## Files changed
+
+- `src/arch/x86_64/activation.rs`
+  - Correct effective-limit handling for G=0/G=1.
+  - Validate reserved TSS descriptor bits.
+  - Validate and bound the TSS I/O-permission bitmap plus an 8-byte guard word.
+  - Add pure tests for granular limits and I/O-map range calculations.
+  - Emit raw TSS descriptor words for future diagnostics.
+- `src/main.rs`
+  - Print TR, GDTR, IDTR, and decoded TSS backing details.
+- `scripts/test-qemu.sh`
+  - Report explicit kernel failure markers before later missing-success checks.
+  - Check the bootstrap-stack marker at its actual point in the boot sequence.
+- `docs/*`, `PACKAGE-INFO.txt`
+  - Record the correction and keep 0.0.29 acceptance pending.
+
+## Apply and verify
+
+```bash
+git apply --check ZyrOS-0.0.29-TSS-CI-FIX.patch
+git apply ZyrOS-0.0.29-TSS-CI-FIX.patch
 git diff --check
 bash -n scripts/build.sh scripts/make-iso.sh scripts/test-qemu.sh
 bash scripts/build.sh
@@ -58,19 +66,18 @@ bash scripts/make-iso.sh
 bash scripts/test-qemu.sh
 ```
 
-The CI workflow also builds the controlled-exception kernel and runs its QEMU
-test. The 0.0.29 roadmap gate must remain unchecked until the exact pushed
-commit passes every required CI step.
+Push the correction on the existing 0.0.29 development line. Do not mark the
+milestone complete until the exact pushed commit passes the complete GitHub
+Actions workflow, including normal and controlled-exception QEMU tests.
 
 ## Suggested commit message
 
 ```text
-Add audited bootloader memory reclamation
+Fix TSS descriptor audit and QEMU failure reporting
 ```
 
 ## Verification status
 
-Static checks only in the current build container. Rust compilation, ELF
-inspection, and QEMU execution are not claimed here because the Rust toolchain
-and QEMU are unavailable in this environment. GitHub Actions is the required
-acceptance gate.
+Static checks only in the current analysis environment. Rust compilation,
+ELF inspection, and QEMU execution are not claimed because the Rust toolchain
+and QEMU are unavailable here. GitHub Actions remains the acceptance gate.
