@@ -112,7 +112,7 @@ fn allocate_frame_or_halt<'a, S: memory::MemoryRegionSource>(
         Ok(None) => {
             arch::x86_64::serial::write_str("[FAIL] ");
             arch::x86_64::serial::write_str(context);
-            arch::x86_64::serial::write_str(": no usable frame available\r\n");
+            arch::x86_64::serial::write_str(": no allocatable frame available\r\n");
             debugcon_write_str(debug_marker);
             arch::x86_64::halt_forever();
         }
@@ -182,33 +182,34 @@ fn reserve_virtual_range(
     Ok(reserved_pages)
 }
 
-/// Reserve the physical pages backing a currently loaded descriptor table.
-/// Existing claims determine the owner for nested pages; otherwise ownership
-/// is inferred from the normalized boot memory map.
-fn reserve_descriptor_table_range(
+/// Reserve the physical pages backing a live runtime object such as IDT, GDT,
+/// or TSS. Existing claims determine the owner for nested pages; otherwise
+/// ownership is inferred from the normalized boot memory map.
+fn reserve_runtime_object_range(
     inspector: &arch::x86_64::paging_inspect::PageTableInspector<'_>,
     registry: &mut memory::MemoryReservationRegistry<'_>,
     memory_map: &impl memory::MemoryRegionSource,
     virtual_start: u64,
     byte_length: u64,
+    kind: memory::MemoryReservationKind,
     lifetime: memory::ReservationLifetime,
 ) -> Result<u64, &'static str> {
     const PAGE_BYTES: u64 = 4096;
     const PAGE_MASK: u64 = PAGE_BYTES - 1;
 
     if virtual_start == 0 || byte_length == 0 {
-        return Err("descriptor-table range is empty");
+        return Err("runtime-object range is empty");
     }
     let virtual_end = virtual_start
         .checked_add(byte_length)
-        .ok_or("descriptor-table range overflows")?;
+        .ok_or("runtime-object range overflows")?;
     let mut virtual_page = virtual_start & !PAGE_MASK;
     let virtual_end_page = virtual_end
         .checked_add(PAGE_MASK)
         .map(|value| value & !PAGE_MASK)
-        .ok_or("descriptor-table range rounding overflows")?;
+        .ok_or("runtime-object range rounding overflows")?;
     if virtual_end_page <= virtual_page {
-        return Err("descriptor-table range is invalid");
+        return Err("runtime-object range is invalid");
     }
 
     let mut reserved_pages = 0u64;
@@ -216,10 +217,10 @@ fn reserve_descriptor_table_range(
         let translation = inspector
             .translate(memory::VirtualAddress::new(virtual_page))
             .map_err(|error| error.as_str())?
-            .ok_or("descriptor-table page is not mapped")?;
+            .ok_or("runtime-object page is not mapped")?;
         let physical_page = translation.physical_address().value();
         if physical_page & PAGE_MASK != 0 {
-            return Err("descriptor-table translation is not page-aligned");
+            return Err("runtime-object translation is not page-aligned");
         }
 
         let owner = match registry.owner_for_overlapping_range(physical_page, PAGE_BYTES) {
@@ -235,17 +236,17 @@ fn reserve_descriptor_table_range(
             .reserve(
                 physical_page,
                 PAGE_BYTES,
-                memory::MemoryReservationKind::DescriptorTable,
+                kind,
                 owner,
                 lifetime,
             )
             .map_err(|error| error.as_str())?;
         reserved_pages = reserved_pages
             .checked_add(1)
-            .ok_or("descriptor-table page counter overflows")?;
+            .ok_or("runtime-object page counter overflows")?;
         virtual_page = virtual_page
             .checked_add(PAGE_BYTES)
-            .ok_or("descriptor-table page iteration overflows")?;
+            .ok_or("runtime-object page iteration overflows")?;
     }
 
     Ok(reserved_pages)
@@ -265,7 +266,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.28 (physical memory ownership and reservations)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.29 (bootloader memory lifecycle)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -531,8 +532,39 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
     // Capture descriptor-table locations while the current boot environment
     // is stable. The values are reused by the later activation preflight.
+    if !arch::x86_64::activation::test_task_state_segment_descriptor_contract() {
+        arch::x86_64::serial::write_str("[FAIL] Task State Segment descriptor contract test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_TSS_DESCRIPTOR_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] Task State Segment descriptor contract test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_TSS_DESCRIPTOR_TEST_PASSED\r\n");
+
     let idtr = unsafe { arch::x86_64::activation::read_current_idtr() };
     let gdtr = unsafe { arch::x86_64::activation::read_current_gdtr() };
+    let ldtr_selector = unsafe { arch::x86_64::activation::read_current_ldtr_selector() };
+    if ldtr_selector != 0 {
+        arch::x86_64::serial::write_str("[FAIL] Active LDT is not inventoried; bootloader memory reclaim is unsafe.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_READINESS_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    let current_tss = match unsafe {
+        arch::x86_64::activation::inspect_current_task_state_segment(
+            &page_table_inspector,
+            gdtr,
+        )
+    } {
+        Ok(tss) => tss,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Active task-state segment inspection: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_READINESS_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let task_state_segment_range =
+        current_tss.map(|tss| (tss.base(), tss.length()));
 
     // Build the physical ownership ledger before the PMM is allowed to issue
     // frames. The registry storage itself is in the writable kernel image and
@@ -654,12 +686,13 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         };
     }
 
-    let idt_reserved_pages = match reserve_descriptor_table_range(
+    let idt_reserved_pages = match reserve_runtime_object_range(
         &page_table_inspector,
         &mut reservation_registry,
         &boot_info,
         idtr.base(),
         idtr.limit() as u64 + 1,
+        memory::MemoryReservationKind::DescriptorTable,
         memory::ReservationLifetime::Permanent,
     ) {
         Ok(count) => count,
@@ -671,12 +704,13 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
     };
-    let gdt_reserved_pages = match reserve_descriptor_table_range(
+    let gdt_reserved_pages = match reserve_runtime_object_range(
         &page_table_inspector,
         &mut reservation_registry,
         &boot_info,
         gdtr.base(),
         gdtr.limit() as u64 + 1,
+        memory::MemoryReservationKind::DescriptorTable,
         memory::ReservationLifetime::UntilReplaced,
     ) {
         Ok(count) => count,
@@ -687,6 +721,28 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
+    };
+
+    let task_state_segment_reserved_pages = match current_tss {
+        Some(tss) => match reserve_runtime_object_range(
+            &page_table_inspector,
+            &mut reservation_registry,
+            &boot_info,
+            tss.base(),
+            tss.length(),
+            memory::MemoryReservationKind::TaskStateSegment,
+            memory::ReservationLifetime::UntilReplaced,
+        ) {
+            Ok(count) => count,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Active TSS reservation: ");
+                arch::x86_64::serial::write_str(error);
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        },
+        None => 0,
     };
 
     let allocator_metadata_reserved_pages = match reserve_virtual_range(
@@ -750,12 +806,101 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_dec_u64(idt_reserved_pages);
     arch::x86_64::serial::write_str(" gdt_pages=");
     arch::x86_64::serial::write_dec_u64(gdt_reserved_pages);
+    arch::x86_64::serial::write_str(" tss_pages=");
+    arch::x86_64::serial::write_dec_u64(task_state_segment_reserved_pages);
     arch::x86_64::serial::write_str("\r\n");
-    arch::x86_64::serial::write_str("[ OK ] Kernel image, bootstrap stack, boot snapshot, active page tables, descriptor tables, and allocator metadata reserved\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Kernel image, bootstrap stack, boot snapshot, active page tables, IDT/GDT, optional TSS, and allocator metadata reserved\r\n");
     debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_PASSED\r\n");
 
-    let mut frame_allocator = match memory::PhysicalFrameAllocator::new_with_reservations(
+    if !memory::reclaim::test_bootloader_reclaim_contract() {
+        arch::x86_64::serial::write_str("[FAIL] Bootloader reclaim map contract test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] Bootloader reclaim map contract test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_TEST_PASSED\r\n");
+
+    let current_rsp_before_reclaim: u64;
+    unsafe {
+        asm!(
+            "mov {value}, rsp",
+            value = out(reg) current_rsp_before_reclaim,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    let bootstrap_stack_for_reclaim = kernel_image_layout.bootstrap_stack();
+    if bootstrap_stack_for_reclaim.end() - bootstrap_stack_for_reclaim.start()
+        != BOOTSTRAP_STACK_BYTES as u64
+    {
+        arch::x86_64::serial::write_str("[FAIL] Bootstrap stack size is not the required 64 KiB before reclaim.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_READINESS_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    let (boot_info, reclaim_evidence) = match arch::x86_64::memory_inventory::audit_bootloader_reclaim_readiness(
+        &page_table_inspector,
         boot_info,
+        active_page_table_records,
+        page_table_ownership,
+        direct_map_report,
+        &reservation_registry,
+        hhdm_offset,
+        idtr.base(),
+        idtr.limit(),
+        gdtr.base(),
+        gdtr.limit(),
+        task_state_segment_range,
+        ldtr_selector,
+        arch::x86_64::activation::interrupts_enabled(),
+        bootstrap_stack_for_reclaim,
+        current_rsp_before_reclaim,
+    ) {
+        Ok(evidence) => evidence,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Bootloader reclaim readiness audit: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_READINESS_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    arch::x86_64::serial::write_str("[ OK ] Active bootstrap stack and bootloader memory lifecycle readiness audit passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_READINESS_PASSED\r\n");
+
+    let reclaimed_memory_map = match memory::BootloaderReclaimMap::prepare(
+        boot_info,
+        &reservation_registry,
+        reclaim_evidence,
+    ) {
+        Ok(memory_map) => memory_map,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Bootloader reclaim map preparation: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_MAP_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let reclaim_report = reclaimed_memory_map.report();
+    arch::x86_64::serial::write_str("[RECLAIM] regions=");
+    arch::x86_64::serial::write_dec_u64(reclaim_report.region_count());
+    arch::x86_64::serial::write_str(" bytes=");
+    arch::x86_64::serial::write_dec_u64(reclaim_report.bytes());
+    arch::x86_64::serial::write_str(" active_page_table_frames=");
+    arch::x86_64::serial::write_dec_u64(reclaim_report.active_page_table_frames());
+    arch::x86_64::serial::write_str(" bootloader_page_table_frames=");
+    arch::x86_64::serial::write_dec_u64(reclaim_report.bootloader_page_table_frames());
+    arch::x86_64::serial::write_str(" descriptor_table_pages=");
+    arch::x86_64::serial::write_dec_u64(reclaim_report.descriptor_table_pages());
+    arch::x86_64::serial::write_str(" task_state_segment_pages=");
+    arch::x86_64::serial::write_dec_u64(reclaim_report.task_state_segment_pages());
+    arch::x86_64::serial::write_str(" direct_map_regions=");
+    arch::x86_64::serial::write_dec_u64(reclaim_report.direct_map_regions());
+    arch::x86_64::serial::write_str(" reservation_records=");
+    arch::x86_64::serial::write_dec_u64(reclaim_report.reservation_records());
+    arch::x86_64::serial::write_str("\r\n");
+
+    let mut frame_allocator = match memory::PhysicalFrameAllocator::new_with_reservations(
+        reclaimed_memory_map,
         frame_size,
         &mut free_storage,
         &reservation_registry,
@@ -770,11 +915,27 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         }
     };
 
+    if frame_allocator.reclaimed_bootloader_frames() == 0
+        || frame_allocator.bootloader_reserved_frames() == 0
+    {
+        arch::x86_64::serial::write_str("[FAIL] Bootloader reclaim did not preserve dependencies and admit free frames.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_PMM_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    arch::x86_64::serial::write_str("[ OK ] Bootloader-reclaimable memory admitted to PMM after reservation exclusions\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_PMM_PASSED\r\n");
     arch::x86_64::serial::write_str("[ OK ] Physical frame allocator initialized\r\n");
     arch::x86_64::serial::write_str("[PMM] frame_size=");
     arch::x86_64::serial::write_hex_u64(frame_allocator.frame_size().bytes());
     arch::x86_64::serial::write_str(" total_frames=");
     arch::x86_64::serial::write_dec_u64(frame_allocator.total_frames());
+    arch::x86_64::serial::write_str(" usable_frames=");
+    arch::x86_64::serial::write_dec_u64(frame_allocator.usable_frames());
+    arch::x86_64::serial::write_str(" reclaimed_bootloader_frames=");
+    arch::x86_64::serial::write_dec_u64(frame_allocator.reclaimed_bootloader_frames());
+    arch::x86_64::serial::write_str(" bootloader_reserved_frames=");
+    arch::x86_64::serial::write_dec_u64(frame_allocator.bootloader_reserved_frames());
     arch::x86_64::serial::write_str(" free_storage_capacity=");
     arch::x86_64::serial::write_dec_u64(free_storage_capacity);
     arch::x86_64::serial::write_str(" reserved_frames=");

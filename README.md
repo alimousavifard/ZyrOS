@@ -10,10 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development line:** 0.0.28 (in progress; CI validation pending)
+**Development line:** 0.0.29 (in progress; CI validation pending)
 
-**Last completed milestone:** 0.0.27 — GitHub Actions #36 passed on commit
-`e30a456` on 2026-12-03.
+**Last completed milestone:** 0.0.28 — successful CI confirmed by the project maintainer.
 
 **Current test target:** x86-64 in QEMU
 
@@ -35,13 +34,24 @@ ZyrOS-owned boot information snapshot. The memory allocator and later boot code
 consume that snapshot rather than retaining Limine response pointers. The kernel
 installs an IDT for CPU exception vectors 0-31 and runs a small physical frame
 allocator with explicit frame ownership and bounded release/reuse. The x86-64
-backend also accesses allocated usable frames through a bounded view of the bootloader-provided HHDM.
+backend also accesses allocated frames through a bounded view of the bootloader-provided HHDM.
 The generic memory core now defines validated virtual-to-physical page-mapping
 descriptions and logical page permissions. The x86-64 backend can construct
 multiple mappings in one detached hardware page-table hierarchy, independently
 walk it to translate byte addresses and inspect effective permissions, remove
 individual mappings, and reclaim empty intermediate tables for reuse. It does
 not activate that hierarchy or modify the active address space.
+
+For 0.0.29, bootloader-reclaimable memory is admitted only after the kernel
+proves that consumed Limine response pointers are cleared, the kernel-owned
+bootstrap stack is active, every active page-table frame and descriptor-table
+page is reserved, an optional active TSS is reserved, no LDT is active, RFLAGS.IF
+is clear, and all reclaimable HHDM ranges are supervisor-writable. Only unreserved pages then
+become allocatable. The current GDT, active page tables, IDT, and optional TSS
+remain reserved. The current exception IDT uses IST=0, external interrupts
+remain disabled, and no user-mode transition exists; future privilege/IST paths
+must inventory or replace their TSS stack backing first. No CR3 switch, active
+page-table modification, TLB invalidation, or AP startup is performed.
 
 The kernel now also switches from Limine's temporary entry stack to a
 64 KiB page-aligned ZyrOS-owned bootstrap stack in an assembly entry trampoline
@@ -67,14 +77,13 @@ slots. The detached root is not loaded into CR3 and active page tables are not
 modified.
 
 The allocator:
-- Uses only regions normalized as `MemoryRegionKind::Usable`.
+- Uses Limine `Usable` regions plus `ReclaimedBootloader` regions admitted only after the complete 0.0.29 readiness audit.
 - Excludes the union of all active physical-memory reservations, rounding partial-page claims outward to the allocator's frame size.
+- Reports original usable frames, unreserved reclaimed-bootloader frames, and bootloader frames retained by reservations separately.
 - Skips physical address zero and aligns ranges to the supplied frame size.
-- Returns move-only physical-frame ownership tokens.
-- Supports release and reuse through caller-provided bounded metadata storage.
-- Does not create page tables or own virtual-memory mappings. The current x86-64 backend accesses allocated usable frames through the bootloader-provided HHDM; the generic memory core remains unaware of that mapping.
-- Does not use bootloader-reclaimable, ACPI, reserved, kernel/module,
-  framebuffer, or unknown memory regions.
+- Returns move-only physical-frame ownership tokens and supports bounded release/reuse. Frames are not automatically zeroed; each consumer must initialize them before use or cross-domain exposure.
+- Does not create page tables or own virtual-memory mappings. The current x86-64 backend accesses allocated frames through the bootloader-provided HHDM; the generic memory core remains unaware of that mapping.
+- Does not use `ExecutableAndModules`, ACPI, ACPI NVS, reserved, bad-memory, framebuffer, or unknown regions. `BootloaderReclaimable` stays unavailable until the audited map transition.
 
 ## Build the kernel
 
@@ -97,8 +106,10 @@ bash scripts/test-qemu.sh
 
 The normal QEMU smoke test checks Limine memory-map/HHDM response revision and
 pointer validation, capture into a ZyrOS-owned boot snapshot, snapshot-copy
-contract failures, physical-memory reservation ordering and overlap handling,
-allocator exclusion of reserved frames, physical-frame allocation,
+contract failures, physical-memory reservation ordering and overlap handling, selective
+bootloader-reclaim map conversion, handoff-readiness checks, retained active
+page-table/descriptor/TSS reservations, allocator exclusion of reserved frames,
+physical-frame allocation,
 release/reuse, bounded workspace exhaustion, bounded read/write access through
 the boot-provided direct map,
 portable virtual-memory mapping validation, read-only inspection of the active
@@ -155,12 +166,12 @@ reported. Diagnostic logs are written under `build/`.
 - Keep architecture-specific details inside architecture backends.
 - Do not add a universal abstraction layer before a second implementation
   or a concrete requirement exists.
-- Do not reclaim bootloader or ACPI memory in this milestone.
+- Do not reclaim active bootloader dependencies, `ExecutableAndModules`, ACPI, NVS, device, or unknown memory; only unreserved `BootloaderReclaimable` pages may enter PMM after the complete handoff audit.
 - Do not modify active page tables or load a new CR3 in this milestone; mapping, unmapping, activation preflight, and table reclamation operate on detached candidates only.
 - Keep address-space identity and lifecycle bookkeeping platform-neutral; the registry must not imply that an address space is active or own architecture-specific page tables.
 - Do not assume arbitrary physical addresses are mapped.
 - Keep virtual-memory descriptions architecture-neutral; only architecture backends may translate them into hardware page-table entries.
-- Access only allocated usable frames through a validated platform mapping view.
+- Access only PMM-allocated `Usable` or verified `ReclaimedBootloader` frames through a validated platform mapping view.
 - Release a frame only after all uses and mappings to it have ended.
 - Do not put AI in the kernel.
 - Do not make boot depend on the internet or the project website.
@@ -302,28 +313,34 @@ modify active page tables, write CR3, invalidate TLBs, or activate a detached
 address space. Rust compilation and normal/controlled-exception QEMU execution
 must pass in GitHub Actions before this milestone is considered complete.
 
-## 0.0.28 — Physical memory ownership and reservations (in progress)
+## 0.0.28 — Physical memory ownership and reservations (completed)
 
-The memory core now defines reservation records with stable IDs, an owner, a
-purpose, and descriptive lifetime metadata. A fixed-capacity registry keeps
-records ordered by physical base and permits nested claims only when they have
-the same owner. The registry rejects byte-overlapping claims from different
-owners, and the PMM additionally rejects different-owner claims that touch the
-same allocation frame after rounding. The PMM excludes the union of accepted
-claims and rounds partial-page claims outward to complete allocation frames.
-The allocator owns the non-Copy boot snapshot so that one snapshot cannot
-initialize multiple independent PMMs.
+The memory core defines stable physical reservation records with owner,
+purpose, and descriptive lifetime metadata. The fixed-capacity registry allows
+nested claims by the same owner, rejects conflicting owners, and makes the PMM
+exclude every frame touched by a reservation. The kernel records the complete
+image, bootstrap stack, boot snapshot, active page-table frames, IDT/GDT, and
+allocator metadata before PMM initialization. This milestone passed CI, as
+confirmed by the project maintainer.
 
-Before allocator initialization, the x86-64 boot path records physical pages
-for the complete linker-defined kernel image, the dedicated bootstrap stack,
-the kernel-owned boot snapshot storage, the active page-table frames, the
-current IDT/GDT descriptor tables, and the allocator reuse-metadata workspace.
-Active page-table and descriptor-table owners are inferred from existing claims
-and the normalized boot memory map. Every record is checked against that map.
-The registry itself is kernel-owned BSS inside the already-reserved kernel image.
+## 0.0.29 — Bootloader memory lifecycle (in progress)
 
-This milestone establishes ownership metadata only. It does not release any
-reservation, reclaim bootloader memory, modify active page tables, write CR3,
-invalidate TLBs, or activate a detached address space. The 0.0.28 build and
-normal/controlled-exception QEMU checks remain pending GitHub Actions validation
-on the exact commit.
+The kernel now audits the dependencies that may still reside in Limine's
+`BootloaderReclaimable` regions before admitting any such memory to the PMM.
+The audit requires reservations for all active page-table frames, IDT/GDT, and
+an optional active TSS; it rejects active LDT state and unknown-owner claims
+inside reclaimable memory. It also verifies HHDM coverage is supervisor-only
+and writable.
+
+After the audit succeeds, a separate `ReclaimedBootloader` map classification
+allows only unreserved pages from `BootloaderReclaimable` regions to enter the
+PMM. Active dependencies remain excluded by the existing reservation ledger.
+The PMM reports original usable frames, reclaimed bootloader frames, and
+reservation-excluded frames separately. `ExecutableAndModules`, ACPI, NVS,
+reserved, bad-memory, framebuffer, and unknown memory classes remain
+non-allocatable.
+
+This milestone does not modify active page tables, change CR3, invalidate
+TLBs, start APs, or activate a detached address space. Rust compilation, ELF
+inspection, normal QEMU boot, and controlled-exception QEMU execution must pass
+on the exact pushed 0.0.29 commit before this milestone is complete.

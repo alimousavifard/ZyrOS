@@ -401,20 +401,79 @@ active paging state. The old CR3 remains active.
       byte-overlap and allocation-frame owner rejection, overlap-union accounting,
       partial-page rounding,
       allocator exclusion, reuse, capacity, and overflow.
-- [ ] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-
-      exception QEMU tests on the exact pushed commit.
+- [x] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-
+      exception QEMU tests on the exact pushed commit (success confirmed by the
+      project maintainer).
 
 This milestone records ownership only. It does not release reservations or
 reclaim bootloader memory. The old CR3 remains active and no TLB operation is
 introduced.
 
-## Next evaluation items
+## 0.0.29 — Reclaim bootloader memory with an audited lifecycle
 
-- Define explicit state transitions for bootloader-reclaimable memory without
-  releasing any frame still referenced by the active page tables or boot path.
-- Prove which bootloader-owned ranges remain referenced after the owned boot
-  snapshot is captured, and which can be released independently.
-- Keep active page-table frames reserved until a replacement address space has
-  passed the complete dependency audit and the old root is no longer active.
-- Keep CR3 activation disabled until the full transition dependency graph is
-  represented and independently tested.
+- [x] Preserve the original `BootloaderReclaimable` map classification until
+      the complete handoff-readiness audit succeeds.
+- [x] Add a distinct `ReclaimedBootloader` classification so PMM can report
+      reclaimed frames separately from firmware-declared usable RAM.
+- [x] Require every active page-table frame to have a matching reservation and
+      a supervisor HHDM mapping.
+- [x] Require all bootloader-reclaimable HHDM spans to be mapped, supervisor-only,
+      and writable before those frames can enter PMM.
+- [x] Require exact reservations for the current IDT/GDT pages and, when TR is
+      loaded, the active 64-bit TSS backing pages.
+- [x] Fail closed when an active LDT or an unknown-owner reservation exists in
+      bootloader-reclaimable memory; verify RFLAGS.IF remains clear.
+- [x] Require kernel image, bootstrap stack, boot snapshot, active page tables,
+      descriptor tables, and allocator metadata to be represented in the ledger.
+- [x] Admit only unreserved `BootloaderReclaimable` frames to the PMM; keep active
+      page tables, GDT/IDT, and optional TSS frames excluded.
+- [x] Keep `ExecutableAndModules`, ACPI, NVS, reserved, bad-memory, framebuffer,
+      and unknown regions non-allocatable.
+- [x] Report usable, reclaimed-bootloader, and reservation-excluded frame counts
+      separately.
+- [x] Document that PMM frames are not zeroed and require full initialization
+      before use or exposure to another protection domain.
+- [x] Add synthetic tests for selective map conversion, reservation exclusion,
+      non-reclaimable map preservation, and unknown-owner fail-closed behavior.
+- [x] Add normal and controlled-exception QEMU acceptance checks for the new
+      reclaim lifecycle markers.
+- [ ] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-
+      exception QEMU tests on the exact pushed 0.0.29 commit.
+
+Safety boundary: this milestone does not release any active page-table frame,
+change CR3, modify active page tables, invalidate TLBs, start APs, or reclaim
+`ExecutableAndModules`/ACPI/firmware/device memory. The current bootloader GDT
+and any loaded TSS remain reserved. A future SMP implementation must provide
+and own its AP startup trampoline before any related bootloader memory is
+considered reclaimable. The current exception IDT uses IST=0, RFLAGS.IF is verified clear, and no
+user-mode transition exists; the active TSS
+structure is retained, but its RSP/IST stacks are not relied upon in this
+ring-0-only milestone. Future privilege/IST paths must inventory or replace
+those stack backings before they are enabled.
+
+## 0.0.30 — Complete the independent kernel address space
+
+- Build the complete kernel address space from the linker-defined image and
+  every inventoried runtime dependency.
+- Include the active IDT/GDT and optional TSS, bootstrap stack, boot snapshot,
+  allocator metadata, active HHDM requirements, and all required page-table
+  structures in the dependency contract.
+- Define ownership and lifetime for every candidate page-table frame.
+- Validate permissions, physical aliases, canonical ranges, and full mapping
+  coverage before a candidate can become Ready.
+- Keep the candidate detached; do not write CR3 or invalidate TLBs in this
+  milestone.
+- Pass synthetic mapping tests and the normal/controlled-exception QEMU gates
+  on the exact pushed commit.
+
+## 0.0.31 — Evaluate address-space activation readiness
+
+- Produce a complete before/after dependency comparison for the current and
+  candidate roots.
+- Verify the transition stack, exception path, descriptor tables, TSS/IST
+  dependencies, HHDM access, allocator state, and rollback path.
+- Evaluate TLB, PCID, global-page, and paging-depth implications.
+- Test an activation rehearsal without committing a CR3 change.
+- Publish a readiness report with explicit blockers and a go/no-go decision.
+- Keep CR3 activation disabled unless every dependency and rollback condition
+  is independently proven and tested.

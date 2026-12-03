@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.28 development)
+# ZyrOS — Architecture Notes (0.0.29 development)
 
 ## Current milestone
 
@@ -611,3 +611,51 @@ The reservation ledger is not a reclamation mechanism. Bootloader-reclaimable
 memory remains unavailable, active page tables remain reserved, and no memory
 is released or reused as a result of recording a claim. Active page tables are
 not modified; CR3 and TLB state remain untouched.
+
+
+## Bootloader memory lifecycle (0.0.29)
+
+Limine marks its response structures and related boot-time data as
+`BOOTLOADER_RECLAIMABLE`, but the same class can also contain the currently
+active page tables and boot-time descriptor structures. The class is therefore
+not treated as immediately free RAM. The boot path first captures the memory
+map and HHDM offset into the ZyrOS-owned snapshot and clears the consumed
+Limine response pointers. The assembly entry trampoline has already moved RSP
+to the kernel-owned bootstrap stack before Rust code runs.
+
+`audit_bootloader_reclaim_readiness` then requires: (1) a complete active
+page-table frame inventory; (2) an exact reservation for every active table
+frame; (3) supervisor HHDM translations for all active table frames; (4) mapped,
+supervisor-only, writable HHDM coverage for all `Usable` and
+`BootloaderReclaimable` regions; (5) exact physical-page reservations for the
+current IDT and GDT; (6) a reservation for the active 64-bit TSS if TR is
+non-null; (7) no active LDT, which is not yet supported by the reclaim audit;
+and (8) the kernel image, bootstrap stack, boot snapshot, and allocator
+metadata reservation categories. Unknown-owner reservations intersecting a
+bootloader-reclaimable region also fail the audit. The current exception IDT
+uses IST index zero, RFLAGS.IF is verified clear, and no user-mode transition
+is implemented; therefore this milestone does not rely on the
+active TSS RSP/IST stack pointers. The TSS structure itself remains reserved.
+The address-space activation-readiness milestone must inventory or replace all
+privilege-transition and IST stacks before enabling those paths.
+
+Only after those checks does `BootloaderReclaimMap` produce a view that changes
+`BootloaderReclaimable` to the distinct internal `ReclaimedBootloader` kind.
+The PMM accepts `Usable` and `ReclaimedBootloader` regions, but continues to
+exclude the union of all reservation ranges. This keeps active page-table
+frames, descriptor tables, and optional TSS pages out of circulation while
+allowing unrelated, unreserved bootloader pages to be allocated. The PMM
+reports firmware-declared usable frames, reclaimed bootloader frames, and
+bootloader reservation-excluded frames separately. Allocation does not scrub
+contents; every consumer must initialize the full frame before relying on it
+or exposing it to another protection domain. The detached page-table builder
+already clears every supplied table frame before writing entries.
+
+No reservation record is deleted in this milestone. No page-table entry is
+modified, CR3 is not written, and no TLB invalidation or AP startup occurs.
+`ExecutableAndModules`, ACPI, ACPI NVS, reserved, bad-memory, framebuffer, and
+unknown memory classes remain non-allocatable. The bootloader-provided HHDM
+may still be executable according to the boot protocol; W^X enforcement for
+the kernel's eventual active direct map remains a later address-space milestone.
+A future SMP implementation must use a ZyrOS-owned AP trampoline or explicitly
+retain any bootloader/firmware memory required for AP startup.

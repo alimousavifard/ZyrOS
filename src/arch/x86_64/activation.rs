@@ -287,6 +287,224 @@ impl DescriptorTableRegister {
     }
 }
 
+/// Linear address range of the currently loaded 64-bit Task State Segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskStateSegment {
+    base: u64,
+    length: u64,
+}
+
+impl TaskStateSegment {
+    pub const fn base(self) -> u64 {
+        self.base
+    }
+
+    pub const fn length(self) -> u64 {
+        self.length
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskStateSegmentError {
+    LocalDescriptorTableSelector,
+    SelectorOutsideGdt,
+    AddressOverflow,
+    InvalidDescriptor,
+    NotPresent,
+    InvalidLimit,
+    DescriptorUnmapped,
+    DescriptorUserAccessible,
+}
+
+impl TaskStateSegmentError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LocalDescriptorTableSelector => "TR references an LDT selector; reclaim is deferred",
+            Self::SelectorOutsideGdt => "TR selector is outside the active GDT limit",
+            Self::AddressOverflow => "TSS descriptor address or range overflows",
+            Self::InvalidDescriptor => "TR does not reference a valid 64-bit TSS descriptor",
+            Self::NotPresent => "active TSS descriptor is not present",
+            Self::InvalidLimit => "active TSS descriptor has an invalid limit",
+            Self::DescriptorUnmapped => "active TSS descriptor is not mapped by the current address space",
+            Self::DescriptorUserAccessible => "active TSS descriptor is accessible from user mode",
+        }
+    }
+}
+
+/// Return the current RFLAGS.IF state without changing it.
+pub fn interrupts_enabled() -> bool {
+    let flags: u64;
+    unsafe {
+        asm!(
+            "pushfq",
+            "pop {flags}",
+            flags = lateout(reg) flags,
+            options(preserves_flags)
+        );
+    }
+    flags & (1 << 9) != 0
+}
+
+/// Read the active LDTR selector. A non-zero LDT is not reclaimed in this
+/// milestone; the caller must fail closed until its descriptor and backing
+/// memory are explicitly inventoried.
+pub unsafe fn read_current_ldtr_selector() -> u16 {
+    let selector: u16;
+    unsafe {
+        asm!(
+            "sldt {selector:x}",
+            selector = out(reg) selector,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    selector
+}
+
+/// Inspect the currently loaded TR and decode its 64-bit TSS descriptor from
+/// the active GDT. A null TR means there is no active TSS memory dependency.
+///
+/// # Safety
+/// The caller must execute at CPL 0 while the active GDT remains mapped and
+/// stable. The descriptor is read only; no descriptor or processor state is
+/// modified.
+pub unsafe fn inspect_current_task_state_segment(
+    inspector: &PageTableInspector<'_>,
+    gdtr: DescriptorTableRegister,
+) -> Result<Option<TaskStateSegment>, TaskStateSegmentError> {
+    let selector: u16;
+    unsafe {
+        asm!(
+            "str {selector:x}",
+            selector = out(reg) selector,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+
+    if selector == 0 {
+        return Ok(None);
+    }
+    if selector & 0x4 != 0 {
+        return Err(TaskStateSegmentError::LocalDescriptorTableSelector);
+    }
+
+    let descriptor_offset = (selector & !0x7) as u64;
+    let descriptor_end = descriptor_offset
+        .checked_add(16)
+        .ok_or(TaskStateSegmentError::AddressOverflow)?;
+    if descriptor_end > gdtr.limit() as u64 + 1 {
+        return Err(TaskStateSegmentError::SelectorOutsideGdt);
+    }
+
+    let descriptor_address = gdtr
+        .base()
+        .checked_add(descriptor_offset)
+        .ok_or(TaskStateSegmentError::AddressOverflow)?;
+    let upper_address = descriptor_address
+        .checked_add(8)
+        .ok_or(TaskStateSegmentError::AddressOverflow)?;
+    for address in [descriptor_address, upper_address] {
+        let translation = inspector
+            .translate(VirtualAddress::new(address))
+            .map_err(|_| TaskStateSegmentError::DescriptorUnmapped)?
+            .ok_or(TaskStateSegmentError::DescriptorUnmapped)?;
+        if translation.permissions().is_user_accessible() {
+            return Err(TaskStateSegmentError::DescriptorUserAccessible);
+        }
+    }
+    let low = unsafe { (descriptor_address as *const u64).read_unaligned() };
+    let high = unsafe { (upper_address as *const u64).read_unaligned() };
+
+    decode_task_state_segment_descriptor(low, high).map(Some)
+}
+
+fn decode_task_state_segment_descriptor(
+    low: u64,
+    high: u64,
+) -> Result<TaskStateSegment, TaskStateSegmentError> {
+    let system_descriptor = (low >> 44) & 1 == 0;
+    let descriptor_type = ((low >> 40) & 0x0f) as u8;
+    let present = (low >> 47) & 1 != 0;
+    if !system_descriptor
+        || (descriptor_type != 0x9 && descriptor_type != 0xb)
+        || high >> 32 != 0
+    {
+        return Err(TaskStateSegmentError::InvalidDescriptor);
+    }
+    if !present {
+        return Err(TaskStateSegmentError::NotPresent);
+    }
+
+    let raw_limit = (low & 0xffff) | (((low >> 48) & 0x0f) << 16);
+    if (low >> 55) & 1 != 0 {
+        return Err(TaskStateSegmentError::InvalidLimit);
+    }
+    let length = raw_limit
+        .checked_add(1)
+        .ok_or(TaskStateSegmentError::AddressOverflow)?;
+    if length < 104 {
+        return Err(TaskStateSegmentError::InvalidLimit);
+    }
+
+    let base = ((low >> 16) & 0xffff)
+        | (((low >> 32) & 0xff) << 16)
+        | (((low >> 56) & 0xff) << 24)
+        | ((high & 0xffff_ffff) << 32);
+    if base == 0 {
+        return Err(TaskStateSegmentError::InvalidDescriptor);
+    }
+    if base.checked_add(length).is_none() {
+        return Err(TaskStateSegmentError::AddressOverflow);
+    }
+
+    Ok(TaskStateSegment { base, length })
+}
+
+/// Pure descriptor-decoding tests, independent of whether the bootloader has
+/// loaded TR on the current QEMU or hardware platform.
+pub fn test_task_state_segment_descriptor_contract() -> bool {
+    let base = 0xffff_8000_1234_5678u64;
+    let limit = 103u64;
+    let low = (limit & 0xffff)
+        | ((base & 0xffff) << 16)
+        | (((base >> 16) & 0xff) << 32)
+        | (0xbu64 << 40)
+        | (1u64 << 47)
+        | (((limit >> 16) & 0x0f) << 48)
+        | (((base >> 24) & 0xff) << 56);
+    let high = (base >> 32) & 0xffff_ffff;
+
+    let decoded = match decode_task_state_segment_descriptor(low, high) {
+        Ok(tss) => tss,
+        Err(_) => return false,
+    };
+    if decoded.base() != base || decoded.length() != 104 {
+        return false;
+    }
+
+    if decode_task_state_segment_descriptor(low & !(1u64 << 47), high)
+        != Err(TaskStateSegmentError::NotPresent)
+    {
+        return false;
+    }
+    if decode_task_state_segment_descriptor(low | (1u64 << 55), high)
+        != Err(TaskStateSegmentError::InvalidLimit)
+    {
+        return false;
+    }
+    if decode_task_state_segment_descriptor(low & !(0x0fu64 << 40), high)
+        != Err(TaskStateSegmentError::InvalidDescriptor)
+    {
+        return false;
+    }
+    if decode_task_state_segment_descriptor(low, high | (1u64 << 40))
+        != Err(TaskStateSegmentError::InvalidDescriptor)
+    {
+        return false;
+    }
+
+    true
+}
+
 #[repr(C, packed)]
 struct DescriptorTablePointer {
     limit: u16,

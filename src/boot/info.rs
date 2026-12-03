@@ -74,8 +74,9 @@ impl BootInfoCaptureError {
 /// Immutable, ZyrOS-owned values required by the current early kernel.
 ///
 /// This type intentionally does not implement `Copy` or `Clone`: the physical
-/// frame allocator takes ownership of the single captured snapshot so ordinary
-/// safe code cannot use it to initialize multiple independent PMMs. The
+/// audited reclaim-map/allocator pipeline takes ownership of the single
+/// captured snapshot so ordinary safe code cannot use it to initialize
+/// multiple independent PMMs. The
 /// memory-region slice points into `BOOT_MEMORY_REGION_STORAGE`, which is part
 /// of the kernel's own BSS. The HHDM value is copied as a scalar. No Limine
 /// response, entry-array, or entry pointer is retained by this type.

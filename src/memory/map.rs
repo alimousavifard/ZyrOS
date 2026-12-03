@@ -16,6 +16,8 @@ pub enum MemoryRegionKind {
     AcpiNvs,
     BadMemory,
     BootloaderReclaimable,
+    /// Internal post-audit classification; never emitted by a boot adapter.
+    ReclaimedBootloader,
     ExecutableAndModules,
     Framebuffer,
     ReservedMapped,
@@ -31,6 +33,7 @@ impl MemoryRegionKind {
             Self::AcpiNvs => "ACPI_NVS",
             Self::BadMemory => "BAD_MEMORY",
             Self::BootloaderReclaimable => "BOOTLOADER_RECLAIMABLE",
+            Self::ReclaimedBootloader => "RECLAIMED_BOOTLOADER",
             Self::ExecutableAndModules => "EXECUTABLE_AND_MODULES",
             Self::Framebuffer => "FRAMEBUFFER",
             Self::ReservedMapped => "RESERVED_MAPPED",
@@ -40,6 +43,17 @@ impl MemoryRegionKind {
 
     pub const fn is_usable(self) -> bool {
         matches!(self, Self::Usable)
+    }
+
+    /// Whether this region may be issued by the physical frame allocator.
+    /// Bootloader memory becomes allocatable only after the reclaim adapter
+    /// has produced `ReclaimedBootloader` from a verified handoff audit.
+    pub const fn is_allocatable(self) -> bool {
+        matches!(self, Self::Usable | Self::ReclaimedBootloader)
+    }
+
+    pub const fn is_reclaimed_bootloader(self) -> bool {
+        matches!(self, Self::ReclaimedBootloader)
     }
 }
 

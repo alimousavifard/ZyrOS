@@ -55,7 +55,7 @@ pub enum FrameAllocatorError {
     InvalidReservationSource,
     AddressOverflow,
     FrameCountOverflow,
-    NoUsableFrames,
+    NoAllocatableFrames,
     InvalidFrameAddress,
     FrameNotAllocatable,
     FrameReserved,
@@ -74,9 +74,9 @@ impl FrameAllocatorError {
             Self::InvalidReservationSource => "memory-reservation source is invalid, unordered, or has frame-level owner conflicts",
             Self::AddressOverflow => "physical memory range overflows the address space",
             Self::FrameCountOverflow => "physical frame count overflows",
-            Self::NoUsableFrames => "memory map contains no unreserved allocatable usable frames",
+            Self::NoAllocatableFrames => "memory map contains no unreserved allocatable frames",
             Self::InvalidFrameAddress => "physical frame address is zero or misaligned",
-            Self::FrameNotAllocatable => "physical frame is outside usable memory",
+            Self::FrameNotAllocatable => "physical frame is outside allocatable memory",
             Self::FrameReserved => "physical frame overlaps an active memory reservation",
             Self::FrameNotIssued => "physical frame was not issued by this allocator",
             Self::FrameNotAllocated => "physical frame is not currently allocated",
@@ -127,6 +127,9 @@ pub struct PhysicalFrameAllocator<'a, S: MemoryRegionSource> {
     next_address: u64,
     total_frames: u64,
     reserved_frames: u64,
+    usable_frames: u64,
+    reclaimed_bootloader_frames: u64,
+    bootloader_reserved_frames: u64,
     issued_frames: u64,
     allocated_frames: u64,
     free_storage: &'a mut [u64],
@@ -135,11 +138,14 @@ pub struct PhysicalFrameAllocator<'a, S: MemoryRegionSource> {
 }
 
 impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
-    /// Prepare the allocator using only memory-map `Usable` regions.
+    /// Prepare the allocator using regions explicitly classified as allocatable.
     ///
+    /// In normal kernel boot, only `Usable` regions are supplied directly;
+    /// `ReclaimedBootloader` regions are introduced by the verified reclaim map.
     /// This compatibility constructor is useful for isolated allocator tests
-    /// and callers that have no explicit reservations. Kernel initialization
-    /// should prefer `new_with_reservations`.
+    /// and callers that have no explicit reservations. It provides no live-
+    /// object exclusion, so kernel initialization must use
+    /// `new_with_reservations` with the verified reservation ledger.
     pub fn new(
         memory_map: S,
         frame_size: FrameSize,
@@ -171,6 +177,9 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
 
         let mut total_frames = 0u64;
         let mut total_reserved_frames = 0u64;
+        let mut usable_frames = 0u64;
+        let mut reclaimed_bootloader_frames = 0u64;
+        let mut bootloader_reserved_frames = 0u64;
         let mut previous_end = 0u64;
 
         for index in 0..memory_map.region_count() {
@@ -192,7 +201,7 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
             }
             previous_end = region_end;
 
-            if !region.kind.is_usable() {
+            if !region.kind.is_allocatable() {
                 continue;
             }
 
@@ -219,10 +228,22 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
             total_frames = total_frames
                 .checked_add(allocatable_frames)
                 .ok_or(FrameAllocatorError::FrameCountOverflow)?;
+            if region.kind.is_reclaimed_bootloader() {
+                reclaimed_bootloader_frames = reclaimed_bootloader_frames
+                    .checked_add(allocatable_frames)
+                    .ok_or(FrameAllocatorError::FrameCountOverflow)?;
+                bootloader_reserved_frames = bootloader_reserved_frames
+                    .checked_add(reserved_in_region)
+                    .ok_or(FrameAllocatorError::FrameCountOverflow)?;
+            } else {
+                usable_frames = usable_frames
+                    .checked_add(allocatable_frames)
+                    .ok_or(FrameAllocatorError::FrameCountOverflow)?;
+            }
         }
 
         if total_frames == 0 {
-            return Err(FrameAllocatorError::NoUsableFrames);
+            return Err(FrameAllocatorError::NoAllocatableFrames);
         }
 
         let allocator_id = free_storage.as_mut_ptr() as usize;
@@ -235,6 +256,9 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
             next_address: 0,
             total_frames,
             reserved_frames: total_reserved_frames,
+            usable_frames,
+            reclaimed_bootloader_frames,
+            bootloader_reserved_frames,
             issued_frames: 0,
             allocated_frames: 0,
             free_storage,
@@ -279,7 +303,7 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
                 .region_at(self.region_index)
                 .ok_or(FrameAllocatorError::InvalidMemoryRegion)?;
 
-            if !region.kind.is_usable() {
+            if !region.kind.is_allocatable() {
                 self.region_index += 1;
                 self.next_address = 0;
                 continue;
@@ -416,7 +440,7 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
                 .region_at(index)
                 .ok_or(FrameAllocatorError::InvalidMemoryRegion)?;
 
-            if !region.kind.is_usable() {
+            if !region.kind.is_allocatable() {
                 continue;
             }
 
@@ -455,9 +479,24 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
         self.total_frames
     }
 
-    /// Number of usable-map frames excluded by the reservation union.
+    /// Number of allocatable-map frames excluded by the reservation union.
     pub const fn reserved_frames(&self) -> u64 {
         self.reserved_frames
+    }
+
+    /// Number of allocatable frames originating in Limine Usable regions.
+    pub const fn usable_frames(&self) -> u64 {
+        self.usable_frames
+    }
+
+    /// Number of unreserved frames admitted from BootloaderReclaimable regions.
+    pub const fn reclaimed_bootloader_frames(&self) -> u64 {
+        self.reclaimed_bootloader_frames
+    }
+
+    /// Number of frames in BootloaderReclaimable regions kept out of PMM by reservations.
+    pub const fn bootloader_reserved_frames(&self) -> u64 {
+        self.bootloader_reserved_frames
     }
 
     /// Number of reservation records consulted by this allocator.

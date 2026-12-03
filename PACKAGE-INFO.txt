@@ -1,37 +1,39 @@
-ZyrOS 0.0.28 — Full Source Package (development candidate)
+ZyrOS 0.0.29 — Full Source Package (development candidate)
 
-Milestone: explicit physical-memory ownership and reservation records, with
-reservation-aware physical frame allocation.
+Milestone: audited bootloader-memory lifecycle and selective admission of
+unreserved BootloaderReclaimable frames to the physical frame allocator.
 
 Includes the complete project source, Rust toolchain configuration, Limine boot
 configuration, linker script, Windows/Linux build scripts, GitHub Actions
 workflow, QEMU tests, and architecture/roadmap/release documentation.
 
 New subsystem:
-- Platform-neutral reservation records with stable IDs, owner, purpose, and
-  descriptive lifetime metadata.
-- Fixed-capacity, base-address-ordered registry backed by caller-owned slots.
-- Same-owner nested sub-object claims are supported; byte-overlapping claims
-  from different owners and cross-owner claims sharing an allocation frame are
-  rejected. Allocator exclusion uses the union without double-subtraction.
-- Physical frame allocation excludes every frame touched by a reservation,
-  rounding partial-page claims outward to the configured frame size.
-- Live claims cover all linker-defined kernel-image pages, the dedicated
-  bootstrap stack, boot snapshot backing storage, active page-table frames,
-  IDT/GDT descriptor tables, and allocator reuse-metadata workspace.
-- A read-only audit checks that every claim is contained in the normalized boot
-  memory map and rejects bad-memory coverage and byte-overlapping owner conflicts;
-  PMM validation also rejects cross-owner claims sharing an allocation frame.
-- Synthetic checks cover ordered insertion, stable IDs, same-owner nested claims,
-  cross-owner and bad-memory rejection, partial-page rounding, allocation
-  exclusion, reuse, capacity, and overflow.
+- Add a distinct ReclaimedBootloader memory-map classification produced only
+  after a verified bootloader handoff-readiness audit.
+- Verify every active page-table frame has a matching reservation and a
+  supervisor HHDM translation.
+- Verify the HHDM maps all Usable and BootloaderReclaimable ranges as
+  supervisor-writable memory before admitting reclaimed frames.
+- Require current IDT/GDT physical pages to be reserved and inspect the active
+  TR; reserve the active TSS when present. An active LDT fails closed.
+- Require kernel image, bootstrap stack, boot snapshot, active page tables,
+  descriptor tables, and allocator metadata to be represented in the ledger.
+- Admit only unreserved BootloaderReclaimable frames to PMM; all other memory
+  classes remain non-allocatable.
+- Report usable, reclaimed-bootloader, and bootloader-reserved frame counts.
+- Keep the PMM's non-zeroing contract explicit; page-table consumers clear all
+  supplied table frames before use, and future consumers must initialize frames.
+- Add synthetic reclaim-map tests and normal/exception QEMU acceptance markers.
 
 Safety boundary:
-This milestone records ownership only. It does not release reservations or
-reclaim BootloaderReclaimable memory, modify active page tables, change CR3,
-invalidate TLBs, or activate a detached address space.
+This milestone does not delete any reservation records. The active bootstrap
+stack, boot snapshot, page tables, IDT/GDT, and optional TSS remain excluded.
+It does not modify active page tables, change CR3, invalidate TLBs, start APs,
+or activate a detached address space.
+ExecutableAndModules, ACPI, NVS, reserved, bad-memory, framebuffer, and unknown
+regions remain non-allocatable.
 
-Version: 0.0.28
-Build status: source assembled and statically inspected. Rust compilation,
-ELF inspection, and normal/controlled-exception QEMU execution must be
-confirmed by GitHub Actions on the exact pushed commit.
+Version: 0.0.29
+Build status: development candidate. Rust compilation, ELF inspection, and
+normal/controlled-exception QEMU execution must be confirmed by GitHub Actions
+on the exact pushed commit.

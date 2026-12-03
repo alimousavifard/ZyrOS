@@ -5,12 +5,14 @@
 //! audits HHDM coverage for memory classes used by the kernel, and verifies
 //! that allocator metadata remains inside the owned bootstrap stack.
 
+use crate::boot::BootInfoSnapshot;
+
 use crate::memory::{
-    MemoryRegionKind, MemoryRegionSource, MemoryReservationOwner,
-    MemoryReservationSource, VirtualAddress,
+    BootloaderReclaimEvidence, MemoryRegionKind, MemoryRegionSource,
+    MemoryReservationKind, MemoryReservationOwner, MemoryReservationSource, VirtualAddress,
 };
 
-use super::kernel_image::KernelImageSegment;
+use super::kernel_image::{KernelImageSegment, KernelImageSegmentKind};
 use super::paging_inspect::{PageTableFrameRecord, PageTableInspectError, PageTableInspector};
 
 const BASE_PAGE_BYTES: u64 = 4096;
@@ -32,10 +34,18 @@ pub enum MemoryInventoryError {
     ConflictingReservationOwners,
     PageTableFrameMissingFromMap,
     PageTableFrameInUsableMemory,
+    MissingActivePageTableReservation,
+    MissingDescriptorTableReservation,
+    MissingTaskStateSegmentReservation,
+    ActiveLocalDescriptorTable,
+    InterruptsEnabledDuringReclaim,
+    MissingRequiredReservation,
+    NoBootloaderReclaimablePageTables,
+    UnknownOwnerInBootloaderReclaimable,
     MissingDirectMapMapping,
     DirectMapTranslationMismatch,
     DirectMapUserAccessible,
-    UsableDirectMapNotWritable,
+    AllocatableDirectMapNotWritable,
     InvalidDirectMapPageSize,
     Translation(PageTableInspectError),
 }
@@ -45,10 +55,10 @@ impl MemoryInventoryError {
         match self {
             Self::InvalidRange => "runtime memory range is empty or invalid",
             Self::AddressOverflow => "runtime memory range overflows the address space",
-            Self::OutsideBootstrapStack => "allocator metadata is outside the owned bootstrap stack",
-            Self::UnmappedRuntimePage => "allocator metadata page is not mapped",
+            Self::OutsideBootstrapStack => "runtime address or object is outside the owned bootstrap stack",
+            Self::UnmappedRuntimePage => "runtime object page is not mapped",
             Self::UnexpectedRuntimePagePermissions => {
-                "allocator metadata page is not supervisor RW/NX"
+                "runtime object page does not have the required supervisor permissions"
             }
             Self::UnalignedPhysicalPage => "translated physical page is not 4 KiB aligned",
             Self::InvalidMemoryRegion => "memory-map source returned an invalid region",
@@ -62,12 +72,36 @@ impl MemoryInventoryError {
             Self::PageTableFrameInUsableMemory => {
                 "active page-table frame is marked usable and could be reallocated"
             }
+            Self::MissingActivePageTableReservation => {
+                "an active page-table frame has no matching ownership reservation"
+            }
+            Self::MissingDescriptorTableReservation => {
+                "an active descriptor-table page has no matching ownership reservation"
+            }
+            Self::MissingTaskStateSegmentReservation => {
+                "an active TSS page has no matching ownership reservation"
+            }
+            Self::ActiveLocalDescriptorTable => {
+                "an active LDT is not inventoried; bootloader memory reclaim is unsafe"
+            }
+            Self::InterruptsEnabledDuringReclaim => {
+                "interrupts must remain disabled until the kernel owns its TSS and interrupt stacks"
+            }
+            Self::MissingRequiredReservation => {
+                "a required kernel runtime reservation category is missing"
+            }
+            Self::NoBootloaderReclaimablePageTables => {
+                "no active page-table frame was found in bootloader-reclaimable memory"
+            }
+            Self::UnknownOwnerInBootloaderReclaimable => {
+                "a reservation in bootloader-reclaimable memory has unknown ownership"
+            }
             Self::MissingDirectMapMapping => "required physical memory is absent from the HHDM",
             Self::DirectMapTranslationMismatch => {
                 "HHDM virtual address does not translate to its expected physical address"
             }
             Self::DirectMapUserAccessible => "HHDM mapping is accessible from user mode",
-            Self::UsableDirectMapNotWritable => "usable HHDM mapping is not writable",
+            Self::AllocatableDirectMapNotWritable => "allocatable or reclaimable HHDM mapping is not writable",
             Self::InvalidDirectMapPageSize => "HHDM translation reports an invalid page size",
             Self::Translation(error) => error.as_str(),
         }
@@ -312,6 +346,329 @@ pub fn audit_reservation_coverage<
     Ok(report)
 }
 
+/// Verify every currently live dependency that could reside in
+/// BootloaderReclaimable memory before allowing the PMM to admit that memory.
+///
+/// This function consumes and returns the successfully captured ZyrOS-owned
+/// boot snapshot so the handoff audit is a one-shot operation. Snapshot
+/// construction guarantees that consumed Limine response pointers were
+/// cleared. The assembly entry trampoline has already switched to the
+/// kernel-owned bootstrap stack before this function can run.
+pub fn audit_bootloader_reclaim_readiness<R: MemoryReservationSource + ?Sized>(
+    inspector: &PageTableInspector<'_>,
+    source: BootInfoSnapshot,
+    page_table_frames: &[PageTableFrameRecord],
+    page_table_report: PageTableOwnershipReport,
+    direct_map_report: DirectMapAuditReport,
+    reservations: &R,
+    hhdm_offset: u64,
+    idtr_base: u64,
+    idtr_limit: u16,
+    gdtr_base: u64,
+    gdtr_limit: u16,
+    task_state_segment: Option<(u64, u64)>,
+    ldtr_selector: u16,
+    interrupts_enabled: bool,
+    bootstrap_stack: KernelImageSegment,
+    current_rsp: u64,
+) -> Result<(BootInfoSnapshot, BootloaderReclaimEvidence), MemoryInventoryError> {
+    if ldtr_selector != 0 {
+        return Err(MemoryInventoryError::ActiveLocalDescriptorTable);
+    }
+    if interrupts_enabled {
+        return Err(MemoryInventoryError::InterruptsEnabledDuringReclaim);
+    }
+
+    if bootstrap_stack.kind() != KernelImageSegmentKind::BootstrapStack
+        || bootstrap_stack.start() & PAGE_MASK != 0
+        || bootstrap_stack.end() & PAGE_MASK != 0
+        || bootstrap_stack.end() <= bootstrap_stack.start()
+        || current_rsp <= bootstrap_stack.start()
+        || current_rsp >= bootstrap_stack.end()
+    {
+        return Err(MemoryInventoryError::OutsideBootstrapStack);
+    }
+    let bootstrap_stack_length = bootstrap_stack
+        .end()
+        .checked_sub(bootstrap_stack.start())
+        .ok_or(MemoryInventoryError::AddressOverflow)?;
+    audit_bootstrap_stack_object(
+        inspector,
+        bootstrap_stack,
+        bootstrap_stack.start(),
+        bootstrap_stack_length,
+    )?;
+    let mut stack_page = bootstrap_stack.start();
+    while stack_page < bootstrap_stack.end() {
+        let translation = inspector
+            .translate(VirtualAddress::new(stack_page))
+            .map_err(MemoryInventoryError::Translation)?
+            .ok_or(MemoryInventoryError::UnmappedRuntimePage)?;
+        let physical_page = translation.physical_address().value();
+        if physical_page & PAGE_MASK != 0 {
+            return Err(MemoryInventoryError::UnalignedPhysicalPage);
+        }
+        if !reservation_covers_page(
+            reservations,
+            MemoryReservationKind::BootstrapStack,
+            physical_page,
+        )? {
+            return Err(MemoryInventoryError::MissingRequiredReservation);
+        }
+        stack_page = stack_page
+            .checked_add(BASE_PAGE_BYTES)
+            .ok_or(MemoryInventoryError::AddressOverflow)?;
+    }
+
+    if page_table_report.total_frames() != page_table_frames.len() as u64
+        || page_table_report.bootloader_reclaimable_frames() == 0
+    {
+        return Err(MemoryInventoryError::NoBootloaderReclaimablePageTables);
+    }
+    if direct_map_report.region_count() == 0
+        || direct_map_report.mapping_span_count() == 0
+        || direct_map_report.bytes_audited() == 0
+    {
+        return Err(MemoryInventoryError::MissingDirectMapMapping);
+    }
+
+    audit_page_table_frame_hhdm(inspector, page_table_frames, hhdm_offset)?;
+    let reservation_report = audit_reservation_coverage(&source, reservations)?;
+
+    for frame in page_table_frames {
+        if !reservation_covers_page(
+            reservations,
+            MemoryReservationKind::ActivePageTable,
+            frame.physical_address(),
+        )? {
+            return Err(MemoryInventoryError::MissingActivePageTableReservation);
+        }
+    }
+
+    let idt_pages = audit_descriptor_table_reservations(
+        inspector,
+        reservations,
+        idtr_base,
+        idtr_limit as u64 + 1,
+    )?;
+    let gdt_pages = audit_descriptor_table_reservations(
+        inspector,
+        reservations,
+        gdtr_base,
+        gdtr_limit as u64 + 1,
+    )?;
+    let descriptor_table_pages = idt_pages
+        .checked_add(gdt_pages)
+        .ok_or(MemoryInventoryError::AddressOverflow)?;
+    if descriptor_table_pages == 0 {
+        return Err(MemoryInventoryError::MissingDescriptorTableReservation);
+    }
+
+    let task_state_segment_pages = match task_state_segment {
+        Some((base, length)) => audit_runtime_object_reservations(
+            inspector,
+            reservations,
+            base,
+            length,
+            MemoryReservationKind::TaskStateSegment,
+        )?,
+        None => 0,
+    };
+
+    for required_kind in [
+        MemoryReservationKind::KernelImage,
+        MemoryReservationKind::BootstrapStack,
+        MemoryReservationKind::BootInfoSnapshot,
+        MemoryReservationKind::AllocatorMetadata,
+    ] {
+        if !reservation_has_kind(reservations, required_kind)? {
+            return Err(MemoryInventoryError::MissingRequiredReservation);
+        }
+    }
+
+    // An unknown owner inside the region being reclaimed is not safe to
+    // interpret as dead memory. Keep the transition fail-closed.
+    for reservation_index in 0..reservations.reservation_count() {
+        let reservation = reservations
+            .reservation_at(reservation_index)
+            .ok_or(MemoryInventoryError::InvalidReservation)?;
+        if reservation.owner() != MemoryReservationOwner::Unknown {
+            continue;
+        }
+        let reservation_end = reservation
+            .base()
+            .checked_add(reservation.length())
+            .ok_or(MemoryInventoryError::AddressOverflow)?;
+        for region_index in 0..source.region_count() {
+            let region = source
+                .region_at(region_index)
+                .ok_or(MemoryInventoryError::InvalidMemoryRegion)?;
+            if region.kind != MemoryRegionKind::BootloaderReclaimable {
+                continue;
+            }
+            let region_end = region
+                .base
+                .checked_add(region.length)
+                .ok_or(MemoryInventoryError::AddressOverflow)?;
+            if reservation.base() < region_end && region.base < reservation_end {
+                return Err(MemoryInventoryError::UnknownOwnerInBootloaderReclaimable);
+            }
+        }
+    }
+
+    BootloaderReclaimEvidence::from_verified_audits(
+        page_table_report.total_frames(),
+        page_table_report.bootloader_reclaimable_frames(),
+        descriptor_table_pages,
+        task_state_segment_pages,
+        direct_map_report.region_count(),
+        reservation_report.record_count(),
+        &source,
+        reservations,
+    )
+    .ok_or(MemoryInventoryError::MissingRequiredReservation)
+    .map(|evidence| (source, evidence))
+}
+
+fn reservation_has_kind<R: MemoryReservationSource + ?Sized>(
+    reservations: &R,
+    kind: MemoryReservationKind,
+) -> Result<bool, MemoryInventoryError> {
+    for index in 0..reservations.reservation_count() {
+        let reservation = reservations
+            .reservation_at(index)
+            .ok_or(MemoryInventoryError::InvalidReservation)?;
+        if reservation.kind() == kind {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn reservation_covers_page<R: MemoryReservationSource + ?Sized>(
+    reservations: &R,
+    kind: MemoryReservationKind,
+    physical_page: u64,
+) -> Result<bool, MemoryInventoryError> {
+    let page_end = physical_page
+        .checked_add(BASE_PAGE_BYTES)
+        .ok_or(MemoryInventoryError::AddressOverflow)?;
+    for index in 0..reservations.reservation_count() {
+        let reservation = reservations
+            .reservation_at(index)
+            .ok_or(MemoryInventoryError::InvalidReservation)?;
+        let reservation_end = reservation
+            .base()
+            .checked_add(reservation.length())
+            .ok_or(MemoryInventoryError::AddressOverflow)?;
+        if reservation.kind() == kind
+            && reservation.base() <= physical_page
+            && reservation_end >= page_end
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn audit_descriptor_table_reservations<R: MemoryReservationSource + ?Sized>(
+    inspector: &PageTableInspector<'_>,
+    reservations: &R,
+    virtual_start: u64,
+    byte_length: u64,
+) -> Result<u64, MemoryInventoryError> {
+    if virtual_start == 0 || byte_length == 0 {
+        return Err(MemoryInventoryError::InvalidRange);
+    }
+    let virtual_end = virtual_start
+        .checked_add(byte_length)
+        .ok_or(MemoryInventoryError::AddressOverflow)?;
+    let first_page = align_down(virtual_start, BASE_PAGE_BYTES);
+    let end_page = align_up(virtual_end, BASE_PAGE_BYTES)
+        .ok_or(MemoryInventoryError::AddressOverflow)?;
+    if end_page <= first_page {
+        return Err(MemoryInventoryError::InvalidRange);
+    }
+
+    let mut page = first_page;
+    let mut count = 0u64;
+    while page < end_page {
+        let translation = inspector
+            .translate(VirtualAddress::new(page))
+            .map_err(MemoryInventoryError::Translation)?
+            .ok_or(MemoryInventoryError::UnmappedRuntimePage)?;
+        let physical_page = translation.physical_address().value();
+        if physical_page & PAGE_MASK != 0 {
+            return Err(MemoryInventoryError::UnalignedPhysicalPage);
+        }
+        if translation.permissions().is_user_accessible() {
+            return Err(MemoryInventoryError::UnexpectedRuntimePagePermissions);
+        }
+        if !reservation_covers_page(
+            reservations,
+            MemoryReservationKind::DescriptorTable,
+            physical_page,
+        )? {
+            return Err(MemoryInventoryError::MissingDescriptorTableReservation);
+        }
+        count = count
+            .checked_add(1)
+            .ok_or(MemoryInventoryError::AddressOverflow)?;
+        page = page
+            .checked_add(BASE_PAGE_BYTES)
+            .ok_or(MemoryInventoryError::AddressOverflow)?;
+    }
+    Ok(count)
+}
+
+fn audit_runtime_object_reservations<R: MemoryReservationSource + ?Sized>(
+    inspector: &PageTableInspector<'_>,
+    reservations: &R,
+    virtual_start: u64,
+    byte_length: u64,
+    kind: MemoryReservationKind,
+) -> Result<u64, MemoryInventoryError> {
+    if virtual_start == 0 || byte_length == 0 {
+        return Err(MemoryInventoryError::InvalidRange);
+    }
+    let virtual_end = virtual_start
+        .checked_add(byte_length)
+        .ok_or(MemoryInventoryError::AddressOverflow)?;
+    let first_page = align_down(virtual_start, BASE_PAGE_BYTES);
+    let end_page = align_up(virtual_end, BASE_PAGE_BYTES)
+        .ok_or(MemoryInventoryError::AddressOverflow)?;
+    if end_page <= first_page {
+        return Err(MemoryInventoryError::InvalidRange);
+    }
+
+    let mut page = first_page;
+    let mut count = 0u64;
+    while page < end_page {
+        let translation = inspector
+            .translate(VirtualAddress::new(page))
+            .map_err(MemoryInventoryError::Translation)?
+            .ok_or(MemoryInventoryError::UnmappedRuntimePage)?;
+        let physical_page = translation.physical_address().value();
+        if physical_page & PAGE_MASK != 0 {
+            return Err(MemoryInventoryError::UnalignedPhysicalPage);
+        }
+        let permissions = translation.permissions();
+        if permissions.is_user_accessible() || !permissions.is_writable() {
+            return Err(MemoryInventoryError::UnexpectedRuntimePagePermissions);
+        }
+        if !reservation_covers_page(reservations, kind, physical_page)? {
+            return Err(MemoryInventoryError::MissingTaskStateSegmentReservation);
+        }
+        count = count
+            .checked_add(1)
+            .ok_or(MemoryInventoryError::AddressOverflow)?;
+        page = page
+            .checked_add(BASE_PAGE_BYTES)
+            .ok_or(MemoryInventoryError::AddressOverflow)?;
+    }
+    Ok(count)
+}
+
 /// Infer the logical owner of a physical range from the normalized boot map.
 /// Existing, more specific reservation claims should take precedence over this
 /// broad classification (for example, a kernel IDT page inside the kernel image).
@@ -342,6 +699,7 @@ pub fn owner_for_physical_range<S: MemoryRegionSource + ?Sized>(
             return match region.kind {
                 MemoryRegionKind::BadMemory => Err(MemoryInventoryError::ReservationInBadMemory),
                 MemoryRegionKind::BootloaderReclaimable
+                | MemoryRegionKind::ReclaimedBootloader
                 | MemoryRegionKind::ExecutableAndModules => Ok(MemoryReservationOwner::Bootloader),
                 MemoryRegionKind::AcpiReclaimable | MemoryRegionKind::AcpiNvs => {
                     Ok(MemoryReservationOwner::Firmware)
@@ -476,7 +834,8 @@ pub fn audit_page_table_frame_ownership<S: MemoryRegionSource + ?Sized>(
             MemoryRegionKind::Usable => {
                 return Err(MemoryInventoryError::PageTableFrameInUsableMemory);
             }
-            MemoryRegionKind::BootloaderReclaimable => {
+            MemoryRegionKind::BootloaderReclaimable
+            | MemoryRegionKind::ReclaimedBootloader => {
                 bootloader_reclaimable_frames = bootloader_reclaimable_frames
                     .checked_add(1)
                     .ok_or(MemoryInventoryError::AddressOverflow)?;
@@ -552,6 +911,7 @@ pub fn audit_boot_direct_map<S: MemoryRegionSource + ?Sized>(
             .ok_or(MemoryInventoryError::InvalidMemoryRegion)?;
         if !region.kind.is_usable()
             && region.kind != MemoryRegionKind::BootloaderReclaimable
+            && region.kind != MemoryRegionKind::ReclaimedBootloader
         {
             continue;
         }
@@ -596,8 +956,12 @@ pub fn audit_boot_direct_map<S: MemoryRegionSource + ?Sized>(
             if permissions.is_user_accessible() {
                 return Err(MemoryInventoryError::DirectMapUserAccessible);
             }
-            if region.kind.is_usable() && !permissions.is_writable() {
-                return Err(MemoryInventoryError::UsableDirectMapNotWritable);
+            if (region.kind.is_usable()
+                || region.kind == MemoryRegionKind::BootloaderReclaimable
+                || region.kind == MemoryRegionKind::ReclaimedBootloader)
+                && !permissions.is_writable()
+            {
+                return Err(MemoryInventoryError::AllocatableDirectMapNotWritable);
             }
 
             let page_size = translation.page_size_bytes();

@@ -26,6 +26,7 @@ pub enum MemoryReservationKind {
     BootInfoSnapshot,
     ActivePageTable,
     DescriptorTable,
+    TaskStateSegment,
     AllocatorMetadata,
     BootloaderRuntime,
     Firmware,
@@ -41,6 +42,7 @@ impl MemoryReservationKind {
             Self::BootInfoSnapshot => "boot-info-snapshot",
             Self::ActivePageTable => "active-page-table",
             Self::DescriptorTable => "descriptor-table",
+            Self::TaskStateSegment => "task-state-segment",
             Self::AllocatorMetadata => "allocator-metadata",
             Self::BootloaderRuntime => "bootloader-runtime",
             Self::Firmware => "firmware",
@@ -74,8 +76,9 @@ impl MemoryReservationOwner {
 
 /// Earliest event after which a future lifecycle manager may evaluate release.
 ///
-/// This is descriptive metadata only. Version 0.0.28 does not release any
-/// reservation or make bootloader-reclaimable memory allocatable.
+/// This is descriptive metadata only. Version 0.0.29 does not remove
+/// reservation records; it admits only unreserved bootloader-reclaimable pages
+/// after a verified handoff audit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReservationLifetime {
     Permanent,

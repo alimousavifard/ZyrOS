@@ -1,6 +1,6 @@
 # ZyrOS Development Status
 
-**Current development line:** 0.0.28 (in progress; not a stable operating-system release)
+**Current development line:** 0.0.29 (in progress; not a stable operating-system release)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -19,18 +19,22 @@
 - Construction, independent walking, unmapping, and reclamation of detached page-table hierarchies.
 - Address-space lifecycle records and exclusive leases, including two independent detached roots.
 - Read-only activation preflight and a linker-defined audit of kernel-image mappings.
-- Physical reservation records for kernel image pages, bootstrap stack, boot snapshot storage, active page-table frames, IDT/GDT descriptor tables, and allocator metadata.
+- Physical reservation records for kernel image pages, bootstrap stack, boot snapshot storage, active page-table frames, IDT/GDT descriptor tables, optional active TSS, and allocator metadata.
 - Reservation-aware physical-frame allocation that excludes the union of reserved ranges and rounds partial-page claims outward.
+- Audited admission of unreserved Limine `BootloaderReclaimable` ranges into the PMM, with explicit frame-origin accounting.
+- Explicit non-zeroing allocation contract: consumers initialize frames before use; detached page-table construction clears its supplied table frames.
 
 ## Important boundaries
 
 - Candidate page-table roots remain detached.
 - The kernel does not load a candidate root into CR3, switch address spaces, or invalidate TLB entries.
 - The activation preflight is validation only; it is not an activation mechanism and does not establish process isolation.
-- Reservation lifetime metadata is descriptive only in 0.0.28; no reservation-release or bootloader-memory-reclamation path is implemented.
-- Bootloader-reclaimable memory remains unavailable to the physical frame allocator.
+- Reservation lifetime metadata remains descriptive; 0.0.29 does not delete reservation records. It exposes only unreserved BootloaderReclaimable pages after a complete readiness audit.
+- Active page-table frames, current IDT/GDT pages, and an optional active TSS remain reserved. Active LDT state causes reclaim readiness to fail closed.
+- `ExecutableAndModules`, ACPI, NVS, reserved, bad-memory, framebuffer, and unknown regions remain unavailable to PMM.
 - 0.0.27 passed its exact-commit CI gate on `e30a456` (GitHub Actions #36).
-- 0.0.28 remains an unvalidated development candidate until Rust build, ELF inspection, normal QEMU boot, and controlled-exception QEMU tests pass on its exact pushed commit.
+- 0.0.28 passed GitHub Actions, as confirmed by the project maintainer.
+- 0.0.29 requires Rust build, ELF inspection, normal QEMU boot, and controlled-exception QEMU tests on its exact pushed commit before acceptance.
 
 ## Not implemented
 

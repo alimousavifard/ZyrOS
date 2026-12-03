@@ -1,4 +1,4 @@
-//! Access to usable physical frames through the bootloader-provided HHDM.
+//! Access to PMM-allocatable physical frames through the bootloader-provided HHDM.
 //!
 //! This is not a page-table manager. It consumes an HHDM offset supplied by
 //! the active boot adapter and never creates or changes mappings.
@@ -38,9 +38,9 @@ impl DirectMapError {
 ///
 /// # Safety boundary
 /// Construction is unsafe because the caller must prove that `offset` came
-/// from the active boot handoff and that its HHDM maps all usable physical
-/// frames issued by the allocator. With Limine base revision 3 or newer,
-/// usable memory regions are part of the HHDM mapping contract.
+/// from the active boot handoff and that its HHDM maps every frame the PMM may
+/// issue. The 0.0.29 readiness audit verifies supervisor-writable HHDM
+/// coverage for both Limine `Usable` and admitted `ReclaimedBootloader` ranges.
 pub struct DirectMapView {
     offset: u64,
     frame_size: FrameSize,
@@ -81,8 +81,9 @@ impl DirectMapView {
     /// # Safety
     /// `frame` must have been issued by the physical-frame allocator built
     /// from the same validated Limine memory map and configured with this
-    /// view's frame size. Its region must be `Usable`, and no other alias may
-    /// access the frame while the returned exclusive window is alive.
+    /// view's frame size. Its region must be `Usable` or a verified
+    /// `ReclaimedBootloader` region, and no other alias may access the frame
+    /// while the returned exclusive window is alive.
     pub unsafe fn view_frame<'view, 'borrow, 'allocator>(
         &'view self,
         frame: &'borrow mut PhysicalFrame<'allocator>,
@@ -129,8 +130,9 @@ impl DirectMapView {
     /// The caller must prove that the complete physical page belongs to a
     /// memory-map region mapped by the active HHDM. In the current boot path,
     /// this is used for Limine page-table pages in BOOTLOADER_RECLAIMABLE
-    /// memory and for allocator-issued USABLE frames. Limine base revision 5
-    /// guarantees both classes are included in the HHDM.
+    /// memory and for allocator-issued `Usable` or verified
+    /// `ReclaimedBootloader` frames. Limine base revision 5 maps the source
+    /// `BootloaderReclaimable` ranges; the readiness audit validates them.
     pub(crate) unsafe fn mapped_page_entries(
         &self,
         physical_address: u64,

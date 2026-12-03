@@ -162,7 +162,7 @@ if ! grep -Fq '[ OK ] Physical memory reservation and allocator exclusion test p
   exit 1
 fi
 
-if ! grep -Fq '[ OK ] Kernel image, bootstrap stack, boot snapshot, active page tables, descriptor tables, and allocator metadata reserved' "$SERIAL_LOG" 2>/dev/null; then
+if ! grep -Fq '[ OK ] Kernel image, bootstrap stack, boot snapshot, active page tables, IDT/GDT, optional TSS, and allocator metadata reserved' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: live kernel memory reservations were not registered." >&2
   exit 1
 fi
@@ -174,6 +174,56 @@ fi
 
 if ! grep -Fq '[DEBUG] ZYROS_MEMORY_RESERVATIONS_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: live memory reservation debug marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] Task State Segment descriptor contract test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: Task State Segment descriptor contract test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_TSS_DESCRIPTOR_TEST_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: Task State Segment descriptor test marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] Bootloader reclaim map contract test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: selective bootloader-reclaim map contract test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_BOOTLOADER_RECLAIM_TEST_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: bootloader-reclaim map contract debug marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] Active bootstrap stack and bootloader memory lifecycle readiness audit passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: bootloader memory lifecycle readiness audit did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_BOOTLOADER_RECLAIM_READINESS_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: bootloader reclaim readiness debug marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] Bootloader-reclaimable memory admitted to PMM after reservation exclusions' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: bootloader-reclaimable memory was not admitted to PMM safely." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_BOOTLOADER_RECLAIM_PMM_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: bootloader reclaim PMM debug marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Eq 'reclaimed_bootloader_frames=[1-9][0-9]*' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: no unreserved bootloader-reclaimable frames reached the PMM." >&2
+  exit 1
+fi
+
+if ! grep -Eq 'bootloader_reserved_frames=[1-9][0-9]*' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: live bootloader dependencies were not retained by reservations." >&2
   exit 1
 fi
 

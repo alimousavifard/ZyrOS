@@ -1,49 +1,57 @@
-# ZyrOS 0.0.28 — Physical memory ownership and reservations
+# ZyrOS 0.0.29 — Bootloader memory lifecycle
 
 ## Base revision
 
-Prepared against the uploaded repository snapshot at commit:
+Prepared against the completed 0.0.28 source tree. Apply this patch only to a
+clean checkout containing the 0.0.28 reservation registry and allocator changes.
 
-`e30a4565c7f77dcf1385397b391a466f14b2fce4`
+Expected base tree: `5ae3b10c8053ba8e4040edfad85c2b672713145f`
+Local assembly commit: `51c9ed9275a27baafe9c380cf58afd0909cae61a` (the tree hash, not the commit hash, is the compatibility check).
+
+Before applying, run `git rev-parse HEAD^{tree}` and compare it with the expected
+base tree above. If it differs, do not force the patch; provide the current
+commit and diff so the changes can be reconciled safely.
 
 ## Scope
 
-This development candidate adds a platform-neutral physical-memory reservation
-registry and makes physical frame allocation reservation-aware. It records the
-kernel image, bootstrap stack, boot snapshot storage, active page-table frames,
-current IDT/GDT descriptor-table pages, and allocator reuse metadata before the
-PMM is initialized.
+This patch adds a verified `BootloaderReclaimMap` that changes only Limine
+`BootloaderReclaimable` regions to the distinct `ReclaimedBootloader` class.
+The x86-64 readiness audit verifies active page-table reservations and HHDM
+translations, IDT/GDT page reservations, an optional active TSS, absence of an
+active LDT, and the required kernel runtime reservation categories. Unknown
+ownership inside reclaimable memory fails closed.
 
-Reservations carry stable IDs, physical byte ranges, owner, purpose, and
-descriptive lifetime metadata. Nested sub-object claims are permitted only
-when they have the same owner. Byte-overlapping claims from different owners
-are rejected by the registry; the PMM also rejects different-owner claims that
-share an allocation frame after rounding. The allocator excludes their union
-and rounds partial-page claims outward to complete frames.
-The boot snapshot is moved into the PMM so it cannot be used to initialize a
-second independent allocator.
+The PMM then admits only unreserved frames from those converted regions and
+reports original usable frames, reclaimed bootloader frames, and reservation-
+excluded bootloader frames separately. `ExecutableAndModules`, ACPI, NVS,
+reserved, bad-memory, framebuffer, and unknown regions remain unavailable.
 
-## Important boundaries
+## Safety boundaries
 
-- Reservation lifetime metadata is descriptive only; no release API exists.
-- Bootloader-reclaimable memory remains unavailable to the allocator.
-- Active page tables are not modified.
+- No reservation records are deleted.
+- The active bootstrap stack, boot snapshot, allocator metadata, page tables,
+  current IDT/GDT pages, and an active TSS remain reserved.
+- Active LDT state causes the readiness audit to fail closed; RFLAGS.IF must
+  remain clear, and the current exception gates use IST=0.
+- No user-mode or IST stack transition is enabled in this milestone; future
+  privilege/IST paths must inventory or replace TSS stack backing first.
+- No active page-table entries are modified.
 - CR3 is not written and TLBs are not invalidated.
-- No detached address space is activated.
+- No AP startup is performed.
+- Allocated frames are not automatically zeroed; consumers must initialize
+  them before use or exposure to another protection domain.
+- The bootloader HHDM may remain executable; W^X for the eventual kernel-owned
+  direct map is deferred to the address-space milestone.
 
 ## Apply and verify
 
-The patch applies to the base revision above. From the repository root:
+Review the complete diff first. Then run:
 
 ```bash
 git status --short
-git apply ZyrOS-0.0.28.patch
+git apply --check ZyrOS-0.0.29.patch
+git apply ZyrOS-0.0.29.patch
 git diff --check
-```
-
-Review the full diff before committing. Then run:
-
-```bash
 bash -n scripts/build.sh scripts/make-iso.sh scripts/test-qemu.sh
 bash scripts/build.sh
 bash scripts/make-iso.sh
@@ -51,20 +59,18 @@ bash scripts/test-qemu.sh
 ```
 
 The CI workflow also builds the controlled-exception kernel and runs its QEMU
-test. The 0.0.28 roadmap gate must remain unchecked until the exact pushed
+test. The 0.0.29 roadmap gate must remain unchecked until the exact pushed
 commit passes every required CI step.
 
 ## Suggested commit message
 
 ```text
-Define physical memory ownership and reservations
+Add audited bootloader memory reclamation
 ```
 
 ## Verification status
 
-The source package was reviewed and statically checked in the current
-container: Git diff whitespace checks, shell syntax checks, workflow YAML
-parsing, version consistency, reservation-union arithmetic, and Rust delimiter
-balance passed. Rust compilation and QEMU execution could not be run here because
-`rustc`, `cargo`, and `qemu-system-x86_64` are not installed. GitHub Actions is
-the required acceptance gate.
+Static checks only in the current build container. Rust compilation, ELF
+inspection, and QEMU execution are not claimed here because the Rust toolchain
+and QEMU are unavailable in this environment. GitHub Actions is the required
+acceptance gate.
