@@ -29,7 +29,7 @@ pub enum ActivationBlocker {
     PcidFlushPlanUnavailable = 16,
     GlobalFlushStrategyUnavailable = 17,
     MultipleProcessorsNotQuiesced = 18,
-    RollbackMechanismNotImplemented = 19,
+    RollbackMechanismNotVerified = 19,
     InvalidCandidateRoot = 20,
 }
 
@@ -54,7 +54,7 @@ impl ActivationBlocker {
         Self::PcidFlushPlanUnavailable,
         Self::GlobalFlushStrategyUnavailable,
         Self::MultipleProcessorsNotQuiesced,
-        Self::RollbackMechanismNotImplemented,
+        Self::RollbackMechanismNotVerified,
         Self::InvalidCandidateRoot,
     ];
 
@@ -79,7 +79,7 @@ impl ActivationBlocker {
             Self::PcidFlushPlanUnavailable => "the candidate CR3/PCID reload would not guarantee the required non-global TLB invalidation",
             Self::GlobalFlushStrategyUnavailable => "no architectural global-TLB invalidation strategy is available for the active PGE state",
             Self::MultipleProcessorsNotQuiesced => "the transition is not proven to be exclusive to one online processor",
-            Self::RollbackMechanismNotImplemented => "a tested post-switch rollback mechanism has not been implemented",
+            Self::RollbackMechanismNotVerified => "the post-switch rollback path has not yet passed its controlled QEMU verification gate",
             Self::InvalidCandidateRoot => "candidate root is invalid, misaligned, out of physical range, or equals the active root",
         }
     }
@@ -110,8 +110,9 @@ pub struct ActivationReadinessEvidence {
     pub rollback_root_reachable: bool,
     pub allocator_dependencies_preserved: bool,
     pub single_processor: bool,
-    /// This remains false until a real switch stub and a tested rollback path
-    /// exist. A successful rehearsal alone must never set it to true.
+    /// Ordinary boot keeps this false. The dedicated QEMU transition test
+    /// exercises the post-switch exception rollback separately; a read-only
+    /// rehearsal alone must never set this evidence to true.
     pub rollback_mechanism_verified: bool,
 }
 
@@ -268,7 +269,7 @@ pub fn evaluate(
     add(ActivationBlocker::PcidFlushPlanUnavailable, pcid_flush_plan_valid);
     add(ActivationBlocker::GlobalFlushStrategyUnavailable, global_flush_plan_valid);
     add(ActivationBlocker::MultipleProcessorsNotQuiesced, evidence.single_processor);
-    add(ActivationBlocker::RollbackMechanismNotImplemented, evidence.rollback_mechanism_verified);
+    add(ActivationBlocker::RollbackMechanismNotVerified, evidence.rollback_mechanism_verified);
     add(ActivationBlocker::InvalidCandidateRoot, root_valid);
 
     let blocker_count = blockers.count_ones() as u8;
@@ -337,7 +338,7 @@ pub fn test_contract() -> bool {
     no_rollback.rollback_mechanism_verified = false;
     let no_go = evaluate(context, no_rollback);
     if no_go.decision() != ActivationDecision::NoGo
-        || !no_go.has_blocker(ActivationBlocker::RollbackMechanismNotImplemented)
+        || !no_go.has_blocker(ActivationBlocker::RollbackMechanismNotVerified)
     {
         return false;
     }

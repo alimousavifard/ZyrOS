@@ -1,15 +1,16 @@
-//! Read-only preflight checks for a future x86-64 address-space activation.
+//! x86-64 address-space preflight and guarded transition rollback primitives.
 //!
-//! This module captures the active paging control state and verifies a bounded,
-//! caller-supplied set of required mappings against a detached candidate root.
-//! Callers can include every page in the linker-defined kernel image plus
-//! non-image runtime pages. It never writes CR3 or invalidates TLBs.
+//! The preflight captures processor paging state and verifies caller-supplied
+//! critical mappings against a detached candidate. That read-only path never
+//! writes CR3 or invalidates TLBs. Separate unsafe transition helpers arm a
+//! one-shot old-CR3 rollback for the controlled QEMU exception probe.
 //!
-//! Passing this preflight is necessary but not sufficient for activation:
-//! callers must also prove that every kernel, boot, allocator, device, and
-//! per-CPU mapping required after the switch is present in the candidate.
+//! Passing the preflight is necessary but not sufficient for production
+//! activation: all runtime mappings, exception-entry dependencies, rollback
+//! behavior, and future per-CPU/TLB coordination must be proven independently.
 
 use core::arch::{asm, x86_64::{__cpuid, __cpuid_count}};
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 const RFLAGS_INTERRUPT_ENABLE: u64 = 1 << 9;
 
@@ -1555,5 +1556,222 @@ fn validate_candidate_role_permissions(
         Ok(())
     } else {
         Err(ActivationError::UnsafeCandidatePermissions(role))
+    }
+}
+
+
+// A transition is armed only after the caller has completed every read-only
+// readiness audit and has disabled maskable interrupts. If an architectural
+// exception occurs after the candidate root is loaded, the common exception
+// dispatcher can restore this saved root before it performs diagnostics.
+const ROLLBACK_IDLE: u8 = 0;
+const ROLLBACK_ARMING: u8 = 1;
+const ROLLBACK_ARMED: u8 = 2;
+const ROLLBACK_IN_PROGRESS: u8 = 3;
+const ROLLBACK_RESTORED: u8 = 4;
+const ROLLBACK_FAILED: u8 = 5;
+const CR3_NO_FLUSH: u64 = 1 << 63;
+const CR4_GLOBAL_PAGES: u64 = 1 << 7;
+const CR4_PCID_ENABLE: u64 = 1 << 17;
+
+static TRANSITION_ROLLBACK_STATE: AtomicU8 = AtomicU8::new(ROLLBACK_IDLE);
+static TRANSITION_ROLLBACK_CR3: AtomicU64 = AtomicU64::new(0);
+
+#[repr(C, align(16))]
+struct InvpcidDescriptor {
+    pcid: u64,
+    linear_address: u64,
+}
+
+// INVPCID type 2 ignores the descriptor contents, but the architectural
+// operand is still a 16-byte memory object and must remain mapped in both
+// roots. Keeping it in read-only kernel data makes that dependency explicit.
+#[used]
+static INVPCID_ALL_CONTEXTS_DESCRIPTOR: InvpcidDescriptor = InvpcidDescriptor {
+    pcid: 0,
+    linear_address: 0,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransitionRollbackOutcome {
+    expected_cr3: u64,
+    active_before_rollback_cr3: u64,
+    observed_cr3: u64,
+}
+
+impl TransitionRollbackOutcome {
+    pub const fn expected_cr3(self) -> u64 { self.expected_cr3 }
+    pub const fn active_before_rollback_cr3(self) -> u64 { self.active_before_rollback_cr3 }
+    pub const fn observed_cr3(self) -> u64 { self.observed_cr3 }
+    pub const fn candidate_was_active(self) -> bool {
+        self.active_before_rollback_cr3 != self.expected_cr3
+    }
+    pub const fn restored(self) -> bool { self.expected_cr3 == self.observed_cr3 }
+}
+
+/// Arm one post-switch exception rollback.
+///
+/// # Safety
+/// The caller must be executing at CPL 0 with maskable interrupts disabled on
+/// the sole active processor. `old_cr3` must identify the currently active,
+/// valid page-table root. Before switching, the candidate must preserve the
+/// kernel text, writable data, current stack, IDT, exception handlers, and the
+/// physical memory containing both page-table roots.
+pub unsafe fn arm_transition_rollback(old_cr3: u64) -> Result<(), &'static str> {
+    TRANSITION_ROLLBACK_STATE
+        .compare_exchange(
+            ROLLBACK_IDLE,
+            ROLLBACK_ARMING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .map_err(|_| "a transition rollback is already armed or has already run")?;
+
+    TRANSITION_ROLLBACK_CR3.store(old_cr3 & !CR3_NO_FLUSH, Ordering::Relaxed);
+    TRANSITION_ROLLBACK_STATE.store(ROLLBACK_ARMED, Ordering::Release);
+    Ok(())
+}
+
+/// If a transition is armed, restore the saved CR3 before exception logging.
+///
+/// Returns `None` when no transition is armed. A returned outcome compares the
+/// CR3 observed after the rollback with the exact saved root and PCID/cache bits.
+///
+/// # Safety
+/// Must only be called by the ring-0 architectural exception dispatcher while
+/// executing on a stack and through an IDT that are mapped in both roots.
+pub unsafe fn rollback_on_exception() -> Option<TransitionRollbackOutcome> {
+    match TRANSITION_ROLLBACK_STATE.compare_exchange(
+        ROLLBACK_ARMED,
+        ROLLBACK_IN_PROGRESS,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        Ok(_) => {}
+        Err(ROLLBACK_IN_PROGRESS) => {
+            // A second exception while the rollback code itself is running is
+            // not recoverable with the current single-stack/no-IST contract.
+            // Stop immediately rather than recurse through diagnostics under
+            // a possibly active candidate root.
+            super::halt_forever();
+        }
+        Err(_) => return None,
+    }
+
+    let expected_cr3 = TRANSITION_ROLLBACK_CR3.load(Ordering::Acquire) & !CR3_NO_FLUSH;
+    let active_before_rollback_cr3 = unsafe { read_current_cr3() } & !CR3_NO_FLUSH;
+    unsafe { write_cr3_and_flush(expected_cr3) };
+    let observed_cr3 = unsafe { read_current_cr3() } & !CR3_NO_FLUSH;
+    let restored = expected_cr3 == observed_cr3;
+
+    TRANSITION_ROLLBACK_STATE.store(
+        if restored { ROLLBACK_RESTORED } else { ROLLBACK_FAILED },
+        Ordering::Release,
+    );
+
+    Some(TransitionRollbackOutcome {
+        expected_cr3,
+        active_before_rollback_cr3,
+        observed_cr3,
+    })
+}
+
+unsafe fn read_current_cr3() -> u64 {
+    let value: u64;
+    unsafe {
+        asm!(
+            "mov {value}, cr3",
+            value = out(reg) value,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    value
+}
+
+unsafe fn read_current_cr4() -> u64 {
+    let value: u64;
+    unsafe {
+        asm!(
+            "mov {value}, cr4",
+            value = out(reg) value,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    value
+}
+
+unsafe fn write_current_cr4(value: u64) {
+    unsafe {
+        asm!(
+            "mov cr4, {value}",
+            value = in(reg) value,
+            options(nostack, preserves_flags)
+        );
+    }
+}
+
+/// Load a paging root and perform the global-translation invalidation selected
+/// by the same policy reported by `activation_readiness`.
+///
+/// A CR3 write with bit 63 clear invalidates non-global translations for the
+/// selected PCID (or all non-global translations when PCID is disabled). When
+/// PGE is active, INVPCID type 2 invalidates all contexts including globals if
+/// PCID and INVPCID are available; otherwise toggling PGE flushes globals.
+unsafe fn write_cr3_and_flush(value: u64) {
+    let value = value & !CR3_NO_FLUSH;
+    unsafe {
+        asm!(
+            "mov cr3, {value}",
+            value = in(reg) value,
+            options(nostack, preserves_flags)
+        );
+    }
+
+    let cr4 = unsafe { read_current_cr4() };
+    if cr4 & CR4_GLOBAL_PAGES == 0 {
+        return;
+    }
+
+    if cr4 & CR4_PCID_ENABLE != 0 && pcid_supported() && invpcid_supported() {
+        unsafe { invpcid_all_contexts() };
+    } else {
+        // MOV CR4 is serializing. Clearing PGE invalidates global entries;
+        // restoring the exact original CR4 value preserves all other features.
+        unsafe {
+            write_current_cr4(cr4 & !CR4_GLOBAL_PAGES);
+            write_current_cr4(cr4);
+        }
+    }
+}
+
+unsafe fn invpcid_all_contexts() {
+    unsafe {
+        asm!(
+            "invpcid {kind}, [{descriptor}]",
+            kind = in(reg) 2u64,
+            descriptor = in(reg) &INVPCID_ALL_CONTEXTS_DESCRIPTOR,
+            options(nostack, preserves_flags)
+        );
+    }
+}
+
+/// Test-only hardware probe: load the candidate CR3 and immediately raise #UD.
+/// The common exception path must restore the armed old CR3 before diagnostics.
+///
+/// # Safety
+/// The caller must first arm rollback with the currently active CR3, disable
+/// maskable interrupts, and prove that the candidate preserves the complete
+/// exception-entry path and all memory used by `write_cr3_and_flush`.
+#[cfg(feature = "qemu-cr3-rollback-test")]
+pub unsafe fn switch_to_candidate_then_raise_ud(candidate_cr3: u64) -> ! {
+    unsafe { write_cr3_and_flush(candidate_cr3) };
+    unsafe {
+        asm!("ud2", options(preserves_flags));
+    }
+
+    // UD2 must not return. Keep a fail-closed path if the execution environment
+    // ever violates the architectural exception contract.
+    loop {
+        unsafe { asm!("cli", "hlt", options(nomem, nostack)); }
     }
 }

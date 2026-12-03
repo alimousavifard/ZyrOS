@@ -7,6 +7,7 @@ ISO="${QEMU_TEST_ISO:-build/zyros.iso}"
 TIMEOUT_SECONDS="${QEMU_TEST_TIMEOUT_SECONDS:-30}"
 LOG_PREFIX="${QEMU_TEST_LOG_PREFIX:-qemu}"
 EXPECT_EXCEPTION_TEST="${QEMU_EXPECT_EXCEPTION_TEST:-0}"
+EXPECT_CR3_ROLLBACK_TEST="${QEMU_EXPECT_CR3_ROLLBACK_TEST:-0}"
 SERIAL_LOG="build/${LOG_PREFIX}-serial.log"
 DEBUGCON_LOG="build/${LOG_PREFIX}-debugcon.log"
 QEMU_LOG="build/${LOG_PREFIX}-debug.log"
@@ -376,7 +377,7 @@ if ! grep -Fq '[ACTIVATION-READINESS] decision=NO-GO blockers=1 ' "$SERIAL_LOG" 
   exit 1
 fi
 
-if ! grep -Fq '[BLOCKER] a tested post-switch rollback mechanism has not been implemented' "$SERIAL_LOG" 2>/dev/null; then
+if ! grep -Fq '[BLOCKER] the post-switch rollback path has not yet passed its controlled QEMU verification gate' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: the expected rollback blocker was not reported." >&2
   exit 1
 fi
@@ -386,7 +387,7 @@ if ! grep -Fq '[TLB-PLAN] non_global=' "$SERIAL_LOG" 2>/dev/null; then
   exit 1
 fi
 
-if ! grep -Fq '[NO-GO] A tested post-switch rollback mechanism is the sole remaining blocker.' "$SERIAL_LOG" 2>/dev/null; then
+if ! grep -Fq '[NO-GO] The post-switch rollback path has not yet passed its dedicated QEMU verification gate.' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: the final NO-GO decision was not documented." >&2
   exit 1
 fi
@@ -508,7 +509,36 @@ fi
 
 
 
-if [[ "$EXPECT_EXCEPTION_TEST" == "1" ]]; then
+if [[ "$EXPECT_CR3_ROLLBACK_TEST" == "1" ]]; then
+  if ! grep -Fq '[TRANSITION-ROLLBACK] status=restored candidate_active=1 ' "$SERIAL_LOG" 2>/dev/null; then
+    echo "CR3 ROLLBACK TEST FAILED: the exception path did not verify restoration of the old CR3." >&2
+    exit 1
+  fi
+  if ! grep -Fq '[EXCEPTION] vector=6 error=0x0000000000000000' "$SERIAL_LOG" 2>/dev/null; then
+    echo "CR3 ROLLBACK TEST FAILED: the controlled invalid-opcode exception was not reported." >&2
+    exit 1
+  fi
+  if ! grep -Fq '[ OK ] CPU exception handler captured exception' "$SERIAL_LOG" 2>/dev/null; then
+    echo "CR3 ROLLBACK TEST FAILED: the common exception handler did not complete its report." >&2
+    exit 1
+  fi
+
+  TRANSITION_LINE="$(grep -F '[TRANSITION] old_cr3=' "$SERIAL_LOG" | tail -n 1)"
+  ROLLBACK_LINE="$(grep -F '[TRANSITION-ROLLBACK]' "$SERIAL_LOG" | tail -n 1)"
+  OLD_CR3="$(sed -E 's/.* old_cr3=(0x[0-9a-f]{16}).*/\1/' <<<"$TRANSITION_LINE")"
+  CANDIDATE_CR3="$(sed -E 's/.* candidate_cr3=(0x[0-9a-f]{16}).*/\1/' <<<"$TRANSITION_LINE")"
+  EXPECTED_CR3="$(sed -E 's/.* expected_cr3=(0x[0-9a-f]{16}).*/\1/' <<<"$ROLLBACK_LINE")"
+  ACTIVE_BEFORE_CR3="$(sed -E 's/.* active_before=(0x[0-9a-f]{16}).*/\1/' <<<"$ROLLBACK_LINE")"
+  OBSERVED_CR3="$(sed -E 's/.* observed_cr3=(0x[0-9a-f]{16}).*/\1/' <<<"$ROLLBACK_LINE")"
+  if [[ -z "$OLD_CR3" || -z "$CANDIDATE_CR3" || -z "$EXPECTED_CR3" \
+     || -z "$ACTIVE_BEFORE_CR3" || -z "$OBSERVED_CR3" \
+     || "$CANDIDATE_CR3" != "$ACTIVE_BEFORE_CR3" \
+     || "$OLD_CR3" != "$EXPECTED_CR3" \
+     || "$EXPECTED_CR3" != "$OBSERVED_CR3" ]]; then
+    echo "CR3 ROLLBACK TEST FAILED: the active candidate and restored old CR3 values do not match the requested transition." >&2
+    exit 1
+  fi
+elif [[ "$EXPECT_EXCEPTION_TEST" == "1" ]]; then
   if ! grep -Fq '[EXCEPTION] vector=3 error=0x0000000000000000' "$SERIAL_LOG" 2>/dev/null; then
     echo "EXCEPTION TEST FAILED: the expected INT3 exception was not reported." >&2
     exit 1
@@ -531,7 +561,9 @@ if [[ "$QEMU_STATUS" -ne 124 && "$QEMU_STATUS" -ne 137 ]]; then
 fi
 
 echo
-if [[ "$EXPECT_EXCEPTION_TEST" == "1" ]]; then
+if [[ "$EXPECT_CR3_ROLLBACK_TEST" == "1" ]]; then
+  echo "QEMU post-switch CR3 rollback test passed."
+elif [[ "$EXPECT_EXCEPTION_TEST" == "1" ]]; then
   echo "QEMU exception smoke test passed."
 else
   echo "QEMU normal boot smoke test passed."

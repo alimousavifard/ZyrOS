@@ -244,11 +244,7 @@ pub fn audit_candidate_exception_path(
     kernel_text_start: u64,
     kernel_text_end: u64,
 ) -> Result<ExceptionPathAuditReport, ExceptionPathAuditError> {
-    // SAFETY: IDT has static storage duration. `addr_of!` forms a raw pointer
-    // without creating a reference. `initialize()` is its only writer; this
-    // single-BSP kernel completes initialization before running this audit.
-    let entries = unsafe { core::ptr::addr_of!(IDT.entries).cast::<IdtEntry>() };
-    let expected_base = entries as u64;
+    let expected_base = core::ptr::addr_of!(IDT.entries) as u64;
     if idt_base != expected_base {
         return Err(ExceptionPathAuditError::IdtBaseMismatch);
     }
@@ -277,13 +273,13 @@ pub fn audit_candidate_exception_path(
         return Err(ExceptionPathAuditError::IdtPageUnsafe);
     }
 
+    let entries = core::ptr::addr_of!(IDT.entries).cast::<IdtEntry>();
     let mut handler_pages = [0u64; 32];
     let mut distinct_handler_pages = 0usize;
 
     for vector in 0..32usize {
-        // SAFETY: `entries` points into the fixed 256-entry IDT. The live
-        // IDTR was checked above, and no IDT writer runs concurrently after
-        // initialize() completes on the current single-BSP kernel.
+        // SAFETY: IDT is a fixed 256-entry static object installed by
+        // initialize(); the current IDTR base/limit were checked above.
         let entry = unsafe { core::ptr::read_volatile(entries.add(vector)) };
         let attributes = entry.attributes;
         if attributes & 0x80 == 0 {
@@ -359,6 +355,34 @@ fn is_canonical(address: u64, linear_address_bits: u8) -> bool {
 /// Common entry point called by the assembly stubs. It never returns.
 #[no_mangle]
 pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionFrame) -> ! {
+    // Roll back before dereferencing the exception frame or doing diagnostics.
+    // The candidate was audited to preserve this stack and dispatcher, but
+    // restoring the old root first minimizes work under the candidate root.
+    let rollback_outcome = unsafe { super::activation::rollback_on_exception() };
+    if let Some(outcome) = rollback_outcome {
+        serial::write_str("\r\n[TRANSITION-ROLLBACK] status=");
+        if outcome.restored() {
+            serial::write_str("restored");
+        } else {
+            serial::write_str("FAILED");
+        }
+        serial::write_str(" candidate_active=");
+        serial::write_dec_u64(outcome.candidate_was_active() as u64);
+        serial::write_str(" expected_cr3=");
+        serial::write_hex_u64(outcome.expected_cr3());
+        serial::write_str(" active_before=");
+        serial::write_hex_u64(outcome.active_before_rollback_cr3());
+        serial::write_str(" observed_cr3=");
+        serial::write_hex_u64(outcome.observed_cr3());
+        serial::write_str("\r\n");
+        if !outcome.restored() {
+            serial::write_str(
+                "[PANIC] CR3 rollback verification failed; stopping before further diagnostics.\r\n",
+            );
+            halt_forever();
+        }
+    }
+
     if frame_ptr.is_null() {
         serial::write_str("\r\n[EXCEPTION] Invalid exception-frame pointer\r\n");
         halt_forever();

@@ -1,6 +1,6 @@
 # ZyrOS Development Status
 
-**Current development line:** 0.0.31 (activation-readiness evaluation; not a stable operating-system release)
+**Current development line:** 0.0.32 (controlled CR3 rollback probe; not a stable operating-system release)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -26,14 +26,16 @@
 
 ## Important boundaries
 
-- Candidate page-table roots remain detached.
-- The kernel does not load a candidate root into CR3, switch address spaces, or invalidate TLB entries.
+- Candidate page-table roots remain detached during normal boots.
+- A dedicated `qemu-cr3-rollback-test` build temporarily loads the candidate root, triggers a controlled exception, and verifies restoration of the old CR3.
+- The normal kernel build does not switch address spaces or invalidate TLB entries. The test-only probe does not establish production activation or process isolation.
 - The activation preflight is validation only; it is not an activation mechanism and does not establish process isolation.
 - Reservation lifetime metadata remains descriptive; 0.0.29 does not delete reservation records. It exposes only unreserved BootloaderReclaimable pages after a complete readiness audit.
 - Active page-table frames and current IDT/GDT pages remain reserved. A real active TSS is also reserved when present. Limine base revision 5+ explicitly enters with TR base=0 and limit=0 and no TSS present; the protocol's no-TSS guarantee is used directly after verifying the bootloader's base-revision acknowledgement; no GDT slot is interpreted as a real TSS. The kernel currently uses IST=0, keeps RFLAGS.IF clear, and has no CPL3 transition. Any future IST or privilege transition must install a ZyrOS-owned GDT/TSS first. Active LDT state causes reclaim readiness to fail closed.
 - `ExecutableAndModules`, ACPI, NVS, reserved, bad-memory, framebuffer, and unknown regions remain unavailable to PMM.
 - 0.0.27 passed its exact-commit CI gate on `e30a456` (GitHub Actions #36).
 - 0.0.28 passed GitHub Actions, as confirmed by the project maintainer.
+- The 0.0.31 activation-readiness commit `4e7c13c` passed GitHub Actions, as confirmed by the project maintainer.
 - 0.0.29's latest QEMU diagnostics show `TR=0x38` and a busy TSS descriptor with base=0 and effective limit=0. This matches the official Limine base-revision-5+ entry contract: no TSS is present. The candidate now verifies the acknowledged Limine base revision, uses the protocol-defined no-TSS state without dereferencing a GDT TSS slot, retains the active GDT reservation, and preserves strict decoding for future real-TSS boot paths. The project maintainer confirmed the corrected 0.0.29 commit passed GitHub Actions (Build and QEMU boot test).
 
 ## Not implemented
@@ -92,7 +94,33 @@ A general-purpose heap, scheduler, task/process and thread execution, system cal
   rollback mechanism or CR3 switch stub exists yet.
 - CR3, active page tables, TLB state, interrupt state, and privilege level
   remain unchanged throughout the rehearsal.
-- [ ] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-exception
-  QEMU tests on the exact pushed 0.0.31 commit.
-- A source correction now scopes the IDT mutable-static raw-pointer access in an
-  explicit `unsafe` block; exact-commit compiler and QEMU verification is pending.
+- [x] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-exception
+  QEMU tests on the exact pushed 0.0.31 commit `4e7c13c` (confirmed by the maintainer).
+
+
+## 0.0.32 candidate — controlled CR3 rollback probe
+
+- A one-shot atomic rollback guard stores the currently active CR3 before a
+  transition attempt. It moves through idle, arming, armed, rollback-in-progress,
+  restored, or failed states and refuses to arm twice.
+- The common architectural exception dispatcher checks the guard before serial
+  diagnostics. If armed, it restores the saved CR3, clears the CR3 no-flush bit
+  so non-global translations are invalidated, then applies the global flush
+  strategy: INVPCID type 2 when PCID and INVPCID are available, otherwise a
+  CR4.PGE toggle.
+- The rollback result records the CR3 active immediately before rollback,
+  compares the observed CR3 with the exact saved root and PCID/cache-control
+  bits, and reports whether the candidate was genuinely active.
+- The `qemu-cr3-rollback-test` feature loads the detached candidate CR3 and
+  deliberately raises #UD. The existing IDT/exception path must restore the
+  old root before it reports and halts.
+- Ordinary boot remains read-only and continues to report NO-GO with the single
+  `RollbackMechanismNotVerified` blocker. The dedicated test must pass on the
+  exact pushed commit before this evidence can be accepted.
+- [ ] Pass normal build, ELF inspection, normal QEMU boot, controlled exception,
+  and post-switch CR3 rollback QEMU tests on the exact pushed 0.0.32 commit.
+
+This is a controlled single-BSP rollback probe, not production activation. It
+does not prove recovery from double/triple faults, missing exception stacks,
+SMP/TLB shootdown, enabled external interrupts, IST/TSS paths, CPL3 transitions,
+or arbitrary process address spaces.

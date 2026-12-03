@@ -510,10 +510,34 @@ startup trampoline before related bootloader memory is considered reclaimable.
 - [x] Publish a Go/No-Go report with explicit blockers. Expected result is
       NO-GO solely because no tested post-switch rollback mechanism exists.
 - [x] Keep actual CR3 activation disabled.
-- [ ] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-exception
-      QEMU tests on the exact pushed 0.0.31 commit.
+- [x] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-exception
+      QEMU tests on the exact pushed 0.0.31 commit `4e7c13c` (maintainer-confirmed).
 
 Safety boundary: the proposed CR3 value is diagnostic only. The rehearsal does
 not execute MOV CR3, INVLPG, INVPCID, change CR4.PGE, enable interrupts, start
 APs, or perform a privilege transition. Do not activate the candidate until a
 separate milestone implements and tests both the switch and rollback paths.
+
+
+## 0.0.32 — Controlled post-switch CR3 rollback probe
+
+- [x] Add a one-shot atomic rollback guard that captures the old CR3 before a
+      controlled transition and rejects repeated arming.
+- [x] Restore the saved CR3 from the common architectural exception dispatcher
+      before serial diagnostics when an exception occurs while the guard is armed.
+- [x] Clear CR3 no-flush on rollback to invalidate non-global translations;
+      invalidate global translations with INVPCID type 2 when supported, or a
+      CR4.PGE toggle otherwise.
+- [x] Read CR3 back after rollback and compare the exact saved root and PCID/
+      cache-control bits.
+- [x] Add a dedicated `qemu-cr3-rollback-test` feature that loads the detached
+      candidate and deliberately raises #UD through the existing IDT.
+- [x] Add a separate CI build/ISO/QEMU test for the post-switch rollback path.
+- [ ] Pass normal build, ELF inspection, normal QEMU boot, controlled exception,
+      and post-switch rollback tests on the exact pushed 0.0.32 commit.
+
+Safety boundary: normal boot still does not load the candidate into CR3. This
+is a single-BSP, controlled-exception probe, not production activation. It does
+not establish recovery from double/triple faults, invalid exception-entry
+mappings, SMP/TLB shootdown, external interrupts, IST/TSS operation, CPL3, or
+process isolation.

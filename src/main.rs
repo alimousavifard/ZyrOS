@@ -3600,7 +3600,8 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         rollback_root_reachable,
         allocator_dependencies_preserved,
         single_processor: true,
-        // Deliberately false: no CR3 switch or post-switch rollback stub exists.
+        // Deliberately false in the read-only boot path. The dedicated QEMU
+        // transition test exercises the rollback path after this report.
         rollback_mechanism_verified: false,
     };
     let readiness_context =
@@ -3714,7 +3715,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         == arch::x86_64::activation_readiness::ActivationDecision::NoGo
         && readiness_report.blocker_count() == 1
         && readiness_report.has_blocker(
-            arch::x86_64::activation_readiness::ActivationBlocker::RollbackMechanismNotImplemented,
+            arch::x86_64::activation_readiness::ActivationBlocker::RollbackMechanismNotVerified,
         );
     if !expected_no_go {
         arch::x86_64::serial::write_str("[FAIL] Activation readiness has unexpected blockers or an invalid decision.\r\n");
@@ -3744,7 +3745,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str(" invpcid_available=");
     arch::x86_64::serial::write_dec_u64(readiness_report.invpcid_supported() as u64);
     arch::x86_64::serial::write_str("\r\n");
-    arch::x86_64::serial::write_str("[NO-GO] A tested post-switch rollback mechanism is the sole remaining blocker.\r\n");
+    arch::x86_64::serial::write_str("[NO-GO] The post-switch rollback path has not yet passed its dedicated QEMU verification gate.\r\n");
     debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_REHEARSAL_PASSED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_READINESS_NO_GO_EXPECTED\r\n");
 
@@ -3801,7 +3802,65 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_PASSED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_PASSED\r\n");
 
-    #[cfg(feature = "qemu-exception-test")]
+    #[cfg(feature = "qemu-cr3-rollback-test")]
+    {
+        if arch::x86_64::activation::interrupts_enabled() {
+            arch::x86_64::serial::write_str(
+                "[FAIL] CR3 rollback test requires maskable interrupts to remain disabled.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_CR3_ROLLBACK_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        // Bit 63 is the write-only CR3 no-flush control when PCID is enabled;
+        // keep the saved/logged value in the exact form used by rollback.
+        let old_cr3 = cpu_paging_state.raw_cr3() & !(1u64 << 63);
+        let candidate_cr3 = readiness_report.candidate_cr3_value();
+        if (old_cr3 & !0xfff) != cpu_paging_state.active_root_physical_address()
+            || (candidate_cr3 & !0xfff) != critical_page_table.root_physical_address()
+        {
+            arch::x86_64::serial::write_str(
+                "[FAIL] CR3 rollback test root values do not match the audited roots.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_CR3_ROLLBACK_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        if candidate_cr3 == 0 {
+            arch::x86_64::serial::write_str(
+                "[FAIL] CR3 rollback test has no valid candidate root.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_CR3_ROLLBACK_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        if let Err(error) = unsafe {
+            arch::x86_64::activation::arm_transition_rollback(old_cr3)
+        } {
+            arch::x86_64::serial::write_str("[FAIL] Could not arm CR3 rollback: ");
+            arch::x86_64::serial::write_str(error);
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_CR3_ROLLBACK_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        arch::x86_64::serial::write_str(
+            "[TEST] Loading detached candidate CR3; controlled #UD must roll back to the old root.\r\n",
+        );
+        arch::x86_64::serial::write_str("[TRANSITION] old_cr3=");
+        arch::x86_64::serial::write_hex_u64(old_cr3);
+        arch::x86_64::serial::write_str(" candidate_cr3=");
+        arch::x86_64::serial::write_hex_u64(candidate_cr3);
+        arch::x86_64::serial::write_str("\r\n");
+
+        unsafe {
+            arch::x86_64::activation::switch_to_candidate_then_raise_ud(candidate_cr3);
+        }
+    }
+
+    #[cfg(all(
+        feature = "qemu-exception-test",
+        not(feature = "qemu-cr3-rollback-test")
+    ))]
     {
         arch::x86_64::serial::write_str("[TEST] Triggering controlled INT3 breakpoint...\r\n");
         unsafe {
@@ -3810,7 +3869,10 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::serial::write_str("[FAIL] INT3 returned without reaching the exception handler.\r\n");
     }
 
-    #[cfg(not(feature = "qemu-exception-test"))]
+    #[cfg(not(any(
+        feature = "qemu-exception-test",
+        feature = "qemu-cr3-rollback-test"
+    )))]
     {
         arch::x86_64::serial::write_str("[ OK ] ZyrOS is alive. CPU halted safely.\r\n");
         debugcon_write_str("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE\r\n");

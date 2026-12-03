@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development line:** 0.0.31 (address-space activation readiness evaluation; not a stable operating-system release)
+**Development line:** 0.0.32 (controlled CR3 rollback probe; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.30 — complete detached kernel address space; Build and QEMU CI success confirmed by the project maintainer.
+**Last completed milestone:** 0.0.31 — address-space activation readiness evaluation; Build and QEMU CI success confirmed by the project maintainer.
 
 **Current test target:** x86-64 in QEMU
 
@@ -39,8 +39,8 @@ The generic memory core now defines validated virtual-to-physical page-mapping
 descriptions and logical page permissions. The x86-64 backend can construct
 multiple mappings in one detached hardware page-table hierarchy, independently
 walk it to translate byte addresses and inspect effective permissions, remove
-individual mappings, and reclaim empty intermediate tables for reuse. It does
-not activate that hierarchy or modify the active address space.
+individual mappings, and reclaim empty intermediate tables for reuse. Normal
+boot does not activate that hierarchy or modify the active address space.
 
 For 0.0.29, bootloader-reclaimable memory is admitted only after the kernel
 proves that consumed Limine response pointers are cleared, the kernel-owned
@@ -72,17 +72,21 @@ candidate assigns every stack page the supervisor RW/NX `KernelStack` policy.
 
 
 
-For 0.0.31, ZyrOS performs a read-only activation rehearsal. It compares the
-active and candidate roots, verifies the current RSP and complete bootstrap
-stack, checks that the live IDT gates and their handler targets remain mapped
-and executable, audits the active ring-0 code descriptor, confirms the Limine
-no-TSS/IST=0 and inactive-LDT contract, checks allocator and page-table
-dependencies, and records the proposed CR3 value without writing it. The report
-also evaluates PCID-preserving CR3 reload semantics and global-TLB
-flushing: INVPCID type 2 when available with PCID, otherwise a CR4.PGE toggle. The expected decision remains
-NO-GO because a tested post-switch rollback mechanism does not yet exist.
-No CR3 write, TLB invalidation, privilege transition, or interrupt enable is
-performed.
+For 0.0.31, ZyrOS performs a read-only activation rehearsal and records a
+candidate CR3 value without writing it. It verifies the current RSP and complete
+bootstrap stack, all 32 exception gates and handler mappings, the active ring-0
+code descriptor, the Limine no-TSS/IST=0 and inactive-LDT contract, allocator
+and page-table dependencies, and the PCID/global-TLB invalidation strategy.
+
+The 0.0.32 development line adds a guarded post-switch rollback path. A separate
+`qemu-cr3-rollback-test` build arms the old CR3, loads the detached candidate,
+and deliberately raises #UD. The common exception dispatcher restores the old
+CR3 before serial diagnostics, applies the required non-global and global TLB
+invalidation, and verifies that the observed CR3 matches the saved value. The
+normal kernel build still does not activate the candidate; the readiness
+report remains NO-GO until the dedicated rollback test passes on the exact
+pushed commit. This probe does not establish SMP, user-mode, interrupt, or
+production address-space switching support.
 
 The memory core consumes only the `MemoryRegionSource` interface. It does not
 depend on Limine's ABI or numeric memory-map type values. The active architecture
@@ -147,7 +151,7 @@ reclamation, and subsequent table-frame reuse. The 0.0.30 path additionally
 constructs borrowed 2 MiB HHDM leaves, verifies 2 MiB unmap/remap and
 first/middle/last translations, audits all allocatable HHDM pages at 4 KiB
 granularity, and checks every candidate page-table workspace frame through the
-candidate HHDM. The detached root is not activated. Version 0.0.31 additionally runs a read-only activation rehearsal and reports its explicit rollback blocker. The address-space registry tests cover bounded creation, monotonic
+candidate HHDM. The detached root is not activated. Version 0.0.31 adds a read-only activation rehearsal; version 0.0.32 adds a QEMU-only post-switch exception rollback probe while keeping normal boot activation disabled. The address-space registry tests cover bounded creation, monotonic
 identifiers, mapping accounting, ready/retired transitions, retirement guards,
 destruction, registry-slot reuse, exclusive single-record leases, and safe
 simultaneous leases of two distinct records. The

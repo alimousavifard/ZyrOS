@@ -97,6 +97,26 @@ jobs:
           QEMU_EXPECT_EXCEPTION_TEST: "1"
         run: bash ./scripts/test-qemu.sh
 
+      - name: Build CR3 rollback-test kernel
+        shell: bash
+        run: cargo build --release --features qemu-cr3-rollback-test
+
+      - name: Build CR3 rollback-test ISO
+        shell: bash
+        env:
+          KERNEL_PATH: target/x86_64-unknown-none/release/zyros-kernel
+          ISO_ROOT: build/iso-root-cr3-rollback
+          ISO_OUTPUT: build/zyros-cr3-rollback-test.iso
+        run: bash ./scripts/make-iso.sh
+
+      - name: Test post-switch CR3 rollback in QEMU
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-cr3-rollback-test.iso
+          QEMU_TEST_LOG_PREFIX: qemu-cr3-rollback
+          QEMU_EXPECT_CR3_ROLLBACK_TEST: "1"
+        run: bash ./scripts/test-qemu.sh
+
       - name: Upload boot diagnostics
         if: always()
         uses: actions/upload-artifact@v6
@@ -110,7 +130,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: zyros-0.0.31-iso
+          name: zyros-0.0.32-iso
           path: build/zyros.iso
           if-no-files-found: ignore
           retention-days: 14

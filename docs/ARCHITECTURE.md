@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.31 development)
+# ZyrOS — Architecture Notes (0.0.32 development)
 
 ## Current milestone
 
@@ -732,3 +732,38 @@ The expected 0.0.31 decision is **NO-GO**, with exactly one blocker:
 reachable, but no tested post-switch rollback stub exists. This is a deliberate
 safety stop, not a failed build. A future milestone must implement and test a
 controlled switch/rollback path before any CR3 write is permitted.
+
+
+## 0.0.32 — Controlled CR3 rollback probe
+
+The architecture backend now has a one-shot rollback guard for a controlled
+address-space transition. Before a test switch, the caller stores the old CR3
+and arms an atomic state machine. The candidate is already required to preserve
+the complete kernel image, current stack, IDT, exception stubs, exception
+handler, allocator metadata, and page-table roots.
+
+If an architectural exception arrives while the guard is armed, the common
+exception dispatcher restores the old CR3 before reading or printing further
+diagnostics. The CR3 write clears bit 63 so non-global translations for the
+current PCID are invalidated. If PGE is active, the backend uses INVPCID type 2
+when PCID and INVPCID are supported; otherwise it toggles PGE off and restores
+the original CR4 value to invalidate global translations. The dispatcher then
+records the CR3 that was active immediately before rollback, reads CR3 back,
+and compares the restored value with the saved root before reporting the
+rollback result. The QEMU acceptance check requires proof that the candidate
+was active before the controlled #UD, not merely that the old root was written
+again while it was already active.
+
+The `qemu-cr3-rollback-test` feature is deliberately separate from normal
+boot. It arms rollback, loads the detached candidate CR3, and executes a
+controlled `UD2`. The existing vector-6 gate and exception dispatcher must
+restore the old CR3 and report an exact match. The test kernel then halts; it
+does not continue normal operation under the restored root. Normal builds
+still leave the candidate detached and keep activation readiness at NO-GO
+until the dedicated rollback test has passed on the exact pushed commit.
+
+This probe validates one controlled post-switch exception on the single QEMU
+BSP. It does not establish recovery from double/triple faults, invalid stacks
+or IDTs, SMP/TLB shootdown, enabled external interrupts, IST/TSS operation,
+privilege transitions, or general process isolation. No production address
+space activation is enabled by this milestone.

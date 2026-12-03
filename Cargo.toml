@@ -1,6 +1,6 @@
 [package]
 name = "zyros-kernel"
-version = "0.0.31"
+version = "0.0.32"
 edition = "2021"
 license = "UNLICENSED"
 description = "The minimal experimental kernel of ZyrOS"
@@ -8,6 +8,7 @@ description = "The minimal experimental kernel of ZyrOS"
 [features]
 default = []
 qemu-exception-test = []
+qemu-cr3-rollback-test = []
 
 [profile.dev]
 panic = "abort"
