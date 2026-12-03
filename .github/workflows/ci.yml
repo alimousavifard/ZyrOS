@@ -64,6 +64,8 @@ jobs:
           readelf -S "$ELF" | grep -F ".bootstrap_stack"
           echo "===== Boot snapshot storage symbols ====="
           nm -n "$ELF" | grep -E "BOOT_MEMORY_REGION_STORAGE|BOOT_INFO_CAPTURED|ZYROS_MEMORY_RESERVATION_STORAGE" || true
+          echo "===== Kernel descriptor-table storage symbols ====="
+          nm -n "$ELF" | grep -E "ZYROS_GDT|ZYROS_TSS|DOUBLE_FAULT_IST_STACK" || true
           echo "===== Relevant symbols ====="
           nm -n "$ELF" | grep -E ' (_start|zyros_kernel_main|zyros_isr_0|zyros_exception_dispatch|__zyros_bootstrap_stack_(start|end|top))$'
 
@@ -95,6 +97,26 @@ jobs:
           QEMU_TEST_ISO: build/zyros-exception-test.iso
           QEMU_TEST_LOG_PREFIX: qemu-exception
           QEMU_EXPECT_EXCEPTION_TEST: "1"
+        run: bash ./scripts/test-qemu.sh
+
+      - name: Build IST1-test kernel
+        shell: bash
+        run: cargo build --release --features qemu-ist-test
+
+      - name: Build IST1-test ISO
+        shell: bash
+        env:
+          KERNEL_PATH: target/x86_64-unknown-none/release/zyros-kernel
+          ISO_ROOT: build/iso-root-ist
+          ISO_OUTPUT: build/zyros-ist-test.iso
+        run: bash ./scripts/make-iso.sh
+
+      - name: Test IST1 stack switch in QEMU
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-ist-test.iso
+          QEMU_TEST_LOG_PREFIX: qemu-ist
+          QEMU_EXPECT_IST_TEST: "1"
         run: bash ./scripts/test-qemu.sh
 
       - name: Build CR3 rollback-test kernel
@@ -130,7 +152,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: zyros-0.0.32-iso
+          name: zyros-0.0.33-iso
           path: build/zyros.iso
           if-no-files-found: ignore
           retention-days: 14

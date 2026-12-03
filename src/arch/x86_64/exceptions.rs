@@ -34,11 +34,11 @@ impl IdtEntry {
         reserved: 0,
     };
 
-    const fn interrupt_gate(handler: u64, code_selector: u16) -> Self {
+    const fn interrupt_gate(handler: u64, code_selector: u16, ist: u8) -> Self {
         Self {
             offset_low: handler as u16,
             selector: code_selector,
-            ist: 0,
+            ist,
             attributes: 0x8e, // Present, DPL 0, 64-bit interrupt gate.
             offset_middle: (handler >> 16) as u16,
             offset_high: (handler >> 32) as u32,
@@ -127,12 +127,24 @@ extern "C" {
     fn zyros_isr_31();
 }
 
-/// Install the IDT gates for the 32 architectural CPU exception vectors.
-///
-/// The current code-segment selector is read from CS. This deliberately avoids
-/// introducing a new GDT while the bootloader-provided descriptor tables remain
-/// active. Maskable interrupts stay disabled in this milestone.
+/// Install an IST0-only bootstrap IDT before the kernel replaces the GDT.
+/// This keeps ordinary exception reporting available throughout the descriptor
+/// handoff, without referencing an IST before the kernel TSS is loaded.
+pub fn initialize_bootstrap() {
+    install_idt(false);
+    serial::write_str("[ OK ] Bootstrap CPU exception IDT installed for descriptor-table handoff\r\n");
+}
+
+/// Install the final IDT for the 32 architectural CPU exception vectors.
+/// Double Fault uses the kernel-owned IST1 stack. Maskable interrupts remain
+/// disabled; this is not a general IRQ subsystem.
 pub fn initialize() {
+    install_idt(true);
+    serial::write_str("[ OK ] CPU exception IDT installed (vectors 0-31)\r\n");
+    serial::write_str("[ OK ] Double Fault exception gate configured with IST1\r\n");
+}
+
+fn install_idt(enable_ist: bool) {
     unsafe {
         asm!("cli", options(nomem, nostack));
 
@@ -156,7 +168,14 @@ pub fn initialize() {
 
         let idt_ptr = core::ptr::addr_of_mut!(IDT.entries).cast::<IdtEntry>();
         for (vector, handler) in handlers.iter().enumerate() {
-            let entry = IdtEntry::interrupt_gate(*handler as usize as u64, code_selector);
+            let ist = if enable_ist
+                && (vector == 8 || (cfg!(feature = "qemu-ist-test") && vector == 3))
+            {
+                1
+            } else {
+                0
+            };
+            let entry = IdtEntry::interrupt_gate(*handler as usize as u64, code_selector, ist);
             idt_ptr.add(vector).write_volatile(entry);
         }
 
@@ -171,8 +190,6 @@ pub fn initialize() {
             options(readonly, nostack, preserves_flags)
         );
     }
-
-    serial::write_str("[ OK ] CPU exception IDT installed (vectors 0-31)\r\n");
 }
 
 /// Errors returned while checking that the live exception path survives a
@@ -187,6 +204,10 @@ pub enum ExceptionPathAuditError {
     InvalidGate(u8),
     SelectorMismatch(u8),
     IstNotSupported(u8),
+    TssNotInstalled,
+    TssIstPointerMismatch,
+    IstStackNotMapped,
+    IstStackUnsafe,
     HandlerNotCanonical(u8),
     HandlerOutsideKernelText(u8),
     HandlerNotMapped(u8),
@@ -205,7 +226,11 @@ impl ExceptionPathAuditError {
             Self::MissingGate(_) => "one of the architectural exception gates is not present",
             Self::InvalidGate(_) => "an architectural exception gate has invalid type, DPL, or reserved bits",
             Self::SelectorMismatch(_) => "an exception gate does not use the current kernel code selector",
-            Self::IstNotSupported(_) => "an exception gate requires an IST stack that is not audited",
+            Self::IstNotSupported(_) => "an exception gate IST index does not match the kernel-owned TSS policy",
+            Self::TssNotInstalled => "the kernel-owned GDT/TSS contract is not active",
+            Self::TssIstPointerMismatch => "the live TSS IST1 pointer does not match the dedicated Double Fault stack",
+            Self::IstStackNotMapped => "the complete Double Fault IST1 stack is not mapped in the candidate root",
+            Self::IstStackUnsafe => "the Double Fault IST1 stack is not supervisor RW/NX in the candidate root",
             Self::HandlerNotCanonical(_) => "an exception handler target is not canonical",
             Self::HandlerOutsideKernelText(_) => "an exception handler target is outside the linker-defined kernel text segment",
             Self::HandlerNotMapped(_) => "an exception handler target is not mapped in the candidate root",
@@ -230,11 +255,12 @@ impl ExceptionPathAuditReport {
     pub const fn ist_gate_count(self) -> u64 { self.ist_gate_count }
 }
 
-/// Verify that every installed exception gate and its handler survives in the
-/// detached candidate. The audit intentionally requires IST=0: the current
-/// kernel has no active TSS under the Limine base-revision-5+ entry contract.
+/// Verify that every installed exception gate, handler, and the dedicated
+/// Double Fault IST1 stack survive in the detached candidate. Vector 8 always
+/// uses IST1; the qemu-ist-test build also routes vector 3 through IST1 to
+/// exercise the stack-switch path without deliberately causing a Double Fault.
 ///
-/// This routine reads the live IDT and the detached candidate only. It never
+/// This routine reads the live IDT/TSS and the detached candidate only. It never
 /// executes LIDT, changes CR3, or mutates either page-table hierarchy.
 pub fn audit_candidate_exception_path(
     candidate: &mut DetachedPageTable<'_, '_, '_>,
@@ -278,8 +304,43 @@ pub fn audit_candidate_exception_path(
         return Err(ExceptionPathAuditError::IdtPageUnsafe);
     }
 
+    if !super::descriptor_tables::active_contract_valid() {
+        return Err(ExceptionPathAuditError::TssNotInstalled);
+    }
+    let (ist_stack_start, ist_stack_end) =
+        super::descriptor_tables::double_fault_ist_stack_range();
+    if ist_stack_end <= ist_stack_start
+        || ist_stack_end - ist_stack_start != 16 * 1024
+        || ist_stack_start & 0xf != 0
+        || super::descriptor_tables::double_fault_ist1_top() != ist_stack_end
+        || ist_stack_end & 0xf != 0
+    {
+        return Err(ExceptionPathAuditError::TssIstPointerMismatch);
+    }
+    let mut ist_page = ist_stack_start & !0xfff;
+    let ist_last_page = (ist_stack_end - 1) & !0xfff;
+    loop {
+        let translation = candidate
+            .translate(VirtualAddress::new(ist_page))
+            .map_err(|_| ExceptionPathAuditError::IstStackNotMapped)?
+            .ok_or(ExceptionPathAuditError::IstStackNotMapped)?;
+        if !translation.is_writable()
+            || translation.is_executable()
+            || translation.is_user_accessible()
+        {
+            return Err(ExceptionPathAuditError::IstStackUnsafe);
+        }
+        if ist_page == ist_last_page {
+            break;
+        }
+        ist_page = ist_page
+            .checked_add(0x1000)
+            .ok_or(ExceptionPathAuditError::IstStackNotMapped)?;
+    }
+
     let mut handler_pages = [0u64; 32];
     let mut distinct_handler_pages = 0usize;
+    let mut ist_gate_count = 0u64;
 
     for vector in 0..32usize {
         // SAFETY: IDT is a fixed 256-entry static object installed by
@@ -299,8 +360,16 @@ pub fn audit_candidate_exception_path(
         if entry.selector != code_selector || code_selector & 0x07 != 0 {
             return Err(ExceptionPathAuditError::SelectorMismatch(vector as u8));
         }
-        if entry.ist & 0x07 != 0 {
+        let expected_ist = if vector == 8 || (cfg!(feature = "qemu-ist-test") && vector == 3) {
+            1
+        } else {
+            0
+        };
+        if entry.ist & 0x07 != expected_ist {
             return Err(ExceptionPathAuditError::IstNotSupported(vector as u8));
+        }
+        if expected_ist != 0 {
+            ist_gate_count += 1;
         }
 
         let handler = (entry.offset_low as u64)
@@ -341,7 +410,7 @@ pub fn audit_candidate_exception_path(
     Ok(ExceptionPathAuditReport {
         gate_count: 32,
         distinct_handler_pages: distinct_handler_pages as u64,
-        ist_gate_count: 0,
+        ist_gate_count,
     })
 }
 
@@ -394,6 +463,21 @@ pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionFrame) -> 
 
     // The assembly entry preserves all GPRs and passes a pointer to the frame.
     let frame = unsafe { core::ptr::read_unaligned(frame_ptr) };
+
+    #[cfg(feature = "qemu-ist-test")]
+    if frame.vector == 3 {
+        let (stack_start, stack_end) = super::descriptor_tables::double_fault_ist_stack_range();
+        let frame_start = frame_ptr as u64;
+        let frame_end = frame_start.checked_add(size_of::<ExceptionFrame>() as u64);
+        if frame_start >= stack_start && frame_end.map(|end| end <= stack_end).unwrap_or(false) {
+            serial::write_str("[IST-TEST] vector=3 frame_on_ist1=1\r\n");
+            serial::write_str("[ OK ] Dedicated IST1 stack switch verified\r\n");
+        } else {
+            serial::write_str("[IST-TEST] vector=3 frame_on_ist1=0\r\n");
+            serial::write_str("[FAIL] Dedicated IST1 stack switch was not observed\r\n");
+        }
+        halt_forever();
+    }
 
     // Capture CR2 before doing serial I/O so a later fault cannot overwrite it.
     let page_fault_address = if frame.vector == 14 {

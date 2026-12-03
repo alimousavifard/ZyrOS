@@ -576,33 +576,49 @@ pub unsafe fn read_current_ldtr_selector() -> u16 {
     selector
 }
 
-/// Inspect the current task-register state. Limine base revision 5+ guarantees
-/// that TR is loaded with cached base=0 and limit=0, meaning no TSS is present;
-/// in that case no TSS descriptor or backing memory is dereferenced. For older
-/// protocol revisions, a non-null TR is decoded through the active GDT. The
-/// caller must keep the active GDT reserved until it is replaced.
-///
-/// The returned backing range covers the fixed 104-byte long-mode TSS and,
-/// when present, the descriptor-bounded I/O bitmap plus an 8-byte guard word.
+/// Inspect the task-register state delivered directly by Limine. Limine base
+/// revision 5+ guarantees that the entry TR cache has base=0 and limit=0, so
+/// this entry-only helper deliberately does not dereference a GDT TSS slot.
+/// Use `inspect_active_task_state_segment` after the kernel installs its own TSS.
 ///
 /// # Safety
-/// The caller must execute at CPL 0 while the active GDT and any real TSS remain
-/// mapped and stable. The descriptor and TSS are read only; no processor state
-/// is modified.
+/// The caller must execute at CPL 0 while the active GDT remains mapped/stable.
 pub unsafe fn inspect_current_task_state_segment(
     inspector: &PageTableInspector<'_>,
     gdtr: DescriptorTableRegister,
     limine_base_revision: u64,
 ) -> Result<Option<TaskStateSegment>, TaskStateSegmentError> {
     let selector = unsafe { read_current_tr_selector() };
-
     if limine_no_tss_state(limine_base_revision, selector)? {
         super::serial::write_str(
-            "[TSS] Limine base revision 5+ guarantees TR base=0 and limit=0; no TSS is present. Active GDT remains reserved until replaced.\r\n",
+            "[TSS] Limine base revision 5+ entry state has no active TSS; no GDT slot is dereferenced.\r\n",
         );
         return Ok(None);
     }
+    unsafe { inspect_task_state_segment_at_selector(inspector, gdtr, selector) }
+}
 
+/// Inspect the currently loaded kernel-owned TSS, regardless of the bootloader
+/// entry contract. This is used after ZyrOS has copied the bootloader GDT,
+/// appended its own TSS descriptor, and executed LTR.
+///
+/// # Safety
+/// The caller must execute at CPL 0 while the active GDT and TSS remain mapped
+/// and stable. The descriptor and TSS are read only; processor state is not
+/// modified.
+pub unsafe fn inspect_active_task_state_segment(
+    inspector: &PageTableInspector<'_>,
+    gdtr: DescriptorTableRegister,
+) -> Result<Option<TaskStateSegment>, TaskStateSegmentError> {
+    let selector = unsafe { read_current_tr_selector() };
+    unsafe { inspect_task_state_segment_at_selector(inspector, gdtr, selector) }
+}
+
+unsafe fn inspect_task_state_segment_at_selector(
+    inspector: &PageTableInspector<'_>,
+    gdtr: DescriptorTableRegister,
+    selector: u16,
+) -> Result<Option<TaskStateSegment>, TaskStateSegmentError> {
     if selector == 0 {
         return Ok(None);
     }
@@ -634,6 +650,7 @@ pub unsafe fn inspect_current_task_state_segment(
             return Err(TaskStateSegmentError::DescriptorUserAccessible);
         }
     }
+    // SAFETY: both descriptor words were proven mapped in the active root.
     let low = unsafe { (descriptor_address as *const u64).read_unaligned() };
     let high = unsafe { (upper_address as *const u64).read_unaligned() };
     let mut tss = decode_task_state_segment_descriptor(low, high)?;
@@ -667,15 +684,13 @@ pub unsafe fn inspect_current_task_state_segment(
             .ok_or(TaskStateSegmentError::AddressOverflow)?;
     }
 
-    let iomap_base = unsafe {
-        (iomap_field_address as *const u16).read_unaligned()
-    };
+    // SAFETY: the I/O-map-base field was proven mapped above.
+    let iomap_base = unsafe { (iomap_field_address as *const u16).read_unaligned() };
     if (iomap_base as u64) < TSS_FIXED_BYTES {
         return Err(TaskStateSegmentError::InvalidIoMapOffset);
     }
 
-    let required_length =
-        required_tss_backing_length(tss.descriptor_limit, iomap_base)?;
+    let required_length = required_tss_backing_length(tss.descriptor_limit, iomap_base)?;
     tss.length = required_length;
     tss.iomap_base = iomap_base;
     tss.base

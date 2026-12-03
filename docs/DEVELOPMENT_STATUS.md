@@ -1,6 +1,7 @@
 # ZyrOS Development Status
 
-**Current development line:** 0.0.32 (controlled CR3 rollback probe; not a stable operating-system release)
+**Current development candidate:** 0.0.33 (kernel-owned GDT/TSS and IST1; CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.32 (controlled CR3 rollback probe; Build and QEMU CI success confirmed by the maintainer)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -14,6 +15,8 @@
 
 - Validated boot memory-map normalization and a ZyrOS-owned boot information snapshot.
 - CPU exception IDT and serial diagnostics.
+- Kernel-owned GDT created by copying the Limine table while preserving selector indices; an IST0 bootstrap IDT remains active during the handoff, then a kernel-owned 64-bit TSS is appended and loaded with LTR before the final IST1 IDT is installed.
+- Dedicated 16 KiB Double Fault IST1 stack; vector 8 uses IST1, while a separate QEMU-only INT3 test exercises the stack-switch path. The active IDT/GDT/TSS/IST1 backing pages are audited supervisor RW/NX before the final IST1 IDT is installed.
 - Bounded physical-frame allocation with explicit ownership, release, and reuse.
 - Read-only inspection of active x86-64 page tables and a bounded inventory of active table frames.
 - Construction, independent walking, unmapping, and reclamation of detached page-table hierarchies.
@@ -31,7 +34,7 @@
 - The normal kernel build does not switch address spaces or invalidate TLB entries. The test-only probe does not establish production activation or process isolation.
 - The activation preflight is validation only; it is not an activation mechanism and does not establish process isolation.
 - Reservation lifetime metadata remains descriptive; 0.0.29 does not delete reservation records. It exposes only unreserved BootloaderReclaimable pages after a complete readiness audit.
-- Active page-table frames and current IDT/GDT pages remain reserved. A real active TSS is also reserved when present. Limine base revision 5+ explicitly enters with TR base=0 and limit=0 and no TSS present; the protocol's no-TSS guarantee is used directly after verifying the bootloader's base-revision acknowledgement; no GDT slot is interpreted as a real TSS. The kernel currently uses IST=0, keeps RFLAGS.IF clear, and has no CPL3 transition. Any future IST or privilege transition must install a ZyrOS-owned GDT/TSS first. Active LDT state causes reclaim readiness to fail closed.
+- Active page-table frames, the kernel-owned IDT/GDT, the active TSS, the bootstrap stack, and the IST1 stack remain reserved. Limine base revision 5+ still defines the entry-time no-TSS state; ZyrOS copies the bootloader GDT, appends its own TSS descriptor, and loads it before installing the kernel IDT. The Double Fault gate uses IST1. RFLAGS.IF remains clear, external interrupts remain disabled, and there is no CPL3 transition. Active LDT state causes reclaim readiness to fail closed.
 - `ExecutableAndModules`, ACPI, NVS, reserved, bad-memory, framebuffer, and unknown regions remain unavailable to PMM.
 - 0.0.27 passed its exact-commit CI gate on `e30a456` (GitHub Actions #36).
 - 0.0.28 passed GitHub Actions, as confirmed by the project maintainer.
@@ -77,10 +80,14 @@ A general-purpose heap, scheduler, task/process and thread execution, system cal
 - The current RSP and complete 64 KiB bootstrap stack are checked against the
   candidate. The stack must retain at least 2 KiB of downward-growing headroom.
 - All 32 architectural exception gates are audited for presence, ring-0
-  interrupt-gate attributes, current CS selector, reserved bits, and IST=0.
-  Each handler target must be supervisor RX in the candidate.
-- The active ring-0 64-bit code descriptor is checked in the current GDT.
-  Limine base revision 5+ no-TSS entry state and inactive LDTR remain mandatory.
+  interrupt-gate attributes, current CS selector, reserved bits, and IST policy:
+  vector 8 uses IST1, all other architectural vectors use IST0 (except vector 3
+  in the dedicated qemu-ist-test build). Each handler target must be supervisor
+  RX in the candidate, and every page of the IST1 stack must be supervisor RW/NX.
+- The active ring-0 64-bit code descriptor, copied GDT, loaded TSS descriptor,
+  TSS backing range, and IST1 pointer are audited. Limine base revision 5+ is
+  still required at entry; the current runtime TSS is kernel-owned. LDTR remains
+  inactive.
 - The candidate root and old root are both checked through candidate HHDM.
   Allocator, snapshot, descriptor-table, stack, and page-table dependencies
   remain mapped.
@@ -98,7 +105,7 @@ A general-purpose heap, scheduler, task/process and thread execution, system cal
   QEMU tests on the exact pushed 0.0.31 commit `4e7c13c` (confirmed by the maintainer).
 
 
-## 0.0.32 candidate — controlled CR3 rollback probe
+## 0.0.32 — accepted controlled CR3 rollback probe
 
 - A one-shot atomic rollback guard stores the currently active CR3 before a
   transition attempt. It moves through idle, arming, armed, rollback-in-progress,
@@ -115,12 +122,38 @@ A general-purpose heap, scheduler, task/process and thread execution, system cal
   deliberately raises #UD. The existing IDT/exception path must restore the
   old root before it reports and halts.
 - Ordinary boot remains read-only and continues to report NO-GO with the single
-  `RollbackMechanismNotVerified` blocker. The dedicated test must pass on the
-  exact pushed commit before this evidence can be accepted.
-- [ ] Pass normal build, ELF inspection, normal QEMU boot, controlled exception,
-  and post-switch CR3 rollback QEMU tests on the exact pushed 0.0.32 commit.
+  `RollbackMechanismNotVerified` blocker. The dedicated QEMU rollback test does
+  not enable production address-space activation.
+- [x] Pass normal build, ELF inspection, normal QEMU boot, controlled exception,
+  and post-switch CR3 rollback QEMU tests; success confirmed by the maintainer.
 
 This is a controlled single-BSP rollback probe, not production activation. It
 does not prove recovery from double/triple faults, missing exception stacks,
 SMP/TLB shootdown, enabled external interrupts, IST/TSS paths, CPL3 transitions,
 or arbitrary process address spaces.
+
+
+## 0.0.33 candidate — kernel-owned GDT/TSS and Double Fault IST1
+
+- Copy the bootloader GDT into aligned kernel-owned storage before changing
+  GDTR, preserving active CS/SS descriptors and selector indices; clear an
+  obsolete in-table Limine TR slot when present.
+- Append a 64-bit available-TSS descriptor after the copied entries, load the
+  new GDTR, reload the current CS selector, and execute LTR.
+- Initialize the 104-byte TSS with the current bootstrap stack as RSP0, a
+  16 KiB kernel-owned Double Fault stack as IST1, and an I/O-map base beyond
+  the fixed TSS limit (no I/O bitmap).
+- Assign IST1 to the architectural Double Fault gate. A test-only build also
+  assigns IST1 to INT3 and verifies the saved exception frame lies within the
+  dedicated IST stack.
+- Extend the detached-root exception audit to verify the active TSS contract,
+  IST1 pointer, and every candidate mapping page of the IST1 stack.
+- Keep external interrupts disabled, do not enter CPL3, and do not activate the
+  detached candidate in normal boot.
+- [ ] Pass Rust build, ELF inspection, normal QEMU boot, controlled exception,
+  dedicated IST1 stack-switch, and CR3 rollback tests on the exact pushed commit.
+
+Safety boundary: the INT3 IST test proves the CPU's IST stack-switch mechanism
+for a controlled software exception; it is not a deliberately induced Double
+Fault recovery test. The kernel still has no external IRQ subsystem, SMP/TLB
+shootdown, CPL3 execution, or production address-space activation.

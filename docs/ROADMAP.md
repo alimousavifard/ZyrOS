@@ -533,11 +533,35 @@ separate milestone implements and tests both the switch and rollback paths.
 - [x] Add a dedicated `qemu-cr3-rollback-test` feature that loads the detached
       candidate and deliberately raises #UD through the existing IDT.
 - [x] Add a separate CI build/ISO/QEMU test for the post-switch rollback path.
-- [ ] Pass normal build, ELF inspection, normal QEMU boot, controlled exception,
-      and post-switch rollback tests on the exact pushed 0.0.32 commit.
+- [x] Pass normal build, ELF inspection, normal QEMU boot, controlled exception,
+      and post-switch rollback tests; success confirmed by the project maintainer.
 
 Safety boundary: normal boot still does not load the candidate into CR3. This
 is a single-BSP, controlled-exception probe, not production activation. It does
 not establish recovery from double/triple faults, invalid exception-entry
-mappings, SMP/TLB shootdown, external interrupts, IST/TSS operation, CPL3, or
-process isolation.
+mappings, SMP/TLB shootdown, external interrupts, CPL3, or process isolation.
+
+
+## 0.0.33 candidate — Kernel-owned GDT/TSS and Double Fault IST1
+
+- [x] Install an IST0 bootstrap IDT, then copy the active bootloader GDT into
+      aligned kernel-owned storage while preserving active CS/SS descriptors
+      and selector indices; clear an obsolete in-table TR slot when present.
+- [x] Append a 64-bit available-TSS descriptor, load the new GDTR, reload the
+      active CS selector, and execute LTR.
+- [x] Initialize a 104-byte TSS with RSP0, IST1, and no I/O bitmap.
+- [x] Route the architectural Double Fault gate through IST1 after auditing
+      active IDT/GDT/TSS/IST1 backing pages as supervisor RW/NX.
+- [x] Extend candidate-root exception auditing to include the TSS contract and
+      every page of the dedicated IST1 stack.
+- [x] Add a QEMU-only INT3-through-IST1 test that verifies the exception frame
+      lies inside the dedicated stack.
+- [x] Preserve disabled external interrupts, inactive LDTR, no CPL3 transition,
+      and detached-only candidate address spaces.
+- [ ] Pass Rust build, ELF inspection, normal QEMU boot, controlled exception,
+      IST1 stack-switch, and CR3 rollback tests on the exact pushed commit.
+
+Safety boundary: the INT3 test verifies IST stack switching but does not
+intentionally trigger a Double Fault. It does not establish Double Fault or
+triple-fault recovery, external IRQ handling, SMP, CPL3, or production CR3
+activation.

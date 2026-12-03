@@ -379,6 +379,14 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("[ OK ] Activation-readiness decision and CR3 encoding contract test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_READINESS_CONTRACT_PASSED\r\n");
 
+    if !arch::x86_64::descriptor_tables::test_descriptor_contract() {
+        arch::x86_64::serial::write_str("[FAIL] Kernel GDT/TSS descriptor encoding contract test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_DESCRIPTOR_TABLE_CONTRACT_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] Kernel GDT/TSS descriptor encoding contract test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_DESCRIPTOR_TABLE_CONTRACT_PASSED\r\n");
+
     let limine_base_revision = match loaded_limine_base_revision() {
         Some(revision) => revision,
         None => {
@@ -393,12 +401,37 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_dec_u64(limine_base_revision);
     arch::x86_64::serial::write_str("\r\n");
 
-    arch::x86_64::exceptions::initialize();
+    // Install an IST0-only kernel IDT first. It remains valid across the GDT
+    // copy because the current CS descriptor and selector index are preserved.
+    arch::x86_64::exceptions::initialize_bootstrap();
+
+    if let Err(error) = arch::x86_64::descriptor_tables::initialize() {
+        arch::x86_64::serial::write_str("[FAIL] Kernel-owned GDT/TSS initialization: ");
+        arch::x86_64::serial::write_str(error);
+        arch::x86_64::serial::write_str("\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_DESCRIPTOR_TABLES_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] ZyrOS-owned GDT installed and TSS loaded\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_DESCRIPTOR_TABLES_INSTALLED\r\n");
+    let (ist_stack_start, ist_stack_end) =
+        arch::x86_64::descriptor_tables::double_fault_ist_stack_range();
+    arch::x86_64::serial::write_str("[TSS] selector=");
+    arch::x86_64::serial::write_hex_u64(
+        unsafe { arch::x86_64::activation::read_current_tr_selector() } as u64,
+    );
+    arch::x86_64::serial::write_str(" ist1_start=");
+    arch::x86_64::serial::write_hex_u64(ist_stack_start);
+    arch::x86_64::serial::write_str(" ist1_end=");
+    arch::x86_64::serial::write_hex_u64(ist_stack_end);
+    arch::x86_64::serial::write_str("\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Dedicated 16 KiB Double Fault IST1 stack configured\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_DOUBLE_FAULT_IST1_CONFIGURED\r\n");
 
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.31 (activation readiness evaluation)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.33 (kernel-owned GDT/TSS/IST)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -501,6 +534,22 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
     };
+
+    if let Err(error) = arch::x86_64::descriptor_tables::audit_active_mappings(
+        &page_table_inspector,
+    ) {
+        arch::x86_64::serial::write_str("[FAIL] Active IDT/GDT/TSS/IST1 mapping audit: ");
+        arch::x86_64::serial::write_str(error);
+        arch::x86_64::serial::write_str("\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_ACTIVE_IST_MAPPING_AUDIT_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] Active IDT/GDT/TSS/IST1 backing mappings verified RW/NX\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_ACTIVE_IST_MAPPING_AUDIT_PASSED\r\n");
+
+    // The final IDT uses IST1 only after the active stack and descriptor
+    // backing pages have been proven supervisor RW/NX in the current root.
+    arch::x86_64::exceptions::initialize();
 
     let kernel_image_layout = match unsafe {
         arch::x86_64::kernel_image::KernelImageLayout::from_linker_symbols()
@@ -673,7 +722,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         debugcon_write_str("[DEBUG] ZYROS_TSS_DESCRIPTOR_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str("[ OK ] Task State Segment descriptor contract test passed\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Limine entry-state and TSS descriptor decoding contract test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_TSS_DESCRIPTOR_TEST_PASSED\r\n");
 
     let idtr = unsafe { arch::x86_64::activation::read_current_idtr() };
@@ -699,10 +748,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::halt_forever();
     }
     let current_tss = match unsafe {
-        arch::x86_64::activation::inspect_current_task_state_segment(
+        arch::x86_64::activation::inspect_active_task_state_segment(
             &page_table_inspector,
             gdtr,
-            limine_base_revision,
         )
     } {
         Ok(tss) => tss,
@@ -717,7 +765,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let task_state_segment_range =
         current_tss.map(|tss| (tss.base(), tss.length()));
     if let Some(tss) = current_tss {
-        arch::x86_64::serial::write_str("[TSS] base=");
+        arch::x86_64::serial::write_str("[TSS] active_kernel_tss_base=");
         arch::x86_64::serial::write_hex_u64(tss.base());
         arch::x86_64::serial::write_str(" descriptor_limit=");
         arch::x86_64::serial::write_hex_u64(tss.descriptor_limit());
@@ -727,7 +775,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::serial::write_dec_u64(tss.length());
         arch::x86_64::serial::write_str("\r\n");
     } else {
-        arch::x86_64::serial::write_str("[TSS] TR is null; no active TSS backing range was reported.\r\n");
+        arch::x86_64::serial::write_str("[FAIL] no active kernel-owned TSS backing range was reported.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_TSS_INSPECTION_FAILED\r\n");
+        arch::x86_64::halt_forever();
     }
 
     // Build the physical ownership ledger before the PMM is allowed to issue
@@ -973,7 +1023,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str(" tss_pages=");
     arch::x86_64::serial::write_dec_u64(task_state_segment_reserved_pages);
     arch::x86_64::serial::write_str("\r\n");
-    arch::x86_64::serial::write_str("[ OK ] Kernel image, bootstrap stack, boot snapshot, active page tables, IDT/GDT, optional TSS, and allocator metadata reserved\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Kernel image, bootstrap stack, boot snapshot, active page tables, IDT/GDT/TSS, IST stack, and allocator metadata reserved\r\n");
     debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_PASSED\r\n");
 
     if !memory::reclaim::test_bootloader_reclaim_contract() {
@@ -3022,7 +3072,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     // physical span. A 512-frame bounded workspace supports a broad early
     // hardware range while keeping exhaustion explicit and fail-closed.
     const CRITICAL_TABLE_FRAME_CAPACITY: usize = 512;
-    const CRITICAL_MAPPING_CAPACITY: usize = 256;
+    const CRITICAL_MAPPING_CAPACITY: usize = 512;
 
     let mut critical_table_frames:
         [Option<memory::PhysicalFrame<'_>>; CRITICAL_TABLE_FRAME_CAPACITY] =
@@ -3534,9 +3584,11 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         .map(|report| report.ist_gate_count())
         .unwrap_or(u64::MAX);
 
+    let expected_ist_gate_count = if cfg!(feature = "qemu-ist-test") { 2 } else { 1 };
     let tss_ist_policy_supported = limine_base_revision >= MINIMUM_LIMINE_BASE_REVISION
-        && task_state_segment_range.is_none()
-        && ist_gate_count == 0;
+        && task_state_segment_range.is_some()
+        && ist_gate_count == expected_ist_gate_count
+        && arch::x86_64::descriptor_tables::active_contract_valid();
     let ldt_inactive = ldtr_selector == 0 && ldtr_after == 0;
 
     let hhdm_complete = direct_map_audit_report.pages_checked() > 0
@@ -3745,7 +3797,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str(" invpcid_available=");
     arch::x86_64::serial::write_dec_u64(readiness_report.invpcid_supported() as u64);
     arch::x86_64::serial::write_str("\r\n");
-    arch::x86_64::serial::write_str("[NO-GO] The post-switch rollback path has not yet passed its dedicated QEMU verification gate.\r\n");
+    arch::x86_64::serial::write_str("[NO-GO] Normal boot keeps address-space activation disabled; the rollback probe is test-only and does not prove production switching safety.\r\n");
     debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_REHEARSAL_PASSED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_READINESS_NO_GO_EXPECTED\r\n");
 
@@ -3857,6 +3909,16 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         }
     }
 
+    #[cfg(feature = "qemu-ist-test")]
+    {
+        arch::x86_64::serial::write_str("[TEST] Triggering INT3 through the IST1 test gate...\r\n");
+        unsafe {
+            asm!("int3");
+        }
+        arch::x86_64::serial::write_str("[FAIL] IST1 test interrupt returned without exception dispatch.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_IST_STACK_TEST_FAILED\r\n");
+    }
+
     #[cfg(all(
         feature = "qemu-exception-test",
         not(feature = "qemu-cr3-rollback-test")
@@ -3871,7 +3933,8 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
     #[cfg(not(any(
         feature = "qemu-exception-test",
-        feature = "qemu-cr3-rollback-test"
+        feature = "qemu-cr3-rollback-test",
+        feature = "qemu-ist-test"
     )))]
     {
         arch::x86_64::serial::write_str("[ OK ] ZyrOS is alive. CPU halted safely.\r\n");

@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development line:** 0.0.32 (controlled CR3 rollback probe; not a stable operating-system release)
+**Development candidate:** 0.0.33 (kernel-owned GDT/TSS and IST1; CI pending; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.31 — address-space activation readiness evaluation; Build and QEMU CI success confirmed by the project maintainer.
+**Last completed milestone:** 0.0.32 — controlled CR3 rollback probe; Build and QEMU CI success confirmed by the project maintainer.
 
 **Current test target:** x86-64 in QEMU
 
@@ -42,16 +42,15 @@ walk it to translate byte addresses and inspect effective permissions, remove
 individual mappings, and reclaim empty intermediate tables for reuse. Normal
 boot does not activate that hierarchy or modify the active address space.
 
-For 0.0.29, bootloader-reclaimable memory is admitted only after the kernel
-proves that consumed Limine response pointers are cleared, the kernel-owned
-bootstrap stack is active, every active page-table frame and descriptor-table
-page is reserved, an optional active TSS is reserved, no LDT is active, RFLAGS.IF
-is clear, and all reclaimable HHDM ranges are supervisor-writable. Only unreserved pages then
-become allocatable. The current GDT, active page tables, IDT, and optional TSS
-remain reserved. The current exception IDT uses IST=0, external interrupts
-remain disabled, and no user-mode transition exists; future privilege/IST paths
-must inventory or replace their TSS stack backing first. No CR3 switch, active
-page-table modification, TLB invalidation, or AP startup is performed.
+At the 0.0.29 milestone, bootloader-reclaimable memory was admitted only after
+the kernel proved that consumed Limine response pointers were cleared, the
+kernel-owned bootstrap stack was active, every active page-table frame and
+descriptor-table page was reserved, no LDT was active, RFLAGS.IF was clear, and
+all reclaimable HHDM ranges were supervisor-writable. That milestone used the
+Limine no-TSS entry state and IST=0; this is historical, not the current runtime
+configuration. Version 0.0.33 replaces it with a kernel-owned GDT/TSS and a
+dedicated Double Fault IST1 stack while keeping external interrupts and user
+mode disabled.
 
 For 0.0.30, the detached candidate now covers the complete currently required
 kernel runtime: all linker-defined image pages, full descriptor-table and
@@ -72,21 +71,30 @@ candidate assigns every stack page the supervisor RW/NX `KernelStack` policy.
 
 
 
-For 0.0.31, ZyrOS performs a read-only activation rehearsal and records a
-candidate CR3 value without writing it. It verifies the current RSP and complete
-bootstrap stack, all 32 exception gates and handler mappings, the active ring-0
-code descriptor, the Limine no-TSS/IST=0 and inactive-LDT contract, allocator
-and page-table dependencies, and the PCID/global-TLB invalidation strategy.
+For 0.0.31, ZyrOS performed a read-only activation rehearsal and recorded a
+candidate CR3 value without writing it. At that milestone it verified the
+Limine no-TSS/IST=0 entry state and inactive-LDT contract. Version 0.0.33
+supersedes that runtime assumption by installing a kernel-owned GDT/TSS and
+using IST1 for Double Fault entry.
 
-The 0.0.32 development line adds a guarded post-switch rollback path. A separate
+The accepted 0.0.32 milestone adds a guarded post-switch rollback path. A separate
 `qemu-cr3-rollback-test` build arms the old CR3, loads the detached candidate,
 and deliberately raises #UD. The common exception dispatcher restores the old
 CR3 before serial diagnostics, applies the required non-global and global TLB
 invalidation, and verifies that the observed CR3 matches the saved value. The
-normal kernel build still does not activate the candidate; the readiness
-report remains NO-GO until the dedicated rollback test passes on the exact
-pushed commit. This probe does not establish SMP, user-mode, interrupt, or
-production address-space switching support.
+maintainer confirmed the Build and QEMU workflow passed. The normal kernel build
+still does not activate the candidate; the readiness report remains NO-GO because
+production switching still requires broader exception, SMP, interrupt, and
+process-isolation guarantees.
+
+The 0.0.33 candidate copies the active Limine GDT into kernel-owned storage,
+preserves active CS/SS descriptors and selector indices, clears an obsolete
+in-table TR slot when present, appends and loads a 64-bit TSS, configures RSP0
+and a dedicated 16 KiB IST1 stack, and assigns IST1 to the Double Fault
+IDT gate. A separate QEMU build routes INT3 through IST1 and verifies that the
+exception frame resides inside the dedicated stack. This candidate is not
+accepted until Build, normal boot, exception, IST1, and CR3 rollback CI checks
+pass on the exact pushed commit. It does not enable external interrupts or CPL3.
 
 The memory core consumes only the `MemoryRegionSource` interface. It does not
 depend on Limine's ABI or numeric memory-map type values. The active architecture
@@ -151,7 +159,7 @@ reclamation, and subsequent table-frame reuse. The 0.0.30 path additionally
 constructs borrowed 2 MiB HHDM leaves, verifies 2 MiB unmap/remap and
 first/middle/last translations, audits all allocatable HHDM pages at 4 KiB
 granularity, and checks every candidate page-table workspace frame through the
-candidate HHDM. The detached root is not activated. Version 0.0.31 adds a read-only activation rehearsal; version 0.0.32 adds a QEMU-only post-switch exception rollback probe while keeping normal boot activation disabled. The address-space registry tests cover bounded creation, monotonic
+candidate HHDM. The detached root is not activated. Version 0.0.31 adds a read-only activation rehearsal; version 0.0.32 adds a QEMU-only post-switch exception rollback probe; the 0.0.33 candidate adds kernel-owned descriptor tables and IST1 testing while keeping normal boot address-space activation disabled. The address-space registry tests cover bounded creation, monotonic
 identifiers, mapping accounting, ready/retired transitions, retirement guards,
 destruction, registry-slot reuse, exclusive single-record leases, and safe
 simultaneous leases of two distinct records. The

@@ -8,6 +8,7 @@ TIMEOUT_SECONDS="${QEMU_TEST_TIMEOUT_SECONDS:-30}"
 LOG_PREFIX="${QEMU_TEST_LOG_PREFIX:-qemu}"
 EXPECT_EXCEPTION_TEST="${QEMU_EXPECT_EXCEPTION_TEST:-0}"
 EXPECT_CR3_ROLLBACK_TEST="${QEMU_EXPECT_CR3_ROLLBACK_TEST:-0}"
+EXPECT_IST_TEST="${QEMU_EXPECT_IST_TEST:-0}"
 SERIAL_LOG="build/${LOG_PREFIX}-serial.log"
 DEBUGCON_LOG="build/${LOG_PREFIX}-debugcon.log"
 QEMU_LOG="build/${LOG_PREFIX}-debug.log"
@@ -87,13 +88,33 @@ fi
 
 
 
+if ! grep -Fq '[ OK ] Bootstrap CPU exception IDT installed for descriptor-table handoff' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the bootstrap IST0 exception IDT was not installed before the GDT handoff." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[ OK ] CPU exception IDT installed (vectors 0-31)' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: CPU exception IDT initialization did not complete." >&2
   exit 1
 fi
 
-if ! grep -Fq '[TSS] Limine base revision 5+ guarantees TR base=0 and limit=0; no TSS is present.' "$SERIAL_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: the Limine no-TSS entry state was not validated." >&2
+if ! grep -Fq '[ OK ] ZyrOS-owned GDT installed and TSS loaded' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the kernel-owned GDT/TSS installation did not complete." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] Active IDT/GDT/TSS/IST1 backing mappings verified RW/NX' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: active IDT/GDT/TSS/IST1 backing pages were not verified RW/NX." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] Dedicated 16 KiB Double Fault IST1 stack configured' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the dedicated Double Fault IST1 stack was not configured." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] Double Fault exception gate configured with IST1' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the Double Fault IDT gate does not report IST1." >&2
   exit 1
 fi
 
@@ -177,7 +198,7 @@ if ! grep -Fq '[ OK ] Physical memory reservation and allocator exclusion test p
   exit 1
 fi
 
-if ! grep -Fq '[ OK ] Kernel image, bootstrap stack, boot snapshot, active page tables, IDT/GDT, optional TSS, and allocator metadata reserved' "$SERIAL_LOG" 2>/dev/null; then
+if ! grep -Fq '[ OK ] Kernel image, bootstrap stack, boot snapshot, active page tables, IDT/GDT/TSS, IST stack, and allocator metadata reserved' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: live kernel memory reservations were not registered." >&2
   exit 1
 fi
@@ -192,7 +213,12 @@ if ! grep -Fq '[DEBUG] ZYROS_MEMORY_RESERVATIONS_PASSED' "$DEBUGCON_LOG" 2>/dev/
   exit 1
 fi
 
-if ! grep -Fq '[ OK ] Task State Segment descriptor contract test passed' "$SERIAL_LOG" 2>/dev/null; then
+if ! grep -Fq '[TSS] active_kernel_tss_base=' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the live kernel-owned TSS was not inspected." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] Limine entry-state and TSS descriptor decoding contract test passed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: Task State Segment descriptor contract test did not pass." >&2
   exit 1
 fi
@@ -377,7 +403,7 @@ if ! grep -Fq '[ACTIVATION-READINESS] decision=NO-GO blockers=1 ' "$SERIAL_LOG" 
   exit 1
 fi
 
-if ! grep -Fq '[BLOCKER] the post-switch rollback path has not yet passed its controlled QEMU verification gate' "$SERIAL_LOG" 2>/dev/null; then
+if ! grep -Fq '[BLOCKER] this normal boot did not execute the test-only rollback probe; production activation remains disabled' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: the expected rollback blocker was not reported." >&2
   exit 1
 fi
@@ -387,7 +413,7 @@ if ! grep -Fq '[TLB-PLAN] non_global=' "$SERIAL_LOG" 2>/dev/null; then
   exit 1
 fi
 
-if ! grep -Fq '[NO-GO] The post-switch rollback path has not yet passed its dedicated QEMU verification gate.' "$SERIAL_LOG" 2>/dev/null; then
+if ! grep -Fq '[NO-GO] Normal boot keeps address-space activation disabled; the rollback probe is test-only and does not prove production switching safety.' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: the final NO-GO decision was not documented." >&2
   exit 1
 fi
@@ -509,7 +535,16 @@ fi
 
 
 
-if [[ "$EXPECT_CR3_ROLLBACK_TEST" == "1" ]]; then
+if [[ "$EXPECT_IST_TEST" == "1" ]]; then
+  if ! grep -Fq '[IST-TEST] vector=3 frame_on_ist1=1' "$SERIAL_LOG" 2>/dev/null; then
+    echo "IST TEST FAILED: the INT3 exception frame was not placed on the dedicated IST1 stack." >&2
+    exit 1
+  fi
+  if ! grep -Fq '[ OK ] Dedicated IST1 stack switch verified' "$SERIAL_LOG" 2>/dev/null; then
+    echo "IST TEST FAILED: the exception dispatcher did not verify the IST1 frame range." >&2
+    exit 1
+  fi
+elif [[ "$EXPECT_CR3_ROLLBACK_TEST" == "1" ]]; then
   if ! grep -Fq '[TRANSITION-ROLLBACK] status=restored candidate_active=1 ' "$SERIAL_LOG" 2>/dev/null; then
     echo "CR3 ROLLBACK TEST FAILED: the exception path did not verify restoration of the old CR3." >&2
     exit 1
@@ -561,7 +596,9 @@ if [[ "$QEMU_STATUS" -ne 124 && "$QEMU_STATUS" -ne 137 ]]; then
 fi
 
 echo
-if [[ "$EXPECT_CR3_ROLLBACK_TEST" == "1" ]]; then
+if [[ "$EXPECT_IST_TEST" == "1" ]]; then
+  echo "QEMU IST1 stack-switch test passed."
+elif [[ "$EXPECT_CR3_ROLLBACK_TEST" == "1" ]]; then
   echo "QEMU post-switch CR3 rollback test passed."
 elif [[ "$EXPECT_EXCEPTION_TEST" == "1" ]]; then
   echo "QEMU exception smoke test passed."

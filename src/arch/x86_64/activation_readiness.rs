@@ -68,7 +68,7 @@ impl ActivationBlocker {
             Self::DescriptorTablesNotPreserved => "IDTR/GDTR state or descriptor-table mappings are not preserved",
             Self::KernelCodeDescriptorInvalid => "the active ring-0 64-bit code descriptor failed its GDT audit",
             Self::ExceptionPathIncomplete => "one or more exception gates or handler targets are not safe in the candidate",
-            Self::UnsupportedTssOrIstState => "active TSS/IST state is not covered by the current no-TSS transition contract",
+            Self::UnsupportedTssOrIstState => "kernel-owned TSS, IST1 stack, or exception-gate IST policy is not fully audited",
             Self::LdtActive => "an active LDT is not supported by the current transition contract",
             Self::AllocatableHhdmIncomplete => "the complete allocatable HHDM has not been audited",
             Self::CandidateTableFramesUnreachable => "one or more candidate page-table frames are unreachable through candidate HHDM",
@@ -79,7 +79,7 @@ impl ActivationBlocker {
             Self::PcidFlushPlanUnavailable => "the candidate CR3/PCID reload would not guarantee the required non-global TLB invalidation",
             Self::GlobalFlushStrategyUnavailable => "no architectural global-TLB invalidation strategy is available for the active PGE state",
             Self::MultipleProcessorsNotQuiesced => "the transition is not proven to be exclusive to one online processor",
-            Self::RollbackMechanismNotVerified => "the post-switch rollback path has not yet passed its controlled QEMU verification gate",
+            Self::RollbackMechanismNotVerified => "this normal boot did not execute the test-only rollback probe; production activation remains disabled",
             Self::InvalidCandidateRoot => "candidate root is invalid, misaligned, out of physical range, or equals the active root",
         }
     }

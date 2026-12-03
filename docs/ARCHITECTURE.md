@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.32 development)
+# ZyrOS — Architecture Notes (0.0.33 candidate)
 
 ## Current milestone
 
@@ -710,9 +710,10 @@ The rehearsal verifies:
 - All 32 installed architectural exception gates are present ring-0 64-bit
   interrupt gates, use the current CS selector, contain no reserved bits, and
   have IST=0. Every handler target must be supervisor RX in the candidate.
-- The current Limine base-revision-5+ no-TSS entry contract, inactive LDTR, and
-  disabled maskable interrupts remain in force. A future real TSS or non-zero
-  IST path needs a ZyrOS-owned and separately audited GDT/TSS.
+- At the 0.0.31 milestone, the Limine base-revision-5+ no-TSS entry contract,
+  inactive LDTR, and disabled maskable interrupts remained in force. Version
+  0.0.33 replaces the runtime no-TSS assumption with a kernel-owned TSS and an
+  audited IST1 stack; LDTR remains inactive and maskable interrupts stay disabled.
 - The candidate root and the old root remain reachable through the candidate
   HHDM. This preserves the physical objects needed for a future switch and
   possible return to the old root.
@@ -767,3 +768,41 @@ BSP. It does not establish recovery from double/triple faults, invalid stacks
 or IDTs, SMP/TLB shootdown, enabled external interrupts, IST/TSS operation,
 privilege transitions, or general process isolation. No production address
 space activation is enabled by this milestone.
+
+
+## 0.0.33 candidate — kernel-owned GDT, TSS, and IST1
+
+The Limine base-revision-5+ entry contract still supplies a no-TSS task-register
+cache at handoff. An IST0-only bootstrap IDT is installed first, preserving
+ordinary exception reporting throughout the descriptor-table handoff. ZyrOS
+then copies the complete active GDT into a 16-byte-aligned kernel-owned table.
+The copy preserves existing selector indices and active CS/SS descriptors, so
+the current code/data selectors and any still-live IDT selector references
+remain valid across LGDT. If the old TR selector addresses bytes inside the
+copied table, that obsolete no-TSS slot is cleared before the new TSS is
+appended, preventing a stale descriptor from surviving bootloader-memory
+reclamation.
+
+The kernel appends a 16-byte 64-bit available-TSS descriptor after the copied
+entries, reloads CS through a far return, and executes LTR. The processor marks
+the descriptor busy; the runtime audit expects type 0xB. After LTR succeeds,
+the final IDT is reloaded with the Double Fault IST1 gate.
+
+The 104-byte TSS sets RSP0 to the top of the linker-owned 64 KiB bootstrap
+stack. IST1 points to a separate 16 KiB, 16-byte-aligned kernel BSS stack. The
+I/O-map base is 104, one byte beyond the descriptor's inclusive limit of 103,
+so no I/O bitmap is present. The architectural Double Fault IDT gate uses
+IST1. No user-mode transition or external interrupt enable is performed.
+
+Before enabling the final IST1 IDT, the active-root audit verifies that the
+bootstrap IDT, GDT, TSS, and IST1 backing pages are supervisor RW/NX. The
+detached-root exception audit then verifies that the active GDT/TSS contract is
+live, the TSS IST1 pointer equals the dedicated stack top, and every 4 KiB page
+touched by the stack is supervisor RW/NX in the candidate. The test-only
+`qemu-ist-test` build also routes INT3 through IST1 and checks that the saved
+exception frame is located within the stack range. This is a safe test of the
+IST stack-switch mechanism; it does not intentionally cause a Double Fault and
+does not prove recovery from a Double Fault or triple fault.
+
+The normal boot path continues to leave the detached candidate CR3 inactive.
+External interrupts remain disabled, LDTR remains null, and CPL3 is not entered.
