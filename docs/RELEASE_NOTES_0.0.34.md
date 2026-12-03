@@ -1,4 +1,4 @@
-# ZyrOS 0.0.34 — Explicit physical-frame zeroing (candidate)
+# ZyrOS 0.0.34 — Explicit physical-frame zeroing (accepted)
 
 ## Purpose
 
@@ -20,9 +20,8 @@ consumers.
 
 ## Validation status
 
-Patch application, whitespace checks, shell syntax checks, and CI YAML parsing
-passed in the preparation environment. Rust compilation and QEMU execution
-must still be confirmed by GitHub Actions on the exact pushed commit.
+The project maintainer reported that the GitHub Actions Build and QEMU boot-test
+workflow succeeded on the pushed 0.0.34 commit.
 
 ## Boundaries
 

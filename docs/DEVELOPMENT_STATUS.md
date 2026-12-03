@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.34 (explicit physical-frame zeroing; CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.33 (kernel-owned GDT/TSS and Double Fault IST1; maintainer-reported Build, normal boot, exception, IST1, and CR3 rollback workflow success)
+**Current development candidate:** 0.0.35 (detached 4 KiB page-permission updates; CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.34 (explicit physical-frame zeroing; maintainer-reported successful Build and QEMU boot-test workflow)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -26,6 +26,7 @@
 - Reservation-aware physical-frame allocation that excludes the union of reserved ranges and rounds partial-page claims outward.
 - Audited admission of unreserved Limine `BootloaderReclaimable` ranges into the PMM, with explicit frame-origin accounting.
 - Explicit non-zeroing allocation contract: consumers initialize frames before use; detached page-table construction clears its supplied table frames.
+- Candidate 0.0.35 adds verified 4 KiB leaf permission changes to detached page tables and exposes the operation through the registered-address-space adapter; it does not modify active roots or flush TLBs.
 
 ## Important boundaries
 
@@ -160,7 +161,7 @@ Fault recovery test. The kernel still has no external IRQ subsystem, SMP/TLB
 shootdown, CPL3 execution, or production address-space activation.
 
 
-## 0.0.34 candidate — explicit physical-frame zeroing
+## 0.0.34 — explicit physical-frame zeroing (accepted)
 
 - Add a volatile zero-fill operation to an exclusively borrowed HHDM
   `FrameWindow`; it clears the complete frame without exposing a raw pointer.
@@ -172,9 +173,31 @@ shootdown, CPL3 execution, or production address-space activation.
   the frame clean for later paging tests.
 - Require the new serial and debug-console success markers in every QEMU test.
 - Preserve the existing detached-address-space and no-CPL3 boundaries.
-- [ ] Pass Rust build, ELF inspection, normal boot, exception, IST1, and CR3
-  rollback QEMU tests on the exact pushed commit.
+- [x] Pass Build and QEMU boot-test GitHub Actions workflow on the exact pushed commit (success confirmed by the project maintainer).
 
 Safety boundary: this is an explicit initialization primitive, not automatic
 zero-on-allocation or zero-on-release. It does not change active page tables,
 CR3, TLB state, privilege level, or interrupt state.
+
+
+## 0.0.35 candidate — detached 4 KiB page protection
+
+- Add `DetachedPageTable::protect_4k` to change the writable and NX bits of an
+  existing 4 KiB leaf while preserving its physical address and all unrelated
+  leaf flags.
+- Verify the effective permissions after the write; restore the original PTE
+  and verify restoration if the post-write audit fails.
+- Return `None` for absent pages; reject non-canonical addresses, unsupported
+  2 MiB leaves, unreadable policies, and non-executable policies when NX is unavailable.
+- Expose the operation through `RegisteredAddressSpace` without changing its
+  mapping count or allowing operations on retired spaces.
+- Add QEMU checks for RW/NX -> RO/NX -> RX -> RW/NX, missing-page behavior,
+  non-canonical rejection, mapping-count stability, and fail-closed 2 MiB
+  handling.
+- [ ] Pass Rust build, ELF inspection, normal boot, controlled exception, IST1,
+  and CR3 rollback QEMU tests on the exact pushed commit.
+
+Safety boundary: the operation is limited to detached page tables. It performs
+no active-root update or TLB invalidation. The caller must audit physical aliases
+before granting executable permissions; this method does not search all roots
+for aliases. It is not a production page-protection transition.

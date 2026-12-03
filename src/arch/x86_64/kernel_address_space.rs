@@ -497,6 +497,19 @@ pub fn verify_2m_mapping_lifecycle(
         .first_2m_physical
         .ok_or(KernelAddressSpaceError::LargePageLifecycleMismatch)?;
 
+    // The 4 KiB permission API must fail closed when it encounters a 2 MiB
+    // leaf; silently treating a large mapping as a base page could corrupt its
+    // range-wide policy. This probe does not alter the candidate.
+    let read_only_nx = PagePermissions::new(true, false, false)
+        .map_err(|_| KernelAddressSpaceError::InvalidMappingDescriptor)?;
+    if candidate
+        .protect_4k(VirtualAddress::new(virtual_start), read_only_nx)
+        .err()
+        != Some(PageTableBuildError::LargePageProtectionUnsupported)
+    {
+        return Err(KernelAddressSpaceError::LargePageLifecycleMismatch);
+    }
+
     let removed = candidate
         .unmap_2m(VirtualAddress::new(virtual_start))
         .map_err(KernelAddressSpaceError::CandidatePageTable)?

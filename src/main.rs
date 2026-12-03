@@ -431,7 +431,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.34 (frame zeroing / GDT / TSS / IST)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.35 (detached page protection / frame zeroing / GDT / TSS / IST)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -1776,6 +1776,118 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::halt_forever();
     }
 
+    // Exercise permission changes on a detached 4 KiB leaf. The test moves
+    // RW/NX -> RO/NX -> RX -> RW/NX, verifies every effective permission, and
+    // confirms that translation identity and mapping accounting never change.
+    let protection_test_address = native_mappings[0].unwrap().virtual_start();
+    let mapping_count_before_protection = native_page_table.mapping_count();
+
+    let previous_rw = match native_page_table.protect_4k(
+        protection_test_address,
+        permissions_read_only,
+    ) {
+        Ok(Some(previous)) => previous,
+        _ => {
+            arch::x86_64::serial::write_str("[FAIL] Detached RW-to-RO/NX protection transition failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let read_only = match native_page_table.translate(protection_test_address) {
+        Ok(Some(current)) => current,
+        _ => {
+            arch::x86_64::serial::write_str("[FAIL] Read-only detached mapping could not be translated.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    if !previous_rw.is_writable()
+        || previous_rw.is_executable()
+        || read_only.is_writable()
+        || read_only.is_executable()
+        || read_only.is_user_accessible()
+        || read_only.physical_address() != previous_rw.physical_address()
+    {
+        arch::x86_64::serial::write_str("[FAIL] RW-to-RO/NX transition changed mapping identity or permissions incorrectly.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let previous_ro = match native_page_table.protect_4k(
+        protection_test_address,
+        permissions_read_execute,
+    ) {
+        Ok(Some(previous)) => previous,
+        _ => {
+            arch::x86_64::serial::write_str("[FAIL] Detached RO/NX-to-RX protection transition failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let read_execute = match native_page_table.translate(protection_test_address) {
+        Ok(Some(current)) => current,
+        _ => {
+            arch::x86_64::serial::write_str("[FAIL] RX detached mapping could not be translated.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    if previous_ro.is_writable()
+        || previous_ro.is_executable()
+        || read_execute.is_writable()
+        || !read_execute.is_executable()
+        || read_execute.is_user_accessible()
+        || read_execute.physical_address() != read_only.physical_address()
+    {
+        arch::x86_64::serial::write_str("[FAIL] RO/NX-to-RX transition changed mapping identity or permissions incorrectly.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let previous_rx = match native_page_table.protect_4k(
+        protection_test_address,
+        permissions_read_write,
+    ) {
+        Ok(Some(previous)) => previous,
+        _ => {
+            arch::x86_64::serial::write_str("[FAIL] Detached RX-to-RW/NX protection transition failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let restored_rw = match native_page_table.translate(protection_test_address) {
+        Ok(Some(current)) => current,
+        _ => {
+            arch::x86_64::serial::write_str("[FAIL] Restored RW/NX detached mapping could not be translated.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    if previous_rx.is_writable()
+        || !previous_rx.is_executable()
+        || !restored_rw.is_writable()
+        || restored_rw.is_executable()
+        || restored_rw.is_user_accessible()
+        || restored_rw.physical_address() != read_execute.physical_address()
+        || native_page_table.mapping_count() != mapping_count_before_protection
+    {
+        arch::x86_64::serial::write_str("[FAIL] RX-to-RW/NX transition or mapping accounting verification failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    if native_page_table.protect_4k(unmapped_virtual_address, permissions_read_only) != Ok(None)
+        || native_page_table.protect_4k(noncanonical_detached_address, permissions_read_only).err()
+            != Some(arch::x86_64::paging_build::PageTableBuildError::NonCanonicalVirtualAddress)
+    {
+        arch::x86_64::serial::write_str("[FAIL] Detached page protection accepted a missing or non-canonical mapping.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    arch::x86_64::serial::write_str("[ OK ] Detached 4 KiB page permission-protection lifecycle test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_PASSED\r\n");
+
     // A second mapping of an occupied virtual page must be rejected without
     // changing the existing translation or the mapping count.
     if native_page_table
@@ -2274,6 +2386,27 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || space_b.info().map(|info| info.mapping_count()) != Ok(1)
         {
             arch::x86_64::serial::write_str("[FAIL] Independent address-space mapping/accounting failed.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        // The registry-backed adapter must expose permission updates without
+        // changing the logical mapping count. Restore the original RO/NX
+        // policy before continuing the independent-root translation checks.
+        if space_a.protect_4k(shared_virtual_address, permissions_read_write).is_err()
+            || space_a.translate(shared_virtual_address)
+                .map(|translation| translation.map(|value| value.is_writable()))
+                != Ok(Some(true))
+            || space_a.mapping_count() != 1
+            || space_a.info().map(|info| info.mapping_count()) != Ok(1)
+            || space_a.protect_4k(shared_virtual_address, permissions_read_only).is_err()
+            || space_a.translate(shared_virtual_address)
+                .map(|translation| translation.map(|value| value.is_writable()))
+                != Ok(Some(false))
+            || space_a.mapping_count() != 1
+            || space_a.info().map(|info| info.mapping_count()) != Ok(1)
+        {
+            arch::x86_64::serial::write_str("[FAIL] Registered address-space permission update or accounting failed.\r\n");
             debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -2938,6 +3071,10 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || space_a.retire().is_err()
             || space_a.info().map(|info| info.state()) != Ok(memory::AddressSpaceState::Retired)
             || space_a.map_4k(space_a_mapping, space_a_backing)
+                != Err(
+                    arch::x86_64::address_space::RegisteredAddressSpaceError::AddressSpaceRetired,
+                )
+            || space_a.protect_4k(shared_virtual_address, permissions_read_write)
                 != Err(
                     arch::x86_64::address_space::RegisteredAddressSpaceError::AddressSpaceRetired,
                 )

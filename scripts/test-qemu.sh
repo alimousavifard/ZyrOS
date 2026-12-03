@@ -473,6 +473,16 @@ if ! grep -Fq '[DEBUG] ZYROS_DETACHED_TRANSLATION_PASSED' "$DEBUGCON_LOG" 2>/dev
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Detached 4 KiB page permission-protection lifecycle test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: detached 4 KiB page permission-protection test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_PAGE_PROTECTION_TEST_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: detached page-protection debug marker was not found." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[ OK ] Registered native address-space lifecycle test passed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: registered native address-space lifecycle test did not pass." >&2
   exit 1

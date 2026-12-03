@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.34 (explicit physical-frame zeroing; CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.35 (detached 4 KiB permission updates; CI pending; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.33 — kernel-owned GDT/TSS and Double Fault IST1; all Build, normal boot, controlled exception, IST1, and CR3 rollback CI jobs reported successful by the project maintainer.
+**Last completed milestone:** 0.0.34 — explicit physical-frame zeroing; Build and QEMU boot-test workflow reported successful by the project maintainer. The preceding GDT/TSS/IST1 and CR3 rollback checks remain part of the CI workflow.
 
 **Current test target:** x86-64 in QEMU
 
@@ -94,12 +94,23 @@ and a dedicated 16 KiB IST1 stack, and assigns IST1 to the Double Fault
 IDT gate. A separate QEMU build routes INT3 through IST1 and verifies that the
 exception frame resides inside the dedicated stack. The maintainer confirmed that the Build, normal boot, exception, IST1, and CR3 rollback CI workflow passed. It does not enable external interrupts or CPL3.
 
-The 0.0.34 candidate adds an explicit volatile zero-fill operation to an
+The accepted 0.0.34 milestone adds an explicit volatile zero-fill operation to an
 exclusively borrowed HHDM frame window. The physical-frame allocator still
 does not clear allocations automatically: callers must explicitly clear a
 frame before exposing its contents to a less-trusted consumer. QEMU now seeds
 and verifies every byte of one allocated frame, then leaves that test frame
 clean for subsequent paging tests.
+
+The 0.0.35 candidate adds a detached-only `protect_4k` operation for changing
+the writable and NX bits of an existing 4 KiB leaf. It preserves the physical
+translation and mapping count, verifies the resulting effective permissions,
+and attempts to restore the original leaf if verification fails. It rejects
+returns `None` for missing mappings, rejects non-canonical addresses, and refuses to reinterpret a 2 MiB leaf as a
+4 KiB page. The QEMU smoke test exercises RW/NX -> RO/NX -> RX -> RW/NX on a
+detached test mapping. This is page-table construction testing, not a live
+protection transition: no active root is modified and no TLB invalidation is
+performed. Callers remain responsible for auditing physical aliases before
+allowing executable permissions.
 
 The memory core consumes only the `MemoryRegionSource` interface. It does not
 depend on Limine's ABI or numeric memory-map type values. The active architecture
@@ -158,7 +169,8 @@ portable virtual-memory mapping validation, read-only inspection of the active
 x86-64 page tables, and construction plus hardware-style translation of five
 detached native 4 KiB page-table mappings across shared and newly allocated
 table branches. It also checks non-zero page offsets, mixed effective
-permissions, unmapped pages, duplicate-map rejection, bounded-workspace
+permissions, detached 4 KiB permission transitions and their rollback/error
+contracts, unmapped pages, duplicate-map rejection, bounded-workspace
 exhaustion, non-canonical address rejection, leaf unmapping, empty-table
 reclamation, and subsequent table-frame reuse. The 0.0.30 path additionally
 constructs borrowed 2 MiB HHDM leaves, verifies 2 MiB unmap/remap and

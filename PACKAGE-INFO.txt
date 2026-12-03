@@ -1,25 +1,16 @@
-ZyrOS 0.0.34 — Full Source Package (development candidate)
+ZyrOS 0.0.35 — Full Source Package (development candidate)
 
-Milestone: explicit physical-frame zeroing through an exclusively borrowed
-HHDM FrameWindow, with a full-frame QEMU verification.
+0.0.35 changes:
+- Add detached 4 KiB page permission updates (writable/NX bits only).
+- Verify permission changes and restore the original PTE if verification fails.
+- Return None for missing pages; reject non-canonical addresses and 2 MiB leaves.
+- Expose the operation through the registered detached-address-space adapter.
+- Add QEMU permission-transition and fail-closed tests.
+- Preserve explicit frame zeroing, GDT/TSS/IST1, and CR3 rollback test paths.
 
-Accepted foundation: 0.0.33 kernel-owned GDT/TSS and Double Fault IST1. The
-maintainer confirmed success for Build, ELF inspection, normal QEMU boot,
-controlled exception, IST1 stack-switch, and CR3 rollback CI checks.
+Safety boundary:
+- No active page-table mutation or TLB invalidation.
+- No production CR3 activation, CPL3, or external interrupt enable.
+- Physical alias auditing remains the caller's responsibility before granting execute.
 
-0.0.34 changes:
-- Add FrameWindow::zero_fill using volatile byte stores.
-- Keep allocation/reuse explicitly non-zeroing; callers must clear before
-  exposing frame contents to less-trusted consumers.
-- Seed every byte of an allocated frame, clear it, verify every byte, run
-  bounds checks, then leave the test frame clean.
-- Require serial and debug-console zero-fill markers in all QEMU runs.
-
-Safety boundaries:
-- No automatic zero-on-allocation or zero-on-release.
-- No active page-table mutation or CR3 write.
-- No TLB invalidation, interrupt enable, AP startup, or CPL3 transition.
-- Detached address-space candidates remain inactive during normal boot.
-
-Version: 0.0.34 (development candidate)
-Build status: pending exact-commit GitHub Actions acceptance.
+Version: 0.0.35 (development candidate; CI pending)

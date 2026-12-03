@@ -1,11 +1,12 @@
-# ZyrOS — Architecture Notes (0.0.34 candidate)
+# ZyrOS — Architecture Notes (0.0.35 candidate)
 
 ## Current milestone
 
-0.0.33 is accepted after the maintainer reported success for the Build, normal
-QEMU boot, controlled exception, IST1 stack-switch, and CR3 rollback workflow.
-The current 0.0.34 candidate adds explicit physical-frame zeroing through the
-HHDM without changing allocator ownership or active paging state.
+0.0.34 is accepted after the maintainer reported a successful Build and QEMU
+boot-test GitHub Actions workflow. It adds explicit physical-frame zeroing
+through the HHDM without changing allocator ownership or active paging state.
+The current 0.0.35 candidate adds verified permission changes to detached 4 KiB
+page-table leaves; it still does not modify active page tables.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -814,7 +815,7 @@ The normal boot path continues to leave the detached candidate CR3 inactive.
 External interrupts remain disabled, LDTR remains null, and CPL3 is not entered.
 
 
-## 0.0.34 candidate — explicit physical-frame zeroing
+## 0.0.34 — explicit physical-frame zeroing (accepted)
 
 The x86-64 `FrameWindow` now provides `zero_fill`, which writes zero to every
 byte through volatile stores while the caller holds the exclusive borrow of an
@@ -827,3 +828,27 @@ frame to less-trusted code must explicitly clear it first. The current QEMU
 smoke test fills the entire frame with `0xA5`, calls `zero_fill`, verifies every
 byte is zero, checks out-of-range access, and clears the test bytes again before
 continuing.
+
+
+## 0.0.35 candidate — detached 4 KiB page protection
+
+`DetachedPageTable::protect_4k` changes the writable and NX bits of one mapped
+4 KiB leaf in a detached page-table hierarchy. It first walks and validates the
+existing mapping, records its prior translation, changes only those two leaf
+permission bits, and walks the hierarchy again to verify the physical address,
+page size, effective W/X permissions, and supervisor-only status. If that
+verification fails, it writes back the original leaf and verifies restoration;
+a failed restoration is reported distinctly.
+
+The operation does not change the mapping count or physical-frame ownership. A
+missing mapping returns `None`; non-canonical addresses, malformed table paths,
+NX-disabled non-executable requests, and 2 MiB leaves are rejected. The
+registered-address-space adapter exposes the same operation but rejects retired
+spaces and keeps registry accounting unchanged.
+
+This is intentionally a detached-table operation. It does not perform INVLPG,
+INVPCID, a CR3 reload, a TLB shootdown, or a live protection transition. The
+API does not scan every address-space root for physical aliases, so the caller
+must run the existing alias/W^X policy audit before granting executable access.
+The QEMU test verifies RW/NX -> RO/NX -> RX -> RW/NX by walking the detached
+page table; it does not execute the test backing frame.

@@ -568,7 +568,7 @@ triple-fault recovery, external IRQ handling, SMP, CPL3, or production CR3
 activation.
 
 
-## 0.0.34 — Explicit physical-frame zeroing
+## 0.0.34 — Explicit physical-frame zeroing (accepted)
 
 - [x] Add an explicit volatile zero-fill operation to an exclusively borrowed
       HHDM frame window; do not expose a raw pointer.
@@ -578,8 +578,30 @@ activation.
       byte, zero the complete frame, verify every byte, and leave it clean.
 - [x] Require serial and debug-console markers for the zero-fill test in every
       normal, exception, IST1, and CR3 rollback QEMU run.
-- [ ] Pass Rust build, ELF inspection, normal boot, controlled exception, IST1,
-      and CR3 rollback tests on the exact pushed commit.
+- [x] Pass Build and QEMU boot-test GitHub Actions workflow on the exact pushed commit (success confirmed by the project maintainer).
 
 Safety boundary: no automatic zero-on-allocation/release, no active page-table
 mutation, no CR3 write, no TLB operation, no interrupt enable, and no CPL3.
+
+
+## 0.0.35 — Detached 4 KiB page protection (candidate)
+
+- [x] Add a bounded `protect_4k` operation to the detached x86-64 page-table
+      builder; change only the leaf writable and NX bits.
+- [x] Preserve the physical frame and unrelated leaf flags, and keep mapping
+      accounting unchanged.
+- [x] Verify the updated effective permissions; restore and re-verify the old
+      leaf if the post-write check fails.
+- [x] Return `None` for missing pages; reject non-canonical addresses, unsupported
+      2 MiB leaves, unreadable policies, and NX-disabled non-executable requests.
+- [x] Expose detached permission updates through `RegisteredAddressSpace`
+      without changing its mapping count or allowing updates after retirement.
+- [x] Add QEMU lifecycle checks for RW/NX -> RO/NX -> RX -> RW/NX and for
+      missing-page, non-canonical, and 2 MiB fail-closed behavior.
+- [ ] Pass Rust build, ELF inspection, normal boot, controlled exception, IST1,
+      and CR3 rollback QEMU tests on the exact pushed commit.
+
+Safety boundary: no active page-table mutation, CR3 write, TLB invalidation,
+interrupt enable, or CPL3 transition. The API does not discover all aliases of a
+physical frame; callers must complete an alias/W^X audit before granting execute
+permission.

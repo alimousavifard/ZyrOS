@@ -7,7 +7,8 @@
 
 use crate::memory::{
     AddressSpaceError, AddressSpaceId, AddressSpaceInfo, AddressSpaceRecordHandle,
-    AddressSpaceRegistry, AddressSpaceState, PageMapping, PhysicalFrame, VirtualAddress,
+    AddressSpaceRegistry, AddressSpaceState, PageMapping, PagePermissions,
+    PhysicalFrame, VirtualAddress,
 };
 
 use super::paging_build::{
@@ -136,6 +137,25 @@ impl<'record, 'view, 'table_slots, 'allocator>
         }
 
         Ok(())
+    }
+
+    /// Update permissions on an existing 4 KiB leaf in this detached space.
+    /// Mapping accounting is unchanged because the virtual-to-physical mapping
+    /// remains installed. No TLB invalidation is performed while the root is
+    /// detached.
+    pub fn protect_4k(
+        &mut self,
+        virtual_address: VirtualAddress,
+        permissions: PagePermissions,
+    ) -> Result<Option<DetachedPageTranslation>, RegisteredAddressSpaceError> {
+        let info = self.checked_info()?;
+        if info.state() == AddressSpaceState::Retired {
+            return Err(RegisteredAddressSpaceError::AddressSpaceRetired);
+        }
+
+        self.page_table
+            .protect_4k(virtual_address, permissions)
+            .map_err(RegisteredAddressSpaceError::PageTable)
     }
 
     /// Remove a native 4 KiB mapping and update the record only when present.

@@ -6,7 +6,9 @@
 
 use core::arch::{asm, x86_64::__cpuid};
 
-use crate::memory::{PageMapping, PhysicalAddress, PhysicalFrame, VirtualAddress};
+use crate::memory::{
+    PageMapping, PagePermissions, PhysicalAddress, PhysicalFrame, VirtualAddress,
+};
 
 use super::borrowed_frame::BorrowedPhysicalFrame;
 use super::paging_inspect::HardwarePagePermissions;
@@ -48,6 +50,9 @@ pub enum PageTableBuildError {
     MappingCountOverflow,
     MappingCountUnderflow,
     EntryAlreadyOccupied,
+    LargePageProtectionUnsupported,
+    ProtectionVerificationFailed,
+    ProtectionRollbackFailed,
     InvalidConstructedEntry,
     DirectMap(DirectMapError),
 }
@@ -77,6 +82,9 @@ impl PageTableBuildError {
             Self::MappingCountOverflow => "detached page-table mapping count overflows",
             Self::MappingCountUnderflow => "detached page-table mapping count is inconsistent",
             Self::EntryAlreadyOccupied => "the requested virtual page is already mapped",
+            Self::LargePageProtectionUnsupported => "permission updates currently support 4 KiB leaves only",
+            Self::ProtectionVerificationFailed => "updated page permissions failed detached page-table verification",
+            Self::ProtectionRollbackFailed => "permission update failed and the original leaf could not be restored",
             Self::InvalidConstructedEntry => "constructed page-table entry failed validation",
             Self::DirectMap(error) => error.as_str(),
         }
@@ -659,6 +667,118 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
 
         self.mapping_count += 1;
         Ok(())
+    }
+
+    /// Change the effective permissions of one existing 4 KiB leaf in this
+    /// detached hierarchy. The physical backing and mapping count are unchanged.
+    ///
+    /// The operation changes only the leaf's writable and NX bits, preserving
+    /// the physical address and all other leaf flags. Intermediate entries in
+    /// hierarchies built by this type are supervisor, writable, and executable,
+    /// so the leaf controls the effective W/X policy.
+    ///
+    /// Returns the previous translation, or `Ok(None)` when the page is absent.
+    /// A 2 MiB leaf is rejected rather than partially changing its permissions.
+    /// No TLB invalidation is performed: this API is for detached page tables
+    /// that are not loaded in CR3.
+    pub fn protect_4k(
+        &mut self,
+        virtual_address: VirtualAddress,
+        permissions: PagePermissions,
+    ) -> Result<Option<DetachedPageTranslation>, PageTableBuildError> {
+        let address = virtual_address.value();
+        if !is_canonical(address, self.linear_address_bits) {
+            return Err(PageTableBuildError::NonCanonicalVirtualAddress);
+        }
+        if !permissions.is_readable() {
+            return Err(PageTableBuildError::ReadPermissionRequired);
+        }
+        if !permissions.is_executable() && !nx_is_enabled() {
+            return Err(PageTableBuildError::NoExecuteUnavailable);
+        }
+
+        let previous = match self.translate(virtual_address)? {
+            Some(translation) => translation,
+            None => return Ok(None),
+        };
+        if previous.page_size_bytes() != PAGE_BYTES {
+            return Err(PageTableBuildError::LargePageProtectionUnsupported);
+        }
+
+        let mut indices = [0usize; 5];
+        for depth in 0..self.levels as usize {
+            indices[depth] = page_table_index(address, self.levels, depth);
+        }
+
+        let leaf_depth = self.levels as usize - 1;
+        let mut current_frame_index = 0usize;
+        for depth in 0..leaf_depth {
+            let entry = self.read_entry(current_frame_index, indices[depth])?;
+            if entry == 0 || entry & PRESENT == 0 || entry & HUGE_PAGE != 0 {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+
+            let child_physical_address = entry & self.physical_address_mask;
+            let child_frame_index = self
+                .find_used_table_frame(child_physical_address)
+                .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
+            if entry != (child_physical_address | PRESENT | WRITABLE) {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+            current_frame_index = child_frame_index;
+        }
+
+        let old_entry = self.read_entry(current_frame_index, indices[leaf_depth])?;
+        if old_entry & PRESENT == 0 || old_entry & HUGE_PAGE != 0 {
+            return Err(PageTableBuildError::InvalidConstructedEntry);
+        }
+        let physical_base = old_entry & self.physical_address_mask;
+        if physical_base == 0
+            || physical_base != (previous.physical_address().value() & !(PAGE_BYTES - 1))
+        {
+            return Err(PageTableBuildError::InvalidConstructedEntry);
+        }
+
+        let mut new_entry = old_entry & !(WRITABLE | NO_EXECUTE);
+        if permissions.is_writable() {
+            new_entry |= WRITABLE;
+        }
+        if !permissions.is_executable() {
+            new_entry |= NO_EXECUTE;
+        }
+
+        self.write_entry(current_frame_index, indices[leaf_depth], new_entry)?;
+
+        let verified = match self.translate(virtual_address) {
+            Ok(Some(current)) => {
+                current.physical_address() == previous.physical_address()
+                    && current.page_size_bytes() == PAGE_BYTES
+                    && current.is_writable() == permissions.is_writable()
+                    && current.is_executable() == permissions.is_executable()
+                    && !current.is_user_accessible()
+            }
+            _ => false,
+        };
+
+        if !verified {
+            self.write_entry(current_frame_index, indices[leaf_depth], old_entry)
+                .map_err(|_| PageTableBuildError::ProtectionRollbackFailed)?;
+            let restored = matches!(
+                self.translate(virtual_address),
+                Ok(Some(current))
+                    if current.physical_address() == previous.physical_address()
+                        && current.page_size_bytes() == previous.page_size_bytes()
+                        && current.is_writable() == previous.is_writable()
+                        && current.is_executable() == previous.is_executable()
+                        && current.is_user_accessible() == previous.is_user_accessible()
+            );
+            if !restored {
+                return Err(PageTableBuildError::ProtectionRollbackFailed);
+            }
+            return Err(PageTableBuildError::ProtectionVerificationFailed);
+        }
+
+        Ok(Some(previous))
     }
 
     /// Remove one 4 KiB mapping from the detached hierarchy.
