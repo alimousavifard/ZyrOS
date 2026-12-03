@@ -72,6 +72,8 @@ pub enum CriticalMappingRole {
     KernelStack,
     InterruptDescriptorTable,
     GlobalDescriptorTable,
+    TaskStateSegment,
+    ActivePageTable,
     BootDirectMap,
 }
 
@@ -85,6 +87,8 @@ impl CriticalMappingRole {
             Self::KernelStack => "current kernel stack",
             Self::InterruptDescriptorTable => "interrupt descriptor table",
             Self::GlobalDescriptorTable => "global descriptor table",
+            Self::TaskStateSegment => "task state segment",
+            Self::ActivePageTable => "active page-table frame",
             Self::BootDirectMap => "boot direct-map page-table access",
         }
     }
@@ -818,6 +822,8 @@ impl ActivationError {
                 CriticalMappingRole::KernelStack => "active kernel stack mapping is missing",
                 CriticalMappingRole::InterruptDescriptorTable => "active IDT mapping is missing",
                 CriticalMappingRole::GlobalDescriptorTable => "active GDT mapping is missing",
+                CriticalMappingRole::TaskStateSegment => "active TSS mapping is missing",
+                CriticalMappingRole::ActivePageTable => "active page-table frame mapping is missing",
                 CriticalMappingRole::BootDirectMap => "active HHDM mapping is missing",
             },
             Self::CandidateMappingMissing(role) => match role {
@@ -828,6 +834,8 @@ impl ActivationError {
                 CriticalMappingRole::KernelStack => "candidate kernel stack mapping is missing",
                 CriticalMappingRole::InterruptDescriptorTable => "candidate IDT mapping is missing",
                 CriticalMappingRole::GlobalDescriptorTable => "candidate GDT mapping is missing",
+                CriticalMappingRole::TaskStateSegment => "candidate TSS mapping is missing",
+                CriticalMappingRole::ActivePageTable => "candidate page-table frame mapping is missing",
                 CriticalMappingRole::BootDirectMap => "candidate HHDM mapping is missing",
             },
             Self::PhysicalTargetMismatch(_) => "candidate maps a critical virtual address to a different physical address",
@@ -909,6 +917,8 @@ pub enum CriticalMappingBuildError {
     UnsafeActivePermissions(CriticalMappingRole),
     ConflictingRolePolicies,
     WorkspaceTooSmall,
+    RuntimeRangeEmpty,
+    RuntimeRangeOverflow,
     BorrowedFrame(BorrowedPhysicalFrameError),
     InvalidMappingDescriptor,
     CandidatePageTable(PageTableBuildError),
@@ -932,17 +942,70 @@ impl CriticalMappingBuildError {
                 CriticalMappingRole::KernelStack => "active kernel stack mapping is missing",
                 CriticalMappingRole::InterruptDescriptorTable => "active IDT mapping is missing",
                 CriticalMappingRole::GlobalDescriptorTable => "active GDT mapping is missing",
+                CriticalMappingRole::TaskStateSegment => "active TSS mapping is missing",
+                CriticalMappingRole::ActivePageTable => "active page-table frame mapping is missing",
                 CriticalMappingRole::BootDirectMap => "active boot direct-map mapping is missing",
             },
             Self::UnsafeActivePermissions(_) => "active critical mapping does not provide the access required by its role",
             Self::ConflictingRolePolicies => "one virtual page was assigned incompatible critical mapping roles",
             Self::WorkspaceTooSmall => "caller-provided critical-page workspace is too small",
+            Self::RuntimeRangeEmpty => "runtime dependency range is empty",
+            Self::RuntimeRangeOverflow => "runtime dependency page range overflows",
             Self::BorrowedFrame(error) => error.as_str(),
             Self::InvalidMappingDescriptor => "critical page could not be represented as a valid 4 KiB mapping",
             Self::CandidatePageTable(error) => error.as_str(),
             Self::RollbackFailed => "critical mapping rollback failed; discard the detached candidate and retain its table frames",
         }
     }
+}
+
+/// Append every 4 KiB page touched by a runtime dependency range.
+///
+/// The range is rounded outward so an unaligned descriptor base or object
+/// length cannot leave its first or final backing page unmapped. Duplicate
+/// pages are intentionally retained: the mapping builder verifies that all
+/// roles assigned to one page request compatible effective permissions.
+pub fn append_critical_range(
+    workspace: &mut [CriticalMapping],
+    count: &mut usize,
+    role: CriticalMappingRole,
+    virtual_start: u64,
+    byte_length: u64,
+) -> Result<usize, CriticalMappingBuildError> {
+    const PAGE_BYTES: u64 = 4096;
+    const PAGE_MASK: u64 = PAGE_BYTES - 1;
+
+    if byte_length == 0 {
+        return Err(CriticalMappingBuildError::RuntimeRangeEmpty);
+    }
+    let end = virtual_start
+        .checked_add(byte_length)
+        .ok_or(CriticalMappingBuildError::RuntimeRangeOverflow)?;
+    let first_page = virtual_start & !PAGE_MASK;
+    let end_page = end
+        .checked_add(PAGE_MASK)
+        .map(|value| value & !PAGE_MASK)
+        .ok_or(CriticalMappingBuildError::RuntimeRangeOverflow)?;
+    if end_page <= first_page {
+        return Err(CriticalMappingBuildError::RuntimeRangeEmpty);
+    }
+
+    let mut added = 0usize;
+    let mut page = first_page;
+    while page < end_page {
+        if *count >= workspace.len() {
+            return Err(CriticalMappingBuildError::WorkspaceTooSmall);
+        }
+        workspace[*count] = CriticalMapping::new(role, VirtualAddress::new(page));
+        *count += 1;
+        added = added
+            .checked_add(1)
+            .ok_or(CriticalMappingBuildError::RuntimeRangeOverflow)?;
+        page = page
+            .checked_add(PAGE_BYTES)
+            .ok_or(CriticalMappingBuildError::RuntimeRangeOverflow)?;
+    }
+    Ok(added)
 }
 
 fn candidate_permissions_for_role(
@@ -962,7 +1025,9 @@ fn candidate_permissions_for_role(
         // Descriptor tables may live outside the linker-defined image. Preserve
         // source writability for now, but always enforce NX.
         CriticalMappingRole::InterruptDescriptorTable
-        | CriticalMappingRole::GlobalDescriptorTable => (source.is_writable(), false),
+        | CriticalMappingRole::GlobalDescriptorTable
+        | CriticalMappingRole::TaskStateSegment
+        | CriticalMappingRole::ActivePageTable => (source.is_writable(), false),
     };
 
     PagePermissions::new(true, writable, executable)
@@ -1264,13 +1329,15 @@ fn validate_active_role_permissions(
         }
         CriticalMappingRole::KernelWritableData
         | CriticalMappingRole::KernelStack
-        | CriticalMappingRole::BootDirectMap => {
+        | CriticalMappingRole::BootDirectMap
+        | CriticalMappingRole::TaskStateSegment => {
             permissions.is_writable() && !permissions.is_user_accessible()
         }
         CriticalMappingRole::KernelBootRequests
         | CriticalMappingRole::KernelReadOnlyData
         | CriticalMappingRole::InterruptDescriptorTable
-        | CriticalMappingRole::GlobalDescriptorTable => {
+        | CriticalMappingRole::GlobalDescriptorTable
+        | CriticalMappingRole::ActivePageTable => {
             !permissions.is_user_accessible()
         }
     };
@@ -1310,7 +1377,9 @@ fn validate_candidate_role_permissions(
                 && !permissions.is_user_accessible()
         }
         CriticalMappingRole::InterruptDescriptorTable
-        | CriticalMappingRole::GlobalDescriptorTable => {
+        | CriticalMappingRole::GlobalDescriptorTable
+        | CriticalMappingRole::TaskStateSegment
+        | CriticalMappingRole::ActivePageTable => {
             permissions.is_writable() == active_permissions.is_writable()
                 && !permissions.is_executable()
                 && !permissions.is_user_accessible()

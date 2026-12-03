@@ -1,6 +1,6 @@
 # ZyrOS Development Status
 
-**Current development line:** 0.0.29 (in progress; not a stable operating-system release)
+**Current development line:** 0.0.30 (detached kernel address-space candidate; not a stable operating-system release)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -34,7 +34,7 @@
 - `ExecutableAndModules`, ACPI, NVS, reserved, bad-memory, framebuffer, and unknown regions remain unavailable to PMM.
 - 0.0.27 passed its exact-commit CI gate on `e30a456` (GitHub Actions #36).
 - 0.0.28 passed GitHub Actions, as confirmed by the project maintainer.
-- 0.0.29's latest QEMU diagnostics show `TR=0x38` and a busy TSS descriptor with base=0 and effective limit=0. This matches the official Limine base-revision-5+ entry contract: no TSS is present. The candidate now verifies the acknowledged Limine base revision, uses the protocol-defined no-TSS state without dereferencing a GDT TSS slot, retains the active GDT reservation, and preserves strict decoding for future real-TSS boot paths. Rust build, ELF inspection, normal QEMU boot, and controlled-exception QEMU tests remain required on the exact corrected commit before acceptance.
+- 0.0.29's latest QEMU diagnostics show `TR=0x38` and a busy TSS descriptor with base=0 and effective limit=0. This matches the official Limine base-revision-5+ entry contract: no TSS is present. The candidate now verifies the acknowledged Limine base revision, uses the protocol-defined no-TSS state without dereferencing a GDT TSS slot, retains the active GDT reservation, and preserves strict decoding for future real-TSS boot paths. The project maintainer confirmed the corrected 0.0.29 commit passed GitHub Actions (Build and QEMU boot test).
 
 ## Not implemented
 
@@ -46,3 +46,24 @@ A general-purpose heap, scheduler, task/process and thread execution, system cal
 2. Inspect the [latest GitHub Actions runs](https://github.com/alimousavifard/ZyrOS/actions).
 3. Confirm that the relevant QEMU checks passed on the exact commit being evaluated.
 4. Review the [architecture notes](ARCHITECTURE.md) before describing implementation boundaries.
+
+
+## 0.0.30 candidate — complete detached kernel address space
+
+- The detached root now includes every 4 KiB page in the linker-defined kernel
+  image and every page touched by the current IDT/GDT, optional real TSS, boot
+  snapshot storage, allocator object, allocator metadata workspace, and every
+  active page-table frame not already covered by an allocatable HHDM region.
+- Every `Usable` and `BootloaderReclaimable` HHDM range is populated into the
+  candidate. Aligned spans use 2 MiB leaves; edge pages and spans containing an
+  existing critical mapping use 4 KiB leaves. Firmware, ACPI, framebuffer,
+  device, reserved, and unknown ranges remain excluded unless separately
+  inventoried as a runtime dependency.
+- The candidate HHDM is audited page-by-page against the active root for physical
+  identity, supervisor-only access, writable data access, and NX. Every page-table
+  workspace frame (including unused reserve frames) must be reachable through
+  the candidate HHDM.
+- The candidate remains detached. CR3, active page tables, TLB state, interrupt
+  state, and privilege level are unchanged.
+- Rust compilation, ELF inspection, normal QEMU boot, and controlled-exception
+  QEMU tests are pending on the exact 0.0.30 commit.

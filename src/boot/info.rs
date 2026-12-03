@@ -150,6 +150,13 @@ impl BootInfoSnapshot {
         })
     }
 
+    /// Borrow the immutable, kernel-owned normalized memory-map snapshot.
+    /// This does not clone the boot snapshot or retain any Limine response
+    /// pointer; the returned slice refers to static ZyrOS storage.
+    pub const fn memory_regions(&self) -> &'static [MemoryRegion] {
+        self.memory_regions
+    }
+
     pub const fn memory_region_count(&self) -> usize {
         self.memory_regions.len()
     }

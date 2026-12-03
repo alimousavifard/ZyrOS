@@ -1,4 +1,4 @@
-ZyrOS 0.0.29 — Full Source Package (development candidate)
+ZyrOS 0.0.30 — Full Source Package (detached address-space candidate)
 
 Windows instructions:
 1. Back up your current ZyrOS repository folder.
@@ -12,9 +12,9 @@ Windows instructions:
 8. Commit and push only after the complete diff and tests are accepted.
 
 Suggested commit message:
-Add audited bootloader memory lifecycle and selective reclamation
+Build complete detached kernel address space with allocatable HHDM coverage
 
 GitHub Actions must build the freestanding Rust kernel, inspect the ELF, create
-the ISO, run the normal QEMU boot test, and run the controlled CPU-exception
-QEMU test on the exact commit.
+the ISO, verify complete HHDM population and 2 MiB mapping lifecycle, run the
+normal QEMU boot test, and run the controlled CPU-exception QEMU test on the exact commit.
 Local build scripts target Linux/WSL2 or GitHub Codespaces.

@@ -148,6 +148,31 @@ fn allocate_frame_or_halt<'a, S: memory::MemoryRegionSource>(
     }
 }
 
+fn append_critical_range_or_halt(
+    workspace: &mut [arch::x86_64::activation::CriticalMapping],
+    count: &mut usize,
+    role: arch::x86_64::activation::CriticalMappingRole,
+    virtual_start: u64,
+    byte_length: u64,
+    context: &'static str,
+) {
+    if let Err(error) = arch::x86_64::activation::append_critical_range(
+        workspace,
+        count,
+        role,
+        virtual_start,
+        byte_length,
+    ) {
+        arch::x86_64::serial::write_str("[FAIL] ");
+        arch::x86_64::serial::write_str(context);
+        arch::x86_64::serial::write_str(": ");
+        arch::x86_64::serial::write_str(error.as_str());
+        arch::x86_64::serial::write_str("\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_ADDRESS_SPACE_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+}
+
 /// Translate a virtual byte range through the active page tables and add
 /// one reservation record for every physical 4 KiB page it touches.
 fn reserve_virtual_range(
@@ -300,7 +325,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.29 (bootloader memory lifecycle)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.30 (complete detached kernel address space)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -320,6 +345,10 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     };
 
     let hhdm_offset = boot_info.hhdm_offset();
+    // This is an immutable view of ZyrOS-owned static snapshot storage. It is
+    // retained separately because the non-Copy BootInfoSnapshot is moved into
+    // the reclaim-map/PMM ownership chain below.
+    let boot_memory_regions = boot_info.memory_regions();
 
     arch::x86_64::serial::write_str("[ OK ] Limine memory-map response validated and copied\r\n");
     arch::x86_64::serial::write_str("[ OK ] Limine HHDM response validated and copied\r\n");
@@ -2871,23 +2900,6 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::halt_forever();
     }
 
-    let idt_end = match idtr.end_inclusive() {
-        Some(address) => address,
-        None => {
-            arch::x86_64::serial::write_str("[FAIL] IDT range overflowed.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-    let gdt_end = match gdtr.end_inclusive() {
-        Some(address) => address,
-        None => {
-            arch::x86_64::serial::write_str("[FAIL] GDT range overflowed.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-
     let current_stack_pointer: u64;
     unsafe {
         asm!(
@@ -2931,20 +2943,11 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let kernel_entry_address = _start as *const () as usize as u64;
     let exception_dispatch_address =
         arch::x86_64::exceptions::zyros_exception_dispatch as *const () as usize as u64;
-    let hhdm_active_root_address = match direct_map
-        .offset()
-        .checked_add(cpu_paging_state.active_root_physical_address())
-    {
-        Some(address) => address,
-        None => {
-            arch::x86_64::serial::write_str("[FAIL] HHDM active-root address overflowed.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-
-    const CRITICAL_TABLE_FRAME_CAPACITY: usize = 32;
-    const CRITICAL_MAPPING_CAPACITY: usize = 128;
+    // A 2 MiB HHDM leaf requires one Page Directory table per 1 GiB of
+    // physical span. A 512-frame bounded workspace supports a broad early
+    // hardware range while keeping exhaustion explicit and fail-closed.
+    const CRITICAL_TABLE_FRAME_CAPACITY: usize = 512;
+    const CRITICAL_MAPPING_CAPACITY: usize = 256;
 
     let mut critical_table_frames:
         [Option<memory::PhysicalFrame<'_>>; CRITICAL_TABLE_FRAME_CAPACITY] =
@@ -2954,8 +2957,8 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     for slot in critical_table_frames.iter_mut() {
         *slot = Some(allocate_frame_or_halt(
             &mut frame_allocator,
-            "Complete kernel-image page-table frame allocation",
-            "[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_MAPPING_FAILED\r\n",
+            "Complete kernel address-space page-table frame allocation",
+            "[DEBUG] ZYROS_COMPLETE_KERNEL_ADDRESS_SPACE_FAILED\r\n",
         ));
     }
 
@@ -3040,26 +3043,6 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::activation::CriticalMappingRole::KernelStack,
             memory::VirtualAddress::new(previous_stack_byte),
         ),
-        arch::x86_64::activation::CriticalMapping::new(
-            arch::x86_64::activation::CriticalMappingRole::InterruptDescriptorTable,
-            memory::VirtualAddress::new(idtr.base()),
-        ),
-        arch::x86_64::activation::CriticalMapping::new(
-            arch::x86_64::activation::CriticalMappingRole::InterruptDescriptorTable,
-            memory::VirtualAddress::new(idt_end),
-        ),
-        arch::x86_64::activation::CriticalMapping::new(
-            arch::x86_64::activation::CriticalMappingRole::GlobalDescriptorTable,
-            memory::VirtualAddress::new(gdtr.base()),
-        ),
-        arch::x86_64::activation::CriticalMapping::new(
-            arch::x86_64::activation::CriticalMappingRole::GlobalDescriptorTable,
-            memory::VirtualAddress::new(gdt_end),
-        ),
-        arch::x86_64::activation::CriticalMapping::new(
-            arch::x86_64::activation::CriticalMappingRole::BootDirectMap,
-            memory::VirtualAddress::new(hhdm_active_root_address),
-        ),
     ];
 
     for additional in additional_critical_mappings {
@@ -3082,7 +3065,121 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         }
     }
 
+    // The complete active page-table hierarchy may contain frames outside
+    // Usable/BootloaderReclaimable RAM. Add every table frame explicitly via
+    // its HHDM address; allocatable ranges are also covered by the bulk HHDM
+    // builder below, while these entries cover reserved/mapped exceptions.
+    for record in active_page_table_records {
+        let physical = record.physical_address();
+        let covered_by_allocatable_hhdm = boot_memory_regions.iter().any(|region| {
+            matches!(
+                region.kind,
+                memory::MemoryRegionKind::Usable
+                    | memory::MemoryRegionKind::BootloaderReclaimable
+                    | memory::MemoryRegionKind::ReclaimedBootloader
+            ) && region
+                .base
+                .checked_add(region.length)
+                .map(|end| physical >= region.base && physical < end)
+                .unwrap_or(false)
+        });
+        if covered_by_allocatable_hhdm {
+            continue;
+        }
+        let table_hhdm_address = match hhdm_offset.checked_add(physical) {
+            Some(address) => address,
+            None => {
+                arch::x86_64::serial::write_str("[FAIL] Active page-table HHDM dependency address overflowed.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_ADDRESS_SPACE_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        append_critical_range_or_halt(
+            &mut critical_mapping_workspace,
+            &mut critical_mapping_count,
+            arch::x86_64::activation::CriticalMappingRole::ActivePageTable,
+            table_hhdm_address,
+            4096,
+            "active page-table frame HHDM dependency",
+        );
+    }
+
+    // Include every page touched by descriptor tables and runtime-owned
+    // objects. This is intentionally range-based rather than checking only
+    // first/last bytes: a future larger IDT, GDT, TSS, or metadata object must
+    // not leave an unmapped middle page.
+    append_critical_range_or_halt(
+        &mut critical_mapping_workspace,
+        &mut critical_mapping_count,
+        arch::x86_64::activation::CriticalMappingRole::InterruptDescriptorTable,
+        idtr.base(),
+        idtr.limit() as u64 + 1,
+        "IDT dependency range",
+    );
+    append_critical_range_or_halt(
+        &mut critical_mapping_workspace,
+        &mut critical_mapping_count,
+        arch::x86_64::activation::CriticalMappingRole::GlobalDescriptorTable,
+        gdtr.base(),
+        gdtr.limit() as u64 + 1,
+        "GDT dependency range",
+    );
+    if let Some((tss_base, tss_length)) = task_state_segment_range {
+        append_critical_range_or_halt(
+            &mut critical_mapping_workspace,
+            &mut critical_mapping_count,
+            arch::x86_64::activation::CriticalMappingRole::TaskStateSegment,
+            tss_base,
+            tss_length as u64,
+            "TSS dependency range",
+        );
+    }
+    append_critical_range_or_halt(
+        &mut critical_mapping_workspace,
+        &mut critical_mapping_count,
+        arch::x86_64::activation::CriticalMappingRole::KernelWritableData,
+        snapshot_virtual_start,
+        snapshot_byte_length,
+        "boot snapshot dependency range",
+    );
+    append_critical_range_or_halt(
+        &mut critical_mapping_workspace,
+        &mut critical_mapping_count,
+        arch::x86_64::activation::CriticalMappingRole::KernelStack,
+        allocator_object_virtual_start,
+        allocator_object_byte_length,
+        "physical allocator object dependency range",
+    );
+    append_critical_range_or_halt(
+        &mut critical_mapping_workspace,
+        &mut critical_mapping_count,
+        arch::x86_64::activation::CriticalMappingRole::KernelStack,
+        free_storage_virtual_start,
+        free_storage_byte_length,
+        "allocator metadata workspace dependency range",
+    );
+
     let critical_mappings = &critical_mapping_workspace[..critical_mapping_count];
+
+    let hhdm_alias_policy_pages = match arch::x86_64::kernel_address_space::audit_hhdm_alias_policy(
+        &page_table_inspector,
+        boot_memory_regions,
+        critical_mappings,
+    ) {
+        Ok(count) => count,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] HHDM physical-alias policy audit: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_HHDM_ALIAS_POLICY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    arch::x86_64::serial::write_str("[ OK ] HHDM does not create writable aliases of protected code/read-only pages\r\n");
+    arch::x86_64::serial::write_str("[HHDM-ALIASES] critical_pages_in_allocatable_ranges=");
+    arch::x86_64::serial::write_dec_u64(hhdm_alias_policy_pages);
+    arch::x86_64::serial::write_str("\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_HHDM_ALIAS_POLICY_PASSED\r\n");
 
     arch::x86_64::serial::write_str("[ OK ] Complete linker-defined kernel image pages planned\r\n");
     arch::x86_64::serial::write_str("[PAGING] kernel_image_pages=");
@@ -3145,6 +3242,97 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::halt_forever();
     }
 
+    let direct_map_build_report = match unsafe {
+        arch::x86_64::kernel_address_space::populate_allocatable_hhdm(
+            &page_table_inspector,
+            &mut critical_page_table,
+            boot_memory_regions,
+            hhdm_offset,
+        )
+    } {
+        Ok(report) => report,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Complete allocatable HHDM construction: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_ADDRESS_SPACE_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    arch::x86_64::serial::write_str("[ OK ] Complete allocatable HHDM ranges mapped into detached root\r\n");
+    arch::x86_64::serial::write_str("[HHDM-CANDIDATE] regions=");
+    arch::x86_64::serial::write_dec_u64(direct_map_build_report.allocatable_regions());
+    arch::x86_64::serial::write_str(" bytes=");
+    arch::x86_64::serial::write_dec_u64(direct_map_build_report.bytes_mapped());
+    arch::x86_64::serial::write_str(" 2m_mappings=");
+    arch::x86_64::serial::write_dec_u64(direct_map_build_report.two_mib_mappings());
+    arch::x86_64::serial::write_str(" 4k_mappings=");
+    arch::x86_64::serial::write_dec_u64(direct_map_build_report.four_kib_mappings());
+    arch::x86_64::serial::write_str(" reused_pages=");
+    arch::x86_64::serial::write_dec_u64(direct_map_build_report.reused_pages());
+    arch::x86_64::serial::write_str("\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_COMPLETE_HHDM_POPULATION_PASSED\r\n");
+
+    if let Err(error) = arch::x86_64::kernel_address_space::verify_2m_mapping_lifecycle(
+        &page_table_inspector,
+        &mut critical_page_table,
+        direct_map_build_report,
+    ) {
+        arch::x86_64::serial::write_str("[FAIL] Detached 2 MiB page mapping lifecycle: ");
+        arch::x86_64::serial::write_str(error.as_str());
+        arch::x86_64::serial::write_str("\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_2M_PAGE_LIFECYCLE_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] Detached 2 MiB page mapping unmap/remap lifecycle passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_2M_PAGE_LIFECYCLE_PASSED\r\n");
+
+    let direct_map_audit_report = match arch::x86_64::kernel_address_space::audit_allocatable_hhdm(
+        &page_table_inspector,
+        &mut critical_page_table,
+        boot_memory_regions,
+        hhdm_offset,
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Complete active-to-candidate HHDM audit: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_ADDRESS_SPACE_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    arch::x86_64::serial::write_str("[ OK ] Complete allocatable HHDM coverage and RW/NX/supervisor permissions audited\r\n");
+    arch::x86_64::serial::write_str("[HHDM-AUDIT] regions=");
+    arch::x86_64::serial::write_dec_u64(direct_map_audit_report.allocatable_regions());
+    arch::x86_64::serial::write_str(" pages=");
+    arch::x86_64::serial::write_dec_u64(direct_map_audit_report.pages_checked());
+    arch::x86_64::serial::write_str(" bytes=");
+    arch::x86_64::serial::write_dec_u64(direct_map_audit_report.bytes_checked());
+    arch::x86_64::serial::write_str("\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_COMPLETE_HHDM_AUDIT_PASSED\r\n");
+
+    let candidate_table_audit = match arch::x86_64::kernel_address_space::audit_candidate_table_frames(
+        &mut critical_page_table,
+        hhdm_offset,
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Candidate page-table HHDM reachability: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_CANDIDATE_TABLE_HHDM_AUDIT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    arch::x86_64::serial::write_str("[ OK ] Candidate page-table workspace is reachable through candidate HHDM\r\n");
+    arch::x86_64::serial::write_str("[TABLE-HHDM] workspace_frames=");
+    arch::x86_64::serial::write_dec_u64(candidate_table_audit.workspace_frames());
+    arch::x86_64::serial::write_str(" active_frames=");
+    arch::x86_64::serial::write_dec_u64(candidate_table_audit.active_frames());
+    arch::x86_64::serial::write_str("\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_CANDIDATE_TABLE_HHDM_AUDIT_PASSED\r\n");
+
     let preflight_report = match arch::x86_64::activation::preflight(
         &cpu_paging_state,
         &page_table_inspector,
@@ -3191,13 +3379,14 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_dec_u64(cpu_paging_state.smap_enabled() as u64);
     arch::x86_64::serial::write_str("\r\n");
 
-    arch::x86_64::serial::write_str("[ OK ] Complete kernel-image and critical runtime mapping set built and preflight passed\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Complete independent kernel address-space dependency audit passed\r\n");
     arch::x86_64::serial::write_str("[PAGING] critical_pages_mapped=");
     arch::x86_64::serial::write_dec_u64(critical_page_count as u64);
     arch::x86_64::serial::write_str(" critical_mappings_verified=");
     arch::x86_64::serial::write_dec_u64(preflight_report.critical_mappings_verified() as u64);
     arch::x86_64::serial::write_str("\r\n");
     debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_MAPPING_PASSED\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_ADDRESS_SPACE_PASSED\r\n");
 
     arch::x86_64::serial::write_str("[PAGING] detached_root=");
     arch::x86_64::serial::write_hex_u64(critical_page_table.root_physical_address());

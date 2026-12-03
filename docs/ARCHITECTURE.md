@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.29 development)
+# ZyrOS — Architecture Notes (0.0.30 development)
 
 ## Current milestone
 
@@ -55,15 +55,15 @@ retain no Limine response pointers.
   five-level paging, walks 4 KiB/2 MiB/1 GiB mappings, and reports effective
   writable/executable/user permissions.
 - A detached x86-64 page-table builder that uses a caller-provided bounded pool
-  of allocator-owned 4 KiB frames. It creates multiple supervisor-only 4 KiB
-  leaf mappings, shares existing intermediate tables, and allocates new table
-  branches only when needed. A caller-owned activity bitmap tracks active table
-  frames. `unmap_4k` removes a leaf, then reclaims empty intermediate tables
-  toward—but never including—the root. Reclaimed slots can be reused by later
-  mappings. The independent walker verifies byte-address translations, mixed
-  effective permissions, unmapped pages, duplicate-map rejection, workspace
-  exhaustion, and non-canonical addresses. It does not activate the hierarchy
-  or modify the current CR3.
+  of allocator-owned 4 KiB table frames. It creates supervisor-only 4 KiB leaves
+  and borrowed 2 MiB leaves, shares existing intermediate tables, and allocates
+  new table branches only when needed. A caller-owned activity bitmap tracks
+  active table frames. `unmap_4k` and `unmap_2m` remove leaves, then reclaim empty
+  intermediate tables toward—but never including—the root. Reclaimed slots can
+  be reused by later mappings. The independent walker verifies byte-address
+  translations, effective permissions, unmapped pages, duplicate-map rejection,
+  workspace exhaustion, and non-canonical addresses. It does not activate the
+  hierarchy or modify the current CR3.
 - QEMU checks that the active HHDM maps an allocated frame to its expected
   physical address, the kernel entry is executable and supervisor-only, and
   detached multi-mapping translations preserve offsets and effective
@@ -112,19 +112,20 @@ hierarchy and the current Limine HHDM; it does not own the bootloader's page
 tables, change CR3, or invalidate TLB entries.
 
 The detached page-table builder is the first ZyrOS-owned page-table writer. It
-writes only to allocator-owned frames through the HHDM. It constructs multiple
-4 KiB mappings in a separate hierarchy. Intermediate tables are shared when
-mappings occupy the same virtual-address branch; new branches consume frames
-from a caller-provided bounded pool. A parallel caller-owned activity bitmap
-tracks which table-frame slots are currently reachable. `unmap_4k` clears a leaf
-and reclaims empty intermediate tables from the leaf toward the root. The root
-is retained. Reclaimed frames remain owned by the builder's workspace and may
-be reused for later mappings; the physical frame backing a removed leaf remains
-owned by the caller and is not freed by unmapping. The independent walker checks
+writes only to allocator-owned table frames through the active HHDM. It constructs
+4 KiB leaves and borrowed 2 MiB leaves in a separate hierarchy. Intermediate
+tables are shared when mappings occupy the same virtual-address branch; new
+branches consume frames from a caller-provided bounded pool. A parallel
+caller-owned activity bitmap tracks which table-frame slots are currently
+reachable. `unmap_4k` and `unmap_2m` clear their leaf entries and reclaim empty
+intermediate tables from the leaf toward the root. The root is retained.
+Reclaimed table frames remain owned by the builder's workspace and may be reused
+for later mappings; backing physical memory remains owned by the caller and is
+not freed by unmapping. The independent walker checks 4 KiB and 2 MiB
 translations and effective permissions. A request that needs more table frames
-than the pool contains is rejected during preflight, before any page-table entry
-is changed. It does not activate the hierarchy, change CR3, invalidate TLBs, or
-alter any active Limine mapping.
+than the pool contains is rejected before a new parent branch is published. It
+does not activate the hierarchy, change CR3, invalidate TLBs, or alter any
+active Limine mapping.
 
 ## Address-space lifecycle boundary
 
@@ -659,3 +660,33 @@ may still be executable according to the boot protocol; W^X enforcement for
 the kernel's eventual active direct map remains a later address-space milestone.
 A future SMP implementation must use a ZyrOS-owned AP trampoline or explicitly
 retain any bootloader/firmware memory required for AP startup.
+
+
+## Complete detached kernel address space (0.0.30)
+
+The 0.0.30 candidate extends the earlier critical-page prototype into a
+complete detached supervisor root for the currently implemented kernel. The
+linker-defined image is mapped page-by-page with segment-specific permissions:
+text RX, immutable data and boot-request records RO/NX, and writable data plus
+the bootstrap stack RW/NX. The dependency list additionally covers every page
+touched by the active IDT/GDT, an optional real TSS, the boot snapshot backing
+store, the allocator object, its reuse metadata, and any active page-table
+frames that fall outside the allocatable HHDM ranges.
+
+The candidate maps every `Usable` and `BootloaderReclaimable` physical range
+through the HHDM. Aligned 2 MiB spans use Page Directory large-page leaves;
+unaligned edges and spans containing a pre-existing critical mapping use 4 KiB
+leaves. The source span is checked against the active page tables before a
+large leaf is installed. The candidate is then audited at 4 KiB granularity
+against the active root for physical identity, supervisor-only access, writable
+data access, and NX. All page-table workspace frames, including unused reserve
+frames, must also be reachable through the candidate HHDM.
+
+Reserved, firmware, ACPI, framebuffer, MMIO/device, and unknown ranges are not
+mapped merely because they appear in the physical memory map; they require an
+explicit runtime dependency and cache-attribute policy. The current milestone
+does not map ACPI or framebuffer memory because the kernel does not consume
+them. The candidate is not activated: CR3, active page tables, TLB state,
+interrupt state, and privilege level remain unchanged. One real 2 MiB mapping
+is exercised through unmap, absence verification, remap, and first/middle/last
+translation checks in QEMU.

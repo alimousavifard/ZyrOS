@@ -1,4 +1,4 @@
-ZyrOS 0.0.29 — Full Source Package (corrected development candidate)
+ZyrOS 0.0.30 — Full Source Package (detached address-space candidate)
 
 Milestone: audited bootloader-memory lifecycle and selective admission of
 unreserved BootloaderReclaimable frames to the physical frame allocator.
@@ -11,7 +11,7 @@ This package includes the Limine base-revision-5+ no-TSS correction:
 - Require ZyrOS to install its own GDT/TSS before CPL3 or non-zero IST use.
 - Keep QEMU failure-marker ordering and bootstrap-stack marker checks correct.
 
-The package retains the 0.0.29 safety boundaries:
+The package retains the 0.0.29 memory-reclamation safety boundaries and adds the 0.0.30 detached-address-space checks:
 - No active page-table entries are modified.
 - CR3 is not written and no TLB invalidation occurs.
 - No AP is started.
@@ -21,7 +21,9 @@ The package retains the 0.0.29 safety boundaries:
   unknown regions remain unavailable to PMM.
 - Allocated frames are not automatically zeroed.
 
-Version: 0.0.29 (corrected development candidate)
+Version: 0.0.30 (detached address-space candidate)
 Build status: pending exact-commit GitHub Actions acceptance. Rust compilation,
 ELF inspection, normal QEMU boot, and controlled-exception QEMU execution
 must pass on the exact pushed commit before acceptance.
+
+0.0.30: Complete allocatable HHDM mapping with 2 MiB leaves where aligned; full 4 KiB coverage audit; writable-alias policy audit; candidate table-workspace HHDM reachability audit (512 bounded slots). CR3 remains unchanged.

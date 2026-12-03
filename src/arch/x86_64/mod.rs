@@ -5,6 +5,7 @@ pub mod direct_map;
 pub mod exceptions;
 pub mod kernel_mapping;
 pub mod kernel_image;
+pub mod kernel_address_space;
 pub mod kernel_region;
 pub mod paging_build;
 pub mod paging_inspect;

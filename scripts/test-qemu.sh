@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 ISO="${QEMU_TEST_ISO:-build/zyros.iso}"
-TIMEOUT_SECONDS="${QEMU_TEST_TIMEOUT_SECONDS:-15}"
+TIMEOUT_SECONDS="${QEMU_TEST_TIMEOUT_SECONDS:-30}"
 LOG_PREFIX="${QEMU_TEST_LOG_PREFIX:-qemu}"
 EXPECT_EXCEPTION_TEST="${QEMU_EXPECT_EXCEPTION_TEST:-0}"
 SERIAL_LOG="build/${LOG_PREFIX}-serial.log"
@@ -305,13 +305,53 @@ if ! grep -Fq '[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_PLAN_PASSED' "$DEBUGCON_LOG" 
   exit 1
 fi
 
-if ! grep -Fq '[ OK ] Complete kernel-image and critical runtime mapping set built and preflight passed' "$SERIAL_LOG" 2>/dev/null; then
+if ! grep -Fq '[ OK ] Complete independent kernel address-space dependency audit passed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: complete kernel-image detached mapping set did not pass preflight." >&2
   exit 1
 fi
 
 if ! grep -Fq '[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_MAPPING_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: complete kernel-image mapping marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_HHDM_ALIAS_POLICY_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: HHDM physical-alias policy audit did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_COMPLETE_HHDM_POPULATION_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: complete allocatable HHDM population marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_2M_PAGE_LIFECYCLE_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: detached 2 MiB mapping unmap/remap lifecycle test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_COMPLETE_HHDM_AUDIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: complete allocatable HHDM audit marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_CANDIDATE_TABLE_HHDM_AUDIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: candidate page-table HHDM reachability audit marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Eq '\[TABLE-HHDM\] workspace_frames=512 active_frames=[0-9]+' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the full 512-frame candidate page-table workspace was not audited." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_COMPLETE_KERNEL_ADDRESS_SPACE_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: complete detached kernel address-space marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Eq '2m_mappings=[1-9][0-9]*' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the detached HHDM did not exercise any 2 MiB mappings." >&2
   exit 1
 fi
 

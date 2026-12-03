@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development line:** 0.0.29 (in progress; CI validation pending)
+**Development line:** 0.0.30 (complete detached kernel address space; CI validation pending)
 
-**Last completed milestone:** 0.0.28 — successful CI confirmed by the project maintainer.
+**Last completed milestone:** 0.0.29 — successful Build and QEMU CI confirmed by the project maintainer.
 
 **Current test target:** x86-64 in QEMU
 
@@ -52,6 +52,17 @@ remain reserved. The current exception IDT uses IST=0, external interrupts
 remain disabled, and no user-mode transition exists; future privilege/IST paths
 must inventory or replace their TSS stack backing first. No CR3 switch, active
 page-table modification, TLB invalidation, or AP startup is performed.
+
+For 0.0.30, the detached candidate now covers the complete currently required
+kernel runtime: all linker-defined image pages, full descriptor-table and
+runtime-object ranges, active page-table frames outside allocatable RAM, every
+allocatable HHDM range, and every candidate page-table workspace frame. HHDM
+mappings are RW/NX and supervisor-only; 2 MiB leaves are used when aligned,
+with 4 KiB edge mappings. A physical-alias audit rejects writable HHDM aliases
+of executable or intentionally read-only critical pages. Firmware, ACPI,
+framebuffer, MMIO/device, reserved, and unknown ranges remain excluded unless
+a later subsystem explicitly requires them. The candidate remains detached and
+CR3 is not changed.
 
 The kernel now also switches from Limine's temporary entry stack to a
 64 KiB page-aligned ZyrOS-owned bootstrap stack in an assembly entry trampoline
@@ -118,7 +129,11 @@ detached native 4 KiB page-table mappings across shared and newly allocated
 table branches. It also checks non-zero page offsets, mixed effective
 permissions, unmapped pages, duplicate-map rejection, bounded-workspace
 exhaustion, non-canonical address rejection, leaf unmapping, empty-table
-reclamation, and subsequent table-frame reuse. The detached root is not activated. The address-space registry tests cover bounded creation, monotonic
+reclamation, and subsequent table-frame reuse. The 0.0.30 path additionally
+constructs borrowed 2 MiB HHDM leaves, verifies 2 MiB unmap/remap and
+first/middle/last translations, audits all allocatable HHDM pages at 4 KiB
+granularity, and checks every candidate page-table workspace frame through the
+candidate HHDM. The detached root is not activated. The address-space registry tests cover bounded creation, monotonic
 identifiers, mapping accounting, ready/retired transitions, retirement guards,
 destruction, registry-slot reuse, exclusive single-record leases, and safe
 simultaneous leases of two distinct records. The
@@ -141,18 +156,18 @@ preflight on a missing page, pair unmapping, and reservation release. Each root 
 separate page-table structures; no CR3 switch or active mapping is performed.
 
 The x86-64 activation-preflight module reads CR0, CR3, CR4, and EFER without
-changing them, captures the current IDTR/GDTR, and checks explicitly selected
-critical mappings against a detached candidate. The QEMU smoke test checks
-kernel code, the stack page containing the byte immediately below the current RSP, IDT, GDT, and the HHDM page containing the
-active page-table root. Candidate policy requires RX kernel code and RW/NX stack and HHDM. Descriptor
-table pages retain their active writability for now (they may share pages with
-other data) but are forced NX and remain supervisor-only. This deliberately
-tightens data permissions rather than copying the bootloader's permissive mappings. The test now populates the detached candidate with the explicitly listed
-critical sentinel pages and requires the read-only preflight to pass. This is
-not a complete kernel address space: it omits the full kernel image, full stack,
-boot responses, allocator metadata, device mappings, and per-CPU state. It is
-not an activation test: ZyrOS still does not write CR3, change paging control
-registers, or invalidate TLB entries.
+changing them, captures the current IDTR/GDTR, and checks the complete linker-
+defined image plus explicit runtime dependency pages against a detached
+candidate. The candidate includes the full IDT/GDT ranges, an optional real TSS,
+the boot snapshot, allocator object and metadata workspace, and all allocatable
+HHDM ranges. The HHDM uses 2 MiB leaves where alignment permits and 4 KiB leaves
+for edges or pre-existing critical pages. QEMU audits every 4 KiB sub-page for
+physical identity, supervisor-only access, writable data access, and NX, then
+checks that every candidate page-table workspace frame is reachable through
+the candidate HHDM. A real 2 MiB mapping is also unmapped and remapped before
+its first/middle/last translations are checked. The candidate remains detached:
+ZyrOS still does not write CR3, change paging control registers, or invalidate
+TLB entries, and this milestone does not claim process isolation.
 
 CI also builds a separate
 `qemu-exception-test` kernel, triggers `INT3`, and verifies that vector 3 is
@@ -323,7 +338,7 @@ image, bootstrap stack, boot snapshot, active page-table frames, IDT/GDT, and
 allocator metadata before PMM initialization. This milestone passed CI, as
 confirmed by the project maintainer.
 
-## 0.0.29 — Bootloader memory lifecycle (in progress)
+## 0.0.29 — Bootloader memory lifecycle (completed)
 
 The kernel now audits the dependencies that may still reside in Limine's
 `BootloaderReclaimable` regions before admitting any such memory to the PMM.
@@ -341,6 +356,21 @@ reserved, bad-memory, framebuffer, and unknown memory classes remain
 non-allocatable.
 
 This milestone does not modify active page tables, change CR3, invalidate
-TLBs, start APs, or activate a detached address space. Rust compilation, ELF
-inspection, normal QEMU boot, and controlled-exception QEMU execution must pass
-on the exact pushed 0.0.29 commit before this milestone is complete.
+TLBs, start APs, or activate a detached address space. The project maintainer
+confirmed that Build and QEMU GitHub Actions succeeded on the corrected 0.0.29
+commit.
+
+
+## 0.0.30 — Complete detached kernel address space (candidate)
+
+The 0.0.30 candidate builds a separate supervisor-only kernel root from the
+linker-defined image, full descriptor/runtime-object ranges, and every
+allocatable HHDM region. It uses 2 MiB HHDM leaves where alignment permits and
+4 KiB leaves for edges or pre-existing critical pages. It audits every 4 KiB
+sub-page against the active root and verifies that every candidate page-table
+workspace frame is reachable through the candidate HHDM.
+
+This remains a detached candidate: CR3 is not written, TLBs are not invalidated,
+and no privilege-level or interrupt transition is attempted. Acceptance requires
+Rust/ELF build, normal QEMU boot, and controlled-exception QEMU tests on the exact
+pushed commit.

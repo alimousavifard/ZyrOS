@@ -9,9 +9,11 @@ use core::arch::{asm, x86_64::__cpuid};
 use crate::memory::{PageMapping, PhysicalAddress, PhysicalFrame, VirtualAddress};
 
 use super::borrowed_frame::BorrowedPhysicalFrame;
+use super::paging_inspect::HardwarePagePermissions;
 use super::direct_map::{DirectMapError, DirectMapView};
 
 const PAGE_BYTES: u64 = 4096;
+const LARGE_PAGE_BYTES: u64 = 2 * 1024 * 1024;
 const ENTRY_COUNT: usize = 512;
 const ENTRY_BYTES: usize = core::mem::size_of::<u64>();
 
@@ -33,6 +35,7 @@ pub enum PageTableBuildError {
     DuplicateTableFrame,
     UnsupportedFrameSize,
     UnsupportedPageSize,
+    LargePageMisaligned,
     NonCanonicalVirtualAddress,
     PhysicalAddressOutOfRange,
     PhysicalAddressOverflow,
@@ -60,7 +63,8 @@ impl PageTableBuildError {
             Self::InvalidTableFrame => "page-table frame is zero, misaligned, or outside the physical-address width",
             Self::DuplicateTableFrame => "page-table workspace contains duplicate physical frames",
             Self::UnsupportedFrameSize => "x86-64 page-table pages require 4 KiB physical frames",
-            Self::UnsupportedPageSize => "this milestone constructs 4 KiB mappings only",
+            Self::UnsupportedPageSize => "this x86-64 builder supports 4 KiB and 2 MiB mappings only",
+            Self::LargePageMisaligned => "2 MiB mapping virtual or physical base is not 2 MiB aligned",
             Self::NonCanonicalVirtualAddress => "mapping virtual address is not canonical",
             Self::PhysicalAddressOutOfRange => "mapping physical address exceeds the CPU address width",
             Self::PhysicalAddressOverflow => "translated physical address overflows",
@@ -277,6 +281,211 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
         }
 
         self.map_4k_at_physical(mapping)
+    }
+
+    /// Install one borrowed 2 MiB leaf mapping. The caller supplies the
+    /// effective permissions observed for the source span after independently
+    /// verifying that every 4 KiB sub-page is contiguous, supervisor-only,
+    /// writable when requested, and ordinary RAM with compatible cache type.
+    ///
+    /// # Safety
+    /// The complete 2 MiB source range must remain mapped and unreclaimed for
+    /// the lifetime of this detached mapping. The caller must verify every
+    /// source sub-page; checking only the first or last address is insufficient.
+    /// This API must not be used for MMIO or device memory.
+    pub unsafe fn map_borrowed_2m(
+        &mut self,
+        mapping: PageMapping,
+        source_permissions: HardwarePagePermissions,
+    ) -> Result<(), PageTableBuildError> {
+        if mapping.page_size().bytes() != LARGE_PAGE_BYTES {
+            return Err(PageTableBuildError::UnsupportedPageSize);
+        }
+        if mapping.virtual_start().value() % LARGE_PAGE_BYTES != 0
+            || mapping.physical_start().value() == 0
+            || mapping.physical_start().value() % LARGE_PAGE_BYTES != 0
+        {
+            return Err(PageTableBuildError::LargePageMisaligned);
+        }
+
+        let requested = mapping.permissions();
+        if source_permissions.is_user_accessible()
+            || (requested.is_writable() && !source_permissions.is_writable())
+            || (requested.is_executable() && !source_permissions.is_executable())
+        {
+            return Err(PageTableBuildError::BorrowedPermissionEscalation);
+        }
+
+        self.map_2m_at_physical(mapping)
+    }
+
+    fn map_2m_at_physical(
+        &mut self,
+        mapping: PageMapping,
+    ) -> Result<(), PageTableBuildError> {
+        if self.mapping_count == usize::MAX {
+            return Err(PageTableBuildError::MappingCountOverflow);
+        }
+        if mapping.page_size().bytes() != LARGE_PAGE_BYTES {
+            return Err(PageTableBuildError::UnsupportedPageSize);
+        }
+        if !mapping.permissions().is_readable() {
+            return Err(PageTableBuildError::ReadPermissionRequired);
+        }
+
+        let virtual_address = mapping.virtual_start().value();
+        let physical_address = mapping.physical_start().value();
+        if virtual_address % LARGE_PAGE_BYTES != 0
+            || physical_address == 0
+            || physical_address % LARGE_PAGE_BYTES != 0
+        {
+            return Err(PageTableBuildError::LargePageMisaligned);
+        }
+        let virtual_last = virtual_address
+            .checked_add(LARGE_PAGE_BYTES - 1)
+            .ok_or(PageTableBuildError::PhysicalAddressOverflow)?;
+        if !is_canonical(virtual_address, self.linear_address_bits)
+            || !is_canonical(virtual_last, self.linear_address_bits)
+        {
+            return Err(PageTableBuildError::NonCanonicalVirtualAddress);
+        }
+
+        let physical_limit = 1u64 << self.physical_address_bits;
+        let physical_end = physical_address
+            .checked_add(LARGE_PAGE_BYTES)
+            .ok_or(PageTableBuildError::PhysicalAddressOverflow)?;
+        if physical_end > physical_limit
+            || physical_address & !self.physical_address_mask != 0
+        {
+            return Err(PageTableBuildError::PhysicalAddressOutOfRange);
+        }
+
+        let executable = mapping.permissions().is_executable();
+        if !executable && !nx_is_enabled() {
+            return Err(PageTableBuildError::NoExecuteUnavailable);
+        }
+
+        let mut indices = [0usize; 5];
+        for depth in 0..self.levels as usize {
+            indices[depth] = page_table_index(virtual_address, self.levels, depth);
+        }
+
+        // A 2 MiB leaf occupies a Page Directory entry (level 2).
+        let leaf_depth = self.levels as usize - 2;
+        let mut path_frames = [usize::MAX; 5];
+        path_frames[0] = 0;
+        let mut current_frame_index = 0usize;
+        let mut missing_parent_depth = None;
+
+        for depth in 0..leaf_depth {
+            let entry = self.read_entry(current_frame_index, indices[depth])?;
+            if entry == 0 {
+                missing_parent_depth = Some(depth);
+                break;
+            }
+            if entry & PRESENT == 0 || entry & HUGE_PAGE != 0 {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+
+            let child_physical_address = entry & self.physical_address_mask;
+            let child_frame_index = self
+                .find_used_table_frame(child_physical_address)
+                .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
+            if entry != (child_physical_address | PRESENT | WRITABLE) {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+            path_frames[depth + 1] = child_frame_index;
+            current_frame_index = child_frame_index;
+        }
+
+        let additional_frames = missing_parent_depth
+            .map(|depth| leaf_depth - depth)
+            .unwrap_or(0);
+        let mut new_frame_indices = [usize::MAX; 5];
+        for selected in 0..additional_frames {
+            let candidate = (0..self.table_frames.len()).find(|index| {
+                !self.table_frame_active[*index]
+                    && !new_frame_indices[..selected].contains(index)
+                    && self.table_frames[*index].is_some()
+            });
+            new_frame_indices[selected] =
+                candidate.ok_or(PageTableBuildError::TableWorkspaceExhausted)?;
+        }
+
+        let leaf_frame_index = if additional_frames > 0 {
+            new_frame_indices[additional_frames - 1]
+        } else {
+            path_frames[leaf_depth]
+        };
+        let existing_leaf = self.read_entry(leaf_frame_index, indices[leaf_depth])?;
+        if existing_leaf != 0 {
+            return if existing_leaf & PRESENT != 0 {
+                Err(PageTableBuildError::EntryAlreadyOccupied)
+            } else {
+                Err(PageTableBuildError::InvalidConstructedEntry)
+            };
+        }
+
+        let new_used_count = self
+            .used_table_frames
+            .checked_add(additional_frames)
+            .ok_or(PageTableBuildError::TableWorkspaceExhausted)?;
+        if new_used_count > self.table_frames.len() {
+            return Err(PageTableBuildError::TableWorkspaceExhausted);
+        }
+        for frame_index in &new_frame_indices[..additional_frames] {
+            if !self.table_is_empty(*frame_index)? {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+        }
+
+        for frame_index in &new_frame_indices[..additional_frames] {
+            self.table_frame_active[*frame_index] = true;
+        }
+        self.used_table_frames = new_used_count;
+
+        let leaf_flags = PRESENT
+            | HUGE_PAGE
+            | (if mapping.permissions().is_writable() { WRITABLE } else { 0 })
+            | (if executable { 0 } else { NO_EXECUTE });
+
+        let commit_result = (|| {
+            self.write_entry(leaf_frame_index, indices[leaf_depth], physical_address | leaf_flags)?;
+
+            if let Some(depth) = missing_parent_depth {
+                for child_offset in (1..additional_frames).rev() {
+                    let parent_frame_index = new_frame_indices[child_offset - 1];
+                    let child_frame_index = new_frame_indices[child_offset];
+                    let parent_depth = depth + child_offset;
+                    let child_address = self.table_frame_address(child_frame_index)?;
+                    self.write_entry(
+                        parent_frame_index,
+                        indices[parent_depth],
+                        child_address | PRESENT | WRITABLE,
+                    )?;
+                }
+                let first_child_address = self.table_frame_address(new_frame_indices[0])?;
+                self.write_entry(
+                    path_frames[depth],
+                    indices[depth],
+                    first_child_address | PRESENT | WRITABLE,
+                )?;
+            }
+            Ok(())
+        })();
+
+        if let Err(error) = commit_result {
+            for frame_index in &new_frame_indices[..additional_frames] {
+                if self.clear_table_frame(*frame_index).is_ok() {
+                    self.table_frame_active[*frame_index] = false;
+                    self.used_table_frames -= 1;
+                }
+            }
+            return Err(error);
+        }
+
+        self.mapping_count += 1;
+        Ok(())
     }
 
     fn map_4k_at_physical(
@@ -583,6 +792,102 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
         Ok(removed)
     }
 
+    /// Remove one 2 MiB leaf mapping from the detached hierarchy.
+    /// The backing physical range remains owned by the caller. Empty ancestor
+    /// tables are detached and returned to the bounded table-frame workspace.
+    pub fn unmap_2m(
+        &mut self,
+        virtual_address: VirtualAddress,
+    ) -> Result<Option<DetachedPageTranslation>, PageTableBuildError> {
+        let address = virtual_address.value();
+        if !is_canonical(address, self.linear_address_bits) {
+            return Err(PageTableBuildError::NonCanonicalVirtualAddress);
+        }
+        if address % LARGE_PAGE_BYTES != 0 {
+            return Err(PageTableBuildError::LargePageMisaligned);
+        }
+
+        let mut indices = [0usize; 5];
+        for depth in 0..self.levels as usize {
+            indices[depth] = page_table_index(address, self.levels, depth);
+        }
+        let leaf_depth = self.levels as usize - 2;
+        let mut path_frames = [usize::MAX; 5];
+        path_frames[0] = 0;
+        let mut current_frame_index = 0usize;
+        let mut effective_writable = true;
+        let mut effective_executable = true;
+        let mut effective_user_accessible = true;
+
+        for depth in 0..=leaf_depth {
+            let entry = self.read_entry(current_frame_index, indices[depth])?;
+            if entry == 0 {
+                return Ok(None);
+            }
+            if entry & PRESENT == 0 {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+            effective_writable &= entry & WRITABLE != 0;
+            effective_executable &= entry & NO_EXECUTE == 0;
+            effective_user_accessible &= entry & USER_ACCESSIBLE != 0;
+
+            if depth == leaf_depth {
+                if entry & HUGE_PAGE == 0 || self.mapping_count == 0 {
+                    return Err(PageTableBuildError::InvalidConstructedEntry);
+                }
+                let physical_base = (entry & self.physical_address_mask) & !(LARGE_PAGE_BYTES - 1);
+                if physical_base == 0 {
+                    return Err(PageTableBuildError::InvalidConstructedEntry);
+                }
+                let translation = DetachedPageTranslation {
+                    physical_address: PhysicalAddress::new(physical_base),
+                    page_size_bytes: LARGE_PAGE_BYTES,
+                    writable: effective_writable,
+                    executable: effective_executable,
+                    user_accessible: effective_user_accessible,
+                };
+                self.write_entry(current_frame_index, indices[depth], 0)?;
+                self.mapping_count -= 1;
+
+                for child_depth in (1..=leaf_depth).rev() {
+                    let child_frame_index = path_frames[child_depth];
+                    if child_frame_index == usize::MAX
+                        || !self.table_frame_active[child_frame_index]
+                        || self.used_table_frames <= 1
+                    {
+                        return Err(PageTableBuildError::InvalidConstructedEntry);
+                    }
+                    if !self.table_is_empty(child_frame_index)? {
+                        break;
+                    }
+                    self.write_entry(
+                        path_frames[child_depth - 1],
+                        indices[child_depth - 1],
+                        0,
+                    )?;
+                    self.table_frame_active[child_frame_index] = false;
+                    self.used_table_frames -= 1;
+                }
+                return Ok(Some(translation));
+            }
+
+            if entry & HUGE_PAGE != 0 {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+            let child_physical_address = entry & self.physical_address_mask;
+            let child_frame_index = self
+                .find_used_table_frame(child_physical_address)
+                .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
+            if entry != (child_physical_address | PRESENT | WRITABLE) {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+            path_frames[depth + 1] = child_frame_index;
+            current_frame_index = child_frame_index;
+        }
+
+        Ok(None)
+    }
+
     /// Walk the detached hierarchy as a hardware page walker would.
     ///
     /// The walk reads only the allocator-owned table frames through the
@@ -618,6 +923,29 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
             effective_user_accessible &= entry & USER_ACCESSIBLE != 0;
 
             let is_leaf = depth + 1 == self.levels as usize;
+            if entry & HUGE_PAGE != 0 {
+                let shift = 12 + 9 * (self.levels as usize - depth - 1);
+                if shift != 21 {
+                    return Err(PageTableBuildError::InvalidConstructedEntry);
+                }
+                let page_size_bytes = 1u64 << shift;
+                let physical_base = (entry & self.physical_address_mask) & !(page_size_bytes - 1);
+                if physical_base == 0 {
+                    return Err(PageTableBuildError::InvalidConstructedEntry);
+                }
+                let page_offset = address & (page_size_bytes - 1);
+                let physical_address = physical_base
+                    .checked_add(page_offset)
+                    .ok_or(PageTableBuildError::PhysicalAddressOverflow)?;
+                return Ok(Some(DetachedPageTranslation {
+                    physical_address: PhysicalAddress::new(physical_address),
+                    page_size_bytes,
+                    writable: effective_writable,
+                    executable: effective_executable,
+                    user_accessible: effective_user_accessible,
+                }));
+            }
+
             if is_leaf {
                 let physical_base = entry & self.physical_address_mask;
                 if physical_base == 0 {
@@ -635,10 +963,6 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
                     executable: effective_executable,
                     user_accessible: effective_user_accessible,
                 }));
-            }
-
-            if entry & HUGE_PAGE != 0 {
-                return Err(PageTableBuildError::InvalidConstructedEntry);
             }
 
             let child_physical_address = entry & self.physical_address_mask;
@@ -789,6 +1113,17 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
 
     pub const fn used_table_frames(&self) -> usize {
         self.used_table_frames
+    }
+
+    pub fn table_frame_physical_address_at(&self, index: usize) -> Option<u64> {
+        self.table_frames
+            .get(index)
+            .and_then(Option::as_ref)
+            .map(|frame| frame.start_address())
+    }
+
+    pub fn table_frame_is_active(&self, index: usize) -> Option<bool> {
+        self.table_frame_active.get(index).copied()
     }
 
     pub const fn table_frame_capacity(&self) -> usize {

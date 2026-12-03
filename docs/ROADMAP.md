@@ -442,8 +442,9 @@ introduced.
       non-reclaimable map preservation, and unknown-owner fail-closed behavior.
 - [x] Add normal and controlled-exception QEMU acceptance checks for the new
       reclaim lifecycle markers.
-- [ ] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-
-      exception QEMU tests on the exact pushed 0.0.29 commit.
+- [x] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-
+      exception QEMU tests on the exact corrected 0.0.29 commit (success
+      confirmed by the project maintainer).
 
 Safety boundary: this milestone does not release any active page-table frame,
 change CR3, modify active page tables, invalidate TLBs, start APs, or reclaim
@@ -458,18 +459,34 @@ startup trampoline before related bootloader memory is considered reclaimable.
 
 ## 0.0.30 — Complete the independent kernel address space
 
-- Build the complete kernel address space from the linker-defined image and
-  every inventoried runtime dependency.
-- Include the active IDT/GDT and any real TSS (or the verified Limine no-TSS
-  entry state), bootstrap stack, boot snapshot, allocator metadata, active HHDM
-  requirements, and all required page-table structures in the dependency contract.
-- Define ownership and lifetime for every candidate page-table frame.
-- Validate permissions, physical aliases, canonical ranges, and full mapping
-  coverage before a candidate can become Ready.
-- Keep the candidate detached; do not write CR3 or invalidate TLBs in this
-  milestone.
-- Pass synthetic mapping tests and the normal/controlled-exception QEMU gates
-  on the exact pushed commit.
+- [x] Build a detached candidate from every linker-defined kernel-image page.
+- [x] Include every page touched by the active IDT/GDT and any real TSS (or the
+      verified Limine base-revision-5+ no-TSS entry state).
+- [x] Include the bootstrap stack, boot snapshot storage, allocator object, and
+      allocator metadata workspace in the explicit dependency list.
+- [x] Populate every `Usable` and `BootloaderReclaimable` HHDM range. Use 2 MiB
+      leaves where both virtual and physical alignment permit; use 4 KiB leaves
+      for range edges and pre-existing critical pages.
+- [x] Keep firmware, ACPI, framebuffer, MMIO/device, reserved, and unknown ranges
+      outside the candidate unless a separate runtime dependency explicitly
+      requires them.
+- [x] Audit every 4 KiB sub-page in allocatable HHDM ranges against the active
+      root for identity translation, writable access, supervisor-only access,
+      and NX in the candidate.
+- [x] Reject writable HHDM aliases of executable or intentionally read-only
+      critical pages before candidate construction.
+- [x] Verify every candidate page-table workspace frame, including unused reserve
+      frames, is reachable through the candidate HHDM.
+- [x] Explicitly include active page-table frames outside the allocatable HHDM
+      ranges, preserving their source writability and forcing NX.
+- [x] Define explicit ownership and lifetime for every candidate page-table frame
+      through the existing move-only `PhysicalFrame` tokens.
+- [x] Exercise a real 2 MiB candidate leaf through unmap, absence verification,
+      remap, and first/middle/last translation checks.
+- [x] Preserve the detached-only boundary: no CR3 write, active table mutation,
+      TLB invalidation, privilege transition, or interrupt enable.
+- [ ] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-exception
+      QEMU tests on the exact pushed 0.0.30 commit.
 
 ## 0.0.31 — Evaluate address-space activation readiness
 
