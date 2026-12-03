@@ -1,4 +1,4 @@
-ZyrOS 0.0.30 — Full Source Package (detached address-space candidate)
+ZyrOS 0.0.31 — Full Source Package (activation-readiness candidate)
 
 Milestone: audited bootloader-memory lifecycle and selective admission of
 unreserved BootloaderReclaimable frames to the physical frame allocator.
@@ -21,9 +21,19 @@ The package retains the 0.0.29 memory-reclamation safety boundaries and adds the
   unknown regions remain unavailable to PMM.
 - Allocated frames are not automatically zeroed.
 
-Version: 0.0.30 (detached address-space candidate)
+Version: 0.0.31 (activation-readiness candidate)
 Build status: pending exact-commit GitHub Actions acceptance. Rust compilation,
-ELF inspection, normal QEMU boot, and controlled-exception QEMU execution
-must pass on the exact pushed commit before acceptance.
+ELF inspection, normal QEMU boot, read-only activation rehearsal, and
+controlled-exception QEMU execution must pass on the exact pushed commit.
 
-0.0.30: Complete allocatable HHDM mapping with 2 MiB leaves where aligned; full 4 KiB coverage audit; writable-alias policy audit; candidate table-workspace HHDM reachability audit (512 bounded slots). CR3 remains unchanged.
+0.0.30: Complete allocatable HHDM mapping with 2 MiB leaves where aligned;
+full 4 KiB coverage audit; writable-alias policy audit; candidate table-workspace
+HHDM reachability audit (512 bounded slots). The maintainer confirmed Build and
+QEMU CI success on the exact 0.0.30 commit.
+
+0.0.31: Compare active/candidate dependencies; verify stack, IDT/GDT, code
+descriptor, exception handlers, no-TSS/IST=0, inactive LDT, HHDM, allocator,
+candidate root and rollback-root reachability; evaluate paging depth, PCID and
+global-page TLB strategy; rehearse without changing CR3. Expected decision is
+NO-GO solely because a tested post-switch rollback mechanism is not implemented.
+CR3 remains unchanged.

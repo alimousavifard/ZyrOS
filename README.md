@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development line:** 0.0.30 (complete detached kernel address space; CI validation pending)
+**Development line:** 0.0.31 (address-space activation readiness evaluation; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.29 — successful Build and QEMU CI confirmed by the project maintainer.
+**Last completed milestone:** 0.0.30 — complete detached kernel address space; Build and QEMU CI success confirmed by the project maintainer.
 
 **Current test target:** x86-64 in QEMU
 
@@ -69,6 +69,20 @@ The kernel now also switches from Limine's temporary entry stack to a
 before any Rust code executes. The linker exports the exact stack bounds, the
 image audit treats it as a distinct writable segment, and the detached mapping
 candidate assigns every stack page the supervisor RW/NX `KernelStack` policy.
+
+
+
+For 0.0.31, ZyrOS performs a read-only activation rehearsal. It compares the
+active and candidate roots, verifies the current RSP and complete bootstrap
+stack, checks that the live IDT gates and their handler targets remain mapped
+and executable, audits the active ring-0 code descriptor, confirms the Limine
+no-TSS/IST=0 and inactive-LDT contract, checks allocator and page-table
+dependencies, and records the proposed CR3 value without writing it. The report
+also evaluates PCID-preserving CR3 reload semantics and global-TLB
+flushing: INVPCID type 2 when available with PCID, otherwise a CR4.PGE toggle. The expected decision remains
+NO-GO because a tested post-switch rollback mechanism does not yet exist.
+No CR3 write, TLB invalidation, privilege transition, or interrupt enable is
+performed.
 
 The memory core consumes only the `MemoryRegionSource` interface. It does not
 depend on Limine's ABI or numeric memory-map type values. The active architecture
@@ -133,7 +147,7 @@ reclamation, and subsequent table-frame reuse. The 0.0.30 path additionally
 constructs borrowed 2 MiB HHDM leaves, verifies 2 MiB unmap/remap and
 first/middle/last translations, audits all allocatable HHDM pages at 4 KiB
 granularity, and checks every candidate page-table workspace frame through the
-candidate HHDM. The detached root is not activated. The address-space registry tests cover bounded creation, monotonic
+candidate HHDM. The detached root is not activated. Version 0.0.31 additionally runs a read-only activation rehearsal and reports its explicit rollback blocker. The address-space registry tests cover bounded creation, monotonic
 identifiers, mapping accounting, ready/retired transitions, retirement guards,
 destruction, registry-slot reuse, exclusive single-record leases, and safe
 simultaneous leases of two distinct records. The
@@ -361,7 +375,7 @@ confirmed that Build and QEMU GitHub Actions succeeded on the corrected 0.0.29
 commit.
 
 
-## 0.0.30 — Complete detached kernel address space (candidate)
+## 0.0.30 — Complete detached kernel address space (accepted)
 
 The 0.0.30 candidate builds a separate supervisor-only kernel root from the
 linker-defined image, full descriptor/runtime-object ranges, and every
@@ -371,6 +385,6 @@ sub-page against the active root and verifies that every candidate page-table
 workspace frame is reachable through the candidate HHDM.
 
 This remains a detached candidate: CR3 is not written, TLBs are not invalidated,
-and no privilege-level or interrupt transition is attempted. Acceptance requires
-Rust/ELF build, normal QEMU boot, and controlled-exception QEMU tests on the exact
-pushed commit.
+and no privilege-level or interrupt transition is attempted. The project
+maintainer confirmed successful Build and QEMU boot-test CI on the exact pushed
+0.0.30 commit.

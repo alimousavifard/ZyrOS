@@ -31,6 +31,7 @@ set +e
 timeout --signal=TERM --kill-after=2s "${TIMEOUT_SECONDS}s" \
   qemu-system-x86_64 \
     -machine q35 \
+    -smp 1 \
     -m 256M \
     -cdrom "$ISO" \
     -boot d \
@@ -347,6 +348,51 @@ fi
 
 if ! grep -Fq '[DEBUG] ZYROS_COMPLETE_KERNEL_ADDRESS_SPACE_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: complete detached kernel address-space marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_ACTIVATION_READINESS_CONTRACT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: activation-readiness contract test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] Read-only activation rehearsal passed; CR3 and CPU paging state unchanged' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: read-only activation rehearsal did not complete." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_ACTIVATION_REHEARSAL_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: read-only activation rehearsal marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[READINESS-CHECKS] cpu_stable=1 interrupts_disabled=1 stack_in_range=1 stack_headroom=1 stack_mapped=1 descriptors=1 code_segment=1 exception_path=1 tss_ist=1 ldt_inactive=1 hhdm=1 candidate_tables=1 candidate_root=1 rollback_root=1 allocator=1 single_bsp=1' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: one or more active-to-candidate transition dependency checks failed." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ACTIVATION-READINESS] decision=NO-GO blockers=1 ' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: readiness report did not produce the expected single rollback blocker." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[BLOCKER] a tested post-switch rollback mechanism has not been implemented' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the expected rollback blocker was not reported." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[TLB-PLAN] non_global=' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the PCID/non-global/global TLB strategy was not reported." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[NO-GO] A tested post-switch rollback mechanism is the sole remaining blocker.' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the final NO-GO decision was not documented." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_ACTIVATION_READINESS_NO_GO_EXPECTED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: expected activation-readiness NO-GO marker was not found." >&2
   exit 1
 fi
 

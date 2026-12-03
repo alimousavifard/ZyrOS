@@ -485,17 +485,35 @@ startup trampoline before related bootloader memory is considered reclaimable.
       remap, and first/middle/last translation checks.
 - [x] Preserve the detached-only boundary: no CR3 write, active table mutation,
       TLB invalidation, privilege transition, or interrupt enable.
-- [ ] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-exception
-      QEMU tests on the exact pushed 0.0.30 commit.
+- [x] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-exception
+      QEMU tests on the exact pushed 0.0.30 commit (success confirmed by the
+      project maintainer).
 
 ## 0.0.31 — Evaluate address-space activation readiness
 
-- Produce a complete before/after dependency comparison for the current and
-  candidate roots.
-- Verify the transition stack, exception path, descriptor tables, TSS/IST
-  dependencies, HHDM access, allocator state, and rollback path.
-- Evaluate TLB, PCID, global-page, and paging-depth implications.
-- Test an activation rehearsal without committing a CR3 change.
-- Publish a readiness report with explicit blockers and a go/no-go decision.
-- Keep CR3 activation disabled unless every dependency and rollback condition
-  is independently proven and tested.
+- [x] Compare the active and candidate roots across the complete runtime
+      dependency set established by 0.0.30.
+- [x] Verify the current RSP, complete 64 KiB bootstrap-stack coverage, and
+      at least 2 KiB of exception-entry headroom in the candidate.
+- [x] Verify IDTR/GDTR and CS/SS/TR/LDTR remain unchanged during the rehearsal.
+- [x] Audit the active ring-0 64-bit code descriptor in the current GDT.
+- [x] Audit all 32 exception gates, selectors, attributes, reserved bits, IST
+      fields, and candidate handler RX mappings.
+- [x] Require Limine base-revision-5+ no-TSS entry state, IST=0, inactive LDT,
+      and disabled maskable interrupts.
+- [x] Verify candidate-root and rollback-root physical reachability through the
+      candidate HHDM; retain allocator and page-table ownership dependencies.
+- [x] Evaluate unchanged 4-/5-level paging depth, PCID-preserving CR3 encoding,
+      non-global TLB invalidation semantics, and the CR4.PGE global-flush plan.
+- [x] Perform a read-only transition rehearsal and prove CR0/CR3/CR4/EFER and
+      descriptor state are unchanged; do not write CR3 or execute TLB operations.
+- [x] Publish a Go/No-Go report with explicit blockers. Expected result is
+      NO-GO solely because no tested post-switch rollback mechanism exists.
+- [x] Keep actual CR3 activation disabled.
+- [ ] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-exception
+      QEMU tests on the exact pushed 0.0.31 commit.
+
+Safety boundary: the proposed CR3 value is diagnostic only. The rehearsal does
+not execute MOV CR3, INVLPG, INVPCID, change CR4.PGE, enable interrupts, start
+APs, or perform a privilege transition. Do not activate the candidate until a
+separate milestone implements and tests both the switch and rollback paths.

@@ -8,6 +8,8 @@ use core::mem::size_of;
 
 use super::serial;
 use super::halt_forever;
+use super::paging_build::DetachedPageTable;
+use crate::memory::VirtualAddress;
 
 #[repr(C, packed)]
 #[derive(Clone, Copy)]
@@ -171,6 +173,183 @@ pub fn initialize() {
     }
 
     serial::write_str("[ OK ] CPU exception IDT installed (vectors 0-31)\r\n");
+}
+
+/// Errors returned while checking that the live exception path survives a
+/// future detached-root transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExceptionPathAuditError {
+    IdtBaseMismatch,
+    IdtLimitMismatch,
+    IdtPageMissing,
+    IdtPageUnsafe,
+    MissingGate(u8),
+    InvalidGate(u8),
+    SelectorMismatch(u8),
+    IstNotSupported(u8),
+    HandlerNotCanonical(u8),
+    HandlerOutsideKernelText(u8),
+    HandlerNotMapped(u8),
+    HandlerNotExecutable(u8),
+    HandlerWritable(u8),
+    HandlerUserAccessible(u8),
+}
+
+impl ExceptionPathAuditError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::IdtBaseMismatch => "current IDTR does not point at the ZyrOS exception IDT",
+            Self::IdtLimitMismatch => "current IDTR limit does not cover the complete 256-entry IDT",
+            Self::IdtPageMissing => "candidate root does not map the complete exception IDT",
+            Self::IdtPageUnsafe => "candidate exception IDT mapping is not supervisor RW/NX",
+            Self::MissingGate(_) => "one of the architectural exception gates is not present",
+            Self::InvalidGate(_) => "an architectural exception gate has invalid type, DPL, or reserved bits",
+            Self::SelectorMismatch(_) => "an exception gate does not use the current kernel code selector",
+            Self::IstNotSupported(_) => "an exception gate requires an IST stack that is not audited",
+            Self::HandlerNotCanonical(_) => "an exception handler target is not canonical",
+            Self::HandlerOutsideKernelText(_) => "an exception handler target is outside the linker-defined kernel text segment",
+            Self::HandlerNotMapped(_) => "an exception handler target is not mapped in the candidate root",
+            Self::HandlerNotExecutable(_) => "an exception handler target is not executable in the candidate root",
+            Self::HandlerWritable(_) => "an exception handler target is writable in the candidate root",
+            Self::HandlerUserAccessible(_) => "an exception handler target is user-accessible in the candidate root",
+        }
+    }
+}
+
+/// Successful audit of the 32 installed architectural exception gates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExceptionPathAuditReport {
+    gate_count: u64,
+    distinct_handler_pages: u64,
+    ist_gate_count: u64,
+}
+
+impl ExceptionPathAuditReport {
+    pub const fn gate_count(self) -> u64 { self.gate_count }
+    pub const fn distinct_handler_pages(self) -> u64 { self.distinct_handler_pages }
+    pub const fn ist_gate_count(self) -> u64 { self.ist_gate_count }
+}
+
+/// Verify that every installed exception gate and its handler survives in the
+/// detached candidate. The audit intentionally requires IST=0: the current
+/// kernel has no active TSS under the Limine base-revision-5+ entry contract.
+///
+/// This routine reads the live IDT and the detached candidate only. It never
+/// executes LIDT, changes CR3, or mutates either page-table hierarchy.
+pub fn audit_candidate_exception_path(
+    candidate: &mut DetachedPageTable<'_, '_, '_>,
+    idt_base: u64,
+    idt_limit: u16,
+    code_selector: u16,
+    kernel_text_start: u64,
+    kernel_text_end: u64,
+) -> Result<ExceptionPathAuditReport, ExceptionPathAuditError> {
+    let expected_base = core::ptr::addr_of!(IDT.entries) as u64;
+    if idt_base != expected_base {
+        return Err(ExceptionPathAuditError::IdtBaseMismatch);
+    }
+    if idt_limit as usize + 1 != size_of::<IdtTable>() {
+        return Err(ExceptionPathAuditError::IdtLimitMismatch);
+    }
+
+    let first = candidate
+        .translate(VirtualAddress::new(idt_base))
+        .map_err(|_| ExceptionPathAuditError::IdtPageMissing)?
+        .ok_or(ExceptionPathAuditError::IdtPageMissing)?;
+    let last_address = idt_base
+        .checked_add(idt_limit as u64)
+        .ok_or(ExceptionPathAuditError::IdtPageMissing)?;
+    let last = candidate
+        .translate(VirtualAddress::new(last_address))
+        .map_err(|_| ExceptionPathAuditError::IdtPageMissing)?
+        .ok_or(ExceptionPathAuditError::IdtPageMissing)?;
+    if !first.is_writable()
+        || first.is_executable()
+        || first.is_user_accessible()
+        || !last.is_writable()
+        || last.is_executable()
+        || last.is_user_accessible()
+    {
+        return Err(ExceptionPathAuditError::IdtPageUnsafe);
+    }
+
+    let entries = core::ptr::addr_of!(IDT.entries).cast::<IdtEntry>();
+    let mut handler_pages = [0u64; 32];
+    let mut distinct_handler_pages = 0usize;
+
+    for vector in 0..32usize {
+        // SAFETY: IDT is a fixed 256-entry static object installed by
+        // initialize(); the current IDTR base/limit were checked above.
+        let entry = unsafe { core::ptr::read_volatile(entries.add(vector)) };
+        let attributes = entry.attributes;
+        if attributes & 0x80 == 0 {
+            return Err(ExceptionPathAuditError::MissingGate(vector as u8));
+        }
+        if attributes & 0x0f != 0x0e
+            || (attributes >> 5) & 0x03 != 0
+            || entry.ist & 0xf8 != 0
+            || entry.reserved != 0
+        {
+            return Err(ExceptionPathAuditError::InvalidGate(vector as u8));
+        }
+        if entry.selector != code_selector || code_selector & 0x07 != 0 {
+            return Err(ExceptionPathAuditError::SelectorMismatch(vector as u8));
+        }
+        if entry.ist & 0x07 != 0 {
+            return Err(ExceptionPathAuditError::IstNotSupported(vector as u8));
+        }
+
+        let handler = (entry.offset_low as u64)
+            | ((entry.offset_middle as u64) << 16)
+            | ((entry.offset_high as u64) << 32);
+        let linear_bits = if candidate.levels() == 5 { 57 } else { 48 };
+        if !is_canonical(handler, linear_bits) {
+            return Err(ExceptionPathAuditError::HandlerNotCanonical(vector as u8));
+        }
+        if kernel_text_end <= kernel_text_start
+            || handler < kernel_text_start
+            || handler >= kernel_text_end
+        {
+            return Err(ExceptionPathAuditError::HandlerOutsideKernelText(vector as u8));
+        }
+
+        let translation = candidate
+            .translate(VirtualAddress::new(handler))
+            .map_err(|_| ExceptionPathAuditError::HandlerNotMapped(vector as u8))?
+            .ok_or(ExceptionPathAuditError::HandlerNotMapped(vector as u8))?;
+        if !translation.is_executable() {
+            return Err(ExceptionPathAuditError::HandlerNotExecutable(vector as u8));
+        }
+        if translation.is_writable() {
+            return Err(ExceptionPathAuditError::HandlerWritable(vector as u8));
+        }
+        if translation.is_user_accessible() {
+            return Err(ExceptionPathAuditError::HandlerUserAccessible(vector as u8));
+        }
+
+        let page = handler & !0xfff;
+        if !handler_pages[..distinct_handler_pages].contains(&page) {
+            handler_pages[distinct_handler_pages] = page;
+            distinct_handler_pages += 1;
+        }
+    }
+
+    Ok(ExceptionPathAuditReport {
+        gate_count: 32,
+        distinct_handler_pages: distinct_handler_pages as u64,
+        ist_gate_count: 0,
+    })
+}
+
+fn is_canonical(address: u64, linear_address_bits: u8) -> bool {
+    if !(48..=57).contains(&linear_address_bits) {
+        return false;
+    }
+    let lower_mask = (1u64 << linear_address_bits) - 1;
+    let upper_mask = !lower_mask;
+    let sign_bit = 1u64 << (linear_address_bits - 1);
+    let expected_upper = if address & sign_bit == 0 { 0 } else { upper_mask };
+    address & upper_mask == expected_upper
 }
 
 /// Common entry point called by the assembly stubs. It never returns.

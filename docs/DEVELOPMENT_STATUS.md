@@ -1,6 +1,6 @@
 # ZyrOS Development Status
 
-**Current development line:** 0.0.30 (detached kernel address-space candidate; not a stable operating-system release)
+**Current development line:** 0.0.31 (activation-readiness evaluation; not a stable operating-system release)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -48,7 +48,7 @@ A general-purpose heap, scheduler, task/process and thread execution, system cal
 4. Review the [architecture notes](ARCHITECTURE.md) before describing implementation boundaries.
 
 
-## 0.0.30 candidate — complete detached kernel address space
+## 0.0.30 — complete detached kernel address space (accepted)
 
 - The detached root now includes every 4 KiB page in the linker-defined kernel
   image and every page touched by the current IDT/GDT, optional real TSS, boot
@@ -65,5 +65,32 @@ A general-purpose heap, scheduler, task/process and thread execution, system cal
   the candidate HHDM.
 - The candidate remains detached. CR3, active page tables, TLB state, interrupt
   state, and privilege level are unchanged.
-- Rust compilation, ELF inspection, normal QEMU boot, and controlled-exception
-  QEMU tests are pending on the exact 0.0.30 commit.
+- The project maintainer confirmed successful Build and QEMU boot-test CI on
+  the exact pushed 0.0.30 commit.
+
+## 0.0.31 candidate — address-space activation readiness
+
+- The rehearsal rechecks CR0/CR3/CR4/EFER and proves the captured paging state is
+  unchanged. It also compares IDTR/GDTR, CS/SS, TR/LDTR, and the current stack.
+- The current RSP and complete 64 KiB bootstrap stack are checked against the
+  candidate. The stack must retain at least 2 KiB of downward-growing headroom.
+- All 32 architectural exception gates are audited for presence, ring-0
+  interrupt-gate attributes, current CS selector, reserved bits, and IST=0.
+  Each handler target must be supervisor RX in the candidate.
+- The active ring-0 64-bit code descriptor is checked in the current GDT.
+  Limine base revision 5+ no-TSS entry state and inactive LDTR remain mandatory.
+- The candidate root and old root are both checked through candidate HHDM.
+  Allocator, snapshot, descriptor-table, stack, and page-table dependencies
+  remain mapped.
+- The report records a proposed CR3 value. With PCID enabled it retains the
+  current PCID and clears bit 63 so a future CR3 reload flushes non-global
+  translations for that PCID. If PGE is enabled, it selects INVPCID type 2
+  when PCID and INVPCID are available; otherwise it records a CR4.PGE-toggle
+  strategy. Neither strategy is executed here.
+- QEMU must report NO-GO with exactly one blocker:
+  `RollbackMechanismNotImplemented`. This is intentional; no tested post-switch
+  rollback mechanism or CR3 switch stub exists yet.
+- CR3, active page tables, TLB state, interrupt state, and privilege level
+  remain unchanged throughout the rehearsal.
+- [ ] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-exception
+  QEMU tests on the exact pushed 0.0.31 commit.

@@ -1,5 +1,6 @@
 pub mod borrowed_frame;
 pub mod activation;
+pub mod activation_readiness;
 pub mod address_space;
 pub mod direct_map;
 pub mod exceptions;

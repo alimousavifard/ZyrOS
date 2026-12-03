@@ -9,7 +9,7 @@
 //! callers must also prove that every kernel, boot, allocator, device, and
 //! per-CPU mapping required after the switch is present in the candidate.
 
-use core::arch::{asm, x86_64::__cpuid};
+use core::arch::{asm, x86_64::{__cpuid, __cpuid_count}};
 
 const RFLAGS_INTERRUPT_ENABLE: u64 = 1 << 9;
 
@@ -36,6 +36,66 @@ pub fn interrupts_enabled() -> bool {
 }
 
 use crate::memory::{PageMapping, PagePermissions, PageSize, VirtualAddress};
+
+/// Read the current stack pointer without changing the stack or processor state.
+///
+/// # Safety
+/// Must be called at CPL 0 in 64-bit mode.
+pub unsafe fn read_current_stack_pointer() -> u64 {
+    let value: u64;
+    unsafe {
+        asm!(
+            "mov {value}, rsp",
+            value = out(reg) value,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    value
+}
+
+/// Read the current code-segment selector.
+///
+/// # Safety
+/// Must be called at CPL 0 in 64-bit mode.
+pub unsafe fn read_current_cs_selector() -> u16 {
+    let value: u16;
+    unsafe {
+        asm!(
+            "mov {value:x}, cs",
+            value = out(reg) value,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    value
+}
+
+/// Read the current stack-segment selector.
+///
+/// # Safety
+/// Must be called at CPL 0 in 64-bit mode.
+pub unsafe fn read_current_ss_selector() -> u16 {
+    let value: u16;
+    unsafe {
+        asm!(
+            "mov {value:x}, ss",
+            value = out(reg) value,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    value
+}
+
+/// Report whether the processor advertises PCID support.
+pub fn pcid_supported() -> bool {
+    __cpuid(1).ecx & (1 << 17) != 0
+}
+
+/// Report whether the processor advertises INVPCID support.
+pub fn invpcid_supported() -> bool {
+    let maximum_leaf = __cpuid(0).eax;
+    maximum_leaf >= 7 && __cpuid_count(7, 0).ebx & (1 << 10) != 0
+}
+
 
 use super::borrowed_frame::{BorrowedPhysicalFrame, BorrowedPhysicalFrameError};
 use super::paging_build::{
@@ -292,6 +352,111 @@ impl PagingCpuState {
     pub const fn smap_enabled(self) -> bool {
         self.cr4 & CR4_SMAP != 0
     }
+}
+
+/// Failure reasons from auditing the currently loaded 64-bit kernel code
+/// descriptor in the active GDT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeSegmentAuditError {
+    NullSelector,
+    LdtSelector,
+    NonzeroPrivilegeLevel,
+    DescriptorOutsideGdt,
+    AddressOverflow,
+    DescriptorNotMapped,
+    NotPresent,
+    NotCodeSegment,
+    WrongPrivilege,
+    NotLongModeCode,
+}
+
+impl CodeSegmentAuditError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NullSelector => "current CS selector is null",
+            Self::LdtSelector => "current CS selector refers to an LDT",
+            Self::NonzeroPrivilegeLevel => "current CS selector is not ring 0",
+            Self::DescriptorOutsideGdt => "current CS descriptor lies outside the active GDT limit",
+            Self::AddressOverflow => "current CS descriptor address overflows",
+            Self::DescriptorNotMapped => "current CS descriptor is not mapped in the active address space",
+            Self::NotPresent => "current CS descriptor is not present",
+            Self::NotCodeSegment => "current CS descriptor is not a code segment",
+            Self::WrongPrivilege => "current CS descriptor is not a DPL-0 segment",
+            Self::NotLongModeCode => "current CS descriptor is not a 64-bit code segment",
+        }
+    }
+}
+
+/// Audit the code descriptor that IDT exception gates will use.
+///
+/// # Safety
+/// `gdtr` must describe a readable GDT in the current address space. The
+/// caller must retain the active address space while this read is performed.
+pub unsafe fn audit_kernel_code_segment_descriptor(
+    active: &PageTableInspector<'_>,
+    gdtr: DescriptorTableRegister,
+    selector: u16,
+) -> Result<(), CodeSegmentAuditError> {
+    if selector == 0 {
+        return Err(CodeSegmentAuditError::NullSelector);
+    }
+    if selector & 0x04 != 0 {
+        return Err(CodeSegmentAuditError::LdtSelector);
+    }
+    if selector & 0x03 != 0 {
+        return Err(CodeSegmentAuditError::NonzeroPrivilegeLevel);
+    }
+
+    let descriptor_offset = (selector & !0x07) as u64;
+    let descriptor_end = descriptor_offset
+        .checked_add(7)
+        .ok_or(CodeSegmentAuditError::AddressOverflow)?;
+    if descriptor_end > gdtr.limit() as u64 {
+        return Err(CodeSegmentAuditError::DescriptorOutsideGdt);
+    }
+    let descriptor_address = gdtr
+        .base()
+        .checked_add(descriptor_offset)
+        .ok_or(CodeSegmentAuditError::AddressOverflow)?;
+    let descriptor_last = descriptor_address
+        .checked_add(7)
+        .ok_or(CodeSegmentAuditError::AddressOverflow)?;
+    let first_mapping = active
+        .translate(VirtualAddress::new(descriptor_address))
+        .map_err(|_| CodeSegmentAuditError::DescriptorNotMapped)?
+        .ok_or(CodeSegmentAuditError::DescriptorNotMapped)?;
+    let last_mapping = active
+        .translate(VirtualAddress::new(descriptor_last))
+        .map_err(|_| CodeSegmentAuditError::DescriptorNotMapped)?
+        .ok_or(CodeSegmentAuditError::DescriptorNotMapped)?;
+    if first_mapping.permissions().is_user_accessible()
+        || last_mapping.permissions().is_user_accessible()
+    {
+        return Err(CodeSegmentAuditError::DescriptorNotMapped);
+    }
+    // SAFETY: the active page-table inspector proved that both ends of this
+    // eight-byte descriptor are mapped in the current address space.
+    // read_unaligned is required because GDTR.base need not be 8-byte aligned.
+    let descriptor = unsafe {
+        core::ptr::read_unaligned(descriptor_address as *const u64)
+    };
+
+    if descriptor & (1 << 47) == 0 {
+        return Err(CodeSegmentAuditError::NotPresent);
+    }
+    if descriptor & (1 << 44) == 0 || descriptor & (1 << 43) == 0 {
+        return Err(CodeSegmentAuditError::NotCodeSegment);
+    }
+    if descriptor & (0x03 << 45) != 0 {
+        return Err(CodeSegmentAuditError::WrongPrivilege);
+    }
+    let long_mode = descriptor & (1 << 53) != 0;
+    let default_size = descriptor & (1 << 54) != 0;
+    if !long_mode || default_size {
+        return Err(CodeSegmentAuditError::NotLongModeCode);
+    }
+
+    Ok(())
 }
 
 /// Current descriptor-table register values captured with SIDT or SGDT.

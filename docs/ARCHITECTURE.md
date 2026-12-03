@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.30 development)
+# ZyrOS — Architecture Notes (0.0.31 development)
 
 ## Current milestone
 
@@ -662,7 +662,7 @@ A future SMP implementation must use a ZyrOS-owned AP trampoline or explicitly
 retain any bootloader/firmware memory required for AP startup.
 
 
-## Complete detached kernel address space (0.0.30)
+## Complete detached kernel address space (accepted 0.0.30)
 
 The 0.0.30 candidate extends the earlier critical-page prototype into a
 complete detached supervisor root for the currently implemented kernel. The
@@ -690,3 +690,45 @@ them. The candidate is not activated: CR3, active page tables, TLB state,
 interrupt state, and privilege level remain unchanged. One real 2 MiB mapping
 is exercised through unmap, absence verification, remap, and first/middle/last
 translation checks in QEMU.
+
+
+## 0.0.31 — Read-only activation readiness evaluation
+
+The `activation_readiness` module turns the final transition assumptions into
+explicit evidence and a bounded Go/No-Go report. It is a reporting interface,
+not an activation token. It cannot write CR3, modify active page tables, flush
+TLBs, enable interrupts, or change privilege level.
+
+The rehearsal verifies:
+
+- CR0/CR3/CR4/EFER and paging depth are unchanged across the audit.
+- The live RSP is inside the linker-defined 64 KiB bootstrap stack and retains
+  at least 2 KiB of headroom for exception entry. The complete stack range is
+  compared between active and candidate roots.
+- IDTR/GDTR and CS/SS/TR/LDTR remain unchanged. The current ring-0 code
+  descriptor is checked for present, S=1, executable, DPL=0, L=1, and D=0.
+- All 32 installed architectural exception gates are present ring-0 64-bit
+  interrupt gates, use the current CS selector, contain no reserved bits, and
+  have IST=0. Every handler target must be supervisor RX in the candidate.
+- The current Limine base-revision-5+ no-TSS entry contract, inactive LDTR, and
+  disabled maskable interrupts remain in force. A future real TSS or non-zero
+  IST path needs a ZyrOS-owned and separately audited GDT/TSS.
+- The candidate root and the old root remain reachable through the candidate
+  HHDM. This preserves the physical objects needed for a future switch and
+  possible return to the old root.
+- The allocator object, snapshot storage, allocator metadata, descriptor tables,
+  kernel image, stack, and candidate table-frame workspace remain mapped.
+- The paging depth is unchanged. If PCID is enabled, the proposed CR3 retains
+  the current PCID and clears bit 63 so a future CR3 reload invalidates
+  non-global entries for that PCID. If PGE is enabled, the report selects
+  INVPCID type 2 when PCID and INVPCID are available; otherwise it records a
+  CR4.PGE-toggle strategy for invalidating global translations. No TLB
+  instruction or CR4 update is executed.
+- The QEMU environment has one active BSP; no AP startup, scheduler, or
+  cross-processor TLB-shootdown mechanism exists yet.
+
+The expected 0.0.31 decision is **NO-GO**, with exactly one blocker:
+`RollbackMechanismNotImplemented`. The candidate and old roots are both
+reachable, but no tested post-switch rollback stub exists. This is a deliberate
+safety stop, not a failed build. A future milestone must implement and test a
+controlled switch/rollback path before any CR3 write is permitted.
