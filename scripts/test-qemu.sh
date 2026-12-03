@@ -46,7 +46,7 @@ timeout --signal=TERM --kill-after=2s "${TIMEOUT_SECONDS}s" \
 QEMU_STATUS=$?
 set -e
 
-echo "===== Limine + COM1 serial output ====="
+echo "===== COM1 serial output ====="
 if [[ -f "$SERIAL_LOG" ]]; then cat "$SERIAL_LOG"; else echo "(no serial log)"; fi
 
 echo
@@ -82,18 +82,53 @@ if ! grep -Fq '[ OK ] CPU exception IDT installed (vectors 0-31)' "$SERIAL_LOG" 
   exit 1
 fi
 
-if ! grep -Fq '[ OK ] Limine memory map validated' "$SERIAL_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: kernel entry was reached, but memory-map validation did not complete." >&2
+if ! grep -Fq '[ OK ] Limine memory-map response validated and copied' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: Limine memory-map response validation/copy did not complete." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] Limine HHDM response validated and copied' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: Limine HHDM response validation/copy did not complete." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] Limine response pointers cleared after snapshot capture' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: consumed Limine response pointers were not cleared." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] ZyrOS-owned boot information snapshot captured' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the ZyrOS-owned boot information snapshot was not captured." >&2
+  exit 1
+fi
+
+if ! grep -Fq 'retained_bootloader_pointers=0' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the boot snapshot still reports retained bootloader pointers." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] Boot snapshot copy contract test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: boot snapshot copy/validation contract test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] ZyrOS-owned boot memory map validated' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the copied ZyrOS-owned memory map was not validated." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_BOOT_INFO_SNAPSHOT_CAPTURED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: boot information snapshot debug marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_BOOT_SNAPSHOT_COPY_TEST_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: boot snapshot copy contract debug marker was not found." >&2
   exit 1
 fi
 
 if ! grep -Fq '[ OK ] Physical frame allocator initialized' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: physical frame allocator initialization did not complete." >&2
-  exit 1
-fi
-
-if ! grep -Fq '[ OK ] Limine HHDM response validated' "$SERIAL_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: Limine HHDM response was not validated." >&2
   exit 1
 fi
 

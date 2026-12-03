@@ -1,11 +1,12 @@
-# ZyrOS — Architecture Notes (0.0.25)
+# ZyrOS — Architecture Notes (0.0.26)
 
 ## Current milestone
 
-The kernel boots through a Limine boot adapter on the x86-64 QEMU development
-target. The adapter validates the bootloader memory map and translates it into
-ZyrOS-owned memory-region values. The memory core and physical frame allocator
-consume only the ZyrOS memory-region interface.
+The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
+development target. The adapter validates the memory-map and HHDM responses,
+then copies their useful values into a ZyrOS-owned boot snapshot. The memory
+core and physical frame allocator consume only that normalized snapshot and
+retain no Limine response pointers.
 
 ## What exists now
 
@@ -16,14 +17,18 @@ consume only the ZyrOS memory-region interface.
   without sharing a page with executable code.
 - A minimal 16550-compatible COM1 serial writer in the x86-64 backend.
 - A QEMU debug-console marker for early boot diagnostics.
-- A Limine-specific boot adapter that validates the response pointer, entry
-  array, entry pointers, lengths, address overflow, ordering, and Limine's
-  alignment requirements for usable/reclaimable entries.
+- A private Limine-specific boot adapter that validates the memory-map and
+  HHDM response revisions, pointer alignment/ranges, nested memory-map entry
+  pointers, lengths, address overflow, ordering, overlap, and reclaimable-range
+  alignment.
 - ZyrOS-owned `MemoryRegion`, `MemoryRegionKind`, and `MemoryRegionSource`
   definitions in the platform-neutral memory core.
 - Translation of Limine numeric region types into ZyrOS-owned region kinds.
   Unknown source-specific values are preserved as `Unknown(value)` and are
   never considered allocatable.
+- A one-shot `BootInfoSnapshot` that copies up to 1024 normalized memory
+  regions into kernel-owned BSS and retains the HHDM offset as a scalar. No
+  Limine response or entry pointer escapes the boot capture function.
 - A minimal IDT with 32 exception gates. Gate selectors use the active CS
   value; ZyrOS does not install a new GDT in this milestone.
 - Assembly exception stubs normalize error-code and no-error-code stack layouts
@@ -38,9 +43,10 @@ consume only the ZyrOS memory-region interface.
   workspace without mapping or touching the frame contents.
 - A QEMU smoke test that allocates, releases, reuses, and reallocates three
   distinct physical frames, plus a synthetic test for a full reuse workspace.
-- A Limine HHDM response adapter and an x86-64 direct-map view that performs a
-  bounded volatile read/write test on an allocated `Usable` frame. This consumes
-  the bootloader's existing mapping; it does not create or modify page tables.
+- A copied HHDM offset in `BootInfoSnapshot` and an x86-64 direct-map view that
+  performs a bounded volatile read/write test on an allocated `Usable` frame.
+  This consumes the bootloader's existing mapping; it does not create or modify
+  page tables.
 - Architecture-neutral virtual-memory descriptors: `VirtualAddress`,
   `PhysicalAddress`, `PageSize`, `PagePermissions`, and `PageMapping`.
 - Validation of page-size shape, address alignment, address-range overflow,
@@ -492,3 +498,41 @@ This is a single bootstrap stack only. ZyrOS does not yet have per-CPU stacks,
 an IST stack policy, task stacks, guard-page growth, or a general stack
 allocator. The candidate remains detached; no CR3 write or TLB invalidation
 occurs.
+
+
+## Owned boot information snapshot (0.0.26)
+
+A source inventory of the current kernel identifies exactly two Limine response
+objects that are consumed after entry: the memory-map response and the HHDM
+response. The memory-map response includes an array of entry pointers and the
+individual entries. The Limine base-revision and request-boundary markers are
+protocol requests/markers, not response objects. No framebuffer, module, RSDP,
+SMP, or other Limine response is currently requested or consumed by ZyrOS code.
+
+`BootInfoSnapshot::capture_from_limine` is the sole crate-level entry to this
+protocol-specific capture path. The Limine module itself is private to the boot
+module. Capture validates response revision zero, response pointer alignment
+and range, memory-map array/entry pointers, count limits, non-empty ranges,
+address overflow, sorted/non-overlapping ranges, and the HHDM offset's non-zero
+4 KiB alignment. The x86-64 `DirectMapView` continues to validate canonicality
+using the active CPU's linear-address width.
+
+The memory map is normalized and copied into a fixed 1024-element
+`MaybeUninit` buffer in the kernel image's BSS. The copy routine independently
+checks capacity, missing entries, empty regions, overflow, and ordering/overlap.
+Only after the complete copy succeeds is the storage published as an immutable
+slice. The HHDM offset is copied by value. `BootInfoSnapshot` therefore holds
+only a pointer to ZyrOS-owned static memory and a scalar. After the copy, both
+response-pointer fields in the Limine request records are cleared and verified
+null; no bootloader-owned response or nested entry pointer remains retained. The physical frame
+allocator now consumes this snapshot through `MemoryRegionSource`.
+
+The copy is one-shot and currently assumes the existing single-CPU early boot
+phase. The two consumed request response-pointer slots are explicitly cleared
+after the snapshot is complete, so the kernel image no longer stores those
+bootloader addresses. This milestone does not reclaim, overwrite, or otherwise reuse the
+bootloader response structures or their backing memory. It only removes the
+need to dereference those structures after capture. The HHDM itself remains an
+active mapping established by the bootloader. The detached candidate includes
+the snapshot buffer as part of the linker-defined writable kernel image, but
+remains inactive; no CR3 write or TLB invalidation occurs.

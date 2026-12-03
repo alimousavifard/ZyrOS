@@ -1,0 +1,327 @@
+//! ZyrOS-owned snapshot of the boot information needed after handoff.
+//!
+//! The current Limine adapter is deliberately confined to this module. It
+//! validates the two response objects currently consumed by the kernel
+//! (memory map and HHDM), copies their useful values into kernel-owned static
+//! storage, and returns a snapshot that retains no Limine response pointers.
+
+use core::mem::MaybeUninit;
+use core::ptr;
+use core::slice;
+
+use crate::memory::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
+
+use super::limine::{LimineHhdm, LimineMemoryMap, MAX_MEMORY_MAP_ENTRIES};
+
+/// Maximum number of normalized memory regions retained by the boot snapshot.
+pub const MAX_BOOT_MEMORY_REGIONS: usize = MAX_MEMORY_MAP_ENTRIES as usize;
+
+const EMPTY_MEMORY_REGION: MemoryRegion = MemoryRegion {
+    base: 0,
+    length: 0,
+    kind: MemoryRegionKind::Reserved,
+};
+
+// The snapshot is captured once during single-CPU early boot, before any
+// secondary CPU or interrupt-driven consumer exists. After capture, this
+// storage is exposed only through an immutable slice for the rest of boot.
+static mut BOOT_MEMORY_REGION_STORAGE: MaybeUninit<[MemoryRegion; MAX_BOOT_MEMORY_REGIONS]> =
+    MaybeUninit::uninit();
+static mut BOOT_INFO_CAPTURED: bool = false;
+
+/// Errors while converting bootloader-owned responses into ZyrOS-owned data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootInfoCaptureError {
+    MemoryMapResponse(&'static str),
+    HhdmResponse(&'static str),
+    SnapshotAlreadyCaptured,
+    ResponsePointersNotCleared,
+    EmptyMemoryMap,
+    TooManyMemoryRegions,
+    MissingMemoryRegion,
+    EmptyMemoryRegion,
+    AddressOverflow,
+    UnsortedOrOverlappingRegions,
+}
+
+impl BootInfoCaptureError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MemoryMapResponse(message) => message,
+            Self::HhdmResponse(message) => message,
+            Self::SnapshotAlreadyCaptured => {
+                "boot information snapshot has already been captured"
+            }
+            Self::ResponsePointersNotCleared => {
+                "Limine response pointers could not be cleared after capture"
+            }
+            Self::EmptyMemoryMap => "boot information contains no memory regions",
+            Self::TooManyMemoryRegions => {
+                "boot memory map exceeds the ZyrOS snapshot capacity"
+            }
+            Self::MissingMemoryRegion => {
+                "validated boot memory map changed while it was being copied"
+            }
+            Self::EmptyMemoryRegion => "boot memory map contains an empty region",
+            Self::AddressOverflow => "boot memory region address range overflows",
+            Self::UnsortedOrOverlappingRegions => {
+                "boot memory regions are not sorted and non-overlapping"
+            }
+        }
+    }
+}
+
+/// Immutable, ZyrOS-owned values required by the current early kernel.
+///
+/// The memory-region slice points into `BOOT_MEMORY_REGION_STORAGE`, which is
+/// part of the kernel's own BSS. The HHDM value is copied as a scalar. No
+/// Limine response, entry-array, or entry pointer is retained by this type.
+#[derive(Clone, Copy)]
+pub struct BootInfoSnapshot {
+    memory_regions: &'static [MemoryRegion],
+    hhdm_offset: u64,
+}
+
+impl BootInfoSnapshot {
+    /// Validate Limine's current responses and copy their useful data into
+    /// kernel-owned storage.
+    ///
+    /// The current response inventory is intentionally small and explicit:
+    /// (1) the memory-map response and its entry array/entries, and (2) the
+    /// HHDM response and offset. The memory map is normalized into ZyrOS types;
+    /// the HHDM offset is retained as a plain integer. No bootloader pointer
+    /// escapes this function.
+    ///
+    /// # Safety
+    /// Must be called exactly once after a successful Limine handoff while
+    /// Limine's response structures and the mappings used to read them remain
+    /// valid. This is currently guaranteed by the single-CPU early boot path.
+    pub(crate) unsafe fn capture_from_limine() -> Result<Self, BootInfoCaptureError> {
+        let already_captured = unsafe {
+            ptr::addr_of!(BOOT_INFO_CAPTURED).read_volatile()
+        };
+        if already_captured {
+            return Err(BootInfoCaptureError::SnapshotAlreadyCaptured);
+        }
+
+        // These adapters validate all response pointers and nested memory-map
+        // entries. Their pointer-bearing values remain local to this function.
+        let memory_map = unsafe { LimineMemoryMap::from_handoff() }
+            .map_err(|error| BootInfoCaptureError::MemoryMapResponse(error.as_str()))?;
+        let hhdm = unsafe { LimineHhdm::from_handoff() }
+            .map_err(|error| BootInfoCaptureError::HhdmResponse(error.as_str()))?;
+
+        let hhdm_offset = hhdm.offset();
+        let storage_ptr = ptr::addr_of_mut!(BOOT_MEMORY_REGION_STORAGE)
+            .cast::<MaybeUninit<MemoryRegion>>();
+        let copied_count = {
+            // SAFETY: the one-shot guard above and single-CPU early-boot
+            // contract ensure this is the only mutable access to the storage.
+            let destination = unsafe {
+                slice::from_raw_parts_mut(storage_ptr, MAX_BOOT_MEMORY_REGIONS)
+            };
+            copy_memory_regions(&memory_map, destination)?
+        };
+
+        // The request fields themselves also contain response pointers. Clear
+        // them after copying so the kernel image retains no bootloader pointer.
+        if !unsafe { super::limine::clear_consumed_response_pointers() } {
+            return Err(BootInfoCaptureError::ResponsePointersNotCleared);
+        }
+
+        // The pointer-bearing adapter is not stored in the returned snapshot;
+        // its local lifetime ends when this capture function returns.
+
+        // Publish the immutable snapshot only after the complete copy and
+        // response-pointer clearing both succeed.
+        unsafe {
+            ptr::addr_of_mut!(BOOT_INFO_CAPTURED).write_volatile(true);
+        }
+        let memory_regions = unsafe {
+            slice::from_raw_parts(storage_ptr as *const MemoryRegion, copied_count)
+        };
+
+        Ok(Self {
+            memory_regions,
+            hhdm_offset,
+        })
+    }
+
+    pub const fn memory_region_count(&self) -> usize {
+        self.memory_regions.len()
+    }
+
+    /// Return the HHDM offset copied from the validated Limine response.
+    pub const fn hhdm_offset(&self) -> u64 {
+        self.hhdm_offset
+    }
+}
+
+impl MemoryRegionSource for BootInfoSnapshot {
+    fn region_count(&self) -> usize {
+        self.memory_regions.len()
+    }
+
+    fn region_at(&self, index: usize) -> Option<MemoryRegion> {
+        self.memory_regions.get(index).copied()
+    }
+}
+
+/// Copy and revalidate a normalized source into caller-owned storage.
+///
+/// This helper is source-neutral so the copy contract can be tested without
+/// constructing fake Limine pointers or relying on a bootloader environment.
+fn copy_memory_regions<S: MemoryRegionSource + ?Sized>(
+    source: &S,
+    destination: &mut [MaybeUninit<MemoryRegion>],
+) -> Result<usize, BootInfoCaptureError> {
+    let count = source.region_count();
+    if count == 0 {
+        return Err(BootInfoCaptureError::EmptyMemoryMap);
+    }
+    if count > destination.len() {
+        return Err(BootInfoCaptureError::TooManyMemoryRegions);
+    }
+
+    let mut previous_end = 0u64;
+    for index in 0..count {
+        let region = source
+            .region_at(index)
+            .ok_or(BootInfoCaptureError::MissingMemoryRegion)?;
+        if region.length == 0 {
+            return Err(BootInfoCaptureError::EmptyMemoryRegion);
+        }
+
+        let end = region
+            .base
+            .checked_add(region.length)
+            .ok_or(BootInfoCaptureError::AddressOverflow)?;
+        if index > 0 && region.base < previous_end {
+            return Err(BootInfoCaptureError::UnsortedOrOverlappingRegions);
+        }
+
+        destination[index].write(region);
+        previous_end = end;
+    }
+
+    Ok(count)
+}
+
+struct SliceMemoryRegionSource<'a> {
+    regions: &'a [MemoryRegion],
+}
+
+impl<'a> MemoryRegionSource for SliceMemoryRegionSource<'a> {
+    fn region_count(&self) -> usize {
+        self.regions.len()
+    }
+
+    fn region_at(&self, index: usize) -> Option<MemoryRegion> {
+        self.regions.get(index).copied()
+    }
+}
+
+/// Exercise the snapshot copy contract with synthetic, source-neutral inputs.
+pub fn test_snapshot_copy_contract() -> bool {
+    let source_regions = [
+        MemoryRegion {
+            base: 0x1000,
+            length: 0x2000,
+            kind: MemoryRegionKind::Usable,
+        },
+        MemoryRegion {
+            base: 0x4000,
+            length: 0x1000,
+            kind: MemoryRegionKind::BootloaderReclaimable,
+        },
+        MemoryRegion {
+            base: 0x8000,
+            length: 0x1000,
+            kind: MemoryRegionKind::Unknown(77),
+        },
+    ];
+    let source = SliceMemoryRegionSource {
+        regions: &source_regions,
+    };
+    let mut destination = [MaybeUninit::<MemoryRegion>::uninit(); 3];
+    let copied = match copy_memory_regions(&source, &mut destination) {
+        Ok(count) => count,
+        Err(_) => return false,
+    };
+    if copied != source_regions.len() {
+        return false;
+    }
+    for index in 0..copied {
+        if unsafe { destination[index].assume_init_read() } != source_regions[index] {
+            return false;
+        }
+    }
+
+    let sentinel = MemoryRegion {
+        base: 0xdead_0000,
+        length: 0x1000,
+        kind: MemoryRegionKind::Reserved,
+    };
+    let mut undersized = [MaybeUninit::new(sentinel); 2];
+    if copy_memory_regions(&source, &mut undersized)
+        != Err(BootInfoCaptureError::TooManyMemoryRegions)
+    {
+        return false;
+    }
+    if unsafe { undersized[0].assume_init_read() } != sentinel
+        || unsafe { undersized[1].assume_init_read() } != sentinel
+    {
+        return false;
+    }
+
+    let empty_region = [MemoryRegion {
+        base: 0x1000,
+        length: 0,
+        kind: MemoryRegionKind::Usable,
+    }];
+    let empty_source = SliceMemoryRegionSource {
+        regions: &empty_region,
+    };
+    if copy_memory_regions(&empty_source, &mut destination)
+        != Err(BootInfoCaptureError::EmptyMemoryRegion)
+    {
+        return false;
+    }
+
+    let overflow_region = [MemoryRegion {
+        base: u64::MAX - 0x7ff,
+        length: 0x1000,
+        kind: MemoryRegionKind::Reserved,
+    }];
+    let overflow_source = SliceMemoryRegionSource {
+        regions: &overflow_region,
+    };
+    if copy_memory_regions(&overflow_source, &mut destination)
+        != Err(BootInfoCaptureError::AddressOverflow)
+    {
+        return false;
+    }
+
+    let overlapping_regions = [
+        MemoryRegion {
+            base: 0x1000,
+            length: 0x3000,
+            kind: MemoryRegionKind::Usable,
+        },
+        MemoryRegion {
+            base: 0x3000,
+            length: 0x1000,
+            kind: MemoryRegionKind::Reserved,
+        },
+    ];
+    let overlapping_source = SliceMemoryRegionSource {
+        regions: &overlapping_regions,
+    };
+    if copy_memory_regions(&overlapping_source, &mut destination)
+        != Err(BootInfoCaptureError::UnsortedOrOverlappingRegions)
+    {
+        return false;
+    }
+
+    true
+}

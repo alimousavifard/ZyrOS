@@ -1,21 +1,33 @@
-ZyrOS 0.0.25 — Full Source Package
+ZyrOS 0.0.26 — Full Source Package
 
-Milestone: replace Limine's temporary entry stack with a dedicated ZyrOS-owned
-64 KiB bootstrap stack before entering Rust.
+Milestone: validate the exact Limine response objects currently consumed by
+the kernel, then copy their useful values into ZyrOS-owned storage.
 
-Included:
-- Complete ZyrOS project source and architecture-neutral memory core.
-- x86-64 assembly entry trampoline and kernel-owned bootstrap stack.
-- Linker script with exported stack bounds and size/alignment assertions.
-- Five-segment kernel image audit and role-specific detached mapping.
-- Normal and controlled-exception QEMU tests.
-- GitHub Actions workflow and Windows instructions.
-- Architecture, roadmap, and release documentation.
+Current response inventory:
+- Memory-map response, its entry pointer array, and each memory-map entry.
+- HHDM response and its direct-map offset.
 
-The bootstrap stack is a single-CPU early-boot stack, not a task/per-CPU/IST
-stack subsystem. The detached address-space candidate remains inactive.
-No CR3 write or TLB invalidation is performed.
+Changes:
+- Validate both response revisions.
+- Validate HHDM offset is non-zero and 4 KiB aligned.
+- Copy normalized memory regions into a fixed 1024-entry kernel-owned BSS
+  buffer without a heap.
+- Copy the HHDM offset as a scalar.
+- Clear and verify both consumed response-pointer fields in the request records.
+- Revalidate copied regions for capacity, non-zero length, overflow, ordering,
+  and overlap.
+- Expose an immutable BootInfoSnapshot implementing MemoryRegionSource.
+- Make the Limine adapter private to the boot module so other kernel layers
+  cannot retain or consume Limine ABI types directly.
+- Add normal and controlled-exception QEMU checks for capture and copy tests.
 
-Version: 0.0.25
-Build status: static checks and synthetic linker validation only.
-Rust compilation and QEMU execution must be confirmed by GitHub Actions.
+Safety boundary:
+No Limine response pointer escapes the capture function; the consumed request
+pointer fields are cleared and verified null after the copy. This does not reclaim
+or overwrite bootloader response memory. The HHDM mapping is still provided by
+the active bootloader page tables. The detached candidate remains inactive;
+there is no CR3 write or TLB invalidation.
+
+Version: 0.0.26
+Build status: source-level checks and shell/YAML validation only. Rust
+compilation and QEMU execution must be confirmed by GitHub Actions.

@@ -1,6 +1,6 @@
-ZyrOS 0.0.25 — Full Source Package
+ZyrOS 0.0.26 — Full Source Package
 
-Windows installation:
+Windows instructions:
 1. Back up your current ZyrOS repository folder.
 2. Extract this ZIP into a temporary folder.
 3. Copy the extracted project contents into your working repository folder.
@@ -10,8 +10,8 @@ Windows installation:
 7. Commit and push after reviewing the full source.
 
 Suggested commit message:
-Add owned bootstrap stack before Rust entry
+Copy validated Limine responses into owned boot snapshot
 
-GitHub Actions builds the freestanding Rust kernel, inspects ELF symbols,
-creates the ISO, and runs both normal and controlled-exception QEMU tests.
-The project build/test scripts target Linux/WSL2 or GitHub Codespaces.
+GitHub Actions builds the freestanding Rust kernel, inspects ELF metadata,
+creates the ISO, and runs normal and controlled-exception QEMU tests. The
+project build/test scripts target Linux/WSL2 or GitHub Codespaces.

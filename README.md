@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.25 (early development)
+**Version:** 0.0.26 (early development)
 
 **Current test target:** x86-64 in QEMU
 
@@ -26,11 +26,13 @@ This is an experimental kernel, not a usable desktop or mobile operating system.
 
 ## Current milestone
 
-The kernel boots through the Limine adapter, validates its memory-map response,
-converts entries into ZyrOS-owned memory-region types, installs an IDT for CPU
-exception vectors 0-31, and runs a small physical frame allocator with explicit
-frame ownership and bounded release/reuse. The x86-64 backend also accesses
-allocated usable frames through a bounded view of the bootloader-provided HHDM.
+The kernel boots through the Limine adapter, validates the memory-map and HHDM
+responses, and copies the normalized regions plus HHDM offset into a one-shot
+ZyrOS-owned boot information snapshot. The memory allocator and later boot code
+consume that snapshot rather than retaining Limine response pointers. The kernel
+installs an IDT for CPU exception vectors 0-31 and runs a small physical frame
+allocator with explicit frame ownership and bounded release/reuse. The x86-64
+backend also accesses allocated usable frames through a bounded view of the bootloader-provided HHDM.
 The generic memory core now defines validated virtual-to-physical page-mapping
 descriptions and logical page permissions. The x86-64 backend can construct
 multiple mappings in one detached hardware page-table hierarchy, independently
@@ -90,8 +92,9 @@ bash scripts/make-iso.sh
 bash scripts/test-qemu.sh
 ```
 
-The normal QEMU smoke test checks memory-map normalization, HHDM response
-validation, physical-frame allocation, release/reuse, bounded workspace
+The normal QEMU smoke test checks Limine memory-map/HHDM response revision and
+pointer validation, capture into a ZyrOS-owned boot snapshot, snapshot-copy
+contract failures, physical-frame allocation, release/reuse, bounded workspace
 exhaustion, bounded read/write access through the boot-provided direct map,
 portable virtual-memory mapping validation, read-only inspection of the active
 x86-64 page tables, and construction plus hardware-style translation of five
@@ -240,3 +243,30 @@ This is still only a bootstrap stack for the current single-CPU kernel. It is
 not a per-CPU stack system, interrupt stack table, task stack allocator, or
 proof that every future address-space dependency is present. The detached root
 remains inactive and CR3 is not changed.
+
+
+## 0.0.26 — Copy boot responses into a ZyrOS-owned snapshot
+
+The current boot protocol inventory contains two response objects consumed by
+the kernel: Limine's memory-map response (including its entry-pointer array and
+individual entries) and its HHDM response. The boot adapter validates response
+revisions, pointer alignment and ranges, memory-map entry count, null pointers,
+region lengths, address overflow, ordering, overlap, and the HHDM offset's
+non-zero 4 KiB alignment.
+
+A one-shot boot capture copies the normalized memory regions into a fixed
+1024-entry ZyrOS-owned BSS buffer and copies the HHDM offset as a scalar. The
+copy path independently checks capacity, non-empty ranges, overflow, ordering,
+and overlap. `BootInfoSnapshot` retains only an immutable slice into kernel-owned
+storage and the scalar HHDM offset. After the copy, both response-pointer
+fields in the Limine request records are cleared and verified null; no Limine
+response or entry pointer remains retained by the kernel. The Limine adapter
+is private to the boot module.
+
+The normal and controlled-exception QEMU tests require snapshot-capture and
+copy-contract markers. Synthetic checks cover successful copying, undersized
+workspace rejection without writes, empty regions, address overflow, and
+overlapping regions. Bootloader response memory is not reclaimed or reused;
+this milestone only removes ZyrOS's runtime dependency on those response
+pointers after capture. The detached candidate remains inactive and no CR3 or
+TLB operation is introduced.

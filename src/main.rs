@@ -131,47 +131,51 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.25 (owned bootstrap stack)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.26 (owned boot information snapshot)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
     arch::x86_64::serial::write_str("[ OK ] COM1 serial output initialized\r\n");
 
-    arch::x86_64::serial::write_str("[INFO] Reading Limine memory map...\r\n");
+    arch::x86_64::serial::write_str("[INFO] Capturing bootloader responses...\r\n");
 
-    let mut memory_map = match unsafe { boot::limine::LimineMemoryMap::from_handoff() } {
-        Ok(map) => map,
+    let mut boot_info = match unsafe { boot::BootInfoSnapshot::capture_from_limine() } {
+        Ok(snapshot) => snapshot,
         Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Limine memory-map adapter: ");
+            arch::x86_64::serial::write_str("[FAIL] Boot information capture: ");
             arch::x86_64::serial::write_str(error.as_str());
             arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_MEMMAP_VALIDATION_FAILED\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BOOT_INFO_CAPTURE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
     };
 
-    if !report_memory_map(&memory_map) {
-        arch::x86_64::serial::write_str("[FAIL] Could not read a normalized memory-region entry.\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_MEMMAP_READ_FAILED\r\n");
+    let hhdm_offset = boot_info.hhdm_offset();
+
+    arch::x86_64::serial::write_str("[ OK ] Limine memory-map response validated and copied\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Limine HHDM response validated and copied\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Limine response pointers cleared after snapshot capture\r\n");
+    arch::x86_64::serial::write_str("[ OK ] ZyrOS-owned boot information snapshot captured\r\n");
+    arch::x86_64::serial::write_str("[BOOT] memory_regions=");
+    arch::x86_64::serial::write_dec_u64(boot_info.memory_region_count() as u64);
+    arch::x86_64::serial::write_str(" hhdm_offset=");
+    arch::x86_64::serial::write_hex_u64(hhdm_offset);
+    arch::x86_64::serial::write_str(" retained_bootloader_pointers=0\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BOOT_INFO_SNAPSHOT_CAPTURED\r\n");
+
+    if !boot::info::test_snapshot_copy_contract() {
+        arch::x86_64::serial::write_str("[FAIL] Boot snapshot copy contract test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BOOT_SNAPSHOT_COPY_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
+    arch::x86_64::serial::write_str("[ OK ] Boot snapshot copy contract test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BOOT_SNAPSHOT_COPY_TEST_PASSED\r\n");
 
-    debugcon_write_str("[DEBUG] ZYROS_MEMMAP_VALIDATED\r\n");
-
-    let hhdm = match unsafe { boot::limine::LimineHhdm::from_handoff() } {
-        Ok(response) => response,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Limine HHDM adapter: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_HHDM_RESPONSE_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-    arch::x86_64::serial::write_str("[ OK ] Limine HHDM response validated\r\n");
-    arch::x86_64::serial::write_str("[HHDM] offset=");
-    arch::x86_64::serial::write_hex_u64(hhdm.offset());
-    arch::x86_64::serial::write_str("\r\n");
+    if !report_memory_map(&boot_info) {
+        arch::x86_64::serial::write_str("[FAIL] Could not read a ZyrOS-owned memory-region entry.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BOOT_SNAPSHOT_READ_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
 
     arch::x86_64::serial::write_str("[INFO] Initializing physical frame allocator...\r\n");
     let frame_size = match memory::FrameSize::new(arch::x86_64::BASE_PAGE_SIZE) {
@@ -187,7 +191,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     // This view consumes the HHDM mapping supplied by the bootloader. It
     // does not create or modify page tables and is isolated in x86-64 code.
     let direct_map = match unsafe {
-        arch::x86_64::direct_map::DirectMapView::new(hhdm.offset(), frame_size)
+        arch::x86_64::direct_map::DirectMapView::new(hhdm_offset, frame_size)
     } {
         Ok(view) => view,
         Err(error) => {
@@ -199,7 +203,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         }
     };
     arch::x86_64::serial::write_str("[ OK ] x86-64 boot direct-map view initialized\r\n");
-    if direct_map.offset() != hhdm.offset()
+    if direct_map.offset() != hhdm_offset
         || direct_map.frame_size().bytes() != frame_size.bytes()
     {
         arch::x86_64::serial::write_str("[FAIL] Direct-map view configuration mismatch.\r\n");
@@ -212,7 +216,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let mut free_storage = [0u64; 64];
     let free_storage_capacity = free_storage.len() as u64;
     let mut frame_allocator = match memory::PhysicalFrameAllocator::new(
-        &mut memory_map,
+        &mut boot_info,
         frame_size,
         &mut free_storage,
     ) {
@@ -543,7 +547,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("\r\n");
 
     let frame_physical_address = reused_frames[0].as_ref().unwrap().start_address();
-    let hhdm_virtual_address = match hhdm.offset().checked_add(frame_physical_address) {
+    let hhdm_virtual_address = match hhdm_offset.checked_add(frame_physical_address) {
         Some(address) => address,
         None => {
             arch::x86_64::serial::write_str("[FAIL] HHDM virtual address overflow.\r\n");
@@ -2909,8 +2913,8 @@ fn test_bounded_reuse_workspace() -> bool {
 fn report_memory_map(source: &impl MemoryRegionSource) -> bool {
     use memory::MemoryRegionKind;
 
-    arch::x86_64::serial::write_str("[ OK ] Limine memory map validated\r\n");
-    arch::x86_64::serial::write_str("[MEM] provider=Limine -> ZyrOS MemoryRegionSource\r\n");
+    arch::x86_64::serial::write_str("[ OK ] ZyrOS-owned boot memory map validated\r\n");
+    arch::x86_64::serial::write_str("[MEM] provider=ZyrOS-owned snapshot source=Limine\r\n");
     arch::x86_64::serial::write_str("[MEM] entries=");
     arch::x86_64::serial::write_dec_u64(source.region_count() as u64);
     arch::x86_64::serial::write_str("\r\n");

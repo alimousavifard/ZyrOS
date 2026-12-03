@@ -317,20 +317,39 @@ runtime dependency. Do not activate it or write CR3.
 - [x] Assign every bootstrap-stack page the explicit supervisor RW/NX `KernelStack` role.
 - [x] Validate that the active RSP lies inside the exported stack bounds.
 - [x] Add mandatory QEMU checks for stack validation in normal and controlled-exception boots.
-- [ ] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-exception QEMU tests on the pushed commit.
+- [x] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-exception QEMU tests on the pushed commit.
 
 This milestone replaces the temporary Limine entry stack before Rust executes.
 It does not add per-CPU stacks, IST stacks, task stacks, or stack growth.
 The detached candidate remains inactive; do not write CR3.
 
+## 0.0.26 — Capture a ZyrOS-owned boot information snapshot
+
+- [x] Inventory the Limine responses currently consumed by kernel code.
+- [x] Confirm the current inventory is limited to memory map and HHDM.
+- [x] Validate memory-map and HHDM response revisions.
+- [x] Validate HHDM offset non-zero and 4 KiB alignment.
+- [x] Copy normalized memory regions into fixed kernel-owned storage without
+      heap allocation.
+- [x] Copy the HHDM offset as a scalar.
+- [x] Clear and verify the consumed response-pointer fields in the request records.
+- [x] Revalidate copied memory-region capacity, length, overflow, ordering,
+      and overlap.
+- [x] Keep Limine ABI types private to the boot module.
+- [x] Make the physical frame allocator consume `BootInfoSnapshot`.
+- [x] Add synthetic copy-contract tests and mandatory QEMU markers.
+- [ ] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-
+      exception QEMU tests on the pushed commit.
+
+The snapshot does not reclaim or overwrite Limine response memory. The HHDM
+remains an active mapping supplied by the bootloader. No CR3 switch or TLB
+operation is introduced.
+
 ## Next evaluation items
 
-- Inventory and validate the exact Limine response objects that remain needed
-  after boot handoff.
-- Inventory and validate the exact Limine response objects that remain needed
-  after boot handoff.
-- Identify allocator metadata and every direct-map access required by the
-  transition path.
-- Only after those inventories are complete, evaluate a read-only activation
-  proof. Do not enable CR3 switching merely because the image mapping test
-  passes.
+- Inventory allocator metadata, active page-table pages, and every direct-map
+  range that the kernel will still need after a future address-space switch.
+- Establish an explicit ownership and lifetime contract for bootloader-reclaimable
+  memory before considering any reclamation.
+- Keep address-space activation disabled until the full transition dependency
+  inventory is complete and independently tested.

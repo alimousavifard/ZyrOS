@@ -55,7 +55,7 @@ const LIMINE_MEMMAP_RESERVED_MAPPED: u64 = 8;
 const LIMINE_MEMORY_ALIGNMENT: u64 = 4096;
 
 /// A defensive upper bound for bootloader-provided entries.
-const MAX_MEMORY_MAP_ENTRIES: u64 = 1024;
+pub(crate) const MAX_MEMORY_MAP_ENTRIES: u64 = 1024;
 
 /// The bootloader writes the response pointer into this request before
 /// transferring control to the kernel.
@@ -84,6 +84,7 @@ pub enum LimineMemoryMapError {
     MissingResponse,
     MisalignedResponse,
     EmptyMap,
+    UnsupportedRevision,
     TooManyEntries,
     MissingEntriesArray,
     MisalignedEntriesArray,
@@ -102,6 +103,7 @@ impl LimineMemoryMapError {
             Self::MissingResponse => "Limine did not provide a memory-map response",
             Self::MisalignedResponse => "memory-map response pointer is misaligned",
             Self::EmptyMap => "memory map contains no entries",
+            Self::UnsupportedRevision => "memory-map response revision is not supported",
             Self::TooManyEntries => "memory map exceeds the safety limit",
             Self::MissingEntriesArray => "memory-map entries array is null",
             Self::MisalignedEntriesArray => "memory-map entries array is misaligned",
@@ -147,6 +149,10 @@ impl LimineMemoryMap {
         }
 
         let response = unsafe { response_ptr.read_volatile() };
+
+        if response.revision != 0 {
+            return Err(LimineMemoryMapError::UnsupportedRevision);
+        }
 
         if response.entry_count == 0 {
             return Err(LimineMemoryMapError::EmptyMap);
@@ -335,6 +341,8 @@ pub enum LimineHhdmError {
     MissingResponse,
     MisalignedResponse,
     AddressOverflow,
+    UnsupportedRevision,
+    InvalidOffset,
 }
 
 impl LimineHhdmError {
@@ -343,6 +351,8 @@ impl LimineHhdmError {
             Self::MissingResponse => "Limine did not provide an HHDM response",
             Self::MisalignedResponse => "HHDM response pointer is misaligned",
             Self::AddressOverflow => "HHDM response pointer range overflows",
+            Self::UnsupportedRevision => "HHDM response revision is not supported",
+            Self::InvalidOffset => "HHDM offset is zero or not 4 KiB aligned",
         }
     }
 }
@@ -374,6 +384,13 @@ impl LimineHhdm {
         }
 
         let response = unsafe { response_ptr.read_volatile() };
+        if response.revision != 0 {
+            return Err(LimineHhdmError::UnsupportedRevision);
+        }
+        if response.offset == 0 || response.offset % LIMINE_MEMORY_ALIGNMENT != 0 {
+            return Err(LimineHhdmError::InvalidOffset);
+        }
+
         Ok(Self {
             offset: response.offset,
         })
@@ -381,5 +398,27 @@ impl LimineHhdm {
 
     pub const fn offset(self) -> u64 {
         self.offset
+    }
+}
+
+
+/// Clear the two response pointers after their data has been copied into the
+/// ZyrOS-owned boot snapshot.
+///
+/// # Safety
+/// The Limine handoff must be complete, and the caller must have validated and
+/// copied both responses. The bootloader no longer owns these request fields
+/// after transferring control to the kernel.
+pub(super) unsafe fn clear_consumed_response_pointers() -> bool {
+    unsafe {
+        ptr::addr_of_mut!(MEMORY_MAP_REQUEST.response).write_volatile(ptr::null_mut());
+        ptr::addr_of_mut!(HHDM_REQUEST.response).write_volatile(ptr::null_mut());
+
+        ptr::addr_of!(MEMORY_MAP_REQUEST.response)
+            .read_volatile()
+            .is_null()
+            && ptr::addr_of!(HHDM_REQUEST.response)
+                .read_volatile()
+                .is_null()
     }
 }
