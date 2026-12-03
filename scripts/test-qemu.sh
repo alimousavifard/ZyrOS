@@ -66,6 +66,17 @@ if ! grep -Fq '[DEBUG] ZYROS_KERNEL_ENTRY' "$DEBUGCON_LOG" 2>/dev/null; then
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Dedicated 64 KiB bootstrap stack bounds validated' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the dedicated kernel bootstrap stack was not validated." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_BOOTSTRAP_STACK_VALIDATED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the dedicated bootstrap stack validation marker was not found." >&2
+  exit 1
+fi
+
+
 if ! grep -Fq '[ OK ] CPU exception IDT installed (vectors 0-31)' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: CPU exception IDT initialization did not complete." >&2
   exit 1

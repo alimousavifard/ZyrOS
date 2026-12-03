@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.24)
+# ZyrOS — Architecture Notes (0.0.25)
 
 ## Current milestone
 
@@ -465,3 +465,30 @@ The candidate still is not activatable. It does not yet contain the complete
 bootstrap stack extent, every bootloader response object, allocator metadata,
 the full HHDM, device mappings, or per-CPU state. No CR3 write or TLB
 invalidation is performed in this milestone.
+
+
+## Owned bootstrap stack and entry handoff (0.0.25)
+
+The linker defines a dedicated 64 KiB `.bootstrap_stack` output section as
+NOLOAD memory inside the writable kernel PT_LOAD segment. Its start and end
+are 4 KiB aligned, and linker assertions require its exact size. The section
+is backed by a `#[used]` Rust static with 4 KiB alignment.
+
+The ELF entry symbol `_start` is a small assembly trampoline rather than a
+Rust function. It executes `cli` and `cld`, loads RSP from
+`__zyros_bootstrap_stack_top`, aligns RSP to 16 bytes, clears RBP, and calls
+`zyros_kernel_main`. Thus the Rust kernel does not depend on Limine's temporary
+entry stack. The call establishes the normal System V AMD64 function-entry
+alignment for the Rust function.
+
+`KernelImageLayout` now contains five ordered ranges: text, Limine requests,
+read-only data, writable data/BSS, and the dedicated bootstrap stack. The stack
+is audited separately and each of its pages receives the `KernelStack` role
+when the detached candidate is built. The runtime verifies that the current
+RSP lies strictly inside the linker-exported stack bounds and that the range
+is exactly 64 KiB and page-aligned.
+
+This is a single bootstrap stack only. ZyrOS does not yet have per-CPU stacks,
+an IST stack policy, task stacks, guard-page growth, or a general stack
+allocator. The candidate remains detached; no CR3 write or TLB invalidation
+occurs.

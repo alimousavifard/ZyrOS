@@ -4,6 +4,45 @@
 use core::arch::asm;
 use core::panic::PanicInfo;
 
+// Limine enters at _start using a bootloader-owned stack. Switch immediately
+// to a kernel-owned stack before entering Rust, so every subsequent stack page
+// has linker-defined bounds and can be audited as part of the kernel image.
+core::arch::global_asm!(
+    r#"
+    .section .text._start,"ax"
+    .global _start
+    .type _start, @function
+_start:
+        cli
+        cld
+        lea rsp, [rip + __zyros_bootstrap_stack_top]
+        and rsp, -16
+        xor rbp, rbp
+        call zyros_kernel_main
+
+.Lzyros_bootstrap_halt:
+        cli
+        hlt
+        jmp .Lzyros_bootstrap_halt
+    .size _start, .-_start
+    "#
+);
+
+extern "C" {
+    fn _start();
+}
+
+const BOOTSTRAP_STACK_BYTES: usize = 64 * 1024;
+
+#[allow(dead_code)]
+#[repr(C, align(4096))]
+struct BootstrapStack([u8; BOOTSTRAP_STACK_BYTES]);
+
+#[used]
+#[link_section = ".bootstrap_stack"]
+static mut ZYROS_BOOTSTRAP_STACK: BootstrapStack =
+    BootstrapStack([0; BOOTSTRAP_STACK_BYTES]);
+
 mod arch;
 mod boot;
 mod memory;
@@ -78,9 +117,10 @@ fn allocate_frame_or_halt<'a, S: memory::MemoryRegionSource + ?Sized>(
     }
 }
 
-/// Kernel entry point. Limine enters in 64-bit mode and provides an initial stack.
+/// Rust kernel entry point, called only after the assembly trampoline has
+/// switched from Limine's temporary stack to the dedicated ZyrOS bootstrap stack.
 #[no_mangle]
-pub extern "C" fn _start() -> ! {
+pub extern "C" fn zyros_kernel_main() -> ! {
     debugcon_write_str("[DEBUG] ZYROS_KERNEL_ENTRY\r\n");
 
     arch::x86_64::serial::initialize();
@@ -91,7 +131,7 @@ pub extern "C" fn _start() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.24 (complete kernel image mappings)\r\n");
+    arch::x86_64::serial::write_str("       Kernel 0.0.25 (owned bootstrap stack)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -463,7 +503,7 @@ pub extern "C" fn _start() -> ! {
         }
     };
 
-    for index in 0..4usize {
+    for index in 0..5usize {
         let segment = match kernel_image_report.segment(index) {
             Some(segment) => segment,
             None => {
@@ -2103,6 +2143,29 @@ pub extern "C" fn _start() -> ! {
         }
     };
 
+    let bootstrap_stack = kernel_image_layout.bootstrap_stack();
+    let bootstrap_stack_bytes = bootstrap_stack.end() - bootstrap_stack.start();
+    if bootstrap_stack_bytes != BOOTSTRAP_STACK_BYTES as u64
+        || current_stack_pointer <= bootstrap_stack.start()
+        || current_stack_pointer >= bootstrap_stack.end()
+        || (bootstrap_stack.start() & 0xfff) != 0
+        || (bootstrap_stack.end() & 0xfff) != 0
+    {
+        arch::x86_64::serial::write_str("[FAIL] Dedicated bootstrap stack bounds or active RSP are invalid.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_VALIDATION_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    arch::x86_64::serial::write_str("[ OK ] Dedicated 64 KiB bootstrap stack bounds validated\r\n");
+    arch::x86_64::serial::write_str("[STACK] start=");
+    arch::x86_64::serial::write_hex_u64(bootstrap_stack.start());
+    arch::x86_64::serial::write_str(" end=");
+    arch::x86_64::serial::write_hex_u64(bootstrap_stack.end());
+    arch::x86_64::serial::write_str(" current_rsp=");
+    arch::x86_64::serial::write_hex_u64(current_stack_pointer);
+    arch::x86_64::serial::write_str("\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_VALIDATED\r\n");
+
     let kernel_entry_address = _start as *const () as usize as u64;
     let exception_dispatch_address =
         arch::x86_64::exceptions::zyros_exception_dispatch as *const () as usize as u64;
@@ -2176,6 +2239,9 @@ pub extern "C" fn _start() -> ! {
             arch::x86_64::kernel_image::KernelImageSegmentKind::WritableData => {
                 arch::x86_64::activation::CriticalMappingRole::KernelWritableData
             }
+            arch::x86_64::kernel_image::KernelImageSegmentKind::BootstrapStack => {
+                arch::x86_64::activation::CriticalMappingRole::KernelStack
+            }
         };
 
         if critical_mapping_count >= critical_mapping_workspace.len() {
@@ -2197,8 +2263,8 @@ pub extern "C" fn _start() -> ! {
     }
 
     // Add non-image runtime sentinels only when their page is not already
-    // represented by a linker-defined image page. This avoids conflicting
-    // role descriptions for an IDT/GDT/stack stored inside .bss or .data.
+    // represented by a linker-defined image page. The complete bootstrap stack
+    // is now a dedicated linker segment with its own KernelStack role.
     let additional_critical_mappings = [
         arch::x86_64::activation::CriticalMapping::new(
             arch::x86_64::activation::CriticalMappingRole::KernelCode,
@@ -2410,11 +2476,8 @@ pub extern "C" fn _start() -> ! {
 }
 
 
-/// Exercise the platform-neutral virtual-memory description contract.
-///
-/// This validates metadata only. It does not create mappings or dereference
-/// physical addresses.
-/// Validate linker-style kernel image segment ranges without touching hardware.
+/// Validate the five linker-defined kernel image ranges, including the
+/// dedicated bootstrap stack, without touching hardware.
 fn test_kernel_image_layout_contract() -> bool {
     use arch::x86_64::kernel_image::{
         KernelImageAuditError, KernelImageLayout, KernelImageSegment,
@@ -2442,16 +2505,25 @@ fn test_kernel_image_layout_contract() -> bool {
             0xffff_ffff_8000_5000,
             0xffff_ffff_8000_7000,
         ),
+        KernelImageSegment::new(
+            KernelImageSegmentKind::BootstrapStack,
+            0xffff_ffff_8000_7000,
+            0xffff_ffff_8000_9000,
+        ),
     ];
-
-    if KernelImageLayout::from_segments(valid).is_err() {
-        return false;
-    }
 
     let layout = match KernelImageLayout::from_segments(valid) {
         Ok(layout) => layout,
         Err(_) => return false,
     };
+
+    let stack = layout.bootstrap_stack();
+    if stack.kind() != KernelImageSegmentKind::BootstrapStack
+        || stack.start() != 0xffff_ffff_8000_7000
+        || stack.end() != 0xffff_ffff_8000_9000
+    {
+        return false;
+    }
 
     let expected_pages = [
         (KernelImageSegmentKind::Text, 0xffff_ffff_8000_0000),
@@ -2461,6 +2533,8 @@ fn test_kernel_image_layout_contract() -> bool {
         (KernelImageSegmentKind::ReadOnlyData, 0xffff_ffff_8000_4000),
         (KernelImageSegmentKind::WritableData, 0xffff_ffff_8000_5000),
         (KernelImageSegmentKind::WritableData, 0xffff_ffff_8000_6000),
+        (KernelImageSegmentKind::BootstrapStack, 0xffff_ffff_8000_7000),
+        (KernelImageSegmentKind::BootstrapStack, 0xffff_ffff_8000_8000),
     ];
 
     let mut pages = layout.pages();
@@ -2485,13 +2559,10 @@ fn test_kernel_image_layout_contract() -> bool {
             0xffff_ffff_8000_0000,
             0xffff_ffff_8000_2001,
         ),
-        KernelImageSegment::new(
-            KernelImageSegmentKind::BootRequests,
-            0xffff_ffff_8000_2000,
-            0xffff_ffff_8000_3000,
-        ),
+        valid[1],
         valid[2],
         valid[3],
+        valid[4],
     ];
     if !matches!(
         KernelImageLayout::from_segments(overlapping),
@@ -2512,6 +2583,7 @@ fn test_kernel_image_layout_contract() -> bool {
         ),
         valid[2],
         valid[3],
+        valid[4],
     ];
     if !matches!(
         KernelImageLayout::from_segments(misaligned),
@@ -2527,6 +2599,7 @@ fn test_kernel_image_layout_contract() -> bool {
         valid[0],
         valid[2],
         valid[3],
+        valid[4],
     ];
     if !matches!(
         KernelImageLayout::from_segments(reversed_order),
@@ -2544,6 +2617,7 @@ fn test_kernel_image_layout_contract() -> bool {
         valid[1],
         valid[2],
         valid[3],
+        valid[4],
     ];
     matches!(
         KernelImageLayout::from_segments(empty),

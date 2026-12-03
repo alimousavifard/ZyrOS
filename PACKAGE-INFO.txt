@@ -1,35 +1,21 @@
-ZyrOS 0.0.24 — Full Source Package
+ZyrOS 0.0.25 — Full Source Package
 
-Milestone: construct a detached mapping set for every page in the
-linker-defined kernel image, plus the currently identified stack, IDT, GDT,
-and one active-root HHDM access page.
+Milestone: replace Limine's temporary entry stack with a dedicated ZyrOS-owned
+64 KiB bootstrap stack before entering Rust.
 
-Includes the complete project source, Rust toolchain configuration, Limine boot
-configuration, linker script, Windows/Linux build scripts, GitHub Actions
-workflow, QEMU tests, and architecture/roadmap/release documentation.
+Included:
+- Complete ZyrOS project source and architecture-neutral memory core.
+- x86-64 assembly entry trampoline and kernel-owned bootstrap stack.
+- Linker script with exported stack bounds and size/alignment assertions.
+- Five-segment kernel image audit and role-specific detached mapping.
+- Normal and controlled-exception QEMU tests.
+- GitHub Actions workflow and Windows instructions.
+- Architecture, roadmap, and release documentation.
 
-New subsystem:
-- Allocation-free iteration over every 4 KiB page in validated image segments.
-- Explicit critical roles for kernel text, boot requests, read-only data, and
-  writable data/BSS.
-- Detached candidate mappings for all linker-defined image pages.
-- RX text, RO/NX boot-request and read-only pages, RW/NX writable data and stack.
-- Deduplication of stack/IDT/GDT/code sentinels already covered by image pages.
-- Expanded bounded page and page-table workspaces.
-- Full-page candidate preflight and mandatory QEMU markers.
+The bootstrap stack is a single-CPU early-boot stack, not a task/per-CPU/IST
+stack subsystem. The detached address-space candidate remains inactive.
+No CR3 write or TLB invalidation is performed.
 
-Safety boundary:
-This is a complete mapping set for the linker-defined kernel image only, plus
-a limited set of runtime sentinels. It does not include the full bootstrap
-stack extent, all Limine response objects, allocator metadata, all HHDM ranges,
-device mappings, or per-CPU state. The candidate remains detached. No CR3
-write, TLB invalidation, or address-space activation is performed.
-
-Version: 0.0.24
-Build status: source assembled and statically inspected. Rust compilation and
-normal/exception QEMU execution must be confirmed by GitHub Actions.
-
-CI correction:
-- Removed obsolete sentinel-only success-marker assertions from the QEMU test
-  script. The new complete-image plan and preflight markers remain mandatory.
-- No kernel behavior or paging implementation changed in this correction.
+Version: 0.0.25
+Build status: static checks and synthetic linker validation only.
+Rust compilation and QEMU execution must be confirmed by GitHub Actions.

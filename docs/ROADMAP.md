@@ -283,7 +283,7 @@ not commitments to implement every listed subsystem.
 - [x] Report per-segment writable, executable, and W+X page counts.
 - [x] Add QEMU checks for valid/invalid synthetic ranges and a live audit that
       rejects missing pages, user mappings, and missing required permissions.
-- [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 This is an image inventory and audit, not a complete replacement address space.
 It does not cover the full boot stack, bootloader response objects, allocator
@@ -303,15 +303,30 @@ the detached candidate or write CR3.
 - [x] Keep the 12-frame native workspace-exhaustion regression test isolated
       from the larger complete-image candidate workspace.
 - [x] Preflight every required mapping in the detached candidate.
-- [ ] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
+- [x] Pass normal-boot and controlled-exception QEMU tests on the pushed commit.
 
 The candidate covers the complete linker-defined kernel image, not every
 runtime dependency. Do not activate it or write CR3.
 
+## 0.0.25 — Replace the bootloader entry stack with a ZyrOS-owned bootstrap stack
+
+- [x] Add a small assembly `_start` trampoline and call Rust only after switching stacks.
+- [x] Reserve a dedicated 64 KiB page-aligned NOLOAD bootstrap stack.
+- [x] Export and assert the stack start, end, top, alignment, and exact size in the linker script.
+- [x] Add the bootstrap stack as a fifth linker-defined kernel image segment.
+- [x] Assign every bootstrap-stack page the explicit supervisor RW/NX `KernelStack` role.
+- [x] Validate that the active RSP lies inside the exported stack bounds.
+- [x] Add mandatory QEMU checks for stack validation in normal and controlled-exception boots.
+- [ ] Pass Rust build, ELF inspection, normal QEMU boot, and controlled-exception QEMU tests on the pushed commit.
+
+This milestone replaces the temporary Limine entry stack before Rust executes.
+It does not add per-CPU stacks, IST stacks, task stacks, or stack growth.
+The detached candidate remains inactive; do not write CR3.
+
 ## Next evaluation items
 
-- Determine the full bootstrap stack bounds from a validated boot/runtime
-  contract rather than mapping only the page containing the current RSP.
+- Inventory and validate the exact Limine response objects that remain needed
+  after boot handoff.
 - Inventory and validate the exact Limine response objects that remain needed
   after boot handoff.
 - Identify allocator metadata and every direct-map access required by the

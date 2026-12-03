@@ -11,7 +11,7 @@ use super::paging_inspect::{PageTableInspectError, PageTableInspector};
 
 const PAGE_BYTES: u64 = 4096;
 const PAGE_MASK: u64 = PAGE_BYTES - 1;
-const SEGMENT_COUNT: usize = 4;
+const SEGMENT_COUNT: usize = 5;
 
 extern "C" {
     #[link_name = "__zyros_text_start"]
@@ -30,6 +30,10 @@ extern "C" {
     static ZYROS_RW_START: u8;
     #[link_name = "__zyros_rw_end"]
     static ZYROS_RW_END: u8;
+    #[link_name = "__zyros_bootstrap_stack_start"]
+    static ZYROS_BOOTSTRAP_STACK_START: u8;
+    #[link_name = "__zyros_bootstrap_stack_end"]
+    static ZYROS_BOOTSTRAP_STACK_END: u8;
 }
 
 /// One loadable region of the kernel image.
@@ -39,6 +43,7 @@ pub enum KernelImageSegmentKind {
     BootRequests,
     ReadOnlyData,
     WritableData,
+    BootstrapStack,
 }
 
 impl KernelImageSegmentKind {
@@ -48,6 +53,7 @@ impl KernelImageSegmentKind {
             Self::BootRequests => "boot-requests",
             Self::ReadOnlyData => "rodata",
             Self::WritableData => "writable-data+bss",
+            Self::BootstrapStack => "bootstrap-stack",
         }
     }
 
@@ -56,7 +62,7 @@ impl KernelImageSegmentKind {
     }
 
     const fn requires_write(self) -> bool {
-        matches!(self, Self::BootRequests | Self::WritableData)
+        matches!(self, Self::BootRequests | Self::WritableData | Self::BootstrapStack)
     }
 }
 
@@ -247,7 +253,7 @@ impl KernelImageLayout {
     ///
     /// # Safety
     /// The linked image must use the ZyrOS linker script, which exports the
-    /// four section boundary pairs declared below.
+    /// five section boundary pairs declared below.
     pub unsafe fn from_linker_symbols() -> Result<Self, KernelImageAuditError> {
         let segments = unsafe {
             [
@@ -271,6 +277,11 @@ impl KernelImageLayout {
                     core::ptr::addr_of!(ZYROS_RW_START) as u64,
                     core::ptr::addr_of!(ZYROS_RW_END) as u64,
                 ),
+                KernelImageSegment::new(
+                    KernelImageSegmentKind::BootstrapStack,
+                    core::ptr::addr_of!(ZYROS_BOOTSTRAP_STACK_START) as u64,
+                    core::ptr::addr_of!(ZYROS_BOOTSTRAP_STACK_END) as u64,
+                ),
             ]
         };
 
@@ -286,6 +297,7 @@ impl KernelImageLayout {
             KernelImageSegmentKind::BootRequests,
             KernelImageSegmentKind::ReadOnlyData,
             KernelImageSegmentKind::WritableData,
+            KernelImageSegmentKind::BootstrapStack,
         ];
 
         let mut previous_end = 0u64;
@@ -322,6 +334,11 @@ impl KernelImageLayout {
         &self.segments
     }
 
+    /// Return the linker-defined, dedicated kernel bootstrap stack range.
+    pub const fn bootstrap_stack(&self) -> KernelImageSegment {
+        self.segments[4]
+    }
+
     /// Iterate over every 4 KiB page covered by the validated image segments.
     ///
     /// Segment starts are page-aligned and each segment was checked for a
@@ -350,6 +367,7 @@ impl KernelImageLayout {
             KernelImageSegmentAudit::empty(KernelImageSegmentKind::BootRequests),
             KernelImageSegmentAudit::empty(KernelImageSegmentKind::ReadOnlyData),
             KernelImageSegmentAudit::empty(KernelImageSegmentKind::WritableData),
+            KernelImageSegmentAudit::empty(KernelImageSegmentKind::BootstrapStack),
         ];
 
         let mut total_pages = 0u64;

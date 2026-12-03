@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Version:** 0.0.24 (early development)
+**Version:** 0.0.25 (early development)
 
 **Current test target:** x86-64 in QEMU
 
@@ -37,6 +37,12 @@ multiple mappings in one detached hardware page-table hierarchy, independently
 walk it to translate byte addresses and inspect effective permissions, remove
 individual mappings, and reclaim empty intermediate tables for reuse. It does
 not activate that hierarchy or modify the active address space.
+
+The kernel now also switches from Limine's temporary entry stack to a
+64 KiB page-aligned ZyrOS-owned bootstrap stack in an assembly entry trampoline
+before any Rust code executes. The linker exports the exact stack bounds, the
+image audit treats it as a distinct writable segment, and the detached mapping
+candidate assigns every stack page the supervisor RW/NX `KernelStack` policy.
 
 The memory core consumes only the `MemoryRegionSource` interface. It does not
 depend on Limine's ABI or numeric memory-map type values. The active architecture
@@ -213,3 +219,24 @@ This is still not a complete replacement address space. The full bootstrap
 stack extent, Limine response objects, allocator metadata, complete HHDM,
 device mappings, and per-CPU state remain outside this milestone. The
 candidate remains detached; ZyrOS does not write CR3 or invalidate TLBs.
+
+
+## 0.0.25 — Owned bootstrap stack
+
+The x86-64 entry point is now a small assembly trampoline. It disables maskable
+interrupts, clears the direction flag, switches RSP to a dedicated 64 KiB
+page-aligned stack, aligns the stack for the System V AMD64 call boundary, and
+only then calls the Rust kernel entry. The previous reliance on the stack
+provided by Limine ends before Rust code starts.
+
+The linker exports the stack start/end/top symbols and asserts its exact size
+and page alignment. The kernel image inventory now treats the bootstrap stack
+as a fifth, distinct segment; all of its pages are audited and included in the
+detached candidate with supervisor RW/NX permissions. QEMU verifies that the
+active RSP lies inside the exported stack bounds in both normal and controlled
+exception boot runs.
+
+This is still only a bootstrap stack for the current single-CPU kernel. It is
+not a per-CPU stack system, interrupt stack table, task stack allocator, or
+proof that every future address-space dependency is present. The detached root
+remains inactive and CR3 is not changed.
