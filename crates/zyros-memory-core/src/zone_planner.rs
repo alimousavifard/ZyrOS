@@ -405,7 +405,7 @@ impl MemoryMapZonePlanner {
     ) -> Result<MemoryZonePlanSummary, MemoryZonePlanError> {
         let mut frame_count = 0u64;
         let mut largest_zone_frames = 0u64;
-        let mut max_planned_order = None;
+        let mut max_planned_order: Option<u8> = None;
         let mut frame_count_overflow = false;
 
         let zone_count = walk_plans(
