@@ -1,22 +1,26 @@
-ZyrOS 0.0.56 — Full Source Package (development candidate)
+ZyrOS 0.0.62 — Full Source Package (development candidate)
 
-0.0.56 changes:
-- Add DmaAllocationConstraints with validated power-of-two alignment and
-  non-crossing boundary requirements, an exclusive physical-address ceiling,
-  and a maximum contiguous allocation size.
-- Add constrained allocation to BuddyAllocator and BuddyZoneManager.
-- Check the allocation end against the exclusive address limit rather than
-  requiring the complete zone to fit below the limit.
-- Combine physical constraints with an optional exact zone class.
-- Add regression tests for constraint validation, alignment, boundary,
-  maximum size, address limits, and zone-class selection.
+0.0.62 changes:
+- Extract QEMU-executed kernel contract tests and synthetic fixtures from
+  src/main.rs into src/boot/contract_tests.rs without changing their order or
+  diagnostic markers.
+- Move normalized boot memory-map serial reporting into
+  src/boot/diagnostics.rs.
+- Add an implementation matrix that distinguishes boot-path integration,
+  detached page-table features, portable host-tested contracts, test-only
+  probes, and unimplemented subsystems.
+- Add a CI metadata check for package versions, candidate status, roadmap,
+  release notes, module wiring, and patch whitespace.
 
-Base: ZyrOS 0.0.55 (maintainer-reported successful CI #71 on commit 03588c5).
+Base: ZyrOS 0.0.61 (GitHub Actions #78 passed on commit 95a4bd9, as reported by
+      the project maintainer).
 
 Safety boundary:
-- These APIs constrain physical placement only.
-- They do not configure cache coherency, IOMMU, bus-address translation,
-  pinning, scatter/gather, device ownership, or hardware DMA.
-- The production PhysicalFrameAllocator and boot path remain unchanged.
+- The normal kernel still does not activate detached candidate page tables.
+- The boot PhysicalFrameAllocator remains the active PMM; Buddy zones are not
+  wired into the boot allocator.
+- DMA remains a portable contract; no hardware DMA backend is included.
+- Scheduler, processes, user mode, system calls, filesystem, and networking
+  are not implemented.
 
-Version: 0.0.56 (development candidate; exact-commit CI pending).
+Version: 0.0.62 (development candidate; exact-commit CI pending).

@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.61 (DMA mapping lifecycle state machine; exact-commit CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.62 (boot contract-test modularization and implementation traceability; exact-commit CI pending; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.60 — direction-aware DMA synchronization semantics; GitHub Actions #76 passed on commit `c5bdfb5` (maintainer-provided result).
+**Last accepted milestone:** 0.0.61 — DMA mapping lifecycle state machine; GitHub Actions #78 passed on commit `95a4bd9` (maintainer-provided result).
 
 **Current test target:** x86-64 in QEMU
 
@@ -773,7 +773,7 @@ This remains a portable contract: no architecture-specific cache operation
 or real DMA hardware backend is implemented.
 
 
-## DMA mapping lifecycle state machine (0.0.61 candidate)
+## DMA mapping lifecycle state machine (0.0.61 accepted)
 
 Each validated DMA mapping now carries an explicit lifecycle state:
 `Mapped`, `DeviceReady`, `InFlight`, `DeviceComplete`, or `CpuVisible`.
@@ -790,3 +790,19 @@ The platform trait contract requires implementations to update state only
 after successful operations and to reject unmap when `can_unmap()` is false.
 The state machine records caller/driver assertions; it does not independently
 observe hardware completion or prove that a device is quiescent.
+
+
+## Boot contract-test modularization and implementation traceability (0.0.62 candidate)
+
+The QEMU-executed portable contract tests have been moved from the kernel entry
+source into `src/boot/contract_tests.rs`. Their call order, success/failure
+diagnostics, and execution during the existing boot smoke test are unchanged.
+The normalized boot memory-map report now lives in
+`src/boot/diagnostics.rs`, keeping boot diagnostics beside the boot adapter.
+
+A new implementation matrix distinguishes code that is active in the normal
+boot path from detached page-table facilities, host-tested portable contracts,
+and capabilities that are not implemented. A CI metadata check now verifies
+that package versions, candidate status, roadmap, and release notes stay
+consistent. This refactor does not activate a detached page-table root, replace
+the boot PMM with Buddy, or add a scheduler, drivers, or hardware DMA backend.

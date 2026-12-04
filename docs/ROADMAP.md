@@ -1089,7 +1089,7 @@ specific cache instructions, IOMMU backend, device driver, hardware DMA,
 production PMM activation, or boot-path integration is included.
 
 
-## 0.0.61 — DMA mapping lifecycle state machine (candidate)
+## 0.0.61 — DMA mapping lifecycle state machine (accepted)
 
 - [x] Add explicit mapping lifecycle states and checked transition methods.
 - [x] Track successful pre-transfer synchronization and device start.
@@ -1097,8 +1097,25 @@ production PMM activation, or boot-path integration is included.
 - [x] Require post-transfer CPU synchronization for device-write directions.
 - [x] Reject unmapping while the transfer is InFlight.
 - [x] Preserve state on failed synchronization and failed unmap.
-- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
-      QEMU boot-test variants.
+- [x] Pass GitHub Actions #78 on commit `95a4bd9` (maintainer-provided result).
 
 Safety boundary: lifecycle state is a software contract. It cannot independently
 observe hardware completion or replace driver/device quiescence checks.
+
+
+## 0.0.62 — Boot contract-test modularization and implementation traceability (candidate)
+
+- [x] Move the seven portable kernel contract-test functions and synthetic
+      memory-map fixtures into `src/boot/contract_tests.rs`.
+- [x] Preserve their existing boot-time call order and diagnostic markers.
+- [x] Move normalized memory-map serial reporting into
+      `src/boot/diagnostics.rs`.
+- [x] Add an implementation matrix documenting active, detached, contract-only,
+      test-only, and not-yet-implemented capabilities.
+- [x] Add a CI metadata consistency and whitespace check.
+- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants.
+
+Safety boundary: this milestone is a structural and traceability improvement.
+It does not activate detached page tables, replace the boot PMM with Buddy,
+add hardware DMA, or introduce task/process execution.

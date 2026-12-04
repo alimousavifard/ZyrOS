@@ -1,4 +1,4 @@
-# ZyrOS 0.0.61 — DMA mapping lifecycle state machine (candidate)
+# ZyrOS 0.0.61 — DMA mapping lifecycle state machine (accepted)
 
 ## Test fixture correction
 
