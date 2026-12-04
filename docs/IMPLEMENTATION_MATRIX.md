@@ -1,7 +1,7 @@
 # ZyrOS implementation matrix
 
-**Source baseline:** maintainer-confirmed 0.0.64 commit `b856677`
-**Current candidate:** 0.0.65
+**Source baseline:** maintainer-confirmed 0.0.65 commit `6b51683`
+**Current candidate:** 0.0.66
 **Purpose:** distinguish implementation in source from integration and validation
 level. A type, API, or unit test does not by itself mean a capability is active
 in the normal kernel boot path.
@@ -30,9 +30,9 @@ in the normal kernel boot path.
 
 | Area | Current implementation | Status | Boundary / missing proof |
 |---|---|---|---|
-| Physical frame allocator | Reservation-aware `PhysicalFrameAllocator` with explicit move-only frame tokens, bounded release/reuse, explicit zero-fill through the HHDM, read-only accounting, and a checked PMM-to-domain handoff API. | Boot-integrated; 0.0.64 accepted; 0.0.65 host candidate | The handoff rejects inconsistent accounting or live PMM tokens and returns the original allocator on failure. Its unsafe caller must separately prove mappings, aliases, shared references, and DMA/device users are gone. The normal boot path still uses PMM. Allocations are not automatically zeroed. |
+| Physical frame allocator | Reservation-aware `PhysicalFrameAllocator` with explicit move-only frame tokens, bounded release/reuse, explicit zero-fill through the HHDM, read-only accounting, and a checked PMM-to-domain handoff API. | Boot-integrated; 0.0.64 accounting accepted; 0.0.65 handoff accepted; 0.0.66 plan-validation candidate | The handoff rejects inconsistent accounting or live PMM tokens and returns the original allocator on failure. Its unsafe caller must separately prove mappings, aliases, shared references, and DMA/device users are gone. The normal boot path still uses PMM. Allocations are not automatically zeroed. |
 | Buddy allocator | Fixed-capacity Buddy zones, multi-zone manager, constrained allocation, and token-routed release. | Host-tested contract | Not connected to the active boot PMM. |
-| Zone planner | Converts the active PMM map and reservation ledger into aligned power-of-two zone plans; the handoff domain can regenerate plans from the exact transferred sources. | Boot-integrated summary; host-tested handoff candidate | Plans remain descriptive and copyable. Duplicate plan consumption is still an unsafe caller obligation; the normal boot path does not activate Buddy. |
+| Zone planner | Converts the PMM map and reservation ledger into aligned power-of-two plans; validates the exact ordered plan set and PMM frame inventory after handoff. | Boot-integrated summary; host-tested handoff and exact-plan validation candidate | Validation is read-only; plans remain descriptive and copyable. Duplicate plan consumption and external quiescence remain unsafe caller obligations; normal boot does not activate Buddy. |
 | Page-table inspection | Read-only inspection and translation of the active x86-64 page-table hierarchy. | Boot-integrated; QEMU-tested | Inspection does not modify active mappings. |
 | Detached page tables | Candidate hierarchy construction, mapping, independent walking, permission checks, guard markers, unmapping, and empty-table reclamation. | QEMU-tested / detached | Normal boot does not load the candidate root into CR3. |
 | Address-space registry | Bounded lifecycle records, mapping/guard/branch accounting, leases, and detached destruction flows. | QEMU-tested contract | Does not establish process isolation or own all mapped data frames. |
@@ -83,18 +83,29 @@ in the normal kernel boot path.
 audit. GitHub Actions #84 passed on commit `b856677` and produced the 0.0.64 ISO
 and boot diagnostics. The snapshot itself is not an ownership-transfer token.
 
-## 0.0.65 candidate boundary
+## 0.0.65 accepted boundary
 
-The new unsafe `PhysicalFrameAllocator::into_handoff_domain` operation consumes
-a PMM only when accounting is consistent and no PMM-issued frame tokens remain
+The unsafe `PhysicalFrameAllocator::into_handoff_domain` operation consumes a
+PMM only when accounting is consistent and no PMM-issued frame tokens remain
 outstanding. Failure returns the original allocator for recovery. Success moves
 the one-shot domain claim, memory-map source, reservation source, and frame size
 into `PhysicalMemoryHandoffDomain`, which can regenerate zone plans or return
 its parts for PMM reconstruction. Host integration tests exercise plan parity
 and a sequential PMM-to-domain-to-Buddy test using synthetic, never-mapped
-ranges.
+ranges. GitHub Actions #85 passed on commit `6b51683`.
 
 This is not yet a production Buddy handoff. External mappings, direct-map
 aliases, shared-frame references, DMA/device quiescence, metadata backing, and
 single-use zone-plan consumption remain explicit safety obligations. The normal
 boot path continues to use the PMM; Buddy is not activated there.
+
+
+## 0.0.66 candidate boundary
+
+The candidate validates the complete ordered Buddy plan slice against the exact
+source map and reservation ledger retained by the PMM handoff domain, then checks
+that its frame inventory matches the PMM accounting total. It distinguishes a
+wrong descriptor, a wrong plan count, and an accounting mismatch. Validation is
+read-only and allocation-free; it does not prevent duplicate plan consumption
+or establish a safe single-use ownership transfer. The normal boot path remains
+PMM-backed until the exact-commit CI and later ownership milestones pass.

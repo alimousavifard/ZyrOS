@@ -1155,23 +1155,37 @@ references, DMA operations, or device accesses have ended. The snapshot alone
 does not transfer physical-memory ownership.
 
 
-## 0.0.65 — Checked PMM-to-domain handoff (candidate)
+## 0.0.65 — Checked PMM-to-domain handoff (accepted)
 
 - [x] Add `PhysicalFrameAllocator::into_handoff_domain` with a documented unsafe
       contract for external CPU/device references.
 - [x] Refuse handoff when accounting is inconsistent or PMM frame tokens remain
-      outstanding.
-- [x] Return the original PMM in `PhysicalFrameHandoffFailure` on refusal.
+      outstanding; return the original PMM on refusal.
 - [x] Preserve the one-shot domain claim, normalized map, reservation source,
       frame size, and accounting snapshot in `PhysicalMemoryHandoffDomain`.
-- [x] Add a zone-replanning API over the transferred sources.
-- [x] Test live-token refusal, allocator recovery, successful handoff, PMM
-      reconstruction, and PMM/planner/Buddy parity on synthetic memory.
-- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
-      QEMU boot-test variants for the 0.0.65 candidate.
+- [x] Add a zone-replanning API and test live-token refusal, recovery, successful
+      handoff, PMM reconstruction, and PMM/planner/Buddy parity on synthetic memory.
+- [x] Pass GitHub Actions #85 on commit `6b51683`; the workflow produced the
+      0.0.65 ISO (1.42 MB) and boot diagnostics (23.2 KB), per maintainer report.
 
-Safety boundary: this transfers the PMM's exclusive domain claim to a handoff
-value; it does not make Buddy-zone construction safe by itself. The caller must
-prove external mappings, aliases, shared references, and DMA/device activity are
-quiescent. Buddy plans remain copyable and their single-use/exclusive-range
-contract remains unsafe; the normal boot path continues to use the PMM.
+Safety boundary: the unsafe caller must prove external mappings, aliases, shared
+references, and DMA/device activity are quiescent. Buddy plans remain copyable
+and their single-use/exclusive-range contract remains unsafe; the normal boot
+path continues to use the PMM.
+
+
+## 0.0.66 — Exact source-derived Buddy zone-plan validation (candidate)
+
+- [x] Add allocation-free validation of an exact ordered zone-plan slice against
+      the source memory map, reservations, frame size, order limit, and classes.
+- [x] Add handoff-domain validation requiring planned frames to equal the PMM
+      accounting inventory.
+- [x] Report descriptor mismatch, plan-count mismatch, and accounting mismatch
+      distinctly.
+- [x] Test exact plan sets, wrong classes, and truncated plan slices.
+- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants for the 0.0.66 candidate.
+
+Safety boundary: validation is read-only and does not consume plans, prevent
+duplicate construction, prove external CPU/device quiescence, or activate Buddy
+in normal boot. Buddy construction remains under the existing unsafe contract.

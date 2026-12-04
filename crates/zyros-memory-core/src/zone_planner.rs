@@ -350,6 +350,9 @@ pub enum MemoryZonePlanError {
     PlanCountOverflow,
     FrameCountOverflow,
     CapacityFull { required: usize, capacity: usize },
+    PlanMismatch { index: usize },
+    PlanCountMismatch { generated: usize, supplied: usize },
+    AccountingFrameCountMismatch { planned: u64, accounted: u64 },
 }
 
 impl MemoryZonePlanError {
@@ -373,6 +376,15 @@ impl MemoryZonePlanError {
             Self::FrameCountOverflow => "memory-zone frame count exceeds u64 capacity",
             Self::CapacityFull { .. } => {
                 "caller-provided memory-zone plan storage is too small"
+            }
+            Self::PlanMismatch { .. } => {
+                "supplied memory-zone plan differs from the source-derived plan"
+            }
+            Self::PlanCountMismatch { .. } => {
+                "supplied memory-zone plan count differs from the source-derived count"
+            }
+            Self::AccountingFrameCountMismatch { .. } => {
+                "planned frame inventory differs from the transferred PMM accounting"
             }
         }
     }
@@ -428,6 +440,78 @@ impl MemoryMapZonePlanner {
             },
         )?;
 
+        if frame_count_overflow {
+            return Err(MemoryZonePlanError::FrameCountOverflow);
+        }
+
+        Ok(MemoryZonePlanSummary {
+            zone_count,
+            frame_count,
+            largest_zone_frames,
+            max_order: max_planned_order,
+            frame_size_bytes: frame_size.bytes(),
+        })
+    }
+
+    /// Validate that `plans` is the exact ordered plan set generated from the
+    /// supplied memory map, reservation source, frame size, order limit, and
+    /// class policy. This is an allocation-free audit: it neither claims
+    /// physical ranges nor constructs Buddy allocators.
+    ///
+    /// A count mismatch is reported separately from a descriptor mismatch.
+    /// When counts agree, the first differing descriptor index is returned.
+    pub fn validate_plans(
+        memory_map: &dyn MemoryRegionSource,
+        reservations: Option<&dyn MemoryReservationSource>,
+        frame_size: FrameSize,
+        max_order: u8,
+        classes: MemoryZoneClassPolicy,
+        plans: &[MemoryZonePlan],
+    ) -> Result<MemoryZonePlanSummary, MemoryZonePlanError> {
+        let mut supplied_index = 0usize;
+        let mut mismatch_index = None;
+        let mut frame_count = 0u64;
+        let mut frame_count_overflow = false;
+        let mut largest_zone_frames = 0u64;
+        let mut max_planned_order: Option<u8> = None;
+
+        let zone_count = walk_plans(
+            memory_map,
+            reservations,
+            frame_size,
+            max_order,
+            classes,
+            None,
+            &mut |generated| {
+                if supplied_index < plans.len()
+                    && plans[supplied_index] != generated
+                    && mismatch_index.is_none()
+                {
+                    mismatch_index = Some(supplied_index);
+                }
+                supplied_index = supplied_index.saturating_add(1);
+
+                match frame_count.checked_add(generated.frame_count()) {
+                    Some(total) => frame_count = total,
+                    None => frame_count_overflow = true,
+                }
+                largest_zone_frames = largest_zone_frames.max(generated.frame_count());
+                max_planned_order = Some(match max_planned_order {
+                    Some(current) => current.max(generated.order()),
+                    None => generated.order(),
+                });
+            },
+        )?;
+
+        if zone_count != plans.len() {
+            return Err(MemoryZonePlanError::PlanCountMismatch {
+                generated: zone_count,
+                supplied: plans.len(),
+            });
+        }
+        if let Some(index) = mismatch_index {
+            return Err(MemoryZonePlanError::PlanMismatch { index });
+        }
         if frame_count_overflow {
             return Err(MemoryZonePlanError::FrameCountOverflow);
         }
@@ -1139,11 +1223,97 @@ mod tests {
     }
 
     #[test]
+    fn validate_plans_requires_the_exact_ordered_source_derived_set() {
+        let map = SliceMap(&[
+            region(0x1_0000, 0x8000, MemoryRegionKind::Usable),
+            region(0x3_0000, 0x4000, MemoryRegionKind::ReclaimedBootloader),
+        ]);
+        let mut output = [MemoryZonePlan::EMPTY; 8];
+        let count = MemoryMapZonePlanner::plan(
+            &map,
+            None,
+            frame_size(),
+            3,
+            classes(),
+            &mut output,
+        )
+        .unwrap();
+
+        let summary = MemoryMapZonePlanner::validate_plans(
+            &map,
+            None,
+            frame_size(),
+            3,
+            classes(),
+            &output[..count],
+        )
+        .unwrap();
+        assert_eq!(summary.zone_count(), count);
+        assert_eq!(
+            summary.frame_count(),
+            output[..count]
+                .iter()
+                .map(|plan| plan.frame_count())
+                .sum::<u64>()
+        );
+
+        assert_eq!(
+            MemoryMapZonePlanner::validate_plans(
+                &map,
+                None,
+                frame_size(),
+                3,
+                MemoryZoneClassPolicy::new(
+                    BuddyZoneClass::new(7),
+                    BuddyZoneClass::new(8),
+                ),
+                &output[..count],
+            ),
+            Err(MemoryZonePlanError::PlanMismatch { index: 0 })
+        );
+
+        let mut reordered = [MemoryZonePlan::EMPTY; 8];
+        reordered[..count].copy_from_slice(&output[..count]);
+        reordered.swap(0, 1);
+        assert_eq!(
+            MemoryMapZonePlanner::validate_plans(
+                &map,
+                None,
+                frame_size(),
+                3,
+                classes(),
+                &reordered[..count],
+            ),
+            Err(MemoryZonePlanError::PlanMismatch { index: 0 })
+        );
+
+        assert_eq!(
+            MemoryMapZonePlanner::validate_plans(
+                &map,
+                None,
+                frame_size(),
+                3,
+                classes(),
+                &output[..count - 1],
+            ),
+            Err(MemoryZonePlanError::PlanCountMismatch {
+                generated: count,
+                supplied: count - 1,
+            })
+        );
+    }
+
+    #[test]
     fn plan_reports_bounded_metadata_requirements() {
         let map = SliceMap(&[region(0x1_0000, 0x8000, MemoryRegionKind::Usable)]);
         let mut output = [MemoryZonePlan::EMPTY; 2];
         let count = MemoryMapZonePlanner::plan(
-            &map, None, frame_size(), 3, classes(), &mut output,
+            &map,
+            None,
+            frame_size(),
+            3,
+            classes(),
+            &mut output,
         )
         .unwrap();
 

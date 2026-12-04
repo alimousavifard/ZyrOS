@@ -1,4 +1,4 @@
-# ZyrOS 0.0.65 — Checked PMM-to-domain handoff (candidate)
+# ZyrOS 0.0.65 — Checked PMM-to-domain handoff (accepted)
 
 ## Changed
 
@@ -31,9 +31,8 @@
 
 ## Validation status
 
-This is a development candidate based on the 0.0.64 source snapshot. The
-packaging environment checks metadata consistency, patch application, whitespace,
-source structure, and archive integrity. Rust compilation, host tests,
-freestanding checks, ELF inspection, and QEMU boot tests require the exact-commit
-GitHub Actions run. The candidate must not be treated as accepted until that
-workflow passes.
+GitHub Actions #85 passed on commit `6b51683` (full commit:
+`6b516839c31be17523f3348333f5226981f71799`) and produced the 0.0.65 ISO
+(1.42 MB) and boot diagnostics (23.2 KB), according to the maintainer-provided
+run result. This accepted milestone does not imply normal-boot Buddy activation
+or eliminate the documented unsafe caller obligations.

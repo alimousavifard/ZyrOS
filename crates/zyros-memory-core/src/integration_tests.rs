@@ -10,8 +10,8 @@ use crate::{
     BuddyZoneManager, FrameSize, MemoryMapZonePlanner, MemoryRegion, MemoryRegionKind,
     MemoryRegionSource, MemoryReservationKind, MemoryReservationOwner,
     MemoryReservationRegistry, MemoryReservationSlot, MemoryZoneClassPolicy,
-    MemoryZonePlan, PhysicalFrame, PhysicalFrameAllocator, PhysicalMemoryDomain,
-    PhysicalMemoryDomainOwner, ReservationLifetime,
+    MemoryZonePlan, MemoryZonePlanError, PhysicalFrame, PhysicalFrameAllocator,
+    PhysicalMemoryDomain, PhysicalMemoryDomainOwner, ReservationLifetime,
 };
 
 #[derive(Clone, Copy)]
@@ -154,6 +154,39 @@ fn planner_pmm_and_buddy_manager_agree_on_exact_allocatable_frames() {
     assert_eq!(handoff_plan_count, plan_count);
     assert_eq!(handoff_plans[..handoff_plan_count], plans[..plan_count]);
     assert_eq!(handoff.accounting(), pmm_accounting);
+
+    let validated_summary = handoff
+        .validate_zone_plans(
+            4,
+            MemoryZoneClassPolicy::new(BuddyZoneClass::new(1), BuddyZoneClass::new(2)),
+            &handoff_plans[..handoff_plan_count],
+        )
+        .expect("validate exact source-derived handoff plan set");
+    assert_eq!(validated_summary.zone_count(), handoff_plan_count);
+    assert_eq!(
+        validated_summary.frame_count(),
+        handoff.accounting().total_frames()
+    );
+
+    assert_eq!(
+        handoff.validate_zone_plans(
+            4,
+            MemoryZoneClassPolicy::new(BuddyZoneClass::new(9), BuddyZoneClass::new(9)),
+            &handoff_plans[..handoff_plan_count],
+        ),
+        Err(MemoryZonePlanError::PlanMismatch { index: 0 })
+    );
+    assert_eq!(
+        handoff.validate_zone_plans(
+            4,
+            MemoryZoneClassPolicy::new(BuddyZoneClass::new(1), BuddyZoneClass::new(2)),
+            &handoff_plans[..handoff_plan_count - 1],
+        ),
+        Err(MemoryZonePlanError::PlanCountMismatch {
+            generated: handoff_plan_count,
+            supplied: handoff_plan_count - 1,
+        })
+    );
 
     // Phase two: the PMM has been consumed and the exclusive domain claim is
     // retained by `handoff`. Each planned zone receives dedicated metadata.

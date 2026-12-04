@@ -1,0 +1,42 @@
+ZyrOS 0.0.66 — Exact source-derived Buddy zone-plan validation
+
+Baseline:
+- Packaged 0.0.65 candidate source snapshot associated with maintainer-reported
+  GitHub Actions #85 success on commit 6b516839c31be17523f3348333f5226981f71799.
+
+Implemented:
+- Added MemoryMapZonePlanner::validate_plans to replay the deterministic zone
+  planner and compare the exact ordered plan slice against the memory map,
+  reservations, frame size, max order, and zone-class policy.
+- Added distinct errors for descriptor mismatch, plan-count mismatch, and
+  PMM-accounting frame-count mismatch.
+- Added PhysicalMemoryHandoffDomain::validate_zone_plans, which validates the
+  plan slice against the retained source map and reservation ledger and checks
+  aggregate planned frames against the PMM accounting total.
+- Added host tests for exact match, wrong-class rejection, reordered-plan
+  rejection, and truncated-plan rejection before synthetic Buddy construction.
+- Updated package versions and project status documentation to 0.0.66 and
+  recorded 0.0.65 as accepted based on the maintainer-provided #85 result.
+
+Safety boundary:
+- Validation is read-only and allocation-free.
+- It does not consume plans, prevent duplicate plan construction, or prove
+  mapping, alias, shared-frame, DMA, or device quiescence.
+- MemoryZonePlan remains copyable; Buddy construction remains under the
+  existing unsafe exclusive-range/single-use contract.
+- Normal boot continues to use PhysicalFrameAllocator; Buddy is not activated.
+
+Validation performed in this packaging environment:
+- Project metadata check: PASS
+- Cargo TOML parse and package-version parity: PASS
+- Shell script syntax: PASS
+- Trailing-whitespace check: PASS
+- Git diff --check: PASS
+- Patch apply check against packaged 0.0.65 candidate: PASS
+- Patch application and metadata check on clean copy: PASS
+- ZIP integrity: checked after packaging
+- Rust/Cargo compilation, host tests, freestanding build, ELF inspection, and
+  QEMU: NOT RUN (Rust toolchain unavailable in this environment).
+
+Do not treat 0.0.66 as accepted until the exact pushed commit passes GitHub
+Actions host tests, freestanding checks, kernel build, and all QEMU boot tests.

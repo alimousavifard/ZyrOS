@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.65 candidate)
+# ZyrOS — Architecture Notes (0.0.66 candidate)
 
 ## Current milestone
 
@@ -1495,7 +1495,7 @@ not an ownership token or permission to construct a Buddy allocator over the
 same ranges. The active PMM remains the sole allocator in normal boot.
 
 
-## Checked PMM-to-domain handoff (0.0.65 candidate)
+## Checked PMM-to-domain handoff (0.0.65 accepted)
 
 `PhysicalFrameAllocator::into_handoff_domain` consumes the PMM only after its
 read-only accounting snapshot is consistent and reports zero outstanding
@@ -1521,3 +1521,26 @@ for every allocator using its ranges. The current Buddy plan is still descriptiv
 and copyable; preventing duplicate plan consumption and binding Buddy allocator
 lifetimes directly to the domain are separate requirements for a later milestone.
 The normal boot path continues to use `PhysicalFrameAllocator`.
+
+
+## Exact source-derived Buddy zone-plan validation (0.0.66 candidate)
+
+`MemoryMapZonePlanner::validate_plans` replays the deterministic planner over a
+normalized memory map and optional reservation source, then compares the
+resulting descriptors in order with a caller-supplied slice. It reports a
+separate error for plan-count mismatch and identifies the first descriptor
+mismatch when counts agree. The returned summary includes the exact zone count,
+frame inventory, largest zone, maximum order, and frame size.
+
+`PhysicalMemoryHandoffDomain::validate_zone_plans` applies this validation to
+the exact sources retained during PMM handoff and additionally requires the
+planned frame count to equal the PMM accounting total. This prevents a stale,
+truncated, reordered, or differently classified plan slice from passing the
+inventory gate.
+
+The operation is read-only and allocation-free. It is not a zone ownership
+claim: `MemoryZonePlan` remains copyable, a caller can validate the same plan
+more than once, and the validator cannot prove that mappings, aliases, shared
+references, DMA operations, or device accesses are quiescent. The existing
+unsafe Buddy constructor and its single-use/exclusive-range contract remain in
+force. No Buddy allocator is activated in the normal boot path.

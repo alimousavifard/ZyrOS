@@ -1,0 +1,38 @@
+ZyrOS 0.0.66 candidate — apply instructions
+
+Patch baseline:
+- Packaged ZyrOS 0.0.65 candidate source snapshot.
+- Intended next repository baseline: maintainer-reported accepted commit
+  6b516839c31be17523f3348333f5226981f71799.
+- The package ZIP does not contain the Git object database, so verify the
+  actual main branch with git apply --check before applying.
+
+From the repository root:
+
+  git status --short
+  git rev-parse HEAD
+  git apply --check ZyrOS_0.0.66.patch
+  git apply ZyrOS_0.0.66.patch
+  python3 scripts/check-project-metadata.py
+  git diff --check
+  cargo test --workspace
+  cargo check -p zyros-memory-core --target x86_64-unknown-none
+
+Then inspect the diff, commit, and push:
+
+  git diff --stat
+  git diff
+  git add Cargo.toml crates/zyros-memory-core/Cargo.toml \
+    crates/zyros-memory-core/src/frame.rs \
+    crates/zyros-memory-core/src/integration_tests.rs \
+    crates/zyros-memory-core/src/zone_planner.rs README.md docs
+  git commit -m "Validate exact Buddy zone plans after PMM handoff"
+  git push
+
+Do not force-apply if git apply --check fails. The branch may have moved or
+contain changes not present in the packaged 0.0.65 snapshot; inspect and
+reconcile the patch first.
+
+After push, confirm the exact commit's host tests, freestanding check, kernel
+build, ISO generation, QEMU boot variants, and boot diagnostics in GitHub
+Actions. A passing earlier commit does not validate this candidate.

@@ -11,6 +11,7 @@ use super::map::MemoryRegionSource;
 use super::reservation::MemoryReservationSource;
 use super::zone_planner::{
     MemoryMapZonePlanner, MemoryZoneClassPolicy, MemoryZonePlan, MemoryZonePlanError,
+    MemoryZonePlanSummary,
 };
 
 // Allocator identities must not be derived from caller-owned workspace
@@ -920,6 +921,41 @@ impl<'a, S: MemoryRegionSource> PhysicalMemoryHandoffDomain<'a, S> {
             classes,
             output,
         )
+    }
+
+    /// Validate a complete Buddy zone-plan slice against the exact memory map
+    /// and reservation source transferred out of this PMM. The generated frame
+    /// inventory must also equal the PMM accounting total.
+    ///
+    /// This is a read-only inventory audit. It does not consume plans, prevent
+    /// duplicate construction, prove that external mappings or devices are
+    /// quiescent, or make `MemoryZonePlan::into_buddy_allocator` safe. Those
+    /// remain explicit caller obligations until a single-use zone-ownership
+    /// API is implemented.
+    pub fn validate_zone_plans(
+        &self,
+        max_order: u8,
+        classes: MemoryZoneClassPolicy,
+        plans: &[MemoryZonePlan],
+    ) -> Result<MemoryZonePlanSummary, MemoryZonePlanError> {
+        let Some(memory_map) = self.domain.memory_map.as_ref() else {
+            return Err(MemoryZonePlanError::InvalidMemoryMap);
+        };
+        let summary = MemoryMapZonePlanner::validate_plans(
+            memory_map,
+            self.reservations,
+            self.frame_size,
+            max_order,
+            classes,
+            plans,
+        )?;
+        if summary.frame_count() != self.accounting.total_frames() {
+            return Err(MemoryZonePlanError::AccountingFrameCountMismatch {
+                planned: summary.frame_count(),
+                accounted: self.accounting.total_frames(),
+            });
+        }
+        Ok(summary)
     }
 
     /// Return the original exclusive domain and its planning inputs.

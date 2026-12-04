@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.65 (checked PMM-to-domain handoff candidate; full Buddy ownership transfer not implemented; exact-commit CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.66 (exact source-derived Buddy zone-plan validation candidate; no lifetime-bound single-use Buddy ownership transfer or normal-boot Buddy activation; exact-commit CI pending; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.64 — PMM frame-accounting and token-quiescence audit; GitHub Actions #84 passed on commit `b856677` and produced the 0.0.64 ISO plus boot diagnostics (maintainer-provided result).
+**Last accepted milestone:** 0.0.65 — checked PMM-to-domain handoff; GitHub Actions #85 passed on commit `6b51683` and produced the 0.0.65 ISO (1.42 MB) plus boot diagnostics (23.2 KB), per maintainer-provided result.
 
 **Current test target:** x86-64 in QEMU
 
@@ -836,7 +836,7 @@ removed, and it does not by itself transfer physical-memory ownership to Buddy.
 GitHub Actions #84 passed on commit `b856677` and produced the 0.0.64 ISO (1.42 MB)
 and boot diagnostics (23.2 KB).
 
-## Checked PMM-to-domain handoff (0.0.65 candidate)
+## Checked PMM-to-domain handoff (0.0.65 accepted)
 
 The portable PMM can now be consumed into a `PhysicalMemoryHandoffDomain` only
 when its accounting snapshot is consistent and no PMM-issued frame tokens remain
@@ -853,3 +853,19 @@ operations, or device accesses have ended. The host integration test uses a
 synthetic, never-mapped range and checks PMM-to-domain transfer, plan parity,
 Buddy allocation parity, and release ordering. The normal boot path still uses
 the original PMM; no Buddy allocator is activated in normal boot.
+
+
+## Exact source-derived Buddy zone-plan validation (0.0.66 candidate)
+
+The handoff domain can now validate a complete caller-supplied zone-plan slice
+against the exact normalized memory map, reservation source, frame size,
+maximum order, and zone-class policy retained from the PMM. Validation checks
+that every descriptor matches the deterministic source-derived sequence, that
+the plan count is exact, and that the aggregate planned frame count equals the
+PMM accounting inventory. The operation is allocation-free and read-only.
+
+This is an inventory-integrity gate, not a single-use ownership token. It does
+not prevent a caller from validating or consuming the same copyable plan more
+than once, prove external mappings or device activity are quiescent, or make
+`MemoryZonePlan::into_buddy_allocator` safe. The normal boot path continues to
+use the PMM. Exact-commit CI for 0.0.66 remains pending.
