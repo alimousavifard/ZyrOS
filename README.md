@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.57 (DMA buffer ownership lifecycle contracts; exact-commit CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.58 (DMA platform mapping and bus-address contracts; exact-commit CI pending; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.56 — bounded DMA physical-allocation constraints; GitHub Actions #72 passed on commit `25d55ff` (maintainer-provided result).
+**Last accepted milestone:** 0.0.57 — DMA buffer ownership lifecycle; GitHub Actions #73 passed on commit `7f3218d` (maintainer-provided result).
 
 **Current test target:** x86-64 in QEMU
 
@@ -689,7 +689,7 @@ scatter/gather, device ownership, or hardware DMA engines. The production PMM
 and boot path remain unchanged.
 
 
-## DMA buffer ownership lifecycle (0.0.57 candidate)
+## DMA buffer ownership lifecycle (0.0.57 accepted)
 
 The platform-neutral memory core now provides a move-only `DmaBuffer` token
 with CPU-owned and device-owned states. Wrapping an existing Buddy allocation
@@ -706,3 +706,28 @@ and teardown of any platform-specific mappings that still permit device access.
 This is an ownership state machine only. It does not perform cache operations,
 IOMMU setup, bus-address translation, pinning, mapping, or device programming.
 The production PMM and kernel boot path are unchanged.
+
+
+## DMA platform mapping contracts (0.0.58 candidate)
+
+The portable memory core now distinguishes CPU physical addresses from
+device-visible bus addresses with `DmaBusAddress`. `DmaBusConstraints` applies
+alignment, exclusive address ceiling, non-crossing boundary, and maximum
+transfer-size rules in the bus-address domain, independently of the existing
+physical `DmaAllocationConstraints`.
+
+A `DmaDeviceBufferView` can produce a lifetime-bound `DmaMapRequest`.
+`DmaPlatformMapping` records the physical request, device-visible bus range,
+mapping kind (`Direct`, `BusTranslated`, or `Iommu`), and an opaque platform
+handle. Mapping construction validates bus-range overflow and the requested
+bus constraints; identity mappings must preserve the physical start address.
+A failed construction returns the platform handle for cleanup.
+
+The unsafe `DmaPlatformOps` contract defines map, direction-aware sync for
+device, sync for CPU, and unmap operations. Implementations must guarantee
+that the device sees exactly the requested physical range, perform the
+architecture-specific cache and ordering work, and preserve a live mapping
+token if unmap fails. The sync and unmap calls are themselves unsafe: callers
+must prove the device is in the required pre-transfer or quiescent state. The
+portable core provides no hardware implementation.
+The production PMM, kernel boot path, and actual device DMA remain unchanged.

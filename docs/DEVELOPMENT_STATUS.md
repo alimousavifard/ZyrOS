@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.57 (DMA buffer ownership lifecycle contracts; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.56 (bounded DMA physical-allocation constraints; GitHub Actions #72 passed on commit `25d55ff`, per maintainer-provided result)
+**Current development candidate:** 0.0.58 (DMA platform mapping and bus-address contracts; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.57 (DMA buffer ownership lifecycle; GitHub Actions #73 passed on commit `7f3218d`, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -521,26 +521,6 @@ filter only. It is not a complete DMA API and does not authorize a device to
 access memory.
 
 
-## Current candidate: 0.0.56 — DMA physical-allocation constraints
-
-- Add `DmaAllocationConstraints` with validated power-of-two alignment and
-  non-crossing boundary requirements, an exclusive physical-address ceiling,
-  and a maximum contiguous allocation size.
-- Add constrained allocation to an individual Buddy allocator.
-- Add manager-level constrained allocation combining physical requirements
-  with an optional exact zone class.
-- Check the allocation's own end address rather than requiring the entire zone
-  to fit below a device address mask.
-- Preflight candidate geometry and metadata capacity before changing free lists
-  or the allocation bitmap.
-- Add regression tests for invalid constraints, alignment selection, address
-  ceiling, boundary and maximum size, class filtering, and exact-limit behavior.
-- Keep cache coherency, IOMMU, bus translation, pinning, scatter/gather,
-  hardware DMA, and production PMM activation out of scope.
-- Exact-commit host tests, freestanding check, kernel Build, and QEMU boot
-  tests remain pending.
-
-
 ## Accepted milestone: 0.0.56 — bounded DMA physical-allocation constraints
 
 - Add `DmaAllocationConstraints` with validated start alignment, an exclusive
@@ -555,18 +535,33 @@ access memory.
   production PMM activation out of scope.
 - [x] Pass GitHub Actions #72 on commit `25d55ff` (maintainer-provided result).
 
-## Current candidate: 0.0.57 — DMA buffer ownership lifecycle
+## Accepted milestone: 0.0.57 — DMA buffer ownership lifecycle
 
-- Add move-only CPU-owned and device-owned DMA buffer states around existing
-  `BuddyAllocation` tokens.
-- Revalidate the complete physical range against the supplied DMA constraints
-  when wrapping an allocation.
-- Preserve the original Buddy token on validation failure.
-- Add explicit device identity and transfer direction metadata.
-- Expose a borrowed, non-copyable device view of physical range metadata.
-- Require an unsafe completion transition before CPU ownership can be restored;
-  its safety contract covers device quiescence, cache maintenance, ordering,
-  and relevant mapping teardown.
-- Keep all hardware operations and production PMM activation out of scope.
+- [x] Add move-only CPU-owned and device-owned DMA buffer states.
+- [x] Validate the complete Buddy physical range against DMA placement
+      constraints and preserve the original token on failure.
+- [x] Record device identity and transfer direction.
+- [x] Expose a borrowed, non-copyable device view.
+- [x] Require an unsafe completion transition before CPU ownership returns.
+- [x] Pass GitHub Actions #73 on commit `7f3218d` (maintainer-provided result).
+
+Safety boundary: ownership state only; no hardware cache operations, IOMMU,
+bus translation, pinning, or device programming is implemented.
+
+## Current candidate: 0.0.58 — DMA platform mapping contracts
+
+- Distinguish device-visible `DmaBusAddress` from CPU physical addresses.
+- Add `DmaBusConstraints` for bus alignment, exclusive address limit,
+  non-crossing boundary, and maximum transfer size.
+- Create lifetime-bound `DmaMapRequest` values from device-owned buffer views.
+- Add validated `DmaPlatformMapping` metadata for direct, translated, and
+  IOMMU mapping kinds, returning platform handles on construction failure.
+- Define unsafe `DmaPlatformOps` methods for mapping, sync-for-device,
+  sync-for-CPU, and retryable unmapping; sequencing-sensitive sync and unmap
+  calls are themselves unsafe and require explicit device-state proofs.
+- Add host tests for bus constraints, non-identity IOVA mapping, overflow,
+  direct-map validation, and platform operation ordering.
+- Keep all hardware backends, device drivers, production PMM activation, and
+  boot-path changes out of scope.
 - Exact-commit host tests, freestanding check, kernel Build, and QEMU boot
   tests remain pending.

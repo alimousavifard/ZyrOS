@@ -1016,7 +1016,7 @@ scatter/gather, device ownership, or hardware DMA. The production PMM and boot
 path remain unchanged.
 
 
-## 0.0.57 — DMA buffer ownership lifecycle (candidate)
+## 0.0.57 — DMA buffer ownership lifecycle (accepted)
 
 - [x] Add a move-only DMA buffer wrapper around a Buddy allocation token.
 - [x] Revalidate the full physical range against DMA allocation constraints.
@@ -1027,10 +1027,33 @@ path remain unchanged.
 - [x] Require an unsafe completion transition before CPU ownership is restored.
 - [x] Add tests for CPU/device/CPU round-trip, constraint rejection, token
       preservation, transfer directions, and manager-routed release.
-- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
-      QEMU boot-test variants.
+- [x] Pass GitHub Actions #73 on commit `7f3218d` (maintainer-provided result).
 
 Safety boundary: this is a software ownership contract only. The platform
 adapter must perform cache maintenance, device completion checks, memory
 ordering, and relevant IOMMU/bus mapping setup and teardown. No hardware DMA
 or production PMM/boot-path integration is performed.
+
+
+## 0.0.58 — DMA platform mapping contracts (candidate)
+
+- [x] Add a distinct `DmaBusAddress` type; never treat a physical address as
+      a device bus address implicitly.
+- [x] Add bus-domain constraints for alignment, exclusive address ceiling,
+      non-crossing boundary, and maximum transfer size.
+- [x] Tie `DmaMapRequest` and `DmaPlatformMapping` lifetimes to the borrowed
+      device-owned buffer view.
+- [x] Validate bus-range overflow, bus constraints, and identity mapping rules.
+- [x] Preserve the platform handle when mapping construction fails.
+- [x] Define unsafe `DmaPlatformOps` contracts for mapping, direction-aware
+      cache/order synchronization, and retryable unmapping. Sequencing-sensitive
+      sync and unmap calls are themselves unsafe and require explicit
+      device-state proofs.
+- [x] Add tests for bus-domain constraints, IOVA translation, direct mapping,
+      overflow, and platform operation ordering.
+- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants.
+
+Safety boundary: the platform trait has no hardware implementation. No IOMMU,
+cache-maintenance backend, bus-controller integration, device driver, actual
+DMA transfer, production PMM activation, or boot-path change is included.

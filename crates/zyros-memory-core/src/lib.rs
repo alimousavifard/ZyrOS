@@ -27,7 +27,10 @@ pub use buddy::{
 };
 pub use dma::{
     DmaBuffer, DmaBufferBuildError, DmaBufferError, DmaBufferInfo,
+    DmaBusAddress, DmaBusConstraintError, DmaBusConstraints,
     DmaCpuOwned, DmaDeviceBufferView, DmaDeviceId, DmaDeviceOwned,
+    DmaMapRequest, DmaMappingBuildError, DmaMappingError, DmaMappingKind,
+    DmaPlatformMapping, DmaPlatformOps, DmaPlatformUnmapError,
     DmaTransferDirection,
 };
 pub use frame::{
