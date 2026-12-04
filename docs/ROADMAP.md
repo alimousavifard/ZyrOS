@@ -941,7 +941,7 @@ still prove exclusive physical-range ownership before invoking the unsafe
 buddy constructor.
 
 
-## 0.0.53 — Buddy/PMM integration validation (candidate)
+## 0.0.53 — Buddy/PMM integration validation (accepted)
 
 - [x] Add metadata-sizing queries to `MemoryZonePlan`.
 - [x] Add an explicitly unsafe plan-to-`BuddyAllocator` constructor bridge.
@@ -959,3 +959,18 @@ buddy constructor.
 Safety boundary: this is an integration-validation layer, not production PMM
 replacement. The current boot path continues to use PhysicalFrameAllocator.
 The unsafe bridge does not turn a MemoryZonePlan into an ownership token.
+
+
+## 0.0.54 — Buddy plan geometry hardening (candidate)
+
+- [x] Bind each `MemoryZonePlan` to the exact `FrameSize` used by the planner.
+- [x] Reject mismatched frame sizes in byte-length and end-address helpers.
+- [x] Reject mismatched frame sizes before Buddy metadata is touched.
+- [x] Add a class-preserving `into_buddy_zone` bridge.
+- [x] Add regression tests for wrong-frame-size construction and class retention.
+- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants.
+
+Safety boundary: the plan remains descriptive only. The unsafe bridge still
+requires exclusive ownership of the complete physical range and dedicated
+metadata workspaces. The production PMM and boot path are unchanged.

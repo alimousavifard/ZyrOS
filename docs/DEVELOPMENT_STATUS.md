@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.53 (Buddy/PMM parity validation and plan-to-allocator bridge; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.52 (memory-map buddy zone planner; GitHub Actions #68 passed on commit `c362b64`, per maintainer-provided result)
+**Current development candidate:** 0.0.54 (frame-size-bound zone plans and class-preserving BuddyZone construction; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.53 (plan-to-Buddy bridge and sequential PMM/Buddy parity validation; GitHub Actions #69 passed on commit `b37b6d9`, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -475,3 +475,18 @@ is changed.
 - Keep the existing PMM as the production boot allocator; no boot-path switch.
 - Exact-commit host tests, freestanding check, kernel Build, and QEMU results
   remain pending.
+
+
+## Current candidate: 0.0.54 — Buddy plan geometry hardening
+
+- Store the exact frame size in every `MemoryZonePlan`.
+- Reject byte-length and end-address calculations with a mismatched frame size.
+- Reject plan-to-allocator construction with a mismatched frame size before
+  touching the caller's Buddy metadata workspaces.
+- Add `into_buddy_zone` to preserve the planner-assigned opaque class when
+  constructing a manager-facing `BuddyZone`.
+- Add regression tests for the frame-size mismatch and class-preserving bridge.
+- Keep Buddy outside the production boot PMM path pending broader stress,
+  fragmentation, and lifecycle validation.
+- Exact-commit host tests, freestanding check, kernel Build, and QEMU boot
+  tests remain pending.

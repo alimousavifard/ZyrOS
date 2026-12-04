@@ -51,6 +51,7 @@ impl BuddyFreeBlockSlot {
 pub enum BuddyAllocatorError {
     InvalidBaseAddress,
     InvalidFrameCount,
+    FrameSizeMismatch,
     RegionSizeOverflow,
     RegionEndOverflow,
     MisalignedRegion,
@@ -69,6 +70,7 @@ impl BuddyAllocatorError {
         match self {
             Self::InvalidBaseAddress => "buddy zone base address must be non-zero",
             Self::InvalidFrameCount => "buddy zone frame count must be a non-zero power of two",
+            Self::FrameSizeMismatch => "buddy frame size differs from the originating zone plan",
             Self::RegionSizeOverflow => "buddy zone byte length overflows",
             Self::RegionEndOverflow => "buddy zone end address overflows",
             Self::MisalignedRegion => "buddy zone base is not aligned to its full size",

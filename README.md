@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.53 (Buddy/PMM parity validation and plan-to-allocator bridge; not yet accepted; not a stable operating-system release)
+**Development candidate:** 0.0.54 (frame-size-bound zone plans and class-preserving BuddyZone construction; not yet accepted; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.52 — memory-map buddy zone planner; GitHub Actions #68 passed on commit `c362b64` (maintainer-provided result).
+**Last accepted milestone:** 0.0.53 — plan-to-Buddy bridge and sequential PMM/Buddy parity validation; GitHub Actions #69 passed on commit `b37b6d9` (maintainer-provided result).
 
 **Current test target:** x86-64 in QEMU
 
@@ -597,7 +597,7 @@ adapter must still establish exclusive ownership before using any plan with
 the unsafe buddy constructor.
 
 
-## Buddy/PMM integration validation (0.0.53 candidate)
+## Buddy/PMM integration validation (0.0.53 accepted)
 
 The memory core now exposes a checked metadata-sizing interface on each
 `MemoryZonePlan` and an explicit unsafe `into_buddy_allocator` bridge. The
@@ -614,3 +614,18 @@ and verifies that the reserved frame is absent, all remaining frames are
 allocated exactly once, and all Buddy allocations can be returned. The existing
 PMM remains the production boot allocator; the boot path and active address
 space are unchanged.
+
+
+## Buddy plan geometry hardening (0.0.54 candidate)
+
+Each `MemoryZonePlan` now retains the exact frame size used by the planner.
+`byte_length` and `end_address_exclusive` reject a different frame size, and
+the plan-to-buddy bridge returns `BuddyAllocatorError::FrameSizeMismatch`
+before touching allocator metadata if the caller supplies a mismatched size.
+
+A new unsafe `into_buddy_zone` bridge preserves the plan's opaque
+`BuddyZoneClass` automatically while constructing the allocator. This reduces
+the chance that platform code accidentally registers a zone under the wrong
+class. The caller remains responsible for exclusive physical-range ownership
+and dedicated workspaces; this candidate does not replace the production PMM
+or activate Buddy in the boot path.

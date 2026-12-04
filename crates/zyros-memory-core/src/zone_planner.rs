@@ -10,7 +10,9 @@
 //! The platform adapter must retain exclusive ownership and provide separate
 //! caller-owned metadata before invoking the unsafe buddy constructor.
 
-use super::buddy::{BuddyAllocator, BuddyAllocatorError, BuddyFreeBlockSlot, BuddyZoneClass};
+use super::buddy::{
+    BuddyAllocator, BuddyAllocatorError, BuddyFreeBlockSlot, BuddyZone, BuddyZoneClass,
+};
 use super::frame::FrameSize;
 use super::map::{MemoryRegionKind, MemoryRegionSource};
 use super::reservation::{MemoryReservationOwner, MemoryReservationSource};
@@ -64,6 +66,7 @@ impl MemoryZoneClassPolicy {
 pub struct MemoryZonePlan {
     base_address: u64,
     frame_count: u64,
+    frame_size_bytes: u64,
     order: u8,
     class: BuddyZoneClass,
 }
@@ -73,6 +76,7 @@ impl MemoryZonePlan {
     pub const EMPTY: Self = Self {
         base_address: 0,
         frame_count: 0,
+        frame_size_bytes: 0,
         order: 0,
         class: BuddyZoneClass::new(0),
     };
@@ -85,6 +89,11 @@ impl MemoryZonePlan {
         self.frame_count
     }
 
+    /// Exact minimum allocation-unit size used when this plan was produced.
+    pub const fn frame_size_bytes(self) -> u64 {
+        self.frame_size_bytes
+    }
+
     pub const fn order(self) -> u8 {
         self.order
     }
@@ -94,6 +103,9 @@ impl MemoryZonePlan {
     }
 
     pub fn byte_length(self, frame_size: FrameSize) -> Option<u64> {
+        if frame_size.bytes() != self.frame_size_bytes {
+            return None;
+        }
         frame_size.bytes().checked_mul(self.frame_count)
     }
 
@@ -128,6 +140,8 @@ impl MemoryZonePlan {
 
     fn is_well_formed(self) -> bool {
         self.frame_count != 0
+            && self.frame_size_bytes != 0
+            && self.frame_size_bytes.is_power_of_two()
             && self.order <= 63
             && 1u64.checked_shl(self.order as u32) == Some(self.frame_count)
     }
@@ -152,6 +166,9 @@ impl MemoryZonePlan {
         if !self.is_well_formed() {
             return Err(BuddyAllocatorError::InvalidFrameCount);
         }
+        if frame_size.bytes() != self.frame_size_bytes {
+            return Err(BuddyAllocatorError::FrameSizeMismatch);
+        }
 
         // SAFETY: this method forwards the caller's explicit exclusive-range
         // ownership guarantee to the underlying buddy allocator constructor.
@@ -164,6 +181,27 @@ impl MemoryZonePlan {
                 allocation_bitmap,
             )
         }
+    }
+
+    /// Construct a buddy zone while preserving the class assigned by the planner.
+    ///
+    /// # Safety
+    /// The caller must guarantee exclusive ownership of the complete physical
+    /// range for the returned zone's lifetime. The range must not overlap any
+    /// live PMM, buddy allocator, device range, or other physical-memory owner.
+    pub unsafe fn into_buddy_zone<'a>(
+        self,
+        frame_size: FrameSize,
+        free_blocks: &'a mut [BuddyFreeBlockSlot],
+        allocation_bitmap: &'a mut [u64],
+    ) -> Result<BuddyZone<'a>, BuddyAllocatorError> {
+        let class = self.class;
+        // SAFETY: this method forwards the caller's exclusive-range guarantee
+        // to `into_buddy_allocator`; the resulting allocator owns this zone.
+        let allocator = unsafe {
+            self.into_buddy_allocator(frame_size, free_blocks, allocation_bitmap)?
+        };
+        Ok(BuddyZone::new(class, allocator))
     }
 }
 
@@ -492,6 +530,7 @@ where
         visitor(MemoryZonePlan {
             base_address: cursor,
             frame_count,
+            frame_size_bytes: frame_bytes,
             order,
             class,
         });
@@ -823,6 +862,86 @@ mod tests {
             result,
             Err(BuddyAllocatorError::InvalidFrameCount)
         ));
+    }
+
+    #[test]
+    fn plan_binds_exact_frame_size_and_rejects_mismatched_buddy_geometry() {
+        // The base is deliberately aligned to both 4 KiB and 8 KiB, so the
+        // previous API could accept the wrong size and silently double the
+        // physical range represented by the Buddy allocator.
+        let map = SliceMap(&[region(0x20_0000, 0x4000, MemoryRegionKind::Usable)]);
+        let planned_frame_size = frame_size();
+        let mut output = [MemoryZonePlan::EMPTY; 2];
+        let count = MemoryMapZonePlanner::plan(
+            &map,
+            None,
+            planned_frame_size,
+            2,
+            classes(),
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(output[0].frame_size_bytes(), 4096);
+        assert_eq!(output[0].byte_length(planned_frame_size), Some(0x4000));
+        assert_eq!(
+            output[0].byte_length(FrameSize::new(8192).unwrap()),
+            None
+        );
+        assert_eq!(
+            output[0].end_address_exclusive(FrameSize::new(8192).unwrap()),
+            None
+        );
+
+        let mut free_blocks = [BuddyFreeBlockSlot::EMPTY; 4];
+        let mut bitmap = [0u64; 1];
+        // SAFETY: this test uses a synthetic range, but deliberately supplies
+        // a mismatched frame size. The bridge must reject it before the unsafe
+        // Buddy constructor can claim or initialize metadata for the range.
+        let result = unsafe {
+            output[0].into_buddy_allocator(
+                FrameSize::new(8192).unwrap(),
+                &mut free_blocks,
+                &mut bitmap,
+            )
+        };
+        assert!(matches!(
+            result,
+            Err(BuddyAllocatorError::FrameSizeMismatch)
+        ));
+        assert_eq!(free_blocks, [BuddyFreeBlockSlot::EMPTY; 4]);
+        assert_eq!(bitmap, [0u64; 1]);
+    }
+
+    #[test]
+    fn plan_to_buddy_zone_preserves_class_and_exact_geometry() {
+        let map = SliceMap(&[region(0x1_0000, 0x4000, MemoryRegionKind::ReclaimedBootloader)]);
+        let mut output = [MemoryZonePlan::EMPTY; 2];
+        let count = MemoryMapZonePlanner::plan(
+            &map,
+            None,
+            frame_size(),
+            2,
+            classes(),
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(count, 1);
+
+        let mut free_blocks = [BuddyFreeBlockSlot::EMPTY; 4];
+        let mut bitmap = [0u64; 1];
+        // SAFETY: the test's synthetic range is disjoint and exclusively
+        // assigned to this one Buddy zone; metadata is dedicated to it.
+        let zone = unsafe {
+            output[0]
+                .into_buddy_zone(frame_size(), &mut free_blocks, &mut bitmap)
+                .unwrap()
+        };
+
+        assert_eq!(zone.class(), BuddyZoneClass::new(2));
+        assert_eq!(zone.base_address(), 0x1_0000);
+        assert_eq!(zone.total_frames(), 4);
+        assert_eq!(zone.free_frames(), 4);
     }
 
     #[test]
