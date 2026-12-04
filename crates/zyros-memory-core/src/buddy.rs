@@ -101,6 +101,7 @@ pub struct BuddyAllocation<'a> {
     physical_start: u64,
     start_frame: u64,
     order: u8,
+    frame_size_bytes: u64,
     allocator_id: usize,
     _workspace_lifetime: PhantomData<&'a ()>,
 }
@@ -116,6 +117,11 @@ impl BuddyAllocation<'_> {
 
     pub const fn order(&self) -> u8 {
         self.order
+    }
+
+    /// Exact minimum frame size of the allocator that issued this token.
+    pub const fn frame_size_bytes(&self) -> u64 {
+        self.frame_size_bytes
     }
 
     pub const fn frame_count(&self) -> u64 {
@@ -257,7 +263,7 @@ impl DmaAllocationConstraints {
         self.max_allocation_bytes
     }
 
-    fn permits(
+    pub(crate) fn permits(
         self,
         physical_start: u64,
         allocation_end_exclusive: u64,
@@ -547,6 +553,7 @@ impl<'a> BuddyAllocator<'a> {
             physical_start,
             start_frame: selected.start_frame,
             order,
+            frame_size_bytes: self.frame_size.bytes(),
             allocator_id: self.allocator_id,
             _workspace_lifetime: PhantomData,
         }))
@@ -1533,6 +1540,7 @@ mod tests {
             physical_start: allocation.physical_start,
             start_frame: allocation.start_frame,
             order: allocation.order,
+            frame_size_bytes: allocation.frame_size_bytes,
             allocator_id: allocation.allocator_id,
             _workspace_lifetime: PhantomData,
         };

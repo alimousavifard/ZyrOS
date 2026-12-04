@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.56 (bounded DMA physical-allocation constraints; not yet accepted; not a stable operating-system release)
+**Development candidate:** 0.0.57 (DMA buffer ownership lifecycle contracts; exact-commit CI pending; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.55 — physical-address reachability zones; GitHub Actions #71 passed on commit `03588c5` (maintainer-provided result).
+**Last accepted milestone:** 0.0.56 — bounded DMA physical-allocation constraints; GitHub Actions #72 passed on commit `25d55ff` (maintainer-provided result).
 
 **Current test target:** x86-64 in QEMU
 
@@ -669,7 +669,7 @@ device ownership. No DMA buffer API, device driver, boot-path switch, or
 production PMM replacement is introduced in this candidate.
 
 
-## DMA physical-allocation constraints (0.0.56 candidate)
+## DMA physical-allocation constraints (0.0.56 accepted)
 
 The memory core adds `DmaAllocationConstraints` for bounded contiguous Buddy
 allocations. Callers can request a power-of-two physical start alignment, an
@@ -687,3 +687,22 @@ rejected before allocation. This is still only a physical-placement contract:
 it does not configure cache coherency, IOMMU, bus-address translation, pinning,
 scatter/gather, device ownership, or hardware DMA engines. The production PMM
 and boot path remain unchanged.
+
+
+## DMA buffer ownership lifecycle (0.0.57 candidate)
+
+The platform-neutral memory core now provides a move-only `DmaBuffer` token
+with CPU-owned and device-owned states. Wrapping an existing Buddy allocation
+revalidates its physical range against the requested DMA placement constraints
+and returns the original allocation token if validation fails.
+
+A CPU-owned buffer can be handed to a specific device with an explicit
+transfer direction (`ToDevice`, `FromDevice`, or `Bidirectional`). A borrowed,
+non-copyable device view exposes the physical range and transfer metadata.
+Returning to CPU ownership is an unsafe operation whose contract requires
+verified device completion, appropriate memory ordering and cache maintenance,
+and teardown of any platform-specific mappings that still permit device access.
+
+This is an ownership state machine only. It does not perform cache operations,
+IOMMU setup, bus-address translation, pinning, mapping, or device programming.
+The production PMM and kernel boot path are unchanged.

@@ -997,7 +997,7 @@ buffers, configure an IOMMU, translate bus addresses, or transfer device
 ownership. The production PMM and boot path are unchanged.
 
 
-## 0.0.56 — DMA physical-allocation constraints (candidate)
+## 0.0.56 — DMA physical-allocation constraints (accepted)
 
 - [x] Add validated power-of-two physical start alignment.
 - [x] Add an exclusive physical-address ceiling checked against each allocation
@@ -1008,10 +1008,29 @@ ownership. The production PMM and boot path are unchanged.
 - [x] Preflight candidate free-block geometry and metadata capacity before
       committing any allocator state changes.
 - [x] Add regression tests for constraint validation and combined selection.
-- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
-      QEMU boot-test variants.
+- [x] Pass GitHub Actions #72 on commit `25d55ff` (maintainer-provided result).
 
 Safety boundary: these APIs constrain physical placement only. They do not
 provide cache coherency, IOMMU setup, bus-address translation, pinning,
 scatter/gather, device ownership, or hardware DMA. The production PMM and boot
 path remain unchanged.
+
+
+## 0.0.57 — DMA buffer ownership lifecycle (candidate)
+
+- [x] Add a move-only DMA buffer wrapper around a Buddy allocation token.
+- [x] Revalidate the full physical range against DMA allocation constraints.
+- [x] Return the original Buddy token if wrapping validation fails.
+- [x] Model CPU-owned and device-owned states with Rust type-state.
+- [x] Record a platform-defined device ID and transfer direction.
+- [x] Expose a borrowed, non-copyable device view of physical-range metadata.
+- [x] Require an unsafe completion transition before CPU ownership is restored.
+- [x] Add tests for CPU/device/CPU round-trip, constraint rejection, token
+      preservation, transfer directions, and manager-routed release.
+- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants.
+
+Safety boundary: this is a software ownership contract only. The platform
+adapter must perform cache maintenance, device completion checks, memory
+ordering, and relevant IOMMU/bus mapping setup and teardown. No hardware DMA
+or production PMM/boot-path integration is performed.

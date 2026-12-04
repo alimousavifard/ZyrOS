@@ -12,6 +12,7 @@
 extern crate std;
 
 pub mod buddy;
+pub mod dma;
 pub mod frame;
 pub mod map;
 pub mod reservation;
@@ -23,6 +24,11 @@ pub use buddy::{
     BuddyAllocation, BuddyAllocator, BuddyAllocatorError,
     BuddyFreeBlockSlot, BuddyFreeError, BuddyZone, BuddyZoneClass, BuddyZoneManager,
     BuddyZoneManagerError, DmaAllocationConstraints, DmaConstraintError,
+};
+pub use dma::{
+    DmaBuffer, DmaBufferBuildError, DmaBufferError, DmaBufferInfo,
+    DmaCpuOwned, DmaDeviceBufferView, DmaDeviceId, DmaDeviceOwned,
+    DmaTransferDirection,
 };
 pub use frame::{
     FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,

@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.56 candidate)
+# ZyrOS — Architecture Notes (0.0.57 candidate)
 
 ## Current milestone
 
@@ -33,7 +33,7 @@ Actions #63 passed on commit `db3d6dd`. The accepted 0.0.48 milestone adds boots
 diagnostics without modifying active page tables; GitHub Actions #64 passed on
 commit `7183275` (maintainer-provided result). The accepted 0.0.49 milestone extracts
 platform-neutral memory primitives into a separate `no_std` crate and adds
-host-side unit tests; GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). The accepted 0.0.50 milestone adds an independent fixed-capacity buddy allocator primitive; GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result). The accepted 0.0.51 milestone composes multiple independent buddy zones; GitHub Actions #67 passed on commit `113b01c` (maintainer-provided result). The accepted 0.0.52 milestone adds a platform-neutral planner that decomposes validated memory-map ranges into aligned buddy-zone descriptors while excluding active reservations; GitHub Actions #68 passed on commit `c362b64` (maintainer-provided result). The accepted 0.0.53 milestone adds a plan-to-buddy constructor bridge, bounded metadata sizing, and sequential host-side parity tests between the reservation-aware PMM and Buddy zones; GitHub Actions #69 passed on commit `b37b6d9` (maintainer-provided result). The accepted 0.0.54 milestone binds the exact frame size into every zone plan and adds class-preserving BuddyZone construction; GitHub Actions #70 passed on commit `b0a5924` (maintainer-provided result). The accepted 0.0.55 milestone adds address-reachability band planning and allocation filters; GitHub Actions #71 passed on commit `03588c5` (maintainer-provided result). The 0.0.56 candidate adds bounded DMA physical-allocation constraints.
+host-side unit tests; GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). The accepted 0.0.50 milestone adds an independent fixed-capacity buddy allocator primitive; GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result). The accepted 0.0.51 milestone composes multiple independent buddy zones; GitHub Actions #67 passed on commit `113b01c` (maintainer-provided result). The accepted 0.0.52 milestone adds a platform-neutral planner that decomposes validated memory-map ranges into aligned buddy-zone descriptors while excluding active reservations; GitHub Actions #68 passed on commit `c362b64` (maintainer-provided result). The accepted 0.0.53 milestone adds a plan-to-buddy constructor bridge, bounded metadata sizing, and sequential host-side parity tests between the reservation-aware PMM and Buddy zones; GitHub Actions #69 passed on commit `b37b6d9` (maintainer-provided result). The accepted 0.0.54 milestone binds the exact frame size into every zone plan and adds class-preserving BuddyZone construction; GitHub Actions #70 passed on commit `b0a5924` (maintainer-provided result). The accepted 0.0.55 milestone adds address-reachability band planning and allocation filters; GitHub Actions #71 passed on commit `03588c5` (maintainer-provided result). The accepted 0.0.56 milestone adds bounded DMA physical-allocation constraints; GitHub Actions #72 passed on commit `25d55ff` (maintainer-provided result). The 0.0.57 candidate adds a platform-neutral DMA buffer ownership lifecycle contract.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -1308,7 +1308,7 @@ remain platform/driver responsibilities. The production PMM and boot path
 remain unchanged.
 
 
-## DMA physical-allocation constraints (0.0.56 candidate)
+## DMA physical-allocation constraints (0.0.56 accepted)
 
 `DmaAllocationConstraints` describes physical placement requirements for one
 contiguous power-of-two Buddy allocation: start alignment, an exclusive
@@ -1327,3 +1327,25 @@ This remains a physical placement primitive, not a complete DMA API. It does
 not configure cache coherency, IOMMU, bus-address translation, pinning,
 scatter/gather, device ownership, or device programming. The production PMM
 and boot path are unchanged.
+
+
+## DMA buffer ownership lifecycle (0.0.57 candidate)
+
+The `zyros-memory-core` crate adds a move-only `DmaBuffer` wrapper around an
+existing `BuddyAllocation`. Construction recomputes the complete physical
+range from the allocation frame count and supplied `FrameSize`, then validates
+that range against the caller's `DmaAllocationConstraints`. A failed
+construction returns the original Buddy token.
+
+The type-state transition is CPU-owned -> device-owned -> CPU-owned. Handoff
+records a platform-defined device identifier and an explicit transfer
+direction. A borrowed, non-copyable `DmaDeviceBufferView` exposes only physical
+range metadata; it is not a bus address and does not map or dereference memory.
+The device-owned token can return to CPU ownership only through an unsafe
+completion operation. Its caller must prove that the device has stopped
+accessing the range and that required completion checks, memory ordering,
+cache maintenance, and relevant IOMMU/bus mapping teardown have occurred.
+
+No cache maintenance, IOMMU setup, bus-address translation, pinning, hardware
+programming, or production PMM integration is implemented. The existing boot
+allocator and kernel boot path remain unchanged.

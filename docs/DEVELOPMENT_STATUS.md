@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.56 (bounded DMA physical-allocation constraints; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.55 (physical-address reachability zones; GitHub Actions #71 passed on commit `03588c5`, per maintainer-provided result)
+**Current development candidate:** 0.0.57 (DMA buffer ownership lifecycle contracts; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.56 (bounded DMA physical-allocation constraints; GitHub Actions #72 passed on commit `25d55ff`, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -537,5 +537,36 @@ access memory.
   ceiling, boundary and maximum size, class filtering, and exact-limit behavior.
 - Keep cache coherency, IOMMU, bus translation, pinning, scatter/gather,
   hardware DMA, and production PMM activation out of scope.
+- Exact-commit host tests, freestanding check, kernel Build, and QEMU boot
+  tests remain pending.
+
+
+## Accepted milestone: 0.0.56 — bounded DMA physical-allocation constraints
+
+- Add `DmaAllocationConstraints` with validated start alignment, an exclusive
+  physical-address ceiling, a non-crossing boundary, and maximum contiguous
+  allocation size.
+- Add allocation-level DMA constraint checking in individual Buddy allocators
+  and the multi-zone manager.
+- Check the requested allocation's end address, not the complete zone end.
+- Preflight candidate geometry and metadata capacity before mutating allocator
+  free lists or bitmaps.
+- Keep cache coherency, IOMMU, bus translation, pinning, device ownership, and
+  production PMM activation out of scope.
+- [x] Pass GitHub Actions #72 on commit `25d55ff` (maintainer-provided result).
+
+## Current candidate: 0.0.57 — DMA buffer ownership lifecycle
+
+- Add move-only CPU-owned and device-owned DMA buffer states around existing
+  `BuddyAllocation` tokens.
+- Revalidate the complete physical range against the supplied DMA constraints
+  when wrapping an allocation.
+- Preserve the original Buddy token on validation failure.
+- Add explicit device identity and transfer direction metadata.
+- Expose a borrowed, non-copyable device view of physical range metadata.
+- Require an unsafe completion transition before CPU ownership can be restored;
+  its safety contract covers device quiescence, cache maintenance, ordering,
+  and relevant mapping teardown.
+- Keep all hardware operations and production PMM activation out of scope.
 - Exact-commit host tests, freestanding check, kernel Build, and QEMU boot
   tests remain pending.
