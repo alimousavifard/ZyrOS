@@ -40,6 +40,15 @@ release, and coalescing transitions.
 - DMA placement constraints do not implement cache coherency, bus translation,
   IOMMU mappings, or device ownership.
 
+## Kernel facade integration fix
+
+- Re-export `ClaimedBuddyZoneManager` from the kernel-facing `memory` module.
+  The portable `zyros-memory-core` crate already exports this type; exposing it
+  through `src/memory/mod.rs` allows boot contract tests and kernel modules to
+  import it through the same facade as the other memory primitives.
+- This is an API visibility fix only. It does not change Buddy allocation,
+  zone ownership, accounting, or runtime boot behavior.
+
 ## Validation status
 
 Packaging checks and static source checks are performed in the packaging
