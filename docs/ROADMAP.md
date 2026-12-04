@@ -918,7 +918,7 @@ unsafe constructor still requires the caller to prove exclusive ownership.
 The existing PMM remains the production boot allocator.
 
 
-## 0.0.52 — Memory-map-to-zone planning (candidate)
+## 0.0.52 — Memory-map-to-zone planning (accepted)
 
 - [x] Add a platform-neutral planner for normalized physical memory maps.
 - [x] Validate ordered, non-overlapping memory-map entries and checked ends.
@@ -930,11 +930,32 @@ The existing PMM remains the production boot allocator.
       bounded by a caller-selected maximum buddy order.
 - [x] Assign opaque zone classes through a caller-provided class policy.
 - [x] Make output-capacity failure transactional: do not partially modify output.
-- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
-      QEMU boot-test variants.
+- [x] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants on commit `c362b64` (GitHub Actions #68,
+      maintainer-provided result).
 
 Safety boundary: the planner emits descriptive zone plans only. It does not
 claim physical ownership, construct BuddyAllocator instances, allocate their
 metadata workspaces, or replace the production PMM. The platform adapter must
 still prove exclusive physical-range ownership before invoking the unsafe
 buddy constructor.
+
+
+## 0.0.53 — Buddy/PMM integration validation (candidate)
+
+- [x] Add metadata-sizing queries to `MemoryZonePlan`.
+- [x] Add an explicitly unsafe plan-to-`BuddyAllocator` constructor bridge.
+- [x] Validate the plan order/frame-count invariant before construction.
+- [x] Compare PMM and Buddy exact frame-address sets using the same synthetic
+      memory map and reservation ledger.
+- [x] Run the PMM and Buddy phases sequentially so no two live allocators own
+      the same synthetic physical range.
+- [x] Verify all unreserved frames are issued once and the reserved frame is
+      never returned.
+- [x] Verify Buddy allocations can all be released and fully coalesce.
+- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants.
+
+Safety boundary: this is an integration-validation layer, not production PMM
+replacement. The current boot path continues to use PhysicalFrameAllocator.
+The unsafe bridge does not turn a MemoryZonePlan into an ownership token.

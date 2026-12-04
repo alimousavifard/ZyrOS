@@ -10,7 +10,7 @@
 //! The platform adapter must retain exclusive ownership and provide separate
 //! caller-owned metadata before invoking the unsafe buddy constructor.
 
-use super::buddy::BuddyZoneClass;
+use super::buddy::{BuddyAllocator, BuddyAllocatorError, BuddyFreeBlockSlot, BuddyZoneClass};
 use super::frame::FrameSize;
 use super::map::{MemoryRegionKind, MemoryRegionSource};
 use super::reservation::{MemoryReservationOwner, MemoryReservationSource};
@@ -99,6 +99,71 @@ impl MemoryZonePlan {
 
     pub fn end_address_exclusive(self, frame_size: FrameSize) -> Option<u64> {
         self.base_address.checked_add(self.byte_length(frame_size)?)
+    }
+
+    /// Number of 64-bit bitmap words needed to track every minimum-size frame.
+    ///
+    /// Returns `None` for an empty/invalid plan or if the result cannot fit
+    /// the host's `usize` type.
+    pub fn required_bitmap_words(self) -> Option<usize> {
+        if !self.is_well_formed() {
+            return None;
+        }
+        let words = self.frame_count.checked_add(63)? / 64;
+        usize::try_from(words).ok()
+    }
+
+    /// A conservative free-block metadata capacity that can represent every
+    /// legal partition of this zone and reserve a return slot for every live
+    /// allocation token.
+    ///
+    /// This is a full-capacity bound, not the minimum required to construct an
+    /// allocator. It equals the number of minimum-size frames in the zone.
+    pub fn full_capacity_free_block_slots(self) -> Option<usize> {
+        if !self.is_well_formed() {
+            return None;
+        }
+        usize::try_from(self.frame_count).ok()
+    }
+
+    fn is_well_formed(self) -> bool {
+        self.frame_count != 0
+            && self.order <= 63
+            && 1u64.checked_shl(self.order as u32) == Some(self.frame_count)
+    }
+
+    /// Construct a buddy allocator directly from this planned zone.
+    ///
+    /// # Safety
+    /// A `MemoryZonePlan` is descriptive only; it does not claim or own the
+    /// physical range. The caller must independently guarantee exclusive
+    /// ownership of the complete range for the allocator's entire lifetime.
+    /// It must not overlap a live physical-frame allocator, another buddy
+    /// allocator, device memory, kernel/boot metadata, or any other owner.
+    /// The supplied metadata workspaces must be dedicated to this allocator.
+    /// Because `MemoryZonePlan` is copyable descriptive metadata, the caller
+    /// must also ensure this plan is not used to construct a second allocator.
+    pub unsafe fn into_buddy_allocator<'a>(
+        self,
+        frame_size: FrameSize,
+        free_blocks: &'a mut [BuddyFreeBlockSlot],
+        allocation_bitmap: &'a mut [u64],
+    ) -> Result<BuddyAllocator<'a>, BuddyAllocatorError> {
+        if !self.is_well_formed() {
+            return Err(BuddyAllocatorError::InvalidFrameCount);
+        }
+
+        // SAFETY: this method forwards the caller's explicit exclusive-range
+        // ownership guarantee to the underlying buddy allocator constructor.
+        unsafe {
+            BuddyAllocator::new(
+                self.base_address,
+                frame_size,
+                self.frame_count,
+                free_blocks,
+                allocation_bitmap,
+            )
+        }
     }
 }
 
@@ -722,6 +787,42 @@ mod tests {
             MemoryMapZonePlanner::plan(&map, None, frame_size(), 4, classes(), &mut output),
             Err(MemoryZonePlanError::InvalidMemoryMap)
         );
+    }
+
+    #[test]
+    fn plan_reports_bounded_metadata_requirements() {
+        let map = SliceMap(&[region(0x1_0000, 0x8000, MemoryRegionKind::Usable)]);
+        let mut output = [MemoryZonePlan::EMPTY; 2];
+        let count = MemoryMapZonePlanner::plan(
+            &map, None, frame_size(), 3, classes(), &mut output,
+        )
+        .unwrap();
+
+        assert_eq!(count, 1);
+        assert_eq!(output[0].frame_count(), 8);
+        assert_eq!(output[0].required_bitmap_words(), Some(1));
+        assert_eq!(output[0].full_capacity_free_block_slots(), Some(8));
+        assert_eq!(MemoryZonePlan::EMPTY.required_bitmap_words(), None);
+        assert_eq!(MemoryZonePlan::EMPTY.full_capacity_free_block_slots(), None);
+    }
+
+    #[test]
+    fn empty_plan_cannot_construct_a_buddy_allocator() {
+        let mut free_blocks = [BuddyFreeBlockSlot::EMPTY; 1];
+        let mut bitmap = [0u64; 1];
+        // SAFETY: the empty sentinel is deliberately invalid; the constructor
+        // must reject it before claiming or touching any physical range.
+        let result = unsafe {
+            MemoryZonePlan::EMPTY.into_buddy_allocator(
+                frame_size(),
+                &mut free_blocks,
+                &mut bitmap,
+            )
+        };
+        assert!(matches!(
+            result,
+            Err(BuddyAllocatorError::InvalidFrameCount)
+        ));
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub mod virtual_memory;
 
 pub use buddy::{
     BuddyAllocation, BuddyAllocator, BuddyAllocatorError, BuddyFreeBlockSlot, BuddyFreeError,
+    BuddyZone, BuddyZoneClass, BuddyZoneManager, BuddyZoneManagerError,
 };
 pub use address_space::{
     AddressSpaceError, AddressSpaceId, AddressSpaceInfo, AddressSpaceRecordHandle,
@@ -41,4 +42,8 @@ pub use shared_frame::{
 pub use virtual_memory::{
     PageMapping, PagePermissions, PageSize, PhysicalAddress, VirtualAddress,
     VirtualMemoryError,
+};
+
+pub use zyros_memory_core::{
+    MemoryMapZonePlanner, MemoryZoneClassPolicy, MemoryZonePlan, MemoryZonePlanError,
 };

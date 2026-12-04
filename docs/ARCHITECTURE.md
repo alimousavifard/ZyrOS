@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.52 candidate)
+# ZyrOS — Architecture Notes (0.0.53 candidate)
 
 ## Current milestone
 
@@ -33,7 +33,7 @@ Actions #63 passed on commit `db3d6dd`. The accepted 0.0.48 milestone adds boots
 diagnostics without modifying active page tables; GitHub Actions #64 passed on
 commit `7183275` (maintainer-provided result). The accepted 0.0.49 milestone extracts
 platform-neutral memory primitives into a separate `no_std` crate and adds
-host-side unit tests; GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). The accepted 0.0.50 milestone adds an independent fixed-capacity buddy allocator primitive; GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result). The accepted 0.0.51 milestone composes multiple independent buddy zones; GitHub Actions #67 passed on commit `113b01c` (maintainer-provided result). The 0.0.52 candidate adds a platform-neutral planner that decomposes validated memory-map ranges into aligned buddy-zone descriptors while excluding active reservations.
+host-side unit tests; GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). The accepted 0.0.50 milestone adds an independent fixed-capacity buddy allocator primitive; GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result). The accepted 0.0.51 milestone composes multiple independent buddy zones; GitHub Actions #67 passed on commit `113b01c` (maintainer-provided result). The accepted 0.0.52 milestone adds a platform-neutral planner that decomposes validated memory-map ranges into aligned buddy-zone descriptors while excluding active reservations; GitHub Actions #68 passed on commit `c362b64` (maintainer-provided result). The 0.0.53 candidate adds a plan-to-buddy constructor bridge, bounded metadata sizing, and sequential host-side parity tests between the reservation-aware PMM and Buddy zones.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -1221,7 +1221,7 @@ caller-owned workspaces, and establish exclusive ownership before calling the
 unsafe underlying constructors. The manager is not yet wired into the boot PMM.
 
 
-## Memory-map-to-zone planning (0.0.52 candidate)
+## Memory-map-to-zone planning (0.0.52 accepted)
 
 `MemoryMapZonePlanner` converts normalized memory-map ranges into caller-owned
 `MemoryZonePlan` descriptors. It validates non-empty, ordered, non-overlapping
@@ -1244,3 +1244,24 @@ exclusive physical-range ownership and provide dedicated workspaces before
 constructing each buddy allocator through its unsafe constructor. The existing
 physical-frame allocator remains the production boot allocator; no boot path,
 page-table, CR3, TLB, APIC, SMP, interrupt, or user-mode behavior is changed.
+
+
+## Buddy/PMM integration validation (0.0.53 candidate)
+
+`MemoryZonePlan` reports the bitmap word count and a conservative full-capacity
+free-block workspace bound. Its unsafe `into_buddy_allocator` method validates
+the plan's order/frame-count relationship and forwards the planned range to
+`BuddyAllocator::new`. A plan remains descriptive metadata, not a physical
+ownership capability; callers must still establish exclusive ownership.
+
+Host integration tests compare the exact set of allocatable frames produced by
+the reservation-aware PMM and the multi-zone Buddy manager for the same
+synthetic map and reservation ledger. The two allocators are exercised
+sequentially, not concurrently, over the same fake addresses. The tests also
+verify complete Buddy allocation/release round-trips and that no reserved frame
+is ever issued.
+
+No production PMM replacement or boot-path integration is performed in this
+candidate. The existing physical-frame allocator remains the sole production
+boot allocator. No CR3, page-table activation, TLB, APIC, SMP, interrupt, or
+user-mode behavior changes.

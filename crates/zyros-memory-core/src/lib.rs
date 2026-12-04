@@ -208,3 +208,6 @@ mod tests {
         assert!(allocator.free_frame(frame).is_ok());
     }
 }
+
+#[cfg(test)]
+mod integration_tests;

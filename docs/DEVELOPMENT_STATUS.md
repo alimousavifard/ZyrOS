@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.52 (memory-map-to-buddy-zone planning; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.51 (multi-zone buddy allocator composition; GitHub Actions #67 passed on commit `113b01c`, per maintainer-provided result)
+**Current development candidate:** 0.0.53 (Buddy/PMM parity validation and plan-to-allocator bridge; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.52 (memory-map buddy zone planner; GitHub Actions #68 passed on commit `c362b64`, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -23,6 +23,7 @@
 - Accepted 0.0.49: extract physical-frame allocation, memory-map descriptions, reservation registry, shared-frame registry, and virtual-memory mapping descriptions into a standalone `no_std` crate; preserve kernel-facing module paths; add host unit tests. GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). Address-space lifecycle and bootloader-reclaim admission remain kernel-side adapters.
 - Accepted 0.0.50: add a fixed-capacity, allocation-free buddy allocator for one aligned power-of-two zone, with move-only allocation tokens, per-token return-capacity reservation, bitmap validation, splitting, coalescing, and host tests. GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result). The existing physical-frame allocator remains in the boot path.
 - Accepted 0.0.51: compose multiple independently constructed buddy zones with one frame size, disjoint physical ranges, opaque caller-defined zone classes, global best-fit allocation, token-routed release, and per-zone/aggregate accounting.
+- Accepted 0.0.52: add a platform-neutral memory-map zone planner that excludes frame zero and active reservations, validates frame-granular owner conflicts, and decomposes allocatable ranges into naturally aligned power-of-two buddy-zone plans. GitHub Actions #68 passed on commit `c362b64` (maintainer-provided result).
 - Kernel-owned GDT created by copying the Limine table while preserving selector indices; an IST0 bootstrap IDT remains active during the handoff, then a kernel-owned 64-bit TSS is appended and loaded with LTR before the final IST1 IDT is installed.
 - Dedicated 16 KiB Double Fault IST1 stack; vector 8 uses IST1, while a separate QEMU-only INT3 test exercises the stack-switch path. The active IDT/GDT/TSS/IST1 backing pages are audited supervisor RW/NX before the final IST1 IDT is installed.
 - Bounded physical-frame allocation with explicit ownership, release, and reuse. Allocated/reused frames are not automatically cleared; the x86-64 direct-map window now exposes explicit volatile zero-fill for exclusive frame initialization.
@@ -458,3 +459,19 @@ independently establish exclusive ownership and provide dedicated metadata
 workspaces before calling the unsafe `BuddyAllocator` constructor. No boot
 path, active page-table, CR3, TLB, APIC, SMP, interrupt, or user-mode behavior
 is changed.
+
+
+## Current candidate: 0.0.53 — Buddy/PMM integration validation
+
+- Add metadata-sizing queries to `MemoryZonePlan`.
+- Add an explicitly unsafe bridge from a validated plan to `BuddyAllocator`.
+- Validate that the planned frame count exactly matches `2^order`.
+- Add cross-component host tests comparing the exact frame-address set from
+  reservation-aware PMM and a BuddyZoneManager built from the same plans.
+- Exercise PMM and Buddy sequentially over synthetic ranges; never allow two
+  live allocators to claim the same test range.
+- Verify every unreserved frame is issued exactly once, reserved frames are
+  excluded, and all Buddy allocations return successfully.
+- Keep the existing PMM as the production boot allocator; no boot-path switch.
+- Exact-commit host tests, freestanding check, kernel Build, and QEMU results
+  remain pending.
