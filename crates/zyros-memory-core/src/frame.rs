@@ -34,6 +34,69 @@ impl FrameSize {
     }
 }
 
+/// Consistent, read-only accounting snapshot of a physical-frame allocator.
+///
+/// `issued_frames` counts distinct frames that have ever been issued. The
+/// allocator's counters must account for every issued frame as either a live
+/// `PhysicalFrame` token or an entry in the bounded reuse workspace:
+///
+/// `issued_frames == allocated_frames + reusable_frames`.
+///
+/// A quiescent snapshot means that the allocator's consistent counters report
+/// no outstanding PMM-issued frame tokens. It does **not** prove that the
+/// platform has removed every mapping,
+/// alias, DMA reference, or other external use of those physical ranges, and
+/// it is not by itself an ownership-transfer authorization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhysicalFrameAccounting {
+    total_frames: u64,
+    issued_frames: u64,
+    allocated_frames: u64,
+    reusable_frames: usize,
+    never_issued_frames: Option<u64>,
+    consistent: bool,
+}
+
+impl PhysicalFrameAccounting {
+    pub const fn total_frames(self) -> u64 {
+        self.total_frames
+    }
+
+    pub const fn issued_frames(self) -> u64 {
+        self.issued_frames
+    }
+
+    pub const fn allocated_frames(self) -> u64 {
+        self.allocated_frames
+    }
+
+    pub const fn reusable_frames(self) -> usize {
+        self.reusable_frames
+    }
+
+    /// Frames in the PMM inventory that have never been issued.
+    ///
+    /// `None` indicates that the snapshot detected an issued count larger than
+    /// the allocator's total inventory.
+    pub const fn never_issued_frames(self) -> Option<u64> {
+        self.never_issued_frames
+    }
+
+    /// Whether all allocator counters and bounded-workspace counts agree.
+    pub const fn is_consistent(self) -> bool {
+        self.consistent
+    }
+
+    /// Whether the snapshot is consistent and every issued frame token has
+    /// been returned to the allocator.
+    ///
+    /// This is a PMM-token quiescence check only; platform mappings, aliases,
+    /// DMA activity, and other external references must be audited separately.
+    pub const fn is_quiescent(self) -> bool {
+        self.consistent && self.allocated_frames == 0
+    }
+}
+
 /// An owned physical-frame token.
 ///
 /// This token is deliberately not `Copy` or `Clone`. Returning it to the
@@ -598,6 +661,31 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
         }
 
         Err(FrameAllocatorError::FrameNotAllocatable)
+    }
+
+    /// Capture the allocator's current token and reuse-workspace accounting.
+    ///
+    /// The snapshot is read-only and does not change allocator state. It is
+    /// intended for diagnostics and for checking the PMM-token quiescence
+    /// precondition before a future, separately specified ownership handoff.
+    pub fn accounting_snapshot(&self) -> PhysicalFrameAccounting {
+        let reusable_as_u64 = u64::try_from(self.free_count).ok();
+        let never_issued_frames = self.total_frames.checked_sub(self.issued_frames);
+        let accounted_issued_frames = reusable_as_u64
+            .and_then(|reusable| self.allocated_frames.checked_add(reusable));
+        let consistent = self.free_count <= self.free_storage.len()
+            && self.issued_frames <= self.total_frames
+            && accounted_issued_frames == Some(self.issued_frames)
+            && never_issued_frames.is_some();
+
+        PhysicalFrameAccounting {
+            total_frames: self.total_frames,
+            issued_frames: self.issued_frames,
+            allocated_frames: self.allocated_frames,
+            reusable_frames: self.free_count,
+            never_issued_frames,
+            consistent,
+        }
     }
 
     pub const fn frame_size(&self) -> FrameSize {

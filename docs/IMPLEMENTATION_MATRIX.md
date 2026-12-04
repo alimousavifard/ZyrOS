@@ -1,7 +1,7 @@
 # ZyrOS implementation matrix
 
-**Source baseline:** maintainer-confirmed 0.0.62 commit `522f022`
-**Current candidate:** 0.0.63
+**Source baseline:** maintainer-confirmed 0.0.63 commit `6455fb6`
+**Current candidate:** 0.0.64
 **Purpose:** distinguish implementation in source from integration and validation
 level. A type, API, or unit test does not by itself mean a capability is active
 in the normal kernel boot path.
@@ -30,9 +30,9 @@ in the normal kernel boot path.
 
 | Area | Current implementation | Status | Boundary / missing proof |
 |---|---|---|---|
-| Physical frame allocator | Reservation-aware `PhysicalFrameAllocator` with explicit move-only frame tokens, bounded release/reuse, and explicit zero-fill through the HHDM. | Boot-integrated; QEMU-tested | This remains the active boot PMM. Allocations are not automatically zeroed. |
+| Physical frame allocator | Reservation-aware `PhysicalFrameAllocator` with explicit move-only frame tokens, bounded release/reuse, explicit zero-fill through the HHDM, and a read-only accounting snapshot. | Boot-integrated; 0.0.64 CI pending | Snapshot checks `issued = allocated + reusable` and token quiescence only; it does not prove mappings, aliases, or DMA references are gone. Allocations are not automatically zeroed. |
 | Buddy allocator | Fixed-capacity Buddy zones, multi-zone manager, constrained allocation, and token-routed release. | Host-tested contract | Not connected to the active boot PMM. |
-| Zone planner | Converts the active PMM map and reservation ledger into an allocation-free summary of aligned power-of-two zone plans; boot compares its frame total with the PMM. | Candidate boot-integrated audit (CI pending) | Summary only: no Buddy zones are constructed, no ownership is transferred, and the PMM remains active. |
+| Zone planner | Converts the active PMM map and reservation ledger into an allocation-free summary of aligned power-of-two zone plans; boot compares its frame total with the PMM. | Boot-integrated; QEMU-tested in accepted 0.0.63 | Summary only: no Buddy zones are constructed, no ownership is transferred, and the PMM remains active. |
 | Page-table inspection | Read-only inspection and translation of the active x86-64 page-table hierarchy. | Boot-integrated; QEMU-tested | Inspection does not modify active mappings. |
 | Detached page tables | Candidate hierarchy construction, mapping, independent walking, permission checks, guard markers, unmapping, and empty-table reclamation. | QEMU-tested / detached | Normal boot does not load the candidate root into CR3. |
 | Address-space registry | Bounded lifecycle records, mapping/guard/branch accounting, leases, and detached destruction flows. | QEMU-tested contract | Does not establish process isolation or own all mapped data frames. |
@@ -75,3 +75,13 @@ in the normal kernel boot path.
 4. Add a hardware-backed DMA implementation only with a concrete device,
    cache-coherency rules, bus-address handling, and teardown tests.
 5. Keep product readiness claims separate from kernel research milestones.
+
+
+## 0.0.64 candidate boundary
+
+The new `PhysicalFrameAccounting` snapshot is a read-only consistency and
+token-quiescence audit. It is not a physical-memory handoff. A future
+transactional adapter must still account for external mappings and aliases,
+shared-frame references, DMA/device quiescence, reservation continuity, Buddy
+metadata backing, rollback, and the exclusive physical-domain claim before
+any allocator replacement is considered.

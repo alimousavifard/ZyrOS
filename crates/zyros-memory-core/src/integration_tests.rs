@@ -128,6 +128,14 @@ fn planner_pmm_and_buddy_manager_agree_on_exact_allocatable_frames() {
         pmm.free_frame(frame).expect("return PMM frame token");
     }
     assert_eq!(pmm.allocated_frames(), 0);
+    let pmm_accounting = pmm.accounting_snapshot();
+    assert!(pmm_accounting.is_consistent());
+    assert!(pmm_accounting.is_quiescent());
+    assert_eq!(pmm_accounting.total_frames(), planned_frames);
+    assert_eq!(pmm_accounting.issued_frames(), planned_frames);
+    assert_eq!(pmm_accounting.allocated_frames(), 0);
+    assert_eq!(pmm_accounting.reusable_frames() as u64, planned_frames);
+    assert_eq!(pmm_accounting.never_issued_frames(), Some(0));
     drop(pmm_tokens);
     drop(pmm);
     drop(pmm_owner);

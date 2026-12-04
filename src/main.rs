@@ -1439,6 +1439,26 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::halt_forever();
     }
 
+    // This audit proves that every PMM-issued token has been returned to the
+    // bounded reuse workspace. It does not prove that external mappings,
+    // aliases, or device references have been removed; those remain separate
+    // platform ownership obligations before any future allocator handoff.
+    let pmm_quiescence = frame_allocator.accounting_snapshot();
+    if !pmm_quiescence.is_consistent() || !pmm_quiescence.is_quiescent() {
+        arch::x86_64::serial::write_str("[FAIL] PMM token-quiescence accounting audit failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PMM_QUIESCENCE_AUDIT_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[PMM-AUDIT] quiescent=1 issued=");
+    arch::x86_64::serial::write_dec_u64(pmm_quiescence.issued_frames());
+    arch::x86_64::serial::write_str(" reusable=");
+    arch::x86_64::serial::write_dec_u64(pmm_quiescence.reusable_frames() as u64);
+    arch::x86_64::serial::write_str(" never_issued=");
+    arch::x86_64::serial::write_dec_u64(pmm_quiescence.never_issued_frames().unwrap_or(0));
+    arch::x86_64::serial::write_str("\r\n");
+    arch::x86_64::serial::write_str("[ OK ] PMM frame-token quiescence accounting audit passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_PMM_QUIESCENCE_AUDIT_PASSED\r\n");
+
     let mut reused_frames: [Option<memory::PhysicalFrame<'_>>; 3] = [None, None, None];
     let mut reused_addresses = [0u64; 3];
     for index in 0..3usize {
@@ -1480,6 +1500,16 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     {
         arch::x86_64::serial::write_str("[FAIL] Frame allocator counters failed the reuse test.\r\n");
         debugcon_write_str("[DEBUG] ZYROS_FRAME_REUSE_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let pmm_live_accounting = frame_allocator.accounting_snapshot();
+    if !pmm_live_accounting.is_consistent()
+        || pmm_live_accounting.is_quiescent()
+        || pmm_live_accounting.allocated_frames() != 3
+    {
+        arch::x86_64::serial::write_str("[FAIL] PMM live-token accounting audit failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PMM_LIVE_ACCOUNTING_AUDIT_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
 

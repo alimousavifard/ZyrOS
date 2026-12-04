@@ -1,4 +1,4 @@
-# ZyrOS 0.0.63 — Live Buddy zone-planning audit (candidate)
+# ZyrOS 0.0.63 — Live Buddy zone-planning audit (accepted)
 
 ## Changed
 
@@ -25,8 +25,9 @@
 
 ## Validation status
 
-This is a development candidate. Source-level checks and metadata consistency
-are run in the packaging environment, but Rust compilation, host tests,
-freestanding checks, ELF inspection, and QEMU boot tests require the exact-commit
-GitHub Actions run. The candidate must not be treated as accepted until that
-workflow passes.
+GitHub Actions #83 passed on commit `6455fb6674fddcb361467d64031061e7f62f5f0b`
+(maintainer-provided result). The workflow completed successfully and produced
+the `zyros-0.0.63-iso` artifact (1.41 MB) and `zyros-boot-diagnostics` artifact
+(22.9 KB). This acceptance applies to the 0.0.63 planning-audit milestone only;
+it does not imply that Buddy replaces the active PMM or that ownership handoff
+has been implemented.

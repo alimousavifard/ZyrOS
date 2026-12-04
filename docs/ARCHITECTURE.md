@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.63 candidate)
+# ZyrOS — Architecture Notes (0.0.64 candidate)
 
 ## Current milestone
 
@@ -1461,7 +1461,7 @@ services. In particular, Buddy zones and the DMA lifecycle remain portable
 contracts and are not represented as production PMM or hardware-driver paths.
 
 
-## Live Buddy zone-planning audit (0.0.63 candidate)
+## Live Buddy zone-planning audit (0.0.63 accepted)
 
 The active boot path now invokes `MemoryMapZonePlanner::summarize` with the
 normalized map exposed by the active `PhysicalFrameAllocator` and the same
@@ -1474,4 +1474,22 @@ while the PMM owns the physical memory domain, constructing Buddy allocators
 over those same ranges would create overlapping ownership. A future handoff must
 first define a transactional transfer that accounts for outstanding PMM frame
 tokens, reused frames, reservations, metadata backing, rollback, and allocator
-identity. The 0.0.63 candidate does not claim that handoff is implemented.
+identity. The accepted 0.0.63 milestone does not claim that handoff is implemented.
+
+
+## PMM accounting and token quiescence (0.0.64 candidate)
+
+`PhysicalFrameAllocator::accounting_snapshot` returns a read-only
+`PhysicalFrameAccounting` value. It checks that the PMM counters account for
+the issued-frame count as live `PhysicalFrame` tokens plus entries in the
+bounded reuse workspace:
+
+`issued_frames == allocated_frames + reusable_frames`.
+
+The snapshot also reports never-issued frames and whether its counters agree
+with the reuse workspace capacity. `is_quiescent` means only that the snapshot
+is consistent and no PMM-issued frame token remains with a caller. It does not
+prove that page-table mappings, direct-map aliases, shared references, DMA
+operations, or device accesses have been removed. It is diagnostic evidence,
+not an ownership token or permission to construct a Buddy allocator over the
+same ranges. The active PMM remains the sole allocator in normal boot.

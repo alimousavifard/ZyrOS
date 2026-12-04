@@ -1122,7 +1122,7 @@ It does not activate detached page tables, replace the boot PMM with Buddy,
 add hardware DMA, or introduce task/process execution.
 
 
-## 0.0.63 — Live Buddy zone-planning audit (candidate)
+## 0.0.63 — Live Buddy zone-planning audit (accepted)
 
 - [x] Add an allocation-free summary API for planned Buddy zones.
 - [x] Verify summary output against materialized plans in host integration tests.
@@ -1130,10 +1130,26 @@ add hardware DMA, or introduce task/process execution.
       the same reservation registry.
 - [x] Compare planned frame count and frame size with the active PMM; halt with
       explicit diagnostics if parity fails.
-- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
-      QEMU boot-test variants for the 0.0.63 candidate.
+- [x] Pass GitHub Actions #83 on commit `6455fb6`; the workflow produced the
+      0.0.63 ISO and boot diagnostics (maintainer-provided result).
 
 Safety boundary: this is a live planning/parity audit only. It does not create
 Buddy allocators over PMM-owned ranges, transfer physical ownership, or replace
 the active `PhysicalFrameAllocator`. A transactional ownership handoff remains
 a separate future milestone.
+
+
+## 0.0.64 — PMM accounting and token-quiescence audit (candidate)
+
+- [x] Add a read-only `PhysicalFrameAccounting` snapshot to the portable PMM.
+- [x] Check the invariant `issued_frames == allocated_frames + reusable_frames`.
+- [x] Report never-issued frames and validate reuse-workspace bounds.
+- [x] Add host tests for initial, allocated, returned, and reused frame states.
+- [x] Extend the PMM/planner integration test with a quiescent accounting check.
+- [x] Add QEMU boot checks for both returned-token and live-token states.
+- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants for the 0.0.64 candidate.
+
+Safety boundary: token quiescence does not prove that mappings, aliases, shared
+references, DMA operations, or device accesses have ended. It does not transfer
+physical-memory ownership or permit overlapping PMM and Buddy allocators.

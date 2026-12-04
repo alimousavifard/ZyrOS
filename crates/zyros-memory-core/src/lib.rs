@@ -35,7 +35,8 @@ pub use dma::{
 };
 pub use frame::{
     FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,
-    PhysicalFrameAllocator, PhysicalMemoryDomain, PhysicalMemoryDomainOwner,
+    PhysicalFrameAccounting, PhysicalFrameAllocator, PhysicalMemoryDomain,
+    PhysicalMemoryDomainOwner,
 };
 pub use map::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
 pub use reservation::{
@@ -216,6 +217,62 @@ mod tests {
             .expect("available frame");
         assert_eq!(frame.start_address(), 0x1000);
         assert!(allocator.free_frame(frame).is_ok());
+    }
+
+    #[test]
+    fn pmm_accounting_snapshot_tracks_live_and_reusable_frame_tokens() {
+        let owner = PhysicalMemoryDomainOwner::new();
+        // SAFETY: the synthetic region is stable, ordered, and exclusive to
+        // this single owner for the duration of the test.
+        let domain = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner, usable_region()) }
+            .expect("exclusive synthetic domain");
+        let frame_size = FrameSize::new(4096).unwrap();
+        let mut free_storage = [0u64; 2];
+        let mut allocator = PhysicalFrameAllocator::new(domain, frame_size, &mut free_storage)
+            .expect("allocator construction");
+
+        let initial = allocator.accounting_snapshot();
+        assert!(initial.is_consistent());
+        assert!(initial.is_quiescent());
+        assert_eq!(initial.total_frames(), 4);
+        assert_eq!(initial.issued_frames(), 0);
+        assert_eq!(initial.allocated_frames(), 0);
+        assert_eq!(initial.reusable_frames(), 0);
+        assert_eq!(initial.never_issued_frames(), Some(4));
+
+        let frame = allocator
+            .allocate_frame()
+            .expect("allocate one frame")
+            .expect("one frame is available");
+        let allocated = allocator.accounting_snapshot();
+        assert!(allocated.is_consistent());
+        assert!(!allocated.is_quiescent());
+        assert_eq!(allocated.issued_frames(), 1);
+        assert_eq!(allocated.allocated_frames(), 1);
+        assert_eq!(allocated.reusable_frames(), 0);
+        assert_eq!(allocated.never_issued_frames(), Some(3));
+
+        allocator.free_frame(frame).expect("return frame token");
+        let returned = allocator.accounting_snapshot();
+        assert!(returned.is_consistent());
+        assert!(returned.is_quiescent());
+        assert_eq!(returned.issued_frames(), 1);
+        assert_eq!(returned.allocated_frames(), 0);
+        assert_eq!(returned.reusable_frames(), 1);
+        assert_eq!(returned.never_issued_frames(), Some(3));
+
+        let reused = allocator
+            .allocate_frame()
+            .expect("reuse frame")
+            .expect("returned frame is reusable");
+        let reallocated = allocator.accounting_snapshot();
+        assert!(reallocated.is_consistent());
+        assert!(!reallocated.is_quiescent());
+        assert_eq!(reallocated.issued_frames(), 1);
+        assert_eq!(reallocated.allocated_frames(), 1);
+        assert_eq!(reallocated.reusable_frames(), 0);
+        allocator.free_frame(reused).expect("return reused frame");
+        assert!(allocator.accounting_snapshot().is_quiescent());
     }
 }
 

@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.63 (live Buddy zone-planning audit against the active PMM; exact-commit CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.64 (PMM frame-accounting and token-quiescence audit; ownership handoff not implemented; exact-commit CI pending; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.62 — boot contract-test modularization and implementation traceability; GitHub Actions #81 passed on commit `522f022` (maintainer-provided result).
+**Last accepted milestone:** 0.0.63 — live Buddy zone-planning audit; GitHub Actions #83 passed on commit `6455fb6` and produced the 0.0.63 ISO plus boot diagnostics (maintainer-provided result).
 
 **Current test target:** x86-64 in QEMU
 
@@ -809,7 +809,7 @@ result). This refactor does not activate a detached page-table root, replace
 the boot PMM with Buddy, or add a scheduler, drivers, or hardware DMA backend.
 
 
-## Live Buddy zone-planning audit (0.0.63 candidate)
+## Live Buddy zone-planning audit (0.0.63 accepted)
 
 The boot path now runs the platform-neutral Buddy zone planner against the
 active PMM's normalized memory map and the same reservation registry used by
@@ -823,3 +823,13 @@ construct Buddy allocators, transfer physical-range ownership, or replace the
 active `PhysicalFrameAllocator`. The purpose is to prove live map/reservation
 parity before any future ownership handoff is designed. Exact-commit CI remains
 pending for this candidate.
+
+## PMM frame-accounting and token-quiescence audit (0.0.64 candidate)
+
+The PMM exposes a read-only `PhysicalFrameAccounting` snapshot. It checks the
+invariant that every distinct frame ever issued is either represented by a
+live frame token or held in the bounded reuse workspace. The QEMU boot smoke
+test checks both a quiescent state after returning tokens and a non-quiescent
+state while tokens are live. This is token accounting only: it does not prove
+that mappings, aliases, DMA references, or other external uses have been
+removed, and it does not transfer physical-memory ownership to Buddy.

@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.63 (live Buddy zone-planning audit against the active PMM; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.62 (boot contract-test modularization and implementation traceability; GitHub Actions #81 passed on commit `522f022`, per maintainer-provided result)
+**Current development candidate:** 0.0.64 (PMM frame-accounting and token-quiescence audit; ownership handoff not implemented; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.63 (live Buddy zone-planning audit; GitHub Actions #83 passed on commit `6455fb6` and produced the ISO and boot diagnostics, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -624,7 +624,7 @@ bus translation, pinning, or device programming is implemented.
 - Add a CI check for version/status/release-note consistency and whitespace.
 - GitHub Actions #81 passed on commit `522f022` (maintainer-provided result).
 
-## Current candidate: 0.0.63 — Live Buddy zone-planning audit
+## Accepted milestone: 0.0.63 — Live Buddy zone-planning audit
 
 - Add an allocation-free summary API that validates and counts Buddy zone plans
   without requiring a descriptor workspace.
@@ -636,5 +636,21 @@ bus translation, pinning, or device programming is implemented.
   count, largest zone, and maximum order over the serial diagnostic channel.
 - Keep Buddy allocators detached: no physical ownership is transferred and the
   active PMM remains unchanged.
+- GitHub Actions #83 passed on commit `6455fb6` and produced the 0.0.63 ISO plus
+  boot diagnostics (maintainer-provided result).
+
+
+## Current candidate: 0.0.64 — PMM accounting and token quiescence
+
+- Add a read-only PMM accounting snapshot with the invariant
+  `issued_frames == allocated_frames + reusable_frames`.
+- Report never-issued frames and detect counter/workspace inconsistencies.
+- Add host tests for initial, allocated, returned, and reused frame states.
+- Extend the PMM/planner integration test to verify a consistent quiescent
+  snapshot before the synthetic range is assigned to Buddy in the second phase.
+- Add QEMU boot checks for both a quiescent token state and a live-token state.
+- Keep the active PMM unchanged; no physical-memory ownership handoff is
+  implemented. External mappings, aliases, and DMA/device references remain
+  separate obligations.
 - Exact-commit host tests, freestanding check, kernel Build, and QEMU boot tests
-  for 0.0.63 remain pending.
+  for 0.0.64 remain pending.
