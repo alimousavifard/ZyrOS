@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.67 candidate)
+# ZyrOS — Architecture Notes (0.0.68 candidate)
 
 ## Current milestone
 
@@ -1545,7 +1545,7 @@ references, DMA operations, or device accesses are quiescent. The existing
 unsafe Buddy constructor and its single-use/exclusive-range contract remain in
 force. No Buddy allocator is activated in the normal boot path.
 
-## Exclusive Buddy zone claims (0.0.67 candidate)
+## Exclusive Buddy zone claims (0.0.67 accepted)
 
 `PhysicalMemoryHandoffDomain::claim_zone_plans` first revalidates the complete
 ordered plan slice against the retained memory map, reservation source, frame
@@ -1583,3 +1583,32 @@ must already be quiescent. The claim bitset proves uniqueness only within this
 one handoff domain; independently created overlapping domain owners remain an
 unsafe caller violation. The next milestone must integrate multiple claimed
 allocators into one manager and exercise full-domain allocation and release.
+
+
+## Domain-bound multi-zone Buddy manager (0.0.68 candidate)
+
+`ClaimedBuddyZoneManager` composes a caller-owned slice of
+`ClaimedBuddyAllocator` values. Construction verifies that every zone comes
+from the same `BuddyZonePlanClaimSet`, uses the same minimum frame size, and
+has a physical interval disjoint from every other zone in the manager. These
+checks provide defense in depth over the source-derived plan and per-plan claim
+contracts.
+
+Allocation searches all matching zones before mutating any allocator. It uses
+the smallest eligible source free-block order as the primary best-fit key and
+physical start address as the deterministic tie-breaker. Optional zone-class
+filtering and `DmaAllocationConstraints` are forwarded without changing the
+underlying physical-placement semantics. If a matching zone reports metadata
+exhaustion but another zone has a valid candidate, the manager can still
+allocate from the latter.
+
+`ClaimedBuddyZoneAllocation` wraps the domain-bound allocation token. Release
+locates the containing zone by its checked physical interval and then delegates
+to that zone's allocator identity check. A foreign or rejected release returns
+the original move-only token in `ClaimedBuddyZoneFreeError`, allowing the
+caller to retry through the correct manager. Aggregate and per-zone accounting
+remain read-only.
+
+This is a portable memory-core contract candidate, not normal-boot integration.
+The manager does not establish external CPU/device quiescence, DMA cache
+coherency, bus-address translation, or IOMMU mappings.

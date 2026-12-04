@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.67 (exclusive, domain-bound Buddy zone claims candidate; Buddy is not activated in normal boot; exact-commit CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.68 (domain-bound multi-zone Buddy manager candidate; Buddy is not activated in normal boot; exact-commit CI pending; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.66 — exact source-derived Buddy zone-plan validation; GitHub Actions #86 passed on commit `5e86916` and produced the 0.0.66 ISO (1.42 MB) plus boot diagnostics (23.2 KB), per maintainer-provided result.
+**Last accepted milestone:** 0.0.67 — exclusive, domain-bound Buddy zone claims; GitHub Actions #87 passed on commit `519fbf4` and produced the 0.0.67 ISO (1.42 MB) plus boot diagnostics (23.2 KB), per maintainer-provided result.
 
 **Current test target:** x86-64 in QEMU
 
@@ -870,7 +870,7 @@ activity are quiescent. GitHub Actions #86 passed on commit `5e86916` and
 produced the 0.0.66 ISO (1.42 MB) and boot diagnostics (23.2 KB), per
 maintainer-provided result. The normal boot path continues to use the PMM.
 
-## Exclusive Buddy zone claims (0.0.67 candidate)
+## Exclusive Buddy zone claims (0.0.67 accepted)
 
 The handoff domain can now create one validated `BuddyZonePlanClaimSet` over a
 complete source-derived plan slice and caller-owned atomic claim bitmap. The
@@ -882,12 +882,31 @@ allocator wrapper while a token remains cannot release the domain owner. Failed
 Buddy construction releases its uncommitted plan bit so the caller can retry or
 return the domain to a PMM before any successful construction.
 
-This candidate adds host integration tests for duplicate and distinct claims,
-workspace validation, failed-construction retry, cross-zone free rejection,
-allocation-token lifetime, and rollback refusal after commit. It is not normal-boot Buddy activation. The unsafe PMM-to-domain handoff
-still requires the platform to prove that page mappings, aliases, shared
-references, DMA operations, and device accesses are quiescent. The caller must
-retain the validated claim set while constructing all planned zones. A
-committed zone claim is deliberately fail-closed: dropping the allocator does
-not reopen the physical range, so an accidental drop may leak capacity rather
-than permit a second owner.
+The accepted 0.0.67 milestone adds host integration tests for duplicate and
+distinct claims, workspace validation, failed-construction retry, cross-zone
+free rejection, allocation-token lifetime, and rollback refusal after commit.
+GitHub Actions #87 passed on commit `519fbf4` and produced the 0.0.67 ISO
+(1.42 MB) and boot diagnostics (23.2 KB), per maintainer-provided result. It is
+not normal-boot Buddy activation. The unsafe PMM-to-domain handoff still
+requires the platform to prove that page mappings, aliases, shared references,
+DMA operations, and device accesses are quiescent. The caller must retain the
+validated claim set while constructing all planned zones. A committed zone
+claim is deliberately fail-closed: dropping the allocator does not reopen the
+physical range, so an accidental drop may leak capacity rather than permit a
+second owner.
+
+## Domain-bound multi-zone Buddy manager (0.0.68 candidate)
+
+The candidate adds `ClaimedBuddyZoneManager`, which composes multiple
+`ClaimedBuddyAllocator` values only when they originate from the same validated
+handoff-domain claim set, use the same frame size, and cover disjoint physical
+ranges. Allocation uses a global best-fit search across matching zone classes
+and preserves physical DMA placement constraints. Move-only manager allocation
+tokens retain the underlying domain claim and are routed back to their
+originating zone by physical-range membership; a failed or foreign release
+returns the original token.
+
+This manager is a host-tested contract candidate only after the exact commit
+passes CI. It is not connected to the normal boot path, does not provide an
+IOMMU/cache-coherency backend, and does not remove the unsafe handoff's external
+CPU/device quiescence precondition.

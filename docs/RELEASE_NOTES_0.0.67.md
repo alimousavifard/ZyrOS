@@ -1,4 +1,4 @@
-# ZyrOS 0.0.67 — Exclusive, domain-bound Buddy zone claims (candidate)
+# ZyrOS 0.0.67 — Exclusive, domain-bound Buddy zone claims (accepted)
 
 ## Changed
 
@@ -41,3 +41,9 @@ Development candidate. Static metadata, TOML, whitespace, patch, and archive
 checks are performed during packaging. Rust/Cargo compilation, host tests,
 freestanding checks, ELF inspection, and QEMU boot tests must pass on the exact
 pushed commit in GitHub Actions before this candidate is accepted.
+
+
+Acceptance record:
+- GitHub Actions #87 passed on commit `519fbf4`.
+- The workflow produced `zyros-0.0.67-iso` (1.42 MB) and
+  `zyros-boot-diagnostics` (23.2 KB), per maintainer-provided result.

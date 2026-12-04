@@ -884,6 +884,30 @@ impl BuddyAllocator<'_> {
         Ok(selected)
     }
 
+    /// Read-only candidate summary used by domain-bound multi-zone managers.
+    /// The returned order is the source block order before splitting; the
+    /// physical address is the start of the candidate allocation.
+    pub(crate) fn best_candidate_summary_with_dma_constraints(
+        &self,
+        requested_order: u8,
+        constraints: DmaAllocationConstraints,
+    ) -> Result<Option<(u8, u64)>, BuddyAllocatorError> {
+        let Some((_, block)) =
+            self.best_candidate_with_dma_constraints(requested_order, constraints)?
+        else {
+            return Ok(None);
+        };
+        let offset = block
+            .start_frame
+            .checked_mul(self.frame_size.bytes())
+            .ok_or(BuddyAllocatorError::CorruptMetadata)?;
+        let physical_start = self
+            .base_address
+            .checked_add(offset)
+            .ok_or(BuddyAllocatorError::CorruptMetadata)?;
+        Ok(Some((block.order, physical_start)))
+    }
+
     /// Return the best available block order when the request can be committed
     /// without exhausting the metadata reserve for outstanding allocations.
     fn best_fit_order_with_metadata(

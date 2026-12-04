@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.67 (exclusive, domain-bound Buddy zone claims candidate; normal-boot Buddy activation is not implemented; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.66 (exact source-derived Buddy zone-plan validation; GitHub Actions #86 passed on commit `5e86916` and produced the 0.0.66 ISO and boot diagnostics, per maintainer-provided result)
+**Current development candidate:** 0.0.68 (domain-bound multi-zone Buddy manager candidate; normal-boot Buddy activation is not implemented; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.67 (exclusive, domain-bound Buddy zone claims; GitHub Actions #87 passed on commit `519fbf4` and produced the 0.0.67 ISO and boot diagnostics, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -683,7 +683,7 @@ ownership transfer, and the normal boot path continues to use the PMM.
 - Pass GitHub Actions #86 on commit `5e86916`; the workflow produced the 0.0.66
   ISO (1.42 MB) and boot diagnostics (23.2 KB), per maintainer-provided result.
 
-## Current candidate: 0.0.67 — Exclusive Buddy zone claims
+## Accepted milestone: 0.0.67 — Exclusive Buddy zone claims
 
 - Add one active, source-validated claim set per physical-memory handoff domain.
 - Use a caller-owned atomic bitset to reject duplicate claims for one plan index
@@ -699,11 +699,30 @@ ownership transfer, and the normal boot path continues to use the PMM.
 - Test duplicate and distinct claims, invalid indices, dirty/undersized
   workspaces, failed-construction retry, cross-zone free rejection,
   allocation-token lifetime, and rollback refusal after commit.
-- Exact-commit host tests, freestanding check, kernel Build, and QEMU boot tests
-  for 0.0.67 are pending.
+- [x] Pass GitHub Actions #87 on commit `519fbf4`; the workflow produced the
+      0.0.67 ISO (1.42 MB) and boot diagnostics (23.2 KB), per maintainer report.
 
 Safety boundary: the unsafe PMM-to-domain handoff still requires external
 mappings, aliases, shared references, DMA operations, and device accesses to be
 quiescent. A committed claim is intentionally fail-closed; dropping a claimed
 allocator does not release the physical-domain owner. Buddy is not activated in
 normal boot.
+
+## Current candidate: 0.0.68 — Domain-bound multi-zone Buddy manager
+
+- Compose multiple `ClaimedBuddyAllocator` values only when they share the same
+  validated domain claim set and frame size.
+- Reject overlapping physical zone ranges before manager construction.
+- Preserve global best-fit selection across optional zone classes and DMA
+  physical-placement constraints.
+- Return move-only multi-zone allocation tokens that retain the domain claim.
+- Route releases to the originating zone and preserve tokens on foreign or
+  failed releases.
+- Add host integration coverage for multi-zone composition, best-fit choice,
+  aggregate accounting, class filtering, cross-manager rejection, and retry.
+- Pass exact-commit host tests, freestanding checks, kernel Build, and QEMU
+  boot-test variants before accepting this candidate.
+
+Safety boundary: the claimed multi-zone manager is not integrated into normal
+boot. It does not establish hardware DMA coherency, IOMMU mappings, or external
+CPU/device quiescence. The unsafe PMM-to-domain handoff contract remains in force.

@@ -9,7 +9,9 @@ use core::sync::atomic::AtomicUsize;
 
 use crate::{
     BuddyAllocation, BuddyAllocatorError, BuddyFreeBlockSlot, BuddyZone, BuddyZoneClass,
-    BuddyZoneClaimError, BuddyZoneManager, FrameSize, MemoryMapZonePlanner, MemoryRegion,
+    BuddyZoneClaimError, BuddyZoneManager, ClaimedBuddyZoneManager,
+    ClaimedBuddyZoneManagerError, DmaAllocationConstraints, FrameSize,
+    MemoryMapZonePlanner, MemoryRegion,
     MemoryRegionKind, MemoryRegionSource, MemoryReservationKind, MemoryReservationOwner,
     MemoryReservationRegistry, MemoryReservationSlot, MemoryZoneClassPolicy, MemoryZonePlan,
     MemoryZonePlanError, PhysicalFrame, PhysicalFrameAllocator, PhysicalMemoryDomain,
@@ -18,6 +20,25 @@ use crate::{
 
 #[derive(Clone, Copy)]
 struct SyntheticMap;
+
+#[derive(Clone, Copy)]
+struct SyntheticMapAt {
+    base: u64,
+}
+
+impl MemoryRegionSource for SyntheticMapAt {
+    fn region_count(&self) -> usize {
+        1
+    }
+
+    fn region_at(&self, index: usize) -> Option<MemoryRegion> {
+        (index == 0).then_some(MemoryRegion {
+            base: self.base,
+            length: 0x1_0000,
+            kind: MemoryRegionKind::Usable,
+        })
+    }
+}
 
 impl MemoryRegionSource for SyntheticMap {
     fn region_count(&self) -> usize {
@@ -405,6 +426,200 @@ fn buddy_zone_claims_are_exclusive_and_commit_the_domain_once() {
     // The handoff-domain drop must preserve the original one-shot owner after
     // a successful Buddy construction, even though the wrappers are gone.
     assert!(owner.is_claimed());
+}
+
+#[test]
+fn claimed_buddy_zone_manager_composes_zones_and_routes_domain_bound_tokens() {
+    let frame_size = frame_size();
+    let owner = PhysicalMemoryDomainOwner::new();
+    // SAFETY: this test uses one stable synthetic map and claims its physical
+    // range through exactly one owner. No physical addresses are dereferenced.
+    let domain = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner, SyntheticMap) }
+        .expect("claim synthetic domain");
+    let mut pmm_reuse = [0u64; 16];
+    let pmm = PhysicalFrameAllocator::new(domain, frame_size, &mut pmm_reuse)
+        .expect("construct synthetic PMM");
+    // SAFETY: the synthetic map has no external mappings, aliases, DMA
+    // references, or device users in this host test.
+    let handoff = unsafe { pmm.into_handoff_domain() }.expect("quiescent handoff");
+
+    let classes = MemoryZoneClassPolicy::new(BuddyZoneClass::new(1), BuddyZoneClass::new(2));
+    let mut plans = [MemoryZonePlan::EMPTY; 8];
+    let plan_count = handoff
+        .plan_zones(4, classes, &mut plans)
+        .expect("plan source-derived zones");
+    assert!(plan_count >= 3);
+
+    let mut claim_words = [AtomicUsize::new(0)];
+    let claims = handoff
+        .claim_zone_plans(4, classes, &plans[..plan_count], &mut claim_words)
+        .expect("create exclusive claim set");
+    let claim0 = claims.claim(0).expect("claim zone 0");
+    let claim1 = claims.claim(1).expect("claim zone 1");
+    let claim2 = claims.claim(2).expect("claim zone 2");
+
+    let mut free0 = [BuddyFreeBlockSlot::EMPTY; 16];
+    let mut free1 = [BuddyFreeBlockSlot::EMPTY; 16];
+    let mut free2 = [BuddyFreeBlockSlot::EMPTY; 16];
+    let mut bitmap0 = [0u64; 1];
+    let mut bitmap1 = [0u64; 1];
+    let mut bitmap2 = [0u64; 1];
+    let zone0 = claim0
+        .into_buddy_allocator(&mut free0, &mut bitmap0)
+        .expect("construct claimed zone 0");
+    let zone1 = claim1
+        .into_buddy_allocator(&mut free1, &mut bitmap1)
+        .expect("construct claimed zone 1");
+    let zone2 = claim2
+        .into_buddy_allocator(&mut free2, &mut bitmap2)
+        .expect("construct claimed zone 2");
+
+    let mut zones = [zone0, zone1];
+    let mut other_zones = [zone2];
+    let mut manager = ClaimedBuddyZoneManager::new(&mut zones)
+        .expect("compose zones from one claim set");
+    let mut other_manager = ClaimedBuddyZoneManager::new(&mut other_zones)
+        .expect("compose independent subset manager from the same claim set");
+
+    let expected_frames = plans[0].frame_count() + plans[1].frame_count();
+    assert_eq!(manager.zone_count(), 2);
+    assert_eq!(manager.total_frames(), Some(expected_frames));
+    assert_eq!(manager.free_frames(), Some(expected_frames));
+    assert_eq!(manager.allocated_frames(), Some(0));
+
+    // The global best-fit policy chooses the smallest candidate block across
+    // both zones; the first plan is the smallest source-derived zone here.
+    let allocation = manager
+        .allocate(0, None)
+        .expect("allocate across claimed zones")
+        .expect("a claimed zone has a free frame");
+    assert_eq!(allocation.physical_start(), plans[0].base_address());
+    assert_eq!(manager.allocated_frames(), Some(1));
+    manager.free(allocation).expect("route token to its originating zone");
+    assert_eq!(manager.allocated_frames(), Some(0));
+    assert_eq!(manager.free_frames(), Some(expected_frames));
+
+    let low_zone_end = plans[0]
+        .base_address()
+        .checked_add(plans[0].frame_count() * frame_size.bytes())
+        .expect("first planned zone end");
+    let constrained = manager
+        .allocate_with_dma_constraints(
+            0,
+            None,
+            DmaAllocationConstraints::new()
+                .with_max_address_exclusive(low_zone_end)
+                .expect("valid exclusive DMA address limit"),
+        )
+        .expect("allocate under a physical address limit")
+        .expect("first zone is below the exclusive address limit");
+    assert_eq!(constrained.physical_start(), plans[0].base_address());
+    manager
+        .free(constrained)
+        .expect("release constrained allocation");
+
+    assert!(manager
+        .allocate(0, Some(BuddyZoneClass::new(99)))
+        .expect("missing class is not an allocator failure")
+        .is_none());
+
+    // A token from a zone outside this manager must be returned unchanged so
+    // its originating manager can still release it.
+    let foreign = other_manager
+        .allocate(0, None)
+        .expect("allocate from third claimed zone")
+        .expect("third zone has a free frame");
+    let free_error = manager
+        .free(foreign)
+        .expect_err("manager must reject a token outside its zone set");
+    assert_eq!(
+        free_error.reason(),
+        BuddyAllocatorError::AllocationFromDifferentAllocator
+    );
+    other_manager
+        .free(free_error.into_allocation())
+        .expect("originating manager retains the foreign token");
+    assert_eq!(other_manager.allocated_frames(), Some(0));
+
+    drop(manager);
+    drop(other_manager);
+    drop(zones);
+    drop(other_zones);
+    drop(claims);
+    drop(handoff);
+    assert!(owner.is_claimed());
+}
+
+#[test]
+fn claimed_buddy_zone_manager_rejects_mixed_domain_claim_sets() {
+    let frame_size = frame_size();
+    let map_a = SyntheticMapAt { base: 0x1000 };
+    let map_b = SyntheticMapAt { base: 0x20_0000 };
+    let owner_a = PhysicalMemoryDomainOwner::new();
+    let owner_b = PhysicalMemoryDomainOwner::new();
+    // SAFETY: the two synthetic maps cover disjoint physical ranges and each
+    // is claimed by exactly one owner. No physical address is dereferenced.
+    let domain_a = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner_a, map_a) }
+        .expect("claim first synthetic domain");
+    let domain_b = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner_b, map_b) }
+        .expect("claim second synthetic domain");
+    let mut reuse_a = [0u64; 16];
+    let mut reuse_b = [0u64; 16];
+    let pmm_a = PhysicalFrameAllocator::new(domain_a, frame_size, &mut reuse_a)
+        .expect("construct first PMM");
+    let pmm_b = PhysicalFrameAllocator::new(domain_b, frame_size, &mut reuse_b)
+        .expect("construct second PMM");
+    // SAFETY: both test maps have no external mappings, aliases, DMA
+    // references, or device users.
+    let handoff_a = unsafe { pmm_a.into_handoff_domain() }.expect("first handoff");
+    let handoff_b = unsafe { pmm_b.into_handoff_domain() }.expect("second handoff");
+
+    let classes = MemoryZoneClassPolicy::new(BuddyZoneClass::new(1), BuddyZoneClass::new(2));
+    let mut plans_a = [MemoryZonePlan::EMPTY; 8];
+    let mut plans_b = [MemoryZonePlan::EMPTY; 8];
+    let count_a = handoff_a
+        .plan_zones(4, classes, &mut plans_a)
+        .expect("plan first domain");
+    let count_b = handoff_b
+        .plan_zones(4, classes, &mut plans_b)
+        .expect("plan second domain");
+    assert!(count_a > 0 && count_b > 0);
+
+    let mut words_a = [AtomicUsize::new(0)];
+    let mut words_b = [AtomicUsize::new(0)];
+    let claims_a = handoff_a
+        .claim_zone_plans(4, classes, &plans_a[..count_a], &mut words_a)
+        .expect("claim first plan set");
+    let claims_b = handoff_b
+        .claim_zone_plans(4, classes, &plans_b[..count_b], &mut words_b)
+        .expect("claim second plan set");
+    let claim_a = claims_a.claim(0).expect("claim first zone");
+    let claim_b = claims_b.claim(0).expect("claim second zone");
+
+    let mut free_a = [BuddyFreeBlockSlot::EMPTY; 16];
+    let mut free_b = [BuddyFreeBlockSlot::EMPTY; 16];
+    let mut bitmap_a = [0u64; 1];
+    let mut bitmap_b = [0u64; 1];
+    let allocator_a = claim_a
+        .into_buddy_allocator(&mut free_a, &mut bitmap_a)
+        .expect("construct first claimed allocator");
+    let allocator_b = claim_b
+        .into_buddy_allocator(&mut free_b, &mut bitmap_b)
+        .expect("construct second claimed allocator");
+    let mut mixed_zones = [allocator_a, allocator_b];
+
+    assert_eq!(
+        ClaimedBuddyZoneManager::new(&mut mixed_zones).err(),
+        Some(ClaimedBuddyZoneManagerError::DifferentClaimSets)
+    );
+
+    drop(mixed_zones);
+    drop(claims_a);
+    drop(claims_b);
+    drop(handoff_a);
+    drop(handoff_b);
+    assert!(owner_a.is_claimed());
+    assert!(owner_b.is_claimed());
 }
 
 #[test]

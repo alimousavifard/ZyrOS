@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::buddy::{
     BuddyAllocation, BuddyAllocator, BuddyAllocatorError, BuddyFreeBlockSlot,
-    DmaAllocationConstraints,
+    BuddyZoneClass, DmaAllocationConstraints,
 };
 
 use super::map::MemoryRegionSource;
@@ -1644,4 +1644,361 @@ fn align_up(value: u64, alignment: u64) -> Option<u64> {
 
 fn align_down(value: u64, alignment: u64) -> u64 {
     value & !(alignment - 1)
+}
+
+
+/// Errors detected while composing domain-bound Buddy zones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimedBuddyZoneManagerError {
+    NoZones,
+    DifferentClaimSets,
+    FrameSizeMismatch,
+    AddressOverflow,
+    OverlappingZones,
+}
+
+impl ClaimedBuddyZoneManagerError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoZones => "a claimed Buddy zone manager requires at least one zone",
+            Self::DifferentClaimSets => {
+                "all claimed Buddy zones must originate from the same domain claim set"
+            }
+            Self::FrameSizeMismatch => "all claimed Buddy zones must use the same frame size",
+            Self::AddressOverflow => "a claimed Buddy zone end address overflows",
+            Self::OverlappingZones => "claimed Buddy zones must have disjoint physical ranges",
+        }
+    }
+}
+
+/// Fixed-capacity manager for Buddy allocators that retain one validated
+/// physical-memory handoff-domain claim set.
+///
+/// The manager composes only `ClaimedBuddyAllocator` values. It verifies that
+/// every zone belongs to the same claim set, uses the same frame size, and
+/// covers a disjoint physical range. Allocation uses global best fit across
+/// eligible zones, with the candidate block order and physical address as
+/// deterministic selection keys. The manager does not activate Buddy in the
+/// normal kernel boot path or provide hardware DMA/cache-coherency operations.
+pub struct ClaimedBuddyZoneManager<
+    'zones,
+    'claim,
+    'set,
+    'workspace,
+    'source,
+    S: MemoryRegionSource,
+> {
+    zones: &'zones mut [ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>],
+    frame_size: FrameSize,
+}
+
+impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
+    ClaimedBuddyZoneManager<'zones, 'claim, 'set, 'workspace, 'source, S>
+{
+    /// Validate and compose claimed zones from one domain claim set.
+    pub fn new(
+        zones: &'zones mut [ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>],
+    ) -> Result<Self, ClaimedBuddyZoneManagerError> {
+        let Some(first) = zones.first() else {
+            return Err(ClaimedBuddyZoneManagerError::NoZones);
+        };
+        let frame_size = first.frame_size();
+
+        for (index, zone) in zones.iter().enumerate() {
+            if !core::ptr::eq(first.claim.set, zone.claim.set) {
+                return Err(ClaimedBuddyZoneManagerError::DifferentClaimSets);
+            }
+            if zone.frame_size() != frame_size {
+                return Err(ClaimedBuddyZoneManagerError::FrameSizeMismatch);
+            }
+            let zone_end = claimed_zone_end(zone)
+                .ok_or(ClaimedBuddyZoneManagerError::AddressOverflow)?;
+
+            for previous in zones.iter().take(index) {
+                let previous_end = claimed_zone_end(previous)
+                    .ok_or(ClaimedBuddyZoneManagerError::AddressOverflow)?;
+                if claimed_ranges_overlap(
+                    zone.base_address(),
+                    zone_end,
+                    previous.base_address(),
+                    previous_end,
+                ) {
+                    return Err(ClaimedBuddyZoneManagerError::OverlappingZones);
+                }
+            }
+        }
+
+        Ok(Self { zones, frame_size })
+    }
+
+    /// Allocate from the globally best-fitting zone matching the optional
+    /// opaque class. A missing class or exhausted matching zones returns
+    /// `Ok(None)`; an order unsupported by every matching zone returns
+    /// `InvalidOrder`.
+    pub fn allocate(
+        &mut self,
+        order: u8,
+        class: Option<BuddyZoneClass>,
+    ) -> Result<
+        Option<ClaimedBuddyZoneAllocation<'claim, 'workspace, 'set, 'source, S>>,
+        BuddyAllocatorError,
+    > {
+        self.allocate_with_dma_constraints(order, class, DmaAllocationConstraints::new())
+    }
+
+    /// Allocate across claimed zones while preserving physical DMA placement
+    /// constraints. This checks physical placement only; it does not establish
+    /// pinning, bus-address translation, cache coherency, IOMMU mappings, or
+    /// device ownership.
+    pub fn allocate_with_dma_constraints(
+        &mut self,
+        order: u8,
+        class: Option<BuddyZoneClass>,
+        constraints: DmaAllocationConstraints,
+    ) -> Result<
+        Option<ClaimedBuddyZoneAllocation<'claim, 'workspace, 'set, 'source, S>>,
+        BuddyAllocatorError,
+    > {
+        let mut selected: Option<(usize, u8, u64)> = None;
+        let mut matching_zones = 0usize;
+        let mut order_capable_zones = 0usize;
+        let mut metadata_full = false;
+
+        for (index, zone) in self.zones.iter().enumerate() {
+            if class.map_or(false, |required| required != zone.plan().class()) {
+                continue;
+            }
+            matching_zones += 1;
+            if order > zone.max_order() {
+                continue;
+            }
+            order_capable_zones += 1;
+
+            match zone
+                .allocator
+                .best_candidate_summary_with_dma_constraints(order, constraints)
+            {
+                Ok(Some((candidate_order, physical_start))) => {
+                    let replace = match selected {
+                        None => true,
+                        Some((best_index, best_order, best_start)) => {
+                            candidate_order < best_order
+                                || (candidate_order == best_order
+                                    && physical_start < best_start)
+                                || (candidate_order == best_order
+                                    && physical_start == best_start
+                                    && zone.base_address()
+                                        < self.zones[best_index].base_address())
+                        }
+                    };
+                    if replace {
+                        selected = Some((index, candidate_order, physical_start));
+                    }
+                }
+                Ok(None) => {}
+                Err(BuddyAllocatorError::MetadataFull) => metadata_full = true,
+                Err(BuddyAllocatorError::InvalidOrder) => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        if let Some((index, _, _)) = selected {
+            let allocation = self.zones[index]
+                .allocate_with_dma_constraints(order, constraints)?
+                .ok_or(BuddyAllocatorError::CorruptMetadata)?;
+            return Ok(Some(ClaimedBuddyZoneAllocation { allocation }));
+        }
+        if metadata_full {
+            return Err(BuddyAllocatorError::MetadataFull);
+        }
+        if matching_zones > 0 && order_capable_zones == 0 {
+            return Err(BuddyAllocatorError::InvalidOrder);
+        }
+        Ok(None)
+    }
+
+    /// Return an allocation to the exact claimed zone that issued it. The
+    /// token is retained in the error value if no matching zone is found or
+    /// the underlying allocator rejects the release.
+    pub fn free(
+        &mut self,
+        allocation: ClaimedBuddyZoneAllocation<'claim, 'workspace, 'set, 'source, S>,
+    ) -> Result<(), ClaimedBuddyZoneFreeError<'claim, 'workspace, 'set, 'source, S>> {
+        let start = allocation.physical_start();
+        let Some(byte_length) = allocation
+            .frame_count()
+            .checked_mul(allocation.frame_size_bytes())
+        else {
+            return Err(claimed_zone_free_error(
+                BuddyAllocatorError::CorruptMetadata,
+                allocation,
+            ));
+        };
+        let Some(end) = start.checked_add(byte_length) else {
+            return Err(claimed_zone_free_error(
+                BuddyAllocatorError::CorruptMetadata,
+                allocation,
+            ));
+        };
+        if allocation.frame_size_bytes() != self.frame_size.bytes() {
+            return Err(claimed_zone_free_error(
+                BuddyAllocatorError::AllocationFromDifferentAllocator,
+                allocation,
+            ));
+        }
+
+        let selected = self.zones.iter().position(|zone| {
+            let Some(zone_end) = claimed_zone_end(zone) else {
+                return false;
+            };
+            start >= zone.base_address() && end <= zone_end && start < end
+        });
+        let Some(index) = selected else {
+            return Err(claimed_zone_free_error(
+                BuddyAllocatorError::AllocationFromDifferentAllocator,
+                allocation,
+            ));
+        };
+
+        match self.zones[index].free(allocation.allocation) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(claimed_zone_free_error(
+                error.reason(),
+                ClaimedBuddyZoneAllocation {
+                    allocation: error.into_allocation(),
+                },
+            )),
+        }
+    }
+
+    pub fn zone_count(&self) -> usize {
+        self.zones.len()
+    }
+
+    pub const fn frame_size(&self) -> FrameSize {
+        self.frame_size
+    }
+
+    pub fn zone_class(&self, index: usize) -> Option<BuddyZoneClass> {
+        self.zones.get(index).map(|zone| zone.plan().class())
+    }
+
+    pub fn zone_base_address(&self, index: usize) -> Option<u64> {
+        self.zones.get(index).map(|zone| zone.base_address())
+    }
+
+    pub fn zone_free_frames(&self, index: usize) -> Option<u64> {
+        self.zones.get(index).map(|zone| zone.free_frames())
+    }
+
+    pub fn zone_allocated_frames(&self, index: usize) -> Option<u64> {
+        self.zones
+            .get(index)
+            .map(|zone| zone.allocated_frames())
+    }
+
+    pub fn total_frames(&self) -> Option<u64> {
+        self.zones.iter().try_fold(0u64, |total, zone| {
+            total.checked_add(zone.total_frames())
+        })
+    }
+
+    pub fn free_frames(&self) -> Option<u64> {
+        self.zones.iter().try_fold(0u64, |total, zone| {
+            total.checked_add(zone.free_frames())
+        })
+    }
+
+    pub fn allocated_frames(&self) -> Option<u64> {
+        self.zones.iter().try_fold(0u64, |total, zone| {
+            total.checked_add(zone.allocated_frames())
+        })
+    }
+}
+
+/// A move-only allocation token returned by a claimed multi-zone manager.
+/// It retains the originating domain claim through the underlying token.
+#[must_use = "return a claimed multi-zone allocation through its manager"]
+pub struct ClaimedBuddyZoneAllocation<'claim, 'workspace, 'set, 'source, S: MemoryRegionSource> {
+    allocation: ClaimedBuddyAllocation<'claim, 'workspace, 'set, 'source, S>,
+}
+
+impl<S: MemoryRegionSource> ClaimedBuddyZoneAllocation<'_, '_, '_, '_, S> {
+    pub const fn physical_start(&self) -> u64 {
+        self.allocation.physical_start()
+    }
+
+    pub const fn frame_count(&self) -> u64 {
+        self.allocation.frame_count()
+    }
+
+    pub const fn frame_size_bytes(&self) -> u64 {
+        self.allocation.frame_size_bytes()
+    }
+
+    pub const fn order(&self) -> u8 {
+        self.allocation.order()
+    }
+}
+
+/// A failed multi-zone release that preserves the original allocation token.
+#[must_use = "retain the claimed allocation after a failed multi-zone release"]
+pub struct ClaimedBuddyZoneFreeError<'claim, 'workspace, 'set, 'source, S: MemoryRegionSource> {
+    reason: BuddyAllocatorError,
+    allocation: ClaimedBuddyZoneAllocation<'claim, 'workspace, 'set, 'source, S>,
+}
+
+impl<'claim, 'workspace, 'set, 'source, S: MemoryRegionSource>
+    ClaimedBuddyZoneFreeError<'claim, 'workspace, 'set, 'source, S>
+{
+    pub const fn reason(&self) -> BuddyAllocatorError {
+        self.reason
+    }
+
+    pub fn into_allocation(
+        self,
+    ) -> ClaimedBuddyZoneAllocation<'claim, 'workspace, 'set, 'source, S> {
+        self.allocation
+    }
+}
+
+impl<S: MemoryRegionSource> core::fmt::Debug
+    for ClaimedBuddyZoneAllocation<'_, '_, '_, '_, S>
+{
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_tuple("ClaimedBuddyZoneAllocation")
+            .field(&self.allocation)
+            .finish()
+    }
+}
+
+impl<S: MemoryRegionSource> core::fmt::Debug
+    for ClaimedBuddyZoneFreeError<'_, '_, '_, '_, S>
+{
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("ClaimedBuddyZoneFreeError")
+            .field("reason", &self.reason)
+            .finish_non_exhaustive()
+    }
+}
+
+fn claimed_zone_end<S: MemoryRegionSource>(
+    zone: &ClaimedBuddyAllocator<'_, '_, '_, '_, S>,
+) -> Option<u64> {
+    zone.total_frames()
+        .checked_mul(zone.frame_size().bytes())?
+        .checked_add(zone.base_address())
+}
+
+fn claimed_ranges_overlap(a_start: u64, a_end: u64, b_start: u64, b_end: u64) -> bool {
+    a_start < b_end && b_start < a_end
+}
+
+fn claimed_zone_free_error<'claim, 'workspace, 'set, 'source, S: MemoryRegionSource>(
+    reason: BuddyAllocatorError,
+    allocation: ClaimedBuddyZoneAllocation<'claim, 'workspace, 'set, 'source, S>,
+) -> ClaimedBuddyZoneFreeError<'claim, 'workspace, 'set, 'source, S> {
+    ClaimedBuddyZoneFreeError { reason, allocation }
 }

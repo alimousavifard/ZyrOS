@@ -1190,7 +1190,7 @@ Safety boundary: validation is read-only and does not consume plans, prevent
 duplicate construction, prove external CPU/device quiescence, or activate Buddy
 in normal boot.
 
-## 0.0.67 — Exclusive, domain-bound Buddy zone claims (candidate)
+## 0.0.67 — Exclusive, domain-bound Buddy zone claims (accepted)
 
 - [x] Add one active claim-set gate per `PhysicalMemoryHandoffDomain`.
 - [x] Add a caller-owned atomic bitset and move-only per-plan claim tokens.
@@ -1204,10 +1204,28 @@ in normal boot.
 - [x] Add tests for duplicate/distinct claims, retry after construction failure,
       workspace validation, cross-zone free rejection, allocation-token lifetime,
       and rollback refusal after commit.
-- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
-      QEMU boot-test variants for the 0.0.67 candidate.
+- [x] Pass GitHub Actions #87 on commit `519fbf4`; the workflow produced the
+      0.0.67 ISO (1.42 MB) and boot diagnostics (23.2 KB), per maintainer report.
 
 Safety boundary: the unsafe PMM-to-domain handoff still requires external CPU
-and device quiescence. The claim API is not yet integrated into normal boot or a
-multi-zone Buddy manager. Committed claims are fail-closed and are not released
-when the wrapper is dropped.
+and device quiescence. The claim API is not integrated into normal boot.
+Committed claims are fail-closed and are not released when the wrapper is dropped.
+
+## 0.0.68 — Domain-bound multi-zone Buddy manager (candidate)
+
+- [ ] Compose multiple `ClaimedBuddyAllocator` values from one validated
+      `BuddyZonePlanClaimSet`.
+- [ ] Reject mixed claim sets, mismatched frame sizes, address overflow, and
+      overlapping physical zone ranges.
+- [ ] Implement global best-fit allocation across optional zone classes.
+- [ ] Preserve `DmaAllocationConstraints` across the multi-zone selection path.
+- [ ] Route move-only allocation tokens to the originating zone and return
+      tokens unchanged after foreign or failed release.
+- [ ] Add aggregate and per-zone accounting, plus host integration tests for
+      composition, best-fit, class filtering, and cross-manager token rejection.
+- [ ] Pass exact-commit host tests, freestanding checks, kernel Build, and QEMU
+      boot-test variants before accepting this candidate.
+
+Safety boundary: this manager is not wired into normal boot and does not
+implement hardware DMA coherency, IOMMU translation, or external CPU/device
+quiescence. The unsafe PMM-to-domain handoff contract remains in force.

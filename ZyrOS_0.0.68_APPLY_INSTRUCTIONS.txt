@@ -1,0 +1,41 @@
+ZyrOS 0.0.68 — Domain-bound multi-zone Buddy manager
+
+Baseline:
+  Maintainer-reported successful 0.0.67 commit:
+  519fbf469d2e3bedd28c93909248bc7ba6a02612
+
+Important:
+  The patch was generated and verified against the packaged 0.0.67 source
+  snapshot associated with GitHub Actions #87. It was not applied to a live
+  GitHub clone. Run git apply --check on your current main branch first.
+
+Recommended workflow from the repository root:
+
+  git status --short
+  git rev-parse --short HEAD
+  git apply --check ZyrOS_0.0.68.patch
+  git apply ZyrOS_0.0.68.patch
+  python3 scripts/check-project-metadata.py
+  git diff --check
+  cargo fmt --all -- --check
+  cargo test -p zyros-memory-core
+  cargo check -p zyros-memory-core --target x86_64-unknown-none
+  cargo test --workspace
+
+If all local checks pass:
+
+  git add -A
+  git commit -m "Add domain-bound multi-zone Buddy manager"
+  git show --check --oneline HEAD
+  git push
+
+Then inspect the exact-commit GitHub Actions run. Do not mark 0.0.68 accepted
+until host tests, freestanding checks, kernel Build, ELF checks, and all QEMU
+boot-test variants pass.
+
+Safety boundary:
+  The new manager is not connected to normal boot. The unsafe PMM-to-domain
+  handoff still requires external CPU mappings, aliases, shared references,
+  DMA operations, and device accesses to be quiescent. DMA constraints in this
+  API only constrain physical placement; they do not implement IOMMU mapping,
+  cache coherency, bus-address translation, pinning, or device ownership.
