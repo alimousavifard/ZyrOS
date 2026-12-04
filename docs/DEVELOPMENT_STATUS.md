@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.66 (exact source-derived Buddy zone-plan validation candidate; single-use Buddy ownership transfer and normal-boot Buddy activation are not implemented; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.65 (checked PMM-to-domain handoff; GitHub Actions #85 passed on commit `6b51683` and produced the 0.0.65 ISO and boot diagnostics, per maintainer-provided result)
+**Current development candidate:** 0.0.67 (exclusive, domain-bound Buddy zone claims candidate; normal-boot Buddy activation is not implemented; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.66 (exact source-derived Buddy zone-plan validation; GitHub Actions #86 passed on commit `5e86916` and produced the 0.0.66 ISO and boot diagnostics, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -668,7 +668,7 @@ aliases, shared references, DMA operations, and device accesses have ended.
 This milestone does not provide a lifetime-bound, single-use Buddy-zone
 ownership transfer, and the normal boot path continues to use the PMM.
 
-## Current candidate: 0.0.66 — Exact source-derived Buddy zone-plan validation
+## Accepted milestone: 0.0.66 — Exact source-derived Buddy zone-plan validation
 
 - Add an allocation-free planner API that validates the exact ordered zone-plan
   descriptors against the source memory map, reservation source, frame size,
@@ -680,5 +680,30 @@ ownership transfer, and the normal boot path continues to use the PMM.
   cases before the synthetic Buddy construction phase.
 - Keep validation read-only: it does not consume plans, prevent duplicate plan
   use, prove external CPU/device quiescence, or activate Buddy in normal boot.
+- Pass GitHub Actions #86 on commit `5e86916`; the workflow produced the 0.0.66
+  ISO (1.42 MB) and boot diagnostics (23.2 KB), per maintainer-provided result.
+
+## Current candidate: 0.0.67 — Exclusive Buddy zone claims
+
+- Add one active, source-validated claim set per physical-memory handoff domain.
+- Use a caller-owned atomic bitset to reject duplicate claims for one plan index
+  while permitting distinct planned zones to be claimed independently.
+- Construct a `ClaimedBuddyAllocator` only from a successful plan claim and
+  retain the claim-set borrow for the allocator wrapper's lifetime.
+- Return `ClaimedBuddyAllocation` tokens that independently retain the domain
+  borrow even if the allocator wrapper is dropped before a token.
+- Commit the one-shot domain owner after successful Buddy construction; do not
+  reopen the domain or permit PMM rollback after a committed zone claim.
+- Release an uncommitted plan bit when Buddy construction fails so the caller
+  can retry or return the uncommitted domain to a PMM.
+- Test duplicate and distinct claims, invalid indices, dirty/undersized
+  workspaces, failed-construction retry, cross-zone free rejection,
+  allocation-token lifetime, and rollback refusal after commit.
 - Exact-commit host tests, freestanding check, kernel Build, and QEMU boot tests
-  for 0.0.66 remain pending.
+  for 0.0.67 are pending.
+
+Safety boundary: the unsafe PMM-to-domain handoff still requires external
+mappings, aliases, shared references, DMA operations, and device accesses to be
+quiescent. A committed claim is intentionally fail-closed; dropping a claimed
+allocator does not release the physical-domain owner. Buddy is not activated in
+normal boot.

@@ -7,6 +7,11 @@
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use super::buddy::{
+    BuddyAllocation, BuddyAllocator, BuddyAllocatorError, BuddyFreeBlockSlot,
+    DmaAllocationConstraints,
+};
+
 use super::map::MemoryRegionSource;
 use super::reservation::MemoryReservationSource;
 use super::zone_planner::{
@@ -202,6 +207,11 @@ impl PhysicalMemoryDomainOwner {
             claimed: AtomicBool::new(false),
         }
     }
+
+    /// Whether this owner currently retains its one-shot physical-domain claim.
+    pub fn is_claimed(&self) -> bool {
+        self.claimed.load(Ordering::Acquire)
+    }
 }
 
 /// A linear claim to one exclusively owned physical-memory domain.
@@ -214,7 +224,7 @@ impl PhysicalMemoryDomainOwner {
 pub struct PhysicalMemoryDomain<'a, S: MemoryRegionSource> {
     memory_map: Option<S>,
     owner: &'a PhysicalMemoryDomainOwner,
-    transferred: bool,
+    transferred: AtomicBool,
 }
 
 impl<'a, S: MemoryRegionSource> PhysicalMemoryDomain<'a, S> {
@@ -243,7 +253,7 @@ impl<'a, S: MemoryRegionSource> PhysicalMemoryDomain<'a, S> {
         Ok(Self {
             memory_map: Some(memory_map),
             owner,
-            transferred: false,
+            transferred: AtomicBool::new(false),
         })
     }
 }
@@ -253,7 +263,7 @@ impl<S: MemoryRegionSource> Drop for PhysicalMemoryDomain<'_, S> {
         // A failed allocator construction must not permanently consume the
         // one-shot owner. Once transferred to an allocator, the claim is
         // intentionally permanent for the owner's lifetime.
-        if !self.transferred {
+        if !self.transferred.load(Ordering::Acquire) {
             self.owner.claimed.store(false, Ordering::Release);
         }
     }
@@ -412,7 +422,7 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
             .take()
             .ok_or(FrameAllocatorError::PhysicalMemoryDomainAlreadyClaimed)?;
         let domain_owner = domain.owner;
-        domain.transferred = true;
+        domain.transferred.store(true, Ordering::Release);
 
         Ok(Self {
             memory_map,
@@ -717,7 +727,7 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
         let domain = PhysicalMemoryDomain {
             memory_map: Some(memory_map),
             owner: _domain_owner,
-            transferred: false,
+            transferred: AtomicBool::new(false),
         };
 
         Ok(PhysicalMemoryHandoffDomain {
@@ -725,6 +735,7 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
             reservations,
             frame_size,
             accounting,
+            zone_claim_set_active: AtomicBool::new(false),
         })
     }
 
@@ -868,8 +879,10 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameHandoffFailure<'a, S> {
 ///
 /// This value owns the same one-shot domain claim previously held by the PMM.
 /// It preserves the memory-map and reservation sources so zone plans can be
-/// regenerated from the exact inventory. Dropping it releases the one-shot
-/// claim; any allocator built over its ranges must therefore be dropped first.
+/// regenerated from the exact inventory. Dropping an uncommitted handoff
+/// releases the claim. After a successful domain-bound Buddy construction, the
+/// owner claim is permanently committed and dropping this value does not
+/// reopen the physical ranges.
 ///
 /// This is a domain handoff, not a Buddy allocator and not proof that platform
 /// mappings or device references were removed. Those obligations are part of
@@ -880,6 +893,24 @@ pub struct PhysicalMemoryHandoffDomain<'a, S: MemoryRegionSource> {
     reservations: Option<&'a dyn MemoryReservationSource>,
     frame_size: FrameSize,
     accounting: PhysicalFrameAccounting,
+    // At most one validated claim set may exist for this domain. Once a Buddy
+    // zone is successfully constructed, the set remains permanently consumed.
+    zone_claim_set_active: AtomicBool,
+}
+
+impl<S: MemoryRegionSource> core::fmt::Debug for PhysicalMemoryHandoffDomain<'_, S> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("PhysicalMemoryHandoffDomain")
+            .field("frame_size", &self.frame_size)
+            .field("accounting", &self.accounting)
+            .field("reservation_count", &self.reservation_count())
+            .field(
+                "buddy_claim_set_active",
+                &self.zone_claim_set_active.load(Ordering::Acquire),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a, S: MemoryRegionSource> PhysicalMemoryHandoffDomain<'a, S> {
@@ -927,11 +958,11 @@ impl<'a, S: MemoryRegionSource> PhysicalMemoryHandoffDomain<'a, S> {
     /// and reservation source transferred out of this PMM. The generated frame
     /// inventory must also equal the PMM accounting total.
     ///
-    /// This is a read-only inventory audit. It does not consume plans, prevent
-    /// duplicate construction, prove that external mappings or devices are
-    /// quiescent, or make `MemoryZonePlan::into_buddy_allocator` safe. Those
-    /// remain explicit caller obligations until a single-use zone-ownership
-    /// API is implemented.
+    /// This is a read-only inventory audit. It does not consume plans or
+    /// prevent duplicate construction by itself. Use `claim_zone_plans` to
+    /// acquire the domain-bound, single-use construction claims. Neither API
+    /// proves external mapping or device quiescence; that remains part of the
+    /// unsafe PMM-to-domain handoff contract.
     pub fn validate_zone_plans(
         &self,
         max_order: u8,
@@ -958,25 +989,455 @@ impl<'a, S: MemoryRegionSource> PhysicalMemoryHandoffDomain<'a, S> {
         Ok(summary)
     }
 
-    /// Return the original exclusive domain and its planning inputs.
+    /// Return the original exclusive domain and its planning inputs when no
+    /// Buddy zone claim set or committed Buddy ownership exists.
     ///
-    /// This is useful for a controlled rollback to a new PMM instance. The
-    /// returned domain remains claimed until it is consumed by an allocator or
-    /// dropped. `accounting` describes the PMM at the handoff boundary.
+    /// This permits rollback to a new PMM before any Buddy allocator has been
+    /// successfully constructed. Once a Buddy zone is constructed, the
+    /// physical-domain claim is committed and this method returns `Err(self)`.
     pub fn into_domain_parts(
         self,
-    ) -> (
+    ) -> Result<(
         PhysicalMemoryDomain<'a, S>,
         Option<&'a dyn MemoryReservationSource>,
         FrameSize,
         PhysicalFrameAccounting,
-    ) {
-        (
-            self.domain,
-            self.reservations,
-            self.frame_size,
-            self.accounting,
-        )
+    ), Self> {
+        if self.zone_claim_set_active.load(Ordering::Acquire)
+            || self.domain.transferred.load(Ordering::Acquire)
+        {
+            return Err(self);
+        }
+        let Self {
+            domain,
+            reservations,
+            frame_size,
+            accounting,
+            ..
+        } = self;
+        Ok((domain, reservations, frame_size, accounting))
+    }
+
+    /// Validate a complete source-derived plan set and reserve an exclusive,
+    /// single-use claim workspace for constructing Buddy allocators.
+    ///
+    /// The caller must provide one zero-initialized `AtomicUsize` bitset. The
+    /// workspace is mutably borrowed for the claim-set lifetime, so no other
+    /// safe caller can reset or alter claim bits while claims are active.
+    /// Only one claim set may exist for a domain. Individual plans can be
+    /// claimed once; a successful Buddy construction permanently commits the
+    /// domain to Buddy ownership. Failed construction releases that plan's
+    /// claim and permits retry.
+    pub fn claim_zone_plans<'set>(
+        &'set self,
+        max_order: u8,
+        classes: MemoryZoneClassPolicy,
+        plans: &'set [MemoryZonePlan],
+        claim_words: &'set mut [AtomicUsize],
+    ) -> Result<BuddyZonePlanClaimSet<'set, 'a, S>, BuddyZoneClaimError> {
+        if plans.is_empty() {
+            return Err(BuddyZoneClaimError::EmptyPlanSet);
+        }
+        let summary = self
+            .validate_zone_plans(max_order, classes, plans)
+            .map_err(BuddyZoneClaimError::PlanValidation)?;
+        let bits_per_word = usize::BITS as usize;
+        let required_words = plans
+            .len()
+            .checked_add(bits_per_word - 1)
+            .ok_or(BuddyZoneClaimError::WorkspaceSizeOverflow)?
+            / bits_per_word;
+        if claim_words.len() < required_words {
+            return Err(BuddyZoneClaimError::ClaimWorkspaceTooSmall {
+                required: required_words,
+                provided: claim_words.len(),
+            });
+        }
+        if claim_words
+            .iter()
+            .any(|word| word.load(Ordering::Acquire) != 0)
+        {
+            return Err(BuddyZoneClaimError::ClaimWorkspaceNotEmpty);
+        }
+        if self.domain.transferred.load(Ordering::Acquire) {
+            return Err(BuddyZoneClaimError::ClaimSetAlreadyActive);
+        }
+        self.zone_claim_set_active
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| BuddyZoneClaimError::ClaimSetAlreadyActive)?;
+
+        let claim_words: &'set [AtomicUsize] = claim_words;
+        Ok(BuddyZonePlanClaimSet {
+            domain: self,
+            plans,
+            claim_words,
+            summary,
+        })
+    }
+}
+
+/// Errors returned while acquiring an exclusive claim for a validated Buddy
+/// zone plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuddyZoneClaimError {
+    EmptyPlanSet,
+    PlanValidation(MemoryZonePlanError),
+    WorkspaceSizeOverflow,
+    ClaimWorkspaceTooSmall { required: usize, provided: usize },
+    ClaimWorkspaceNotEmpty,
+    ClaimSetAlreadyActive,
+    PlanIndexOutOfRange { index: usize, plan_count: usize },
+    PlanAlreadyClaimed { index: usize },
+}
+
+impl BuddyZoneClaimError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::EmptyPlanSet => "a Buddy zone claim set requires at least one validated plan",
+            Self::PlanValidation(_) => "Buddy zone plans failed source-derived validation",
+            Self::WorkspaceSizeOverflow => "Buddy zone claim workspace size overflowed",
+            Self::ClaimWorkspaceTooSmall { .. } => "Buddy zone claim workspace is too small",
+            Self::ClaimWorkspaceNotEmpty => {
+                "Buddy zone claim workspace must be zero-initialized"
+            }
+            Self::ClaimSetAlreadyActive => {
+                "this physical-memory domain already has an active or committed Buddy claim set"
+            }
+            Self::PlanIndexOutOfRange { .. } => "Buddy zone plan index is outside the validated plan set",
+            Self::PlanAlreadyClaimed { .. } => "Buddy zone plan has already been claimed",
+        }
+    }
+}
+
+/// Exclusive claim set for one exact, source-validated Buddy plan slice.
+///
+/// The set owns the domain's claim-set gate and borrows its bitset mutably for
+/// its entire lifetime. Distinct plan indices may be claimed concurrently;
+/// the atomic bitset rejects duplicate claims for the same plan.
+#[must_use = "retain the exclusive Buddy zone claim set while constructing and using its claimed allocators"]
+pub struct BuddyZonePlanClaimSet<'set, 'source, S: MemoryRegionSource> {
+    domain: &'set PhysicalMemoryHandoffDomain<'source, S>,
+    plans: &'set [MemoryZonePlan],
+    claim_words: &'set [AtomicUsize],
+    summary: MemoryZonePlanSummary,
+}
+
+impl<'set, 'source, S: MemoryRegionSource> BuddyZonePlanClaimSet<'set, 'source, S> {
+    pub const fn summary(&self) -> MemoryZonePlanSummary {
+        self.summary
+    }
+
+    pub const fn plan_count(&self) -> usize {
+        self.plans.len()
+    }
+
+    /// Acquire the exclusive construction claim for one plan index.
+    pub fn claim<'claim>(
+        &'claim self,
+        index: usize,
+    ) -> Result<BuddyZonePlanClaim<'claim, 'set, 'source, S>, BuddyZoneClaimError> {
+        let Some(plan) = self.plans.get(index).copied() else {
+            return Err(BuddyZoneClaimError::PlanIndexOutOfRange {
+                index,
+                plan_count: self.plans.len(),
+            });
+        };
+        let bits_per_word = usize::BITS as usize;
+        let word_index = index / bits_per_word;
+        let mask = 1usize << (index % bits_per_word);
+        let word = &self.claim_words[word_index];
+        let previous = word.fetch_or(mask, Ordering::AcqRel);
+        if previous & mask != 0 {
+            return Err(BuddyZoneClaimError::PlanAlreadyClaimed { index });
+        }
+        Ok(BuddyZonePlanClaim {
+            set: self,
+            plan,
+            word,
+            mask,
+            release_on_drop: true,
+        })
+    }
+
+    /// Number of plan indices currently claimed or permanently committed.
+    pub fn claimed_count(&self) -> usize {
+        self.claim_words
+            .iter()
+            .map(|word| word.load(Ordering::Acquire).count_ones() as usize)
+            .sum()
+    }
+}
+
+impl<S: MemoryRegionSource> Drop for BuddyZonePlanClaimSet<'_, '_, S> {
+    fn drop(&mut self) {
+        // Do not reopen the domain after any successful Buddy construction or
+        // forgotten claim. This is intentionally fail-closed: a stale bit can
+        // leak capacity, but can never authorize a second overlapping owner.
+        if self
+            .claim_words
+            .iter()
+            .all(|word| word.load(Ordering::Acquire) == 0)
+        {
+            self.domain
+                .zone_claim_set_active
+                .store(false, Ordering::Release);
+        }
+    }
+}
+
+/// Move-only authority to construct one Buddy allocator from a validated plan.
+#[must_use = "retain or consume the Buddy zone claim; dropping an uncommitted claim releases it"]
+pub struct BuddyZonePlanClaim<'claim, 'set, 'source, S: MemoryRegionSource> {
+    set: &'claim BuddyZonePlanClaimSet<'set, 'source, S>,
+    plan: MemoryZonePlan,
+    word: &'claim AtomicUsize,
+    mask: usize,
+    release_on_drop: bool,
+}
+
+impl<'claim, 'set, 'source, S: MemoryRegionSource>
+    BuddyZonePlanClaim<'claim, 'set, 'source, S>
+{
+    pub const fn plan(&self) -> MemoryZonePlan {
+        self.plan
+    }
+
+    /// Construct a domain-bound Buddy allocator from this claimed plan.
+    ///
+    /// The returned wrapper retains the claim-set borrow. Successful
+    /// construction commits the physical domain to Buddy ownership; dropping
+    /// the wrapper does not reopen the range for another allocator. If the
+    /// constructor rejects the metadata or plan, the claim is released and may
+    /// be retried.
+    pub fn into_buddy_allocator<'workspace>(
+        mut self,
+        free_blocks: &'workspace mut [BuddyFreeBlockSlot],
+        allocation_bitmap: &'workspace mut [u64],
+    ) -> Result<
+        ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>,
+        BuddyAllocatorError,
+    > {
+        let frame_size = self.set.domain.frame_size;
+        // SAFETY: the plan was replay-validated against the domain's exact map
+        // and reservations. The one-shot domain owner excludes another safe
+        // claim, and this claim bit excludes a duplicate plan construction.
+        // The caller established external CPU/device quiescence at the unsafe
+        // PMM-to-domain handoff. The mutable metadata slices are dedicated to
+        // this allocator for the returned wrapper's lifetime.
+        let allocator = unsafe {
+            self.plan.into_buddy_allocator(frame_size, free_blocks, allocation_bitmap)?
+        };
+        self.set
+            .domain
+            .domain
+            .transferred
+            .store(true, Ordering::Release);
+        self.release_on_drop = false;
+        Ok(ClaimedBuddyAllocator {
+            allocator,
+            claim: self,
+        })
+    }
+}
+
+impl<S: MemoryRegionSource> Drop for BuddyZonePlanClaim<'_, '_, '_, S> {
+    fn drop(&mut self) {
+        if self.release_on_drop {
+            self.word.fetch_and(!self.mask, Ordering::Release);
+        }
+    }
+}
+
+/// Buddy allocator whose physical range is backed by a committed domain claim.
+///
+/// This wrapper deliberately does not expose a way to detach the allocator
+/// from its claim. A successful construction is a one-way ownership handoff;
+/// dropping it never releases the domain's one-shot owner claim.
+#[must_use = "retain the claimed Buddy allocator while its physical zone is in use"]
+pub struct ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S: MemoryRegionSource> {
+    allocator: BuddyAllocator<'workspace>,
+    claim: BuddyZonePlanClaim<'claim, 'set, 'source, S>,
+}
+
+impl<'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
+    ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>
+{
+    pub const fn plan(&self) -> MemoryZonePlan {
+        self.claim.plan
+    }
+
+    /// Allocate a block while retaining the physical-domain claim in the
+    /// returned move-only token. Multiple allocation tokens may coexist.
+    pub fn allocate(
+        &mut self,
+        order: u8,
+    ) -> Result<
+        Option<ClaimedBuddyAllocation<'claim, 'workspace, 'set, 'source, S>>,
+        BuddyAllocatorError,
+    > {
+        self.allocate_with_dma_constraints(order, DmaAllocationConstraints::new())
+    }
+
+    /// Allocate a domain-bound token while preserving the Buddy allocator's
+    /// physical DMA-placement constraints. This does not establish DMA
+    /// mapping, cache coherency, or device quiescence.
+    pub fn allocate_with_dma_constraints(
+        &mut self,
+        order: u8,
+        constraints: DmaAllocationConstraints,
+    ) -> Result<
+        Option<ClaimedBuddyAllocation<'claim, 'workspace, 'set, 'source, S>>,
+        BuddyAllocatorError,
+    > {
+        let Some(allocation) = self
+            .allocator
+            .allocate_with_dma_constraints(order, constraints)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(ClaimedBuddyAllocation {
+            allocation,
+            _claim_set: self.claim.set,
+        }))
+    }
+
+    /// Return an allocation to this exact claimed zone. A failed release
+    /// returns the original domain-bound token for retry or recovery.
+    pub fn free(
+        &mut self,
+        allocation: ClaimedBuddyAllocation<'claim, 'workspace, 'set, 'source, S>,
+    ) -> Result<
+        (),
+        ClaimedBuddyFreeError<'claim, 'workspace, 'set, 'source, S>,
+    > {
+        let claim_set = allocation._claim_set;
+        match self.allocator.free(allocation.allocation) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let reason = error.reason();
+                let allocation = error.into_allocation();
+                Err(ClaimedBuddyFreeError {
+                    reason,
+                    allocation: ClaimedBuddyAllocation {
+                        allocation,
+                        _claim_set: claim_set,
+                    },
+                })
+            }
+        }
+    }
+
+    pub const fn base_address(&self) -> u64 {
+        self.allocator.base_address()
+    }
+
+    pub const fn frame_size(&self) -> FrameSize {
+        self.allocator.frame_size()
+    }
+
+    pub const fn total_frames(&self) -> u64 {
+        self.allocator.total_frames()
+    }
+
+    pub const fn allocated_frames(&self) -> u64 {
+        self.allocator.allocated_frames()
+    }
+
+    pub const fn free_frames(&self) -> u64 {
+        self.allocator.free_frames()
+    }
+
+    pub const fn max_order(&self) -> u8 {
+        self.allocator.max_order()
+    }
+
+    pub const fn allocated_blocks(&self) -> u64 {
+        self.allocator.allocated_blocks()
+    }
+
+    pub fn free_block_count(&self) -> usize {
+        self.allocator.free_block_count()
+    }
+
+    pub fn free_metadata_slots(&self) -> usize {
+        self.allocator.free_metadata_slots()
+    }
+
+    pub fn largest_free_order(&self) -> Option<u8> {
+        self.allocator.largest_free_order()
+    }
+}
+
+/// Allocation token that keeps the validated handoff domain borrowed even if
+/// its `ClaimedBuddyAllocator` wrapper is dropped.
+#[must_use = "a claimed Buddy block remains allocated until returned to its zone"]
+pub struct ClaimedBuddyAllocation<'claim, 'workspace, 'set, 'source, S: MemoryRegionSource> {
+    allocation: BuddyAllocation<'workspace>,
+    _claim_set: &'claim BuddyZonePlanClaimSet<'set, 'source, S>,
+}
+
+impl<S: MemoryRegionSource> ClaimedBuddyAllocation<'_, '_, '_, '_, S> {
+    pub const fn physical_start(&self) -> u64 {
+        self.allocation.physical_start()
+    }
+
+    pub const fn start_frame(&self) -> u64 {
+        self.allocation.start_frame()
+    }
+
+    pub const fn order(&self) -> u8 {
+        self.allocation.order()
+    }
+
+    pub const fn frame_count(&self) -> u64 {
+        self.allocation.frame_count()
+    }
+
+    pub const fn frame_size_bytes(&self) -> u64 {
+        self.allocation.frame_size_bytes()
+    }
+}
+
+impl<S: MemoryRegionSource> core::fmt::Debug
+    for ClaimedBuddyAllocation<'_, '_, '_, '_, S>
+{
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_tuple("ClaimedBuddyAllocation")
+            .field(&self.allocation)
+            .finish()
+    }
+}
+
+/// Failed release that preserves the original domain-bound Buddy token.
+#[must_use = "retain the claimed Buddy allocation after a failed release"]
+pub struct ClaimedBuddyFreeError<'claim, 'workspace, 'set, 'source, S: MemoryRegionSource> {
+    reason: BuddyAllocatorError,
+    allocation: ClaimedBuddyAllocation<'claim, 'workspace, 'set, 'source, S>,
+}
+
+impl<'claim, 'workspace, 'set, 'source, S: MemoryRegionSource>
+    ClaimedBuddyFreeError<'claim, 'workspace, 'set, 'source, S>
+{
+    pub const fn reason(&self) -> BuddyAllocatorError {
+        self.reason
+    }
+
+    pub fn into_allocation(
+        self,
+    ) -> ClaimedBuddyAllocation<'claim, 'workspace, 'set, 'source, S> {
+        self.allocation
+    }
+}
+
+impl<S: MemoryRegionSource> core::fmt::Debug
+    for ClaimedBuddyFreeError<'_, '_, '_, '_, S>
+{
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("ClaimedBuddyFreeError")
+            .field("reason", &self.reason)
+            .finish_non_exhaustive()
     }
 }
 

@@ -1,0 +1,63 @@
+ZyrOS 0.0.67 — Exclusive, domain-bound Buddy zone claims
+
+Baseline:
+- Packaged 0.0.66 candidate source snapshot associated with the maintainer-
+  reported GitHub Actions #86 success on commit
+  5e86916bca5093552b98f47d1cfa63947e17ad63.
+
+Implemented:
+- Change the physical-domain transfer marker to AtomicBool so a successful
+  Buddy construction can permanently commit the one-shot owner claim through
+  a shared reference; expose a read-only `PhysicalMemoryDomainOwner::is_claimed`
+  diagnostic.
+- Add one active Buddy-zone claim-set gate to PhysicalMemoryHandoffDomain.
+- Add claim_zone_plans, which revalidates the complete source-derived plan
+  slice, checks caller-owned AtomicUsize workspace capacity and zero state,
+  and rejects a second active or committed claim set.
+- Add move-only per-plan BuddyZonePlanClaim tokens backed by atomic claim bits.
+  Duplicate live/committed claims and out-of-range indices are rejected.
+- Add ClaimedBuddyAllocator with domain-bound allocate/free methods, DMA
+  placement-constraint forwarding, and explicit read-only inspection methods.
+  It does not expose the underlying allocator or unwrapped allocation tokens.
+- Add ClaimedBuddyAllocation tokens that retain the claim-set/domain borrow even
+  if the allocator wrapper is dropped before the token.
+- Commit the one-shot domain owner only after BuddyAllocator construction
+  succeeds. Constructor failure drops the uncommitted token and releases its
+  claim bit, allowing retry.
+- Keep successful claim bits committed. Dropping a claimed allocator does not
+  reopen the range; this fails closed and may leak capacity after accidental
+  drop rather than permit a second owner.
+- Change PhysicalMemoryHandoffDomain::into_domain_parts to refuse PMM rollback
+  while a claim set is active or after Buddy ownership has been committed.
+- Add host integration tests for duplicate and distinct claims, competing
+  claim sets, invalid indices, dirty/undersized workspaces, failed-construction
+  retry, claimed allocation/free, and rollback refusal after commit.
+- Update package versions and project documentation to 0.0.67; record 0.0.66
+  as accepted based on the maintainer-reported GitHub Actions #86 result.
+
+Safety boundary:
+- The new claim API is not wired into normal boot and does not yet compose
+  claimed allocators into a multi-zone manager.
+- The unsafe PMM-to-domain handoff still requires proof that external CPU
+  mappings, aliases, shared references, DMA operations, and device accesses
+  are quiescent.
+- The claim bitset prevents duplicate construction only through this validated
+  handoff-domain API. Independently created overlapping domain owners remain an
+  unsafe caller violation.
+- A successful Buddy construction is a one-way domain commit. Dropping the
+  wrapper does not release the physical-domain owner claim.
+
+Validation performed in the packaging environment:
+- Project metadata check: PASS
+- Cargo TOML parse and package-version parity: PASS
+- Trailing-whitespace scan: PASS
+- Shell syntax checks: PASS
+- Git diff --check: PASS
+- Patch apply check against the packaged 0.0.66 source snapshot: PASS
+- Patch application and metadata check on a clean copy: PASS
+- ZIP integrity: checked after packaging
+- Rust/Cargo compilation, host tests, freestanding build, ELF inspection, and
+  QEMU boot tests: NOT RUN (Rust toolchain unavailable in this environment).
+
+Do not treat 0.0.67 as accepted until the exact pushed commit passes GitHub
+Actions host tests, freestanding checks, kernel Build, and all QEMU boot tests.

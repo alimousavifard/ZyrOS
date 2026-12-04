@@ -1,4 +1,4 @@
-# ZyrOS 0.0.66 — Exact source-derived Buddy zone-plan validation (candidate)
+# ZyrOS 0.0.66 — Exact source-derived Buddy zone-plan validation (accepted)
 
 ## Changed
 
@@ -29,9 +29,11 @@
 
 ## Validation status
 
-This is a development candidate based on the maintainer-reported CI-accepted
-0.0.65 source candidate. Static metadata, TOML, patch, whitespace, and archive
-checks can be run in the packaging environment. Rust/Cargo compilation, host
-tests, freestanding checks, ELF inspection, and QEMU boot tests require the
-exact-commit GitHub Actions workflow. Do not treat this candidate as accepted
-until that workflow passes.
+The maintainer reports that GitHub Actions #86 passed on commit
+`5e86916bca5093552b98f47d1cfa63947e17ad63` in 2m 47s and produced the
+0.0.66 ISO (1.42 MB; SHA-256
+`a3f20ce9d3ab07baa87809b41ef2a163edc50d92e426a3d6a84adb6690c46bd5`) and boot
+diagnostics (23.2 KB; SHA-256
+`b42e01d14fc01be677ff6fe6ab3a70c2599449c726a72adb89d6131d9c833a76`).
+This milestone is accepted based on that maintainer-provided exact-commit CI
+result. The normal boot path remains PMM-backed.

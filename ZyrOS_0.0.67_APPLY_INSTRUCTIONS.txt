@@ -1,0 +1,54 @@
+ZyrOS 0.0.67 candidate — apply and validate
+
+Baseline:
+- Apply to the repository after the maintainer-confirmed 0.0.66 commit
+  5e86916bca5093552b98f47d1cfa63947e17ad63.
+- The patch was generated against the packaged 0.0.66 source snapshot associated
+  with that CI result. It was not generated from a live GitHub clone.
+
+Recommended procedure from the repository root:
+
+  git status --short
+  git rev-parse --short HEAD
+  git apply --check ZyrOS_0.0.67.patch
+  git apply ZyrOS_0.0.67.patch
+  python3 scripts/check-project-metadata.py
+  git diff --check
+  cargo test -p zyros-memory-core
+  cargo check -p zyros-memory-core --target x86_64-unknown-none
+  git diff --stat
+  git diff
+
+If all local checks pass:
+
+  git add Cargo.toml README.md \
+    crates/zyros-memory-core/Cargo.toml \
+    crates/zyros-memory-core/src/frame.rs \
+    crates/zyros-memory-core/src/integration_tests.rs \
+    crates/zyros-memory-core/src/lib.rs \
+    docs/ARCHITECTURE.md docs/DEVELOPMENT_STATUS.md \
+    docs/IMPLEMENTATION_MATRIX.md docs/PRODUCT_STRATEGY.md \
+    docs/RELEASE_NOTES_0.0.66.md docs/RELEASE_NOTES_0.0.67.md \
+    docs/ROADMAP.md \
+    ZyrOS_0.0.66_APPLY_INSTRUCTIONS.txt \
+    ZyrOS_0.0.66_CHANGE_SUMMARY.txt \
+    ZyrOS_0.0.67_CHANGE_SUMMARY.txt \
+    ZyrOS_0.0.67_APPLY_INSTRUCTIONS.txt
+  git commit -m "Add exclusive domain-bound Buddy zone claims"
+  git push
+
+Expected CI coverage:
+- Host workspace tests, including the new claim and rollback integration tests.
+- Freestanding memory-core check for x86_64-unknown-none.
+- Kernel Build and ISO generation.
+- All existing QEMU boot-test variants and boot diagnostics.
+
+Important:
+- Do not skip git apply --check. If it fails, do not force-apply the patch;
+  inspect the changed files against the current main branch first.
+- Do not mark 0.0.67 accepted until the exact pushed commit passes CI.
+- This candidate does not activate Buddy in normal boot. The PMM remains the
+  normal boot allocator.
+- The unsafe PMM-to-domain handoff still requires external CPU/device
+  quiescence. The new API cannot independently verify mappings, aliases,
+  shared references, DMA completion, or device inactivity.

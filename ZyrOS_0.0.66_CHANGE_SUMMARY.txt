@@ -35,8 +35,13 @@ Validation performed in this packaging environment:
 - Patch apply check against packaged 0.0.65 candidate: PASS
 - Patch application and metadata check on clean copy: PASS
 - ZIP integrity: checked after packaging
-- Rust/Cargo compilation, host tests, freestanding build, ELF inspection, and
-  QEMU: NOT RUN (Rust toolchain unavailable in this environment).
+- Maintainer-reported GitHub Actions #86 passed on commit
+  5e86916bca5093552b98f47d1cfa63947e17ad63 in 2m 47s.
+- CI produced the 0.0.66 ISO (1.42 MB; SHA-256
+  a3f20ce9d3ab07baa87809b41ef2a163edc50d92e426a3d6a84adb6690c46bd5) and boot
+  diagnostics (23.2 KB; SHA-256
+  b42e01d14fc01be677ff6fe6ab3a70c2599449c726a72adb89d6131d9c833a76).
 
-Do not treat 0.0.66 as accepted until the exact pushed commit passes GitHub
-Actions host tests, freestanding checks, kernel build, and all QEMU boot tests.
+0.0.66 is accepted based on the maintainer-provided exact-commit CI result.
+The normal boot path continues to use PhysicalFrameAllocator; Buddy is not
+activated in normal boot.

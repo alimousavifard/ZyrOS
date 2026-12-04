@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.66 (exact source-derived Buddy zone-plan validation candidate; no lifetime-bound single-use Buddy ownership transfer or normal-boot Buddy activation; exact-commit CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.67 (exclusive, domain-bound Buddy zone claims candidate; Buddy is not activated in normal boot; exact-commit CI pending; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.65 — checked PMM-to-domain handoff; GitHub Actions #85 passed on commit `6b51683` and produced the 0.0.65 ISO (1.42 MB) plus boot diagnostics (23.2 KB), per maintainer-provided result.
+**Last accepted milestone:** 0.0.66 — exact source-derived Buddy zone-plan validation; GitHub Actions #86 passed on commit `5e86916` and produced the 0.0.66 ISO (1.42 MB) plus boot diagnostics (23.2 KB), per maintainer-provided result.
 
 **Current test target:** x86-64 in QEMU
 
@@ -855,7 +855,7 @@ Buddy allocation parity, and release ordering. The normal boot path still uses
 the original PMM; no Buddy allocator is activated in normal boot.
 
 
-## Exact source-derived Buddy zone-plan validation (0.0.66 candidate)
+## Exact source-derived Buddy zone-plan validation (0.0.66 accepted)
 
 The handoff domain can now validate a complete caller-supplied zone-plan slice
 against the exact normalized memory map, reservation source, frame size,
@@ -864,8 +864,30 @@ that every descriptor matches the deterministic source-derived sequence, that
 the plan count is exact, and that the aggregate planned frame count equals the
 PMM accounting inventory. The operation is allocation-free and read-only.
 
-This is an inventory-integrity gate, not a single-use ownership token. It does
-not prevent a caller from validating or consuming the same copyable plan more
-than once, prove external mappings or device activity are quiescent, or make
-`MemoryZonePlan::into_buddy_allocator` safe. The normal boot path continues to
-use the PMM. Exact-commit CI for 0.0.66 remains pending.
+This is an inventory-integrity gate, not an ownership token. It does not by
+itself prevent duplicate plan consumption or prove external mappings or device
+activity are quiescent. GitHub Actions #86 passed on commit `5e86916` and
+produced the 0.0.66 ISO (1.42 MB) and boot diagnostics (23.2 KB), per
+maintainer-provided result. The normal boot path continues to use the PMM.
+
+## Exclusive Buddy zone claims (0.0.67 candidate)
+
+The handoff domain can now create one validated `BuddyZonePlanClaimSet` over a
+complete source-derived plan slice and caller-owned atomic claim bitmap. The
+claim set is exclusive per domain, and each plan index can have only one live
+claim. A successful Buddy construction consumes that claim permanently. A
+`ClaimedBuddyAllocator` retains the claim-set borrow and commits the domain's
+one-shot owner. Its allocation tokens also retain that borrow, so dropping the
+allocator wrapper while a token remains cannot release the domain owner. Failed
+Buddy construction releases its uncommitted plan bit so the caller can retry or
+return the domain to a PMM before any successful construction.
+
+This candidate adds host integration tests for duplicate and distinct claims,
+workspace validation, failed-construction retry, cross-zone free rejection,
+allocation-token lifetime, and rollback refusal after commit. It is not normal-boot Buddy activation. The unsafe PMM-to-domain handoff
+still requires the platform to prove that page mappings, aliases, shared
+references, DMA operations, and device accesses are quiescent. The caller must
+retain the validated claim set while constructing all planned zones. A
+committed zone claim is deliberately fail-closed: dropping the allocator does
+not reopen the physical range, so an accidental drop may leak capacity rather
+than permit a second owner.

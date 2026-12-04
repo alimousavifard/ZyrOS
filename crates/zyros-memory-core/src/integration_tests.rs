@@ -5,13 +5,15 @@
 //! map the addresses. The PMM and Buddy phases run sequentially so the same
 //! synthetic range is never claimed by two live allocators at once.
 
+use core::sync::atomic::AtomicUsize;
+
 use crate::{
-    BuddyAllocation, BuddyFreeBlockSlot, BuddyZone, BuddyZoneClass,
-    BuddyZoneManager, FrameSize, MemoryMapZonePlanner, MemoryRegion, MemoryRegionKind,
-    MemoryRegionSource, MemoryReservationKind, MemoryReservationOwner,
-    MemoryReservationRegistry, MemoryReservationSlot, MemoryZoneClassPolicy,
-    MemoryZonePlan, MemoryZonePlanError, PhysicalFrame, PhysicalFrameAllocator,
-    PhysicalMemoryDomain, PhysicalMemoryDomainOwner, ReservationLifetime,
+    BuddyAllocation, BuddyAllocatorError, BuddyFreeBlockSlot, BuddyZone, BuddyZoneClass,
+    BuddyZoneClaimError, BuddyZoneManager, FrameSize, MemoryMapZonePlanner, MemoryRegion,
+    MemoryRegionKind, MemoryRegionSource, MemoryReservationKind, MemoryReservationOwner,
+    MemoryReservationRegistry, MemoryReservationSlot, MemoryZoneClassPolicy, MemoryZonePlan,
+    MemoryZonePlanError, PhysicalFrame, PhysicalFrameAllocator, PhysicalMemoryDomain,
+    PhysicalMemoryDomainOwner, ReservationLifetime,
 };
 
 #[derive(Clone, Copy)]
@@ -276,6 +278,219 @@ fn planner_pmm_and_buddy_manager_agree_on_exact_allocatable_frames() {
     drop(zones);
     drop(handoff);
     drop(pmm_owner);
+}
+
+#[test]
+fn buddy_zone_claims_are_exclusive_and_commit_the_domain_once() {
+    let frame_size = frame_size();
+    let owner = PhysicalMemoryDomainOwner::new();
+    // SAFETY: the synthetic range is stable and exclusively owned by this test.
+    let domain = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner, SyntheticMap) }
+        .expect("claim synthetic domain");
+    let mut pmm_reuse = [0u64; 16];
+    let pmm = PhysicalFrameAllocator::new(domain, frame_size, &mut pmm_reuse)
+        .expect("construct synthetic PMM");
+    // SAFETY: the synthetic range has no external mappings, aliases, DMA
+    // references, or device users; the PMM has issued no frame tokens.
+    let handoff = unsafe { pmm.into_handoff_domain() }.expect("quiescent handoff");
+
+    let classes = MemoryZoneClassPolicy::new(BuddyZoneClass::new(1), BuddyZoneClass::new(2));
+    let mut plans = [MemoryZonePlan::EMPTY; 8];
+    let plan_count = handoff
+        .plan_zones(4, classes, &mut plans)
+        .expect("plan source-derived zones");
+    assert!(plan_count > 1);
+    let mut claim_words = [AtomicUsize::new(0)];
+    let claims = handoff
+        .claim_zone_plans(4, classes, &plans[..plan_count], &mut claim_words)
+        .expect("create exclusive claim set");
+    assert_eq!(claims.summary().zone_count(), plan_count);
+    assert_eq!(claims.plan_count(), plan_count);
+
+    let mut competing_words = [AtomicUsize::new(0)];
+    assert!(matches!(
+        handoff.claim_zone_plans(
+            4,
+            classes,
+            &plans[..plan_count],
+            &mut competing_words,
+        ),
+        Err(BuddyZoneClaimError::ClaimSetAlreadyActive)
+    ));
+
+    let claim = claims.claim(0).expect("claim first zone");
+    assert!(matches!(
+        claims.claim(0),
+        Err(BuddyZoneClaimError::PlanAlreadyClaimed { index: 0 })
+    ));
+    assert!(matches!(
+        claims.claim(plan_count),
+        Err(BuddyZoneClaimError::PlanIndexOutOfRange { .. })
+    ));
+    let second_claim = claims.claim(1).expect("claim a distinct zone");
+    assert_eq!(claims.claimed_count(), 2);
+
+    let plan = claim.plan();
+    let second_plan = second_claim.plan();
+    let mut free_blocks0 = [BuddyFreeBlockSlot::EMPTY; 16];
+    let mut free_blocks1 = [BuddyFreeBlockSlot::EMPTY; 16];
+    let mut bitmap0 = [0u64; 1];
+    let mut bitmap1 = [0u64; 1];
+    let mut allocator0 = claim
+        .into_buddy_allocator(&mut free_blocks0, &mut bitmap0)
+        .expect("construct claimed Buddy allocator 0");
+    let mut allocator1 = second_claim
+        .into_buddy_allocator(&mut free_blocks1, &mut bitmap1)
+        .expect("construct claimed Buddy allocator 1");
+    assert_eq!(allocator0.plan(), plan);
+    assert_eq!(allocator0.total_frames(), plan.frame_count());
+    assert_eq!(allocator0.free_frames(), plan.frame_count());
+    assert_eq!(allocator1.plan(), second_plan);
+    assert_eq!(allocator1.total_frames(), second_plan.frame_count());
+    assert_eq!(allocator1.free_frames(), second_plan.frame_count());
+
+    let foreign_allocation = allocator1
+        .allocate(0)
+        .expect("allocate second claimed zone")
+        .expect("second zone has a free frame");
+    let free_error = allocator0
+        .free(foreign_allocation)
+        .expect_err("a zone must reject another zone's allocation token");
+    assert_eq!(
+        free_error.reason(),
+        BuddyAllocatorError::AllocationFromDifferentAllocator
+    );
+    allocator1
+        .free(free_error.into_allocation())
+        .expect("the originating zone can still release its token");
+
+    // A returned allocation token independently retains the claim-set borrow,
+    // even if its allocator wrapper is dropped first. This may strand capacity,
+    // but cannot release the physical-domain owner while the token is alive.
+    let outstanding = allocator1
+        .allocate(0)
+        .expect("allocate second claimed zone")
+        .expect("second zone has a free frame");
+    drop(allocator1);
+    assert_eq!(claims.claimed_count(), 2);
+    drop(outstanding);
+
+    let allocation = allocator0
+        .allocate(0)
+        .expect("allocate through claimed wrapper")
+        .expect("first zone has a free frame");
+    assert_eq!(allocation.frame_count(), 1);
+    assert_eq!(allocator0.allocated_frames(), 1);
+    allocator0
+        .free(allocation)
+        .expect("free through claimed wrapper");
+    assert_eq!(allocator0.allocated_frames(), 0);
+
+    drop(allocator0);
+    drop(claims);
+
+    // A successful Buddy construction is a one-way commit. Neither a second
+    // claim set nor PMM rollback may reopen this physical domain.
+    let mut second_claim_words = [AtomicUsize::new(0)];
+    assert!(matches!(
+        handoff.claim_zone_plans(
+            4,
+            classes,
+            &plans[..plan_count],
+            &mut second_claim_words,
+        ),
+        Err(BuddyZoneClaimError::ClaimSetAlreadyActive)
+    ));
+    assert!(matches!(handoff.into_domain_parts(), Err(_)));
+    // The handoff-domain drop must preserve the original one-shot owner after
+    // a successful Buddy construction, even though the wrappers are gone.
+    assert!(owner.is_claimed());
+}
+
+#[test]
+fn failed_buddy_construction_releases_plan_claim_and_allows_pmm_rollback() {
+    let frame_size = frame_size();
+    let owner = PhysicalMemoryDomainOwner::new();
+    // SAFETY: the synthetic range is stable and exclusively owned by this test.
+    let domain = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner, SyntheticMap) }
+        .expect("claim synthetic domain");
+    let mut pmm_reuse = [0u64; 16];
+    let pmm = PhysicalFrameAllocator::new(domain, frame_size, &mut pmm_reuse)
+        .expect("construct synthetic PMM");
+    // SAFETY: no external users exist and the PMM has no outstanding tokens.
+    let handoff = unsafe { pmm.into_handoff_domain() }.expect("quiescent handoff");
+
+    let classes = MemoryZoneClassPolicy::new(BuddyZoneClass::new(1), BuddyZoneClass::new(2));
+    let mut plans = [MemoryZonePlan::EMPTY; 8];
+    let plan_count = handoff
+        .plan_zones(4, classes, &mut plans)
+        .expect("plan source-derived zones");
+    let mut claim_words = [AtomicUsize::new(0)];
+    let claims = handoff
+        .claim_zone_plans(4, classes, &plans[..plan_count], &mut claim_words)
+        .expect("create exclusive claim set");
+
+    let claim = claims.claim(0).expect("claim first zone");
+    let mut bitmap = [0u64; 1];
+    assert!(matches!(
+        claim.into_buddy_allocator(&mut [], &mut bitmap),
+        Err(BuddyAllocatorError::FreeListTooSmall)
+    ));
+    assert_eq!(claims.claimed_count(), 0);
+
+    // A failed constructor releases its uncommitted bit, so retry is possible.
+    let retry = claims.claim(0).expect("retry claim after failed construction");
+    drop(retry);
+    assert_eq!(claims.claimed_count(), 0);
+    drop(claims);
+
+    let (domain, reservations, restored_frame_size, accounting) = handoff
+        .into_domain_parts()
+        .expect("uncommitted domain can roll back to PMM");
+    assert!(reservations.is_none());
+    assert_eq!(restored_frame_size, frame_size);
+    assert!(accounting.is_quiescent());
+    let mut restored_reuse = [0u64; 16];
+    let restored = PhysicalFrameAllocator::new(domain, frame_size, &mut restored_reuse)
+        .expect("reconstruct PMM after failed Buddy construction");
+    assert_eq!(restored.total_frames(), accounting.total_frames());
+}
+
+#[test]
+fn buddy_claim_workspace_must_be_zeroed_and_sufficient() {
+    let frame_size = frame_size();
+    let owner = PhysicalMemoryDomainOwner::new();
+    // SAFETY: the synthetic range is stable and exclusively owned by this test.
+    let domain = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner, SyntheticMap) }
+        .expect("claim synthetic domain");
+    let mut pmm_reuse = [0u64; 16];
+    let pmm = PhysicalFrameAllocator::new(domain, frame_size, &mut pmm_reuse)
+        .expect("construct synthetic PMM");
+    // SAFETY: no external users exist and the PMM has no outstanding tokens.
+    let handoff = unsafe { pmm.into_handoff_domain() }.expect("quiescent handoff");
+    let classes = MemoryZoneClassPolicy::new(BuddyZoneClass::new(1), BuddyZoneClass::new(2));
+    let mut plans = [MemoryZonePlan::EMPTY; 8];
+    let plan_count = handoff
+        .plan_zones(4, classes, &mut plans)
+        .expect("plan source-derived zones");
+
+    let mut too_small = [];
+    assert!(matches!(
+        handoff.claim_zone_plans(4, classes, &plans[..plan_count], &mut too_small),
+        Err(BuddyZoneClaimError::ClaimWorkspaceTooSmall { .. })
+    ));
+    let mut dirty = [AtomicUsize::new(1)];
+    assert!(matches!(
+        handoff.claim_zone_plans(4, classes, &plans[..plan_count], &mut dirty),
+        Err(BuddyZoneClaimError::ClaimWorkspaceNotEmpty)
+    ));
+
+    let mut clean = [AtomicUsize::new(0)];
+    let claims = handoff
+        .claim_zone_plans(4, classes, &plans[..plan_count], &mut clean)
+        .expect("workspace validation failures do not poison the domain gate");
+    drop(claims);
+    assert!(handoff.into_domain_parts().is_ok());
 }
 
 #[test]

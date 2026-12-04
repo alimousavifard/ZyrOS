@@ -1,38 +1,29 @@
-ZyrOS 0.0.66 candidate — apply instructions
+ZyrOS 0.0.66 accepted milestone — historical application record
 
-Patch baseline:
+This file is retained as the historical application guide for 0.0.66. The
+change was accepted after the maintainer-reported GitHub Actions #86 success
+on commit 5e86916bca5093552b98f47d1cfa63947e17ad63. Do not reapply the old
+0.0.66 patch to the current 0.0.67 branch.
+
+Original patch baseline:
 - Packaged ZyrOS 0.0.65 candidate source snapshot.
-- Intended next repository baseline: maintainer-reported accepted commit
+- Intended repository baseline was the maintainer-reported accepted commit
   6b516839c31be17523f3348333f5226981f71799.
-- The package ZIP does not contain the Git object database, so verify the
-  actual main branch with git apply --check before applying.
 
-From the repository root:
+For historical reconstruction only, the old patch was applied with:
 
-  git status --short
-  git rev-parse HEAD
   git apply --check ZyrOS_0.0.66.patch
   git apply ZyrOS_0.0.66.patch
   python3 scripts/check-project-metadata.py
   git diff --check
-  cargo test --workspace
-  cargo check -p zyros-memory-core --target x86_64-unknown-none
 
-Then inspect the diff, commit, and push:
+Acceptance evidence:
+- GitHub Actions #86 passed on commit 5e86916bca5093552b98f47d1cfa63947e17ad63.
+- Duration: 2m 47s.
+- ISO: 1.42 MB, SHA-256:
+  a3f20ce9d3ab07baa87809b41ef2a163edc50d92e426a3d6a84adb6690c46bd5
+- Boot diagnostics: 23.2 KB, SHA-256:
+  b42e01d14fc01be677ff6fe6ab3a70c2599449c726a72adb89d6131d9c833a76
 
-  git diff --stat
-  git diff
-  git add Cargo.toml crates/zyros-memory-core/Cargo.toml \
-    crates/zyros-memory-core/src/frame.rs \
-    crates/zyros-memory-core/src/integration_tests.rs \
-    crates/zyros-memory-core/src/zone_planner.rs README.md docs
-  git commit -m "Validate exact Buddy zone plans after PMM handoff"
-  git push
-
-Do not force-apply if git apply --check fails. The branch may have moved or
-contain changes not present in the packaged 0.0.65 snapshot; inspect and
-reconcile the patch first.
-
-After push, confirm the exact commit's host tests, freestanding check, kernel
-build, ISO generation, QEMU boot variants, and boot diagnostics in GitHub
-Actions. A passing earlier commit does not validate this candidate.
+The current development candidate is 0.0.67. Use ZyrOS_0.0.67.patch and its
+instructions for the next change set.

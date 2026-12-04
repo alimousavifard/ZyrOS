@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.66 candidate)
+# ZyrOS — Architecture Notes (0.0.67 candidate)
 
 ## Current milestone
 
@@ -1523,7 +1523,7 @@ lifetimes directly to the domain are separate requirements for a later milestone
 The normal boot path continues to use `PhysicalFrameAllocator`.
 
 
-## Exact source-derived Buddy zone-plan validation (0.0.66 candidate)
+## Exact source-derived Buddy zone-plan validation (0.0.66 accepted)
 
 `MemoryMapZonePlanner::validate_plans` replays the deterministic planner over a
 normalized memory map and optional reservation source, then compares the
@@ -1544,3 +1544,42 @@ more than once, and the validator cannot prove that mappings, aliases, shared
 references, DMA operations, or device accesses are quiescent. The existing
 unsafe Buddy constructor and its single-use/exclusive-range contract remain in
 force. No Buddy allocator is activated in the normal boot path.
+
+## Exclusive Buddy zone claims (0.0.67 candidate)
+
+`PhysicalMemoryHandoffDomain::claim_zone_plans` first revalidates the complete
+ordered plan slice against the retained memory map, reservation source, frame
+size, order limit, class policy, and PMM accounting inventory. It then acquires
+one per-domain claim-set gate and exclusively borrows a caller-provided
+`AtomicUsize` bitset. The workspace must be large enough for every plan and
+must be zero-initialized.
+
+`BuddyZonePlanClaimSet::claim(index)` atomically sets one plan bit. A second
+claim for the same index is rejected while its claim bit is set, while distinct
+indices can be claimed without aliasing. Dropping an uncommitted claim clears
+its bit; successful construction leaves the bit permanently committed. A
+move-only `BuddyZonePlanClaim` is required to construct a
+`ClaimedBuddyAllocator`. Construction failure drops the uncommitted claim bit,
+allowing retry. Successful construction marks the underlying one-shot physical
+domain as transferred and leaves the claim bit committed. The claim-set drop
+path reopens the domain only when every claim bit is clear; otherwise it fails
+closed and keeps the owner claim committed.
+
+`PhysicalMemoryHandoffDomain::into_domain_parts` now returns an error if a claim
+set remains active or Buddy ownership has been committed. This prevents safe
+PMM reconstruction after a successful Buddy construction. A committed
+`ClaimedBuddyAllocator` deliberately does not expose a way to detach the
+allocator from its claim or return an unwrapped allocation token. Its
+`ClaimedBuddyAllocation` tokens independently retain the claim-set/domain
+borrow, even if the allocator wrapper is dropped first. Dropping a committed
+allocator cannot release the domain owner; this conservative policy may leak
+capacity after an accidental drop, but cannot silently authorize a second
+allocator over the same physical range.
+
+The API is still a candidate and is not wired into normal boot. Its safety
+relies on the caller's unsafe `into_handoff_domain` precondition: all external
+CPU mappings, aliases, shared references, DMA operations, and device accesses
+must already be quiescent. The claim bitset proves uniqueness only within this
+one handoff domain; independently created overlapping domain owners remain an
+unsafe caller violation. The next milestone must integrate multiple claimed
+allocators into one manager and exercise full-domain allocation and release.

@@ -1174,7 +1174,7 @@ and their single-use/exclusive-range contract remains unsafe; the normal boot
 path continues to use the PMM.
 
 
-## 0.0.66 — Exact source-derived Buddy zone-plan validation (candidate)
+## 0.0.66 — Exact source-derived Buddy zone-plan validation (accepted)
 
 - [x] Add allocation-free validation of an exact ordered zone-plan slice against
       the source memory map, reservations, frame size, order limit, and classes.
@@ -1183,9 +1183,31 @@ path continues to use the PMM.
 - [x] Report descriptor mismatch, plan-count mismatch, and accounting mismatch
       distinctly.
 - [x] Test exact plan sets, wrong classes, and truncated plan slices.
-- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
-      QEMU boot-test variants for the 0.0.66 candidate.
+- [x] Pass GitHub Actions #86 on commit `5e86916`; the workflow produced the
+      0.0.66 ISO (1.42 MB) and boot diagnostics (23.2 KB), per maintainer report.
 
 Safety boundary: validation is read-only and does not consume plans, prevent
 duplicate construction, prove external CPU/device quiescence, or activate Buddy
-in normal boot. Buddy construction remains under the existing unsafe contract.
+in normal boot.
+
+## 0.0.67 — Exclusive, domain-bound Buddy zone claims (candidate)
+
+- [x] Add one active claim-set gate per `PhysicalMemoryHandoffDomain`.
+- [x] Add a caller-owned atomic bitset and move-only per-plan claim tokens.
+- [x] Reject duplicate plan claims and invalid plan indices.
+- [x] Construct a `ClaimedBuddyAllocator` only from a source-validated claim.
+- [x] Return allocation tokens that retain the domain claim if the allocator
+      wrapper is dropped before the token.
+- [x] Commit the one-shot domain owner after successful Buddy construction.
+- [x] Release uncommitted claims on constructor failure and preserve PMM rollback.
+- [x] Refuse PMM rollback after any successful Buddy construction.
+- [x] Add tests for duplicate/distinct claims, retry after construction failure,
+      workspace validation, cross-zone free rejection, allocation-token lifetime,
+      and rollback refusal after commit.
+- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants for the 0.0.67 candidate.
+
+Safety boundary: the unsafe PMM-to-domain handoff still requires external CPU
+and device quiescence. The claim API is not yet integrated into normal boot or a
+multi-zone Buddy manager. Committed claims are fail-closed and are not released
+when the wrapper is dropped.

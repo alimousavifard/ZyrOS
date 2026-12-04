@@ -34,6 +34,8 @@ pub use dma::{
     DmaPlatformUnmapError, DmaTransferDirection,
 };
 pub use frame::{
+    BuddyZoneClaimError, BuddyZonePlanClaim, BuddyZonePlanClaimSet,
+    ClaimedBuddyAllocation, ClaimedBuddyAllocator, ClaimedBuddyFreeError,
     FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,
     PhysicalFrameAccounting, PhysicalFrameAllocator, PhysicalFrameHandoffError,
     PhysicalFrameHandoffFailure, PhysicalMemoryDomain, PhysicalMemoryDomainOwner,
@@ -294,7 +296,7 @@ mod tests {
         );
 
         let (domain, reservations, transferred_frame_size, accounting) =
-            handoff.into_domain_parts();
+            handoff.into_domain_parts().expect("uncommitted handoff can roll back");
         assert!(reservations.is_none());
         assert_eq!(transferred_frame_size, frame_size);
         assert!(accounting.is_quiescent());
