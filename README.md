@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.58 (DMA platform mapping and bus-address contracts; exact-commit CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.59 (DMA mapping failure and recovery contracts; exact-commit CI pending; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.57 — DMA buffer ownership lifecycle; GitHub Actions #73 passed on commit `7f3218d` (maintainer-provided result).
+**Last accepted milestone:** 0.0.58 — DMA platform mapping contracts; GitHub Actions #74 passed on commit `4fcdbc4` (maintainer-provided result).
 
 **Current test target:** x86-64 in QEMU
 
@@ -708,7 +708,7 @@ IOMMU setup, bus-address translation, pinning, mapping, or device programming.
 The production PMM and kernel boot path are unchanged.
 
 
-## DMA platform mapping contracts (0.0.58 candidate)
+## DMA platform mapping contracts (0.0.58 accepted)
 
 The portable memory core now distinguishes CPU physical addresses from
 device-visible bus addresses with `DmaBusAddress`. `DmaBusConstraints` applies
@@ -731,3 +731,23 @@ token if unmap fails. The sync and unmap calls are themselves unsafe: callers
 must prove the device is in the required pre-transfer or quiescent state. The
 portable core provides no hardware implementation.
 The production PMM, kernel boot path, and actual device DMA remain unchanged.
+
+
+## DMA mapping failure and recovery contracts (0.0.59 candidate)
+
+The DMA platform contract now specifies resource behavior on every failure
+path. A failed `map_for_device` must leave no partially-created device mapping
+or platform resource active. If `DmaPlatformMapping::new` rejects a mapping
+after the adapter has created a platform resource, the adapter must recover
+the resource token from `DmaMappingBuildError` and release it before returning
+an error.
+
+A failed `sync_for_device` or `sync_for_cpu` must preserve the active mapping.
+The caller must not start the device after a failed pre-transfer sync, and
+must keep the device quiescent after a failed CPU synchronization while
+retrying or arranging safe teardown. Failed unmap continues to return the
+still-live mapping token for retry.
+
+Host tests inject map, bus-constraint validation, device-sync, CPU-sync, and
+unmap failures and assert that mapping resources are either retained for a
+safe retry or fully released. No hardware DMA backend is included.

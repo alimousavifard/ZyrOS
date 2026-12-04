@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.58 (DMA platform mapping and bus-address contracts; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.57 (DMA buffer ownership lifecycle; GitHub Actions #73 passed on commit `7f3218d`, per maintainer-provided result)
+**Current development candidate:** 0.0.59 (DMA mapping failure and recovery contracts; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.58 (DMA platform mapping contracts; GitHub Actions #74 passed on commit `4fcdbc4`, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -548,7 +548,7 @@ access memory.
 Safety boundary: ownership state only; no hardware cache operations, IOMMU,
 bus translation, pinning, or device programming is implemented.
 
-## Current candidate: 0.0.58 — DMA platform mapping contracts
+## Accepted milestone: 0.0.58 — DMA platform mapping contracts
 
 - Distinguish device-visible `DmaBusAddress` from CPU physical addresses.
 - Add `DmaBusConstraints` for bus alignment, exclusive address limit,
@@ -563,5 +563,22 @@ bus translation, pinning, or device programming is implemented.
   direct-map validation, and platform operation ordering.
 - Keep all hardware backends, device drivers, production PMM activation, and
   boot-path changes out of scope.
+- Exact-commit host tests, freestanding check, kernel Build, and QEMU boot
+  tests remain pending.
+
+
+## Current candidate: 0.0.59 — DMA mapping failure and recovery contracts
+
+- Specify that failed map operations leave no partial platform mapping active.
+- Require adapters to release a platform resource if
+  `DmaPlatformMapping::new` rejects the mapping and return the validation
+  reason separately from the resource handle.
+- Specify that failed device/CPU synchronization preserves the active mapping
+  and requires the caller to respect device quiescence.
+- Add active-resource accounting to the mock platform.
+- Inject map, mapping-validation, sync-for-device, sync-for-CPU, and unmap
+  failures and test cleanup or retry behavior.
+- Keep hardware backends, cache-maintenance implementation, device drivers,
+  production PMM activation, and boot-path changes out of scope.
 - Exact-commit host tests, freestanding check, kernel Build, and QEMU boot
   tests remain pending.

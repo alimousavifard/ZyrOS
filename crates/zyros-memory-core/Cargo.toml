@@ -1,6 +1,6 @@
 [package]
 name = "zyros-memory-core"
-version = "0.0.58"
+version = "0.0.59"
 edition = "2021"
 license = "UNLICENSED"
 description = "Platform-neutral, allocation-free memory primitives for ZyrOS"

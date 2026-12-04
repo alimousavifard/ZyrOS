@@ -1035,7 +1035,7 @@ ordering, and relevant IOMMU/bus mapping setup and teardown. No hardware DMA
 or production PMM/boot-path integration is performed.
 
 
-## 0.0.58 — DMA platform mapping contracts (candidate)
+## 0.0.58 — DMA platform mapping contracts (accepted)
 
 - [x] Add a distinct `DmaBusAddress` type; never treat a physical address as
       a device bus address implicitly.
@@ -1051,9 +1051,25 @@ or production PMM/boot-path integration is performed.
       device-state proofs.
 - [x] Add tests for bus-domain constraints, IOVA translation, direct mapping,
       overflow, and platform operation ordering.
-- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
-      QEMU boot-test variants.
+- [x] Pass GitHub Actions #74 on commit `4fcdbc4` (maintainer-provided result).
 
 Safety boundary: the platform trait has no hardware implementation. No IOMMU,
 cache-maintenance backend, bus-controller integration, device driver, actual
 DMA transfer, production PMM activation, or boot-path change is included.
+
+
+## 0.0.59 — DMA mapping failure and recovery contracts (candidate)
+
+- [x] Specify no-leak semantics for failed platform map operations.
+- [x] Expose both validation reason and platform handle from
+      `DmaMappingBuildError`.
+- [x] Specify that sync failures preserve a live mapping and define caller
+      obligations before retry or teardown.
+- [x] Track active mock mappings and inject failures in map, mapping
+      validation, sync-for-device, sync-for-CPU, and unmap operations.
+- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants.
+
+Safety boundary: these are portable contracts and host tests only. No actual
+cache maintenance, IOMMU backend, device driver, hardware DMA, production PMM
+activation, or boot-path integration is included.

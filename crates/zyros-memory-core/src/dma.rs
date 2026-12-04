@@ -1,8 +1,9 @@
-//! Allocation-free DMA buffer ownership and lifecycle contracts.
+//! Allocation-free DMA ownership and platform-mapping contracts.
 //!
-//! This module deliberately models ownership transitions only. It does not
-//! map physical memory, perform cache maintenance, create IOMMU mappings,
-//! translate physical addresses into bus addresses, or program a device.
+//! This module defines portable ownership states and the contracts a platform
+//! adapter must implement. It does not provide a hardware mapping backend,
+//! perform architecture-specific cache maintenance, configure an IOMMU,
+//! translate addresses on behalf of a device, or program a device.
 
 use core::marker::PhantomData;
 
@@ -282,6 +283,14 @@ impl<Handle> DmaMappingBuildError<Handle> {
         self.reason
     }
 
+    /// Recover both the validation reason and the platform resource token.
+    ///
+    /// The caller remains responsible for releasing any mapping resource
+    /// represented by the returned handle.
+    pub fn into_parts(self) -> (DmaMappingError, Handle) {
+        (self.reason, self.handle)
+    }
+
     pub fn into_handle(self) -> Handle {
         self.handle
     }
@@ -406,19 +415,34 @@ impl<'buffer, Error, Handle> DmaPlatformUnmapError<'buffer, Error, Handle> {
 /// # Safety
 /// Implementations must uphold the complete mapping and coherency contract:
 /// `map_for_device` must map exactly the requested physical range for exactly
-/// the requested device and satisfy the bus constraints; `sync_for_device`
-/// must make CPU writes visible and apply direction-appropriate cache and
-/// ordering operations before device access; `sync_for_cpu` must make device
-/// writes visible after the device is quiescent; and successful
-/// `unmap_from_device` must ensure that the device can no longer access the
-/// mapping. If unmapping fails, the returned error must preserve a still-live
-/// mapping handle so the caller can retry. Implementations are architecture
-/// and platform specific; the portable memory core provides no hardware
-/// implementation.
+/// the requested device and satisfy the bus constraints. If it returns `Err`,
+/// it must leave no partially-created device mapping or platform resource
+/// active. If `DmaPlatformMapping::new` rejects a newly-created mapping, the
+/// implementation must recover the handle from `DmaMappingBuildError` and
+/// release that resource before returning `Err`.
+///
+/// `sync_for_device` must make CPU writes visible and apply direction-
+/// appropriate cache and ordering operations before device access. If it
+/// returns `Err`, the mapping must remain active and the device must not be
+/// started; the caller may retry synchronization or safely unmap it.
+/// `sync_for_cpu` must make device writes visible after the device is quiescent.
+/// If it returns `Err`, the mapping must remain active and the caller must keep
+/// the device quiescent while retrying synchronization or arranging safe
+/// teardown. Successful `unmap_from_device` must ensure that the device can no
+/// longer access the mapping. If unmapping fails, the returned error must
+/// preserve a still-live mapping handle so the caller can retry.
+///
+/// Implementations are architecture and platform specific; the portable
+/// memory core provides no hardware implementation.
 pub unsafe trait DmaPlatformOps {
     type Error;
     type MappingHandle;
 
+    /// Create the device-visible mapping for the exact requested range.
+    ///
+    /// On error, no partial mapping or platform resource may remain active.
+    /// If validation by `DmaPlatformMapping::new` fails after a platform
+    /// resource has been created, release the recovered handle before returning.
     fn map_for_device<'buffer>(
         &mut self,
         request: DmaMapRequest<'buffer>,
@@ -956,9 +980,13 @@ mod tests {
         assert_eq!(request.byte_length(), 0x1000);
 
         let mut platform = MockDmaPlatform {
-            events: [0; 5],
+            events: [0; 8],
             event_count: 0,
+            fail_map: false,
+            fail_sync_for_device: false,
+            fail_sync_for_cpu: false,
             fail_unmap: false,
+            active_mappings: 0,
         };
         let mapping = platform.map_for_device(request).unwrap();
         assert_eq!(mapping.bus_address().value(), 0x8000_0000);
@@ -1071,9 +1099,13 @@ mod tests {
     }
 
     struct MockDmaPlatform {
-        events: [u8; 5],
+        events: [u8; 8],
         event_count: usize,
+        fail_map: bool,
+        fail_sync_for_device: bool,
+        fail_sync_for_cpu: bool,
         fail_unmap: bool,
+        active_mappings: usize,
     }
 
     // SAFETY: the mock maps only a synthetic test range, reports a fixed IOVA,
@@ -1086,30 +1118,47 @@ mod tests {
             &mut self,
             request: DmaMapRequest<'buffer>,
         ) -> Result<DmaPlatformMapping<'buffer, Self::MappingHandle>, Self::Error> {
-            self.events[0] = 1;
-            self.event_count = 1;
+            if self.fail_map {
+                return Err(MockPlatformError::Failed);
+            }
+
+            self.active_mappings += 1;
             // SAFETY: the mock represents a live synthetic IOVA mapping for
             // the exact request and retains it until unmap consumes the token.
-            unsafe {
+            match unsafe {
                 DmaPlatformMapping::new(
                     request,
                     DmaBusAddress::new(0x8000_0000),
                     DmaMappingKind::Iommu,
                     77,
                 )
+            } {
+                Ok(mapping) => {
+                    self.events[self.event_count] = 1;
+                    self.event_count += 1;
+                    Ok(mapping)
+                }
+                Err(error) => {
+                    // A real adapter must tear down the platform resource
+                    // represented by this handle before reporting map failure.
+                    let (_reason, _handle) = error.into_parts();
+                    self.active_mappings -= 1;
+                    Err(MockPlatformError::Failed)
+                }
             }
-            .map_err(|_| MockPlatformError::Failed)
         }
 
         unsafe fn sync_for_device<'buffer>(
             &mut self,
             mapping: &DmaPlatformMapping<'buffer, Self::MappingHandle>,
         ) -> Result<(), Self::Error> {
-            if mapping.request().direction() != DmaTransferDirection::ToDevice {
+            if self.fail_sync_for_device
+                || mapping.request().direction() != DmaTransferDirection::ToDevice
+            {
                 return Err(MockPlatformError::Failed);
             }
-            self.events[1] = 2;
-            self.event_count = 2;
+            self.events[self.event_count] = 2;
+            self.event_count += 1;
             Ok(())
         }
 
@@ -1117,11 +1166,13 @@ mod tests {
             &mut self,
             mapping: &DmaPlatformMapping<'buffer, Self::MappingHandle>,
         ) -> Result<(), Self::Error> {
-            if mapping.request().direction() != DmaTransferDirection::ToDevice {
+            if self.fail_sync_for_cpu
+                || mapping.request().direction() != DmaTransferDirection::ToDevice
+            {
                 return Err(MockPlatformError::Failed);
             }
-            self.events[2] = 3;
-            self.event_count = 3;
+            self.events[self.event_count] = 3;
+            self.event_count += 1;
             Ok(())
         }
 
@@ -1134,6 +1185,7 @@ mod tests {
             if self.fail_unmap {
                 Err(DmaPlatformUnmapError::new(MockPlatformError::Failed, mapping))
             } else {
+                self.active_mappings -= 1;
                 drop(mapping);
                 Ok(())
             }
@@ -1159,9 +1211,13 @@ mod tests {
                 .unwrap(),
         );
         let mut platform = MockDmaPlatform {
-            events: [0; 5],
+            events: [0; 8],
             event_count: 0,
+            fail_map: false,
+            fail_sync_for_device: false,
+            fail_sync_for_cpu: false,
             fail_unmap: false,
+            active_mappings: 0,
         };
 
         let mapping = platform.map_for_device(request).unwrap();
@@ -1176,6 +1232,7 @@ mod tests {
 
         assert_eq!(&platform.events[..4], &[1, 2, 3, 4]);
         assert_eq!(platform.event_count, 4);
+        assert_eq!(platform.active_mappings, 0);
 
         drop(view);
         // SAFETY: the mock platform completed its synthetic transfer and
@@ -1198,9 +1255,13 @@ mod tests {
         let mut view = device_owned.device_view();
         let request = view.mapping_request(DmaBusConstraints::new());
         let mut platform = MockDmaPlatform {
-            events: [0; 5],
+            events: [0; 8],
             event_count: 0,
+            fail_map: false,
+            fail_sync_for_device: false,
+            fail_sync_for_cpu: false,
             fail_unmap: true,
+            active_mappings: 0,
         };
 
         let mapping = platform.map_for_device(request).unwrap();
@@ -1225,10 +1286,107 @@ mod tests {
         // SAFETY: the mock device remains quiescent while the mapping is retried.
         unsafe { platform.unmap_from_device(mapping).unwrap() };
         assert_eq!(platform.event_count, 5);
+        assert_eq!(platform.active_mappings, 0);
 
         drop(view);
         // SAFETY: the mock device is quiescent and the retry successfully
         // removed its synthetic mapping before CPU ownership is restored.
+        let cpu_owned = unsafe { device_owned.complete_from_device() };
+        buddy.free(cpu_owned.into_allocation()).unwrap();
+        assert_eq!(buddy.allocated_frames(), 0);
+    }
+
+    #[test]
+    fn map_failure_and_constraint_rejection_leave_no_active_mapping() {
+        let mut slots = [BuddyFreeBlockSlot::EMPTY; 4];
+        let mut bitmap = [0u64; 1];
+        let mut buddy = allocator(0x7_0000, 4, &mut slots, &mut bitmap);
+        let allocation = buddy.allocate(0).unwrap().unwrap();
+        let cpu_owned =
+            DmaBuffer::from_allocation(allocation, DmaAllocationConstraints::new()).unwrap();
+        let device_owned =
+            cpu_owned.handoff_to_device(DmaDeviceId::new(6), DmaTransferDirection::ToDevice);
+        let mut view = device_owned.device_view();
+        let mut platform = MockDmaPlatform {
+            events: [0; 8],
+            event_count: 0,
+            fail_map: true,
+            fail_sync_for_device: false,
+            fail_sync_for_cpu: false,
+            fail_unmap: false,
+            active_mappings: 0,
+        };
+
+        let request = view.mapping_request(DmaBusConstraints::new());
+        assert!(platform.map_for_device(request).is_err());
+        assert_eq!(platform.active_mappings, 0);
+
+        platform.fail_map = false;
+        let restrictive_constraints = DmaBusConstraints::new()
+            .with_max_address_exclusive(0x7000_0000)
+            .unwrap();
+        let request = view.mapping_request(restrictive_constraints);
+        assert!(platform.map_for_device(request).is_err());
+        // The mock created a platform resource before validation, then
+        // recovered the handle and released that resource on rejection.
+        assert_eq!(platform.active_mappings, 0);
+
+        drop(view);
+        // SAFETY: both mapping attempts failed before the device could access
+        // the buffer, so returning ownership is safe in this synthetic test.
+        let cpu_owned = unsafe { device_owned.complete_from_device() };
+        buddy.free(cpu_owned.into_allocation()).unwrap();
+        assert_eq!(buddy.allocated_frames(), 0);
+    }
+
+    #[test]
+    fn synchronization_failures_keep_mapping_live_for_retry() {
+        let mut slots = [BuddyFreeBlockSlot::EMPTY; 4];
+        let mut bitmap = [0u64; 1];
+        let mut buddy = allocator(0x8_0000, 4, &mut slots, &mut bitmap);
+        let allocation = buddy.allocate(0).unwrap().unwrap();
+        let cpu_owned =
+            DmaBuffer::from_allocation(allocation, DmaAllocationConstraints::new()).unwrap();
+        let device_owned =
+            cpu_owned.handoff_to_device(DmaDeviceId::new(7), DmaTransferDirection::ToDevice);
+        let mut view = device_owned.device_view();
+        let request = view.mapping_request(DmaBusConstraints::new());
+        let mut platform = MockDmaPlatform {
+            events: [0; 8],
+            event_count: 0,
+            fail_map: false,
+            fail_sync_for_device: true,
+            fail_sync_for_cpu: false,
+            fail_unmap: false,
+            active_mappings: 0,
+        };
+
+        let mapping = platform.map_for_device(request).unwrap();
+        // SAFETY: the mock device has not started; a failed pre-transfer sync
+        // must leave the mapping live and the device idle.
+        assert!(unsafe { platform.sync_for_device(&mapping) }.is_err());
+        assert_eq!(platform.active_mappings, 1);
+
+        platform.fail_sync_for_device = false;
+        // SAFETY: the retry occurs before the mock device starts.
+        unsafe { platform.sync_for_device(&mapping).unwrap() };
+        assert_eq!(platform.active_mappings, 1);
+
+        platform.fail_sync_for_cpu = true;
+        // SAFETY: the mock transfer is considered complete and the device is
+        // quiescent; a failed CPU sync must preserve the live mapping.
+        assert!(unsafe { platform.sync_for_cpu(&mapping) }.is_err());
+        assert_eq!(platform.active_mappings, 1);
+
+        platform.fail_sync_for_cpu = false;
+        // SAFETY: the device remains quiescent while CPU synchronization retries.
+        unsafe { platform.sync_for_cpu(&mapping).unwrap() };
+        // SAFETY: the device is quiescent and the mapping is now ready to unmap.
+        unsafe { platform.unmap_from_device(mapping).unwrap() };
+        assert_eq!(platform.active_mappings, 0);
+
+        drop(view);
+        // SAFETY: the mock mapping was removed and the device is quiescent.
         let cpu_owned = unsafe { device_owned.complete_from_device() };
         buddy.free(cpu_owned.into_allocation()).unwrap();
         assert_eq!(buddy.allocated_frames(), 0);
