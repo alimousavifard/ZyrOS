@@ -9,6 +9,9 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::map::MemoryRegionSource;
 use super::reservation::MemoryReservationSource;
+use super::zone_planner::{
+    MemoryMapZonePlanner, MemoryZoneClassPolicy, MemoryZonePlan, MemoryZonePlanError,
+};
 
 // Allocator identities must not be derived from caller-owned workspace
 // addresses: zero-length slices may share the same dangling pointer, and a
@@ -663,11 +666,73 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
         Err(FrameAllocatorError::FrameNotAllocatable)
     }
 
+    /// Consume a quiescent PMM and return its exclusive physical-domain claim.
+    ///
+    /// The returned domain retains the original memory-map source, reservation
+    /// source, frame size, and exclusive owner claim. It can be used to plan the
+    /// same allocatable ranges before a later allocator is constructed.
+    ///
+    /// If the accounting is inconsistent or any PMM-issued frame token remains
+    /// outstanding, the original allocator is returned inside
+    /// `PhysicalFrameHandoffFailure` so the caller can recover and retry.
+    ///
+    /// # Safety
+    /// The caller must independently ensure that every allocatable physical
+    /// range has no remaining external use before calling this method and that
+    /// no such use can be introduced during the handoff. This includes active
+    /// page-table mappings, direct-map aliases, shared-frame references, DMA
+    /// mappings or transfers, device accesses, pinned references, and any other
+    /// CPU or device access path. The PMM accounting check only proves that no
+    /// PMM-issued `PhysicalFrame` token remains with a caller; it cannot inspect
+    /// those external resources. The caller must also ensure that the returned
+    /// domain remains alive for the entire lifetime of any allocator later
+    /// constructed over its ranges.
+    pub unsafe fn into_handoff_domain(
+        self,
+    ) -> Result<PhysicalMemoryHandoffDomain<'a, S>, PhysicalFrameHandoffFailure<'a, S>> {
+        let accounting = self.accounting_snapshot();
+        if !accounting.is_consistent() {
+            return Err(PhysicalFrameHandoffFailure {
+                reason: PhysicalFrameHandoffError::AccountingInconsistent,
+                allocator: self,
+            });
+        }
+        if !accounting.is_quiescent() {
+            return Err(PhysicalFrameHandoffFailure {
+                reason: PhysicalFrameHandoffError::OutstandingFrameTokens {
+                    count: accounting.allocated_frames(),
+                },
+                allocator: self,
+            });
+        }
+
+        let Self {
+            memory_map,
+            reservations,
+            frame_size,
+            _domain_owner,
+            ..
+        } = self;
+        let domain = PhysicalMemoryDomain {
+            memory_map: Some(memory_map),
+            owner: _domain_owner,
+            transferred: false,
+        };
+
+        Ok(PhysicalMemoryHandoffDomain {
+            domain,
+            reservations,
+            frame_size,
+            accounting,
+        })
+    }
+
     /// Capture the allocator's current token and reuse-workspace accounting.
     ///
     /// The snapshot is read-only and does not change allocator state. It is
     /// intended for diagnostics and for checking the PMM-token quiescence
-    /// precondition before a future, separately specified ownership handoff.
+    /// precondition used by `into_handoff_domain`. It does not audit external
+    /// mappings, aliases, DMA activity, or device references.
     pub fn accounting_snapshot(&self) -> PhysicalFrameAccounting {
         let reusable_as_u64 = u64::try_from(self.free_count).ok();
         let never_issued_frames = self.total_frames.checked_sub(self.issued_frames);
@@ -746,6 +811,136 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
     /// Number of distinct frames issued from the memory map so far.
     pub const fn issued_frames(&self) -> u64 {
         self.issued_frames
+    }
+}
+
+/// Why a physical-memory handoff could not be prepared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhysicalFrameHandoffError {
+    /// The PMM counters or bounded reuse workspace do not agree.
+    AccountingInconsistent,
+    /// One or more PMM-issued frame tokens are still held by callers.
+    OutstandingFrameTokens { count: u64 },
+}
+
+impl PhysicalFrameHandoffError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AccountingInconsistent => {
+                "physical-frame accounting is inconsistent; ownership handoff refused"
+            }
+            Self::OutstandingFrameTokens { .. } => {
+                "outstanding physical-frame tokens prevent ownership handoff"
+            }
+        }
+    }
+}
+
+/// A failed handoff that preserves the original PMM for recovery or retry.
+#[must_use = "recover the allocator from a failed physical-memory handoff"]
+pub struct PhysicalFrameHandoffFailure<'a, S: MemoryRegionSource> {
+    reason: PhysicalFrameHandoffError,
+    allocator: PhysicalFrameAllocator<'a, S>,
+}
+
+impl<S: MemoryRegionSource> core::fmt::Debug for PhysicalFrameHandoffFailure<'_, S> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("PhysicalFrameHandoffFailure")
+            .field("reason", &self.reason)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a, S: MemoryRegionSource> PhysicalFrameHandoffFailure<'a, S> {
+    pub const fn reason(&self) -> PhysicalFrameHandoffError {
+        self.reason
+    }
+
+    /// Recover the unchanged allocator after a refused handoff.
+    pub fn into_allocator(self) -> PhysicalFrameAllocator<'a, S> {
+        self.allocator
+    }
+}
+
+/// Exclusive physical-domain claim returned after PMM token quiescence.
+///
+/// This value owns the same one-shot domain claim previously held by the PMM.
+/// It preserves the memory-map and reservation sources so zone plans can be
+/// regenerated from the exact inventory. Dropping it releases the one-shot
+/// claim; any allocator built over its ranges must therefore be dropped first.
+///
+/// This is a domain handoff, not a Buddy allocator and not proof that platform
+/// mappings or device references were removed. Those obligations are part of
+/// the unsafe contract on `PhysicalFrameAllocator::into_handoff_domain`.
+#[must_use = "retain the exclusive physical-domain claim while planning or using its memory"]
+pub struct PhysicalMemoryHandoffDomain<'a, S: MemoryRegionSource> {
+    domain: PhysicalMemoryDomain<'a, S>,
+    reservations: Option<&'a dyn MemoryReservationSource>,
+    frame_size: FrameSize,
+    accounting: PhysicalFrameAccounting,
+}
+
+impl<'a, S: MemoryRegionSource> PhysicalMemoryHandoffDomain<'a, S> {
+    pub const fn accounting(&self) -> PhysicalFrameAccounting {
+        self.accounting
+    }
+
+    pub const fn frame_size(&self) -> FrameSize {
+        self.frame_size
+    }
+
+    pub const fn total_frames(&self) -> u64 {
+        self.accounting.total_frames()
+    }
+
+    pub fn reservation_count(&self) -> usize {
+        self.reservations
+            .map(|source| source.reservation_count())
+            .unwrap_or(0)
+    }
+
+    /// Rebuild Buddy zone descriptors from the exact memory and reservation
+    /// sources transferred out of the PMM. The operation remains descriptive:
+    /// it does not construct an allocator or transfer individual zone claims.
+    pub fn plan_zones(
+        &self,
+        max_order: u8,
+        classes: MemoryZoneClassPolicy,
+        output: &mut [MemoryZonePlan],
+    ) -> Result<usize, MemoryZonePlanError> {
+        let Some(memory_map) = self.domain.memory_map.as_ref() else {
+            return Err(MemoryZonePlanError::InvalidMemoryMap);
+        };
+        MemoryMapZonePlanner::plan(
+            memory_map,
+            self.reservations,
+            self.frame_size,
+            max_order,
+            classes,
+            output,
+        )
+    }
+
+    /// Return the original exclusive domain and its planning inputs.
+    ///
+    /// This is useful for a controlled rollback to a new PMM instance. The
+    /// returned domain remains claimed until it is consumed by an allocator or
+    /// dropped. `accounting` describes the PMM at the handoff boundary.
+    pub fn into_domain_parts(
+        self,
+    ) -> (
+        PhysicalMemoryDomain<'a, S>,
+        Option<&'a dyn MemoryReservationSource>,
+        FrameSize,
+        PhysicalFrameAccounting,
+    ) {
+        (
+            self.domain,
+            self.reservations,
+            self.frame_size,
+            self.accounting,
+        )
     }
 }
 

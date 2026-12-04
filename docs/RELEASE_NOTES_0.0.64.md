@@ -1,4 +1,4 @@
-# ZyrOS 0.0.64 — PMM accounting and token-quiescence audit (candidate)
+# ZyrOS 0.0.64 — PMM accounting and token-quiescence audit (accepted)
 
 ## Changed
 
@@ -28,8 +28,8 @@
 
 ## Validation status
 
-This is a development candidate. Metadata, source-diff, and archive checks are
-performed in the packaging environment. Rust compilation, host tests,
-freestanding checks, ELF inspection, and QEMU boot tests require the exact-commit
-GitHub Actions run. The candidate must not be treated as accepted until that
-workflow passes.
+The maintainer reports that GitHub Actions #84 passed on commit `b856677`
+in 3m 38s and produced `zyros-0.0.64-iso` (1.42 MB) and
+`zyros-boot-diagnostics` (23.2 KB). This acceptance applies to the 0.0.64
+accounting-audit milestone; it does not claim that Buddy is active in normal boot
+or that a production ownership handoff has been completed.

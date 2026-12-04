@@ -1139,7 +1139,7 @@ the active `PhysicalFrameAllocator`. A transactional ownership handoff remains
 a separate future milestone.
 
 
-## 0.0.64 — PMM accounting and token-quiescence audit (candidate)
+## 0.0.64 — PMM accounting and token-quiescence audit (accepted)
 
 - [x] Add a read-only `PhysicalFrameAccounting` snapshot to the portable PMM.
 - [x] Check the invariant `issued_frames == allocated_frames + reusable_frames`.
@@ -1147,9 +1147,31 @@ a separate future milestone.
 - [x] Add host tests for initial, allocated, returned, and reused frame states.
 - [x] Extend the PMM/planner integration test with a quiescent accounting check.
 - [x] Add QEMU boot checks for both returned-token and live-token states.
-- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
-      QEMU boot-test variants for the 0.0.64 candidate.
+- [x] Pass GitHub Actions #84 on commit `b856677`; the workflow produced the
+      0.0.64 ISO (1.42 MB) and boot diagnostics (23.2 KB), per maintainer report.
 
 Safety boundary: token quiescence does not prove that mappings, aliases, shared
-references, DMA operations, or device accesses have ended. It does not transfer
-physical-memory ownership or permit overlapping PMM and Buddy allocators.
+references, DMA operations, or device accesses have ended. The snapshot alone
+does not transfer physical-memory ownership.
+
+
+## 0.0.65 — Checked PMM-to-domain handoff (candidate)
+
+- [x] Add `PhysicalFrameAllocator::into_handoff_domain` with a documented unsafe
+      contract for external CPU/device references.
+- [x] Refuse handoff when accounting is inconsistent or PMM frame tokens remain
+      outstanding.
+- [x] Return the original PMM in `PhysicalFrameHandoffFailure` on refusal.
+- [x] Preserve the one-shot domain claim, normalized map, reservation source,
+      frame size, and accounting snapshot in `PhysicalMemoryHandoffDomain`.
+- [x] Add a zone-replanning API over the transferred sources.
+- [x] Test live-token refusal, allocator recovery, successful handoff, PMM
+      reconstruction, and PMM/planner/Buddy parity on synthetic memory.
+- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants for the 0.0.65 candidate.
+
+Safety boundary: this transfers the PMM's exclusive domain claim to a handoff
+value; it does not make Buddy-zone construction safe by itself. The caller must
+prove external mappings, aliases, shared references, and DMA/device activity are
+quiescent. Buddy plans remain copyable and their single-use/exclusive-range
+contract remains unsafe; the normal boot path continues to use the PMM.

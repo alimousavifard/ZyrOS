@@ -137,13 +137,29 @@ fn planner_pmm_and_buddy_manager_agree_on_exact_allocatable_frames() {
     assert_eq!(pmm_accounting.reusable_frames() as u64, planned_frames);
     assert_eq!(pmm_accounting.never_issued_frames(), Some(0));
     drop(pmm_tokens);
-    drop(pmm);
-    drop(pmm_owner);
 
-    // Phase two: the PMM and its tokens are gone. The same synthetic physical
-    // range is now exclusively assigned to the Buddy allocators. Each planned
-    // zone receives dedicated caller-owned metadata. Eight free-block slots
-    // cover the largest zone in this test; one bitmap word covers <= 64 frames.
+    // Transfer the one-shot physical-domain claim out of the quiescent PMM.
+    // SAFETY: this synthetic range is never mapped or accessed and has no
+    // external aliases, DMA references, or device users in this host test.
+    let handoff = unsafe { pmm.into_handoff_domain() }
+        .expect("prepare transactional PMM-to-domain handoff");
+    let mut handoff_plans = [MemoryZonePlan::EMPTY; 8];
+    let handoff_plan_count = handoff
+        .plan_zones(
+            4,
+            MemoryZoneClassPolicy::new(BuddyZoneClass::new(1), BuddyZoneClass::new(2)),
+            &mut handoff_plans,
+        )
+        .expect("re-plan zones from transferred domain");
+    assert_eq!(handoff_plan_count, plan_count);
+    assert_eq!(handoff_plans[..handoff_plan_count], plans[..plan_count]);
+    assert_eq!(handoff.accounting(), pmm_accounting);
+
+    // Phase two: the PMM has been consumed and the exclusive domain claim is
+    // retained by `handoff`. Each planned zone receives dedicated metadata.
+    // Eight free-block slots cover the largest zone in this test; one bitmap
+    // word covers <= 64 frames. The existing unsafe Buddy constructor still
+    // requires the caller to use each descriptive plan exactly once.
     let mut free0 = [BuddyFreeBlockSlot::EMPTY; 8];
     let mut free1 = [BuddyFreeBlockSlot::EMPTY; 8];
     let mut free2 = [BuddyFreeBlockSlot::EMPTY; 8];
@@ -157,41 +173,42 @@ fn planner_pmm_and_buddy_manager_agree_on_exact_allocatable_frames() {
     let mut bitmap4 = [0u64; 1];
     let mut bitmap5 = [0u64; 1];
 
-    // SAFETY: the preceding PMM and all its frame tokens were dropped. The
-    // six planner outputs are disjoint, reserved-frame-free ranges; this test
-    // is their sole owner during the Buddy phase. Workspaces are dedicated.
+    // SAFETY: the PMM was consumed into `handoff` after all frame tokens were
+    // returned. The six re-planned ranges are disjoint and reservation-free;
+    // this test uses each plan once and retains the domain claim until after
+    // all Buddy allocators are dropped. Workspaces are dedicated.
     let allocator0 = unsafe {
-        plans[0].into_buddy_allocator(frame_size, &mut free0, &mut bitmap0)
+        handoff_plans[0].into_buddy_allocator(frame_size, &mut free0, &mut bitmap0)
     }
     .expect("construct buddy zone 0");
     let allocator1 = unsafe {
-        plans[1].into_buddy_allocator(frame_size, &mut free1, &mut bitmap1)
+        handoff_plans[1].into_buddy_allocator(frame_size, &mut free1, &mut bitmap1)
     }
     .expect("construct buddy zone 1");
     let allocator2 = unsafe {
-        plans[2].into_buddy_allocator(frame_size, &mut free2, &mut bitmap2)
+        handoff_plans[2].into_buddy_allocator(frame_size, &mut free2, &mut bitmap2)
     }
     .expect("construct buddy zone 2");
     let allocator3 = unsafe {
-        plans[3].into_buddy_allocator(frame_size, &mut free3, &mut bitmap3)
+        handoff_plans[3].into_buddy_allocator(frame_size, &mut free3, &mut bitmap3)
     }
     .expect("construct buddy zone 3");
     let allocator4 = unsafe {
-        plans[4].into_buddy_allocator(frame_size, &mut free4, &mut bitmap4)
+        handoff_plans[4].into_buddy_allocator(frame_size, &mut free4, &mut bitmap4)
     }
     .expect("construct buddy zone 4");
     let allocator5 = unsafe {
-        plans[5].into_buddy_allocator(frame_size, &mut free5, &mut bitmap5)
+        handoff_plans[5].into_buddy_allocator(frame_size, &mut free5, &mut bitmap5)
     }
     .expect("construct buddy zone 5");
 
     let mut zones = [
-        BuddyZone::new(plans[0].class(), allocator0),
-        BuddyZone::new(plans[1].class(), allocator1),
-        BuddyZone::new(plans[2].class(), allocator2),
-        BuddyZone::new(plans[3].class(), allocator3),
-        BuddyZone::new(plans[4].class(), allocator4),
-        BuddyZone::new(plans[5].class(), allocator5),
+        BuddyZone::new(handoff_plans[0].class(), allocator0),
+        BuddyZone::new(handoff_plans[1].class(), allocator1),
+        BuddyZone::new(handoff_plans[2].class(), allocator2),
+        BuddyZone::new(handoff_plans[3].class(), allocator3),
+        BuddyZone::new(handoff_plans[4].class(), allocator4),
+        BuddyZone::new(handoff_plans[5].class(), allocator5),
     ];
     let mut manager = BuddyZoneManager::new(&mut zones).expect("compose planned zones");
     assert_eq!(manager.total_frames(), Some(planned_frames));
@@ -221,6 +238,11 @@ fn planner_pmm_and_buddy_manager_agree_on_exact_allocatable_frames() {
     }
     assert_eq!(manager.allocated_frames(), Some(0));
     assert_eq!(manager.free_frames(), Some(planned_frames));
+
+    drop(manager);
+    drop(zones);
+    drop(handoff);
+    drop(pmm_owner);
 }
 
 #[test]

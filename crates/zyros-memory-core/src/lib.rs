@@ -35,8 +35,9 @@ pub use dma::{
 };
 pub use frame::{
     FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,
-    PhysicalFrameAccounting, PhysicalFrameAllocator, PhysicalMemoryDomain,
-    PhysicalMemoryDomainOwner,
+    PhysicalFrameAccounting, PhysicalFrameAllocator, PhysicalFrameHandoffError,
+    PhysicalFrameHandoffFailure, PhysicalMemoryDomain, PhysicalMemoryDomainOwner,
+    PhysicalMemoryHandoffDomain,
 };
 pub use map::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
 pub use reservation::{
@@ -217,6 +218,101 @@ mod tests {
             .expect("available frame");
         assert_eq!(frame.start_address(), 0x1000);
         assert!(allocator.free_frame(frame).is_ok());
+    }
+
+    #[test]
+    fn pmm_handoff_refuses_live_tokens_and_returns_the_allocator() {
+        let owner = PhysicalMemoryDomainOwner::new();
+        // SAFETY: the synthetic region is stable, ordered, and exclusive to
+        // this one owner. The test never maps or accesses the physical range.
+        let domain = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner, usable_region()) }
+            .expect("exclusive synthetic domain");
+        let frame_size = FrameSize::new(4096).unwrap();
+        let mut free_storage = [0u64; 4];
+        let mut allocator = PhysicalFrameAllocator::new(domain, frame_size, &mut free_storage)
+            .expect("allocator construction");
+        let frame = allocator
+            .allocate_frame()
+            .expect("allocate frame")
+            .expect("frame available");
+
+        // SAFETY: the synthetic range has no external mappings, aliases, or
+        // device references; the PMM token check is expected to reject the
+        // handoff while this one frame token remains outstanding.
+        let failure = match unsafe { allocator.into_handoff_domain() } {
+            Ok(_) => panic!("handoff must reject an outstanding frame token"),
+            Err(failure) => failure,
+        };
+        assert_eq!(
+            failure.reason(),
+            PhysicalFrameHandoffError::OutstandingFrameTokens { count: 1 }
+        );
+
+        let mut allocator = failure.into_allocator();
+        allocator.free_frame(frame).expect("return outstanding token");
+        assert!(allocator.accounting_snapshot().is_quiescent());
+
+        // SAFETY: the synthetic range remains exclusively owned and has no
+        // external references; all PMM-issued tokens have been returned.
+        let handoff = unsafe { allocator.into_handoff_domain() }
+            .expect("quiescent PMM handoff");
+        assert!(handoff.accounting().is_quiescent());
+        assert_eq!(handoff.total_frames(), 4);
+    }
+
+    #[test]
+    fn pmm_handoff_can_roll_back_into_a_new_allocator() {
+        let owner = PhysicalMemoryDomainOwner::new();
+        // SAFETY: the synthetic region is stable, ordered, and exclusive to
+        // this one owner. The test never maps or accesses the physical range.
+        let domain = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner, usable_region()) }
+            .expect("exclusive synthetic domain");
+        let frame_size = FrameSize::new(4096).unwrap();
+        let mut free_storage = [0u64; 4];
+        let allocator = PhysicalFrameAllocator::new(domain, frame_size, &mut free_storage)
+            .expect("allocator construction");
+
+        // SAFETY: the synthetic range has no external mappings, aliases, or
+        // device references and no frame tokens have been issued.
+        let handoff = unsafe { allocator.into_handoff_domain() }
+            .expect("quiescent PMM handoff");
+        let mut plans = [MemoryZonePlan::EMPTY; 8];
+        let plan_count = handoff
+            .plan_zones(
+                4,
+                MemoryZoneClassPolicy::new(BuddyZoneClass::new(0), BuddyZoneClass::new(0)),
+                &mut plans,
+            )
+            .expect("plan transferred domain");
+        assert!(plan_count > 0);
+        assert_eq!(
+            plans[..plan_count]
+                .iter()
+                .map(|plan| plan.frame_count())
+                .sum::<u64>(),
+            handoff.total_frames()
+        );
+
+        let (domain, reservations, transferred_frame_size, accounting) =
+            handoff.into_domain_parts();
+        assert!(reservations.is_none());
+        assert_eq!(transferred_frame_size, frame_size);
+        assert!(accounting.is_quiescent());
+
+        let mut retry_storage = [0u64; 4];
+        let mut retried = PhysicalFrameAllocator::new(
+            domain,
+            transferred_frame_size,
+            &mut retry_storage,
+        )
+        .expect("rebuild PMM from returned domain");
+        assert_eq!(retried.total_frames(), 4);
+        let frame = retried
+            .allocate_frame()
+            .expect("allocate after rollback")
+            .expect("frame available after rollback");
+        assert_eq!(frame.start_address(), 0x1000);
+        retried.free_frame(frame).expect("return frame after rollback");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.64 candidate)
+# ZyrOS — Architecture Notes (0.0.65 candidate)
 
 ## Current milestone
 
@@ -1477,7 +1477,7 @@ tokens, reused frames, reservations, metadata backing, rollback, and allocator
 identity. The accepted 0.0.63 milestone does not claim that handoff is implemented.
 
 
-## PMM accounting and token quiescence (0.0.64 candidate)
+## PMM accounting and token quiescence (0.0.64 accepted)
 
 `PhysicalFrameAllocator::accounting_snapshot` returns a read-only
 `PhysicalFrameAccounting` value. It checks that the PMM counters account for
@@ -1493,3 +1493,31 @@ prove that page-table mappings, direct-map aliases, shared references, DMA
 operations, or device accesses have been removed. It is diagnostic evidence,
 not an ownership token or permission to construct a Buddy allocator over the
 same ranges. The active PMM remains the sole allocator in normal boot.
+
+
+## Checked PMM-to-domain handoff (0.0.65 candidate)
+
+`PhysicalFrameAllocator::into_handoff_domain` consumes the PMM only after its
+read-only accounting snapshot is consistent and reports zero outstanding
+`PhysicalFrame` tokens. If either condition fails, the operation returns a
+`PhysicalFrameHandoffFailure` containing the unchanged allocator, so callers can
+return outstanding tokens and retry. On success, the allocator's one-shot
+`PhysicalMemoryDomainOwner` claim is moved into a
+`PhysicalMemoryHandoffDomain` together with the original normalized memory map,
+reservation source, frame size, and accounting snapshot.
+
+The handoff domain can regenerate zone plans from the exact transferred sources
+and can return the domain parts for a controlled PMM reconstruction. The host
+integration test verifies that the regenerated plans match the pre-handoff plans
+and that Buddy allocations cover the same synthetic frame set after the PMM has
+been consumed. The domain claim is retained until after the Buddy test allocators
+are dropped.
+
+This remains a deliberately narrow handoff. The method is `unsafe`: token
+quiescence does not prove that CPU mappings, HHDM aliases, shared-frame
+references, DMA mappings/transfers, or device accesses have ended. The caller
+must prove those external uses are quiescent and keep the returned domain alive
+for every allocator using its ranges. The current Buddy plan is still descriptive
+and copyable; preventing duplicate plan consumption and binding Buddy allocator
+lifetimes directly to the domain are separate requirements for a later milestone.
+The normal boot path continues to use `PhysicalFrameAllocator`.

@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.64 (PMM frame-accounting and token-quiescence audit; ownership handoff not implemented; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.63 (live Buddy zone-planning audit; GitHub Actions #83 passed on commit `6455fb6` and produced the ISO and boot diagnostics, per maintainer-provided result)
+**Current development candidate:** 0.0.65 (checked PMM-to-domain handoff candidate; full Buddy ownership transfer not implemented; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.64 (PMM frame-accounting and token-quiescence audit; GitHub Actions #84 passed on commit `b856677` and produced the ISO and boot diagnostics, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -640,17 +640,31 @@ bus translation, pinning, or device programming is implemented.
   boot diagnostics (maintainer-provided result).
 
 
-## Current candidate: 0.0.64 — PMM accounting and token quiescence
+## Accepted milestone: 0.0.64 — PMM accounting and token quiescence
 
 - Add a read-only PMM accounting snapshot with the invariant
   `issued_frames == allocated_frames + reusable_frames`.
 - Report never-issued frames and detect counter/workspace inconsistencies.
 - Add host tests for initial, allocated, returned, and reused frame states.
-- Extend the PMM/planner integration test to verify a consistent quiescent
-  snapshot before the synthetic range is assigned to Buddy in the second phase.
-- Add QEMU boot checks for both a quiescent token state and a live-token state.
-- Keep the active PMM unchanged; no physical-memory ownership handoff is
-  implemented. External mappings, aliases, and DMA/device references remain
-  separate obligations.
+- Extend the PMM/planner integration test with a quiescent accounting check.
+- Add QEMU boot checks for both quiescent and live-token states.
+- GitHub Actions #84 passed on commit `b856677` and produced the 0.0.64 ISO
+  (1.42 MB) and boot diagnostics (23.2 KB), per maintainer-provided result.
+
+## Current candidate: 0.0.65 — Checked PMM-to-domain handoff
+
+- Add an unsafe, explicitly documented PMM-to-domain handoff operation.
+- Require a consistent accounting snapshot and zero outstanding PMM frame tokens.
+- Return the unchanged PMM inside `PhysicalFrameHandoffFailure` when the gate
+  refuses the transition, so the caller can recover and retry.
+- Preserve the one-shot physical-domain claim, memory-map source, reservation
+  source, frame size, and accounting snapshot in `PhysicalMemoryHandoffDomain`.
+- Re-plan Buddy zones from the transferred sources and verify parity with the
+  pre-handoff plans in the portable integration test.
+- Exercise a controlled rollback by rebuilding a PMM from returned domain parts.
+- Keep the normal boot PMM unchanged. The unsafe caller must still prove that
+  page-table mappings, aliases, shared references, DMA operations, and device
+  accesses have ended. This milestone does not yet provide a lifetime-bound,
+  single-use Buddy-zone handoff.
 - Exact-commit host tests, freestanding check, kernel Build, and QEMU boot tests
-  for 0.0.64 remain pending.
+  for 0.0.65 remain pending.

@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.64 (PMM frame-accounting and token-quiescence audit; ownership handoff not implemented; exact-commit CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.65 (checked PMM-to-domain handoff candidate; full Buddy ownership transfer not implemented; exact-commit CI pending; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.63 — live Buddy zone-planning audit; GitHub Actions #83 passed on commit `6455fb6` and produced the 0.0.63 ISO plus boot diagnostics (maintainer-provided result).
+**Last accepted milestone:** 0.0.64 — PMM frame-accounting and token-quiescence audit; GitHub Actions #84 passed on commit `b856677` and produced the 0.0.64 ISO plus boot diagnostics (maintainer-provided result).
 
 **Current test target:** x86-64 in QEMU
 
@@ -821,10 +821,10 @@ size agrees.
 This is an integration audit, not a Buddy allocator activation: it does not
 construct Buddy allocators, transfer physical-range ownership, or replace the
 active `PhysicalFrameAllocator`. The purpose is to prove live map/reservation
-parity before any future ownership handoff is designed. Exact-commit CI remains
-pending for this candidate.
+parity before any ownership handoff is attempted. GitHub Actions #83 passed on
+commit `6455fb6` and produced the 0.0.63 ISO plus boot diagnostics.
 
-## PMM frame-accounting and token-quiescence audit (0.0.64 candidate)
+## PMM frame-accounting and token-quiescence audit (0.0.64 accepted)
 
 The PMM exposes a read-only `PhysicalFrameAccounting` snapshot. It checks the
 invariant that every distinct frame ever issued is either represented by a
@@ -832,4 +832,24 @@ live frame token or held in the bounded reuse workspace. The QEMU boot smoke
 test checks both a quiescent state after returning tokens and a non-quiescent
 state while tokens are live. This is token accounting only: it does not prove
 that mappings, aliases, DMA references, or other external uses have been
-removed, and it does not transfer physical-memory ownership to Buddy.
+removed, and it does not by itself transfer physical-memory ownership to Buddy.
+GitHub Actions #84 passed on commit `b856677` and produced the 0.0.64 ISO (1.42 MB)
+and boot diagnostics (23.2 KB).
+
+## Checked PMM-to-domain handoff (0.0.65 candidate)
+
+The portable PMM can now be consumed into a `PhysicalMemoryHandoffDomain` only
+when its accounting snapshot is consistent and no PMM-issued frame tokens remain
+outstanding. A refused handoff returns the original allocator in
+`PhysicalFrameHandoffFailure`, allowing recovery and retry. A successful handoff
+preserves the original one-shot domain claim, memory-map source, reservation
+source, frame size, and accounting snapshot. The handoff domain can regenerate
+zone plans from those exact sources, and it can return its domain parts to rebuild
+a PMM during a controlled rollback.
+
+The transition is explicitly unsafe because PMM token accounting cannot prove
+that page-table mappings, direct-map aliases, shared-frame references, DMA
+operations, or device accesses have ended. The host integration test uses a
+synthetic, never-mapped range and checks PMM-to-domain transfer, plan parity,
+Buddy allocation parity, and release ordering. The normal boot path still uses
+the original PMM; no Buddy allocator is activated in normal boot.
