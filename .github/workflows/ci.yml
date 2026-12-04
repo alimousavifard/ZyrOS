@@ -69,6 +69,10 @@ jobs:
           echo "===== Relevant symbols ====="
           nm -n "$ELF" | grep -E ' (_start|zyros_kernel_main|zyros_isr_0|zyros_exception_dispatch|__zyros_bootstrap_stack_(start|end|top))$'
 
+      - name: Reject writable and executable ELF load segments
+        shell: bash
+        run: bash ./scripts/check-elf-segments.sh target/x86_64-unknown-none/release/zyros-kernel
+
       - name: Build normal bootable ISO
         shell: bash
         run: bash ./scripts/make-iso.sh
@@ -152,7 +156,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: zyros-0.0.45-iso
+          name: zyros-0.0.46-iso
           path: build/zyros.iso
           if-no-files-found: ignore
           retention-days: 14

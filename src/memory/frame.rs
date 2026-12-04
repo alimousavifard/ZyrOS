@@ -5,9 +5,15 @@
 //! does not map, clear, or dereference physical frames.
 
 use core::marker::PhantomData;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::map::MemoryRegionSource;
 use super::reservation::MemoryReservationSource;
+
+// Allocator identities must not be derived from caller-owned workspace
+// addresses: zero-length slices may share the same dangling pointer, and a
+// workspace address is not an identity for the allocator that issued a frame.
+static NEXT_ALLOCATOR_ID: AtomicUsize = AtomicUsize::new(1);
 
 /// Size of one physical allocation unit, expressed in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +69,7 @@ pub enum FrameAllocatorError {
     FrameNotAllocated,
     FrameAlreadyFree,
     FrameFromDifferentAllocator,
+    AllocatorIdExhausted,
     FreeStorageFull,
 }
 
@@ -82,6 +89,7 @@ impl FrameAllocatorError {
             Self::FrameNotAllocated => "physical frame is not currently allocated",
             Self::FrameAlreadyFree => "physical frame is already in the reuse workspace",
             Self::FrameFromDifferentAllocator => "physical frame belongs to a different allocator",
+            Self::AllocatorIdExhausted => "physical-frame allocator identity space is exhausted",
             Self::FreeStorageFull => "frame reuse workspace is full",
         }
     }
@@ -119,6 +127,11 @@ impl<'a> FrameFreeError<'a> {
 ///
 /// The allocator returns physical addresses only. It does not map, clear,
 /// dereference, or reclaim the memory it manages.
+///
+/// The caller must ensure that no other live allocator manages overlapping
+/// allocatable physical ranges. Unique allocator IDs prevent ownership tokens
+/// from being accepted by the wrong allocator, but they do not partition or
+/// globally reserve physical memory ranges.
 pub struct PhysicalFrameAllocator<'a, S: MemoryRegionSource> {
     memory_map: S,
     reservations: Option<&'a dyn MemoryReservationSource>,
@@ -246,7 +259,7 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
             return Err(FrameAllocatorError::NoAllocatableFrames);
         }
 
-        let allocator_id = free_storage.as_mut_ptr() as usize;
+        let allocator_id = next_allocator_id()?;
 
         Ok(Self {
             memory_map,
@@ -559,6 +572,14 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
     pub const fn issued_frames(&self) -> u64 {
         self.issued_frames
     }
+}
+
+fn next_allocator_id() -> Result<usize, FrameAllocatorError> {
+    NEXT_ALLOCATOR_ID
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            current.checked_add(1)
+        })
+        .map_err(|_| FrameAllocatorError::AllocatorIdExhausted)
 }
 
 fn validate_reservations(

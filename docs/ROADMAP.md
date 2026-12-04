@@ -786,13 +786,29 @@ active Limine page tables.
       mapping mutation or shared-frame reclamation.
 
 
-## 0.0.45 — CPU feature and topology discovery (candidate)
+## 0.0.45 — CPU feature and topology discovery (accepted)
 
 - [x] Add read-only CPUID identity and feature inventory.
 - [x] Decode family, model, stepping, address widths, and topology identifiers.
 - [x] Prefer topology leaf 0x1F, then 0x0B, then legacy CPUID fallback; test each path.
 - [x] Detect APIC/x2APIC, PCID/INVPCID, NX, SMEP/SMAP, LA57, and TSC features.
 - [x] Add deterministic decoder contract tests and QEMU diagnostics.
-- [ ] Pass Build and QEMU boot-test CI on the exact pushed commit.
+- [x] Pass Build and QEMU boot-test CI on commit `470b164` (maintainer-provided result).
 - [ ] Add APIC discovery and mapping only after the CPU inventory is accepted.
 - [ ] Add Limine SMP handoff and per-CPU execution state before IPI shootdown.
+
+
+## 0.0.46 — Allocator identity and ELF segment hardening (candidate)
+
+- [x] Replace workspace-pointer-derived allocator identities with monotonically
+      unique atomic identities.
+- [x] Fail closed when the allocator identity counter is exhausted.
+- [x] Add a regression test for two allocators using the same zero-length
+      workspace pointer; reject cross-allocator frame-token validation.
+- [x] Require the QEMU test script to observe the allocator-identity success
+      line and debug marker.
+- [x] Verify the boot banner version against Cargo package metadata in QEMU.
+- [x] Document the remaining caller obligation to prevent overlapping live
+      physical-memory allocator domains.
+- [x] Add a CI check rejecting writable+executable ELF PT_LOAD segments.
+- [ ] Pass Rust Build and all QEMU boot-test variants on the exact pushed commit.

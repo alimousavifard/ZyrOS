@@ -27,7 +27,7 @@
 
 ## Validation
 
-The 0.0.45 candidate is prepared against the maintainer-confirmed 0.0.44 source.
-Patch application, whitespace, shell syntax, Cargo metadata, and CI YAML checks
-are performed during preparation. Rust compilation and QEMU execution must
-pass on the exact pushed commit before this milestone is accepted.
+The maintainer-provided GitHub Actions result confirms that Build and QEMU
+boot-test passed on commit `470b164`. The 0.0.45 milestone is accepted. The CI
+job uses one virtual CPU and does not validate SMP, APIC activation, or
+production address-space switching.

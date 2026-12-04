@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.45 (CPU feature and topology discovery; awaiting CI; not a stable operating-system release)
-**Last accepted milestone:** 0.0.44 (local x86-64 TLB invalidation planning; GitHub Actions #60 passed on commit `35f1bb0`)
+**Current development candidate:** 0.0.46 (physical-frame allocator identity hardening and ELF W+X validation; awaiting CI; not a stable operating-system release)
+**Last accepted milestone:** 0.0.45 (CPU feature and topology discovery; Build and QEMU boot-test passed on commit `470b164`, per maintainer-provided CI result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -16,7 +16,8 @@
 - Validated boot memory-map normalization and a ZyrOS-owned boot information snapshot.
 - CPU exception IDT and serial diagnostics.
 - Accepted 0.0.44: capability-gated local x86-64 TLB invalidation planning and execution; no remote shootdown.
-- 0.0.45 candidate: read-only CPUID identity, architectural feature, and logical-processor topology discovery.
+- Accepted 0.0.45: read-only CPUID identity, architectural feature, and logical-processor topology discovery; Build and QEMU boot-test passed on commit `470b164` per the maintainer-provided CI result.
+- 0.0.46 candidate: kernel-wide unique physical-frame allocator token identities and ELF PT_LOAD W+X rejection in CI.
 - Kernel-owned GDT created by copying the Limine table while preserving selector indices; an IST0 bootstrap IDT remains active during the handoff, then a kernel-owned 64-bit TSS is appended and loaded with LTR before the final IST1 IDT is installed.
 - Dedicated 16 KiB Double Fault IST1 stack; vector 8 uses IST1, while a separate QEMU-only INT3 test exercises the stack-switch path. The active IDT/GDT/TSS/IST1 backing pages are audited supervisor RW/NX before the final IST1 IDT is installed.
 - Bounded physical-frame allocation with explicit ownership, release, and reuse. Allocated/reused frames are not automatically cleared; the x86-64 direct-map window now exposes explicit volatile zero-fill for exclusive frame initialization.
@@ -258,13 +259,13 @@ Safety boundary: the guarded-region API operates only on detached roots. It does
 Safety boundary: all changes remain detached. No CR3 switch, TLB invalidation, live stack guard, external interrupt enable, CPL3 transition, or production process-isolation claim is introduced.
 
 
-## Current milestone: 0.0.45
+## Current milestone: 0.0.46
 
-The maintainer confirms that 0.0.43 passed Build and QEMU boot-test CI. It
-connects the shared-frame registry to the registered detached x86-64 address-
-space adapter. The accepted 0.0.44 milestone adds local TLB invalidation
-planning and capability-gated local execution primitives. GitHub Actions #60
-passed on commit `35f1bb0`.
+The accepted 0.0.45 CPU discovery milestone passed Build and QEMU boot-test
+CI on commit `470b164`, according to the maintainer-provided run result. The
+current 0.0.46 candidate hardens allocator-token identity, verifies the new
+regression test in the QEMU log, checks the runtime version banner against
+Cargo metadata, and rejects writable+executable ELF load segments in CI.
 
 - Accepted 0.0.41 adds a destruction transaction for a fully detached,
   registered address space. It rejects destruction while mappings, guards, or
@@ -309,7 +310,7 @@ mapping update, shared-frame release integration, or production process
 isolation is included.
 
 
-## 0.0.45 candidate — CPU feature and topology discovery
+## 0.0.45 accepted — CPU feature and topology discovery
 
 - Read CPUID identity and feature leaves for the bootstrap logical processor.
 - Decode vendor, family, model, stepping, APIC ID, package/core/thread IDs,
@@ -322,3 +323,20 @@ isolation is included.
 Safety boundary: CPUID only. No APIC activation, MMIO, MSR writes, external
 interrupts, IPI, AP startup, or SMP behavior is implemented. QEMU remains
 configured with one virtual CPU.
+
+
+## 0.0.46 candidate — allocator identity and ELF segment hardening
+
+- Physical-frame allocator IDs are allocated from a monotonically increasing
+  atomic counter instead of being derived from the reuse-workspace pointer.
+- ID allocation fails closed on exhaustion and does not wrap.
+- A boot-time regression test uses two empty workspaces with the same aligned
+  dangling pointer and verifies cross-allocator token rejection.
+- The allocator API documentation explicitly retains the caller obligation
+  to prevent overlapping live physical-memory domains.
+- CI rejects ELF `PT_LOAD` segments that are both writable and executable.
+- The boot banner reads the version from Cargo package metadata.
+
+The shell checker and CI YAML have been validated locally. Rust compilation and
+QEMU execution remain pending because the current editing environment does not
+contain Rust or QEMU.

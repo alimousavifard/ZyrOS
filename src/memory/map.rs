@@ -73,6 +73,9 @@ pub struct MemoryRegion {
 /// Contract: the source must be stable while borrowed and expose validated,
 /// address-ordered, non-overlapping ranges. A source adapter is responsible
 /// for validating its native representation before implementing this trait.
+/// When a source is used to initialize a physical-frame allocator, the caller
+/// must also ensure that no other live allocator manages overlapping
+/// allocatable physical ranges.
 pub trait MemoryRegionSource {
     fn region_count(&self) -> usize;
 

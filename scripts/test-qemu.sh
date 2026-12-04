@@ -81,6 +81,12 @@ if grep -Eq '\[DEBUG\] ZYROS_[A-Z0-9_]+_FAILED' "$DEBUGCON_LOG" 2>/dev/null; the
   exit 1
 fi
 
+KERNEL_VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+if [[ -z "$KERNEL_VERSION" ]] || ! grep -Fq "ZyrOS Kernel ${KERNEL_VERSION}" "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the kernel banner does not match Cargo package version ${KERNEL_VERSION:-<missing>}." >&2
+  exit 1
+fi
+
 if ! grep -Eq '\[BOOT\] Limine base revision=[5-9][0-9]*' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: Limine base revision 5+ was not acknowledged." >&2
   exit 1
@@ -215,6 +221,16 @@ fi
 
 if ! grep -Fq '[ OK ] Bounded frame reuse workspace test passed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: bounded frame reuse workspace test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[ OK ] Physical-frame allocator identity isolation test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: physical-frame allocator identity isolation test did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_FRAME_ALLOCATOR_ID_TEST_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: physical-frame allocator identity debug marker was not found." >&2
   exit 1
 fi
 

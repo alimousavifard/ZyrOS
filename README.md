@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.45 (CPU feature and topology discovery; awaiting CI; not a stable operating-system release)
+**Development candidate:** 0.0.46 (physical-frame allocator identity hardening and ELF W+X validation; awaiting CI; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.44 — local x86-64 TLB invalidation planning; GitHub Actions #60 passed on commit `35f1bb0`. Frame zeroing, GDT/TSS/IST1, CR3 rollback, page protection, guard lifecycle, paired-region checks, branch accounting, and shared-frame reference accounting remain part of the CI workflow.
+**Last completed milestone:** 0.0.45 — CPU identity, feature, and topology discovery; Build and QEMU boot-test passed on commit `470b164` (maintainer-provided CI result). Local TLB invalidation, frame zeroing, GDT/TSS/IST1, CR3 rollback, page protection, guard lifecycle, and shared-frame reference accounting remain part of the CI workflow.
 
 **Current test target:** x86-64 in QEMU
 
@@ -497,7 +497,14 @@ runs pure policy tests and a local code-page invalidation smoke test (INVLPG,
 and INVPCID type 0 when supported). The executor is local-CPU only and does
 not provide SMP shootdown.
 
-The 0.0.45 candidate adds read-only CPUID identity, feature, and logical
+The accepted 0.0.45 milestone adds read-only CPUID identity, feature, and logical
 processor topology discovery. It reports APIC/x2APIC support but does not
 enable either controller or start secondary processors. The QEMU CI target
 continues to use one virtual CPU.
+
+The 0.0.46 candidate assigns monotonically unique identities to physical-frame
+allocators instead of deriving identity from caller-owned workspace addresses.
+It adds a regression test for zero-length workspaces and a CI check that rejects
+ELF load segments marked both writable and executable. This does not prevent
+callers from constructing overlapping physical-memory domains; that remains an
+explicit ownership contract.

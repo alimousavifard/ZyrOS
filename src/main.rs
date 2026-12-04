@@ -512,7 +512,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       Kernel 0.0.36 (guard pages / detached protection / frame zeroing / GDT / TSS / IST)\r\n");
+    arch::x86_64::serial::write_str("       ZyrOS Kernel ");
+    arch::x86_64::serial::write_str(env!("CARGO_PKG_VERSION"));
+    arch::x86_64::serial::write_str(" (allocator identity hardening / CPU discovery)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -1471,6 +1473,14 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     }
     arch::x86_64::serial::write_str("[ OK ] Bounded frame reuse workspace test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_FRAME_WORKSPACE_TEST_PASSED\r\n");
+
+    if !test_allocator_identity_is_unique() {
+        arch::x86_64::serial::write_str("[FAIL] Physical-frame allocator identity isolation test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_FRAME_ALLOCATOR_ID_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] Physical-frame allocator identity isolation test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_FRAME_ALLOCATOR_ID_TEST_PASSED\r\n");
 
     if !test_shared_physical_frame_reference_management() {
         arch::x86_64::serial::write_str("[FAIL] Shared physical-frame reference management test failed.\r\n");
@@ -5775,6 +5785,52 @@ fn test_bounded_reuse_workspace() -> bool {
     allocator.allocated_frames() == 2
         && allocator.reusable_frames() == 0
         && second_again.start_address() == second_address
+}
+
+fn test_allocator_identity_is_unique() -> bool {
+    use memory::{FrameAllocatorError, FrameSize, PhysicalFrameAllocator};
+
+    let frame_size = match FrameSize::new(0x1000) {
+        Ok(size) => size,
+        Err(_) => return false,
+    };
+
+    // Both synthetic maps describe the same fake physical range. No physical
+    // memory is dereferenced; this isolates token-to-allocator identity checks.
+    // Empty slices have no backing storage and may share the same aligned
+    // dangling pointer, so a workspace address is not a reliable allocator ID.
+    let dangling = core::ptr::NonNull::<u64>::dangling().as_ptr();
+    let empty_workspace_a = unsafe { core::slice::from_raw_parts_mut(dangling, 0) };
+    let empty_workspace_b = unsafe { core::slice::from_raw_parts_mut(dangling, 0) };
+    if empty_workspace_a.as_ptr() != empty_workspace_b.as_ptr() {
+        return false;
+    }
+
+    let allocator_a = match PhysicalFrameAllocator::new(
+        SyntheticMemoryMap,
+        frame_size,
+        empty_workspace_a,
+    ) {
+        Ok(allocator) => allocator,
+        Err(_) => return false,
+    };
+    let mut allocator_b = match PhysicalFrameAllocator::new(
+        SyntheticMemoryMap,
+        frame_size,
+        empty_workspace_b,
+    ) {
+        Ok(allocator) => allocator,
+        Err(_) => return false,
+    };
+
+    let frame_b = match allocator_b.allocate_frame() {
+        Ok(Some(frame)) => frame,
+        _ => return false,
+    };
+
+    allocator_a.validate_owned_frame(&frame_b)
+        == Err(FrameAllocatorError::FrameFromDifferentAllocator)
+        && allocator_b.validate_owned_frame(&frame_b).is_ok()
 }
 
 fn test_shared_physical_frame_reference_management() -> bool {

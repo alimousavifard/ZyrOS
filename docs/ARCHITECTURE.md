@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.45 candidate)
+# ZyrOS — Architecture Notes (0.0.46 candidate)
 
 ## Current milestone
 
@@ -23,8 +23,10 @@ Each successful mapping returns a non-copyable reference token that the caller
 must retain until unmapping. These operations do not switch CR3, invalidate
 TLBs, or provide SMP synchronization. The accepted 0.0.44 milestone adds a separate capability-gated local TLB
 invalidation planner/executor; it does not wire invalidation into detached
-mapping APIs or provide remote shootdown. The 0.0.45 candidate adds read-only
-CPUID identity, feature, and topology discovery without enabling APIC/x2APIC.
+mapping APIs or provide remote shootdown. The accepted 0.0.45 milestone adds
+read-only CPUID identity, feature, and topology discovery without enabling
+APIC/x2APIC. The 0.0.46 candidate hardens physical-frame allocator identity and
+adds an ELF load-segment W+X policy check in CI.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -1061,7 +1063,7 @@ This milestone is a policy and local primitive foundation, not an active
 address-space update, TLB shootdown, scheduler, or process-isolation feature.
 
 
-## 0.0.45 candidate — CPU feature and topology discovery
+## 0.0.45 accepted — CPU feature and topology discovery
 
 The x86-64 CPU module captures CPUID leaves for the bootstrap logical processor.
 It decodes vendor identity, family/model/stepping, architectural feature bits,
@@ -1075,3 +1077,26 @@ This is an inventory only. It does not enable APIC or x2APIC, access APIC MMIO
 or MSRs, enable external interrupts, send IPIs, or start application processors.
 The current QEMU job remains `-smp 1`; the reported topology is not a scheduler
 CPU registry and does not imply that secondary processors are online.
+
+
+## 0.0.46 candidate — allocator identity and ELF segment hardening
+
+Physical-frame allocator identities are allocated from a kernel-wide atomic
+counter rather than being inferred from the address of the caller-owned reuse
+workspace. This matters for empty slices, whose data pointers may be the same
+well-aligned dangling pointer, and for any case where a workspace address is
+not a durable identity for the allocator instance. Identity allocation fails
+closed on counter exhaustion instead of wrapping. A boot-time regression test
+creates two allocators with zero-length workspaces backed by the same dangling
+pointer and verifies that one allocator rejects the other's frame token while
+the issuing allocator still accepts it.
+
+This identity mechanism protects token-to-allocator association; it does not
+make it safe to create multiple live allocators over overlapping physical
+memory ranges. The caller remains responsible for ensuring that each
+allocatable physical range has one live owner.
+
+CI additionally inspects ELF program headers and rejects any PT_LOAD segment
+that is both writable and executable. This complements the kernel's runtime
+page-permission audits; it does not replace them. Build and QEMU validation for
+this candidate remains pending on the exact pushed commit.
