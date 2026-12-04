@@ -854,7 +854,7 @@ unmapped hardware guard page. No active page-table root, CR3, APIC, interrupt,
 SMP, or remote TLB behavior is changed.
 
 
-## 0.0.49 — Platform-neutral memory-core extraction (candidate)
+## 0.0.49 — Platform-neutral memory-core extraction (accepted)
 
 - [x] Create a standalone `no_std` crate at `crates/zyros-memory-core`.
 - [x] Move physical-frame allocation, memory-map descriptions, reservation
@@ -867,9 +867,32 @@ SMP, or remote TLB behavior is changed.
 - [x] Add host unit tests for mapping, permission, reservation, and domain-claim
       contracts.
 - [x] Add the host target and memory-core test step to GitHub Actions.
-- [ ] Pass exact-commit host unit tests, freestanding Rust Build, and all QEMU
-      boot-test variants.
+- [x] Pass exact-commit host unit tests, freestanding Rust Build, and all QEMU
+      boot-test variants on commit `63ad8f2` (GitHub Actions #65, maintainer-provided result).
 
 Safety boundary: this is a crate boundary and testability improvement only. It
 does not change allocator behavior, page-table construction, CR3, TLB, APIC,
 SMP, interrupt, or user-mode behavior.
+
+
+## 0.0.50 — Fixed-capacity buddy allocator primitive (candidate)
+
+- [x] Add an allocation-free binary buddy allocator for one aligned
+      power-of-two-sized memory zone.
+- [x] Use caller-owned free-block slots and an allocation bitmap.
+- [x] Return move-only allocation tokens and reject cross-allocator releases.
+- [x] Split larger blocks and coalesce free buddies.
+- [x] Reserve one return slot per live allocation token; fail allocation before
+      mutation if split metadata or outstanding return capacity is insufficient.
+- [x] Keep the existing physical-frame allocator in the production boot path.
+- [x] Add host unit tests for splitting, coalescing, metadata exhaustion,
+      cross-allocator rejection, and stale duplicate tokens.
+- [x] Add a standalone freestanding-target check for `zyros-memory-core`.
+- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants.
+
+Safety boundary: the constructor is unsafe and the caller must guarantee that
+the entire physical zone is exclusively owned. The buddy primitive only manages
+metadata; it does not map, clear, or dereference physical addresses. It does not
+replace the production PMM or introduce active paging, TLB, APIC, SMP, interrupts,
+or user-mode behavior.

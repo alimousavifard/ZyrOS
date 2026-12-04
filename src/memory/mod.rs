@@ -6,6 +6,7 @@
 //! currently participate in architecture-specific destruction and audit flows.
 
 pub mod address_space;
+pub mod buddy;
 pub mod frame;
 pub mod map;
 pub mod reclaim;
@@ -13,6 +14,9 @@ pub mod reservation;
 pub mod shared_frame;
 pub mod virtual_memory;
 
+pub use buddy::{
+    BuddyAllocation, BuddyAllocator, BuddyAllocatorError, BuddyFreeBlockSlot, BuddyFreeError,
+};
 pub use address_space::{
     AddressSpaceError, AddressSpaceId, AddressSpaceInfo, AddressSpaceRecordHandle,
     AddressSpaceRegistry, AddressSpaceSlot, AddressSpaceState,

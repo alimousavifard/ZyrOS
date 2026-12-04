@@ -11,12 +11,16 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod buddy;
 pub mod frame;
 pub mod map;
 pub mod reservation;
 pub mod shared_frame;
 pub mod virtual_memory;
 
+pub use buddy::{
+    BuddyAllocation, BuddyAllocator, BuddyAllocatorError, BuddyFreeBlockSlot, BuddyFreeError,
+};
 pub use frame::{
     FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,
     PhysicalFrameAllocator, PhysicalMemoryDomain, PhysicalMemoryDomainOwner,

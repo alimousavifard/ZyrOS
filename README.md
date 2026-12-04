@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.49 (first extraction of platform-neutral memory primitives into `zyros-memory-core`; host unit tests added; awaiting exact-commit CI; not a stable operating-system release)
+**Development candidate:** 0.0.50 (additive fixed-capacity buddy allocator primitive in `zyros-memory-core`; not yet accepted; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.48 — bootstrap-stack watermark and canary-zone diagnostics; GitHub Actions #64 passed on commit `7183275` (maintainer-provided result). This is a software canary and diagnostic watermark, not a hardware-unmapped guard page.
+**Last completed milestone:** 0.0.49 — platform-neutral memory-core extraction; GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result).
 
 **Current test target:** x86-64 in QEMU
 
@@ -527,7 +527,7 @@ instead of a stale hard-coded release number. This is diagnostic hardening, not
 a hardware-unmapped guard page; the live bootloader page tables are not modified.
 
 
-## Memory-core extraction (0.0.49 candidate)
+## Memory-core extraction (0.0.49 accepted)
 
 The first extraction moves the platform-neutral physical-frame allocator,
 normalized memory-map types, reservation registry, shared-frame registry, and
@@ -537,3 +537,17 @@ virtual-memory mapping descriptions into the standalone `zyros-memory-core`
 admission adapter remain kernel-side for now because their current internal
 state transitions and verified-audit handoff are coupled to architecture
 code. Host unit tests exercise the extracted crate independently of QEMU.
+
+
+## Buddy allocator primitive (0.0.50 candidate)
+
+The memory-core crate adds an allocation-free, fixed-capacity binary buddy
+allocator for one contiguous, naturally aligned, power-of-two-sized zone. It
+uses caller-provided free-block slots and an allocation bitmap, returns
+move-only block tokens, splits larger blocks, and coalesces free buddies. It is
+additive: the boot path continues to use the existing physical-frame allocator
+until the new primitive has broader tests and a zone-management adapter.
+
+The constructor is unsafe because the caller must ensure exclusive ownership
+of the represented physical range. The allocator does not map, clear, or
+dereference physical addresses.

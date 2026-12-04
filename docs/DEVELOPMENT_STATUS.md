@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.49 (first platform-neutral memory-core extraction; host unit tests added; awaiting exact-commit CI; not a stable operating-system release)
-**Last accepted milestone:** 0.0.48 (bootstrap-stack watermark and canary-zone diagnostics; GitHub Actions #64 passed on commit `7183275`, per maintainer-provided result)
+**Current development candidate:** 0.0.50 (additive fixed-capacity buddy allocator primitive; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.49 (platform-neutral memory-core extraction; GitHub Actions #65 passed on commit `63ad8f2`, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -20,7 +20,8 @@
 - Accepted 0.0.46: kernel-wide unique physical-frame allocator token identities and ELF PT_LOAD W+X rejection in CI; GitHub Actions #62 passed on commit `b8da991`.
 - Accepted 0.0.47: non-cloneable `PhysicalMemoryDomain` claims guarded by a one-shot `PhysicalMemoryDomainOwner`; allocator and frame-token lifetimes retain the owner borrow. GitHub Actions #63 passed on `db3d6dd`; independently-created overlapping owners remain an unsafe contract violation.
 - Accepted 0.0.48: assembly-initialized bootstrap-stack watermark, 256-byte bottom canary area, 2 KiB minimum headroom audit before reclaim and activation, plus version-derived CI artifact naming. GitHub Actions #64 passed on commit `7183275` (maintainer-provided result).
-- 0.0.49 candidate: extract physical-frame allocation, memory-map descriptions, reservation registry, shared-frame registry, and virtual-memory mapping descriptions into a standalone `no_std` crate; preserve kernel-facing module paths; add host unit tests. Address-space lifecycle and bootloader-reclaim admission remain kernel-side adapters in this first step.
+- Accepted 0.0.49: extract physical-frame allocation, memory-map descriptions, reservation registry, shared-frame registry, and virtual-memory mapping descriptions into a standalone `no_std` crate; preserve kernel-facing module paths; add host unit tests. GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). Address-space lifecycle and bootloader-reclaim admission remain kernel-side adapters.
+- 0.0.50 candidate: add a fixed-capacity, allocation-free buddy allocator for one aligned power-of-two zone, with move-only allocation tokens, per-token return-capacity reservation, bitmap validation, splitting, coalescing, and host tests. The existing physical-frame allocator remains in the boot path.
 - Kernel-owned GDT created by copying the Limine table while preserving selector indices; an IST0 bootstrap IDT remains active during the handoff, then a kernel-owned 64-bit TSS is appended and loaded with LTR before the final IST1 IDT is installed.
 - Dedicated 16 KiB Double Fault IST1 stack; vector 8 uses IST1, while a separate QEMU-only INT3 test exercises the stack-switch path. The active IDT/GDT/TSS/IST1 backing pages are audited supervisor RW/NX before the final IST1 IDT is installed.
 - Bounded physical-frame allocation with explicit ownership, release, and reuse. Allocated/reused frames are not automatically cleared; the x86-64 direct-map window now exposes explicit volatile zero-fill for exclusive frame initialization.
@@ -374,7 +375,7 @@ Validation: GitHub Actions #63 passed on commit `db3d6dd` (maintainer-provided r
 Safety boundary: the canary and watermark are software diagnostics, not an
 unmapped hardware guard page.
 
-## Current candidate: 0.0.49 — platform-neutral memory-core extraction
+## Accepted milestone: 0.0.49 — platform-neutral memory-core extraction
 
 - Extract `frame`, `map`, `reservation`, `shared_frame`, and `virtual_memory`
   implementations into `crates/zyros-memory-core`, a standalone `no_std` crate.
@@ -390,4 +391,24 @@ unmapped hardware guard page.
 
 Safety boundary: extraction does not change physical-memory ownership semantics,
 page-table operations, active CR3, TLB invalidation, APIC, SMP, interrupts, or
-user-mode behavior. Exact-commit CI remains pending.
+user-mode behavior. GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result).
+
+
+## Current candidate: 0.0.50 — fixed-capacity buddy allocator primitive
+
+- Add a platform-neutral binary buddy allocator for one contiguous, naturally
+  aligned, power-of-two-sized memory zone.
+- Use caller-owned free-block metadata slots and an allocation bitmap; perform
+  no heap allocation and do not dereference physical addresses.
+- Return move-only allocation tokens, reject tokens from another allocator,
+  validate allocation state, split larger blocks, and coalesce free buddies.
+- Reserve one free-block metadata slot per live allocation token so all
+  outstanding blocks can be returned even without coalescing.
+- Keep the existing physical-frame allocator as the production boot allocator;
+  the buddy allocator is additive until zone composition and broader tests pass.
+- Run host unit tests and a standalone freestanding-target `cargo check` in CI.
+
+Safety boundary: construction is unsafe and requires the caller to guarantee
+exclusive ownership of the complete physical range. This candidate does not
+change the boot allocator, active page tables, CR3, TLB, APIC, SMP, interrupts,
+or user-mode behavior.

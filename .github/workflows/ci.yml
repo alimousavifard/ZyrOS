@@ -60,6 +60,10 @@ jobs:
         shell: bash
         run: cargo test -p zyros-memory-core --target x86_64-unknown-linux-gnu
 
+      - name: Check platform-neutral memory core for freestanding target
+        shell: bash
+        run: cargo check -p zyros-memory-core --target x86_64-unknown-none
+
       - name: Build kernel
         shell: bash
         run: bash ./scripts/build.sh

@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.49 candidate)
+# ZyrOS — Architecture Notes (0.0.50 candidate)
 
 ## Current milestone
 
@@ -31,9 +31,9 @@ passed on commit `b8da991`. The accepted 0.0.47 milestone introduces a
 non-cloneable physical-memory domain claim consumed by one allocator; GitHub
 Actions #63 passed on commit `db3d6dd`. The accepted 0.0.48 milestone adds bootstrap-stack watermark and canary-zone
 diagnostics without modifying active page tables; GitHub Actions #64 passed on
-commit `7183275` (maintainer-provided result). The 0.0.49 candidate extracts
+commit `7183275` (maintainer-provided result). The accepted 0.0.49 milestone extracts
 platform-neutral memory primitives into a separate `no_std` crate and adds
-host-side unit tests.
+host-side unit tests; GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). The 0.0.50 candidate adds an independent fixed-capacity buddy allocator primitive.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -1144,7 +1144,7 @@ The CI ISO artifact name is now generated from `Cargo.toml` so it follows the
 actual kernel package version.
 
 
-## Platform-neutral memory-core crate (0.0.49 candidate)
+## Platform-neutral memory-core crate (0.0.49 accepted)
 
 The first extraction moves five implementation modules into
 `crates/zyros-memory-core`: physical-frame ownership/allocation (`frame`),
@@ -1169,5 +1169,30 @@ claim behavior.
 This extraction is organizational and testability-focused: it does not alter
 allocator algorithms or ownership semantics, and it does not introduce heap
 allocation, active page-table changes, CR3 switching, TLB invalidation, APIC,
-SMP, external interrupts, or user-mode execution. Exact-commit CI acceptance
-remains pending.
+SMP, external interrupts, or user-mode execution. GitHub Actions #65 passed on
+commit `63ad8f2` (maintainer-provided result).
+
+
+## Fixed-capacity buddy allocator primitive (0.0.50 candidate)
+
+The memory-core crate now contains an additive binary buddy allocator for a
+single contiguous zone whose frame count is a power of two and whose physical
+base is aligned to the full zone size. It uses caller-owned free-block slots
+and a bitmap of minimum-frame allocation state. Larger blocks are split on
+allocation; on release, available buddies are coalesced up to the zone's maximum
+order. Allocation tokens are move-only and carry an allocator identity. Free-block
+lookup is a bounded linear scan, favoring auditability over large-zone lookup
+performance at this experimental stage. Split/merge planning uses bounded stack
+scratch for at most 64 order levels.
+
+The implementation reserves one free-block metadata slot per live allocation
+token so every outstanding block can be returned. If the caller supplies too little
+metadata to split a requested block while preserving that reserve, allocation
+fails before changing allocator state. The constructor is unsafe because the
+caller must prove exclusive ownership of the complete physical range.
+
+This is not yet the production boot allocator. The existing PMM remains in use
+while the buddy primitive receives exact-commit host tests, freestanding-target
+checks, fuzz/property-style coverage, and a future adapter for decomposing
+arbitrary memory-map ranges into multiple zones. It does not access physical
+memory, perform page-table operations, or introduce SMP synchronization.
