@@ -897,7 +897,7 @@ metadata; it does not map, clear, or dereference physical addresses. It does not
 replace the production PMM or introduce active paging, TLB, APIC, SMP, interrupts,
 or user-mode behavior.
 
-## 0.0.51 — Multi-zone buddy composition (candidate)
+## 0.0.51 — Multi-zone buddy composition (accepted)
 
 - [x] Add an opaque, caller-defined zone-class identifier.
 - [x] Compose multiple independent buddy allocators with a common frame size.
@@ -908,10 +908,33 @@ or user-mode behavior.
 - [x] Expose per-zone and aggregate frame accounting.
 - [x] Add host tests for best-fit selection, class filtering, release routing,
       metadata fallback, frame-size mismatch, and range-overlap arithmetic.
-- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
-      QEMU boot-test variants.
+- [x] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants on commit `113b01c` (GitHub Actions #67,
+      maintainer-provided result).
 
 Safety boundary: the manager composes already-created buddy allocators; it does
 not split memory-map ranges or establish physical ownership. Each underlying
 unsafe constructor still requires the caller to prove exclusive ownership.
 The existing PMM remains the production boot allocator.
+
+
+## 0.0.52 — Memory-map-to-zone planning (candidate)
+
+- [x] Add a platform-neutral planner for normalized physical memory maps.
+- [x] Validate ordered, non-overlapping memory-map entries and checked ends.
+- [x] Admit only usable and verified reclaimed-bootloader regions.
+- [x] Exclude frame zero and round region boundaries inward to complete frames.
+- [x] Round reservations outward and compute their union without double-counting.
+- [x] Reject different reservation owners that touch the same allocation frame.
+- [x] Decompose free segments into naturally aligned power-of-two zone plans,
+      bounded by a caller-selected maximum buddy order.
+- [x] Assign opaque zone classes through a caller-provided class policy.
+- [x] Make output-capacity failure transactional: do not partially modify output.
+- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants.
+
+Safety boundary: the planner emits descriptive zone plans only. It does not
+claim physical ownership, construct BuddyAllocator instances, allocate their
+metadata workspaces, or replace the production PMM. The platform adapter must
+still prove exclusive physical-range ownership before invoking the unsafe
+buddy constructor.

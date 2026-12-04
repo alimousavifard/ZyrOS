@@ -1,0 +1,21 @@
+ZyrOS 0.0.52 candidate patch
+============================
+
+Base: ZyrOS 0.0.51 source snapshot from the maintainer-provided candidate ZIP.
+Expected accepted main milestone: commit 113b01c (CI #67).
+
+Apply from the repository root:
+
+  git checkout main
+  git pull origin main
+  git checkout -b zyros-0.0.52
+  git apply --check ZyrOS_0.0.52.patch
+  git apply ZyrOS_0.0.52.patch
+  git diff --check
+  git add -A
+  git commit -m "Add memory-map buddy zone planner"
+  git push -u origin zyros-0.0.52
+
+The patch is based on the supplied 0.0.51 source snapshot. The local
+`git apply --check` against the live main branch is the final compatibility
+check. Rust compilation and QEMU tests must be confirmed by GitHub Actions.

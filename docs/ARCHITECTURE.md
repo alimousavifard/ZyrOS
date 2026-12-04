@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.51 candidate)
+# ZyrOS — Architecture Notes (0.0.52 candidate)
 
 ## Current milestone
 
@@ -33,7 +33,7 @@ Actions #63 passed on commit `db3d6dd`. The accepted 0.0.48 milestone adds boots
 diagnostics without modifying active page tables; GitHub Actions #64 passed on
 commit `7183275` (maintainer-provided result). The accepted 0.0.49 milestone extracts
 platform-neutral memory primitives into a separate `no_std` crate and adds
-host-side unit tests; GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). The accepted 0.0.50 milestone adds an independent fixed-capacity buddy allocator primitive; GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result). The 0.0.51 candidate composes multiple independent buddy zones.
+host-side unit tests; GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). The accepted 0.0.50 milestone adds an independent fixed-capacity buddy allocator primitive; GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result). The accepted 0.0.51 milestone composes multiple independent buddy zones; GitHub Actions #67 passed on commit `113b01c` (maintainer-provided result). The 0.0.52 candidate adds a platform-neutral planner that decomposes validated memory-map ranges into aligned buddy-zone descriptors while excluding active reservations.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -1197,7 +1197,7 @@ checks, fuzz/property-style coverage, and a future adapter for decomposing
 arbitrary memory-map ranges into multiple zones. It does not access physical
 memory, perform page-table operations, or introduce SMP synchronization.
 
-## Multi-zone buddy composition (0.0.51 candidate)
+## Multi-zone buddy composition (0.0.51 accepted)
 
 `BuddyZoneManager` composes a caller-owned slice of independently constructed
 `BuddyZone` entries. Construction validates that every zone uses the same
@@ -1219,3 +1219,28 @@ arbitrary memory-map ranges: the platform adapter must decompose each usable
 range into naturally aligned power-of-two regions, provide independent
 caller-owned workspaces, and establish exclusive ownership before calling the
 unsafe underlying constructors. The manager is not yet wired into the boot PMM.
+
+
+## Memory-map-to-zone planning (0.0.52 candidate)
+
+`MemoryMapZonePlanner` converts normalized memory-map ranges into caller-owned
+`MemoryZonePlan` descriptors. It validates non-empty, ordered, non-overlapping
+memory-map entries and validates the reservation source, including frame-level
+conflicts between different reservation owners. Only `Usable` and
+`ReclaimedBootloader` ranges are admitted; frame zero is excluded. Region
+boundaries are rounded inward to complete frames, while reservation byte ranges
+are rounded outward so every touched frame remains unavailable.
+
+Free segments are greedily decomposed into the largest naturally aligned
+power-of-two frame counts up to a caller-selected maximum order. The caller
+supplies separate opaque classes for usable and reclaimed-bootloader memory.
+Planning uses a count pass followed by a write pass, so validation failures and
+insufficient output capacity leave the caller's output slice unchanged.
+
+The planner does not create `BuddyAllocator` instances, claim a physical-memory
+domain, allocate metadata workspaces, or dereference physical addresses. Its
+descriptors are not ownership tokens. The platform adapter must establish
+exclusive physical-range ownership and provide dedicated workspaces before
+constructing each buddy allocator through its unsafe constructor. The existing
+physical-frame allocator remains the production boot allocator; no boot path,
+page-table, CR3, TLB, APIC, SMP, interrupt, or user-mode behavior is changed.

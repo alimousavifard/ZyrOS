@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.51 (multi-zone composition for fixed-capacity buddy allocators; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.50 (fixed-capacity buddy allocator primitive; GitHub Actions #66 passed on commit `7cbc801`, per maintainer-provided result)
+**Current development candidate:** 0.0.52 (memory-map-to-buddy-zone planning; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.51 (multi-zone buddy allocator composition; GitHub Actions #67 passed on commit `113b01c`, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -22,7 +22,7 @@
 - Accepted 0.0.48: assembly-initialized bootstrap-stack watermark, 256-byte bottom canary area, 2 KiB minimum headroom audit before reclaim and activation, plus version-derived CI artifact naming. GitHub Actions #64 passed on commit `7183275` (maintainer-provided result).
 - Accepted 0.0.49: extract physical-frame allocation, memory-map descriptions, reservation registry, shared-frame registry, and virtual-memory mapping descriptions into a standalone `no_std` crate; preserve kernel-facing module paths; add host unit tests. GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). Address-space lifecycle and bootloader-reclaim admission remain kernel-side adapters.
 - Accepted 0.0.50: add a fixed-capacity, allocation-free buddy allocator for one aligned power-of-two zone, with move-only allocation tokens, per-token return-capacity reservation, bitmap validation, splitting, coalescing, and host tests. GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result). The existing physical-frame allocator remains in the boot path.
-- 0.0.51 candidate: compose multiple independently constructed buddy zones with one frame size, disjoint physical ranges, opaque caller-defined zone classes, global best-fit allocation, token-routed release, and per-zone/aggregate accounting.
+- Accepted 0.0.51: compose multiple independently constructed buddy zones with one frame size, disjoint physical ranges, opaque caller-defined zone classes, global best-fit allocation, token-routed release, and per-zone/aggregate accounting.
 - Kernel-owned GDT created by copying the Limine table while preserving selector indices; an IST0 bootstrap IDT remains active during the handoff, then a kernel-owned 64-bit TSS is appended and loaded with LTR before the final IST1 IDT is installed.
 - Dedicated 16 KiB Double Fault IST1 stack; vector 8 uses IST1, while a separate QEMU-only INT3 test exercises the stack-switch path. The active IDT/GDT/TSS/IST1 backing pages are audited supervisor RW/NX before the final IST1 IDT is installed.
 - Bounded physical-frame allocation with explicit ownership, release, and reuse. Allocated/reused frames are not automatically cleared; the x86-64 direct-map window now exposes explicit volatile zero-fill for exclusive frame initialization.
@@ -413,7 +413,7 @@ exclusive ownership of the complete physical range. The primitive does not
 change the boot allocator, active page tables, CR3, TLB, APIC, SMP, interrupts,
 or user-mode behavior.
 
-## Current candidate: 0.0.51 — multi-zone buddy composition
+## Accepted milestone: 0.0.51 — multi-zone buddy composition
 
 - Compose multiple independently constructed buddy allocators with one common
   minimum frame size and disjoint physical ranges.
@@ -431,3 +431,30 @@ platform adapter must decompose ranges, supply separate metadata workspaces,
 and establish exclusive ownership before constructing each underlying buddy
 allocator. No boot-path, page-table, CR3, TLB, APIC, SMP, interrupt, or user-mode
 behavior is changed.
+
+
+## Current candidate: 0.0.52 — memory-map-to-zone planning
+
+- Add a platform-neutral `MemoryMapZonePlanner` to `zyros-memory-core`.
+- Validate normalized memory-map entries for non-zero lengths, checked ends,
+  ordering, and non-overlap.
+- Admit only `Usable` and already-audited `ReclaimedBootloader` ranges.
+- Exclude physical frame zero; round memory-region bounds inward to complete
+  frames and reservation bounds outward to exclude every touched frame.
+- Reject different reservation owners that touch the same allocation frame,
+  even when their original byte ranges are disjoint.
+- Decompose free segments into naturally aligned power-of-two zone plans,
+  capped by a caller-provided maximum buddy order.
+- Assign opaque zone classes through a caller-provided policy.
+- Use a two-pass plan operation so validation or capacity errors do not
+  partially modify caller-owned output storage.
+- Keep zone planning descriptive only: do not claim physical ownership,
+  instantiate buddy allocators, or replace the production PMM.
+- Run the existing memory-core host test suite and freestanding check in CI;
+  exact-commit CI and QEMU results remain pending.
+
+Safety boundary: plans are not ownership tokens. The platform adapter must
+independently establish exclusive ownership and provide dedicated metadata
+workspaces before calling the unsafe `BuddyAllocator` constructor. No boot
+path, active page-table, CR3, TLB, APIC, SMP, interrupt, or user-mode behavior
+is changed.

@@ -17,6 +17,7 @@ pub mod map;
 pub mod reservation;
 pub mod shared_frame;
 pub mod virtual_memory;
+pub mod zone_planner;
 
 pub use buddy::{
     BuddyAllocation, BuddyAllocator, BuddyAllocatorError, BuddyFreeBlockSlot, BuddyFreeError,
@@ -37,6 +38,10 @@ pub use shared_frame::{
     SharedPhysicalFrameRegistry, SharedPhysicalFrameRelease,
     SharedPhysicalFrameReleaseError, SharedPhysicalFrameRegistrationError,
     SharedPhysicalFrameSlot,
+};
+pub use zone_planner::{
+    MemoryMapZonePlanner, MemoryZoneClassPolicy, MemoryZonePlan,
+    MemoryZonePlanError,
 };
 pub use virtual_memory::{
     PageMapping, PagePermissions, PageSize, PhysicalAddress, VirtualAddress,

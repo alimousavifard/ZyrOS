@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.51 (multi-zone composition for fixed-capacity buddy allocators; not yet accepted; not a stable operating-system release)
+**Development candidate:** 0.0.52 (memory-map-to-buddy-zone planning; not yet accepted; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.50 — fixed-capacity buddy allocator primitive; GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result).
+**Last accepted milestone:** 0.0.51 — multi-zone buddy allocator composition; GitHub Actions #67 passed on commit `113b01c` (maintainer-provided result).
 
 **Current test target:** x86-64 in QEMU
 
@@ -552,7 +552,7 @@ The constructor is unsafe because the caller must ensure exclusive ownership
 of the represented physical range. The allocator does not map, clear, or
 dereference physical addresses.
 
-## Multi-zone buddy composition (0.0.51 candidate)
+## Multi-zone buddy composition (0.0.51 accepted)
 
 The memory-core crate now adds `BuddyZoneManager`, which composes multiple
 independently constructed buddy allocators. All zones must use the same minimum
@@ -571,3 +571,27 @@ memory-map ranges into naturally aligned power-of-two zones, supply independent
 metadata workspaces, and establish exclusive ownership before constructing each
 underlying allocator. It does not replace the production PMM or change the boot
 path.
+
+
+## Memory-map-to-zone planning (0.0.52 candidate)
+
+The platform-neutral memory core now contains `MemoryMapZonePlanner`. It
+validates an ordered, non-overlapping normalized memory map and an ordered
+reservation source, admits only `Usable` and already-audited
+`ReclaimedBootloader` ranges, excludes physical frame zero, rounds region
+boundaries inward, and rounds reservation ranges outward to complete frames.
+Different reservation owners that touch the same allocation frame are rejected,
+even when their byte ranges do not overlap.
+
+Each remaining free segment is decomposed greedily into naturally aligned,
+power-of-two-sized `MemoryZonePlan` descriptors, bounded by a caller-selected
+maximum buddy order. `MemoryZoneClassPolicy` lets the platform adapter assign
+opaque classes to usable and reclaimed-bootloader memory without hard-coding
+architecture-specific DMA semantics in the portable core.
+
+Planning is two-pass and does not partially modify the caller's output when
+validation fails or its fixed-capacity output slice is too small. It does not
+claim physical ownership, create buddy metadata workspaces, instantiate
+`BuddyAllocator`, or change the production PMM or boot path. The platform
+adapter must still establish exclusive ownership before using any plan with
+the unsafe buddy constructor.
