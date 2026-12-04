@@ -289,6 +289,15 @@ if ! grep -Fq '[ OK ] Physical memory reservation and allocator exclusion test p
   exit 1
 fi
 
+if ! grep -Fq '[ OK ] Claimed multi-zone Buddy accounting audit test passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: claimed multi-zone Buddy accounting audit did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_CLAIMED_MULTI_ZONE_BUDDY_AUDIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: claimed multi-zone Buddy accounting audit marker was not found." >&2
+  exit 1
+fi
 if ! grep -Fq '[ OK ] Kernel image, bootstrap stack, boot snapshot, active page tables, IDT/GDT/TSS, IST stack, and allocator metadata reserved' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: live kernel memory reservations were not registered." >&2
   exit 1

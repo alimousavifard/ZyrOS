@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.68 candidate)
+# ZyrOS — Architecture Notes (0.0.69 candidate)
 
 ## Current milestone
 
@@ -1585,7 +1585,7 @@ unsafe caller violation. The next milestone must integrate multiple claimed
 allocators into one manager and exercise full-domain allocation and release.
 
 
-## Domain-bound multi-zone Buddy manager (0.0.68 candidate)
+## Domain-bound multi-zone Buddy manager (0.0.68 accepted)
 
 `ClaimedBuddyZoneManager` composes a caller-owned slice of
 `ClaimedBuddyAllocator` values. Construction verifies that every zone comes
@@ -1612,3 +1612,27 @@ remain read-only.
 This is a portable memory-core contract candidate, not normal-boot integration.
 The manager does not establish external CPU/device quiescence, DMA cache
 coherency, bus-address translation, or IOMMU mappings.
+
+
+## 0.0.69 candidate — Buddy metadata and multi-zone accounting audit
+
+`BuddyAllocator::audit` provides a bounded, read-only consistency check over
+the allocator's caller-owned bitmap and free-block metadata. It validates zone
+geometry, bitmap padding, the recorded allocated-frame count, each free block's
+order/alignment/range, pairwise free-block disjointness, absence of allocated
+bitmap bits inside free blocks, complete free-frame coverage, and the reserved
+metadata slots required to return outstanding allocations.
+
+`ClaimedBuddyZoneManager::audit` composes those per-zone results. It rechecks
+claim-set identity, source-derived plan geometry, frame-size agreement, and
+non-overlapping physical ranges, then computes overflow-checked aggregate frame,
+block, and metadata counts. The result is a diagnostic snapshot, not a lock or
+proof of safety under concurrent mutation; callers must retain exclusive access
+for the duration of the audit.
+
+The candidate adds a host stress test that audits a two-zone synthetic domain
+after each one-frame allocation and reverse-order release. It also adds a normal
+QEMU boot contract test for PMM handoff and the claimed multi-zone manager using
+synthetic ranges only. The exact-commit CI result is pending. The test does not
+map or dereference those addresses. The normal kernel boot path still uses the
+existing PMM, and no production Buddy allocation path is activated.

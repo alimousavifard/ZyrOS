@@ -1211,21 +1211,42 @@ Safety boundary: the unsafe PMM-to-domain handoff still requires external CPU
 and device quiescence. The claim API is not integrated into normal boot.
 Committed claims are fail-closed and are not released when the wrapper is dropped.
 
-## 0.0.68 — Domain-bound multi-zone Buddy manager (candidate)
+## 0.0.68 — Domain-bound multi-zone Buddy manager (accepted)
 
-- [ ] Compose multiple `ClaimedBuddyAllocator` values from one validated
+- [x] Compose multiple `ClaimedBuddyAllocator` values from one validated
       `BuddyZonePlanClaimSet`.
-- [ ] Reject mixed claim sets, mismatched frame sizes, address overflow, and
+- [x] Reject mixed claim sets, mismatched frame sizes, address overflow, and
       overlapping physical zone ranges.
-- [ ] Implement global best-fit allocation across optional zone classes.
-- [ ] Preserve `DmaAllocationConstraints` across the multi-zone selection path.
-- [ ] Route move-only allocation tokens to the originating zone and return
+- [x] Implement global best-fit allocation across optional zone classes.
+- [x] Preserve `DmaAllocationConstraints` across the multi-zone selection path.
+- [x] Route move-only allocation tokens to the originating zone and return
       tokens unchanged after foreign or failed release.
-- [ ] Add aggregate and per-zone accounting, plus host integration tests for
-      composition, best-fit, class filtering, and cross-manager token rejection.
+- [x] Add aggregate and per-zone accounting and host integration tests.
+- [x] Pass GitHub Actions #88 on commit `d62348d`; the workflow produced the
+      0.0.68 ISO (1.42 MB) and boot diagnostics (23.2 KB), per maintainer report.
+
+Safety boundary: the manager is not wired into normal boot and does not
+implement hardware DMA coherency, IOMMU translation, or external CPU/device
+quiescence. The unsafe PMM-to-domain handoff contract remains in force.
+
+## 0.0.69 — Buddy metadata and multi-zone accounting audit (candidate)
+
+- [ ] Add a bounded read-only Buddy allocator audit for geometry, bitmap
+      padding, allocated-frame counters, free-block alignment/range/overlap,
+      complete free-frame coverage, and reserved return-metadata capacity.
+- [ ] Add a claimed multi-zone audit for source-derived plan geometry, shared
+      claim-set identity, disjoint ranges, and overflow-checked aggregate counts.
+- [ ] Add host tests that audit the allocator after splitting, allocation,
+      release, and full coalescing, plus deliberate metadata-corruption tests.
+- [ ] Stress a two-zone synthetic domain through allocation of every frame and
+      reverse-order release, auditing after every operation.
+- [ ] Add a QEMU contract test for PMM handoff, two claimed Buddy zones,
+      allocation, audit, and release using synthetic addresses only.
 - [ ] Pass exact-commit host tests, freestanding checks, kernel Build, and QEMU
       boot-test variants before accepting this candidate.
 
-Safety boundary: this manager is not wired into normal boot and does not
-implement hardware DMA coherency, IOMMU translation, or external CPU/device
-quiescence. The unsafe PMM-to-domain handoff contract remains in force.
+Safety boundary: audits are read-only and require exclusive access; they are
+not synchronization for concurrent use. Synthetic QEMU addresses are never
+mapped or dereferenced. The normal boot allocator remains PMM; Buddy is not yet
+activated for production allocations. External CPU/device quiescence remains
+an unsafe handoff precondition.

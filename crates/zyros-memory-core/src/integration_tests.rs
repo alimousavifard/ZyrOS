@@ -551,6 +551,94 @@ fn claimed_buddy_zone_manager_composes_zones_and_routes_domain_bound_tokens() {
 }
 
 #[test]
+fn claimed_buddy_zone_manager_audit_tracks_full_multi_zone_allocation_cycles() {
+    let frame_size = frame_size();
+    let map = SyntheticMapAt { base: 0x8000 };
+    let owner = PhysicalMemoryDomainOwner::new();
+    // SAFETY: this stable synthetic range is aligned, non-overlapping, and
+    // exclusively claimed by this test. No physical address is dereferenced.
+    let domain = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner, map) }
+        .expect("claim aligned synthetic domain");
+    let mut pmm_reuse = [0u64; 16];
+    let pmm = PhysicalFrameAllocator::new(domain, frame_size, &mut pmm_reuse)
+        .expect("construct synthetic PMM");
+    // SAFETY: the synthetic range has no mappings, aliases, DMA references,
+    // or device users; the PMM has issued no outstanding tokens.
+    let handoff = unsafe { pmm.into_handoff_domain() }.expect("quiescent handoff");
+
+    let classes = MemoryZoneClassPolicy::new(BuddyZoneClass::new(1), BuddyZoneClass::new(2));
+    let mut plans = [MemoryZonePlan::EMPTY; 2];
+    let plan_count = handoff
+        .plan_zones(3, classes, &mut plans)
+        .expect("plan two aligned Buddy zones");
+    assert_eq!(plan_count, 2);
+    assert_eq!(plans[0].frame_count(), 8);
+    assert_eq!(plans[1].frame_count(), 8);
+
+    let mut claim_words = [AtomicUsize::new(0)];
+    let claims = handoff
+        .claim_zone_plans(3, classes, &plans[..plan_count], &mut claim_words)
+        .expect("claim exact source-derived zone plans");
+    let claim0 = claims.claim(0).expect("claim first zone");
+    let claim1 = claims.claim(1).expect("claim second zone");
+
+    let mut free0 = [BuddyFreeBlockSlot::EMPTY; 8];
+    let mut free1 = [BuddyFreeBlockSlot::EMPTY; 8];
+    let mut bitmap0 = [0u64; 1];
+    let mut bitmap1 = [0u64; 1];
+    let zone0 = claim0
+        .into_buddy_allocator(&mut free0, &mut bitmap0)
+        .expect("construct first claimed Buddy zone");
+    let zone1 = claim1
+        .into_buddy_allocator(&mut free1, &mut bitmap1)
+        .expect("construct second claimed Buddy zone");
+    let mut zones = [zone0, zone1];
+    let mut manager = ClaimedBuddyZoneManager::new(&mut zones)
+        .expect("compose claimed Buddy zones");
+
+    let initial = manager.audit().expect("initial multi-zone audit");
+    assert_eq!(initial.zone_count(), 2);
+    assert_eq!(initial.total_frames(), 16);
+    assert_eq!(initial.free_frames(), 16);
+    assert_eq!(initial.allocated_frames(), 0);
+    assert!(initial.is_quiescent());
+
+    let mut allocations: [Option<_>; 16] = core::array::from_fn(|_| None);
+    for index in 0..allocations.len() {
+        let allocation = manager
+            .allocate(0, None)
+            .expect("allocate across all eligible zones")
+            .expect("one frame remains available");
+        allocations[index] = Some(allocation);
+        let accounting = manager.audit().expect("audit after allocation");
+        assert_eq!(accounting.allocated_frames(), (index + 1) as u64);
+        assert_eq!(accounting.free_frames(), 15 - index as u64);
+        assert_eq!(accounting.total_frames(), 16);
+    }
+    assert!(manager.allocate(0, None).expect("fully allocated manager").is_none());
+
+    for index in (0..allocations.len()).rev() {
+        let allocation = allocations[index].take().expect("retain allocation token");
+        manager.free(allocation).expect("free through originating zone");
+        let accounting = manager.audit().expect("audit after release");
+        assert_eq!(accounting.allocated_frames(), index as u64);
+        assert_eq!(accounting.free_frames(), 16 - index as u64);
+    }
+
+    let restored = manager.audit().expect("final coalesced multi-zone audit");
+    assert!(restored.is_quiescent());
+    assert_eq!(restored.free_frames(), restored.total_frames());
+    assert_eq!(restored.allocated_blocks(), 0);
+    assert_eq!(restored.largest_free_order(), Some(3));
+
+    drop(manager);
+    drop(zones);
+    drop(claims);
+    drop(handoff);
+    assert!(owner.is_claimed());
+}
+
+#[test]
 fn claimed_buddy_zone_manager_rejects_mixed_domain_claim_sets() {
     let frame_size = frame_size();
     let map_a = SyntheticMapAt { base: 0x1000 };

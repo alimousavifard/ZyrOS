@@ -8,8 +8,8 @@ use core::marker::PhantomData;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::buddy::{
-    BuddyAllocation, BuddyAllocator, BuddyAllocatorError, BuddyFreeBlockSlot,
-    BuddyZoneClass, DmaAllocationConstraints,
+    BuddyAccounting, BuddyAllocation, BuddyAllocator, BuddyAllocatorError, BuddyAuditError,
+    BuddyFreeBlockSlot, BuddyZoneClass, DmaAllocationConstraints,
 };
 
 use super::map::MemoryRegionSource;
@@ -1366,6 +1366,12 @@ impl<'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
     pub fn largest_free_order(&self) -> Option<u8> {
         self.allocator.largest_free_order()
     }
+
+    /// Validate the underlying Buddy metadata while retaining this zone's
+    /// domain claim. This is a read-only diagnostic operation.
+    pub fn audit(&self) -> Result<BuddyAccounting, BuddyAuditError> {
+        self.allocator.audit()
+    }
 }
 
 /// Allocation token that keeps the validated handoff domain borrowed even if
@@ -1647,12 +1653,103 @@ fn align_down(value: u64, alignment: u64) -> u64 {
 }
 
 
+/// Aggregate accounting returned by a successful claimed multi-zone audit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClaimedBuddyZoneAccounting {
+    zone_count: usize,
+    total_frames: u64,
+    allocated_frames: u64,
+    free_frames: u64,
+    allocated_blocks: u64,
+    free_block_count: usize,
+    free_metadata_slots: usize,
+    largest_free_order: Option<u8>,
+}
+
+impl ClaimedBuddyZoneAccounting {
+    pub const fn zone_count(self) -> usize {
+        self.zone_count
+    }
+
+    pub const fn total_frames(self) -> u64 {
+        self.total_frames
+    }
+
+    pub const fn allocated_frames(self) -> u64 {
+        self.allocated_frames
+    }
+
+    pub const fn free_frames(self) -> u64 {
+        self.free_frames
+    }
+
+    pub const fn allocated_blocks(self) -> u64 {
+        self.allocated_blocks
+    }
+
+    pub const fn free_block_count(self) -> usize {
+        self.free_block_count
+    }
+
+    pub const fn free_metadata_slots(self) -> usize {
+        self.free_metadata_slots
+    }
+
+    pub const fn largest_free_order(self) -> Option<u8> {
+        self.largest_free_order
+    }
+
+    pub const fn is_quiescent(self) -> bool {
+        self.allocated_frames == 0
+    }
+}
+
+/// Failures detected while auditing a claimed multi-zone manager.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimedBuddyZoneAuditError {
+    EmptyManager,
+    DifferentClaimSets,
+    FrameSizeMismatch { index: usize },
+    ZonePlanMismatch { index: usize },
+    AddressOverflow { index: usize },
+    OverlappingZones { first_index: usize, second_index: usize },
+    ZoneAuditFailed { index: usize, reason: BuddyAuditError },
+    AggregateOverflow,
+    AggregateAccountingMismatch,
+}
+
+impl ClaimedBuddyZoneAuditError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::EmptyManager => "claimed Buddy manager has no zones",
+            Self::DifferentClaimSets => "claimed Buddy zones do not share one claim set",
+            Self::FrameSizeMismatch { .. } => {
+                "claimed Buddy zone frame size differs from manager frame size"
+            }
+            Self::ZonePlanMismatch { .. } => {
+                "claimed Buddy zone geometry differs from its source-derived plan"
+            }
+            Self::AddressOverflow { .. } => "claimed Buddy zone address range overflows",
+            Self::OverlappingZones { .. } => "claimed Buddy zone ranges overlap",
+            Self::ZoneAuditFailed { .. } => {
+                "a claimed Buddy zone failed its internal metadata audit"
+            }
+            Self::AggregateOverflow => "claimed Buddy aggregate accounting overflowed",
+            Self::AggregateAccountingMismatch => {
+                "claimed Buddy aggregate frame accounting is inconsistent"
+            }
+        }
+    }
+}
+
 /// Errors detected while composing domain-bound Buddy zones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaimedBuddyZoneManagerError {
     NoZones,
     DifferentClaimSets,
     FrameSizeMismatch,
+    ZonePlanMismatch { index: usize },
+    ZoneAuditFailed { index: usize, reason: BuddyAuditError },
     AddressOverflow,
     OverlappingZones,
 }
@@ -1665,6 +1762,12 @@ impl ClaimedBuddyZoneManagerError {
                 "all claimed Buddy zones must originate from the same domain claim set"
             }
             Self::FrameSizeMismatch => "all claimed Buddy zones must use the same frame size",
+            Self::ZonePlanMismatch { .. } => {
+                "claimed Buddy zone geometry differs from its source-derived plan"
+            }
+            Self::ZoneAuditFailed { .. } => {
+                "a claimed Buddy zone failed its internal metadata audit"
+            }
             Self::AddressOverflow => "a claimed Buddy zone end address overflows",
             Self::OverlappingZones => "claimed Buddy zones must have disjoint physical ranges",
         }
@@ -1711,6 +1814,17 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
             if zone.frame_size() != frame_size {
                 return Err(ClaimedBuddyZoneManagerError::FrameSizeMismatch);
             }
+            let plan = zone.plan();
+            if plan.base_address() != zone.base_address()
+                || plan.frame_count() != zone.total_frames()
+                || plan.frame_size_bytes() != frame_size.bytes()
+                || plan.order() != zone.max_order()
+            {
+                return Err(ClaimedBuddyZoneManagerError::ZonePlanMismatch { index });
+            }
+            zone.audit().map_err(|reason| {
+                ClaimedBuddyZoneManagerError::ZoneAuditFailed { index, reason }
+            })?;
             let zone_end = claimed_zone_end(zone)
                 .ok_or(ClaimedBuddyZoneManagerError::AddressOverflow)?;
 
@@ -1729,6 +1843,106 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
         }
 
         Ok(Self { zones, frame_size })
+    }
+
+    /// Revalidate every zone's source-derived geometry and internal Buddy
+    /// metadata, then return checked aggregate accounting. This is read-only
+    /// and does not synchronize with concurrent users; the manager currently
+    /// requires exclusive mutable access for allocation and release.
+    pub fn audit(&self) -> Result<ClaimedBuddyZoneAccounting, ClaimedBuddyZoneAuditError> {
+        let Some(first) = self.zones.first() else {
+            return Err(ClaimedBuddyZoneAuditError::EmptyManager);
+        };
+
+        let mut total_frames = 0u64;
+        let mut allocated_frames = 0u64;
+        let mut free_frames = 0u64;
+        let mut allocated_blocks = 0u64;
+        let mut free_block_count = 0usize;
+        let mut free_metadata_slots = 0usize;
+        let mut largest_free_order = None;
+
+        for (index, zone) in self.zones.iter().enumerate() {
+            if !core::ptr::eq(first.claim.set, zone.claim.set) {
+                return Err(ClaimedBuddyZoneAuditError::DifferentClaimSets);
+            }
+            if zone.frame_size() != self.frame_size {
+                return Err(ClaimedBuddyZoneAuditError::FrameSizeMismatch { index });
+            }
+
+            let plan = zone.plan();
+            if plan.base_address() != zone.base_address()
+                || plan.frame_count() != zone.total_frames()
+                || plan.frame_size_bytes() != self.frame_size.bytes()
+                || plan.order() != zone.max_order()
+            {
+                return Err(ClaimedBuddyZoneAuditError::ZonePlanMismatch { index });
+            }
+
+            let zone_end = claimed_zone_end(zone)
+                .ok_or(ClaimedBuddyZoneAuditError::AddressOverflow { index })?;
+            for (previous_index, previous) in self.zones.iter().take(index).enumerate() {
+                let previous_end = claimed_zone_end(previous)
+                    .ok_or(ClaimedBuddyZoneAuditError::AddressOverflow {
+                        index: previous_index,
+                    })?;
+                if claimed_ranges_overlap(
+                    zone.base_address(),
+                    zone_end,
+                    previous.base_address(),
+                    previous_end,
+                ) {
+                    return Err(ClaimedBuddyZoneAuditError::OverlappingZones {
+                        first_index: previous_index,
+                        second_index: index,
+                    });
+                }
+            }
+
+            let accounting = zone
+                .audit()
+                .map_err(|reason| ClaimedBuddyZoneAuditError::ZoneAuditFailed {
+                    index,
+                    reason,
+                })?;
+            total_frames = total_frames
+                .checked_add(accounting.total_frames())
+                .ok_or(ClaimedBuddyZoneAuditError::AggregateOverflow)?;
+            allocated_frames = allocated_frames
+                .checked_add(accounting.allocated_frames())
+                .ok_or(ClaimedBuddyZoneAuditError::AggregateOverflow)?;
+            free_frames = free_frames
+                .checked_add(accounting.free_frames())
+                .ok_or(ClaimedBuddyZoneAuditError::AggregateOverflow)?;
+            allocated_blocks = allocated_blocks
+                .checked_add(accounting.allocated_blocks())
+                .ok_or(ClaimedBuddyZoneAuditError::AggregateOverflow)?;
+            free_block_count = free_block_count
+                .checked_add(accounting.free_block_count())
+                .ok_or(ClaimedBuddyZoneAuditError::AggregateOverflow)?;
+            free_metadata_slots = free_metadata_slots
+                .checked_add(accounting.free_metadata_slots())
+                .ok_or(ClaimedBuddyZoneAuditError::AggregateOverflow)?;
+            largest_free_order = match (largest_free_order, accounting.largest_free_order()) {
+                (Some(current), Some(next)) => Some(current.max(next)),
+                (None, value) | (value, None) => value,
+            };
+        }
+
+        if free_frames.checked_add(allocated_frames) != Some(total_frames) {
+            return Err(ClaimedBuddyZoneAuditError::AggregateAccountingMismatch);
+        }
+
+        Ok(ClaimedBuddyZoneAccounting {
+            zone_count: self.zones.len(),
+            total_frames,
+            allocated_frames,
+            free_frames,
+            allocated_blocks,
+            free_block_count,
+            free_metadata_slots,
+            largest_free_order,
+        })
     }
 
     /// Allocate from the globally best-fitting zone matching the optional

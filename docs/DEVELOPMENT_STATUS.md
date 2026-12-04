@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.68 (domain-bound multi-zone Buddy manager candidate; normal-boot Buddy activation is not implemented; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.67 (exclusive, domain-bound Buddy zone claims; GitHub Actions #87 passed on commit `519fbf4` and produced the 0.0.67 ISO and boot diagnostics, per maintainer-provided result)
+**Current development candidate:** 0.0.69 (Buddy metadata and multi-zone accounting audit candidate; normal-boot Buddy activation is not implemented; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.68 (domain-bound multi-zone Buddy manager; GitHub Actions #88 passed on commit `d62348d` and produced the 0.0.68 ISO and boot diagnostics, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -708,21 +708,40 @@ quiescent. A committed claim is intentionally fail-closed; dropping a claimed
 allocator does not release the physical-domain owner. Buddy is not activated in
 normal boot.
 
-## Current candidate: 0.0.68 — Domain-bound multi-zone Buddy manager
+## Accepted milestone: 0.0.68 — Domain-bound multi-zone Buddy manager
 
-- Compose multiple `ClaimedBuddyAllocator` values only when they share the same
-  validated domain claim set and frame size.
-- Reject overlapping physical zone ranges before manager construction.
+- Compose multiple `ClaimedBuddyAllocator` values only when they share one
+  validated domain claim set, one frame size, and disjoint physical ranges.
 - Preserve global best-fit selection across optional zone classes and DMA
   physical-placement constraints.
 - Return move-only multi-zone allocation tokens that retain the domain claim.
 - Route releases to the originating zone and preserve tokens on foreign or
   failed releases.
-- Add host integration coverage for multi-zone composition, best-fit choice,
-  aggregate accounting, class filtering, cross-manager rejection, and retry.
-- Pass exact-commit host tests, freestanding checks, kernel Build, and QEMU
-  boot-test variants before accepting this candidate.
+- Pass GitHub Actions #88 on commit `d62348d`; the workflow produced the
+  0.0.68 ISO (1.42 MB) and boot diagnostics (23.2 KB), per maintainer report.
 
-Safety boundary: the claimed multi-zone manager is not integrated into normal
-boot. It does not establish hardware DMA coherency, IOMMU mappings, or external
-CPU/device quiescence. The unsafe PMM-to-domain handoff contract remains in force.
+Safety boundary: the claimed multi-zone manager is not integrated into the
+normal boot allocator path. It does not establish hardware DMA coherency, IOMMU
+mappings, or external CPU/device quiescence.
+
+## Current candidate: 0.0.69 — Buddy metadata and multi-zone accounting audit
+
+- Add a read-only per-zone Buddy audit for geometry, bitmap padding, allocated
+  counters, free-block bounds/alignment/overlap, free-frame coverage, and
+  reserved return-metadata capacity.
+- Make multi-zone manager construction reject zones that fail the initial
+  per-zone audit.
+- Add a read-only multi-zone audit for source-derived plan geometry, shared
+  claim-set identity, disjoint physical ranges, and overflow-checked aggregates.
+- Add host tests for audit results during split, allocation, release, and merge
+  operations, including a complete 16-frame two-zone allocation/release cycle.
+- Add a QEMU contract test for PMM handoff, exact two-zone claims, manager
+  construction, allocation, audit, and release using synthetic ranges.
+- Require exact-commit host tests, freestanding checks, kernel Build, and QEMU
+  boot-test variants before accepting the candidate.
+
+Safety boundary: the audit is read-only and requires exclusive access; it is not
+synchronization for concurrent allocators. Synthetic QEMU ranges are never
+mapped or dereferenced. The normal boot allocator remains PMM; Buddy is not yet
+activated for production allocations. DMA/device quiescence remains an unsafe
+handoff precondition.

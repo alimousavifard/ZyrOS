@@ -339,6 +339,106 @@ pub struct BuddyAllocator<'a> {
     allocated_blocks: u64,
 }
 
+/// Read-only result of validating one Buddy allocator's internal accounting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuddyAccounting {
+    total_frames: u64,
+    allocated_frames: u64,
+    free_frames: u64,
+    allocated_blocks: u64,
+    free_block_count: usize,
+    free_metadata_slots: usize,
+    largest_free_order: Option<u8>,
+}
+
+impl BuddyAccounting {
+    pub const fn total_frames(self) -> u64 {
+        self.total_frames
+    }
+
+    pub const fn allocated_frames(self) -> u64 {
+        self.allocated_frames
+    }
+
+    pub const fn free_frames(self) -> u64 {
+        self.free_frames
+    }
+
+    pub const fn allocated_blocks(self) -> u64 {
+        self.allocated_blocks
+    }
+
+    pub const fn free_block_count(self) -> usize {
+        self.free_block_count
+    }
+
+    pub const fn free_metadata_slots(self) -> usize {
+        self.free_metadata_slots
+    }
+
+    pub const fn largest_free_order(self) -> Option<u8> {
+        self.largest_free_order
+    }
+
+    pub const fn is_quiescent(self) -> bool {
+        self.allocated_frames == 0
+    }
+}
+
+/// Invariant failures found by the read-only Buddy metadata audit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuddyAuditError {
+    InvalidGeometry,
+    BitmapTooSmall,
+    BitmapPaddingBitsSet,
+    FreeBlockOrderOutOfRange { index: usize },
+    FreeBlockMisaligned { index: usize },
+    FreeBlockOutOfRange { index: usize },
+    FreeBlockOverlapsAllocation { index: usize },
+    FreeBlocksOverlap { first_index: usize, second_index: usize },
+    AllocatedFrameCountMismatch { recorded: u64, observed: u64 },
+    FreeFrameCountMismatch { expected: u64, observed: u64 },
+    AllocatedBlockCountMismatch,
+    MetadataReserveInsufficient,
+    AccountingOverflow,
+}
+
+impl BuddyAuditError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidGeometry => "Buddy allocator geometry is invalid",
+            Self::BitmapTooSmall => "Buddy allocation bitmap is too small",
+            Self::BitmapPaddingBitsSet => {
+                "Buddy allocation bitmap has bits outside the zone"
+            }
+            Self::FreeBlockOrderOutOfRange { .. } => {
+                "Buddy free block order exceeds the zone maximum"
+            }
+            Self::FreeBlockMisaligned { .. } => {
+                "Buddy free block is not aligned to its order"
+            }
+            Self::FreeBlockOutOfRange { .. } => "Buddy free block extends beyond its zone",
+            Self::FreeBlockOverlapsAllocation { .. } => {
+                "Buddy free block overlaps an allocated bitmap bit"
+            }
+            Self::FreeBlocksOverlap { .. } => "Buddy free blocks overlap one another",
+            Self::AllocatedFrameCountMismatch { .. } => {
+                "Buddy allocated-frame counter differs from its bitmap"
+            }
+            Self::FreeFrameCountMismatch { .. } => {
+                "Buddy free-block inventory differs from unallocated frames"
+            }
+            Self::AllocatedBlockCountMismatch => {
+                "Buddy allocated-block counter is inconsistent"
+            }
+            Self::MetadataReserveInsufficient => {
+                "Buddy metadata does not reserve a return slot for every live allocation"
+            }
+            Self::AccountingOverflow => "Buddy audit accounting arithmetic overflowed",
+        }
+    }
+}
+
 impl<'a> BuddyAllocator<'a> {
     /// Construct a buddy allocator over one exclusively owned power-of-two zone.
     ///
@@ -710,6 +810,169 @@ impl<'a> BuddyAllocator<'a> {
             .iter()
             .filter_map(|slot| slot.block.map(|block| block.order))
             .max()
+    }
+
+    /// Audit the allocator's geometry, bitmap, free-block partition, counters,
+    /// and reserved metadata capacity without changing allocator state.
+    ///
+    /// The audit is bounded by the supplied bitmap and free-block workspaces;
+    /// pairwise free-block overlap checking is quadratic in occupied metadata
+    /// slots. It is intended for diagnostics, integration gates, and tests
+    /// rather than the hot allocation path.
+    pub fn audit(&self) -> Result<BuddyAccounting, BuddyAuditError> {
+        if self.base_address == 0
+            || self.frame_count == 0
+            || !self.frame_count.is_power_of_two()
+            || self.max_order != self.frame_count.trailing_zeros() as u8
+            || self.free_blocks.is_empty()
+        {
+            return Err(BuddyAuditError::InvalidGeometry);
+        }
+
+        let zone_bytes = self
+            .frame_size
+            .bytes()
+            .checked_mul(self.frame_count)
+            .ok_or(BuddyAuditError::InvalidGeometry)?;
+        if self.base_address % zone_bytes != 0
+            || self.base_address.checked_add(zone_bytes).is_none()
+        {
+            return Err(BuddyAuditError::InvalidGeometry);
+        }
+
+        let bitmap_words_u64 = self
+            .frame_count
+            .checked_add(63)
+            .ok_or(BuddyAuditError::AccountingOverflow)?
+            / 64;
+        let bitmap_words = usize::try_from(bitmap_words_u64)
+            .map_err(|_| BuddyAuditError::AccountingOverflow)?;
+        if self.allocation_bitmap.len() < bitmap_words {
+            return Err(BuddyAuditError::BitmapTooSmall);
+        }
+
+        let final_word_bits = (self.frame_count % 64) as u32;
+        let mut observed_allocated_frames = 0u64;
+        for (index, word) in self.allocation_bitmap.iter().copied().enumerate() {
+            if index >= bitmap_words {
+                if word != 0 {
+                    return Err(BuddyAuditError::BitmapPaddingBitsSet);
+                }
+                continue;
+            }
+
+            let valid_mask = if index + 1 == bitmap_words && final_word_bits != 0 {
+                (1u64 << final_word_bits) - 1
+            } else {
+                u64::MAX
+            };
+            if word & !valid_mask != 0 {
+                return Err(BuddyAuditError::BitmapPaddingBitsSet);
+            }
+            observed_allocated_frames = observed_allocated_frames
+                .checked_add((word & valid_mask).count_ones() as u64)
+                .ok_or(BuddyAuditError::AccountingOverflow)?;
+        }
+
+        if self.allocated_frames > self.frame_count
+            || observed_allocated_frames != self.allocated_frames
+        {
+            return Err(BuddyAuditError::AllocatedFrameCountMismatch {
+                recorded: self.allocated_frames,
+                observed: observed_allocated_frames,
+            });
+        }
+        if self.allocated_blocks > self.allocated_frames
+            || (self.allocated_frames == 0) != (self.allocated_blocks == 0)
+        {
+            return Err(BuddyAuditError::AllocatedBlockCountMismatch);
+        }
+
+        let expected_free_frames = self.frame_count - self.allocated_frames;
+        let mut observed_free_frames = 0u64;
+        let mut free_block_count = 0usize;
+        let mut largest_free_order = None;
+
+        for (index, slot) in self.free_blocks.iter().enumerate() {
+            let Some(block) = slot.block else {
+                continue;
+            };
+            if block.order > self.max_order {
+                return Err(BuddyAuditError::FreeBlockOrderOutOfRange { index });
+            }
+            let block_frames = 1u64
+                .checked_shl(block.order as u32)
+                .ok_or(BuddyAuditError::AccountingOverflow)?;
+            if block.start_frame % block_frames != 0 {
+                return Err(BuddyAuditError::FreeBlockMisaligned { index });
+            }
+            let block_end = block
+                .start_frame
+                .checked_add(block_frames)
+                .ok_or(BuddyAuditError::AccountingOverflow)?;
+            if block_end > self.frame_count {
+                return Err(BuddyAuditError::FreeBlockOutOfRange { index });
+            }
+            if !self.bitmap_range_is_clear(block.start_frame, block_frames) {
+                return Err(BuddyAuditError::FreeBlockOverlapsAllocation { index });
+            }
+
+            for (previous_index, previous_slot) in
+                self.free_blocks.iter().take(index).enumerate()
+            {
+                let Some(previous) = previous_slot.block else {
+                    continue;
+                };
+                let previous_frames = 1u64
+                    .checked_shl(previous.order as u32)
+                    .ok_or(BuddyAuditError::AccountingOverflow)?;
+                let previous_end = previous
+                    .start_frame
+                    .checked_add(previous_frames)
+                    .ok_or(BuddyAuditError::AccountingOverflow)?;
+                if block.start_frame < previous_end && previous.start_frame < block_end {
+                    return Err(BuddyAuditError::FreeBlocksOverlap {
+                        first_index: previous_index,
+                        second_index: index,
+                    });
+                }
+            }
+
+            observed_free_frames = observed_free_frames
+                .checked_add(block_frames)
+                .ok_or(BuddyAuditError::AccountingOverflow)?;
+            free_block_count = free_block_count
+                .checked_add(1)
+                .ok_or(BuddyAuditError::AccountingOverflow)?;
+            largest_free_order = Some(largest_free_order.map_or(block.order, |current: u8| {
+                current.max(block.order)
+            }));
+        }
+
+        if observed_free_frames != expected_free_frames {
+            return Err(BuddyAuditError::FreeFrameCountMismatch {
+                expected: expected_free_frames,
+                observed: observed_free_frames,
+            });
+        }
+
+        let free_metadata_slots = self.free_metadata_slots();
+        if u64::try_from(free_metadata_slots)
+            .map_err(|_| BuddyAuditError::AccountingOverflow)?
+            < self.allocated_blocks
+        {
+            return Err(BuddyAuditError::MetadataReserveInsufficient);
+        }
+
+        Ok(BuddyAccounting {
+            total_frames: self.frame_count,
+            allocated_frames: self.allocated_frames,
+            free_frames: expected_free_frames,
+            allocated_blocks: self.allocated_blocks,
+            free_block_count,
+            free_metadata_slots,
+            largest_free_order,
+        })
     }
 
     fn find_free_block(&self, start_frame: u64, order: u8) -> Option<usize> {
@@ -1376,6 +1639,82 @@ mod tests {
         // region and does not create another allocator for that same region.
         unsafe { BuddyAllocator::new(base, frame_size(), frame_count, free_blocks, bitmap) }
             .expect("valid buddy allocator")
+    }
+
+    #[test]
+    fn allocator_audit_tracks_split_and_merge_accounting() {
+        let mut slots = [BuddyFreeBlockSlot::EMPTY; 8];
+        let mut bitmap = [0u64; 1];
+        let mut buddy = allocator(0x8000, 8, &mut slots, &mut bitmap);
+
+        let initial = buddy.audit().expect("initial Buddy metadata is consistent");
+        assert_eq!(initial.total_frames(), 8);
+        assert_eq!(initial.allocated_frames(), 0);
+        assert_eq!(initial.free_frames(), 8);
+        assert_eq!(initial.free_block_count(), 1);
+        assert_eq!(initial.free_metadata_slots(), 7);
+        assert_eq!(initial.largest_free_order(), Some(3));
+        assert!(initial.is_quiescent());
+
+        let first = buddy.allocate(0).unwrap().unwrap();
+        let second = buddy.allocate(1).unwrap().unwrap();
+        let active = buddy.audit().expect("split Buddy metadata is consistent");
+        assert_eq!(active.allocated_frames(), 3);
+        assert_eq!(active.free_frames(), 5);
+        assert_eq!(active.allocated_blocks(), 2);
+        assert_eq!(active.allocated_frames() + active.free_frames(), active.total_frames());
+        assert!(!active.is_quiescent());
+
+        buddy.free(first).unwrap();
+        let partial = buddy.audit().expect("partial release metadata is consistent");
+        assert_eq!(partial.allocated_frames(), 2);
+        assert_eq!(partial.free_frames(), 6);
+
+        buddy.free(second).unwrap();
+        let restored = buddy.audit().expect("coalesced Buddy metadata is consistent");
+        assert_eq!(restored.allocated_frames(), 0);
+        assert_eq!(restored.free_frames(), 8);
+        assert_eq!(restored.allocated_blocks(), 0);
+        assert_eq!(restored.free_block_count(), 1);
+        assert_eq!(restored.largest_free_order(), Some(3));
+        assert!(restored.is_quiescent());
+
+        let whole_zone = buddy.allocate(3).unwrap().unwrap();
+        let fully_allocated = buddy.audit().expect("fully allocated zone remains consistent");
+        assert_eq!(fully_allocated.allocated_frames(), 8);
+        assert_eq!(fully_allocated.free_frames(), 0);
+        assert_eq!(fully_allocated.allocated_blocks(), 1);
+        assert_eq!(fully_allocated.free_block_count(), 0);
+        assert_eq!(fully_allocated.free_metadata_slots(), 8);
+        buddy.free(whole_zone).unwrap();
+        assert!(buddy.audit().unwrap().is_quiescent());
+    }
+
+    #[test]
+    fn allocator_audit_rejects_bitmap_padding_bits() {
+        let mut slots = [BuddyFreeBlockSlot::EMPTY; 4];
+        let mut bitmap = [0u64; 2];
+        let mut buddy = allocator(0x8000, 8, &mut slots, &mut bitmap);
+        buddy.allocation_bitmap[0] |= 1 << 8;
+        assert_eq!(buddy.audit(), Err(BuddyAuditError::BitmapPaddingBitsSet));
+    }
+
+    #[test]
+    fn allocator_audit_rejects_overlapping_free_blocks() {
+        let mut slots = [BuddyFreeBlockSlot::EMPTY; 4];
+        let mut bitmap = [0u64; 1];
+        let mut buddy = allocator(0x8000, 8, &mut slots, &mut bitmap);
+        buddy.free_blocks[1].block = Some(FreeBlock {
+            start_frame: 0,
+            order: 3,
+        });
+        assert_eq!(
+            buddy.audit(),
+            Err(BuddyAuditError::FreeBlocksOverlap {
+                first_index: 0,
+                second_index: 1,
+            })
+        );
     }
 
     #[test]

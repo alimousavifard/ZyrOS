@@ -1648,6 +1648,14 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("[ OK ] Physical memory reservation and allocator exclusion test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATION_TEST_PASSED\r\n");
 
+    if !boot::contract_tests::test_claimed_multi_zone_buddy_audit() {
+        arch::x86_64::serial::write_str("[FAIL] Claimed multi-zone Buddy accounting audit test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_CLAIMED_MULTI_ZONE_BUDDY_AUDIT_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] Claimed multi-zone Buddy accounting audit test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_CLAIMED_MULTI_ZONE_BUDDY_AUDIT_PASSED\r\n");
+
     if !boot::contract_tests::test_virtual_memory_contract() {
         arch::x86_64::serial::write_str("[FAIL] Portable virtual-memory contract test failed.\r\n");
         debugcon_write_str("[DEBUG] ZYROS_VIRTUAL_MEMORY_CONTRACT_FAILED\r\n");

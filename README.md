@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.68 (domain-bound multi-zone Buddy manager candidate; Buddy is not activated in normal boot; exact-commit CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.69 (Buddy metadata and multi-zone accounting audit candidate; normal-boot Buddy activation is not implemented; exact-commit CI pending; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.67 — exclusive, domain-bound Buddy zone claims; GitHub Actions #87 passed on commit `519fbf4` and produced the 0.0.67 ISO (1.42 MB) plus boot diagnostics (23.2 KB), per maintainer-provided result.
+**Last accepted milestone:** 0.0.68 — domain-bound multi-zone Buddy manager; GitHub Actions #88 passed on commit `d62348d` and produced the 0.0.68 ISO (1.42 MB) plus boot diagnostics (23.2 KB), per maintainer-provided result.
 
 **Current test target:** x86-64 in QEMU
 
@@ -895,18 +895,39 @@ claim is deliberately fail-closed: dropping the allocator does not reopen the
 physical range, so an accidental drop may leak capacity rather than permit a
 second owner.
 
-## Domain-bound multi-zone Buddy manager (0.0.68 candidate)
+## Domain-bound multi-zone Buddy manager (0.0.68 accepted)
 
-The candidate adds `ClaimedBuddyZoneManager`, which composes multiple
-`ClaimedBuddyAllocator` values only when they originate from the same validated
-handoff-domain claim set, use the same frame size, and cover disjoint physical
-ranges. Allocation uses a global best-fit search across matching zone classes
+The accepted 0.0.68 milestone adds `ClaimedBuddyZoneManager`, which composes
+multiple `ClaimedBuddyAllocator` values only when they originate from the same
+validated handoff-domain claim set, use the same frame size, and cover disjoint
+physical ranges. Allocation uses global best fit across matching zone classes
 and preserves physical DMA placement constraints. Move-only manager allocation
 tokens retain the underlying domain claim and are routed back to their
-originating zone by physical-range membership; a failed or foreign release
-returns the original token.
+originating zone; failed or foreign releases return the original token.
 
-This manager is a host-tested contract candidate only after the exact commit
-passes CI. It is not connected to the normal boot path, does not provide an
-IOMMU/cache-coherency backend, and does not remove the unsafe handoff's external
-CPU/device quiescence precondition.
+GitHub Actions #88 passed on commit `d62348d` and produced the 0.0.68 ISO
+(1.42 MB) and boot diagnostics (23.2 KB), per maintainer-provided result. The
+manager is not connected to the normal boot allocator path and does not provide
+an IOMMU/cache-coherency backend or prove external CPU/device quiescence.
+
+## Buddy metadata and multi-zone accounting audit (0.0.69 candidate)
+
+The candidate adds a read-only `BuddyAllocator::audit` operation. It checks
+zone geometry, bitmap padding, allocated-frame counters, free-block alignment
+and bounds, free-block overlap, coverage of every unallocated frame, and the
+reserved metadata capacity needed to return all live allocation tokens.
+`ClaimedBuddyZoneManager::new` rejects a zone whose initial audit fails;
+`ClaimedBuddyZoneManager::audit` revalidates source-derived zone geometry,
+claim-set identity, disjoint ranges, each zone's internal audit, and checked
+aggregate accounting.
+
+Host integration tests are added for a two-zone, 16-frame domain through
+complete allocation and reverse-order release cycles, with an audit after every
+operation. A QEMU normal-boot contract test is added for the same portable
+PMM-handoff, claim, manager, allocate, audit, and release path against synthetic
+physical ranges only. The exact-commit CI run is pending; no synthetic physical
+address is mapped or dereferenced, and the normal boot allocator remains PMM.
+
+This audit is diagnostic, not a lock or synchronization mechanism. It requires
+exclusive access to the manager and does not establish hardware DMA completion,
+cache coherency, IOMMU mappings, or production Buddy activation.

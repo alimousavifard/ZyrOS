@@ -58,6 +58,7 @@ test_names = (
     "test_allocator_identity_is_unique",
     "test_shared_physical_frame_reference_management",
     "test_memory_reservation_contract",
+    "test_claimed_multi_zone_buddy_audit",
     "test_virtual_memory_contract",
     "test_address_space_lifecycle",
     "test_kernel_image_layout_contract",

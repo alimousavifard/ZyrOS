@@ -1,0 +1,50 @@
+ZyrOS 0.0.69 — Apply and validate
+==================================
+
+Base expected by this candidate:
+- Maintainer-confirmed 0.0.68 GitHub CI commit: d62348d69bda380b4c71cd65e7e1fc32e8976f2e
+- The packaged source snapshot has a local Git metadata commit 360b674. The
+  patch was generated from that packaged 0.0.68 source tree, not fetched from
+  the live GitHub repository. Check compatibility with your actual main branch
+  before applying; do not force-apply if the check fails.
+
+1. From the root of your live ZyrOS repository, verify the working tree:
+
+   git status --short
+   git rev-parse HEAD
+
+2. Copy ZyrOS_0.0.69.patch into the repository root and check/apply it:
+
+   git apply --check ZyrOS_0.0.69.patch
+   git apply ZyrOS_0.0.69.patch
+
+3. Run local checks (the CI workflow also runs host tests, freestanding check,
+   kernel build, ELF checks, ISO generation, and QEMU boot variants):
+
+   python3 scripts/check-project-metadata.py
+   git diff --check
+   cargo test -p zyros-memory-core
+   cargo check -p zyros-memory-core --target x86_64-unknown-none
+
+4. Review the diff, then commit and push:
+
+   git diff --stat
+   git diff
+   git add -A
+   git commit -m "Add Buddy allocator and multi-zone accounting audits"
+   git push
+
+5. Confirm that the exact pushed commit passes GitHub Actions #89 (or the next
+   run number). In particular, check the new QEMU marker:
+
+   [DEBUG] ZYROS_CLAIMED_MULTI_ZONE_BUDDY_AUDIT_PASSED
+
+Important scope boundaries:
+- The QEMU contract uses synthetic physical ranges only; it never maps or
+  dereferences those addresses.
+- The normal boot allocator remains PhysicalFrameAllocator (PMM). This change
+  does not activate Buddy for production kernel allocations.
+- Audits are read-only diagnostics and require exclusive access. They are not
+  locks and do not make concurrent allocator access safe.
+- DMA cache coherency, IOMMU mapping, device ownership, and external device
+  quiescence are not implemented by these audits.

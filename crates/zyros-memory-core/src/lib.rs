@@ -21,7 +21,7 @@ pub mod virtual_memory;
 pub mod zone_planner;
 
 pub use buddy::{
-    BuddyAllocation, BuddyAllocator, BuddyAllocatorError,
+    BuddyAccounting, BuddyAllocation, BuddyAllocator, BuddyAllocatorError, BuddyAuditError,
     BuddyFreeBlockSlot, BuddyFreeError, BuddyZone, BuddyZoneClass, BuddyZoneManager,
     BuddyZoneManagerError, DmaAllocationConstraints, DmaConstraintError,
 };
@@ -36,8 +36,8 @@ pub use dma::{
 pub use frame::{
     BuddyZoneClaimError, BuddyZonePlanClaim, BuddyZonePlanClaimSet,
     ClaimedBuddyAllocation, ClaimedBuddyAllocator, ClaimedBuddyFreeError,
-    ClaimedBuddyZoneAllocation, ClaimedBuddyZoneFreeError,
-    ClaimedBuddyZoneManager, ClaimedBuddyZoneManagerError,
+    ClaimedBuddyZoneAccounting, ClaimedBuddyZoneAllocation, ClaimedBuddyZoneAuditError,
+    ClaimedBuddyZoneFreeError, ClaimedBuddyZoneManager, ClaimedBuddyZoneManagerError,
     FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,
     PhysicalFrameAccounting, PhysicalFrameAllocator, PhysicalFrameHandoffError,
     PhysicalFrameHandoffFailure, PhysicalMemoryDomain, PhysicalMemoryDomainOwner,

@@ -6,6 +6,7 @@
 
 use crate::arch;
 use crate::memory::{self, MemoryRegionSource, MemoryReservationSource};
+use core::sync::atomic::AtomicUsize;
 
 /// Validate the five linker-defined kernel image ranges, including the
 /// dedicated bootstrap stack, without touching hardware.
@@ -396,7 +397,23 @@ pub(crate) fn test_address_space_lifecycle() -> bool {
 /// It describes metadata only; no physical address is dereferenced.
 struct SyntheticMemoryMap;
 
+struct SyntheticBuddyMemoryMap;
+
 struct SyntheticMemoryMapAt(u64);
+
+impl MemoryRegionSource for SyntheticBuddyMemoryMap {
+    fn region_count(&self) -> usize {
+        1
+    }
+
+    fn region_at(&self, index: usize) -> Option<memory::MemoryRegion> {
+        (index == 0).then_some(memory::MemoryRegion {
+            base: 0x8000,
+            length: 0x1_0000,
+            kind: memory::MemoryRegionKind::Usable,
+        })
+    }
+}
 
 impl MemoryRegionSource for SyntheticMemoryMapAt {
     fn region_count(&self) -> usize {
@@ -432,6 +449,126 @@ impl MemoryRegionSource for SyntheticMemoryMap {
             kind: memory::MemoryRegionKind::Usable,
         })
     }
+}
+
+/// Exercise the complete portable PMM handoff -> plan claims -> multi-zone
+/// Buddy manager -> allocation -> audit -> release path using synthetic ranges.
+/// No physical address is mapped or dereferenced by this contract test.
+pub(crate) fn test_claimed_multi_zone_buddy_audit() -> bool {
+    use memory::{
+        BuddyFreeBlockSlot, BuddyZoneClass, ClaimedBuddyZoneManager, FrameSize,
+        MemoryZoneClassPolicy, MemoryZonePlan, PhysicalFrameAllocator,
+        PhysicalMemoryDomain, PhysicalMemoryDomainOwner,
+    };
+
+    let source = SyntheticBuddyMemoryMap;
+    let frame_size = match FrameSize::new(0x1000) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    let owner = PhysicalMemoryDomainOwner::new();
+    // SAFETY: this test uses one stable, aligned, synthetic range, claimed by
+    // exactly one owner. It never maps or dereferences the described addresses.
+    let domain = match unsafe { PhysicalMemoryDomain::claim_exclusive(&owner, source) } {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    let mut pmm_reuse = [0u64; 16];
+    let pmm = match PhysicalFrameAllocator::new(domain, frame_size, &mut pmm_reuse) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    // SAFETY: no tokens were issued and the synthetic range has no external
+    // mappings, aliases, DMA references, or device users.
+    let handoff = match unsafe { pmm.into_handoff_domain() } {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+
+    let classes = MemoryZoneClassPolicy::new(BuddyZoneClass::new(1), BuddyZoneClass::new(2));
+    let mut plans = [MemoryZonePlan::EMPTY; 2];
+    let plan_count = match handoff.plan_zones(3, classes, &mut plans) {
+        Ok(value) if value == 2 => value,
+        _ => return false,
+    };
+    if plans[0].frame_count() != 8 || plans[1].frame_count() != 8 {
+        return false;
+    }
+
+    let mut claim_words = [AtomicUsize::new(0)];
+    let claims = match handoff.claim_zone_plans(
+        3,
+        classes,
+        &plans[..plan_count],
+        &mut claim_words,
+    ) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    let claim0 = match claims.claim(0) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    let claim1 = match claims.claim(1) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+
+    let mut free0 = [BuddyFreeBlockSlot::EMPTY; 8];
+    let mut free1 = [BuddyFreeBlockSlot::EMPTY; 8];
+    let mut bitmap0 = [0u64; 1];
+    let mut bitmap1 = [0u64; 1];
+    let zone0 = match claim0.into_buddy_allocator(&mut free0, &mut bitmap0) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    let zone1 = match claim1.into_buddy_allocator(&mut free1, &mut bitmap1) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    let mut zones = [zone0, zone1];
+    let mut manager = match ClaimedBuddyZoneManager::new(&mut zones) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+
+    let initial = match manager.audit() {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    if initial.zone_count() != 2
+        || initial.total_frames() != 16
+        || initial.free_frames() != 16
+        || initial.allocated_frames() != 0
+        || !initial.is_quiescent()
+    {
+        return false;
+    }
+
+    let allocation = match manager.allocate(0, None) {
+        Ok(Some(value)) => value,
+        _ => return false,
+    };
+    let active = match manager.audit() {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    if active.allocated_frames() != 1 || active.free_frames() != 15 {
+        return false;
+    }
+
+    if manager.free(allocation).is_err() {
+        return false;
+    }
+    let restored = match manager.audit() {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    restored.is_quiescent()
+        && restored.total_frames() == 16
+        && restored.free_frames() == 16
+        && restored.allocated_blocks() == 0
+        && restored.largest_free_order() == Some(3)
 }
 
 pub(crate) fn test_bounded_reuse_workspace() -> bool {
