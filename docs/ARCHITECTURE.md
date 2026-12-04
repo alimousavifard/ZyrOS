@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.62 candidate)
+# ZyrOS — Architecture Notes (0.0.63 candidate)
 
 ## Current milestone
 
@@ -33,7 +33,7 @@ Actions #63 passed on commit `db3d6dd`. The accepted 0.0.48 milestone adds boots
 diagnostics without modifying active page tables; GitHub Actions #64 passed on
 commit `7183275` (maintainer-provided result). The accepted 0.0.49 milestone extracts
 platform-neutral memory primitives into a separate `no_std` crate and adds
-host-side unit tests; GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). The accepted 0.0.50 milestone adds an independent fixed-capacity buddy allocator primitive; GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result). The accepted 0.0.51 milestone composes multiple independent buddy zones; GitHub Actions #67 passed on commit `113b01c` (maintainer-provided result). The accepted 0.0.52 milestone adds a platform-neutral planner that decomposes validated memory-map ranges into aligned buddy-zone descriptors while excluding active reservations; GitHub Actions #68 passed on commit `c362b64` (maintainer-provided result). The accepted 0.0.53 milestone adds a plan-to-buddy constructor bridge, bounded metadata sizing, and sequential host-side parity tests between the reservation-aware PMM and Buddy zones; GitHub Actions #69 passed on commit `b37b6d9` (maintainer-provided result). The accepted 0.0.54 milestone binds the exact frame size into every zone plan and adds class-preserving BuddyZone construction; GitHub Actions #70 passed on commit `b0a5924` (maintainer-provided result). The accepted 0.0.55 milestone adds address-reachability band planning and allocation filters; GitHub Actions #71 passed on commit `03588c5` (maintainer-provided result). The accepted 0.0.56 milestone adds bounded DMA physical-allocation constraints; GitHub Actions #72 passed on commit `25d55ff` (maintainer-provided result). The accepted 0.0.57 milestone adds a platform-neutral DMA buffer ownership lifecycle contract; GitHub Actions #73 passed on commit `7f3218d` (maintainer-provided result). The accepted 0.0.58 milestone separates physical and bus-address domains and defines an unsafe platform DMA operations contract. The accepted 0.0.59 milestone hardens mapping and synchronization failure semantics; GitHub Actions #75 passed on commit `a3d2657` (maintainer-provided result). The accepted 0.0.60 milestone makes transfer-direction cache synchronization requirements explicit; GitHub Actions #76 passed on commit `c5bdfb5` (maintainer-provided result). The accepted 0.0.61 milestone introduces an explicit DMA mapping lifecycle state machine; GitHub Actions #78 passed on commit `95a4bd9` (maintainer-provided result). The 0.0.62 candidate extracts boot contract tests and boot diagnostics into dedicated modules and adds an implementation-status matrix. This refactor does not change the active memory-management path.
+host-side unit tests; GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). The accepted 0.0.50 milestone adds an independent fixed-capacity buddy allocator primitive; GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result). The accepted 0.0.51 milestone composes multiple independent buddy zones; GitHub Actions #67 passed on commit `113b01c` (maintainer-provided result). The accepted 0.0.52 milestone adds a platform-neutral planner that decomposes validated memory-map ranges into aligned buddy-zone descriptors while excluding active reservations; GitHub Actions #68 passed on commit `c362b64` (maintainer-provided result). The accepted 0.0.53 milestone adds a plan-to-buddy constructor bridge, bounded metadata sizing, and sequential host-side parity tests between the reservation-aware PMM and Buddy zones; GitHub Actions #69 passed on commit `b37b6d9` (maintainer-provided result). The accepted 0.0.54 milestone binds the exact frame size into every zone plan and adds class-preserving BuddyZone construction; GitHub Actions #70 passed on commit `b0a5924` (maintainer-provided result). The accepted 0.0.55 milestone adds address-reachability band planning and allocation filters; GitHub Actions #71 passed on commit `03588c5` (maintainer-provided result). The accepted 0.0.56 milestone adds bounded DMA physical-allocation constraints; GitHub Actions #72 passed on commit `25d55ff` (maintainer-provided result). The accepted 0.0.57 milestone adds a platform-neutral DMA buffer ownership lifecycle contract; GitHub Actions #73 passed on commit `7f3218d` (maintainer-provided result). The accepted 0.0.58 milestone separates physical and bus-address domains and defines an unsafe platform DMA operations contract. The accepted 0.0.59 milestone hardens mapping and synchronization failure semantics; GitHub Actions #75 passed on commit `a3d2657` (maintainer-provided result). The accepted 0.0.60 milestone makes transfer-direction cache synchronization requirements explicit; GitHub Actions #76 passed on commit `c5bdfb5` (maintainer-provided result). The accepted 0.0.61 milestone introduces an explicit DMA mapping lifecycle state machine; GitHub Actions #78 passed on commit `95a4bd9` (maintainer-provided result). The accepted 0.0.62 milestone extracts boot contract tests and boot diagnostics into dedicated modules and adds an implementation-status matrix. GitHub Actions #81 passed on commit `522f022` (maintainer-provided result). This refactor does not change the active memory-management path.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -1440,7 +1440,7 @@ responsible for truthfully recording device start, completion, and quiescence;
 the portable memory core cannot observe hardware state.
 
 
-## Boot contract-test modularization and implementation traceability (0.0.62 candidate)
+## Boot contract-test modularization and implementation traceability (0.0.62 accepted)
 
 The portable contract tests previously defined in `src/main.rs` now reside in
 `src/boot/contract_tests.rs`. The kernel entry point calls the same seven test
@@ -1459,3 +1459,19 @@ between active boot-path behavior, detached page-table construction, portable
 host-tested contracts, test-only probes, and unimplemented operating-system
 services. In particular, Buddy zones and the DMA lifecycle remain portable
 contracts and are not represented as production PMM or hardware-driver paths.
+
+
+## Live Buddy zone-planning audit (0.0.63 candidate)
+
+The active boot path now invokes `MemoryMapZonePlanner::summarize` with the
+normalized map exposed by the active `PhysicalFrameAllocator` and the same
+reservation registry used during PMM construction. The summary is allocation-free
+and materializes no zone descriptors. It verifies that the planner and PMM
+independently derive the same allocatable frame count and frame size.
+
+The audit deliberately stops before `MemoryZonePlan::into_buddy_allocator`:
+while the PMM owns the physical memory domain, constructing Buddy allocators
+over those same ranges would create overlapping ownership. A future handoff must
+first define a transactional transfer that accounts for outstanding PMM frame
+tokens, reused frames, reservations, metadata backing, rollback, and allocator
+identity. The 0.0.63 candidate does not claim that handoff is implemented.

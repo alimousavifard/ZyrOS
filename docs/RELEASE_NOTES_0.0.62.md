@@ -1,4 +1,4 @@
-# ZyrOS 0.0.62 — Boot contract-test modularization and implementation traceability (candidate)
+# ZyrOS 0.0.62 — Boot contract-test modularization and implementation traceability (accepted)
 
 ## Changed
 
@@ -31,8 +31,9 @@
 
 ## Validation status
 
-This package is a development candidate. The source refactor and metadata
-consistency checks were inspected statically in the packaging environment, but
-Rust compilation, host tests, freestanding checks, ELF inspection, and QEMU
-boot tests could not be executed there because the Rust toolchain is unavailable.
-The exact-commit CI gate for 0.0.62 remains required.
+GitHub Actions #81 passed on commit `522f022` in 3m 52s and produced the
+`zyros-0.0.62-iso` and `zyros-boot-diagnostics` artifacts (maintainer-provided
+result). This satisfies the exact-commit CI gate for 0.0.62. The packaging
+environment used to prepare the subsequent 0.0.63 candidate does not have the
+Rust toolchain, so its local validation is limited to source, metadata, and
+patch-integrity checks; 0.0.63 still requires its own exact-commit CI run.

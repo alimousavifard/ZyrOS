@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.62 (boot contract-test modularization and implementation traceability; exact-commit CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.63 (live Buddy zone-planning audit against the active PMM; exact-commit CI pending; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.61 — DMA mapping lifecycle state machine; GitHub Actions #78 passed on commit `95a4bd9` (maintainer-provided result).
+**Last accepted milestone:** 0.0.62 — boot contract-test modularization and implementation traceability; GitHub Actions #81 passed on commit `522f022` (maintainer-provided result).
 
 **Current test target:** x86-64 in QEMU
 
@@ -792,7 +792,7 @@ The state machine records caller/driver assertions; it does not independently
 observe hardware completion or prove that a device is quiescent.
 
 
-## Boot contract-test modularization and implementation traceability (0.0.62 candidate)
+## Boot contract-test modularization and implementation traceability (0.0.62 accepted)
 
 The QEMU-executed portable contract tests have been moved from the kernel entry
 source into `src/boot/contract_tests.rs`. Their call order, success/failure
@@ -804,5 +804,22 @@ A new implementation matrix distinguishes code that is active in the normal
 boot path from detached page-table facilities, host-tested portable contracts,
 and capabilities that are not implemented. A CI metadata check now verifies
 that package versions, candidate status, roadmap, and release notes stay
-consistent. This refactor does not activate a detached page-table root, replace
+consistent. GitHub Actions #81 passed on commit `522f022` (maintainer-provided
+result). This refactor does not activate a detached page-table root, replace
 the boot PMM with Buddy, or add a scheduler, drivers, or hardware DMA backend.
+
+
+## Live Buddy zone-planning audit (0.0.63 candidate)
+
+The boot path now runs the platform-neutral Buddy zone planner against the
+active PMM's normalized memory map and the same reservation registry used by
+the PMM. A no-workspace summary reports the number of planned zones, total
+planned frames, largest zone, and maximum order. Boot continues only when the
+planner's total frame inventory exactly matches the active PMM and the frame
+size agrees.
+
+This is an integration audit, not a Buddy allocator activation: it does not
+construct Buddy allocators, transfer physical-range ownership, or replace the
+active `PhysicalFrameAllocator`. The purpose is to prove live map/reservation
+parity before any future ownership handoff is designed. Exact-commit CI remains
+pending for this candidate.

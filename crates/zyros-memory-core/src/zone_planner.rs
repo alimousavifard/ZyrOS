@@ -170,6 +170,40 @@ pub struct MemoryZonePlan {
     class: BuddyZoneClass,
 }
 
+/// Aggregate result of planning all allocatable zones without storing the
+/// individual descriptors. This is useful for boot-time parity audits where
+/// allocating a large plan workspace would be undesirable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryZonePlanSummary {
+    zone_count: usize,
+    frame_count: u64,
+    largest_zone_frames: u64,
+    max_order: Option<u8>,
+    frame_size_bytes: u64,
+}
+
+impl MemoryZonePlanSummary {
+    pub const fn zone_count(self) -> usize {
+        self.zone_count
+    }
+
+    pub const fn frame_count(self) -> u64 {
+        self.frame_count
+    }
+
+    pub const fn largest_zone_frames(self) -> u64 {
+        self.largest_zone_frames
+    }
+
+    pub const fn max_order(self) -> Option<u8> {
+        self.max_order
+    }
+
+    pub const fn frame_size_bytes(self) -> u64 {
+        self.frame_size_bytes
+    }
+}
+
 impl MemoryZonePlan {
     /// Empty sentinel suitable for initializing caller-owned output storage.
     pub const EMPTY: Self = Self {
@@ -314,6 +348,7 @@ pub enum MemoryZonePlanError {
     AddressLimitNotFrameAligned,
     AddressOverflow,
     PlanCountOverflow,
+    FrameCountOverflow,
     CapacityFull { required: usize, capacity: usize },
 }
 
@@ -335,6 +370,7 @@ impl MemoryZonePlanError {
             }
             Self::AddressOverflow => "memory-zone planning address arithmetic overflowed",
             Self::PlanCountOverflow => "memory-zone plan count exceeds usize capacity",
+            Self::FrameCountOverflow => "memory-zone frame count exceeds u64 capacity",
             Self::CapacityFull { .. } => {
                 "caller-provided memory-zone plan storage is too small"
             }
@@ -353,6 +389,58 @@ impl MemoryZonePlanError {
 pub struct MemoryMapZonePlanner;
 
 impl MemoryMapZonePlanner {
+    /// Summarize all allocatable zones without materializing their descriptors.
+    ///
+    /// This performs the same source, reservation, alignment, and address-range
+    /// validation as [`Self::plan`]. It is intended for integration audits: a
+    /// platform can compare the planner's total frame inventory with its active
+    /// PMM without constructing a second allocator or reserving a large output
+    /// array. The result is descriptive only and does not claim physical memory.
+    pub fn summarize(
+        memory_map: &dyn MemoryRegionSource,
+        reservations: Option<&dyn MemoryReservationSource>,
+        frame_size: FrameSize,
+        max_order: u8,
+        classes: MemoryZoneClassPolicy,
+    ) -> Result<MemoryZonePlanSummary, MemoryZonePlanError> {
+        let mut frame_count = 0u64;
+        let mut largest_zone_frames = 0u64;
+        let mut max_planned_order = None;
+        let mut frame_count_overflow = false;
+
+        let zone_count = walk_plans(
+            memory_map,
+            reservations,
+            frame_size,
+            max_order,
+            classes,
+            None,
+            &mut |plan| {
+                match frame_count.checked_add(plan.frame_count()) {
+                    Some(total) => frame_count = total,
+                    None => frame_count_overflow = true,
+                }
+                largest_zone_frames = largest_zone_frames.max(plan.frame_count());
+                max_planned_order = Some(match max_planned_order {
+                    Some(current) => current.max(plan.order()),
+                    None => plan.order(),
+                });
+            },
+        )?;
+
+        if frame_count_overflow {
+            return Err(MemoryZonePlanError::FrameCountOverflow);
+        }
+
+        Ok(MemoryZonePlanSummary {
+            zone_count,
+            frame_count,
+            largest_zone_frames,
+            max_order: max_planned_order,
+            frame_size_bytes: frame_size.bytes(),
+        })
+    }
+
     /// Fill `output` with naturally aligned buddy-zone descriptors.
     ///
     /// Only `Usable` and `ReclaimedBootloader` regions are considered. Physical
@@ -1352,5 +1440,24 @@ mod tests {
             Ok(0)
         );
         assert_eq!(output, [MemoryZonePlan::EMPTY; 2]);
+    }
+
+    #[test]
+    fn summary_reports_zero_zones_without_allocating_a_workspace() {
+        let map = SliceMap(&[region(0x1000, 0x8000, MemoryRegionKind::AcpiReclaimable)]);
+        let summary = MemoryMapZonePlanner::summarize(
+            &map,
+            None,
+            frame_size(),
+            4,
+            classes(),
+        )
+        .unwrap();
+
+        assert_eq!(summary.zone_count(), 0);
+        assert_eq!(summary.frame_count(), 0);
+        assert_eq!(summary.largest_zone_frames(), 0);
+        assert_eq!(summary.max_order(), None);
+        assert_eq!(summary.frame_size_bytes(), frame_size().bytes());
     }
 }

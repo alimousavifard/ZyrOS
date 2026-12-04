@@ -1103,7 +1103,7 @@ Safety boundary: lifecycle state is a software contract. It cannot independently
 observe hardware completion or replace driver/device quiescence checks.
 
 
-## 0.0.62 — Boot contract-test modularization and implementation traceability (candidate)
+## 0.0.62 — Boot contract-test modularization and implementation traceability (accepted)
 
 - [x] Move the seven portable kernel contract-test functions and synthetic
       memory-map fixtures into `src/boot/contract_tests.rs`.
@@ -1113,9 +1113,27 @@ observe hardware completion or replace driver/device quiescence checks.
 - [x] Add an implementation matrix documenting active, detached, contract-only,
       test-only, and not-yet-implemented capabilities.
 - [x] Add a CI metadata consistency and whitespace check.
-- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
-      QEMU boot-test variants.
+- [x] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants in GitHub Actions #81 on commit `522f022`
+      (maintainer-provided result).
 
 Safety boundary: this milestone is a structural and traceability improvement.
 It does not activate detached page tables, replace the boot PMM with Buddy,
 add hardware DMA, or introduce task/process execution.
+
+
+## 0.0.63 — Live Buddy zone-planning audit (candidate)
+
+- [x] Add an allocation-free summary API for planned Buddy zones.
+- [x] Verify summary output against materialized plans in host integration tests.
+- [x] Run the planner during normal boot against the active PMM memory map and
+      the same reservation registry.
+- [x] Compare planned frame count and frame size with the active PMM; halt with
+      explicit diagnostics if parity fails.
+- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants for the 0.0.63 candidate.
+
+Safety boundary: this is a live planning/parity audit only. It does not create
+Buddy allocators over PMM-owned ranges, transfer physical ownership, or replace
+the active `PhysicalFrameAllocator`. A transactional ownership handoff remains
+a separate future milestone.

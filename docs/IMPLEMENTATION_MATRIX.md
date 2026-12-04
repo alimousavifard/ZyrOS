@@ -1,7 +1,7 @@
 # ZyrOS implementation matrix
 
-**Source baseline:** repository snapshot at commit `95a4bd9` (0.0.61)
-**Current candidate:** 0.0.62
+**Source baseline:** maintainer-confirmed 0.0.62 commit `522f022`
+**Current candidate:** 0.0.63
 **Purpose:** distinguish implementation in source from integration and validation
 level. A type, API, or unit test does not by itself mean a capability is active
 in the normal kernel boot path.
@@ -32,7 +32,7 @@ in the normal kernel boot path.
 |---|---|---|---|
 | Physical frame allocator | Reservation-aware `PhysicalFrameAllocator` with explicit move-only frame tokens, bounded release/reuse, and explicit zero-fill through the HHDM. | Boot-integrated; QEMU-tested | This remains the active boot PMM. Allocations are not automatically zeroed. |
 | Buddy allocator | Fixed-capacity Buddy zones, multi-zone manager, constrained allocation, and token-routed release. | Host-tested contract | Not connected to the active boot PMM. |
-| Zone planner | Converts usable memory and reservations into aligned power-of-two zone plans and reachability classes. | Host-tested contract | Produces plans; it does not activate zones in the boot allocator. |
+| Zone planner | Converts the active PMM map and reservation ledger into an allocation-free summary of aligned power-of-two zone plans; boot compares its frame total with the PMM. | Candidate boot-integrated audit (CI pending) | Summary only: no Buddy zones are constructed, no ownership is transferred, and the PMM remains active. |
 | Page-table inspection | Read-only inspection and translation of the active x86-64 page-table hierarchy. | Boot-integrated; QEMU-tested | Inspection does not modify active mappings. |
 | Detached page tables | Candidate hierarchy construction, mapping, independent walking, permission checks, guard markers, unmapping, and empty-table reclamation. | QEMU-tested / detached | Normal boot does not load the candidate root into CR3. |
 | Address-space registry | Bounded lifecycle records, mapping/guard/branch accounting, leases, and detached destruction flows. | QEMU-tested contract | Does not establish process isolation or own all mapped data frames. |
@@ -64,8 +64,9 @@ in the normal kernel boot path.
 ## Immediate engineering gates
 
 1. Keep the active PMM and Buddy allocator as separate implementations until a
-   reviewed adapter and parity tests prove ownership, reservation, rollback,
-   and release semantics.
+   reviewed transactional adapter and parity tests prove ownership, reservation,
+   rollback, outstanding-token, metadata-backing, and release semantics. The
+   0.0.63 boot audit proves inventory parity only; it is not an ownership handoff.
 2. Complete a production-grade Address Space activation design before normal
    boot changes CR3. Include kernel mapping coverage, exception rollback,
    TLB behavior, and a clear single-CPU/SMP contract.

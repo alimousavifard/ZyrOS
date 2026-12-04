@@ -69,6 +69,29 @@ fn planner_pmm_and_buddy_manager_agree_on_exact_allocatable_frames() {
         .sum::<u64>();
     assert_eq!(planned_frames, 15);
 
+    let summary = MemoryMapZonePlanner::summarize(
+        &map,
+        Some(&reservations),
+        frame_size,
+        4,
+        MemoryZoneClassPolicy::new(BuddyZoneClass::new(1), BuddyZoneClass::new(2)),
+    )
+    .expect("summarize allocatable zones");
+    let largest_zone_frames = plans[..plan_count]
+        .iter()
+        .map(|plan| plan.frame_count())
+        .max()
+        .expect("at least one planned zone");
+    let max_order = plans[..plan_count]
+        .iter()
+        .map(|plan| plan.order())
+        .max();
+    assert_eq!(summary.zone_count(), plan_count);
+    assert_eq!(summary.frame_count(), planned_frames);
+    assert_eq!(summary.largest_zone_frames(), largest_zone_frames);
+    assert_eq!(summary.max_order(), max_order);
+    assert_eq!(summary.frame_size_bytes(), frame_size.bytes());
+
     // Phase one: independently measure and enumerate the exact PMM frame set.
     let pmm_owner = PhysicalMemoryDomainOwner::new();
     // SAFETY: the test uses one synthetic, stable, non-overlapping map. This

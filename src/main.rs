@@ -1285,6 +1285,58 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_dec_u64(frame_allocator.reservation_count() as u64);
     arch::x86_64::serial::write_str("\r\n");
 
+    // Run the portable Buddy zone planner against the exact normalized map and
+    // reservation ledger already consumed by the active PMM. This is a
+    // descriptive parity audit only: it does not construct Buddy allocators,
+    // claim physical ranges a second time, or change the active PMM.
+    let buddy_zone_summary = match memory::MemoryMapZonePlanner::summarize(
+        frame_allocator.memory_map(),
+        Some(&reservation_registry),
+        frame_size,
+        18,
+        memory::MemoryZoneClassPolicy::new(
+            memory::BuddyZoneClass::new(1),
+            memory::BuddyZoneClass::new(2),
+        ),
+    ) {
+        Ok(summary) => summary,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Buddy zone planning audit: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_ZONE_PLAN_AUDIT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
+    if buddy_zone_summary.zone_count() == 0
+        || buddy_zone_summary.frame_count() != frame_allocator.total_frames()
+        || buddy_zone_summary.frame_size_bytes() != frame_size.bytes()
+    {
+        arch::x86_64::serial::write_str("[FAIL] Buddy zone plan does not match the active PMM frame inventory.\r\n");
+        arch::x86_64::serial::write_str("[BUDDY-PLAN] planned_frames=");
+        arch::x86_64::serial::write_dec_u64(buddy_zone_summary.frame_count());
+        arch::x86_64::serial::write_str(" pmm_frames=");
+        arch::x86_64::serial::write_dec_u64(frame_allocator.total_frames());
+        arch::x86_64::serial::write_str(" zones=");
+        arch::x86_64::serial::write_dec_u64(buddy_zone_summary.zone_count() as u64);
+        arch::x86_64::serial::write_str("\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BUDDY_ZONE_PLAN_PARITY_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    arch::x86_64::serial::write_str("[BUDDY-PLAN] zones=");
+    arch::x86_64::serial::write_dec_u64(buddy_zone_summary.zone_count() as u64);
+    arch::x86_64::serial::write_str(" frames=");
+    arch::x86_64::serial::write_dec_u64(buddy_zone_summary.frame_count());
+    arch::x86_64::serial::write_str(" max_order=");
+    arch::x86_64::serial::write_dec_u64(buddy_zone_summary.max_order().unwrap_or(0) as u64);
+    arch::x86_64::serial::write_str(" largest_zone_frames=");
+    arch::x86_64::serial::write_dec_u64(buddy_zone_summary.largest_zone_frames());
+    arch::x86_64::serial::write_str("\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Buddy zone plan matches active PMM allocatable-frame inventory\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_ZONE_PLAN_PARITY_PASSED\r\n");
+
     // The frame token is move-only: it cannot be copied or cloned in safe Rust.
     let mut frames: [Option<memory::PhysicalFrame<'_>>; 3] = [None, None, None];
     let mut original_addresses = [0u64; 3];

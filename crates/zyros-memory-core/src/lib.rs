@@ -51,7 +51,7 @@ pub use shared_frame::{
 };
 pub use zone_planner::{
     MemoryMapZonePlanner, MemoryZoneAddressClassPolicy, MemoryZoneClassPolicy,
-    MemoryZonePlan, MemoryZonePlanError,
+    MemoryZonePlan, MemoryZonePlanError, MemoryZonePlanSummary,
 };
 pub use virtual_memory::{
     PageMapping, PagePermissions, PageSize, PhysicalAddress, VirtualAddress,

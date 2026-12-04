@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.62 (boot contract-test modularization and implementation traceability; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.61 (DMA mapping lifecycle state machine; GitHub Actions #78 passed on commit `95a4bd9`, per maintainer-provided result)
+**Current development candidate:** 0.0.63 (live Buddy zone-planning audit against the active PMM; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.62 (boot contract-test modularization and implementation traceability; GitHub Actions #81 passed on commit `522f022`, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -611,16 +611,30 @@ bus translation, pinning, or device programming is implemented.
   observation.
 - GitHub Actions #78 passed on commit `95a4bd9` (maintainer-provided result).
 
-## Current candidate: 0.0.62 — Boot contract-test modularization and implementation traceability
+## Accepted milestone: 0.0.62 — Boot contract-test modularization and implementation traceability
 
 - Move the seven kernel-side portable contract-test functions and their
   synthetic memory-map fixtures into `src/boot/contract_tests.rs`.
-- Preserve the existing test call order, boot-time execution, and diagnostic
+- Preserve their existing test call order, boot-time execution, and diagnostic
   markers; this is a structural refactor, not a reduction in test coverage.
 - Move normalized boot memory-map serial reporting into
   `src/boot/diagnostics.rs`.
 - Add `docs/IMPLEMENTATION_MATRIX.md` to distinguish boot-path integration,
   detached implementations, host-tested contracts, and missing subsystems.
 - Add a CI check for version/status/release-note consistency and whitespace.
-- Exact-commit host tests, freestanding check, kernel Build, and QEMU boot
-  tests for 0.0.62 remain pending.
+- GitHub Actions #81 passed on commit `522f022` (maintainer-provided result).
+
+## Current candidate: 0.0.63 — Live Buddy zone-planning audit
+
+- Add an allocation-free summary API that validates and counts Buddy zone plans
+  without requiring a descriptor workspace.
+- Extend host integration tests to compare the summary with materialized plans
+  and the reservation-aware PMM frame inventory.
+- Run the summary during normal boot using the active PMM memory map and its
+  reservation registry.
+- Require exact parity for allocatable frame count and frame size; report zone
+  count, largest zone, and maximum order over the serial diagnostic channel.
+- Keep Buddy allocators detached: no physical ownership is transferred and the
+  active PMM remains unchanged.
+- Exact-commit host tests, freestanding check, kernel Build, and QEMU boot tests
+  for 0.0.63 remain pending.
