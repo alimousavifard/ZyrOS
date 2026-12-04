@@ -1,6 +1,6 @@
 # ZyrOS Product Strategy: General Core, Infrastructure-First Products
 
-**Status:** Product direction / planning document  
+**Status:** Product direction / planning document
 **Scope:** Long-term product strategy; not an implementation commitment or release promise.
 
 ## 1. Strategic direction
