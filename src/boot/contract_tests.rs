@@ -5,7 +5,7 @@
 //! easier to audit without changing test order, diagnostics, or runtime behavior.
 
 use crate::arch;
-use crate::memory::{self, MemoryRegionSource};
+use crate::memory::{self, MemoryRegionSource, MemoryReservationSource};
 
 /// Validate the five linker-defined kernel image ranges, including the
 /// dedicated bootstrap stack, without touching hardware.
