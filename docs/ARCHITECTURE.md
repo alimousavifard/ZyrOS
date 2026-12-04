@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.48 candidate)
+# ZyrOS — Architecture Notes (0.0.49 candidate)
 
 ## Current milestone
 
@@ -29,8 +29,11 @@ APIC/x2APIC. The accepted 0.0.46 milestone hardens physical-frame allocator
 identity and adds an ELF load-segment W+X policy check in CI; GitHub Actions #62
 passed on commit `b8da991`. The accepted 0.0.47 milestone introduces a
 non-cloneable physical-memory domain claim consumed by one allocator; GitHub
-Actions #63 passed on commit `db3d6dd`. The 0.0.48 candidate adds bootstrap-stack
-watermark and canary-zone diagnostics without modifying the active page tables.
+Actions #63 passed on commit `db3d6dd`. The accepted 0.0.48 milestone adds bootstrap-stack watermark and canary-zone
+diagnostics without modifying active page tables; GitHub Actions #64 passed on
+commit `7183275` (maintainer-provided result). The 0.0.49 candidate extracts
+platform-neutral memory primitives into a separate `no_std` crate and adds
+host-side unit tests.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -1123,7 +1126,7 @@ No active page-table root is switched, no APIC is enabled, and no SMP or remote
 TLB shootdown behavior is introduced. GitHub Actions #63 passed on commit
 `db3d6dd` (maintainer-provided result).
 
-## 0.0.48 candidate — bootstrap-stack watermark and canary-zone diagnostics
+## 0.0.48 accepted — bootstrap-stack watermark and canary-zone diagnostics
 
 The assembly entry trampoline paints the complete 64 KiB bootstrap stack with a
 fixed 64-bit pattern before switching RSP. The x86-64 stack audit scans the
@@ -1139,3 +1142,32 @@ Limine active page tables are not modified; a real guard page requires a verifie
 ELF segment mapping contract and a separately tested page-table transition.
 The CI ISO artifact name is now generated from `Cargo.toml` so it follows the
 actual kernel package version.
+
+
+## Platform-neutral memory-core crate (0.0.49 candidate)
+
+The first extraction moves five implementation modules into
+`crates/zyros-memory-core`: physical-frame ownership/allocation (`frame`),
+normalized memory-map descriptions (`map`), physical reservations
+(`reservation`), shared-frame reference bookkeeping (`shared_frame`), and
+virtual-memory mapping descriptions (`virtual_memory`). The crate is `no_std`,
+uses no external dependencies, and performs no page-table, direct-map, TLB, or
+platform I/O operations.
+
+The kernel facade at `src/memory` re-exports these modules so existing paths
+remain stable. The address-space lifecycle registry remains in the kernel crate
+for now because the x86-64 adapter currently uses crate-private lifecycle
+rollback operations. Bootloader-reclaim admission also remains kernel-side
+because its evidence constructor is intentionally restricted to the verified
+architecture audit path.
+
+The CI workflow runs host unit tests for the extracted crate before building
+the freestanding x86-64 kernel. Tests cover mapping invariants, W^X rejection,
+reservation ordering and conflicting ownership, and one-shot memory-domain
+claim behavior.
+
+This extraction is organizational and testability-focused: it does not alter
+allocator algorithms or ownership semantics, and it does not introduce heap
+allocation, active page-table changes, CR3 switching, TLB invalidation, APIC,
+SMP, external interrupts, or user-mode execution. Exact-commit CI acceptance
+remains pending.

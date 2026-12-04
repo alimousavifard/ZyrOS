@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.48 (bootstrap-stack watermark and canary-zone diagnostics; awaiting exact-commit CI; not a stable operating-system release)
+**Development candidate:** 0.0.49 (first extraction of platform-neutral memory primitives into `zyros-memory-core`; host unit tests added; awaiting exact-commit CI; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.47 — exclusive physical-memory domain claims; GitHub Actions #63 passed on commit `db3d6dd` (maintainer-provided result). The claim is non-cloneable and consumed by one allocator; independently-created overlapping domains remain an unsafe platform contract.
+**Last completed milestone:** 0.0.48 — bootstrap-stack watermark and canary-zone diagnostics; GitHub Actions #64 passed on commit `7183275` (maintainer-provided result). This is a software canary and diagnostic watermark, not a hardware-unmapped guard page.
 
 **Current test target:** x86-64 in QEMU
 
@@ -518,10 +518,22 @@ This prevents accidental duplication through safe constructors; it is not a
 runtime global range-arbitration registry.
 
 
-The 0.0.48 candidate initializes the 64 KiB bootstrap stack with a known pattern
+The accepted 0.0.48 milestone initializes the 64 KiB bootstrap stack with a known pattern
 in the assembly entry trampoline, measures conservative stack high-water usage,
 and checks a 256-byte bottom canary-zone canary plus a 2 KiB minimum headroom before
 bootloader-memory reclaim and activation preflight. The QEMU script requires the
 new stack-audit markers. CI artifact naming is derived from Cargo package version
 instead of a stale hard-coded release number. This is diagnostic hardening, not
 a hardware-unmapped guard page; the live bootloader page tables are not modified.
+
+
+## Memory-core extraction (0.0.49 candidate)
+
+The first extraction moves the platform-neutral physical-frame allocator,
+normalized memory-map types, reservation registry, shared-frame registry, and
+virtual-memory mapping descriptions into the standalone `zyros-memory-core`
+`no_std` crate. The kernel keeps compatibility module paths under
+`crate::memory`. The address-space lifecycle registry and bootloader-reclaim
+admission adapter remain kernel-side for now because their current internal
+state transitions and verified-audit handoff are coupled to architecture
+code. Host unit tests exercise the extracted crate independently of QEMU.

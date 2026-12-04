@@ -1,11 +1,16 @@
-//! Small platform-neutral memory primitives.
+//! Kernel-facing memory facade.
+//!
+//! Platform-neutral allocation and mapping primitives are implemented by the
+//! standalone `zyros-memory-core` crate. Address-space lifecycle bookkeeping
+//! and bootloader-reclaim admission remain kernel-side adapters because they
+//! currently participate in architecture-specific destruction and audit flows.
 
 pub mod address_space;
 pub mod frame;
 pub mod map;
+pub mod reclaim;
 pub mod reservation;
 pub mod shared_frame;
-pub mod reclaim;
 pub mod virtual_memory;
 
 pub use address_space::{
@@ -13,24 +18,22 @@ pub use address_space::{
     AddressSpaceRegistry, AddressSpaceSlot, AddressSpaceState,
 };
 pub use frame::{
-    FrameAllocatorError, FrameSize, PhysicalFrame, PhysicalFrameAllocator,
-    PhysicalMemoryDomain, PhysicalMemoryDomainOwner,
+    FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,
+    PhysicalFrameAllocator, PhysicalMemoryDomain, PhysicalMemoryDomainOwner,
 };
 pub use map::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
 pub use reclaim::{BootloaderReclaimEvidence, BootloaderReclaimMap};
 pub use reservation::{
-    MemoryReservationError, MemoryReservationKind, MemoryReservationOwner,
-    MemoryReservationRegistry, MemoryReservationSlot, MemoryReservationSource,
-    ReservationLifetime,
+    MemoryReservation, MemoryReservationError, MemoryReservationId,
+    MemoryReservationKind, MemoryReservationOwner, MemoryReservationRegistry,
+    MemoryReservationSlot, MemoryReservationSource, ReservationLifetime,
 };
-
 pub use shared_frame::{
     SharedPhysicalFrameError, SharedPhysicalFrameInfo, SharedPhysicalFrameRef,
     SharedPhysicalFrameRegistry, SharedPhysicalFrameRelease,
     SharedPhysicalFrameReleaseError, SharedPhysicalFrameRegistrationError,
     SharedPhysicalFrameSlot,
 };
-
 pub use virtual_memory::{
     PageMapping, PagePermissions, PageSize, PhysicalAddress, VirtualAddress,
     VirtualMemoryError,

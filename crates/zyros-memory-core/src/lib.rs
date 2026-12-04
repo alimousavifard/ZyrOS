@@ -1,0 +1,200 @@
+//! Platform-neutral, allocation-free memory primitives for the ZyrOS kernel.
+//!
+//! This crate is deliberately `no_std` and does not depend on a boot protocol,
+//! CPU architecture, page-table implementation, or operating-system ABI.
+//! Platform adapters normalize their memory descriptions into these types and
+//! retain responsibility for mapping, zeroing, cache attributes, TLB
+//! invalidation, and synchronization.
+
+#![no_std]
+
+#[cfg(test)]
+extern crate std;
+
+pub mod frame;
+pub mod map;
+pub mod reservation;
+pub mod shared_frame;
+pub mod virtual_memory;
+
+pub use frame::{
+    FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,
+    PhysicalFrameAllocator, PhysicalMemoryDomain, PhysicalMemoryDomainOwner,
+};
+pub use map::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
+pub use reservation::{
+    MemoryReservation, MemoryReservationError, MemoryReservationId,
+    MemoryReservationKind, MemoryReservationOwner, MemoryReservationRegistry,
+    MemoryReservationSlot, MemoryReservationSource, ReservationLifetime,
+};
+pub use shared_frame::{
+    SharedPhysicalFrameError, SharedPhysicalFrameInfo, SharedPhysicalFrameRef,
+    SharedPhysicalFrameRegistry, SharedPhysicalFrameRelease,
+    SharedPhysicalFrameReleaseError, SharedPhysicalFrameRegistrationError,
+    SharedPhysicalFrameSlot,
+};
+pub use virtual_memory::{
+    PageMapping, PagePermissions, PageSize, PhysicalAddress, VirtualAddress,
+    VirtualMemoryError,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone, Copy)]
+    struct SingleRegion {
+        region: MemoryRegion,
+    }
+
+    impl MemoryRegionSource for SingleRegion {
+        fn region_count(&self) -> usize {
+            1
+        }
+
+        fn region_at(&self, index: usize) -> Option<MemoryRegion> {
+            (index == 0).then_some(self.region)
+        }
+    }
+
+    fn usable_region() -> SingleRegion {
+        SingleRegion {
+            region: MemoryRegion {
+                base: 0x1000,
+                length: 0x4000,
+                kind: MemoryRegionKind::Usable,
+            },
+        }
+    }
+
+    #[test]
+    fn page_size_requires_a_nonzero_power_of_two() {
+        assert_eq!(PageSize::new(4096).unwrap().bytes(), 4096);
+        assert_eq!(PageSize::new(0), Err(VirtualMemoryError::InvalidPageSize));
+        assert_eq!(PageSize::new(3000), Err(VirtualMemoryError::InvalidPageSize));
+    }
+
+    #[test]
+    fn writable_executable_permissions_are_rejected() {
+        assert_eq!(
+            PagePermissions::new(true, true, true),
+            Err(VirtualMemoryError::WritableExecutable)
+        );
+        assert_eq!(
+            PagePermissions::new(false, false, false),
+            Err(VirtualMemoryError::NoPermissions)
+        );
+    }
+
+    #[test]
+    fn page_mapping_checks_alignment_and_translates_within_bounds() {
+        let page_size = PageSize::new(4096).unwrap();
+        let permissions = PagePermissions::new(true, false, false).unwrap();
+        let mapping = PageMapping::new(
+            VirtualAddress::new(0x4000),
+            PhysicalAddress::new(0x8000),
+            page_size,
+            permissions,
+        )
+        .unwrap();
+
+        assert_eq!(
+            mapping.physical_address_at(VirtualAddress::new(0x4123)),
+            Some(PhysicalAddress::new(0x8123))
+        );
+        assert_eq!(
+            mapping.physical_address_at(VirtualAddress::new(0x5000)),
+            None
+        );
+        assert_eq!(
+            PageMapping::new(
+                VirtualAddress::new(0x4001),
+                PhysicalAddress::new(0x8000),
+                page_size,
+                permissions,
+            ),
+            Err(VirtualMemoryError::MisalignedVirtualAddress)
+        );
+    }
+
+    #[test]
+    fn reservations_are_ordered_and_reject_conflicting_owners() {
+        let mut slots = [MemoryReservationSlot::EMPTY; 3];
+        let mut registry = MemoryReservationRegistry::new(&mut slots);
+
+        registry
+            .reserve(
+                0x3000,
+                0x1000,
+                MemoryReservationKind::Other,
+                MemoryReservationOwner::Kernel,
+                ReservationLifetime::Permanent,
+            )
+            .unwrap();
+        registry
+            .reserve(
+                0x1000,
+                0x1000,
+                MemoryReservationKind::Other,
+                MemoryReservationOwner::Kernel,
+                ReservationLifetime::Permanent,
+            )
+            .unwrap();
+
+        assert_eq!(registry.reservation_at(0).unwrap().base(), 0x1000);
+        assert_eq!(registry.reservation_at(1).unwrap().base(), 0x3000);
+        assert_eq!(
+            registry.reserve(
+                0x1800,
+                0x1000,
+                MemoryReservationKind::Device,
+                MemoryReservationOwner::Device,
+                ReservationLifetime::Permanent,
+            ),
+            Err(MemoryReservationError::ConflictingOwners)
+        );
+    }
+
+    #[test]
+    fn one_shot_memory_domain_claim_can_be_retried_only_before_transfer() {
+        let owner = PhysicalMemoryDomainOwner::new();
+        // SAFETY: this test uses one stable, ordered, non-overlapping synthetic
+        // region and does not create any other owner for the same range.
+        let first = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner, usable_region()) };
+        assert!(first.is_ok());
+
+        // SAFETY: this deliberately attempts a second claim through the same
+        // owner; it must be rejected before another allocator can be created.
+        let second = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner, usable_region()) };
+        assert_eq!(
+            second.err(),
+            Some(FrameAllocatorError::PhysicalMemoryDomainAlreadyClaimed)
+        );
+
+        drop(first);
+        // SAFETY: the first untransferred claim was dropped, releasing its
+        // one-shot claim bit; this is the sole live owner for this test range.
+        let retry = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner, usable_region()) };
+        assert!(retry.is_ok());
+    }
+
+    #[test]
+    fn allocator_issues_a_frame_from_its_exclusive_domain() {
+        let owner = PhysicalMemoryDomainOwner::new();
+        // SAFETY: the synthetic region is stable, ordered, and exclusive to
+        // this single owner for the duration of the test.
+        let domain = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner, usable_region()) }
+            .expect("exclusive synthetic domain");
+        let frame_size = FrameSize::new(4096).unwrap();
+        let mut free_storage = [0u64; 2];
+        let mut allocator = PhysicalFrameAllocator::new(domain, frame_size, &mut free_storage)
+            .expect("allocator construction");
+
+        let frame = allocator
+            .allocate_frame()
+            .expect("frame allocation")
+            .expect("available frame");
+        assert_eq!(frame.start_address(), 0x1000);
+        assert!(allocator.free_frame(frame).is_ok());
+    }
+}

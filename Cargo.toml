@@ -1,6 +1,6 @@
 [package]
 name = "zyros-kernel"
-version = "0.0.48"
+version = "0.0.49"
 edition = "2021"
 license = "UNLICENSED"
 description = "The minimal experimental kernel of ZyrOS"
@@ -14,9 +14,19 @@ qemu-ist-test = []
 [profile.dev]
 panic = "abort"
 
+[profile.test]
+panic = "unwind"
+
 [profile.release]
 panic = "abort"
 opt-level = "s"
 lto = true
 codegen-units = 1
 strip = false
+
+[workspace]
+members = ["crates/zyros-memory-core"]
+resolver = "2"
+
+[dependencies]
+zyros-memory-core = { path = "crates/zyros-memory-core" }

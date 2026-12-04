@@ -46,3 +46,21 @@ If a local environment cannot run QEMU, state that clearly. Do not report an unr
 - [ ] Relevant build and QEMU checks were run, or unavailable checks are explicitly identified.
 - [ ] No secrets or unrelated generated artifacts are included.
 - [ ] Roadmap checkboxes are changed only when their stated evidence requirements are met.
+
+
+## Platform-neutral memory core
+
+The `crates/zyros-memory-core` package is a standalone `no_std` crate. Keep it
+free of bootloader, architecture, direct-map, page-table, and operating-system
+ABI dependencies. When adding a generic memory primitive, prefer caller-owned
+storage and explicit ownership contracts; do not introduce heap allocation or
+platform I/O into this crate.
+
+Run its host-side tests with:
+
+```bash
+cargo test -p zyros-memory-core --target x86_64-unknown-linux-gnu
+```
+
+Architecture-specific page-table, TLB, boot-protocol, and verified-reclaim
+logic remains in the kernel crate until it has a deliberate portable contract.

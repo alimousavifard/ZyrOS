@@ -27,4 +27,6 @@
 ## Validation
 
 Exact-commit Rust Build, ELF inspection, normal QEMU boot, exception, IST1, and
-CR3 rollback tests remain pending GitHub Actions for this candidate.
+CR3 rollback tests passed in GitHub Actions #64 on commit `7183275` (maintainer-
+provided result). The workflow produced `zyros-0.0.48-iso` and
+`zyros-boot-diagnostics` artifacts.

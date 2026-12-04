@@ -834,7 +834,7 @@ overlapping claims. No active-root switch, SMP, APIC, or remote TLB shootdown is
 introduced.
 
 
-## 0.0.48 — Bootstrap-stack watermark and canary-zone diagnostics (candidate)
+## 0.0.48 — Bootstrap-stack watermark and canary-zone diagnostics (accepted)
 
 - [x] Initialize the complete bootstrap stack with a known pattern in the
       assembly entry trampoline before switching RSP.
@@ -847,8 +847,29 @@ introduced.
       and an RSP inside the reserved canary zone.
 - [x] Require QEMU success markers for the stack contract and runtime audit.
 - [x] Derive the uploaded ISO artifact name from Cargo package version.
-- [ ] Pass exact-commit Rust Build and all QEMU variants.
+- [x] Pass exact-commit Rust Build and all QEMU variants on commit `7183275` (GitHub Actions #64, maintainer-provided result).
 
 Safety boundary: this is a software canary and diagnostic watermark, not an
 unmapped hardware guard page. No active page-table root, CR3, APIC, interrupt,
 SMP, or remote TLB behavior is changed.
+
+
+## 0.0.49 — Platform-neutral memory-core extraction (candidate)
+
+- [x] Create a standalone `no_std` crate at `crates/zyros-memory-core`.
+- [x] Move physical-frame allocation, memory-map descriptions, reservation
+      registry, shared-frame registry, and virtual-memory mapping descriptions
+      into the new crate.
+- [x] Preserve existing kernel-facing `crate::memory` module paths with
+      compatibility re-exports.
+- [x] Keep address-space lifecycle bookkeeping and bootloader-reclaim evidence
+      admission kernel-side until their architecture-facing APIs are redesigned.
+- [x] Add host unit tests for mapping, permission, reservation, and domain-claim
+      contracts.
+- [x] Add the host target and memory-core test step to GitHub Actions.
+- [ ] Pass exact-commit host unit tests, freestanding Rust Build, and all QEMU
+      boot-test variants.
+
+Safety boundary: this is a crate boundary and testability improvement only. It
+does not change allocator behavior, page-table construction, CR3, TLB, APIC,
+SMP, interrupt, or user-mode behavior.

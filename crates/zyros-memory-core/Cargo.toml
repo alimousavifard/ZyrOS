@@ -1,0 +1,9 @@
+[package]
+name = "zyros-memory-core"
+version = "0.0.49"
+edition = "2021"
+license = "UNLICENSED"
+description = "Platform-neutral, allocation-free memory primitives for ZyrOS"
+
+[lib]
+path = "src/lib.rs"
