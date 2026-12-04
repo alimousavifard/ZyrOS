@@ -600,6 +600,328 @@ impl<'a> BuddyAllocator<'a> {
     }
 }
 
+
+impl BuddyAllocator<'_> {
+    /// Return the best available block order when the request can be committed
+    /// without exhausting the metadata reserve for outstanding allocations.
+    fn best_fit_order_with_metadata(
+        &self,
+        requested_order: u8,
+    ) -> Result<Option<u8>, BuddyAllocatorError> {
+        if requested_order > self.max_order {
+            return Err(BuddyAllocatorError::InvalidOrder);
+        }
+
+        let mut best_block: Option<FreeBlock> = None;
+        let mut occupied_slots = 0usize;
+        for slot in self.free_blocks.iter() {
+            if let Some(block) = slot.block {
+                occupied_slots += 1;
+                if block.order > self.max_order {
+                    return Err(BuddyAllocatorError::CorruptMetadata);
+                }
+                if block.order >= requested_order
+                    && best_block.map_or(true, |current| block.order < current.order)
+                {
+                    best_block = Some(block);
+                }
+            }
+        }
+
+        let Some(best_block) = best_block else {
+            return Ok(None);
+        };
+        let best_order = best_block.order;
+        let block_frame_count = 1u64
+            .checked_shl(best_order as u32)
+            .ok_or(BuddyAllocatorError::CorruptMetadata)?;
+        let block_end = best_block
+            .start_frame
+            .checked_add(block_frame_count)
+            .ok_or(BuddyAllocatorError::CorruptMetadata)?;
+        if best_block.start_frame % block_frame_count != 0
+            || block_end > self.frame_count
+            || !self.bitmap_range_is_clear(best_block.start_frame, block_frame_count)
+        {
+            return Err(BuddyAllocatorError::CorruptMetadata);
+        }
+
+        let split_slots = (best_order - requested_order) as u64;
+        let required_empty_slots = split_slots
+            .checked_add(self.allocated_blocks)
+            .ok_or(BuddyAllocatorError::CorruptMetadata)?;
+        let empty_slots = self.free_blocks.len() - occupied_slots;
+        if required_empty_slots > empty_slots as u64 {
+            return Err(BuddyAllocatorError::MetadataFull);
+        }
+
+        Ok(Some(best_order))
+    }
+
+    fn end_address_exclusive(&self) -> Option<u64> {
+        self.frame_size
+            .bytes()
+            .checked_mul(self.frame_count)?
+            .checked_add(self.base_address)
+    }
+}
+
+/// Opaque caller-defined class for a buddy zone.
+///
+/// The platform adapter assigns meaning to each value (for example, a DMA-
+/// capable or ordinary-memory class). The platform-neutral memory core does
+/// not interpret the value or assume any architecture-specific zone layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BuddyZoneClass(u16);
+
+impl BuddyZoneClass {
+    pub const fn new(value: u16) -> Self {
+        Self(value)
+    }
+
+    pub const fn value(self) -> u16 {
+        self.0
+    }
+}
+
+/// A buddy allocator registered in a multi-zone manager.
+pub struct BuddyZone<'a> {
+    class: BuddyZoneClass,
+    allocator: BuddyAllocator<'a>,
+}
+
+impl<'a> BuddyZone<'a> {
+    pub fn new(class: BuddyZoneClass, allocator: BuddyAllocator<'a>) -> Self {
+        Self { class, allocator }
+    }
+
+    pub const fn class(&self) -> BuddyZoneClass {
+        self.class
+    }
+
+    pub const fn base_address(&self) -> u64 {
+        self.allocator.base_address()
+    }
+
+    pub const fn total_frames(&self) -> u64 {
+        self.allocator.total_frames()
+    }
+
+    pub const fn free_frames(&self) -> u64 {
+        self.allocator.free_frames()
+    }
+}
+
+/// Errors detected while composing independent buddy zones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuddyZoneManagerError {
+    NoZones,
+    FrameSizeMismatch,
+    AddressOverflow,
+    OverlappingZones,
+}
+
+impl BuddyZoneManagerError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoZones => "a buddy zone manager requires at least one zone",
+            Self::FrameSizeMismatch => "all buddy zones must use the same frame size",
+            Self::AddressOverflow => "a buddy zone end address overflows",
+            Self::OverlappingZones => "buddy zones must have disjoint physical ranges",
+        }
+    }
+}
+
+/// Fixed-capacity manager that composes multiple independent buddy zones.
+///
+/// Each zone retains its own free-block metadata and allocation bitmap. Zones
+/// must use the same minimum frame size and must cover disjoint physical
+/// ranges. Allocation uses a global best-fit policy: among matching zones, it
+/// chooses the smallest available block order, then the lowest physical base
+/// address as a deterministic tie-breaker. A caller may optionally restrict
+/// an allocation to one opaque [`BuddyZoneClass`].
+///
+/// The manager does not split arbitrary memory-map ranges or create zone
+/// workspaces. The platform adapter remains responsible for decomposing usable
+/// ranges into aligned power-of-two zones and constructing each underlying
+/// [`BuddyAllocator`] with exclusive physical ownership.
+pub struct BuddyZoneManager<'zones, 'workspace> {
+    zones: &'zones mut [BuddyZone<'workspace>],
+    frame_size: FrameSize,
+}
+
+impl<'zones, 'workspace> BuddyZoneManager<'zones, 'workspace> {
+    /// Validate and compose a caller-owned set of independently constructed
+    /// buddy zones.
+    pub fn new(
+        zones: &'zones mut [BuddyZone<'workspace>],
+    ) -> Result<Self, BuddyZoneManagerError> {
+        let Some(first) = zones.first() else {
+            return Err(BuddyZoneManagerError::NoZones);
+        };
+        let frame_size = first.allocator.frame_size();
+
+        for (index, zone) in zones.iter().enumerate() {
+            if zone.allocator.frame_size() != frame_size {
+                return Err(BuddyZoneManagerError::FrameSizeMismatch);
+            }
+            let zone_end = zone
+                .allocator
+                .end_address_exclusive()
+                .ok_or(BuddyZoneManagerError::AddressOverflow)?;
+
+            for previous in zones.iter().take(index) {
+                let previous_end = previous
+                    .allocator
+                    .end_address_exclusive()
+                    .ok_or(BuddyZoneManagerError::AddressOverflow)?;
+                if ranges_overlap(
+                    zone.allocator.base_address(),
+                    zone_end,
+                    previous.allocator.base_address(),
+                    previous_end,
+                ) {
+                    return Err(BuddyZoneManagerError::OverlappingZones);
+                }
+            }
+        }
+
+        Ok(Self { zones, frame_size })
+    }
+
+    /// Allocate from the globally best-fitting matching zone.
+    ///
+    /// `class = None` permits every zone. `Some(class)` restricts the search to
+    /// zones with exactly that caller-defined class. A missing class or a
+    /// matching zone with no suitable free block returns `Ok(None)`. If all
+    /// matching zones are too small for the requested order, `InvalidOrder` is
+    /// returned. Metadata exhaustion in one zone does not prevent trying a
+    /// different matching zone with sufficient metadata capacity.
+    pub fn allocate(
+        &mut self,
+        order: u8,
+        class: Option<BuddyZoneClass>,
+    ) -> Result<Option<BuddyAllocation<'workspace>>, BuddyAllocatorError> {
+        let mut selected: Option<(usize, u8)> = None;
+        let mut matching_zones = 0usize;
+        let mut order_capable_zones = 0usize;
+        let mut metadata_full = false;
+
+        for (index, zone) in self.zones.iter().enumerate() {
+            if class.map_or(false, |required| required != zone.class) {
+                continue;
+            }
+            matching_zones += 1;
+            if order > zone.allocator.max_order() {
+                continue;
+            }
+            order_capable_zones += 1;
+
+            match zone.allocator.best_fit_order_with_metadata(order) {
+                Ok(Some(candidate_order)) => {
+                    let replace = match selected {
+                        None => true,
+                        Some((best_index, best_order)) => {
+                            candidate_order < best_order
+                                || (candidate_order == best_order
+                                    && zone.allocator.base_address()
+                                        < self.zones[best_index].allocator.base_address())
+                        }
+                    };
+                    if replace {
+                        selected = Some((index, candidate_order));
+                    }
+                }
+                Ok(None) => {}
+                Err(BuddyAllocatorError::MetadataFull) => metadata_full = true,
+                Err(BuddyAllocatorError::InvalidOrder) => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        if let Some((index, _)) = selected {
+            return self.zones[index].allocator.allocate(order);
+        }
+        if metadata_full {
+            return Err(BuddyAllocatorError::MetadataFull);
+        }
+        if matching_zones > 0 && order_capable_zones == 0 {
+            return Err(BuddyAllocatorError::InvalidOrder);
+        }
+        Ok(None)
+    }
+
+    /// Return a block to the zone that issued its move-only allocation token.
+    pub fn free(
+        &mut self,
+        allocation: BuddyAllocation<'workspace>,
+    ) -> Result<(), BuddyFreeError<'workspace>> {
+        let Some(index) = self
+            .zones
+            .iter()
+            .position(|zone| zone.allocator.allocator_id == allocation.allocator_id)
+        else {
+            return Err(buddy_free_error(
+                BuddyAllocatorError::AllocationFromDifferentAllocator,
+                allocation,
+            ));
+        };
+        self.zones[index].allocator.free(allocation)
+    }
+
+    pub fn zone_count(&self) -> usize {
+        self.zones.len()
+    }
+
+    pub const fn frame_size(&self) -> FrameSize {
+        self.frame_size
+    }
+
+    pub fn zone_class(&self, index: usize) -> Option<BuddyZoneClass> {
+        self.zones.get(index).map(|zone| zone.class)
+    }
+
+    pub fn zone_base_address(&self, index: usize) -> Option<u64> {
+        self.zones
+            .get(index)
+            .map(|zone| zone.allocator.base_address())
+    }
+
+    pub fn zone_free_frames(&self, index: usize) -> Option<u64> {
+        self.zones
+            .get(index)
+            .map(|zone| zone.allocator.free_frames())
+    }
+
+    pub fn zone_allocated_frames(&self, index: usize) -> Option<u64> {
+        self.zones
+            .get(index)
+            .map(|zone| zone.allocator.allocated_frames())
+    }
+
+    pub fn total_frames(&self) -> Option<u64> {
+        self.zones.iter().try_fold(0u64, |total, zone| {
+            total.checked_add(zone.allocator.total_frames())
+        })
+    }
+
+    pub fn free_frames(&self) -> Option<u64> {
+        self.zones.iter().try_fold(0u64, |total, zone| {
+            total.checked_add(zone.allocator.free_frames())
+        })
+    }
+
+    pub fn allocated_frames(&self) -> Option<u64> {
+        self.zones.iter().try_fold(0u64, |total, zone| {
+            total.checked_add(zone.allocator.allocated_frames())
+        })
+    }
+}
+
+fn ranges_overlap(a_start: u64, a_end: u64, b_start: u64, b_end: u64) -> bool {
+    a_start < b_end && b_start < a_end
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -817,4 +1139,165 @@ mod tests {
         assert_eq!(buddy.allocated_blocks(), 0);
         assert_eq!(buddy.free_frames(), 8);
     }
+
+    #[test]
+    fn zone_manager_uses_global_best_fit_and_routes_releases() {
+        let mut slots_a = [BuddyFreeBlockSlot::EMPTY; 8];
+        let mut bitmap_a = [0u64; 1];
+        let mut slots_b = [BuddyFreeBlockSlot::EMPTY; 8];
+        let mut bitmap_b = [0u64; 1];
+        let zone_a = BuddyZone::new(
+            BuddyZoneClass::new(1),
+            allocator(0x8000, 8, &mut slots_a, &mut bitmap_a),
+        );
+        let zone_b = BuddyZone::new(
+            BuddyZoneClass::new(2),
+            allocator(0x1_0000, 16, &mut slots_b, &mut bitmap_b),
+        );
+        let mut zones = [zone_a, zone_b];
+        let mut manager = BuddyZoneManager::new(&mut zones).unwrap();
+
+        // The 8-frame zone has an order-3 block and is a better fit than the
+        // 16-frame zone's order-4 block for an order-2 request.
+        let best_fit = manager.allocate(2, None).unwrap().unwrap();
+        assert_eq!(best_fit.physical_start(), 0x8000);
+
+        // An explicit opaque class selects the second zone even though it is
+        // not the global best fit.
+        let class_restricted = manager
+            .allocate(2, Some(BuddyZoneClass::new(2)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(class_restricted.physical_start(), 0x1_0000);
+        assert_eq!(manager.zone_count(), 2);
+        assert_eq!(manager.total_frames(), Some(24));
+        assert_eq!(manager.allocated_frames(), Some(8));
+        assert_eq!(manager.free_frames(), Some(16));
+
+        manager.free(class_restricted).unwrap();
+        manager.free(best_fit).unwrap();
+        assert_eq!(manager.allocated_frames(), Some(0));
+        assert_eq!(manager.free_frames(), Some(24));
+        assert_eq!(manager.zone_free_frames(0), Some(8));
+        assert_eq!(manager.zone_free_frames(1), Some(16));
+    }
+
+
+    #[test]
+    fn zone_manager_breaks_equal_fit_ties_by_lowest_physical_base() {
+        let mut high_slots = [BuddyFreeBlockSlot::EMPTY; 8];
+        let mut high_bitmap = [0u64; 1];
+        let mut low_slots = [BuddyFreeBlockSlot::EMPTY; 8];
+        let mut low_bitmap = [0u64; 1];
+        let high_zone = BuddyZone::new(
+            BuddyZoneClass::new(5),
+            allocator(0x1_0000, 8, &mut high_slots, &mut high_bitmap),
+        );
+        let low_zone = BuddyZone::new(
+            BuddyZoneClass::new(5),
+            allocator(0x8000, 8, &mut low_slots, &mut low_bitmap),
+        );
+        let mut zones = [high_zone, low_zone];
+        let mut manager = BuddyZoneManager::new(&mut zones).unwrap();
+
+        let allocation = manager.allocate(2, None).unwrap().unwrap();
+        assert_eq!(allocation.physical_start(), 0x8000);
+        manager.free(allocation).unwrap();
+    }
+
+    #[test]
+    fn zone_manager_rejects_an_empty_zone_list() {
+        let mut zones: [BuddyZone<'static>; 0] = [];
+        assert_eq!(
+            BuddyZoneManager::new(&mut zones).err(),
+            Some(BuddyZoneManagerError::NoZones)
+        );
+    }
+
+    #[test]
+    fn zone_manager_skips_a_metadata_exhausted_zone() {
+        let mut small_slots = [BuddyFreeBlockSlot::EMPTY; 2];
+        let mut small_bitmap = [0u64; 1];
+        let mut large_slots = [BuddyFreeBlockSlot::EMPTY; 8];
+        let mut large_bitmap = [0u64; 1];
+        let small_zone = BuddyZone::new(
+            BuddyZoneClass::new(7),
+            allocator(0x8000, 8, &mut small_slots, &mut small_bitmap),
+        );
+        let large_zone = BuddyZone::new(
+            BuddyZoneClass::new(7),
+            allocator(0x1_0000, 8, &mut large_slots, &mut large_bitmap),
+        );
+        let mut zones = [small_zone, large_zone];
+        let mut manager = BuddyZoneManager::new(&mut zones).unwrap();
+
+        let allocation = manager
+            .allocate(0, Some(BuddyZoneClass::new(7)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(allocation.physical_start(), 0x1_0000);
+        manager.free(allocation).unwrap();
+        assert_eq!(manager.allocated_frames(), Some(0));
+    }
+
+    #[test]
+    fn zone_manager_rejects_mixed_frame_sizes() {
+        let mut slots_a = [BuddyFreeBlockSlot::EMPTY; 4];
+        let mut bitmap_a = [0u64; 1];
+        let mut slots_b = [BuddyFreeBlockSlot::EMPTY; 4];
+        let mut bitmap_b = [0u64; 1];
+        let zone_a = BuddyZone::new(
+            BuddyZoneClass::new(1),
+            allocator(0x8000, 8, &mut slots_a, &mut bitmap_a),
+        );
+        let frame_size_8k = FrameSize::new(8192).unwrap();
+        // SAFETY: this synthetic zone is disjoint from zone_a and has its own
+        // metadata workspaces; the test only validates manager compatibility.
+        let allocator_b = unsafe {
+            BuddyAllocator::new(
+                0x2_0000,
+                frame_size_8k,
+                8,
+                &mut slots_b,
+                &mut bitmap_b,
+            )
+        }
+        .unwrap();
+        let zone_b = BuddyZone::new(BuddyZoneClass::new(2), allocator_b);
+        let mut zones = [zone_a, zone_b];
+        assert_eq!(
+            BuddyZoneManager::new(&mut zones).err(),
+            Some(BuddyZoneManagerError::FrameSizeMismatch)
+        );
+    }
+
+    #[test]
+    fn zone_manager_reports_missing_classes_and_invalid_orders() {
+        let mut slots = [BuddyFreeBlockSlot::EMPTY; 8];
+        let mut bitmap = [0u64; 1];
+        let zone = BuddyZone::new(
+            BuddyZoneClass::new(3),
+            allocator(0x8000, 8, &mut slots, &mut bitmap),
+        );
+        let mut zones = [zone];
+        let mut manager = BuddyZoneManager::new(&mut zones).unwrap();
+
+        assert!(manager
+            .allocate(0, Some(BuddyZoneClass::new(4)))
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            manager.allocate(4, Some(BuddyZoneClass::new(3))).err(),
+            Some(BuddyAllocatorError::InvalidOrder)
+        );
+    }
+
+    #[test]
+    fn zone_range_overlap_predicate_handles_adjacent_and_nested_ranges() {
+        assert!(!ranges_overlap(0x1000, 0x3000, 0x3000, 0x5000));
+        assert!(ranges_overlap(0x1000, 0x5000, 0x3000, 0x7000));
+        assert!(ranges_overlap(0x1000, 0x7000, 0x2000, 0x3000));
+        assert!(!ranges_overlap(0x1000, 0x2000, 0x3000, 0x4000));
+    }
+
 }

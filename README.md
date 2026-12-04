@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.50 (additive fixed-capacity buddy allocator primitive in `zyros-memory-core`; not yet accepted; not a stable operating-system release)
+**Development candidate:** 0.0.51 (multi-zone composition for fixed-capacity buddy allocators; not yet accepted; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.49 — platform-neutral memory-core extraction; GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result).
+**Last accepted milestone:** 0.0.50 — fixed-capacity buddy allocator primitive; GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result).
 
 **Current test target:** x86-64 in QEMU
 
@@ -539,7 +539,7 @@ state transitions and verified-audit handoff are coupled to architecture
 code. Host unit tests exercise the extracted crate independently of QEMU.
 
 
-## Buddy allocator primitive (0.0.50 candidate)
+## Buddy allocator primitive (0.0.50 accepted)
 
 The memory-core crate adds an allocation-free, fixed-capacity binary buddy
 allocator for one contiguous, naturally aligned, power-of-two-sized zone. It
@@ -551,3 +551,23 @@ until the new primitive has broader tests and a zone-management adapter.
 The constructor is unsafe because the caller must ensure exclusive ownership
 of the represented physical range. The allocator does not map, clear, or
 dereference physical addresses.
+
+## Multi-zone buddy composition (0.0.51 candidate)
+
+The memory-core crate now adds `BuddyZoneManager`, which composes multiple
+independently constructed buddy allocators. All zones must use the same minimum
+frame size and cover disjoint physical ranges. Each zone carries an opaque,
+caller-defined `BuddyZoneClass`; the portable core does not assign
+architecture-specific meaning to those classes.
+
+Allocation searches matching zones globally and selects the smallest available
+free-block order, using the lowest physical base as a deterministic tie-breaker.
+A metadata-exhausted zone is skipped when another matching zone can satisfy the
+request. Release routes a move-only allocation token back to the allocator that
+issued it. The manager also reports per-zone and aggregate frame counts.
+
+The manager is still an additive primitive: callers must split arbitrary usable
+memory-map ranges into naturally aligned power-of-two zones, supply independent
+metadata workspaces, and establish exclusive ownership before constructing each
+underlying allocator. It does not replace the production PMM or change the boot
+path.

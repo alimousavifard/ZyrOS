@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.50 candidate)
+# ZyrOS — Architecture Notes (0.0.51 candidate)
 
 ## Current milestone
 
@@ -33,7 +33,7 @@ Actions #63 passed on commit `db3d6dd`. The accepted 0.0.48 milestone adds boots
 diagnostics without modifying active page tables; GitHub Actions #64 passed on
 commit `7183275` (maintainer-provided result). The accepted 0.0.49 milestone extracts
 platform-neutral memory primitives into a separate `no_std` crate and adds
-host-side unit tests; GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). The 0.0.50 candidate adds an independent fixed-capacity buddy allocator primitive.
+host-side unit tests; GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). The accepted 0.0.50 milestone adds an independent fixed-capacity buddy allocator primitive; GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result). The 0.0.51 candidate composes multiple independent buddy zones.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -1173,7 +1173,7 @@ SMP, external interrupts, or user-mode execution. GitHub Actions #65 passed on
 commit `63ad8f2` (maintainer-provided result).
 
 
-## Fixed-capacity buddy allocator primitive (0.0.50 candidate)
+## Fixed-capacity buddy allocator primitive (0.0.50 accepted)
 
 The memory-core crate now contains an additive binary buddy allocator for a
 single contiguous zone whose frame count is a power of two and whose physical
@@ -1196,3 +1196,26 @@ while the buddy primitive receives exact-commit host tests, freestanding-target
 checks, fuzz/property-style coverage, and a future adapter for decomposing
 arbitrary memory-map ranges into multiple zones. It does not access physical
 memory, perform page-table operations, or introduce SMP synchronization.
+
+## Multi-zone buddy composition (0.0.51 candidate)
+
+`BuddyZoneManager` composes a caller-owned slice of independently constructed
+`BuddyZone` entries. Construction validates that every zone uses the same
+`FrameSize`, that each computed end address is representable, and that no two
+physical ranges overlap. A zone carries an opaque `BuddyZoneClass(u16)` value;
+its meaning belongs to the platform adapter, so the portable core does not
+hard-code x86 DMA32 or other architecture-specific memory classes.
+
+Allocation performs a global best-fit search among matching zones. The
+smallest available free-block order wins; equal-order candidates are resolved
+by ascending physical base address. If one zone has a free block but lacks
+metadata capacity for a safe split, the manager may select another matching
+zone with sufficient metadata. A returned `BuddyAllocation` retains the
+underlying allocator identity, and `free` routes it to the issuing zone.
+
+The manager reports zone classes, base addresses, per-zone free/allocated
+frames, and checked aggregate frame counts. It does not construct zones from
+arbitrary memory-map ranges: the platform adapter must decompose each usable
+range into naturally aligned power-of-two regions, provide independent
+caller-owned workspaces, and establish exclusive ownership before calling the
+unsafe underlying constructors. The manager is not yet wired into the boot PMM.

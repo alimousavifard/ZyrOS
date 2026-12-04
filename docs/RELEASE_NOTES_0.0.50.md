@@ -1,4 +1,4 @@
-# ZyrOS 0.0.50 — fixed-capacity buddy allocator primitive (candidate)
+# ZyrOS 0.0.50 — fixed-capacity buddy allocator primitive (accepted)
 
 ## Added
 
@@ -27,5 +27,7 @@
 
 ## Validation
 
-Exact-commit host tests, freestanding check, kernel Build, and QEMU boot tests
-are pending GitHub Actions.
+GitHub Actions #66 passed on commit `7cbc801` according to the maintainer-provided
+result. The run produced the `zyros-0.0.50-iso` and `zyros-boot-diagnostics`
+artifacts. This confirms the configured host tests, freestanding check, kernel
+Build, and QEMU boot-test jobs passed for that commit.

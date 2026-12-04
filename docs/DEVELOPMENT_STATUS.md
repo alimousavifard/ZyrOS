@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.50 (additive fixed-capacity buddy allocator primitive; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.49 (platform-neutral memory-core extraction; GitHub Actions #65 passed on commit `63ad8f2`, per maintainer-provided result)
+**Current development candidate:** 0.0.51 (multi-zone composition for fixed-capacity buddy allocators; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.50 (fixed-capacity buddy allocator primitive; GitHub Actions #66 passed on commit `7cbc801`, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -21,7 +21,8 @@
 - Accepted 0.0.47: non-cloneable `PhysicalMemoryDomain` claims guarded by a one-shot `PhysicalMemoryDomainOwner`; allocator and frame-token lifetimes retain the owner borrow. GitHub Actions #63 passed on `db3d6dd`; independently-created overlapping owners remain an unsafe contract violation.
 - Accepted 0.0.48: assembly-initialized bootstrap-stack watermark, 256-byte bottom canary area, 2 KiB minimum headroom audit before reclaim and activation, plus version-derived CI artifact naming. GitHub Actions #64 passed on commit `7183275` (maintainer-provided result).
 - Accepted 0.0.49: extract physical-frame allocation, memory-map descriptions, reservation registry, shared-frame registry, and virtual-memory mapping descriptions into a standalone `no_std` crate; preserve kernel-facing module paths; add host unit tests. GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). Address-space lifecycle and bootloader-reclaim admission remain kernel-side adapters.
-- 0.0.50 candidate: add a fixed-capacity, allocation-free buddy allocator for one aligned power-of-two zone, with move-only allocation tokens, per-token return-capacity reservation, bitmap validation, splitting, coalescing, and host tests. The existing physical-frame allocator remains in the boot path.
+- Accepted 0.0.50: add a fixed-capacity, allocation-free buddy allocator for one aligned power-of-two zone, with move-only allocation tokens, per-token return-capacity reservation, bitmap validation, splitting, coalescing, and host tests. GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result). The existing physical-frame allocator remains in the boot path.
+- 0.0.51 candidate: compose multiple independently constructed buddy zones with one frame size, disjoint physical ranges, opaque caller-defined zone classes, global best-fit allocation, token-routed release, and per-zone/aggregate accounting.
 - Kernel-owned GDT created by copying the Limine table while preserving selector indices; an IST0 bootstrap IDT remains active during the handoff, then a kernel-owned 64-bit TSS is appended and loaded with LTR before the final IST1 IDT is installed.
 - Dedicated 16 KiB Double Fault IST1 stack; vector 8 uses IST1, while a separate QEMU-only INT3 test exercises the stack-switch path. The active IDT/GDT/TSS/IST1 backing pages are audited supervisor RW/NX before the final IST1 IDT is installed.
 - Bounded physical-frame allocation with explicit ownership, release, and reuse. Allocated/reused frames are not automatically cleared; the x86-64 direct-map window now exposes explicit volatile zero-fill for exclusive frame initialization.
@@ -394,7 +395,7 @@ page-table operations, active CR3, TLB invalidation, APIC, SMP, interrupts, or
 user-mode behavior. GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result).
 
 
-## Current candidate: 0.0.50 — fixed-capacity buddy allocator primitive
+## Accepted milestone: 0.0.50 — fixed-capacity buddy allocator primitive
 
 - Add a platform-neutral binary buddy allocator for one contiguous, naturally
   aligned, power-of-two-sized memory zone.
@@ -404,11 +405,29 @@ user-mode behavior. GitHub Actions #65 passed on commit `63ad8f2` (maintainer-pr
   validate allocation state, split larger blocks, and coalesce free buddies.
 - Reserve one free-block metadata slot per live allocation token so all
   outstanding blocks can be returned even without coalescing.
-- Keep the existing physical-frame allocator as the production boot allocator;
-  the buddy allocator is additive until zone composition and broader tests pass.
-- Run host unit tests and a standalone freestanding-target `cargo check` in CI.
+- Keep the existing physical-frame allocator as the production boot allocator.
+- GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result).
 
 Safety boundary: construction is unsafe and requires the caller to guarantee
-exclusive ownership of the complete physical range. This candidate does not
+exclusive ownership of the complete physical range. The primitive does not
 change the boot allocator, active page tables, CR3, TLB, APIC, SMP, interrupts,
 or user-mode behavior.
+
+## Current candidate: 0.0.51 — multi-zone buddy composition
+
+- Compose multiple independently constructed buddy allocators with one common
+  minimum frame size and disjoint physical ranges.
+- Attach opaque caller-defined zone classes without imposing architecture-
+  specific DMA or address-range semantics on the portable memory core.
+- Select the global best-fit zone and use a deterministic physical-base tie-break.
+- Skip a matching zone whose metadata workspace cannot satisfy the request if
+  another matching zone has sufficient capacity.
+- Route move-only allocation tokens back to their issuing zone and expose
+  per-zone plus aggregate frame accounting.
+- Keep the existing physical-frame allocator in the production boot path.
+
+Safety boundary: the manager does not derive zones from the memory map. The
+platform adapter must decompose ranges, supply separate metadata workspaces,
+and establish exclusive ownership before constructing each underlying buddy
+allocator. No boot-path, page-table, CR3, TLB, APIC, SMP, interrupt, or user-mode
+behavior is changed.

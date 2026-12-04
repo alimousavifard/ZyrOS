@@ -20,6 +20,7 @@ pub mod virtual_memory;
 
 pub use buddy::{
     BuddyAllocation, BuddyAllocator, BuddyAllocatorError, BuddyFreeBlockSlot, BuddyFreeError,
+    BuddyZone, BuddyZoneClass, BuddyZoneManager, BuddyZoneManagerError,
 };
 pub use frame::{
     FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,

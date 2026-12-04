@@ -875,7 +875,7 @@ does not change allocator behavior, page-table construction, CR3, TLB, APIC,
 SMP, interrupt, or user-mode behavior.
 
 
-## 0.0.50 — Fixed-capacity buddy allocator primitive (candidate)
+## 0.0.50 — Fixed-capacity buddy allocator primitive (accepted)
 
 - [x] Add an allocation-free binary buddy allocator for one aligned
       power-of-two-sized memory zone.
@@ -888,11 +888,30 @@ SMP, interrupt, or user-mode behavior.
 - [x] Add host unit tests for splitting, coalescing, metadata exhaustion,
       cross-allocator rejection, and stale duplicate tokens.
 - [x] Add a standalone freestanding-target check for `zyros-memory-core`.
-- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
-      QEMU boot-test variants.
+- [x] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants on commit `7cbc801` (GitHub Actions #66, maintainer-provided result).
 
 Safety boundary: the constructor is unsafe and the caller must guarantee that
 the entire physical zone is exclusively owned. The buddy primitive only manages
 metadata; it does not map, clear, or dereference physical addresses. It does not
 replace the production PMM or introduce active paging, TLB, APIC, SMP, interrupts,
 or user-mode behavior.
+
+## 0.0.51 — Multi-zone buddy composition (candidate)
+
+- [x] Add an opaque, caller-defined zone-class identifier.
+- [x] Compose multiple independent buddy allocators with a common frame size.
+- [x] Validate disjoint physical ranges and checked range ends.
+- [x] Select a global best-fit zone with deterministic tie-breaking.
+- [x] Skip metadata-exhausted zones when another matching zone can satisfy a request.
+- [x] Route allocation tokens to their issuing allocator during release.
+- [x] Expose per-zone and aggregate frame accounting.
+- [x] Add host tests for best-fit selection, class filtering, release routing,
+      metadata fallback, frame-size mismatch, and range-overlap arithmetic.
+- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants.
+
+Safety boundary: the manager composes already-created buddy allocators; it does
+not split memory-map ranges or establish physical ownership. Each underlying
+unsafe constructor still requires the caller to prove exclusive ownership.
+The existing PMM remains the production boot allocator.
