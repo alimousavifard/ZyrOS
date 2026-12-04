@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.47 candidate)
+# ZyrOS — Architecture Notes (0.0.48 candidate)
 
 ## Current milestone
 
@@ -27,8 +27,10 @@ mapping APIs or provide remote shootdown. The accepted 0.0.45 milestone adds
 read-only CPUID identity, feature, and topology discovery without enabling
 APIC/x2APIC. The accepted 0.0.46 milestone hardens physical-frame allocator
 identity and adds an ELF load-segment W+X policy check in CI; GitHub Actions #62
-passed on commit `b8da991`. The 0.0.47 candidate introduces a non-cloneable
-physical-memory domain claim consumed by one allocator.
+passed on commit `b8da991`. The accepted 0.0.47 milestone introduces a
+non-cloneable physical-memory domain claim consumed by one allocator; GitHub
+Actions #63 passed on commit `db3d6dd`. The 0.0.48 candidate adds bootstrap-stack
+watermark and canary-zone diagnostics without modifying the active page tables.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -1096,7 +1098,7 @@ that is both writable and executable. This complements the kernel's runtime
 page-permission audits; it does not replace them. GitHub Actions #62 passed on
 commit `b8da991` (maintainer-provided result).
 
-## 0.0.47 candidate — exclusive physical-memory domain ownership
+## 0.0.47 accepted — exclusive physical-memory domain ownership
 
 The memory core now defines `PhysicalMemoryDomain<S>`, a non-cloneable value
 that owns the normalized memory-map source, and `PhysicalMemoryDomainOwner`,
@@ -1118,5 +1120,22 @@ boot-time PMM. Synthetic tests use separate owners for disjoint fake ranges
 when testing cross-allocator token rejection.
 
 No active page-table root is switched, no APIC is enabled, and no SMP or remote
-TLB shootdown behavior is introduced. Exact-commit Rust Build and QEMU validation
-remain pending.
+TLB shootdown behavior is introduced. GitHub Actions #63 passed on commit
+`db3d6dd` (maintainer-provided result).
+
+## 0.0.48 candidate — bootstrap-stack watermark and canary-zone diagnostics
+
+The assembly entry trampoline paints the complete 64 KiB bootstrap stack with a
+fixed 64-bit pattern before switching RSP. The x86-64 stack audit scans the
+pattern with volatile reads, combines the first modified word with the current
+RSP to produce a conservative high-water estimate, verifies a 256-byte bottom
+canary zone, and requires at least 2 KiB of headroom. The audit runs before
+bootloader-memory reclaim and again during activation preflight. A synthetic
+contract test covers normal watermark calculation, canary-zone corruption, and an
+RSP inside the reserved canary zone. QEMU requires explicit success markers.
+
+This is a canary and watermark, not an unmapped hardware guard page. The current
+Limine active page tables are not modified; a real guard page requires a verified
+ELF segment mapping contract and a separately tested page-table transition.
+The CI ISO artifact name is now generated from `Cargo.toml` so it follows the
+actual kernel package version.

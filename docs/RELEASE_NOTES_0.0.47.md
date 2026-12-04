@@ -31,5 +31,7 @@
 
 - Source call sites were updated to consume `PhysicalMemoryDomain` values.
 - Shell, CI, and source-diff checks are performed during preparation.
-- Exact-commit Rust Build and QEMU execution remain pending; they must pass in
-  GitHub Actions before this milestone is accepted.
+- GitHub Actions #63 passed on commit `db3d6dd` (maintainer-provided result).
+- The workflow produced the bootable ISO and boot diagnostics. At that run the
+  artifact label still read `zyros-0.0.46-iso`; 0.0.48 corrects this by deriving
+  the artifact label from Cargo package metadata.

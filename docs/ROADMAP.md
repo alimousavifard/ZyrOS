@@ -814,7 +814,7 @@ active Limine page tables.
 - [x] Pass Rust Build and QEMU boot-test CI on commit `b8da991` (GitHub Actions #62, maintainer-provided result).
 
 
-## 0.0.47 — Exclusive physical-memory domain ownership (candidate)
+## 0.0.47 — Exclusive physical-memory domain ownership (accepted)
 
 - [x] Introduce a non-cloneable `PhysicalMemoryDomain<S>` that owns the
       normalized memory-map source and borrows a one-shot owner.
@@ -826,9 +826,29 @@ active Limine page tables.
 - [x] Use disjoint synthetic ranges in the cross-allocator token test.
 - [x] Retain the owner borrow through allocator and frame-token lifetimes; release
       an untransferred claim if allocator construction fails.
-- [ ] Pass Rust Build and all QEMU boot-test variants on the exact pushed commit.
+- [x] Pass Rust Build and all QEMU boot-test variants on commit `db3d6dd` (GitHub Actions #63, maintainer-provided result).
 
 Safety boundary: this is a linear type-level claim, not a dynamic global range
 arbitration registry. The platform/boot layer must not independently create
 overlapping claims. No active-root switch, SMP, APIC, or remote TLB shootdown is
 introduced.
+
+
+## 0.0.48 — Bootstrap-stack watermark and canary-zone diagnostics (candidate)
+
+- [x] Initialize the complete bootstrap stack with a known pattern in the
+      assembly entry trampoline before switching RSP.
+- [x] Add a volatile high-water scan that combines overwritten words with the
+      current RSP for a conservative usage estimate.
+- [x] Reserve and verify a 256-byte bottom canary-zone canary.
+- [x] Require at least 2 KiB of stack headroom before bootloader-memory reclaim
+      and again during activation preflight.
+- [x] Add deterministic contract tests for watermark arithmetic, canary damage,
+      and an RSP inside the reserved canary zone.
+- [x] Require QEMU success markers for the stack contract and runtime audit.
+- [x] Derive the uploaded ISO artifact name from Cargo package version.
+- [ ] Pass exact-commit Rust Build and all QEMU variants.
+
+Safety boundary: this is a software canary and diagnostic watermark, not an
+unmapped hardware guard page. No active page-table root, CR3, APIC, interrupt,
+SMP, or remote TLB behavior is changed.

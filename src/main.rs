@@ -4,6 +4,9 @@
 use core::arch::asm;
 use core::panic::PanicInfo;
 
+const BOOTSTRAP_STACK_BYTES: usize = 64 * 1024;
+const BOOTSTRAP_STACK_FILL_PATTERN: u64 = 0xA55A_A55A_A55A_A55A;
+
 // Limine enters at _start using a bootloader-owned stack. Switch immediately
 // to a kernel-owned stack before entering Rust, so every subsequent stack page
 // has linker-defined bounds and can be audited as part of the kernel image.
@@ -15,6 +18,13 @@ core::arch::global_asm!(
 _start:
         cli
         cld
+        // Paint the complete bootstrap stack before using it. The x86-64
+        // backend scans this pattern later to report conservative high-water
+        // usage and verify the reserved bottom canary zone.
+        lea rdi, [rip + __zyros_bootstrap_stack_start]
+        mov ecx, {stack_words}
+        mov rax, {stack_pattern}
+        rep stosq
         lea rsp, [rip + __zyros_bootstrap_stack_top]
         and rsp, -16
         xor rbp, rbp
@@ -25,14 +35,14 @@ _start:
         hlt
         jmp .Lzyros_bootstrap_halt
     .size _start, .-_start
-    "#
+    "#,
+    stack_words = const BOOTSTRAP_STACK_BYTES / 8,
+    stack_pattern = const BOOTSTRAP_STACK_FILL_PATTERN,
 );
 
 extern "C" {
     fn _start();
 }
-
-const BOOTSTRAP_STACK_BYTES: usize = 64 * 1024;
 
 #[allow(dead_code)]
 #[repr(C, align(4096))]
@@ -1121,15 +1131,29 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("[ OK ] Bootloader reclaim map contract test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_TEST_PASSED\r\n");
 
-    let current_rsp_before_reclaim: u64;
-    unsafe {
-        asm!(
-            "mov {value}, rsp",
-            value = out(reg) current_rsp_before_reclaim,
-            options(nomem, nostack, preserves_flags)
-        );
-    }
     let bootstrap_stack_for_reclaim = kernel_image_layout.bootstrap_stack();
+    let stack_report_before_reclaim = match arch::x86_64::stack::audit_bootstrap_stack(
+        bootstrap_stack_for_reclaim.start(),
+        bootstrap_stack_for_reclaim.end(),
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Bootstrap stack watermark audit before reclaim: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let current_rsp_before_reclaim = stack_report_before_reclaim.current_rsp();
+    arch::x86_64::serial::write_str("[STACK] pre_reclaim_high_water_bytes=");
+    arch::x86_64::serial::write_dec_u64(stack_report_before_reclaim.high_water_bytes());
+    arch::x86_64::serial::write_str(" headroom_bytes=");
+    arch::x86_64::serial::write_dec_u64(stack_report_before_reclaim.headroom_bytes());
+    arch::x86_64::serial::write_str(" canary_bytes=");
+    arch::x86_64::serial::write_dec_u64(stack_report_before_reclaim.canary_bytes());
+    arch::x86_64::serial::write_str("\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_PASSED\r\n");
     if bootstrap_stack_for_reclaim.end() - bootstrap_stack_for_reclaim.start()
         != BOOTSTRAP_STACK_BYTES as u64
     {
@@ -1567,6 +1591,14 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     }
     arch::x86_64::serial::write_str("[ OK ] Kernel image layout contract test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_LAYOUT_CONTRACT_PASSED\r\n");
+
+    if !arch::x86_64::stack::test_contract() {
+        arch::x86_64::serial::write_str("[FAIL] Bootstrap stack watermark contract test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_CONTRACT_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] Bootstrap stack watermark and canary-zone contract test passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_CONTRACT_PASSED\r\n");
 
     let bootstrap_stack = kernel_image_layout.bootstrap_stack();
     let allocator_object_virtual_start = core::ptr::addr_of!(frame_allocator) as usize as u64;
@@ -4038,14 +4070,21 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::halt_forever();
     }
 
-    let current_stack_pointer: u64;
-    unsafe {
-        asm!(
-            "mov {value}, rsp",
-            value = out(reg) current_stack_pointer,
-            options(nomem, nostack, preserves_flags)
-        );
-    }
+    let bootstrap_stack = kernel_image_layout.bootstrap_stack();
+    let stack_report = match arch::x86_64::stack::audit_bootstrap_stack(
+        bootstrap_stack.start(),
+        bootstrap_stack.end(),
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Bootstrap stack watermark audit before activation: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let current_stack_pointer = stack_report.current_rsp();
     let previous_stack_byte = match current_stack_pointer.checked_sub(1) {
         Some(address) => address,
         None => {
@@ -4055,7 +4094,6 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         }
     };
 
-    let bootstrap_stack = kernel_image_layout.bootstrap_stack();
     let bootstrap_stack_bytes = bootstrap_stack.end() - bootstrap_stack.start();
     if bootstrap_stack_bytes != BOOTSTRAP_STACK_BYTES as u64
         || current_stack_pointer <= bootstrap_stack.start()
@@ -4075,8 +4113,15 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_hex_u64(bootstrap_stack.end());
     arch::x86_64::serial::write_str(" current_rsp=");
     arch::x86_64::serial::write_hex_u64(current_stack_pointer);
+    arch::x86_64::serial::write_str(" high_water_bytes=");
+    arch::x86_64::serial::write_dec_u64(stack_report.high_water_bytes());
+    arch::x86_64::serial::write_str(" headroom_bytes=");
+    arch::x86_64::serial::write_dec_u64(stack_report.headroom_bytes());
+    arch::x86_64::serial::write_str(" canary_bytes=");
+    arch::x86_64::serial::write_dec_u64(stack_report.canary_bytes());
     arch::x86_64::serial::write_str("\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_VALIDATED\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_PASSED\r\n");
 
     let kernel_entry_address = _start as *const () as usize as u64;
     let exception_dispatch_address =

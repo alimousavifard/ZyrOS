@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.47 (linear exclusive physical-memory domain claims; awaiting exact-commit CI; not a stable operating-system release)
+**Development candidate:** 0.0.48 (bootstrap-stack watermark and canary-zone diagnostics; awaiting exact-commit CI; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.46 — allocator identity and ELF segment hardening; GitHub Actions #62 passed on commit `b8da991`. The 0.0.47 candidate moves exclusive physical-range ownership to a non-cloneable domain token, guarded by a one-shot owner and consumed by one allocator.
+**Last completed milestone:** 0.0.47 — exclusive physical-memory domain claims; GitHub Actions #63 passed on commit `db3d6dd` (maintainer-provided result). The claim is non-cloneable and consumed by one allocator; independently-created overlapping domains remain an unsafe platform contract.
 
 **Current test target:** x86-64 in QEMU
 
@@ -508,7 +508,7 @@ workspace addresses. It adds a regression test for zero-length workspaces and a
 CI check that rejects ELF load segments marked both writable and executable.
 GitHub Actions #62 passed on commit `b8da991`.
 
-The 0.0.47 candidate introduces `PhysicalMemoryDomain`, a non-cloneable claim
+The accepted 0.0.47 milestone introduces `PhysicalMemoryDomain`, a non-cloneable claim
 that owns the normalized memory-map source and is consumed by exactly one
 physical-frame allocator. A `PhysicalMemoryDomainOwner` permits only one claim,
 and its borrow is retained by the allocator and its frame tokens. Creating the
@@ -516,3 +516,12 @@ claim is an explicit unsafe operation: the platform/boot layer must prove that
 no independently-created owner manages overlapping allocatable physical ranges.
 This prevents accidental duplication through safe constructors; it is not a
 runtime global range-arbitration registry.
+
+
+The 0.0.48 candidate initializes the 64 KiB bootstrap stack with a known pattern
+in the assembly entry trampoline, measures conservative stack high-water usage,
+and checks a 256-byte bottom canary-zone canary plus a 2 KiB minimum headroom before
+bootloader-memory reclaim and activation preflight. The QEMU script requires the
+new stack-audit markers. CI artifact naming is derived from Cargo package version
+instead of a stale hard-coded release number. This is diagnostic hardening, not
+a hardware-unmapped guard page; the live bootloader page tables are not modified.

@@ -20,6 +20,14 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v6
 
+      - name: Read kernel package version
+        id: kernel_version
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          test -n "$version"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
       - name: Install host tools
         run: |
           sudo apt-get update
@@ -156,7 +164,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: zyros-0.0.46-iso
+          name: zyros-${{ steps.kernel_version.outputs.value }}-iso
           path: build/zyros.iso
           if-no-files-found: ignore
           retention-days: 14

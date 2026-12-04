@@ -14,6 +14,7 @@ pub mod paging_build;
 pub mod paging_inspect;
 pub mod memory_inventory;
 pub mod serial;
+pub mod stack;
 pub mod tlb;
 
 /// Base physical allocation granularity selected by the x86-64 backend.

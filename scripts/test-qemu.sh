@@ -705,6 +705,26 @@ if ! grep -Fq '[DEBUG] ZYROS_BOOTSTRAP_STACK_VALIDATED' "$DEBUGCON_LOG" 2>/dev/n
   exit 1
 fi
 
+if ! grep -Fq '[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: bootstrap stack watermark/canary-zone audit did not complete." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_CONTRACT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: bootstrap stack watermark contract test did not pass." >&2
+  exit 1
+fi
+
+STACK_DIAGNOSTIC="$(grep -E '\[STACK\].*high_water_bytes=' "$SERIAL_LOG" | tail -n 1 || true)"
+STACK_HEADROOM="$(sed -n 's/.*headroom_bytes=\([0-9][0-9]*\).*/\1/p' <<< "$STACK_DIAGNOSTIC")"
+STACK_CANARY="$(sed -n 's/.*canary_bytes=\([0-9][0-9]*\).*/\1/p' <<< "$STACK_DIAGNOSTIC")"
+if [[ -z "$STACK_DIAGNOSTIC" || -z "$STACK_HEADROOM" || -z "$STACK_CANARY" \
+      || "$STACK_HEADROOM" -lt 2048 || "$STACK_CANARY" -ne 256 ]]; then
+  echo "BOOT DIAGNOSIS: bootstrap stack watermark telemetry is missing or outside policy." >&2
+  echo "Observed: ${STACK_DIAGNOSTIC:-<missing>}" >&2
+  exit 1
+fi
+
 
 
 if [[ "$EXPECT_IST_TEST" == "1" ]]; then
