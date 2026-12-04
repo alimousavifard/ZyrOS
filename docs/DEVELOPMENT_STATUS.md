@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.54 (frame-size-bound zone plans and class-preserving BuddyZone construction; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.53 (plan-to-Buddy bridge and sequential PMM/Buddy parity validation; GitHub Actions #69 passed on commit `b37b6d9`, per maintainer-provided result)
+**Current development candidate:** 0.0.55 (address-reachability zone planning and address-limited Buddy allocation; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.54 (Buddy zone plan geometry hardening; GitHub Actions #70 passed on commit `b0a5924`, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -477,7 +477,7 @@ is changed.
   remain pending.
 
 
-## Current candidate: 0.0.54 — Buddy plan geometry hardening
+## Accepted milestone: 0.0.54 — Buddy plan geometry hardening
 
 - Store the exact frame size in every `MemoryZonePlan`.
 - Reject byte-length and end-address calculations with a mismatched frame size.
@@ -490,3 +490,28 @@ is changed.
   fragmentation, and lifecycle validation.
 - Exact-commit host tests, freestanding check, kernel Build, and QEMU boot
   tests remain pending.
+
+
+## Current candidate: 0.0.55 — physical-address reachability zones
+
+- Add `MemoryZoneAddressClassPolicy` with two exclusive physical-address
+  boundaries and separate class triplets for usable and reclaimed memory.
+- Require both boundaries to be strictly increasing, non-zero, and aligned to
+  the planner's frame size.
+- Split allocatable, reservation-filtered memory segments at each boundary
+  before buddy decomposition.
+- Add `BuddyZoneManager::allocate_below_address_limit`, filtering on the
+  complete exclusive end address of a zone.
+- Add `allocate_with_constraints` to combine an optional exact class and an
+  exclusive physical-address ceiling.
+- Add tests for boundary splitting, provenance-specific classes, invalid
+  boundary alignment/order, exact exclusive-limit semantics, and preventing
+  allocations from zones above a device address ceiling.
+- Keep DMA cache coherency, IOMMU, pinning, bus translation, device ownership,
+  device drivers, and production PMM activation out of scope.
+- Exact-commit host tests, freestanding check, kernel Build, and QEMU boot
+  tests remain pending.
+
+Safety boundary: the new address ceiling is a physical-address reachability
+filter only. It is not a complete DMA API and does not authorize a device to
+access memory.

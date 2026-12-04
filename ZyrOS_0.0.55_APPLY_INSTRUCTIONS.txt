@@ -1,0 +1,21 @@
+ZyrOS 0.0.55 candidate
+======================
+
+Base snapshot: ZyrOS 0.0.54 candidate source, corresponding to the
+maintainer-reported accepted commit b0a5924 (GitHub Actions #70).
+
+Apply from the repository root:
+
+  git checkout main
+  git pull origin main
+  git checkout -b zyros-0.0.55
+  git apply --check ZyrOS_0.0.55.patch
+  git apply ZyrOS_0.0.55.patch
+  git diff --check
+  git add -A
+  git commit -m "Add physical address reachability zones"
+  git push -u origin zyros-0.0.55
+
+The patch is based on the supplied 0.0.54 source snapshot. The local
+`git apply --check` against the current main branch is the final compatibility
+check. Rust compilation and QEMU boot tests must be confirmed by GitHub Actions.

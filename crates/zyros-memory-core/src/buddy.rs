@@ -804,6 +804,45 @@ impl<'zones, 'workspace> BuddyZoneManager<'zones, 'workspace> {
         order: u8,
         class: Option<BuddyZoneClass>,
     ) -> Result<Option<BuddyAllocation<'workspace>>, BuddyAllocatorError> {
+        self.allocate_filtered(order, class, None)
+    }
+
+    /// Allocate only from zones whose complete physical range ends at or below
+    /// `max_address_exclusive`.
+    ///
+    /// The bound is exclusive, matching device address-mask semantics: a zone
+    /// ending exactly at the limit is eligible. This method deliberately
+    /// filters whole zones rather than allowing a zone to straddle the limit;
+    /// use `MemoryMapZonePlanner::plan_with_address_classes` to split ranges
+    /// at device-relevant boundaries before constructing zones.
+    ///
+    /// The method constrains physical reachability only. It does not establish
+    /// DMA cache coherency, IOMMU mappings, pinning, or device ownership.
+    pub fn allocate_below_address_limit(
+        &mut self,
+        order: u8,
+        max_address_exclusive: u64,
+    ) -> Result<Option<BuddyAllocation<'workspace>>, BuddyAllocatorError> {
+        self.allocate_filtered(order, None, Some(max_address_exclusive))
+    }
+
+    /// Allocate with both an optional exact zone class and an exclusive
+    /// physical-address ceiling.
+    pub fn allocate_with_constraints(
+        &mut self,
+        order: u8,
+        class: Option<BuddyZoneClass>,
+        max_address_exclusive: Option<u64>,
+    ) -> Result<Option<BuddyAllocation<'workspace>>, BuddyAllocatorError> {
+        self.allocate_filtered(order, class, max_address_exclusive)
+    }
+
+    fn allocate_filtered(
+        &mut self,
+        order: u8,
+        class: Option<BuddyZoneClass>,
+        max_address_exclusive: Option<u64>,
+    ) -> Result<Option<BuddyAllocation<'workspace>>, BuddyAllocatorError> {
         let mut selected: Option<(usize, u8)> = None;
         let mut matching_zones = 0usize;
         let mut order_capable_zones = 0usize;
@@ -812,6 +851,15 @@ impl<'zones, 'workspace> BuddyZoneManager<'zones, 'workspace> {
         for (index, zone) in self.zones.iter().enumerate() {
             if class.map_or(false, |required| required != zone.class) {
                 continue;
+            }
+            if let Some(limit) = max_address_exclusive {
+                let zone_end = zone
+                    .allocator
+                    .end_address_exclusive()
+                    .ok_or(BuddyAllocatorError::RegionEndOverflow)?;
+                if zone_end > limit {
+                    continue;
+                }
             }
             matching_zones += 1;
             if order > zone.allocator.max_order() {
@@ -1292,6 +1340,101 @@ mod tests {
             manager.allocate(4, Some(BuddyZoneClass::new(3))).err(),
             Some(BuddyAllocatorError::InvalidOrder)
         );
+    }
+
+    #[test]
+    fn address_limited_allocation_never_uses_a_zone_above_the_exclusive_limit() {
+        let mut low_slots = [BuddyFreeBlockSlot::EMPTY; 4];
+        let mut low_bitmap = [0u64; 1];
+        let mut high_slots = [BuddyFreeBlockSlot::EMPTY; 4];
+        let mut high_bitmap = [0u64; 1];
+
+        let low_zone = BuddyZone::new(
+            BuddyZoneClass::new(10),
+            allocator(0x4000, 4, &mut low_slots, &mut low_bitmap),
+        );
+        let high_zone = BuddyZone::new(
+            BuddyZoneClass::new(12),
+            allocator(0x1_0000, 4, &mut high_slots, &mut high_bitmap),
+        );
+        let mut zones = [low_zone, high_zone];
+        let mut manager = BuddyZoneManager::new(&mut zones).unwrap();
+
+        for expected in [0x4000, 0x5000, 0x6000, 0x7000] {
+            let allocation = manager
+                .allocate_below_address_limit(0, 0x8000)
+                .unwrap()
+                .expect("low-address zone has a free frame");
+            assert_eq!(allocation.physical_start(), expected);
+            // Dropping the move-only token intentionally leaves the frame
+            // allocated, exhausting the low-address zone for this test.
+        }
+
+        assert!(manager
+            .allocate_below_address_limit(0, 0x8000)
+            .unwrap()
+            .is_none());
+
+        let high_allocation = manager
+            .allocate_below_address_limit(0, 0x1_4000)
+            .unwrap()
+            .expect("the wider exclusive limit admits the high zone");
+        assert_eq!(high_allocation.physical_start(), 0x1_0000);
+    }
+
+    #[test]
+    fn address_limit_and_zone_class_constraints_are_applied_together() {
+        let mut low_slots = [BuddyFreeBlockSlot::EMPTY; 4];
+        let mut low_bitmap = [0u64; 1];
+        let mut high_slots = [BuddyFreeBlockSlot::EMPTY; 4];
+        let mut high_bitmap = [0u64; 1];
+
+        let low_zone = BuddyZone::new(
+            BuddyZoneClass::new(10),
+            allocator(0x4000, 4, &mut low_slots, &mut low_bitmap),
+        );
+        let high_zone = BuddyZone::new(
+            BuddyZoneClass::new(12),
+            allocator(0x1_0000, 4, &mut high_slots, &mut high_bitmap),
+        );
+        let mut zones = [low_zone, high_zone];
+        let mut manager = BuddyZoneManager::new(&mut zones).unwrap();
+
+        assert!(manager
+            .allocate_with_constraints(0, Some(BuddyZoneClass::new(12)), Some(0x8000))
+            .unwrap()
+            .is_none());
+
+        let allocation = manager
+            .allocate_with_constraints(0, Some(BuddyZoneClass::new(12)), Some(0x1_4000))
+            .unwrap()
+            .unwrap();
+        assert_eq!(allocation.physical_start(), 0x1_0000);
+        manager.free(allocation).unwrap();
+    }
+
+    #[test]
+    fn address_limit_is_exclusive_and_zone_end_must_not_exceed_it() {
+        let mut slots = [BuddyFreeBlockSlot::EMPTY; 4];
+        let mut bitmap = [0u64; 1];
+        let zone = BuddyZone::new(
+            BuddyZoneClass::new(1),
+            allocator(0x4000, 4, &mut slots, &mut bitmap),
+        );
+        let mut zones = [zone];
+        let mut manager = BuddyZoneManager::new(&mut zones).unwrap();
+
+        assert!(manager
+            .allocate_below_address_limit(0, 0x7fff)
+            .unwrap()
+            .is_none());
+
+        let allocation = manager
+            .allocate_below_address_limit(0, 0x8000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(allocation.physical_start(), 0x4000);
+        manager.free(allocation).unwrap();
     }
 
     #[test]

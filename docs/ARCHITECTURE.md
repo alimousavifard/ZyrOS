@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.54 candidate)
+# ZyrOS — Architecture Notes (0.0.55 candidate)
 
 ## Current milestone
 
@@ -33,7 +33,7 @@ Actions #63 passed on commit `db3d6dd`. The accepted 0.0.48 milestone adds boots
 diagnostics without modifying active page tables; GitHub Actions #64 passed on
 commit `7183275` (maintainer-provided result). The accepted 0.0.49 milestone extracts
 platform-neutral memory primitives into a separate `no_std` crate and adds
-host-side unit tests; GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). The accepted 0.0.50 milestone adds an independent fixed-capacity buddy allocator primitive; GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result). The accepted 0.0.51 milestone composes multiple independent buddy zones; GitHub Actions #67 passed on commit `113b01c` (maintainer-provided result). The accepted 0.0.52 milestone adds a platform-neutral planner that decomposes validated memory-map ranges into aligned buddy-zone descriptors while excluding active reservations; GitHub Actions #68 passed on commit `c362b64` (maintainer-provided result). The accepted 0.0.53 milestone adds a plan-to-buddy constructor bridge, bounded metadata sizing, and sequential host-side parity tests between the reservation-aware PMM and Buddy zones; GitHub Actions #69 passed on commit `b37b6d9` (maintainer-provided result). The 0.0.54 candidate binds the exact frame size into every zone plan and adds class-preserving BuddyZone construction.
+host-side unit tests; GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). The accepted 0.0.50 milestone adds an independent fixed-capacity buddy allocator primitive; GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result). The accepted 0.0.51 milestone composes multiple independent buddy zones; GitHub Actions #67 passed on commit `113b01c` (maintainer-provided result). The accepted 0.0.52 milestone adds a platform-neutral planner that decomposes validated memory-map ranges into aligned buddy-zone descriptors while excluding active reservations; GitHub Actions #68 passed on commit `c362b64` (maintainer-provided result). The accepted 0.0.53 milestone adds a plan-to-buddy constructor bridge, bounded metadata sizing, and sequential host-side parity tests between the reservation-aware PMM and Buddy zones; GitHub Actions #69 passed on commit `b37b6d9` (maintainer-provided result). The accepted 0.0.54 milestone binds the exact frame size into every zone plan and adds class-preserving BuddyZone construction; GitHub Actions #70 passed on commit `b0a5924` (maintainer-provided result). The 0.0.55 candidate adds address-reachability band planning and allocation filters.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -1267,7 +1267,7 @@ boot allocator. No CR3, page-table activation, TLB, APIC, SMP, interrupt, or
 user-mode behavior changes.
 
 
-## Buddy plan geometry hardening (0.0.54 candidate)
+## Buddy plan geometry hardening (0.0.54 accepted)
 
 `MemoryZonePlan` records the exact minimum frame size used during planning.
 Its byte-length and end-address helpers return `None` for a different frame
@@ -1283,3 +1283,26 @@ The bridge remains unsafe because the plan is descriptive, not an ownership
 token. The platform adapter must still establish exclusive ownership of the
 complete physical range and provide dedicated metadata workspaces. Buddy
 remains outside the production boot PMM path.
+
+
+## Physical-address reachability zones (0.0.55 candidate)
+
+`MemoryZoneAddressClassPolicy` defines two exclusive, frame-aligned address
+limits and three caller-assigned `BuddyZoneClass` values for each admitted
+memory provenance (`Usable` and `ReclaimedBootloader`). The new
+`plan_with_address_classes` entry point splits each free segment at the limits
+before applying the existing naturally aligned buddy decomposition. The
+original `MemoryZoneClassPolicy` and `plan` API remain available unchanged.
+
+`BuddyZoneManager::allocate_below_address_limit` selects only zones whose
+complete physical end address is less than or equal to the supplied exclusive
+ceiling. `allocate_with_constraints` combines this bound with an optional
+exact zone class. This conservative whole-zone rule means a zone crossing a
+device mask boundary is not eligible; platform code should plan zones at the
+relevant address limits.
+
+The feature expresses physical-address reachability, not complete DMA
+suitability. Cache-coherency attributes, IOMMU/bus-address translation,
+pinning, memory barriers, device ownership, and descriptor-ring lifecycle
+remain platform/driver responsibilities. The production PMM and boot path
+remain unchanged.

@@ -57,6 +57,105 @@ impl MemoryZoneClassPolicy {
     }
 }
 
+
+/// Caller-defined classes for three disjoint physical-address reachability bands.
+///
+/// The limits are exclusive: `[0, low_limit)`, `[low_limit, mid_limit)`, and
+/// `[mid_limit, u64::MAX)`. All limits must be aligned to the planner's frame
+/// size. The policy assigns opaque classes; it does not itself prove that a
+/// device can DMA to a range or establish cache-coherency attributes.
+///
+/// A platform may use the first band for memory reachable by devices with a
+/// narrow address mask (for example, 24-bit), the second for a wider mask
+/// (for example, 32-bit), and the final band for unrestricted physical memory.
+/// A device with a wider mask can use all lower-address bands by requesting an
+/// allocation below its exclusive address limit from `BuddyZoneManager`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryZoneAddressClassPolicy {
+    low_address_limit_exclusive: u64,
+    mid_address_limit_exclusive: u64,
+    usable_classes: [BuddyZoneClass; 3],
+    reclaimed_bootloader_classes: [BuddyZoneClass; 3],
+}
+
+impl MemoryZoneAddressClassPolicy {
+    pub const fn new(
+        low_address_limit_exclusive: u64,
+        mid_address_limit_exclusive: u64,
+        usable_classes: [BuddyZoneClass; 3],
+        reclaimed_bootloader_classes: [BuddyZoneClass; 3],
+    ) -> Self {
+        Self {
+            low_address_limit_exclusive,
+            mid_address_limit_exclusive,
+            usable_classes,
+            reclaimed_bootloader_classes,
+        }
+    }
+
+    pub const fn low_address_limit_exclusive(self) -> u64 {
+        self.low_address_limit_exclusive
+    }
+
+    pub const fn mid_address_limit_exclusive(self) -> u64 {
+        self.mid_address_limit_exclusive
+    }
+
+    pub const fn usable_classes(self) -> [BuddyZoneClass; 3] {
+        self.usable_classes
+    }
+
+    pub const fn reclaimed_bootloader_classes(self) -> [BuddyZoneClass; 3] {
+        self.reclaimed_bootloader_classes
+    }
+
+    fn validate(self, frame_size_bytes: u64) -> Result<(), MemoryZonePlanError> {
+        if self.low_address_limit_exclusive == 0
+            || self.low_address_limit_exclusive >= self.mid_address_limit_exclusive
+        {
+            return Err(MemoryZonePlanError::InvalidAddressClassPolicy);
+        }
+        if self.low_address_limit_exclusive % frame_size_bytes != 0
+            || self.mid_address_limit_exclusive % frame_size_bytes != 0
+        {
+            return Err(MemoryZonePlanError::AddressLimitNotFrameAligned);
+        }
+        Ok(())
+    }
+
+    const fn class_for(
+        self,
+        kind: MemoryRegionKind,
+        address: u64,
+    ) -> Option<BuddyZoneClass> {
+        let index = if address < self.low_address_limit_exclusive {
+            0
+        } else if address < self.mid_address_limit_exclusive {
+            1
+        } else {
+            2
+        };
+
+        match kind {
+            MemoryRegionKind::Usable => Some(self.usable_classes[index]),
+            MemoryRegionKind::ReclaimedBootloader => {
+                Some(self.reclaimed_bootloader_classes[index])
+            }
+            _ => None,
+        }
+    }
+
+    const fn next_boundary_after(self, address: u64) -> Option<u64> {
+        if address < self.low_address_limit_exclusive {
+            Some(self.low_address_limit_exclusive)
+        } else if address < self.mid_address_limit_exclusive {
+            Some(self.mid_address_limit_exclusive)
+        } else {
+            None
+        }
+    }
+}
+
 /// One naturally aligned power-of-two physical range suitable for a buddy zone.
 ///
 /// A plan is descriptive only. It is not an ownership token and must not be
@@ -211,6 +310,8 @@ pub enum MemoryZonePlanError {
     InvalidMaxOrder,
     InvalidMemoryMap,
     InvalidReservationSource,
+    InvalidAddressClassPolicy,
+    AddressLimitNotFrameAligned,
     AddressOverflow,
     PlanCountOverflow,
     CapacityFull { required: usize, capacity: usize },
@@ -225,6 +326,12 @@ impl MemoryZonePlanError {
             }
             Self::InvalidReservationSource => {
                 "reservation source is invalid or has frame-level owner conflicts"
+            }
+            Self::InvalidAddressClassPolicy => {
+                "address-class limits must be non-zero and strictly increasing"
+            }
+            Self::AddressLimitNotFrameAligned => {
+                "address-class limits must be aligned to the planner frame size"
             }
             Self::AddressOverflow => "memory-zone planning address arithmetic overflowed",
             Self::PlanCountOverflow => "memory-zone plan count exceeds usize capacity",
@@ -269,6 +376,58 @@ impl MemoryMapZonePlanner {
         classes: MemoryZoneClassPolicy,
         output: &mut [MemoryZonePlan],
     ) -> Result<usize, MemoryZonePlanError> {
+        Self::plan_internal(
+            memory_map,
+            reservations,
+            frame_size,
+            max_order,
+            classes,
+            None,
+            output,
+        )
+    }
+
+    /// Plan zones while splitting every allocatable range at two exclusive
+    /// physical-address limits and assigning a caller-defined class to each
+    /// resulting address band.
+    ///
+    /// The limits must be strictly increasing, non-zero, and aligned to
+    /// `frame_size`. The policy has separate class triplets for ordinary usable
+    /// memory and verified reclaimed-bootloader memory. All other region kinds
+    /// remain excluded.
+    ///
+    /// This is useful for preparing disjoint zones that can later serve devices
+    /// with different physical-address masks. It only classifies address
+    /// reachability; it does not establish DMA suitability, cache coherency,
+    /// IOMMU mappings, pinning, or device ownership.
+    pub fn plan_with_address_classes(
+        memory_map: &dyn MemoryRegionSource,
+        reservations: Option<&dyn MemoryReservationSource>,
+        frame_size: FrameSize,
+        max_order: u8,
+        address_classes: MemoryZoneAddressClassPolicy,
+        output: &mut [MemoryZonePlan],
+    ) -> Result<usize, MemoryZonePlanError> {
+        Self::plan_internal(
+            memory_map,
+            reservations,
+            frame_size,
+            max_order,
+            MemoryZoneClassPolicy::new(BuddyZoneClass::new(0), BuddyZoneClass::new(0)),
+            Some(address_classes),
+            output,
+        )
+    }
+
+    fn plan_internal(
+        memory_map: &dyn MemoryRegionSource,
+        reservations: Option<&dyn MemoryReservationSource>,
+        frame_size: FrameSize,
+        max_order: u8,
+        classes: MemoryZoneClassPolicy,
+        address_classes: Option<MemoryZoneAddressClassPolicy>,
+        output: &mut [MemoryZonePlan],
+    ) -> Result<usize, MemoryZonePlanError> {
         let mut discard = |_| {};
         let required = walk_plans(
             memory_map,
@@ -276,6 +435,7 @@ impl MemoryMapZonePlanner {
             frame_size,
             max_order,
             classes,
+            address_classes,
             &mut discard,
         )?;
 
@@ -297,6 +457,7 @@ impl MemoryMapZonePlanner {
             frame_size,
             max_order,
             classes,
+            address_classes,
             &mut store,
         )?;
         debug_assert_eq!(actual, required);
@@ -311,6 +472,7 @@ fn walk_plans<F>(
     frame_size: FrameSize,
     max_order: u8,
     classes: MemoryZoneClassPolicy,
+    address_classes: Option<MemoryZoneAddressClassPolicy>,
     visitor: &mut F,
 ) -> Result<usize, MemoryZonePlanError>
 where
@@ -321,6 +483,9 @@ where
     }
 
     let frame_bytes = frame_size.bytes();
+    if let Some(policy) = address_classes {
+        policy.validate(frame_bytes)?;
+    }
     validate_memory_map(memory_map)?;
     validate_reservations(reservations, frame_bytes)?;
 
@@ -373,12 +538,14 @@ where
 
                 let free_end = reserved_start.min(allocatable_end);
                 if cursor < free_end {
-                    let emitted = emit_segment(
+                    let emitted = emit_region_segment(
                         cursor,
                         free_end,
                         frame_bytes,
                         max_order,
+                        region.kind,
                         class,
+                        address_classes,
                         visitor,
                     )?;
                     plan_count = plan_count
@@ -394,12 +561,14 @@ where
         }
 
         if cursor < allocatable_end {
-            let emitted = emit_segment(
+            let emitted = emit_region_segment(
                 cursor,
                 allocatable_end,
                 frame_bytes,
                 max_order,
+                region.kind,
                 class,
+                address_classes,
                 visitor,
             )?;
             plan_count = plan_count
@@ -488,6 +657,59 @@ fn validate_reservations(
     }
 
     Ok(())
+}
+
+fn emit_region_segment<F>(
+    mut cursor: u64,
+    end: u64,
+    frame_bytes: u64,
+    max_order: u8,
+    kind: MemoryRegionKind,
+    default_class: BuddyZoneClass,
+    address_classes: Option<MemoryZoneAddressClassPolicy>,
+    visitor: &mut F,
+) -> Result<usize, MemoryZonePlanError>
+where
+    F: FnMut(MemoryZonePlan),
+{
+    let Some(policy) = address_classes else {
+        return emit_segment(
+            cursor,
+            end,
+            frame_bytes,
+            max_order,
+            default_class,
+            visitor,
+        );
+    };
+
+    let mut total = 0usize;
+    while cursor < end {
+        let class = policy
+            .class_for(kind, cursor)
+            .ok_or(MemoryZonePlanError::InvalidAddressClassPolicy)?;
+        let segment_end = policy
+            .next_boundary_after(cursor)
+            .map_or(end, |boundary| boundary.min(end));
+        if segment_end <= cursor || (segment_end - cursor) % frame_bytes != 0 {
+            return Err(MemoryZonePlanError::InvalidAddressClassPolicy);
+        }
+
+        let emitted = emit_segment(
+            cursor,
+            segment_end,
+            frame_bytes,
+            max_order,
+            class,
+            visitor,
+        )?;
+        total = total
+            .checked_add(emitted)
+            .ok_or(MemoryZonePlanError::PlanCountOverflow)?;
+        cursor = segment_end;
+    }
+
+    Ok(total)
 }
 
 fn emit_segment<F>(
@@ -942,6 +1164,183 @@ mod tests {
         assert_eq!(zone.base_address(), 0x1_0000);
         assert_eq!(zone.total_frames(), 4);
         assert_eq!(zone.free_frames(), 4);
+    }
+
+    fn address_classes() -> MemoryZoneAddressClassPolicy {
+        MemoryZoneAddressClassPolicy::new(
+            0x1_0000,
+            0x2_0000,
+            [
+                BuddyZoneClass::new(10),
+                BuddyZoneClass::new(11),
+                BuddyZoneClass::new(12),
+            ],
+            [
+                BuddyZoneClass::new(20),
+                BuddyZoneClass::new(21),
+                BuddyZoneClass::new(22),
+            ],
+        )
+    }
+
+    #[test]
+    fn address_class_planner_splits_zones_at_exclusive_reachability_limits() {
+        let map = SliceMap(&[region(0xe000, 0x18000, MemoryRegionKind::Usable)]);
+        let mut output = [MemoryZonePlan::EMPTY; 8];
+        let count = MemoryMapZonePlanner::plan_with_address_classes(
+            &map,
+            None,
+            frame_size(),
+            4,
+            address_classes(),
+            &mut output,
+        )
+        .unwrap();
+
+        assert_eq!(count, 4);
+        let expected = [
+            (0xe000, 2, 1, 10),
+            (0x1_0000, 16, 4, 11),
+            (0x2_0000, 4, 2, 12),
+            (0x2_4000, 2, 1, 12),
+        ];
+        for (index, (base, frames, order, class)) in expected.iter().enumerate() {
+            assert_eq!(output[index].base_address(), *base);
+            assert_eq!(output[index].frame_count(), *frames);
+            assert_eq!(output[index].order(), *order);
+            assert_eq!(output[index].class(), BuddyZoneClass::new(*class));
+            let end = output[index]
+                .end_address_exclusive(frame_size())
+                .unwrap();
+            match *class {
+                10 => assert!(end <= 0x1_0000),
+                11 => {
+                    assert!(output[index].base_address() >= 0x1_0000);
+                    assert!(end <= 0x2_0000);
+                }
+                12 => assert!(output[index].base_address() >= 0x2_0000),
+                _ => panic!("unexpected zone class"),
+            }
+        }
+    }
+
+    #[test]
+    fn reservations_crossing_an_address_limit_are_excluded_before_classification() {
+        let map = SliceMap(&[region(0xe000, 0x18000, MemoryRegionKind::Usable)]);
+        let mut reservation_slots = [MemoryReservationSlot::EMPTY; 1];
+        let mut reservations = MemoryReservationRegistry::new(&mut reservation_slots);
+        reservations
+            .reserve(
+                0xff80,
+                0x100,
+                MemoryReservationKind::Device,
+                MemoryReservationOwner::Device,
+                ReservationLifetime::Permanent,
+            )
+            .unwrap();
+
+        let mut output = [MemoryZonePlan::EMPTY; 12];
+        let count = MemoryMapZonePlanner::plan_with_address_classes(
+            &map,
+            Some(&reservations),
+            frame_size(),
+            4,
+            address_classes(),
+            &mut output,
+        )
+        .unwrap();
+
+        assert_eq!(count, 7);
+        for plan in output[..count].iter().copied() {
+            let end = plan.end_address_exclusive(frame_size()).unwrap();
+            // The reservation [0xff80, 0x10080) touches complete frames
+            // [0xf000, 0x11000) after outward rounding.
+            assert!(end <= 0xf000 || plan.base_address() >= 0x11000);
+        }
+        assert!(output[..count]
+            .iter()
+            .any(|plan| plan.class() == BuddyZoneClass::new(10)));
+        assert!(output[..count]
+            .iter()
+            .any(|plan| plan.class() == BuddyZoneClass::new(11)));
+        assert!(output[..count]
+            .iter()
+            .any(|plan| plan.class() == BuddyZoneClass::new(12)));
+    }
+
+    #[test]
+    fn address_class_planner_preserves_reclaimed_memory_classes() {
+        let map = SliceMap(&[region(
+            0xe000,
+            0x18000,
+            MemoryRegionKind::ReclaimedBootloader,
+        )]);
+        let mut output = [MemoryZonePlan::EMPTY; 8];
+        let count = MemoryMapZonePlanner::plan_with_address_classes(
+            &map,
+            None,
+            frame_size(),
+            4,
+            address_classes(),
+            &mut output,
+        )
+        .unwrap();
+
+        assert_eq!(count, 4);
+        assert_eq!(output[0].class(), BuddyZoneClass::new(20));
+        assert_eq!(output[1].class(), BuddyZoneClass::new(21));
+        assert_eq!(output[2].class(), BuddyZoneClass::new(22));
+        assert_eq!(output[3].class(), BuddyZoneClass::new(22));
+    }
+
+    #[test]
+    fn address_class_planner_rejects_unaligned_limits_transactionally() {
+        let map = SliceMap(&[region(0x1000, 0x10000, MemoryRegionKind::Usable)]);
+        let invalid = MemoryZoneAddressClassPolicy::new(
+            0x1_0001,
+            0x2_0000,
+            [BuddyZoneClass::new(1); 3],
+            [BuddyZoneClass::new(2); 3],
+        );
+        let mut output = [MemoryZonePlan::EMPTY; 8];
+
+        assert_eq!(
+            MemoryMapZonePlanner::plan_with_address_classes(
+                &map,
+                None,
+                frame_size(),
+                4,
+                invalid,
+                &mut output,
+            ),
+            Err(MemoryZonePlanError::AddressLimitNotFrameAligned)
+        );
+        assert_eq!(output, [MemoryZonePlan::EMPTY; 8]);
+    }
+
+    #[test]
+    fn address_class_planner_rejects_non_increasing_limits() {
+        let map = SliceMap(&[region(0x1000, 0x10000, MemoryRegionKind::Usable)]);
+        let invalid = MemoryZoneAddressClassPolicy::new(
+            0x2_0000,
+            0x1_0000,
+            [BuddyZoneClass::new(1); 3],
+            [BuddyZoneClass::new(2); 3],
+        );
+        let mut output = [MemoryZonePlan::EMPTY; 8];
+
+        assert_eq!(
+            MemoryMapZonePlanner::plan_with_address_classes(
+                &map,
+                None,
+                frame_size(),
+                4,
+                invalid,
+                &mut output,
+            ),
+            Err(MemoryZonePlanError::InvalidAddressClassPolicy)
+        );
+        assert_eq!(output, [MemoryZonePlan::EMPTY; 8]);
     }
 
     #[test]

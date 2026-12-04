@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.54 (frame-size-bound zone plans and class-preserving BuddyZone construction; not yet accepted; not a stable operating-system release)
+**Development candidate:** 0.0.55 (address-reachability zone planning and address-limited Buddy allocation; not yet accepted; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.53 — plan-to-Buddy bridge and sequential PMM/Buddy parity validation; GitHub Actions #69 passed on commit `b37b6d9` (maintainer-provided result).
+**Last accepted milestone:** 0.0.54 — Buddy zone plan geometry hardening; GitHub Actions #70 passed on commit `b0a5924` (maintainer-provided result).
 
 **Current test target:** x86-64 in QEMU
 
@@ -616,7 +616,7 @@ PMM remains the production boot allocator; the boot path and active address
 space are unchanged.
 
 
-## Buddy plan geometry hardening (0.0.54 candidate)
+## Buddy plan geometry hardening (0.0.54 accepted)
 
 Each `MemoryZonePlan` now retains the exact frame size used by the planner.
 `byte_length` and `end_address_exclusive` reject a different frame size, and
@@ -629,3 +629,41 @@ the chance that platform code accidentally registers a zone under the wrong
 class. The caller remains responsible for exclusive physical-range ownership
 and dedicated workspaces; this candidate does not replace the production PMM
 or activate Buddy in the boot path.
+
+
+## Physical-address reachability zones (0.0.55 candidate)
+
+The memory core adds `MemoryZoneAddressClassPolicy` and
+`MemoryMapZonePlanner::plan_with_address_classes`. The policy defines two
+exclusive, frame-aligned physical-address limits and caller-selected classes
+for the three resulting address bands, separately for usable and verified
+reclaimed-bootloader memory. The planner splits allocatable segments at those
+boundaries before emitting naturally aligned buddy-zone plans.
+
+`BuddyZoneManager::allocate_below_address_limit` and
+`allocate_with_constraints` can then select only zones whose complete physical
+range ends at or below a device's exclusive address ceiling. A wider-address
+device may use all lower-address zones; the manager does not require a single
+exact class for that case.
+
+For example, a platform could choose exclusive limits of `1 << 24`
+(16 MiB) and `1 << 32` (4 GiB), then assign three classes to each admitted
+memory kind:
+
+```rust
+let policy = MemoryZoneAddressClassPolicy::new(
+    1u64 << 24,
+    1u64 << 32,
+    [dma24, dma32, normal],
+    [reclaimed_dma24, reclaimed_dma32, reclaimed_normal],
+);
+```
+
+A device with a 24-bit address mask requests allocations below the first
+limit; a 32-bit device requests allocations below the second limit and can use
+both lower bands.
+
+These APIs classify physical reachability only. They do not prove DMA cache
+coherency, IOMMU configuration, memory pinning, bus-address translation, or
+device ownership. No DMA buffer API, device driver, boot-path switch, or
+production PMM replacement is introduced in this candidate.

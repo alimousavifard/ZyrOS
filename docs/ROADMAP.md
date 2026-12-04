@@ -961,16 +961,35 @@ replacement. The current boot path continues to use PhysicalFrameAllocator.
 The unsafe bridge does not turn a MemoryZonePlan into an ownership token.
 
 
-## 0.0.54 — Buddy plan geometry hardening (candidate)
+## 0.0.54 — Buddy plan geometry hardening (accepted)
 
 - [x] Bind each `MemoryZonePlan` to the exact `FrameSize` used by the planner.
 - [x] Reject mismatched frame sizes in byte-length and end-address helpers.
 - [x] Reject mismatched frame sizes before Buddy metadata is touched.
 - [x] Add a class-preserving `into_buddy_zone` bridge.
 - [x] Add regression tests for wrong-frame-size construction and class retention.
-- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
-      QEMU boot-test variants.
+- [x] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants on commit `b0a5924` (GitHub Actions #70,
+      maintainer-provided result).
 
 Safety boundary: the plan remains descriptive only. The unsafe bridge still
 requires exclusive ownership of the complete physical range and dedicated
 metadata workspaces. The production PMM and boot path are unchanged.
+
+
+## 0.0.55 — Physical-address reachability zones (candidate)
+
+- [x] Add two-boundary, three-band address-class policy.
+- [x] Preserve separate class assignments for usable and reclaimed memory.
+- [x] Split reservation-filtered memory ranges at frame-aligned address limits.
+- [x] Add manager allocation constrained by an exclusive physical-address end.
+- [x] Combine optional exact zone class and physical-address ceiling filters.
+- [x] Test address-band decomposition and exact exclusive-boundary behavior.
+- [x] Test that high-address zones are never selected below a narrower limit.
+- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants.
+
+Safety boundary: this is address-reachability classification and filtering,
+not a complete DMA implementation. It does not set cache attributes, pin
+buffers, configure an IOMMU, translate bus addresses, or transfer device
+ownership. The production PMM and boot path are unchanged.

@@ -40,8 +40,8 @@ pub use shared_frame::{
     SharedPhysicalFrameSlot,
 };
 pub use zone_planner::{
-    MemoryMapZonePlanner, MemoryZoneClassPolicy, MemoryZonePlan,
-    MemoryZonePlanError,
+    MemoryMapZonePlanner, MemoryZoneAddressClassPolicy, MemoryZoneClassPolicy,
+    MemoryZonePlan, MemoryZonePlanError,
 };
 pub use virtual_memory::{
     PageMapping, PagePermissions, PageSize, PhysicalAddress, VirtualAddress,
