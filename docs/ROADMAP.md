@@ -798,7 +798,7 @@ active Limine page tables.
 - [ ] Add Limine SMP handoff and per-CPU execution state before IPI shootdown.
 
 
-## 0.0.46 — Allocator identity and ELF segment hardening (candidate)
+## 0.0.46 — Allocator identity and ELF segment hardening (accepted)
 
 - [x] Replace workspace-pointer-derived allocator identities with monotonically
       unique atomic identities.
@@ -811,4 +811,24 @@ active Limine page tables.
 - [x] Document the remaining caller obligation to prevent overlapping live
       physical-memory allocator domains.
 - [x] Add a CI check rejecting writable+executable ELF PT_LOAD segments.
+- [x] Pass Rust Build and QEMU boot-test CI on commit `b8da991` (GitHub Actions #62, maintainer-provided result).
+
+
+## 0.0.47 — Exclusive physical-memory domain ownership (candidate)
+
+- [x] Introduce a non-cloneable `PhysicalMemoryDomain<S>` that owns the
+      normalized memory-map source and borrows a one-shot owner.
+- [x] Add the explicit unsafe `claim_exclusive` boundary; reject repeated
+      claims through the same owner and document the non-overlap contract.
+- [x] Change safe physical-frame allocator constructors to consume the domain
+      token rather than accept a raw memory-map source.
+- [x] Update the boot path and synthetic tests to make domain claims explicit.
+- [x] Use disjoint synthetic ranges in the cross-allocator token test.
+- [x] Retain the owner borrow through allocator and frame-token lifetimes; release
+      an untransferred claim if allocator construction fails.
 - [ ] Pass Rust Build and all QEMU boot-test variants on the exact pushed commit.
+
+Safety boundary: this is a linear type-level claim, not a dynamic global range
+arbitration registry. The platform/boot layer must not independently create
+overlapping claims. No active-root switch, SMP, APIC, or remote TLB shootdown is
+introduced.

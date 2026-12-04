@@ -14,6 +14,7 @@ pub use address_space::{
 };
 pub use frame::{
     FrameAllocatorError, FrameSize, PhysicalFrame, PhysicalFrameAllocator,
+    PhysicalMemoryDomain, PhysicalMemoryDomainOwner,
 };
 pub use map::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
 pub use reclaim::{BootloaderReclaimEvidence, BootloaderReclaimMap};

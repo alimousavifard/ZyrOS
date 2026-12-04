@@ -49,6 +49,10 @@ mod memory;
 
 use memory::{MemoryRegionSource, MemoryReservationSource};
 
+// One-shot authority for the machine's single boot-time physical-memory domain.
+static ZYROS_PHYSICAL_MEMORY_DOMAIN_OWNER: memory::PhysicalMemoryDomainOwner =
+    memory::PhysicalMemoryDomainOwner::new();
+
 const MEMORY_RESERVATION_CAPACITY: usize = 1024;
 
 // Fixed, kernel-owned metadata storage. It is placed in the linker-defined
@@ -514,7 +518,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
     arch::x86_64::serial::write_str("       ZyrOS Kernel ");
     arch::x86_64::serial::write_str(env!("CARGO_PKG_VERSION"));
-    arch::x86_64::serial::write_str(" (allocator identity hardening / CPU discovery)\r\n");
+    arch::x86_64::serial::write_str(" (exclusive memory-domain ownership / allocator identity)\r\n");
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -1196,8 +1200,26 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_dec_u64(reclaim_report.reservation_records());
     arch::x86_64::serial::write_str("\r\n");
 
+    // SAFETY: the verified Limine snapshot and reclaim audit establish the one
+    // physical-memory domain owned by this boot-time PMM. No other live PMM is
+    // created for these allocatable ranges. The domain token is consumed below.
+    let physical_memory_domain = match unsafe {
+        memory::PhysicalMemoryDomain::claim_exclusive(
+            &ZYROS_PHYSICAL_MEMORY_DOMAIN_OWNER,
+            reclaimed_memory_map,
+        )
+    } {
+        Ok(domain) => domain,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Physical-memory domain claim: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PHYSICAL_MEMORY_DOMAIN_CLAIM_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
     let mut frame_allocator = match memory::PhysicalFrameAllocator::new_with_reservations(
-        reclaimed_memory_map,
+        physical_memory_domain,
         frame_size,
         &mut free_storage,
         &reservation_registry,
@@ -5697,6 +5719,26 @@ fn test_address_space_lifecycle() -> bool {
 /// It describes metadata only; no physical address is dereferenced.
 struct SyntheticMemoryMap;
 
+struct SyntheticMemoryMapAt(u64);
+
+impl MemoryRegionSource for SyntheticMemoryMapAt {
+    fn region_count(&self) -> usize {
+        1
+    }
+
+    fn region_at(&self, index: usize) -> Option<memory::MemoryRegion> {
+        if index != 0 {
+            return None;
+        }
+
+        Some(memory::MemoryRegion {
+            base: self.0,
+            length: 0x3000,
+            kind: memory::MemoryRegionKind::Usable,
+        })
+    }
+}
+
 impl MemoryRegionSource for SyntheticMemoryMap {
     fn region_count(&self) -> usize {
         1
@@ -5722,8 +5764,17 @@ fn test_bounded_reuse_workspace() -> bool {
         Err(_) => return false,
     };
     let mut workspace = [0u64; 1];
+    // SAFETY: this synthetic test map represents an isolated fake range and
+    // no other live test allocator claims that range.
+    let domain_owner = memory::PhysicalMemoryDomainOwner::new();
+    let domain = match unsafe {
+        memory::PhysicalMemoryDomain::claim_exclusive(&domain_owner, source)
+    } {
+        Ok(domain) => domain,
+        Err(_) => return false,
+    };
     let mut allocator = match memory::PhysicalFrameAllocator::new(
-        source,
+        domain,
         frame_size,
         &mut workspace,
     ) {
@@ -5795,7 +5846,7 @@ fn test_allocator_identity_is_unique() -> bool {
         Err(_) => return false,
     };
 
-    // Both synthetic maps describe the same fake physical range. No physical
+    // The synthetic maps describe disjoint fake physical ranges. No physical
     // memory is dereferenced; this isolates token-to-allocator identity checks.
     // Empty slices have no backing storage and may share the same aligned
     // dangling pointer, so a workspace address is not a reliable allocator ID.
@@ -5806,16 +5857,53 @@ fn test_allocator_identity_is_unique() -> bool {
         return false;
     }
 
+    // SAFETY: the first synthetic map owns the isolated fake range
+    // [0x1000, 0x4000). The domain token is consumed by allocator A.
+    let domain_owner_a = memory::PhysicalMemoryDomainOwner::new();
+    let domain_a = match unsafe {
+        memory::PhysicalMemoryDomain::claim_exclusive(
+            &domain_owner_a,
+            SyntheticMemoryMap,
+        )
+    } {
+        Ok(domain) => domain,
+        Err(_) => return false,
+    };
     let allocator_a = match PhysicalFrameAllocator::new(
-        SyntheticMemoryMap,
+        domain_a,
         frame_size,
         empty_workspace_a,
     ) {
         Ok(allocator) => allocator,
         Err(_) => return false,
     };
+    // SAFETY: this intentionally attempts a second claim through the same
+    // one-shot owner; the expected result is a fail-closed rejection.
+    if unsafe {
+        memory::PhysicalMemoryDomain::claim_exclusive(
+            &domain_owner_a,
+            SyntheticMemoryMap,
+        )
+    }
+    .err()
+        != Some(memory::FrameAllocatorError::PhysicalMemoryDomainAlreadyClaimed)
+    {
+        return false;
+    }
+    // SAFETY: allocator B uses a disjoint fake range [0x8000, 0xb000), so
+    // its exclusive domain does not overlap allocator A's domain.
+    let domain_owner_b = memory::PhysicalMemoryDomainOwner::new();
+    let domain_b = match unsafe {
+        memory::PhysicalMemoryDomain::claim_exclusive(
+            &domain_owner_b,
+            SyntheticMemoryMapAt(0x8000),
+        )
+    } {
+        Ok(domain) => domain,
+        Err(_) => return false,
+    };
     let mut allocator_b = match PhysicalFrameAllocator::new(
-        SyntheticMemoryMap,
+        domain_b,
         frame_size,
         empty_workspace_b,
     ) {
@@ -5845,8 +5933,19 @@ fn test_shared_physical_frame_reference_management() -> bool {
         Err(_) => return false,
     };
     let mut free_storage = [0u64; 1];
+    // SAFETY: this isolated synthetic test exclusively claims its fake range.
+    let domain_owner = memory::PhysicalMemoryDomainOwner::new();
+    let domain = match unsafe {
+        memory::PhysicalMemoryDomain::claim_exclusive(
+            &domain_owner,
+            SyntheticMemoryMap,
+        )
+    } {
+        Ok(domain) => domain,
+        Err(_) => return false,
+    };
     let mut allocator = match PhysicalFrameAllocator::new(
-        SyntheticMemoryMap,
+        domain,
         frame_size,
         &mut free_storage,
     ) {
@@ -6177,8 +6276,20 @@ fn test_memory_reservation_contract() -> bool {
         return false;
     }
     let mut frame_owner_workspace = [0u64; 1];
+    // SAFETY: this synthetic reservation-validation case claims an isolated
+    // fake map; construction is expected to fail before an allocator is made.
+    let invalid_domain_owner = memory::PhysicalMemoryDomainOwner::new();
+    let invalid_domain = match unsafe {
+        memory::PhysicalMemoryDomain::claim_exclusive(
+            &invalid_domain_owner,
+            SyntheticReservationMemoryMap,
+        )
+    } {
+        Ok(domain) => domain,
+        Err(_) => return false,
+    };
     if memory::PhysicalFrameAllocator::new_with_reservations(
-        SyntheticReservationMemoryMap,
+        invalid_domain,
         frame_size,
         &mut frame_owner_workspace,
         &frame_owner_registry,
@@ -6188,10 +6299,34 @@ fn test_memory_reservation_contract() -> bool {
     {
         return false;
     }
+    // A rejected allocator construction must release its untransferred domain
+    // claim so the same owner can issue a fresh claim.
+    // SAFETY: the first claim was released by the failed constructor, and this
+    // retry still refers to the same isolated synthetic range.
+    let retry_domain = match unsafe {
+        memory::PhysicalMemoryDomain::claim_exclusive(
+            &invalid_domain_owner,
+            SyntheticReservationMemoryMap,
+        )
+    } {
+        Ok(domain) => domain,
+        Err(_) => return false,
+    };
+    drop(retry_domain);
+    drop(invalid_domain_owner);
 
     let mut free_storage = [0u64; 5];
+    // SAFETY: this test owns the synthetic map's fake physical range for the
+    // lifetime of this one allocator.
+    let domain_owner = memory::PhysicalMemoryDomainOwner::new();
+    let domain = match unsafe {
+        memory::PhysicalMemoryDomain::claim_exclusive(&domain_owner, source)
+    } {
+        Ok(domain) => domain,
+        Err(_) => return false,
+    };
     let mut allocator = match memory::PhysicalFrameAllocator::new_with_reservations(
-        source,
+        domain,
         frame_size,
         &mut free_storage,
         &registry,

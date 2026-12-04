@@ -486,7 +486,9 @@ fn align_up(value: u64, alignment: u64) -> Option<u64> {
 
 /// Synthetic contract test for selective bootloader-memory admission.
 pub fn test_bootloader_reclaim_contract() -> bool {
-    use super::frame::{FrameSize, PhysicalFrameAllocator};
+    use super::frame::{
+        FrameSize, PhysicalFrameAllocator, PhysicalMemoryDomain, PhysicalMemoryDomainOwner,
+    };
     use super::reservation::{
         MemoryReservationRegistry, MemoryReservationSlot, ReservationLifetime,
     };
@@ -653,8 +655,17 @@ pub fn test_bootloader_reclaim_contract() -> bool {
         Err(_) => return false,
     };
     let mut free_storage = [0u64; 5];
+    // SAFETY: this contract test owns a synthetic reclaim map whose fake
+    // physical ranges are not shared with another live allocator.
+    let domain_owner = PhysicalMemoryDomainOwner::new();
+    let domain = match unsafe {
+        PhysicalMemoryDomain::claim_exclusive(&domain_owner, reclaim_map)
+    } {
+        Ok(domain) => domain,
+        Err(_) => return false,
+    };
     let mut allocator = match PhysicalFrameAllocator::new_with_reservations(
-        reclaim_map,
+        domain,
         frame_size,
         &mut free_storage,
         &registry,

@@ -5,7 +5,7 @@
 //! does not map, clear, or dereference physical frames.
 
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::map::MemoryRegionSource;
 use super::reservation::MemoryReservationSource;
@@ -44,7 +44,7 @@ impl FrameSize {
 pub struct PhysicalFrame<'a> {
     start_address: u64,
     allocator_id: usize,
-    _lifetime: PhantomData<&'a ()>,
+    _lifetime: PhantomData<&'a PhysicalMemoryDomainOwner>,
 }
 
 impl<'a> PhysicalFrame<'a> {
@@ -70,6 +70,7 @@ pub enum FrameAllocatorError {
     FrameAlreadyFree,
     FrameFromDifferentAllocator,
     AllocatorIdExhausted,
+    PhysicalMemoryDomainAlreadyClaimed,
     FreeStorageFull,
 }
 
@@ -90,6 +91,7 @@ impl FrameAllocatorError {
             Self::FrameAlreadyFree => "physical frame is already in the reuse workspace",
             Self::FrameFromDifferentAllocator => "physical frame belongs to a different allocator",
             Self::AllocatorIdExhausted => "physical-frame allocator identity space is exhausted",
+            Self::PhysicalMemoryDomainAlreadyClaimed => "physical-memory domain owner has already issued its exclusive claim",
             Self::FreeStorageFull => "frame reuse workspace is full",
         }
     }
@@ -113,6 +115,83 @@ impl<'a> FrameFreeError<'a> {
     }
 }
 
+/// One-shot authority for claiming a physical-memory domain.
+///
+/// The platform/boot layer creates exactly one owner for a physical address
+/// space and keeps it alive while the allocator or any frame token exists. The
+/// atomic claim bit prevents the same owner from issuing two domain claims.
+/// Creating another owner for overlapping physical memory is an unsafe caller
+/// error at `PhysicalMemoryDomain::claim_exclusive`.
+#[must_use = "retain the one-shot owner while its allocator or frame tokens exist"]
+pub struct PhysicalMemoryDomainOwner {
+    claimed: AtomicBool,
+}
+
+impl PhysicalMemoryDomainOwner {
+    /// Create a fresh one-shot claim authority. Do not create multiple owners
+    /// for overlapping physical-memory ranges.
+    pub const fn new() -> Self {
+        Self {
+            claimed: AtomicBool::new(false),
+        }
+    }
+}
+
+/// A linear claim to one exclusively owned physical-memory domain.
+///
+/// The value is intentionally neither `Copy` nor `Clone`. It owns the
+/// normalized memory-map source and must be consumed by exactly one
+/// `PhysicalFrameAllocator`. The owner reference is retained by the allocator
+/// and every issued frame token, so it cannot be dropped while either exists.
+#[must_use = "an exclusive physical-memory domain must be consumed by one allocator"]
+pub struct PhysicalMemoryDomain<'a, S: MemoryRegionSource> {
+    memory_map: Option<S>,
+    owner: &'a PhysicalMemoryDomainOwner,
+    transferred: bool,
+}
+
+impl<'a, S: MemoryRegionSource> PhysicalMemoryDomain<'a, S> {
+    /// Claim the allocatable physical ranges described by `memory_map`.
+    ///
+    /// # Safety
+    /// The caller must guarantee that every allocatable physical range exposed
+    /// by `memory_map` is exclusively assigned to this owner and that no other
+    /// `PhysicalMemoryDomainOwner` or live allocator can issue frames from any
+    /// overlapping range. Use one owner per physical address space. The source
+    /// must be stable, validated, address-ordered, and non-overlapping. Any
+    /// physical aliases or platform-specific exclusions must be represented by
+    /// the reservation source supplied to the allocator.
+    ///
+    /// The owner rejects a second claim made through the same value. The
+    /// returned non-cloneable domain is consumed by one allocator; the owner
+    /// remains claimed for its lifetime and is borrowed by every frame token.
+    pub unsafe fn claim_exclusive(
+        owner: &'a PhysicalMemoryDomainOwner,
+        memory_map: S,
+    ) -> Result<Self, FrameAllocatorError> {
+        owner
+            .claimed
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| FrameAllocatorError::PhysicalMemoryDomainAlreadyClaimed)?;
+        Ok(Self {
+            memory_map: Some(memory_map),
+            owner,
+            transferred: false,
+        })
+    }
+}
+
+impl<S: MemoryRegionSource> Drop for PhysicalMemoryDomain<'_, S> {
+    fn drop(&mut self) {
+        // A failed allocator construction must not permanently consume the
+        // one-shot owner. Once transferred to an allocator, the claim is
+        // intentionally permanent for the owner's lifetime.
+        if !self.transferred {
+            self.owner.claimed.store(false, Ordering::Release);
+        }
+    }
+}
+
 /// An allocation-free physical-frame allocator with bounded reuse.
 ///
 /// `free_storage` is caller-owned metadata storage. Its length determines how
@@ -126,12 +205,10 @@ impl<'a> FrameFreeError<'a> {
 /// are rejected during validation.
 ///
 /// The allocator returns physical addresses only. It does not map, clear,
-/// dereference, or reclaim the memory it manages.
-///
-/// The caller must ensure that no other live allocator manages overlapping
-/// allocatable physical ranges. Unique allocator IDs prevent ownership tokens
-/// from being accepted by the wrong allocator, but they do not partition or
-/// globally reserve physical memory ranges.
+/// dereference, or reclaim the memory it manages. Its memory-map source arrives
+/// through a consumed `PhysicalMemoryDomain`; safe code cannot clone that claim
+/// into a second allocator. The owner borrow is also carried by every frame
+/// token, so the one-shot owner cannot be dropped while issued frames exist.
 pub struct PhysicalFrameAllocator<'a, S: MemoryRegionSource> {
     memory_map: S,
     reservations: Option<&'a dyn MemoryReservationSource>,
@@ -148,6 +225,7 @@ pub struct PhysicalFrameAllocator<'a, S: MemoryRegionSource> {
     free_storage: &'a mut [u64],
     free_count: usize,
     allocator_id: usize,
+    _domain_owner: &'a PhysicalMemoryDomainOwner,
 }
 
 impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
@@ -155,36 +233,38 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
     ///
     /// In normal kernel boot, only `Usable` regions are supplied directly;
     /// `ReclaimedBootloader` regions are introduced by the verified reclaim map.
-    /// This compatibility constructor is useful for isolated allocator tests
-    /// and callers that have no explicit reservations. It provides no live-
-    /// object exclusion, so kernel initialization must use
-    /// `new_with_reservations` with the verified reservation ledger.
+    /// The exclusive domain is consumed, so it cannot be reused to construct a
+    /// second allocator.
     pub fn new(
-        memory_map: S,
+        domain: PhysicalMemoryDomain<'a, S>,
         frame_size: FrameSize,
         free_storage: &'a mut [u64],
     ) -> Result<Self, FrameAllocatorError> {
-        Self::new_inner(memory_map, frame_size, free_storage, None)
+        Self::new_inner(domain, frame_size, free_storage, None)
     }
 
     /// Prepare the allocator while excluding all active reservation ranges.
-    /// The normalized memory-map source is moved into the allocator so a
-    /// non-Copy boot snapshot cannot back multiple independent PMMs.
+    /// The exclusive domain and its normalized memory-map source are consumed
+    /// by this allocator.
     pub fn new_with_reservations(
-        memory_map: S,
+        domain: PhysicalMemoryDomain<'a, S>,
         frame_size: FrameSize,
         free_storage: &'a mut [u64],
         reservations: &'a dyn MemoryReservationSource,
     ) -> Result<Self, FrameAllocatorError> {
-        Self::new_inner(memory_map, frame_size, free_storage, Some(reservations))
+        Self::new_inner(domain, frame_size, free_storage, Some(reservations))
     }
 
     fn new_inner(
-        memory_map: S,
+        mut domain: PhysicalMemoryDomain<'a, S>,
         frame_size: FrameSize,
         free_storage: &'a mut [u64],
         reservations: Option<&'a dyn MemoryReservationSource>,
     ) -> Result<Self, FrameAllocatorError> {
+        let memory_map = domain
+            .memory_map
+            .as_ref()
+            .ok_or(FrameAllocatorError::PhysicalMemoryDomainAlreadyClaimed)?;
         let size = frame_size.bytes();
         validate_reservations(reservations, size)?;
 
@@ -260,6 +340,12 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
         }
 
         let allocator_id = next_allocator_id()?;
+        let memory_map = domain
+            .memory_map
+            .take()
+            .ok_or(FrameAllocatorError::PhysicalMemoryDomainAlreadyClaimed)?;
+        let domain_owner = domain.owner;
+        domain.transferred = true;
 
         Ok(Self {
             memory_map,
@@ -277,6 +363,7 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
             free_storage,
             free_count: 0,
             allocator_id,
+            _domain_owner: domain_owner,
         })
     }
 

@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.46 candidate)
+# ZyrOS — Architecture Notes (0.0.47 candidate)
 
 ## Current milestone
 
@@ -25,8 +25,10 @@ TLBs, or provide SMP synchronization. The accepted 0.0.44 milestone adds a separ
 invalidation planner/executor; it does not wire invalidation into detached
 mapping APIs or provide remote shootdown. The accepted 0.0.45 milestone adds
 read-only CPUID identity, feature, and topology discovery without enabling
-APIC/x2APIC. The 0.0.46 candidate hardens physical-frame allocator identity and
-adds an ELF load-segment W+X policy check in CI.
+APIC/x2APIC. The accepted 0.0.46 milestone hardens physical-frame allocator
+identity and adds an ELF load-segment W+X policy check in CI; GitHub Actions #62
+passed on commit `b8da991`. The 0.0.47 candidate introduces a non-cloneable
+physical-memory domain claim consumed by one allocator.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -1079,24 +1081,42 @@ The current QEMU job remains `-smp 1`; the reported topology is not a scheduler
 CPU registry and does not imply that secondary processors are online.
 
 
-## 0.0.46 candidate — allocator identity and ELF segment hardening
+## 0.0.46 accepted — allocator identity and ELF segment hardening
 
 Physical-frame allocator identities are allocated from a kernel-wide atomic
 counter rather than being inferred from the address of the caller-owned reuse
 workspace. This matters for empty slices, whose data pointers may be the same
-well-aligned dangling pointer, and for any case where a workspace address is
-not a durable identity for the allocator instance. Identity allocation fails
-closed on counter exhaustion instead of wrapping. A boot-time regression test
-creates two allocators with zero-length workspaces backed by the same dangling
-pointer and verifies that one allocator rejects the other's frame token while
-the issuing allocator still accepts it.
-
-This identity mechanism protects token-to-allocator association; it does not
-make it safe to create multiple live allocators over overlapping physical
-memory ranges. The caller remains responsible for ensuring that each
-allocatable physical range has one live owner.
+well-aligned dangling pointer. Identity allocation fails closed on counter
+exhaustion instead of wrapping. A boot-time regression test verifies that one
+allocator rejects another allocator's frame token while the issuing allocator
+still accepts it.
 
 CI additionally inspects ELF program headers and rejects any PT_LOAD segment
 that is both writable and executable. This complements the kernel's runtime
-page-permission audits; it does not replace them. Build and QEMU validation for
-this candidate remains pending on the exact pushed commit.
+page-permission audits; it does not replace them. GitHub Actions #62 passed on
+commit `b8da991` (maintainer-provided result).
+
+## 0.0.47 candidate — exclusive physical-memory domain ownership
+
+The memory core now defines `PhysicalMemoryDomain<S>`, a non-cloneable value
+that owns the normalized memory-map source, and `PhysicalMemoryDomainOwner`,
+a one-shot claim authority. The unsafe `claim_exclusive` operation atomically
+rejects a second claim through the same owner. Safe physical-frame allocator
+constructors consume the domain value instead of accepting a raw memory-map
+source. The allocator and every issued frame token retain the owner borrow, so
+the owner cannot be dropped while the allocator or tokens remain alive. If
+allocator construction fails before ownership transfer, the domain releases
+the one-shot claim so the caller can retry.
+
+This makes one claim linear in safe Rust: after a domain is consumed by one
+allocator, that same value cannot be reused, and the same owner cannot issue a
+second claim. It does not provide dynamic global range arbitration; creating
+another owner for overlapping physical ranges and claiming it remains an unsafe
+contract violation. The current boot path uses one static owner, creates one
+domain from the verified Limine reclaim map, and consumes it into the single
+boot-time PMM. Synthetic tests use separate owners for disjoint fake ranges
+when testing cross-allocator token rejection.
+
+No active page-table root is switched, no APIC is enabled, and no SMP or remote
+TLB shootdown behavior is introduced. Exact-commit Rust Build and QEMU validation
+remain pending.

@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.46 (physical-frame allocator identity hardening and ELF W+X validation; awaiting CI; not a stable operating-system release)
-**Last accepted milestone:** 0.0.45 (CPU feature and topology discovery; Build and QEMU boot-test passed on commit `470b164`, per maintainer-provided CI result)
+**Current development candidate:** 0.0.47 (linear exclusive physical-memory domain claims; awaiting exact-commit CI; not a stable operating-system release)
+**Last accepted milestone:** 0.0.46 (allocator identity and ELF segment hardening; GitHub Actions #62 passed on commit `b8da991`, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -17,7 +17,8 @@
 - CPU exception IDT and serial diagnostics.
 - Accepted 0.0.44: capability-gated local x86-64 TLB invalidation planning and execution; no remote shootdown.
 - Accepted 0.0.45: read-only CPUID identity, architectural feature, and logical-processor topology discovery; Build and QEMU boot-test passed on commit `470b164` per the maintainer-provided CI result.
-- 0.0.46 candidate: kernel-wide unique physical-frame allocator token identities and ELF PT_LOAD W+X rejection in CI.
+- Accepted 0.0.46: kernel-wide unique physical-frame allocator token identities and ELF PT_LOAD W+X rejection in CI; GitHub Actions #62 passed on commit `b8da991`.
+- 0.0.47 candidate: non-cloneable `PhysicalMemoryDomain` claims guarded by a one-shot `PhysicalMemoryDomainOwner`; allocator and frame-token lifetimes retain the owner borrow. Independently-created overlapping owners remain an unsafe contract violation.
 - Kernel-owned GDT created by copying the Limine table while preserving selector indices; an IST0 bootstrap IDT remains active during the handoff, then a kernel-owned 64-bit TSS is appended and loaded with LTR before the final IST1 IDT is installed.
 - Dedicated 16 KiB Double Fault IST1 stack; vector 8 uses IST1, while a separate QEMU-only INT3 test exercises the stack-switch path. The active IDT/GDT/TSS/IST1 backing pages are audited supervisor RW/NX before the final IST1 IDT is installed.
 - Bounded physical-frame allocation with explicit ownership, release, and reuse. Allocated/reused frames are not automatically cleared; the x86-64 direct-map window now exposes explicit volatile zero-fill for exclusive frame initialization.
@@ -259,13 +260,16 @@ Safety boundary: the guarded-region API operates only on detached roots. It does
 Safety boundary: all changes remain detached. No CR3 switch, TLB invalidation, live stack guard, external interrupt enable, CPL3 transition, or production process-isolation claim is introduced.
 
 
-## Current milestone: 0.0.46
+## Current milestone: 0.0.47
 
-The accepted 0.0.45 CPU discovery milestone passed Build and QEMU boot-test
-CI on commit `470b164`, according to the maintainer-provided run result. The
-current 0.0.46 candidate hardens allocator-token identity, verifies the new
-regression test in the QEMU log, checks the runtime version banner against
-Cargo metadata, and rejects writable+executable ELF load segments in CI.
+The 0.0.46 allocator-identity and ELF-hardening milestone passed GitHub Actions
+#62 on commit `b8da991`, according to the maintainer-provided run result. The
+0.0.47 candidate introduces a non-cloneable `PhysicalMemoryDomain` token guarded by a one-shot `PhysicalMemoryDomainOwner`. Its
+unsafe claim operation is the explicit boundary at which the boot/platform layer
+must establish exclusive ownership of all allocatable physical ranges. Safe
+allocator constructors consume the token, so one claim cannot be reused to
+construct another allocator. This is a type-level ownership boundary, not a
+runtime global overlap registry.
 
 - Accepted 0.0.41 adds a destruction transaction for a fully detached,
   registered address space. It rejects destruction while mappings, guards, or
@@ -325,18 +329,31 @@ interrupts, IPI, AP startup, or SMP behavior is implemented. QEMU remains
 configured with one virtual CPU.
 
 
-## 0.0.46 candidate — allocator identity and ELF segment hardening
+## 0.0.46 accepted — allocator identity and ELF segment hardening
 
 - Physical-frame allocator IDs are allocated from a monotonically increasing
   atomic counter instead of being derived from the reuse-workspace pointer.
 - ID allocation fails closed on exhaustion and does not wrap.
 - A boot-time regression test uses two empty workspaces with the same aligned
   dangling pointer and verifies cross-allocator token rejection.
-- The allocator API documentation explicitly retains the caller obligation
-  to prevent overlapping live physical-memory domains.
 - CI rejects ELF `PT_LOAD` segments that are both writable and executable.
 - The boot banner reads the version from Cargo package metadata.
+- GitHub Actions #62 passed on commit `b8da991` (maintainer-provided result).
 
-The shell checker and CI YAML have been validated locally. Rust compilation and
-QEMU execution remain pending because the current editing environment does not
-contain Rust or QEMU.
+## 0.0.47 candidate — exclusive physical-memory domain ownership
+
+- Add a non-cloneable `PhysicalMemoryDomain<S>` that owns the normalized
+  memory-map source and borrows a one-shot `PhysicalMemoryDomainOwner`.
+- Require the platform/boot layer to create the domain through the explicit
+  unsafe `claim_exclusive` boundary; reject a second claim through the same owner.
+- Change safe PMM constructors to consume the domain token rather than accept a
+  raw `MemoryRegionSource`.
+- Update the kernel boot path and synthetic allocator tests to make each claim
+  explicit; the cross-allocator token test uses disjoint synthetic ranges.
+- Keep the owner borrow alive through the allocator and frame tokens; failed
+  allocator construction releases an untransferred claim for retry.
+- Clarify that this is a linear type-level claim, not a dynamic global range
+  registry. The unsafe caller must still prevent independently-created
+  overlapping claims.
+
+Validation for this candidate is pending exact-commit Rust Build and QEMU CI.

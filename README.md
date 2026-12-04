@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.46 (physical-frame allocator identity hardening and ELF W+X validation; awaiting CI; not a stable operating-system release)
+**Development candidate:** 0.0.47 (linear exclusive physical-memory domain claims; awaiting exact-commit CI; not a stable operating-system release)
 
-**Last completed milestone:** 0.0.45 — CPU identity, feature, and topology discovery; Build and QEMU boot-test passed on commit `470b164` (maintainer-provided CI result). Local TLB invalidation, frame zeroing, GDT/TSS/IST1, CR3 rollback, page protection, guard lifecycle, and shared-frame reference accounting remain part of the CI workflow.
+**Last completed milestone:** 0.0.46 — allocator identity and ELF segment hardening; GitHub Actions #62 passed on commit `b8da991`. The 0.0.47 candidate moves exclusive physical-range ownership to a non-cloneable domain token, guarded by a one-shot owner and consumed by one allocator.
 
 **Current test target:** x86-64 in QEMU
 
@@ -502,9 +502,17 @@ processor topology discovery. It reports APIC/x2APIC support but does not
 enable either controller or start secondary processors. The QEMU CI target
 continues to use one virtual CPU.
 
-The 0.0.46 candidate assigns monotonically unique identities to physical-frame
-allocators instead of deriving identity from caller-owned workspace addresses.
-It adds a regression test for zero-length workspaces and a CI check that rejects
-ELF load segments marked both writable and executable. This does not prevent
-callers from constructing overlapping physical-memory domains; that remains an
-explicit ownership contract.
+The accepted 0.0.46 milestone assigns monotonically unique identities to
+physical-frame allocators instead of deriving identity from caller-owned
+workspace addresses. It adds a regression test for zero-length workspaces and a
+CI check that rejects ELF load segments marked both writable and executable.
+GitHub Actions #62 passed on commit `b8da991`.
+
+The 0.0.47 candidate introduces `PhysicalMemoryDomain`, a non-cloneable claim
+that owns the normalized memory-map source and is consumed by exactly one
+physical-frame allocator. A `PhysicalMemoryDomainOwner` permits only one claim,
+and its borrow is retained by the allocator and its frame tokens. Creating the
+claim is an explicit unsafe operation: the platform/boot layer must prove that
+no independently-created owner manages overlapping allocatable physical ranges.
+This prevents accidental duplication through safe constructors; it is not a
+runtime global range-arbitration registry.
