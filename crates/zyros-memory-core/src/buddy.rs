@@ -141,6 +141,162 @@ impl<'a> BuddyFreeError<'a> {
     }
 }
 
+/// Invalid shape supplied while building DMA allocation constraints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmaConstraintError {
+    InvalidAlignment,
+    InvalidBoundary,
+    InvalidAddressLimit,
+    InvalidMaximumAllocationBytes,
+}
+
+impl DmaConstraintError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidAlignment => "DMA alignment must be a non-zero power of two",
+            Self::InvalidBoundary => "DMA boundary must be a non-zero power of two",
+            Self::InvalidAddressLimit => "DMA exclusive address limit must be non-zero",
+            Self::InvalidMaximumAllocationBytes => "DMA maximum allocation size must be non-zero",
+        }
+    }
+}
+
+/// Physical constraints for one contiguous buddy allocation intended for DMA.
+///
+/// These constraints cover only the physical range returned by the allocator:
+/// start-address alignment, an exclusive physical-address ceiling, a
+/// non-crossing power-of-two boundary, and a maximum contiguous allocation
+/// size. They do not establish cache coherency, IOMMU translation, bus-address
+/// translation, device ownership, pinning, or scatter/gather semantics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaAllocationConstraints {
+    max_address_exclusive: Option<u64>,
+    alignment_bytes: u64,
+    boundary_bytes: Option<u64>,
+    max_allocation_bytes: Option<u64>,
+}
+
+impl DmaAllocationConstraints {
+    /// Create unconstrained requirements. Buddy blocks are still naturally
+    /// aligned to their own size by the allocator's zone geometry.
+    pub const fn new() -> Self {
+        Self {
+            max_address_exclusive: None,
+            alignment_bytes: 1,
+            boundary_bytes: None,
+            max_allocation_bytes: None,
+        }
+    }
+
+    /// Require the physical start address to be aligned to `alignment_bytes`.
+    /// The alignment must be a non-zero power of two.
+    pub fn with_alignment_bytes(
+        mut self,
+        alignment_bytes: u64,
+    ) -> Result<Self, DmaConstraintError> {
+        if alignment_bytes == 0 || !alignment_bytes.is_power_of_two() {
+            return Err(DmaConstraintError::InvalidAlignment);
+        }
+        self.alignment_bytes = alignment_bytes;
+        Ok(self)
+    }
+
+    /// Require the complete allocation to fit below this exclusive physical
+    /// address. An allocation ending exactly at the limit is accepted.
+    pub fn with_max_address_exclusive(
+        mut self,
+        max_address_exclusive: u64,
+    ) -> Result<Self, DmaConstraintError> {
+        if max_address_exclusive == 0 {
+            return Err(DmaConstraintError::InvalidAddressLimit);
+        }
+        self.max_address_exclusive = Some(max_address_exclusive);
+        Ok(self)
+    }
+
+    /// Require the allocation not to cross a boundary of this size.
+    /// Boundary sizes must be non-zero powers of two. A request larger than
+    /// the boundary simply cannot be satisfied.
+    pub fn with_boundary_bytes(
+        mut self,
+        boundary_bytes: u64,
+    ) -> Result<Self, DmaConstraintError> {
+        if boundary_bytes == 0 || !boundary_bytes.is_power_of_two() {
+            return Err(DmaConstraintError::InvalidBoundary);
+        }
+        self.boundary_bytes = Some(boundary_bytes);
+        Ok(self)
+    }
+
+    /// Set the largest permitted contiguous allocation size in bytes.
+    /// The limit may be any non-zero value; it need not be a power of two.
+    pub fn with_max_allocation_bytes(
+        mut self,
+        max_allocation_bytes: u64,
+    ) -> Result<Self, DmaConstraintError> {
+        if max_allocation_bytes == 0 {
+            return Err(DmaConstraintError::InvalidMaximumAllocationBytes);
+        }
+        self.max_allocation_bytes = Some(max_allocation_bytes);
+        Ok(self)
+    }
+
+    pub const fn max_address_exclusive(self) -> Option<u64> {
+        self.max_address_exclusive
+    }
+
+    pub const fn alignment_bytes(self) -> u64 {
+        self.alignment_bytes
+    }
+
+    pub const fn boundary_bytes(self) -> Option<u64> {
+        self.boundary_bytes
+    }
+
+    pub const fn max_allocation_bytes(self) -> Option<u64> {
+        self.max_allocation_bytes
+    }
+
+    fn permits(
+        self,
+        physical_start: u64,
+        allocation_end_exclusive: u64,
+        allocation_bytes: u64,
+    ) -> bool {
+        if physical_start % self.alignment_bytes != 0 {
+            return false;
+        }
+        if self
+            .max_address_exclusive
+            .map_or(false, |limit| allocation_end_exclusive > limit)
+        {
+            return false;
+        }
+        if self
+            .max_allocation_bytes
+            .map_or(false, |maximum| allocation_bytes > maximum)
+        {
+            return false;
+        }
+        if let Some(boundary) = self.boundary_bytes {
+            if allocation_bytes > boundary {
+                return false;
+            }
+            let offset = physical_start % boundary;
+            if offset > boundary - allocation_bytes {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl Default for DmaAllocationConstraints {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn buddy_free_error<'a>(
     reason: BuddyAllocatorError,
     allocation: BuddyAllocation<'a>,
@@ -252,41 +408,45 @@ impl<'a> BuddyAllocator<'a> {
 
     /// Allocate the smallest available block whose order is at least `order`.
     ///
-    /// Returns `Ok(None)` when no free block can satisfy the request. Metadata
-    /// exhaustion is reported before any free-list or bitmap state is changed.
+    /// This is the unconstrained form of [`Self::allocate_with_dma_constraints`].
     pub fn allocate(
         &mut self,
         order: u8,
     ) -> Result<Option<BuddyAllocation<'a>>, BuddyAllocatorError> {
-        if order > self.max_order {
-            return Err(BuddyAllocatorError::InvalidOrder);
-        }
+        self.allocate_with_dma_constraints(order, DmaAllocationConstraints::new())
+    }
 
-        let mut selected_index = None;
-        let mut selected_order = u8::MAX;
-        let mut occupied = 0usize;
-        for (index, slot) in self.free_blocks.iter().enumerate() {
-            if let Some(block) = slot.block {
-                occupied += 1;
-                if block.order >= order && block.order < selected_order {
-                    selected_index = Some(index);
-                    selected_order = block.order;
-                }
-            }
-        }
-
-        let Some(selected_index) = selected_index else {
+    /// Allocate a block satisfying the supplied physical DMA constraints.
+    ///
+    /// The allocation is always one contiguous power-of-two buddy block. The
+    /// selected free block's leftmost child is considered: because all buddy
+    /// blocks are naturally aligned to their own power-of-two size and the
+    /// zone base is aligned to the complete zone size, a larger power-of-two
+    /// alignment cannot be satisfied by a different child hidden inside a
+    /// smaller free block. The manager scans other free blocks and zones for
+    /// an eligible candidate instead.
+    ///
+    /// A boundary must be a power of two. When the requested block is no
+    /// larger than that boundary, the buddy geometry naturally aligns every
+    /// candidate to a divisor of the boundary; the explicit range check below
+    /// remains as a defensive validation.
+    pub fn allocate_with_dma_constraints(
+        &mut self,
+        order: u8,
+        constraints: DmaAllocationConstraints,
+    ) -> Result<Option<BuddyAllocation<'a>>, BuddyAllocatorError> {
+        let Some((selected_index, selected)) =
+            self.best_candidate_with_dma_constraints(order, constraints)?
+        else {
             return Ok(None);
         };
 
-        let selected = self.free_blocks[selected_index]
-            .block
-            .ok_or(BuddyAllocatorError::CorruptMetadata)?;
-        if selected.order > self.max_order {
+        let selected_order = selected.order;
+        if selected_order > self.max_order {
             return Err(BuddyAllocatorError::CorruptMetadata);
         }
         let selected_frame_count = 1u64
-            .checked_shl(selected.order as u32)
+            .checked_shl(selected_order as u32)
             .ok_or(BuddyAllocatorError::CorruptMetadata)?;
         let selected_end = selected
             .start_frame
@@ -298,7 +458,13 @@ impl<'a> BuddyAllocator<'a> {
         {
             return Err(BuddyAllocatorError::CorruptMetadata);
         }
-        let split_count = (selected.order - order) as usize;
+
+        let occupied = self
+            .free_blocks
+            .iter()
+            .filter(|slot| slot.block.is_some())
+            .count();
+        let split_count = (selected_order - order) as usize;
         let empty_slots = self.free_blocks.len() - occupied;
         let required_empty_slots = (split_count as u64)
             .checked_add(self.allocated_blocks)
@@ -355,7 +521,7 @@ impl<'a> BuddyAllocator<'a> {
                 return Err(BuddyAllocatorError::MetadataFull);
             }
 
-            let mut split_order = selected.order;
+            let mut split_order = selected_order;
             for split_index in 0..split_count {
                 split_order -= 1;
                 split_starts[split_index] = selected
@@ -369,7 +535,7 @@ impl<'a> BuddyAllocator<'a> {
         for split_index in 0..split_count {
             self.free_blocks[split_slots[split_index]].block = Some(FreeBlock {
                 start_frame: split_starts[split_index],
-                order: selected.order - (split_index as u8) - 1,
+                order: selected_order - (split_index as u8) - 1,
             });
         }
 
@@ -604,6 +770,113 @@ impl<'a> BuddyAllocator<'a> {
 
 
 impl BuddyAllocator<'_> {
+    /// Find the best free block whose leftmost requested child satisfies all
+    /// physical constraints and whose split can be committed with current
+    /// metadata capacity.
+    fn best_candidate_with_dma_constraints(
+        &self,
+        requested_order: u8,
+        constraints: DmaAllocationConstraints,
+    ) -> Result<Option<(usize, FreeBlock)>, BuddyAllocatorError> {
+        if requested_order > self.max_order {
+            return Err(BuddyAllocatorError::InvalidOrder);
+        }
+
+        let requested_frames = 1u64
+            .checked_shl(requested_order as u32)
+            .ok_or(BuddyAllocatorError::InvalidOrder)?;
+        let requested_bytes = self
+            .frame_size
+            .bytes()
+            .checked_mul(requested_frames)
+            .ok_or(BuddyAllocatorError::RegionSizeOverflow)?;
+        if constraints
+            .max_allocation_bytes
+            .map_or(false, |maximum| requested_bytes > maximum)
+            || constraints
+                .boundary_bytes
+                .map_or(false, |boundary| requested_bytes > boundary)
+        {
+            return Ok(None);
+        }
+
+        let occupied_slots = self
+            .free_blocks
+            .iter()
+            .filter(|slot| slot.block.is_some())
+            .count();
+        let empty_slots = self.free_blocks.len() - occupied_slots;
+        let mut selected: Option<(usize, FreeBlock)> = None;
+        let mut metadata_full = false;
+
+        for (index, slot) in self.free_blocks.iter().enumerate() {
+            let Some(block) = slot.block else {
+                continue;
+            };
+            if block.order > self.max_order {
+                return Err(BuddyAllocatorError::CorruptMetadata);
+            }
+            if block.order < requested_order {
+                continue;
+            }
+
+            let block_frames = 1u64
+                .checked_shl(block.order as u32)
+                .ok_or(BuddyAllocatorError::CorruptMetadata)?;
+            let block_end = block
+                .start_frame
+                .checked_add(block_frames)
+                .ok_or(BuddyAllocatorError::CorruptMetadata)?;
+            if block.start_frame % block_frames != 0
+                || block_end > self.frame_count
+                || !self.bitmap_range_is_clear(block.start_frame, block_frames)
+            {
+                return Err(BuddyAllocatorError::CorruptMetadata);
+            }
+
+            let offset = block
+                .start_frame
+                .checked_mul(self.frame_size.bytes())
+                .ok_or(BuddyAllocatorError::CorruptMetadata)?;
+            let physical_start = self
+                .base_address
+                .checked_add(offset)
+                .ok_or(BuddyAllocatorError::CorruptMetadata)?;
+            let allocation_end = physical_start
+                .checked_add(requested_bytes)
+                .ok_or(BuddyAllocatorError::CorruptMetadata)?;
+            if !constraints.permits(physical_start, allocation_end, requested_bytes) {
+                continue;
+            }
+
+            let split_slots = (block.order - requested_order) as u64;
+            let required_empty_slots = split_slots
+                .checked_add(self.allocated_blocks)
+                .ok_or(BuddyAllocatorError::CorruptMetadata)?;
+            if required_empty_slots > empty_slots as u64 {
+                metadata_full = true;
+                continue;
+            }
+
+            let replace = match selected {
+                None => true,
+                Some((_, current)) => {
+                    block.order < current.order
+                        || (block.order == current.order
+                            && block.start_frame < current.start_frame)
+                }
+            };
+            if replace {
+                selected = Some((index, block));
+            }
+        }
+
+        if selected.is_none() && metadata_full {
+            return Err(BuddyAllocatorError::MetadataFull);
+        }
+        Ok(selected)
+    }
+
     /// Return the best available block order when the request can be committed
     /// without exhausting the metadata reserve for outstanding allocations.
     fn best_fit_order_with_metadata(
@@ -835,6 +1108,88 @@ impl<'zones, 'workspace> BuddyZoneManager<'zones, 'workspace> {
         max_address_exclusive: Option<u64>,
     ) -> Result<Option<BuddyAllocation<'workspace>>, BuddyAllocatorError> {
         self.allocate_filtered(order, class, max_address_exclusive)
+    }
+
+    /// Allocate one contiguous block while satisfying DMA physical constraints.
+    ///
+    /// Unlike `allocate_below_address_limit`, the address ceiling is checked
+    /// against the requested allocation's end, not the end of the complete
+    /// zone. This allows a low-address allocation from a zone that extends
+    /// above the device's address mask. `class` optionally restricts the
+    /// search to one platform-defined zone class.
+    ///
+    /// This method only enforces physical placement constraints. It does not
+    /// prepare cache attributes, IOMMU mappings, bus addresses, pinning, or
+    /// device ownership.
+    pub fn allocate_with_dma_constraints(
+        &mut self,
+        order: u8,
+        class: Option<BuddyZoneClass>,
+        constraints: DmaAllocationConstraints,
+    ) -> Result<Option<BuddyAllocation<'workspace>>, BuddyAllocatorError> {
+        let mut selected: Option<(usize, u8, u64)> = None;
+        let mut matching_zones = 0usize;
+        let mut order_capable_zones = 0usize;
+        let mut metadata_full = false;
+
+        for (index, zone) in self.zones.iter().enumerate() {
+            if class.map_or(false, |required| required != zone.class) {
+                continue;
+            }
+            matching_zones += 1;
+            if order > zone.allocator.max_order() {
+                continue;
+            }
+            order_capable_zones += 1;
+
+            match zone
+                .allocator
+                .best_candidate_with_dma_constraints(order, constraints)
+            {
+                Ok(Some((_, block))) => {
+                    let offset = block
+                        .start_frame
+                        .checked_mul(self.frame_size.bytes())
+                        .ok_or(BuddyAllocatorError::CorruptMetadata)?;
+                    let physical_start = zone
+                        .allocator
+                        .base_address()
+                        .checked_add(offset)
+                        .ok_or(BuddyAllocatorError::CorruptMetadata)?;
+                    let replace = match selected {
+                        None => true,
+                        Some((best_index, best_order, best_start)) => {
+                            block.order < best_order
+                                || (block.order == best_order && physical_start < best_start)
+                                || (block.order == best_order
+                                    && physical_start == best_start
+                                    && zone.allocator.base_address()
+                                        < self.zones[best_index].allocator.base_address())
+                        }
+                    };
+                    if replace {
+                        selected = Some((index, block.order, physical_start));
+                    }
+                }
+                Ok(None) => {}
+                Err(BuddyAllocatorError::MetadataFull) => metadata_full = true,
+                Err(BuddyAllocatorError::InvalidOrder) => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        if let Some((index, _, _)) = selected {
+            return self.zones[index]
+                .allocator
+                .allocate_with_dma_constraints(order, constraints);
+        }
+        if metadata_full {
+            return Err(BuddyAllocatorError::MetadataFull);
+        }
+        if matching_zones > 0 && order_capable_zones == 0 {
+            return Err(BuddyAllocatorError::InvalidOrder);
+        }
+        Ok(None)
     }
 
     fn allocate_filtered(
@@ -1434,6 +1789,180 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(allocation.physical_start(), 0x4000);
+        manager.free(allocation).unwrap();
+    }
+
+    #[test]
+    fn dma_constraint_builder_rejects_invalid_alignment_boundary_and_limits() {
+        assert_eq!(
+            DmaAllocationConstraints::new().with_alignment_bytes(0),
+            Err(DmaConstraintError::InvalidAlignment)
+        );
+        assert_eq!(
+            DmaAllocationConstraints::new().with_alignment_bytes(3000),
+            Err(DmaConstraintError::InvalidAlignment)
+        );
+        assert_eq!(
+            DmaAllocationConstraints::new().with_boundary_bytes(0),
+            Err(DmaConstraintError::InvalidBoundary)
+        );
+        assert_eq!(
+            DmaAllocationConstraints::new().with_boundary_bytes(6000),
+            Err(DmaConstraintError::InvalidBoundary)
+        );
+        assert_eq!(
+            DmaAllocationConstraints::new().with_max_address_exclusive(0),
+            Err(DmaConstraintError::InvalidAddressLimit)
+        );
+        assert_eq!(
+            DmaAllocationConstraints::new().with_max_allocation_bytes(0),
+            Err(DmaConstraintError::InvalidMaximumAllocationBytes)
+        );
+    }
+
+    #[test]
+    fn allocator_dma_alignment_skips_unaligned_free_blocks() {
+        let mut slots = [BuddyFreeBlockSlot::EMPTY; 24];
+        let mut bitmap = [0u64; 1];
+        let mut buddy = allocator(0x1_0000, 16, &mut slots, &mut bitmap);
+
+        let first = buddy.allocate(0).unwrap().unwrap();
+        assert_eq!(first.physical_start(), 0x1_0000);
+        let requirements = DmaAllocationConstraints::new()
+            .with_alignment_bytes(0x4000)
+            .unwrap();
+        let aligned = buddy
+            .allocate_with_dma_constraints(0, requirements)
+            .unwrap()
+            .unwrap();
+        assert_eq!(aligned.physical_start(), 0x1_4000);
+        assert_eq!(aligned.physical_start() % 0x4000, 0);
+
+        buddy.free(aligned).unwrap();
+        buddy.free(first).unwrap();
+        assert_eq!(buddy.free_frames(), 16);
+    }
+
+    #[test]
+    fn allocator_dma_address_limit_applies_to_the_allocation_end() {
+        let mut slots = [BuddyFreeBlockSlot::EMPTY; 24];
+        let mut bitmap = [0u64; 1];
+        let mut buddy = allocator(0x1_0000, 16, &mut slots, &mut bitmap);
+        let requirements = DmaAllocationConstraints::new()
+            .with_max_address_exclusive(0x1_4000)
+            .unwrap();
+
+        for expected in [0x1_0000, 0x1_1000, 0x1_2000, 0x1_3000] {
+            let allocation = buddy
+                .allocate_with_dma_constraints(0, requirements)
+                .unwrap()
+                .expect("one frame below the exclusive address limit remains");
+            assert_eq!(allocation.physical_start(), expected);
+            assert_eq!(allocation.physical_start() + 0x1000 <= 0x1_4000, true);
+            // Dropping the move-only token intentionally keeps this test frame
+            // allocated so the next request advances to the next free frame.
+        }
+        assert!(buddy
+            .allocate_with_dma_constraints(0, requirements)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn allocator_dma_boundary_and_maximum_size_are_enforced() {
+        let mut slots = [BuddyFreeBlockSlot::EMPTY; 16];
+        let mut bitmap = [0u64; 1];
+        let mut buddy = allocator(0x1_0000, 8, &mut slots, &mut bitmap);
+
+        let small_boundary = DmaAllocationConstraints::new()
+            .with_boundary_bytes(0x1000)
+            .unwrap();
+        assert!(buddy
+            .allocate_with_dma_constraints(1, small_boundary)
+            .unwrap()
+            .is_none());
+
+        let maximum_one_frame = DmaAllocationConstraints::new()
+            .with_max_allocation_bytes(0x1000)
+            .unwrap();
+        assert!(buddy
+            .allocate_with_dma_constraints(1, maximum_one_frame)
+            .unwrap()
+            .is_none());
+
+        let valid = DmaAllocationConstraints::new()
+            .with_boundary_bytes(0x2000)
+            .unwrap()
+            .with_max_allocation_bytes(0x2000)
+            .unwrap();
+        let allocation = buddy
+            .allocate_with_dma_constraints(1, valid)
+            .unwrap()
+            .unwrap();
+        assert_eq!(allocation.physical_start(), 0x1_0000);
+        assert_eq!(allocation.frame_count(), 2);
+        assert_eq!(allocation.physical_start() % 0x2000 + 0x2000 <= 0x2000, true);
+        buddy.free(allocation).unwrap();
+    }
+
+    #[test]
+    fn manager_dma_constraints_combine_class_and_allocation_level_address_limit() {
+        let mut low_slots = [BuddyFreeBlockSlot::EMPTY; 8];
+        let mut low_bitmap = [0u64; 1];
+        let mut high_slots = [BuddyFreeBlockSlot::EMPTY; 8];
+        let mut high_bitmap = [0u64; 1];
+        let low_zone = BuddyZone::new(
+            BuddyZoneClass::new(10),
+            allocator(0x1_0000, 4, &mut low_slots, &mut low_bitmap),
+        );
+        let high_zone = BuddyZone::new(
+            BuddyZoneClass::new(12),
+            allocator(0x2_0000, 4, &mut high_slots, &mut high_bitmap),
+        );
+        let mut zones = [low_zone, high_zone];
+        let mut manager = BuddyZoneManager::new(&mut zones).unwrap();
+
+        let requirements = DmaAllocationConstraints::new()
+            .with_alignment_bytes(0x1000)
+            .unwrap()
+            .with_boundary_bytes(0x1000)
+            .unwrap()
+            .with_max_address_exclusive(0x2_1000)
+            .unwrap()
+            .with_max_allocation_bytes(0x1000)
+            .unwrap();
+        let allocation = manager
+            .allocate_with_dma_constraints(0, Some(BuddyZoneClass::new(12)), requirements)
+            .unwrap()
+            .expect("the first frame of the high zone ends exactly at the limit");
+        assert_eq!(allocation.physical_start(), 0x2_0000);
+        manager.free(allocation).unwrap();
+        assert_eq!(manager.allocated_frames(), Some(0));
+    }
+
+    #[test]
+    fn manager_dma_constraints_rejects_allocations_that_cross_address_limit() {
+        let mut slots = [BuddyFreeBlockSlot::EMPTY; 8];
+        let mut bitmap = [0u64; 1];
+        let zone = BuddyZone::new(
+            BuddyZoneClass::new(4),
+            allocator(0x1_0000, 4, &mut slots, &mut bitmap),
+        );
+        let mut zones = [zone];
+        let mut manager = BuddyZoneManager::new(&mut zones).unwrap();
+        let requirements = DmaAllocationConstraints::new()
+            .with_max_address_exclusive(0x1_1800)
+            .unwrap();
+
+        assert!(manager
+            .allocate_with_dma_constraints(1, None, requirements)
+            .unwrap()
+            .is_none());
+        let allocation = manager
+            .allocate_with_dma_constraints(0, None, requirements)
+            .unwrap()
+            .unwrap();
+        assert_eq!(allocation.physical_start(), 0x1_0000);
         manager.free(allocation).unwrap();
     }
 

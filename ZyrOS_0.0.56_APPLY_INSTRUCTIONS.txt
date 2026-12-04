@@ -1,0 +1,21 @@
+ZyrOS 0.0.56 candidate patch
+============================
+
+Base snapshot: ZyrOS 0.0.55 candidate source, corresponding to maintainer-
+reported accepted commit 03588c5 (GitHub Actions #71).
+
+Apply from the repository root:
+
+  git checkout main
+  git pull origin main
+  git checkout -b zyros-0.0.56
+  git apply --check ZyrOS_0.0.56.patch
+  git apply ZyrOS_0.0.56.patch
+  git diff --check
+  git add -A
+  git commit -m "Add bounded DMA allocation constraints"
+  git push -u origin zyros-0.0.56
+
+The patch is based on the supplied 0.0.55 source snapshot. The live-main
+`git apply --check` is the final compatibility check. Rust compilation and
+QEMU boot tests must be confirmed by GitHub Actions.

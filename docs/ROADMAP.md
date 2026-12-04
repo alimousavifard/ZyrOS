@@ -953,8 +953,9 @@ buddy constructor.
 - [x] Verify all unreserved frames are issued once and the reserved frame is
       never returned.
 - [x] Verify Buddy allocations can all be released and fully coalesce.
-- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
-      QEMU boot-test variants.
+- [x] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants on commit `b37b6d9` (GitHub Actions #69,
+      maintainer-provided result).
 
 Safety boundary: this is an integration-validation layer, not production PMM
 replacement. The current boot path continues to use PhysicalFrameAllocator.
@@ -977,7 +978,7 @@ requires exclusive ownership of the complete physical range and dedicated
 metadata workspaces. The production PMM and boot path are unchanged.
 
 
-## 0.0.55 — Physical-address reachability zones (candidate)
+## 0.0.55 — Physical-address reachability zones (accepted)
 
 - [x] Add two-boundary, three-band address-class policy.
 - [x] Preserve separate class assignments for usable and reclaimed memory.
@@ -986,10 +987,31 @@ metadata workspaces. The production PMM and boot path are unchanged.
 - [x] Combine optional exact zone class and physical-address ceiling filters.
 - [x] Test address-band decomposition and exact exclusive-boundary behavior.
 - [x] Test that high-address zones are never selected below a narrower limit.
-- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
-      QEMU boot-test variants.
+- [x] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants on commit `03588c5` (GitHub Actions #71,
+      maintainer-provided result).
 
 Safety boundary: this is address-reachability classification and filtering,
 not a complete DMA implementation. It does not set cache attributes, pin
 buffers, configure an IOMMU, translate bus addresses, or transfer device
 ownership. The production PMM and boot path are unchanged.
+
+
+## 0.0.56 — DMA physical-allocation constraints (candidate)
+
+- [x] Add validated power-of-two physical start alignment.
+- [x] Add an exclusive physical-address ceiling checked against each allocation
+      end rather than the complete zone end.
+- [x] Add a power-of-two non-crossing boundary requirement.
+- [x] Add a maximum contiguous allocation-size requirement.
+- [x] Combine constraints with an optional exact zone class in the manager.
+- [x] Preflight candidate free-block geometry and metadata capacity before
+      committing any allocator state changes.
+- [x] Add regression tests for constraint validation and combined selection.
+- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants.
+
+Safety boundary: these APIs constrain physical placement only. They do not
+provide cache coherency, IOMMU setup, bus-address translation, pinning,
+scatter/gather, device ownership, or hardware DMA. The production PMM and boot
+path remain unchanged.

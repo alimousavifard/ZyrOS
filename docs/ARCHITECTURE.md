@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.55 candidate)
+# ZyrOS — Architecture Notes (0.0.56 candidate)
 
 ## Current milestone
 
@@ -33,7 +33,7 @@ Actions #63 passed on commit `db3d6dd`. The accepted 0.0.48 milestone adds boots
 diagnostics without modifying active page tables; GitHub Actions #64 passed on
 commit `7183275` (maintainer-provided result). The accepted 0.0.49 milestone extracts
 platform-neutral memory primitives into a separate `no_std` crate and adds
-host-side unit tests; GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). The accepted 0.0.50 milestone adds an independent fixed-capacity buddy allocator primitive; GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result). The accepted 0.0.51 milestone composes multiple independent buddy zones; GitHub Actions #67 passed on commit `113b01c` (maintainer-provided result). The accepted 0.0.52 milestone adds a platform-neutral planner that decomposes validated memory-map ranges into aligned buddy-zone descriptors while excluding active reservations; GitHub Actions #68 passed on commit `c362b64` (maintainer-provided result). The accepted 0.0.53 milestone adds a plan-to-buddy constructor bridge, bounded metadata sizing, and sequential host-side parity tests between the reservation-aware PMM and Buddy zones; GitHub Actions #69 passed on commit `b37b6d9` (maintainer-provided result). The accepted 0.0.54 milestone binds the exact frame size into every zone plan and adds class-preserving BuddyZone construction; GitHub Actions #70 passed on commit `b0a5924` (maintainer-provided result). The 0.0.55 candidate adds address-reachability band planning and allocation filters.
+host-side unit tests; GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). The accepted 0.0.50 milestone adds an independent fixed-capacity buddy allocator primitive; GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result). The accepted 0.0.51 milestone composes multiple independent buddy zones; GitHub Actions #67 passed on commit `113b01c` (maintainer-provided result). The accepted 0.0.52 milestone adds a platform-neutral planner that decomposes validated memory-map ranges into aligned buddy-zone descriptors while excluding active reservations; GitHub Actions #68 passed on commit `c362b64` (maintainer-provided result). The accepted 0.0.53 milestone adds a plan-to-buddy constructor bridge, bounded metadata sizing, and sequential host-side parity tests between the reservation-aware PMM and Buddy zones; GitHub Actions #69 passed on commit `b37b6d9` (maintainer-provided result). The accepted 0.0.54 milestone binds the exact frame size into every zone plan and adds class-preserving BuddyZone construction; GitHub Actions #70 passed on commit `b0a5924` (maintainer-provided result). The accepted 0.0.55 milestone adds address-reachability band planning and allocation filters; GitHub Actions #71 passed on commit `03588c5` (maintainer-provided result). The 0.0.56 candidate adds bounded DMA physical-allocation constraints.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -1285,7 +1285,7 @@ complete physical range and provide dedicated metadata workspaces. Buddy
 remains outside the production boot PMM path.
 
 
-## Physical-address reachability zones (0.0.55 candidate)
+## Physical-address reachability zones (0.0.55 accepted)
 
 `MemoryZoneAddressClassPolicy` defines two exclusive, frame-aligned address
 limits and three caller-assigned `BuddyZoneClass` values for each admitted
@@ -1306,3 +1306,24 @@ suitability. Cache-coherency attributes, IOMMU/bus-address translation,
 pinning, memory barriers, device ownership, and descriptor-ring lifecycle
 remain platform/driver responsibilities. The production PMM and boot path
 remain unchanged.
+
+
+## DMA physical-allocation constraints (0.0.56 candidate)
+
+`DmaAllocationConstraints` describes physical placement requirements for one
+contiguous power-of-two Buddy allocation: start alignment, an exclusive
+physical-address ceiling checked against the allocation end, a non-crossing
+power-of-two boundary, and a maximum contiguous allocation size. The manager
+can combine these requirements with an optional exact `BuddyZoneClass`.
+
+Candidate selection is performed before any free-list or bitmap mutation. A
+free block is eligible only if its leftmost requested child satisfies every
+physical constraint and the metadata reserve can commit the split. The manager
+compares eligible candidates globally by best-fit order and then physical
+address. The per-allocation address check can use the low portion of a zone
+whose complete end lies above the device's address mask.
+
+This remains a physical placement primitive, not a complete DMA API. It does
+not configure cache coherency, IOMMU, bus-address translation, pinning,
+scatter/gather, device ownership, or device programming. The production PMM
+and boot path are unchanged.

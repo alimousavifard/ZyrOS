@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.55 (address-reachability zone planning and address-limited Buddy allocation; not yet accepted; not a stable operating-system release)
+**Development candidate:** 0.0.56 (bounded DMA physical-allocation constraints; not yet accepted; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.54 — Buddy zone plan geometry hardening; GitHub Actions #70 passed on commit `b0a5924` (maintainer-provided result).
+**Last accepted milestone:** 0.0.55 — physical-address reachability zones; GitHub Actions #71 passed on commit `03588c5` (maintainer-provided result).
 
 **Current test target:** x86-64 in QEMU
 
@@ -631,7 +631,7 @@ and dedicated workspaces; this candidate does not replace the production PMM
 or activate Buddy in the boot path.
 
 
-## Physical-address reachability zones (0.0.55 candidate)
+## Physical-address reachability zones (0.0.55 accepted)
 
 The memory core adds `MemoryZoneAddressClassPolicy` and
 `MemoryMapZonePlanner::plan_with_address_classes`. The policy defines two
@@ -667,3 +667,23 @@ These APIs classify physical reachability only. They do not prove DMA cache
 coherency, IOMMU configuration, memory pinning, bus-address translation, or
 device ownership. No DMA buffer API, device driver, boot-path switch, or
 production PMM replacement is introduced in this candidate.
+
+
+## DMA physical-allocation constraints (0.0.56 candidate)
+
+The memory core adds `DmaAllocationConstraints` for bounded contiguous Buddy
+allocations. Callers can request a power-of-two physical start alignment, an
+exclusive physical-address ceiling checked against the allocation end, a
+power-of-two non-crossing boundary, and a maximum contiguous allocation size.
+The `BuddyZoneManager::allocate_with_dma_constraints` API combines these
+requirements with an optional exact zone class. Unlike the earlier whole-zone
+address filter, this API can allocate a low-address block from a zone whose
+complete range extends above the device's address ceiling.
+
+The constraints apply to the actual power-of-two block returned by Buddy. The
+allocator checks each candidate free block before mutating metadata and keeps
+its existing fixed-capacity return-slot invariant. Invalid builder inputs are
+rejected before allocation. This is still only a physical-placement contract:
+it does not configure cache coherency, IOMMU, bus-address translation, pinning,
+scatter/gather, device ownership, or hardware DMA engines. The production PMM
+and boot path remain unchanged.

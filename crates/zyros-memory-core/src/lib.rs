@@ -20,8 +20,9 @@ pub mod virtual_memory;
 pub mod zone_planner;
 
 pub use buddy::{
-    BuddyAllocation, BuddyAllocator, BuddyAllocatorError, BuddyFreeBlockSlot, BuddyFreeError,
-    BuddyZone, BuddyZoneClass, BuddyZoneManager, BuddyZoneManagerError,
+    BuddyAllocation, BuddyAllocator, BuddyAllocatorError,
+    BuddyFreeBlockSlot, BuddyFreeError, BuddyZone, BuddyZoneClass, BuddyZoneManager,
+    BuddyZoneManagerError, DmaAllocationConstraints, DmaConstraintError,
 };
 pub use frame::{
     FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,

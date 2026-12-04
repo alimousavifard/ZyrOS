@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.55 (address-reachability zone planning and address-limited Buddy allocation; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.54 (Buddy zone plan geometry hardening; GitHub Actions #70 passed on commit `b0a5924`, per maintainer-provided result)
+**Current development candidate:** 0.0.56 (bounded DMA physical-allocation constraints; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.55 (physical-address reachability zones; GitHub Actions #71 passed on commit `03588c5`, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -434,7 +434,7 @@ allocator. No boot-path, page-table, CR3, TLB, APIC, SMP, interrupt, or user-mod
 behavior is changed.
 
 
-## Current candidate: 0.0.52 — memory-map-to-zone planning
+## Accepted milestone: 0.0.52 — memory-map-to-zone planning
 
 - Add a platform-neutral `MemoryMapZonePlanner` to `zyros-memory-core`.
 - Validate normalized memory-map entries for non-zero lengths, checked ends,
@@ -451,8 +451,9 @@ behavior is changed.
   partially modify caller-owned output storage.
 - Keep zone planning descriptive only: do not claim physical ownership,
   instantiate buddy allocators, or replace the production PMM.
-- Run the existing memory-core host test suite and freestanding check in CI;
-  exact-commit CI and QEMU results remain pending.
+- [x] Pass exact-commit host tests, freestanding check, kernel Build, and QEMU
+      boot-test variants on commit `c362b64` (GitHub Actions #68,
+      maintainer-provided result).
 
 Safety boundary: plans are not ownership tokens. The platform adapter must
 independently establish exclusive ownership and provide dedicated metadata
@@ -461,7 +462,7 @@ path, active page-table, CR3, TLB, APIC, SMP, interrupt, or user-mode behavior
 is changed.
 
 
-## Current candidate: 0.0.53 — Buddy/PMM integration validation
+## Accepted milestone: 0.0.53 — Buddy/PMM integration validation
 
 - Add metadata-sizing queries to `MemoryZonePlan`.
 - Add an explicitly unsafe bridge from a validated plan to `BuddyAllocator`.
@@ -473,8 +474,9 @@ is changed.
 - Verify every unreserved frame is issued exactly once, reserved frames are
   excluded, and all Buddy allocations return successfully.
 - Keep the existing PMM as the production boot allocator; no boot-path switch.
-- Exact-commit host tests, freestanding check, kernel Build, and QEMU results
-  remain pending.
+- [x] Pass exact-commit host tests, freestanding check, kernel Build, and QEMU
+      boot-test variants on commit `b37b6d9` (GitHub Actions #69,
+      maintainer-provided result).
 
 
 ## Accepted milestone: 0.0.54 — Buddy plan geometry hardening
@@ -488,11 +490,12 @@ is changed.
 - Add regression tests for the frame-size mismatch and class-preserving bridge.
 - Keep Buddy outside the production boot PMM path pending broader stress,
   fragmentation, and lifecycle validation.
-- Exact-commit host tests, freestanding check, kernel Build, and QEMU boot
-  tests remain pending.
+- [x] Pass exact-commit host tests, freestanding check, kernel Build, and QEMU
+      boot-test variants on commit `b0a5924` (GitHub Actions #70,
+      maintainer-provided result).
 
 
-## Current candidate: 0.0.55 — physical-address reachability zones
+## Accepted milestone: 0.0.55 — physical-address reachability zones
 
 - Add `MemoryZoneAddressClassPolicy` with two exclusive physical-address
   boundaries and separate class triplets for usable and reclaimed memory.
@@ -509,9 +512,30 @@ is changed.
   allocations from zones above a device address ceiling.
 - Keep DMA cache coherency, IOMMU, pinning, bus translation, device ownership,
   device drivers, and production PMM activation out of scope.
-- Exact-commit host tests, freestanding check, kernel Build, and QEMU boot
-  tests remain pending.
+- [x] Pass exact-commit host tests, freestanding check, kernel Build, and QEMU
+      boot-test variants on commit `03588c5` (GitHub Actions #71,
+      maintainer-provided result).
 
 Safety boundary: the new address ceiling is a physical-address reachability
 filter only. It is not a complete DMA API and does not authorize a device to
 access memory.
+
+
+## Current candidate: 0.0.56 — DMA physical-allocation constraints
+
+- Add `DmaAllocationConstraints` with validated power-of-two alignment and
+  non-crossing boundary requirements, an exclusive physical-address ceiling,
+  and a maximum contiguous allocation size.
+- Add constrained allocation to an individual Buddy allocator.
+- Add manager-level constrained allocation combining physical requirements
+  with an optional exact zone class.
+- Check the allocation's own end address rather than requiring the entire zone
+  to fit below a device address mask.
+- Preflight candidate geometry and metadata capacity before changing free lists
+  or the allocation bitmap.
+- Add regression tests for invalid constraints, alignment selection, address
+  ceiling, boundary and maximum size, class filtering, and exact-limit behavior.
+- Keep cache coherency, IOMMU, bus translation, pinning, scatter/gather,
+  hardware DMA, and production PMM activation out of scope.
+- Exact-commit host tests, freestanding check, kernel Build, and QEMU boot
+  tests remain pending.
