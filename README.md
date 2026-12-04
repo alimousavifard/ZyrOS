@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.59 (DMA mapping failure and recovery contracts; exact-commit CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.60 (direction-aware DMA synchronization semantics; exact-commit CI pending; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.58 — DMA platform mapping contracts; GitHub Actions #74 passed on commit `4fcdbc4` (maintainer-provided result).
+**Last accepted milestone:** 0.0.59 — DMA mapping failure recovery contracts; GitHub Actions #75 passed on commit `a3d2657` (maintainer-provided result).
 
 **Current test target:** x86-64 in QEMU
 
@@ -733,7 +733,7 @@ portable core provides no hardware implementation.
 The production PMM, kernel boot path, and actual device DMA remain unchanged.
 
 
-## DMA mapping failure and recovery contracts (0.0.59 candidate)
+## DMA mapping failure and recovery contracts (0.0.59 accepted)
 
 The DMA platform contract now specifies resource behavior on every failure
 path. A failed `map_for_device` must leave no partially-created device mapping
@@ -751,3 +751,23 @@ still-live mapping token for retry.
 Host tests inject map, bus-constraint validation, device-sync, CPU-sync, and
 unmap failures and assert that mapping resources are either retained for a
 safe retry or fully released. No hardware DMA backend is included.
+
+
+## Direction-aware DMA synchronization semantics (0.0.60 candidate)
+
+`DmaTransferDirection` now exposes `device_reads_buffer`,
+`device_writes_buffer`, and `requires_sync_for_cpu`. The portable API makes
+the access pattern explicit: `ToDevice` means the device reads but does not
+write the buffer; `FromDevice` means the device writes but does not read the
+buffer; `Bidirectional` means both.
+
+Pre-transfer `sync_for_device` remains required for all directions, but the
+platform adapter must apply direction-appropriate cache maintenance and
+ordering. Post-transfer `sync_for_cpu` is required only for `FromDevice` and
+`Bidirectional`; it must not be called for `ToDevice`. `DmaPlatformMapping`
+exposes its direction and the post-transfer CPU-sync requirement directly.
+
+The mock platform and tests now follow these rules, including a direction
+matrix and a negative test for CPU synchronization on a `ToDevice` mapping.
+This remains a portable contract: no architecture-specific cache operation
+or real DMA hardware backend is implemented.

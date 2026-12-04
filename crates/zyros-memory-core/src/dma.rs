@@ -34,6 +34,27 @@ pub enum DmaTransferDirection {
     Bidirectional,
 }
 
+impl DmaTransferDirection {
+    /// Whether the device reads bytes from the DMA buffer during the transfer.
+    pub const fn device_reads_buffer(self) -> bool {
+        matches!(self, Self::ToDevice | Self::Bidirectional)
+    }
+
+    /// Whether the device writes bytes into the DMA buffer during the transfer.
+    pub const fn device_writes_buffer(self) -> bool {
+        matches!(self, Self::FromDevice | Self::Bidirectional)
+    }
+
+    /// Whether device-produced data must be synchronized for CPU access after
+    /// the device has completed the transfer.
+    ///
+    /// A `ToDevice` transfer does not modify the buffer, so it does not need
+    /// a post-transfer CPU cache synchronization operation.
+    pub const fn requires_sync_for_cpu(self) -> bool {
+        self.device_writes_buffer()
+    }
+}
+
 
 /// A device-visible bus address.
 ///
@@ -387,6 +408,14 @@ impl<'buffer, Handle> DmaPlatformMapping<'buffer, Handle> {
         self.kind
     }
 
+    pub const fn direction(&self) -> DmaTransferDirection {
+        self.request.direction()
+    }
+
+    pub const fn requires_sync_for_cpu(&self) -> bool {
+        self.direction().requires_sync_for_cpu()
+    }
+
     pub fn handle(&self) -> &Handle {
         &self.handle
     }
@@ -421,16 +450,25 @@ impl<'buffer, Error, Handle> DmaPlatformUnmapError<'buffer, Error, Handle> {
 /// implementation must recover the handle from `DmaMappingBuildError` and
 /// release that resource before returning `Err`.
 ///
-/// `sync_for_device` must make CPU writes visible and apply direction-
-/// appropriate cache and ordering operations before device access. If it
-/// returns `Err`, the mapping must remain active and the device must not be
-/// started; the caller may retry synchronization or safely unmap it.
-/// `sync_for_cpu` must make device writes visible after the device is quiescent.
-/// If it returns `Err`, the mapping must remain active and the caller must keep
-/// the device quiescent while retrying synchronization or arranging safe
-/// teardown. Successful `unmap_from_device` must ensure that the device can no
-/// longer access the mapping. If unmapping fails, the returned error must
-/// preserve a still-live mapping handle so the caller can retry.
+/// `sync_for_device` is required for all transfer directions. It must apply
+/// direction-aware cache maintenance and ordering before device access:
+/// `ToDevice` makes CPU-produced bytes visible to device reads; `FromDevice`
+/// prepares the range for device writes so dirty/stale CPU cache lines cannot
+/// later overwrite device-produced bytes; `Bidirectional` provides both
+/// guarantees. If it returns `Err`, the mapping must remain active and the
+/// device must not be started; the caller may retry synchronization or safely
+/// unmap it.
+///
+/// `sync_for_cpu` is required only when `mapping.requires_sync_for_cpu()` is
+/// true (`FromDevice` and `Bidirectional`). It must make device-produced bytes
+/// visible to the CPU after the device is quiescent. It must not be called for
+/// `ToDevice`, because that direction has no device-produced buffer contents.
+/// If CPU synchronization returns `Err`, the mapping must remain active and
+/// the caller must keep the device quiescent while retrying synchronization
+/// or arranging safe teardown. Successful `unmap_from_device` must ensure
+/// that the device can no longer access the mapping. If unmapping fails, the
+/// returned error must preserve a still-live mapping handle so the caller can
+/// retry.
 ///
 /// Implementations are architecture and platform specific; the portable
 /// memory core provides no hardware implementation.
@@ -448,8 +486,11 @@ pub unsafe trait DmaPlatformOps {
         request: DmaMapRequest<'buffer>,
     ) -> Result<DmaPlatformMapping<'buffer, Self::MappingHandle>, Self::Error>;
 
-    /// Make CPU-produced data visible to the device and perform the
-    /// direction-appropriate pre-transfer cache and ordering operations.
+    /// Perform direction-aware pre-transfer cache maintenance and ordering.
+    ///
+    /// This operation is required for all directions: make CPU-produced bytes
+    /// visible for `ToDevice`; prepare the range against dirty/stale CPU cache
+    /// lines for `FromDevice`; and provide both guarantees for `Bidirectional`.
     ///
     /// # Safety
     /// The caller must ensure that the device has not started accessing this
@@ -460,6 +501,9 @@ pub unsafe trait DmaPlatformOps {
     ) -> Result<(), Self::Error>;
 
     /// Make device-produced data visible to the CPU after a transfer.
+    ///
+    /// Required for `FromDevice` and `Bidirectional`; must not be called for
+    /// `ToDevice`. Check `mapping.requires_sync_for_cpu()` before calling.
     ///
     /// # Safety
     /// The caller must prove that the device has completed the transfer and
@@ -922,6 +966,24 @@ mod tests {
     }
 
     #[test]
+    fn transfer_directions_expose_device_access_and_cpu_sync_requirements() {
+        let to_device = DmaTransferDirection::ToDevice;
+        assert!(to_device.device_reads_buffer());
+        assert!(!to_device.device_writes_buffer());
+        assert!(!to_device.requires_sync_for_cpu());
+
+        let from_device = DmaTransferDirection::FromDevice;
+        assert!(!from_device.device_reads_buffer());
+        assert!(from_device.device_writes_buffer());
+        assert!(from_device.requires_sync_for_cpu());
+
+        let bidirectional = DmaTransferDirection::Bidirectional;
+        assert!(bidirectional.device_reads_buffer());
+        assert!(bidirectional.device_writes_buffer());
+        assert!(bidirectional.requires_sync_for_cpu());
+    }
+
+    #[test]
     fn bus_constraints_validate_configuration_and_ranges() {
         assert_eq!(
             DmaBusConstraints::new().with_alignment_bytes(0),
@@ -1152,9 +1214,7 @@ mod tests {
             &mut self,
             mapping: &DmaPlatformMapping<'buffer, Self::MappingHandle>,
         ) -> Result<(), Self::Error> {
-            if self.fail_sync_for_device
-                || mapping.request().direction() != DmaTransferDirection::ToDevice
-            {
+            if self.fail_sync_for_device {
                 return Err(MockPlatformError::Failed);
             }
             self.events[self.event_count] = 2;
@@ -1166,9 +1226,7 @@ mod tests {
             &mut self,
             mapping: &DmaPlatformMapping<'buffer, Self::MappingHandle>,
         ) -> Result<(), Self::Error> {
-            if self.fail_sync_for_cpu
-                || mapping.request().direction() != DmaTransferDirection::ToDevice
-            {
+            if self.fail_sync_for_cpu || !mapping.requires_sync_for_cpu() {
                 return Err(MockPlatformError::Failed);
             }
             self.events[self.event_count] = 3;
@@ -1224,19 +1282,59 @@ mod tests {
         assert_eq!(mapping.bus_address(), DmaBusAddress::new(0x8000_0000));
         // SAFETY: the mock device has not started, then completes before
         // CPU synchronization and unmapping are requested.
+        assert_eq!(mapping.direction(), DmaTransferDirection::ToDevice);
+        assert!(!mapping.requires_sync_for_cpu());
         unsafe {
             platform.sync_for_device(&mapping).unwrap();
-            platform.sync_for_cpu(&mapping).unwrap();
+            // ToDevice does not produce device-written buffer contents.
             platform.unmap_from_device(mapping).unwrap();
         }
 
-        assert_eq!(&platform.events[..4], &[1, 2, 3, 4]);
-        assert_eq!(platform.event_count, 4);
+        assert_eq!(&platform.events[..3], &[1, 2, 4]);
+        assert_eq!(platform.event_count, 3);
         assert_eq!(platform.active_mappings, 0);
 
         drop(view);
         // SAFETY: the mock platform completed its synthetic transfer and
         // successfully removed the mock device mapping.
+        let cpu_owned = unsafe { device_owned.complete_from_device() };
+        buddy.free(cpu_owned.into_allocation()).unwrap();
+        assert_eq!(buddy.allocated_frames(), 0);
+    }
+
+    #[test]
+    fn mock_rejects_cpu_sync_for_to_device_mappings() {
+        let mut slots = [BuddyFreeBlockSlot::EMPTY; 4];
+        let mut bitmap = [0u64; 1];
+        let mut buddy = allocator(0x5_8000, 4, &mut slots, &mut bitmap);
+        let allocation = buddy.allocate(0).unwrap().unwrap();
+        let cpu_owned =
+            DmaBuffer::from_allocation(allocation, DmaAllocationConstraints::new()).unwrap();
+        let device_owned =
+            cpu_owned.handoff_to_device(DmaDeviceId::new(8), DmaTransferDirection::ToDevice);
+        let mut view = device_owned.device_view();
+        let request = view.mapping_request(DmaBusConstraints::new());
+        let mut platform = MockDmaPlatform {
+            events: [0; 8],
+            event_count: 0,
+            fail_map: false,
+            fail_sync_for_device: false,
+            fail_sync_for_cpu: false,
+            fail_unmap: false,
+            active_mappings: 0,
+        };
+
+        let mapping = platform.map_for_device(request).unwrap();
+        assert!(!mapping.requires_sync_for_cpu());
+        // SAFETY: this synthetic test has no hardware access; the mock rejects
+        // an operation that is not required for this transfer direction.
+        assert!(unsafe { platform.sync_for_cpu(&mapping) }.is_err());
+        assert_eq!(platform.active_mappings, 1);
+
+        // SAFETY: no device was started and the synthetic mapping is quiescent.
+        unsafe { platform.unmap_from_device(mapping).unwrap() };
+        drop(view);
+        // SAFETY: the mapping is removed and no device can access the buffer.
         let cpu_owned = unsafe { device_owned.complete_from_device() };
         buddy.free(cpu_owned.into_allocation()).unwrap();
         assert_eq!(buddy.allocated_frames(), 0);
@@ -1267,10 +1365,9 @@ mod tests {
         let mapping = platform.map_for_device(request).unwrap();
         // SAFETY: the mock device has not started, then completes before
         // CPU synchronization and the unmap attempts.
-        unsafe {
-            platform.sync_for_device(&mapping).unwrap();
-            platform.sync_for_cpu(&mapping).unwrap();
-        }
+        assert!(!mapping.requires_sync_for_cpu());
+        // SAFETY: the mock device has been made quiescent before unmapping.
+        unsafe { platform.sync_for_device(&mapping).unwrap() };
 
         // SAFETY: the mock transfer is complete and no device can access it.
         let error = unsafe {
@@ -1285,7 +1382,7 @@ mod tests {
         platform.fail_unmap = false;
         // SAFETY: the mock device remains quiescent while the mapping is retried.
         unsafe { platform.unmap_from_device(mapping).unwrap() };
-        assert_eq!(platform.event_count, 5);
+        assert_eq!(platform.event_count, 4);
         assert_eq!(platform.active_mappings, 0);
 
         drop(view);
@@ -1348,7 +1445,7 @@ mod tests {
         let cpu_owned =
             DmaBuffer::from_allocation(allocation, DmaAllocationConstraints::new()).unwrap();
         let device_owned =
-            cpu_owned.handoff_to_device(DmaDeviceId::new(7), DmaTransferDirection::ToDevice);
+            cpu_owned.handoff_to_device(DmaDeviceId::new(7), DmaTransferDirection::Bidirectional);
         let mut view = device_owned.device_view();
         let request = view.mapping_request(DmaBusConstraints::new());
         let mut platform = MockDmaPlatform {

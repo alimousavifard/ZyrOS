@@ -1058,7 +1058,7 @@ cache-maintenance backend, bus-controller integration, device driver, actual
 DMA transfer, production PMM activation, or boot-path change is included.
 
 
-## 0.0.59 — DMA mapping failure and recovery contracts (candidate)
+## 0.0.59 — DMA mapping failure and recovery contracts (accepted)
 
 - [x] Specify no-leak semantics for failed platform map operations.
 - [x] Expose both validation reason and platform handle from
@@ -1067,9 +1067,24 @@ DMA transfer, production PMM activation, or boot-path change is included.
       obligations before retry or teardown.
 - [x] Track active mock mappings and inject failures in map, mapping
       validation, sync-for-device, sync-for-CPU, and unmap operations.
-- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
-      QEMU boot-test variants.
+- [x] Pass GitHub Actions #75 on commit `a3d2657` (maintainer-provided result).
 
 Safety boundary: these are portable contracts and host tests only. No actual
 cache maintenance, IOMMU backend, device driver, hardware DMA, production PMM
 activation, or boot-path integration is included.
+
+
+## 0.0.60 — Direction-aware DMA synchronization semantics (candidate)
+
+- [x] Expose device-read and device-write capabilities on transfer directions.
+- [x] Expose the post-transfer CPU synchronization requirement.
+- [x] Require pre-transfer device synchronization for all directions.
+- [x] Require post-transfer CPU synchronization only for device-write directions.
+- [x] Expose direction and CPU-sync requirement on validated mappings.
+- [x] Update mock platform and tests for the direction policy.
+- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants.
+
+Safety boundary: this is a portable semantic contract only. No architecture-
+specific cache instructions, IOMMU backend, device driver, hardware DMA,
+production PMM activation, or boot-path integration is included.
