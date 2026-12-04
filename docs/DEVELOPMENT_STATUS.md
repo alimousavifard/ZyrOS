@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.60 (direction-aware DMA synchronization semantics; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.59 (DMA mapping failure recovery contracts; GitHub Actions #75 passed on commit `a3d2657`, per maintainer-provided result)
+**Current development candidate:** 0.0.61 (DMA mapping lifecycle state machine; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.60 (direction-aware DMA synchronization semantics; GitHub Actions #76 passed on commit `c5bdfb5`, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -584,7 +584,7 @@ bus translation, pinning, or device programming is implemented.
   tests remain pending.
 
 
-## Current candidate: 0.0.60 — Direction-aware DMA synchronization semantics
+## Accepted milestone: 0.0.60 — Direction-aware DMA synchronization semantics
 
 - Expose whether a transfer direction allows device reads and/or writes.
 - Expose whether post-transfer CPU synchronization is required.
@@ -595,5 +595,22 @@ bus translation, pinning, or device programming is implemented.
 - Update mock platform behavior and tests to reject invalid `ToDevice`
   post-transfer CPU synchronization.
 - Keep architecture cache instructions and hardware DMA backends out of scope.
+- Exact-commit host tests, freestanding check, kernel Build, and QEMU boot
+  tests remain pending.
+
+
+## Current candidate: 0.0.61 — DMA mapping lifecycle state machine
+
+- Add explicit mapping states: Mapped, DeviceReady, InFlight,
+  DeviceComplete, and CpuVisible.
+- Add checked transitions for pre-sync, device start, completion/quiescence,
+  and post-transfer CPU synchronization.
+- Reject unmap while a transfer is InFlight.
+- Require CPU synchronization before unmapping FromDevice and Bidirectional
+  mappings after completion.
+- Permit ToDevice unmap after completion without unnecessary CPU sync.
+- Preserve lifecycle state on failed sync and failed unmap.
+- Document that state transitions are driver assertions, not hardware
+  observation.
 - Exact-commit host tests, freestanding check, kernel Build, and QEMU boot
   tests remain pending.

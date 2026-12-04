@@ -1074,7 +1074,7 @@ cache maintenance, IOMMU backend, device driver, hardware DMA, production PMM
 activation, or boot-path integration is included.
 
 
-## 0.0.60 — Direction-aware DMA synchronization semantics (candidate)
+## 0.0.60 — Direction-aware DMA synchronization semantics (accepted)
 
 - [x] Expose device-read and device-write capabilities on transfer directions.
 - [x] Expose the post-transfer CPU synchronization requirement.
@@ -1082,9 +1082,23 @@ activation, or boot-path integration is included.
 - [x] Require post-transfer CPU synchronization only for device-write directions.
 - [x] Expose direction and CPU-sync requirement on validated mappings.
 - [x] Update mock platform and tests for the direction policy.
-- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
-      QEMU boot-test variants.
+- [x] Pass GitHub Actions #76 on commit `c5bdfb5` (maintainer-provided result).
 
 Safety boundary: this is a portable semantic contract only. No architecture-
 specific cache instructions, IOMMU backend, device driver, hardware DMA,
 production PMM activation, or boot-path integration is included.
+
+
+## 0.0.61 — DMA mapping lifecycle state machine (candidate)
+
+- [x] Add explicit mapping lifecycle states and checked transition methods.
+- [x] Track successful pre-transfer synchronization and device start.
+- [x] Track confirmed device completion and quiescence.
+- [x] Require post-transfer CPU synchronization for device-write directions.
+- [x] Reject unmapping while the transfer is InFlight.
+- [x] Preserve state on failed synchronization and failed unmap.
+- [ ] Pass exact-commit host tests, freestanding check, kernel Build, and all
+      QEMU boot-test variants.
+
+Safety boundary: lifecycle state is a software contract. It cannot independently
+observe hardware completion or replace driver/device quiescence checks.

@@ -30,8 +30,8 @@ pub use dma::{
     DmaBusAddress, DmaBusConstraintError, DmaBusConstraints,
     DmaCpuOwned, DmaDeviceBufferView, DmaDeviceId, DmaDeviceOwned,
     DmaMapRequest, DmaMappingBuildError, DmaMappingError, DmaMappingKind,
-    DmaPlatformMapping, DmaPlatformOps, DmaPlatformUnmapError,
-    DmaTransferDirection,
+    DmaMappingState, DmaMappingStateError, DmaPlatformMapping, DmaPlatformOps,
+    DmaPlatformUnmapError, DmaTransferDirection,
 };
 pub use frame::{
     FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,

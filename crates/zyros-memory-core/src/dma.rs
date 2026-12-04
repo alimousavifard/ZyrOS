@@ -291,6 +291,43 @@ impl DmaMappingError {
     }
 }
 
+
+/// Software lifecycle state of one device-visible DMA mapping.
+///
+/// The state advances only after the corresponding platform or device
+/// operation has succeeded. It is a contract token, not hardware observation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmaMappingState {
+    /// The mapping exists, but pre-transfer synchronization has not completed.
+    Mapped,
+    /// Pre-transfer synchronization completed; the device has not been started.
+    DeviceReady,
+    /// The device may currently access the mapped buffer.
+    InFlight,
+    /// The device has completed the transfer and is quiescent.
+    DeviceComplete,
+    /// Device-written data has been synchronized for CPU access.
+    CpuVisible,
+}
+
+/// Invalid transition in the DMA mapping lifecycle state machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmaMappingStateError {
+    InvalidTransition,
+    CpuSynchronizationNotRequired,
+}
+
+impl DmaMappingStateError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidTransition => "DMA mapping lifecycle transition is not valid",
+            Self::CpuSynchronizationNotRequired => {
+                "post-transfer CPU synchronization is not required for this direction"
+            }
+        }
+    }
+}
+
 /// A failed mapping construction returns the platform handle for cleanup.
 #[must_use = "retain or clean up the platform mapping handle"]
 #[derive(Debug)]
@@ -329,6 +366,7 @@ pub struct DmaPlatformMapping<'buffer, Handle> {
     bus_end_address_exclusive: u64,
     kind: DmaMappingKind,
     handle: Handle,
+    state: DmaMappingState,
 }
 
 impl<'buffer, Handle> DmaPlatformMapping<'buffer, Handle> {
@@ -385,6 +423,7 @@ impl<'buffer, Handle> DmaPlatformMapping<'buffer, Handle> {
             bus_end_address_exclusive,
             kind,
             handle,
+            state: DmaMappingState::Mapped,
         })
     }
 
@@ -414,6 +453,65 @@ impl<'buffer, Handle> DmaPlatformMapping<'buffer, Handle> {
 
     pub const fn requires_sync_for_cpu(&self) -> bool {
         self.direction().requires_sync_for_cpu()
+    }
+
+    pub const fn state(&self) -> DmaMappingState {
+        self.state
+    }
+
+    /// Record successful pre-transfer synchronization.
+    ///
+    /// Call only after direction-aware cache maintenance and ordering succeed.
+    pub fn mark_device_ready(&mut self) -> Result<(), DmaMappingStateError> {
+        if self.state != DmaMappingState::Mapped {
+            return Err(DmaMappingStateError::InvalidTransition);
+        }
+        self.state = DmaMappingState::DeviceReady;
+        Ok(())
+    }
+
+    /// Record that the device start/doorbell operation has succeeded.
+    pub fn mark_transfer_started(&mut self) -> Result<(), DmaMappingStateError> {
+        if self.state != DmaMappingState::DeviceReady {
+            return Err(DmaMappingStateError::InvalidTransition);
+        }
+        self.state = DmaMappingState::InFlight;
+        Ok(())
+    }
+
+    /// Record confirmed transfer completion and device quiescence.
+    pub fn mark_transfer_completed(&mut self) -> Result<(), DmaMappingStateError> {
+        if self.state != DmaMappingState::InFlight {
+            return Err(DmaMappingStateError::InvalidTransition);
+        }
+        self.state = DmaMappingState::DeviceComplete;
+        Ok(())
+    }
+
+    /// Record successful post-transfer synchronization for CPU access.
+    pub fn mark_cpu_synchronized(&mut self) -> Result<(), DmaMappingStateError> {
+        if !self.requires_sync_for_cpu() {
+            return Err(DmaMappingStateError::CpuSynchronizationNotRequired);
+        }
+        if self.state != DmaMappingState::DeviceComplete {
+            return Err(DmaMappingStateError::InvalidTransition);
+        }
+        self.state = DmaMappingState::CpuVisible;
+        Ok(())
+    }
+
+    /// Whether unmapping is safe under the recorded lifecycle contract.
+    ///
+    /// Mapped/DeviceReady may be cancelled only if the device was not started.
+    /// InFlight is never unmap-safe. Device-write directions require successful
+    /// CPU synchronization after confirmed completion.
+    pub const fn can_unmap(&self) -> bool {
+        match self.state {
+            DmaMappingState::Mapped | DmaMappingState::DeviceReady => true,
+            DmaMappingState::InFlight => false,
+            DmaMappingState::DeviceComplete => !self.requires_sync_for_cpu(),
+            DmaMappingState::CpuVisible => true,
+        }
     }
 
     pub fn handle(&self) -> &Handle {
@@ -451,24 +549,24 @@ impl<'buffer, Error, Handle> DmaPlatformUnmapError<'buffer, Error, Handle> {
 /// release that resource before returning `Err`.
 ///
 /// `sync_for_device` is required for all transfer directions. It must apply
-/// direction-aware cache maintenance and ordering before device access:
-/// `ToDevice` makes CPU-produced bytes visible to device reads; `FromDevice`
-/// prepares the range for device writes so dirty/stale CPU cache lines cannot
-/// later overwrite device-produced bytes; `Bidirectional` provides both
-/// guarantees. If it returns `Err`, the mapping must remain active and the
-/// device must not be started; the caller may retry synchronization or safely
-/// unmap it.
+/// direction-aware cache maintenance and ordering before device access.
+/// On success, the implementation must advance the mapping to `DeviceReady`;
+/// on failure it must leave the state `Mapped`.
 ///
-/// `sync_for_cpu` is required only when `mapping.requires_sync_for_cpu()` is
-/// true (`FromDevice` and `Bidirectional`). It must make device-produced bytes
-/// visible to the CPU after the device is quiescent. It must not be called for
-/// `ToDevice`, because that direction has no device-produced buffer contents.
-/// If CPU synchronization returns `Err`, the mapping must remain active and
-/// the caller must keep the device quiescent while retrying synchronization
-/// or arranging safe teardown. Successful `unmap_from_device` must ensure
-/// that the device can no longer access the mapping. If unmapping fails, the
-/// returned error must preserve a still-live mapping handle so the caller can
-/// retry.
+/// The driver must call `mark_transfer_started` only after the device start
+/// operation succeeds, and `mark_transfer_completed` only after completion
+/// and device quiescence are confirmed. A mapping in `InFlight` must never be
+/// unmapped.
+///
+/// `sync_for_cpu` is required only for `FromDevice` and `Bidirectional`. On
+/// success, the implementation must advance the mapping to `CpuVisible`; on
+/// failure it must preserve `DeviceComplete`. The device must remain quiescent
+/// while synchronization is retried.
+///
+/// `unmap_from_device` must reject a mapping for which `can_unmap()` is false,
+/// preserving the live mapping token in its error. Device-write directions
+/// require CPU synchronization after completion. Successful unmapping must
+/// ensure that the device can no longer access the mapping.
 ///
 /// Implementations are architecture and platform specific; the portable
 /// memory core provides no hardware implementation.
@@ -497,7 +595,7 @@ pub unsafe trait DmaPlatformOps {
     /// mapping and that the mapping is still active.
     unsafe fn sync_for_device<'buffer>(
         &mut self,
-        mapping: &DmaPlatformMapping<'buffer, Self::MappingHandle>,
+        mapping: &mut DmaPlatformMapping<'buffer, Self::MappingHandle>,
     ) -> Result<(), Self::Error>;
 
     /// Make device-produced data visible to the CPU after a transfer.
@@ -510,7 +608,7 @@ pub unsafe trait DmaPlatformOps {
     /// can no longer access the mapped range.
     unsafe fn sync_for_cpu<'buffer>(
         &mut self,
-        mapping: &DmaPlatformMapping<'buffer, Self::MappingHandle>,
+        mapping: &mut DmaPlatformMapping<'buffer, Self::MappingHandle>,
     ) -> Result<(), Self::Error>;
 
     /// Remove the device-visible mapping while preserving its token on failure.
@@ -966,6 +1064,107 @@ mod tests {
     }
 
     #[test]
+    fn mapping_lifecycle_rejects_invalid_transitions_and_inflight_unmap() {
+        let mut slots = [BuddyFreeBlockSlot::EMPTY; 4];
+        let mut bitmap = [0u64; 1];
+        let mut buddy = allocator(0x5_4000, 4, &mut slots, &mut bitmap);
+        let allocation = buddy.allocate(0).unwrap().unwrap();
+        let cpu_owned =
+            DmaBuffer::from_allocation(allocation, DmaAllocationConstraints::new()).unwrap();
+        let device_owned =
+            cpu_owned.handoff_to_device(DmaDeviceId::new(9), DmaTransferDirection::FromDevice);
+        let mut view = device_owned.device_view();
+        let request = view.mapping_request(DmaBusConstraints::new());
+
+        // SAFETY: the fake handle represents a synthetic mapping only.
+        let mut mapping = unsafe {
+            DmaPlatformMapping::new(
+                request,
+                DmaBusAddress::new(0x9000_0000),
+                DmaMappingKind::Iommu,
+                99u32,
+            )
+        }
+        .unwrap();
+
+        assert_eq!(mapping.state(), DmaMappingState::Mapped);
+        assert!(mapping.can_unmap());
+
+        assert_eq!(
+            mapping.mark_transfer_started(),
+            Err(DmaMappingStateError::InvalidTransition)
+        );
+        assert_eq!(
+            mapping.mark_transfer_completed(),
+            Err(DmaMappingStateError::InvalidTransition)
+        );
+        assert_eq!(
+            mapping.mark_cpu_synchronized(),
+            Err(DmaMappingStateError::InvalidTransition)
+        );
+
+        mapping.mark_device_ready().unwrap();
+        assert_eq!(mapping.state(), DmaMappingState::DeviceReady);
+        mapping.mark_transfer_started().unwrap();
+        assert_eq!(mapping.state(), DmaMappingState::InFlight);
+        assert!(!mapping.can_unmap());
+        mapping.mark_transfer_completed().unwrap();
+        assert_eq!(mapping.state(), DmaMappingState::DeviceComplete);
+        assert!(!mapping.can_unmap());
+        mapping.mark_cpu_synchronized().unwrap();
+        assert_eq!(mapping.state(), DmaMappingState::CpuVisible);
+        assert!(mapping.can_unmap());
+
+        drop(mapping);
+        drop(view);
+        // SAFETY: the synthetic test has no hardware mapping or device activity.
+        let cpu_owned = unsafe { device_owned.complete_from_device() };
+        buddy.free(cpu_owned.into_allocation()).unwrap();
+        assert_eq!(buddy.allocated_frames(), 0);
+    }
+
+    #[test]
+    fn to_device_mapping_can_unmap_after_completion_without_cpu_sync() {
+        let mut slots = [BuddyFreeBlockSlot::EMPTY; 4];
+        let mut bitmap = [0u64; 1];
+        let mut buddy = allocator(0x5_6000, 4, &mut slots, &mut bitmap);
+        let allocation = buddy.allocate(0).unwrap().unwrap();
+        let cpu_owned =
+            DmaBuffer::from_allocation(allocation, DmaAllocationConstraints::new()).unwrap();
+        let device_owned =
+            cpu_owned.handoff_to_device(DmaDeviceId::new(10), DmaTransferDirection::ToDevice);
+        let mut view = device_owned.device_view();
+        let request = view.mapping_request(DmaBusConstraints::new());
+
+        // SAFETY: the fake handle represents a synthetic mapping only.
+        let mut mapping = unsafe {
+            DmaPlatformMapping::new(
+                request,
+                DmaBusAddress::new(0x9100_0000),
+                DmaMappingKind::Iommu,
+                100u32,
+            )
+        }
+        .unwrap();
+
+        mapping.mark_device_ready().unwrap();
+        mapping.mark_transfer_started().unwrap();
+        mapping.mark_transfer_completed().unwrap();
+        assert_eq!(
+            mapping.mark_cpu_synchronized(),
+            Err(DmaMappingStateError::CpuSynchronizationNotRequired)
+        );
+        assert!(mapping.can_unmap());
+
+        drop(mapping);
+        drop(view);
+        // SAFETY: this synthetic test has no hardware device or active mapping.
+        let cpu_owned = unsafe { device_owned.complete_from_device() };
+        buddy.free(cpu_owned.into_allocation()).unwrap();
+        assert_eq!(buddy.allocated_frames(), 0);
+    }
+
+    #[test]
     fn transfer_directions_expose_device_access_and_cpu_sync_requirements() {
         let to_device = DmaTransferDirection::ToDevice;
         assert!(to_device.device_reads_buffer());
@@ -1212,11 +1411,14 @@ mod tests {
 
         unsafe fn sync_for_device<'buffer>(
             &mut self,
-            mapping: &DmaPlatformMapping<'buffer, Self::MappingHandle>,
+            mapping: &mut DmaPlatformMapping<'buffer, Self::MappingHandle>,
         ) -> Result<(), Self::Error> {
             if self.fail_sync_for_device {
                 return Err(MockPlatformError::Failed);
             }
+            mapping
+                .mark_device_ready()
+                .map_err(|_| MockPlatformError::Failed)?;
             self.events[self.event_count] = 2;
             self.event_count += 1;
             Ok(())
@@ -1224,11 +1426,14 @@ mod tests {
 
         unsafe fn sync_for_cpu<'buffer>(
             &mut self,
-            mapping: &DmaPlatformMapping<'buffer, Self::MappingHandle>,
+            mapping: &mut DmaPlatformMapping<'buffer, Self::MappingHandle>,
         ) -> Result<(), Self::Error> {
             if self.fail_sync_for_cpu || !mapping.requires_sync_for_cpu() {
                 return Err(MockPlatformError::Failed);
             }
+            mapping
+                .mark_cpu_synchronized()
+                .map_err(|_| MockPlatformError::Failed)?;
             self.events[self.event_count] = 3;
             self.event_count += 1;
             Ok(())
@@ -1240,7 +1445,7 @@ mod tests {
         ) -> Result<(), DmaPlatformUnmapError<'buffer, Self::Error, Self::MappingHandle>> {
             self.events[self.event_count] = 4;
             self.event_count += 1;
-            if self.fail_unmap {
+            if self.fail_unmap || !mapping.can_unmap() {
                 Err(DmaPlatformUnmapError::new(MockPlatformError::Failed, mapping))
             } else {
                 self.active_mappings -= 1;
@@ -1278,17 +1483,20 @@ mod tests {
             active_mappings: 0,
         };
 
-        let mapping = platform.map_for_device(request).unwrap();
+        let mut mapping = platform.map_for_device(request).unwrap();
         assert_eq!(mapping.bus_address(), DmaBusAddress::new(0x8000_0000));
-        // SAFETY: the mock device has not started, then completes before
-        // CPU synchronization and unmapping are requested.
-        assert_eq!(mapping.direction(), DmaTransferDirection::ToDevice);
-        assert!(!mapping.requires_sync_for_cpu());
-        unsafe {
-            platform.sync_for_device(&mapping).unwrap();
-            // ToDevice does not produce device-written buffer contents.
-            platform.unmap_from_device(mapping).unwrap();
-        }
+        assert_eq!(mapping.state(), DmaMappingState::Mapped);
+        // SAFETY: the mock device is idle during pre-transfer synchronization.
+        unsafe { platform.sync_for_device(&mut mapping).unwrap() };
+        assert_eq!(mapping.state(), DmaMappingState::DeviceReady);
+        mapping.mark_transfer_started().unwrap();
+        assert_eq!(mapping.state(), DmaMappingState::InFlight);
+        mapping.mark_transfer_completed().unwrap();
+        assert_eq!(mapping.state(), DmaMappingState::DeviceComplete);
+        assert!(mapping.can_unmap());
+        // ToDevice does not produce device-written buffer contents.
+        // SAFETY: the mock transfer completed and the device is quiescent.
+        unsafe { platform.unmap_from_device(mapping).unwrap() };
 
         assert_eq!(&platform.events[..3], &[1, 2, 4]);
         assert_eq!(platform.event_count, 3);
@@ -1324,14 +1532,18 @@ mod tests {
             active_mappings: 0,
         };
 
-        let mapping = platform.map_for_device(request).unwrap();
+        let mut mapping = platform.map_for_device(request).unwrap();
         assert!(!mapping.requires_sync_for_cpu());
-        // SAFETY: this synthetic test has no hardware access; the mock rejects
-        // an operation that is not required for this transfer direction.
-        assert!(unsafe { platform.sync_for_cpu(&mapping) }.is_err());
+        // SAFETY: the mock device is idle during pre-transfer synchronization.
+        unsafe { platform.sync_for_device(&mut mapping).unwrap() };
+        mapping.mark_transfer_started().unwrap();
+        mapping.mark_transfer_completed().unwrap();
+        // SAFETY: the device is quiescent; ToDevice does not require CPU sync.
+        assert!(unsafe { platform.sync_for_cpu(&mut mapping) }.is_err());
         assert_eq!(platform.active_mappings, 1);
+        assert!(mapping.can_unmap());
 
-        // SAFETY: no device was started and the synthetic mapping is quiescent.
+        // SAFETY: the mock device is quiescent.
         unsafe { platform.unmap_from_device(mapping).unwrap() };
         drop(view);
         // SAFETY: the mapping is removed and no device can access the buffer.
@@ -1362,12 +1574,12 @@ mod tests {
             active_mappings: 0,
         };
 
-        let mapping = platform.map_for_device(request).unwrap();
-        // SAFETY: the mock device has not started, then completes before
-        // CPU synchronization and the unmap attempts.
+        let mut mapping = platform.map_for_device(request).unwrap();
         assert!(!mapping.requires_sync_for_cpu());
-        // SAFETY: the mock device has been made quiescent before unmapping.
-        unsafe { platform.sync_for_device(&mapping).unwrap() };
+        // SAFETY: the mock device is idle during pre-transfer synchronization.
+        unsafe { platform.sync_for_device(&mut mapping).unwrap() };
+        mapping.mark_transfer_started().unwrap();
+        mapping.mark_transfer_completed().unwrap();
 
         // SAFETY: the mock transfer is complete and no device can access it.
         let error = unsafe {
@@ -1378,6 +1590,8 @@ mod tests {
         let (reason, mapping) = error.into_parts();
         assert_eq!(reason, MockPlatformError::Failed);
         assert_eq!(mapping.bus_address(), DmaBusAddress::new(0x8000_0000));
+        assert_eq!(mapping.state(), DmaMappingState::DeviceComplete);
+        assert!(mapping.can_unmap());
 
         platform.fail_unmap = false;
         // SAFETY: the mock device remains quiescent while the mapping is retried.
@@ -1458,27 +1672,37 @@ mod tests {
             active_mappings: 0,
         };
 
-        let mapping = platform.map_for_device(request).unwrap();
+        let mut mapping = platform.map_for_device(request).unwrap();
         // SAFETY: the mock device has not started; a failed pre-transfer sync
-        // must leave the mapping live and the device idle.
-        assert!(unsafe { platform.sync_for_device(&mapping) }.is_err());
+        // must leave the mapping in Mapped and the device idle.
+        assert!(unsafe { platform.sync_for_device(&mut mapping) }.is_err());
+        assert_eq!(mapping.state(), DmaMappingState::Mapped);
         assert_eq!(platform.active_mappings, 1);
 
         platform.fail_sync_for_device = false;
         // SAFETY: the retry occurs before the mock device starts.
-        unsafe { platform.sync_for_device(&mapping).unwrap() };
+        unsafe { platform.sync_for_device(&mut mapping).unwrap() };
+        assert_eq!(mapping.state(), DmaMappingState::DeviceReady);
         assert_eq!(platform.active_mappings, 1);
 
+        mapping.mark_transfer_started().unwrap();
+        assert_eq!(mapping.state(), DmaMappingState::InFlight);
+        mapping.mark_transfer_completed().unwrap();
+        assert_eq!(mapping.state(), DmaMappingState::DeviceComplete);
+
         platform.fail_sync_for_cpu = true;
-        // SAFETY: the mock transfer is considered complete and the device is
-        // quiescent; a failed CPU sync must preserve the live mapping.
-        assert!(unsafe { platform.sync_for_cpu(&mapping) }.is_err());
+        // SAFETY: the mock transfer is complete and the device is quiescent;
+        // a failed CPU sync must preserve DeviceComplete for retry.
+        assert!(unsafe { platform.sync_for_cpu(&mut mapping) }.is_err());
+        assert_eq!(mapping.state(), DmaMappingState::DeviceComplete);
         assert_eq!(platform.active_mappings, 1);
 
         platform.fail_sync_for_cpu = false;
         // SAFETY: the device remains quiescent while CPU synchronization retries.
-        unsafe { platform.sync_for_cpu(&mapping).unwrap() };
-        // SAFETY: the device is quiescent and the mapping is now ready to unmap.
+        unsafe { platform.sync_for_cpu(&mut mapping).unwrap() };
+        assert_eq!(mapping.state(), DmaMappingState::CpuVisible);
+        assert!(mapping.can_unmap());
+        // SAFETY: the device is quiescent and the mapping is CPU-visible.
         unsafe { platform.unmap_from_device(mapping).unwrap() };
         assert_eq!(platform.active_mappings, 0);
 

@@ -1,0 +1,21 @@
+ZyrOS 0.0.61 candidate
+======================
+
+Base: supplied ZyrOS 0.0.60 candidate source, corresponding to maintainer-
+reported accepted commit c5bdfb5 (GitHub Actions #76).
+
+From the repository root:
+
+  git checkout main
+  git pull origin main
+  git checkout -b zyros-0.0.61
+  git apply --check ZyrOS_0.0.61.patch
+  git apply ZyrOS_0.0.61.patch
+  git diff --check
+  git add -A
+  git commit -m "Add DMA mapping lifecycle state machine"
+  git push -u origin zyros-0.0.61
+
+The patch is based on the supplied 0.0.60 candidate source. Verify it against
+the current main branch before applying. Exact-commit host tests, freestanding
+checks, kernel Build, and QEMU boot tests are required before acceptance.

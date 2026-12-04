@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.60 (direction-aware DMA synchronization semantics; exact-commit CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.61 (DMA mapping lifecycle state machine; exact-commit CI pending; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.59 — DMA mapping failure recovery contracts; GitHub Actions #75 passed on commit `a3d2657` (maintainer-provided result).
+**Last accepted milestone:** 0.0.60 — direction-aware DMA synchronization semantics; GitHub Actions #76 passed on commit `c5bdfb5` (maintainer-provided result).
 
 **Current test target:** x86-64 in QEMU
 
@@ -753,7 +753,7 @@ unmap failures and assert that mapping resources are either retained for a
 safe retry or fully released. No hardware DMA backend is included.
 
 
-## Direction-aware DMA synchronization semantics (0.0.60 candidate)
+## Direction-aware DMA synchronization semantics (0.0.60 accepted)
 
 `DmaTransferDirection` now exposes `device_reads_buffer`,
 `device_writes_buffer`, and `requires_sync_for_cpu`. The portable API makes
@@ -771,3 +771,22 @@ The mock platform and tests now follow these rules, including a direction
 matrix and a negative test for CPU synchronization on a `ToDevice` mapping.
 This remains a portable contract: no architecture-specific cache operation
 or real DMA hardware backend is implemented.
+
+
+## DMA mapping lifecycle state machine (0.0.61 candidate)
+
+Each validated DMA mapping now carries an explicit lifecycle state:
+`Mapped`, `DeviceReady`, `InFlight`, `DeviceComplete`, or `CpuVisible`.
+Checked transitions record successful pre-transfer synchronization, device
+start, confirmed device completion, and post-transfer CPU synchronization.
+
+A mapping cannot be unmapped while `InFlight`. `FromDevice` and
+`Bidirectional` mappings cannot be unmapped after device completion until
+CPU synchronization succeeds. `ToDevice` mappings do not require post-transfer
+CPU synchronization. Failed synchronization and failed unmap preserve the
+prior state so callers can retry safely.
+
+The platform trait contract requires implementations to update state only
+after successful operations and to reject unmap when `can_unmap()` is false.
+The state machine records caller/driver assertions; it does not independently
+observe hardware completion or prove that a device is quiescent.

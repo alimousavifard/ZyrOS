@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.60 candidate)
+# ZyrOS — Architecture Notes (0.0.61 candidate)
 
 ## Current milestone
 
@@ -33,7 +33,7 @@ Actions #63 passed on commit `db3d6dd`. The accepted 0.0.48 milestone adds boots
 diagnostics without modifying active page tables; GitHub Actions #64 passed on
 commit `7183275` (maintainer-provided result). The accepted 0.0.49 milestone extracts
 platform-neutral memory primitives into a separate `no_std` crate and adds
-host-side unit tests; GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). The accepted 0.0.50 milestone adds an independent fixed-capacity buddy allocator primitive; GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result). The accepted 0.0.51 milestone composes multiple independent buddy zones; GitHub Actions #67 passed on commit `113b01c` (maintainer-provided result). The accepted 0.0.52 milestone adds a platform-neutral planner that decomposes validated memory-map ranges into aligned buddy-zone descriptors while excluding active reservations; GitHub Actions #68 passed on commit `c362b64` (maintainer-provided result). The accepted 0.0.53 milestone adds a plan-to-buddy constructor bridge, bounded metadata sizing, and sequential host-side parity tests between the reservation-aware PMM and Buddy zones; GitHub Actions #69 passed on commit `b37b6d9` (maintainer-provided result). The accepted 0.0.54 milestone binds the exact frame size into every zone plan and adds class-preserving BuddyZone construction; GitHub Actions #70 passed on commit `b0a5924` (maintainer-provided result). The accepted 0.0.55 milestone adds address-reachability band planning and allocation filters; GitHub Actions #71 passed on commit `03588c5` (maintainer-provided result). The accepted 0.0.56 milestone adds bounded DMA physical-allocation constraints; GitHub Actions #72 passed on commit `25d55ff` (maintainer-provided result). The accepted 0.0.57 milestone adds a platform-neutral DMA buffer ownership lifecycle contract; GitHub Actions #73 passed on commit `7f3218d` (maintainer-provided result). The accepted 0.0.58 milestone separates physical and bus-address domains and defines an unsafe platform DMA operations contract. The accepted 0.0.59 milestone hardens mapping and synchronization failure semantics; GitHub Actions #75 passed on commit `a3d2657` (maintainer-provided result). The 0.0.60 candidate makes transfer-direction cache synchronization requirements explicit.
+host-side unit tests; GitHub Actions #65 passed on commit `63ad8f2` (maintainer-provided result). The accepted 0.0.50 milestone adds an independent fixed-capacity buddy allocator primitive; GitHub Actions #66 passed on commit `7cbc801` (maintainer-provided result). The accepted 0.0.51 milestone composes multiple independent buddy zones; GitHub Actions #67 passed on commit `113b01c` (maintainer-provided result). The accepted 0.0.52 milestone adds a platform-neutral planner that decomposes validated memory-map ranges into aligned buddy-zone descriptors while excluding active reservations; GitHub Actions #68 passed on commit `c362b64` (maintainer-provided result). The accepted 0.0.53 milestone adds a plan-to-buddy constructor bridge, bounded metadata sizing, and sequential host-side parity tests between the reservation-aware PMM and Buddy zones; GitHub Actions #69 passed on commit `b37b6d9` (maintainer-provided result). The accepted 0.0.54 milestone binds the exact frame size into every zone plan and adds class-preserving BuddyZone construction; GitHub Actions #70 passed on commit `b0a5924` (maintainer-provided result). The accepted 0.0.55 milestone adds address-reachability band planning and allocation filters; GitHub Actions #71 passed on commit `03588c5` (maintainer-provided result). The accepted 0.0.56 milestone adds bounded DMA physical-allocation constraints; GitHub Actions #72 passed on commit `25d55ff` (maintainer-provided result). The accepted 0.0.57 milestone adds a platform-neutral DMA buffer ownership lifecycle contract; GitHub Actions #73 passed on commit `7f3218d` (maintainer-provided result). The accepted 0.0.58 milestone separates physical and bus-address domains and defines an unsafe platform DMA operations contract. The accepted 0.0.59 milestone hardens mapping and synchronization failure semantics; GitHub Actions #75 passed on commit `a3d2657` (maintainer-provided result). The accepted 0.0.60 milestone makes transfer-direction cache synchronization requirements explicit; GitHub Actions #76 passed on commit `c5bdfb5` (maintainer-provided result). The 0.0.61 candidate introduces an explicit DMA mapping lifecycle state machine.
 
 The kernel currently boots through a Limine boot adapter on the x86-64 QEMU
 development target. The adapter validates the memory-map and HHDM responses,
@@ -1401,7 +1401,7 @@ tests verify contract behavior only; they do not model real cache hardware or
 a physical DMA engine.
 
 
-## Direction-aware DMA synchronization semantics (0.0.60 candidate)
+## Direction-aware DMA synchronization semantics (0.0.60 accepted)
 
 `DmaTransferDirection` exposes whether the device reads the buffer, writes the
 buffer, and whether post-transfer CPU synchronization is required. `ToDevice`
@@ -1419,3 +1419,22 @@ direction and this requirement so drivers do not need to duplicate policy.
 These are portable semantic requirements. The memory core does not prescribe
 one universal cache instruction sequence and does not provide hardware cache
 maintenance or a DMA engine implementation.
+
+
+## DMA mapping lifecycle state machine (0.0.61 candidate)
+
+A validated mapping begins in `Mapped`. Successful pre-transfer
+synchronization advances it to `DeviceReady`; confirmed device start advances
+it to `InFlight`; observed completion and device quiescence advance it to
+`DeviceComplete`. Device-write directions then require successful CPU
+synchronization to reach `CpuVisible`.
+
+Unmapping is forbidden in `InFlight`. After `DeviceComplete`, `FromDevice` and
+`Bidirectional` mappings remain unmap-ineligible until CPU synchronization
+succeeds. `ToDevice` mappings may be unmapped after completion without CPU
+synchronization. A mapping may also be cancelled from `Mapped` or `DeviceReady`
+provided the device has not been started.
+
+The state machine is an explicit software contract. The driver remains
+responsible for truthfully recording device start, completion, and quiescence;
+the portable memory core cannot observe hardware state.
