@@ -1127,7 +1127,7 @@ mod tests {
     fn to_device_mapping_can_unmap_after_completion_without_cpu_sync() {
         let mut slots = [BuddyFreeBlockSlot::EMPTY; 4];
         let mut bitmap = [0u64; 1];
-        let mut buddy = allocator(0x5_6000, 4, &mut slots, &mut bitmap);
+        let mut buddy = allocator(0x5_C000, 4, &mut slots, &mut bitmap);
         let allocation = buddy.allocate(0).unwrap().unwrap();
         let cpu_owned =
             DmaBuffer::from_allocation(allocation, DmaAllocationConstraints::new()).unwrap();

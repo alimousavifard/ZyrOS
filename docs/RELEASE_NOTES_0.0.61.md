@@ -1,5 +1,9 @@
 # ZyrOS 0.0.61 — DMA mapping lifecycle state machine (candidate)
 
+## Test fixture correction
+
+- Use the aligned, non-overlapping synthetic BuddyAllocator range `0x5_C000` in the ToDevice lifecycle test. The previous `0x5_6000` base was not aligned to the 16 KiB four-frame region requirement.
+
 ## Added
 
 - `DmaMappingState`: `Mapped`, `DeviceReady`, `InFlight`,
