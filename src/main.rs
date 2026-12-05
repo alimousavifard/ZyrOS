@@ -1206,7 +1206,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let reclaim_report = reclaimed_memory_map.report();
     arch::x86_64::serial::write_str("[RECLAIM] regions=");
     arch::x86_64::serial::write_dec_u64(reclaim_report.region_count());
-    arch::x86_64::serial::write_str(" bytes=");
+    arch::x86_64::serial::write_str(" raw_bytes=");
     arch::x86_64::serial::write_dec_u64(reclaim_report.bytes());
     arch::x86_64::serial::write_str(" active_page_table_frames=");
     arch::x86_64::serial::write_dec_u64(reclaim_report.active_page_table_frames());
@@ -1336,6 +1336,51 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("[ OK ] Buddy zone plan matches active PMM allocatable-frame inventory\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_ZONE_PLAN_PARITY_PASSED\r\n");
+
+    // Compute the complete raw metadata-array budget before any future global
+    // PMM-to-Buddy handoff. This remains a read-only preflight: no Buddy zone
+    // is constructed and the active PMM retains every allocatable frame.
+    let buddy_claim_words = match buddy_zone_summary.required_claim_words() {
+        Some(words) if words > 0 => words,
+        _ => {
+            arch::x86_64::serial::write_str("[FAIL] Buddy zone claim-workspace requirement is invalid.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_METADATA_PREFLIGHT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let buddy_metadata_bytes = match buddy_zone_summary.full_capacity_metadata_bytes() {
+        Some(bytes) if bytes > 0 => bytes,
+        _ => {
+            arch::x86_64::serial::write_str("[FAIL] Buddy metadata workspace size overflowed or is empty.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_METADATA_PREFLIGHT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    if buddy_zone_summary.required_bitmap_words() == 0
+        || buddy_zone_summary.full_capacity_free_block_slots() as u64
+            != buddy_zone_summary.frame_count()
+    {
+        arch::x86_64::serial::write_str("[FAIL] Buddy metadata workspace does not cover the complete planned inventory.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BUDDY_METADATA_PREFLIGHT_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[BUDDY-METADATA] zones=");
+    arch::x86_64::serial::write_dec_u64(buddy_zone_summary.zone_count() as u64);
+    arch::x86_64::serial::write_str(" frames=");
+    arch::x86_64::serial::write_dec_u64(buddy_zone_summary.frame_count());
+    arch::x86_64::serial::write_str(" bitmap_words=");
+    arch::x86_64::serial::write_dec_u64(buddy_zone_summary.required_bitmap_words() as u64);
+    arch::x86_64::serial::write_str(" free_block_slots=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_zone_summary.full_capacity_free_block_slots() as u64,
+    );
+    arch::x86_64::serial::write_str(" claim_words=");
+    arch::x86_64::serial::write_dec_u64(buddy_claim_words as u64);
+    arch::x86_64::serial::write_str(" bytes=");
+    arch::x86_64::serial::write_dec_u64(buddy_metadata_bytes as u64);
+    arch::x86_64::serial::write_str("\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Complete multi-zone Buddy metadata workspace preflight passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_METADATA_PREFLIGHT_PASSED\r\n");
 
     // The frame token is move-only: it cannot be copied or cloned in safe Rust.
     let mut frames: [Option<memory::PhysicalFrame<'_>>; 3] = [None, None, None];

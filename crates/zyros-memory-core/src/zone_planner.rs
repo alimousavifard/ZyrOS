@@ -10,6 +10,8 @@
 //! The platform adapter must retain exclusive ownership and provide separate
 //! caller-owned metadata before invoking the unsafe buddy constructor.
 
+use core::sync::atomic::AtomicUsize;
+
 use super::buddy::{
     BuddyAllocator, BuddyAllocatorError, BuddyFreeBlockSlot, BuddyZone, BuddyZoneClass,
 };
@@ -180,6 +182,8 @@ pub struct MemoryZonePlanSummary {
     largest_zone_frames: u64,
     max_order: Option<u8>,
     frame_size_bytes: u64,
+    required_bitmap_words: usize,
+    full_capacity_free_block_slots: usize,
 }
 
 impl MemoryZonePlanSummary {
@@ -201,6 +205,59 @@ impl MemoryZonePlanSummary {
 
     pub const fn frame_size_bytes(self) -> u64 {
         self.frame_size_bytes
+    }
+
+    /// Total allocation-bitmap words required across all planned zones.
+    ///
+    /// Each zone owns a separate bitmap, so this is the sum of each zone's
+    /// rounded-up word count rather than a single rounding of `frame_count`.
+    pub const fn required_bitmap_words(self) -> usize {
+        self.required_bitmap_words
+    }
+
+    /// Full-capacity free-block slots required to guarantee one return slot
+    /// for every minimum-size frame across all planned zones.
+    ///
+    /// This conservative bound equals the total frame count when that count
+    /// fits the target's `usize` type.
+    pub const fn full_capacity_free_block_slots(self) -> usize {
+        self.full_capacity_free_block_slots
+    }
+
+    /// Number of atomic words needed for the single-use per-zone claim bitmap.
+    pub const fn required_claim_words(self) -> Option<usize> {
+        let bits_per_word = usize::BITS as usize;
+        if self.zone_count == 0 {
+            return Some(0);
+        }
+        match self.zone_count.checked_add(bits_per_word - 1) {
+            Some(rounded) => Some(rounded / bits_per_word),
+            None => None,
+        }
+    }
+
+    /// Raw byte total for plan descriptors, full-capacity free-block slots,
+    /// allocation bitmaps, and the claim bitmap.
+    ///
+    /// Excludes inter-array alignment padding and runtime wrapper objects.
+    pub fn full_capacity_metadata_bytes(self) -> Option<usize> {
+        let plan_bytes = self
+            .zone_count
+            .checked_mul(core::mem::size_of::<MemoryZonePlan>())?;
+        let free_block_bytes = self
+            .full_capacity_free_block_slots
+            .checked_mul(core::mem::size_of::<BuddyFreeBlockSlot>())?;
+        let bitmap_bytes = self
+            .required_bitmap_words
+            .checked_mul(core::mem::size_of::<u64>())?;
+        let claim_bytes = self
+            .required_claim_words()?
+            .checked_mul(core::mem::size_of::<AtomicUsize>())?;
+
+        plan_bytes
+            .checked_add(free_block_bytes)?
+            .checked_add(bitmap_bytes)?
+            .checked_add(claim_bytes)
     }
 }
 
@@ -349,6 +406,7 @@ pub enum MemoryZonePlanError {
     AddressOverflow,
     PlanCountOverflow,
     FrameCountOverflow,
+    MetadataCapacityOverflow,
     CapacityFull { required: usize, capacity: usize },
     PlanMismatch { index: usize },
     PlanCountMismatch { generated: usize, supplied: usize },
@@ -374,6 +432,9 @@ impl MemoryZonePlanError {
             Self::AddressOverflow => "memory-zone planning address arithmetic overflowed",
             Self::PlanCountOverflow => "memory-zone plan count exceeds usize capacity",
             Self::FrameCountOverflow => "memory-zone frame count exceeds u64 capacity",
+            Self::MetadataCapacityOverflow => {
+                "memory-zone metadata workspace requirements exceed usize capacity"
+            }
             Self::CapacityFull { .. } => {
                 "caller-provided memory-zone plan storage is too small"
             }
@@ -418,7 +479,10 @@ impl MemoryMapZonePlanner {
         let mut frame_count = 0u64;
         let mut largest_zone_frames = 0u64;
         let mut max_planned_order: Option<u8> = None;
+        let mut required_bitmap_words = 0usize;
+        let mut full_capacity_free_block_slots = 0usize;
         let mut frame_count_overflow = false;
+        let mut metadata_capacity_overflow = false;
 
         let zone_count = walk_plans(
             memory_map,
@@ -437,11 +501,28 @@ impl MemoryMapZonePlanner {
                     Some(current) => current.max(plan.order()),
                     None => plan.order(),
                 });
+                match plan.required_bitmap_words() {
+                    Some(words) => match required_bitmap_words.checked_add(words) {
+                        Some(total) => required_bitmap_words = total,
+                        None => metadata_capacity_overflow = true,
+                    },
+                    None => metadata_capacity_overflow = true,
+                }
+                match plan.full_capacity_free_block_slots() {
+                    Some(slots) => match full_capacity_free_block_slots.checked_add(slots) {
+                        Some(total) => full_capacity_free_block_slots = total,
+                        None => metadata_capacity_overflow = true,
+                    },
+                    None => metadata_capacity_overflow = true,
+                }
             },
         )?;
 
         if frame_count_overflow {
             return Err(MemoryZonePlanError::FrameCountOverflow);
+        }
+        if metadata_capacity_overflow {
+            return Err(MemoryZonePlanError::MetadataCapacityOverflow);
         }
 
         Ok(MemoryZonePlanSummary {
@@ -450,6 +531,8 @@ impl MemoryMapZonePlanner {
             largest_zone_frames,
             max_order: max_planned_order,
             frame_size_bytes: frame_size.bytes(),
+            required_bitmap_words,
+            full_capacity_free_block_slots,
         })
     }
 
@@ -474,6 +557,9 @@ impl MemoryMapZonePlanner {
         let mut frame_count_overflow = false;
         let mut largest_zone_frames = 0u64;
         let mut max_planned_order: Option<u8> = None;
+        let mut required_bitmap_words = 0usize;
+        let mut full_capacity_free_block_slots = 0usize;
+        let mut metadata_capacity_overflow = false;
 
         let zone_count = walk_plans(
             memory_map,
@@ -500,6 +586,20 @@ impl MemoryMapZonePlanner {
                     Some(current) => current.max(generated.order()),
                     None => generated.order(),
                 });
+                match generated.required_bitmap_words() {
+                    Some(words) => match required_bitmap_words.checked_add(words) {
+                        Some(total) => required_bitmap_words = total,
+                        None => metadata_capacity_overflow = true,
+                    },
+                    None => metadata_capacity_overflow = true,
+                }
+                match generated.full_capacity_free_block_slots() {
+                    Some(slots) => match full_capacity_free_block_slots.checked_add(slots) {
+                        Some(total) => full_capacity_free_block_slots = total,
+                        None => metadata_capacity_overflow = true,
+                    },
+                    None => metadata_capacity_overflow = true,
+                }
             },
         )?;
 
@@ -515,6 +615,9 @@ impl MemoryMapZonePlanner {
         if frame_count_overflow {
             return Err(MemoryZonePlanError::FrameCountOverflow);
         }
+        if metadata_capacity_overflow {
+            return Err(MemoryZonePlanError::MetadataCapacityOverflow);
+        }
 
         Ok(MemoryZonePlanSummary {
             zone_count,
@@ -522,6 +625,8 @@ impl MemoryMapZonePlanner {
             largest_zone_frames,
             max_order: max_planned_order,
             frame_size_bytes: frame_size.bytes(),
+            required_bitmap_words,
+            full_capacity_free_block_slots,
         })
     }
 
@@ -1301,6 +1406,83 @@ mod tests {
                 supplied: count - 1,
             })
         );
+    }
+
+    #[test]
+    fn summary_reports_complete_multi_zone_metadata_requirements() {
+        let map = SliceMap(&[
+            region(0x1_0000, 0x8000, MemoryRegionKind::Usable),
+            region(0x2_0000, 0x1000, MemoryRegionKind::Usable),
+        ]);
+        let mut plans = [MemoryZonePlan::EMPTY; 4];
+        let count = MemoryMapZonePlanner::plan(
+            &map,
+            None,
+            frame_size(),
+            3,
+            classes(),
+            &mut plans,
+        )
+        .unwrap();
+
+        assert_eq!(count, 2);
+        assert_eq!(plans[0].frame_count(), 8);
+        assert_eq!(plans[1].frame_count(), 1);
+
+        let summary = MemoryMapZonePlanner::summarize(
+            &map,
+            None,
+            frame_size(),
+            3,
+            classes(),
+        )
+        .unwrap();
+        let validated = MemoryMapZonePlanner::validate_plans(
+            &map,
+            None,
+            frame_size(),
+            3,
+            classes(),
+            &plans[..count],
+        )
+        .unwrap();
+
+        assert_eq!(summary, validated);
+        assert_eq!(summary.zone_count(), 2);
+        assert_eq!(summary.frame_count(), 9);
+        // The two zones need separate bitmap words even though their combined
+        // inventory would fit in one rounded-up bitmap word.
+        assert_eq!(summary.required_bitmap_words(), 2);
+        assert_eq!(summary.full_capacity_free_block_slots(), 9);
+        assert_eq!(summary.required_claim_words(), Some(1));
+
+        let expected_bytes = 2 * core::mem::size_of::<MemoryZonePlan>()
+            + 9 * core::mem::size_of::<BuddyFreeBlockSlot>()
+            + 2 * core::mem::size_of::<u64>()
+            + core::mem::size_of::<AtomicUsize>();
+        assert_eq!(summary.full_capacity_metadata_bytes(), Some(expected_bytes));
+    }
+
+    #[test]
+    fn claim_workspace_requirement_rounds_up_at_atomic_word_boundary() {
+        let map = SliceMap(&[region(
+            0x1_0000,
+            65 * 0x1000,
+            MemoryRegionKind::Usable,
+        )]);
+        let summary = MemoryMapZonePlanner::summarize(
+            &map,
+            None,
+            frame_size(),
+            0,
+            classes(),
+        )
+        .unwrap();
+
+        assert_eq!(summary.zone_count(), 65);
+        assert_eq!(summary.required_claim_words(), Some(2));
+        assert_eq!(summary.required_bitmap_words(), 65);
+        assert_eq!(summary.full_capacity_free_block_slots(), 65);
     }
 
     #[test]

@@ -35,10 +35,22 @@ require(f"**Current development candidate:** {version}" in manual,
         "project manual development status does not match Cargo version")
 require("## Architecture reference" in manual and f"{version} candidate" in manual,
         "project manual architecture/candidate section does not match Cargo version")
-require(f"{version} candidate — Buddy-backed detached page-table experiment" in manual,
-        "project manual roadmap/release history has no current Buddy page-table candidate section")
+require(f"{version} candidate — Buddy metadata workspace preflight" in manual,
+        "project manual roadmap/release history has no current Buddy metadata preflight section")
 require("Buddy-backed detached page-table experiment" in manual,
         "project manual is missing the current Buddy page-table experiment notes")
+require("GitHub Actions #103" in manual and "0.0.76 accepted" in manual,
+        "project manual does not record the accepted 0.0.76 exact-commit CI result")
+zone_planner = read("crates/zyros-memory-core/src/zone_planner.rs")
+require("required_bitmap_words" in zone_planner
+        and "full_capacity_free_block_slots" in zone_planner
+        and "required_claim_words" in zone_planner
+        and "full_capacity_metadata_bytes" in zone_planner,
+        "Buddy zone planner is missing aggregate metadata workspace requirements")
+require("summary_reports_complete_multi_zone_metadata_requirements" in zone_planner,
+        "Buddy metadata summary is missing multi-zone host coverage")
+require("claim_workspace_requirement_rounds_up_at_atomic_word_boundary" in zone_planner,
+        "Buddy metadata summary is missing atomic claim-word boundary coverage")
 require("Buddy HHDM admission audit" in manual,
         "project manual is missing the accepted Buddy HHDM admission notes")
 require("GitHub Actions #99" in manual and "GitHub Actions #98" in manual and "GitHub Actions #97" in manual,
@@ -98,6 +110,14 @@ require("ZYROS_BUDDY_HHDM_ADMISSION_PASSED" in qemu_test and "BUDDY-HHDM" in qem
         "QEMU test does not require the Buddy HHDM admission result")
 require("ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED" in qemu_test and "BUDDY-PGTABLE" in qemu_test,
         "QEMU test does not require the Buddy-backed detached page-table result")
+require("ZYROS_BUDDY_METADATA_PREFLIGHT_PASSED" in main
+        and "[BUDDY-METADATA]" in main and "raw_bytes=" in main,
+        "kernel boot path is missing the Buddy metadata preflight diagnostic")
+require(".required_claim_words()" in read("crates/zyros-memory-core/src/frame.rs"),
+        "PMM-to-domain handoff does not reuse the planner's checked claim-workspace requirement")
+require("ZYROS_BUDDY_METADATA_PREFLIGHT_PASSED" in qemu_test
+        and "BUDDY-METADATA" in qemu_test and "raw_bytes=" in qemu_test,
+        "QEMU test does not require the Buddy metadata preflight result")
 test_names = (
     "test_bounded_reuse_workspace",
     "test_allocator_identity_is_unique",

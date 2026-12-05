@@ -503,6 +503,34 @@ if ! grep -Eq '\[BUDDY-HHDM\] zones=[1-9][0-9]* planned_frames=[1-9][0-9]* frame
   exit 1
 fi
 
+if ! grep -Fq '[DEBUG] ZYROS_BUDDY_METADATA_PREFLIGHT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: full-capacity Buddy metadata preflight did not pass." >&2
+  exit 1
+fi
+
+BUDDY_METADATA_LINE="$(grep -E '^\[BUDDY-METADATA\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
+BUDDY_METADATA_ZONES="$(sed -nE 's/^\[BUDDY-METADATA\] zones=([0-9]+) .*/\1/p' <<<"$BUDDY_METADATA_LINE")"
+BUDDY_METADATA_FRAMES="$(sed -nE 's/.* frames=([0-9]+) .*/\1/p' <<<"$BUDDY_METADATA_LINE")"
+BUDDY_METADATA_BITMAP_WORDS="$(sed -nE 's/.* bitmap_words=([0-9]+) .*/\1/p' <<<"$BUDDY_METADATA_LINE")"
+BUDDY_METADATA_FREE_SLOTS="$(sed -nE 's/.* free_block_slots=([0-9]+) .*/\1/p' <<<"$BUDDY_METADATA_LINE")"
+BUDDY_METADATA_CLAIM_WORDS="$(sed -nE 's/.* claim_words=([0-9]+) .*/\1/p' <<<"$BUDDY_METADATA_LINE")"
+BUDDY_METADATA_BYTES="$(sed -nE 's/.* raw_bytes=([0-9]+)$/\1/p' <<<"$BUDDY_METADATA_LINE")"
+if [[ -z "$BUDDY_METADATA_ZONES" || -z "$BUDDY_METADATA_FRAMES" \
+  || -z "$BUDDY_METADATA_BITMAP_WORDS" || -z "$BUDDY_METADATA_FREE_SLOTS" \
+  || -z "$BUDDY_METADATA_CLAIM_WORDS" || -z "$BUDDY_METADATA_BYTES" \
+  || "$BUDDY_METADATA_ZONES" -eq 0 || "$BUDDY_METADATA_FRAMES" != "$BUDDY_METADATA_FREE_SLOTS" \
+  || "$BUDDY_METADATA_BITMAP_WORDS" -eq 0 || "$BUDDY_METADATA_CLAIM_WORDS" -eq 0 \
+  || "$BUDDY_METADATA_BYTES" -eq 0 ]]; then
+  echo "BOOT DIAGNOSIS: Buddy metadata requirements are missing, incomplete, or inconsistent." >&2
+  exit 1
+fi
+
+EXPECTED_BUDDY_CLAIM_WORDS=$(((BUDDY_METADATA_ZONES + 63) / 64))
+if [[ "$BUDDY_METADATA_CLAIM_WORDS" -ne "$EXPECTED_BUDDY_CLAIM_WORDS" ]]; then
+  echo "BOOT DIAGNOSIS: Buddy claim-workspace word count does not match the zone inventory." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: real Buddy-backed detached page-table experiment did not complete." >&2
   exit 1

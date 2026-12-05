@@ -10,22 +10,25 @@ kernel; boot and basic operation must not depend on a network or AI model.
 
 ## Current status
 
-- **Development candidate:** 0.0.76 — Buddy-backed detached page-table experiment.
-- **Last accepted milestone:** 0.0.75 — Buddy HHDM admission audit.
-- **Accepted CI evidence:** GitHub Actions #99 passed on commit
-  `4a85e00cbc3da1cb370b04f05017a53d221fd04e` and produced the 0.0.75 ISO
-  (1.43 MB) and boot diagnostics (23.6 KB), as reported by the maintainer.
+- **Development candidate:** 0.0.77 — full-capacity Buddy metadata workspace preflight.
+- **Last accepted milestone:** 0.0.76 — Buddy-backed detached page-table experiment.
+- **Accepted CI evidence:** GitHub Actions #103 passed on commit
+  `7078cbbe2a984a05312c9dcbb93e06c95415e037` and produced the 0.0.76 ISO
+  (1.44 MB) and boot diagnostics (24.1 KB), as reported by the maintainer.
 - **Previous accepted milestone:** GitHub Actions #98 passed on commit
   `1488371e73c77129957492f41c683a981425448d` and produced the 0.0.74 ISO.
 - **Current target:** x86-64 in QEMU; Rust `no_std`; Limine boot adapter.
 
-The 0.0.75 accepted milestone audits the source-derived Buddy inventory
-against active and detached HHDM mappings. The 0.0.76 candidate adds a real
-Buddy-backed detached page-table lifecycle experiment using a dedicated,
-kernel-reserved test pool. It allocates page-table and backing frames through
-claimed Buddy tokens, maps and unmaps a test page, then verifies that the
-complete test pool is returned. This does not activate Buddy for normal boot,
-load the detached root into CR3, or replace PMM as the normal-boot allocator.
+The accepted 0.0.75 milestone audits Buddy HHDM admission. The accepted
+0.0.76 milestone completes a real Buddy-backed detached page-table lifecycle
+experiment using a dedicated, kernel-reserved test pool. GitHub Actions #103
+passed the exact commit and produced the 0.0.76 ISO and boot diagnostics. The
+0.0.77 candidate adds a
+source-derived, full-capacity metadata preflight for all planned Buddy zones:
+per-zone allocation bitmap words, free-block slots, single-use claim words,
+plan descriptors, and their aggregate byte requirement. This remains a
+read-only sizing audit; PMM stays the normal-boot allocator and no global Buddy
+ownership transfer or CR3 activation is performed.
 ZyrOS remains experimental and is not yet a usable desktop, mobile, or
 general-purpose server OS.
 

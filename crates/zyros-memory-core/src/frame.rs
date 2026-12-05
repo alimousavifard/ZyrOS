@@ -1045,12 +1045,9 @@ impl<'a, S: MemoryRegionSource> PhysicalMemoryHandoffDomain<'a, S> {
         let summary = self
             .validate_zone_plans(max_order, classes, plans)
             .map_err(BuddyZoneClaimError::PlanValidation)?;
-        let bits_per_word = usize::BITS as usize;
-        let required_words = plans
-            .len()
-            .checked_add(bits_per_word - 1)
-            .ok_or(BuddyZoneClaimError::WorkspaceSizeOverflow)?
-            / bits_per_word;
+        let required_words = summary
+            .required_claim_words()
+            .ok_or(BuddyZoneClaimError::WorkspaceSizeOverflow)?;
         if claim_words.len() < required_words {
             return Err(BuddyZoneClaimError::ClaimWorkspaceTooSmall {
                 required: required_words,
