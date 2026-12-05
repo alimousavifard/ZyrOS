@@ -1,4 +1,4 @@
-# ZyrOS 0.0.69 — Buddy metadata and multi-zone accounting audit (candidate)
+# ZyrOS 0.0.69 — Buddy metadata and multi-zone accounting audit (accepted)
 
 ## Summary
 
@@ -29,7 +29,7 @@ release, and coalescing transitions.
 
 ## Safety and scope boundaries
 
-- This is a development candidate, not a stable OS release.
+- Accepted development milestone; this is not a stable OS release.
 - Audits are read-only diagnostics and require exclusive access to the manager;
   they are not locks and do not make concurrent access safe.
 - The QEMU contract test uses synthetic ranges only and never dereferences them.
@@ -51,7 +51,6 @@ release, and coalescing transitions.
 
 ## Validation status
 
-Packaging checks and static source checks are performed in the packaging
-workspace. Rust/Cargo host tests, the freestanding check, kernel Build, ELF
-inspection, and QEMU boot-test variants must pass on the exact pushed commit
-before this candidate can be accepted.
+GitHub Actions #90 passed on exact commit `57e06e0`. The workflow produced the
+0.0.69 ISO (1.42 MB) and boot diagnostics (23.3 KB), per the maintainer-provided
+result. This is an accepted development milestone, not a stable OS release.

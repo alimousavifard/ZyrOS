@@ -522,6 +522,49 @@ fn claimed_buddy_zone_manager_composes_zones_and_routes_domain_bound_tokens() {
         .allocate(0, Some(BuddyZoneClass::new(99)))
         .expect("missing class is not an allocator failure")
         .is_none());
+    assert!(manager
+        .allocate_frame(Some(BuddyZoneClass::new(99)))
+        .expect("missing frame class is not an allocator failure")
+        .is_none());
+
+    // The frame-granular adapter is the kernel-facing order-zero path. It
+    // preserves class filtering and returns a move-only token with exactly
+    // one frame of physical extent.
+    let frame = manager
+        .allocate_frame(Some(plans[0].class()))
+        .expect("allocate one frame through the Buddy frame adapter")
+        .expect("the selected class has an available frame");
+    assert_eq!(frame.start_address(), plans[0].base_address());
+    assert_eq!(frame.frame_size_bytes(), frame_size.bytes());
+    assert_eq!(frame.frame_count(), 1);
+    assert_eq!(frame.order(), 0);
+    let frame_active = manager.audit().expect("audit one active frame token");
+    assert_eq!(frame_active.allocated_frames(), 1);
+    assert_eq!(frame_active.free_frames(), expected_frames - 1);
+    manager
+        .free_frame(frame)
+        .expect("return the frame through the frame-granular adapter");
+    let frame_restored = manager.audit().expect("audit after frame-token release");
+    assert!(frame_restored.is_quiescent());
+    assert_eq!(frame_restored.free_frames(), expected_frames);
+
+    // A frame token from a zone outside this manager is preserved on failure
+    // and can still be returned through its originating manager.
+    let foreign_frame = other_manager
+        .allocate_frame(None)
+        .expect("allocate a frame from the third claimed zone")
+        .expect("the third zone has a free frame");
+    let frame_free_error = manager
+        .free_frame(foreign_frame)
+        .expect_err("a manager must reject a foreign frame token");
+    assert_eq!(
+        frame_free_error.reason(),
+        BuddyAllocatorError::AllocationFromDifferentAllocator
+    );
+    other_manager
+        .free_frame(frame_free_error.into_frame())
+        .expect("the originating manager can release the preserved frame token");
+    assert_eq!(other_manager.allocated_frames(), Some(0));
 
     // A token from a zone outside this manager must be returned unchanged so
     // its originating manager can still release it.

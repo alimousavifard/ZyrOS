@@ -2031,6 +2031,46 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
         Ok(None)
     }
 
+    /// Allocate exactly one minimum-size physical frame from the selected
+    /// zone class. This is a frame-granular adapter over the order-zero Buddy
+    /// path; it returns physical metadata only and does not map, clear, pin, or
+    /// otherwise access the frame.
+    ///
+    /// `Ok(None)` means that no frame is available in the selected class.
+    pub fn allocate_frame(
+        &mut self,
+        class: Option<BuddyZoneClass>,
+    ) -> Result<
+        Option<ClaimedBuddyPhysicalFrame<'claim, 'workspace, 'set, 'source, S>>,
+        BuddyAllocatorError,
+    > {
+        self.allocate(0, class).map(|allocation| {
+            allocation.map(|allocation| ClaimedBuddyPhysicalFrame { allocation })
+        })
+    }
+
+    /// Return a frame-granular token to the manager that issued it.
+    ///
+    /// A rejected or foreign token is preserved in the error value so its
+    /// originating manager can retry the release.
+    pub fn free_frame(
+        &mut self,
+        frame: ClaimedBuddyPhysicalFrame<'claim, 'workspace, 'set, 'source, S>,
+    ) -> Result<(), ClaimedBuddyPhysicalFrameFreeError<'claim, 'workspace, 'set, 'source, S>> {
+        match self.free(frame.allocation) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let reason = error.reason();
+                Err(ClaimedBuddyPhysicalFrameFreeError {
+                    reason,
+                    frame: ClaimedBuddyPhysicalFrame {
+                        allocation: error.into_allocation(),
+                    },
+                })
+            }
+        }
+    }
+
     /// Return an allocation to the exact claimed zone that issued it. The
     /// token is retained in the error value if no matching zone is found or
     /// the underlying allocator rejects the release.
@@ -2152,6 +2192,87 @@ impl<S: MemoryRegionSource> ClaimedBuddyZoneAllocation<'_, '_, '_, '_, S> {
 
     pub const fn order(&self) -> u8 {
         self.allocation.order()
+    }
+}
+
+/// A move-only order-zero allocation returned through the claimed multi-zone
+/// manager. The token keeps the originating domain claim alive and exposes
+/// only the physical frame description; it does not provide a mapping or a
+/// CPU-accessible pointer.
+#[must_use = "return the claimed Buddy frame through its originating manager"]
+pub struct ClaimedBuddyPhysicalFrame<'claim, 'workspace, 'set, 'source, S: MemoryRegionSource> {
+    allocation: ClaimedBuddyZoneAllocation<'claim, 'workspace, 'set, 'source, S>,
+}
+
+impl<S: MemoryRegionSource> ClaimedBuddyPhysicalFrame<'_, '_, '_, '_, S> {
+    /// Physical start address of this one-frame allocation.
+    pub const fn start_address(&self) -> u64 {
+        self.allocation.physical_start()
+    }
+
+    /// Minimum frame size used by the originating Buddy zones.
+    pub const fn frame_size_bytes(&self) -> u64 {
+        self.allocation.frame_size_bytes()
+    }
+
+    /// This adapter only creates order-zero allocations, so the count is one.
+    pub const fn frame_count(&self) -> u64 {
+        self.allocation.frame_count()
+    }
+
+    /// Buddy order of this frame-granular allocation (always zero).
+    pub const fn order(&self) -> u8 {
+        self.allocation.order()
+    }
+}
+
+/// A failed frame release that preserves the original frame token.
+#[must_use = "retain the frame token after a failed Buddy frame release"]
+pub struct ClaimedBuddyPhysicalFrameFreeError<
+    'claim,
+    'workspace,
+    'set,
+    'source,
+    S: MemoryRegionSource,
+> {
+    reason: BuddyAllocatorError,
+    frame: ClaimedBuddyPhysicalFrame<'claim, 'workspace, 'set, 'source, S>,
+}
+
+impl<'claim, 'workspace, 'set, 'source, S: MemoryRegionSource>
+    ClaimedBuddyPhysicalFrameFreeError<'claim, 'workspace, 'set, 'source, S>
+{
+    pub const fn reason(&self) -> BuddyAllocatorError {
+        self.reason
+    }
+
+    pub fn into_frame(
+        self,
+    ) -> ClaimedBuddyPhysicalFrame<'claim, 'workspace, 'set, 'source, S> {
+        self.frame
+    }
+}
+
+impl<S: MemoryRegionSource> core::fmt::Debug
+    for ClaimedBuddyPhysicalFrame<'_, '_, '_, '_, S>
+{
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("ClaimedBuddyPhysicalFrame")
+            .field("start_address", &self.start_address())
+            .field("frame_size_bytes", &self.frame_size_bytes())
+            .finish()
+    }
+}
+
+impl<S: MemoryRegionSource> core::fmt::Debug
+    for ClaimedBuddyPhysicalFrameFreeError<'_, '_, '_, '_, S>
+{
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("ClaimedBuddyPhysicalFrameFreeError")
+            .field("reason", &self.reason)
+            .finish_non_exhaustive()
     }
 }
 

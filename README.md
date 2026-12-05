@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.69 (Buddy metadata and multi-zone accounting audit candidate; normal-boot Buddy activation is not implemented; exact-commit CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.70 (frame-granular claimed Buddy allocation API candidate; normal-boot Buddy activation is not implemented; exact-commit CI pending; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.68 — domain-bound multi-zone Buddy manager; GitHub Actions #88 passed on commit `d62348d` and produced the 0.0.68 ISO (1.42 MB) plus boot diagnostics (23.2 KB), per maintainer-provided result.
+**Last accepted milestone:** 0.0.69 — Buddy metadata and multi-zone accounting audit; GitHub Actions #90 passed on commit `57e06e0` and produced the 0.0.69 ISO (1.42 MB) plus boot diagnostics (23.3 KB), per maintainer-provided result.
 
 **Current test target:** x86-64 in QEMU
 
@@ -910,7 +910,7 @@ GitHub Actions #88 passed on commit `d62348d` and produced the 0.0.68 ISO
 manager is not connected to the normal boot allocator path and does not provide
 an IOMMU/cache-coherency backend or prove external CPU/device quiescence.
 
-## Buddy metadata and multi-zone accounting audit (0.0.69 candidate)
+## Buddy metadata and multi-zone accounting audit (0.0.69 accepted)
 
 The candidate adds a read-only `BuddyAllocator::audit` operation. It checks
 zone geometry, bitmap padding, allocated-frame counters, free-block alignment
@@ -925,9 +925,33 @@ Host integration tests are added for a two-zone, 16-frame domain through
 complete allocation and reverse-order release cycles, with an audit after every
 operation. A QEMU normal-boot contract test is added for the same portable
 PMM-handoff, claim, manager, allocate, audit, and release path against synthetic
-physical ranges only. The exact-commit CI run is pending; no synthetic physical
-address is mapped or dereferenced, and the normal boot allocator remains PMM.
+physical ranges only. GitHub Actions #90 passed on commit `57e06e0` and produced the 0.0.69 ISO
+(1.42 MB) plus boot diagnostics (23.3 KB), per maintainer-provided result. No
+synthetic physical address is mapped or dereferenced, and the normal boot
+allocator remains PMM.
 
 This audit is diagnostic, not a lock or synchronization mechanism. It requires
 exclusive access to the manager and does not establish hardware DMA completion,
-cache coherency, IOMMU mappings, or production Buddy activation.
+cache coherency, IOMMU mappings, or production Buddy activation. The accepted
+0.0.69 milestone also exposes `ClaimedBuddyZoneManager` through the kernel
+memory facade so the QEMU contract can compile against the public kernel API.
+
+
+## Frame-granular claimed Buddy allocation API (0.0.70 candidate)
+
+The candidate adds `ClaimedBuddyZoneManager::allocate_frame` and
+`free_frame` as a frame-granular adapter over the existing order-zero
+multi-zone allocation path. `ClaimedBuddyPhysicalFrame` is a move-only token
+that retains the underlying domain claim and reports the physical start
+address, frame size, and one-frame extent. A failed or foreign release returns
+the original frame token in `ClaimedBuddyPhysicalFrameFreeError`, allowing it
+to be retried through the originating manager.
+
+The kernel memory facade re-exports the frame token and release-error types.
+Host integration tests cover class filtering, exact order-zero geometry,
+accounting before and after release, and preservation of foreign tokens. The
+QEMU contract test exercises the same API using synthetic addresses only; it
+never maps, clears, or dereferences them. This is a kernel-facing allocation
+contract, not activation of Buddy in the normal boot allocator. PMM remains the
+active boot allocator, and zeroing, mapping, pinning, TLB maintenance, DMA
+coherency, and device quiescence remain separate responsibilities.

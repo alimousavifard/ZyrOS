@@ -47,6 +47,7 @@ pub use virtual_memory::{
 };
 
 pub use zyros_memory_core::{
-    ClaimedBuddyZoneManager, MemoryMapZonePlanner, MemoryZoneClassPolicy, MemoryZonePlan,
-    MemoryZonePlanError, MemoryZonePlanSummary,
+    ClaimedBuddyPhysicalFrame, ClaimedBuddyPhysicalFrameFreeError, ClaimedBuddyZoneManager,
+    MemoryMapZonePlanner, MemoryZoneClassPolicy, MemoryZonePlan, MemoryZonePlanError,
+    MemoryZonePlanSummary,
 };

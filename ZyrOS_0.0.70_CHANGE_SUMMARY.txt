@@ -1,0 +1,40 @@
+ZyrOS 0.0.70 — Change Summary
+
+Feature: Frame-granular claimed Buddy allocation API
+
+Source changes:
+1. Added ClaimedBuddyZoneManager::allocate_frame(class), which delegates to
+   the existing global best-fit order-zero allocation path.
+2. Added move-only ClaimedBuddyPhysicalFrame with start_address(),
+   frame_size_bytes(), frame_count(), and order() accessors.
+3. Added ClaimedBuddyZoneManager::free_frame(frame).
+4. Added ClaimedBuddyPhysicalFrameFreeError, preserving the original token
+   when a foreign or rejected release fails.
+5. Re-exported the token and error through zyros-memory-core and the
+   kernel-facing src/memory facade.
+6. Extended host integration coverage for absent classes, class-filtered
+   allocation, order-zero extent, accounting transitions, foreign-manager
+   rejection, and recovery of the original token.
+7. Updated the QEMU boot contract to exercise the frame-granular API using
+   synthetic addresses only.
+8. Updated package version and project status, architecture, implementation
+   matrix, roadmap, strategy, and release notes.
+
+Safety boundary:
+- This API does not activate Buddy in normal boot; PMM remains the active
+  boot allocator.
+- The token exposes physical metadata only; it does not map, clear, zero,
+  pin, or dereference physical memory.
+- It does not implement TLB maintenance, DMA coherency, IOMMU translation,
+  bus-address translation, or device-quiescence proof.
+- The unsafe PMM-to-domain handoff preconditions remain unchanged.
+
+Validation:
+- Project metadata check: PASS
+- TOML parsing and package-version parity: PASS
+- API/export/test wiring checks: PASS
+- Shell syntax: PASS
+- Git whitespace check: PASS
+- Patch clean-application test: pending final packaging
+- ZIP integrity: pending final packaging
+- Rust/Cargo and QEMU: not run in packaging environment (toolchain unavailable)

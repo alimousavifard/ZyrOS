@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.69 candidate)
+# ZyrOS — Architecture Notes (0.0.70 candidate)
 
 ## Current milestone
 
@@ -1614,7 +1614,7 @@ The manager does not establish external CPU/device quiescence, DMA cache
 coherency, bus-address translation, or IOMMU mappings.
 
 
-## 0.0.69 candidate — Buddy metadata and multi-zone accounting audit
+## 0.0.69 accepted — Buddy metadata and multi-zone accounting audit
 
 `BuddyAllocator::audit` provides a bounded, read-only consistency check over
 the allocator's caller-owned bitmap and free-block metadata. It validates zone
@@ -1633,6 +1633,28 @@ for the duration of the audit.
 The candidate adds a host stress test that audits a two-zone synthetic domain
 after each one-frame allocation and reverse-order release. It also adds a normal
 QEMU boot contract test for PMM handoff and the claimed multi-zone manager using
-synthetic ranges only. The exact-commit CI result is pending. The test does not
-map or dereference those addresses. The normal kernel boot path still uses the
-existing PMM, and no production Buddy allocation path is activated.
+synthetic ranges only. GitHub Actions #90 passed on commit `57e06e0` and produced the 0.0.69
+ISO (1.42 MB) plus boot diagnostics (23.3 KB), per maintainer-provided result.
+The test does not map or dereference those addresses. The normal kernel boot
+path still uses the existing PMM, and no production Buddy allocation path is
+activated.
+
+
+## 0.0.70 candidate — Frame-granular claimed Buddy allocation API
+
+`ClaimedBuddyZoneManager::allocate_frame` is a typed convenience path for
+order-zero allocations across the manager's already-claimed zones. It returns a
+move-only `ClaimedBuddyPhysicalFrame` token that retains the source domain
+claim and exposes the physical start address, frame size, order, and frame
+count. `free_frame` routes the token through the existing manager release path.
+If release fails or the token belongs to a different manager,
+`ClaimedBuddyPhysicalFrameFreeError` preserves the original token for retry.
+
+The API is exported through both the portable memory-core crate and the
+kernel-facing memory facade. Host integration tests cover class-filtered
+allocation, one-frame geometry, accounting changes, and foreign-token recovery.
+The QEMU contract test uses synthetic addresses only. This does not activate
+Buddy in normal boot: the active allocator remains PMM. The token is a physical
+allocation description, not a CPU mapping or pointer; zeroing, mapping,
+pinning, TLB maintenance, DMA coherency, and external device quiescence remain
+separate platform responsibilities.

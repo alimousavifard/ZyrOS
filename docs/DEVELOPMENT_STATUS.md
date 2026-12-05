@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.69 (Buddy metadata and multi-zone accounting audit candidate; normal-boot Buddy activation is not implemented; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.68 (domain-bound multi-zone Buddy manager; GitHub Actions #88 passed on commit `d62348d` and produced the 0.0.68 ISO and boot diagnostics, per maintainer-provided result)
+**Current development candidate:** 0.0.70 (frame-granular claimed Buddy allocation API candidate; normal-boot Buddy activation is not implemented; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.69 (Buddy metadata and multi-zone accounting audit; GitHub Actions #90 passed on commit `57e06e0` and produced the 0.0.69 ISO and boot diagnostics, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -724,24 +724,46 @@ Safety boundary: the claimed multi-zone manager is not integrated into the
 normal boot allocator path. It does not establish hardware DMA coherency, IOMMU
 mappings, or external CPU/device quiescence.
 
-## Current candidate: 0.0.69 — Buddy metadata and multi-zone accounting audit
+## Accepted milestone: 0.0.69 — Buddy metadata and multi-zone accounting audit
 
-- Add a read-only per-zone Buddy audit for geometry, bitmap padding, allocated
-  counters, free-block bounds/alignment/overlap, free-frame coverage, and
-  reserved return-metadata capacity.
-- Make multi-zone manager construction reject zones that fail the initial
-  per-zone audit.
-- Add a read-only multi-zone audit for source-derived plan geometry, shared
-  claim-set identity, disjoint physical ranges, and overflow-checked aggregates.
-- Add host tests for audit results during split, allocation, release, and merge
-  operations, including a complete 16-frame two-zone allocation/release cycle.
-- Add a QEMU contract test for PMM handoff, exact two-zone claims, manager
-  construction, allocation, audit, and release using synthetic ranges.
-- Require exact-commit host tests, freestanding checks, kernel Build, and QEMU
-  boot-test variants before accepting the candidate.
+- Add a bounded, read-only Buddy allocator audit for geometry, bitmap padding,
+  allocated-frame counters, free-block alignment/range/overlap, complete
+  free-frame coverage, and reserved return-metadata capacity.
+- Add a claimed multi-zone audit for source-derived plan geometry, shared
+  claim-set identity, disjoint ranges, and overflow-checked aggregate counts.
+- Add host tests that audit the allocator after splitting, allocation, release,
+  and full coalescing, plus deliberate metadata-corruption tests.
+- Add a QEMU contract test for PMM handoff, two claimed Buddy zones, allocation,
+  audit, and release using synthetic addresses only.
+- Re-export `ClaimedBuddyZoneManager` through the kernel memory facade.
+- Pass GitHub Actions #90 on commit `57e06e0`; the workflow produced the
+  0.0.69 ISO (1.42 MB) and boot diagnostics (23.3 KB), per maintainer report.
 
-Safety boundary: the audit is read-only and requires exclusive access; it is not
+Safety boundary: audits are read-only and require exclusive access; they are not
 synchronization for concurrent allocators. Synthetic QEMU ranges are never
 mapped or dereferenced. The normal boot allocator remains PMM; Buddy is not yet
 activated for production allocations. DMA/device quiescence remains an unsafe
 handoff precondition.
+
+## Current candidate: 0.0.70 — Frame-granular claimed Buddy allocation API
+
+- Add `ClaimedBuddyZoneManager::allocate_frame` as a typed order-zero adapter
+  over the existing multi-zone allocation path.
+- Add a move-only `ClaimedBuddyPhysicalFrame` token that retains the originating
+  domain claim and reports its physical start address and frame size.
+- Add `free_frame` and a failure type that preserves foreign or rejected frame
+  tokens for retry through the originating manager.
+- Re-export the new token and error types through `zyros-memory-core` and the
+  kernel-facing `memory` facade.
+- Test class filtering, order-zero extent, accounting transitions, foreign
+  token rejection, and token recovery in host integration tests.
+- Exercise the frame-granular API in the QEMU boot contract using synthetic
+  addresses that are never mapped or dereferenced.
+- Require exact-commit host tests, freestanding checks, kernel Build, and QEMU
+  boot-test variants before accepting this candidate.
+
+Safety boundary: this is a typed allocation API over the detached claimed
+multi-zone manager, not activation in the normal boot allocator. It returns
+physical metadata only; it does not map, clear, pin, or zero frames, maintain
+TLBs, synchronize DMA, or prove device quiescence. The normal boot allocator
+remains PMM, and the unsafe PMM-to-domain handoff precondition remains in force.

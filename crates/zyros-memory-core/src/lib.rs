@@ -36,6 +36,7 @@ pub use dma::{
 pub use frame::{
     BuddyZoneClaimError, BuddyZonePlanClaim, BuddyZonePlanClaimSet,
     ClaimedBuddyAllocation, ClaimedBuddyAllocator, ClaimedBuddyFreeError,
+    ClaimedBuddyPhysicalFrame, ClaimedBuddyPhysicalFrameFreeError,
     ClaimedBuddyZoneAccounting, ClaimedBuddyZoneAllocation, ClaimedBuddyZoneAuditError,
     ClaimedBuddyZoneFreeError, ClaimedBuddyZoneManager, ClaimedBuddyZoneManagerError,
     FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,

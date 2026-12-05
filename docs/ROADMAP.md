@@ -1229,24 +1229,48 @@ Safety boundary: the manager is not wired into normal boot and does not
 implement hardware DMA coherency, IOMMU translation, or external CPU/device
 quiescence. The unsafe PMM-to-domain handoff contract remains in force.
 
-## 0.0.69 — Buddy metadata and multi-zone accounting audit (candidate)
+## 0.0.69 — Buddy metadata and multi-zone accounting audit (accepted)
 
-- [ ] Add a bounded read-only Buddy allocator audit for geometry, bitmap
+- [x] Add a bounded read-only Buddy allocator audit for geometry, bitmap
       padding, allocated-frame counters, free-block alignment/range/overlap,
       complete free-frame coverage, and reserved return-metadata capacity.
-- [ ] Add a claimed multi-zone audit for source-derived plan geometry, shared
+- [x] Add a claimed multi-zone audit for source-derived plan geometry, shared
       claim-set identity, disjoint ranges, and overflow-checked aggregate counts.
-- [ ] Add host tests that audit the allocator after splitting, allocation,
+- [x] Add host tests that audit the allocator after splitting, allocation,
       release, and full coalescing, plus deliberate metadata-corruption tests.
-- [ ] Stress a two-zone synthetic domain through allocation of every frame and
+- [x] Stress a two-zone synthetic domain through allocation of every frame and
       reverse-order release, auditing after every operation.
-- [ ] Add a QEMU contract test for PMM handoff, two claimed Buddy zones,
+- [x] Add a QEMU contract test for PMM handoff, two claimed Buddy zones,
       allocation, audit, and release using synthetic addresses only.
-- [ ] Pass exact-commit host tests, freestanding checks, kernel Build, and QEMU
-      boot-test variants before accepting this candidate.
+- [x] Re-export `ClaimedBuddyZoneManager` through the kernel memory facade.
+- [x] Pass GitHub Actions #90 on commit `57e06e0`; the workflow produced the
+      0.0.69 ISO (1.42 MB) and boot diagnostics (23.3 KB), per maintainer report.
 
 Safety boundary: audits are read-only and require exclusive access; they are
 not synchronization for concurrent use. Synthetic QEMU addresses are never
 mapped or dereferenced. The normal boot allocator remains PMM; Buddy is not yet
 activated for production allocations. External CPU/device quiescence remains
 an unsafe handoff precondition.
+
+## 0.0.70 — Frame-granular claimed Buddy allocation API (candidate)
+
+- [ ] Add `ClaimedBuddyZoneManager::allocate_frame` as a typed order-zero
+      adapter over the existing multi-zone allocation path.
+- [ ] Add a move-only `ClaimedBuddyPhysicalFrame` token retaining the domain
+      claim and exposing its physical start address and frame size.
+- [ ] Add `free_frame` and a failure type preserving foreign/rejected tokens for
+      retry through the originating manager.
+- [ ] Re-export the new token and error through the memory-core and kernel
+      memory facade.
+- [ ] Test class filtering, one-frame geometry, accounting transitions, and
+      foreign-token rejection/recovery in host integration tests.
+- [ ] Exercise the frame-granular API in the QEMU contract using synthetic
+      addresses only; do not map or dereference them.
+- [ ] Pass exact-commit host tests, freestanding checks, kernel Build, and QEMU
+      boot-test variants before accepting this candidate.
+
+Safety boundary: this is an API over the detached claimed multi-zone manager,
+not activation in the normal boot allocator. It returns physical metadata only;
+it does not map, clear, pin, or zero frames, maintain TLBs, synchronize DMA, or
+prove device quiescence. PMM remains the active boot allocator and the unsafe
+PMM-to-domain handoff precondition remains in force.

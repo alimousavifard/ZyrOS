@@ -545,10 +545,17 @@ pub(crate) fn test_claimed_multi_zone_buddy_audit() -> bool {
         return false;
     }
 
-    let allocation = match manager.allocate(0, None) {
+    let frame = match manager.allocate_frame(None) {
         Ok(Some(value)) => value,
         _ => return false,
     };
+    if frame.frame_count() != 1
+        || frame.order() != 0
+        || frame.frame_size_bytes() != frame_size.bytes()
+        || frame.start_address() == 0
+    {
+        return false;
+    }
     let active = match manager.audit() {
         Ok(value) => value,
         Err(_) => return false,
@@ -557,7 +564,7 @@ pub(crate) fn test_claimed_multi_zone_buddy_audit() -> bool {
         return false;
     }
 
-    if manager.free(allocation).is_err() {
+    if manager.free_frame(frame).is_err() {
         return false;
     }
     let restored = match manager.audit() {

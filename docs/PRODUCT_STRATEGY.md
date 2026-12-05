@@ -97,7 +97,7 @@ The open-source/core and commercial boundaries should be decided separately from
 
 ## 7. Current reality and non-claims
 
-At the time this strategy is written, ZyrOS is an experimental Rust `no_std` kernel tested on x86-64 in QEMU. The current development line is 0.0.69.
+At the time this strategy is written, ZyrOS is an experimental Rust `no_std` kernel tested on x86-64 in QEMU. The current development line is 0.0.70.
 
 It is **not yet a usable server operating system**. In particular, a production-ready scheduler/process model, filesystem, networking stack, general driver set, service manager, application runtime, secure update system, and multi-node control plane must not be assumed to exist.
 
