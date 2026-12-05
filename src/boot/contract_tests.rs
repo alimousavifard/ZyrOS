@@ -9,6 +9,8 @@ use crate::memory::{
     self, MemoryRegionSource, MemoryReservationSource, PhysicalFrameBackend,
     PhysicalFrameReleaseFailure, PhysicalFrameToken,
 };
+use crate::arch::x86_64::direct_map::DirectMapView;
+use crate::arch::x86_64::frame_provider::KernelFrameProvider;
 use core::sync::atomic::AtomicUsize;
 
 /// Exercise the same frame-granular backend contract against PMM and Buddy.
@@ -57,6 +59,81 @@ fn exercise_frame_backend_contract<B: PhysicalFrameBackend>(backend: &mut B) -> 
         && restored.total_frames() == before.total_frames()
         && restored.allocated_frames() == before.allocated_frames()
         && restored.available_frames() == before.available_frames()
+}
+
+
+/// Exercise the kernel frame-provider adapter against the active PMM and HHDM.
+/// Unlike the synthetic Buddy contract, this test touches only a real PMM frame
+/// already covered by the active Limine direct map.
+pub(crate) fn test_kernel_frame_provider_contract<'allocator, S: MemoryRegionSource>(
+    direct_map: &DirectMapView,
+    allocator: &mut memory::PhysicalFrameAllocator<'allocator, S>,
+) -> bool {
+    let mut provider = KernelFrameProvider::new(allocator);
+    let before = match provider.audit() {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    if before.available_frames() == 0 || before.frame_size() != direct_map.frame_size() {
+        return false;
+    }
+
+    let mut frame = match provider.allocate_frame() {
+        Ok(Some(frame)) => frame,
+        Ok(None) => return false,
+        Err(error) => {
+            if let Some(frame) = error.into_frame() {
+                let _ = provider.free_frame(frame);
+            }
+            return false;
+        }
+    };
+    let address = frame.start_address();
+    let geometry_valid = address != 0 && address % provider.frame_size().bytes() == 0;
+
+    let seeded = match unsafe { direct_map.view_frame(&mut frame) } {
+        Ok(mut window) if !window.is_empty() => {
+            let last = window.len() - 1;
+            window.write_byte(0, 0xA5).is_ok()
+                && window.write_byte(last, 0x5A).is_ok()
+        }
+        _ => false,
+    };
+    let zeroed = seeded && unsafe { provider.zero_frame(direct_map, &mut frame) }.is_ok();
+    let contents_zero = if zeroed {
+        match unsafe { direct_map.view_frame(&mut frame) } {
+            Ok(window) => {
+                !window.is_empty()
+                    && window.read_byte(0) == Ok(0)
+                    && window.read_byte(window.len() - 1) == Ok(0)
+            }
+            Err(_) => false,
+        }
+    } else {
+        false
+    };
+
+    let release_ok = match provider.free_frame(frame) {
+        Ok(()) => true,
+        Err(failure) => {
+            let recovered = failure.into_frame();
+            let _ = provider.free_frame(recovered);
+            false
+        }
+    };
+    let after = match provider.audit() {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+
+    geometry_valid
+        && zeroed
+        && contents_zero
+        && release_ok
+        && after.is_consistent()
+        && after.total_frames() == before.total_frames()
+        && after.allocated_frames() == before.allocated_frames()
+        && after.available_frames() == before.available_frames()
 }
 
 /// Validate the five linker-defined kernel image ranges, including the

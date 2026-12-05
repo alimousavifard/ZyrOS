@@ -1,7 +1,7 @@
 # ZyrOS implementation matrix
 
 **Source baseline:** maintainer-confirmed 0.0.70 commit `018141e`
-**Current candidate:** 0.0.71
+**Current candidate:** 0.0.72
 **Purpose:** distinguish implementation in source from integration and validation
 level. A type, API, or unit test does not by itself mean a capability is active
 in the normal kernel boot path.
@@ -34,6 +34,7 @@ in the normal kernel boot path.
 | Buddy allocator | Fixed-capacity Buddy zones, domain-bound claims, multi-zone global best-fit allocation, token-routed release, per-zone metadata audit, overflow-checked aggregate audit, and order-zero frame-token adapter. | Host-tested contract; QEMU synthetic contract; 0.0.69 accepted #90; 0.0.70 accepted #91; 0.0.71 common backend contract candidate | The manager is not connected to normal boot allocations. The audit requires exclusive access and is not synchronization. Synthetic QEMU ranges are never mapped or dereferenced. The frame token exposes physical metadata only; mapping, zeroing, pinning, TLB maintenance, DMA coherency, and external device quiescence remain separate responsibilities. |
 | Zone planner | Converts the PMM map and reservation ledger into aligned power-of-two plans; validates the exact ordered plan set and PMM frame inventory after handoff; offers a domain-bound claim set with atomic per-plan duplicate rejection. | Boot-integrated summary; 0.0.66 plan validation accepted; 0.0.67 exclusive claims accepted | `MemoryZonePlan` remains descriptive and copyable. Duplicate construction is prevented only through the validated claim API; direct use of the unsafe constructor remains the caller's responsibility. External CPU/device quiescence remains an unsafe handoff precondition; normal boot does not activate Buddy. |
 | Physical-frame backend contract | Static `PhysicalFrameBackend` interface with associated move-only tokens and errors; common frame accounting; implementations for PMM and detached claimed Buddy. | Candidate source; generic host and QEMU synthetic tests added; exact-commit CI pending | Does not switch the active boot allocator, provide synchronization, map or zero frames, maintain TLBs, or establish DMA/device quiescence. Backend access remains exclusive. |
+| Kernel frame provider | `KernelFrameProvider<B>` wraps any `PhysicalFrameBackend`; validates accounting and frame geometry; routes release through the issuing backend; exposes explicit unsafe HHDM zero-fill. | 0.0.72 candidate; QEMU PMM/HHDM contract added | Page-table workspace and reclamation remain PMM-specific; Buddy HHDM coverage is not proven; no normal-boot Buddy activation, CR3 switch, TLB shootdown, or SMP synchronization. |
 | Page-table inspection | Read-only inspection and translation of the active x86-64 page-table hierarchy. | Boot-integrated; QEMU-tested | Inspection does not modify active mappings. |
 | Detached page tables | Candidate hierarchy construction, mapping, independent walking, permission checks, guard markers, unmapping, and empty-table reclamation. | QEMU-tested / detached | Normal boot does not load the candidate root into CR3. |
 | Address-space registry | Bounded lifecycle records, mapping/guard/branch accounting, leases, and detached destruction flows. | QEMU-tested contract | Does not establish process isolation or own all mapped data frames. |
@@ -147,3 +148,18 @@ synthetic ranges for QEMU. The normal boot allocator remains PMM. The interface
 is not synchronization and does not map, zero, pin, or dereference frames,
 maintain TLBs, establish DMA coherency, or prove external device quiescence.
 Exact-commit CI for 0.0.71 remains pending.
+
+
+## 0.0.72 candidate boundary
+
+The generic kernel frame provider is an adapter over the already-tested backend
+contract. The QEMU test exercises one real PMM frame through the active HHDM and
+verifies accounting restoration. The generalized `FrameWindow` borrows the
+backend-specific token exclusively while the window is alive. Zero-fill remains
+unsafe and requires the caller to prove HHDM coverage, matching physical-domain
+identity, token provenance, and the absence of concurrent aliases or device use.
+
+This candidate does not yet generalize `DetachedPageTable` or
+`RegisteredAddressSpace`: their table-frame workspace and reclamation still
+use PMM `PhysicalFrame` tokens. Buddy remains detached and is not assumed to
+be covered by the active HHDM. Exact-commit CI acceptance is pending.

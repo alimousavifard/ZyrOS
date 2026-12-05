@@ -1574,6 +1574,14 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         window.zero_fill();
     }
 
+    if !boot::contract_tests::test_kernel_frame_provider_contract(&direct_map, &mut frame_allocator) {
+        arch::x86_64::serial::write_str("[FAIL] Kernel physical-frame provider contract test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_KERNEL_FRAME_PROVIDER_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] Kernel physical-frame provider allocation, zero-fill, and release contract passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_KERNEL_FRAME_PROVIDER_PASSED\r\n");
+
     arch::x86_64::serial::write_str("[ OK ] Physical frame zero-fill initialization test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_FRAME_ZERO_FILL_PASSED\r\n");
     arch::x86_64::serial::write_str("[ OK ] Physical frame direct-map access test passed\r\n");

@@ -7,7 +7,7 @@ use core::arch::asm;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 
-use crate::memory::{FrameSize, PhysicalFrame};
+use crate::memory::{FrameSize, PhysicalFrameToken};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DirectMapError {
@@ -79,15 +79,15 @@ impl DirectMapView {
     /// Borrow an allocated frame as a bounded byte window.
     ///
     /// # Safety
-    /// `frame` must have been issued by the physical-frame allocator built
-    /// from the same validated Limine memory map and configured with this
-    /// view's frame size. Its region must be `Usable` or a verified
-    /// `ReclaimedBootloader` region, and no other alias may access the frame
-    /// while the returned exclusive window is alive.
-    pub unsafe fn view_frame<'view, 'borrow, 'allocator>(
+    /// `frame` must be a live, exclusively owned, single-frame token issued
+    /// by a backend whose frame size matches this view and whose validated
+    /// physical ranges are covered by the active HHDM. Its region must be
+    /// `Usable` or a verified `ReclaimedBootloader` region, and no other alias
+    /// may access the frame while the returned exclusive window is alive.
+    pub unsafe fn view_frame<'view, 'borrow, T: PhysicalFrameToken>(
         &'view self,
-        frame: &'borrow mut PhysicalFrame<'allocator>,
-    ) -> Result<FrameWindow<'view, 'borrow, 'allocator>, DirectMapError> {
+        frame: &'borrow mut T,
+    ) -> Result<FrameWindow<'view, 'borrow, T>, DirectMapError> {
         let physical = frame.start_address();
         let size = self.frame_size.bytes();
 
@@ -176,17 +176,17 @@ impl DirectMapView {
 
 /// Exclusive, bounds-checked access to one allocated physical frame.
 ///
-/// The mutable borrow prevents the ownership token from being released while
-/// this view exists. Access is volatile because the window represents memory
-/// rather than ordinary Rust-owned storage.
-pub struct FrameWindow<'view, 'borrow, 'allocator> {
+/// The mutable borrow prevents the backend-specific ownership token from being
+/// released while this view exists. Access is volatile because the window
+/// represents physical memory rather than ordinary Rust-owned storage.
+pub struct FrameWindow<'view, 'borrow, T: PhysicalFrameToken> {
     base: NonNull<u8>,
     length: usize,
     _view: PhantomData<&'view DirectMapView>,
-    _frame: PhantomData<&'borrow mut PhysicalFrame<'allocator>>,
+    _frame: PhantomData<&'borrow mut T>,
 }
 
-impl FrameWindow<'_, '_, '_> {
+impl<T: PhysicalFrameToken> FrameWindow<'_, '_, T> {
     pub const fn len(&self) -> usize {
         self.length
     }

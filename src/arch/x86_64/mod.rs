@@ -4,6 +4,7 @@ pub mod activation;
 pub mod activation_readiness;
 pub mod address_space;
 pub mod direct_map;
+pub mod frame_provider;
 pub mod descriptor_tables;
 pub mod exceptions;
 pub mod kernel_mapping;

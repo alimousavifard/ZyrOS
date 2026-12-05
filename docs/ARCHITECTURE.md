@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.71 candidate)
+# ZyrOS — Architecture Notes (0.0.72 candidate)
 
 ## Current milestone
 
@@ -1683,3 +1683,32 @@ only. The normal boot allocator remains PMM; no production Buddy activation
 or page-table allocation through this interface is implied. The common
 allocation method is unconstrained; zone-class and DMA-placement requests remain
 backend-specific rather than being silently flattened into the shared contract.
+
+
+## 0.0.72 candidate — generic kernel frame provider
+
+`KernelFrameProvider<B>` is a kernel-side adapter over the portable
+`PhysicalFrameBackend` contract. It retains the associated backend token and
+error types, checks that normalized accounting is internally consistent,
+rejects invalid frame addresses without discarding the token, and routes
+release through the same backend that issued the token. A rejected release
+continues to preserve the original token through
+`PhysicalFrameReleaseFailure`.
+
+The x86-64 `DirectMapView::view_frame` operation is generalized over
+`PhysicalFrameToken`. Its returned `FrameWindow` carries an exclusive mutable
+borrow of the concrete token, so the token cannot be released while the window
+is live. The provider's zero-fill operation remains unsafe: the caller must
+prove the token came from the exact backend instance, the active HHDM covers
+the complete physical frame, the backend and view refer to the same validated
+physical-memory domain, and no CPU alias or DMA/device reference can access
+the frame concurrently.
+
+The QEMU boot contract uses the provider with the normal PMM and active Limine
+HHDM, verifies zero-fill at the beginning and end of one allocated frame, then
+checks that release restores the normalized accounting snapshot. This does not
+prove Buddy's physical ranges are HHDM-mapped. Buddy remains detached; the
+normal boot allocator remains PMM. `DetachedPageTable` and
+`RegisteredAddressSpace` still own PMM-specific `PhysicalFrame` tokens, so this
+candidate does not yet provide backend-generic page-table construction or
+reclamation, CR3 activation, TLB shootdown, or SMP synchronization.

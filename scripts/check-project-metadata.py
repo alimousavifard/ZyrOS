@@ -82,5 +82,9 @@ require("pub(crate) fn report_memory_map" in diagnostics,
         "boot memory-map diagnostic function is missing")
 require("boot::diagnostics::report_memory_map(&boot_info)" in main,
         "kernel entry does not use the boot diagnostics module")
+require("pub(crate) fn test_kernel_frame_provider_contract<'allocator, S: MemoryRegionSource>(" in contract_tests,
+        "kernel frame-provider contract test is missing")
+require("boot::contract_tests::test_kernel_frame_provider_contract(&direct_map, &mut frame_allocator)" in main,
+        "kernel entry does not invoke the frame-provider contract test")
 
 print(f"ZyrOS metadata check passed for development candidate {version}.")

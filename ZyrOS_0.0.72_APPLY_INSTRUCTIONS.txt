@@ -1,0 +1,35 @@
+ZyrOS 0.0.72 — Generic Kernel Frame Provider (development candidate)
+
+Base: ZyrOS 0.0.71 after the isolated Run #93 PhysicalFrameToken import fix.
+The 0.0.72 patch is intentionally separate from the Run #93 one-line fix.
+
+Apply only after the Run #93 fix has been pushed and accepted by CI:
+  git apply --check ZyrOS_0.0.72.patch
+  git apply ZyrOS_0.0.72.patch
+  python3 scripts/check-project-metadata.py
+  git diff --check
+
+Expected Rust/CI gates:
+  cargo fmt --all -- --check
+  cargo test -p zyros-memory-core --target x86_64-unknown-linux-gnu
+  cargo check -p zyros-memory-core --target x86_64-unknown-none
+  bash ./scripts/build.sh
+  bash ./scripts/make-iso.sh
+  bash ./scripts/test-qemu.sh
+
+Then commit and push:
+  git add -A
+  git commit -m "Add generic kernel physical frame provider"
+  git push
+
+Scope:
+- Generic KernelFrameProvider over PhysicalFrameBackend.
+- Generic DirectMapView::view_frame / FrameWindow over PhysicalFrameToken.
+- QEMU contract for PMM allocation, HHDM zero-fill, release and accounting.
+- Documentation and metadata for candidate 0.0.72.
+
+Not included: generic page-table workspace/reclamation, Buddy activation,
+CR3 activation, TLB shootdown, DMA coherency, or SMP support.
+
+Rust compilation and QEMU have not been run in the packaging environment.
+Treat this as a development candidate until exact-commit GitHub Actions passes.

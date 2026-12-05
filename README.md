@@ -10,7 +10,7 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.71 (common physical-frame backend contract candidate; PMM remains the normal-boot allocator; Buddy is not activated for normal boot; exact-commit CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.72 (generic kernel frame-provider candidate; PMM remains the normal-boot allocator; Buddy is not activated for normal boot; exact-commit CI pending; not a stable operating-system release)
 
 **Last accepted milestone:** 0.0.70 — frame-granular claimed Buddy allocation API; GitHub Actions #91 passed on commit `018141e` and produced the 0.0.70 ISO (1.42 MB) plus boot diagnostics (23.3 KB), per maintainer-provided result.
 
@@ -976,3 +976,21 @@ detached, and mapping, zeroing, pinning, TLB maintenance, DMA coherency, and
 external device quiescence remain separate responsibilities. The common
 allocation method is intentionally unconstrained; zone-class and DMA-placement
 requests remain backend-specific until a separate capability contract is needed.
+
+
+## Generic kernel frame provider (0.0.72 candidate)
+
+The 0.0.72 candidate adds a kernel-side `KernelFrameProvider` adapter over the
+shared `PhysicalFrameBackend` contract. It preserves backend-specific move-only
+tokens and release errors, validates frame geometry and normalized accounting,
+and provides an explicit unsafe zero-fill operation through the active HHDM.
+`DirectMapView::view_frame` now accepts any `PhysicalFrameToken`, while its
+exclusive borrow still prevents release of the token during the frame window.
+
+The normal QEMU boot contract exercises the provider against a real PMM frame,
+checks the zeroed first and last bytes, and verifies that allocation accounting
+is restored after release. This is an adapter milestone, not a page-table
+allocator switch: `DetachedPageTable` and `RegisteredAddressSpace` still use
+PMM-owned frame tokens, PMM remains the normal boot allocator, Buddy remains
+detached, and no CR3 activation or SMP/TLB guarantee is introduced. Exact-commit
+Rust, ELF, ISO, and QEMU validation remain pending.

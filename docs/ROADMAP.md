@@ -1298,3 +1298,25 @@ Safety boundary: this interface is statically dispatched and requires exclusive
 mutable access. It is not a synchronization primitive and does not map, zero,
 pin, or dereference frames; perform TLB maintenance; establish DMA/IOMMU
 coherency; or prove external CPU/device quiescence.
+
+
+## 0.0.72 — Generic kernel frame provider (candidate)
+
+- [x] Add a kernel-side `KernelFrameProvider` over `PhysicalFrameBackend`.
+- [x] Preserve backend-specific ownership tokens and release-failure recovery.
+- [x] Validate backend accounting and one-frame address geometry.
+- [x] Generalize the HHDM frame window over `PhysicalFrameToken`.
+- [x] Add explicit unsafe zero-fill through the provider with documented
+      physical-domain, HHDM, alias, and device-quiescence preconditions.
+- [x] Exercise allocation, zero-fill, release, and accounting restoration
+      against a real PMM frame in the QEMU boot contract.
+- [ ] Generalize detached page-table frame workspaces and reclamation over a
+      backend token while preserving mapping and release safety.
+- [ ] Prove HHDM coverage for any Buddy-backed frame before using it for
+      page-table construction; do not assume synthetic Buddy ranges are mapped.
+- [ ] Pass exact-commit host tests, freestanding checks, kernel Build, ELF
+      inspection, ISO generation, and all QEMU boot-test variants.
+
+Safety boundary: PMM remains the normal boot allocator. Buddy remains detached.
+The page-table builder and address-space reclamation still require PMM tokens.
+No CR3 activation, TLB shootdown, DMA coherency, or SMP guarantee is added.

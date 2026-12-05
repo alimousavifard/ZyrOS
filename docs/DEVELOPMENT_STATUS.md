@@ -1,6 +1,6 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.71 (common physical-frame backend contract candidate; PMM remains the normal-boot allocator; Buddy is not activated for normal boot; exact-commit CI pending; not a stable operating-system release)
+**Current development candidate:** 0.0.72 (generic kernel frame-provider candidate; PMM remains the normal-boot allocator; Buddy is not activated for normal boot; exact-commit CI pending; not a stable operating-system release)
 **Last accepted milestone:** 0.0.70 (frame-granular claimed Buddy allocation API; GitHub Actions #91 passed on commit `018141e` and produced the 0.0.70 ISO and boot diagnostics, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
@@ -794,3 +794,25 @@ or synchronization mechanism. It does not map, zero, pin, or dereference frames,
 perform TLB maintenance, establish DMA coherency or IOMMU mappings, or prove
 external CPU/device quiescence. A successful audit is a read-only accounting
 snapshot, not proof of external-reference retirement.
+
+
+## 0.0.72 candidate — generic kernel frame provider
+
+- Add `KernelFrameProvider<B: PhysicalFrameBackend>` as the kernel-facing
+  adapter for allocation, release, and normalized backend accounting.
+- Preserve backend-specific move-only tokens and release failures; reject zero
+  or misaligned frame addresses while returning the invalid token for recovery.
+- Generalize the HHDM `FrameWindow` to borrow any `PhysicalFrameToken`, not only
+  the PMM's `PhysicalFrame` type.
+- Add an explicit unsafe provider zero-fill operation with documented HHDM,
+  physical-domain, exclusive-access, and device-quiescence preconditions.
+- Add a QEMU boot contract that allocates a real PMM frame, zeroes and checks
+  its first and last bytes through the active HHDM, releases it, and verifies
+  that the backend accounting returns to its initial snapshot.
+- Keep `DetachedPageTable`, `RegisteredAddressSpace`, and normal boot on PMM;
+  Buddy remains detached and no CR3 activation is introduced.
+
+The provider is a first integration seam, not yet a generic page-table builder.
+The next gate is to parameterize detached page-table workspace ownership and
+reclamation over a backend token without weakening HHDM, mapping, or release
+proofs. Exact-commit Rust and QEMU validation remain pending.
