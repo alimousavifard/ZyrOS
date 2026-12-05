@@ -10,16 +10,11 @@ strategy, release-note, and per-version instruction files.
 
 ## Document control and current snapshot
 
-- **Current source candidate:** 0.0.78 — reversible PMM-to-Buddy handoff rehearsal.
-- **Last accepted milestone:** 0.0.77 — full-capacity Buddy metadata workspace preflight.
-- **Accepted evidence:** GitHub Actions #105 passed on commit
-  `d393b41e71869a6448c478266c69fd38b6b628b1`; the reported artifacts were a
-  1.44 MB ISO and 24.4 KB boot diagnostics. GitHub Actions #103 remains the
-  accepted evidence for the 0.0.76 Buddy-backed detached page-table experiment.
-- **Current validation boundary:** the 0.0.78 rehearsal is a development
-  candidate. Its exact commit still requires host tests, freestanding checks,
-  kernel compilation, ELF inspection, ISO generation, and all QEMU boot-test
-  variants.
+- **Current kernel version:** 0.0.78 — reversible PMM-to-Buddy handoff rehearsal.
+- **Source commit:** `5225d4a32b457ca4b16ae5efc66355d70cf1ac8e`.
+- **Exact-commit CI evidence:** maintainer-reported GitHub Actions #107 passed for this commit and produced two artifacts.
+- **Previous accepted milestone:** 0.0.77 — full-capacity Buddy metadata workspace preflight; GitHub Actions #105 passed on commit `d393b41e71869a6448c478266c69fd38b6b628b1`.
+- **Current validation boundary:** the 0.0.78 rehearsal passed the reported exact-commit CI workflow. It remains an experimental kernel candidate; this does not construct or activate the global Buddy allocator, enable production CR3 switching, or establish a usable general-purpose OS.
 - **Target:** x86-64 in QEMU; freestanding Rust `no_std`; Limine is the current
   boot adapter, not a permanent architectural commitment.
 - **Runtime boundary:** PMM remains the normal-boot physical allocator. Buddy is
@@ -30,9 +25,11 @@ strategy, release-note, and per-version instruction files.
 
 ### Repository documentation policy
 
-This file is the single source of truth for substantive project documentation.
-The root `README.md` is a short entry point and build quick-start;
-`CONTRIBUTING.md` points to the contribution rules in this manual. Generated
+This file is the canonical source for kernel status, implementation evidence,
+release history and contribution rules. The Master Architecture and RHELMA
+Integration documents are the canonical sources for the expanded product and
+platform architecture. The root `README.md` is the entry point and build
+quick-start; `CONTRIBUTING.md` points to the contribution rules in this manual. Generated
 patches, per-run fixes, per-version apply instructions, and build artifacts
 belong outside the source repository and must not be committed into it.
 
@@ -53,6 +50,7 @@ platform-neutral memory core use:
 ```bash
 cargo test -p zyros-memory-core --target x86_64-unknown-linux-gnu
 cargo check -p zyros-memory-core --target x86_64-unknown-none
+cargo test --manifest-path platform/Cargo.toml --workspace
 ```
 
 The build scripts target Linux/WSL2. On Windows, use WSL2 or GitHub Actions;
@@ -77,7 +75,13 @@ before committing.
 - Access only owned or explicitly borrowed frames through a validated mapping
   view, and release a frame only after all mappings and uses have ended.
 - Do not put AI in the kernel or make boot depend on the internet, website,
-  cloud control plane, or an AI model.
+  cloud control plane, RHELMA, or an AI model.
+- Keep hosted platform crates in the separate `platform/` workspace; do not add
+  them as Kernel dependencies.
+- Signed messages must be verified against externally trusted identity keys;
+  an embedded public key is not a trust anchor.
+- Local ZyrOS policy must independently authorize operations requested by a
+  RHELMA Agent.
 - Every milestone must have reproducible tests, and unrun tests must not be
   reported as passing.
 
@@ -91,13 +95,15 @@ before committing.
 6. [Release history](#release-history)
 7. [Contribution guidelines](#contribution-guidelines)
 8. [Limine dependency](#limine-dependency)
+9. [Master Architecture](architecture/MASTER_ARCHITECTURE.md)
+10. [RHELMA Integration](integration/RHELMA_INTEGRATION.md)
 
 
 
 ## Development status
 
-**Current development candidate:** 0.0.78 (reversible PMM-to-Buddy domain handoff rehearsal; replays and validates all source-derived zone plans, exercises exclusive single-use claims and duplicate rejection, then restores the original PMM; does not construct a Buddy allocator or commit physical ownership; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.77 (full-capacity Buddy metadata workspace preflight; GitHub Actions #105 passed on commit `d393b41e71869a6448c478266c69fd38b6b628b1` and produced the 0.0.77 ISO (1.44 MB) and boot diagnostics (24.4 KB), per maintainer-provided result)
+**Current kernel candidate:** 0.0.78 (reversible PMM-to-Buddy domain handoff rehearsal; replays and validates source-derived zone plans, exercises exclusive single-use claims and duplicate rejection, then restores the original PMM; does not construct a Buddy allocator or commit physical ownership; maintainer-reported exact-commit GitHub Actions #107 passed on `5225d4a32b457ca4b16ae5efc66355d70cf1ac8e`; not a stable operating-system release)
+**Previous accepted milestone:** 0.0.77 (full-capacity Buddy metadata workspace preflight; GitHub Actions #105 passed on commit `d393b41e71869a6448c478266c69fd38b6b628b1` and produced the 0.0.77 ISO (1.44 MB) and boot diagnostics (24.4 KB), per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), the Architecture and Roadmap sections of this manual, and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 #### Platform and boot
@@ -952,8 +958,8 @@ passed for the 0.0.73 source commit.
 
 ## Implementation matrix
 
-**Source baseline:** 0.0.75 accepted; GitHub Actions #99 passed on commit `4a85e00`
-**Current candidate:** 0.0.76
+**Source baseline:** 0.0.78; maintainer-reported GitHub Actions #107 passed on commit `5225d4a`
+**Current candidate:** 0.0.78 (experimental; the Kernel is not a stable OS)
 **Purpose:** distinguish implementation in source from integration and validation
 level. A type, API, or unit test does not by itself mean a capability is active
 in the normal kernel boot path.
@@ -983,10 +989,10 @@ in the normal kernel boot path.
 | Area | Current implementation | Status | Boundary / missing proof |
 |---|---|---|---|
 | Physical frame allocator | Reservation-aware `PhysicalFrameAllocator` with explicit move-only frame tokens, bounded release/reuse, explicit zero-fill through the HHDM, read-only accounting, and a checked PMM-to-domain handoff API. | Boot-integrated; 0.0.64 accounting accepted; 0.0.65 handoff accepted; 0.0.66 plan validation accepted; 0.0.67 exclusive Buddy claims accepted; 0.0.68 multi-zone manager accepted | The handoff rejects inconsistent accounting or live PMM tokens and returns the original allocator on failure. Its unsafe caller must separately prove mappings, aliases, shared references, and DMA/device users are gone. The normal boot path still uses PMM; the handoff API is not wired to the global kernel inventory. Allocations are not automatically zeroed. |
-| Buddy allocator | Fixed-capacity Buddy zones, domain-bound claims, multi-zone global best-fit allocation, token-routed release, per-zone metadata audit, overflow-checked aggregate audit, and order-zero frame-token adapter. | Host-tested contract; QEMU synthetic contract; 0.0.69–0.0.75 accepted through CI #99; 0.0.76 detached page-table experiment accepted in CI #103; 0.0.77 adds full-capacity metadata preflight | The preflight sizes plan descriptors, per-zone bitmaps, free-block slots, and claim words. It does not construct the global Buddy manager, connect Buddy to normal allocatable RAM, or replace PMM. |
-| Zone planner | Converts the PMM map and reservation ledger into aligned power-of-two plans; validates the exact ordered plan set and PMM frame inventory after handoff; reports aggregate per-zone bitmap, free-block, claim-workspace, and raw-byte requirements. | Boot-integrated summary; 0.0.66 plan validation accepted; 0.0.67 exclusive claims accepted; 0.0.77 metadata preflight candidate | `MemoryZonePlan` remains descriptive and copyable. Metadata requirements are sizing evidence, not storage or an ownership claim. External CPU/device quiescence remains an unsafe handoff precondition; normal boot does not activate Buddy. |
+| Buddy allocator | Fixed-capacity Buddy zones, domain-bound claims, multi-zone global best-fit allocation, token-routed release, per-zone metadata audit, overflow-checked aggregate audit, and order-zero frame-token adapter. | Host-tested contract; QEMU synthetic contract; 0.0.69–0.0.75 accepted through CI #99; 0.0.76 detached page-table experiment accepted in CI #103; 0.0.77 adds full-capacity metadata preflight; 0.0.78 handoff rehearsal passed in CI #107 | The preflight sizes plan descriptors, per-zone bitmaps, free-block slots, and claim words. It does not construct the global Buddy manager, connect Buddy to normal allocatable RAM, or replace PMM. |
+| Zone planner | Converts the PMM map and reservation ledger into aligned power-of-two plans; validates the exact ordered plan set and PMM frame inventory after handoff; reports aggregate per-zone bitmap, free-block, claim-workspace, and raw-byte requirements. | Boot-integrated summary; 0.0.66 plan validation accepted; 0.0.67 exclusive claims accepted; 0.0.77 metadata preflight accepted; 0.0.78 reversible handoff rehearsal passed in CI #107 | `MemoryZonePlan` remains descriptive and copyable. Metadata requirements are sizing evidence, not storage or an ownership claim. External CPU/device quiescence remains an unsafe handoff precondition; normal boot does not activate Buddy. |
 | Physical-frame backend contract | Static `PhysicalFrameBackend` interface with associated move-only tokens and errors; common frame accounting; implementations for PMM and detached claimed Buddy. | Implemented and exercised by the accepted 0.0.72 provider milestone; exact-commit CI #95 passed | Does not switch the active boot allocator, provide synchronization, map or zero frames, maintain TLBs, or establish DMA/device quiescence. Backend access remains exclusive. |
-| Kernel frame provider | `KernelFrameProvider<B>` wraps any `PhysicalFrameBackend`; validates accounting and frame geometry; routes release through the issuing backend; exposes explicit unsafe HHDM zero-fill. The accepted 0.0.76 milestone exercises it with claimed Buddy tokens. | Provider accepted in 0.0.72; HHDM admission accepted in 0.0.75 (#99); Buddy-backed detached page-table experiment accepted in CI #103; 0.0.77 metadata preflight candidate | The experiment uses only a dedicated kernel-reserved test subdomain, not general PMM inventory. It does not activate Buddy for normal boot, switch CR3, perform TLB shootdown, or add SMP synchronization. |
+| Kernel frame provider | `KernelFrameProvider<B>` wraps any `PhysicalFrameBackend`; validates accounting and frame geometry; routes release through the issuing backend; exposes explicit unsafe HHDM zero-fill. The accepted 0.0.76 milestone exercises it with claimed Buddy tokens. | Provider accepted in 0.0.72; HHDM admission accepted in 0.0.75 (#99); Buddy-backed detached page-table experiment accepted in CI #103; 0.0.77 metadata preflight; 0.0.78 exact-commit handoff rehearsal passed in CI #107 | The experiment uses only a dedicated kernel-reserved test subdomain, not general PMM inventory. It does not activate Buddy for normal boot, switch CR3, perform TLB shootdown, or add SMP synchronization. |
 | Page-table inspection | Read-only inspection and translation of the active x86-64 page-table hierarchy. | Boot-integrated; QEMU-tested | Inspection does not modify active mappings. |
 | Detached page tables | Candidate hierarchy construction, mapping, independent walking, permission checks, guard markers, unmapping, and empty-workspace handoff. `DetachedPageTable` accepts generic `PhysicalFrameToken` workspace tokens while retaining PMM `PhysicalFrame` as its default. | 0.0.73 accepted; 0.0.75 HHDM admission accepted #99; 0.0.76 Buddy-token-backed detached construction/map/unmap/reclaim accepted in CI #103 | The experiment uses a dedicated 16-frame KernelImage-reserved test pool. It does not prove integration with the global allocatable-memory Buddy inventory, activate the candidate root, or change CR3. |
 | Address-space registry | Bounded lifecycle records, mapping/guard/branch accounting, leases, and detached destruction flows. In 0.0.74, `RegisteredAddressSpace<T>` can begin a backend-neutral retirement transaction and release its table-token workspace through the issuing backend. | 0.0.74 accepted; GitHub Actions #98 passed | Caller must prove the root was never activated and tokens belong to the exact backend. This does not establish process isolation or own all mapped data frames. |
@@ -1165,7 +1171,7 @@ prove TLB/SMP/device quiescence.
 
 ## Architecture reference
 
-### ZyrOS — Architecture Notes (0.0.78 candidate)
+### ZyrOS — Architecture Notes (0.0.78 exact-commit CI-validated candidate)
 
 #### Current milestone
 
@@ -1173,7 +1179,7 @@ The accepted 0.0.77 milestone added a checked metadata-capacity summary to the
 source-derived Buddy zone planner. GitHub Actions #105 passed on the exact
 commit and produced the 0.0.77 ISO and boot diagnostics.
 
-The 0.0.78 candidate now rehearses the reversible PMM-to-Buddy domain handoff
+The 0.0.78 source commit `5225d4a32b457ca4b16ae5efc66355d70cf1ac8e` passed maintainer-reported GitHub Actions #107. The candidate rehearses the reversible PMM-to-Buddy domain handoff
 before the kernel issues any PMM frame tokens. It consumes the quiescent PMM
 into `PhysicalMemoryHandoffDomain`, regenerates and validates the exact zone
 plans, acquires every exclusive plan claim (including a duplicate-claim
@@ -2924,6 +2930,16 @@ CR3 activation, TLB shootdown, or SMP synchronization is added.
 
 
 
+## Expanded platform architecture
+
+The current Kernel status above remains the source of truth for implemented
+operating-system capabilities. The broader AI-Native Computing Platform
+architecture is documented separately in
+[Master Architecture](architecture/MASTER_ARCHITECTURE.md). The initial RHELMA
+code reuse and integration boundary are documented in
+[RHELMA Integration](integration/RHELMA_INTEGRATION.md). Hosted contracts live
+in the separate `platform/` Cargo workspace and are not Kernel dependencies.
+
 ## Product strategy
 
 **Status:** Product direction / planning document
@@ -2935,7 +2951,7 @@ ZyrOS will pursue a **general-purpose, modular operating-system core with an ini
 
 The kernel should remain small, deterministic, secure, and independent of the network, cloud control plane, and AI services. Infrastructure capabilities belong in system services and product layers, not in the kernel.
 
-The first product target is **ZyrOS Node**: a managed node built on ZyrOS, intended to turn a supported physical or virtual machine into a reliable, remotely manageable infrastructure unit.
+The overall product is an **AI-Native Computing Platform** with an Intelligent Operating Environment as its user-facing experience. The first native product target remains **ZyrOS Node**: a managed node built on ZyrOS, intended to turn a supported physical or virtual machine into a reliable, remotely manageable infrastructure unit. A host-based Command Center prototype may validate Intelligence Core on Linux/Windows before native user-space services exist.
 
 Hosting is one possible workload or commercial service built on the Node foundation. It is not the definition of ZyrOS and does not need to be the first native product.
 
@@ -2947,9 +2963,12 @@ Keep these layers separate:
 2. **System Services** — device management, networking, storage, identity, service lifecycle, observability, updates, and resource accounting as these capabilities are implemented.
 3. **Product Runtime** — isolated execution and workload management, with explicit resource and security boundaries.
 4. **Control Plane** — remote inventory, provisioning, policy, monitoring, licensing, and administration. It must not be required for local boot or basic operation.
-5. **Products** — Node, Gateway, Edge, Cloud, Vault, AI Node, and Hosting, composed from the capabilities above.
+5. **Products** — Node, Gateway, Edge, Cloud, Vault, AI Node, Desktop, Mobile and Hosting, composed from the capabilities above.
+6. **Intelligence Plane** — model-independent reasoning, memory/context, Agent runtime, governance, execution and verification, outside the Kernel.
+7. **Device Fabric** — authenticated device identity, discovery, capability exchange and controlled cross-Node coordination.
+8. **RHELMA Integration** — optional user-space integration with its own human/workspace identity, network services and federation. RHELMA is not a Kernel or boot dependency.
 
-Do not move billing, customer accounts, web panels, orchestration, or AI agents into the kernel.
+Do not move billing, customer accounts, web panels, orchestration, or AI agents into the Kernel.
 
 #### 3. Product portfolio
 
@@ -3023,7 +3042,7 @@ The open-source/core and commercial boundaries should be decided separately from
 
 #### 7. Current reality and non-claims
 
-At the time this strategy is written, ZyrOS is an experimental Rust `no_std` kernel tested on x86-64 in QEMU. The current development line is 0.0.74.
+At the time this strategy is written, ZyrOS is an experimental Rust `no_std` kernel tested on x86-64 in QEMU. The current kernel line is 0.0.78. A separate hosted `platform/` workspace now contains initial capability, device-protocol, intelligence-profile and model-routing contracts; these are not yet a production user-space or native OS services.
 
 It is **not yet a usable server operating system**. In particular, a production-ready scheduler/process model, filesystem, networking stack, general driver set, service manager, application runtime, secure update system, and multi-node control plane must not be assumed to exist.
 
@@ -4382,8 +4401,10 @@ No CR3 activation, TLB shootdown, DMA coherency, or SMP guarantee is added.
       before attempting runtime Buddy-backed page-table construction.
 - [ ] Generalize `RegisteredAddressSpace` and its retirement transaction over
       backend tokens without weakening ownership or rollback guarantees.
-- [ ] Pass exact-commit host tests, freestanding checks, kernel Build, ELF
-      inspection, ISO generation, and all QEMU boot-test variants.
+- [x] Pass exact-commit host tests, freestanding checks, kernel Build, ELF
+      inspection, ISO generation, and all QEMU boot-test variants. GitHub
+      Actions #107 passed on commit `5225d4a32b457ca4b16ae5efc66355d70cf1ac8e`
+      (maintainer-reported result).
 
 Safety boundary: the generic builder does not prove token provenance, frame
 size, physical-domain identity, or HHDM coverage; these remain unsafe caller
@@ -4475,7 +4496,7 @@ Safety boundary: this is a read-only sizing preflight. It does not allocate
 metadata, construct the global Buddy manager, transfer the PMM's global
 physical-memory domain, or enable Buddy in normal boot.
 
-#### 0.0.78 candidate — reversible PMM-to-Buddy handoff rehearsal
+#### 0.0.78 CI-validated candidate — reversible PMM-to-Buddy handoff rehearsal
 
 - [x] Require a quiescent PMM with zero outstanding frame tokens before
       entering the handoff domain.
@@ -4491,8 +4512,10 @@ physical-memory domain, or enable Buddy in normal boot.
       original reservation source.
 - [x] Require restored PMM frame count, frame size, reservation count, and
       quiescent accounting to match the pre-handoff inventory.
-- [ ] Pass exact-commit host tests, freestanding checks, kernel Build, ELF
-      inspection, ISO generation, and all QEMU boot-test variants.
+- [x] Pass exact-commit host tests, freestanding checks, kernel Build, ELF
+      inspection, ISO generation, and all QEMU boot-test variants. GitHub
+      Actions #107 passed on commit `5225d4a32b457ca4b16ae5efc66355d70cf1ac8e`
+      (maintainer-reported result).
 
 Safety boundary: this rehearsal does not call `into_buddy_allocator`, create
 `ClaimedBuddyAllocator` instances for the global inventory, or commit any
@@ -7231,7 +7254,7 @@ GitHub Actions #105 passed on commit
 This remains a sizing preflight; it does not instantiate the global Buddy
 manager or transfer global PMM ownership.
 
-### 0.0.78 candidate — reversible PMM-to-Buddy handoff rehearsal
+### 0.0.78 CI-validated candidate — reversible PMM-to-Buddy handoff rehearsal
 
 The kernel now exercises the real PMM handoff-domain API while the allocator is
 quiescent and before any frame token is issued. It regenerates and validates
@@ -7243,7 +7266,9 @@ rejection, and successful PMM restoration.
 
 This is a reversible rehearsal only. It does not construct global Buddy
 allocators, commit physical ranges to Buddy ownership, allocate metadata, or
-activate CR3. Exact-commit CI remains pending.
+activate CR3. Maintainer-reported exact-commit GitHub Actions #107 passed on commit
+`5225d4a32b457ca4b16ae5efc66355d70cf1ac8e`; the milestone remains an
+experimental candidate, not a stable OS release.
 
 ## Contribution guidelines
 

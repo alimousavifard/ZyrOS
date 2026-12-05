@@ -1,0 +1,16 @@
+[package]
+name = "zyros-intelligence-profile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Signed and versioned per-Node intelligence profile contracts for ZyrOS"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+sha2.workspace = true
+hex.workspace = true
+ed25519-dalek.workspace = true
+zyros-device-protocol = { path = "../zyros-device-protocol" }

@@ -1,0 +1,11 @@
+[package]
+name = "zyros-model-router"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Policy-aware adaptive model/provider routing for ZyrOS"
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+zyros-device-protocol = { path = "../zyros-device-protocol" }

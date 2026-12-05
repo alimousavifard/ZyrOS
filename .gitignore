@@ -2,3 +2,5 @@
 /build/
 /tools/limine/*
 *.iso
+
+/platform/target/

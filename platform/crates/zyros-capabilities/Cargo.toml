@@ -1,0 +1,12 @@
+[package]
+name = "zyros-capabilities"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Versioned capability manifests and agent action contracts for ZyrOS"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
