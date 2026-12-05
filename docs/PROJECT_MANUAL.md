@@ -4418,8 +4418,13 @@ quiescence. PMM remains the normal-boot allocator.
 #### 0.0.76 candidate — Buddy-backed detached page-table experiment
 
 - [x] Reserve a dedicated aligned test pool inside the KernelImage reservation.
-- [x] Verify its kernel and HHDM mappings are contiguous, writable,
-      supervisor-only, and non-executable before handing it to Buddy.
+- [x] Verify the kernel-image alias is contiguous, writable,
+      supervisor-only, and NX.
+- [x] Verify the still-active Limine HHDM alias preserves physical identity
+      and is writable/supervisor-only; report its executable-page count because
+      the bootloader's active HHDM may legitimately remain RWX.
+- [x] Keep the detached candidate's HHDM policy independently RW/NX; do not
+      confuse active-root permissions with candidate-root permissions.
 - [x] Build a claimed Buddy manager over the isolated 16-frame subdomain.
 - [x] Allocate and zero page-table and backing frames through the generic
       `KernelFrameProvider`.
@@ -4429,6 +4434,12 @@ quiescence. PMM remains the normal-boot allocator.
       require all 16 frames to be free in the final audit.
 - [ ] Pass exact-commit host tests, freestanding checks, kernel Build, ELF
       inspection, ISO generation, and all QEMU boot-test variants.
+
+Latest maintainer-provided QEMU result: kernel Build and ISO generation passed,
+but the Buddy experiment rejected the active Limine HHDM because it incorrectly
+required NX on that source mapping. The active bootloader HHDM contract permits
+RWX; this candidate now checks writable/supervisor access, reports executable
+page counts, and leaves the detached candidate's RW/NX policy unchanged.
 
 Safety boundary: this is a QEMU experiment over a dedicated kernel-reserved
 subdomain, not the global PMM inventory. It does not activate Buddy for normal
@@ -7134,10 +7145,15 @@ the global Buddy manager or activate Buddy in normal boot.
 
 The candidate exercises a real claimed Buddy manager over a dedicated,
 16-frame subrange of the kernel's own reserved BSS test pool. It verifies the
-pool's kernel and HHDM mappings, allocates and zeroes table/backing frames
-through `KernelFrameProvider`, constructs a detached generic page table,
-installs and verifies a 4 KiB RW/NX mapping, unmaps it, and returns all tokens
-to Buddy. The final audit requires all 16 frames to be free again.
+kernel-image alias is supervisor RW/NX and the active Limine HHDM alias
+preserves physical identity and is writable/supervisor-only. The active HHDM
+may remain executable under the bootloader contract, so its executable-page
+count is reported rather than incorrectly rejected. The detached candidate
+continues to enforce RW/NX for its HHDM mappings. The experiment allocates and
+zeroes table/backing frames through `KernelFrameProvider`, constructs a
+detached generic page table, installs and verifies a 4 KiB RW/NX mapping,
+unmaps it, and returns all tokens to Buddy. The final audit requires all 16
+frames to be free again.
 
 The experiment does not use the global PMM inventory, activate the detached
 root, load CR3, or replace PMM in normal boot. Exact-commit CI and QEMU

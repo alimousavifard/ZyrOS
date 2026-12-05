@@ -513,6 +513,16 @@ if ! grep -Eq '\[BUDDY-PGTABLE\] zone_base=0x[0-9a-f]+ zone_frames=16 table_fram
   exit 1
 fi
 
+if ! grep -Eq '\[BUDDY-HHDM-ACTIVE\] pages=16 writable=16 user=0 executable=[0-9]+' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: active Buddy test-zone HHDM permissions were not reported as writable and supervisor-only." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_BUDDY_ACTIVE_HHDM_AUDIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: active Buddy HHDM permission audit marker was not found." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[DEBUG] ZYROS_CANDIDATE_TABLE_HHDM_AUDIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: candidate page-table HHDM reachability audit marker was not found." >&2
   exit 1

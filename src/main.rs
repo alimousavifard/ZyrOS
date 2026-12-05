@@ -5433,6 +5433,16 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str(" final_free_frames=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.final_free_frames());
     arch::x86_64::serial::write_str("\r\n");
+    arch::x86_64::serial::write_str("[BUDDY-HHDM-ACTIVE] pages=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_pages_checked());
+    arch::x86_64::serial::write_str(" writable=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_writable_pages());
+    arch::x86_64::serial::write_str(" user=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_user_accessible_pages());
+    arch::x86_64::serial::write_str(" executable=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_executable_pages());
+    arch::x86_64::serial::write_str("\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_ACTIVE_HHDM_AUDIT_PASSED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED\r\n");
 
     #[cfg(feature = "qemu-cr3-rollback-test")]

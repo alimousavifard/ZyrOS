@@ -75,6 +75,29 @@ pub struct BuddyPageTableExperimentReport {
     mapping_virtual_address: u64,
     released_table_frames: u64,
     final_free_frames: u64,
+    active_hhdm_pages_checked: u64,
+    active_hhdm_writable_pages: u64,
+    active_hhdm_user_accessible_pages: u64,
+    active_hhdm_executable_pages: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ActiveHhdmPermissionSummary {
+    pages_checked: u64,
+    writable_pages: u64,
+    user_accessible_pages: u64,
+    executable_pages: u64,
+}
+
+impl ActiveHhdmPermissionSummary {
+    const fn empty() -> Self {
+        Self {
+            pages_checked: 0,
+            writable_pages: 0,
+            user_accessible_pages: 0,
+            executable_pages: 0,
+        }
+    }
 }
 
 impl BuddyPageTableExperimentReport {
@@ -104,6 +127,22 @@ impl BuddyPageTableExperimentReport {
 
     pub const fn final_free_frames(self) -> u64 {
         self.final_free_frames
+    }
+
+    pub const fn active_hhdm_pages_checked(self) -> u64 {
+        self.active_hhdm_pages_checked
+    }
+
+    pub const fn active_hhdm_writable_pages(self) -> u64 {
+        self.active_hhdm_writable_pages
+    }
+
+    pub const fn active_hhdm_user_accessible_pages(self) -> u64 {
+        self.active_hhdm_user_accessible_pages
+    }
+
+    pub const fn active_hhdm_executable_pages(self) -> u64 {
+        self.active_hhdm_executable_pages
     }
 }
 
@@ -158,7 +197,7 @@ fn verify_backing_and_hhdm_mappings(
     active: &PageTableInspector<'_>,
     direct_map: &DirectMapView,
     virtual_base: u64,
-) -> Result<(u64, u64), &'static str> {
+) -> Result<(u64, u64, ActiveHhdmPermissionSummary), &'static str> {
     let first = active
         .translate(VirtualAddress::new(virtual_base))
         .map_err(|_| "cannot inspect the Buddy test buffer's kernel mapping")?
@@ -184,11 +223,14 @@ fn verify_backing_and_hhdm_mappings(
         if kernel_translation.physical_address().value() != expected_physical {
             return Err("Buddy test kernel pages are not physically contiguous");
         }
-        if !kernel_permissions.is_writable()
-            || kernel_permissions.is_user_accessible()
-            || kernel_permissions.is_executable()
-        {
-            return Err("Buddy test kernel pages are not supervisor RW/NX");
+        if !kernel_permissions.is_writable() {
+            return Err("Buddy test kernel mapping is not writable");
+        }
+        if kernel_permissions.is_user_accessible() {
+            return Err("Buddy test kernel mapping is user-accessible");
+        }
+        if kernel_permissions.is_executable() {
+            return Err("Buddy test kernel mapping is executable");
         }
         offset = offset.checked_add(PAGE_BYTES).ok_or("Buddy test page offset overflowed")?;
     }
@@ -205,6 +247,11 @@ fn verify_backing_and_hhdm_mappings(
         return Err("aligned Buddy test zone does not fit in dedicated kernel storage");
     }
 
+    // Limine's active HHDM may be RWX. This experiment accesses frames through
+    // that still-active bootloader root, so require writable supervisor access
+    // but report executable aliases rather than incorrectly requiring NX here.
+    // The detached candidate has a separate RW/NX policy and audit.
+    let mut active_hhdm_audit = ActiveHhdmPermissionSummary::empty();
     let mut zone_offset = 0u64;
     while zone_offset < ZONE_BYTES {
         let physical = zone_base
@@ -222,18 +269,43 @@ fn verify_backing_and_hhdm_mappings(
         if translation.physical_address().value() != physical {
             return Err("Buddy test-zone HHDM translation does not preserve physical identity");
         }
-        if !permissions.is_writable()
-            || permissions.is_user_accessible()
-            || permissions.is_executable()
-        {
-            return Err("Buddy test-zone HHDM mapping is not supervisor RW/NX");
+
+        active_hhdm_audit.pages_checked = active_hhdm_audit
+            .pages_checked
+            .checked_add(1)
+            .ok_or("Buddy test-zone HHDM page counter overflowed")?;
+        if permissions.is_writable() {
+            active_hhdm_audit.writable_pages = active_hhdm_audit
+                .writable_pages
+                .checked_add(1)
+                .ok_or("Buddy test-zone HHDM writable-page counter overflowed")?;
         }
+        if permissions.is_user_accessible() {
+            active_hhdm_audit.user_accessible_pages = active_hhdm_audit
+                .user_accessible_pages
+                .checked_add(1)
+                .ok_or("Buddy test-zone HHDM user-page counter overflowed")?;
+        }
+        if permissions.is_executable() {
+            active_hhdm_audit.executable_pages = active_hhdm_audit
+                .executable_pages
+                .checked_add(1)
+                .ok_or("Buddy test-zone HHDM executable-page counter overflowed")?;
+        }
+
+        if !permissions.is_writable() {
+            return Err("Buddy test-zone active HHDM mapping is not writable");
+        }
+        if permissions.is_user_accessible() {
+            return Err("Buddy test-zone active HHDM mapping is user-accessible");
+        }
+
         zone_offset = zone_offset
             .checked_add(PAGE_BYTES)
             .ok_or("Buddy test-zone HHDM audit offset overflowed")?;
     }
 
-    Ok((physical_base, zone_base))
+    Ok((physical_base, zone_base, active_hhdm_audit))
 }
 
 /// Run a real Buddy-backed detached page-table lifecycle experiment.
@@ -262,7 +334,8 @@ pub fn run(
     let virtual_base = unsafe {
         core::ptr::addr_of!(BUDDY_PAGE_TABLE_TEST_MEMORY.0) as u64
     };
-    let (_, zone_base) = verify_backing_and_hhdm_mappings(active, direct_map, virtual_base)?;
+    let (_, zone_base, active_hhdm_audit) =
+        verify_backing_and_hhdm_mappings(active, direct_map, virtual_base)?;
     verify_kernel_image_reservation(reservations, zone_base, ZONE_BYTES)?;
 
     let frame_size = FrameSize::new(PAGE_BYTES).map_err(|_| "invalid Buddy experiment frame size")?;
@@ -354,19 +427,27 @@ pub fn run(
         for slot in table_frames[..table_frame_count].iter_mut() {
             let frame = slot.as_mut().ok_or("Buddy page-table token disappeared before zeroing")?;
             // SAFETY: the token belongs to this exact manager, and the complete
-            // frame's HHDM RW/NX mapping was verified above.
+            // frame's active HHDM mapping was verified writable and supervisor-only.
+            // Limine may leave this active alias executable. The candidate's
+            // RW/NX HHDM policy for allocatable regions is audited separately;
+            // this reserved test pool is accessed through the active HHDM.
             unsafe { provider.zero_frame(direct_map, frame) }
                 .map_err(|_| "could not zero a Buddy page-table frame through HHDM")?;
         }
-        // SAFETY: the backing token belongs to this exact manager and its HHDM
-        // mapping was verified as writable, supervisor-only, and NX.
+        // SAFETY: the backing token belongs to this exact manager and its active
+        // HHDM mapping was verified writable and supervisor-only. The candidate's
+        // allocatable HHDM is audited separately for RW/NX; this reserved test
+        // pool is accessed through Limine's still-active HHDM.
         unsafe { provider.zero_frame(direct_map, &mut backing_frame) }
             .map_err(|_| "could not zero the Buddy mapping backing frame through HHDM")?;
     }
 
     let mut table_frame_activity = [false; MAX_TABLE_FRAMES];
     // SAFETY: all workspace tokens were issued by the same live manager, each
-    // is one 4 KiB frame, and the active HHDM mapping for every page was audited.
+    // is one 4 KiB frame, and the active HHDM mapping for every page was audited
+    // for writable supervisor access. The detached candidate's allocatable
+    // HHDM is separately audited for RW/NX; this reserved test pool is not part
+    // of that allocatable inventory.
     let mut page_table = unsafe {
         DetachedPageTable::new(
             direct_map,
@@ -459,5 +540,9 @@ pub fn run(
         mapping_virtual_address: virtual_address.value(),
         released_table_frames: released_table_frames as u64,
         final_free_frames: final_accounting.free_frames(),
+        active_hhdm_pages_checked: active_hhdm_audit.pages_checked,
+        active_hhdm_writable_pages: active_hhdm_audit.writable_pages,
+        active_hhdm_user_accessible_pages: active_hhdm_audit.user_accessible_pages,
+        active_hhdm_executable_pages: active_hhdm_audit.executable_pages,
     })
 }
