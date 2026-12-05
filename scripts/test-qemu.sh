@@ -508,6 +508,16 @@ if ! grep -Fq '[DEBUG] ZYROS_BUDDY_METADATA_PREFLIGHT_PASSED' "$DEBUGCON_LOG" 2>
   exit 1
 fi
 
+if ! grep -Fq '[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: reversible PMM-to-Buddy handoff rehearsal did not pass." >&2
+  exit 1
+fi
+
+if ! grep -Eq '\[PMM-BUDDY-HANDOFF\] zones=[1-9][0-9]* frames=[1-9][0-9]* claim_words=[1-9][0-9]* duplicate_rejected=1 restored=1' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: PMM-to-Buddy handoff rehearsal report is missing or inconsistent." >&2
+  exit 1
+fi
+
 BUDDY_METADATA_LINE="$(grep -E '^\[BUDDY-METADATA\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
 BUDDY_METADATA_ZONES="$(sed -nE 's/^\[BUDDY-METADATA\] zones=([0-9]+) .*/\1/p' <<<"$BUDDY_METADATA_LINE")"
 BUDDY_METADATA_FRAMES="$(sed -nE 's/.* frames=([0-9]+) .*/\1/p' <<<"$BUDDY_METADATA_LINE")"

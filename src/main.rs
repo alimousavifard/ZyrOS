@@ -1382,6 +1382,250 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("[ OK ] Complete multi-zone Buddy metadata workspace preflight passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_METADATA_PREFLIGHT_PASSED\r\n");
 
+    // Rehearse the reversible PMM-to-Buddy domain handoff before issuing any
+    // PMM frame tokens. This validates the real domain, plan, and exclusive
+    // claim APIs without constructing a Buddy allocator or committing ownership.
+    const BUDDY_ZONE_PLAN_CAPACITY: usize = 128;
+    const BUDDY_ZONE_CLAIM_WORD_CAPACITY: usize =
+        (BUDDY_ZONE_PLAN_CAPACITY + usize::BITS as usize - 1) / usize::BITS as usize;
+    let handoff_classes = memory::MemoryZoneClassPolicy::new(
+        memory::BuddyZoneClass::new(1),
+        memory::BuddyZoneClass::new(2),
+    );
+    let pmm_handoff_before = frame_allocator.accounting_snapshot();
+    if arch::x86_64::activation::interrupts_enabled()
+        || !pmm_handoff_before.is_quiescent()
+        || pmm_handoff_before.issued_frames() != 0
+        || pmm_handoff_before.reusable_frames() != 0
+        || pmm_handoff_before.total_frames() != buddy_zone_summary.frame_count()
+    {
+        arch::x86_64::serial::write_str(
+            "[FAIL] PMM-to-Buddy handoff rehearsal requires disabled interrupts and a quiescent, parity-checked PMM.\r\n",
+        );
+        debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    // SAFETY: this is early single-BSP boot with maskable interrupts disabled;
+    // no device/DMA clients or competing allocators have been started, and the
+    // PMM has issued no frame tokens. The active HHDM remains the serialized
+    // access path, but this rehearsal only reads the copied map/reservation
+    // metadata while the PMM domain is detached and never dereferences a
+    // transferred allocatable frame. The domain is restored before allocation.
+    let handoff_domain = match unsafe { frame_allocator.into_handoff_domain() } {
+        Ok(domain) => domain,
+        Err(failure) => {
+            arch::x86_64::serial::write_str("[FAIL] PMM-to-Buddy domain handoff rehearsal: ");
+            arch::x86_64::serial::write_str(failure.reason().as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let handoff_accounting = handoff_domain.accounting();
+    let handoff_reservation_count = handoff_domain.reservation_count();
+    if handoff_accounting != pmm_handoff_before
+        || !handoff_accounting.is_quiescent()
+        || handoff_accounting.issued_frames() != 0
+        || handoff_accounting.reusable_frames() != 0
+        || handoff_domain.frame_size().bytes() != frame_size.bytes()
+        || handoff_domain.total_frames() != buddy_zone_summary.frame_count()
+        || handoff_reservation_count == 0
+    {
+        arch::x86_64::serial::write_str("[FAIL] Handoff domain accounting or reservation identity is inconsistent.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let mut handoff_plans = [memory::MemoryZonePlan::EMPTY; BUDDY_ZONE_PLAN_CAPACITY];
+    let handoff_plan_count = match handoff_domain.plan_zones(
+        18,
+        handoff_classes,
+        &mut handoff_plans,
+    ) {
+        Ok(count) if count > 0 && count <= handoff_plans.len() => count,
+        Ok(_) => {
+            arch::x86_64::serial::write_str("[FAIL] Handoff domain produced an empty or oversized Buddy plan set.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Handoff domain Buddy planning: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let handoff_plans = &handoff_plans[..handoff_plan_count];
+    let handoff_summary = match handoff_domain.validate_zone_plans(
+        18,
+        handoff_classes,
+        handoff_plans,
+    ) {
+        Ok(summary) => summary,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Handoff domain source-derived plan validation: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    if handoff_summary != buddy_zone_summary
+        || handoff_summary.zone_count() != handoff_plan_count
+        || handoff_summary.required_claim_words() != Some(buddy_claim_words)
+    {
+        arch::x86_64::serial::write_str("[FAIL] Replayed handoff plan differs from the PMM-derived Buddy preflight.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let mut handoff_claim_words:
+        [core::sync::atomic::AtomicUsize; BUDDY_ZONE_CLAIM_WORD_CAPACITY] =
+        core::array::from_fn(|_| core::sync::atomic::AtomicUsize::new(0));
+    let claim_set = match handoff_domain.claim_zone_plans(
+        18,
+        handoff_classes,
+        handoff_plans,
+        &mut handoff_claim_words,
+    ) {
+        Ok(claim_set) => claim_set,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Exclusive Buddy zone-plan claim set: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    if claim_set.summary() != handoff_summary
+        || claim_set.plan_count() != handoff_plan_count
+    {
+        arch::x86_64::serial::write_str("[FAIL] Exclusive Buddy claim set does not match the validated plan inventory.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let first_handoff_claim = match claim_set.claim(0) {
+        Ok(claim) => claim,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] First exclusive Buddy zone claim: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    if claim_set.claimed_count() != 1 || claim_set.claim(0).is_ok() {
+        arch::x86_64::serial::write_str("[FAIL] Duplicate Buddy zone claim was not rejected.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    drop(first_handoff_claim);
+    if claim_set.claimed_count() != 0 {
+        arch::x86_64::serial::write_str("[FAIL] Buddy zone claim did not release its uncommitted claim bit.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    for index in 0..handoff_plan_count {
+        let claim = match claim_set.claim(index) {
+            Ok(claim) => claim,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Buddy zone claim replay: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if claim.plan() != handoff_plans[index] {
+            arch::x86_64::serial::write_str("[FAIL] Buddy zone claim returned a different source-derived plan.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        drop(claim);
+    }
+    if claim_set.claimed_count() != 0 {
+        arch::x86_64::serial::write_str("[FAIL] Buddy claim rehearsal left outstanding plan claims.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    drop(claim_set);
+    if handoff_claim_words.iter().any(|word| {
+        word.load(core::sync::atomic::Ordering::Acquire) != 0
+    }) {
+        arch::x86_64::serial::write_str("[FAIL] Buddy claim workspace was not cleared after the reversible rehearsal.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    let (
+        restored_domain,
+        restored_reservations,
+        restored_frame_size,
+        restored_accounting,
+    ) = match handoff_domain.into_domain_parts() {
+        Ok(parts) => parts,
+        Err(_) => {
+            arch::x86_64::serial::write_str("[FAIL] Reversible Buddy rehearsal committed or retained a domain claim unexpectedly.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let restored_reservations = match restored_reservations {
+        Some(reservations) => reservations,
+        None => {
+            arch::x86_64::serial::write_str("[FAIL] Reversible Buddy rehearsal lost the PMM reservation source.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let mut frame_allocator = match memory::PhysicalFrameAllocator::new_with_reservations(
+        restored_domain,
+        restored_frame_size,
+        &mut free_storage,
+        restored_reservations,
+    ) {
+        Ok(allocator) => allocator,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] PMM restoration after Buddy handoff rehearsal: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let restored_pmm_accounting = frame_allocator.accounting_snapshot();
+    if restored_accounting != pmm_handoff_before
+        || restored_pmm_accounting != pmm_handoff_before
+        || !restored_accounting.is_quiescent()
+        || restored_accounting.issued_frames() != 0
+        || restored_accounting.reusable_frames() != 0
+        || !restored_pmm_accounting.is_quiescent()
+        || restored_pmm_accounting.issued_frames() != 0
+        || restored_pmm_accounting.reusable_frames() != 0
+        || restored_accounting.total_frames() != frame_allocator.total_frames()
+        || frame_allocator.total_frames() != buddy_zone_summary.frame_count()
+        || frame_allocator.frame_size().bytes() != frame_size.bytes()
+        || frame_allocator.reservation_count() != handoff_reservation_count
+    {
+        arch::x86_64::serial::write_str("[FAIL] Restored PMM inventory differs from the pre-handoff accounting.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    arch::x86_64::serial::write_str("[PMM-BUDDY-HANDOFF] zones=");
+    arch::x86_64::serial::write_dec_u64(handoff_plan_count as u64);
+    arch::x86_64::serial::write_str(" frames=");
+    arch::x86_64::serial::write_dec_u64(handoff_summary.frame_count());
+    arch::x86_64::serial::write_str(" claim_words=");
+    arch::x86_64::serial::write_dec_u64(buddy_claim_words as u64);
+    arch::x86_64::serial::write_str(" duplicate_rejected=1 restored=1\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Reversible PMM-to-Buddy domain handoff and exclusive zone-claim rehearsal passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_PASSED\r\n");
+
     // The frame token is move-only: it cannot be copied or cloned in safe Rust.
     let mut frames: [Option<memory::PhysicalFrame<'_>>; 3] = [None, None, None];
     let mut original_addresses = [0u64; 3];

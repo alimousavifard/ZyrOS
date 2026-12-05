@@ -35,8 +35,10 @@ require(f"**Current development candidate:** {version}" in manual,
         "project manual development status does not match Cargo version")
 require("## Architecture reference" in manual and f"{version} candidate" in manual,
         "project manual architecture/candidate section does not match Cargo version")
-require(f"{version} candidate — Buddy metadata workspace preflight" in manual,
-        "project manual roadmap/release history has no current Buddy metadata preflight section")
+require(f"{version} candidate — reversible PMM-to-Buddy handoff rehearsal" in manual,
+        "project manual roadmap/release history has no current PMM-to-Buddy handoff rehearsal section")
+require("GitHub Actions #105" in manual and "0.0.77 accepted" in manual,
+        "project manual does not record the accepted 0.0.77 exact-commit CI result")
 require("Buddy-backed detached page-table experiment" in manual,
         "project manual is missing the current Buddy page-table experiment notes")
 require("GitHub Actions #103" in manual and "0.0.76 accepted" in manual,
@@ -113,11 +115,19 @@ require("ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED" in qemu_test and "BUDDY-PGTAB
 require("ZYROS_BUDDY_METADATA_PREFLIGHT_PASSED" in main
         and "[BUDDY-METADATA]" in main and "raw_bytes=" in main,
         "kernel boot path is missing the Buddy metadata preflight diagnostic")
+require("into_handoff_domain()" in main
+        and "claim_zone_plans(" in main
+        and "into_domain_parts()" in main
+        and "ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_PASSED" in main,
+        "kernel boot path is missing the reversible PMM-to-Buddy handoff rehearsal")
 require(".required_claim_words()" in read("crates/zyros-memory-core/src/frame.rs"),
         "PMM-to-domain handoff does not reuse the planner's checked claim-workspace requirement")
 require("ZYROS_BUDDY_METADATA_PREFLIGHT_PASSED" in qemu_test
         and "BUDDY-METADATA" in qemu_test and "raw_bytes=" in qemu_test,
         "QEMU test does not require the Buddy metadata preflight result")
+require("ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_PASSED" in qemu_test
+        and "PMM-BUDDY-HANDOFF" in qemu_test,
+        "QEMU test does not require the reversible PMM-to-Buddy handoff rehearsal")
 test_names = (
     "test_bounded_reuse_workspace",
     "test_allocator_identity_is_unique",

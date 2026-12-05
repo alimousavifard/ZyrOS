@@ -10,25 +10,27 @@ kernel; boot and basic operation must not depend on a network or AI model.
 
 ## Current status
 
-- **Development candidate:** 0.0.77 — full-capacity Buddy metadata workspace preflight.
-- **Last accepted milestone:** 0.0.76 — Buddy-backed detached page-table experiment.
-- **Accepted CI evidence:** GitHub Actions #103 passed on commit
-  `7078cbbe2a984a05312c9dcbb93e06c95415e037` and produced the 0.0.76 ISO
-  (1.44 MB) and boot diagnostics (24.1 KB), as reported by the maintainer.
+- **Development candidate:** 0.0.78 — reversible PMM-to-Buddy handoff rehearsal.
+- **Last accepted milestone:** 0.0.77 — full-capacity Buddy metadata workspace preflight.
+- **Accepted CI evidence:** GitHub Actions #105 passed on commit
+  `d393b41e71869a6448c478266c69fd38b6b628b1` and produced the 0.0.77 ISO
+  (1.44 MB) and boot diagnostics (24.4 KB), as reported by the maintainer.
+- **Previous accepted evidence:** GitHub Actions #103 passed on commit
+  `7078cbbe2a984a05312c9dcbb93e06c95415e037` and produced the 0.0.76 ISO.
 - **Previous accepted milestone:** GitHub Actions #98 passed on commit
   `1488371e73c77129957492f41c683a981425448d` and produced the 0.0.74 ISO.
 - **Current target:** x86-64 in QEMU; Rust `no_std`; Limine boot adapter.
 
 The accepted 0.0.75 milestone audits Buddy HHDM admission. The accepted
 0.0.76 milestone completes a real Buddy-backed detached page-table lifecycle
-experiment using a dedicated, kernel-reserved test pool. GitHub Actions #103
-passed the exact commit and produced the 0.0.76 ISO and boot diagnostics. The
-0.0.77 candidate adds a
-source-derived, full-capacity metadata preflight for all planned Buddy zones:
-per-zone allocation bitmap words, free-block slots, single-use claim words,
-plan descriptors, and their aggregate byte requirement. This remains a
-read-only sizing audit; PMM stays the normal-boot allocator and no global Buddy
-ownership transfer or CR3 activation is performed.
+experiment using a dedicated, kernel-reserved test pool. The accepted 0.0.77
+milestone adds a source-derived, full-capacity metadata preflight for every
+planned Buddy zone. GitHub Actions #105 passed the exact 0.0.77 commit and
+produced its ISO and boot diagnostics. The 0.0.78 candidate rehearses the
+reversible PMM-to-Buddy domain handoff: it revalidates all zone plans, tests
+exclusive single-use claims and duplicate rejection, then restores PMM without
+constructing or committing a Buddy allocator. Production Buddy activation and
+CR3 switching remain disabled.
 ZyrOS remains experimental and is not yet a usable desktop, mobile, or
 general-purpose server OS.
 
