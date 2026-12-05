@@ -963,7 +963,7 @@ impl<'a, S: MemoryRegionSource> PhysicalMemoryHandoffDomain<'a, S> {
     /// inventory must also equal the PMM accounting total.
     ///
     /// This is a read-only inventory audit. It does not consume plans or
-    /// prevent duplicate construction by itself. Use `claim_zone_plans` to
+    /// prevent duplicate preparation by itself. Use `claim_zone_plans` to
     /// acquire the domain-bound, single-use construction claims. Neither API
     /// proves external mapping or device quiescence; that remains part of the
     /// unsafe PMM-to-domain handoff contract.
@@ -1029,9 +1029,10 @@ impl<'a, S: MemoryRegionSource> PhysicalMemoryHandoffDomain<'a, S> {
     /// workspace is mutably borrowed for the claim-set lifetime, so no other
     /// safe caller can reset or alter claim bits while claims are active.
     /// Only one claim set may exist for a domain. Individual plans can be
-    /// claimed once; a successful Buddy construction permanently commits the
-    /// domain to Buddy ownership. Failed construction releases that plan's
-    /// claim and permits retry.
+    /// claimed once; preparation alone does not commit the domain. A prepared
+    /// allocator may be audited and dropped to release its claim. Explicit
+    /// `commit` permanently transfers the domain to Buddy ownership. Failed
+    /// preparation releases that plan's claim and permits retry.
     pub fn claim_zone_plans<'set>(
         &'set self,
         max_order: u8,
@@ -1114,7 +1115,9 @@ impl BuddyZoneClaimError {
 ///
 /// The set owns the domain's claim-set gate and borrows its bitset mutably for
 /// its entire lifetime. Distinct plan indices may be claimed concurrently;
-/// the atomic bitset rejects duplicate claims for the same plan.
+/// the atomic bitset rejects duplicate claims for the same plan. Preparation
+/// keeps a plan claim reversible; only explicit allocator commit transfers
+/// physical-domain ownership to Buddy.
 #[must_use = "retain the exclusive Buddy zone claim set while constructing and using its claimed allocators"]
 pub struct BuddyZonePlanClaimSet<'set, 'source, S: MemoryRegionSource> {
     domain: &'set PhysicalMemoryHandoffDomain<'source, S>,
@@ -1186,7 +1189,7 @@ impl<S: MemoryRegionSource> Drop for BuddyZonePlanClaimSet<'_, '_, S> {
     }
 }
 
-/// Move-only authority to construct one Buddy allocator from a validated plan.
+/// Move-only authority to prepare one Buddy allocator from a validated plan.
 #[must_use = "retain or consume the Buddy zone claim; dropping an uncommitted claim releases it"]
 pub struct BuddyZonePlanClaim<'claim, 'set, 'source, S: MemoryRegionSource> {
     set: &'claim BuddyZonePlanClaimSet<'set, 'source, S>,
@@ -1203,19 +1206,20 @@ impl<'claim, 'set, 'source, S: MemoryRegionSource>
         self.plan
     }
 
-    /// Construct a domain-bound Buddy allocator from this claimed plan.
+    /// Construct and audit a domain-bound Buddy allocator without committing
+    /// the physical-memory domain to Buddy ownership.
     ///
-    /// The returned wrapper retains the claim-set borrow. Successful
-    /// construction commits the physical domain to Buddy ownership; dropping
-    /// the wrapper does not reopen the range for another allocator. If the
-    /// constructor rejects the metadata or plan, the claim is released and may
-    /// be retried.
-    pub fn into_buddy_allocator<'workspace>(
-        mut self,
+    /// The returned prepared allocator retains this plan's exclusive claim.
+    /// Dropping it releases the claim bit, so the handoff domain can still be
+    /// restored to a PMM while no prepared or committed Buddy allocator exists.
+    /// A crate-internal batch manager may commit prepared zones only after the
+    /// complete multi-zone set has been prepared and audited successfully.
+    pub fn prepare_buddy_allocator<'workspace>(
+        self,
         free_blocks: &'workspace mut [BuddyFreeBlockSlot],
         allocation_bitmap: &'workspace mut [u64],
     ) -> Result<
-        ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>,
+        PreparedClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>,
         BuddyAllocatorError,
     > {
         let frame_size = self.set.domain.frame_size;
@@ -1224,21 +1228,80 @@ impl<'claim, 'set, 'source, S: MemoryRegionSource>
         // claim, and this claim bit excludes a duplicate plan construction.
         // The caller established external CPU/device quiescence at the unsafe
         // PMM-to-domain handoff. The mutable metadata slices are dedicated to
-        // this allocator for the returned wrapper's lifetime.
+        // this prepared allocator's lifetime.
         let allocator = unsafe {
             self.plan.into_buddy_allocator(frame_size, free_blocks, allocation_bitmap)?
         };
-        self.set
-            .domain
-            .domain
-            .transferred
-            .store(true, Ordering::Release);
-        self.release_on_drop = false;
-        Ok(ClaimedBuddyAllocator {
+        Ok(PreparedClaimedBuddyAllocator {
             allocator,
             claim: self,
         })
     }
+
+    /// Construct a domain-bound Buddy allocator and immediately commit the
+    /// physical-memory domain to Buddy ownership.
+    ///
+    /// This single-zone convenience API preserves the original behavior.
+    /// Multi-zone boot activation should prepare and audit every zone first,
+    /// then commit only after the complete set is known to be constructible.
+    pub fn into_buddy_allocator<'workspace>(
+        self,
+        free_blocks: &'workspace mut [BuddyFreeBlockSlot],
+        allocation_bitmap: &'workspace mut [u64],
+    ) -> Result<
+        ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>,
+        BuddyAllocatorError,
+    > {
+        let prepared = self.prepare_buddy_allocator(free_blocks, allocation_bitmap)?;
+        Ok(prepared.commit())
+    }
+}
+
+/// A constructed Buddy zone that has not yet committed its physical-memory
+/// domain claim. Dropping this value releases its single-use plan claim.
+#[must_use = "drop an uncommitted prepared Buddy allocator to release its zone claim"]
+pub struct PreparedClaimedBuddyAllocator<
+    'claim,
+    'set,
+    'workspace,
+    'source,
+    S: MemoryRegionSource,
+> {
+    allocator: BuddyAllocator<'workspace>,
+    claim: BuddyZonePlanClaim<'claim, 'set, 'source, S>,
+}
+
+impl<'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
+    PreparedClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>
+{
+    pub const fn plan(&self) -> MemoryZonePlan {
+        self.claim.plan
+    }
+
+    /// Audit the prepared allocator without committing domain ownership.
+    pub fn audit(&self) -> Result<BuddyAccounting, BuddyAuditError> {
+        self.allocator.audit()
+    }
+
+    /// Permanently commit this prepared zone to Buddy ownership.
+    ///
+    /// This crate-internal operation is infallible. A multi-zone manager must
+    /// prepare and audit the complete zone set before committing any member.
+    pub(crate) fn commit(self) -> ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S> {
+        let Self {
+            allocator,
+            mut claim,
+        } = self;
+        claim
+            .set
+            .domain
+            .domain
+            .transferred
+            .store(true, Ordering::Release);
+        claim.release_on_drop = false;
+        ClaimedBuddyAllocator { allocator, claim }
+    }
+}
 }
 
 impl<S: MemoryRegionSource> Drop for BuddyZonePlanClaim<'_, '_, '_, S> {

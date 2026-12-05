@@ -10,13 +10,13 @@ The Kernel remains independent: boot and fundamental local operation must not de
 
 ## Current source baseline
 
-- **Kernel version:** 0.0.78 (experimental development candidate).
-- **Source commit:** `5225d4a32b457ca4b16ae5efc66355d70cf1ac8e`.
-- **Maintainer-reported CI:** GitHub Actions #107 passed for this exact commit.
+- **Kernel version:** 0.0.79 (experimental development candidate; validation pending).
+- **Base commit:** `4491398a3d2b2cf3ff785434f2639bee530c27bc`.
+- **Accepted base CI:** GitHub Actions #109 passed for the exact base commit and produced the 0.0.78 ISO and boot diagnostics.
 - **Target:** x86-64 in QEMU; freestanding Rust `no_std`; Limine boot adapter.
-- **Memory boundary:** PMM remains the normal-boot allocator. Buddy is not activated for normal RAM; the 0.0.78 PMM-to-Buddy operation is a reversible handoff rehearsal, not production allocator activation.
+- **Memory boundary:** PMM remains the normal-boot allocator. The 0.0.79 candidate constructs and audits each source-derived Buddy zone against bounded kernel-image BSS workspaces, drops every uncommitted prepared allocator, and restores PMM. Buddy is not activated for normal RAM.
 
-The 0.0.78 CI result validates the configured build, ELF, ISO and QEMU test workflow for the supplied commit. It does not make ZyrOS a stable or generally usable desktop, mobile or server operating system. Scheduler, process isolation, user mode, production IPC, filesystem, networking, broad drivers, service manager and native application runtime remain future work.
+The #109 result validates the 0.0.78 base commit, not the unpushed 0.0.79 candidate. The new candidate still requires hosted tests, freestanding checks, Kernel build, ELF inspection, ISO generation and all QEMU boot-test variants. ZyrOS remains experimental and is not a stable or generally usable desktop, mobile or server operating system. Scheduler, process isolation, user mode, production IPC, filesystem, networking, broad drivers, service manager and native application runtime remain future work.
 
 ## Architecture direction
 
@@ -45,7 +45,7 @@ cargo check -p zyros-memory-core --target x86_64-unknown-none
 Hosted platform contracts (separate workspace; not a Kernel dependency):
 
 ```bash
-cargo test --manifest-path platform/Cargo.toml --workspace
+cargo test --manifest-path platform/Cargo.toml --workspace --target x86_64-unknown-linux-gnu
 ```
 
 ## Documentation

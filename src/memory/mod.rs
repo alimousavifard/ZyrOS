@@ -30,7 +30,7 @@ pub use frame::{
     FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,
     PhysicalFrameAccounting, PhysicalFrameAllocator, PhysicalFrameHandoffError,
     PhysicalFrameHandoffFailure, PhysicalMemoryDomain, PhysicalMemoryDomainOwner,
-    PhysicalMemoryHandoffDomain,
+    PhysicalMemoryHandoffDomain, PreparedClaimedBuddyAllocator,
 };
 pub use map::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
 pub use reclaim::{BootloaderReclaimEvidence, BootloaderReclaimMap};

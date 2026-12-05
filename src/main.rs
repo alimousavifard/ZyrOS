@@ -72,6 +72,40 @@ static mut ZYROS_MEMORY_RESERVATION_STORAGE: core::mem::MaybeUninit<
     [memory::MemoryReservationSlot; MEMORY_RESERVATION_CAPACITY],
 > = core::mem::MaybeUninit::uninit();
 
+// Bounded boot-time workspaces for a complete source-derived Buddy-zone
+// construction rehearsal. These arrays live inside the linker-owned kernel
+// image and are therefore excluded from the PMM by the existing KernelImage
+// reservation. The 256 MiB QEMU profile fits within these capacities; larger
+// memory maps safely retain PMM as the active allocator until a dynamic
+// metadata arena is implemented.
+const BUDDY_FREE_BLOCK_STORAGE_CAPACITY: usize = 65_536;
+const BUDDY_BITMAP_STORAGE_CAPACITY: usize = 2_048;
+
+#[used]
+#[link_section = ".bss.zyros_buddy_free_blocks"]
+static mut ZYROS_BUDDY_FREE_BLOCK_STORAGE:
+    [memory::BuddyFreeBlockSlot; BUDDY_FREE_BLOCK_STORAGE_CAPACITY] =
+    [memory::BuddyFreeBlockSlot::EMPTY; BUDDY_FREE_BLOCK_STORAGE_CAPACITY];
+
+#[used]
+#[link_section = ".bss.zyros_buddy_bitmap"]
+static mut ZYROS_BUDDY_BITMAP_STORAGE: [u64; BUDDY_BITMAP_STORAGE_CAPACITY] =
+    [0; BUDDY_BITMAP_STORAGE_CAPACITY];
+
+// The complete kernel-image mapping audit now covers the bounded Buddy
+// metadata arrays as part of the writable KernelImage segment. Keep its
+// descriptor workspace out of the 64 KiB bootstrap stack.
+const CRITICAL_MAPPING_CAPACITY: usize = 1_024;
+
+#[used]
+#[link_section = ".bss.zyros_critical_mapping_workspace"]
+static mut ZYROS_CRITICAL_MAPPING_WORKSPACE:
+    [arch::x86_64::activation::CriticalMapping; CRITICAL_MAPPING_CAPACITY] =
+    [arch::x86_64::activation::CriticalMapping::new(
+        arch::x86_64::activation::CriticalMappingRole::KernelCode,
+        memory::VirtualAddress::new(0),
+    ); CRITICAL_MAPPING_CAPACITY];
+
 // Limine protocol markers and base revision tag.
 #[used]
 #[link_section = ".limine_requests_start"]
@@ -1556,6 +1590,24 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::halt_forever();
     }
 
+    let buddy_workspace_capacity_ok =
+        handoff_summary.full_capacity_free_block_slots()
+            <= BUDDY_FREE_BLOCK_STORAGE_CAPACITY
+            && handoff_summary.required_bitmap_words() <= BUDDY_BITMAP_STORAGE_CAPACITY;
+    let mut constructed_zones = 0usize;
+    let mut constructed_frames = 0u64;
+    let mut free_block_cursor = 0usize;
+    let mut bitmap_cursor = 0usize;
+
+    // These workspaces are static BSS inside the already-reserved kernel image.
+    // Each zone receives disjoint slices. Prepared allocators are audited and
+    // dropped one at a time, so this rehearsal does not consume bootstrap-stack
+    // space proportional to the number of zones and does not commit ownership.
+    let buddy_free_blocks_base = core::ptr::addr_of_mut!(ZYROS_BUDDY_FREE_BLOCK_STORAGE)
+        .cast::<memory::BuddyFreeBlockSlot>();
+    let buddy_bitmap_base =
+        core::ptr::addr_of_mut!(ZYROS_BUDDY_BITMAP_STORAGE).cast::<u64>();
+
     for index in 0..handoff_plan_count {
         let claim = match claim_set.claim(index) {
             Ok(claim) => claim,
@@ -1567,12 +1619,123 @@ pub extern "C" fn zyros_kernel_main() -> ! {
                 arch::x86_64::halt_forever();
             }
         };
-        if claim.plan() != handoff_plans[index] {
+        let plan = handoff_plans[index];
+        if claim.plan() != plan {
             arch::x86_64::serial::write_str("[FAIL] Buddy zone claim returned a different source-derived plan.\r\n");
             debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
-        drop(claim);
+
+        if !buddy_workspace_capacity_ok {
+            // Keep the PMM path available on machines larger than this bounded
+            // bootstrap workspace. The source-derived claim is still checked.
+            drop(claim);
+            continue;
+        }
+
+        let free_slot_count = match plan.full_capacity_free_block_slots() {
+            Some(count) if count > 0 => count,
+            _ => {
+                arch::x86_64::serial::write_str("[FAIL] Buddy zone free-block workspace requirement is invalid.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_CONSTRUCTION_REHEARSAL_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let bitmap_word_count = match plan.required_bitmap_words() {
+            Some(count) if count > 0 => count,
+            _ => {
+                arch::x86_64::serial::write_str("[FAIL] Buddy zone bitmap workspace requirement is invalid.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_CONSTRUCTION_REHEARSAL_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let free_block_end = match free_block_cursor.checked_add(free_slot_count) {
+            Some(end) if end <= BUDDY_FREE_BLOCK_STORAGE_CAPACITY => end,
+            _ => {
+                arch::x86_64::serial::write_str("[FAIL] Buddy free-block workspace partition exceeds static capacity.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_CONSTRUCTION_REHEARSAL_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let bitmap_end = match bitmap_cursor.checked_add(bitmap_word_count) {
+            Some(end) if end <= BUDDY_BITMAP_STORAGE_CAPACITY => end,
+            _ => {
+                arch::x86_64::serial::write_str("[FAIL] Buddy bitmap workspace partition exceeds static capacity.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_CONSTRUCTION_REHEARSAL_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+        // SAFETY: the cursors monotonically partition two distinct static
+        // arrays; checked end offsets prove both mutable slices are in-bounds
+        // and disjoint from every previously prepared zone's workspace.
+        let free_blocks = unsafe {
+            core::slice::from_raw_parts_mut(
+                buddy_free_blocks_base.add(free_block_cursor),
+                free_slot_count,
+            )
+        };
+        // SAFETY: same partitioning argument as the free-block workspace.
+        let bitmap = unsafe {
+            core::slice::from_raw_parts_mut(
+                buddy_bitmap_base.add(bitmap_cursor),
+                bitmap_word_count,
+            )
+        };
+
+        let prepared = match claim.prepare_buddy_allocator(free_blocks, bitmap) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Source-derived Buddy zone construction: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_CONSTRUCTION_REHEARSAL_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let accounting = match prepared.audit() {
+            Ok(accounting) => accounting,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Prepared Buddy zone metadata audit failed.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_CONSTRUCTION_REHEARSAL_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if prepared.plan() != plan
+            || accounting.total_frames() != plan.frame_count()
+            || accounting.free_frames() != plan.frame_count()
+            || accounting.allocated_frames() != 0
+            || accounting.allocated_blocks() != 0
+        {
+            arch::x86_64::serial::write_str("[FAIL] Prepared Buddy zone accounting differs from its source-derived plan.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_CONSTRUCTION_REHEARSAL_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        constructed_zones += 1;
+        constructed_frames = match constructed_frames.checked_add(accounting.total_frames()) {
+            Some(total) => total,
+            None => {
+                arch::x86_64::serial::write_str("[FAIL] Prepared Buddy frame accounting overflowed.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_CONSTRUCTION_REHEARSAL_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        free_block_cursor = free_block_end;
+        bitmap_cursor = bitmap_end;
+        drop(prepared);
+    }
+
+    if buddy_workspace_capacity_ok {
+        if constructed_zones != handoff_plan_count
+            || constructed_frames != handoff_summary.frame_count()
+            || free_block_cursor != handoff_summary.full_capacity_free_block_slots()
+            || bitmap_cursor != handoff_summary.required_bitmap_words()
+        {
+            arch::x86_64::serial::write_str("[FAIL] Complete Buddy construction rehearsal does not cover the exact source-derived inventory.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_CONSTRUCTION_REHEARSAL_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
     }
     if claim_set.claimed_count() != 0 {
         arch::x86_64::serial::write_str("[FAIL] Buddy claim rehearsal left outstanding plan claims.\r\n");
@@ -1641,6 +1804,39 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::serial::write_str("[FAIL] Restored PMM inventory differs from the pre-handoff accounting.\r\n");
         debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
         arch::x86_64::halt_forever();
+    }
+
+    // Report construction success only after the original PMM has actually
+    // been reconstructed and its inventory has matched the pre-handoff state.
+    if buddy_workspace_capacity_ok {
+        arch::x86_64::serial::write_str("[BUDDY-CONSTRUCTION] zones=");
+        arch::x86_64::serial::write_dec_u64(constructed_zones as u64);
+        arch::x86_64::serial::write_str(" frames=");
+        arch::x86_64::serial::write_dec_u64(constructed_frames);
+        arch::x86_64::serial::write_str(" free_block_slots=");
+        arch::x86_64::serial::write_dec_u64(free_block_cursor as u64);
+        arch::x86_64::serial::write_str(" bitmap_words=");
+        arch::x86_64::serial::write_dec_u64(bitmap_cursor as u64);
+        arch::x86_64::serial::write_str(" constructed=");
+        arch::x86_64::serial::write_dec_u64(constructed_zones as u64);
+        arch::x86_64::serial::write_str(" audited=");
+        arch::x86_64::serial::write_dec_u64(constructed_zones as u64);
+        arch::x86_64::serial::write_str(" committed=0 restored=1\r\n");
+        arch::x86_64::serial::write_str("[ OK ] Every source-derived Buddy zone was constructed and audited; PMM restored without committing ownership\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BUDDY_CONSTRUCTION_REHEARSAL_PASSED\r\n");
+    } else {
+        arch::x86_64::serial::write_str("[BUDDY-CONSTRUCTION] skipped=workspace-capacity required_free_block_slots=");
+        arch::x86_64::serial::write_dec_u64(
+            handoff_summary.full_capacity_free_block_slots() as u64,
+        );
+        arch::x86_64::serial::write_str(" free_block_capacity=");
+        arch::x86_64::serial::write_dec_u64(BUDDY_FREE_BLOCK_STORAGE_CAPACITY as u64);
+        arch::x86_64::serial::write_str(" required_bitmap_words=");
+        arch::x86_64::serial::write_dec_u64(handoff_summary.required_bitmap_words() as u64);
+        arch::x86_64::serial::write_str(" bitmap_capacity=");
+        arch::x86_64::serial::write_dec_u64(BUDDY_BITMAP_STORAGE_CAPACITY as u64);
+        arch::x86_64::serial::write_str(" committed=0 restored=1\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BUDDY_CONSTRUCTION_REHEARSAL_SKIPPED_CAPACITY\r\n");
     }
 
     arch::x86_64::serial::write_str("[PMM-BUDDY-HANDOFF] zones=");
@@ -4560,7 +4756,6 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     // physical span. A 512-frame bounded workspace supports a broad early
     // hardware range while keeping exhaustion explicit and fail-closed.
     const CRITICAL_TABLE_FRAME_CAPACITY: usize = 512;
-    const CRITICAL_MAPPING_CAPACITY: usize = 512;
 
     let mut critical_table_frames:
         [Option<memory::PhysicalFrame<'_>>; CRITICAL_TABLE_FRAME_CAPACITY] =
@@ -4598,7 +4793,17 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::activation::CriticalMappingRole::KernelCode,
         memory::VirtualAddress::new(0),
     );
-    let mut critical_mapping_workspace = [empty_mapping; CRITICAL_MAPPING_CAPACITY];
+    // SAFETY: the workspace is one kernel-image BSS object and this boot path
+    // is its sole user. The slice is bounded by the declared static capacity;
+    // it is initialized before any element is read or passed to the builder.
+    let critical_mapping_workspace = unsafe {
+        core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(ZYROS_CRITICAL_MAPPING_WORKSPACE)
+                .cast::<arch::x86_64::activation::CriticalMapping>(),
+            CRITICAL_MAPPING_CAPACITY,
+        )
+    };
+    critical_mapping_workspace.fill(empty_mapping);
     let mut critical_mapping_count = 0usize;
 
     // Expand the validated linker layout into one descriptor per image page.

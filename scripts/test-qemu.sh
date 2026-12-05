@@ -518,6 +518,32 @@ if ! grep -Eq '\[PMM-BUDDY-HANDOFF\] zones=[1-9][0-9]* frames=[1-9][0-9]* claim_
   exit 1
 fi
 
+if ! grep -Fq '[DEBUG] ZYROS_BUDDY_CONSTRUCTION_REHEARSAL_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: complete source-derived Buddy-zone construction rehearsal did not pass." >&2
+  exit 1
+fi
+
+BUDDY_CONSTRUCTION_LINE="$(grep -E '^\[BUDDY-CONSTRUCTION\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
+BUDDY_CONSTRUCTION_ZONES="$(sed -nE 's/^\[BUDDY-CONSTRUCTION\] zones=([0-9]+) .*/\1/p' <<<"$BUDDY_CONSTRUCTION_LINE")"
+BUDDY_CONSTRUCTION_FRAMES="$(sed -nE 's/.* frames=([0-9]+) .*/\1/p' <<<"$BUDDY_CONSTRUCTION_LINE")"
+BUDDY_CONSTRUCTION_SLOTS="$(sed -nE 's/.* free_block_slots=([0-9]+) .*/\1/p' <<<"$BUDDY_CONSTRUCTION_LINE")"
+BUDDY_CONSTRUCTION_BITMAP="$(sed -nE 's/.* bitmap_words=([0-9]+) .*/\1/p' <<<"$BUDDY_CONSTRUCTION_LINE")"
+BUDDY_CONSTRUCTION_COUNT="$(sed -nE 's/.* constructed=([0-9]+) .*/\1/p' <<<"$BUDDY_CONSTRUCTION_LINE")"
+BUDDY_CONSTRUCTION_AUDITED="$(sed -nE 's/.* audited=([0-9]+) .*/\1/p' <<<"$BUDDY_CONSTRUCTION_LINE")"
+if [[ -z "$BUDDY_CONSTRUCTION_ZONES" || -z "$BUDDY_CONSTRUCTION_FRAMES" \
+  || -z "$BUDDY_CONSTRUCTION_SLOTS" || -z "$BUDDY_CONSTRUCTION_BITMAP" \
+  || -z "$BUDDY_CONSTRUCTION_COUNT" || -z "$BUDDY_CONSTRUCTION_AUDITED" \
+  || "$BUDDY_CONSTRUCTION_ZONES" -eq 0 \
+  || "$BUDDY_CONSTRUCTION_ZONES" -ne "$BUDDY_CONSTRUCTION_COUNT" \
+  || "$BUDDY_CONSTRUCTION_ZONES" -ne "$BUDDY_CONSTRUCTION_AUDITED" \
+  || "$BUDDY_CONSTRUCTION_FRAMES" -ne "$BUDDY_CONSTRUCTION_SLOTS" \
+  || "$BUDDY_CONSTRUCTION_SLOTS" -gt 65536 \
+  || "$BUDDY_CONSTRUCTION_BITMAP" -gt 2048 \
+  || "$BUDDY_CONSTRUCTION_LINE" != *"committed=0 restored=1"* ]]; then
+  echo "BOOT DIAGNOSIS: Buddy construction report is missing or its zone/accounting/rollback fields are inconsistent." >&2
+  exit 1
+fi
+
 BUDDY_METADATA_LINE="$(grep -E '^\[BUDDY-METADATA\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
 BUDDY_METADATA_ZONES="$(sed -nE 's/^\[BUDDY-METADATA\] zones=([0-9]+) .*/\1/p' <<<"$BUDDY_METADATA_LINE")"
 BUDDY_METADATA_FRAMES="$(sed -nE 's/.* frames=([0-9]+) .*/\1/p' <<<"$BUDDY_METADATA_LINE")"
@@ -530,8 +556,16 @@ if [[ -z "$BUDDY_METADATA_ZONES" || -z "$BUDDY_METADATA_FRAMES" \
   || -z "$BUDDY_METADATA_CLAIM_WORDS" || -z "$BUDDY_METADATA_BYTES" \
   || "$BUDDY_METADATA_ZONES" -eq 0 || "$BUDDY_METADATA_FRAMES" != "$BUDDY_METADATA_FREE_SLOTS" \
   || "$BUDDY_METADATA_BITMAP_WORDS" -eq 0 || "$BUDDY_METADATA_CLAIM_WORDS" -eq 0 \
+  || "$BUDDY_METADATA_FREE_SLOTS" -gt 65536 || "$BUDDY_METADATA_BITMAP_WORDS" -gt 2048 \
   || "$BUDDY_METADATA_BYTES" -eq 0 ]]; then
   echo "BOOT DIAGNOSIS: Buddy metadata requirements are missing, incomplete, or inconsistent." >&2
+  exit 1
+fi
+
+if [[ "$BUDDY_CONSTRUCTION_ZONES" -ne "$BUDDY_METADATA_ZONES" \
+  || "$BUDDY_CONSTRUCTION_FRAMES" -ne "$BUDDY_METADATA_FRAMES" \
+  || "$BUDDY_CONSTRUCTION_BITMAP" -ne "$BUDDY_METADATA_BITMAP_WORDS" ]]; then
+  echo "BOOT DIAGNOSIS: Buddy construction rehearsal does not match the metadata preflight inventory." >&2
   exit 1
 fi
 

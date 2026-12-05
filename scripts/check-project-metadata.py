@@ -52,10 +52,12 @@ require(f"**Current kernel candidate:** {version}" in manual,
         "project manual kernel candidate does not match Cargo version")
 require("## Architecture reference" in manual and f"{version}" in manual,
         "project manual architecture/candidate section does not match Cargo version")
-require(f"{version} CI-validated candidate — reversible PMM-to-Buddy handoff rehearsal" in manual,
-        "project manual release history has no current PMM-to-Buddy handoff rehearsal section")
-require("GitHub Actions #107" in readme and "5225d4a32b457ca4b16ae5efc66355d70cf1ac8e" in readme,
-        "README.md does not record the maintainer-reported exact-commit CI result")
+require(f"{version} candidate — all-zone Buddy construction and audit rehearsal (CI pending)" in manual,
+        "project manual release history has no current all-zone Buddy construction rehearsal section")
+require("GitHub Actions #109" in readme and "4491398a3d2b2cf3ff785434f2639bee530c27bc" in readme,
+        "README.md does not record the accepted base-commit CI result")
+require("GitHub Actions #107" in manual and "5225d4a32b457ca4b16ae5efc66355d70cf1ac8e" in manual,
+        "project manual does not preserve the accepted 0.0.78 exact-commit CI result")
 require("GitHub Actions #105" in manual and "0.0.77 accepted" in manual,
         "project manual does not record the accepted 0.0.77 exact-commit CI result")
 require("Buddy-backed detached page-table experiment" in manual,
@@ -139,6 +141,18 @@ require("into_handoff_domain()" in main
         and "into_domain_parts()" in main
         and "ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_PASSED" in main,
         "kernel boot path is missing the reversible PMM-to-Buddy handoff rehearsal")
+frame_core = read("crates/zyros-memory-core/src/frame.rs")
+integration_tests = read("crates/zyros-memory-core/src/integration_tests.rs")
+require("prepare_buddy_allocator" in frame_core
+        and "PreparedClaimedBuddyAllocator" in frame_core
+        and "pub(crate) fn commit(self)" in frame_core,
+        "memory core is missing the prepare/commit split for claimed Buddy allocators")
+require("all_planned_buddy_zones_can_be_prepared_and_audited_before_domain_commit" in integration_tests,
+        "memory core is missing the reversible all-zone prepared-construction host test")
+require("ZYROS_BUDDY_CONSTRUCTION_REHEARSAL_PASSED" in main
+        and "BUDDY-CONSTRUCTION" in main
+        and "committed=0 restored=1" in main,
+        "kernel boot path is missing the all-zone Buddy construction rehearsal")
 require("let mut restored_free_storage = [0u64; 64]" in main
         and "&mut restored_free_storage" in main
         and "restored_free_workspace_audit" in main,
@@ -151,6 +165,10 @@ require("ZYROS_BUDDY_METADATA_PREFLIGHT_PASSED" in qemu_test
 require("ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_PASSED" in qemu_test
         and "PMM-BUDDY-HANDOFF" in qemu_test,
         "QEMU test does not require the reversible PMM-to-Buddy handoff rehearsal")
+require("ZYROS_BUDDY_CONSTRUCTION_REHEARSAL_PASSED" in qemu_test
+        and "BUDDY-CONSTRUCTION" in qemu_test
+        and "committed=0 restored=1" in qemu_test,
+        "QEMU test does not require the complete reversible Buddy construction rehearsal")
 test_names = (
     "test_bounded_reuse_workspace",
     "test_allocator_identity_is_unique",

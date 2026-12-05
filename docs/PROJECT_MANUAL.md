@@ -10,11 +10,11 @@ strategy, release-note, and per-version instruction files.
 
 ## Document control and current snapshot
 
-- **Current kernel version:** 0.0.78 — reversible PMM-to-Buddy handoff rehearsal.
-- **Source commit:** `5225d4a32b457ca4b16ae5efc66355d70cf1ac8e`.
-- **Exact-commit CI evidence:** maintainer-reported GitHub Actions #107 passed for this commit and produced two artifacts.
-- **Previous accepted milestone:** 0.0.77 — full-capacity Buddy metadata workspace preflight; GitHub Actions #105 passed on commit `d393b41e71869a6448c478266c69fd38b6b628b1`.
-- **Current validation boundary:** the 0.0.78 rehearsal passed the reported exact-commit CI workflow. It remains an experimental kernel candidate; this does not construct or activate the global Buddy allocator, enable production CR3 switching, or establish a usable general-purpose OS.
+- **Current kernel version:** 0.0.79 — all-zone Buddy construction and audit rehearsal; candidate validation pending.
+- **Base commit:** `4491398a3d2b2cf3ff785434f2639bee530c27bc`.
+- **Accepted base CI evidence:** maintainer-reported GitHub Actions #109 passed for this exact base commit and produced the 0.0.78 ISO and boot diagnostics.
+- **Previous accepted milestone:** 0.0.78 — reversible PMM-to-Buddy handoff rehearsal; GitHub Actions #107 passed on commit `5225d4a32b457ca4b16ae5efc66355d70cf1ac8e`.
+- **Current validation boundary:** 0.0.79 constructs and audits every source-derived Buddy zone using bounded KernelImage BSS workspaces, drops each prepared allocator before ownership commit, and restores PMM. The candidate has not yet passed CI; it does not activate the global Buddy manager or enable production CR3 switching.
 - **Target:** x86-64 in QEMU; freestanding Rust `no_std`; Limine is the current
   boot adapter, not a permanent architectural commitment.
 - **Runtime boundary:** PMM remains the normal-boot physical allocator. Buddy is
@@ -50,7 +50,7 @@ platform-neutral memory core use:
 ```bash
 cargo test -p zyros-memory-core --target x86_64-unknown-linux-gnu
 cargo check -p zyros-memory-core --target x86_64-unknown-none
-cargo test --manifest-path platform/Cargo.toml --workspace
+cargo test --manifest-path platform/Cargo.toml --workspace --target x86_64-unknown-linux-gnu
 ```
 
 The build scripts target Linux/WSL2. On Windows, use WSL2 or GitHub Actions;
@@ -102,7 +102,7 @@ before committing.
 
 ## Development status
 
-**Current kernel candidate:** 0.0.78 (reversible PMM-to-Buddy domain handoff rehearsal; replays and validates source-derived zone plans, exercises exclusive single-use claims and duplicate rejection, then restores the original PMM; does not construct a Buddy allocator or commit physical ownership; maintainer-reported exact-commit GitHub Actions #107 passed on `5225d4a32b457ca4b16ae5efc66355d70cf1ac8e`; not a stable operating-system release)
+**Current kernel candidate:** 0.0.79 (constructs and audits every source-derived Buddy zone using disjoint bounded BSS metadata slices; drops each prepared allocator before commit and restores PMM; candidate validation pending; not a stable operating-system release)
 **Previous accepted milestone:** 0.0.77 (full-capacity Buddy metadata workspace preflight; GitHub Actions #105 passed on commit `d393b41e71869a6448c478266c69fd38b6b628b1` and produced the 0.0.77 ISO (1.44 MB) and boot diagnostics (24.4 KB), per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), the Architecture and Roadmap sections of this manual, and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
@@ -958,8 +958,8 @@ passed for the 0.0.73 source commit.
 
 ## Implementation matrix
 
-**Source baseline:** 0.0.78; maintainer-reported GitHub Actions #107 passed on commit `5225d4a`
-**Current candidate:** 0.0.78 (experimental; the Kernel is not a stable OS)
+**Source baseline:** 0.0.79 candidate based on accepted base commit `4491398a3d2b2cf3ff785434f2639bee530c27bc`; candidate CI pending
+**Current candidate:** 0.0.79 (experimental; the Kernel is not a stable OS)
 **Purpose:** distinguish implementation in source from integration and validation
 level. A type, API, or unit test does not by itself mean a capability is active
 in the normal kernel boot path.
@@ -989,10 +989,10 @@ in the normal kernel boot path.
 | Area | Current implementation | Status | Boundary / missing proof |
 |---|---|---|---|
 | Physical frame allocator | Reservation-aware `PhysicalFrameAllocator` with explicit move-only frame tokens, bounded release/reuse, explicit zero-fill through the HHDM, read-only accounting, and a checked PMM-to-domain handoff API. | Boot-integrated; 0.0.64 accounting accepted; 0.0.65 handoff accepted; 0.0.66 plan validation accepted; 0.0.67 exclusive Buddy claims accepted; 0.0.68 multi-zone manager accepted | The handoff rejects inconsistent accounting or live PMM tokens and returns the original allocator on failure. Its unsafe caller must separately prove mappings, aliases, shared references, and DMA/device users are gone. The normal boot path still uses PMM; the handoff API is not wired to the global kernel inventory. Allocations are not automatically zeroed. |
-| Buddy allocator | Fixed-capacity Buddy zones, domain-bound claims, multi-zone global best-fit allocation, token-routed release, per-zone metadata audit, overflow-checked aggregate audit, and order-zero frame-token adapter. | Host-tested contract; QEMU synthetic contract; 0.0.69–0.0.75 accepted through CI #99; 0.0.76 detached page-table experiment accepted in CI #103; 0.0.77 adds full-capacity metadata preflight; 0.0.78 handoff rehearsal passed in CI #107 | The preflight sizes plan descriptors, per-zone bitmaps, free-block slots, and claim words. It does not construct the global Buddy manager, connect Buddy to normal allocatable RAM, or replace PMM. |
-| Zone planner | Converts the PMM map and reservation ledger into aligned power-of-two plans; validates the exact ordered plan set and PMM frame inventory after handoff; reports aggregate per-zone bitmap, free-block, claim-workspace, and raw-byte requirements. | Boot-integrated summary; 0.0.66 plan validation accepted; 0.0.67 exclusive claims accepted; 0.0.77 metadata preflight accepted; 0.0.78 reversible handoff rehearsal passed in CI #107 | `MemoryZonePlan` remains descriptive and copyable. Metadata requirements are sizing evidence, not storage or an ownership claim. External CPU/device quiescence remains an unsafe handoff precondition; normal boot does not activate Buddy. |
+| Buddy allocator | Fixed-capacity Buddy zones, domain-bound claims, multi-zone global best-fit allocation, token-routed release, per-zone metadata audit, overflow-checked aggregate audit, and order-zero frame-token adapter. | Host-tested contract; QEMU synthetic contract; 0.0.69–0.0.75 accepted through CI #99; 0.0.76 detached page-table experiment accepted in CI #103; 0.0.77 metadata preflight; 0.0.78 reversible handoff accepted in CI #107; 0.0.79 adds prepared per-zone construction and audit rehearsal (CI pending) | 0.0.79 uses bounded kernel-image BSS workspaces and drops each prepared zone before commit. It does not construct the live global manager, connect Buddy to normal allocatable RAM, or replace PMM. |
+| Zone planner | Converts the PMM map and reservation ledger into aligned power-of-two plans; validates the exact ordered plan set and PMM frame inventory after handoff; reports aggregate per-zone bitmap, free-block, claim-workspace, and raw-byte requirements. | Boot-integrated summary; 0.0.66 plan validation accepted; 0.0.67 exclusive claims accepted; 0.0.77 metadata preflight accepted; 0.0.78 reversible handoff accepted in CI #107; 0.0.79 exercises every planned zone against bounded workspace partitions (CI pending) | `MemoryZonePlan` remains descriptive and copyable. Metadata requirements are sizing evidence, not storage or an ownership claim. External CPU/device quiescence remains an unsafe handoff precondition; normal boot does not activate Buddy. |
 | Physical-frame backend contract | Static `PhysicalFrameBackend` interface with associated move-only tokens and errors; common frame accounting; implementations for PMM and detached claimed Buddy. | Implemented and exercised by the accepted 0.0.72 provider milestone; exact-commit CI #95 passed | Does not switch the active boot allocator, provide synchronization, map or zero frames, maintain TLBs, or establish DMA/device quiescence. Backend access remains exclusive. |
-| Kernel frame provider | `KernelFrameProvider<B>` wraps any `PhysicalFrameBackend`; validates accounting and frame geometry; routes release through the issuing backend; exposes explicit unsafe HHDM zero-fill. The accepted 0.0.76 milestone exercises it with claimed Buddy tokens. | Provider accepted in 0.0.72; HHDM admission accepted in 0.0.75 (#99); Buddy-backed detached page-table experiment accepted in CI #103; 0.0.77 metadata preflight; 0.0.78 exact-commit handoff rehearsal passed in CI #107 | The experiment uses only a dedicated kernel-reserved test subdomain, not general PMM inventory. It does not activate Buddy for normal boot, switch CR3, perform TLB shootdown, or add SMP synchronization. |
+| Kernel frame provider | `KernelFrameProvider<B>` wraps any `PhysicalFrameBackend`; validates accounting and frame geometry; routes release through the issuing backend; exposes explicit unsafe HHDM zero-fill. The accepted 0.0.76 milestone exercises it with claimed Buddy tokens. | Provider accepted in 0.0.72; HHDM admission accepted in 0.0.75 (#99); Buddy-backed detached page-table experiment accepted in CI #103; 0.0.77 metadata preflight; 0.0.78 handoff rehearsal passed in CI #107; 0.0.79 construction rehearsal candidate (CI pending) | The experiment uses only a dedicated kernel-reserved test subdomain, not general PMM inventory. It does not activate Buddy for normal boot, switch CR3, perform TLB shootdown, or add SMP synchronization. |
 | Page-table inspection | Read-only inspection and translation of the active x86-64 page-table hierarchy. | Boot-integrated; QEMU-tested | Inspection does not modify active mappings. |
 | Detached page tables | Candidate hierarchy construction, mapping, independent walking, permission checks, guard markers, unmapping, and empty-workspace handoff. `DetachedPageTable` accepts generic `PhysicalFrameToken` workspace tokens while retaining PMM `PhysicalFrame` as its default. | 0.0.73 accepted; 0.0.75 HHDM admission accepted #99; 0.0.76 Buddy-token-backed detached construction/map/unmap/reclaim accepted in CI #103 | The experiment uses a dedicated 16-frame KernelImage-reserved test pool. It does not prove integration with the global allocatable-memory Buddy inventory, activate the candidate root, or change CR3. |
 | Address-space registry | Bounded lifecycle records, mapping/guard/branch accounting, leases, and detached destruction flows. In 0.0.74, `RegisteredAddressSpace<T>` can begin a backend-neutral retirement transaction and release its table-token workspace through the issuing backend. | 0.0.74 accepted; GitHub Actions #98 passed | Caller must prove the root was never activated and tokens belong to the exact backend. This does not establish process isolation or own all mapped data frames. |
@@ -1171,7 +1171,7 @@ prove TLB/SMP/device quiescence.
 
 ## Architecture reference
 
-### ZyrOS — Architecture Notes (0.0.78 exact-commit CI-validated candidate)
+### ZyrOS — Architecture Notes (0.0.79 candidate; validation pending)
 
 #### Current milestone
 
@@ -1179,13 +1179,11 @@ The accepted 0.0.77 milestone added a checked metadata-capacity summary to the
 source-derived Buddy zone planner. GitHub Actions #105 passed on the exact
 commit and produced the 0.0.77 ISO and boot diagnostics.
 
-The 0.0.78 source commit `5225d4a32b457ca4b16ae5efc66355d70cf1ac8e` passed maintainer-reported GitHub Actions #107. The candidate rehearses the reversible PMM-to-Buddy domain handoff
-before the kernel issues any PMM frame tokens. It consumes the quiescent PMM
-into `PhysicalMemoryHandoffDomain`, regenerates and validates the exact zone
-plans, acquires every exclusive plan claim (including a duplicate-claim
-rejection check), releases all uncommitted claims, and restores the original
-PMM from the same memory-map and reservation sources. It does not construct a
-Buddy allocator, commit a zone to Buddy ownership, or activate a new CR3.
+The accepted base commit `4491398a3d2b2cf3ff785434f2639bee530c27bc` passed maintainer-reported GitHub Actions #109. The 0.0.79 candidate adds a prepared Buddy allocator state that separates metadata construction and audit from the irreversible physical-domain ownership commit.
+
+During boot, the candidate partitions bounded KernelImage BSS workspaces into disjoint per-zone free-block and bitmap slices. It constructs and audits each source-derived zone sequentially, drops each prepared allocator to release its uncommitted plan claim, verifies exact aggregate workspace and frame accounting, then restores the original PMM using the same memory-map and reservation sources.
+
+This is a construction rehearsal only. It does not retain all zones simultaneously, construct a live `ClaimedBuddyZoneManager`, commit physical ranges to Buddy ownership, activate Buddy for normal allocations, or switch CR3. The 0.0.79 candidate remains unvalidated until its own exact-commit CI run passes.
 
 The active Limine HHDM permission report is intentionally distinct from the
 detached candidate HHDM audit: the active bootloader mapping may remain
@@ -4522,24 +4520,49 @@ Safety boundary: this rehearsal does not call `into_buddy_allocator`, create
 physical range to Buddy ownership. PMM is restored before the first allocation.
 Production CR3 activation remains disabled.
 
-#### 0.0.79 — full-capacity global Buddy construction (proposed)
+#### 0.0.79 candidate — all-zone Buddy construction and audit rehearsal (CI pending)
 
-- Reserve and audit the complete metadata workspace before constructing any
-  global Buddy allocator.
-- Prove metadata storage is outside every planned allocatable zone and is
-  reachable through validated writable supervisor NX mappings.
-- Construct each `ClaimedBuddyAllocator` from the exact one-shot zone claim,
-  then compose the zones under one `ClaimedBuddyZoneManager`.
-- Audit exact aggregate frame totals, disjoint zone ranges, free-block capacity,
-  allocation bitmaps, and claim-set commitment.
-- Exercise frame allocation, zero-fill through the validated HHDM, release,
-  retryable failure, and final aggregate accounting.
-- Keep PMM unavailable for every range once Buddy construction commits.
+- [x] Add `PreparedClaimedBuddyAllocator`, separating construction from the
+      one-way physical-domain ownership commit.
+- [x] Preserve the existing single-zone convenience API by implementing it as
+      prepare followed by commit.
+- [x] Add host coverage that prepares and audits every source-derived synthetic
+      zone, drops each uncommitted allocator, and successfully restores PMM.
+- [x] Reserve bounded free-block and bitmap workspaces in the linker-owned
+      kernel-image BSS; the existing KernelImage reservation excludes them from
+      the PMM inventory.
+- [x] Move the critical-mapping descriptor workspace into KernelImage BSS
+      and raise its bounded capacity to 1,024 entries so the enlarged image can
+      be audited without consuming additional bootstrap-stack space.
+- [x] Partition the static workspaces into checked, disjoint per-zone slices.
+- [x] Construct and audit each planned Buddy allocator sequentially, then drop
+      it before preparing the next zone. Require exact aggregate slot and bitmap
+      cursor parity and restore the original PMM.
+- [x] Preserve a safe PMM-only fallback when a memory map exceeds the bounded
+      bootstrap workspace capacities.
+- [ ] Pass exact-commit hosted tests, freestanding checks, Kernel build, ELF
+      inspection, ISO generation, and all QEMU boot-test variants.
 
-Safety boundary: this is a design target. It must not begin until the
-0.0.78 rehearsal passes on the exact pushed commit and metadata storage has a
-reviewed physical ownership model. Production CR3 activation is a separate,
-disabled milestone.
+Safety boundary: this is a construction rehearsal, not global activation. It
+does not retain all zones simultaneously, create a live
+`ClaimedBuddyZoneManager`, commit any zone to Buddy ownership, allocate normal
+frames through Buddy, or enable production CR3 switching. The PMM remains the
+normal-boot allocator.
+
+#### 0.0.80 — atomic global Buddy manager activation (proposed)
+
+- Provide a reviewed batch-preparation and commit path for all planned zones.
+- Construct all zone allocators and validate every metadata workspace before
+  making the physical-domain ownership transfer irreversible.
+- Compose the complete zone set under one `ClaimedBuddyZoneManager`.
+- Verify aggregate accounting, disjoint physical ranges, and single-use claims.
+- Exercise allocation, release, failure recovery, and final inventory parity.
+- Keep PMM unavailable for every range after successful Buddy ownership commit.
+
+Safety boundary: this is a future design target. It must not begin until the
+0.0.79 construction rehearsal passes on its exact pushed commit and the
+batch-commit/rollback behavior has dedicated tests. Production CR3 activation
+remains a separate disabled milestone.
 
 ## Release history
 
@@ -7269,6 +7292,26 @@ allocators, commit physical ranges to Buddy ownership, allocate metadata, or
 activate CR3. Maintainer-reported exact-commit GitHub Actions #107 passed on commit
 `5225d4a32b457ca4b16ae5efc66355d70cf1ac8e`; the milestone remains an
 experimental candidate, not a stable OS release.
+
+### 0.0.79 candidate — all-zone Buddy construction and audit rehearsal
+
+The candidate adds a prepared allocator state that separates constructing a
+Buddy zone from committing its physical-memory domain claim. Boot reserves
+bounded free-block and bitmap workspaces inside the kernel image, then partitions
+those arrays into disjoint slices using the exact source-derived zone plans.
+Each zone is constructed and audited in turn; its prepared allocator is dropped
+before the next zone is prepared, releasing the uncommitted plan claim. The
+candidate requires exact aggregate workspace cursor parity and restores PMM
+with its original reservation source.
+
+The QEMU profile has a bounded capacity of 65,536 free-block slots and 2,048
+bitmap words. If a larger memory map exceeds those limits, the Buddy
+construction rehearsal is skipped and PMM remains active. This is not a live
+global Buddy manager and does not commit any physical range to Buddy ownership.
+
+The candidate is based on accepted commit `4491398a3d2b2cf3ff785434f2639bee530c27bc`.
+GitHub Actions #109 passed for that base commit; validation of the 0.0.79
+candidate is pending.
 
 ## Contribution guidelines
 

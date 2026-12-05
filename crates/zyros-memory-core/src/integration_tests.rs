@@ -845,6 +845,82 @@ fn failed_buddy_construction_releases_plan_claim_and_allows_pmm_rollback() {
 }
 
 #[test]
+fn all_planned_buddy_zones_can_be_prepared_and_audited_before_domain_commit() {
+    let frame_size = frame_size();
+    let owner = PhysicalMemoryDomainOwner::new();
+    // SAFETY: the synthetic range is stable and exclusively owned by this test.
+    let domain = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner, SyntheticMap) }
+        .expect("claim synthetic domain");
+    let mut pmm_reuse = [0u64; 16];
+    let pmm = PhysicalFrameAllocator::new(domain, frame_size, &mut pmm_reuse)
+        .expect("construct synthetic PMM");
+    // SAFETY: the PMM has no outstanding tokens and the synthetic range has no
+    // external mappings, aliases, DMA references, or device users.
+    let handoff = unsafe { pmm.into_handoff_domain() }.expect("quiescent handoff");
+
+    let classes = MemoryZoneClassPolicy::new(BuddyZoneClass::new(1), BuddyZoneClass::new(2));
+    let mut plans = [MemoryZonePlan::EMPTY; 8];
+    let plan_count = handoff
+        .plan_zones(4, classes, &mut plans)
+        .expect("plan source-derived zones");
+    assert!(plan_count > 0);
+
+    let mut claim_words = [AtomicUsize::new(0)];
+    let claims = handoff
+        .claim_zone_plans(4, classes, &plans[..plan_count], &mut claim_words)
+        .expect("create exclusive claim set");
+
+    let mut prepared_zones = 0usize;
+    let mut prepared_frames = 0u64;
+    for index in 0..plan_count {
+        let plan = plans[index];
+        let mut free_blocks = [BuddyFreeBlockSlot::EMPTY; 16];
+        let mut bitmap = [0u64; 1];
+        let claim = claims.claim(index).expect("claim planned zone");
+        let prepared = claim
+            .prepare_buddy_allocator(&mut free_blocks, &mut bitmap)
+            .expect("prepare planned Buddy allocator without committing domain");
+
+        assert_eq!(prepared.plan(), plan);
+        let accounting = prepared.audit().expect("audit prepared Buddy allocator");
+        assert_eq!(accounting.total_frames(), plan.frame_count());
+        assert_eq!(accounting.free_frames(), plan.frame_count());
+        assert_eq!(accounting.allocated_frames(), 0);
+        assert_eq!(accounting.allocated_blocks(), 0);
+        assert_eq!(
+            accounting.free_metadata_slots(),
+            free_blocks.len().saturating_sub(1)
+        );
+
+        prepared_zones += 1;
+        prepared_frames = prepared_frames
+            .checked_add(accounting.total_frames())
+            .expect("prepared frame total must not overflow");
+        drop(prepared);
+
+        // Dropping an uncommitted prepared allocator releases only its plan
+        // claim; it must not commit or transfer the physical-memory domain.
+        assert_eq!(claims.claimed_count(), 0);
+    }
+
+    assert_eq!(prepared_zones, plan_count);
+    assert_eq!(prepared_frames, handoff.total_frames());
+    drop(claims);
+
+    let (domain, reservations, restored_frame_size, accounting) = handoff
+        .into_domain_parts()
+        .expect("all prepared zones were dropped without committing the domain");
+    assert!(reservations.is_none());
+    assert_eq!(restored_frame_size, frame_size);
+    assert!(accounting.is_quiescent());
+
+    let mut restored_reuse = [0u64; 16];
+    let restored = PhysicalFrameAllocator::new(domain, frame_size, &mut restored_reuse)
+        .expect("restore PMM after complete multi-zone construction rehearsal");
+    assert_eq!(restored.total_frames(), accounting.total_frames());
+}
+
+#[test]
 fn buddy_claim_workspace_must_be_zeroed_and_sufficient() {
     let frame_size = frame_size();
     let owner = PhysicalMemoryDomainOwner::new();
