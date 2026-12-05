@@ -4566,21 +4566,30 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("[ OK ] Detached 2 MiB page mapping unmap/remap lifecycle passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_2M_PAGE_LIFECYCLE_PASSED\r\n");
 
-    let direct_map_audit_report = match arch::x86_64::kernel_address_space::audit_allocatable_hhdm(
+    let buddy_hhdm_admission = match arch::x86_64::kernel_address_space::audit_buddy_hhdm_admission(
         &page_table_inspector,
         &mut critical_page_table,
-        boot_memory_regions,
+        frame_allocator.memory_map(),
+        Some(&reservation_registry),
+        frame_size,
+        18,
+        memory::MemoryZoneClassPolicy::new(
+            memory::BuddyZoneClass::new(1),
+            memory::BuddyZoneClass::new(2),
+        ),
+        buddy_zone_summary,
         hhdm_offset,
     ) {
         Ok(report) => report,
         Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Complete active-to-candidate HHDM audit: ");
+            arch::x86_64::serial::write_str("[FAIL] Buddy HHDM admission audit: ");
             arch::x86_64::serial::write_str(error.as_str());
             arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_ADDRESS_SPACE_FAILED\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_ADMISSION_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
     };
+    let direct_map_audit_report = buddy_hhdm_admission.hhdm_audit();
     arch::x86_64::serial::write_str("[ OK ] Complete allocatable HHDM coverage and RW/NX/supervisor permissions audited\r\n");
     arch::x86_64::serial::write_str("[HHDM-AUDIT] regions=");
     arch::x86_64::serial::write_dec_u64(direct_map_audit_report.allocatable_regions());
@@ -4590,6 +4599,17 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_dec_u64(direct_map_audit_report.bytes_checked());
     arch::x86_64::serial::write_str("\r\n");
     debugcon_write_str("[DEBUG] ZYROS_COMPLETE_HHDM_AUDIT_PASSED\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Buddy zone inventory admitted by complete active/candidate HHDM audit\r\n");
+    arch::x86_64::serial::write_str("[BUDDY-HHDM] zones=");
+    arch::x86_64::serial::write_dec_u64(buddy_hhdm_admission.zone_count() as u64);
+    arch::x86_64::serial::write_str(" planned_frames=");
+    arch::x86_64::serial::write_dec_u64(buddy_hhdm_admission.planned_frames());
+    arch::x86_64::serial::write_str(" frame_size=");
+    arch::x86_64::serial::write_dec_u64(buddy_hhdm_admission.frame_size_bytes());
+    arch::x86_64::serial::write_str(" mapped_pages=");
+    arch::x86_64::serial::write_dec_u64(direct_map_audit_report.pages_checked());
+    arch::x86_64::serial::write_str("\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_ADMISSION_PASSED\r\n");
 
     let candidate_table_audit = match arch::x86_64::kernel_address_space::audit_candidate_table_frames(
         &mut critical_page_table,

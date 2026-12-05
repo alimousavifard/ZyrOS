@@ -6,8 +6,10 @@
 //! does not consume.
 
 use crate::memory::{
-    MemoryRegion, MemoryRegionKind, PageMapping, PagePermissions, PageSize,
-    PhysicalAddress, VirtualAddress,
+    FrameSize, MemoryMapZonePlanner, MemoryRegion, MemoryRegionKind, MemoryRegionSource,
+    MemoryReservationSource, MemoryZoneClassPolicy, MemoryZonePlanError,
+    MemoryZonePlanSummary, PageMapping, PagePermissions, PageSize, PhysicalAddress,
+    VirtualAddress,
 };
 
 use super::activation::{CriticalMapping, CriticalMappingRole};
@@ -44,6 +46,10 @@ pub enum KernelAddressSpaceError {
     CandidateTableFrameNotMapped,
     LargePageLifecycleMismatch,
     WritableAliasOfProtectedPage,
+    BuddyZonePlan(MemoryZonePlanError),
+    BuddyPlanSummaryMismatch,
+    BuddyPlanFrameSizeMismatch,
+    BuddyPlanHhdmCoverageMismatch,
 }
 
 impl KernelAddressSpaceError {
@@ -71,6 +77,10 @@ impl KernelAddressSpaceError {
             Self::CandidateTableFrameNotMapped => "candidate page-table frame is not reachable through the candidate HHDM",
             Self::LargePageLifecycleMismatch => "2 MiB mapping unmap/remap lifecycle did not preserve its translation",
             Self::WritableAliasOfProtectedPage => "an allocatable HHDM range would create a writable alias of protected kernel or descriptor memory",
+            Self::BuddyZonePlan(error) => error.as_str(),
+            Self::BuddyPlanSummaryMismatch => "Buddy zone plan no longer matches the PMM-derived source summary",
+            Self::BuddyPlanFrameSizeMismatch => "Buddy zone frame size does not match the x86-64 HHDM page size",
+            Self::BuddyPlanHhdmCoverageMismatch => "audited HHDM coverage cannot contain the complete Buddy zone inventory",
         }
     }
 }
@@ -105,6 +115,25 @@ impl KernelAddressSpaceAuditReport {
     pub const fn allocatable_regions(self) -> u64 { self.allocatable_regions }
     pub const fn pages_checked(self) -> u64 { self.pages_checked }
     pub const fn bytes_checked(self) -> u64 { self.bytes_checked }
+}
+
+/// Evidence that every source-derived Buddy-eligible frame lies inside the
+/// allocatable physical ranges whose active and detached HHDM translations
+/// were exhaustively audited. This is an admission audit only: it does not
+/// claim zones, construct a Buddy allocator, or activate the detached root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuddyHhdmAdmissionReport {
+    zone_count: usize,
+    planned_frames: u64,
+    frame_size_bytes: u64,
+    hhdm: KernelAddressSpaceAuditReport,
+}
+
+impl BuddyHhdmAdmissionReport {
+    pub const fn zone_count(self) -> usize { self.zone_count }
+    pub const fn planned_frames(self) -> u64 { self.planned_frames }
+    pub const fn frame_size_bytes(self) -> u64 { self.frame_size_bytes }
+    pub const fn hhdm_audit(self) -> KernelAddressSpaceAuditReport { self.hhdm }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -577,7 +606,7 @@ pub fn verify_2m_mapping_lifecycle(
 pub fn audit_allocatable_hhdm(
     active: &PageTableInspector<'_>,
     candidate: &mut DetachedPageTable<'_, '_, '_>,
-    regions: &[MemoryRegion],
+    regions: &dyn MemoryRegionSource,
     hhdm_offset: u64,
 ) -> Result<KernelAddressSpaceAuditReport, KernelAddressSpaceError> {
     let physical_limit = 1u64 << active.physical_address_bits();
@@ -587,7 +616,10 @@ pub fn audit_allocatable_hhdm(
         bytes_checked: 0,
     };
 
-    for region in regions.iter().copied() {
+    for index in 0..regions.region_count() {
+        let region = regions
+            .region_at(index)
+            .ok_or(KernelAddressSpaceError::InvalidMemoryRegion)?;
         if !is_hhdm_allocatable(region.kind) {
             continue;
         }
@@ -648,6 +680,67 @@ pub fn audit_allocatable_hhdm(
         return Err(KernelAddressSpaceError::EmptyAllocatableMap);
     }
     Ok(report)
+}
+
+/// Prove that the complete source-derived Buddy frame inventory is covered
+/// by the same allocatable HHDM ranges audited in both the active and detached
+/// page tables. The planner summary is recomputed from the exact memory-map and
+/// reservation sources supplied here and compared with the earlier PMM parity
+/// summary, preventing the admission check from silently using a different map.
+///
+/// Buddy plans contain only `Usable` and verified `ReclaimedBootloader` frames;
+/// `audit_allocatable_hhdm` checks every page in those ranges (and may check a
+/// safe superset). Thus every planned Buddy frame is proven reachable through
+/// the candidate HHDM with writable, supervisor-only, non-executable mappings.
+/// This does not claim zones, construct a Buddy manager, or activate CR3.
+pub fn audit_buddy_hhdm_admission(
+    active: &PageTableInspector<'_>,
+    candidate: &mut DetachedPageTable<'_, '_, '_>,
+    regions: &dyn MemoryRegionSource,
+    reservations: Option<&dyn MemoryReservationSource>,
+    frame_size: FrameSize,
+    max_order: u8,
+    classes: MemoryZoneClassPolicy,
+    expected_summary: MemoryZonePlanSummary,
+    hhdm_offset: u64,
+) -> Result<BuddyHhdmAdmissionReport, KernelAddressSpaceError> {
+    if frame_size.bytes() != PAGE_BYTES {
+        return Err(KernelAddressSpaceError::BuddyPlanFrameSizeMismatch);
+    }
+
+    let summary = MemoryMapZonePlanner::summarize(
+        regions,
+        reservations,
+        frame_size,
+        max_order,
+        classes,
+    )
+    .map_err(KernelAddressSpaceError::BuddyZonePlan)?;
+
+    if summary != expected_summary || summary.zone_count() == 0 || summary.frame_count() == 0 {
+        return Err(KernelAddressSpaceError::BuddyPlanSummaryMismatch);
+    }
+    if summary.frame_size_bytes() != frame_size.bytes() {
+        return Err(KernelAddressSpaceError::BuddyPlanFrameSizeMismatch);
+    }
+
+    let hhdm = audit_allocatable_hhdm(active, candidate, regions, hhdm_offset)?;
+    let planned_bytes = summary
+        .frame_count()
+        .checked_mul(frame_size.bytes())
+        .ok_or(KernelAddressSpaceError::AddressOverflow)?;
+    if summary.frame_count() > hhdm.pages_checked()
+        || planned_bytes > hhdm.bytes_checked()
+    {
+        return Err(KernelAddressSpaceError::BuddyPlanHhdmCoverageMismatch);
+    }
+
+    Ok(BuddyHhdmAdmissionReport {
+        zone_count: summary.zone_count(),
+        planned_frames: summary.frame_count(),
+        frame_size_bytes: summary.frame_size_bytes(),
+        hhdm,
+    })
 }
 
 /// Ensure every allocated page-table workspace frame is reachable through the

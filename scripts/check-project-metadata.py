@@ -35,12 +35,14 @@ require(f"**Current development candidate:** {version}" in manual,
         "project manual development status does not match Cargo version")
 require("## Architecture reference" in manual and f"{version} candidate" in manual,
         "project manual architecture/candidate section does not match Cargo version")
-require(f"{version} candidate — generic registered address-space backend" in manual,
-        "project manual roadmap/release history has no current candidate section")
-require("generic registered address-space backend" in manual,
-        "project manual is missing the generic registered address-space candidate notes")
-require("GitHub Actions #97" in manual and "Run #96" in manual,
-        "project manual does not record the accepted base and resolved whitespace failure")
+require(f"{version} candidate — Buddy HHDM admission audit" in manual,
+        "project manual roadmap/release history has no current Buddy HHDM candidate section")
+require("Buddy HHDM admission audit" in manual,
+        "project manual is missing the current Buddy HHDM admission notes")
+require("GitHub Actions #98" in manual and "GitHub Actions #97" in manual,
+        "project manual does not record the accepted 0.0.74 and 0.0.73 milestones")
+require("audit_buddy_hhdm_admission" in read("src/arch/x86_64/kernel_address_space.rs"),
+        "Buddy HHDM admission audit API is missing")
 require("## Release history" in manual, "release history is missing from project manual")
 require("## Contribution guidelines" in manual, "contribution guidelines are missing from project manual")
 require("## Limine dependency" in manual, "Limine dependency notes are missing from project manual")
@@ -78,6 +80,11 @@ contract_tests = read("src/boot/contract_tests.rs")
 main = read("src/main.rs")
 boot_mod = read("src/boot/mod.rs")
 diagnostics = read("src/boot/diagnostics.rs")
+require("audit_buddy_hhdm_admission(" in main and "ZYROS_BUDDY_HHDM_ADMISSION_PASSED" in main,
+        "normal QEMU boot path does not exercise the Buddy HHDM admission audit")
+qemu_test = read("scripts/test-qemu.sh")
+require("ZYROS_BUDDY_HHDM_ADMISSION_PASSED" in qemu_test and "BUDDY-HHDM" in qemu_test,
+        "QEMU test does not require the Buddy HHDM admission result")
 test_names = (
     "test_bounded_reuse_workspace",
     "test_allocator_identity_is_unique",

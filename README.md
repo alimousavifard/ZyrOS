@@ -10,20 +10,24 @@ kernel; boot and basic operation must not depend on a network or AI model.
 
 ## Current status
 
-- **Development candidate:** 0.0.74 — generic registered address-space backend.
-- **Last accepted milestone:** 0.0.73 — generic detached page-table backend and consolidated project documentation.
-- **Accepted CI evidence:** GitHub Actions #97 passed on commit
-  `a5d55b8a36f6cb797b2153bf21a3d5b4e3d32284` and produced the 0.0.73 ISO
+- **Development candidate:** 0.0.75 — Buddy HHDM admission audit.
+- **Last accepted milestone:** 0.0.74 — generic registered address-space teardown.
+- **Accepted CI evidence:** GitHub Actions #98 passed on commit
+  `1488371e73c77129957492f41c683a981425448d` and produced the 0.0.74 ISO
   (1.43 MB) and boot diagnostics (23.4 KB), as reported by the maintainer.
-- **Run #96:** its metadata/whitespace failure was resolved by consolidating
-  project documentation and removing the stale `ZyrOS_0.0.72.patch` artifact;
-  Run #97 subsequently passed the full configured workflow.
+- **Previous accepted milestone:** GitHub Actions #97 passed on commit
+  `a5d55b8a36f6cb797b2153bf21a3d5b4e3d32284` and produced the 0.0.73 ISO.
+- **Run #96:** the metadata/whitespace failure was resolved by consolidating
+  project documentation and removing the stale `ZyrOS_0.0.72.patch` artifact.
 - **Current target:** x86-64 in QEMU; Rust `no_std`; Limine boot adapter.
 
-PMM remains the normal-boot physical allocator. Buddy is not activated in the
-normal boot path. The 0.0.74 generic registered address-space backend is a candidate
-change and still requires exact-commit CI validation. ZyrOS is experimental;
-it is not yet a usable desktop, mobile, or general-purpose server OS.
+The 0.0.75 candidate adds a boot-time admission audit that recomputes the
+source-derived Buddy zone summary from the PMM's exact memory map and
+reservation ledger, then checks the active and detached HHDM mappings for all
+allocatable ranges. It does not construct or activate a Buddy allocator. PMM
+remains the normal-boot physical allocator; Buddy remains detached. ZyrOS is
+experimental and is not yet a usable desktop, mobile, or general-purpose server
+OS.
 
 ## Build and test
 

@@ -493,6 +493,16 @@ if ! grep -Fq '[DEBUG] ZYROS_COMPLETE_HHDM_AUDIT_PASSED' "$DEBUGCON_LOG" 2>/dev/
   exit 1
 fi
 
+if ! grep -Fq '[DEBUG] ZYROS_BUDDY_HHDM_ADMISSION_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: source-derived Buddy inventory was not admitted by the active/candidate HHDM audit." >&2
+  exit 1
+fi
+
+if ! grep -Eq '\[BUDDY-HHDM\] zones=[1-9][0-9]* planned_frames=[1-9][0-9]* frame_size=4096 mapped_pages=[1-9][0-9]*' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: Buddy HHDM admission report is missing or has an empty inventory." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[DEBUG] ZYROS_CANDIDATE_TABLE_HHDM_AUDIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: candidate page-table HHDM reachability audit marker was not found." >&2
   exit 1
