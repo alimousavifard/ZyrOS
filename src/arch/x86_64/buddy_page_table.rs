@@ -330,7 +330,8 @@ pub fn run(
     }
 
     let table_frame_count = levels as usize;
-    let mut table_frames = core::array::from_fn(|_| None);
+    let mut table_frames: [Option<_>; MAX_TABLE_FRAMES] =
+        core::array::from_fn(|_| None);
     for slot in table_frames[..table_frame_count].iter_mut() {
         *slot = manager
             .allocate_frame(None)
