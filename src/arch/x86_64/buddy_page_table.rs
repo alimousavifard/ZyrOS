@@ -257,7 +257,11 @@ pub fn run(
         return Err("Buddy page-table experiment requires 4 KiB frames");
     }
 
-    let virtual_base = core::ptr::addr_of!(BUDDY_PAGE_TABLE_TEST_MEMORY.0) as u64;
+    // SAFETY: Only the raw address is obtained here; no reference to the
+    // mutable static is created.
+    let virtual_base = unsafe {
+        core::ptr::addr_of!(BUDDY_PAGE_TABLE_TEST_MEMORY.0) as u64
+    };
     let (_, zone_base) = verify_backing_and_hhdm_mappings(active, direct_map, virtual_base)?;
     verify_kernel_image_reservation(reservations, zone_base, ZONE_BYTES)?;
 
