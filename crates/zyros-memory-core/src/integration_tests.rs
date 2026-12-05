@@ -7,6 +7,8 @@
 
 use core::sync::atomic::AtomicUsize;
 
+use crate::backend::PhysicalFrameToken;
+
 use crate::{
     BuddyAllocation, BuddyAllocatorError, BuddyFreeBlockSlot, BuddyZone, BuddyZoneClass,
     BuddyZoneClaimError, BuddyZoneManager, ClaimedBuddyZoneManager,
