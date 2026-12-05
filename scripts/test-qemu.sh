@@ -514,7 +514,7 @@ BUDDY_METADATA_FRAMES="$(sed -nE 's/.* frames=([0-9]+) .*/\1/p' <<<"$BUDDY_METAD
 BUDDY_METADATA_BITMAP_WORDS="$(sed -nE 's/.* bitmap_words=([0-9]+) .*/\1/p' <<<"$BUDDY_METADATA_LINE")"
 BUDDY_METADATA_FREE_SLOTS="$(sed -nE 's/.* free_block_slots=([0-9]+) .*/\1/p' <<<"$BUDDY_METADATA_LINE")"
 BUDDY_METADATA_CLAIM_WORDS="$(sed -nE 's/.* claim_words=([0-9]+) .*/\1/p' <<<"$BUDDY_METADATA_LINE")"
-BUDDY_METADATA_BYTES="$(sed -nE 's/.* raw_bytes=([0-9]+)$/\1/p' <<<"$BUDDY_METADATA_LINE")"
+BUDDY_METADATA_BYTES="$(sed -nE 's/.* raw_bytes=([0-9]+)[[:space:]]*$/\1/p' <<<"$BUDDY_METADATA_LINE")"
 if [[ -z "$BUDDY_METADATA_ZONES" || -z "$BUDDY_METADATA_FRAMES" \
   || -z "$BUDDY_METADATA_BITMAP_WORDS" || -z "$BUDDY_METADATA_FREE_SLOTS" \
   || -z "$BUDDY_METADATA_CLAIM_WORDS" || -z "$BUDDY_METADATA_BYTES" \

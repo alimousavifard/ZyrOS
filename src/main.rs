@@ -1376,7 +1376,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     );
     arch::x86_64::serial::write_str(" claim_words=");
     arch::x86_64::serial::write_dec_u64(buddy_claim_words as u64);
-    arch::x86_64::serial::write_str(" bytes=");
+    arch::x86_64::serial::write_str(" raw_bytes=");
     arch::x86_64::serial::write_dec_u64(buddy_metadata_bytes as u64);
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("[ OK ] Complete multi-zone Buddy metadata workspace preflight passed\r\n");
