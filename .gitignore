@@ -1,5 +1,4 @@
 /target/
 /build/
 /tools/limine/*
-!/tools/limine/README.md
 *.iso

@@ -28,7 +28,7 @@ jobs:
           test -n "$version"
           echo "value=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Validate project metadata and patch whitespace
+      - name: Validate project metadata and committed whitespace
         shell: bash
         run: |
           python3 scripts/check-project-metadata.py

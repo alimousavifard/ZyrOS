@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail CI when the ZyrOS package version and project status documents drift."""
+"""Validate ZyrOS package metadata and canonical documentation layout."""
 
 from pathlib import Path
 import re
@@ -12,7 +12,6 @@ def read(relative: str) -> str:
         raise SystemExit(f"metadata check: required file is missing: {relative}")
     return path.read_text(encoding="utf-8")
 
-
 def require(condition: bool, message: str) -> None:
     if not condition:
         raise SystemExit(f"metadata check: {message}")
@@ -20,35 +19,61 @@ def require(condition: bool, message: str) -> None:
 
 cargo = read("Cargo.toml")
 version_match = re.search(r'(?m)^version = "([0-9]+\.[0-9]+\.[0-9]+)"$', cargo)
-require(version_match is not None, "could not read the kernel package version from Cargo.toml")
+require(version_match is not None, "could not read kernel package version from Cargo.toml")
 version = version_match.group(1)
 
 memory_cargo = read("crates/zyros-memory-core/Cargo.toml")
 memory_version = re.search(r'(?m)^version = "([^"]+)"$', memory_cargo)
-require(memory_version is not None, "could not read the memory-core package version")
+require(memory_version is not None, "could not read memory-core package version")
 require(memory_version.group(1) == version, "kernel and memory-core package versions differ")
 
-release_notes = f"docs/RELEASE_NOTES_{version}.md"
-notes = read(release_notes)
 readme = read("README.md")
-status = read("docs/DEVELOPMENT_STATUS.md")
-architecture = read("docs/ARCHITECTURE.md")
-roadmap = read("docs/ROADMAP.md")
-strategy = read("docs/PRODUCT_STRATEGY.md")
-
-require(f"**Development candidate:** {version} " in readme,
+manual = read("docs/PROJECT_MANUAL.md")
+require(f"**Development candidate:** {version}" in readme,
         "README.md does not identify the Cargo version as its development candidate")
-require(f"**Current development candidate:** {version} " in status,
-        "DEVELOPMENT_STATUS.md does not identify the Cargo version as its current candidate")
-require(f"Architecture Notes ({version} candidate)" in architecture,
-        "ARCHITECTURE.md heading does not match the Cargo version")
-require(f"## {version} —" in roadmap,
-        "ROADMAP.md has no section for the current candidate")
-require(f"# ZyrOS {version} —" in notes,
-        "release notes heading does not match the Cargo version")
-require(f"development line is {version}" in strategy,
-        "PRODUCT_STRATEGY.md current development line is stale")
+require(f"**Current development candidate:** {version}" in manual,
+        "project manual development status does not match Cargo version")
+require("## Architecture reference" in manual and f"{version} candidate" in manual,
+        "project manual architecture/candidate section does not match Cargo version")
+require(f"{version} — Generic detached page-table backend" in manual,
+        "project manual roadmap/release history has no current candidate section")
+require(f"ZyrOS {version} — Generic detached page-table backend" in manual,
+        "project manual release history is missing the current candidate notes")
+require("GitHub Actions #95" in manual and "Run #96" in manual,
+        "project manual does not record the accepted base and latest validation boundary")
+require("## Release history" in manual, "release history is missing from project manual")
+require("## Contribution guidelines" in manual, "contribution guidelines are missing from project manual")
+require("## Limine dependency" in manual, "Limine dependency notes are missing from project manual")
 
+# The canonical manual replaces overlapping per-file documentation.
+obsolete_docs = (
+    "docs/ARCHITECTURE.md",
+    "docs/DEVELOPMENT_STATUS.md",
+    "docs/IMPLEMENTATION_MATRIX.md",
+    "docs/PRODUCT_STRATEGY.md",
+    "docs/ROADMAP.md",
+)
+for relative in obsolete_docs:
+    require(not (ROOT / relative).exists(), f"obsolete split document remains: {relative}")
+require(not list((ROOT / "docs").glob("RELEASE_NOTES_*.md")),
+        "per-version release-note files remain outside the consolidated manual")
+require(not list(ROOT.glob("ZyrOS_*.patch")),
+        "generated/version-specific patch file remains in repository root")
+require(not list(ROOT.glob("ZyrOS_*_APPLY_INSTRUCTIONS.txt")),
+        "per-version apply instructions remain in repository root")
+require(not list(ROOT.glob("ZyrOS_*_CHANGE_SUMMARY.txt")),
+        "per-version change summaries remain in repository root")
+require(not list(ROOT.glob("ZyrOS_*_README.txt")),
+        "one-off version repair notes remain in repository root")
+for obsolete in ("PACKAGE-INFO.txt", "PATCH-README.md", "README-WINDOWS.txt", "COMPILE-FIX-0.0.32.md"):
+    require(not (ROOT / obsolete).exists(), f"obsolete root documentation remains: {obsolete}")
+
+for relative in ("README.md", "CONTRIBUTING.md", "docs/PROJECT_MANUAL.md"):
+    for line_number, line in enumerate(read(relative).splitlines(), start=1):
+        require(line == line.rstrip(" \t"),
+                f"trailing whitespace in {relative}:{line_number}")
+
+# Preserve the existing boot contract test wiring checks.
 contract_tests = read("src/boot/contract_tests.rs")
 main = read("src/main.rs")
 boot_mod = read("src/boot/mod.rs")
@@ -70,16 +95,12 @@ for name in test_names:
     call = f"boot::contract_tests::{name}()"
     require(call in main, f"kernel entry no longer invokes {name}")
     call_positions.append(main.index(call))
-require(call_positions == sorted(call_positions),
-        "kernel contract-test call order changed")
+require(call_positions == sorted(call_positions), "kernel contract-test call order changed")
 require(not any(f"fn {name}() -> bool" in main for name in test_names),
         "a moved contract-test function is still defined in main.rs")
-require("pub(crate) mod contract_tests;" in boot_mod,
-        "boot contract-test module is not declared")
-require("pub mod diagnostics;" in boot_mod,
-        "boot diagnostics module is not declared")
-require("pub(crate) fn report_memory_map" in diagnostics,
-        "boot memory-map diagnostic function is missing")
+require("pub(crate) mod contract_tests;" in boot_mod, "boot contract-test module is not declared")
+require("pub mod diagnostics;" in boot_mod, "boot diagnostics module is not declared")
+require("pub(crate) fn report_memory_map" in diagnostics, "boot memory-map diagnostic function is missing")
 require("boot::diagnostics::report_memory_map(&boot_info)" in main,
         "kernel entry does not use the boot diagnostics module")
 require("pub(crate) fn test_kernel_frame_provider_contract<'allocator, S: MemoryRegionSource>(" in contract_tests,
