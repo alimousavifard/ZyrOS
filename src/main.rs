@@ -610,12 +610,18 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::halt_forever();
     }
 
-    // The reuse metadata is caller-owned storage. It lives on the bootstrap
-    // stack for this smoke test; the allocator itself does not need a heap.
+    // PMM reuse metadata is caller-owned and remains borrowed for the original
+    // allocator lifetime. Rollback therefore uses a distinct, separately
+    // reserved bootstrap-stack workspace when reconstructing the PMM.
     let mut free_storage = [0u64; 64];
+    let mut restored_free_storage = [0u64; 64];
     let free_storage_capacity = free_storage.len() as u64;
     let free_storage_virtual_start = free_storage.as_ptr() as usize as u64;
     let free_storage_byte_length = core::mem::size_of_val(&free_storage) as u64;
+    let restored_free_storage_virtual_start =
+        restored_free_storage.as_ptr() as usize as u64;
+    let restored_free_storage_byte_length =
+        core::mem::size_of_val(&restored_free_storage) as u64;
 
     let page_table_inspector = match unsafe {
         arch::x86_64::paging_inspect::PageTableInspector::current(&direct_map)
@@ -1073,6 +1079,25 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         }
     };
 
+    let restored_allocator_metadata_reserved_pages = match reserve_virtual_range(
+        &page_table_inspector,
+        &mut reservation_registry,
+        restored_free_storage_virtual_start,
+        restored_free_storage_byte_length,
+        memory::MemoryReservationKind::AllocatorMetadata,
+        memory::MemoryReservationOwner::Kernel,
+        memory::ReservationLifetime::Permanent,
+    ) {
+        Ok(count) => count,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Restored allocator metadata physical reservation: ");
+            arch::x86_64::serial::write_str(error);
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
     let reservation_audit = match arch::x86_64::memory_inventory::audit_reservation_coverage(
         &boot_info,
         &reservation_registry,
@@ -1111,6 +1136,8 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_dec_u64(active_page_table_reserved_frames);
     arch::x86_64::serial::write_str(" allocator_metadata_pages=");
     arch::x86_64::serial::write_dec_u64(allocator_metadata_reserved_pages);
+    arch::x86_64::serial::write_str(" restored_allocator_metadata_pages=");
+    arch::x86_64::serial::write_dec_u64(restored_allocator_metadata_reserved_pages);
     arch::x86_64::serial::write_str(" idt_pages=");
     arch::x86_64::serial::write_dec_u64(idt_reserved_pages);
     arch::x86_64::serial::write_str(" gdt_pages=");
@@ -1240,7 +1267,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
     };
-    let mut frame_allocator = match memory::PhysicalFrameAllocator::new_with_reservations(
+    let frame_allocator = match memory::PhysicalFrameAllocator::new_with_reservations(
         physical_memory_domain,
         frame_size,
         &mut free_storage,
@@ -1585,7 +1612,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let mut frame_allocator = match memory::PhysicalFrameAllocator::new_with_reservations(
         restored_domain,
         restored_frame_size,
-        &mut free_storage,
+        &mut restored_free_storage,
         restored_reservations,
     ) {
         Ok(allocator) => allocator,
@@ -2018,6 +2045,22 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
     };
+    let restored_free_workspace_audit =
+        match arch::x86_64::memory_inventory::audit_bootstrap_stack_object(
+            &page_table_inspector,
+            bootstrap_stack,
+            restored_free_storage_virtual_start,
+            restored_free_storage_byte_length,
+        ) {
+            Ok(report) => report,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Restored physical allocator metadata workspace inventory: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
 
     arch::x86_64::serial::write_str("[MEMORY] active_page_table_frames=");
     arch::x86_64::serial::write_dec_u64(page_table_ownership.total_frames());
@@ -2037,6 +2080,8 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_dec_u64(allocator_object_audit.page_count());
     arch::x86_64::serial::write_str(" free_workspace_pages=");
     arch::x86_64::serial::write_dec_u64(free_workspace_audit.page_count());
+    arch::x86_64::serial::write_str(" restored_free_workspace_pages=");
+    arch::x86_64::serial::write_dec_u64(restored_free_workspace_audit.page_count());
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("[ OK ] Active page-table frames, allocator metadata, and required HHDM ranges inventoried\r\n");
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_PASSED\r\n");
@@ -4725,6 +4770,14 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         free_storage_virtual_start,
         free_storage_byte_length,
         "allocator metadata workspace dependency range",
+    );
+    append_critical_range_or_halt(
+        &mut critical_mapping_workspace,
+        &mut critical_mapping_count,
+        arch::x86_64::activation::CriticalMappingRole::KernelStack,
+        restored_free_storage_virtual_start,
+        restored_free_storage_byte_length,
+        "restored allocator metadata workspace dependency range",
     );
 
     let critical_mappings = &critical_mapping_workspace[..critical_mapping_count];

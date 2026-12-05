@@ -120,6 +120,10 @@ require("into_handoff_domain()" in main
         and "into_domain_parts()" in main
         and "ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_PASSED" in main,
         "kernel boot path is missing the reversible PMM-to-Buddy handoff rehearsal")
+require("let mut restored_free_storage = [0u64; 64]" in main
+        and "&mut restored_free_storage" in main
+        and "restored_free_workspace_audit" in main,
+        "PMM rollback must use and audit a distinct reserved metadata workspace")
 require(".required_claim_words()" in read("crates/zyros-memory-core/src/frame.rs"),
         "PMM-to-domain handoff does not reuse the planner's checked claim-workspace requirement")
 require("ZYROS_BUDDY_METADATA_PREFLIGHT_PASSED" in qemu_test
