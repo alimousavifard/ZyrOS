@@ -41,6 +41,29 @@ impl<E, T> KernelFrameProviderAllocationError<E, T> {
     }
 }
 
+/// A workspace-release failure that retains the rejected backend token.
+///
+/// Frames released before `index` remain released. The slot at `index` is
+/// empty because its token is held by `error`; later workspace slots are not
+/// processed. Recover the token with `into_parts`, restore it to that slot,
+/// and retry after handling the backend-specific error.
+#[must_use = "recover the rejected frame token before retrying workspace release"]
+#[derive(Debug)]
+pub struct KernelFrameProviderWorkspaceReleaseError<E> {
+    index: usize,
+    error: E,
+}
+
+impl<E> KernelFrameProviderWorkspaceReleaseError<E> {
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    pub fn into_parts(self) -> (usize, E) {
+        (self.index, self.error)
+    }
+}
+
 /// Errors encountered while accessing a backend-owned frame through the HHDM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KernelFrameProviderAccessError {
@@ -125,6 +148,33 @@ impl<'backend, B: PhysicalFrameBackend> KernelFrameProvider<'backend, B> {
     /// The backend's release error preserves the original token for retry.
     pub fn free_frame(&mut self, frame: B::FrameToken) -> Result<(), B::FreeError> {
         self.backend.free_frame(frame)
+    }
+
+    /// Release every present token in a detached page-table frame workspace.
+    ///
+    /// Successful slots become `None`. If one release fails, earlier slots
+    /// remain released, the failing slot is left `None` while its token is
+    /// returned inside the error, and later slots remain untouched. Restore
+    /// the token to the reported index before retrying. Every token must have
+    /// been issued by the exact backend instance borrowed by this provider.
+    pub fn free_frame_workspace(
+        &mut self,
+        frames: &mut [Option<B::FrameToken>],
+    ) -> Result<usize, KernelFrameProviderWorkspaceReleaseError<B::FreeError>> {
+        let mut released = 0usize;
+        for (index, slot) in frames.iter_mut().enumerate() {
+            let Some(frame) = slot.take() else {
+                continue;
+            };
+
+            match self.backend.free_frame(frame) {
+                Ok(()) => released += 1,
+                Err(error) => {
+                    return Err(KernelFrameProviderWorkspaceReleaseError { index, error });
+                }
+            }
+        }
+        Ok(released)
     }
 
     /// Explicitly zero one frame through the active direct map.

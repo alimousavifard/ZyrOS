@@ -5,10 +5,11 @@
 //! address space therefore remains untouched in this milestone.
 
 use core::arch::{asm, x86_64::__cpuid};
+use core::marker::PhantomData;
 
 use crate::memory::{
     FrameAllocatorError, MemoryRegionSource, PageMapping, PagePermissions,
-    PhysicalAddress, PhysicalFrame, PhysicalFrameAllocator, VirtualAddress,
+    PhysicalAddress, PhysicalFrame, PhysicalFrameAllocator, PhysicalFrameToken, VirtualAddress,
 };
 
 use super::borrowed_frame::BorrowedPhysicalFrame;
@@ -158,14 +159,22 @@ impl DetachedPageTranslation {
 
 /// Owns a bounded, detached hierarchy of x86-64 page-table frames.
 ///
-/// The caller supplies all table-frame ownership tokens and a parallel
-/// activity bitmap. The first frame is the root; remaining frames form a
-/// bounded pool. Empty intermediate tables can be reclaimed and reused.
+/// The caller supplies backend-issued table-frame ownership tokens and a
+/// parallel activity bitmap. The first frame is the root; remaining frames
+/// form a bounded pool. Empty intermediate tables can be reclaimed and reused.
 ///
 /// The hierarchy is not active: this type never writes CR3 or invalidates TLBs.
-pub struct DetachedPageTable<'view, 'slots, 'allocator> {
+pub struct DetachedPageTable<
+    'view,
+    'slots,
+    'allocator,
+    T = PhysicalFrame<'allocator>,
+>
+where
+    T: PhysicalFrameToken,
+{
     direct_map: &'view DirectMapView,
-    table_frames: &'slots mut [Option<PhysicalFrame<'allocator>>],
+    table_frames: &'slots mut [Option<T>],
     table_frame_active: &'slots mut [bool],
     levels: u8,
     linear_address_bits: u8,
@@ -174,9 +183,12 @@ pub struct DetachedPageTable<'view, 'slots, 'allocator> {
     used_table_frames: usize,
     mapping_count: usize,
     guard_count: usize,
+    _allocator_lifetime: PhantomData<&'allocator ()>,
 }
 
-impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
+impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
+    DetachedPageTable<'view, 'slots, 'allocator, T>
+{
     /// Prepare an empty hierarchy using a caller-provided pool of allocator-issued frames.
     ///
     /// At least one frame per paging level is required to create the first
@@ -186,13 +198,17 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
     ///
     /// # Safety
     /// Every token in `table_frames` must come from the same live physical
-    /// frame allocator and validated memory map used to construct `direct_map`.
-    /// The frames must be mapped by that view's active HHDM for the duration
-    /// of this object. The caller must retain exclusive ownership of the
-    /// supplied tokens and must not release or alias their frames.
+    /// frame backend instance and validated physical-memory domain. Each token
+    /// must represent exactly one 4 KiB frame, and the backend frame size must
+    /// match `direct_map.frame_size()`. The complete frames must be mapped by
+    /// that view's active HHDM for the duration of this object. The caller must
+    /// retain exclusive ownership of the supplied tokens and must not release
+    /// or alias their frames. `PhysicalFrameToken` exposes only an address, so
+    /// these provenance and geometry requirements are caller-verified safety
+    /// preconditions rather than facts inferred by this constructor.
     pub unsafe fn new(
         direct_map: &'view DirectMapView,
-        table_frames: &'slots mut [Option<PhysicalFrame<'allocator>>],
+        table_frames: &'slots mut [Option<T>],
         table_frame_active: &'slots mut [bool],
         levels: u8,
         physical_address_bits: u8,
@@ -274,6 +290,7 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
             used_table_frames: 1,
             mapping_count: 0,
             guard_count: 0,
+            _allocator_lifetime: PhantomData,
         })
     }
 
@@ -284,7 +301,7 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
     pub fn map_4k(
         &mut self,
         mapping: PageMapping,
-        backing_frame: &PhysicalFrame<'allocator>,
+        backing_frame: &T,
     ) -> Result<(), PageTableBuildError> {
         if mapping.physical_start().value() != backing_frame.start_address() {
             return Err(PageTableBuildError::BackingFrameMismatch);
@@ -1320,7 +1337,7 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
     pub fn verify_mapping(
         &mut self,
         mapping: PageMapping,
-        backing_frame: &PhysicalFrame<'allocator>,
+        backing_frame: &T,
     ) -> Result<(), PageTableBuildError> {
         if mapping.page_size().bytes() != PAGE_BYTES
             || mapping.physical_start().value() != backing_frame.start_address()
@@ -1476,6 +1493,63 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
         self.table_frames.len() - self.used_table_frames
     }
 
+    /// Validate that this detached hierarchy is empty and every workspace
+    /// slot still contains its original backend-issued token.
+    ///
+    /// This check is backend-neutral. It proves that the builder has no mapped
+    /// leaves, guards, or live intermediate branches and that the root page is
+    /// zeroed. It does not prove that the root was never activated externally.
+    pub fn validate_empty_workspace(&mut self) -> Result<(), PageTableBuildError> {
+        if self.mapping_count != 0
+            || self.guard_count != 0
+            || self.used_table_frames != 1
+            || self.table_frame_active.first().copied() != Some(true)
+            || self.table_frame_active.iter().skip(1).any(|active| *active)
+        {
+            return Err(PageTableBuildError::PageTableNotEmptyForReclaim);
+        }
+
+        match self.table_is_empty(0) {
+            Ok(true) => {}
+            Ok(false) => return Err(PageTableBuildError::PageTableNotEmptyForReclaim),
+            Err(error) => return Err(error),
+        }
+
+        if self.table_frames.iter().any(Option::is_none) {
+            return Err(PageTableBuildError::IncompleteFrameWorkspace);
+        }
+
+        Ok(())
+    }
+
+    /// Consume an empty detached hierarchy and return its still-owned frame
+    /// tokens to the caller for release through the backend that issued them.
+    ///
+    /// # Safety
+    /// The caller must guarantee that this root has never been loaded into
+    /// CR3 on any CPU and that no CPU or external code retains or uses any of
+    /// its page-table frame addresses. Every token must be returned only to
+    /// the exact backend instance that issued it. This method does not release
+    /// tokens; it transfers the workspace borrow back to the caller.
+    pub unsafe fn into_empty_frame_workspace(
+        mut self,
+    ) -> Result<&'slots mut [Option<T>], (PageTableBuildError, Self)> {
+        if let Err(error) = self.validate_empty_workspace() {
+            return Err((error, self));
+        }
+
+        for active in self.table_frame_active.iter_mut() {
+            *active = false;
+        }
+
+        Ok(self.table_frames)
+    }
+
+}
+
+impl<'view, 'slots, 'allocator>
+    DetachedPageTable<'view, 'slots, 'allocator, PhysicalFrame<'allocator>>
+{
     /// Consume an empty detached hierarchy and transfer its frame workspace to
     /// an explicit physical-frame reclamation handle.
     ///
@@ -1500,24 +1574,7 @@ impl<'view, 'slots, 'allocator> DetachedPageTable<'view, 'slots, 'allocator> {
         &mut self,
         allocator: &PhysicalFrameAllocator<'allocator, S>,
     ) -> Result<(), PageTableBuildError> {
-        if self.mapping_count != 0
-            || self.guard_count != 0
-            || self.used_table_frames != 1
-            || self.table_frame_active.first().copied() != Some(true)
-            || self.table_frame_active.iter().skip(1).any(|active| *active)
-        {
-            return Err(PageTableBuildError::PageTableNotEmptyForReclaim);
-        }
-
-        match self.table_is_empty(0) {
-            Ok(true) => {}
-            Ok(false) => return Err(PageTableBuildError::PageTableNotEmptyForReclaim),
-            Err(error) => return Err(error),
-        }
-
-        if self.table_frames.iter().any(Option::is_none) {
-            return Err(PageTableBuildError::IncompleteFrameWorkspace);
-        }
+        self.validate_empty_workspace()?;
 
         if allocator.free_storage_remaining() < self.table_frames.len() {
             return Err(PageTableBuildError::FrameReleaseWorkspaceInsufficient);

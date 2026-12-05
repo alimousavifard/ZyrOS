@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.72 (generic kernel frame-provider candidate; PMM remains the normal-boot allocator; Buddy is not activated for normal boot; exact-commit CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.73 (generic detached page-table workspace candidate; PMM remains the normal-boot allocator; Buddy is not activated for normal boot; exact-commit CI pending; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.70 — frame-granular claimed Buddy allocation API; GitHub Actions #91 passed on commit `018141e` and produced the 0.0.70 ISO (1.42 MB) plus boot diagnostics (23.3 KB), per maintainer-provided result.
+**Last accepted milestone:** 0.0.72 — generic kernel frame provider; GitHub Actions #95 passed on commit `5ac8b3a` and produced the 0.0.72 ISO (1.43 MB) plus boot diagnostics (23.4 KB), per maintainer-provided result.
 
 **Current test target:** x86-64 in QEMU
 
@@ -978,9 +978,9 @@ allocation method is intentionally unconstrained; zone-class and DMA-placement
 requests remain backend-specific until a separate capability contract is needed.
 
 
-## Generic kernel frame provider (0.0.72 candidate)
+## Generic kernel frame provider (0.0.72 accepted)
 
-The 0.0.72 candidate adds a kernel-side `KernelFrameProvider` adapter over the
+The accepted 0.0.72 milestone adds a kernel-side `KernelFrameProvider` adapter over the
 shared `PhysicalFrameBackend` contract. It preserves backend-specific move-only
 tokens and release errors, validates frame geometry and normalized accounting,
 and provides an explicit unsafe zero-fill operation through the active HHDM.
@@ -989,8 +989,34 @@ exclusive borrow still prevents release of the token during the frame window.
 
 The normal QEMU boot contract exercises the provider against a real PMM frame,
 checks the zeroed first and last bytes, and verifies that allocation accounting
-is restored after release. This is an adapter milestone, not a page-table
-allocator switch: `DetachedPageTable` and `RegisteredAddressSpace` still use
-PMM-owned frame tokens, PMM remains the normal boot allocator, Buddy remains
-detached, and no CR3 activation or SMP/TLB guarantee is introduced. Exact-commit
-Rust, ELF, ISO, and QEMU validation remain pending.
+is restored after release. GitHub Actions #95 passed on commit `5ac8b3a` and
+produced the 0.0.72 ISO (1.43 MB) plus boot diagnostics (23.4 KB), per the
+maintainer-provided result. This is an adapter milestone, not a page-table
+allocator switch: PMM remains the normal boot allocator, Buddy remains detached,
+and no CR3 activation or SMP/TLB guarantee is introduced.
+
+
+## Generic detached page-table backend (0.0.73 candidate)
+
+The 0.0.73 candidate parameterizes `DetachedPageTable` over any
+`PhysicalFrameToken`, while preserving the existing PMM token as its default
+type so current callers and the PMM-specific `RegisteredAddressSpace` remain
+source-compatible. Mapping and verification now accept the backend token type.
+The builder exposes a backend-neutral empty-workspace preflight and an unsafe
+consuming handoff that returns the still-owned tokens to the caller; it does
+not free them or infer backend provenance.
+
+`KernelFrameProvider::free_frame_workspace` releases a returned workspace
+through the exact backend instance and preserves the rejected token plus slot
+index on failure. A compile-time generic contract probe checks page-table
+construction, map, verify, unmap, and workspace handoff for an arbitrary
+`PhysicalFrameBackend`. The real QEMU smoke test exercises workspace release
+against the active PMM/HHDM. Buddy-backed page-table construction remains
+compile-time only because no Buddy frame range has yet been admitted and
+audited in the active HHDM.
+
+PMM remains the normal boot allocator. `RegisteredAddressSpace`, activation,
+CR3/TLB lifecycle, and the existing reclamation handle remain PMM-specific.
+This milestone does not activate Buddy, does not switch page-table allocation
+in normal boot, and does not claim SMP safety or production address-space
+activation.

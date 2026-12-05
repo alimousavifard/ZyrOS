@@ -1,4 +1,4 @@
-# ZyrOS 0.0.72 — Generic kernel frame provider (candidate)
+# ZyrOS 0.0.72 — Generic kernel frame provider (accepted)
 
 ## Summary
 

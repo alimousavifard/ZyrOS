@@ -6,11 +6,12 @@
 
 use crate::arch;
 use crate::memory::{
-    self, MemoryRegionSource, MemoryReservationSource, PhysicalFrameBackend,
+    self, MemoryRegionSource, MemoryReservationSource, PageMapping, PhysicalFrameBackend,
     PhysicalFrameReleaseFailure, PhysicalFrameToken,
 };
 use crate::arch::x86_64::direct_map::DirectMapView;
 use crate::arch::x86_64::frame_provider::KernelFrameProvider;
+use crate::arch::x86_64::paging_build::{DetachedPageTable, PageTableBuildError};
 use core::sync::atomic::AtomicUsize;
 
 /// Exercise the same frame-granular backend contract against PMM and Buddy.
@@ -113,11 +114,17 @@ pub(crate) fn test_kernel_frame_provider_contract<'allocator, S: MemoryRegionSou
         false
     };
 
-    let release_ok = match provider.free_frame(frame) {
-        Ok(()) => true,
+    let mut release_workspace = [Some(frame)];
+    let release_ok = match provider.free_frame_workspace(&mut release_workspace) {
+        Ok(released) => released == 1 && release_workspace[0].is_none(),
         Err(failure) => {
-            let recovered = failure.into_frame();
-            let _ = provider.free_frame(recovered);
+            let (index, rejected) = failure.into_parts();
+            if let Some(slot) = release_workspace.get_mut(index) {
+                *slot = Some(rejected.into_frame());
+                if let Some(recovered) = slot.take() {
+                    let _ = provider.free_frame(recovered);
+                }
+            }
             false
         }
     };
@@ -134,6 +141,53 @@ pub(crate) fn test_kernel_frame_provider_contract<'allocator, S: MemoryRegionSou
         && after.total_frames() == before.total_frames()
         && after.allocated_frames() == before.allocated_frames()
         && after.available_frames() == before.available_frames()
+}
+
+/// Compile-time API probe proving that the detached page-table builder can
+/// consume the associated token type of any `PhysicalFrameBackend`.
+///
+/// This helper is intentionally not called by normal boot: Buddy-backed frames
+/// are not yet admitted to the active HHDM. Its generic body is compiled by the
+/// kernel build and checks construction, mapping, verification, unmapping, and
+/// backend-neutral empty-workspace validation without dereferencing synthetic
+/// Buddy addresses.
+///
+/// # Safety
+/// The caller must satisfy every safety precondition of
+/// `DetachedPageTable::new`, including exact backend provenance, 4 KiB frame
+/// geometry, complete active-HHDM coverage, and exclusive ownership.
+#[allow(dead_code)]
+unsafe fn generic_page_table_backend_compile_probe<'view, 'slots, B>(
+    direct_map: &'view DirectMapView,
+    table_frames: &'slots mut [Option<B::FrameToken>],
+    table_frame_active: &'slots mut [bool],
+    levels: u8,
+    physical_address_bits: u8,
+    mapping: PageMapping,
+    backing_frame: &B::FrameToken,
+) -> Result<(), PageTableBuildError>
+where
+    B: PhysicalFrameBackend,
+{
+    let mut page_table = unsafe {
+        DetachedPageTable::<'view, 'slots, 'view, B::FrameToken>::new(
+            direct_map,
+            table_frames,
+            table_frame_active,
+            levels,
+            physical_address_bits,
+        )?
+    };
+
+    page_table.map_4k(mapping, backing_frame)?;
+    page_table.verify_mapping(mapping, backing_frame)?;
+    if page_table.unmap_4k(mapping.virtual_start())?.is_none() {
+        return Err(PageTableBuildError::InvalidConstructedEntry);
+    }
+    page_table.validate_empty_workspace()?;
+    let _workspace = unsafe { page_table.into_empty_frame_workspace() }
+        .map_err(|(error, _page_table)| error)?;
+    Ok(())
 }
 
 /// Validate the five linker-defined kernel image ranges, including the

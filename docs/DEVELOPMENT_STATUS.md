@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.72 (generic kernel frame-provider candidate; PMM remains the normal-boot allocator; Buddy is not activated for normal boot; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.70 (frame-granular claimed Buddy allocation API; GitHub Actions #91 passed on commit `018141e` and produced the 0.0.70 ISO and boot diagnostics, per maintainer-provided result)
+**Current development candidate:** 0.0.73 (generic detached page-table workspace candidate; PMM remains the normal-boot allocator; Buddy is not activated for normal boot; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.72 (generic kernel frame provider; GitHub Actions #95 passed on commit `5ac8b3a` and produced the 0.0.72 ISO (1.43 MB) and boot diagnostics (23.4 KB), per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -796,7 +796,7 @@ external CPU/device quiescence. A successful audit is a read-only accounting
 snapshot, not proof of external-reference retirement.
 
 
-## 0.0.72 candidate — generic kernel frame provider
+## 0.0.72 accepted — generic kernel frame provider
 
 - Add `KernelFrameProvider<B: PhysicalFrameBackend>` as the kernel-facing
   adapter for allocation, release, and normalized backend accounting.
@@ -816,3 +816,27 @@ The provider is a first integration seam, not yet a generic page-table builder.
 The next gate is to parameterize detached page-table workspace ownership and
 reclamation over a backend token without weakening HHDM, mapping, or release
 proofs. Exact-commit Rust and QEMU validation remain pending.
+
+
+## 0.0.73 candidate — generic detached page-table backend
+
+- Parameterize `DetachedPageTable` over `PhysicalFrameToken`, with
+  `PhysicalFrame<'allocator>` retained as the default type for compatibility.
+- Generalize page-table construction, owned-frame mapping, and mapping
+  verification over the concrete backend token.
+- Add backend-neutral empty-workspace validation and an unsafe consuming
+  handoff that returns still-owned tokens without freeing them.
+- Add `KernelFrameProvider::free_frame_workspace` to release tokens through
+  the exact backend and preserve the failed token and workspace index.
+- Add a compile-time generic contract probe for construction, map, verify,
+  unmap, and workspace handoff with an arbitrary `PhysicalFrameBackend`.
+- Exercise workspace release against a real PMM frame and active HHDM in the
+  QEMU boot contract.
+
+Safety boundary: the generic builder trusts the caller to prove that every
+token is a single 4 KiB frame from the same backend instance and physical
+domain and that the complete frame is covered by the active HHDM. Buddy-backed
+page-table construction is not run because Buddy ranges are not yet admitted
+and audited in the active HHDM. `RegisteredAddressSpace`, PMM-specific
+reclamation, normal boot allocation, CR3 activation, and TLB/SMP behavior are
+unchanged. Exact-commit Rust, ELF, ISO, and QEMU validation remain pending.

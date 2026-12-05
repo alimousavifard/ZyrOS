@@ -86,5 +86,11 @@ require("pub(crate) fn test_kernel_frame_provider_contract<'allocator, S: Memory
         "kernel frame-provider contract test is missing")
 require("boot::contract_tests::test_kernel_frame_provider_contract(&direct_map, &mut frame_allocator)" in main,
         "kernel entry does not invoke the frame-provider contract test")
+require("generic_page_table_backend_compile_probe" in contract_tests,
+        "generic page-table backend compile probe is missing")
+require("pub unsafe fn into_empty_frame_workspace" in read("src/arch/x86_64/paging_build.rs"),
+        "backend-neutral page-table workspace handoff is missing")
+require("pub fn free_frame_workspace" in read("src/arch/x86_64/frame_provider.rs"),
+        "generic frame-provider workspace release is missing")
 
 print(f"ZyrOS metadata check passed for development candidate {version}.")

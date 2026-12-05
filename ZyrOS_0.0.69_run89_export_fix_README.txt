@@ -1,0 +1,24 @@
+ZyrOS 0.0.69 — Run #89 kernel memory facade export fix
+
+Root cause:
+ClaimedBuddyZoneManager is already publicly re-exported by
+crates/zyros-memory-core/src/lib.rs, but src/memory/mod.rs did not re-export it
+from the kernel-facing memory module. The boot contract test imports the type
+through `memory::{ ... }`, so the kernel build could not resolve that import.
+
+Fix:
+Add ClaimedBuddyZoneManager to the existing `pub use zyros_memory_core::{...}`
+list in src/memory/mod.rs. No allocator logic, tests, ownership semantics, or
+boot execution behavior is changed.
+
+Apply to the existing repository:
+  git apply --check ZyrOS_0.0.69_run89_export_fix.patch
+  git apply ZyrOS_0.0.69_run89_export_fix.patch
+  python3 scripts/check-project-metadata.py
+  git diff --check
+  cargo test -p zyros-memory-core
+  cargo check --workspace --target x86_64-unknown-none
+
+Then commit and push. Rust/Cargo/QEMU validation must be performed by the
+repository CI on the exact resulting commit. This package was not compiled in
+the preparation environment because Rust and Cargo are unavailable there.

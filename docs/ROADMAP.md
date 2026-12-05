@@ -1300,7 +1300,7 @@ pin, or dereference frames; perform TLB maintenance; establish DMA/IOMMU
 coherency; or prove external CPU/device quiescence.
 
 
-## 0.0.72 — Generic kernel frame provider (candidate)
+## 0.0.72 — Generic kernel frame provider (accepted)
 
 - [x] Add a kernel-side `KernelFrameProvider` over `PhysicalFrameBackend`.
 - [x] Preserve backend-specific ownership tokens and release-failure recovery.
@@ -1314,9 +1314,37 @@ coherency; or prove external CPU/device quiescence.
       backend token while preserving mapping and release safety.
 - [ ] Prove HHDM coverage for any Buddy-backed frame before using it for
       page-table construction; do not assume synthetic Buddy ranges are mapped.
-- [ ] Pass exact-commit host tests, freestanding checks, kernel Build, ELF
-      inspection, ISO generation, and all QEMU boot-test variants.
+- [x] Pass exact-commit host tests, freestanding checks, kernel Build, ELF
+      inspection, ISO generation, and all QEMU boot-test variants. GitHub Actions
+      #95 passed on commit `5ac8b3a`; the workflow produced the 0.0.72 ISO
+      (1.43 MB) and boot diagnostics (23.4 KB), per maintainer report.
 
 Safety boundary: PMM remains the normal boot allocator. Buddy remains detached.
 The page-table builder and address-space reclamation still require PMM tokens.
 No CR3 activation, TLB shootdown, DMA coherency, or SMP guarantee is added.
+
+
+## 0.0.73 — Generic detached page-table backend (candidate)
+
+- [x] Parameterize `DetachedPageTable` over `PhysicalFrameToken` while keeping
+      the PMM `PhysicalFrame` type as the compatibility default.
+- [x] Generalize page-table workspace construction, owned-frame mapping, and
+      mapping verification over the backend token type.
+- [x] Add backend-neutral empty-workspace validation and a consuming handoff
+      that returns tokens to the caller without releasing them.
+- [x] Add `KernelFrameProvider::free_frame_workspace` with exact-backend
+      release routing and failure-token recovery.
+- [x] Add a compile-time generic page-table API probe and exercise workspace
+      release against the real PMM/HHDM in the QEMU boot contract.
+- [ ] Add an independently verified HHDM coverage admission for Buddy ranges
+      before attempting runtime Buddy-backed page-table construction.
+- [ ] Generalize `RegisteredAddressSpace` and its retirement transaction over
+      backend tokens without weakening ownership or rollback guarantees.
+- [ ] Pass exact-commit host tests, freestanding checks, kernel Build, ELF
+      inspection, ISO generation, and all QEMU boot-test variants.
+
+Safety boundary: the generic builder does not prove token provenance, frame
+size, physical-domain identity, or HHDM coverage; these remain unsafe caller
+preconditions. Workspace handoff does not free tokens. The normal boot path
+remains PMM-backed, Buddy remains detached, and CR3 activation, TLB shootdown,
+SMP, and production address-space isolation are not introduced.

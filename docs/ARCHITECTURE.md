@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.72 candidate)
+# ZyrOS — Architecture Notes (0.0.73 candidate)
 
 ## Current milestone
 
@@ -1685,7 +1685,7 @@ allocation method is unconstrained; zone-class and DMA-placement requests remain
 backend-specific rather than being silently flattened into the shared contract.
 
 
-## 0.0.72 candidate — generic kernel frame provider
+## 0.0.72 accepted — generic kernel frame provider
 
 `KernelFrameProvider<B>` is a kernel-side adapter over the portable
 `PhysicalFrameBackend` contract. It retains the associated backend token and
@@ -1712,3 +1712,28 @@ normal boot allocator remains PMM. `DetachedPageTable` and
 `RegisteredAddressSpace` still own PMM-specific `PhysicalFrame` tokens, so this
 candidate does not yet provide backend-generic page-table construction or
 reclamation, CR3 activation, TLB shootdown, or SMP synchronization.
+
+
+## 0.0.73 candidate — generic detached page-table workspace
+
+`DetachedPageTable` now has a backend-token type parameter constrained by
+`PhysicalFrameToken`. The default remains the PMM `PhysicalFrame` type, so the
+existing x86-64 boot and address-space adapters continue to use their current
+PMM-specific paths. The page-table constructor, owned 4 KiB map operation, and
+mapping verifier accept the generic token type and access its bytes only
+through the existing validated HHDM `DirectMapView`.
+
+The builder can validate that a detached hierarchy is empty and transfer its
+workspace borrow back to the caller without releasing the tokens. This generic
+handoff deliberately does not decide which backend owns a token or free it.
+`KernelFrameProvider::free_frame_workspace` is the matching release adapter;
+it returns the failing token and slot index on a rejected release, leaving
+previously released and not-yet-processed slots distinguishable.
+
+The compile-time contract probe instantiates the builder API over the
+associated token of any `PhysicalFrameBackend`. The QEMU runtime contract still
+uses PMM tokens covered by the active HHDM. Buddy-backed table construction is
+not executed until the Buddy domain has an independently verified HHDM
+coverage proof. The `RegisteredAddressSpace` adapter and current page-table
+reclamation transaction remain PMM-specific. No normal-boot allocator switch,
+CR3 activation, TLB shootdown, or SMP synchronization is added.
