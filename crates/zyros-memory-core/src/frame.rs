@@ -187,21 +187,21 @@ impl<'a> FrameFreeError<'a> {
     }
 }
 
-/// One-shot authority for claiming a physical-memory domain.
+/// One-shot authority for claiming an independently assigned physical-memory domain.
 ///
-/// The platform/boot layer creates exactly one owner for a physical address
-/// space and keeps it alive while the allocator or any frame token exists. The
-/// atomic claim bit prevents the same owner from issuing two domain claims.
-/// Creating another owner for overlapping physical memory is an unsafe caller
-/// error at `PhysicalMemoryDomain::claim_exclusive`.
+/// The platform/boot layer retains one owner for each independently assigned
+/// range while its allocator or frame tokens exist. Separate owners may be
+/// used for explicitly partitioned, non-overlapping subdomains; overlapping
+/// owners remain an unsafe caller error at `PhysicalMemoryDomain::claim_exclusive`.
+/// The atomic claim bit prevents the same owner from issuing two domain claims.
 #[must_use = "retain the one-shot owner while its allocator or frame tokens exist"]
 pub struct PhysicalMemoryDomainOwner {
     claimed: AtomicBool,
 }
 
 impl PhysicalMemoryDomainOwner {
-    /// Create a fresh one-shot claim authority. Do not create multiple owners
-    /// for overlapping physical-memory ranges.
+    /// Create a fresh one-shot claim authority. Use separate owners only for
+    /// explicitly partitioned, non-overlapping physical-memory ranges.
     pub const fn new() -> Self {
         Self {
             claimed: AtomicBool::new(false),
@@ -234,10 +234,13 @@ impl<'a, S: MemoryRegionSource> PhysicalMemoryDomain<'a, S> {
     /// The caller must guarantee that every allocatable physical range exposed
     /// by `memory_map` is exclusively assigned to this owner and that no other
     /// `PhysicalMemoryDomainOwner` or live allocator can issue frames from any
-    /// overlapping range. Use one owner per physical address space. The source
-    /// must be stable, validated, address-ordered, and non-overlapping. Any
-    /// physical aliases or platform-specific exclusions must be represented by
-    /// the reservation source supplied to the allocator.
+    /// overlapping range. Separate owners are permitted only for explicitly
+    /// partitioned, non-overlapping subdomains; this type does not track ranges
+    /// and cannot enforce that partition. The source must be stable, validated,
+    /// address-ordered, and non-overlapping. Any physical aliases or
+    /// platform-specific exclusions must be represented by the reservation
+    /// source supplied to the allocator, or the source must be an explicitly
+    /// carved-out subdomain whose exclusive ownership is independently proven.
     ///
     /// The owner rejects a second claim made through the same value. The
     /// returned non-cloneable domain is consumed by one allocator; the owner
@@ -688,16 +691,17 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
     /// `PhysicalFrameHandoffFailure` so the caller can recover and retry.
     ///
     /// # Safety
-    /// The caller must independently ensure that every allocatable physical
-    /// range has no remaining external use before calling this method and that
-    /// no such use can be introduced during the handoff. This includes active
-    /// page-table mappings, direct-map aliases, shared-frame references, DMA
-    /// mappings or transfers, device accesses, pinned references, and any other
-    /// CPU or device access path. The PMM accounting check only proves that no
-    /// PMM-issued `PhysicalFrame` token remains with a caller; it cannot inspect
-    /// those external resources. The caller must also ensure that the returned
-    /// domain remains alive for the entire lifetime of any allocator later
-    /// constructed over its ranges.
+    /// The caller must independently ensure that no competing allocator, CPU
+    /// client, shared-frame reference, DMA operation, device access, pin, or
+    /// other external user can access the transferred ranges during or after
+    /// handoff. A validated mapping such as the active HHDM may remain only as
+    /// the deliberately retained access path for the receiving allocator; all
+    /// accesses through it must be serialized by that allocator's owner, and
+    /// no other alias may be dereferenced concurrently. The PMM accounting
+    /// check proves only that no PMM-issued `PhysicalFrame` token remains with
+    /// a caller; it cannot inspect mappings or device references. The caller
+    /// must also keep the returned domain alive for every allocator and token
+    /// later constructed over its ranges.
     pub unsafe fn into_handoff_domain(
         self,
     ) -> Result<PhysicalMemoryHandoffDomain<'a, S>, PhysicalFrameHandoffFailure<'a, S>> {

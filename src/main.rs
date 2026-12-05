@@ -5398,6 +5398,43 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_PASSED\r\n");
     }
 
+    // Exercise the generic page-table builder with real, domain-claimed Buddy
+    // frame tokens. The test uses a dedicated subrange of the KernelImage
+    // reservation, so it cannot overlap the normal PMM's allocatable inventory.
+    let buddy_page_table_report = match arch::x86_64::buddy_page_table::run(
+        &page_table_inspector,
+        &direct_map,
+        &reservation_registry,
+        page_table_levels,
+        cpu_paging_state.physical_address_bits(),
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Buddy-backed detached page-table experiment: ");
+            arch::x86_64::serial::write_str(error);
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    arch::x86_64::serial::write_str("[ OK ] Buddy-backed detached page-table allocation, map/unmap, and reclamation passed\r\n");
+    arch::x86_64::serial::write_str("[BUDDY-PGTABLE] zone_base=");
+    arch::x86_64::serial::write_hex_u64(buddy_page_table_report.zone_base());
+    arch::x86_64::serial::write_str(" zone_frames=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.zone_frames());
+    arch::x86_64::serial::write_str(" table_frames=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.table_frames());
+    arch::x86_64::serial::write_str(" backing_frame=");
+    arch::x86_64::serial::write_hex_u64(buddy_page_table_report.backing_frame());
+    arch::x86_64::serial::write_str(" mapped_va=");
+    arch::x86_64::serial::write_hex_u64(buddy_page_table_report.mapping_virtual_address());
+    arch::x86_64::serial::write_str(" released_table_frames=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.released_table_frames());
+    arch::x86_64::serial::write_str(" final_free_frames=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.final_free_frames());
+    arch::x86_64::serial::write_str("\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED\r\n");
+
     #[cfg(feature = "qemu-cr3-rollback-test")]
     {
         if arch::x86_64::activation::interrupts_enabled() {

@@ -1,7 +1,9 @@
-//! Access to PMM-allocatable physical frames through the bootloader-provided HHDM.
+//! Access to exclusively owned physical frames through the bootloader-provided HHDM.
 //!
 //! This is not a page-table manager. It consumes an HHDM offset supplied by
-//! the active boot adapter and never creates or changes mappings.
+//! the active boot adapter and never creates or changes mappings. Normal boot
+//! uses PMM-allocatable frames; controlled experiments may also use a
+//! separately owned, explicitly reserved subdomain after auditing its HHDM.
 
 use core::arch::asm;
 use core::marker::PhantomData;
@@ -81,9 +83,12 @@ impl DirectMapView {
     /// # Safety
     /// `frame` must be a live, exclusively owned, single-frame token issued
     /// by a backend whose frame size matches this view and whose validated
-    /// physical ranges are covered by the active HHDM. Its region must be
-    /// `Usable` or a verified `ReclaimedBootloader` region, and no other alias
-    /// may access the frame while the returned exclusive window is alive.
+    /// physical range is covered by the active HHDM. Normal boot uses
+    /// `Usable` or verified `ReclaimedBootloader` frames. A controlled test may
+    /// use a disjoint subrange of a kernel-owned reservation only after the
+    /// caller proves that the subrange was exclusively assigned to that test
+    /// backend and its HHDM mapping was audited. No other alias may access the
+    /// frame while the returned exclusive window is alive.
     pub unsafe fn view_frame<'view, 'borrow, T: PhysicalFrameToken>(
         &'view self,
         frame: &'borrow mut T,

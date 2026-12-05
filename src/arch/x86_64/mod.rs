@@ -3,6 +3,7 @@ pub mod cpu;
 pub mod activation;
 pub mod activation_readiness;
 pub mod address_space;
+pub mod buddy_page_table;
 pub mod direct_map;
 pub mod frame_provider;
 pub mod descriptor_tables;

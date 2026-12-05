@@ -10,17 +10,17 @@ strategy, release-note, and per-version instruction files.
 
 ## Document control and current snapshot
 
-- **Current source candidate:** 0.0.75 — Buddy HHDM admission audit.
-- **Last accepted milestone:** 0.0.74 — generic registered address-space teardown.
-- **Accepted base evidence:** GitHub Actions #98 passed on commit
-  `1488371e73c77129957492f41c683a981425448d`; the reported artifacts were a
-  1.43 MB ISO and 23.4 KB boot diagnostics. GitHub Actions #97 remains the
-  accepted evidence for the consolidated 0.0.73 documentation baseline.
-- **Current validation boundary:** the 0.0.75 Buddy HHDM admission audit is a
-  development candidate. Its exact commit still requires host tests,
-  freestanding checks, kernel compilation, ELF inspection, ISO generation, and
-  QEMU validation. Run #96's stale-patch whitespace failure was resolved before
-  #97 by consolidating project documentation and removing stale artifacts.
+- **Current source candidate:** 0.0.76 — Buddy-backed detached page-table experiment.
+- **Last accepted milestone:** 0.0.75 — Buddy HHDM admission audit.
+- **Accepted base evidence:** GitHub Actions #99 passed on commit
+  `4a85e00cbc3da1cb370b04f05017a53d221fd04e`; the reported artifacts were a
+  1.43 MB ISO and 23.6 KB boot diagnostics. GitHub Actions #98 remains the
+  accepted evidence for the 0.0.74 registered address-space teardown.
+- **Current validation boundary:** the 0.0.76 Buddy-backed detached page-table
+  experiment is a development candidate. Its exact commit still requires host
+  tests, freestanding checks, kernel compilation, ELF inspection, ISO
+  generation, and QEMU validation. The 0.0.75 HHDM admission audit passed in
+  GitHub Actions #99.
 - **Target:** x86-64 in QEMU; freestanding Rust `no_std`; Limine is the current
   boot adapter, not a permanent architectural commitment.
 - **Runtime boundary:** PMM remains the normal-boot physical allocator. Buddy is
@@ -97,8 +97,8 @@ before committing.
 
 ## Development status
 
-**Current development candidate:** 0.0.75 (Buddy HHDM admission audit; verifies source-derived Buddy-eligible ranges against active and detached HHDM mappings; does not construct Buddy or activate CR3; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.74 (generic registered address-space teardown; GitHub Actions #98 passed on commit `1488371e73c77129957492f41c683a981425448d` and produced the 0.0.74 ISO (1.43 MB) and boot diagnostics (23.4 KB), per maintainer-provided result)
+**Current development candidate:** 0.0.76 (Buddy-backed detached page-table experiment using a dedicated kernel-reserved 16-frame test pool; exercises actual Buddy tokens, HHDM zeroing, detached map/unmap, and token reclamation; does not activate CR3 or replace normal-boot PMM; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.75 (Buddy HHDM admission audit; GitHub Actions #99 passed on commit `4a85e00cbc3da1cb370b04f05017a53d221fd04e` and produced the 0.0.75 ISO (1.43 MB) and boot diagnostics (23.6 KB), per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), the Architecture and Roadmap sections of this manual, and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 #### Platform and boot
@@ -953,8 +953,8 @@ passed for the 0.0.73 source commit.
 
 ## Implementation matrix
 
-**Source baseline:** 0.0.74 accepted; GitHub Actions #98 passed on commit `1488371`
-**Current candidate:** 0.0.75
+**Source baseline:** 0.0.75 accepted; GitHub Actions #99 passed on commit `4a85e00`
+**Current candidate:** 0.0.76
 **Purpose:** distinguish implementation in source from integration and validation
 level. A type, API, or unit test does not by itself mean a capability is active
 in the normal kernel boot path.
@@ -984,12 +984,12 @@ in the normal kernel boot path.
 | Area | Current implementation | Status | Boundary / missing proof |
 |---|---|---|---|
 | Physical frame allocator | Reservation-aware `PhysicalFrameAllocator` with explicit move-only frame tokens, bounded release/reuse, explicit zero-fill through the HHDM, read-only accounting, and a checked PMM-to-domain handoff API. | Boot-integrated; 0.0.64 accounting accepted; 0.0.65 handoff accepted; 0.0.66 plan validation accepted; 0.0.67 exclusive Buddy claims accepted; 0.0.68 multi-zone manager accepted | The handoff rejects inconsistent accounting or live PMM tokens and returns the original allocator on failure. Its unsafe caller must separately prove mappings, aliases, shared references, and DMA/device users are gone. The normal boot path still uses PMM. Allocations are not automatically zeroed. |
-| Buddy allocator | Fixed-capacity Buddy zones, domain-bound claims, multi-zone global best-fit allocation, token-routed release, per-zone metadata audit, overflow-checked aggregate audit, and order-zero frame-token adapter. | Host-tested contract; QEMU synthetic contract; 0.0.69 accepted #90; 0.0.70 accepted #91; 0.0.71 common backend contract candidate | The manager is not connected to normal boot allocations. The audit requires exclusive access and is not synchronization. Synthetic QEMU ranges are never mapped or dereferenced. The frame token exposes physical metadata only; mapping, zeroing, pinning, TLB maintenance, DMA coherency, and external device quiescence remain separate responsibilities. |
+| Buddy allocator | Fixed-capacity Buddy zones, domain-bound claims, multi-zone global best-fit allocation, token-routed release, per-zone metadata audit, overflow-checked aggregate audit, and order-zero frame-token adapter. | Host-tested contract; QEMU synthetic contract; 0.0.69–0.0.75 accepted through CI #99; 0.0.76 candidate adds a real detached page-table experiment over a dedicated kernel-reserved test subdomain | The experiment does not connect Buddy to normal allocatable RAM or replace PMM. It uses a dedicated 16-frame pool inside KernelImage reservations, validates HHDM access, and returns all tokens before completion. It does not activate the detached root, change CR3, or establish TLB/SMP/DMA/device quiescence. |
 | Zone planner | Converts the PMM map and reservation ledger into aligned power-of-two plans; validates the exact ordered plan set and PMM frame inventory after handoff; offers a domain-bound claim set with atomic per-plan duplicate rejection. | Boot-integrated summary; 0.0.66 plan validation accepted; 0.0.67 exclusive claims accepted | `MemoryZonePlan` remains descriptive and copyable. Duplicate construction is prevented only through the validated claim API; direct use of the unsafe constructor remains the caller's responsibility. External CPU/device quiescence remains an unsafe handoff precondition; normal boot does not activate Buddy. |
 | Physical-frame backend contract | Static `PhysicalFrameBackend` interface with associated move-only tokens and errors; common frame accounting; implementations for PMM and detached claimed Buddy. | Implemented and exercised by the accepted 0.0.72 provider milestone; exact-commit CI #95 passed | Does not switch the active boot allocator, provide synchronization, map or zero frames, maintain TLBs, or establish DMA/device quiescence. Backend access remains exclusive. |
-| Kernel frame provider | `KernelFrameProvider<B>` wraps any `PhysicalFrameBackend`; validates accounting and frame geometry; routes release through the issuing backend; exposes explicit unsafe HHDM zero-fill. The 0.0.75 candidate adds a source-derived Buddy inventory admission audit against the active and detached HHDM. | Provider accepted in 0.0.72; Buddy admission is a 0.0.75 candidate awaiting exact-commit CI | The audit proves coverage for planned Buddy-eligible ranges but does not claim zones, create a Buddy manager, or allocate a Buddy frame; no normal-boot Buddy activation, CR3 switch, TLB shootdown, or SMP synchronization. |
+| Kernel frame provider | `KernelFrameProvider<B>` wraps any `PhysicalFrameBackend`; validates accounting and frame geometry; routes release through the issuing backend; exposes explicit unsafe HHDM zero-fill. The 0.0.76 candidate exercises it with claimed Buddy tokens. | Provider accepted in 0.0.72; HHDM admission accepted in 0.0.75 (#99); Buddy-backed detached page-table experiment is a 0.0.76 candidate | The experiment uses only a dedicated kernel-reserved test subdomain, not general PMM inventory. It does not activate Buddy for normal boot, switch CR3, perform TLB shootdown, or add SMP synchronization. |
 | Page-table inspection | Read-only inspection and translation of the active x86-64 page-table hierarchy. | Boot-integrated; QEMU-tested | Inspection does not modify active mappings. |
-| Detached page tables | Candidate hierarchy construction, mapping, independent walking, permission checks, guard markers, unmapping, and empty-workspace handoff. In 0.0.73, `DetachedPageTable` accepts generic `PhysicalFrameToken` workspace tokens while retaining PMM `PhysicalFrame` as its default. | 0.0.73 accepted; CI #97 passed; Buddy HHDM admission is a 0.0.75 candidate | QEMU runtime construction and reclamation remain PMM-backed. The new audit does not yet construct Buddy-backed page tables; normal boot does not load the candidate root into CR3. |
+| Detached page tables | Candidate hierarchy construction, mapping, independent walking, permission checks, guard markers, unmapping, and empty-workspace handoff. `DetachedPageTable` accepts generic `PhysicalFrameToken` workspace tokens while retaining PMM `PhysicalFrame` as its default. | 0.0.73 accepted; 0.0.75 HHDM admission accepted #99; 0.0.76 candidate adds Buddy-token-backed detached construction/map/unmap/reclaim in QEMU | The experiment uses a dedicated 16-frame KernelImage-reserved test pool. It does not prove integration with the global allocatable-memory Buddy inventory, activate the candidate root, or change CR3. |
 | Address-space registry | Bounded lifecycle records, mapping/guard/branch accounting, leases, and detached destruction flows. In 0.0.74, `RegisteredAddressSpace<T>` can begin a backend-neutral retirement transaction and release its table-token workspace through the issuing backend. | 0.0.74 accepted; GitHub Actions #98 passed | Caller must prove the root was never activated and tokens belong to the exact backend. This does not establish process isolation or own all mapped data frames. |
 | CR3 transition | Controlled candidate-root switch followed by exception-triggered rollback in a dedicated build. | Test-only | Not enabled in normal boot; not a production activation path. |
 | TLB management | Capability-gated local invalidation planning and execution. | QEMU-tested | No remote TLB shootdown or SMP synchronization. |
@@ -1152,21 +1152,21 @@ Actions #98 passed on commit `1488371e73c77129957492f41c683a981425448d` and
 produced the 0.0.74 ISO and boot diagnostics, per maintainer report. PMM remains
 the normal-boot allocator; Buddy is still detached.
 
-#### 0.0.75 candidate boundary
+#### 0.0.75 accepted boundary
 
-The candidate adds `audit_buddy_hhdm_admission`, which recomputes the Buddy zone
-summary from the PMM-owned normalized memory map and reservation ledger, then
-exhaustively audits the active and detached HHDM translations for the
-allocatable memory ranges. Since the planner's Buddy-eligible ranges are a
-subset of those audited ranges, the report provides HHDM coverage evidence for
-the source-derived Buddy inventory. It does not create zone claims, instantiate
-a Buddy allocator, switch CR3, or prove TLB/SMP/device quiescence. Exact-commit
-CI and QEMU validation remain pending.
+`audit_buddy_hhdm_admission` recomputes the Buddy zone summary from the
+PMM-owned normalized memory map and reservation ledger, then exhaustively
+audits the active and detached HHDM translations for the allocatable memory
+ranges. GitHub Actions #99 passed on commit
+`4a85e00cbc3da1cb370b04f05017a53d221fd04e` and produced the 0.0.75 ISO and boot
+diagnostics, per maintainer report. This is admission evidence: it does not
+claim the global Buddy zones, activate Buddy for normal boot, switch CR3, or
+prove TLB/SMP/device quiescence.
 
 
 ## Architecture reference
 
-### ZyrOS — Architecture Notes (0.0.75 candidate)
+### ZyrOS — Architecture Notes (0.0.76 candidate)
 
 #### Current milestone
 
@@ -4393,7 +4393,7 @@ Safety boundary: this proves the PMM-backed QEMU teardown path and the generic
 API contract. It does not mean Buddy is active in normal boot or that any
 address space has been activated with CR3.
 
-#### 0.0.75 candidate — Buddy HHDM admission audit
+#### 0.0.75 accepted — Buddy HHDM admission audit
 
 - [x] Recompute the Buddy zone summary from the PMM's exact normalized memory
       map and reservation ledger.
@@ -4406,14 +4406,50 @@ address space has been activated with CR3.
       the exhaustively audited HHDM coverage.
 - [x] Add boot diagnostics for zone count, planned frame count, frame size,
       and audited HHDM page count.
+- [x] Pass exact-commit CI. GitHub Actions #99 passed on commit
+      `4a85e00cbc3da1cb370b04f05017a53d221fd04e` and produced the 0.0.75 ISO
+      (1.43 MB) and boot diagnostics (23.6 KB), per maintainer report.
+
+Safety boundary: this is admission evidence only. It does not claim physical
+zone ownership, construct or activate the global Buddy allocator, change CR3,
+invalidate TLBs, provide SMP synchronization, or establish DMA/device
+quiescence. PMM remains the normal-boot allocator.
+
+#### 0.0.76 candidate — Buddy-backed detached page-table experiment
+
+- [x] Reserve a dedicated aligned test pool inside the KernelImage reservation.
+- [x] Verify its kernel and HHDM mappings are contiguous, writable,
+      supervisor-only, and non-executable before handing it to Buddy.
+- [x] Build a claimed Buddy manager over the isolated 16-frame subdomain.
+- [x] Allocate and zero page-table and backing frames through the generic
+      `KernelFrameProvider`.
+- [x] Build a detached page-table hierarchy with Buddy-issued tokens.
+- [x] Map, independently translate, unmap, and verify the test mapping.
+- [x] Return every table and backing token to the issuing Buddy manager and
+      require all 16 frames to be free in the final audit.
 - [ ] Pass exact-commit host tests, freestanding checks, kernel Build, ELF
       inspection, ISO generation, and all QEMU boot-test variants.
 
-Safety boundary: this is admission evidence only. It does not claim physical
-zone ownership, construct or activate a Buddy allocator, change CR3, invalidate
-TLBs, provide SMP synchronization, or establish DMA/device quiescence. PMM
-remains the normal-boot allocator.
+Safety boundary: this is a QEMU experiment over a dedicated kernel-reserved
+subdomain, not the global PMM inventory. It does not activate Buddy for normal
+boot, load the detached root into CR3, perform TLB invalidation, or introduce
+SMP, DMA, device, or production process-isolation guarantees.
 
+#### 0.0.77 — Partitioned PMM/Buddy domain handoff (proposed)
+
+- Design a range-level ownership partition that can transfer one validated,
+  disjoint usable-memory zone to Buddy while PMM retains the remaining ranges.
+- Make the reservation ledger and source-derived zone plan prove that the
+  selected range is excluded from PMM before Buddy receives it.
+- Preserve the active HHDM as the receiving backend's controlled access path.
+- Add rollback and accounting tests for rejected or partial handoff attempts.
+- Repeat the Buddy-backed detached page-table experiment over the real
+  allocatable-memory subdomain, not only the dedicated kernel-reserved pool.
+
+Safety boundary: this is a design target, not an implemented feature. Do not
+transfer ranges from the live PMM or activate global Buddy until range
+partitioning, exclusive ownership, mapping access, rollback, and QEMU tests are
+proven on the exact pushed commit.
 
 ## Release history
 
@@ -7086,20 +7122,26 @@ retaining PMM compatibility. Its retryable teardown preserves rejected tokens
 and registry state until all page-table workspace frames have been returned.
 PMM remains the normal-boot allocator; Buddy remains detached.
 
-### 0.0.75 candidate — Buddy HHDM admission audit
+### 0.0.75 accepted — Buddy HHDM admission audit
 
-The candidate recomputes the Buddy zone summary from the exact PMM-owned memory
-map and reservation source, compares it with the earlier PMM parity summary,
-and audits every allocatable page in the active and detached HHDM views. It
-checks physical translation identity, writable and supervisor-only active
-mappings, and writable/supervisor/non-executable candidate mappings. The
-resulting report ties the source-derived Buddy inventory to the exhaustive
-HHDM audit without materializing a large plan array.
+GitHub Actions #99 passed on commit `4a85e00cbc3da1cb370b04f05017a53d221fd04e`
+and produced the 0.0.75 ISO (1.43 MB) and boot diagnostics (23.6 KB), per
+maintainer-provided result. The release recomputes the source-derived Buddy
+inventory and verifies its active/detached HHDM coverage. It does not construct
+the global Buddy manager or activate Buddy in normal boot.
 
-This is not a Buddy activation milestone: it does not claim the ranges, create
-a Buddy manager, allocate a Buddy frame, load the candidate CR3, or prove TLB,
-SMP, DMA, or device quiescence. Exact-commit CI remains pending.
+### 0.0.76 candidate — Buddy-backed detached page-table experiment
 
+The candidate exercises a real claimed Buddy manager over a dedicated,
+16-frame subrange of the kernel's own reserved BSS test pool. It verifies the
+pool's kernel and HHDM mappings, allocates and zeroes table/backing frames
+through `KernelFrameProvider`, constructs a detached generic page table,
+installs and verifies a 4 KiB RW/NX mapping, unmaps it, and returns all tokens
+to Buddy. The final audit requires all 16 frames to be free again.
+
+The experiment does not use the global PMM inventory, activate the detached
+root, load CR3, or replace PMM in normal boot. Exact-commit CI and QEMU
+validation remain pending.
 
 ## Contribution guidelines
 

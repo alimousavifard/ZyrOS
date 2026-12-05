@@ -10,24 +10,24 @@ kernel; boot and basic operation must not depend on a network or AI model.
 
 ## Current status
 
-- **Development candidate:** 0.0.75 — Buddy HHDM admission audit.
-- **Last accepted milestone:** 0.0.74 — generic registered address-space teardown.
-- **Accepted CI evidence:** GitHub Actions #98 passed on commit
-  `1488371e73c77129957492f41c683a981425448d` and produced the 0.0.74 ISO
-  (1.43 MB) and boot diagnostics (23.4 KB), as reported by the maintainer.
-- **Previous accepted milestone:** GitHub Actions #97 passed on commit
-  `a5d55b8a36f6cb797b2153bf21a3d5b4e3d32284` and produced the 0.0.73 ISO.
-- **Run #96:** the metadata/whitespace failure was resolved by consolidating
-  project documentation and removing the stale `ZyrOS_0.0.72.patch` artifact.
+- **Development candidate:** 0.0.76 — Buddy-backed detached page-table experiment.
+- **Last accepted milestone:** 0.0.75 — Buddy HHDM admission audit.
+- **Accepted CI evidence:** GitHub Actions #99 passed on commit
+  `4a85e00cbc3da1cb370b04f05017a53d221fd04e` and produced the 0.0.75 ISO
+  (1.43 MB) and boot diagnostics (23.6 KB), as reported by the maintainer.
+- **Previous accepted milestone:** GitHub Actions #98 passed on commit
+  `1488371e73c77129957492f41c683a981425448d` and produced the 0.0.74 ISO.
 - **Current target:** x86-64 in QEMU; Rust `no_std`; Limine boot adapter.
 
-The 0.0.75 candidate adds a boot-time admission audit that recomputes the
-source-derived Buddy zone summary from the PMM's exact memory map and
-reservation ledger, then checks the active and detached HHDM mappings for all
-allocatable ranges. It does not construct or activate a Buddy allocator. PMM
-remains the normal-boot physical allocator; Buddy remains detached. ZyrOS is
-experimental and is not yet a usable desktop, mobile, or general-purpose server
-OS.
+The 0.0.75 accepted milestone audits the source-derived Buddy inventory
+against active and detached HHDM mappings. The 0.0.76 candidate adds a real
+Buddy-backed detached page-table lifecycle experiment using a dedicated,
+kernel-reserved test pool. It allocates page-table and backing frames through
+claimed Buddy tokens, maps and unmaps a test page, then verifies that the
+complete test pool is returned. This does not activate Buddy for normal boot,
+load the detached root into CR3, or replace PMM as the normal-boot allocator.
+ZyrOS remains experimental and is not yet a usable desktop, mobile, or
+general-purpose server OS.
 
 ## Build and test
 

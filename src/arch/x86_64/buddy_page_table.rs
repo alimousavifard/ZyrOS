@@ -1,0 +1,458 @@
+//! QEMU integration experiment: build a detached page table with real Buddy
+//! frame tokens backed by a dedicated kernel-reserved physical-memory pool.
+//!
+//! This is deliberately not the production allocator path. The pool is a
+//! subrange of the kernel image reservation, excluded from the normal PMM, and
+//! exclusively assigned to this one-shot experiment. It proves that claimed
+//! Buddy tokens can be accessed through the validated HHDM and consumed by the
+//! generic detached page-table builder without activating the resulting root.
+
+use core::sync::atomic::AtomicUsize;
+
+use crate::memory::{
+    BuddyFreeBlockSlot, BuddyZoneClass, ClaimedBuddyZoneManager, FrameSize,
+    MemoryRegion, MemoryRegionKind, MemoryRegionSource, MemoryReservationKind,
+    MemoryReservationOwner, MemoryReservationSource, MemoryZoneClassPolicy,
+    MemoryZonePlan, PhysicalAddress, PhysicalFrameAllocator, PhysicalMemoryDomain,
+    PhysicalMemoryDomainOwner, PageMapping, PagePermissions, PageSize, VirtualAddress,
+};
+
+use super::direct_map::DirectMapView;
+use super::frame_provider::KernelFrameProvider;
+use super::paging_build::DetachedPageTable;
+use super::paging_inspect::PageTableInspector;
+
+const PAGE_BYTES: u64 = 4096;
+const ZONE_FRAME_COUNT: u64 = 16;
+const ZONE_BYTES: u64 = PAGE_BYTES * ZONE_FRAME_COUNT;
+const TEST_BUFFER_BYTES: usize = 128 * 1024;
+const MAX_TABLE_FRAMES: usize = 5;
+const BUDDY_FREE_BLOCK_SLOTS: usize = 16;
+const TEST_MAPPING_VIRTUAL_ADDRESS: u64 = 0x0000_4000_0000_0000;
+
+#[repr(C, align(65536))]
+struct BuddyPageTableTestMemory([u8; TEST_BUFFER_BYTES]);
+
+// This storage is part of the linker-defined writable kernel image and is
+// therefore reserved from the normal PMM before the allocator is created.
+// The experiment suballocates one aligned 64 KiB subrange from this dedicated
+// 128 KiB pool. It is never used as ordinary kernel data.
+#[used]
+#[link_section = ".bss.zyros_buddy_page_table_test"]
+static mut BUDDY_PAGE_TABLE_TEST_MEMORY: BuddyPageTableTestMemory =
+    BuddyPageTableTestMemory([0; TEST_BUFFER_BYTES]);
+
+// This owner is separate from the normal PMM owner because the test pool is a
+// disjoint subdomain carved out of the kernel-owned image reservation.
+static BUDDY_PAGE_TABLE_TEST_DOMAIN_OWNER: PhysicalMemoryDomainOwner =
+    PhysicalMemoryDomainOwner::new();
+
+#[derive(Clone, Copy)]
+struct DedicatedBuddyRegion {
+    region: MemoryRegion,
+}
+
+impl MemoryRegionSource for DedicatedBuddyRegion {
+    fn region_count(&self) -> usize {
+        1
+    }
+
+    fn region_at(&self, index: usize) -> Option<MemoryRegion> {
+        if index == 0 {
+            Some(self.region)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuddyPageTableExperimentReport {
+    zone_base: u64,
+    zone_frames: u64,
+    table_frames: u64,
+    backing_frame: u64,
+    mapping_virtual_address: u64,
+    released_table_frames: u64,
+    final_free_frames: u64,
+}
+
+impl BuddyPageTableExperimentReport {
+    pub const fn zone_base(self) -> u64 {
+        self.zone_base
+    }
+
+    pub const fn zone_frames(self) -> u64 {
+        self.zone_frames
+    }
+
+    pub const fn table_frames(self) -> u64 {
+        self.table_frames
+    }
+
+    pub const fn backing_frame(self) -> u64 {
+        self.backing_frame
+    }
+
+    pub const fn mapping_virtual_address(self) -> u64 {
+        self.mapping_virtual_address
+    }
+
+    pub const fn released_table_frames(self) -> u64 {
+        self.released_table_frames
+    }
+
+    pub const fn final_free_frames(self) -> u64 {
+        self.final_free_frames
+    }
+}
+
+fn align_up(value: u64, alignment: u64) -> Option<u64> {
+    value
+        .checked_add(alignment.checked_sub(1)?)
+        .map(|rounded| rounded & !(alignment - 1))
+}
+
+fn verify_kernel_image_reservation(
+    reservations: &dyn MemoryReservationSource,
+    base: u64,
+    length: u64,
+) -> Result<(), &'static str> {
+    let end = base.checked_add(length).ok_or("Buddy test-zone end overflowed")?;
+    let mut page = base;
+
+    while page < end {
+        let mut covered_by_kernel_image = false;
+        let page_end = page.checked_add(PAGE_BYTES).ok_or("Buddy test page end overflowed")?;
+
+        for index in 0..reservations.reservation_count() {
+            let reservation = reservations
+                .reservation_at(index)
+                .ok_or("kernel reservation registry contains a missing entry")?;
+            if !reservation.overlaps(page, PAGE_BYTES) {
+                continue;
+            }
+            if reservation.owner() != MemoryReservationOwner::Kernel {
+                return Err("Buddy test zone overlaps a non-kernel reservation owner");
+            }
+            if reservation.kind() == MemoryReservationKind::KernelImage
+                && reservation.base() <= page
+                && reservation.end_exclusive().map_or(false, |reserved_end| reserved_end >= page_end)
+            {
+                covered_by_kernel_image = true;
+            } else {
+                return Err("Buddy test zone overlaps a specialized kernel reservation");
+            }
+        }
+
+        if !covered_by_kernel_image {
+            return Err("Buddy test zone is not fully covered by KernelImage reservations");
+        }
+        page = page_end;
+    }
+
+    Ok(())
+}
+
+fn verify_backing_and_hhdm_mappings(
+    active: &PageTableInspector<'_>,
+    direct_map: &DirectMapView,
+    virtual_base: u64,
+) -> Result<(u64, u64), &'static str> {
+    let first = active
+        .translate(VirtualAddress::new(virtual_base))
+        .map_err(|_| "cannot inspect the Buddy test buffer's kernel mapping")?
+        .ok_or("Buddy test buffer is absent from the active kernel page tables")?;
+    let physical_base = first.physical_address().value();
+    if physical_base == 0 || physical_base % PAGE_BYTES != 0 {
+        return Err("Buddy test buffer does not begin at a physical page boundary");
+    }
+
+    let mut offset = 0u64;
+    while offset < TEST_BUFFER_BYTES as u64 {
+        let kernel_virtual = virtual_base
+            .checked_add(offset)
+            .ok_or("Buddy test kernel virtual range overflowed")?;
+        let expected_physical = physical_base
+            .checked_add(offset)
+            .ok_or("Buddy test physical range overflowed")?;
+        let kernel_translation = active
+            .translate(VirtualAddress::new(kernel_virtual))
+            .map_err(|_| "cannot inspect a Buddy test kernel page")?
+            .ok_or("a Buddy test kernel page is not mapped")?;
+        let kernel_permissions = kernel_translation.permissions();
+        if kernel_translation.physical_address().value() != expected_physical {
+            return Err("Buddy test kernel pages are not physically contiguous");
+        }
+        if !kernel_permissions.is_writable()
+            || kernel_permissions.is_user_accessible()
+            || kernel_permissions.is_executable()
+        {
+            return Err("Buddy test kernel pages are not supervisor RW/NX");
+        }
+        offset = offset.checked_add(PAGE_BYTES).ok_or("Buddy test page offset overflowed")?;
+    }
+
+    let zone_base = align_up(physical_base, ZONE_BYTES)
+        .ok_or("Buddy test-zone alignment overflowed")?;
+    let zone_offset = zone_base
+        .checked_sub(physical_base)
+        .ok_or("Buddy test-zone base precedes its backing storage")?;
+    let zone_end_offset = zone_offset
+        .checked_add(ZONE_BYTES)
+        .ok_or("Buddy test-zone backing range overflowed")?;
+    if zone_end_offset > TEST_BUFFER_BYTES as u64 {
+        return Err("aligned Buddy test zone does not fit in dedicated kernel storage");
+    }
+
+    let mut zone_offset = 0u64;
+    while zone_offset < ZONE_BYTES {
+        let physical = zone_base
+            .checked_add(zone_offset)
+            .ok_or("Buddy test-zone physical address overflowed")?;
+        let hhdm_virtual = direct_map
+            .offset()
+            .checked_add(physical)
+            .ok_or("Buddy test-zone HHDM address overflowed")?;
+        let translation = active
+            .translate(VirtualAddress::new(hhdm_virtual))
+            .map_err(|_| "cannot inspect a Buddy test-zone HHDM mapping")?
+            .ok_or("Buddy test-zone page is not mapped through the active HHDM")?;
+        let permissions = translation.permissions();
+        if translation.physical_address().value() != physical {
+            return Err("Buddy test-zone HHDM translation does not preserve physical identity");
+        }
+        if !permissions.is_writable()
+            || permissions.is_user_accessible()
+            || permissions.is_executable()
+        {
+            return Err("Buddy test-zone HHDM mapping is not supervisor RW/NX");
+        }
+        zone_offset = zone_offset
+            .checked_add(PAGE_BYTES)
+            .ok_or("Buddy test-zone HHDM audit offset overflowed")?;
+    }
+
+    Ok((physical_base, zone_base))
+}
+
+/// Run a real Buddy-backed detached page-table lifecycle experiment.
+///
+/// The backing zone is a dedicated, kernel-reserved physical subrange. It is
+/// excluded from the normal PMM by the existing KernelImage reservation and
+/// is claimed by a separate one-shot owner. The active HHDM is retained as the
+/// sole access path used by this experiment; the original kernel-image alias
+/// is not dereferenced while Buddy tokens own the pages.
+pub fn run(
+    active: &PageTableInspector<'_>,
+    direct_map: &DirectMapView,
+    reservations: &dyn MemoryReservationSource,
+    levels: u8,
+    physical_address_bits: u8,
+) -> Result<BuddyPageTableExperimentReport, &'static str> {
+    if levels != 4 && levels != 5 {
+        return Err("Buddy page-table experiment requires four- or five-level paging");
+    }
+    if direct_map.frame_size().bytes() != PAGE_BYTES {
+        return Err("Buddy page-table experiment requires 4 KiB frames");
+    }
+
+    let virtual_base = core::ptr::addr_of!(BUDDY_PAGE_TABLE_TEST_MEMORY.0) as u64;
+    let (_, zone_base) = verify_backing_and_hhdm_mappings(active, direct_map, virtual_base)?;
+    verify_kernel_image_reservation(reservations, zone_base, ZONE_BYTES)?;
+
+    let frame_size = FrameSize::new(PAGE_BYTES).map_err(|_| "invalid Buddy experiment frame size")?;
+    let source = DedicatedBuddyRegion {
+        region: MemoryRegion {
+            base: zone_base,
+            length: ZONE_BYTES,
+            kind: MemoryRegionKind::Usable,
+        },
+    };
+
+    // SAFETY: this source describes only the aligned 16-frame subrange proven
+    // above to be covered by KernelImage reservations. The normal PMM was
+    // initialized with that reservation ledger and cannot issue these frames.
+    // The dedicated owner is one-shot and no other allocator owns this range.
+    let domain = unsafe {
+        PhysicalMemoryDomain::claim_exclusive(&BUDDY_PAGE_TABLE_TEST_DOMAIN_OWNER, source)
+    }
+    .map_err(|_| "could not claim the dedicated Buddy experiment domain")?;
+
+    let mut pmm_reuse = [0u64; 1];
+    let pmm = PhysicalFrameAllocator::new(domain, frame_size, &mut pmm_reuse)
+        .map_err(|_| "could not initialize the dedicated Buddy experiment PMM")?;
+    // SAFETY: the PMM is quiescent and manages only the reserved test pool.
+    // No competing allocator or CPU/device client accesses this subdomain.
+    // The validated active HHDM is retained as the controlled access path for
+    // the receiving Buddy backend; the kernel-image alias is not dereferenced.
+    let handoff = unsafe { pmm.into_handoff_domain() }
+        .map_err(|failure| failure.reason().as_str())?;
+
+    let classes = MemoryZoneClassPolicy::new(BuddyZoneClass::new(1), BuddyZoneClass::new(2));
+    let mut plans = [MemoryZonePlan::EMPTY; 1];
+    let plan_count = handoff
+        .plan_zones(4, classes, &mut plans)
+        .map_err(|_| "could not plan the dedicated Buddy experiment zone")?;
+    if plan_count != 1
+        || plans[0].base_address() != zone_base
+        || plans[0].frame_count() != ZONE_FRAME_COUNT
+        || plans[0].order() != 4
+    {
+        return Err("dedicated Buddy experiment did not produce the expected single 16-frame zone");
+    }
+
+    let mut claim_words = [AtomicUsize::new(0)];
+    let claims = handoff
+        .claim_zone_plans(4, classes, &plans[..plan_count], &mut claim_words)
+        .map_err(|_| "could not acquire the exclusive Buddy experiment zone claim")?;
+    let claim = claims
+        .claim(0)
+        .map_err(|_| "could not claim the dedicated Buddy experiment zone")?;
+    let mut free_blocks = [BuddyFreeBlockSlot::EMPTY; BUDDY_FREE_BLOCK_SLOTS];
+    let mut allocation_bitmap = [0u64; 1];
+    let zone = claim
+        .into_buddy_allocator(&mut free_blocks, &mut allocation_bitmap)
+        .map_err(|_| "could not construct the claimed Buddy experiment allocator")?;
+    let mut zones = [zone];
+    let mut manager = ClaimedBuddyZoneManager::new(&mut zones)
+        .map_err(|_| "could not construct the claimed Buddy experiment manager")?;
+
+    let initial = manager
+        .audit()
+        .map_err(|_| "initial Buddy experiment metadata audit failed")?;
+    if initial.total_frames() != ZONE_FRAME_COUNT
+        || initial.free_frames() != ZONE_FRAME_COUNT
+        || initial.allocated_frames() != 0
+        || !initial.is_quiescent()
+    {
+        return Err("initial Buddy experiment accounting is not quiescent");
+    }
+
+    let table_frame_count = levels as usize;
+    let mut table_frames = core::array::from_fn(|_| None);
+    for slot in table_frames[..table_frame_count].iter_mut() {
+        *slot = manager
+            .allocate_frame(None)
+            .map_err(|_| "Buddy failed to allocate a page-table frame")?;
+        if slot.is_none() {
+            return Err("Buddy experiment zone exhausted while allocating page-table frames");
+        }
+    }
+    let mut backing_frame = manager
+        .allocate_frame(None)
+        .map_err(|_| "Buddy failed to allocate the mapped backing frame")?
+        .ok_or("Buddy experiment zone exhausted while allocating the backing frame")?;
+
+    {
+        let provider = KernelFrameProvider::new(&mut manager);
+        for slot in table_frames[..table_frame_count].iter_mut() {
+            let frame = slot.as_mut().ok_or("Buddy page-table token disappeared before zeroing")?;
+            // SAFETY: the token belongs to this exact manager, and the complete
+            // frame's HHDM RW/NX mapping was verified above.
+            unsafe { provider.zero_frame(direct_map, frame) }
+                .map_err(|_| "could not zero a Buddy page-table frame through HHDM")?;
+        }
+        // SAFETY: the backing token belongs to this exact manager and its HHDM
+        // mapping was verified as writable, supervisor-only, and NX.
+        unsafe { provider.zero_frame(direct_map, &mut backing_frame) }
+            .map_err(|_| "could not zero the Buddy mapping backing frame through HHDM")?;
+    }
+
+    let mut table_frame_activity = [false; MAX_TABLE_FRAMES];
+    // SAFETY: all workspace tokens were issued by the same live manager, each
+    // is one 4 KiB frame, and the active HHDM mapping for every page was audited.
+    let mut page_table = unsafe {
+        DetachedPageTable::new(
+            direct_map,
+            &mut table_frames[..table_frame_count],
+            &mut table_frame_activity[..table_frame_count],
+            levels,
+            physical_address_bits,
+        )
+    }
+    .map_err(|_| "Buddy-backed detached page-table construction failed")?;
+
+    let virtual_address = VirtualAddress::new(TEST_MAPPING_VIRTUAL_ADDRESS);
+    let page_size = PageSize::new(PAGE_BYTES).map_err(|_| "invalid Buddy test mapping page size")?;
+    let permissions = PagePermissions::new(true, true, false)
+        .map_err(|_| "invalid Buddy test mapping permissions")?;
+    let mapping = PageMapping::new(
+        virtual_address,
+        PhysicalAddress::new(backing_frame.start_address()),
+        page_size,
+        permissions,
+    )
+    .map_err(|_| "Buddy test mapping descriptor is invalid")?;
+
+    page_table
+        .map_4k(mapping, &backing_frame)
+        .map_err(|_| "Buddy-backed detached page-table mapping failed")?;
+    let translation = page_table
+        .translate(virtual_address)
+        .map_err(|_| "Buddy-backed detached page-table walk failed")?
+        .ok_or("Buddy-backed detached mapping was not found by the page-table walker")?;
+    if translation.physical_address().value() != backing_frame.start_address()
+        || !translation.is_writable()
+        || translation.is_executable()
+        || translation.is_user_accessible()
+    {
+        return Err("Buddy-backed detached mapping identity or permissions are incorrect");
+    }
+
+    let removed = page_table
+        .unmap_4k(virtual_address)
+        .map_err(|_| "Buddy-backed detached page-table unmap failed")?
+        .ok_or("Buddy-backed detached mapping disappeared before unmap")?;
+    if removed.physical_address().value() != backing_frame.start_address()
+        || page_table
+            .translate(virtual_address)
+            .map_err(|_| "post-unmap Buddy page-table walk failed")?
+            .is_some()
+    {
+        return Err("Buddy-backed detached unmap did not remove the mapping cleanly");
+    }
+    page_table
+        .validate_empty_workspace()
+        .map_err(|_| "Buddy-backed detached page-table workspace is not empty after unmap")?;
+
+    // SAFETY: the detached root was never loaded into CR3, all mappings and
+    // intermediate branches were removed, and no external code retains its
+    // table-frame addresses. Tokens are returned only to their issuing manager.
+    let table_workspace = unsafe { page_table.into_empty_frame_workspace() }
+        .map_err(|_| "could not transfer the empty Buddy page-table workspace")?;
+
+    let released_table_frames = {
+        let mut provider = KernelFrameProvider::new(&mut manager);
+        let released = provider
+            .free_frame_workspace(table_workspace)
+            .map_err(|_| "Buddy rejected a detached page-table workspace token")?;
+        provider
+            .free_frame(backing_frame)
+            .map_err(|_| "Buddy rejected the mapped backing-frame token")?;
+        released
+    };
+
+    let final_accounting = manager
+        .audit()
+        .map_err(|_| "final Buddy experiment metadata audit failed")?;
+    if released_table_frames != table_frame_count
+        || final_accounting.total_frames() != ZONE_FRAME_COUNT
+        || final_accounting.free_frames() != ZONE_FRAME_COUNT
+        || final_accounting.allocated_frames() != 0
+        || !final_accounting.is_quiescent()
+        || final_accounting.largest_free_order() != Some(4)
+    {
+        return Err("Buddy experiment did not restore the complete 16-frame zone");
+    }
+
+    Ok(BuddyPageTableExperimentReport {
+        zone_base,
+        zone_frames: ZONE_FRAME_COUNT,
+        table_frames: table_frame_count as u64,
+        backing_frame: mapping.physical_start().value(),
+        mapping_virtual_address: virtual_address.value(),
+        released_table_frames: released_table_frames as u64,
+        final_free_frames: final_accounting.free_frames(),
+    })
+}

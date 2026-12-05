@@ -503,6 +503,16 @@ if ! grep -Eq '\[BUDDY-HHDM\] zones=[1-9][0-9]* planned_frames=[1-9][0-9]* frame
   exit 1
 fi
 
+if ! grep -Fq '[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: real Buddy-backed detached page-table experiment did not complete." >&2
+  exit 1
+fi
+
+if ! grep -Eq '\[BUDDY-PGTABLE\] zone_base=0x[0-9a-f]+ zone_frames=16 table_frames=[45] backing_frame=0x[0-9a-f]+ mapped_va=0x[0-9a-f]+ released_table_frames=[45] final_free_frames=16' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: Buddy-backed page-table accounting report is missing or inconsistent." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[DEBUG] ZYROS_CANDIDATE_TABLE_HHDM_AUDIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: candidate page-table HHDM reachability audit marker was not found." >&2
   exit 1
