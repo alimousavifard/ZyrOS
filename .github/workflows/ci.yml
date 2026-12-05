@@ -72,7 +72,7 @@ jobs:
 
       - name: Test hosted ZyrOS platform contracts
         shell: bash
-        run: cargo test --manifest-path platform/Cargo.toml --workspace
+        run: cargo test --manifest-path platform/Cargo.toml --workspace --target x86_64-unknown-linux-gnu
 
       - name: Build kernel
         shell: bash
