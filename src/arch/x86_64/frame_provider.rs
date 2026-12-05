@@ -100,6 +100,12 @@ impl<'backend, B: PhysicalFrameBackend> KernelFrameProvider<'backend, B> {
         self.backend.frame_size()
     }
 
+    /// Check whether the backend can accept a bounded batch of frame releases
+    /// without partially mutating its free metadata workspace.
+    pub fn has_release_capacity(&self, frames: &[Option<B::FrameToken>]) -> bool {
+        self.backend.has_release_capacity(frames)
+    }
+
     /// Return a normalized, internally consistent backend inventory snapshot.
     pub fn audit(
         &self,

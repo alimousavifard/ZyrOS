@@ -10,6 +10,9 @@ use crate::memory::{
     PhysicalFrameReleaseFailure, PhysicalFrameToken,
 };
 use crate::arch::x86_64::direct_map::DirectMapView;
+use crate::arch::x86_64::address_space::{
+    BackendAddressSpaceReleaseError, RegisteredAddressSpace,
+};
 use crate::arch::x86_64::frame_provider::KernelFrameProvider;
 use crate::arch::x86_64::paging_build::{DetachedPageTable, PageTableBuildError};
 use core::sync::atomic::AtomicUsize;
@@ -75,7 +78,10 @@ pub(crate) fn test_kernel_frame_provider_contract<'allocator, S: MemoryRegionSou
         Ok(value) => value,
         Err(_) => return false,
     };
-    if before.available_frames() == 0 || before.frame_size() != direct_map.frame_size() {
+    if before.available_frames() == 0
+        || before.frame_size() != direct_map.frame_size()
+        || !provider.has_release_capacity(&[None::<memory::PhysicalFrame<'allocator>>])
+    {
         return false;
     }
 
@@ -187,6 +193,50 @@ where
     page_table.validate_empty_workspace()?;
     let _workspace = unsafe { page_table.into_empty_frame_workspace() }
         .map_err(|(error, _page_table)| error)?;
+    Ok(())
+}
+
+/// Compile-time API probe proving that a registry-backed address space can
+/// use any frame-token backend for its detached page-table workspace and
+/// return that workspace through the same backend during destruction.
+///
+/// This helper is intentionally not invoked during normal boot: a generic
+/// backend may describe synthetic physical ranges that are not HHDM-mapped.
+/// The body is compiled for every backend implementation and checks the full
+/// registry -> mapping -> unmapping -> retirement -> release API surface.
+#[allow(dead_code)]
+unsafe fn generic_registered_address_space_backend_compile_probe<
+    'record,
+    'view,
+    'table_slots,
+    'allocator,
+    'backend,
+    B,
+>(
+    record: memory::AddressSpaceRecordHandle<'record>,
+    page_table: DetachedPageTable<'view, 'table_slots, 'allocator, B::FrameToken>,
+    backend: &'backend mut B,
+    mapping: PageMapping,
+    backing_frame: &B::FrameToken,
+) -> Result<(), ()>
+where
+    B: PhysicalFrameBackend,
+{
+    let mut space: RegisteredAddressSpace<
+        'record,
+        'view,
+        'table_slots,
+        'allocator,
+        B::FrameToken,
+    > = RegisteredAddressSpace::attach_record(record, page_table).map_err(|_| ())?;
+    space.map_4k(mapping, backing_frame).map_err(|_| ())?;
+    space.unmap_4k(mapping.virtual_start()).map_err(|_| ())?;
+    space.mark_ready().map_err(|_| ())?;
+
+    let mut destruction = unsafe { space.begin_backend_destruction(backend) }.map_err(|_| ())?;
+    destruction.release_all().map_err(|error: BackendAddressSpaceReleaseError| {
+        let _ = error.as_str();
+    })?;
     Ok(())
 }
 

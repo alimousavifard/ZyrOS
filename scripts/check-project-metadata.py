@@ -35,12 +35,12 @@ require(f"**Current development candidate:** {version}" in manual,
         "project manual development status does not match Cargo version")
 require("## Architecture reference" in manual and f"{version} candidate" in manual,
         "project manual architecture/candidate section does not match Cargo version")
-require(f"{version} — Generic detached page-table backend" in manual,
+require(f"{version} candidate — generic registered address-space backend" in manual,
         "project manual roadmap/release history has no current candidate section")
-require(f"ZyrOS {version} — Generic detached page-table backend" in manual,
-        "project manual release history is missing the current candidate notes")
-require("GitHub Actions #95" in manual and "Run #96" in manual,
-        "project manual does not record the accepted base and latest validation boundary")
+require("generic registered address-space backend" in manual,
+        "project manual is missing the generic registered address-space candidate notes")
+require("GitHub Actions #97" in manual and "Run #96" in manual,
+        "project manual does not record the accepted base and resolved whitespace failure")
 require("## Release history" in manual, "release history is missing from project manual")
 require("## Contribution guidelines" in manual, "contribution guidelines are missing from project manual")
 require("## Limine dependency" in manual, "Limine dependency notes are missing from project manual")
@@ -113,5 +113,19 @@ require("pub unsafe fn into_empty_frame_workspace" in read("src/arch/x86_64/pagi
         "backend-neutral page-table workspace handoff is missing")
 require("pub fn free_frame_workspace" in read("src/arch/x86_64/frame_provider.rs"),
         "generic frame-provider workspace release is missing")
+require("pub struct RegisteredAddressSpace" in read("src/arch/x86_64/address_space.rs")
+        and "T = PhysicalFrame<'allocator>" in read("src/arch/x86_64/address_space.rs"),
+        "registered address-space token generic or PMM compatibility default is missing")
+require("pub unsafe fn begin_backend_destruction" in read("src/arch/x86_64/address_space.rs")
+        and "pub struct BackendReclaimedRegisteredAddressSpace" in read("src/arch/x86_64/address_space.rs"),
+        "backend-neutral registered address-space destruction API is missing")
+require("has_release_capacity" in read("crates/zyros-memory-core/src/backend.rs")
+        and "has_release_capacity_for_frames" in read("crates/zyros-memory-core/src/frame.rs")
+        and "BackendReleaseCapacityInsufficient" in read("src/arch/x86_64/address_space.rs"),
+        "backend release-capacity preflight is missing")
+require("generic_registered_address_space_backend_compile_probe" in contract_tests,
+        "generic registered-address-space compile probe is missing")
+require("begin_backend_destruction(&mut frame_allocator)" in main,
+        "QEMU registered-address-space destruction test does not exercise the generic backend path")
 
 print(f"ZyrOS metadata check passed for development candidate {version}.")

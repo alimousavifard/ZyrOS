@@ -9,10 +9,12 @@ use crate::memory::{
     AddressSpaceError, AddressSpaceId, AddressSpaceInfo, AddressSpaceRecordHandle,
     AddressSpaceRegistry, AddressSpaceState, FrameAllocatorError, MemoryRegionSource,
     PageMapping, PagePermissions, PhysicalFrame, PhysicalFrameAllocator,
+    PhysicalFrameBackend, PhysicalFrameReleaseFailure, PhysicalFrameToken,
     SharedPhysicalFrameError, SharedPhysicalFrameRef, SharedPhysicalFrameRegistry,
     VirtualAddress,
 };
 
+use super::frame_provider::KernelFrameProvider;
 use super::paging_build::{
     DetachedPageTable, DetachedPageTranslation, PageTableBuildError,
     ReclaimedPageTableFrames,
@@ -182,9 +184,13 @@ pub struct RegisteredAddressSpace<
     'view,
     'table_slots,
     'allocator,
-> {
+    T = PhysicalFrame<'allocator>,
+>
+where
+    T: PhysicalFrameToken,
+{
     record: AddressSpaceRecordHandle<'record>,
-    page_table: DetachedPageTable<'view, 'table_slots, 'allocator>,
+    page_table: DetachedPageTable<'view, 'table_slots, 'allocator, T>,
 }
 
 /// Reclamation transaction for a retired registered address space.
@@ -243,8 +249,130 @@ impl<'record, 'table_slots, 'allocator, S: MemoryRegionSource>
     }
 }
 
-impl<'record, 'view, 'table_slots, 'allocator>
-    RegisteredAddressSpace<'record, 'view, 'table_slots, 'allocator>
+
+/// Failure while preparing a backend-neutral registered-address-space teardown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackendAddressSpaceDestructionError {
+    Registry(AddressSpaceError),
+    PageTable(PageTableBuildError),
+    AddressSpaceRetired,
+    MappingsRemain,
+    GuardPagesRemain,
+    PageTableBranchesRemain,
+    BackendAuditFailed,
+    BackendFrameSizeMismatch,
+    BackendAccountingMismatch,
+    BackendReleaseCapacityInsufficient,
+    RegistryCommitFailed,
+}
+
+impl BackendAddressSpaceDestructionError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Registry(error) => error.as_str(),
+            Self::PageTable(error) => error.as_str(),
+            Self::AddressSpaceRetired => "the address space has already been retired",
+            Self::MappingsRemain => "mapped leaves must be removed before address-space destruction",
+            Self::GuardPagesRemain => "guard reservations must be removed before address-space destruction",
+            Self::PageTableBranchesRemain => "intermediate page-table branches remain during destruction",
+            Self::BackendAuditFailed => "physical-frame backend audit failed before destruction",
+            Self::BackendFrameSizeMismatch => "page-table and physical-frame backend granularities differ",
+            Self::BackendAccountingMismatch => "backend accounting cannot cover the page-table frame workspace",
+            Self::BackendReleaseCapacityInsufficient => "backend release metadata cannot accept the complete page-table workspace",
+            Self::RegistryCommitFailed => "address-space registry state could not be restored after failed destruction",
+        }
+    }
+}
+
+/// Failure while releasing a generic backend's retired page-table workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackendAddressSpaceReleaseError {
+    BackendRelease { index: usize, reason: &'static str },
+    Registry(AddressSpaceError),
+}
+
+impl BackendAddressSpaceReleaseError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BackendRelease { reason, .. } => reason,
+            Self::Registry(error) => error.as_str(),
+        }
+    }
+
+    pub const fn failed_slot(self) -> Option<usize> {
+        match self {
+            Self::BackendRelease { index, .. } => Some(index),
+            Self::Registry(_) => None,
+        }
+    }
+}
+
+/// Retryable teardown transaction for an address space backed by any
+/// `PhysicalFrameBackend`. The registry slot remains occupied until every
+/// page-table token has been returned to the exact backend that issued it.
+#[must_use = "call release_all to return page-table tokens and destroy the registry record"]
+pub struct BackendReclaimedRegisteredAddressSpace<
+    'record,
+    'table_slots,
+    'backend,
+    B: PhysicalFrameBackend,
+> {
+    id: AddressSpaceId,
+    record: Option<AddressSpaceRecordHandle<'record>>,
+    backend: &'backend mut B,
+    frames: &'table_slots mut [Option<B::FrameToken>],
+}
+
+impl<'record, 'table_slots, 'backend, B: PhysicalFrameBackend>
+    BackendReclaimedRegisteredAddressSpace<'record, 'table_slots, 'backend, B>
+{
+    pub const fn id(&self) -> AddressSpaceId {
+        self.id
+    }
+
+    pub fn remaining_frames(&self) -> usize {
+        self.frames.iter().filter(|slot| slot.is_some()).count()
+    }
+
+    pub const fn is_destroyed(&self) -> bool {
+        self.record.is_none()
+    }
+
+    /// Release remaining page-table tokens. A rejected token is restored to
+    /// its original workspace slot so this transaction can be retried.
+    pub fn release_all(&mut self) -> Result<usize, BackendAddressSpaceReleaseError> {
+        let release_result = {
+            let mut provider = KernelFrameProvider::new(self.backend);
+            provider.free_frame_workspace(self.frames)
+        };
+
+        let released = match release_result {
+            Ok(count) => count,
+            Err(failure) => {
+                let (index, rejected) = failure.into_parts();
+                self.frames[index] = Some(rejected.into_frame());
+                return Err(BackendAddressSpaceReleaseError::BackendRelease {
+                    index,
+                    reason: "physical-frame backend rejected a page-table token",
+                });
+            }
+        };
+
+        if self.remaining_frames() == 0 {
+            if let Some(record) = self.record.as_mut() {
+                record
+                    .destroy_retired()
+                    .map_err(BackendAddressSpaceReleaseError::Registry)?;
+            }
+            self.record = None;
+        }
+
+        Ok(released)
+    }
+}
+
+impl<'record, 'view, 'table_slots, 'allocator, T: PhysicalFrameToken>
+    RegisteredAddressSpace<'record, 'view, 'table_slots, 'allocator, T>
 {
     /// Attach a native detached page table to one registry record.
     ///
@@ -254,7 +382,7 @@ impl<'record, 'view, 'table_slots, 'allocator>
     pub fn attach<'slots>(
         registry: &'record mut AddressSpaceRegistry<'slots>,
         id: AddressSpaceId,
-        page_table: DetachedPageTable<'view, 'table_slots, 'allocator>,
+        page_table: DetachedPageTable<'view, 'table_slots, 'allocator, T>,
     ) -> Result<Self, RegisteredAddressSpaceError> {
         let record = registry
             .lease_mut(id)
@@ -265,7 +393,7 @@ impl<'record, 'view, 'table_slots, 'allocator>
     /// Attach using an exclusive handle to one specific registry slot.
     pub fn attach_record(
         record: AddressSpaceRecordHandle<'record>,
-        page_table: DetachedPageTable<'view, 'table_slots, 'allocator>,
+        page_table: DetachedPageTable<'view, 'table_slots, 'allocator, T>,
     ) -> Result<Self, RegisteredAddressSpaceError> {
         let info = record
             .info()
@@ -302,7 +430,7 @@ impl<'record, 'view, 'table_slots, 'allocator>
     pub fn map_4k(
         &mut self,
         mapping: PageMapping,
-        backing_frame: &PhysicalFrame<'allocator>,
+        backing_frame: &impl PhysicalFrameToken,
     ) -> Result<(), RegisteredAddressSpaceError> {
         let info = self.checked_info()?;
         if info.state() == AddressSpaceState::Retired {
@@ -706,7 +834,7 @@ impl<'record, 'view, 'table_slots, 'allocator>
     pub fn verify_mapping(
         &mut self,
         mapping: PageMapping,
-        backing_frame: &PhysicalFrame<'allocator>,
+        backing_frame: &impl PhysicalFrameToken,
     ) -> Result<(), RegisteredAddressSpaceError> {
         self.checked_info()?;
         self.page_table
@@ -737,68 +865,84 @@ impl<'record, 'view, 'table_slots, 'allocator>
             .map_err(RegisteredAddressSpaceError::Registry)
     }
 
-    /// Begin destruction of a fully detached address space.
-    ///
-    /// The method first audits the registry counts and performs a read-only
-    /// page-table reclamation preflight. It then retires the registry record
-    /// and transfers the page-table frame tokens into a retryable reclamation
-    /// handle. The registry slot is destroyed only after `release_all` returns
-    /// every table frame to the allocator.
-    ///
-    /// Mapped data frames are not owned or released by this operation; callers
-    /// must unmap their leaves and reclaim backing frames separately.
+
+    /// Begin a backend-neutral destruction transaction for an empty detached
+    /// address space. The backend borrow is retained by the returned handle so
+    /// every page-table token is released through the exact issuing backend.
     ///
     /// # Safety
-    /// The caller must guarantee that this address-space root has never been
-    /// loaded into CR3 on any CPU and that no CPU or external code retains a
-    /// reference to the root or any intermediate page-table frame.
-    pub unsafe fn begin_destruction<S: MemoryRegionSource>(
+    /// The caller must guarantee that the root has never been loaded into CR3
+    /// on any CPU and that no CPU or external code retains references to the
+    /// root or any intermediate page-table frame. Every workspace token must
+    /// have been issued by the exact `backend` instance supplied here, and the
+    /// active direct map must remain valid until the detached table is consumed.
+    pub unsafe fn begin_backend_destruction<'backend, B>(
         mut self,
-        allocator: &'table_slots mut PhysicalFrameAllocator<'allocator, S>,
+        backend: &'backend mut B,
     ) -> Result<
-        ReclaimedRegisteredAddressSpace<'record, 'table_slots, 'allocator, S>,
-        (RegisteredAddressSpaceError, Self),
-    > {
+        BackendReclaimedRegisteredAddressSpace<'record, 'table_slots, 'backend, B>,
+        (BackendAddressSpaceDestructionError, Self),
+    >
+    where
+        B: PhysicalFrameBackend<FrameToken = T>,
+    {
         let info = match self.checked_info() {
             Ok(info) => info,
-            Err(error) => return Err((error, self)),
+            Err(error) => {
+                let mapped = match error {
+                    RegisteredAddressSpaceError::Registry(value) => BackendAddressSpaceDestructionError::Registry(value),
+                    RegisteredAddressSpaceError::PageTable(value) => BackendAddressSpaceDestructionError::PageTable(value),
+                    _ => BackendAddressSpaceDestructionError::RegistryCommitFailed,
+                };
+                return Err((mapped, self));
+            }
         };
 
         if info.state() == AddressSpaceState::Retired {
-            return Err((RegisteredAddressSpaceError::AddressSpaceRetired, self));
+            return Err((BackendAddressSpaceDestructionError::AddressSpaceRetired, self));
         }
         if info.mapping_count() != 0 {
-            return Err((
-                RegisteredAddressSpaceError::Registry(AddressSpaceError::MappingsRemain),
-                self,
-            ));
+            return Err((BackendAddressSpaceDestructionError::MappingsRemain, self));
         }
         if info.guard_count() != 0 {
-            return Err((RegisteredAddressSpaceError::GuardPagesRemain, self));
+            return Err((BackendAddressSpaceDestructionError::GuardPagesRemain, self));
         }
         if info.page_table_branch_count() != 0 {
-            return Err((
-                RegisteredAddressSpaceError::Registry(AddressSpaceError::PageTableBranchesRemain),
-                self,
-            ));
+            return Err((BackendAddressSpaceDestructionError::PageTableBranchesRemain, self));
+        }
+        if let Err(error) = self.page_table.validate_empty_workspace() {
+            return Err((BackendAddressSpaceDestructionError::PageTable(error), self));
         }
 
-        if let Err(error) = self.page_table.validate_reclaimable(allocator) {
-            return Err((RegisteredAddressSpaceError::PageTable(error), self));
+        let (backend_accounting, release_capacity) = {
+            let provider = KernelFrameProvider::new(backend);
+            let snapshot = match provider.audit() {
+                Ok(snapshot) => snapshot,
+                Err(_) => return Err((BackendAddressSpaceDestructionError::BackendAuditFailed, self)),
+            };
+            let capacity = provider.has_release_capacity(self.page_table.frame_workspace());
+            (snapshot, capacity)
+        };
+        if backend_accounting.frame_size() != self.page_table.frame_size() {
+            return Err((BackendAddressSpaceDestructionError::BackendFrameSizeMismatch, self));
+        }
+        if backend_accounting.allocated_frames() < self.page_table.table_frame_capacity() as u64 {
+            return Err((BackendAddressSpaceDestructionError::BackendAccountingMismatch, self));
+        }
+        if !release_capacity {
+            return Err((BackendAddressSpaceDestructionError::BackendReleaseCapacityInsufficient, self));
         }
 
         let RegisteredAddressSpace { mut record, page_table } = self;
         if let Err(error) = record.retire() {
-            return Err((
-                RegisteredAddressSpaceError::Registry(error),
-                RegisteredAddressSpace { record, page_table },
-            ));
+            return Err((BackendAddressSpaceDestructionError::Registry(error), RegisteredAddressSpace { record, page_table }));
         }
 
-        match unsafe { page_table.into_reclaimable_frames(allocator) } {
-            Ok(frames) => Ok(ReclaimedRegisteredAddressSpace {
+        match unsafe { page_table.into_empty_frame_workspace() } {
+            Ok(frames) => Ok(BackendReclaimedRegisteredAddressSpace {
                 id: info.id(),
                 record: Some(record),
+                backend,
                 frames,
             }),
             Err((error, page_table)) => {
@@ -806,12 +950,12 @@ impl<'record, 'view, 'table_slots, 'allocator>
                 let restored_state = record.info().map(|restored| restored.state());
                 if restored_state != Ok(info.state()) {
                     return Err((
-                        RegisteredAddressSpaceError::RegistryCommitFailed,
+                        BackendAddressSpaceDestructionError::RegistryCommitFailed,
                         RegisteredAddressSpace { record, page_table },
                     ));
                 }
                 Err((
-                    RegisteredAddressSpaceError::PageTable(error),
+                    BackendAddressSpaceDestructionError::PageTable(error),
                     RegisteredAddressSpace { record, page_table },
                 ))
             }
@@ -897,4 +1041,91 @@ impl<'record, 'view, 'table_slots, 'allocator>
 
         Ok(())
     }
+}
+
+
+impl<'record, 'view, 'table_slots, 'allocator>
+    RegisteredAddressSpace<'record, 'view, 'table_slots, 'allocator, PhysicalFrame<'allocator>>
+{
+    /// Begin destruction of a fully detached address space.
+    ///
+    /// The method first audits the registry counts and performs a read-only
+    /// page-table reclamation preflight. It then retires the registry record
+    /// and transfers the page-table frame tokens into a retryable reclamation
+    /// handle. The registry slot is destroyed only after `release_all` returns
+    /// every table frame to the allocator.
+    ///
+    /// Mapped data frames are not owned or released by this operation; callers
+    /// must unmap their leaves and reclaim backing frames separately.
+    ///
+    /// # Safety
+    /// The caller must guarantee that this address-space root has never been
+    /// loaded into CR3 on any CPU and that no CPU or external code retains a
+    /// reference to the root or any intermediate page-table frame.
+    pub unsafe fn begin_destruction<S: MemoryRegionSource>(
+        mut self,
+        allocator: &'table_slots mut PhysicalFrameAllocator<'allocator, S>,
+    ) -> Result<
+        ReclaimedRegisteredAddressSpace<'record, 'table_slots, 'allocator, S>,
+        (RegisteredAddressSpaceError, Self),
+    > {
+        let info = match self.checked_info() {
+            Ok(info) => info,
+            Err(error) => return Err((error, self)),
+        };
+
+        if info.state() == AddressSpaceState::Retired {
+            return Err((RegisteredAddressSpaceError::AddressSpaceRetired, self));
+        }
+        if info.mapping_count() != 0 {
+            return Err((
+                RegisteredAddressSpaceError::Registry(AddressSpaceError::MappingsRemain),
+                self,
+            ));
+        }
+        if info.guard_count() != 0 {
+            return Err((RegisteredAddressSpaceError::GuardPagesRemain, self));
+        }
+        if info.page_table_branch_count() != 0 {
+            return Err((
+                RegisteredAddressSpaceError::Registry(AddressSpaceError::PageTableBranchesRemain),
+                self,
+            ));
+        }
+
+        if let Err(error) = self.page_table.validate_reclaimable(allocator) {
+            return Err((RegisteredAddressSpaceError::PageTable(error), self));
+        }
+
+        let RegisteredAddressSpace { mut record, page_table } = self;
+        if let Err(error) = record.retire() {
+            return Err((
+                RegisteredAddressSpaceError::Registry(error),
+                RegisteredAddressSpace { record, page_table },
+            ));
+        }
+
+        match unsafe { page_table.into_reclaimable_frames(allocator) } {
+            Ok(frames) => Ok(ReclaimedRegisteredAddressSpace {
+                id: info.id(),
+                record: Some(record),
+                frames,
+            }),
+            Err((error, page_table)) => {
+                record.restore_state_after_failed_destruction(info.state());
+                let restored_state = record.info().map(|restored| restored.state());
+                if restored_state != Ok(info.state()) {
+                    return Err((
+                        RegisteredAddressSpaceError::RegistryCommitFailed,
+                        RegisteredAddressSpace { record, page_table },
+                    ));
+                }
+                Err((
+                    RegisteredAddressSpaceError::PageTable(error),
+                    RegisteredAddressSpace { record, page_table },
+                ))
+            }
+        }
+    }
+
 }

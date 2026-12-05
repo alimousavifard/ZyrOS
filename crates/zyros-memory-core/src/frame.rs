@@ -2125,6 +2125,67 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
         }
     }
 
+    /// Conservatively verify that the manager can accept every supplied
+    /// order-zero frame token without exhausting any individual zone's bounded
+    /// free-block metadata workspace. Token ownership is still checked by the
+    /// actual `free_frame` operation; callers must supply tokens issued by this
+    /// exact manager.
+    pub fn has_release_capacity_for_frames(
+        &self,
+        frames: &[Option<ClaimedBuddyPhysicalFrame<'claim, 'workspace, 'set, 'source, S>>],
+    ) -> bool {
+        if self.audit().is_err() {
+            return false;
+        }
+
+        for frame in frames.iter().filter_map(Option::as_ref) {
+            if frame.frame_count() != 1
+                || frame.frame_size_bytes() != self.frame_size.bytes()
+                || frame.start_address() == 0
+                || frame.start_address() % self.frame_size.bytes() != 0
+            {
+                return false;
+            }
+
+            let Some(frame_end) = frame.start_address().checked_add(self.frame_size.bytes()) else {
+                return false;
+            };
+            let mut matching_zones = 0usize;
+            for zone in self.zones.iter() {
+                let Some(zone_end) = claimed_zone_end(zone) else {
+                    return false;
+                };
+                if frame.start_address() >= zone.base_address()
+                    && frame_end <= zone_end
+                {
+                    matching_zones += 1;
+                }
+            }
+            if matching_zones != 1 {
+                return false;
+            }
+        }
+
+        for zone in self.zones.iter() {
+            let Some(zone_end) = claimed_zone_end(zone) else {
+                return false;
+            };
+            let required = frames
+                .iter()
+                .filter_map(Option::as_ref)
+                .filter(|frame| {
+                    frame.start_address() >= zone.base_address()
+                        && frame.start_address() < zone_end
+                })
+                .count();
+            if zone.free_metadata_slots() < required {
+                return false;
+            }
+        }
+
+        true
+    }
+
     pub fn zone_count(&self) -> usize {
         self.zones.len()
     }

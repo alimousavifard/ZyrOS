@@ -168,6 +168,11 @@ pub trait PhysicalFrameBackend {
 
     fn free_frame(&mut self, frame: Self::FrameToken) -> Result<(), Self::FreeError>;
 
+    /// Whether the backend can accept every token in `frames` without a
+    /// partial release. Implementations may conservatively reject a request.
+    /// The slice is borrowed read-only; ownership remains with the caller.
+    fn has_release_capacity(&self, frames: &[Option<Self::FrameToken>]) -> bool;
+
     fn audit(&self) -> Result<PhysicalFrameBackendAccounting, Self::AuditError>;
 }
 
@@ -187,6 +192,11 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameBackend for PhysicalFrameAllocator<
 
     fn free_frame(&mut self, frame: Self::FrameToken) -> Result<(), Self::FreeError> {
         PhysicalFrameAllocator::free_frame(self, frame)
+    }
+
+    fn has_release_capacity(&self, frames: &[Option<Self::FrameToken>]) -> bool {
+        let required = frames.iter().filter(|slot| slot.is_some()).count();
+        self.free_storage_remaining() >= required
     }
 
     fn audit(&self) -> Result<PhysicalFrameBackendAccounting, Self::AuditError> {
@@ -227,6 +237,10 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
 
     fn free_frame(&mut self, frame: Self::FrameToken) -> Result<(), Self::FreeError> {
         ClaimedBuddyZoneManager::free_frame(self, frame)
+    }
+
+    fn has_release_capacity(&self, frames: &[Option<Self::FrameToken>]) -> bool {
+        ClaimedBuddyZoneManager::has_release_capacity_for_frames(self, frames)
     }
 
     fn audit(&self) -> Result<PhysicalFrameBackendAccounting, Self::AuditError> {

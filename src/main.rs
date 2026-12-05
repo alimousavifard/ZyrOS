@@ -5330,7 +5330,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         }
 
         let mut destruction = match unsafe {
-            registered_space.begin_destruction(&mut frame_allocator)
+            registered_space.begin_backend_destruction(&mut frame_allocator)
         } {
             Ok(destruction) => destruction,
             Err((error, _space)) => {

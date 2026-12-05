@@ -10,17 +10,15 @@ strategy, release-note, and per-version instruction files.
 
 ## Document control and current snapshot
 
-- **Current source candidate:** 0.0.73 — generic detached page-table backend.
-- **Last accepted milestone:** 0.0.72 — generic kernel frame provider.
-- **Accepted base evidence:** GitHub Actions #95 passed on commit
-  `5ac8b3a850b2b748276d738e6c27dd111c62437e`; the reported artifacts were a
+- **Current source candidate:** 0.0.74 — generic registered address-space backend.
+- **Last accepted milestone:** 0.0.73 — generic detached page-table backend and consolidated documentation.
+- **Accepted base evidence:** GitHub Actions #97 passed on commit
+  `a5d55b8a36f6cb797b2153bf21a3d5b4e3d32284`; the reported artifacts were a
   1.43 MB ISO and 23.4 KB boot diagnostics.
-- **Current validation boundary:** Run #96 failed before compilation in the
-  metadata/whitespace check because the obsolete tracked
-  `ZyrOS_0.0.72.patch` contained trailing whitespace. Host tests, freestanding
-  checks, kernel build, ISO generation, and QEMU did not run in #96. The patch
-  file is removed from this cleaned source package. The exact cleaned commit
-  still requires a complete CI run.
+- **Current validation boundary:** the 0.0.74 generic registered address-space
+  backend is a development candidate. Its exact commit still requires CI,
+  Rust compilation, ELF inspection, ISO generation, and QEMU validation.
+  Run #96's stale-patch whitespace failure was resolved before #97.
 - **Target:** x86-64 in QEMU; freestanding Rust `no_std`; Limine is the current
   boot adapter, not a permanent architectural commitment.
 - **Runtime boundary:** PMM remains the normal-boot physical allocator. Buddy is
@@ -97,8 +95,8 @@ before committing.
 
 ## Development status
 
-**Current development candidate:** 0.0.73 (generic detached page-table workspace candidate; PMM remains the normal-boot allocator; Buddy is not activated for normal boot; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.72 (generic kernel frame provider; GitHub Actions #95 passed on commit `5ac8b3a` and produced the 0.0.72 ISO (1.43 MB) and boot diagnostics (23.4 KB), per maintainer-provided result)
+**Current development candidate:** 0.0.74 (generic registered address-space and backend-neutral retirement candidate; PMM remains the normal-boot allocator; Buddy is not activated for normal boot; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.73 (generic detached page-table backend and consolidated documentation; GitHub Actions #97 passed on commit `a5d55b8` and produced the 0.0.73 ISO (1.43 MB) and boot diagnostics (23.4 KB), per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), the Architecture and Roadmap sections of this manual, and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 #### Platform and boot
@@ -915,7 +913,7 @@ reclamation over a backend token without weakening HHDM, mapping, or release
 proofs. Exact-commit Rust and QEMU validation remain pending.
 
 
-#### 0.0.73 candidate — generic detached page-table backend
+#### 0.0.73 accepted — generic detached page-table backend
 
 - Parameterize `DetachedPageTable` over `PhysicalFrameToken`, with
   `PhysicalFrame<'allocator>` retained as the default type for compatibility.
@@ -942,20 +940,19 @@ unchanged. Exact-commit Rust, ELF, ISO, and QEMU validation remain pending.
 #### Latest candidate validation note
 
 The maintainer-reported GitHub Actions Run #96 stopped during
-`Validate project metadata and patch whitespace`. The failing file was the
-obsolete tracked `ZyrOS_0.0.72.patch`, which contained trailing whitespace.
-The workflow did not reach host memory tests, freestanding checks, kernel
-compilation, ISO generation, or QEMU. Therefore Run #96 provides no pass/fail
-evidence about the 0.0.73 Rust implementation. The obsolete patch artifact is
-removed from the cleaned source package; the next exact-commit CI run must
-revalidate the complete pipeline.
+`Validate project metadata and patch whitespace` because the obsolete tracked
+`ZyrOS_0.0.72.patch` contained trailing whitespace. That file was removed and
+the project documentation consolidated. GitHub Actions #97 subsequently passed
+on commit `a5d55b8a36f6cb797b2153bf21a3d5b4e3d32284`, producing the 0.0.73 ISO
+and boot diagnostics. This establishes the configured CI and QEMU workflow
+passed for the 0.0.73 source commit.
 
 
 
 ## Implementation matrix
 
-**Source baseline:** 0.0.72 accepted; GitHub Actions #95 passed on commit `5ac8b3a`
-**Current candidate:** 0.0.73
+**Source baseline:** 0.0.73 accepted; GitHub Actions #97 passed on commit `a5d55b8`
+**Current candidate:** 0.0.74
 **Purpose:** distinguish implementation in source from integration and validation
 level. A type, API, or unit test does not by itself mean a capability is active
 in the normal kernel boot path.
@@ -990,8 +987,8 @@ in the normal kernel boot path.
 | Physical-frame backend contract | Static `PhysicalFrameBackend` interface with associated move-only tokens and errors; common frame accounting; implementations for PMM and detached claimed Buddy. | Implemented and exercised by the accepted 0.0.72 provider milestone; exact-commit CI #95 passed | Does not switch the active boot allocator, provide synchronization, map or zero frames, maintain TLBs, or establish DMA/device quiescence. Backend access remains exclusive. |
 | Kernel frame provider | `KernelFrameProvider<B>` wraps any `PhysicalFrameBackend`; validates accounting and frame geometry; routes release through the issuing backend; exposes explicit unsafe HHDM zero-fill. | 0.0.72 accepted; GitHub Actions #95 passed; QEMU exercised one real PMM frame through the active HHDM | Page-table workspace and reclamation were PMM-specific before 0.0.73; Buddy HHDM coverage is not proven; no normal-boot Buddy activation, CR3 switch, TLB shootdown, or SMP synchronization. |
 | Page-table inspection | Read-only inspection and translation of the active x86-64 page-table hierarchy. | Boot-integrated; QEMU-tested | Inspection does not modify active mappings. |
-| Detached page tables | Candidate hierarchy construction, mapping, independent walking, permission checks, guard markers, unmapping, and empty-table reclamation. In 0.0.73, `DetachedPageTable` accepts a generic `PhysicalFrameToken` type while retaining PMM `PhysicalFrame` as its default. | QEMU-tested / detached; generic backend API is a 0.0.73 candidate | QEMU runtime coverage remains PMM/HHDM-backed. Buddy HHDM admission is not proven; `RegisteredAddressSpace` and its retirement transaction remain PMM-specific; normal boot does not load the candidate root into CR3. |
-| Address-space registry | Bounded lifecycle records, mapping/guard/branch accounting, leases, and detached destruction flows. | QEMU-tested contract | Does not establish process isolation or own all mapped data frames. |
+| Detached page tables | Candidate hierarchy construction, mapping, independent walking, permission checks, guard markers, unmapping, and empty-workspace handoff. In 0.0.73, `DetachedPageTable` accepts generic `PhysicalFrameToken` workspace tokens while retaining PMM `PhysicalFrame` as its default. | 0.0.73 accepted; CI #97 passed | QEMU runtime coverage remains PMM/HHDM-backed. Buddy HHDM admission is not proven; normal boot does not load the candidate root into CR3. |
+| Address-space registry | Bounded lifecycle records, mapping/guard/branch accounting, leases, and detached destruction flows. In 0.0.74, `RegisteredAddressSpace<T>` can begin a backend-neutral retirement transaction and release its table-token workspace through the issuing backend. | Generic teardown is a 0.0.74 candidate; PMM QEMU integration is included in the candidate test path | Exact 0.0.74 CI remains pending. Caller must prove the root was never activated and tokens belong to the exact backend. This does not establish process isolation or own all mapped data frames. |
 | CR3 transition | Controlled candidate-root switch followed by exception-triggered rollback in a dedicated build. | Test-only | Not enabled in normal boot; not a production activation path. |
 | TLB management | Capability-gated local invalidation planning and execution. | QEMU-tested | No remote TLB shootdown or SMP synchronization. |
 
@@ -1121,7 +1118,7 @@ tokens. Buddy remains detached and is not assumed to be covered by the active
 HHDM.
 
 
-#### 0.0.73 candidate boundary
+#### 0.0.73 accepted boundary
 
 `DetachedPageTable` is parameterized over `T: PhysicalFrameToken`, with the
 PMM `PhysicalFrame` retained as the compatibility default. Construction, owned
@@ -1136,16 +1133,16 @@ Buddy-backed page-table construction is not yet a runtime-tested path. The
 unsafe generic builder relies on caller proof of backend identity, frame
 geometry, physical-domain identity, and HHDM coverage. `RegisteredAddressSpace`
 and its retirement transaction remain PMM-specific. The normal boot allocator
-remains PMM; Buddy is not activated. Run #96 stopped in the metadata/whitespace
-validation step because the obsolete tracked `ZyrOS_0.0.72.patch` contained
-trailing whitespace; Rust tests, kernel build, ISO generation, and QEMU did not
-run in that execution.
+remains PMM; Buddy is not activated. Run #96 stopped in metadata/whitespace
+validation because of the obsolete tracked `ZyrOS_0.0.72.patch`; the issue was
+resolved before Run #97. The maintainer reported that #97 passed and produced
+the 0.0.73 ISO and boot diagnostics.
 
 
 
 ## Architecture reference
 
-### ZyrOS — Architecture Notes (0.0.73 candidate)
+### ZyrOS — Architecture Notes (0.0.74 candidate)
 
 #### Current milestone
 
@@ -2861,7 +2858,7 @@ candidate does not yet provide backend-generic page-table construction or
 reclamation, CR3 activation, TLB shootdown, or SMP synchronization.
 
 
-#### 0.0.73 candidate — generic detached page-table workspace
+#### 0.0.73 accepted — generic detached page-table workspace
 
 `DetachedPageTable` now has a backend-token type parameter constrained by
 `PhysicalFrameToken`. The default remains the PMM `PhysicalFrame` type, so the
@@ -2986,7 +2983,7 @@ The open-source/core and commercial boundaries should be decided separately from
 
 #### 7. Current reality and non-claims
 
-At the time this strategy is written, ZyrOS is an experimental Rust `no_std` kernel tested on x86-64 in QEMU. The current development line is 0.0.73.
+At the time this strategy is written, ZyrOS is an experimental Rust `no_std` kernel tested on x86-64 in QEMU. The current development line is 0.0.74.
 
 It is **not yet a usable server operating system**. In particular, a production-ready scheduler/process model, filesystem, networking stack, general driver set, service manager, application runtime, secure update system, and multi-node control plane must not be assumed to exist.
 
@@ -4329,7 +4326,7 @@ The page-table builder and address-space reclamation still require PMM tokens.
 No CR3 activation, TLB shootdown, DMA coherency, or SMP guarantee is added.
 
 
-#### 0.0.73 — Generic detached page-table backend (candidate)
+#### 0.0.73 — Generic detached page-table backend (accepted)
 
 - [x] Parameterize `DetachedPageTable` over `PhysicalFrameToken` while keeping
       the PMM `PhysicalFrame` type as the compatibility default.
@@ -6913,26 +6910,30 @@ generalizes bounded HHDM frame access to backend-specific ownership tokens.
 
 #### Validation status
 
-GitHub Actions #95 passed on commit `5ac8b3a850b2b748276d738e6c27dd111c62437e`
-and produced the 0.0.72 ISO (1.43 MB) and boot diagnostics (23.4 KB), per
-maintainer-provided result.
+GitHub Actions #97 passed on commit `a5d55b8a36f6cb797b2153bf21a3d5b4e3d32284`
+and produced the 0.0.73 ISO (1.43 MB) and boot diagnostics (23.4 KB), per
+maintainer-provided result. Run #96's stale-patch whitespace failure was
+resolved by the documentation consolidation and stale-artifact removal.
 
 #### Safety boundary
 
 PMM remains the normal boot allocator. Buddy is not activated for normal boot,
 and no claim is made that its physical ranges are covered by the active HHDM.
-`DetachedPageTable` and `RegisteredAddressSpace` still use PMM-specific
-`PhysicalFrame` tokens for page-table workspaces and reclamation. The provider's
-zero-fill operation is unsafe and requires proof of token provenance, matching
-physical-memory domain, complete HHDM coverage, exclusive CPU access, and no
-concurrent DMA/device reference. This candidate does not activate CR3, implement
-TLB shootdown, or add SMP synchronization.
+`DetachedPageTable` accepts generic `PhysicalFrameToken` workspace tokens, and
+0.0.74 introduces a generic `RegisteredAddressSpace<T>` teardown path. The
+existing PMM-specific destruction API remains for compatibility. The generic
+retirement API still relies on the caller's unsafe proof of exact backend
+identity, detached-root status, physical-domain identity, and HHDM coverage.
+The provider's zero-fill operation remains unsafe and requires exclusive CPU
+access and no concurrent DMA/device reference. This candidate does not activate
+CR3, implement TLB shootdown, or add SMP synchronization. Buddy is not yet used
+by normal boot and has no proven active-HHDM admission.
 
 
 
 ### 0.0.73
 
-#### ZyrOS 0.0.73 — Generic detached page-table backend (candidate)
+#### ZyrOS 0.0.73 — Generic detached page-table backend (accepted)
 
 #### Summary
 
@@ -6976,6 +6977,43 @@ remain unchanged. Buddy is not activated for normal boot. No CR3 activation,
 TLB shootdown, SMP synchronization, DMA coherency, or production process
 isolation is introduced.
 
+
+
+### 0.0.74 candidate — generic registered address-space backend
+
+- Parameterize `RegisteredAddressSpace` over its page-table workspace token
+  type, retaining `PhysicalFrame<'allocator>` as the default for existing PMM
+  callers.
+- Keep page-table leaf backing tokens independent from page-table workspace
+  tokens by accepting any `PhysicalFrameToken` for map and verify operations.
+- Add `begin_backend_destruction`, which checks registry counts, validates the
+  empty detached workspace, audits the selected backend, checks frame-size and
+  accounting consistency, and preflights bounded release capacity before
+  retiring the registry record.
+- Add `BackendReclaimedRegisteredAddressSpace`, which holds the exact backend
+  borrow and workspace tokens until every release succeeds and the retired
+  registry slot can be destroyed.
+- On a rejected release, restore the returned token to its original workspace
+  slot and preserve the retired record for a retry; do not double-free earlier
+  successfully released slots.
+- Exercise the generic teardown path with PMM in the existing QEMU destruction
+  contract and add a compile-time probe over arbitrary `PhysicalFrameBackend`
+  implementations.
+
+Safety boundary: this is a candidate API, not evidence that Buddy is ready for
+normal boot. The caller must prove the root was never loaded into CR3, the
+workspace tokens came from the exact backend instance, and the active HHDM
+covers the complete frames. Backend release-capacity checks are conservative
+and do not replace token provenance or CPU/device quiescence proofs. PMM remains
+the normal boot allocator; Buddy remains detached. No active CR3 switch, TLB
+shootdown, SMP synchronization, user-mode isolation, or process execution is
+introduced.
+
+Validation boundary: the 0.0.73 base passed GitHub Actions #97 on commit
+`a5d55b8a36f6cb797b2153bf21a3d5b4e3d32284`. This 0.0.74 candidate has not yet
+been compiled or run in QEMU; exact-commit CI must validate host tests,
+freestanding checks, kernel compilation, ELF inspection, ISO creation, and all
+configured QEMU boot-test variants.
 
 
 ## Contribution guidelines

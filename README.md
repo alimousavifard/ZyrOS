@@ -10,19 +10,18 @@ kernel; boot and basic operation must not depend on a network or AI model.
 
 ## Current status
 
-- **Development candidate:** 0.0.73 — generic detached page-table backend.
-- **Last accepted milestone:** 0.0.72 — generic kernel frame provider.
-- **Accepted CI evidence:** GitHub Actions #95 passed on commit
-  `5ac8b3a850b2b748276d738e6c27dd111c62437e` and produced the 0.0.72 ISO
+- **Development candidate:** 0.0.74 — generic registered address-space backend.
+- **Last accepted milestone:** 0.0.73 — generic detached page-table backend and consolidated project documentation.
+- **Accepted CI evidence:** GitHub Actions #97 passed on commit
+  `a5d55b8a36f6cb797b2153bf21a3d5b4e3d32284` and produced the 0.0.73 ISO
   (1.43 MB) and boot diagnostics (23.4 KB), as reported by the maintainer.
-- **Run #96:** stopped at metadata/whitespace validation because an obsolete
-  tracked `ZyrOS_0.0.72.patch` contained trailing whitespace. The workflow did
-  not reach Rust tests, kernel compilation, ISO generation, or QEMU. That
-  obsolete patch artifact is removed from this cleaned source package.
+- **Run #96:** its metadata/whitespace failure was resolved by consolidating
+  project documentation and removing the stale `ZyrOS_0.0.72.patch` artifact;
+  Run #97 subsequently passed the full configured workflow.
 - **Current target:** x86-64 in QEMU; Rust `no_std`; Limine boot adapter.
 
 PMM remains the normal-boot physical allocator. Buddy is not activated in the
-normal boot path. The 0.0.73 detached page-table generic backend is a candidate
+normal boot path. The 0.0.74 generic registered address-space backend is a candidate
 change and still requires exact-commit CI validation. ZyrOS is experimental;
 it is not yet a usable desktop, mobile, or general-purpose server OS.
 

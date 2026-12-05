@@ -298,10 +298,10 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
     ///
     /// The token remains owned by the caller. Existing intermediate tables are
     /// reused and missing branches consume the bounded table-frame workspace.
-    pub fn map_4k(
+    pub fn map_4k<F: PhysicalFrameToken + ?Sized>(
         &mut self,
         mapping: PageMapping,
-        backing_frame: &T,
+        backing_frame: &F,
     ) -> Result<(), PageTableBuildError> {
         if mapping.physical_start().value() != backing_frame.start_address() {
             return Err(PageTableBuildError::BackingFrameMismatch);
@@ -1334,10 +1334,10 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
 
     /// Verify one mapping by walking the detached hierarchy and comparing the
     /// resulting physical address and effective permissions with its request.
-    pub fn verify_mapping(
+    pub fn verify_mapping<F: PhysicalFrameToken + ?Sized>(
         &mut self,
         mapping: PageMapping,
-        backing_frame: &T,
+        backing_frame: &F,
     ) -> Result<(), PageTableBuildError> {
         if mapping.page_size().bytes() != PAGE_BYTES
             || mapping.physical_start().value() != backing_frame.start_address()
@@ -1457,6 +1457,11 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         self.levels
     }
 
+    /// Frame granularity required by this page-table workspace.
+    pub fn frame_size(&self) -> crate::memory::FrameSize {
+        self.direct_map.frame_size()
+    }
+
     pub const fn physical_address_bits(&self) -> u8 {
         self.physical_address_bits
     }
@@ -1487,6 +1492,11 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
 
     pub const fn table_frame_capacity(&self) -> usize {
         self.table_frames.len()
+    }
+
+    /// Borrow the backend-issued frame tokens without transferring ownership.
+    pub fn frame_workspace(&self) -> &[Option<T>] {
+        self.table_frames
     }
 
     pub const fn available_table_frames(&self) -> usize {
