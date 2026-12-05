@@ -14,6 +14,10 @@ pub mod reservation;
 pub mod shared_frame;
 pub mod virtual_memory;
 
+pub use zyros_memory_core::{
+    PhysicalFrameBackend, PhysicalFrameBackendAccounting, PhysicalFrameBackendAuditError,
+    PhysicalFrameReleaseFailure, PhysicalFrameToken,
+};
 pub use buddy::{
     BuddyAllocation, BuddyAllocator, BuddyAllocatorError, BuddyFreeBlockSlot, BuddyFreeError,
     BuddyZone, BuddyZoneClass, BuddyZoneManager, BuddyZoneManagerError,

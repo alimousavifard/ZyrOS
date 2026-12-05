@@ -1,7 +1,7 @@
 # ZyrOS Development Status
 
-**Current development candidate:** 0.0.70 (frame-granular claimed Buddy allocation API candidate; normal-boot Buddy activation is not implemented; exact-commit CI pending; not a stable operating-system release)
-**Last accepted milestone:** 0.0.69 (Buddy metadata and multi-zone accounting audit; GitHub Actions #90 passed on commit `57e06e0` and produced the 0.0.69 ISO and boot diagnostics, per maintainer-provided result)
+**Current development candidate:** 0.0.71 (common physical-frame backend contract candidate; PMM remains the normal-boot allocator; Buddy is not activated for normal boot; exact-commit CI pending; not a stable operating-system release)
+**Last accepted milestone:** 0.0.70 (frame-granular claimed Buddy allocation API; GitHub Actions #91 passed on commit `018141e` and produced the 0.0.70 ISO and boot diagnostics, per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), [Architecture](ARCHITECTURE.md), [Roadmap](ROADMAP.md), and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
 ## Platform and boot
@@ -745,7 +745,7 @@ mapped or dereferenced. The normal boot allocator remains PMM; Buddy is not yet
 activated for production allocations. DMA/device quiescence remains an unsafe
 handoff precondition.
 
-## Current candidate: 0.0.70 — Frame-granular claimed Buddy allocation API
+## Accepted milestone: 0.0.70 — Frame-granular claimed Buddy allocation API
 
 - Add `ClaimedBuddyZoneManager::allocate_frame` as a typed order-zero adapter
   over the existing multi-zone allocation path.
@@ -759,11 +759,38 @@ handoff precondition.
   token rejection, and token recovery in host integration tests.
 - Exercise the frame-granular API in the QEMU boot contract using synthetic
   addresses that are never mapped or dereferenced.
-- Require exact-commit host tests, freestanding checks, kernel Build, and QEMU
-  boot-test variants before accepting this candidate.
+- Pass GitHub Actions #91 on commit `018141e`; the workflow produced the
+  0.0.70 ISO (1.42 MB) and boot diagnostics (23.3 KB), per maintainer report.
 
 Safety boundary: this is a typed allocation API over the detached claimed
 multi-zone manager, not activation in the normal boot allocator. It returns
 physical metadata only; it does not map, clear, pin, or zero frames, maintain
 TLBs, synchronize DMA, or prove device quiescence. The normal boot allocator
 remains PMM, and the unsafe PMM-to-domain handoff precondition remains in force.
+
+
+## Current candidate: 0.0.71 — Common physical-frame backend contract
+
+- Add `PhysicalFrameToken` as the minimal read-only physical-address contract.
+- Add `PhysicalFrameReleaseFailure` so a failed backend release preserves the
+  original move-only token for retry or recovery.
+- Add `PhysicalFrameBackend` with associated token and error types, frame-size
+  reporting, frame allocation/release, and normalized accounting audit.
+- Implement the contract for the reservation-aware PMM and the detached
+  `ClaimedBuddyZoneManager` without erasing their distinct token lifetimes.
+- Normalize total, allocated, and immediately available frame counts. PMM
+  availability includes never-issued and reusable frames; Buddy availability
+  is its free-frame inventory.
+- Exercise the same generic allocate/audit/release flow against both backends
+  in host integration tests and in the QEMU boot contract using synthetic
+  addresses only.
+- Keep PMM as the normal boot allocator; do not activate Buddy or route page
+  table allocations through the new interface in this milestone.
+- Require exact-commit host tests, freestanding checks, kernel Build, ELF
+  inspection, and QEMU boot-test variants before accepting this candidate.
+
+Safety boundary: the trait requires exclusive mutable access and is not a lock
+or synchronization mechanism. It does not map, zero, pin, or dereference frames,
+perform TLB maintenance, establish DMA coherency or IOMMU mappings, or prove
+external CPU/device quiescence. A successful audit is a read-only accounting
+snapshot, not proof of external-reference retirement.

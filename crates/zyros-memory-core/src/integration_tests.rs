@@ -14,7 +14,8 @@ use crate::{
     MemoryMapZonePlanner, MemoryRegion,
     MemoryRegionKind, MemoryRegionSource, MemoryReservationKind, MemoryReservationOwner,
     MemoryReservationRegistry, MemoryReservationSlot, MemoryZoneClassPolicy, MemoryZonePlan,
-    MemoryZonePlanError, PhysicalFrame, PhysicalFrameAllocator, PhysicalMemoryDomain,
+    MemoryZonePlanError, PhysicalFrame, PhysicalFrameAllocator, PhysicalFrameBackend,
+    PhysicalMemoryDomain,
     PhysicalMemoryDomainOwner, ReservationLifetime,
 };
 
@@ -56,6 +57,42 @@ impl MemoryRegionSource for SyntheticMap {
 
 fn frame_size() -> FrameSize {
     FrameSize::new(4096).expect("valid frame size")
+}
+
+fn exercise_frame_backend<B>(backend: &mut B)
+where
+    B: PhysicalFrameBackend,
+    B::AllocationError: core::fmt::Debug,
+    B::FreeError: core::fmt::Debug,
+    B::AuditError: core::fmt::Debug,
+{
+    let before = backend.audit().expect("audit backend before allocation");
+    assert!(before.is_consistent());
+    assert_eq!(before.frame_size(), backend.frame_size());
+    assert!(before.available_frames() > 0);
+
+    let frame = backend
+        .allocate_frame()
+        .expect("allocate through generic backend contract")
+        .expect("backend has an available frame");
+    let address = frame.start_address();
+    assert_ne!(address, 0);
+    assert_eq!(address % backend.frame_size().bytes(), 0);
+
+    let active = backend.audit().expect("audit backend with live token");
+    assert!(active.is_consistent());
+    assert_eq!(active.total_frames(), before.total_frames());
+    assert_eq!(active.allocated_frames(), before.allocated_frames() + 1);
+    assert_eq!(active.available_frames() + 1, before.available_frames());
+
+    backend
+        .free_frame(frame)
+        .expect("return token through the same generic backend");
+    let restored = backend.audit().expect("audit backend after release");
+    assert!(restored.is_consistent());
+    assert_eq!(restored.total_frames(), before.total_frames());
+    assert_eq!(restored.allocated_frames(), before.allocated_frames());
+    assert_eq!(restored.available_frames(), before.available_frames());
 }
 
 #[test]
@@ -309,10 +346,12 @@ fn buddy_zone_claims_are_exclusive_and_commit_the_domain_once() {
     let domain = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner, SyntheticMap) }
         .expect("claim synthetic domain");
     let mut pmm_reuse = [0u64; 16];
-    let pmm = PhysicalFrameAllocator::new(domain, frame_size, &mut pmm_reuse)
+    let mut pmm = PhysicalFrameAllocator::new(domain, frame_size, &mut pmm_reuse)
         .expect("construct synthetic PMM");
-    // SAFETY: the synthetic range has no external mappings, aliases, DMA
-    // references, or device users; the PMM has issued no frame tokens.
+    exercise_frame_backend(&mut pmm);
+    // SAFETY: every PMM token issued by the generic backend exercise was
+    // returned. The synthetic range has no external mappings, aliases, DMA
+    // references, or device users.
     let handoff = unsafe { pmm.into_handoff_domain() }.expect("quiescent handoff");
 
     let classes = MemoryZoneClassPolicy::new(BuddyZoneClass::new(1), BuddyZoneClass::new(2));
@@ -478,6 +517,7 @@ fn claimed_buddy_zone_manager_composes_zones_and_routes_domain_bound_tokens() {
     let mut other_zones = [zone2];
     let mut manager = ClaimedBuddyZoneManager::new(&mut zones)
         .expect("compose zones from one claim set");
+    exercise_frame_backend(&mut manager);
     let mut other_manager = ClaimedBuddyZoneManager::new(&mut other_zones)
         .expect("compose independent subset manager from the same claim set");
 

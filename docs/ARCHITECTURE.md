@@ -1,4 +1,4 @@
-# ZyrOS — Architecture Notes (0.0.70 candidate)
+# ZyrOS — Architecture Notes (0.0.71 candidate)
 
 ## Current milestone
 
@@ -1640,7 +1640,7 @@ path still uses the existing PMM, and no production Buddy allocation path is
 activated.
 
 
-## 0.0.70 candidate — Frame-granular claimed Buddy allocation API
+## 0.0.70 accepted — Frame-granular claimed Buddy allocation API
 
 `ClaimedBuddyZoneManager::allocate_frame` is a typed convenience path for
 order-zero allocations across the manager's already-claimed zones. It returns a
@@ -1658,3 +1658,28 @@ Buddy in normal boot: the active allocator remains PMM. The token is a physical
 allocation description, not a CPU mapping or pointer; zeroing, mapping,
 pinning, TLB maintenance, DMA coherency, and external device quiescence remain
 separate platform responsibilities.
+
+
+## 0.0.71 candidate — common physical-frame backend contract
+
+`PhysicalFrameBackend` defines a static, frame-granular interface shared by
+the PMM and the detached claimed multi-zone Buddy manager. The associated
+`FrameToken` type preserves each backend's distinct lifetime and ownership
+model; `PhysicalFrameToken` exposes only the physical start address. A
+`PhysicalFrameReleaseFailure` returns the original token after a rejected
+release so a caller can retry through the same backend.
+
+The normalized accounting snapshot contains frame size, total frames,
+allocated frames, and immediately available frames. PMM availability includes
+never-issued and reusable inventory, whereas Buddy availability is its free
+frame count. Both implementations validate their native accounting before
+returning the normalized snapshot.
+
+This contract requires exclusive mutable access and is not a lock, scheduler
+primitive, or concurrency guarantee. It does not unify page mapping, zeroing,
+DMA pinning, bus translation, cache maintenance, IOMMU programming, or TLB
+shootdown. The QEMU contract exercises PMM and Buddy against synthetic ranges
+only. The normal boot allocator remains PMM; no production Buddy activation
+or page-table allocation through this interface is implied. The common
+allocation method is unconstrained; zone-class and DMA-placement requests remain
+backend-specific rather than being silently flattened into the shared contract.

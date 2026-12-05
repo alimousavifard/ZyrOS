@@ -1252,25 +1252,49 @@ mapped or dereferenced. The normal boot allocator remains PMM; Buddy is not yet
 activated for production allocations. External CPU/device quiescence remains
 an unsafe handoff precondition.
 
-## 0.0.70 — Frame-granular claimed Buddy allocation API (candidate)
+## 0.0.70 — Frame-granular claimed Buddy allocation API (accepted)
 
-- [ ] Add `ClaimedBuddyZoneManager::allocate_frame` as a typed order-zero
+- [x] Add `ClaimedBuddyZoneManager::allocate_frame` as a typed order-zero
       adapter over the existing multi-zone allocation path.
-- [ ] Add a move-only `ClaimedBuddyPhysicalFrame` token retaining the domain
+- [x] Add a move-only `ClaimedBuddyPhysicalFrame` token retaining the domain
       claim and exposing its physical start address and frame size.
-- [ ] Add `free_frame` and a failure type preserving foreign/rejected tokens for
+- [x] Add `free_frame` and a failure type preserving foreign/rejected tokens for
       retry through the originating manager.
-- [ ] Re-export the new token and error through the memory-core and kernel
+- [x] Re-export the new token and error through the memory-core and kernel
       memory facade.
-- [ ] Test class filtering, one-frame geometry, accounting transitions, and
+- [x] Test class filtering, one-frame geometry, accounting transitions, and
       foreign-token rejection/recovery in host integration tests.
-- [ ] Exercise the frame-granular API in the QEMU contract using synthetic
+- [x] Exercise the frame-granular API in the QEMU contract using synthetic
       addresses only; do not map or dereference them.
-- [ ] Pass exact-commit host tests, freestanding checks, kernel Build, and QEMU
-      boot-test variants before accepting this candidate.
+- [x] Pass GitHub Actions #91 on commit `018141e`; the workflow produced the
+      0.0.70 ISO (1.42 MB) and boot diagnostics (23.3 KB), per maintainer report.
 
 Safety boundary: this is an API over the detached claimed multi-zone manager,
 not activation in the normal boot allocator. It returns physical metadata only;
 it does not map, clear, pin, or zero frames, maintain TLBs, synchronize DMA, or
 prove device quiescence. PMM remains the active boot allocator and the unsafe
 PMM-to-domain handoff precondition remains in force.
+
+
+## 0.0.71 — Common physical-frame backend contract (candidate)
+
+- [ ] Add `PhysicalFrameToken` for the shared read-only physical start address.
+- [ ] Add `PhysicalFrameReleaseFailure` to preserve rejected move-only tokens.
+- [ ] Define `PhysicalFrameBackend` with associated token/error types,
+      allocation, release, frame-size, and normalized accounting operations.
+- [ ] Implement the contract for PMM and the detached claimed multi-zone Buddy
+      manager while preserving each backend's ownership lifetimes.
+- [ ] Normalize total, allocated, and immediately available frame counts and
+      validate each backend's native accounting before returning a snapshot.
+- [ ] Add generic host integration coverage for both backend implementations.
+- [ ] Extend the QEMU synthetic contract to run the same generic allocation,
+      audit, and release flow against PMM and Buddy.
+- [ ] Keep PMM active in normal boot; do not route page-table allocations
+      through Buddy or activate the Buddy backend in this milestone.
+- [ ] Pass exact-commit host tests, freestanding checks, kernel Build, ELF
+      inspection, and QEMU boot-test variants before accepting this candidate.
+
+Safety boundary: this interface is statically dispatched and requires exclusive
+mutable access. It is not a synchronization primitive and does not map, zero,
+pin, or dereference frames; perform TLB maintenance; establish DMA/IOMMU
+coherency; or prove external CPU/device quiescence.

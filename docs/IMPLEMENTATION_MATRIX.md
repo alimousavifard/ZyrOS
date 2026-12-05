@@ -1,7 +1,7 @@
 # ZyrOS implementation matrix
 
-**Source baseline:** maintainer-confirmed 0.0.69 commit `57e06e0`
-**Current candidate:** 0.0.70
+**Source baseline:** maintainer-confirmed 0.0.70 commit `018141e`
+**Current candidate:** 0.0.71
 **Purpose:** distinguish implementation in source from integration and validation
 level. A type, API, or unit test does not by itself mean a capability is active
 in the normal kernel boot path.
@@ -31,8 +31,9 @@ in the normal kernel boot path.
 | Area | Current implementation | Status | Boundary / missing proof |
 |---|---|---|---|
 | Physical frame allocator | Reservation-aware `PhysicalFrameAllocator` with explicit move-only frame tokens, bounded release/reuse, explicit zero-fill through the HHDM, read-only accounting, and a checked PMM-to-domain handoff API. | Boot-integrated; 0.0.64 accounting accepted; 0.0.65 handoff accepted; 0.0.66 plan validation accepted; 0.0.67 exclusive Buddy claims accepted; 0.0.68 multi-zone manager accepted | The handoff rejects inconsistent accounting or live PMM tokens and returns the original allocator on failure. Its unsafe caller must separately prove mappings, aliases, shared references, and DMA/device users are gone. The normal boot path still uses PMM. Allocations are not automatically zeroed. |
-| Buddy allocator | Fixed-capacity Buddy zones, domain-bound claims, multi-zone global best-fit allocation, token-routed release, per-zone metadata audit, overflow-checked aggregate audit, and order-zero frame-token adapter. | Host-tested contract; QEMU synthetic contract; 0.0.69 accepted #90; 0.0.70 frame-granular API candidate | The manager is not connected to normal boot allocations. The audit requires exclusive access and is not synchronization. Synthetic QEMU ranges are never mapped or dereferenced. The frame token exposes physical metadata only; mapping, zeroing, pinning, TLB maintenance, DMA coherency, and external device quiescence remain separate responsibilities. |
+| Buddy allocator | Fixed-capacity Buddy zones, domain-bound claims, multi-zone global best-fit allocation, token-routed release, per-zone metadata audit, overflow-checked aggregate audit, and order-zero frame-token adapter. | Host-tested contract; QEMU synthetic contract; 0.0.69 accepted #90; 0.0.70 accepted #91; 0.0.71 common backend contract candidate | The manager is not connected to normal boot allocations. The audit requires exclusive access and is not synchronization. Synthetic QEMU ranges are never mapped or dereferenced. The frame token exposes physical metadata only; mapping, zeroing, pinning, TLB maintenance, DMA coherency, and external device quiescence remain separate responsibilities. |
 | Zone planner | Converts the PMM map and reservation ledger into aligned power-of-two plans; validates the exact ordered plan set and PMM frame inventory after handoff; offers a domain-bound claim set with atomic per-plan duplicate rejection. | Boot-integrated summary; 0.0.66 plan validation accepted; 0.0.67 exclusive claims accepted | `MemoryZonePlan` remains descriptive and copyable. Duplicate construction is prevented only through the validated claim API; direct use of the unsafe constructor remains the caller's responsibility. External CPU/device quiescence remains an unsafe handoff precondition; normal boot does not activate Buddy. |
+| Physical-frame backend contract | Static `PhysicalFrameBackend` interface with associated move-only tokens and errors; common frame accounting; implementations for PMM and detached claimed Buddy. | Candidate source; generic host and QEMU synthetic tests added; exact-commit CI pending | Does not switch the active boot allocator, provide synchronization, map or zero frames, maintain TLBs, or establish DMA/device quiescence. Backend access remains exclusive. |
 | Page-table inspection | Read-only inspection and translation of the active x86-64 page-table hierarchy. | Boot-integrated; QEMU-tested | Inspection does not modify active mappings. |
 | Detached page tables | Candidate hierarchy construction, mapping, independent walking, permission checks, guard markers, unmapping, and empty-table reclamation. | QEMU-tested / detached | Normal boot does not load the candidate root into CR3. |
 | Address-space registry | Bounded lifecycle records, mapping/guard/branch accounting, leases, and detached destruction flows. | QEMU-tested contract | Does not establish process isolation or own all mapped data frames. |
@@ -132,14 +133,17 @@ GitHub Actions #90 passed on commit `57e06e0` and produced the 0.0.69 ISO plus
 boot diagnostics, per maintainer-provided result.
 
 
-## 0.0.70 candidate boundary
+## 0.0.71 candidate boundary
 
-`ClaimedBuddyZoneManager::allocate_frame` and `free_frame` provide a typed
-order-zero allocation interface over the detached, domain-bound multi-zone
-manager. The move-only `ClaimedBuddyPhysicalFrame` retains the underlying
-claim and preserves the token on failed/foreign release. Host and QEMU contract
-tests use synthetic ranges; no physical address is mapped or dereferenced. This
-API is not the normal boot allocator and does not provide mapping, zeroing,
-pinning, TLB maintenance, DMA coherency, or device-quiescence guarantees.
-GitHub Actions #90 passed on commit `57e06e0` for the preceding 0.0.69 baseline.
-Exact-commit CI for 0.0.70 remains pending.
+`PhysicalFrameBackend` is a static frame-granular contract implemented by the
+reservation-aware PMM and the detached claimed multi-zone Buddy manager. Its
+associated token and error types preserve backend-specific ownership; failed
+release errors return the original token. The normalized accounting snapshot
+compares frame size, total inventory, live allocations, and immediately
+available frames. PMM availability includes never-issued and reusable frames;
+Buddy availability is its free-frame count. Host and QEMU contract tests run
+the same generic allocate/audit/release flow against both backends using
+synthetic ranges for QEMU. The normal boot allocator remains PMM. The interface
+is not synchronization and does not map, zero, pin, or dereference frames,
+maintain TLBs, establish DMA coherency, or prove external device quiescence.
+Exact-commit CI for 0.0.71 remains pending.

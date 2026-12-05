@@ -10,9 +10,9 @@ without a network connection or AI model.
 
 ## Current status
 
-**Development candidate:** 0.0.70 (frame-granular claimed Buddy allocation API candidate; normal-boot Buddy activation is not implemented; exact-commit CI pending; not a stable operating-system release)
+**Development candidate:** 0.0.71 (common physical-frame backend contract candidate; PMM remains the normal-boot allocator; Buddy is not activated for normal boot; exact-commit CI pending; not a stable operating-system release)
 
-**Last accepted milestone:** 0.0.69 — Buddy metadata and multi-zone accounting audit; GitHub Actions #90 passed on commit `57e06e0` and produced the 0.0.69 ISO (1.42 MB) plus boot diagnostics (23.3 KB), per maintainer-provided result.
+**Last accepted milestone:** 0.0.70 — frame-granular claimed Buddy allocation API; GitHub Actions #91 passed on commit `018141e` and produced the 0.0.70 ISO (1.42 MB) plus boot diagnostics (23.3 KB), per maintainer-provided result.
 
 **Current test target:** x86-64 in QEMU
 
@@ -937,7 +937,7 @@ cache coherency, IOMMU mappings, or production Buddy activation. The accepted
 memory facade so the QEMU contract can compile against the public kernel API.
 
 
-## Frame-granular claimed Buddy allocation API (0.0.70 candidate)
+## Frame-granular claimed Buddy allocation API (0.0.70 accepted)
 
 The candidate adds `ClaimedBuddyZoneManager::allocate_frame` and
 `free_frame` as a frame-granular adapter over the existing order-zero
@@ -955,3 +955,24 @@ never maps, clears, or dereferences them. This is a kernel-facing allocation
 contract, not activation of Buddy in the normal boot allocator. PMM remains the
 active boot allocator, and zeroing, mapping, pinning, TLB maintenance, DMA
 coherency, and device quiescence remain separate responsibilities.
+
+
+## Common physical-frame backend contract (0.0.71 candidate)
+
+The candidate introduces `PhysicalFrameBackend` as a static, frame-granular
+contract implemented by both the existing `PhysicalFrameAllocator` (PMM) and
+the detached `ClaimedBuddyZoneManager`. Each implementation retains its own
+concrete move-only frame token and error types. `PhysicalFrameToken` exposes a
+physical start address, while `PhysicalFrameReleaseFailure` guarantees that a
+failed release returns the original token for retry or recovery.
+
+`PhysicalFrameBackendAccounting` normalizes frame size, total inventory, live
+allocations, and immediately available frames. For PMM, availability includes
+never-issued and reusable frames; for Buddy, it is the free-frame count. The
+contract is exercised through one generic host test and one QEMU boot contract
+against synthetic physical ranges. This is an abstraction and parity milestone,
+not a switch of the normal boot allocator: PMM remains active, Buddy remains
+detached, and mapping, zeroing, pinning, TLB maintenance, DMA coherency, and
+external device quiescence remain separate responsibilities. The common
+allocation method is intentionally unconstrained; zone-class and DMA-placement
+requests remain backend-specific until a separate capability contract is needed.

@@ -11,6 +11,7 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod backend;
 pub mod buddy;
 pub mod dma;
 pub mod frame;
@@ -20,6 +21,10 @@ pub mod shared_frame;
 pub mod virtual_memory;
 pub mod zone_planner;
 
+pub use backend::{
+    PhysicalFrameBackend, PhysicalFrameBackendAccounting, PhysicalFrameBackendAuditError,
+    PhysicalFrameReleaseFailure, PhysicalFrameToken,
+};
 pub use buddy::{
     BuddyAccounting, BuddyAllocation, BuddyAllocator, BuddyAllocatorError, BuddyAuditError,
     BuddyFreeBlockSlot, BuddyFreeError, BuddyZone, BuddyZoneClass, BuddyZoneManager,

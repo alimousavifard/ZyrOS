@@ -5,8 +5,59 @@
 //! easier to audit without changing test order, diagnostics, or runtime behavior.
 
 use crate::arch;
-use crate::memory::{self, MemoryRegionSource, MemoryReservationSource};
+use crate::memory::{
+    self, MemoryRegionSource, MemoryReservationSource, PhysicalFrameBackend,
+    PhysicalFrameReleaseFailure,
+};
 use core::sync::atomic::AtomicUsize;
+
+/// Exercise the same frame-granular backend contract against PMM and Buddy.
+/// Synthetic addresses are inspected as integers only; they are never mapped
+/// or dereferenced by this helper.
+fn exercise_frame_backend_contract<B: PhysicalFrameBackend>(backend: &mut B) -> bool {
+    let before = match backend.audit() {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    if !before.is_consistent()
+        || before.frame_size() != backend.frame_size()
+        || before.available_frames() == 0
+    {
+        return false;
+    }
+
+    let frame = match backend.allocate_frame() {
+        Ok(Some(value)) => value,
+        _ => return false,
+    };
+    let address = frame.start_address();
+    let geometry_valid = address != 0 && address % backend.frame_size().bytes() == 0;
+    let active = backend.audit();
+    let active_valid = matches!(active, Ok(value)
+        if value.is_consistent()
+            && value.total_frames() == before.total_frames()
+            && value.allocated_frames() == before.allocated_frames() + 1
+            && value.available_frames() + 1 == before.available_frames());
+
+    if let Err(failure) = backend.free_frame(frame) {
+        // Preserve and retry the original token to exercise the common error
+        // contract. The test still fails because the first release was rejected.
+        let recovered = failure.into_frame();
+        let _ = backend.free_frame(recovered);
+        return false;
+    }
+
+    let restored = match backend.audit() {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    geometry_valid
+        && active_valid
+        && restored.is_consistent()
+        && restored.total_frames() == before.total_frames()
+        && restored.allocated_frames() == before.allocated_frames()
+        && restored.available_frames() == before.available_frames()
+}
 
 /// Validate the five linker-defined kernel image ranges, including the
 /// dedicated bootstrap stack, without touching hardware.
@@ -474,12 +525,16 @@ pub(crate) fn test_claimed_multi_zone_buddy_audit() -> bool {
         Err(_) => return false,
     };
     let mut pmm_reuse = [0u64; 16];
-    let pmm = match PhysicalFrameAllocator::new(domain, frame_size, &mut pmm_reuse) {
+    let mut pmm = match PhysicalFrameAllocator::new(domain, frame_size, &mut pmm_reuse) {
         Ok(value) => value,
         Err(_) => return false,
     };
-    // SAFETY: no tokens were issued and the synthetic range has no external
-    // mappings, aliases, DMA references, or device users.
+    if !exercise_frame_backend_contract(&mut pmm) {
+        return false;
+    }
+    // SAFETY: the generic backend contract returned its token, and the
+    // synthetic range has no external mappings, aliases, DMA references, or
+    // device users.
     let handoff = match unsafe { pmm.into_handoff_domain() } {
         Ok(value) => value,
         Err(_) => return false,
@@ -531,6 +586,9 @@ pub(crate) fn test_claimed_multi_zone_buddy_audit() -> bool {
         Ok(value) => value,
         Err(_) => return false,
     };
+    if !exercise_frame_backend_contract(&mut manager) {
+        return false;
+    }
 
     let initial = match manager.audit() {
         Ok(value) => value,
