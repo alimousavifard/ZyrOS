@@ -7,7 +7,7 @@
 use crate::arch;
 use crate::memory::{
     self, MemoryRegionSource, MemoryReservationSource, PhysicalFrameBackend,
-    PhysicalFrameReleaseFailure,
+    PhysicalFrameReleaseFailure, PhysicalFrameToken,
 };
 use core::sync::atomic::AtomicUsize;
 
