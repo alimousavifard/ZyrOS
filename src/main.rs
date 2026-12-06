@@ -1595,7 +1595,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         18,
         handoff_classes,
         handoff_plans,
-        &mut handoff_claim_words,
+        handoff_claim_words,
     ) {
         Ok(claim_set) => claim_set,
         Err(error) => {
