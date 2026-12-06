@@ -179,14 +179,30 @@ require("ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED" in main
         and "[PMM-LATE-QUIESCENCE]" in main
         and "late_quiescent = late_pmm_accounting.is_quiescent()" in main,
         "kernel boot path is missing the final late-boot PMM token-quiescence checkpoint")
+require("ZYROS_PMM_TEST_FIXTURE_FRAMES_RECLAIMED" in main
+        and "native_tables=12 native_backing=6 total=21" in main
+        and "allocated_after=0" in main
+        and "remaining_test_fixture_tokens != 0" in main
+        and "ZYROS_CRITICAL_TABLE_FRAMES_RECLAIMED" in main
+        and "drop(critical_page_table)" in main
+        and "critical_table_frames_returned != candidate_table_capacity" in main
+        and "window.zero_fill()" in main
+        and "into_reclaimable_frames(&mut frame_allocator)" in main,
+        "PMM-backed paging test fixtures or the detached critical page-table workspace are not reclaimed")
+require("ZYROS_PMM_QUIESCENCE_SKIPPED_CR3_TEST" in main
+        and "mode=cr3-rollback-test" in main
+        and "candidate_frames=" in main,
+        "test-only CR3 rollback profile does not explicitly separate candidate retention from PMM handoff quiescence")
 require("[PMM-LATE-CHECK]" in main
         and "failed_mask=" in main
         and "ZYROS_LATE_BOOT_PMM_QUIESCENCE_DIAGNOSTIC" in main
         and "candidate_table_capacity=" in main,
         "late PMM quiescence gate is missing per-condition diagnostics")
 require("ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED" in qemu_test
-        and "PMM-LATE-QUIESCENCE" in qemu_test,
-        "QEMU test does not require the final late-boot PMM token-quiescence checkpoint")
+        and "PMM-LATE-QUIESCENCE" in qemu_test
+        and "ZYROS_PMM_QUIESCENCE_SKIPPED_CR3_TEST" in qemu_test
+        and "ZYROS_PMM_TEST_FIXTURE_FRAMES_RECLAIMED" in qemu_test,
+        "QEMU test does not enforce normal PMM quiescence and the explicit CR3-test retention exception")
 require("prepare_buddy_batch_preflight" in main
         and "PreparedClaimedBuddyZoneManager::new" in main
         and "BUDDY-BATCH-PREFLIGHT" in main

@@ -102,7 +102,7 @@ before committing.
 
 ## Development status
 
-**Current kernel candidate:** 0.0.80 (0.0.81 Phase B source accepted in CI #122; complete 55-zone batch preflight; PMM remains active; not a stable operating-system release)
+**Current kernel candidate:** 0.0.80 (0.0.81 Phase C0.2 source candidate; based on `5d55e55`; Phase B accepted in CI #122; PMM remains active; not a stable operating-system release)
 **Previous accepted milestone:** 0.0.77 (full-capacity Buddy metadata workspace preflight; GitHub Actions #105 passed on commit `d393b41e71869a6448c478266c69fd38b6b628b1` and produced the 0.0.77 ISO (1.44 MB) and boot diagnostics (24.4 KB), per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), the Architecture and Roadmap sections of this manual, and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
@@ -956,14 +956,15 @@ page-table test allocated and released four frames from its reserved 16-frame
 test zone. Production CR3 readiness remains `NO-GO` with one blocker; the
 separate controlled CR3 rollback scenario does not change that readiness result.
 
-The next candidate is Phase C0: a final PMM token-quiescence checkpoint after
-all PMM-backed consumers have completed. It does not yet authorize ownership
-transfer or activate global Buddy.
+The next candidate is Phase C0.2: explicitly reclaim every PMM-backed paging
+fixture and the detached candidate root before the normal-profile PMM gate.
+The test-only CR3 rollback profile retains its candidate root and reports that
+quiescence is deferred; it does not perform a Buddy ownership handoff.
 
 ## Implementation matrix
 
 **Source baseline:** 0.0.81 Phase B accepted at commit `d3802279f8286e72ac875e9a62cb53ab219656d9`; GitHub Actions #122 passed
-**Current kernel candidate:** 0.0.80 (experimental; the Kernel is not a stable OS)
+**Current kernel candidate:** 0.0.80 (Phase C0.2 source candidate pending exact-commit CI; experimental; the Kernel is not a stable OS)
 **Purpose:** distinguish implementation in source from integration and validation
 level. A type, API, or unit test does not by itself mean a capability is active
 in the normal kernel boot path.
@@ -4602,8 +4603,9 @@ shootdown and SMP synchronization remain separate work.
       `PreparedClaimedBuddyZoneManager::new`; CI #122 passed on exact commit
       `d3802279f8286e72ac875e9a62cb53ab219656d9`.
 - [x] Drop all prepared allocators and restore PMM without ownership commit.
-- [ ] Add and pass a final PMM token-quiescence checkpoint after every
-      PMM-backed consumer has completed. This is the current Phase C0 candidate.
+- [ ] Reclaim the 21 PMM-backed paging test-fixture tokens after their final use.
+- [ ] In normal/IST/exception profiles, prove the detached candidate root was never active, zero its 512-frame workspace, return all tokens, then pass the strict PMM gate.
+- [ ] In the CR3 rollback-only profile, retain the candidate root and explicitly defer the zero-token gate until the controlled rollback test; this profile is not a handoff authorization.
 - [ ] Separately prove external CPU/device/mapping quiescence and harden the
       active HHDM W+X alias before authorizing the irreversible handoff.
 - [ ] Revalidate the exact memory map, reservations, source-derived plan and
@@ -7561,3 +7563,41 @@ quiescence, bit 2 nonzero allocated tokens, bit 3 total-frame mismatch, bit 4
 uncleared Buddy claims, and bit 5 interrupts enabled. The gate remains
 fail-closed and no condition is weakened. This is diagnostic instrumentation,
 not a resource-lifecycle fix and not an ownership commit.
+
+
+### 0.0.81 Phase C0.2 candidate — reclaim PMM test fixtures before the final gate
+
+The failed normal QEMU run `47672836317` on source commit `5d55e55` reported
+`consistent=1`, `quiescent=0`, `allocated=533`, `total=64804`, and
+`failed_mask=6`. The source inventory now accounts for all 533 tokens:
+
+- 512 frames in the detached critical candidate page-table workspace
+  (`CRITICAL_TABLE_FRAME_CAPACITY=512`; the QEMU candidate used 10).
+- 12 frames in the native detached page-table test workspace.
+- 6 native mapping backing frames used by the detached and registered
+  address-space tests.
+- 3 reused frames retained by the earlier frame allocator smoke test.
+
+The latter three groups total 21. Phase C0.2 returns the three reused tokens
+after their final HHDM inspection, reclaims the empty native page-table
+workspace through `into_reclaimable_frames`, and returns the six native backing
+tokens only after both registered address spaces and their mappings have been
+destroyed.
+
+For normal, IST1 and exception QEMU profiles, the candidate root has never been
+loaded into CR3. The code rechecks the active root, drops the detached builder,
+zeroes every frame in its 512-slot workspace, and returns all 512 tokens to
+PMM. Only then does it evaluate the unchanged fail-closed quiescence gate.
+The gate still requires consistent accounting, zero allocated tokens, exact
+frame inventory, clear Buddy claims and disabled interrupts.
+
+The CR3 rollback-only profile is intentionally different: it must retain and
+load the candidate root before provoking the controlled #UD. It therefore
+checks that exactly the candidate workspace remains allocated and emits an
+explicit `quiescence=deferred` marker instead of claiming PMM is quiescent.
+The QEMU script enforces this test-only exception separately. This does not
+authorize PMM-to-Buddy ownership transfer.
+
+This is a source candidate, not yet a CI-validated result. Rust compilation,
+ELF inspection, ISO creation and all QEMU profiles must pass on the exact
+pushed commit before this milestone is accepted.

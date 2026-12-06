@@ -2597,6 +2597,37 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("[ OK ] Active x86-64 page-table inspection test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_PASSED\r\n");
 
+    // The three reused-frame smoke-test tokens have no later consumers. Return
+    // them before constructing the long-lived detached paging fixtures.
+    let reused_frames_allocated_before_release = frame_allocator.allocated_frames();
+    let mut reused_frames_released = 0usize;
+    for slot in reused_frames.iter_mut() {
+        let Some(frame) = slot.take() else {
+            arch::x86_64::serial::write_str("[FAIL] Reused-frame smoke-test token was missing at final release.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        };
+        if let Err(failure) = frame_allocator.free_frame(frame) {
+            arch::x86_64::serial::write_str("[FAIL] Returning reused-frame smoke-test token: ");
+            arch::x86_64::serial::write_str(failure.reason().as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            let _returned_frame = failure.into_frame();
+            debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        reused_frames_released += 1;
+    }
+    if reused_frames_released != 3
+        || frame_allocator.allocated_frames() + reused_frames_released as u64
+            != reused_frames_allocated_before_release
+    {
+        arch::x86_64::serial::write_str("[FAIL] Reused-frame smoke-test release accounting is inconsistent.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[PMM-TEST-FIXTURE-RELEASE] reused_frames=3 returned=3\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_REUSED_SMOKE_FRAMES_RECLAIMED\r\n");
+
     // Build a separate, allocator-owned x86-64 page-table hierarchy.
     // The hierarchy is intentionally detached: CR3 and active Limine tables
     // remain untouched. A fixed caller-owned pool bounds the number of tables.
@@ -3283,6 +3314,58 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("[ OK ] Borrowed active physical-page mapping test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_PASSED\r\n");
 
+    // The native detached hierarchy has now removed its last borrowed mapping,
+    // all owned leaves, and all guards. Reclaim its complete 12-token workspace
+    // through the existing empty-root/reclaimability contract.
+    if native_page_table.mapping_count() != 0
+        || native_page_table.guard_count() != 0
+        || native_page_table.used_table_frames() != 1
+    {
+        arch::x86_64::serial::write_str("[FAIL] Native page-table fixture is not empty at final reclamation.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    let native_table_allocated_before_release = frame_allocator.allocated_frames();
+    let mut reclaimed_native_tables = match unsafe {
+        native_page_table.into_reclaimable_frames(&mut frame_allocator)
+    } {
+        Ok(reclaimed) => reclaimed,
+        Err((error, _table)) => {
+            arch::x86_64::serial::write_str("[FAIL] Native page-table fixture reclamation preflight: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let native_tables_released = match reclaimed_native_tables.release_all() {
+        Ok(count) => count,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Returning native page-table fixture frames: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    if native_tables_released != TABLE_FRAME_CAPACITY
+        || reclaimed_native_tables.remaining_frames() != 0
+    {
+        arch::x86_64::serial::write_str("[FAIL] Native page-table fixture reclamation count is inconsistent.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    drop(reclaimed_native_tables);
+    if native_table_frames.iter().any(Option::is_some)
+        || frame_allocator.allocated_frames() + TABLE_FRAME_CAPACITY as u64
+        != native_table_allocated_before_release
+    {
+        arch::x86_64::serial::write_str("[FAIL] Native page-table fixture release did not restore PMM accounting.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[PMM-TEST-FIXTURE-RELEASE] native_table_frames=12 returned=12\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_NATIVE_TABLE_FRAMES_RECLAIMED\r\n");
 
     // Create two independently backed address spaces and keep both attached
     // simultaneously. Each receives the same virtual address but a different
@@ -4878,6 +4961,63 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("[ OK ] Concurrent isolated address-space test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_PASSED\r\n");
 
+    // Both registered address spaces are destroyed, their page-table frames
+    // returned, and all mappings/regions removed. The six native backing tokens
+    // are no longer reachable through either detached root.
+    if registered_registry.used() != 0
+        || space_a_table_frames.iter().any(Option::is_some)
+        || space_b_table_frames.iter().any(Option::is_some)
+    {
+        arch::x86_64::serial::write_str(
+            "[FAIL] Registered address-space test still owns records or table-frame tokens.\r\n",
+        );
+        debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    for mapping in native_mappings.iter_mut() {
+        *mapping = None;
+    }
+    let native_backing_allocated_before_release = frame_allocator.allocated_frames();
+    let mut native_backing_frames_released = 0usize;
+    for slot in native_backing_frames.iter_mut() {
+        let Some(frame) = slot.take() else {
+            arch::x86_64::serial::write_str("[FAIL] Native backing-frame token was missing at final release.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        };
+        if let Err(failure) = frame_allocator.free_frame(frame) {
+            arch::x86_64::serial::write_str("[FAIL] Returning native backing-frame token: ");
+            arch::x86_64::serial::write_str(failure.reason().as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            let _returned_frame = failure.into_frame();
+            debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        native_backing_frames_released += 1;
+    }
+    if native_backing_frames_released != NATIVE_BACKING_FRAME_COUNT
+        || frame_allocator.allocated_frames() + native_backing_frames_released as u64
+            != native_backing_allocated_before_release
+    {
+        arch::x86_64::serial::write_str("[FAIL] Native backing-frame release accounting is inconsistent.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[PMM-TEST-FIXTURE-RELEASE] native_backing_frames=6 returned=6\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_NATIVE_BACKING_FRAMES_RECLAIMED\r\n");
+    let remaining_test_fixture_tokens = frame_allocator.allocated_frames();
+    if remaining_test_fixture_tokens != 0 {
+        arch::x86_64::serial::write_str("[FAIL] PMM still owns test-fixture tokens after all 21 known releases: ");
+        arch::x86_64::serial::write_dec_u64(remaining_test_fixture_tokens);
+        arch::x86_64::serial::write_str("\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str(
+        "[PMM-TEST-FIXTURES-RECLAIMED] reused=3 native_tables=12 native_backing=6 total=21 allocated_after=0\r\n",
+    );
+    debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_FRAMES_RECLAIMED\r\n");
+
     // Capture the active CPU paging state and prove that an incomplete
     // detached root is rejected before any future CR3 transition is attempted.
     let cpu_paging_state = unsafe {
@@ -6210,81 +6350,216 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_ACTIVE_HHDM_AUDIT_PASSED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED\r\n");
 
-    // Final PMM token-quiescence checkpoint after every PMM-backed boot
-    // consumer and address-space lifecycle test has completed. This proves
-    // allocator-token quiescence only; mappings, aliases, DMA/device users,
-    // and CPU clients remain separate unsafe handoff preconditions.
-    let late_pmm_accounting = frame_allocator.accounting_snapshot();
-    let late_consistent = late_pmm_accounting.is_consistent();
-    let late_quiescent = late_pmm_accounting.is_quiescent();
-    let late_allocated_frames = late_pmm_accounting.allocated_frames();
-    let late_total_frames = late_pmm_accounting.total_frames();
-    let late_expected_frames = handoff_summary.frame_count();
-    let late_issued_frames = late_pmm_accounting.issued_frames();
-    let late_reusable_frames = late_pmm_accounting.reusable_frames();
-    let late_buddy_claims_clear = handoff_claim_words.iter().all(|word| {
-        word.load(core::sync::atomic::Ordering::Acquire) == 0
-    });
-    let late_interrupts_disabled =
-        !arch::x86_64::activation::interrupts_enabled();
+    // Capture candidate workspace geometry before its lifetime ends. In the
+    // normal/IST/exception profiles the detached root has never been loaded
+    // into CR3, so it can be destroyed and all 512 allocator tokens returned.
+    // The CR3 rollback profile intentionally retains this root until the
+    // controlled hardware transition, and therefore has a separate test-only
+    // accounting expectation rather than pretending PMM is quiescent.
+    let candidate_table_capacity = critical_page_table.table_frame_capacity();
+    let candidate_table_used = critical_page_table.used_table_frames();
+    let candidate_table_available = critical_page_table.available_table_frames();
+    let candidate_root_physical_address = critical_page_table.root_physical_address();
 
-    // Emit every input to the fail-closed gate before evaluating it. This is
-    // diagnostic only: no condition is weakened and no ownership is changed.
-    let late_failed_mask =
-        (((!late_consistent) as u32) << 0)
-        | (((!late_quiescent) as u32) << 1)
-        | (((late_allocated_frames != 0) as u32) << 2)
-        | (((late_total_frames != late_expected_frames) as u32) << 3)
-        | (((!late_buddy_claims_clear) as u32) << 4)
-        | (((!late_interrupts_disabled) as u32) << 5);
+    #[cfg(not(feature = "qemu-cr3-rollback-test"))]
+    {
+        let current_paging_state = unsafe {
+            arch::x86_64::activation::PagingCpuState::capture()
+        };
+        if (current_paging_state.raw_cr3() & !(1u64 << 63))
+                != (cpu_paging_state.raw_cr3() & !(1u64 << 63))
+            || current_paging_state.active_root_physical_address()
+                != cpu_paging_state.active_root_physical_address()
+            || current_paging_state.active_root_physical_address()
+                == candidate_root_physical_address
+        {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Candidate page-table root is active; refusing to reclaim its frames.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_CRITICAL_TABLE_RECLAIM_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
 
-    arch::x86_64::serial::write_str("[PMM-LATE-CHECK] consistent=");
-    arch::x86_64::serial::write_dec_u64(late_consistent as u64);
-    arch::x86_64::serial::write_str(" quiescent=");
-    arch::x86_64::serial::write_dec_u64(late_quiescent as u64);
-    arch::x86_64::serial::write_str(" allocated=");
-    arch::x86_64::serial::write_dec_u64(late_allocated_frames);
-    arch::x86_64::serial::write_str(" total=");
-    arch::x86_64::serial::write_dec_u64(late_total_frames);
-    arch::x86_64::serial::write_str(" expected=");
-    arch::x86_64::serial::write_dec_u64(late_expected_frames);
-    arch::x86_64::serial::write_str(" issued=");
-    arch::x86_64::serial::write_dec_u64(late_issued_frames);
-    arch::x86_64::serial::write_str(" reusable=");
-    arch::x86_64::serial::write_dec_u64(late_reusable_frames as u64);
-    arch::x86_64::serial::write_str(" claims_clear=");
-    arch::x86_64::serial::write_dec_u64(late_buddy_claims_clear as u64);
-    arch::x86_64::serial::write_str(" interrupts_disabled=");
-    arch::x86_64::serial::write_dec_u64(late_interrupts_disabled as u64);
-    arch::x86_64::serial::write_str(" candidate_table_capacity=");
-    arch::x86_64::serial::write_dec_u64(critical_page_table.table_frame_capacity() as u64);
-    arch::x86_64::serial::write_str(" candidate_table_used=");
-    arch::x86_64::serial::write_dec_u64(critical_page_table.used_table_frames() as u64);
-    arch::x86_64::serial::write_str(" candidate_table_available=");
-    arch::x86_64::serial::write_dec_u64(critical_page_table.available_table_frames() as u64);
-    arch::x86_64::serial::write_str(" failed_mask=");
-    arch::x86_64::serial::write_dec_u64(late_failed_mask as u64);
-    arch::x86_64::serial::write_str("\\r\\n");
-    debugcon_write_str("[DEBUG] ZYROS_LATE_BOOT_PMM_QUIESCENCE_DIAGNOSTIC\\r\\n");
+        let critical_table_allocated_before_release = frame_allocator.allocated_frames();
+        drop(critical_page_table);
 
-    if late_failed_mask != 0 {
+        // The detached root was never active in these profiles. Zero every
+        // page-table page before returning its token, including inactive pool
+        // slots, so stale hierarchy contents cannot leak into later users.
+        let mut critical_table_frames_returned = 0usize;
+        for slot in critical_table_frames.iter_mut() {
+            let Some(mut frame) = slot.take() else {
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Critical page-table frame token was missing during reclamation.\r\n",
+                );
+                debugcon_write_str("[DEBUG] ZYROS_CRITICAL_TABLE_RECLAIM_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            };
+            {
+                let mut window = match unsafe { direct_map.view_frame(&mut frame) } {
+                    Ok(window) => window,
+                    Err(error) => {
+                        arch::x86_64::serial::write_str(
+                            "[FAIL] Zeroing detached critical page-table frame: ",
+                        );
+                        arch::x86_64::serial::write_str(error.as_str());
+                        arch::x86_64::serial::write_str("\r\n");
+                        *slot = Some(frame);
+                        debugcon_write_str("[DEBUG] ZYROS_CRITICAL_TABLE_RECLAIM_FAILED\r\n");
+                        arch::x86_64::halt_forever();
+                    }
+                };
+                window.zero_fill();
+            }
+            if let Err(failure) = frame_allocator.free_frame(frame) {
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Returning detached critical page-table frame: ",
+                );
+                arch::x86_64::serial::write_str(failure.reason().as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                *slot = Some(failure.into_frame());
+                debugcon_write_str("[DEBUG] ZYROS_CRITICAL_TABLE_RECLAIM_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+            critical_table_frames_returned += 1;
+        }
+        critical_table_frame_active.fill(false);
+        if critical_table_frames_returned != candidate_table_capacity
+            || critical_table_frames.iter().any(Option::is_some)
+            || critical_table_frame_active.iter().any(|active| *active)
+            || frame_allocator.allocated_frames()
+                + critical_table_frames_returned as u64
+                != critical_table_allocated_before_release
+        {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Critical page-table frame reclamation accounting is inconsistent.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_CRITICAL_TABLE_RECLAIM_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        arch::x86_64::serial::write_str("[PMM-CRITICAL-TABLES-RECLAIMED] capacity=");
+        arch::x86_64::serial::write_dec_u64(candidate_table_capacity as u64);
+        arch::x86_64::serial::write_str(" used=");
+        arch::x86_64::serial::write_dec_u64(candidate_table_used as u64);
+        arch::x86_64::serial::write_str(" zeroed=");
+        arch::x86_64::serial::write_dec_u64(critical_table_frames_returned as u64);
+        arch::x86_64::serial::write_str(" returned=");
+        arch::x86_64::serial::write_dec_u64(critical_table_frames_returned as u64);
+        arch::x86_64::serial::write_str(" root_never_active=1\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_CRITICAL_TABLE_FRAMES_RECLAIMED\r\n");
+
+        // Final PMM token-quiescence checkpoint. This proves allocator-token
+        // quiescence only; mappings, aliases, DMA/device users, and CPU clients
+        // remain separate unsafe handoff preconditions.
+        let late_pmm_accounting = frame_allocator.accounting_snapshot();
+        let late_consistent = late_pmm_accounting.is_consistent();
+        let late_quiescent = late_pmm_accounting.is_quiescent();
+        let late_allocated_frames = late_pmm_accounting.allocated_frames();
+        let late_total_frames = late_pmm_accounting.total_frames();
+        let late_expected_frames = handoff_summary.frame_count();
+        let late_issued_frames = late_pmm_accounting.issued_frames();
+        let late_reusable_frames = late_pmm_accounting.reusable_frames();
+        let late_buddy_claims_clear = handoff_claim_words.iter().all(|word| {
+            word.load(core::sync::atomic::Ordering::Acquire) == 0
+        });
+        let late_interrupts_disabled =
+            !arch::x86_64::activation::interrupts_enabled();
+
+        let late_failed_mask =
+            (((!late_consistent) as u32) << 0)
+            | (((!late_quiescent) as u32) << 1)
+            | (((late_allocated_frames != 0) as u32) << 2)
+            | (((late_total_frames != late_expected_frames) as u32) << 3)
+            | (((!late_buddy_claims_clear) as u32) << 4)
+            | (((!late_interrupts_disabled) as u32) << 5);
+
+        arch::x86_64::serial::write_str("[PMM-LATE-CHECK] consistent=");
+        arch::x86_64::serial::write_dec_u64(late_consistent as u64);
+        arch::x86_64::serial::write_str(" quiescent=");
+        arch::x86_64::serial::write_dec_u64(late_quiescent as u64);
+        arch::x86_64::serial::write_str(" allocated=");
+        arch::x86_64::serial::write_dec_u64(late_allocated_frames);
+        arch::x86_64::serial::write_str(" total=");
+        arch::x86_64::serial::write_dec_u64(late_total_frames);
+        arch::x86_64::serial::write_str(" expected=");
+        arch::x86_64::serial::write_dec_u64(late_expected_frames);
+        arch::x86_64::serial::write_str(" issued=");
+        arch::x86_64::serial::write_dec_u64(late_issued_frames);
+        arch::x86_64::serial::write_str(" reusable=");
+        arch::x86_64::serial::write_dec_u64(late_reusable_frames as u64);
+        arch::x86_64::serial::write_str(" claims_clear=");
+        arch::x86_64::serial::write_dec_u64(late_buddy_claims_clear as u64);
+        arch::x86_64::serial::write_str(" interrupts_disabled=");
+        arch::x86_64::serial::write_dec_u64(late_interrupts_disabled as u64);
+        arch::x86_64::serial::write_str(" candidate_table_capacity=");
+        arch::x86_64::serial::write_dec_u64(candidate_table_capacity as u64);
+        arch::x86_64::serial::write_str(" candidate_table_used=");
+        arch::x86_64::serial::write_dec_u64(candidate_table_used as u64);
+        arch::x86_64::serial::write_str(" candidate_table_available=");
+        arch::x86_64::serial::write_dec_u64(candidate_table_available as u64);
+        arch::x86_64::serial::write_str(" failed_mask=");
+        arch::x86_64::serial::write_dec_u64(late_failed_mask as u64);
+        arch::x86_64::serial::write_str("\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_LATE_BOOT_PMM_QUIESCENCE_DIAGNOSTIC\r\n");
+
+        if late_failed_mask != 0 {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Late-boot PMM quiescence checkpoint failed; ownership handoff remains disabled.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_LATE_BOOT_PMM_QUIESCENCE_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        arch::x86_64::serial::write_str("[PMM-LATE-QUIESCENCE] consistent=1 quiescent=1 allocated=0 frames=");
+        arch::x86_64::serial::write_dec_u64(late_total_frames);
+        arch::x86_64::serial::write_str(" issued=");
+        arch::x86_64::serial::write_dec_u64(late_issued_frames);
+        arch::x86_64::serial::write_str(" reusable=");
+        arch::x86_64::serial::write_dec_u64(late_reusable_frames as u64);
+        arch::x86_64::serial::write_str(" claims_clear=1 interrupts_disabled=1\r\n");
         arch::x86_64::serial::write_str(
-            "[FAIL] Late-boot PMM quiescence checkpoint failed; ownership handoff remains disabled.\r\n",
+            "[ OK ] Final PMM token quiescence and Buddy claim cleanup verified after all PMM consumers\r\n",
         );
-        debugcon_write_str("[DEBUG] ZYROS_LATE_BOOT_PMM_QUIESCENCE_FAILED\r\n");
-        arch::x86_64::halt_forever();
+        debugcon_write_str("[DEBUG] ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED\r\n");
     }
-    arch::x86_64::serial::write_str("[PMM-LATE-QUIESCENCE] consistent=1 quiescent=1 allocated=0 frames=");
-    arch::x86_64::serial::write_dec_u64(late_total_frames);
-    arch::x86_64::serial::write_str(" issued=");
-    arch::x86_64::serial::write_dec_u64(late_issued_frames);
-    arch::x86_64::serial::write_str(" reusable=");
-    arch::x86_64::serial::write_dec_u64(late_reusable_frames as u64);
-    arch::x86_64::serial::write_str(" claims_clear=1 interrupts_disabled=1\r\n");
-    arch::x86_64::serial::write_str(
-        "[ OK ] Final PMM token quiescence and Buddy claim cleanup verified after all PMM consumers\r\n",
-    );
-    debugcon_write_str("[DEBUG] ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED\r\n");
+
+    #[cfg(feature = "qemu-cr3-rollback-test")]
+    {
+        // This test intentionally keeps the complete candidate root alive and
+        // loads it into CR3 before provoking #UD. It is not a production PMM
+        // handoff profile, so the zero-token quiescence gate is explicitly
+        // deferred while all non-candidate fixtures must already be returned.
+        let rollback_pmm_accounting = frame_allocator.accounting_snapshot();
+        let rollback_claims_clear = handoff_claim_words.iter().all(|word| {
+            word.load(core::sync::atomic::Ordering::Acquire) == 0
+        });
+        let rollback_interrupts_disabled =
+            !arch::x86_64::activation::interrupts_enabled();
+        if !rollback_pmm_accounting.is_consistent()
+            || rollback_pmm_accounting.allocated_frames() != candidate_table_capacity as u64
+            || rollback_pmm_accounting.total_frames() != handoff_summary.frame_count()
+            || !rollback_claims_clear
+            || !rollback_interrupts_disabled
+        {
+            arch::x86_64::serial::write_str(
+                "[FAIL] CR3 rollback profile has unexpected PMM tokens or invalid claims.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_PMM_QUIESCENCE_CR3_PROFILE_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        arch::x86_64::serial::write_str("[PMM-LATE-CHECK] mode=cr3-rollback-test consistent=1 allocated=");
+        arch::x86_64::serial::write_dec_u64(rollback_pmm_accounting.allocated_frames());
+        arch::x86_64::serial::write_str(" candidate_frames=");
+        arch::x86_64::serial::write_dec_u64(candidate_table_capacity as u64);
+        arch::x86_64::serial::write_str(" candidate_used=");
+        arch::x86_64::serial::write_dec_u64(candidate_table_used as u64);
+        arch::x86_64::serial::write_str(" candidate_available=");
+        arch::x86_64::serial::write_dec_u64(candidate_table_available as u64);
+        arch::x86_64::serial::write_str(" claims_clear=1 interrupts_disabled=1 quiescence=deferred\r\n");
+        arch::x86_64::serial::write_str("[PMM-CR3-ROLLBACK-RETENTION] candidate_frames=");
+        arch::x86_64::serial::write_dec_u64(candidate_table_capacity as u64);
+        arch::x86_64::serial::write_str(" retained=1 quiescence=deferred\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PMM_QUIESCENCE_SKIPPED_CR3_TEST\r\n");
+    }
 
     #[cfg(feature = "qemu-cr3-rollback-test")]
     {
@@ -6301,7 +6576,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let old_cr3 = cpu_paging_state.raw_cr3() & !(1u64 << 63);
         let candidate_cr3 = readiness_report.candidate_cr3_value();
         if (old_cr3 & !0xfff) != cpu_paging_state.active_root_physical_address()
-            || (candidate_cr3 & !0xfff) != critical_page_table.root_physical_address()
+            || (candidate_cr3 & !0xfff) != candidate_root_physical_address
         {
             arch::x86_64::serial::write_str(
                 "[FAIL] CR3 rollback test root values do not match the audited roots.\r\n",

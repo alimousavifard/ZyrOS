@@ -371,3 +371,36 @@ fixtures, change the gate's semantics, or commit Buddy ownership. The next
 resource-lifecycle change must separately decide when the candidate root is
 destroyed in normal boot and how the test-only CR3 rollback profile is kept
 distinct from the production handoff checkpoint.
+
+
+## 14. Phase C0.2 candidate — complete PMM test-token reclamation
+
+Run `47672836317` on commit `5d55e55` reached the final normal-boot gate with
+consistent accounting but 533 allocated tokens. The exact source inventory
+accounts for these as 512 detached critical candidate page-table workspace
+frames, 12 native detached page-table workspace frames, six native backing
+frames, and three reused-frame smoke-test tokens.
+
+The 21 non-candidate tokens now have explicit end-of-lifetime releases:
+three reused smoke-test frames after their final HHDM inspection; the 12-frame
+native detached table through its existing empty-root
+`into_reclaimable_frames`/`release_all` contract after its last borrowed mapping
+is removed; and six backing frames after both registered address spaces,
+kernel-region mappings, and reservations have been destroyed.
+
+For normal, IST1 and exception profiles, the critical candidate root is
+rechecked as non-active, the builder is dropped, all 512 page-table frames are
+zeroed through the active direct map, and every token is returned to PMM before
+the strict final gate. The capacity remains 512; this change does not shrink
+the design's bounded page-table workspace. It only returns its temporary
+PMM-backed pages after the detached candidate has served its read-only audit.
+
+The CR3 rollback-only profile is explicitly separate. It retains the candidate
+root because the test must load it into CR3, verifies that exactly the 512
+candidate tokens remain allocated after all other test fixtures are reclaimed,
+and emits `quiescence=deferred`. It does not claim PMM quiescence and does not
+authorize ownership transfer. Normal/IST/exception profiles must still pass
+the unchanged zero-token PMM gate.
+
+This is an unvalidated source candidate until exact-commit CI, ELF/ISO checks,
+and every configured QEMU profile pass.

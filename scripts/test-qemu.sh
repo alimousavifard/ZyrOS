@@ -523,13 +523,49 @@ if ! grep -Fq '[DEBUG] ZYROS_BUDDY_BATCH_PREFLIGHT_PASSED' "$DEBUGCON_LOG" 2>/de
   exit 1
 fi
 
-if ! grep -Fq '[DEBUG] ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: final late-boot PMM token-quiescence checkpoint did not pass." >&2
+if ! grep -Fq '[DEBUG] ZYROS_PMM_TEST_FIXTURE_FRAMES_RECLAIMED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: the 21 PMM-backed native paging test fixtures were not all reclaimed." >&2
   exit 1
 fi
-if ! grep -Eq '\[PMM-LATE-QUIESCENCE\] consistent=1 quiescent=1 allocated=0 frames=[1-9][0-9]* issued=[0-9]+ reusable=[0-9]+ claims_clear=1 interrupts_disabled=1' "$SERIAL_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: final PMM accounting, claim cleanup, or interrupt-state report is missing or inconsistent." >&2
+if ! grep -Fq '[PMM-TEST-FIXTURES-RECLAIMED] reused=3 native_tables=12 native_backing=6 total=21 allocated_after=0' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: native paging fixture reclamation report is missing or inconsistent." >&2
   exit 1
+fi
+
+if [[ "$EXPECT_CR3_ROLLBACK_TEST" == "1" ]]; then
+  if ! grep -Fq '[DEBUG] ZYROS_PMM_QUIESCENCE_SKIPPED_CR3_TEST' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: CR3 rollback profile did not explicitly defer the normal PMM quiescence gate." >&2
+    exit 1
+  fi
+  if ! grep -Eq '\[PMM-CR3-ROLLBACK-RETENTION\] candidate_frames=[1-9][0-9]* retained=1 quiescence=deferred' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: CR3 rollback profile did not report its intentionally retained candidate frames." >&2
+    exit 1
+  fi
+  if ! grep -Eq '\[PMM-LATE-CHECK\] mode=cr3-rollback-test consistent=1 allocated=[1-9][0-9]* candidate_frames=[1-9][0-9]* candidate_used=[1-9][0-9]* candidate_available=[0-9]+ claims_clear=1 interrupts_disabled=1 quiescence=deferred' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: CR3 rollback profile's explicit PMM retention accounting is missing or inconsistent." >&2
+    exit 1
+  fi
+else
+  if ! grep -Fq '[DEBUG] ZYROS_CRITICAL_TABLE_FRAMES_RECLAIMED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: detached critical page-table frames were not reclaimed after the read-only audit." >&2
+    exit 1
+  fi
+  if ! grep -Eq '\[PMM-CRITICAL-TABLES-RECLAIMED\] capacity=[1-9][0-9]* used=[1-9][0-9]* zeroed=[1-9][0-9]* returned=[1-9][0-9]* root_never_active=1' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: critical page-table frame reclamation report is missing or inconsistent." >&2
+    exit 1
+  fi
+  if ! grep -Fq '[DEBUG] ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: final late-boot PMM token-quiescence checkpoint did not pass." >&2
+    exit 1
+  fi
+  if ! grep -Eq '\[PMM-LATE-CHECK\] consistent=1 quiescent=1 allocated=0 total=[1-9][0-9]* expected=[1-9][0-9]* issued=[0-9]+ reusable=[0-9]+ claims_clear=1 interrupts_disabled=1 candidate_table_capacity=[1-9][0-9]* candidate_table_used=[1-9][0-9]* candidate_table_available=[0-9]+ failed_mask=0' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: final PMM per-condition diagnostic is missing or inconsistent." >&2
+    exit 1
+  fi
+  if ! grep -Eq '\[PMM-LATE-QUIESCENCE\] consistent=1 quiescent=1 allocated=0 frames=[1-9][0-9]* issued=[0-9]+ reusable=[0-9]+ claims_clear=1 interrupts_disabled=1' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: final PMM accounting, claim cleanup, or interrupt-state report is missing or inconsistent." >&2
+    exit 1
+  fi
 fi
 
 BUDDY_BATCH_LINE="$(grep -E '^\[BUDDY-BATCH-PREFLIGHT\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
