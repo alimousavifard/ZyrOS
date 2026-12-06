@@ -6819,7 +6819,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         // accounting are checked before reverse-order release and coalescing.
         let stress_orders = [0u8, 1, 2, 3];
         let mut stress_allocations:
-            [Option<memory::BuddyAllocation<'_>>; 4] =
+            [Option<memory::ClaimedBuddyZoneAllocation<'_, '_, '_, '_, _>>; 4] =
             [None, None, None, None];
         let stress_frame_size = boot_buddy_manager.frame_size().bytes();
         let mut stress_allocated_frames = 0u64;

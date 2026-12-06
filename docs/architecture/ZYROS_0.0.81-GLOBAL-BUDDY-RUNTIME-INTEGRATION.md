@@ -526,3 +526,20 @@ BuddyAllocation token type re-exported by `src/memory/mod.rs`; no allocator
 semantics or runtime test expectations are changed.
 
 The fix must still pass exact-commit CI before C1.1 can be accepted.
+
+
+## Phase C1.1.2 — claimed-zone token type correction
+
+The boot-time `boot_buddy_manager` is a multi-zone claimed Buddy manager.
+Its `allocate(order, class)` API returns
+`ClaimedBuddyZoneAllocation<'claim, 'workspace, 'set, 'source, S>`, and
+`free` consumes that same token. The previous C1.1.1 annotation incorrectly
+used the single-zone `BuddyAllocation` token.
+
+The corrected kernel facade re-exports `ClaimedBuddyZoneAllocation` and the
+stress array is annotated as
+`[Option<memory::ClaimedBuddyZoneAllocation<'_, '_, '_, '_, _>>; 4]`.
+The final source type parameter is inferred from the concrete manager's
+underlying `BootloaderReclaimMap<S>`. No allocator behavior is changed.
+Exact-commit CI is required to verify the compiler accepts the inferred
+lifetime/type placeholders.

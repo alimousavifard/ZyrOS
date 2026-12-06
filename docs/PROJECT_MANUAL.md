@@ -7725,3 +7725,22 @@ now checks that the explicit type remains present.
 
 This is a source-level correction only. Rust compilation and QEMU runtime
 have not yet been verified; accept the candidate only after exact-commit CI.
+
+
+### Phase C1.1.2 — use the claimed-zone allocation token
+
+The C1.1.1 candidate fixed the unconstrained `None` array type but selected
+`BuddyAllocation`, which belongs to the single-zone allocator API. The boot
+runtime manager is a `ClaimedBuddyZoneManager`; its `allocate(order, class)`
+method returns `ClaimedBuddyZoneAllocation<'claim, 'workspace, 'set, 'source, S>`,
+and its `free` method consumes that exact token type.
+
+The corrected stress workspace uses
+`memory::ClaimedBuddyZoneAllocation<'_, '_, '_, '_, _>`. The kernel memory
+facade re-exports this public type from `zyros-memory-core`, and the metadata
+guard verifies both the annotation and the re-export. Allocation and release
+logic remains unchanged.
+
+The generic source parameter is inferred by Rust from the manager's concrete
+`BootloaderReclaimMap<S>` type. Rust compilation and QEMU runtime remain
+unverified until exact-commit CI.

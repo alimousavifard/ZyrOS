@@ -320,6 +320,7 @@ require("begin_backend_destruction(&mut frame_allocator)" in main,
 
 print(f"ZyrOS metadata check passed for development candidate {version}.")
 
-require("[Option<memory::BuddyAllocation<'_>>; 4]" in main
-        and "let mut stress_allocations:" in main,
-        "Buddy multi-order stress allocation workspace must have an explicit token type")
+require("[Option<memory::ClaimedBuddyZoneAllocation<'_, '_, '_, '_, _>>; 4]" in main
+        and "let mut stress_allocations:" in main
+        and "ClaimedBuddyZoneAllocation" in read("src/memory/mod.rs"),
+        "Buddy stress workspace must use the claimed-zone allocation token returned by the boot manager")
