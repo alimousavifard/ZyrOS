@@ -1949,10 +1949,10 @@ pub struct PreparedClaimedBuddyZoneManager<
     S: MemoryRegionSource,
 > {
     prepared_zones: &'zones mut [
-        Option<PreparedClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>>,
+        Option<PreparedClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>>
     ],
     committed_zones: &'zones mut [
-        core::mem::MaybeUninit<ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>>,
+        core::mem::MaybeUninit<ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>>
     ],
     frame_size: FrameSize,
     total_frames: u64,
@@ -1965,10 +1965,10 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
     /// workspace. No claim is committed and no prepared slot is consumed.
     pub fn new(
         prepared_zones: &'zones mut [
-            Option<PreparedClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>>,
+            Option<PreparedClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>>
         ],
         committed_zones: &'zones mut [
-            core::mem::MaybeUninit<ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>>,
+            core::mem::MaybeUninit<ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>>
         ],
     ) -> Result<Self, PreparedClaimedBuddyZoneManagerError> {
         if prepared_zones.is_empty() {
