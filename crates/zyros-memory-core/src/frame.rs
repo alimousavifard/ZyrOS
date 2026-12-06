@@ -1302,7 +1302,6 @@ impl<'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
         ClaimedBuddyAllocator { allocator, claim }
     }
 }
-}
 
 impl<S: MemoryRegionSource> Drop for BuddyZonePlanClaim<'_, '_, '_, S> {
     fn drop(&mut self) {
