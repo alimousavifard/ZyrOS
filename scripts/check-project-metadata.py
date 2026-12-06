@@ -54,8 +54,8 @@ require("## Architecture reference" in manual and f"{version}" in manual,
         "project manual architecture/candidate section does not match Cargo version")
 require(f"{version} accepted — atomic multi-zone Buddy manager contract" in manual,
         "project manual release history has no accepted atomic multi-zone Buddy manager section")
-require("GitHub Actions #127" in readme and "2ab034e52a7f5da63d404ed627e0576ae44734a5" in readme,
-        "README.md does not record the accepted Phase C1.0 exact-commit CI result")
+require("GitHub Actions #130" in readme and "bad54aa67562af037646dcb9f75adb6343a89c5b" in readme,
+        "README.md does not record the accepted Phase C1.1.2 exact-commit CI result")
 require("ZYROS_0.0.81-GLOBAL-BUDDY-RUNTIME-INTEGRATION.md" in manual
         and "ADR-019" in manual,
         "project manual is missing the 0.0.81 global Buddy runtime design and ADR")
@@ -167,6 +167,15 @@ require((ROOT / "docs/decisions/ADR-018-atomic-buddy-zone-manager-commit.md").is
         "atomic multi-zone Buddy manager decision record is missing")
 require((ROOT / "docs/decisions/ADR-020-buddy-runtime-hardening-c1.1.md").is_file(),
         "Buddy runtime hardening C1.1 decision record is missing")
+require("claimed_buddy_zone_manager_metadata_exhaustion_is_atomic_and_recoverable" in integration_tests
+        and "BuddyAllocatorError::MetadataFull" in integration_tests
+        and "largest_free_order(), Some(5)" in integration_tests,
+        "claimed Buddy manager must test atomic metadata exhaustion and full recovery")
+require("attempt_double_release" in frame_core
+        and "```compile_fail" in frame_core,
+        "claimed Buddy allocation token must document safe-Rust double-release prevention")
+require((ROOT / "docs/decisions/ADR-021-buddy-c1.2-failure-semantics.md").is_file(),
+        "Buddy C1.2 failure-semantics decision record is missing")
 require("physical-domain transferred flag exactly once" in read("docs/decisions/ADR-018-atomic-buddy-zone-manager-commit.md"),
         "ADR-018 does not record the one-shot domain ownership publication boundary")
 require("ZYROS_BUDDY_PREPARED_DESCRIPTOR_STORAGE" in main

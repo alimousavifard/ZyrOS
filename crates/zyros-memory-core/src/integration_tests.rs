@@ -31,6 +31,23 @@ struct SyntheticMapAt {
     base: u64,
 }
 
+#[derive(Clone, Copy)]
+struct SyntheticMap32Frames;
+
+impl MemoryRegionSource for SyntheticMap32Frames {
+    fn region_count(&self) -> usize {
+        1
+    }
+
+    fn region_at(&self, index: usize) -> Option<MemoryRegion> {
+        (index == 0).then_some(MemoryRegion {
+            base: 0x20_0000,
+            length: 32 * 4096,
+            kind: MemoryRegionKind::Usable,
+        })
+    }
+}
+
 impl MemoryRegionSource for SyntheticMapAt {
     fn region_count(&self) -> usize {
         1
@@ -717,6 +734,116 @@ fn claimed_buddy_zone_manager_audit_tracks_full_multi_zone_allocation_cycles() {
     assert_eq!(restored.free_frames(), restored.total_frames());
     assert_eq!(restored.allocated_blocks(), 0);
     assert_eq!(restored.largest_free_order(), Some(3));
+
+    drop(manager);
+    drop(zones);
+    drop(claims);
+    drop(handoff);
+    assert!(owner.is_claimed());
+}
+
+#[test]
+fn claimed_buddy_zone_manager_metadata_exhaustion_is_atomic_and_recoverable() {
+    let frame_size = frame_size();
+    let owner = PhysicalMemoryDomainOwner::new();
+    // SAFETY: this synthetic 32-frame region is stable, exclusively claimed,
+    // and never dereferenced or mapped by the host test.
+    let domain = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner, SyntheticMap32Frames) }
+        .expect("claim synthetic 32-frame domain");
+    let mut pmm_reuse = [0u64; 32];
+    let pmm = PhysicalFrameAllocator::new(domain, frame_size, &mut pmm_reuse)
+        .expect("construct synthetic PMM");
+    // SAFETY: no external aliases, DMA references, mappings, or device users
+    // exist for this synthetic host-test region.
+    let handoff = unsafe { pmm.into_handoff_domain() }.expect("quiescent handoff");
+
+    let classes = MemoryZoneClassPolicy::new(BuddyZoneClass::new(1), BuddyZoneClass::new(2));
+    let mut plans = [MemoryZonePlan::EMPTY; 1];
+    let plan_count = handoff
+        .plan_zones(5, classes, &mut plans)
+        .expect("plan one 32-frame Buddy zone");
+    assert_eq!(plan_count, 1);
+    assert_eq!(plans[0].frame_count(), 32);
+    assert_eq!(plans[0].order(), 5);
+
+    let mut claim_words = [AtomicUsize::new(0)];
+    let claims = handoff
+        .claim_zone_plans(5, classes, &plans[..plan_count], &mut claim_words)
+        .expect("claim the exact 32-frame zone");
+    let claim = claims.claim(0).expect("claim planned zone");
+
+    // Three slots deliberately permit the first order-3 split and two live
+    // blocks, but not the metadata needed for a third simultaneous block.
+    let mut free_blocks = [BuddyFreeBlockSlot::EMPTY; 3];
+    let mut bitmap = [0u64; 1];
+    let zone = claim
+        .into_buddy_allocator(&mut free_blocks, &mut bitmap)
+        .expect("construct claimed zone with bounded free metadata");
+    let mut zones = [zone];
+    let mut manager = ClaimedBuddyZoneManager::new(&mut zones)
+        .expect("compose the single claimed zone");
+
+    let initial = manager.audit().expect("initial manager audit");
+    assert_eq!(initial.total_frames(), 32);
+    assert_eq!(initial.free_frames(), 32);
+    assert_eq!(initial.allocated_frames(), 0);
+    assert!(initial.is_quiescent());
+
+    assert_eq!(
+        manager.allocate(6, None).err(),
+        Some(BuddyAllocatorError::InvalidOrder),
+        "an order above every matching zone must be rejected"
+    );
+    assert!(
+        manager
+            .allocate(0, Some(BuddyZoneClass::new(99)))
+            .expect("a missing class is not a manager failure")
+            .is_none(),
+        "a class with no matching zones must return no allocation"
+    );
+    let after_rejected_requests = manager.audit().expect("audit after rejected requests");
+    assert_eq!(after_rejected_requests.total_frames(), initial.total_frames());
+    assert_eq!(after_rejected_requests.free_frames(), initial.free_frames());
+    assert_eq!(after_rejected_requests.allocated_frames(), 0);
+
+    let first = manager
+        .allocate(3, None)
+        .expect("first order-3 allocation")
+        .expect("first order-3 block is available");
+    let second = manager
+        .allocate(3, None)
+        .expect("second order-3 allocation")
+        .expect("second order-3 block is available");
+    assert_eq!(first.frame_count(), 8);
+    assert_eq!(second.frame_count(), 8);
+
+    let before_exhaustion = manager.audit().expect("audit before metadata exhaustion");
+    assert_eq!(before_exhaustion.total_frames(), 32);
+    assert_eq!(before_exhaustion.allocated_frames(), 16);
+    assert_eq!(before_exhaustion.free_frames(), 16);
+    assert_eq!(before_exhaustion.allocated_blocks(), 2);
+
+    assert_eq!(
+        manager.allocate(3, None).err(),
+        Some(BuddyAllocatorError::MetadataFull),
+        "the third block must fail before changing allocator state"
+    );
+
+    let after_exhaustion = manager.audit().expect("audit after metadata exhaustion");
+    assert_eq!(after_exhaustion.total_frames(), before_exhaustion.total_frames());
+    assert_eq!(after_exhaustion.allocated_frames(), before_exhaustion.allocated_frames());
+    assert_eq!(after_exhaustion.free_frames(), before_exhaustion.free_frames());
+    assert_eq!(after_exhaustion.allocated_blocks(), before_exhaustion.allocated_blocks());
+
+    manager.free(second).expect("release second live block");
+    manager.free(first).expect("release first live block");
+    let recovered = manager.audit().expect("audit after metadata recovery");
+    assert_eq!(recovered.total_frames(), 32);
+    assert_eq!(recovered.free_frames(), 32);
+    assert_eq!(recovered.allocated_frames(), 0);
+    assert_eq!(recovered.allocated_blocks(), 0);
+    assert_eq!(recovered.largest_free_order(), Some(5));
+    assert!(recovered.is_quiescent());
 
     drop(manager);
     drop(zones);

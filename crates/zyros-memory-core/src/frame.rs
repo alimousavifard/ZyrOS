@@ -2677,6 +2677,25 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
 
 /// A move-only allocation token returned by a claimed multi-zone manager.
 /// It retains the originating domain claim through the underlying token.
+///
+/// Safe Rust prevents the same token from being submitted to `free` twice:
+///
+/// ```compile_fail
+/// use zyros_memory_core::{
+///     ClaimedBuddyZoneAllocation, ClaimedBuddyZoneManager, MemoryRegionSource,
+/// };
+///
+/// fn attempt_double_release<'zones, 'claim, 'set, 'workspace, 'source, S>(
+///     manager: &mut ClaimedBuddyZoneManager<'zones, 'claim, 'set, 'workspace, 'source, S>,
+///     token: ClaimedBuddyZoneAllocation<'claim, 'workspace, 'set, 'source, S>,
+/// )
+/// where
+///     S: MemoryRegionSource,
+/// {
+///     let _ = manager.free(token);
+///     let _ = manager.free(token);
+/// }
+/// ```
 #[must_use = "return a claimed multi-zone allocation through its manager"]
 pub struct ClaimedBuddyZoneAllocation<'claim, 'workspace, 'set, 'source, S: MemoryRegionSource> {
     allocation: ClaimedBuddyAllocation<'claim, 'workspace, 'set, 'source, S>,

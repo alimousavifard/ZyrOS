@@ -543,3 +543,30 @@ The final source type parameter is inferred from the concrete manager's
 underlying `BootloaderReclaimMap<S>`. No allocator behavior is changed.
 Exact-commit CI is required to verify the compiler accepts the inferred
 lifetime/type placeholders.
+
+
+## Phase C1.2 — bounded-metadata failure semantics
+
+C1.1.2 was accepted at commit `bad54aa67562af037646dcb9f75adb6343a89c5b`
+(CI #130). Normal/IST/Exception profiles committed 58 zones and 64,792
+frames. The four-order runtime stress test (Orders 0, 1, 2, 3; 15 frames)
+passed alignment, disjointness, reverse release and full-coalescing checks.
+
+The C1.2 candidate adds an integration test for a single 32-frame claimed
+zone with three free-block metadata slots. It verifies invalid-order rejection,
+missing-class exhaustion semantics, successful allocation of two Order-3
+blocks, atomic `MetadataFull` rejection of a third block, unchanged accounting
+on failure, and recovery to one fully coalesced Order-5 block after both live
+tokens are released.
+
+The `ClaimedBuddyZoneAllocation` API docs also contain a compile-fail example
+showing that a token moved into `ClaimedBuddyZoneManager::free` cannot be
+submitted a second time in safe Rust. This complements existing runtime tests
+for stale duplicate tokens in the underlying Buddy allocator and foreign
+claimed-token preservation.
+
+No boot-time runtime behavior, active HHDM permissions, or CR3 activation
+policy is changed in this phase. CI #130 still reports 16 RWX pages in a
+reserved Limine-inherited active-HHDM test alias and `ACTIVATION-READINESS`
+remains `NO-GO` because production rollback is not verified. Those remain
+separate hardening gates.

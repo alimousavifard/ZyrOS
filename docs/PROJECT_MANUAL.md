@@ -7744,3 +7744,34 @@ logic remains unchanged.
 The generic source parameter is inferred by Rust from the manager's concrete
 `BootloaderReclaimMap<S>` type. Rust compilation and QEMU runtime remain
 unverified until exact-commit CI.
+
+
+### Phase C1.2 candidate — bounded-metadata failure semantics
+
+Accepted baseline: commit `bad54aa67562af037646dcb9f75adb6343a89c5b`
+(CI #130). Normal/IST/Exception profiles committed 58 claimed Buddy zones
+covering 64,792 frames. The runtime multi-order stress test allocated Orders
+0–3 simultaneously (15 frames), verified alignment and disjointness, freed
+all four tokens, and restored the complete free inventory.
+
+C1.2 adds a host integration test using one 32-frame claimed zone with a
+deliberately bounded three-slot free-block metadata workspace. It:
+- rejects an order above the zone maximum with `InvalidOrder`;
+- returns `Ok(None)` for a class with no matching zone;
+- successfully allocates two Order-3 blocks;
+- rejects a third Order-3 allocation with `MetadataFull`;
+- verifies aggregate accounting is unchanged by that failed allocation;
+- releases both live tokens and verifies full coalescing to Order 5.
+
+A compile-fail doctest documents the move-only contract: safe Rust cannot
+submit one `ClaimedBuddyZoneAllocation` token to the manager's `free` method
+twice. Existing tests continue to cover foreign-token rejection and
+preservation, stale duplicate-token rejection at the underlying Buddy
+allocator, and pre-commit PMM rollback after incomplete prepared batches.
+
+This candidate does not change the boot-time allocator algorithm, active
+HHDM permissions, or CR3 activation policy. The CI #130 active Limine-inherited
+reserved test-zone alias still reports 16 RWX pages, and production CR3
+activation remains NO-GO until a separately reviewed alias-removal, TLB,
+and rollback sequence is proven. Exact-commit Rust tests, freestanding check,
+kernel build and QEMU profiles are required before accepting C1.2.
