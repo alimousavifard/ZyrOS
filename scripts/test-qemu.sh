@@ -518,32 +518,46 @@ if ! grep -Eq '\[PMM-BUDDY-HANDOFF\] zones=[1-9][0-9]* frames=[1-9][0-9]* claim_
   exit 1
 fi
 
-if ! grep -Fq '[DEBUG] ZYROS_BUDDY_CONSTRUCTION_REHEARSAL_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: complete source-derived Buddy-zone construction rehearsal did not pass." >&2
+if ! grep -Fq '[DEBUG] ZYROS_BUDDY_BATCH_PREFLIGHT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: simultaneous Buddy batch preparation and manager preflight did not pass." >&2
   exit 1
 fi
 
-BUDDY_CONSTRUCTION_LINE="$(grep -E '^\[BUDDY-CONSTRUCTION\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
-BUDDY_CONSTRUCTION_ZONES="$(sed -nE 's/^\[BUDDY-CONSTRUCTION\] zones=([0-9]+) .*/\1/p' <<<"$BUDDY_CONSTRUCTION_LINE")"
-BUDDY_CONSTRUCTION_FRAMES="$(sed -nE 's/.* frames=([0-9]+) .*/\1/p' <<<"$BUDDY_CONSTRUCTION_LINE")"
-BUDDY_CONSTRUCTION_SLOTS="$(sed -nE 's/.* free_block_slots=([0-9]+) .*/\1/p' <<<"$BUDDY_CONSTRUCTION_LINE")"
-BUDDY_CONSTRUCTION_BITMAP="$(sed -nE 's/.* bitmap_words=([0-9]+) .*/\1/p' <<<"$BUDDY_CONSTRUCTION_LINE")"
-BUDDY_CONSTRUCTION_COUNT="$(sed -nE 's/.* constructed=([0-9]+) .*/\1/p' <<<"$BUDDY_CONSTRUCTION_LINE")"
-BUDDY_CONSTRUCTION_AUDITED="$(sed -nE 's/.* audited=([0-9]+) .*/\1/p' <<<"$BUDDY_CONSTRUCTION_LINE")"
-if [[ -z "$BUDDY_CONSTRUCTION_ZONES" || -z "$BUDDY_CONSTRUCTION_FRAMES" \
-  || -z "$BUDDY_CONSTRUCTION_SLOTS" || -z "$BUDDY_CONSTRUCTION_BITMAP" \
-  || -z "$BUDDY_CONSTRUCTION_COUNT" || -z "$BUDDY_CONSTRUCTION_AUDITED" \
-  || "$BUDDY_CONSTRUCTION_ZONES" -eq 0 \
-  || "$BUDDY_CONSTRUCTION_ZONES" -ne "$BUDDY_CONSTRUCTION_COUNT" \
-  || "$BUDDY_CONSTRUCTION_ZONES" -ne "$BUDDY_CONSTRUCTION_AUDITED" \
-  || "$BUDDY_CONSTRUCTION_FRAMES" -ne "$BUDDY_CONSTRUCTION_SLOTS" \
-  || "$BUDDY_CONSTRUCTION_SLOTS" -gt 65536 \
-  || "$BUDDY_CONSTRUCTION_BITMAP" -gt 2048 \
-  || "$BUDDY_CONSTRUCTION_LINE" != *"committed=0 restored=1"* ]]; then
-  echo "BOOT DIAGNOSIS: Buddy construction report is missing or its zone/accounting/rollback fields are inconsistent." >&2
+BUDDY_BATCH_LINE="$(grep -E '^\[BUDDY-BATCH-PREFLIGHT\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
+BUDDY_BATCH_ZONES="$(sed -nE 's/^\[BUDDY-BATCH-PREFLIGHT\] zones=([0-9]+) .*/\1/p' <<<"$BUDDY_BATCH_LINE")"
+BUDDY_BATCH_FRAMES="$(sed -nE 's/.* frames=([0-9]+) .*/\1/p' <<<"$BUDDY_BATCH_LINE")"
+BUDDY_BATCH_PREPARED="$(sed -nE 's/.* prepared=([0-9]+) .*/\1/p' <<<"$BUDDY_BATCH_LINE")"
+BUDDY_BATCH_AUDITED="$(sed -nE 's/.* audited=([0-9]+) .*/\1/p' <<<"$BUDDY_BATCH_LINE")"
+BUDDY_BATCH_SLOTS="$(sed -nE 's/.* free_block_slots=([0-9]+) .*/\1/p' <<<"$BUDDY_BATCH_LINE")"
+BUDDY_BATCH_BITMAP="$(sed -nE 's/.* bitmap_words=([0-9]+) .*/\1/p' <<<"$BUDDY_BATCH_LINE")"
+BUDDY_BATCH_PREPARED_SLOT_BYTES="$(sed -nE 's/.* prepared_slot_bytes=([0-9]+) .*/\1/p' <<<"$BUDDY_BATCH_LINE")"
+BUDDY_BATCH_PREPARED_REQUIRED="$(sed -nE 's/.* prepared_required_bytes=([0-9]+) .*/\1/p' <<<"$BUDDY_BATCH_LINE")"
+BUDDY_BATCH_PREPARED_CAPACITY="$(sed -nE 's/.* prepared_capacity_bytes=([0-9]+) .*/\1/p' <<<"$BUDDY_BATCH_LINE")"
+BUDDY_BATCH_COMMITTED_SLOT_BYTES="$(sed -nE 's/.* committed_slot_bytes=([0-9]+) .*/\1/p' <<<"$BUDDY_BATCH_LINE")"
+BUDDY_BATCH_COMMITTED_REQUIRED="$(sed -nE 's/.* committed_required_bytes=([0-9]+) .*/\1/p' <<<"$BUDDY_BATCH_LINE")"
+BUDDY_BATCH_COMMITTED_CAPACITY="$(sed -nE 's/.* committed_capacity_bytes=([0-9]+) .*/\1/p' <<<"$BUDDY_BATCH_LINE")"
+if [[ -z "$BUDDY_BATCH_ZONES" || -z "$BUDDY_BATCH_FRAMES" \
+  || -z "$BUDDY_BATCH_PREPARED" || -z "$BUDDY_BATCH_AUDITED" \
+  || -z "$BUDDY_BATCH_SLOTS" || -z "$BUDDY_BATCH_BITMAP" \
+  || -z "$BUDDY_BATCH_PREPARED_SLOT_BYTES" || -z "$BUDDY_BATCH_PREPARED_REQUIRED" \
+  || -z "$BUDDY_BATCH_PREPARED_CAPACITY" || -z "$BUDDY_BATCH_COMMITTED_SLOT_BYTES" \
+  || -z "$BUDDY_BATCH_COMMITTED_REQUIRED" || -z "$BUDDY_BATCH_COMMITTED_CAPACITY" \
+  || "$BUDDY_BATCH_ZONES" -eq 0 \
+  || "$BUDDY_BATCH_ZONES" -ne "$BUDDY_BATCH_PREPARED" \
+  || "$BUDDY_BATCH_ZONES" -ne "$BUDDY_BATCH_AUDITED" \
+  || "$BUDDY_BATCH_FRAMES" -ne "$BUDDY_BATCH_SLOTS" \
+  || "$BUDDY_BATCH_SLOTS" -gt 65536 \
+  || "$BUDDY_BATCH_BITMAP" -gt 2048 \
+  || "$BUDDY_BATCH_PREPARED_SLOT_BYTES" -eq 0 \
+  || "$BUDDY_BATCH_PREPARED_REQUIRED" -ne $((BUDDY_BATCH_PREPARED_SLOT_BYTES * BUDDY_BATCH_ZONES)) \
+  || "$BUDDY_BATCH_PREPARED_REQUIRED" -gt "$BUDDY_BATCH_PREPARED_CAPACITY" \
+  || "$BUDDY_BATCH_COMMITTED_SLOT_BYTES" -eq 0 \
+  || "$BUDDY_BATCH_COMMITTED_REQUIRED" -ne $((BUDDY_BATCH_COMMITTED_SLOT_BYTES * BUDDY_BATCH_ZONES)) \
+  || "$BUDDY_BATCH_COMMITTED_REQUIRED" -gt "$BUDDY_BATCH_COMMITTED_CAPACITY" \
+  || "$BUDDY_BATCH_LINE" != *"manager_preflight=1 committed=0 restored=1"* ]]; then
+  echo "BOOT DIAGNOSIS: Buddy batch-preflight report is missing or its inventory, descriptor sizing, audit, or rollback fields are inconsistent." >&2
   exit 1
 fi
-
 BUDDY_METADATA_LINE="$(grep -E '^\[BUDDY-METADATA\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
 BUDDY_METADATA_ZONES="$(sed -nE 's/^\[BUDDY-METADATA\] zones=([0-9]+) .*/\1/p' <<<"$BUDDY_METADATA_LINE")"
 BUDDY_METADATA_FRAMES="$(sed -nE 's/.* frames=([0-9]+) .*/\1/p' <<<"$BUDDY_METADATA_LINE")"
@@ -562,10 +576,10 @@ if [[ -z "$BUDDY_METADATA_ZONES" || -z "$BUDDY_METADATA_FRAMES" \
   exit 1
 fi
 
-if [[ "$BUDDY_CONSTRUCTION_ZONES" -ne "$BUDDY_METADATA_ZONES" \
-  || "$BUDDY_CONSTRUCTION_FRAMES" -ne "$BUDDY_METADATA_FRAMES" \
-  || "$BUDDY_CONSTRUCTION_BITMAP" -ne "$BUDDY_METADATA_BITMAP_WORDS" ]]; then
-  echo "BOOT DIAGNOSIS: Buddy construction rehearsal does not match the metadata preflight inventory." >&2
+if [[ "$BUDDY_BATCH_ZONES" -ne "$BUDDY_METADATA_ZONES" \
+  || "$BUDDY_BATCH_FRAMES" -ne "$BUDDY_METADATA_FRAMES" \
+  || "$BUDDY_BATCH_BITMAP" -ne "$BUDDY_METADATA_BITMAP_WORDS" ]]; then
+  echo "BOOT DIAGNOSIS: Buddy batch preflight does not match the metadata preflight inventory." >&2
   exit 1
 fi
 

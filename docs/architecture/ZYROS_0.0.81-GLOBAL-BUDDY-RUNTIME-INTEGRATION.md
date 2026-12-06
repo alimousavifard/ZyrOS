@@ -287,3 +287,38 @@ does not commit the physical-memory domain, and does not change the normal boot
 allocator. It is a storage-layout foundation only. Exact-commit CI, linker
 image reservation/mapping audits, BSS size review, and stack-watermark checks
 are required before proceeding to the late-boot activation implementation.
+
+
+## 11. Phase B candidate — simultaneous batch preparation
+
+The Phase B candidate replaces the one-zone-at-a-time construction/drop loop
+with `prepare_buddy_batch_preflight`. It uses the existing `BuddyZonePlanClaimSet`
+and the 0.0.80 `PreparedClaimedBuddyZoneManager` API without changing the
+memory-core contract.
+
+The helper derives concrete prepared and committed slot sizes with `size_of`,
+checks both descriptor arenas with `align_of`, validates aggregate free-block
+and bitmap capacities, initializes every prepared Option slot to `None`, and
+then prepares every zone in disjoint metadata slices. It calls
+`PreparedClaimedBuddyZoneManager::new` once over the complete set. The
+constructor checks plan coverage, claim-set identity/count, frame geometry,
+per-zone metadata audits, non-overlapping ranges, and aggregate frame count.
+
+After successful preflight, the manager is dropped and every prepared slot is
+taken and dropped, releasing all reversible claim bits. The committed output
+slots remain uninitialized and `commit()` is never called. The original PMM is
+then reconstructed and its accounting compared with the pre-handoff snapshot.
+
+The QEMU report is
+`[BUDDY-BATCH-PREFLIGHT] ... manager_preflight=1 committed=0 restored=1`.
+It includes per-slot and total descriptor byte requirements for both arenas.
+The QEMU gate checks those products against the actual 64 KiB capacities and
+cross-checks zone/frame/bitmap totals against the independent metadata preflight.
+
+Insufficient metadata or descriptor capacity is a supported fallback: PMM
+remains the active allocator. Claim, preparation, or manager-validation
+failures are reported as hard boot-test failures after reversible cleanup and
+PMM reconstruction.
+
+This candidate has not yet passed Rust compilation, exact-commit CI, linker
+inspection, or QEMU. It does not activate global Buddy ownership.

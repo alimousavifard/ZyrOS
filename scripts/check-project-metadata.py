@@ -175,10 +175,14 @@ require("ZYROS_BUDDY_ZONE_PLAN_STORAGE" in main
         "Buddy plan/claim workspaces are not reserved in KernelImage BSS")
 require("align(4096)" in main and "BuddyDescriptorStorage" in main,
         "Buddy descriptor storage is not explicitly page-aligned")
-require("ZYROS_BUDDY_CONSTRUCTION_REHEARSAL_PASSED" in main
-        and "BUDDY-CONSTRUCTION" in main
-        and "committed=0 restored=1" in main,
-        "kernel boot path is missing the all-zone Buddy construction rehearsal")
+require("prepare_buddy_batch_preflight" in main
+        and "PreparedClaimedBuddyZoneManager::new" in main
+        and "BUDDY-BATCH-PREFLIGHT" in main
+        and "manager_preflight=1 committed=0 restored=1" in main,
+        "kernel boot path is missing simultaneous all-zone Buddy batch preparation and manager validation")
+require("prepare_buddy_batch_preflight" in main
+        and ".commit()" not in main[main.find("fn prepare_buddy_batch_preflight"):main.find("fn reserve_virtual_range")],
+        "Buddy Phase B must validate and drop the prepared batch without committing ownership")
 require("let mut restored_free_storage = [0u64; 64]" in main
         and "&mut restored_free_storage" in main
         and "restored_free_workspace_audit" in main,
@@ -191,10 +195,12 @@ require("ZYROS_BUDDY_METADATA_PREFLIGHT_PASSED" in qemu_test
 require("ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_PASSED" in qemu_test
         and "PMM-BUDDY-HANDOFF" in qemu_test,
         "QEMU test does not require the reversible PMM-to-Buddy handoff rehearsal")
-require("ZYROS_BUDDY_CONSTRUCTION_REHEARSAL_PASSED" in qemu_test
-        and "BUDDY-CONSTRUCTION" in qemu_test
-        and "committed=0 restored=1" in qemu_test,
-        "QEMU test does not require the complete reversible Buddy construction rehearsal")
+require("ZYROS_BUDDY_BATCH_PREFLIGHT_PASSED" in qemu_test
+        and "BUDDY-BATCH-PREFLIGHT" in qemu_test
+        and "prepared_required_bytes" in qemu_test
+        and "committed_required_bytes" in qemu_test
+        and "manager_preflight=1 committed=0 restored=1" in qemu_test,
+        "QEMU test does not require simultaneous Buddy batch preparation, descriptor sizing, and reversible cleanup")
 test_names = (
     "test_bounded_reuse_workspace",
     "test_allocator_identity_is_unique",
