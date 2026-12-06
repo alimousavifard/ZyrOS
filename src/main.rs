@@ -4796,7 +4796,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     // SAFETY: the workspace is one kernel-image BSS object and this boot path
     // is its sole user. The slice is bounded by the declared static capacity;
     // it is initialized before any element is read or passed to the builder.
-    let critical_mapping_workspace = unsafe {
+    let mut critical_mapping_workspace = unsafe {
         core::slice::from_raw_parts_mut(
             core::ptr::addr_of_mut!(ZYROS_CRITICAL_MAPPING_WORKSPACE)
                 .cast::<arch::x86_64::activation::CriticalMapping>(),
