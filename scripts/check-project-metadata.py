@@ -177,8 +177,13 @@ require("align(4096)" in main and "BuddyDescriptorStorage" in main,
         "Buddy descriptor storage is not explicitly page-aligned")
 require("ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED" in main
         and "[PMM-LATE-QUIESCENCE]" in main
-        and "late_pmm_accounting.is_quiescent()" in main,
+        and "late_quiescent = late_pmm_accounting.is_quiescent()" in main,
         "kernel boot path is missing the final late-boot PMM token-quiescence checkpoint")
+require("[PMM-LATE-CHECK]" in main
+        and "failed_mask=" in main
+        and "ZYROS_LATE_BOOT_PMM_QUIESCENCE_DIAGNOSTIC" in main
+        and "candidate_table_capacity=" in main,
+        "late PMM quiescence gate is missing per-condition diagnostics")
 require("ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED" in qemu_test
         and "PMM-LATE-QUIESCENCE" in qemu_test,
         "QEMU test does not require the final late-boot PMM token-quiescence checkpoint")

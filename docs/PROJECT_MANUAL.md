@@ -7542,3 +7542,22 @@ To provision manually:
 ```
 
 Do not download boot files from unofficial mirrors.
+
+
+### 0.0.81 Phase C0.1 diagnostic candidate — PMM gate inputs
+
+The failed #123 normal QEMU boot reached the final PMM quiescence gate after
+the Rust build, ELF inspection and ISO creation had succeeded. Source review
+identified a lifecycle conflict: the gate is evaluated while the detached
+critical candidate page table is still live. Its 512-frame workspace was
+allocated from PMM and is retained for the later test-only CR3 rollback path.
+Earlier smoke-test `reused_frames` and native detached paging fixtures also
+need explicit release after their final use.
+
+This C0.1 candidate adds a `[PMM-LATE-CHECK]` serial record containing every
+gate input, the PMM issued/reusable counts, candidate table capacity/use, and
+a six-bit failure mask. Bit 0 is accounting consistency, bit 1 token
+quiescence, bit 2 nonzero allocated tokens, bit 3 total-frame mismatch, bit 4
+uncleared Buddy claims, and bit 5 interrupts enabled. The gate remains
+fail-closed and no condition is weakened. This is diagnostic instrumentation,
+not a resource-lifecycle fix and not an ownership commit.

@@ -351,3 +351,23 @@ hardened or removed from the access path before production Buddy use.
 Phase C0 does not call `into_handoff_domain`, does not commit Buddy ownership,
 and leaves PMM as the normal-boot allocator. Exact-commit CI and all QEMU
 profiles must pass before proceeding to the irreversible commit design.
+
+
+## 13. Phase C0.1 diagnostic candidate after #123
+
+The #123 build reached normal QEMU and failed only at the final PMM token
+quiescence gate. Source inspection shows that the detached critical candidate
+page table remains live at that point. Its 512-frame workspace was allocated
+from PMM and is retained for the later CR3 rollback test. The earlier
+`reused_frames` and native detached paging fixtures also require explicit
+release after their last use. Since `PhysicalFrameAccounting::is_quiescent()`
+is defined as consistent accounting with zero allocated frame tokens, the
+current gate cannot pass while these PMM-issued tokens remain live.
+
+The C0.1 diagnostic candidate emits all gate inputs in `[PMM-LATE-CHECK]`,
+including a failure bitmask and candidate table workspace counts. It preserves
+the original fail-closed condition. It does not release the outstanding test
+fixtures, change the gate's semantics, or commit Buddy ownership. The next
+resource-lifecycle change must separately decide when the candidate root is
+destroyed in normal boot and how the test-only CR3 rollback profile is kept
+distinct from the production handoff checkpoint.
