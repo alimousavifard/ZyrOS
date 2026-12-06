@@ -52,10 +52,13 @@ require(f"**Current kernel candidate:** {version}" in manual,
         "project manual kernel candidate does not match Cargo version")
 require("## Architecture reference" in manual and f"{version}" in manual,
         "project manual architecture/candidate section does not match Cargo version")
-require(f"{version} candidate — atomic multi-zone Buddy manager contract (CI pending)" in manual,
-        "project manual release history has no current atomic multi-zone Buddy manager section")
-require("GitHub Actions #113" in readme and "4f8660288f0e030533ea1b0784a9bd385bca9b9f" in readme,
-        "README.md does not record the accepted 0.0.79 exact-commit CI result")
+require(f"{version} accepted — atomic multi-zone Buddy manager contract" in manual,
+        "project manual release history has no accepted atomic multi-zone Buddy manager section")
+require("GitHub Actions #114" in readme and "f39187f6e2de6143121f605f9431e2a164431b6c" in readme,
+        "README.md does not record the accepted 0.0.80 exact-commit CI result")
+require("ZYROS_0.0.81-GLOBAL-BUDDY-RUNTIME-INTEGRATION.md" in manual
+        and "ADR-019" in manual,
+        "project manual is missing the 0.0.81 global Buddy runtime design and ADR")
 require("GitHub Actions #107" in manual and "5225d4a32b457ca4b16ae5efc66355d70cf1ac8e" in manual,
         "project manual does not preserve the accepted 0.0.78 exact-commit CI result")
 require("GitHub Actions #105" in manual and "0.0.77 accepted" in manual,

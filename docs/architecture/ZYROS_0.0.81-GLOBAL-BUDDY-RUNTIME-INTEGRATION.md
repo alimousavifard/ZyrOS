@@ -1,0 +1,261 @@
+# ZyrOS 0.0.81 — Global Buddy Runtime Integration
+
+- **Status:** Proposed implementation plan; not implemented
+- **Base:** accepted 0.0.80, GitHub Actions #114
+- **Target:** x86-64, Limine, QEMU, freestanding Rust `no_std`
+- **Scope:** single-BSP boot-time physical-frame allocator activation
+
+## 1. Objective
+
+Move from constructing and auditing Buddy zones as a reversible rehearsal to
+constructing the complete source-derived zone set, validating it as one batch,
+committing it once, and using the resulting `ClaimedBuddyZoneManager` as a live
+`PhysicalFrameBackend` during the final boot phase.
+
+The accepted 0.0.80 API already provides the required two-phase batch contract.
+The 0.0.81 work is primarily the kernel adapter, bounded runtime storage,
+quiescence gate, activation sequence, and runtime validation.
+
+This milestone activates the physical-frame allocator only. It does not activate
+a new CR3 root or claim production address-space readiness.
+
+## 2. Evidence and current boundary
+
+The accepted 0.0.80 commit is
+`f39187f6e2de6143121f605f9431e2a164431b6c`. Maintainer-reported GitHub Actions
+#114 passed and produced the 0.0.80 ISO and boot diagnostics.
+
+The uploaded diagnostics show, in the normal QEMU profile:
+
+- PMM inventory: 64,835 frames of 4 KiB.
+- Source-derived Buddy inventory: 56 zones covering the same 64,835 frames.
+- Buddy metadata preflight: 1,049 bitmap words and 64,835 free-block slots.
+- Required metadata storage reported by the planner: 1,566,232 bytes.
+- All 56 zones constructed and audited, but `committed=0 restored=1`.
+- The separate Buddy page-table experiment allocated four frames and returned
+  all four, restoring its dedicated 16-frame test zone.
+- Activation readiness remained `NO-GO` with one blocker. The dedicated CR3
+  rollback scenario later restored the old CR3 successfully; that does not
+  change the independent readiness decision.
+
+The current normal boot therefore still uses PMM for its general physical-frame
+allocations. Buddy is not yet the allocator for the complete allocatable RAM
+inventory.
+
+## 3. Architectural decision
+
+### 3.1 PMM remains the bootstrap allocator
+
+Keep PMM active while boot-time subsystems that currently require the concrete
+`PhysicalFrameAllocator` complete their work:
+
+- boot and memory-map validation;
+- reservation and HHDM audits;
+- existing frame allocation/reuse/zero-fill tests;
+- shared-frame registry tests;
+- detached and registered address-space lifecycle tests;
+- existing Buddy-backed detached page-table experiment.
+
+Do not transfer the complete memory domain early in boot. This avoids forcing
+the current PMM-specific consumers to operate against a different token type
+before the backend-neutral migration is complete.
+
+### 3.2 One late, irreversible handoff
+
+After all PMM-backed boot consumers have released their tokens and their
+registries/workspaces have been retired, run a final activation gate. The gate
+must prove:
+
+- PMM accounting is internally consistent and quiescent;
+- no PMM-issued frame token remains allocated to a caller;
+- maskable interrupts remain disabled;
+- only the bootstrap processor is active; AP startup is not implemented;
+- no DMA-capable device or other external frame client has been started;
+- no shared-frame reference or registered address-space resource remains live;
+- the active HHDM is the only intentionally retained physical access path;
+- every HHDM access is serialized by the allocator owner;
+- source-derived plan, reservation, and metadata inventories still match.
+
+`PhysicalFrameAllocator::into_handoff_domain` checks allocator accounting and
+outstanding tokens. It does not prove external CPU aliases, DMA quiescence,
+device ownership, or SMP quiescence. Those remain explicit platform-side
+preconditions and must be documented at the unsafe call site.
+
+Do not require `issued_frames == 0`: a PMM can have issued and subsequently
+reclaimed tokens in its internal bounded reuse workspace. The relevant gate is
+that no token remains allocated to an external caller and the accounting is
+consistent/quiescent.
+
+### 3.3 Prepare every zone before commit
+
+Re-plan from the exact handoff domain and reservation source. Require exact
+parity with the earlier read-only PMM summary.
+
+Partition the existing KernelImage-reserved metadata arrays into disjoint
+per-zone slices:
+
+- free-block slots;
+- allocation bitmap words.
+
+Prepare all source-derived zones simultaneously and place each prepared
+allocator in its unique plan-index slot. Do not construct and immediately drop
+zones sequentially: 0.0.81 must retain the complete prepared set so the
+0.0.80 `PreparedClaimedBuddyZoneManager::new` can validate it as one batch.
+
+The batch constructor must be the final fallible ownership gate. It validates
+complete plan coverage, claim-set identity, unique indices, common frame size,
+source geometry, per-zone metadata audits, disjoint physical ranges, aggregate
+frame totals, and committed-output capacity.
+
+### 3.4 Commit exactly once
+
+Only after all preflight checks succeed:
+
+1. Move every prepared allocator into its reserved `MaybeUninit` output slot.
+2. Publish the domain-wide transferred flag once, after the complete output
+   prefix is initialized.
+3. Construct the already-validated `ClaimedBuddyZoneManager`.
+4. Treat the manager as the sole owner of the complete allocatable inventory.
+
+No recoverable operation may be inserted between the first per-zone commit and
+the final domain transfer publication.
+
+After successful commit, PMM rollback is forbidden. The owner claim is
+intentionally permanent. If a post-commit invariant or runtime test fails, halt
+fail-closed; do not reconstruct PMM over memory already committed to Buddy.
+
+## 4. Bounded storage policy
+
+The current boot profile uses these bounded capacities:
+
+| Workspace | Current capacity | Current QEMU requirement |
+|---|---:|---:|
+| Buddy free-block slots | 65,536 | 64,835 |
+| Buddy bitmap words | 2,048 | 1,049 |
+| Zone plan/claim descriptors | 128 plans | 56 zones |
+| Metadata bytes | derived from plan | 1,566,232 bytes |
+
+These values are a bounded QEMU/bootstrap profile, not a claim that every
+machine's complete RAM inventory fits.
+
+Keep all allocator metadata and descriptor storage inside explicitly reserved
+KernelImage BSS. Do not allocate Buddy metadata from the physical inventory
+that Buddy is about to manage. Do not put the complete prepared/committed
+descriptor arrays on the 64 KiB bootstrap stack without a measured stack-budget
+proof. Prefer a dedicated, aligned KernelImage descriptor workspace with
+checked size/alignment and one-owner initialization.
+
+Before consuming PMM, verify every capacity, including zone count, free-block
+slots, bitmap words, claim words, prepared descriptors, and committed output
+slots. If any capacity is insufficient, skip the irreversible handoff and
+continue with PMM active.
+
+A dynamic metadata arena is explicitly deferred. It requires its own bootstrap
+and ownership design; it must not be improvised as part of this activation.
+
+## 5. Failure and recovery model
+
+| Failure point | Required behavior |
+|---|---|
+| Read-only plan or capacity preflight | Keep PMM active |
+| Handoff refusal | Retain the original PMM returned by the failure value |
+| Plan/claim/preparation failure before commit | Drop prepared values, release uncommitted claims, recover the handoff domain, reconstruct PMM from the original map and reservations |
+| Batch validation failure | Same reversible recovery; no domain transfer |
+| Batch commit completed | Buddy owns the complete domain; no PMM rollback |
+| Post-commit audit/allocation/release failure | Fail closed and halt; never create a second allocator over the same ranges |
+
+Test the pre-commit recovery path independently. Do not simulate recovery after
+the irreversible commit because that would violate the ownership contract.
+
+## 6. Runtime backend exercise
+
+`ClaimedBuddyZoneManager` already implements `PhysicalFrameBackend`, and
+`KernelFrameProvider<B>` is already generic over that trait. Reuse these
+interfaces; do not add a second allocator facade in 0.0.81.
+
+After commit, use `KernelFrameProvider<ClaimedBuddyZoneManager>` to:
+
+1. Audit the complete inventory and require `allocated=0`, `free=total`.
+2. Allocate a bounded batch of unique order-zero frame tokens.
+3. Validate alignment and membership in the source-derived zone inventory.
+4. Zero selected frames through the validated HHDM using the provider's
+   existing unsafe access contract.
+5. Release tokens through the exact manager that issued them.
+6. Exercise deterministic reuse and a fragmentation/coalescing sequence.
+7. Audit again and require the complete frame inventory to be free with no
+   outstanding tokens.
+
+Also exercise the manager's class-filtered API for every class present in the
+source-derived plan. Do not assume that a class exists on every machine.
+
+Use a bounded token workspace in reserved KernelImage storage; do not put a
+large token array on the bootstrap stack. Test both ordinary allocations and
+the generic `PhysicalFrameBackend`/`KernelFrameProvider` path.
+
+## 7. Scope boundaries
+
+0.0.81 does not:
+
+- enable production CR3 activation;
+- enable PCID, INVPCID, global-page invalidation, or remote TLB shootdown;
+- start APs or introduce SMP locking;
+- add DMA mapping, IOMMU support, or device pinning;
+- introduce a general heap or dynamic Buddy metadata arena;
+- claim scheduler, process isolation, user mode, or general-purpose OS readiness.
+
+The existing activation-readiness result remains authoritative. A successful
+Buddy runtime activation must not change `decision=NO-GO` for CR3 unless the
+independent address-space blockers are separately resolved and tested.
+
+## 8. Acceptance criteria
+
+### Hosted and freestanding
+
+- Existing `zyros-memory-core` host tests pass.
+- Add/retain tests for full batch commit, aggregate audit, allocation/release,
+  incomplete batch rejection, insufficient output capacity, and pre-commit PMM
+  reconstruction.
+- `x86_64-unknown-none` freestanding check passes.
+- Hosted platform contracts remain pinned to Linux and pass.
+- Kernel build, ELF inspection, and ISO generation pass.
+
+### QEMU
+
+- Normal Boot: complete 56-zone inventory (or the exact runtime-derived count)
+  is prepared and committed, then used through the generic frame provider.
+- Runtime allocation/release test returns the entire inventory to quiescence.
+- IST1, Exception, and CR3 Rollback variants continue to pass.
+- Add a capacity-fallback test path proving PMM remains active when any bounded
+  workspace is deliberately insufficient.
+- Verify all four existing QEMU variants and the new fallback variant.
+
+### Required diagnostics
+
+Successful activation:
+
+```text
+[BUDDY-RUNTIME] decision=ACTIVE zones=<n> frames=<n> metadata_bytes=<n>
+[BUDDY-RUNTIME-AUDIT] total=<n> allocated=0 free=<n>
+[BUDDY-RUNTIME-TEST] allocated=<n> zeroed=<n> released=<n> reused=<n> final_allocated=0
+[ OK ] Global Buddy runtime backend committed and audited
+```
+
+Safe capacity fallback:
+
+```text
+[BUDDY-RUNTIME] decision=SKIP reason=workspace-capacity pmm_active=1
+```
+
+Never print `decision=ACTIVE` before the irreversible commit and first complete
+manager audit have succeeded.
+
+## 9. Follow-on milestone
+
+After 0.0.81 proves the complete global Buddy backend in the final boot phase,
+0.0.82 should migrate the remaining PMM-specific Kernel consumers to the
+backend-neutral `PhysicalFrameBackend`/`KernelFrameProvider` contracts. Only
+after that migration should Buddy become the allocator used by ordinary
+runtime Kernel services rather than a late-boot activated backend.
+
+Address-space activation, TLB shootdown, SMP, DMA, and scheduler work remain
+independent gates.
