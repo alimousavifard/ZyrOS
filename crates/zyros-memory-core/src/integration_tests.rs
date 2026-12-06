@@ -875,6 +875,7 @@ fn all_planned_buddy_zones_can_be_prepared_and_audited_before_domain_commit() {
     for index in 0..plan_count {
         let plan = plans[index];
         let mut free_blocks = [BuddyFreeBlockSlot::EMPTY; 16];
+        let free_block_capacity = free_blocks.len();
         let mut bitmap = [0u64; 1];
         let claim = claims.claim(index).expect("claim planned zone");
         let prepared = claim
@@ -889,7 +890,7 @@ fn all_planned_buddy_zones_can_be_prepared_and_audited_before_domain_commit() {
         assert_eq!(accounting.allocated_blocks(), 0);
         assert_eq!(
             accounting.free_metadata_slots(),
-            free_blocks.len().saturating_sub(1)
+            free_block_capacity.saturating_sub(1)
         );
 
         prepared_zones += 1;
