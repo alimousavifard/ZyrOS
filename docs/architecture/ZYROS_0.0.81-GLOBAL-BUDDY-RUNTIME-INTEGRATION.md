@@ -289,7 +289,7 @@ image reservation/mapping audits, BSS size review, and stack-watermark checks
 are required before proceeding to the late-boot activation implementation.
 
 
-## 11. Phase B candidate — simultaneous batch preparation
+## 11. Phase B accepted — simultaneous batch preparation
 
 The Phase B candidate replaces the one-zone-at-a-time construction/drop loop
 with `prepare_buddy_batch_preflight`. It uses the existing `BuddyZonePlanClaimSet`
@@ -320,5 +320,34 @@ remains the active allocator. Claim, preparation, or manager-validation
 failures are reported as hard boot-test failures after reversible cleanup and
 PMM reconstruction.
 
-This candidate has not yet passed Rust compilation, exact-commit CI, linker
-inspection, or QEMU. It does not activate global Buddy ownership.
+This Phase B implementation passed exact-commit GitHub Actions #122 and all four configured QEMU profiles. It does not activate global Buddy ownership.
+
+
+## 12. Phase B acceptance and Phase C0 candidate
+
+GitHub Actions #122 passed on source commit
+`d3802279f8286e72ac875e9a62cb53ab219656d9`. The QEMU diagnostics report 55
+source-derived zones and 64,804 4 KiB frames. All 55 prepared allocators were
+simultaneously constructed and audited, and the complete
+`PreparedClaimedBuddyZoneManager::new` preflight passed. Each descriptor arena
+uses 8,800 bytes of its 65,536-byte capacity. The normal boot then dropped all
+prepared values, cleared all claims, and restored PMM without committing
+ownership (`manager_preflight=1 committed=0 restored=1`).
+
+The Phase C0 candidate adds a final PMM accounting checkpoint after all
+PMM-backed tests and address-space consumers have completed. It checks
+consistent accounting, zero outstanding PMM tokens, cleared Buddy claim bits,
+and disabled interrupts. The earlier `[PMM-AUDIT]` is not a final handoff gate:
+later boot tests allocate PMM frames after that checkpoint.
+
+The late checkpoint still cannot prove external quiescence. Before the unsafe
+handoff, the kernel must separately establish that no other CPU, shared-frame
+reference, pin, mapping alias, DMA operation, device client, or other external
+consumer can access the transferred ranges. The dedicated 16-page Buddy
+page-table test also reports a writable+executable alias through Limine's
+active HHDM. The detached candidate HHDM is RW/NX, but the active alias must be
+hardened or removed from the access path before production Buddy use.
+
+Phase C0 does not call `into_handoff_domain`, does not commit Buddy ownership,
+and leaves PMM as the normal-boot allocator. Exact-commit CI and all QEMU
+profiles must pass before proceeding to the irreversible commit design.

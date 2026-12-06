@@ -54,8 +54,8 @@ require("## Architecture reference" in manual and f"{version}" in manual,
         "project manual architecture/candidate section does not match Cargo version")
 require(f"{version} accepted — atomic multi-zone Buddy manager contract" in manual,
         "project manual release history has no accepted atomic multi-zone Buddy manager section")
-require("GitHub Actions #114" in readme and "f39187f6e2de6143121f605f9431e2a164431b6c" in readme,
-        "README.md does not record the accepted 0.0.80 exact-commit CI result")
+require("GitHub Actions #122" in readme and "d3802279f8286e72ac875e9a62cb53ab219656d9" in readme,
+        "README.md does not record the accepted 0.0.81 Phase B exact-commit CI result")
 require("ZYROS_0.0.81-GLOBAL-BUDDY-RUNTIME-INTEGRATION.md" in manual
         and "ADR-019" in manual,
         "project manual is missing the 0.0.81 global Buddy runtime design and ADR")
@@ -175,6 +175,13 @@ require("ZYROS_BUDDY_ZONE_PLAN_STORAGE" in main
         "Buddy plan/claim workspaces are not reserved in KernelImage BSS")
 require("align(4096)" in main and "BuddyDescriptorStorage" in main,
         "Buddy descriptor storage is not explicitly page-aligned")
+require("ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED" in main
+        and "[PMM-LATE-QUIESCENCE]" in main
+        and "late_pmm_accounting.is_quiescent()" in main,
+        "kernel boot path is missing the final late-boot PMM token-quiescence checkpoint")
+require("ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED" in qemu_test
+        and "PMM-LATE-QUIESCENCE" in qemu_test,
+        "QEMU test does not require the final late-boot PMM token-quiescence checkpoint")
 require("prepare_buddy_batch_preflight" in main
         and "PreparedClaimedBuddyZoneManager::new" in main
         and "BUDDY-BATCH-PREFLIGHT" in main

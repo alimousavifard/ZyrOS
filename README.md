@@ -10,14 +10,14 @@ The Kernel remains independent: boot and fundamental local operation must not de
 
 ## Current source baseline
 
-- **Kernel version:** 0.0.80 (accepted experimental development milestone; not a stable OS release).
-- **Accepted source commit:** `f39187f6e2de6143121f605f9431e2a164431b6c`.
-- **Accepted CI:** maintainer-reported GitHub Actions #114 passed for the exact commit and produced the 0.0.80 ISO (`sha256:ed2f426ff5310547e08675bc637a2b655eba9af40bae57646edbac5ea36bd6d9`) and boot diagnostics (`sha256:aed349d63e134d45282328a8d11b12e5feeef7d74af90144f4dea91682316a4e`).
+- **Kernel version:** 0.0.80 (the source remains an experimental development candidate; no 0.0.81 release tag has been cut).
+- **Latest accepted source commit:** `d3802279f8286e72ac875e9a62cb53ab219656d9`.
+- **Latest accepted CI:** GitHub Actions #122 passed for that commit and produced the 0.0.80 ISO (`sha256:45df173556f050ff308dd58fb058ce6f350d0b0b6e530e80294bc4f1fc165ece`) and boot diagnostics (`sha256:e1d5ede1265629d3788f3f33c0b2ac110b5cefcac0995476d67e2897b91ca224`).
 - **Target:** x86-64 in QEMU; freestanding Rust `no_std`; Limine boot adapter.
-- **Memory boundary:** PMM remains the general normal-boot allocator. The accepted 0.0.80 batch API validates complete source-plan coverage and commits all prepared zones with one domain-wide ownership publication, but the normal boot path still performs a reversible construction rehearsal (`committed=0 restored=1`). In the normal QEMU diagnostics, the source-derived inventory contains 56 zones and 64,835 4 KiB frames, with 1,566,232 bytes of planned Buddy metadata. The separate Buddy page-table experiment uses a reserved 16-frame test zone and is not the global RAM allocator.
-- **Next design milestone:** 0.0.81 proposes late-boot activation of a complete `ClaimedBuddyZoneManager` after all PMM-specific consumers are quiescent. PMM remains the bootstrap allocator; capacity or pre-commit failures keep/reconstruct PMM. After the irreversible commit, PMM rollback is forbidden.
+- **Memory boundary:** PMM remains the general normal-boot allocator. Phase B now simultaneously prepares and audits all 55 source-derived Buddy zones covering 64,804 4 KiB frames. The batch manager preflight succeeds; each descriptor arena requires 8,800 bytes of its 65,536-byte capacity. The boot path deliberately drops the prepared batch and restores PMM (`manager_preflight=1 committed=0 restored=1`). The separate Buddy page-table experiment still uses a reserved 16-frame test zone and is not the global RAM allocator.
+- **Next milestone:** Phase C adds a final late-boot PMM token-quiescence checkpoint after all PMM-backed consumers have completed. It does not yet authorize or perform the irreversible ownership commit.
 
-The 0.0.80 QEMU diagnostics retain `decision=NO-GO` for production CR3 activation. The dedicated CR3 rollback scenario verifies a controlled rollback, but does not satisfy the independent activation-readiness gate. ZyrOS remains experimental and is not a stable or generally usable desktop, mobile or server operating system. Scheduler, process isolation, user mode, production IPC, filesystem, networking, broad drivers, service manager and native application runtime remain future work.
+The #122 diagnostics retain `decision=NO-GO` for production CR3 activation: the normal boot does not execute the test-only rollback probe. The dedicated CR3 rollback scenario verifies a controlled rollback but does not by itself establish production activation readiness. The Buddy page-table experiment also reports 16 active HHDM pages as writable and executable under the Limine root; the detached candidate HHDM is separately audited RW/NX. ZyrOS remains experimental and is not a stable or generally usable desktop, mobile or server operating system. Scheduler, process isolation, user mode, production IPC, filesystem, networking, broad drivers, service manager and native application runtime remain future work.
 
 ## Architecture direction
 

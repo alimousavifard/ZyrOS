@@ -523,6 +523,15 @@ if ! grep -Fq '[DEBUG] ZYROS_BUDDY_BATCH_PREFLIGHT_PASSED' "$DEBUGCON_LOG" 2>/de
   exit 1
 fi
 
+if ! grep -Fq '[DEBUG] ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: final late-boot PMM token-quiescence checkpoint did not pass." >&2
+  exit 1
+fi
+if ! grep -Eq '\[PMM-LATE-QUIESCENCE\] consistent=1 quiescent=1 allocated=0 frames=[1-9][0-9]* issued=[0-9]+ reusable=[0-9]+ claims_clear=1 interrupts_disabled=1' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: final PMM accounting, claim cleanup, or interrupt-state report is missing or inconsistent." >&2
+  exit 1
+fi
+
 BUDDY_BATCH_LINE="$(grep -E '^\[BUDDY-BATCH-PREFLIGHT\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
 BUDDY_BATCH_ZONES="$(sed -nE 's/^\[BUDDY-BATCH-PREFLIGHT\] zones=([0-9]+) .*/\1/p' <<<"$BUDDY_BATCH_LINE")"
 BUDDY_BATCH_FRAMES="$(sed -nE 's/.* frames=([0-9]+) .*/\1/p' <<<"$BUDDY_BATCH_LINE")"

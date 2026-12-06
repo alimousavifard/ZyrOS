@@ -6210,6 +6210,41 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_ACTIVE_HHDM_AUDIT_PASSED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED\r\n");
 
+    // Final PMM token-quiescence checkpoint after every PMM-backed boot
+    // consumer and address-space lifecycle test has completed. This proves
+    // allocator-token quiescence only; mappings, aliases, DMA/device users,
+    // and CPU clients remain separate unsafe handoff preconditions.
+    let late_pmm_accounting = frame_allocator.accounting_snapshot();
+    let late_buddy_claims_clear = handoff_claim_words.iter().all(|word| {
+        word.load(core::sync::atomic::Ordering::Acquire) == 0
+    });
+    let late_interrupts_disabled =
+        !arch::x86_64::activation::interrupts_enabled();
+    if !late_pmm_accounting.is_consistent()
+        || !late_pmm_accounting.is_quiescent()
+        || late_pmm_accounting.allocated_frames() != 0
+        || late_pmm_accounting.total_frames() != handoff_summary.frame_count()
+        || !late_buddy_claims_clear
+        || !late_interrupts_disabled
+    {
+        arch::x86_64::serial::write_str(
+            "[FAIL] Late-boot PMM quiescence checkpoint failed; ownership handoff remains disabled.\r\n",
+        );
+        debugcon_write_str("[DEBUG] ZYROS_LATE_BOOT_PMM_QUIESCENCE_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[PMM-LATE-QUIESCENCE] consistent=1 quiescent=1 allocated=0 frames=");
+    arch::x86_64::serial::write_dec_u64(late_pmm_accounting.total_frames());
+    arch::x86_64::serial::write_str(" issued=");
+    arch::x86_64::serial::write_dec_u64(late_pmm_accounting.issued_frames());
+    arch::x86_64::serial::write_str(" reusable=");
+    arch::x86_64::serial::write_dec_u64(late_pmm_accounting.reusable_frames() as u64);
+    arch::x86_64::serial::write_str(" claims_clear=1 interrupts_disabled=1\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Final PMM token quiescence and Buddy claim cleanup verified after all PMM consumers\r\n",
+    );
+    debugcon_write_str("[DEBUG] ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED\r\n");
+
     #[cfg(feature = "qemu-cr3-rollback-test")]
     {
         if arch::x86_64::activation::interrupts_enabled() {
