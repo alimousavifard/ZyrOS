@@ -1544,7 +1544,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         handoff_classes,
         handoff_plans_storage,
     ) {
-        Ok(count) if count > 0 && count <= handoff_plans.len() => count,
+        Ok(count) if count > 0 && count <= handoff_plans_storage.len() => count,
         Ok(_) => {
             arch::x86_64::serial::write_str("[FAIL] Handoff domain produced an empty or oversized Buddy plan set.\r\n");
             debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
