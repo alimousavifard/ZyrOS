@@ -968,7 +968,8 @@ fn prepared_claimed_buddy_manager_commits_all_zones_after_complete_preflight() {
         .expect("prepare second zone without committing");
 
     let mut prepared_zones = [Some(prepared0), Some(prepared1)];
-    let mut committed_zones = core::array::from_fn(|_| MaybeUninit::uninit());
+    let mut committed_zones: [MaybeUninit<_>; 2] =
+        core::array::from_fn(|_| MaybeUninit::uninit());
 
     let prepared_manager = PreparedClaimedBuddyZoneManager::new(
         &mut prepared_zones,
@@ -1049,7 +1050,8 @@ fn incomplete_prepared_buddy_batch_is_rejected_before_commit_and_allows_pmm_roll
         .prepare_buddy_allocator(&mut free0, &mut bitmap0)
         .expect("prepare first zone");
     let mut prepared_zones = [Some(prepared0), None];
-    let mut committed_zones = core::array::from_fn(|_| MaybeUninit::uninit());
+    let mut committed_zones: [MaybeUninit<_>; 2] =
+        core::array::from_fn(|_| MaybeUninit::uninit());
 
     assert_eq!(
         PreparedClaimedBuddyZoneManager::new(
