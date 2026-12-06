@@ -10,18 +10,19 @@ strategy, release-note, and per-version instruction files.
 
 ## Document control and current snapshot
 
-- **Current kernel package version:** 0.0.80 — latest accepted source milestone is Phase C0.3; GitHub Actions #126 passed.
-- **Latest accepted source commit:** `0c6e93bd9978c39de0ff0acf4c49373c6a06dd5b`.
-- **Accepted CI evidence:** GitHub Actions #126 passed for this exact commit and produced the 0.0.80 ISO and boot diagnostics.
+- **Current kernel package version:** 0.0.80 — latest accepted source milestone is Phase C1.0; GitHub Actions #127 passed.
+- **Latest accepted source commit:** `2ab034e52a7f5da63d404ed627e0576ae44734a5`.
+- **Accepted CI evidence:** GitHub Actions #127 passed for this exact commit and produced the 0.0.80 ISO and boot diagnostics.
 - **Previous accepted milestone:** 0.0.79 — all-zone Buddy construction and audit rehearsal; GitHub Actions #113 passed on commit `4f8660288f0e030533ea1b0784a9bd385bca9b9f`.
-- **Current validation boundary:** the accepted Phase C0.3 source passes all four QEMU profiles, including final PMM token quiescence and simultaneous preparation of all 56 zones. It still stops before ownership commit. The unaccepted Phase C1.0 candidate adds the final PMM-to-Buddy commit and a runtime allocate/free self-test; exact-commit CI is pending. Production CR3 activation remains disabled.
+- **Current validation boundary:** accepted Phase C1.0 commits 57 Buddy zones covering 64,790 frames in Normal, IST and Exception profiles; all four QEMU profiles pass, with CR3 Rollback intentionally remaining PMM-owned. C1.1 adds multi-order runtime stress, exact zone inventories and explicit inherited W+X reporting. Production CR3 activation remains disabled.
 - **Target:** x86-64 in QEMU; freestanding Rust `no_std`; Limine is the current
   boot adapter, not a permanent architectural commitment.
-- **Runtime boundary:** PMM remains the allocator in the accepted baseline. The
-  Phase C1.0 candidate retains a committed Buddy manager on the bootstrap stack
-  after a one-frame allocate/free proof, but it is not yet published as a
-  synchronized system-wide allocator service. Detached page-table workspaces
-  are not active address spaces, and the project does not yet provide process isolation.
+- **Runtime boundary:** Buddy owns the transferred physical-memory inventory
+  in the accepted Normal/IST/Exception boot path and passes a bounded one-frame
+  allocate/free proof. The manager remains on the bootstrap stack and is not
+  published as a synchronized system-wide allocator service. Detached
+  page-table workspaces are not active address spaces, and the project does not
+  yet provide process isolation.
 - **Release status:** experimental development candidate, not a stable or
   generally usable desktop, mobile, or server operating system.
 
@@ -104,7 +105,7 @@ before committing.
 
 ## Development status
 
-**Current kernel candidate:** 0.0.80 (Phase C1.0 source candidate based on accepted Phase C0.3 commit `0c6e93b`; final Buddy ownership commit pending exact-commit CI; experimental, not a stable operating-system release)
+**Current kernel candidate:** 0.0.80 (Phase C1.1 source candidate based on accepted C1.0 commit `2ab034e`; multi-order stress and memory-map parity checks pending exact-commit CI; experimental, not a stable operating-system release)
 **Previous accepted milestone:** 0.0.77 (full-capacity Buddy metadata workspace preflight; GitHub Actions #105 passed on commit `d393b41e71869a6448c478266c69fd38b6b628b1` and produced the 0.0.77 ISO (1.44 MB) and boot diagnostics (24.4 KB), per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), the Architecture and Roadmap sections of this manual, and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
@@ -958,15 +959,16 @@ page-table test allocated and released four frames from its reserved 16-frame
 test zone. Production CR3 readiness remains `NO-GO` with one blocker; the
 separate controlled CR3 rollback scenario does not change that readiness result.
 
-The next candidate is Phase C1.0: after final PMM quiescence, rebuild and
-commit the complete 56-zone Buddy batch, then prove a real order-zero allocation
-and release through the committed manager. The CR3 rollback-only profile stays
-outside this ownership commit because it must retain the PMM-owned candidate root.
+The next candidate is Phase C1.1: validate simultaneous Buddy orders 0–3,
+physical alignment, non-overlap, full release/coalescing, exact per-zone plan
+parity, and committed-zone accounting. The active Limine HHDM's reserved test
+alias remains an explicit inherited W+X hardening item; production CR3 activation
+stays disabled.
 
 ## Implementation matrix
 
-**Source baseline:** 0.0.81 Phase C0.3 accepted at commit `0c6e93bd9978c39de0ff0acf4c49373c6a06dd5b`; GitHub Actions #126 passed
-**Current kernel candidate:** 0.0.80 (Phase C1.0 source candidate pending exact-commit CI; experimental; the Kernel is not a stable OS)
+**Source baseline:** 0.0.80 Phase C1.0 accepted at commit `2ab034e52a7f5da63d404ed627e0576ae44734a5`; GitHub Actions #127 passed
+**Current kernel candidate:** 0.0.80 (Phase C1.1 source candidate pending exact-commit CI; experimental; the Kernel is not a stable OS)
 **Purpose:** distinguish implementation in source from integration and validation
 level. A type, API, or unit test does not by itself mean a capability is active
 in the normal kernel boot path.
@@ -996,8 +998,8 @@ in the normal kernel boot path.
 | Area | Current implementation | Status | Boundary / missing proof |
 |---|---|---|---|
 | Physical frame allocator | Reservation-aware `PhysicalFrameAllocator` with explicit move-only frame tokens, bounded release/reuse, explicit zero-fill through the HHDM, read-only accounting, and a checked PMM-to-domain handoff API. | Boot-integrated; 0.0.64 accounting accepted; 0.0.65 handoff accepted; 0.0.66 plan validation accepted; 0.0.67 exclusive Buddy claims accepted; 0.0.68 multi-zone manager accepted | The handoff rejects inconsistent accounting or live PMM tokens and returns the original allocator on failure. Its unsafe caller must separately prove mappings, aliases, shared references, and DMA/device users are gone. The normal boot path still uses PMM; the handoff API is not wired to the global kernel inventory. Allocations are not automatically zeroed. |
-| Buddy allocator | Fixed-capacity Buddy zones, domain-bound claims, multi-zone global best-fit allocation, token-routed release, per-zone metadata audit, overflow-checked aggregate audit, order-zero frame-token adapter, and two-phase prepared multi-zone manager. | Host-tested commit contract; QEMU synthetic contract; accepted boot preflight in CI #126; Phase C1.0 adds a real 56-zone ownership commit and runtime allocate/free proof, pending exact-commit CI | The accepted baseline still restores PMM after preflight. C1.0 retains the committed manager on the bootstrap stack but does not yet publish a synchronized system-wide allocator API. Production CR3 activation remains a separate NO-GO decision. |
-| Zone planner | Converts the PMM map and reservation ledger into aligned power-of-two plans; validates the exact ordered plan set and PMM frame inventory after handoff; reports aggregate per-zone bitmap, free-block, claim-workspace, and raw-byte requirements. | Boot-integrated summary; plan validation and exclusive claims accepted; 56-zone batch preflight and PMM quiescence accepted in CI #126; C1.0 repeats exact plan validation at the final ownership boundary, pending CI | `MemoryZonePlan` remains descriptive and copyable. Metadata requirements are sizing evidence, not storage or an ownership claim. External CPU/device quiescence remains an unsafe handoff precondition. |
+| Buddy allocator | Fixed-capacity Buddy zones, domain-bound claims, multi-zone global best-fit allocation, token-routed release, per-zone metadata audit, overflow-checked aggregate audit, order-zero frame-token adapter, and two-phase prepared multi-zone manager. | Host-tested commit contract; QEMU synthetic contract; Phase C1.0 ownership commit and order-zero runtime proof accepted in CI #127; C1.1 adds simultaneous order 0–3 runtime stress, alignment, disjointness and coalescing checks | The committed manager remains on the bootstrap stack and is not yet a synchronized system-wide allocator API. Production CR3 activation remains a separate NO-GO decision. |
+| Zone planner | Converts the PMM map and reservation ledger into aligned power-of-two plans; validates the exact ordered plan set and PMM frame inventory after handoff; reports aggregate per-zone bitmap, free-block, claim-workspace, and raw-byte requirements. | C1.0 final plan validation and 57-zone commit accepted in CI #127; C1.1 emits and verifies the full per-zone geometry against the batch and committed manager totals | `MemoryZonePlan` remains descriptive and copyable. Metadata requirements are sizing evidence, not storage or an ownership claim. External CPU/device quiescence remains an unsafe handoff precondition. |
 | Physical-frame backend contract | Static `PhysicalFrameBackend` interface with associated move-only tokens and errors; common frame accounting; implementations for PMM and detached claimed Buddy. | Implemented and exercised by the accepted 0.0.72 provider milestone; exact-commit CI #95 passed | Does not switch the active boot allocator, provide synchronization, map or zero frames, maintain TLBs, or establish DMA/device quiescence. Backend access remains exclusive. |
 | Kernel frame provider | `KernelFrameProvider<B>` wraps any `PhysicalFrameBackend`; validates accounting and frame geometry; routes release through the issuing backend; exposes explicit unsafe HHDM zero-fill. | Provider accepted in 0.0.72; HHDM admission accepted in 0.0.75 (#99); Buddy-backed detached page-table experiment accepted in CI #103; complete-set Buddy preflight accepted in CI #126; C1.0 ownership commit pending exact-commit CI | The provider is generic over PMM and claimed Buddy. C1.0 does not yet publish a synchronized system-wide provider; no SMP synchronization or DMA/device ownership is provided. |
 | Page-table inspection | Read-only inspection and translation of the active x86-64 page-table hierarchy. | Boot-integrated; QEMU-tested | Inspection does not modify active mappings. |
@@ -1199,7 +1201,7 @@ Production CR3 readiness remains `NO-GO` with one blocker: the normal boot has n
 
 The Phase C candidate adds a final PMM token-quiescence checkpoint after every PMM-backed consumer has completed. This is necessary because the earlier `[PMM-AUDIT] quiescent=1` occurs before subsequent PMM allocations in the boot test sequence. The late checkpoint verifies consistent accounting, zero outstanding tokens, cleared Buddy claim bits, and disabled interrupts. It still does not prove the absence of every external mapping, alias, DMA/device user, or CPU client; those remain separate unsafe handoff preconditions. No ownership commit is performed in Phase C0.
 
-The detailed design remains in `architecture/ZYROS_0.0.81-GLOBAL-BUDDY-RUNTIME-INTEGRATION.md` and ADR-019. The current candidate does not enable CR3 activation, SMP, DMA, a scheduler, or a general heap.
+The detailed design remains in `architecture/ZYROS_0.0.81-GLOBAL-BUDDY-RUNTIME-INTEGRATION.md`, ADR-019 and ADR-020. The current candidate does not enable CR3 activation, SMP, DMA, a scheduler, or a general heap.
 
 0.0.34 added explicit physical-frame zeroing through the HHDM without
 changing allocator ownership or active paging state. The accepted 0.0.35
@@ -4634,7 +4636,7 @@ must release all prepared claims and restore PMM; a post-commit failure must
 halt fail-closed and must never reconstruct PMM over Buddy-owned ranges. The
 initial activation is single-BSP only. No SMP, DMA, scheduler, dynamic metadata
 arena or production CR3 activation is included. See the 0.0.81 design and
-ADR-019.
+ADRs 019–020.
 
 ## Release history
 
@@ -7633,43 +7635,75 @@ quiescence conditions are weakened. This is an unvalidated source candidate
 until exact-commit CI and all configured QEMU profiles pass.
 
 
-### 0.0.81 Phase C1.0 candidate — final PMM-to-Buddy ownership commit
+### 0.0.80 Phase C1.0 accepted — final PMM-to-Buddy ownership commit
 
-Accepted baseline CI #126 (`0c6e93b`) passed the four QEMU profiles and
-proved PMM token quiescence after all known paging test fixtures and detached
-candidate page-table frames were reclaimed. The accepted path still performed
-only simultaneous Buddy preparation and then restored PMM; it did not transfer
-ownership to Buddy.
+Accepted baseline CI #127 (`2ab034e`) passed the four QEMU profiles. Normal,
+IST and Exception profiles consumed PMM into a `PhysicalMemoryHandoffDomain`,
+revalidated the exact source-derived zone plans, acquired exclusive claims,
+and prepared all 57 zones in disjoint KernelImage metadata slices.
 
-Phase C1.0 adds a second, final handoff after the normal/IST/exception PMM
-quiescence gate. The PMM is consumed into a `PhysicalMemoryHandoffDomain`, and
-the exact source-derived plans are replay-validated against the same frame
-inventory, frame size, and reservation count. The claim workspace must be
-empty, interrupts remain disabled, and the boot path remains single-BSP with
-no started DMA/device allocator clients.
+`PreparedClaimedBuddyZoneManager::commit()` moved all prepared allocators into
+the committed output prefix and published the domain transferred bit exactly
+once after the full prefix was initialized. PMM restoration is forbidden after
+that boundary. The committed manager audit proved all 64,790 frames free, and
+a real order-zero frame was allocated and returned through the same manager.
+The manager, claim set, handoff domain and metadata borrows remain alive on the
+non-returning bootstrap stack; no synchronized system-wide allocator API is
+published yet.
 
-The complete 56-zone set is prepared again using disjoint slices of the
-kernel-owned free-block and bitmap metadata arenas. The prepared manager checks
-every zone claim, source-plan identity, frame geometry, overlap, internal Buddy
-metadata audit, aggregate frame count, and committed descriptor output capacity.
-All fallible validation precedes `PreparedClaimedBuddyZoneManager::commit()`.
+The CR3 rollback-only profile intentionally does not commit Buddy because it
+retains the PMM-owned candidate page-table workspace for its controlled CR3
+transition. Pre-commit errors remain fail-stop rather than reconstructing a
+fallback PMM. Post-commit failures are fail-stop under Buddy ownership and must
+never attempt PMM rollback.
 
-The manager commit moves every prepared allocator into the committed output
-prefix and publishes the domain's transferred bit exactly once after the full
-prefix is initialized. From that point onward PMM restoration is forbidden.
-The committed manager is audited, one frame is allocated and returned through
-the same manager, and aggregate free/allocated accounting is checked again.
-The manager, claim set, and handoff domain remain alive on the non-returning
-kernel bootstrap stack. This phase does not yet publish a synchronized global
-allocator API for other subsystems.
 
-The CR3 rollback-only QEMU profile intentionally does not commit Buddy. It must
-retain the candidate page-table frames and execute its controlled CR3 rollback
-against the previous root. Normal, IST and Exception profiles must require the
-Buddy commit and runtime allocate/free markers. In this initial C1.0 candidate,
-a pre-commit activation error fails closed and halts with the handoff domain
-still uncommitted; automated reconstruction of a fallback PMM is deferred to
-C1.1. This preserves the no-dual-owner invariant but is not a graceful fallback.
-A successful CI run on the exact source commit is required before Phase C1.0 is
-accepted. Rust compilation and QEMU have not been run in the source-preparation
-environment for this candidate.
+### 0.0.80 Phase C1.0 accepted — global Buddy ownership at boot (CI #127)
+
+Commit `2ab034e52a7f5da63d404ed627e0576ae44734a5` passed GitHub Actions #127.
+Normal, IST and Exception QEMU profiles committed 57 zones containing 64,790
+4 KiB frames to the claimed multi-zone Buddy manager. Post-commit accounting
+reported the complete inventory free, and an order-zero frame was allocated
+and returned through that same manager. The dedicated CR3 rollback profile
+remained PMM-owned and did not perform the ownership commit.
+
+This establishes late-boot Buddy ownership and a bounded single-frame runtime
+exercise. It does not establish an SMP-safe global allocator service, production
+CR3 activation, user-mode address-space isolation, or full HHDM W^X compliance.
+
+### 0.0.80 Phase C1.1 candidate — Buddy runtime hardening and inventory parity
+
+The C1.1 candidate adds four simultaneous multi-order allocations (orders
+0, 1, 2 and 3; 15 frames total). It checks each returned order, frame count,
+physical alignment, pairwise non-overlap, aggregate live allocation accounting,
+reverse-order release, final zero allocated frames, and restoration of the
+original largest free order after coalescing. The QEMU gate requires these
+runtime markers on Normal, IST and Exception profiles.
+
+The candidate also emits every source-derived `MemoryZonePlan` in every boot
+profile, and every committed zone's post-stress base, free count, allocated
+count and class. QEMU validates that the plan count and frame sum equal the
+Buddy batch preflight, and that the committed-zone free sum equals the committed
+manager total. This makes profile-specific differences reproducible from exact
+zone geometry rather than aggregate counts alone.
+
+CI #127 showed 57 zones / 64,790 frames in Normal, IST and Exception, versus
+56 zones / 64,805 frames in the CR3 rollback profile. Kernel image load pages
+also differed by 16 pages (583 versus 567). The net 15-frame inventory change
+is plausibly related to image reservation and zone alignment, but is not
+considered explained until the per-zone ranges and reservations are compared.
+The new inventory output is intended to establish that exact cause.
+
+The active Limine HHDM alias for the dedicated 16-page Buddy test zone is
+reported as writable, supervisor-only and executable on the current boot root.
+C1.1 counts the actual writable-and-executable intersection and labels its
+provenance as a Limine-inherited reserved-test-zone mapping. This is an explicit
+known W+X condition, not a W^X pass. The detached candidate HHDM for allocatable
+ranges is separately audited RW/NX. C1.1 does not mutate the active bootloader
+root or claim production W^X compliance. A later activation phase must create
+and validate a complete replacement root, switch safely, invalidate aliases,
+and prove that no executable writable direct-map alias remains.
+
+This is a source candidate, not a CI-validated result. Exact-commit Rust build,
+ELF checks, ISO creation and all four QEMU profiles must pass before C1.1 is
+accepted.

@@ -79,6 +79,7 @@ pub struct BuddyPageTableExperimentReport {
     active_hhdm_writable_pages: u64,
     active_hhdm_user_accessible_pages: u64,
     active_hhdm_executable_pages: u64,
+    active_hhdm_writable_executable_pages: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +88,7 @@ struct ActiveHhdmPermissionSummary {
     writable_pages: u64,
     user_accessible_pages: u64,
     executable_pages: u64,
+    writable_executable_pages: u64,
 }
 
 impl ActiveHhdmPermissionSummary {
@@ -96,6 +98,7 @@ impl ActiveHhdmPermissionSummary {
             writable_pages: 0,
             user_accessible_pages: 0,
             executable_pages: 0,
+            writable_executable_pages: 0,
         }
     }
 }
@@ -143,6 +146,10 @@ impl BuddyPageTableExperimentReport {
 
     pub const fn active_hhdm_executable_pages(self) -> u64 {
         self.active_hhdm_executable_pages
+    }
+
+    pub const fn active_hhdm_writable_executable_pages(self) -> u64 {
+        self.active_hhdm_writable_executable_pages
     }
 }
 
@@ -291,6 +298,12 @@ fn verify_backing_and_hhdm_mappings(
                 .executable_pages
                 .checked_add(1)
                 .ok_or("Buddy test-zone HHDM executable-page counter overflowed")?;
+        }
+        if permissions.is_writable() && permissions.is_executable() {
+            active_hhdm_audit.writable_executable_pages = active_hhdm_audit
+                .writable_executable_pages
+                .checked_add(1)
+                .ok_or("Buddy test-zone HHDM W+X-page counter overflowed")?;
         }
 
         if !permissions.is_writable() {
@@ -544,5 +557,6 @@ pub fn run(
         active_hhdm_writable_pages: active_hhdm_audit.writable_pages,
         active_hhdm_user_accessible_pages: active_hhdm_audit.user_accessible_pages,
         active_hhdm_executable_pages: active_hhdm_audit.executable_pages,
+        active_hhdm_writable_executable_pages: active_hhdm_audit.writable_executable_pages,
     })
 }

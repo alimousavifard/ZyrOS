@@ -1863,6 +1863,40 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
+    if handoff_summary.max_order().map_or(true, |order| order < 3) {
+        arch::x86_64::serial::write_str(
+            "[FAIL] Buddy inventory cannot satisfy the required order-3 runtime hardening test.\r\n",
+        );
+        debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_UNAVAILABLE\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    // Preserve the exact per-zone inventory used by every boot profile. This
+    // makes profile-to-profile differences auditable instead of comparing only
+    // aggregate frame and zone counts.
+    arch::x86_64::serial::write_str("[BUDDY-ZONE-INVENTORY] zones=");
+    arch::x86_64::serial::write_dec_u64(handoff_plan_count as u64);
+    arch::x86_64::serial::write_str(" frames=");
+    arch::x86_64::serial::write_dec_u64(handoff_summary.frame_count());
+    arch::x86_64::serial::write_str(" largest_zone_frames=");
+    arch::x86_64::serial::write_dec_u64(handoff_summary.largest_zone_frames());
+    arch::x86_64::serial::write_str(" max_order=");
+    arch::x86_64::serial::write_dec_u64(handoff_summary.max_order().unwrap_or(0) as u64);
+    arch::x86_64::serial::write_str("\r\n");
+    for (index, plan) in handoff_plans.iter().copied().enumerate() {
+        arch::x86_64::serial::write_str("[BUDDY-ZONE-PLAN] index=");
+        arch::x86_64::serial::write_dec_u64(index as u64);
+        arch::x86_64::serial::write_str(" base=");
+        arch::x86_64::serial::write_hex_u64(plan.base_address());
+        arch::x86_64::serial::write_str(" frames=");
+        arch::x86_64::serial::write_dec_u64(plan.frame_count());
+        arch::x86_64::serial::write_str(" order=");
+        arch::x86_64::serial::write_dec_u64(plan.order() as u64);
+        arch::x86_64::serial::write_str(" class=");
+        arch::x86_64::serial::write_dec_u64(plan.class().value() as u64);
+        arch::x86_64::serial::write_str("\r\n");
+    }
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_ZONE_INVENTORY_REPORTED\r\n");
 
     // SAFETY: this claim bitset is dedicated to the one active claim set.
     // The preceding rehearsal has released and verified every bit as zero.
@@ -6380,8 +6414,12 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_user_accessible_pages());
     arch::x86_64::serial::write_str(" executable=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_executable_pages());
-    arch::x86_64::serial::write_str("\r\n");
-    debugcon_write_str("[DEBUG] ZYROS_BUDDY_ACTIVE_HHDM_AUDIT_PASSED\r\n");
+    arch::x86_64::serial::write_str(" wx=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.active_hhdm_writable_executable_pages(),
+    );
+    arch::x86_64::serial::write_str(" source=limine-inherited scope=reserved-test-zone remediation=deferred\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED\r\n");
 
     // Capture candidate workspace geometry before its lifetime ends. In the
@@ -6775,6 +6813,188 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::serial::write_dec_u64(post_probe_accounting.free_frames());
         arch::x86_64::serial::write_str(" committed=1\r\n");
         debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_PASSED\r\n");
+
+        // Exercise multi-order allocation across the real 57-zone manager.
+        // Tokens remain live simultaneously so overlap, alignment and aggregate
+        // accounting are checked before reverse-order release and coalescing.
+        let stress_orders = [0u8, 1, 2, 3];
+        let mut stress_allocations = [None, None, None, None];
+        let stress_frame_size = boot_buddy_manager.frame_size().bytes();
+        let mut stress_allocated_frames = 0u64;
+        for (index, order) in stress_orders.iter().copied().enumerate() {
+            let allocation = match boot_buddy_manager.allocate(order, None) {
+                Ok(Some(allocation)) => allocation,
+                Ok(None) => {
+                    arch::x86_64::serial::write_str("[FAIL] Buddy stress allocation exhausted at order ");
+                    arch::x86_64::serial::write_dec_u64(order as u64);
+                    arch::x86_64::serial::write_str(".\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+                Err(error) => {
+                    arch::x86_64::serial::write_str("[FAIL] Buddy stress allocation failed: ");
+                    arch::x86_64::serial::write_str(error.as_str());
+                    arch::x86_64::serial::write_str("\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            };
+            let expected_frames = 1u64 << order;
+            let alignment = match stress_frame_size.checked_mul(expected_frames) {
+                Some(alignment) => alignment,
+                None => {
+                    arch::x86_64::serial::write_str("[FAIL] Buddy stress alignment overflowed.\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            };
+            if allocation.order() != order
+                || allocation.frame_count() != expected_frames
+                || allocation.frame_size_bytes() != stress_frame_size
+                || allocation.physical_start() == 0
+                || allocation.physical_start() % alignment != 0
+            {
+                arch::x86_64::serial::write_str("[FAIL] Buddy stress allocation has invalid order, size, or alignment.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+            let allocation_end = match allocation
+                .frame_count()
+                .checked_mul(stress_frame_size)
+                .and_then(|bytes| allocation.physical_start().checked_add(bytes))
+            {
+                Some(end) => end,
+                None => {
+                    arch::x86_64::serial::write_str("[FAIL] Buddy stress allocation range overflowed.\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            };
+            for previous_index in 0..index {
+                let Some(previous) = stress_allocations[previous_index].as_ref() else {
+                    arch::x86_64::serial::write_str("[FAIL] Earlier Buddy stress allocation token is missing.\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                };
+                let previous_end = match previous
+                    .frame_count()
+                    .checked_mul(stress_frame_size)
+                    .and_then(|bytes| previous.physical_start().checked_add(bytes))
+                {
+                    Some(end) => end,
+                    None => {
+                        arch::x86_64::serial::write_str("[FAIL] Existing Buddy stress allocation range overflowed.\r\n");
+                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                        arch::x86_64::halt_forever();
+                    }
+                };
+                if allocation.physical_start() < previous_end
+                    && previous.physical_start() < allocation_end
+                {
+                    arch::x86_64::serial::write_str("[FAIL] Buddy stress allocations overlap physically.\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            }
+            stress_allocated_frames = match stress_allocated_frames.checked_add(expected_frames) {
+                Some(total) => total,
+                None => {
+                    arch::x86_64::serial::write_str("[FAIL] Buddy stress frame total overflowed.\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            };
+            stress_allocations[index] = Some(allocation);
+        }
+
+        let stress_live_accounting = match boot_buddy_manager.audit() {
+            Ok(accounting) => accounting,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Buddy audit failed with multi-order allocations live.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if stress_live_accounting.total_frames() != late_expected_frames
+            || stress_live_accounting.allocated_frames() != stress_allocated_frames
+            || stress_live_accounting.free_frames() + stress_allocated_frames != late_expected_frames
+            || stress_allocated_frames != 15
+        {
+            arch::x86_64::serial::write_str("[FAIL] Buddy multi-order live-allocation accounting is inconsistent.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let mut stress_freed_allocations = 0u64;
+        for index in (0..stress_allocations.len()).rev() {
+            let Some(allocation) = stress_allocations[index].take() else {
+                arch::x86_64::serial::write_str("[FAIL] Buddy stress allocation token disappeared before release.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            };
+            if let Err(failure) = boot_buddy_manager.free(allocation) {
+                arch::x86_64::serial::write_str("[FAIL] Buddy stress allocation release: ");
+                arch::x86_64::serial::write_str(failure.reason().as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                let _retained_allocation = failure.into_allocation();
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+            stress_freed_allocations += 1;
+        }
+
+        let stress_final_accounting = match boot_buddy_manager.audit() {
+            Ok(accounting) => accounting,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Final Buddy stress audit failed.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if stress_allocations.iter().any(Option::is_some)
+            || stress_freed_allocations != 4
+            || stress_final_accounting.total_frames() != late_expected_frames
+            || stress_final_accounting.free_frames() != late_expected_frames
+            || stress_final_accounting.allocated_frames() != 0
+            || !stress_final_accounting.is_quiescent()
+            || stress_final_accounting.largest_free_order()
+                != committed_accounting.largest_free_order()
+        {
+            arch::x86_64::serial::write_str("[FAIL] Buddy stress release did not restore the original fully coalesced inventory.\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        arch::x86_64::serial::write_str("[BUDDY-RUNTIME-STRESS] orders=0,1,2,3 allocations=4 allocated_frames=15 aligned=1 disjoint=1 freed=4 free_frames=");
+        arch::x86_64::serial::write_dec_u64(stress_final_accounting.free_frames());
+        arch::x86_64::serial::write_str(" coalesced=1 committed=1\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_PASSED\r\n");
+
+        // Emit every committed zone's post-stress inventory. The manager audit
+        // above proves non-overlap and accounting; these records make physical
+        // layout and profile differences directly comparable in CI artifacts.
+        for index in 0..boot_buddy_manager.zone_count() {
+            let base = boot_buddy_manager.zone_base_address(index).unwrap_or(0);
+            let free = boot_buddy_manager.zone_free_frames(index).unwrap_or(u64::MAX);
+            let allocated = boot_buddy_manager.zone_allocated_frames(index).unwrap_or(u64::MAX);
+            let class = boot_buddy_manager.zone_class(index).map(|value| value.value()).unwrap_or(0) as u64;
+            if base == 0 || free == u64::MAX || allocated == u64::MAX || allocated != 0 {
+                arch::x86_64::serial::write_str("[FAIL] Committed Buddy zone inventory is incomplete after stress test.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_ZONE_INVENTORY_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+            arch::x86_64::serial::write_str("[BUDDY-COMMITTED-ZONE] index=");
+            arch::x86_64::serial::write_dec_u64(index as u64);
+            arch::x86_64::serial::write_str(" base=");
+            arch::x86_64::serial::write_hex_u64(base);
+            arch::x86_64::serial::write_str(" free=");
+            arch::x86_64::serial::write_dec_u64(free);
+            arch::x86_64::serial::write_str(" allocated=");
+            arch::x86_64::serial::write_dec_u64(allocated);
+            arch::x86_64::serial::write_str(" class=");
+            arch::x86_64::serial::write_dec_u64(class);
+            arch::x86_64::serial::write_str("\r\n");
+        }
+        debugcon_write_str("[DEBUG] ZYROS_BUDDY_COMMITTED_ZONE_INVENTORY_PASSED\r\n");
 
         // Keep the committed manager, claim set, handoff domain, and all BSS
         // metadata borrows alive on the non-returning kernel bootstrap stack.

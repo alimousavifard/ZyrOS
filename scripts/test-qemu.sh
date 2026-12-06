@@ -582,6 +582,18 @@ else
     echo "BOOT DIAGNOSIS: committed Buddy allocation/free self-test report is missing or inconsistent." >&2
     exit 1
   fi
+  if ! grep -Fq '[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: multi-order Buddy runtime stress test did not complete." >&2
+    exit 1
+  fi
+  if ! grep -Eq '\[BUDDY-RUNTIME-STRESS\] orders=0,1,2,3 allocations=4 allocated_frames=15 aligned=1 disjoint=1 freed=4 free_frames=[1-9][0-9]* coalesced=1 committed=1' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: multi-order Buddy allocation, release, or coalescing report is missing or inconsistent." >&2
+    exit 1
+  fi
+  if ! grep -Fq '[DEBUG] ZYROS_BUDDY_COMMITTED_ZONE_INVENTORY_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: post-stress committed-zone inventory audit did not pass." >&2
+    exit 1
+  fi
 fi
 
 BUDDY_BATCH_LINE="$(grep -E '^\[BUDDY-BATCH-PREFLIGHT\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
@@ -632,6 +644,16 @@ if [[ "$EXPECT_CR3_ROLLBACK_TEST" != "1" ]]; then
     echo "BOOT DIAGNOSIS: committed Buddy manager does not match the preflighted zone/frame/claim inventory." >&2
     exit 1
   fi
+  COMMITTED_ZONE_STATS="$(grep -E '^\[BUDDY-COMMITTED-ZONE\] ' "$SERIAL_LOG" 2>/dev/null | awk '{ count++; for (i = 1; i <= NF; i++) { if ($i ~ /^free=/) { split($i, part, "="); free_total += part[2] } if ($i ~ /^allocated=/) { split($i, part, "="); allocated_total += part[2] } } } END { printf "%d %d %d", count, free_total, allocated_total }')"
+  COMMITTED_ZONE_COUNT="$(awk '{print $1}' <<<"$COMMITTED_ZONE_STATS")"
+  COMMITTED_ZONE_FRAMES="$(awk '{print $2}' <<<"$COMMITTED_ZONE_STATS")"
+  COMMITTED_ZONE_ALLOCATED="$(awk '{print $3}' <<<"$COMMITTED_ZONE_STATS")"
+  if [[ "$COMMITTED_ZONE_COUNT" -ne "$BUDDY_COMMIT_ZONES" \
+    || "$COMMITTED_ZONE_FRAMES" -ne "$BUDDY_COMMIT_FRAMES" \
+    || "$COMMITTED_ZONE_ALLOCATED" -ne 0 ]]; then
+    echo "BOOT DIAGNOSIS: committed per-zone free inventory does not sum to the committed manager total." >&2
+    exit 1
+  fi
 fi
 BUDDY_METADATA_LINE="$(grep -E '^\[BUDDY-METADATA\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
 BUDDY_METADATA_ZONES="$(sed -nE 's/^\[BUDDY-METADATA\] zones=([0-9]+) .*/\1/p' <<<"$BUDDY_METADATA_LINE")"
@@ -664,6 +686,25 @@ if [[ "$BUDDY_METADATA_CLAIM_WORDS" -ne "$EXPECTED_BUDDY_CLAIM_WORDS" ]]; then
   exit 1
 fi
 
+ZONE_INVENTORY_LINE="$(grep -E '^\[BUDDY-ZONE-INVENTORY\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
+ZONE_INVENTORY_ZONES="$(sed -nE 's/^\[BUDDY-ZONE-INVENTORY\] zones=([0-9]+) .*/\1/p' <<<"$ZONE_INVENTORY_LINE")"
+ZONE_INVENTORY_FRAMES="$(sed -nE 's/^\[BUDDY-ZONE-INVENTORY\] zones=[0-9]+ frames=([0-9]+) .*/\1/p' <<<"$ZONE_INVENTORY_LINE")"
+ZONE_PLAN_STATS="$(grep -E '^\[BUDDY-ZONE-PLAN\] ' "$SERIAL_LOG" 2>/dev/null | awk '{ count++; for (i = 1; i <= NF; i++) if ($i ~ /^frames=/) { split($i, part, "="); total += part[2] } } END { printf "%d %d", count, total }')"
+ZONE_PLAN_COUNT="${ZONE_PLAN_STATS%% *}"
+ZONE_PLAN_FRAMES="${ZONE_PLAN_STATS##* }"
+if [[ -z "$ZONE_INVENTORY_ZONES" || -z "$ZONE_INVENTORY_FRAMES" \
+  || "$ZONE_PLAN_COUNT" -ne "$ZONE_INVENTORY_ZONES" \
+  || "$ZONE_PLAN_FRAMES" -ne "$ZONE_INVENTORY_FRAMES" \
+  || "$ZONE_INVENTORY_ZONES" -ne "$BUDDY_BATCH_ZONES" \
+  || "$ZONE_INVENTORY_FRAMES" -ne "$BUDDY_BATCH_FRAMES" ]]; then
+  echo "BOOT DIAGNOSIS: exact per-zone inventory does not match the Buddy batch preflight." >&2
+  exit 1
+fi
+if ! grep -Fq '[DEBUG] ZYROS_BUDDY_ZONE_INVENTORY_REPORTED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: source-derived per-zone inventory marker was not found." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: real Buddy-backed detached page-table experiment did not complete." >&2
   exit 1
@@ -674,12 +715,12 @@ if ! grep -Eq '\[BUDDY-PGTABLE\] zone_base=0x[0-9a-f]+ zone_frames=16 table_fram
   exit 1
 fi
 
-if ! grep -Eq '\[BUDDY-HHDM-ACTIVE\] pages=16 writable=16 user=0 executable=[0-9]+' "$SERIAL_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: active Buddy test-zone HHDM permissions were not reported as writable and supervisor-only." >&2
+if ! grep -Eq '\[BUDDY-HHDM-ACTIVE\] pages=16 writable=16 user=0 executable=[0-9]+ wx=[0-9]+ source=limine-inherited scope=reserved-test-zone remediation=deferred' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: active Buddy test-zone HHDM permission/provenance report is missing or inconsistent." >&2
   exit 1
 fi
 
-if ! grep -Fq '[DEBUG] ZYROS_BUDDY_ACTIVE_HHDM_AUDIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+if ! grep -Fq '[DEBUG] ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED' "$DEBUGCON_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: active Buddy HHDM permission audit marker was not found." >&2
   exit 1
 fi

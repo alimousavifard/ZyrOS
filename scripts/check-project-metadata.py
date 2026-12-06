@@ -54,8 +54,8 @@ require("## Architecture reference" in manual and f"{version}" in manual,
         "project manual architecture/candidate section does not match Cargo version")
 require(f"{version} accepted — atomic multi-zone Buddy manager contract" in manual,
         "project manual release history has no accepted atomic multi-zone Buddy manager section")
-require("GitHub Actions #126" in readme and "0c6e93bd9978c39de0ff0acf4c49373c6a06dd5b" in readme,
-        "README.md does not record the accepted Phase C0.3 exact-commit CI result")
+require("GitHub Actions #127" in readme and "2ab034e52a7f5da63d404ed627e0576ae44734a5" in readme,
+        "README.md does not record the accepted Phase C1.0 exact-commit CI result")
 require("ZYROS_0.0.81-GLOBAL-BUDDY-RUNTIME-INTEGRATION.md" in manual
         and "ADR-019" in manual,
         "project manual is missing the 0.0.81 global Buddy runtime design and ADR")
@@ -165,6 +165,8 @@ require("PreparedClaimedBuddyZoneManager" in read("crates/zyros-memory-core/src/
         "prepared multi-zone Buddy manager is not re-exported through both memory facades")
 require((ROOT / "docs/decisions/ADR-018-atomic-buddy-zone-manager-commit.md").is_file(),
         "atomic multi-zone Buddy manager decision record is missing")
+require((ROOT / "docs/decisions/ADR-020-buddy-runtime-hardening-c1.1.md").is_file(),
+        "Buddy runtime hardening C1.1 decision record is missing")
 require("physical-domain transferred flag exactly once" in read("docs/decisions/ADR-018-atomic-buddy-zone-manager-commit.md"),
         "ADR-018 does not record the one-shot domain ownership publication boundary")
 require("ZYROS_BUDDY_PREPARED_DESCRIPTOR_STORAGE" in main
@@ -245,6 +247,27 @@ require("ZYROS_BUDDY_OWNERSHIP_COMMITTED" in qemu_test
         and "BUDDY-RUNTIME-SELFTEST" in qemu_test
         and 'if [[ "$EXPECT_CR3_ROLLBACK_TEST" != "1" ]]' in qemu_test,
         "QEMU test does not require actual Buddy ownership commit and runtime allocation/free in non-CR3 profiles")
+require("stress_orders = [0u8, 1, 2, 3]" in main
+        and "ZYROS_BUDDY_RUNTIME_STRESS_PASSED" in main
+        and "stress_final_accounting.largest_free_order()" in main
+        and "handoff_summary.max_order().map_or(true, |order| order < 3)" in main
+        and "ZYROS_BUDDY_COMMITTED_ZONE_INVENTORY_PASSED" in main,
+        "committed Buddy runtime is missing multi-order alignment, overlap, coalescing, or zone-inventory stress validation")
+require("writable_executable_pages" in read("src/arch/x86_64/buddy_page_table.rs")
+        and "active_hhdm_writable_executable_pages" in main
+        and "source=limine-inherited scope=reserved-test-zone remediation=deferred" in main
+        and "ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED" in main
+        and "ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED" in qemu_test,
+        "active inherited HHDM W+X permissions are not counted and labeled separately from candidate NX policy")
+require("BUDDY-ZONE-INVENTORY" in main
+        and "BUDDY-ZONE-PLAN" in main
+        and "ZYROS_BUDDY_ZONE_INVENTORY_REPORTED" in main
+        and "ZONE_PLAN_COUNT" in qemu_test
+        and "ZONE_PLAN_FRAMES" in qemu_test
+        and "COMMITTED_ZONE_COUNT" in qemu_test
+        and "COMMITTED_ZONE_FRAMES" in qemu_test
+        and "COMMITTED_ZONE_ALLOCATED" in qemu_test,
+        "exact per-zone source-derived and committed inventory is not emitted and checked against batch preflight")
 test_names = (
     "test_bounded_reuse_workspace",
     "test_allocator_identity_is_unique",

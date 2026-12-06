@@ -1,19 +1,17 @@
 # ADR-019: Late-Boot Global Buddy Runtime Activation
 
-- **Status:** Proposed; implementation target 0.0.81
+- **Status:** Accepted for the bounded single-BSP boot integration; CI #127 passed on 6 December 2026
 - **Date:** 6 December 2026
 - **Supersedes:** No prior ADR
 - **Related:** ADR-018, `docs/architecture/ZYROS_0.0.81-GLOBAL-BUDDY-RUNTIME-INTEGRATION.md`
 
 ## Context
 
-The accepted 0.0.80 milestone provides a two-phase
-`PreparedClaimedBuddyZoneManager` API. It validates the complete prepared set
-before a single domain-wide ownership publication. However, the normal boot
-path still performs a reversible per-zone construction rehearsal and restores
-PMM. The uploaded 0.0.80 diagnostics show 56 source-derived zones covering
-64,835 4 KiB frames in the normal QEMU profile, with 1,566,232 bytes of planned
-Buddy metadata. The diagnostic explicitly reports `committed=0 restored=1`.
+The accepted 0.0.80 baseline provides a two-phase
+`PreparedClaimedBuddyZoneManager` API. CI #127 on commit `2ab034e` proves the
+normal, IST and Exception boot profiles commit 57 source-derived zones covering
+64,790 4 KiB frames, audit the committed manager, and allocate/free a frame
+through Buddy. The CR3 rollback profile intentionally remains PMM-owned.
 
 The kernel already implements `PhysicalFrameBackend` for
 `ClaimedBuddyZoneManager`, and `KernelFrameProvider` is generic over that
@@ -73,12 +71,15 @@ Reuse the existing `PhysicalFrameBackend` implementation for
 a duplicate frame-provider abstraction.
 
 After commit, test audit, bounded allocation, uniqueness, HHDM zero-fill,
-release, reuse, and final aggregate quiescence. Keep manager, claim set, plans,
-and metadata workspaces alive for the complete manager lifetime.
+release, reuse, and final aggregate quiescence. CI #127 currently proves one
+order-zero allocation and release. C1.1 extends this to simultaneous orders
+0–3, disjointness, alignment, reverse release, and full coalescing. Keep manager,
+claim set, plans, and metadata workspaces alive for the complete manager lifetime.
 
 ## Consequences
 
-- 0.0.81 can prove complete source-derived multi-zone Buddy ownership in QEMU.
+- 0.0.80 now proves complete source-derived multi-zone Buddy ownership in
+  the bounded single-BSP boot path (CI #127).
 - PMM remains responsible for bootstrap and all current concrete-PMM consumers.
 - Buddy activation occurs only after those consumers have completed.
 - Capacity failures remain safely PMM-backed before commit.
@@ -92,3 +93,15 @@ and metadata workspaces alive for the complete manager lifetime.
 interfaces so Buddy can serve ordinary runtime Kernel operations. Dynamic
 metadata, SMP synchronization, remote TLB shootdown, DMA/IOMMU, and CR3
 activation require separate designs and acceptance gates.
+
+
+### C1.1 hardening follow-up
+
+C1.1 adds per-zone plan and committed-zone inventory output so the difference
+between 57 zones / 64,790 frames in normal-family profiles and 56 zones /
+64,805 frames in CR3 Rollback can be explained from exact physical ranges and
+reservations. It also reports the writable+executable intersection for the
+reserved 16-page HHDM test alias inherited from Limine. That alias remains a
+known W+X condition; candidate allocatable HHDM RW/NX audit is not a substitute
+for activating a complete replacement root and removing inherited executable
+aliases. These are hardening tasks, not claims already satisfied by C1.0.

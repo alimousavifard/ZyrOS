@@ -429,43 +429,87 @@ caller-provided bounded metadata capacity; it does not relax PMM accounting,
 quiescence or ownership-transfer requirements.
 
 
-## 16. Phase C1.0 candidate — final multi-zone ownership commit
+## 16. Phase C1.0 accepted — final multi-zone ownership commit (CI #127)
 
-The accepted Phase C0.3 baseline (CI #126, commit `0c6e93b`) proves all four
-QEMU profiles, including normal PMM quiescence, but its normal boot still drops
-the prepared Buddy batch and restores PMM. It is therefore a preflight result,
-not a global Buddy activation.
-
-The C1.0 candidate adds a final handoff after the strict PMM quiescence gate in
-Normal, IST and Exception profiles. It consumes the PMM into a handoff domain,
-checks that the captured accounting is unchanged and quiescent, revalidates the
-same 56 source-derived plans and reservations, acquires a fresh zeroed claim
-set, and prepares every zone in the existing statically reserved metadata
-arenas. The final preparation is performed only after the last PMM consumer.
+The accepted C1.0 commit `2ab034e` (GitHub Actions #127) passes all four QEMU
+profiles. Normal, IST and Exception consume PMM into a handoff domain, verify
+that its accounting is unchanged and quiescent, revalidate the source-derived
+zone plans and reservations, acquire a fresh zeroed claim set, and prepare all
+57 zones in the statically reserved metadata arenas. The final preparation
+occurs only after the last PMM consumer.
 
 The prepared manager constructor validates the complete set before any
 ownership state changes. Its infallible `commit()` moves every prepared zone
 into the committed output prefix and publishes the domain `transferred` bit
 once after the full prefix is initialized. There is no PMM restoration path
-after this boundary. The kernel then audits the committed manager, performs an
+after this boundary. The kernel audits the committed manager, performs an
 order-zero allocation, returns the move-only token through the same manager,
-and verifies that the full inventory is free again.
+and verifies that all 64,790 frames are free again.
 
 The manager is deliberately retained as a local value on the non-returning
-bootstrap stack. This proves ownership and basic runtime allocation but does
-not yet claim to provide a synchronized system-wide allocator service. A later
-phase must design publication, synchronization, CPU-local access, interrupt
-safety, and allocator lifetime before other kernel subsystems use it.
+bootstrap stack. This proves ownership and a bounded runtime allocation test,
+but does not provide a synchronized system-wide allocator service. Publication,
+synchronization, CPU-local access, interrupt safety and allocator lifetime
+must be designed before other kernel subsystems use it.
 
-Pre-commit errors in this first boot integration are fail-stop: the handoff
-remains uncommitted and no second allocator is created, but the kernel does not
-yet reconstruct a fallback PMM and continue. C1.1 should add and test that
-recovery path. After commit, all failures remain fail-stop under Buddy ownership;
+Pre-commit errors in this first boot integration remain fail-stop: the handoff
+is not committed and no second allocator is created, but the kernel does not
+yet reconstruct a fallback PMM and continue. A later recovery phase must test
+that path. After commit, all failures remain fail-stop under Buddy ownership;
 PMM restoration is forbidden.
 
 The dedicated CR3 rollback profile remains a test-only exception and does not
 commit Buddy because its controlled transition must retain the PMM-owned
-candidate root workspace. CI must require the commit and allocate/free markers
-for Normal, IST and Exception, while preserving the separate rollback marker
-for CR3. This C1.0 source candidate is not validated until exact-commit Rust
-build, ELF/ISO checks, and every QEMU profile pass.
+candidate root workspace. Normal, IST and Exception require the commit and
+allocate/free markers; CR3 Rollback requires the separate rollback markers.
+
+
+## 17. Phase C1.1 candidate — multi-order runtime validation and memory-map parity
+
+The accepted C1.0 commit `2ab034e` (CI #127) transferred 57 source-derived
+zones containing 64,790 frames in Normal, IST and Exception profiles. The
+committed manager passed its audit and a real order-zero allocate/free probe.
+The CR3 rollback profile remains a PMM-only test and intentionally does not
+commit Buddy.
+
+C1.1 extends the runtime probe to four simultaneous allocations of orders
+0 through 3 (1 + 2 + 4 + 8 = 15 frames). Each token is checked against its
+requested order and frame count; physical start addresses must align to the
+allocation size; every live allocation range must be disjoint; aggregate live
+accounting must equal 15 frames; and reverse-order release must restore the
+complete free inventory and original largest free order. This verifies the
+multi-order split/release/coalescing path without claiming long-running or
+concurrent stress coverage.
+
+The kernel now prints the complete source-derived zone plan (index, base,
+frame count, order and class) for all profiles. The QEMU test verifies plan
+count and frame sum against the existing Buddy batch preflight. After commit,
+every zone's base, free frames, allocated frames and class are printed, and
+the QEMU test verifies that the committed zone count and free-frame sum equal
+the committed manager totals.
+
+CI #127 reports 57 zones / 64,790 frames in Normal, IST and Exception, while
+the CR3 rollback profile reports 56 zones / 64,805 frames. Kernel image pages
+are 583 versus 567 respectively. The 16-page image-size difference and
+15-frame inventory difference suggest a reservation/zone-boundary interaction,
+but the exact cause is not asserted before the new per-zone inventory is
+compared. No zone or frame count is hard-coded as a cross-profile invariant.
+
+### W+X status
+
+The active HHDM audit for the dedicated reserved Buddy test zone observes
+16 writable, supervisor-only pages and 16 executable pages; the new report
+counts the intersection explicitly as `wx`. These mappings are inherited from
+the still-active Limine root. The candidate HHDM for the normal allocatable
+ranges is separately audited RW/NX, but that does not remove the W+X alias in
+the active root or prove whole-system W^X compliance. C1.1 reports the
+provenance and scope honestly and does not patch active page tables in place.
+
+The eventual W^X closure requires a complete candidate root covering all
+required kernel, boot, reserved and allocatable ranges with role-derived
+permissions; a verified activation sequence; correct local and remote TLB
+invalidation; and proof that no writable executable alias remains. The current
+single-BSP boot path has not yet completed that transition.
+
+This C1.1 source candidate is not validated until exact-commit CI, ELF/ISO
+checks, zone-inventory parity and all configured QEMU profiles pass.
