@@ -5,6 +5,7 @@
 //! map the addresses. The PMM and Buddy phases run sequentially so the same
 //! synthetic range is never claimed by two live allocators at once.
 
+use core::mem::MaybeUninit;
 use core::sync::atomic::AtomicUsize;
 
 use crate::backend::PhysicalFrameToken;
@@ -13,6 +14,7 @@ use crate::{
     BuddyAllocation, BuddyAllocatorError, BuddyFreeBlockSlot, BuddyZone, BuddyZoneClass,
     BuddyZoneClaimError, BuddyZoneManager, ClaimedBuddyZoneManager,
     ClaimedBuddyZoneManagerError, DmaAllocationConstraints, FrameSize,
+    PreparedClaimedBuddyZoneManager, PreparedClaimedBuddyZoneManagerError,
     MemoryMapZonePlanner, MemoryRegion,
     MemoryRegionKind, MemoryRegionSource, MemoryReservationKind, MemoryReservationOwner,
     MemoryReservationRegistry, MemoryReservationSlot, MemoryZoneClassPolicy, MemoryZonePlan,
@@ -919,6 +921,163 @@ fn all_planned_buddy_zones_can_be_prepared_and_audited_before_domain_commit() {
     let restored = PhysicalFrameAllocator::new(domain, frame_size, &mut restored_reuse)
         .expect("restore PMM after complete multi-zone construction rehearsal");
     assert_eq!(restored.total_frames(), accounting.total_frames());
+}
+
+#[test]
+fn prepared_claimed_buddy_manager_commits_all_zones_after_complete_preflight() {
+    let frame_size = frame_size();
+    let map = SyntheticMapAt { base: 0x8000 };
+    let owner = PhysicalMemoryDomainOwner::new();
+    // SAFETY: this stable synthetic range is aligned, non-overlapping, and
+    // exclusively claimed by this test. No physical address is dereferenced.
+    let domain = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner, map) }
+        .expect("claim aligned synthetic domain");
+    let mut pmm_reuse = [0u64; 16];
+    let pmm = PhysicalFrameAllocator::new(domain, frame_size, &mut pmm_reuse)
+        .expect("construct synthetic PMM");
+    // SAFETY: the synthetic range has no mappings, aliases, DMA references,
+    // or device users; the PMM has issued no outstanding tokens.
+    let handoff = unsafe { pmm.into_handoff_domain() }.expect("quiescent handoff");
+
+    let classes = MemoryZoneClassPolicy::new(BuddyZoneClass::new(1), BuddyZoneClass::new(2));
+    let mut plans = [MemoryZonePlan::EMPTY; 2];
+    let plan_count = handoff
+        .plan_zones(3, classes, &mut plans)
+        .expect("plan two aligned Buddy zones");
+    assert_eq!(plan_count, 2);
+
+    let mut claim_words = [AtomicUsize::new(0)];
+    let claims = handoff
+        .claim_zone_plans(3, classes, &plans[..plan_count], &mut claim_words)
+        .expect("claim exact source-derived zone plans");
+
+    let mut free0 = [BuddyFreeBlockSlot::EMPTY; 8];
+    let mut free1 = [BuddyFreeBlockSlot::EMPTY; 8];
+    let mut bitmap0 = [0u64; 1];
+    let mut bitmap1 = [0u64; 1];
+
+    let prepared0 = claims
+        .claim(0)
+        .expect("claim first zone")
+        .prepare_buddy_allocator(&mut free0, &mut bitmap0)
+        .expect("prepare first zone without committing");
+    let prepared1 = claims
+        .claim(1)
+        .expect("claim second zone")
+        .prepare_buddy_allocator(&mut free1, &mut bitmap1)
+        .expect("prepare second zone without committing");
+
+    let mut prepared_zones = [Some(prepared0), Some(prepared1)];
+    let mut committed_zones = core::array::from_fn(|_| MaybeUninit::uninit());
+
+    let prepared_manager = PreparedClaimedBuddyZoneManager::new(
+        &mut prepared_zones,
+        &mut committed_zones,
+    )
+    .expect("preflight complete multi-zone batch before commit");
+    assert_eq!(prepared_manager.zone_count(), 2);
+    assert_eq!(prepared_manager.total_frames(), 16);
+
+    let mut manager = prepared_manager.commit();
+    let initial = manager.audit().expect("audit committed global Buddy manager");
+    assert_eq!(initial.zone_count(), 2);
+    assert_eq!(initial.total_frames(), 16);
+    assert_eq!(initial.free_frames(), 16);
+    assert_eq!(initial.allocated_frames(), 0);
+    assert!(initial.is_quiescent());
+    assert_eq!(claims.claimed_count(), 2);
+
+    let allocation = manager
+        .allocate(0, None)
+        .expect("allocate across committed zone set")
+        .expect("global manager has a free frame");
+    assert_eq!(allocation.frame_count(), 1);
+    assert_eq!(manager.audit().unwrap().allocated_frames(), 1);
+    manager
+        .free(allocation)
+        .expect("return allocation through its originating global manager");
+    let restored = manager.audit().expect("audit after global allocation cycle");
+    assert!(restored.is_quiescent());
+    assert_eq!(restored.free_frames(), 16);
+    assert_eq!(restored.largest_free_order(), Some(3));
+
+    drop(manager);
+    // The manager borrows the initialized prefix; after it is dropped, the
+    // caller destroys each claimed allocator stored in MaybeUninit.
+    for zone in &mut committed_zones {
+        // SAFETY: commit initialized every slot in this exact two-zone array.
+        unsafe { zone.assume_init_drop() };
+    }
+    drop(prepared_zones);
+    drop(claims);
+    assert!(handoff.into_domain_parts().is_err());
+    assert!(owner.is_claimed());
+}
+
+#[test]
+fn incomplete_prepared_buddy_batch_is_rejected_before_commit_and_allows_pmm_rollback() {
+    let frame_size = frame_size();
+    let map = SyntheticMapAt { base: 0x8000 };
+    let owner = PhysicalMemoryDomainOwner::new();
+    // SAFETY: this stable synthetic range is aligned, non-overlapping, and
+    // exclusively claimed by this test. No physical address is dereferenced.
+    let domain = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner, map) }
+        .expect("claim aligned synthetic domain");
+    let mut pmm_reuse = [0u64; 16];
+    let pmm = PhysicalFrameAllocator::new(domain, frame_size, &mut pmm_reuse)
+        .expect("construct synthetic PMM");
+    // SAFETY: no external users exist and the PMM has no outstanding tokens.
+    let handoff = unsafe { pmm.into_handoff_domain() }.expect("quiescent handoff");
+
+    let classes = MemoryZoneClassPolicy::new(BuddyZoneClass::new(1), BuddyZoneClass::new(2));
+    let mut plans = [MemoryZonePlan::EMPTY; 2];
+    let plan_count = handoff
+        .plan_zones(3, classes, &mut plans)
+        .expect("plan two aligned Buddy zones");
+    assert_eq!(plan_count, 2);
+
+    let mut claim_words = [AtomicUsize::new(0)];
+    let claims = handoff
+        .claim_zone_plans(3, classes, &plans[..plan_count], &mut claim_words)
+        .expect("claim source-derived plans");
+
+    let mut free0 = [BuddyFreeBlockSlot::EMPTY; 8];
+    let mut bitmap0 = [0u64; 1];
+    let prepared0 = claims
+        .claim(0)
+        .expect("claim first zone")
+        .prepare_buddy_allocator(&mut free0, &mut bitmap0)
+        .expect("prepare first zone");
+    let mut prepared_zones = [Some(prepared0), None];
+    let mut committed_zones = core::array::from_fn(|_| MaybeUninit::uninit());
+
+    assert_eq!(
+        PreparedClaimedBuddyZoneManager::new(
+            &mut prepared_zones,
+            &mut committed_zones,
+        )
+        .err(),
+        Some(PreparedClaimedBuddyZoneManagerError::PreparedZoneMissing { index: 1 })
+    );
+
+    // The failed preflight did not consume or commit the prepared zone.
+    drop(prepared_zones);
+    assert_eq!(claims.claimed_count(), 0);
+    drop(claims);
+
+    let (domain, reservations, restored_frame_size, accounting) = handoff
+        .into_domain_parts()
+        .expect("failed batch preflight leaves the domain reversible");
+    assert!(reservations.is_none());
+    assert_eq!(restored_frame_size, frame_size);
+    assert!(accounting.is_quiescent());
+
+    let mut restored_reuse = [0u64; 16];
+    let restored = PhysicalFrameAllocator::new(domain, frame_size, &mut restored_reuse)
+        .expect("restore PMM after rejected batch");
+    assert_eq!(restored.total_frames(), accounting.total_frames());
+    drop(restored);
+    assert!(!owner.is_claimed());
 }
 
 #[test]

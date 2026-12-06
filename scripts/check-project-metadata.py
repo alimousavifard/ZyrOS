@@ -52,10 +52,10 @@ require(f"**Current kernel candidate:** {version}" in manual,
         "project manual kernel candidate does not match Cargo version")
 require("## Architecture reference" in manual and f"{version}" in manual,
         "project manual architecture/candidate section does not match Cargo version")
-require(f"{version} candidate — all-zone Buddy construction and audit rehearsal (CI pending)" in manual,
-        "project manual release history has no current all-zone Buddy construction rehearsal section")
-require("GitHub Actions #109" in readme and "4491398a3d2b2cf3ff785434f2639bee530c27bc" in readme,
-        "README.md does not record the accepted base-commit CI result")
+require(f"{version} candidate — atomic multi-zone Buddy manager contract (CI pending)" in manual,
+        "project manual release history has no current atomic multi-zone Buddy manager section")
+require("GitHub Actions #113" in readme and "4f8660288f0e030533ea1b0784a9bd385bca9b9f" in readme,
+        "README.md does not record the accepted 0.0.79 exact-commit CI result")
 require("GitHub Actions #107" in manual and "5225d4a32b457ca4b16ae5efc66355d70cf1ac8e" in manual,
         "project manual does not preserve the accepted 0.0.78 exact-commit CI result")
 require("GitHub Actions #105" in manual and "0.0.77 accepted" in manual,
@@ -149,6 +149,21 @@ require("prepare_buddy_allocator" in frame_core
         "memory core is missing the prepare/commit split for claimed Buddy allocators")
 require("all_planned_buddy_zones_can_be_prepared_and_audited_before_domain_commit" in integration_tests,
         "memory core is missing the reversible all-zone prepared-construction host test")
+require("PreparedClaimedBuddyZoneManager" in frame_core
+        and "PreparedClaimedBuddyZoneManagerError" in frame_core
+        and "commit_for_batch" in frame_core
+        and "transferred" in frame_core,
+        "memory core is missing the two-phase atomic multi-zone Buddy manager contract")
+require("prepared_claimed_buddy_manager_commits_all_zones_after_complete_preflight" in integration_tests
+        and "incomplete_prepared_buddy_batch_is_rejected_before_commit_and_allows_pmm_rollback" in integration_tests,
+        "memory core is missing success and rollback tests for atomic Buddy batch preparation")
+require("PreparedClaimedBuddyZoneManager" in read("crates/zyros-memory-core/src/lib.rs")
+        and "PreparedClaimedBuddyZoneManager" in read("src/memory/mod.rs"),
+        "prepared multi-zone Buddy manager is not re-exported through both memory facades")
+require((ROOT / "docs/decisions/ADR-018-atomic-buddy-zone-manager-commit.md").is_file(),
+        "atomic multi-zone Buddy manager decision record is missing")
+require("physical-domain transferred flag exactly once" in read("docs/decisions/ADR-018-atomic-buddy-zone-manager-commit.md"),
+        "ADR-018 does not record the one-shot domain ownership publication boundary")
 require("ZYROS_BUDDY_CONSTRUCTION_REHEARSAL_PASSED" in main
         and "BUDDY-CONSTRUCTION" in main
         and "committed=0 restored=1" in main,

@@ -1157,6 +1157,7 @@ impl<'set, 'source, S: MemoryRegionSource> BuddyZonePlanClaimSet<'set, 'source, 
         Ok(BuddyZonePlanClaim {
             set: self,
             plan,
+            plan_index: index,
             word,
             mask,
             release_on_drop: true,
@@ -1194,6 +1195,7 @@ impl<S: MemoryRegionSource> Drop for BuddyZonePlanClaimSet<'_, '_, S> {
 pub struct BuddyZonePlanClaim<'claim, 'set, 'source, S: MemoryRegionSource> {
     set: &'claim BuddyZonePlanClaimSet<'set, 'source, S>,
     plan: MemoryZonePlan,
+    plan_index: usize,
     word: &'claim AtomicUsize,
     mask: usize,
     release_on_drop: bool,
@@ -1283,23 +1285,34 @@ impl<'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
         self.allocator.audit()
     }
 
-    /// Permanently commit this prepared zone to Buddy ownership.
-    ///
-    /// This crate-internal operation is infallible. A multi-zone manager must
-    /// prepare and audit the complete zone set before committing any member.
-    pub(crate) fn commit(self) -> ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S> {
+    /// Convert this prepared zone into a claimed allocator without publishing
+    /// the domain-wide ownership transfer. Only the batch manager may use this
+    /// while it is building the complete committed output slice.
+    fn commit_for_batch(
+        self,
+    ) -> ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S> {
         let Self {
             allocator,
             mut claim,
         } = self;
-        claim
+        claim.release_on_drop = false;
+        ClaimedBuddyAllocator { allocator, claim }
+    }
+
+    /// Permanently commit this single prepared zone to Buddy ownership.
+    ///
+    /// Multi-zone activation must use `PreparedClaimedBuddyZoneManager`, which
+    /// converts every zone first and publishes the domain transfer once.
+    pub(crate) fn commit(self) -> ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S> {
+        let claimed = self.commit_for_batch();
+        claimed
+            .claim
             .set
             .domain
             .domain
             .transferred
             .store(true, Ordering::Release);
-        claim.release_on_drop = false;
-        ClaimedBuddyAllocator { allocator, claim }
+        claimed
     }
 }
 
@@ -1837,6 +1850,367 @@ impl ClaimedBuddyZoneManagerError {
     }
 }
 
+/// Failures detected before committing a complete prepared Buddy zone set.
+///
+/// Every error is reported before any zone changes its ownership state. The
+/// caller retains all prepared slots and may correct the workspace or drop
+/// the prepared values to restore the original PMM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreparedClaimedBuddyZoneManagerError {
+    NoZones,
+    PreparedZoneMissing { index: usize },
+    OutputWorkspaceTooSmall { required: usize, provided: usize },
+    IncompletePlanSet { expected: usize, provided: usize },
+    DifferentClaimSets,
+    ClaimSetClaimCountMismatch { expected: usize, actual: usize },
+    DomainAlreadyTransferred,
+    PlanIndexOutOfRange { index: usize, plan_count: usize },
+    DuplicatePlanIndex { index: usize },
+    FrameSizeMismatch { index: usize },
+    ZonePlanMismatch { index: usize },
+    ZoneAuditFailed { index: usize, reason: BuddyAuditError },
+    ZoneNotQuiescent { index: usize },
+    AddressOverflow { index: usize },
+    OverlappingZones { first_index: usize, second_index: usize },
+    AggregateOverflow,
+    AggregateFrameCountMismatch { planned: u64, prepared: u64 },
+}
+
+impl PreparedClaimedBuddyZoneManagerError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoZones => "a prepared Buddy manager requires at least one zone",
+            Self::PreparedZoneMissing { .. } => "a prepared Buddy zone slot is empty",
+            Self::OutputWorkspaceTooSmall { .. } => {
+                "the committed Buddy zone output workspace is too small"
+            }
+            Self::IncompletePlanSet { .. } => {
+                "the prepared Buddy zones do not cover the complete source-derived plan set"
+            }
+            Self::DifferentClaimSets => {
+                "all prepared Buddy zones must originate from the same claim set"
+            }
+            Self::ClaimSetClaimCountMismatch { .. } => {
+                "the Buddy claim bitset does not contain exactly one claim for every planned zone"
+            }
+            Self::DomainAlreadyTransferred => {
+                "the physical-memory domain has already transferred to Buddy"
+            }
+            Self::PlanIndexOutOfRange { .. } => {
+                "a prepared Buddy zone has an out-of-range source-plan index"
+            }
+            Self::DuplicatePlanIndex { .. } => {
+                "the prepared Buddy zone set contains a duplicate source-plan index"
+            }
+            Self::FrameSizeMismatch { .. } => {
+                "prepared Buddy zones do not share one frame size"
+            }
+            Self::ZonePlanMismatch { .. } => {
+                "a prepared Buddy allocator differs from its source-derived plan"
+            }
+            Self::ZoneAuditFailed { .. } => {
+                "a prepared Buddy allocator failed its metadata audit"
+            }
+            Self::ZoneNotQuiescent { .. } => {
+                "a prepared Buddy zone is not completely free before activation"
+            }
+            Self::AddressOverflow { .. } => {
+                "a prepared Buddy zone end address overflows"
+            }
+            Self::OverlappingZones { .. } => {
+                "prepared Buddy zones have overlapping physical ranges"
+            }
+            Self::AggregateOverflow => "prepared Buddy aggregate accounting overflowed",
+            Self::AggregateFrameCountMismatch { .. } => {
+                "prepared Buddy frame total differs from the validated PMM inventory"
+            }
+        }
+    }
+}
+
+/// A fully validated, but not yet committed, multi-zone Buddy manager.
+///
+/// `prepared_zones` must contain one `Some` value for every source-derived
+/// plan, in any order. `committed_zones` is caller-owned, initially
+/// uninitialized output storage with room for at least the same number of
+/// `ClaimedBuddyAllocator` values. The constructor performs every fallible
+/// validation before the ownership commit.
+///
+/// Dropping this value without calling `commit` leaves the prepared zones
+/// uncommitted. Dropping the prepared slots afterwards releases their claims
+/// and permits PMM restoration.
+#[must_use = "commit the fully validated zone set or drop it to retain reversible prepared ownership"]
+pub struct PreparedClaimedBuddyZoneManager<
+    'zones,
+    'claim,
+    'set,
+    'workspace,
+    'source,
+    S: MemoryRegionSource,
+> {
+    prepared_zones: &'zones mut [
+        Option<PreparedClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>>,
+    ],
+    committed_zones: &'zones mut [
+        core::mem::MaybeUninit<ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>>,
+    ],
+    frame_size: FrameSize,
+    total_frames: u64,
+}
+
+impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
+    PreparedClaimedBuddyZoneManager<'zones, 'claim, 'set, 'workspace, 'source, S>
+{
+    /// Validate the complete prepared zone set and reserve its committed output
+    /// workspace. No claim is committed and no prepared slot is consumed.
+    pub fn new(
+        prepared_zones: &'zones mut [
+            Option<PreparedClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>>,
+        ],
+        committed_zones: &'zones mut [
+            core::mem::MaybeUninit<ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>>,
+        ],
+    ) -> Result<Self, PreparedClaimedBuddyZoneManagerError> {
+        if prepared_zones.is_empty() {
+            return Err(PreparedClaimedBuddyZoneManagerError::NoZones);
+        }
+        if committed_zones.len() < prepared_zones.len() {
+            return Err(
+                PreparedClaimedBuddyZoneManagerError::OutputWorkspaceTooSmall {
+                    required: prepared_zones.len(),
+                    provided: committed_zones.len(),
+                },
+            );
+        }
+
+        let first = prepared_zones[0]
+            .as_ref()
+            .ok_or(PreparedClaimedBuddyZoneManagerError::PreparedZoneMissing { index: 0 })?;
+        let claim_set = first.claim.set;
+        let plan_count = claim_set.plan_count();
+
+        if prepared_zones.len() != plan_count
+            || claim_set.summary.zone_count() != plan_count
+        {
+            return Err(
+                PreparedClaimedBuddyZoneManagerError::IncompletePlanSet {
+                    expected: plan_count,
+                    provided: prepared_zones.len(),
+                },
+            );
+        }
+        if claim_set.domain.domain.transferred.load(Ordering::Acquire) {
+            return Err(PreparedClaimedBuddyZoneManagerError::DomainAlreadyTransferred);
+        }
+
+        // Check that every slot exists before relying on the claim bitset
+        // count. This keeps malformed/incomplete batches fully reversible.
+        for (index, prepared) in prepared_zones.iter().enumerate() {
+            if prepared.is_none() {
+                return Err(
+                    PreparedClaimedBuddyZoneManagerError::PreparedZoneMissing { index },
+                );
+            }
+        }
+
+        let claimed_count = claim_set.claimed_count();
+        if claimed_count != plan_count {
+            return Err(
+                PreparedClaimedBuddyZoneManagerError::ClaimSetClaimCountMismatch {
+                    expected: plan_count,
+                    actual: claimed_count,
+                },
+            );
+        }
+
+        let frame_size = first.allocator.frame_size();
+        let mut aggregate_frames = 0u64;
+
+        for (index, prepared_slot) in prepared_zones.iter().enumerate() {
+            // SAFETY: the preceding pass proved that every slot is Some, and
+            // the exclusive mutable slice borrow prevents replacement until
+            // this prepared-manager value is dropped or consumed.
+            let prepared = unsafe { prepared_slot.as_ref().unwrap_unchecked() };
+
+            if !core::ptr::eq(claim_set, prepared.claim.set) {
+                return Err(PreparedClaimedBuddyZoneManagerError::DifferentClaimSets);
+            }
+            if prepared.allocator.frame_size() != frame_size {
+                return Err(
+                    PreparedClaimedBuddyZoneManagerError::FrameSizeMismatch { index },
+                );
+            }
+
+            let plan_index = prepared.claim.plan_index;
+            if plan_index >= plan_count {
+                return Err(
+                    PreparedClaimedBuddyZoneManagerError::PlanIndexOutOfRange {
+                        index: plan_index,
+                        plan_count,
+                    },
+                );
+            }
+            if claim_set.plans.get(plan_index).copied() != Some(prepared.plan()) {
+                return Err(
+                    PreparedClaimedBuddyZoneManagerError::ZonePlanMismatch { index },
+                );
+            }
+            for previous in prepared_zones.iter().take(index).flatten() {
+                if previous.claim.plan_index == plan_index {
+                    return Err(
+                        PreparedClaimedBuddyZoneManagerError::DuplicatePlanIndex {
+                            index: plan_index,
+                        },
+                    );
+                }
+            }
+
+            let plan = prepared.plan();
+            if plan.base_address() != prepared.allocator.base_address()
+                || plan.frame_count() != prepared.allocator.total_frames()
+                || plan.frame_size_bytes() != frame_size.bytes()
+                || plan.order() != prepared.allocator.max_order()
+            {
+                return Err(
+                    PreparedClaimedBuddyZoneManagerError::ZonePlanMismatch { index },
+                );
+            }
+
+            let accounting = prepared.audit().map_err(|reason| {
+                PreparedClaimedBuddyZoneManagerError::ZoneAuditFailed { index, reason }
+            })?;
+            if accounting.total_frames() != plan.frame_count()
+                || accounting.free_frames() != plan.frame_count()
+                || accounting.allocated_frames() != 0
+                || accounting.allocated_blocks() != 0
+            {
+                return Err(
+                    PreparedClaimedBuddyZoneManagerError::ZoneNotQuiescent { index },
+                );
+            }
+
+            let zone_end = plan
+                .end_address_exclusive(frame_size)
+                .ok_or(PreparedClaimedBuddyZoneManagerError::AddressOverflow { index })?;
+            for (previous_index, previous) in
+                prepared_zones.iter().take(index).enumerate()
+            {
+                // SAFETY: the complete Some pass above also covers all
+                // preceding slots.
+                let previous = unsafe { previous.as_ref().unwrap_unchecked() };
+                let previous_end = previous
+                    .plan()
+                    .end_address_exclusive(frame_size)
+                    .ok_or(
+                        PreparedClaimedBuddyZoneManagerError::AddressOverflow {
+                            index: previous_index,
+                        },
+                    )?;
+                if claimed_ranges_overlap(
+                    plan.base_address(),
+                    zone_end,
+                    previous.plan().base_address(),
+                    previous_end,
+                ) {
+                    return Err(
+                        PreparedClaimedBuddyZoneManagerError::OverlappingZones {
+                            first_index: previous_index,
+                            second_index: index,
+                        },
+                    );
+                }
+            }
+
+            aggregate_frames = aggregate_frames
+                .checked_add(accounting.total_frames())
+                .ok_or(PreparedClaimedBuddyZoneManagerError::AggregateOverflow)?;
+        }
+
+        if aggregate_frames != claim_set.summary.frame_count() {
+            return Err(
+                PreparedClaimedBuddyZoneManagerError::AggregateFrameCountMismatch {
+                    planned: claim_set.summary.frame_count(),
+                    prepared: aggregate_frames,
+                },
+            );
+        }
+
+        Ok(Self {
+            prepared_zones,
+            committed_zones,
+            frame_size,
+            total_frames: aggregate_frames,
+        })
+    }
+
+    pub const fn zone_count(&self) -> usize {
+        self.prepared_zones.len()
+    }
+
+    pub const fn total_frames(&self) -> u64 {
+        self.total_frames
+    }
+
+    /// Commit the complete validated batch without performing any fallible
+    /// work after the first zone changes state.
+    ///
+    /// All source-plan indices, claim-set identities, frame geometry, metadata
+    /// audits, range overlaps, aggregate totals and output capacity were
+    /// checked by `new`. The per-zone conversion only moves already-built
+    /// allocators into caller-owned slots. The domain's transferred flag is
+    /// published exactly once, after every committed allocator is initialized.
+    ///
+    /// # Output storage
+    ///
+    /// The caller must provide uninitialized `MaybeUninit` slots. After the
+    /// returned manager is dropped, the caller remains responsible for
+    /// dropping each initialized allocator in the output prefix.
+    pub fn commit(self) -> ClaimedBuddyZoneManager<'zones, 'claim, 'set, 'workspace, 'source, S> {
+        let Self {
+            prepared_zones,
+            committed_zones,
+            frame_size,
+            total_frames: _,
+        } = self;
+        let zone_count = prepared_zones.len();
+
+        for (prepared_slot, committed_slot) in
+            prepared_zones.iter_mut().zip(committed_zones.iter_mut())
+        {
+            // SAFETY: `new` proved every prepared slot is Some, and this
+            // manager holds the exclusive borrow, so the slot cannot change
+            // before commit.
+            let prepared = unsafe { prepared_slot.take().unwrap_unchecked() };
+            committed_slot.write(prepared.commit_for_batch());
+        }
+
+        // SAFETY: the output workspace was checked for capacity and the loop
+        // initialized every slot in the manager's prefix exactly once.
+        let first_committed = unsafe { committed_zones.get_unchecked(0).assume_init_ref() };
+        first_committed
+            .claim
+            .set
+            .domain
+            .domain
+            .transferred
+            .store(true, Ordering::Release);
+
+        // SAFETY: MaybeUninit<T> has T's layout, and every element in the
+        // prefix has been initialized above. The resulting slice is uniquely
+        // borrowed for the returned manager's lifetime.
+        let committed_slice = unsafe {
+            core::slice::from_raw_parts_mut(
+                committed_zones.as_mut_ptr().cast::<
+                    ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>,
+                >(),
+                zone_count,
+            )
+        };
+
+        ClaimedBuddyZoneManager::from_validated(committed_slice, frame_size)
+    }
+}
+
 /// Fixed-capacity manager for Buddy allocators that retain one validated
 /// physical-memory handoff-domain claim set.
 ///
@@ -1905,7 +2279,14 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
             }
         }
 
-        Ok(Self { zones, frame_size })
+        Ok(Self::from_validated(zones, frame_size))
+    }
+
+    fn from_validated(
+        zones: &'zones mut [ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>],
+        frame_size: FrameSize,
+    ) -> Self {
+        Self { zones, frame_size }
     }
 
     /// Revalidate every zone's source-derived geometry and internal Buddy

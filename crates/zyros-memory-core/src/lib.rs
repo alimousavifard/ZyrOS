@@ -48,6 +48,7 @@ pub use frame::{
     PhysicalFrameAccounting, PhysicalFrameAllocator, PhysicalFrameHandoffError,
     PhysicalFrameHandoffFailure, PhysicalMemoryDomain, PhysicalMemoryDomainOwner,
     PhysicalMemoryHandoffDomain, PreparedClaimedBuddyAllocator,
+    PreparedClaimedBuddyZoneManager, PreparedClaimedBuddyZoneManagerError,
 };
 pub use map::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
 pub use reservation::{

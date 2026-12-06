@@ -10,13 +10,13 @@ The Kernel remains independent: boot and fundamental local operation must not de
 
 ## Current source baseline
 
-- **Kernel version:** 0.0.79 (experimental development candidate; validation pending).
-- **Base commit:** `4491398a3d2b2cf3ff785434f2639bee530c27bc`.
-- **Accepted base CI:** GitHub Actions #109 passed for the exact base commit and produced the 0.0.78 ISO and boot diagnostics.
+- **Kernel version:** 0.0.80 (experimental development candidate; validation pending).
+- **Accepted source baseline:** commit `4f8660288f0e030533ea1b0784a9bd385bca9b9f`.
+- **Accepted CI:** maintainer-reported GitHub Actions #113 passed for the exact 0.0.79 commit and produced the 0.0.79 ISO and boot diagnostics.
 - **Target:** x86-64 in QEMU; freestanding Rust `no_std`; Limine boot adapter.
-- **Memory boundary:** PMM remains the normal-boot allocator. The 0.0.79 candidate constructs and audits each source-derived Buddy zone against bounded kernel-image BSS workspaces, drops every uncommitted prepared allocator, and restores PMM. Buddy is not activated for normal RAM.
+- **Memory boundary:** PMM remains the normal-boot allocator. The accepted 0.0.79 baseline constructs and audits every source-derived Buddy zone, runs a dedicated Buddy allocation/reclamation experiment, and restores PMM in the normal boot path. The 0.0.80 candidate adds a host-tested two-phase multi-zone manager contract: complete source-plan coverage, same-claim-set validation, per-zone audits, disjoint-range checks, aggregate accounting, and one domain-transfer publication after all committed allocator slots are initialized. It does not yet activate Buddy for normal RAM.
 
-The #109 result validates the 0.0.78 base commit, not the unpushed 0.0.79 candidate. The new candidate still requires hosted tests, freestanding checks, Kernel build, ELF inspection, ISO generation and all QEMU boot-test variants. ZyrOS remains experimental and is not a stable or generally usable desktop, mobile or server operating system. Scheduler, process isolation, user mode, production IPC, filesystem, networking, broad drivers, service manager and native application runtime remain future work.
+The #113 result validates 0.0.79, not the new 0.0.80 candidate. The new candidate still requires hosted tests, freestanding checks, Kernel build, ELF inspection, ISO generation and all QEMU boot-test variants. ZyrOS remains experimental and is not a stable or generally usable desktop, mobile or server operating system. Scheduler, process isolation, user mode, production IPC, filesystem, networking, broad drivers, service manager and native application runtime remain future work.
 
 ## Architecture direction
 
