@@ -7707,3 +7707,21 @@ and prove that no executable writable direct-map alias remains.
 This is a source candidate, not a CI-validated result. Exact-commit Rust build,
 ELF checks, ISO creation and all four QEMU profiles must pass before C1.1 is
 accepted.
+
+
+### Phase C1.1.1 — fix Buddy stress allocation type inference
+
+The first C1.1 CI attempt (`30f2f70`) passed Memory Core host tests,
+freestanding compatibility and Platform Contracts, but Kernel Build failed
+with Rust E0284 at `src/main.rs` where four `None` values initialized
+`stress_allocations`. The compiler could not infer the `Option` payload type
+before later indexed assignments and `as_ref`/`take` use.
+
+The C1.1.1 candidate explicitly types the workspace as
+`[Option<memory::BuddyAllocation<'_>>; 4]`. This uses the kernel memory facade's
+public re-export of `BuddyAllocation` and leaves allocation, alignment,
+overlap, reverse-release and coalescing logic unchanged. The metadata guard
+now checks that the explicit type remains present.
+
+This is a source-level correction only. Rust compilation and QEMU runtime
+have not yet been verified; accept the candidate only after exact-commit CI.

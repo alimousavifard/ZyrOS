@@ -6818,7 +6818,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         // Tokens remain live simultaneously so overlap, alignment and aggregate
         // accounting are checked before reverse-order release and coalescing.
         let stress_orders = [0u8, 1, 2, 3];
-        let mut stress_allocations = [None, None, None, None];
+        let mut stress_allocations:
+            [Option<memory::BuddyAllocation<'_>>; 4] =
+            [None, None, None, None];
         let stress_frame_size = boot_buddy_manager.frame_size().bytes();
         let mut stress_allocated_frames = 0u64;
         for (index, order) in stress_orders.iter().copied().enumerate() {

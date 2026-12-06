@@ -319,3 +319,7 @@ require("begin_backend_destruction(&mut frame_allocator)" in main,
         "QEMU registered-address-space destruction test does not exercise the generic backend path")
 
 print(f"ZyrOS metadata check passed for development candidate {version}.")
+
+require("[Option<memory::BuddyAllocation<'_>>; 4]" in main
+        and "let mut stress_allocations:" in main,
+        "Buddy multi-order stress allocation workspace must have an explicit token type")

@@ -513,3 +513,16 @@ single-BSP boot path has not yet completed that transition.
 
 This C1.1 source candidate is not validated until exact-commit CI, ELF/ISO
 checks, zone-inventory parity and all configured QEMU profiles pass.
+
+
+## Phase C1.1.1 — explicit Buddy stress-token workspace type
+
+The first C1.1 build (`30f2f70`) failed at kernel compilation with E0284
+because `let mut stress_allocations = [None, None, None, None];` did not give
+the compiler enough information to infer the `Option` payload. The corrected
+candidate declares the array as
+`[Option<memory::BuddyAllocation<'_>>; 4]`. This is the existing public
+BuddyAllocation token type re-exported by `src/memory/mod.rs`; no allocator
+semantics or runtime test expectations are changed.
+
+The fix must still pass exact-commit CI before C1.1 can be accepted.
