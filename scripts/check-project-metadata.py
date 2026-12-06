@@ -211,10 +211,13 @@ require("prepare_buddy_batch_preflight" in main
 require("prepare_buddy_batch_preflight" in main
         and ".commit()" not in main[main.find("fn prepare_buddy_batch_preflight"):main.find("fn reserve_virtual_range")],
         "Buddy Phase B must validate and drop the prepared batch without committing ownership")
-require("let mut restored_free_storage = [0u64; 64]" in main
+require("const PMM_FREE_STORAGE_CAPACITY: usize = 640" in main
+        and "const PMM_RESTORED_FREE_STORAGE_CAPACITY: usize = 640" in main
+        and "let mut free_storage = [0u64; PMM_FREE_STORAGE_CAPACITY]" in main
+        and "let mut restored_free_storage = [0u64; PMM_RESTORED_FREE_STORAGE_CAPACITY]" in main
         and "&mut restored_free_storage" in main
         and "restored_free_workspace_audit" in main,
-        "PMM rollback must use and audit a distinct reserved metadata workspace")
+        "PMM and rollback reuse workspaces must each hold the bounded 512-frame release batch plus existing test-fixture releases")
 require(".required_claim_words()" in read("crates/zyros-memory-core/src/frame.rs"),
         "PMM-to-domain handoff does not reuse the planner's checked claim-workspace requirement")
 require("ZYROS_BUDDY_METADATA_PREFLIGHT_PASSED" in qemu_test

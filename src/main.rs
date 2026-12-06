@@ -935,10 +935,16 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     }
 
     // PMM reuse metadata is caller-owned and remains borrowed for the original
-    // allocator lifetime. Rollback therefore uses a distinct, separately
-    // reserved bootstrap-stack workspace when reconstructing the PMM.
-    let mut free_storage = [0u64; 64];
-    let mut restored_free_storage = [0u64; 64];
+    // allocator lifetime. Its capacity must cover the largest bounded release
+    // batch: 512 detached candidate page-table frames plus the 21 test-fixture
+    // frames that may already be in the reuse stack. Keep rollback storage
+    // equally sized because it reconstructs the allocator after a failed
+    // pre-commit ownership rehearsal. Both workspaces are separately reserved
+    // and audited as bootstrap-stack metadata below.
+    const PMM_FREE_STORAGE_CAPACITY: usize = 640;
+    const PMM_RESTORED_FREE_STORAGE_CAPACITY: usize = 640;
+    let mut free_storage = [0u64; PMM_FREE_STORAGE_CAPACITY];
+    let mut restored_free_storage = [0u64; PMM_RESTORED_FREE_STORAGE_CAPACITY];
     let free_storage_capacity = free_storage.len() as u64;
     let free_storage_virtual_start = free_storage.as_ptr() as usize as u64;
     let free_storage_byte_length = core::mem::size_of_val(&free_storage) as u64;

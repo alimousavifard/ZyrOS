@@ -404,3 +404,26 @@ the unchanged zero-token PMM gate.
 
 This is an unvalidated source candidate until exact-commit CI, ELF/ISO checks,
 and every configured QEMU profile pass.
+
+
+## 15. Phase C0.3 candidate — bounded free-frame workspace capacity
+
+The first Phase C0.2 QEMU run on commit `47212d2` reached resource reclamation
+and failed with `FreeStorageFull`. The allocator's caller-owned `free_storage`
+and the distinct rollback `restored_free_storage` arrays each had only 64
+slots. However, after returning the 21 native test-fixture tokens, normal boot
+must also return all 512 frames in the detached candidate page-table pool.
+At least 533 slots are therefore required for this known release batch.
+
+The C0.3 candidate sizes both arrays to 640 `u64` entries: 512 candidate
+frames + 21 earlier fixture frames + 107 bounded headroom. At 8 bytes per
+entry, the two arrays occupy 10 KiB combined within the separately audited
+64 KiB bootstrap stack. Their exact byte ranges continue to be registered as
+permanent allocator-metadata reservations and included in the critical
+mapping dependency audit. `free_storage_capacity` is still derived from
+`free_storage.len()` rather than duplicated as an independent runtime value.
+
+The allocator still rejects duplicate, foreign, unissued and already-free
+frames. `FreeStorageFull` remains a hard error. This only corrects the
+caller-provided bounded metadata capacity; it does not relax PMM accounting,
+quiescence or ownership-transfer requirements.

@@ -7601,3 +7601,31 @@ authorize PMM-to-Buddy ownership transfer.
 This is a source candidate, not yet a CI-validated result. Rust compilation,
 ELF inspection, ISO creation and all QEMU profiles must pass on the exact
 pushed commit before this milestone is accepted.
+
+
+### 0.0.81 Phase C0.3 candidate — size PMM reuse workspaces for bounded reclamation
+
+The first Phase C0.2 QEMU attempt on commit `47212d2` passed compilation,
+Memory Core, freestanding, platform, ELF and ISO stages. Normal boot then
+failed while returning the detached critical page-table workspace:
+`FreeStorageFull` (`frame reuse workspace is full`).
+
+The failure exposed a capacity mismatch, not a page-table ownership defect.
+Both `free_storage` and `restored_free_storage` were fixed at 64 entries, but
+the normal boot path can return 512 critical candidate page-table tokens after
+the 21 earlier native paging test-fixture tokens have already been returned.
+The reuse workspace therefore needs capacity for at least 533 simultaneous
+free tokens.
+
+Phase C0.3 sets both caller-owned metadata arrays to 640 `u64` entries. This
+covers the known maximum 512 + 21 release batch with 107 entries of bounded
+headroom. The rollback workspace is sized equally because it is the separate
+metadata store used to reconstruct PMM after a failed pre-commit rehearsal.
+Both ranges remain explicitly reserved and audited as bootstrap-stack
+allocator metadata; the stack is 64 KiB and the two arrays occupy 10 KiB
+combined. The runtime reports the capacity from `free_storage.len()`, so
+diagnostics and reservation lengths continue to follow the actual array size.
+
+No allocator semantics, free-list checks, frame ownership rules, or
+quiescence conditions are weakened. This is an unvalidated source candidate
+until exact-commit CI and all configured QEMU profiles pass.
