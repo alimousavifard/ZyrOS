@@ -167,6 +167,14 @@ require((ROOT / "docs/decisions/ADR-018-atomic-buddy-zone-manager-commit.md").is
         "atomic multi-zone Buddy manager decision record is missing")
 require("physical-domain transferred flag exactly once" in read("docs/decisions/ADR-018-atomic-buddy-zone-manager-commit.md"),
         "ADR-018 does not record the one-shot domain ownership publication boundary")
+require("ZYROS_BUDDY_PREPARED_DESCRIPTOR_STORAGE" in main
+        and "ZYROS_BUDDY_COMMITTED_DESCRIPTOR_STORAGE" in main,
+        "late-boot Buddy descriptor arenas are missing from KernelImage BSS")
+require("ZYROS_BUDDY_ZONE_PLAN_STORAGE" in main
+        and "ZYROS_BUDDY_ZONE_CLAIM_STORAGE" in main,
+        "Buddy plan/claim workspaces are not reserved in KernelImage BSS")
+require("align(4096)" in main and "BuddyDescriptorStorage" in main,
+        "Buddy descriptor storage is not explicitly page-aligned")
 require("ZYROS_BUDDY_CONSTRUCTION_REHEARSAL_PASSED" in main
         and "BUDDY-CONSTRUCTION" in main
         and "committed=0 restored=1" in main,

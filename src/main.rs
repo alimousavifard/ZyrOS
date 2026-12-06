@@ -72,14 +72,48 @@ static mut ZYROS_MEMORY_RESERVATION_STORAGE: core::mem::MaybeUninit<
     [memory::MemoryReservationSlot; MEMORY_RESERVATION_CAPACITY],
 > = core::mem::MaybeUninit::uninit();
 
-// Bounded boot-time workspaces for a complete source-derived Buddy-zone
-// construction rehearsal. These arrays live inside the linker-owned kernel
-// image and are therefore excluded from the PMM by the existing KernelImage
-// reservation. The 256 MiB QEMU profile fits within these capacities; larger
-// memory maps safely retain PMM as the active allocator until a dynamic
-// metadata arena is implemented.
+// Bounded boot-time workspaces for source-derived Buddy planning and
+// construction. These arrays live inside the linker-owned kernel image and are
+// therefore excluded from the PMM by the existing KernelImage reservation.
+// The 256 MiB QEMU profile fits within these capacities; larger memory maps
+// safely retain PMM as the active allocator until a dynamic metadata arena is
+// implemented. The descriptor arenas are preparation for the late-boot batch
+// activation; they do not themselves activate Buddy or change ownership.
 const BUDDY_FREE_BLOCK_STORAGE_CAPACITY: usize = 65_536;
 const BUDDY_BITMAP_STORAGE_CAPACITY: usize = 2_048;
+const BUDDY_ZONE_PLAN_CAPACITY: usize = 128;
+const BUDDY_ZONE_CLAIM_WORD_CAPACITY: usize =
+    (BUDDY_ZONE_PLAN_CAPACITY + usize::BITS as usize - 1) / usize::BITS as usize;
+
+// Raw, page-aligned descriptor arenas for the next late-boot batch activation.
+// They are deliberately byte storage: the concrete prepared/committed allocator
+// types carry boot-local lifetimes and are initialized only after the exact
+// handoff domain and claim set exist. Before casting, the activation path must
+// check size_of::<T>() * zone_count, align_of::<T>(), and the storage capacity.
+#[repr(C, align(4096))]
+struct BuddyDescriptorStorage([core::mem::MaybeUninit<u64>; 8_192]);
+
+#[used]
+#[link_section = ".bss.zyros_buddy_prepared_descriptors"]
+static mut ZYROS_BUDDY_PREPARED_DESCRIPTOR_STORAGE: BuddyDescriptorStorage =
+    BuddyDescriptorStorage([core::mem::MaybeUninit::uninit(); 8_192]);
+
+#[used]
+#[link_section = ".bss.zyros_buddy_committed_descriptors"]
+static mut ZYROS_BUDDY_COMMITTED_DESCRIPTOR_STORAGE: BuddyDescriptorStorage =
+    BuddyDescriptorStorage([core::mem::MaybeUninit::uninit(); 8_192]);
+
+#[used]
+#[link_section = ".bss.zyros_buddy_zone_plans"]
+static mut ZYROS_BUDDY_ZONE_PLAN_STORAGE:
+    [memory::MemoryZonePlan; BUDDY_ZONE_PLAN_CAPACITY] =
+    [memory::MemoryZonePlan::EMPTY; BUDDY_ZONE_PLAN_CAPACITY];
+
+#[used]
+#[link_section = ".bss.zyros_buddy_zone_claims"]
+static mut ZYROS_BUDDY_ZONE_CLAIM_STORAGE:
+    [core::sync::atomic::AtomicUsize; BUDDY_ZONE_CLAIM_WORD_CAPACITY] =
+    [const { core::sync::atomic::AtomicUsize::new(0) }; BUDDY_ZONE_CLAIM_WORD_CAPACITY];
 
 #[used]
 #[link_section = ".bss.zyros_buddy_free_blocks"]
@@ -1446,9 +1480,6 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     // Rehearse the reversible PMM-to-Buddy domain handoff before issuing any
     // PMM frame tokens. This validates the real domain, plan, and exclusive
     // claim APIs without constructing a Buddy allocator or committing ownership.
-    const BUDDY_ZONE_PLAN_CAPACITY: usize = 128;
-    const BUDDY_ZONE_CLAIM_WORD_CAPACITY: usize =
-        (BUDDY_ZONE_PLAN_CAPACITY + usize::BITS as usize - 1) / usize::BITS as usize;
     let handoff_classes = memory::MemoryZoneClassPolicy::new(
         memory::BuddyZoneClass::new(1),
         memory::BuddyZoneClass::new(2),
@@ -1498,11 +1529,20 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::halt_forever();
     }
 
-    let mut handoff_plans = [memory::MemoryZonePlan::EMPTY; BUDDY_ZONE_PLAN_CAPACITY];
+    // SAFETY: this single-BSP boot path owns the BSS plan workspace. The
+    // previous rehearsal has no live borrow of it, and the checked capacity
+    // bounds the returned slice.
+    let handoff_plans_storage = unsafe {
+        core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(ZYROS_BUDDY_ZONE_PLAN_STORAGE)
+                .cast::<memory::MemoryZonePlan>(),
+            BUDDY_ZONE_PLAN_CAPACITY,
+        )
+    };
     let handoff_plan_count = match handoff_domain.plan_zones(
         18,
         handoff_classes,
-        &mut handoff_plans,
+        handoff_plans_storage,
     ) {
         Ok(count) if count > 0 && count <= handoff_plans.len() => count,
         Ok(_) => {
@@ -1518,7 +1558,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
     };
-    let handoff_plans = &handoff_plans[..handoff_plan_count];
+    let handoff_plans = &handoff_plans_storage[..handoff_plan_count];
     let handoff_summary = match handoff_domain.validate_zone_plans(
         18,
         handoff_classes,
@@ -1542,9 +1582,15 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::halt_forever();
     }
 
-    let mut handoff_claim_words:
-        [core::sync::atomic::AtomicUsize; BUDDY_ZONE_CLAIM_WORD_CAPACITY] =
-        core::array::from_fn(|_| core::sync::atomic::AtomicUsize::new(0));
+    // SAFETY: this claim bitset is dedicated to the one active claim set.
+    // The preceding rehearsal has released and verified every bit as zero.
+    let handoff_claim_words = unsafe {
+        core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(ZYROS_BUDDY_ZONE_CLAIM_STORAGE)
+                .cast::<core::sync::atomic::AtomicUsize>(),
+            BUDDY_ZONE_CLAIM_WORD_CAPACITY,
+        )
+    };
     let claim_set = match handoff_domain.claim_zone_plans(
         18,
         handoff_classes,

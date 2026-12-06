@@ -259,3 +259,31 @@ runtime Kernel services rather than a late-boot activated backend.
 
 Address-space activation, TLB shootdown, SMP, DMA, and scheduler work remain
 independent gates.
+
+
+## 10. Phase A implementation foundation (0.0.81 candidate)
+
+The first source change is intentionally preparatory and does not change boot
+ownership behavior:
+
+- Move the 128-entry zone-plan workspace into KernelImage BSS.
+- Move the atomic zone-claim bitset into KernelImage BSS so it can be reused
+  after the early reversible rehearsal has released every claim.
+- Reserve two separate page-aligned 64 KiB raw descriptor arenas in KernelImage
+  BSS: one for prepared-zone `Option<T>` slots and one for committed
+  `MaybeUninit<T>` slots.
+- Keep the existing free-block and bitmap metadata arrays in KernelImage BSS.
+- Keep the existing early construction rehearsal and PMM restoration unchanged.
+
+The descriptor arenas are raw storage because the prepared/committed concrete
+allocator types contain boot-local lifetime parameters and cannot be declared
+as ordinary statics. A future activation routine must cast these arenas only
+after checking runtime `size_of`, `align_of`, zone count, and capacity, then
+initialize every prepared `Option<T>` slot to `None` before creating a mutable
+slice. The committed `MaybeUninit<T>` slots remain uninitialized until commit.
+
+This Phase A change does **not** call `PreparedClaimedBuddyZoneManager::new`,
+does not commit the physical-memory domain, and does not change the normal boot
+allocator. It is a storage-layout foundation only. Exact-commit CI, linker
+image reservation/mapping audits, BSS size review, and stack-watermark checks
+are required before proceeding to the late-boot activation implementation.
