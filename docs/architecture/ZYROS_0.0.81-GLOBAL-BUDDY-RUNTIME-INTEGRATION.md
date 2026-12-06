@@ -427,3 +427,45 @@ The allocator still rejects duplicate, foreign, unissued and already-free
 frames. `FreeStorageFull` remains a hard error. This only corrects the
 caller-provided bounded metadata capacity; it does not relax PMM accounting,
 quiescence or ownership-transfer requirements.
+
+
+## 16. Phase C1.0 candidate — final multi-zone ownership commit
+
+The accepted Phase C0.3 baseline (CI #126, commit `0c6e93b`) proves all four
+QEMU profiles, including normal PMM quiescence, but its normal boot still drops
+the prepared Buddy batch and restores PMM. It is therefore a preflight result,
+not a global Buddy activation.
+
+The C1.0 candidate adds a final handoff after the strict PMM quiescence gate in
+Normal, IST and Exception profiles. It consumes the PMM into a handoff domain,
+checks that the captured accounting is unchanged and quiescent, revalidates the
+same 56 source-derived plans and reservations, acquires a fresh zeroed claim
+set, and prepares every zone in the existing statically reserved metadata
+arenas. The final preparation is performed only after the last PMM consumer.
+
+The prepared manager constructor validates the complete set before any
+ownership state changes. Its infallible `commit()` moves every prepared zone
+into the committed output prefix and publishes the domain `transferred` bit
+once after the full prefix is initialized. There is no PMM restoration path
+after this boundary. The kernel then audits the committed manager, performs an
+order-zero allocation, returns the move-only token through the same manager,
+and verifies that the full inventory is free again.
+
+The manager is deliberately retained as a local value on the non-returning
+bootstrap stack. This proves ownership and basic runtime allocation but does
+not yet claim to provide a synchronized system-wide allocator service. A later
+phase must design publication, synchronization, CPU-local access, interrupt
+safety, and allocator lifetime before other kernel subsystems use it.
+
+Pre-commit errors in this first boot integration are fail-stop: the handoff
+remains uncommitted and no second allocator is created, but the kernel does not
+yet reconstruct a fallback PMM and continue. C1.1 should add and test that
+recovery path. After commit, all failures remain fail-stop under Buddy ownership;
+PMM restoration is forbidden.
+
+The dedicated CR3 rollback profile remains a test-only exception and does not
+commit Buddy because its controlled transition must retain the PMM-owned
+candidate root workspace. CI must require the commit and allocate/free markers
+for Normal, IST and Exception, while preserving the separate rollback marker
+for CR3. This C1.0 source candidate is not validated until exact-commit Rust
+build, ELF/ISO checks, and every QEMU profile pass.

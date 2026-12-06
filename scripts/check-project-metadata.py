@@ -54,8 +54,8 @@ require("## Architecture reference" in manual and f"{version}" in manual,
         "project manual architecture/candidate section does not match Cargo version")
 require(f"{version} accepted — atomic multi-zone Buddy manager contract" in manual,
         "project manual release history has no accepted atomic multi-zone Buddy manager section")
-require("GitHub Actions #122" in readme and "d3802279f8286e72ac875e9a62cb53ab219656d9" in readme,
-        "README.md does not record the accepted 0.0.81 Phase B exact-commit CI result")
+require("GitHub Actions #126" in readme and "0c6e93bd9978c39de0ff0acf4c49373c6a06dd5b" in readme,
+        "README.md does not record the accepted Phase C0.3 exact-commit CI result")
 require("ZYROS_0.0.81-GLOBAL-BUDDY-RUNTIME-INTEGRATION.md" in manual
         and "ADR-019" in manual,
         "project manual is missing the 0.0.81 global Buddy runtime design and ADR")
@@ -208,6 +208,13 @@ require("prepare_buddy_batch_preflight" in main
         and "BUDDY-BATCH-PREFLIGHT" in main
         and "manager_preflight=1 committed=0 restored=1" in main,
         "kernel boot path is missing simultaneous all-zone Buddy batch preparation and manager validation")
+require("final_prepared_manager.commit()" in main
+        and "ZYROS_BUDDY_OWNERSHIP_COMMITTED" in main
+        and "ZYROS_BUDDY_RUNTIME_SELFTEST_PASSED" in main
+        and "pmm_restoration=forbidden" in main
+        and "boot_buddy_manager.allocate_frame(None)" in main
+        and "boot_buddy_manager.free_frame(buddy_probe_frame)" in main,
+        "normal boot path does not commit the complete Buddy domain and verify live allocate/free after the one-way boundary")
 require("prepare_buddy_batch_preflight" in main
         and ".commit()" not in main[main.find("fn prepare_buddy_batch_preflight"):main.find("fn reserve_virtual_range")],
         "Buddy Phase B must validate and drop the prepared batch without committing ownership")
@@ -232,6 +239,12 @@ require("ZYROS_BUDDY_BATCH_PREFLIGHT_PASSED" in qemu_test
         and "committed_required_bytes" in qemu_test
         and "manager_preflight=1 committed=0 restored=1" in qemu_test,
         "QEMU test does not require simultaneous Buddy batch preparation, descriptor sizing, and reversible cleanup")
+require("ZYROS_BUDDY_OWNERSHIP_COMMITTED" in qemu_test
+        and "ZYROS_BUDDY_RUNTIME_SELFTEST_PASSED" in qemu_test
+        and "BUDDY-OWNERSHIP-COMMIT" in qemu_test
+        and "BUDDY-RUNTIME-SELFTEST" in qemu_test
+        and 'if [[ "$EXPECT_CR3_ROLLBACK_TEST" != "1" ]]' in qemu_test,
+        "QEMU test does not require actual Buddy ownership commit and runtime allocation/free in non-CR3 profiles")
 test_names = (
     "test_bounded_reuse_workspace",
     "test_allocator_identity_is_unique",

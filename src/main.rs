@@ -354,20 +354,28 @@ impl BuddyBatchPreflightError {
     }
 }
 
-/// Construct every source-derived Buddy zone at once, validate the complete
-/// prepared set, then drop it without committing domain ownership.
+/// Construct every source-derived Buddy zone at once and validate the complete
+/// prepared set. Rehearsal callers set `retain_prepared_batch=false`, causing
+/// every claim to be dropped before PMM restoration. The final C1 caller sets
+/// it to true and receives the still-reversible prepared manager for commit.
 ///
 /// The descriptor arenas contain raw `MaybeUninit<u64>` storage. The prepared
 /// Option slots are initialized to `None` before a typed slice is formed.
-/// Committed output slots remain `MaybeUninit` and are never written because
-/// this phase deliberately stops before `commit()`.
+/// Committed output slots remain `MaybeUninit` until the manager's infallible
+/// commit moves every prepared allocator into the complete output prefix.
 fn prepare_buddy_batch_preflight<'zones, 'claim, 'set, 'workspace, 'source, S>(
     claim_set: &'claim memory::frame::BuddyZonePlanClaimSet<'set, 'source, S>,
     free_blocks_storage: &'workspace mut [memory::BuddyFreeBlockSlot],
     bitmap_storage: &'workspace mut [u64],
     prepared_descriptor_storage: &'zones mut [core::mem::MaybeUninit<u64>],
     committed_descriptor_storage: &'zones mut [core::mem::MaybeUninit<u64>],
-) -> Result<BuddyBatchPreflightReport, BuddyBatchPreflightError>
+    retain_prepared_batch: bool,
+) -> Result<(
+    Option<memory::frame::PreparedClaimedBuddyZoneManager<
+        'zones, 'claim, 'set, 'workspace, 'source, S,
+    >>,
+    BuddyBatchPreflightReport,
+), BuddyBatchPreflightError>
 where
     S: memory::MemoryRegionSource,
 {
@@ -527,13 +535,8 @@ where
         memory::PreparedClaimedBuddyZoneManager::new(prepared_slots, committed_slots)
     };
 
-    let (validated_zones, validated_frames) = match manager_result {
-        Ok(manager) => {
-            let zones = manager.zone_count();
-            let frames = manager.total_frames();
-            drop(manager);
-            (zones, frames)
-        }
+    let manager = match manager_result {
+        Ok(manager) => manager,
         Err(_) => {
             // `new` performs all checks before returning Err and does not
             // consume any prepared slot or initialize a committed output.
@@ -547,32 +550,49 @@ where
         }
     };
 
-    // SAFETY: the prepared manager has been dropped, so its exclusive slice
-    // borrow has ended. Dropping every Some releases every uncommitted claim.
-    let prepared_slots = unsafe {
-        core::slice::from_raw_parts_mut(prepared_slots_ptr, zone_count)
-    };
-    for slot in prepared_slots.iter_mut() {
-        drop(slot.take());
-    }
-
-    if claim_set.claimed_count() != 0 {
+    if manager.zone_count() != zone_count
+        || manager.total_frames() != summary.frame_count()
+        || claim_set.claimed_count() != zone_count
+    {
+        drop(manager);
+        // SAFETY: the prepared manager has been dropped, so its exclusive
+        // descriptor borrow has ended. Release every reversible plan claim.
+        let prepared_slots = unsafe {
+            core::slice::from_raw_parts_mut(prepared_slots_ptr, zone_count)
+        };
+        for slot in prepared_slots.iter_mut() {
+            drop(slot.take());
+        }
         return Err(BuddyBatchPreflightError::ClaimLeak);
     }
-    if validated_zones != zone_count || validated_frames != summary.frame_count() {
-        return Err(BuddyBatchPreflightError::InvalidPlanSet);
-    }
 
-    Ok(BuddyBatchPreflightReport {
-        zone_count: validated_zones,
-        total_frames: validated_frames,
+    let report = BuddyBatchPreflightReport {
+        zone_count,
+        total_frames: summary.frame_count(),
         free_block_slots: free_block_cursor,
         bitmap_words: bitmap_cursor,
         prepared_slot_bytes: prepared_slot_size,
         prepared_storage_bytes: prepared_required_bytes,
         committed_slot_bytes: committed_slot_size,
         committed_storage_bytes: committed_required_bytes,
-    })
+    };
+    if retain_prepared_batch {
+        return Ok((Some(manager), report));
+    }
+
+    // The reversible rehearsal deliberately drops the complete manager and
+    // every prepared zone before the claim set is released and PMM restored.
+    drop(manager);
+    let prepared_slots = unsafe {
+        core::slice::from_raw_parts_mut(prepared_slots_ptr, zone_count)
+    };
+    for slot in prepared_slots.iter_mut() {
+        drop(slot.take());
+    }
+    if claim_set.claimed_count() != 0 {
+        return Err(BuddyBatchPreflightError::ClaimLeak);
+    }
+    Ok((None, report))
 }
 /// Translate a virtual byte range through the active page tables and add
 /// one reservation record for every physical 4 KiB page it touches.
@@ -1929,13 +1949,21 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         )
     };
 
-    let batch_preflight_result = prepare_buddy_batch_preflight(
+    let batch_preflight_result = match prepare_buddy_batch_preflight(
         &claim_set,
         free_blocks_storage,
         bitmap_storage,
         prepared_descriptor_storage,
         committed_descriptor_storage,
-    );
+        false,
+    ) {
+        Ok((None, report)) => Ok(report),
+        Ok((Some(prepared_manager), _)) => {
+            drop(prepared_manager);
+            Err(BuddyBatchPreflightError::ClaimLeak)
+        }
+        Err(error) => Err(error),
+    };
     if claim_set.claimed_count() != 0 {
         arch::x86_64::serial::write_str("[FAIL] Buddy claim rehearsal left outstanding plan claims.\r\n");
         debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
@@ -6526,6 +6554,235 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             "[ OK ] Final PMM token quiescence and Buddy claim cleanup verified after all PMM consumers\r\n",
         );
         debugcon_write_str("[DEBUG] ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED\r\n");
+
+        // Phase C1: consume the now-quiescent PMM and rebuild the exact
+        // source-derived Buddy batch one final time. No PMM token, DMA client,
+        // secondary CPU, or interrupt handler is allowed to race this boot-time
+        // ownership boundary. The prepared manager performs every fallible
+        // validation before commit; after commit the old PMM is never rebuilt.
+        let final_handoff_domain = match unsafe { frame_allocator.into_handoff_domain() } {
+            Ok(domain) => domain,
+            Err(failure) => {
+                arch::x86_64::serial::write_str("[FAIL] Final PMM-to-Buddy handoff: ");
+                arch::x86_64::serial::write_str(failure.reason().as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if final_handoff_domain.accounting() != late_pmm_accounting
+            || !final_handoff_domain.accounting().is_consistent()
+            || !final_handoff_domain.accounting().is_quiescent()
+            || final_handoff_domain.total_frames() != late_expected_frames
+            || final_handoff_domain.frame_size().bytes() != frame_size.bytes()
+            || final_handoff_domain.reservation_count() != handoff_reservation_count
+        {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Final handoff domain differs from the audited quiescent PMM inventory.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let final_summary = match final_handoff_domain.validate_zone_plans(
+            18,
+            handoff_classes,
+            handoff_plans,
+        ) {
+            Ok(summary) => summary,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Final Buddy source-plan validation: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if final_summary != handoff_summary
+            || final_summary.zone_count() != handoff_plan_count
+            || final_summary.frame_count() != late_expected_frames
+            || handoff_claim_words.iter().any(|word| {
+                word.load(core::sync::atomic::Ordering::Acquire) != 0
+            })
+        {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Final Buddy plan, inventory, or claim workspace differs from preflight.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let final_claim_set = match final_handoff_domain.claim_zone_plans(
+            18,
+            handoff_classes,
+            handoff_plans,
+            &mut handoff_claim_words[..],
+        ) {
+            Ok(claim_set) => claim_set,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Final exclusive Buddy claim set: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if final_claim_set.summary() != final_summary
+            || final_claim_set.plan_count() != handoff_plan_count
+            || final_claim_set.claimed_count() != 0
+        {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Final Buddy claim set does not match the complete validated plan inventory.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        let (final_prepared_manager, final_report) =
+            match prepare_buddy_batch_preflight(
+                &final_claim_set,
+                &mut free_blocks_storage[..],
+                &mut bitmap_storage[..],
+                &mut prepared_descriptor_storage[..],
+                &mut committed_descriptor_storage[..],
+                true,
+            ) {
+                Ok((Some(prepared), report)) => (prepared, report),
+                Ok((None, _)) => {
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Final Buddy preparation unexpectedly discarded its prepared manager.\r\n",
+                    );
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+                Err(error) => {
+                    arch::x86_64::serial::write_str("[FAIL] Final simultaneous Buddy preparation: ");
+                    arch::x86_64::serial::write_str(error.as_str());
+                    arch::x86_64::serial::write_str("\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            };
+        if final_report.zone_count != handoff_plan_count
+            || final_report.total_frames != late_expected_frames
+            || final_claim_set.claimed_count() != handoff_plan_count
+        {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Final prepared Buddy batch differs from the audited inventory.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        // This is the one-way boundary. `commit()` is infallible: it moves all
+        // already-audited zone allocators into the reserved output prefix and
+        // publishes the domain's transferred bit once, after the full prefix
+        // has been initialized. No PMM restoration is permitted beyond here.
+        let mut boot_buddy_manager = final_prepared_manager.commit();
+        arch::x86_64::serial::write_str("[BUDDY-OWNERSHIP-COMMIT] zones=");
+        arch::x86_64::serial::write_dec_u64(boot_buddy_manager.zone_count() as u64);
+        arch::x86_64::serial::write_str(" frames=");
+        arch::x86_64::serial::write_dec_u64(
+            boot_buddy_manager.total_frames().unwrap_or(0),
+        );
+        arch::x86_64::serial::write_str(" claims=");
+        arch::x86_64::serial::write_dec_u64(final_claim_set.claimed_count() as u64);
+        arch::x86_64::serial::write_str(" committed=1 pmm_restoration=forbidden\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMITTED\r\n");
+
+        let committed_accounting = match boot_buddy_manager.audit() {
+            Ok(accounting) => accounting,
+            Err(_) => {
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Post-commit Buddy manager audit failed; ownership remains with Buddy.\r\n",
+                );
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_POST_COMMIT_AUDIT_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if committed_accounting.zone_count() != handoff_plan_count
+            || committed_accounting.total_frames() != late_expected_frames
+            || committed_accounting.free_frames() != late_expected_frames
+            || committed_accounting.allocated_frames() != 0
+            || !committed_accounting.is_quiescent()
+        {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Post-commit Buddy accounting differs from the full free inventory.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_POST_COMMIT_AUDIT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        // Exercise the actual multi-zone runtime allocator once. The returned
+        // token retains the claim-set lifetime and must be returned to the same
+        // manager before the boot-time ownership proof is considered complete.
+        let buddy_probe_frame = match boot_buddy_manager.allocate_frame(None) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => {
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Committed Buddy manager could not allocate a probe frame.\r\n",
+                );
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Committed Buddy allocation: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        let buddy_probe_address = buddy_probe_frame.start_address();
+        if buddy_probe_address % frame_size.bytes() != 0 {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Committed Buddy probe frame is not aligned to the domain frame size.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        if let Err(failure) = boot_buddy_manager.free_frame(buddy_probe_frame) {
+            arch::x86_64::serial::write_str("[FAIL] Committed Buddy probe release: ");
+            arch::x86_64::serial::write_str(failure.reason().as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            let _retained_probe = failure.into_frame();
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        let post_probe_accounting = match boot_buddy_manager.audit() {
+            Ok(accounting) => accounting,
+            Err(_) => {
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Buddy manager audit failed after probe-frame return.\r\n",
+                );
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+        if post_probe_accounting.total_frames() != late_expected_frames
+            || post_probe_accounting.free_frames() != late_expected_frames
+            || post_probe_accounting.allocated_frames() != 0
+        {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Buddy probe did not restore the complete free-frame inventory.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        arch::x86_64::serial::write_str("[BUDDY-RUNTIME-SELFTEST] allocated=1 freed=1 frame=");
+        arch::x86_64::serial::write_hex_u64(buddy_probe_address);
+        arch::x86_64::serial::write_str(" free_frames=");
+        arch::x86_64::serial::write_dec_u64(post_probe_accounting.free_frames());
+        arch::x86_64::serial::write_str(" committed=1\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_PASSED\r\n");
+
+        // Keep the committed manager, claim set, handoff domain, and all BSS
+        // metadata borrows alive on the non-returning kernel bootstrap stack.
+        // A later phase will publish a synchronized system-wide allocator API;
+        // this phase proves ownership and basic runtime allocation only.
+        core::hint::black_box(&boot_buddy_manager);
+        core::hint::black_box(&final_handoff_domain);
+        core::hint::black_box(&final_claim_set);
     }
 
     #[cfg(feature = "qemu-cr3-rollback-test")]

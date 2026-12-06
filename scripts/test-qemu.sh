@@ -566,6 +566,22 @@ else
     echo "BOOT DIAGNOSIS: final PMM accounting, claim cleanup, or interrupt-state report is missing or inconsistent." >&2
     exit 1
   fi
+  if ! grep -Fq '[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMITTED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: final PMM-to-Buddy ownership commit did not complete." >&2
+    exit 1
+  fi
+  if ! grep -Fq '[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: committed Buddy runtime allocation/free self-test did not pass." >&2
+    exit 1
+  fi
+  if ! grep -Eq '\[BUDDY-OWNERSHIP-COMMIT\] zones=[1-9][0-9]* frames=[1-9][0-9]* claims=[1-9][0-9]* committed=1 pmm_restoration=forbidden' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: final Buddy ownership-commit accounting is missing or inconsistent." >&2
+    exit 1
+  fi
+  if ! grep -Eq '\[BUDDY-RUNTIME-SELFTEST\] allocated=1 freed=1 frame=0x[0-9a-fA-F]+ free_frames=[1-9][0-9]* committed=1' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: committed Buddy allocation/free self-test report is missing or inconsistent." >&2
+    exit 1
+  fi
 fi
 
 BUDDY_BATCH_LINE="$(grep -E '^\[BUDDY-BATCH-PREFLIGHT\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
@@ -602,6 +618,20 @@ if [[ -z "$BUDDY_BATCH_ZONES" || -z "$BUDDY_BATCH_FRAMES" \
   || "$BUDDY_BATCH_LINE" != *"manager_preflight=1 committed=0 restored=1"* ]]; then
   echo "BOOT DIAGNOSIS: Buddy batch-preflight report is missing or its inventory, descriptor sizing, audit, or rollback fields are inconsistent." >&2
   exit 1
+fi
+if [[ "$EXPECT_CR3_ROLLBACK_TEST" != "1" ]]; then
+  BUDDY_COMMIT_LINE="$(grep -E '^\[BUDDY-OWNERSHIP-COMMIT\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
+  BUDDY_COMMIT_ZONES="$(sed -nE 's/^\[BUDDY-OWNERSHIP-COMMIT\] zones=([0-9]+) .*/\1/p' <<<"$BUDDY_COMMIT_LINE")"
+  BUDDY_COMMIT_FRAMES="$(sed -nE 's/.* frames=([0-9]+) .*/\1/p' <<<"$BUDDY_COMMIT_LINE")"
+  BUDDY_COMMIT_CLAIMS="$(sed -nE 's/.* claims=([0-9]+) .*/\1/p' <<<"$BUDDY_COMMIT_LINE")"
+  if [[ -z "$BUDDY_COMMIT_ZONES" || -z "$BUDDY_COMMIT_FRAMES" || -z "$BUDDY_COMMIT_CLAIMS" \
+    || "$BUDDY_COMMIT_ZONES" -ne "$BUDDY_BATCH_ZONES" \
+    || "$BUDDY_COMMIT_FRAMES" -ne "$BUDDY_BATCH_FRAMES" \
+    || "$BUDDY_COMMIT_CLAIMS" -ne "$BUDDY_COMMIT_ZONES" \
+    || "$BUDDY_COMMIT_LINE" != *"committed=1 pmm_restoration=forbidden"* ]]; then
+    echo "BOOT DIAGNOSIS: committed Buddy manager does not match the preflighted zone/frame/claim inventory." >&2
+    exit 1
+  fi
 fi
 BUDDY_METADATA_LINE="$(grep -E '^\[BUDDY-METADATA\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
 BUDDY_METADATA_ZONES="$(sed -nE 's/^\[BUDDY-METADATA\] zones=([0-9]+) .*/\1/p' <<<"$BUDDY_METADATA_LINE")"
