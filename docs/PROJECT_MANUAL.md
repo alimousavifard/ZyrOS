@@ -7790,3 +7790,18 @@ and minimum/maximum leaf size. The audit remains read-only. It does not mutate
 the active root, split large pages, invalidate TLB entries, or enable
 production CR3 activation. The purpose is to establish exact active mapping
 geometry before designing a safe permission transition. See ADR-022.
+
+
+### Phase C1.3.1 candidate — NX transition preflight
+
+Accepted baseline: CI #132, commit `970bbff19832a6665185a816dd53c0ed88887172`.
+The active HHDM alias is 16 distinct 4 KiB leaves over a 64 KiB reserved
+test-zone range. This candidate performs a read-only preflight of the future
+NX transition: NXE enabled, interrupts disabled, unchanged physical mapping
+identity, expected current RW/supervisor/executable permissions, and one
+global-safe current-PCID local TLB invalidation plan per page.
+
+The preflight does not mutate page-table entries or execute INVLPG/INVPCID.
+This is intentional: active PTE mutation remains a separate transaction
+requiring a reviewed rollback/fail-stop strategy and complete alias accounting.
+See ADR-023.

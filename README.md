@@ -11,11 +11,11 @@ The Kernel remains independent: boot and fundamental local operation must not de
 ## Current source baseline
 
 - **Kernel version:** 0.0.80 (the source remains an experimental development candidate; no 0.0.81 release tag has been cut).
-- **Latest accepted source commit:** `cca1273e9999cc03382cd82a63c21f7227ce61e8` (Phase C1.2; CI #131).
-- **Latest accepted CI:** GitHub Actions #131 passed for `cca1273`; the claimed-zone metadata-exhaustion integration test and compile-fail move-only-token contract passed. Normal/IST/Exception boot profiles committed 58 Buddy zones covering 64,792 frames; the CR3 rollback profile remained an isolated test-only transition.
+- **Latest accepted source commit:** `970bbff19832a6665185a816dd53c0ed88887172` (Phase C1.3; CI #132).
+- **Latest accepted CI:** GitHub Actions #132 passed for `970bbff`; HHDM alias geometry identified 16 distinct 4 KiB leaves covering 64 KiB at physical `0xFE90000` and virtual `0xFFFF80000FE90000`. Normal/IST/Exception boot profiles committed 58 Buddy zones covering 64,792 frames; CR3 rollback remained an isolated test-only transition.
 - **Target:** x86-64 in QEMU; freestanding Rust `no_std`; Limine boot adapter.
 - **Memory boundary:** Phase C1.0 passed all four configured QEMU profiles. Normal, IST and Exception profiles transferred ownership of 57 Buddy zones covering 64,790 frames, audited the committed manager and completed a real allocate/free test. The CR3 rollback-only profile remains a separate non-commit test because it retains the PMM-owned candidate page-table frames for its controlled CR3 transition.
-- **Latest accepted memory hardening:** Phase C1.2 is accepted by CI #131. Its host integration test verifies invalid-order and missing-class behavior, atomic `MetadataFull` failure with unchanged accounting, and complete coalescing after release. The compile-fail doctest verifies the move-only claimed-token contract.
+- **Latest accepted memory hardening:** Phase C1.2 is accepted by CI #131. Phase C1.3 is accepted by CI #132 and adds exact active HHDM alias geometry. The 16-page RWX condition remains open; no active page-table permission was changed.
 - **Known profile difference:** CI #130 Normal/IST/Exception report 58 zones and 64,792 frames; CR3 Rollback intentionally does not commit Buddy and retains its candidate resources. Per-profile inventory remains diagnostic evidence and is not normalized.
 
 
@@ -79,3 +79,18 @@ maximum leaf sizes to serial diagnostics. It deliberately does not edit active
 page tables, split large leaves, change CR3, or claim W^X remediation. Those
 operations require a separately reviewed active-page-table mutation and TLB
 invalidation design.
+
+
+## Current next phase — C1.3.1 NX transition preflight
+
+Accepted baseline: CI #132, commit `970bbff19832a6665185a816dd53c0ed88887172`.
+The HHDM test-zone alias consists of 16 distinct 4 KiB leaves covering
+64 KiB at physical `0xFE90000` and virtual `0xFFFF80000FE90000`.
+
+C1.3.1 adds a read-only preflight for a future NX-only permission transition.
+It checks that NX is supported and EFER.NXE is enabled, maskable interrupts
+are disabled, the active mapping still has the expected physical identity and
+RW/supervisor/executable permissions, and all 16 addresses have a valid
+global-safe local TLB invalidation plan for the current PCID. It does not write
+any active PTE and does not execute TLB invalidation. The actual mutation is
+deferred until a separately reviewed transaction and rollback path is ready.

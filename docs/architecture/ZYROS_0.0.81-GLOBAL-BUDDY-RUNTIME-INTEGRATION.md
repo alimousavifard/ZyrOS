@@ -591,3 +591,21 @@ added. A future remediation must separately prove active page-table-page
 write ownership, large-leaf splitting, permission propagation, TLB/global/
 PCID invalidation, SMP shootdown when applicable, and rollback. Until then,
 W^X remains an open security item and production activation remains NO-GO.
+
+
+## Phase C1.3.1 — NX transition preflight (diagnostic-only candidate)
+
+CI #132 (`970bbff19832a6665185a816dd53c0ed88887172`) established that the
+reserved 64 KiB HHDM test-zone alias is covered by 16 distinct 4 KiB leaves.
+The physical range begins at `0xFE90000`; its HHDM virtual base is
+`0xFFFF80000FE90000`.
+
+The next candidate validates, without changing hardware state:
+- NX capability and `EFER.NXE`;
+- disabled maskable interrupts;
+- unchanged physical identity and expected current permissions for all pages;
+- a local invalidation plan covering each page, targeting the current PCID
+  and including global translations.
+
+No PTE is written and no TLB instruction is executed. This preflight is a
+gate before the actual NX-only permission transaction is designed and tested.

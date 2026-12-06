@@ -6433,8 +6433,19 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_minimum_leaf_bytes());
     arch::x86_64::serial::write_str(" max_leaf_bytes=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_maximum_leaf_bytes());
-    arch::x86_64::serial::write_str("\\r\\n");
-    debugcon_write_str("[DEBUG] ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED\r\n");    debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_ALIAS_GEOMETRY_REPORTED\r\n");
+    arch::x86_64::serial::write_str("\r\n");
+    arch::x86_64::serial::write_str("[BUDDY-HHDM-NX-PREFLIGHT] pages=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.nx_preflight_pages());
+    arch::x86_64::serial::write_str(" tlb_plans=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.nx_preflight_tlb_plans());
+    arch::x86_64::serial::write_str(" nxe=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.nx_preflight_nxe_enabled() as u64);
+    arch::x86_64::serial::write_str(" interrupts_disabled=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.nx_preflight_interrupts_disabled() as u64);
+    arch::x86_64::serial::write_str(" mutation=deferred\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_ALIAS_GEOMETRY_REPORTED\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_NX_PREFLIGHT_PASSED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED\r\n");
 
     // Capture candidate workspace geometry before its lifetime ends. In the

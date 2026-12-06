@@ -1696,7 +1696,7 @@ fn is_canonical(address: u64, linear_address_bits: u8) -> bool {
     address & upper_mask == expected_upper
 }
 
-fn nx_is_enabled() -> bool {
+pub(crate) fn nx_is_enabled() -> bool {
     let maximum_extended_leaf = __cpuid(0x8000_0000).eax;
     if maximum_extended_leaf < 0x8000_0001 {
         return false;

@@ -54,7 +54,7 @@ require("## Architecture reference" in manual and f"{version}" in manual,
         "project manual architecture/candidate section does not match Cargo version")
 require(f"{version} accepted — atomic multi-zone Buddy manager contract" in manual,
         "project manual release history has no accepted atomic multi-zone Buddy manager section")
-require("GitHub Actions #131" in readme and "cca1273e9999cc03382cd82a63c21f7227ce61e8" in readme,
+require("GitHub Actions #132" in readme and "970bbff19832a6665185a816dd53c0ed88887172" in readme,
         "README.md does not record the accepted Phase C1.1.2 exact-commit CI result")
 require("ZYROS_0.0.81-GLOBAL-BUDDY-RUNTIME-INTEGRATION.md" in manual
         and "ADR-019" in manual,
@@ -345,3 +345,15 @@ require("ADR-022-hhdm-alias-wx-remediation.md" in "\n".join(
 require("no active-root permission mutation" in readme
         and "remediation remains" in " ".join(read("docs/decisions/ADR-022-hhdm-alias-wx-remediation.md").split()),
         "C1.3 must remain diagnostic-only until active mapping mutation is reviewed")
+
+
+require("preflight_hhdm_nx_transition" in read("src/arch/x86_64/buddy_page_table.rs")
+        and "TlbInvalidationStrategy::InvlpgCurrentPage" in read("src/arch/x86_64/buddy_page_table.rs")
+        and "nx_preflight_tlb_plans" in read("src/arch/x86_64/buddy_page_table.rs"),
+        "C1.3.1 must validate NXE and local TLB preflight")
+require("[BUDDY-HHDM-NX-PREFLIGHT]" in main
+        and "mutation=deferred" in main,
+        "C1.3.1 must report that active PTE mutation remains deferred")
+require("ADR-023-hhdm-nx-transition-preflight.md" in "\n".join(
+            str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md")),
+        "HHDM NX preflight decision record is missing")

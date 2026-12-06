@@ -19,8 +19,12 @@ use crate::memory::{
 
 use super::direct_map::DirectMapView;
 use super::frame_provider::KernelFrameProvider;
-use super::paging_build::DetachedPageTable;
+use super::activation;
+use super::paging_build::{self, DetachedPageTable};
 use super::paging_inspect::PageTableInspector;
+use super::tlb::{
+    self, TlbCpuState, TlbInvalidationRequest, TlbInvalidationStrategy,
+};
 
 const PAGE_BYTES: u64 = 4096;
 const ZONE_FRAME_COUNT: u64 = 16;
@@ -85,6 +89,10 @@ pub struct BuddyPageTableExperimentReport {
     active_hhdm_leaf_entries: u64,
     active_hhdm_minimum_leaf_bytes: u64,
     active_hhdm_maximum_leaf_bytes: u64,
+    nx_preflight_pages: u64,
+    nx_preflight_tlb_plans: u64,
+    nx_preflight_nxe_enabled: bool,
+    nx_preflight_interrupts_disabled: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,6 +194,118 @@ impl BuddyPageTableExperimentReport {
     pub const fn active_hhdm_maximum_leaf_bytes(self) -> u64 {
         self.active_hhdm_maximum_leaf_bytes
     }
+
+    pub const fn nx_preflight_pages(self) -> u64 {
+        self.nx_preflight_pages
+    }
+
+    pub const fn nx_preflight_tlb_plans(self) -> u64 {
+        self.nx_preflight_tlb_plans
+    }
+
+    pub const fn nx_preflight_nxe_enabled(self) -> bool {
+        self.nx_preflight_nxe_enabled
+    }
+
+    pub const fn nx_preflight_interrupts_disabled(self) -> bool {
+        self.nx_preflight_interrupts_disabled
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HhdmNxPreflightSummary {
+    pages: u64,
+    tlb_plans: u64,
+    nxe_enabled: bool,
+    interrupts_disabled: bool,
+}
+
+/// Validate every precondition needed by a later, separately reviewed NX
+/// transition. This function is intentionally read-only: it does not write
+/// active page-table entries and does not execute TLB invalidation.
+fn preflight_hhdm_nx_transition(
+    active: &PageTableInspector<'_>,
+    audit: ActiveHhdmPermissionSummary,
+) -> Result<HhdmNxPreflightSummary, &'static str> {
+    let nxe_enabled = paging_build::nx_is_enabled();
+    if !nxe_enabled {
+        return Err("CPU NX is unavailable or EFER.NXE is not enabled");
+    }
+
+    let interrupts_disabled = !activation::interrupts_enabled();
+    if !interrupts_disabled {
+        return Err("HHDM NX transition preflight requires interrupts disabled");
+    }
+
+    // SAFETY: this runs in the bootstrap kernel at CPL 0. The snapshot is used
+    // only to plan local invalidations; no privileged TLB operation is run.
+    let cpu = unsafe { TlbCpuState::capture() };
+    if cpu.paging_levels() != active.levels() {
+        return Err("active page-table level count changed during HHDM NX preflight");
+    }
+
+    let mut pages = 0u64;
+    let mut tlb_plans = 0u64;
+    let mut offset = 0u64;
+    while offset < ZONE_BYTES {
+        let virtual_address = audit
+            .hhdm_virtual_base
+            .checked_add(offset)
+            .ok_or("HHDM NX preflight virtual address overflowed")?;
+        let expected_physical = audit
+            .physical_base
+            .checked_add(offset)
+            .ok_or("HHDM NX preflight physical address overflowed")?;
+
+        let translation = active
+            .translate(VirtualAddress::new(virtual_address))
+            .map_err(|_| "HHDM NX preflight could not walk an active mapping")?
+            .ok_or("HHDM NX preflight encountered a non-present HHDM page")?;
+
+        if translation.page_size_bytes() != PAGE_BYTES
+            || translation.physical_address().value() != expected_physical
+            || !translation.permissions().is_writable()
+            || translation.permissions().is_user_accessible()
+            || !translation.permissions().is_executable()
+        {
+            return Err("HHDM NX preflight mapping identity or permissions changed");
+        }
+
+        let plan = tlb::plan_invalidation(
+            TlbInvalidationRequest::Page {
+                linear_address: virtual_address,
+                pcid: cpu.current_pcid(),
+                include_global: true,
+            },
+            cpu,
+        )
+        .map_err(|_| "HHDM NX preflight could not plan a safe local TLB invalidation")?;
+
+        if plan.strategy() != TlbInvalidationStrategy::InvlpgCurrentPage {
+            return Err("HHDM NX preflight did not select current-page global-safe invalidation");
+        }
+
+        pages = pages
+            .checked_add(1)
+            .ok_or("HHDM NX preflight page counter overflowed")?;
+        tlb_plans = tlb_plans
+            .checked_add(1)
+            .ok_or("HHDM NX preflight TLB-plan counter overflowed")?;
+        offset = offset
+            .checked_add(PAGE_BYTES)
+            .ok_or("HHDM NX preflight offset overflowed")?;
+    }
+
+    if pages != ZONE_FRAME_COUNT || tlb_plans != ZONE_FRAME_COUNT {
+        return Err("HHDM NX preflight did not cover the complete reserved test zone");
+    }
+
+    Ok(HhdmNxPreflightSummary {
+        pages,
+        tlb_plans,
+        nxe_enabled,
+        interrupts_disabled,
+    })
 }
 
 fn align_up(value: u64, alignment: u64) -> Option<u64> {
@@ -407,6 +527,7 @@ pub fn run(
     let (_, zone_base, active_hhdm_audit) =
         verify_backing_and_hhdm_mappings(active, direct_map, virtual_base)?;
     verify_kernel_image_reservation(reservations, zone_base, ZONE_BYTES)?;
+    let nx_preflight = preflight_hhdm_nx_transition(active, active_hhdm_audit)?;
 
     let frame_size = FrameSize::new(PAGE_BYTES).map_err(|_| "invalid Buddy experiment frame size")?;
     let source = DedicatedBuddyRegion {
@@ -620,5 +741,9 @@ pub fn run(
         active_hhdm_leaf_entries: active_hhdm_audit.leaf_entries,
         active_hhdm_minimum_leaf_bytes: active_hhdm_audit.minimum_leaf_bytes,
         active_hhdm_maximum_leaf_bytes: active_hhdm_audit.maximum_leaf_bytes,
+        nx_preflight_pages: nx_preflight.pages,
+        nx_preflight_tlb_plans: nx_preflight.tlb_plans,
+        nx_preflight_nxe_enabled: nx_preflight.nxe_enabled,
+        nx_preflight_interrupts_disabled: nx_preflight.interrupts_disabled,
     })
 }
