@@ -7775,3 +7775,18 @@ reserved test-zone alias still reports 16 RWX pages, and production CR3
 activation remains NO-GO until a separately reviewed alias-removal, TLB,
 and rollback sequence is proven. Exact-commit Rust tests, freestanding check,
 kernel build and QEMU profiles are required before accepting C1.2.
+
+
+### Phase C1.3 diagnostic candidate — HHDM alias geometry
+
+Accepted baseline: CI #131, commit `cca1273e9999cc03382cd82a63c21f7227ce61e8`.
+The accepted run still reports 16 writable+executable HHDM pages in the
+reserved Buddy test zone. The kernel-image virtual alias for the same backing
+storage is checked as writable, supervisor-only and NX.
+
+This candidate adds `[BUDDY-HHDM-RANGE]` diagnostics for physical base, HHDM
+virtual base, byte length, number of distinct active page-table leaf entries,
+and minimum/maximum leaf size. The audit remains read-only. It does not mutate
+the active root, split large pages, invalidate TLB entries, or enable
+production CR3 activation. The purpose is to establish exact active mapping
+geometry before designing a safe permission transition. See ADR-022.

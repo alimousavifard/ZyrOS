@@ -570,3 +570,24 @@ policy is changed in this phase. CI #130 still reports 16 RWX pages in a
 reserved Limine-inherited active-HHDM test alias and `ACTIVATION-READINESS`
 remains `NO-GO` because production rollback is not verified. Those remain
 separate hardening gates.
+
+
+## Phase C1.3 — HHDM W^X alias geometry (diagnostic-only candidate)
+
+CI #131 (`cca1273e9999cc03382cd82a63c21f7227ce61e8`) passed the C1.2
+metadata-exhaustion recovery test. Its boot diagnostics still report 16
+writable+executable HHDM pages scoped to the reserved Buddy test zone. The
+same static backing buffer is checked through the kernel-image virtual mapping
+as RW/NX. The problem is an inherited HHDM physical alias, not a blanket
+finding that all HHDM mappings are executable.
+
+The C1.3 diagnostic candidate reports the exact physical and HHDM virtual
+range, range length, distinct active leaf-entry count and minimum/maximum
+leaf sizes. This distinguishes a single large-page leaf from a set of 4 KiB
+leaves before any mutation is attempted.
+
+No active page-table entry is changed in this stage. No CR3 transition is
+added. A future remediation must separately prove active page-table-page
+write ownership, large-leaf splitting, permission propagation, TLB/global/
+PCID invalidation, SMP shootdown when applicable, and rollback. Until then,
+W^X remains an open security item and production activation remains NO-GO.

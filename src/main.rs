@@ -6419,7 +6419,22 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         buddy_page_table_report.active_hhdm_writable_executable_pages(),
     );
     arch::x86_64::serial::write_str(" source=limine-inherited scope=reserved-test-zone remediation=deferred\r\n");
-    debugcon_write_str("[DEBUG] ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED\r\n");
+    arch::x86_64::serial::write_str("[BUDDY-HHDM-RANGE] physical_base=");
+    arch::x86_64::serial::write_hex_u64(buddy_page_table_report.active_hhdm_physical_base());
+    arch::x86_64::serial::write_str(" virtual_base=");
+    arch::x86_64::serial::write_hex_u64(buddy_page_table_report.active_hhdm_virtual_base());
+    arch::x86_64::serial::write_str(" bytes=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.zone_frames() * 4096);
+    arch::x86_64::serial::write_str(" pages=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_pages_checked());
+    arch::x86_64::serial::write_str(" leaf_entries=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_leaf_entries());
+    arch::x86_64::serial::write_str(" min_leaf_bytes=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_minimum_leaf_bytes());
+    arch::x86_64::serial::write_str(" max_leaf_bytes=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_maximum_leaf_bytes());
+    arch::x86_64::serial::write_str("\\r\\n");
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED\r\n");    debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_ALIAS_GEOMETRY_REPORTED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED\r\n");
 
     // Capture candidate workspace geometry before its lifetime ends. In the

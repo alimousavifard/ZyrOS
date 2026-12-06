@@ -80,6 +80,11 @@ pub struct BuddyPageTableExperimentReport {
     active_hhdm_user_accessible_pages: u64,
     active_hhdm_executable_pages: u64,
     active_hhdm_writable_executable_pages: u64,
+    active_hhdm_virtual_base: u64,
+    active_hhdm_physical_base: u64,
+    active_hhdm_leaf_entries: u64,
+    active_hhdm_minimum_leaf_bytes: u64,
+    active_hhdm_maximum_leaf_bytes: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +94,11 @@ struct ActiveHhdmPermissionSummary {
     user_accessible_pages: u64,
     executable_pages: u64,
     writable_executable_pages: u64,
+    hhdm_virtual_base: u64,
+    physical_base: u64,
+    leaf_entries: u64,
+    minimum_leaf_bytes: u64,
+    maximum_leaf_bytes: u64,
 }
 
 impl ActiveHhdmPermissionSummary {
@@ -99,6 +109,11 @@ impl ActiveHhdmPermissionSummary {
             user_accessible_pages: 0,
             executable_pages: 0,
             writable_executable_pages: 0,
+            hhdm_virtual_base: 0,
+            physical_base: 0,
+            leaf_entries: 0,
+            minimum_leaf_bytes: u64::MAX,
+            maximum_leaf_bytes: 0,
         }
     }
 }
@@ -150,6 +165,26 @@ impl BuddyPageTableExperimentReport {
 
     pub const fn active_hhdm_writable_executable_pages(self) -> u64 {
         self.active_hhdm_writable_executable_pages
+    }
+
+    pub const fn active_hhdm_virtual_base(self) -> u64 {
+        self.active_hhdm_virtual_base
+    }
+
+    pub const fn active_hhdm_physical_base(self) -> u64 {
+        self.active_hhdm_physical_base
+    }
+
+    pub const fn active_hhdm_leaf_entries(self) -> u64 {
+        self.active_hhdm_leaf_entries
+    }
+
+    pub const fn active_hhdm_minimum_leaf_bytes(self) -> u64 {
+        self.active_hhdm_minimum_leaf_bytes
+    }
+
+    pub const fn active_hhdm_maximum_leaf_bytes(self) -> u64 {
+        self.active_hhdm_maximum_leaf_bytes
     }
 }
 
@@ -259,6 +294,12 @@ fn verify_backing_and_hhdm_mappings(
     // but report executable aliases rather than incorrectly requiring NX here.
     // The detached candidate has a separate RW/NX policy and audit.
     let mut active_hhdm_audit = ActiveHhdmPermissionSummary::empty();
+    active_hhdm_audit.physical_base = zone_base;
+    active_hhdm_audit.hhdm_virtual_base = direct_map
+        .offset()
+        .checked_add(zone_base)
+        .ok_or("Buddy test-zone HHDM base overflowed")?;
+    let mut previous_leaf_base = None;
     let mut zone_offset = 0u64;
     while zone_offset < ZONE_BYTES {
         let physical = zone_base
@@ -273,6 +314,22 @@ fn verify_backing_and_hhdm_mappings(
             .map_err(|_| "cannot inspect a Buddy test-zone HHDM mapping")?
             .ok_or("Buddy test-zone page is not mapped through the active HHDM")?;
         let permissions = translation.permissions();
+        let leaf_bytes = translation.page_size_bytes();
+        if leaf_bytes < PAGE_BYTES || !leaf_bytes.is_power_of_two() {
+            return Err("Buddy test-zone HHDM translation reported an invalid leaf size");
+        }
+        let leaf_base = hhdm_virtual & !(leaf_bytes - 1);
+        if previous_leaf_base != Some(leaf_base) {
+            active_hhdm_audit.leaf_entries = active_hhdm_audit
+                .leaf_entries
+                .checked_add(1)
+                .ok_or("Buddy test-zone HHDM leaf counter overflowed")?;
+            previous_leaf_base = Some(leaf_base);
+        }
+        active_hhdm_audit.minimum_leaf_bytes =
+            active_hhdm_audit.minimum_leaf_bytes.min(leaf_bytes);
+        active_hhdm_audit.maximum_leaf_bytes =
+            active_hhdm_audit.maximum_leaf_bytes.max(leaf_bytes);
         if translation.physical_address().value() != physical {
             return Err("Buddy test-zone HHDM translation does not preserve physical identity");
         }
@@ -558,5 +615,10 @@ pub fn run(
         active_hhdm_user_accessible_pages: active_hhdm_audit.user_accessible_pages,
         active_hhdm_executable_pages: active_hhdm_audit.executable_pages,
         active_hhdm_writable_executable_pages: active_hhdm_audit.writable_executable_pages,
+        active_hhdm_virtual_base: active_hhdm_audit.hhdm_virtual_base,
+        active_hhdm_physical_base: active_hhdm_audit.physical_base,
+        active_hhdm_leaf_entries: active_hhdm_audit.leaf_entries,
+        active_hhdm_minimum_leaf_bytes: active_hhdm_audit.minimum_leaf_bytes,
+        active_hhdm_maximum_leaf_bytes: active_hhdm_audit.maximum_leaf_bytes,
     })
 }

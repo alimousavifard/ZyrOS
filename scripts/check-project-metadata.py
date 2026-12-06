@@ -54,7 +54,7 @@ require("## Architecture reference" in manual and f"{version}" in manual,
         "project manual architecture/candidate section does not match Cargo version")
 require(f"{version} accepted — atomic multi-zone Buddy manager contract" in manual,
         "project manual release history has no accepted atomic multi-zone Buddy manager section")
-require("GitHub Actions #130" in readme and "bad54aa67562af037646dcb9f75adb6343a89c5b" in readme,
+require("GitHub Actions #131" in readme and "cca1273e9999cc03382cd82a63c21f7227ce61e8" in readme,
         "README.md does not record the accepted Phase C1.1.2 exact-commit CI result")
 require("ZYROS_0.0.81-GLOBAL-BUDDY-RUNTIME-INTEGRATION.md" in manual
         and "ADR-019" in manual,
@@ -333,3 +333,15 @@ require("[Option<memory::ClaimedBuddyZoneAllocation<'_, '_, '_, '_, _>>; 4]" in 
         and "let mut stress_allocations:" in main
         and "ClaimedBuddyZoneAllocation" in read("src/memory/mod.rs"),
         "Buddy stress workspace must use the claimed-zone allocation token returned by the boot manager")
+
+
+require("active_hhdm_leaf_entries" in read("src/arch/x86_64/buddy_page_table.rs")
+        and "active_hhdm_minimum_leaf_bytes" in read("src/arch/x86_64/buddy_page_table.rs")
+        and "[BUDDY-HHDM-RANGE]" in main,
+        "C1.3 must report exact active HHDM alias geometry")
+require("ADR-022-hhdm-alias-wx-remediation.md" in "\n".join(
+            str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md")),
+        "HHDM alias W^X remediation decision record is missing")
+require("no active-root permission mutation" in readme
+        and "remediation remains" in " ".join(read("docs/decisions/ADR-022-hhdm-alias-wx-remediation.md").split()),
+        "C1.3 must remain diagnostic-only until active mapping mutation is reviewed")
