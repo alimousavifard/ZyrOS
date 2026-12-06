@@ -1079,7 +1079,8 @@ fn incomplete_prepared_buddy_batch_is_rejected_before_commit_and_allows_pmm_roll
         .expect("restore PMM after rejected batch");
     assert_eq!(restored.total_frames(), accounting.total_frames());
     drop(restored);
-    assert!(!owner.is_claimed());
+    // The one-shot owner claim remains permanent after successful PMM construction.
+    assert!(owner.is_claimed());
 }
 
 #[test]
