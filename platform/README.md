@@ -13,10 +13,18 @@ This directory is a separate Cargo workspace for hosted/user-space Rust contract
 
 These crates define contracts and algorithms. They do not constitute a complete Intelligence Core runtime, persistent Device Fabric, System API or privileged execution broker.
 
-## Test
+## Dependency and test workflow
+
+This workspace currently has no committed `Cargo.lock`. Its semver ranges are
+therefore resolved at test time and are not yet reproducible. Generate and
+review the lockfile before release:
 
 ```bash
-cargo test --manifest-path platform/Cargo.toml --workspace --target x86_64-unknown-linux-gnu
+bash scripts/generate-platform-lock.sh
+cargo test --manifest-path platform/Cargo.toml --workspace --locked --target x86_64-unknown-linux-gnu
 ```
+
+The platform workspace must remain independent of the root freestanding
+Kernel workspace. Do not add a `platform/*` dependency to the Kernel.
 
 See [Architecture](../docs/ARCHITECTURE.md), [Development](../docs/DEVELOPMENT.md), and [Licensing](../docs/LICENSING.md).

@@ -52,6 +52,10 @@ require("CHANGELOG.md" in read("README.md") and (ROOT / "CHANGELOG.md").is_file(
 for crate_name in ("zyros-capabilities", "zyros-device-protocol", "zyros-intelligence-profile", "zyros-model-router"):
     require(crate_name in platform_manifest, f"platform workspace is missing {crate_name}")
 require("platform/" not in cargo, "hosted platform workspace must not be a Kernel dependency")
+require("cargo generate-lockfile --manifest-path platform/Cargo.toml" in read("scripts/generate-platform-lock.sh"),
+        "platform lockfile generation helper is missing")
+require("no committed `Cargo.lock`" in read("platform/README.md"),
+        "platform README must disclose the current lockfile reproducibility gap")
 require("verify_and_claim" in read("platform/crates/zyros-device-protocol/src/envelope.rs"),
         "device protocol is missing replay-guarded trusted verification")
 require("verify_with_trusted_key" in read("platform/crates/zyros-device-protocol/src/envelope.rs"),
@@ -86,12 +90,16 @@ require(f"**Kernel package version:** `{version}`" in readme,
         "README.md does not identify the Cargo kernel version")
 require(f"**Kernel package version:** `{version}`" in status,
         "STATUS.md kernel package version does not match Cargo")
-require("GitHub Actions #142" in readme and "7dbbc59905425c8023a5eddeacb41aae2714578e" in readme,
-        "README.md does not identify the latest failed exact-commit CI")
+require("GitHub Actions #143" in readme
+        and "ac547545deb0b1fef24d89cb12c3f9948b89c112" in readme
+        and "GitHub Actions #142" in readme
+        and "7dbbc59905425c8023a5eddeacb41aae2714578e" in readme,
+        "README.md must identify the latest passing exact-commit CI and the prior failed run")
 require("failure_mask=0x0000000000000014" in status
-        and "kernel_translation=0" in status
-        and "stack_translation=0" in status,
-        "STATUS.md does not document the CI #142 retention-audit failure")
+        and "failure_mask=0x0000000000000000" in status
+        and "kernel_translation=1" in status
+        and "stack_translation=1" in status,
+        "STATUS.md must preserve the CI #142 failure and document the CI #143 zero-mask resolution")
 require("hardware-managed Accessed bit" in status
         and "Production CR3 activation" in status
         and "`NO-GO`" in status,
@@ -398,13 +406,13 @@ require("active_hhdm_leaf_entries" in read("src/arch/x86_64/buddy_page_table.rs"
 require("ADR-022-hhdm-alias-wx-remediation.md" in "\n".join(
             str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md")),
         "HHDM alias W^X remediation decision record is missing")
-require("GitHub Actions #138" in readme
-        and "f554f0631d45e1177cc3a04080856b60b3fcd463" in readme
+require("GitHub Actions #143" in readme
+        and "ac547545deb0b1fef24d89cb12c3f9948b89c112" in readme
         and "GitHub Actions #142" in readme
         and "7dbbc59905425c8023a5eddeacb41aae2714578e" in readme
         and "hardware-managed Accessed bit" in readme
         and "remediation remains" in " ".join(read("docs/decisions/ADR-022-hhdm-alias-wx-remediation.md").split()),
-        "README must record the last passing baseline, current failed CI and source-supported Accessed-bit diagnosis")
+        "README must record the current passing CI, previous failure and bounded security status")
 
 
 require("preflight_hhdm_nx_transition" in read("src/arch/x86_64/buddy_page_table.rs")
@@ -554,5 +562,34 @@ for markdown in ROOT.rglob("*.md"):
         target = (markdown.parent / destination).resolve()
         require(target.exists(),
                 f"broken Markdown link in {markdown.relative_to(ROOT)}: {destination}")
+
+# Current accepted decisions must agree with the exact passing CI evidence.
+for adr_path in (
+    "docs/decisions/ADR-028-post-resume-candidate-retention-audit.md",
+    "docs/decisions/ADR-029-post-resume-retention-diagnostics.md",
+    "docs/decisions/ADR-031-hardware-accessed-bit-in-page-tables.md",
+):
+    adr = read(adr_path)
+    require("Accepted after exact-commit CI #143" in adr
+            and "ac547545deb0b1fef24d89cb12c3f9948b89c112" in adr,
+            f"{adr_path} does not record its CI #143 acceptance evidence")
+require("Accepted after CI #143" in read("docs/decisions/README.md"),
+        "ADR index does not reflect the accepted post-resume and Accessed-bit decisions")
+require("GitHub Actions #143" in read("docs/STATUS.md")
+        and "failure_mask=0x0000000000000000" in read("docs/STATUS.md")
+        and "decision=NO-GO" in read("docs/STATUS.md"),
+        "STATUS.md must reflect CI #143 while preserving the production NO-GO boundary")
+
+# Generated run artifacts and per-version handoff bundles do not belong in source control.
+generated_directories = {".git", "target", "build", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "venv", "node_modules"}
+for path in ROOT.rglob("*"):
+    require(not any(part in generated_directories for part in path.parts),
+            f"generated/local directory must not be committed: {path.relative_to(ROOT)}")
+    if not path.is_file():
+        continue
+    require(path.suffix.lower() not in {".patch", ".zip", ".iso", ".log", ".qcow2", ".img", ".dmp", ".pyc", ".pyo"},
+            f"generated artifact must not be committed: {path.relative_to(ROOT)}")
+    require(not path.name.endswith("_APPLY_GUIDE.md"),
+            f"per-version apply guide must not be committed: {path.relative_to(ROOT)}")
 
 print(f"ZyrOS metadata check passed for repository baseline {version}.")

@@ -62,14 +62,21 @@ cargo check --locked -p zyros-memory-core --target x86_64-unknown-none
 
 ### Hosted platform contracts
 
+The hosted workspace is separate from the freestanding Kernel workspace.
+Its initial lockfile is not yet committed in the current baseline. Generate it
+once with the helper below, review the resolved dependency versions, and commit
+`platform/Cargo.lock`:
+
 ```bash
-cargo test --manifest-path platform/Cargo.toml --workspace --target x86_64-unknown-linux-gnu
+bash scripts/generate-platform-lock.sh
+cargo test --manifest-path platform/Cargo.toml --workspace --locked --target x86_64-unknown-linux-gnu
 ```
 
-The root Kernel workspace uses a committed `Cargo.lock` and is built with
-`--locked`. The separate hosted platform workspace does not yet have a
-committed lockfile, so its semver dependency resolution is not fully
-reproducible. Generate and review its lockfile before a stable platform release.
+The root Kernel workspace already uses a committed `Cargo.lock` and `--locked`.
+Until `platform/Cargo.lock` is committed, platform dependency resolution is not
+fully reproducible and the platform test command in CI intentionally does not
+use `--locked`. Do not claim a reproducible hosted dependency graph before the
+lockfile is committed.
 
 ### Kernel and QEMU
 
@@ -81,16 +88,21 @@ bash scripts/test-qemu.sh
 
 The CI workflow additionally builds and boots separate feature profiles for Exception, IST1, CR3 rollback and HHDM NX rollback. Use the same feature names and environment variables defined in `.github/workflows/ci.yml` and `scripts/test-qemu.sh`; do not invent a passing profile from a normal boot.
 
-### Formatting
+### Formatting and linting
 
 Run both workspaces independently:
 
 ```bash
 cargo fmt --all -- --check
 cargo fmt --manifest-path platform/Cargo.toml --all -- --check
+cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu
+cargo clippy --manifest-path platform/Cargo.toml --workspace --all-targets --target x86_64-unknown-linux-gnu
 ```
 
-Apply formatting only to files changed by your work, then inspect the full diff.
+These are maintainer checks, not yet CI acceptance gates. Establish and review
+the existing warning baseline before adopting `-D warnings` or making Clippy a
+required CI gate. Apply formatting only to files changed by your work, then
+inspect the full diff.
 
 ## 5. Change workflow
 

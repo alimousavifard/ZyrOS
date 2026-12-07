@@ -13,11 +13,11 @@ The kernel is deliberately independent of AI, networking, cloud services, RHELMA
 ## Current engineering status
 
 - **Kernel package version:** `0.0.80` (experimental development version; not a stable release).
-- **Last passing CI:** GitHub Actions #138 (exact-commit), commit `f554f0631d45e1177cc3a04080856b60b3fcd463`.
-- **Latest reported CI:** GitHub Actions #142, commit `7dbbc59905425c8023a5eddeacb41aae2714578e`; build and the first three QEMU profiles passed, but the dedicated CR3 post-resume retention audit failed.
-- **Current source candidate:** C1.3.8 repository cleanup and intermediate-entry Accessed-bit correction; exact-commit CI pending.
-- **Failure diagnosis:** the candidate page-table walker rejected the hardware-managed Accessed bit on intermediate entries after the test-only candidate CR3 had been active. The current source candidate accounts for that bit while continuing to reject unrelated flags; exact-commit CI is still required.
-- **Production address-space activation:** `NO-GO`. The CR3 transition remains a test-only probe.
+- **Latest passing exact-commit CI:** [GitHub Actions #143](https://github.com/alimousavifard/ZyrOS/actions/runs/47812394499), commit `ac547545deb0b1fef24d89cb12c3f9948b89c112` (all jobs passed).
+- **Validated source baseline:** C1.3.8 repository hygiene and intermediate-entry Accessed-bit correction; CI #143 passed in 4m 36s and produced the ISO plus boot diagnostics.
+- **Resolved regression:** Previous failed run: GitHub Actions #142, commit `7dbbc59905425c8023a5eddeacb41aae2714578e`, exposed candidate kernel/stack translation failures (`failure_mask=0x14`). CI #143 accepted the hardware-managed Accessed bit on intermediate entries, retained rejection of unrelated flags, and passed the post-`IRETQ` audit with `failure_mask=0`.
+- **Production address-space activation:** `NO-GO`. The CR3 transition remains a test-only probe; its successful rollback/retention test does not authorize production activation.
+- **Repository hardening still open:** the separate hosted `platform/` workspace needs its own committed `Cargo.lock`; transitive dependency license/advisory review and CI formatting/lint gates remain pre-release work.
 - **Release status:** experimental kernel and hosted contracts; not a generally usable desktop, mobile, or server operating system.
 
 The authoritative current state and validation boundary are in [docs/STATUS.md](docs/STATUS.md).

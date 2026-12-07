@@ -864,10 +864,22 @@ acceptance predicate. Production CR3 activation remains NO-GO; candidate
 frames remain retained, and system-wide W^X, remote TLB shootdown and SMP
 safety remain unproven.
 
+#### Latest accepted validation note — CI #143
+
+The C1.3.8 source baseline passed exact-commit GitHub Actions CI #143 on commit
+`ac547545deb0b1fef24d89cb12c3f9948b89c112`. The intermediate page-table
+Accessed-bit policy contract passed, and the dedicated CR3 rollback profile
+reported `failure_mask=0x0000000000000000`. Root identity, workspace inventory,
+kernel and stack translations, PMM retention, Buddy claims and interrupt state
+all passed after `IRETQ`. The five configured QEMU profiles, host tests, hosted
+platform tests, kernel build, ELF checks and ISO generation passed. Production
+CR3 activation remains `NO-GO`; candidate-frame reclamation, SMP shootdown and
+whole-system W^X remain unproven.
+
 ## Implementation matrix
 
 **Source baseline:** 0.0.80 Phase C1.3.4 accepted at commit `7ae073619ba815432c6a5ceefbc3595268fd47b3`; GitHub Actions #136 passed
-**Current kernel candidate:** 0.0.80 (Phase C1.3.7 post-`IRETQ` retention diagnostics pending exact-commit CI; experimental; the Kernel is not a stable OS)
+**Current validated kernel baseline:** 0.0.80 (C1.3.8 validated by exact-commit CI #143; experimental; the Kernel is not a stable OS)
 **Purpose:** distinguish implementation in source from integration and validation
 level. A type, API, or unit test does not by itself mean a capability is active
 in the normal kernel boot path.

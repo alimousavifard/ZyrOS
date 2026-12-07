@@ -1,8 +1,9 @@
 # ADR-029: Per-condition diagnostics for post-resume candidate retention
 
-- Status: Proposed
+- Status: Accepted after exact-commit CI #143
 - Date: 2026-12-07
-- Baseline: failed C1.3.6 candidate commit `1235ec2`
+- Failure baseline: C1.3.6 candidate commit `1235ec2`
+- Acceptance commit: CI #143 · `ac547545deb0b1fef24d89cb12c3f9948b89c112`
 - Related: ADR-027 resumable test-only CR3 rollback probe; ADR-028 post-resume candidate retention audit
 
 ## Context
@@ -83,3 +84,12 @@ The exact-commit CI run must compile the Rust kernel, inspect the ELF, build the
 ISO, run host tests, and execute all QEMU profiles. If the audit still fails,
 the emitted per-condition records must identify the first failed predicate
 without changing its acceptance condition.
+
+
+## Acceptance evidence
+
+Accepted after CI #143 emitted all six per-condition records in the dedicated
+CR3 rollback profile. Each top-level predicate reported success and the failure
+mask was zero. The QEMU gate accepted the diagnostics and the retention audit
+without removing or weakening any predicate. Candidate frames remain retained
+and the production activation decision remains `NO-GO`.

@@ -32,3 +32,16 @@ Thumbs.db
 *.swp
 *.swo
 *~
+
+# Local language tooling
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Handoff bundles and temporary review artifacts
+*.patch
+*_APPLY_GUIDE.md

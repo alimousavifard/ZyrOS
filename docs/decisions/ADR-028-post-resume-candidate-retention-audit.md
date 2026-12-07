@@ -1,8 +1,8 @@
 # ADR-028: Post-resume candidate page-table retention audit
 
-- Status: Proposed
+- Status: Accepted after exact-commit CI #143
 - Date: 2026-12-07
-- Baseline: CI #138, commit `f554f0631d45e1177cc3a04080856b60b3fcd463`
+- Baseline: CI #143, commit `ac547545deb0b1fef24d89cb12c3f9948b89c112`
 - Related: ADR-027 resumable test-only CR3 rollback probe
 
 ## Context
@@ -61,3 +61,16 @@ Strengthen only the `qemu-cr3-rollback-test` profile with a post-resume audit:
   deferred.
 - Exact-commit CI, including metadata, ELF inspection and all QEMU profiles,
   passes.
+
+
+## Acceptance evidence
+
+Accepted after exact-commit GitHub Actions CI #143. The dedicated CR3 rollback
+profile reported `failure_mask=0x0000000000000000`; root identity, workspace
+inventory, kernel translation, resumed-stack range and translation, and PMM
+retention all passed. The 512 candidate frames remained allocated, the 512-slot
+workspace reported 10 used and 502 available slots, all frame addresses were
+unique/aligned, the mapping count was 1516, Buddy claims were clear, interrupts
+remained disabled, and quiescence/reclamation remained deferred. This acceptance
+is limited to the dedicated test profile and does not authorize production CR3
+activation or candidate-frame reclamation.

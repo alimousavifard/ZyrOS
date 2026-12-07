@@ -4,92 +4,139 @@
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable release
 
-## Validation snapshot
+## 1. Validation snapshot
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Last fully passing baseline | CI #138 · `f554f0631d45e1177cc3a04080856b60b3fcd463` | Passed |
-| Latest reported run | CI #142 · `7dbbc59905425c8023a5eddeacb41aae2714578e` | Failed in the dedicated CR3 post-resume retention audit |
-| Kernel build and ELF checks in #142 | `7dbbc59` | Passed |
-| Normal, Exception and IST1 QEMU profiles in #142 | `7dbbc59` | Passed |
-| CR3 rollback / IRETQ continuation in #142 | `7dbbc59` | CR3 restore and IRETQ continuation observed; retention audit failed |
-| Production CR3 activation | Current | `NO-GO` |
+| Latest exact-commit CI | [GitHub Actions #143](https://github.com/alimousavifard/ZyrOS/actions/runs/47812394499) · `ac547545deb0b1fef24d89cb12c3f9948b89c112` | **Passed** · 4m 36s |
+| Kernel build and ELF validation | `ac54754` | Passed |
+| Host memory-core tests and freestanding target check | `ac54754` | Passed |
+| Hosted platform contract tests | `ac54754` | Passed |
+| ISO generation | `ac54754` | Passed · `zyros-0.0.80-iso`, 1.46 MB |
+| Normal, Exception, IST1, CR3 Rollback and HHDM NX Rollback QEMU profiles | `ac54754` | All passed |
+| Boot diagnostics artifact | CI #143 | Produced · 40.5 KB ZIP |
+| Production CR3 activation | Current | **NO-GO** |
 
-CI #142 produced an ISO and diagnostics even though the final QEMU job failed. Artifact production is not equivalent to a passing boot-test workflow.
+The exact-commit workflow passed all jobs. The exception profile deliberately raises a controlled CPU exception and verifies its handler; its expected halt is not a Normal Boot failure.
 
-## Current source candidate: C1.3.8
+## 2. Resolution of CI #142
 
-This full-source candidate combines repository/documentation cleanup, the MIT OR Apache-2.0 licensing baseline, platform dependency cleanup, and the narrow intermediate-entry Accessed-bit correction. It has passed static repository checks in the preparation environment; exact-commit Rust build and QEMU validation remain pending.
+CI #142 (`7dbbc59905425c8023a5eddeacb41aae2714578e`) built the kernel and passed Normal, Exception and IST1, but failed the dedicated post-`IRETQ` retention audit:
 
-## CI #142 failure diagnosis
+```text
+failure_mask=0x0000000000000014
+kernel_translation=0
+stack_translation=0
+```
 
-The per-condition audit reported:
+Root identity, workspace integrity, stack range, PMM accounting, Buddy claims and interrupt-state checks passed. The candidate walker rejected the hardware-managed Accessed bit on intermediate page-table entries after the candidate root had been loaded into CR3.
+
+CI #143 validates the narrow correction: the walker ignores only the architectural Accessed bit when validating intermediate entries. It continues to reject unrelated flags, including User, NX, Huge, cache-control, Dirty, Global and software-available bits. The boot contract test for this policy passed, and the full exact-commit CI passed.
+
+## 3. Post-IRETQ retention audit — CI #143
+
+The dedicated CR3 rollback profile now reports:
 
 ```text
 [CR3-POST-RESUME-CHECKS]
 root=1
 workspace=1
-kernel_translation=0
+kernel_translation=1
 stack_in_range=1
-stack_translation=0
+stack_translation=1
 pmm=1
-failure_mask=0x0000000000000014
+failure_mask=0x0000000000000000
 ```
 
-The failing bits are:
+### Root and workspace
 
-| Bit | Predicate | Result |
-|---:|---|---|
-| 2 | Candidate kernel-entry translation | Failed |
-| 4 | Candidate stack translation and permissions | Failed |
+- Candidate root: `0x0000000000012000`.
+- Restored active/old root: `0x000000000ff7e000`.
+- Candidate root remains distinct; root slot and raw CR3 checks passed.
+- Workspace capacity: 512 frame slots; 10 used; 502 available.
+- Mapping count: 1516; all 512 frame addresses were unique and aligned.
 
-The root identity, workspace inventory, stack-range check, PMM accounting, Buddy claims, and interrupt-state checks passed.
+### Kernel mapping
 
-Both failed translations returned:
+- Kernel VA: `0xffffffff80000000`.
+- Candidate and active physical address: `0x000000000fc80000`.
+- Page size: 4096 bytes.
+- Effective permissions: read-only, executable, supervisor.
+- Candidate and active translation checks passed.
+
+### Resumed stack mapping
+
+- Post-resume RSP: `0xffffffff8023e220`.
+- Bootstrap stack range: `0xffffffff80239000..0xffffffff80249000`.
+- Candidate and active physical address for RSP: `0x000000000febe220`.
+- Page size: 4096 bytes.
+- Effective permissions: writable, NX, supervisor.
+- Range, translation and permission checks passed.
+
+### PMM retention
 
 ```text
-constructed page-table entry failed validation
+[CR3-POST-RESUME-PMM]
+consistent=1
+allocated=512
+expected_allocated=512
+total=64795
+expected_total=64795
+issued=517
+reusable=5
+never_issued=64278
+claims_clear=1
+interrupts_disabled=1
+verified=1
 ```
 
-The active root still translated the kernel entry and resumed stack correctly. The candidate root had been temporarily active during the test-only CR3 probe.
+The 512 candidate page-table frames remain retained. `quiescence=deferred` is intentional: this test does not authorize candidate-frame reclamation.
 
-### Source-level cause and candidate correction
+## 4. HHDM NX transaction evidence
 
-The detached page-table walker required every intermediate entry to equal exactly:
+The dedicated rollback profile injected a failure after five local TLB invalidations, restored all 16 PTEs, executed 16 rollback invalidations, and verified the original alias inventory. It then repeated the NX transaction successfully.
+
+The post-commit audit reported zero executable aliases and zero W+X aliases in the reserved 16-page test zone. This is bounded test-zone evidence, not a claim of whole-system W^X compliance.
+
+## 5. Production activation boundary
+
+The boot-time readiness record continues to report:
 
 ```text
-child_physical_address | PRESENT | WRITABLE
+[ACTIVATION-READINESS]
+decision=NO-GO
+blockers=1
+passed_checks=20
+rollback_mechanism_verified=0
 ```
 
-When the CPU uses a page-table hierarchy, x86 hardware may set the Accessed bit in intermediate paging-structure entries. The candidate root was actually loaded during the rollback probe, so the hardware-maintained Accessed bit can remain set when software inspects the retained hierarchy after `IRETQ`.
+This is deliberately separate from the later test-only CR3 rollback probe. The probe demonstrates a controlled rollback and `IRETQ` continuation in its dedicated QEMU profile; it does not set production activation evidence or prove SMP TLB shootdown, interrupt-controller integration, scheduler safety, device quiescence, or safe reclamation.
 
-The source candidate therefore permits **only** the architecturally hardware-managed Accessed bit on intermediate entries. It continues to reject User, NX, Huge, cache-control, Dirty, Global, and software-reserved bits. This is a narrow validation correction, not a relaxation of page permissions.
+Production CR3 activation must remain disabled until those requirements have independent designs, implementation and exact-commit acceptance tests.
 
-The candidate adds a boot contract test for this flag policy. It is not accepted until the exact pushed commit passes the full CI and the CR3 retention audit reports a zero failure mask.
-
-## Implemented foundations
+## 6. Implemented foundations
 
 | Area | Current state |
 |---|---|
 | Boot | Limine-based x86-64 entry, validated boot responses, owned boot snapshot and bootstrap stack |
-| CPU | CPUID identity/features/topology discovery |
-| Exceptions | CPU exception IDT, serial diagnostics, controlled exception tests |
+| CPU | CPUID identity, feature and topology discovery |
+| Exceptions | CPU exception IDT, serial diagnostics and controlled exception tests |
 | Descriptor tables | Kernel-owned GDT, TSS and dedicated Double Fault IST1 |
-| Physical memory | Reservation-aware PMM, frame ownership tokens, explicit zeroing and reuse |
-| Buddy allocator | Multi-zone, source-derived zone planning, ownership transfer, bounded allocation/free and stress tests |
-| Virtual memory | Active page-table inspection and detached page-table construction, mapping, protection, guard and teardown contracts |
-| HHDM hardening | Reserved-zone physical alias inventory, transactional NX update, rollback after injected partial update |
-| CR3 | Test-only candidate-root switch, controlled `#UD`, old-root restoration and `IRETQ` continuation |
-| Platform workspace | Hosted capability, device-protocol, intelligence-profile and model-routing contracts |
+| Physical memory | Reservation-aware PMM, ownership tokens, explicit zeroing and reuse |
+| Buddy allocator | Multi-zone planning, ownership transfer, bounded allocation/free and stress tests |
+| Virtual memory | Active page-table inspection and detached construction, mapping, protection, guard and teardown contracts |
+| HHDM hardening | Reserved-zone physical alias inventory, transactional NX update and injected rollback test |
+| CR3 | Test-only candidate-root switch, controlled `#UD`, old-root restoration, `IRETQ` continuation and post-resume retention audit |
+| Hosted platform | Capability, device-protocol, intelligence-profile and model-routing contracts |
 
-These capabilities have bounded test evidence. They do not imply a complete general-purpose operating system.
+These are bounded implementations and test results, not evidence of a complete general-purpose operating system.
 
-## Not implemented or not production-ready
+## 7. Not implemented or not production-ready
 
 - Production Address Space activation and teardown
 - SMP, AP startup, remote TLB shootdown and per-CPU state
 - Hardware interrupt controller and production timer subsystem
-- Kernel heap as a general allocation service
+- General kernel heap service
 - Kernel threads, scheduler and process lifecycle
 - User mode, privilege separation and system-call ABI
 - Production IPC
@@ -99,20 +146,22 @@ These capabilities have bounded test evidence. They do not imply a complete gene
 - Intelligence Core runtime, durable memory/context, planner and Agent execution
 - Device Fabric discovery, transport, persistent replay protection and distributed execution
 
-## Current release and safety boundary
+## 8. Repository and platform hygiene
 
-- Kernel and memory-core code remain freestanding and independent of hosted platform crates.
-- The `platform/` workspace is hosted Rust code and is not a Kernel dependency.
-- The CR3 transition is a test-only probe. The normal boot path must continue to report `decision=NO-GO` until all production activation prerequisites are independently designed and proven.
-- The HHDM NX evidence is scoped to the reserved test zone; it is not a claim of whole-system W^X compliance.
-- No SMP, production process-isolation, desktop, mobile, or server-readiness claim is made.
+The C1.3.8 baseline establishes a canonical documentation set, dual MIT OR Apache-2.0 licensing for project-authored materials, RHELMA provenance notice, SPDX identifiers, consistent Cargo license metadata, editor/line-ending rules, and removal of generated per-run guides and duplicate notices.
 
+The following repository-level items remain open and must be closed before calling the repository fully release-ready:
 
-## Remaining repository-level hardening
+1. Generate and commit `platform/Cargo.lock` using the pinned stable toolchain; then change the platform CI test to `--locked`.
+2. Generate and review a transitive third-party dependency license inventory and vulnerability/advisory report before distribution.
+3. Promote `cargo fmt --check` and an agreed Clippy policy to CI acceptance gates after formatting and warning baselines are reviewed.
+4. Define a supported hardware matrix, release-tag policy, artifact-signing process and reproducible release procedure.
 
-The cleanup establishes a canonical document set, root provenance notice, SPDX headers and consistent Cargo license metadata. The following items remain open rather than being represented as completed:
+The root Kernel workspace already has a committed `Cargo.lock` and its build scripts use `--locked`. The hosted `platform/` workspace remains separate from the freestanding Kernel and is not a Kernel dependency.
 
-- The root Kernel workspace now has a committed `Cargo.lock`. The separate hosted `platform/` workspace does not yet have a generated lockfile; its semver dependency ranges are resolved by CI. Generate and review that lockfile with the pinned toolchain before a stable platform release.
-- Formatting commands are documented and `rustfmt`/`clippy` are included in the toolchain setup, but repository-wide formatting and Clippy are not yet CI acceptance gates.
-- A third-party dependency license inventory and automated vulnerability/dependency audit are still required before a public stable release.
-- No stable release tag, supported hardware matrix, or release artifact-signing process exists yet.
+## 9. Release status
+
+- Package version `0.0.80` is experimental; no stable release is declared.
+- No desktop, mobile, server or production device-fabric readiness claim is made.
+- AI/Agent components do not receive privileged Kernel authority.
+- Production CR3 activation remains `NO-GO`.

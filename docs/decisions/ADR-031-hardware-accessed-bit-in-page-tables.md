@@ -1,8 +1,9 @@
 # ADR-031: Accept the hardware-managed Accessed bit in intermediate page-table entries
 
-- **Status:** Proposed; exact-commit CI validation pending
+- **Status:** Accepted after exact-commit CI #143
 - **Date:** 2026-12-07
-- **Baseline:** CI #142, commit `7dbbc59905425c8023a5eddeacb41aae2714578e`
+- **Failure baseline:** CI #142, commit `7dbbc59905425c8023a5eddeacb41aae2714578e`
+- **Acceptance:** CI #143, commit `ac547545deb0b1fef24d89cb12c3f9948b89c112`
 - **Related:** ADR-027, ADR-028, ADR-029
 
 ## Context
@@ -42,3 +43,13 @@ The implementation candidate:
 ## Acceptance
 
 The exact pushed commit must pass metadata, host tests, freestanding build, ELF validation, ISO creation and all configured QEMU profiles. The CR3 rollback profile must show successful kernel and stack translations, a zero failure mask, verified PMM retention and the existing fail-closed production `NO-GO` decision.
+
+
+## Acceptance evidence
+
+Accepted after exact-commit GitHub Actions CI #143. The intermediate-entry
+Accessed-bit boot contract test passed, all five configured QEMU profiles
+passed, and the post-`IRETQ` candidate retention audit reported
+`failure_mask=0x0000000000000000`. The accepted rule ignores only the hardware
+Accessed bit; unrelated flags remain rejected. Production CR3 activation remains
+`NO-GO`.

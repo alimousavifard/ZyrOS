@@ -4,11 +4,16 @@ This roadmap describes intended engineering order. A milestone is complete only 
 
 ## Track A — Repository and engineering foundation
 
-| Milestone | Goal | Acceptance gate |
-|---|---|---|
-| A0 | Clean repository, consistent documentation, explicit license, provenance and security policy | Metadata checks, document links, license metadata and clean archive |
-| A1 | Hardware Accessed-bit correctness in detached page-table walks | Accessed-only policy test and all QEMU profiles pass |
-| A2 | Close remaining post-resume retention checks | CR3 profile reports zero failure mask; all workspace, translation and PMM predicates pass |
+| Milestone | Goal | Status | Acceptance gate / remaining work |
+|---|---|---|---|
+| A0 | Canonical documentation, explicit license, provenance, security policy and repository hygiene | Baseline established; release hardening remains | Metadata checks and clean source set pass; platform lockfile, dependency license inventory and CI quality gates remain open |
+| A1 | Hardware Accessed-bit correctness in detached page-table walks | **Accepted — CI #143** | Accessed-only policy test and all QEMU profiles passed on `ac54754` |
+| A2 | Post-resume candidate retention audit | **Accepted — CI #143** | CR3 profile reports zero failure mask; root, workspace, translations and PMM predicates pass |
+| A3 | Reproducible hosted platform workspace | Open | Generate/commit `platform/Cargo.lock`; run platform tests with `--locked` |
+| A4 | Automated source quality gates | Open | Establish formatting baseline and add `cargo fmt --check`; define and adopt Clippy warning policy |
+| A5 | Dependency and release governance | Open | Review transitive licenses/advisories; define hardware support, release tags and artifact signing |
+
+Do not treat Track A as release-ready until A3–A5 are closed. Kernel feature development may continue only where it does not rely on unresolved production activation assumptions.
 
 ## Track B — Kernel execution foundation
 

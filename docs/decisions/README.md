@@ -19,9 +19,9 @@ ADRs record durable architecture and engineering decisions. Status is explicit: 
 | [025](ADR-025-hhdm-nx-active-transaction.md) | ADR-025: Transactional NX remediation for the reserved HHDM test zone | Implemented; rollback fault-injection validation pending |
 | [026](ADR-026-hhdm-nx-rollback-fault-injection.md) | ADR-026: Fault-injection validation for HHDM NX transaction rollback | Accepted |
 | [027](ADR-027-resumable-cr3-rollback-probe.md) | ADR-027: Resumable test-only CR3 rollback probe | Accepted |
-| [028](ADR-028-post-resume-candidate-retention-audit.md) | ADR-028: Post-resume candidate page-table retention audit | Proposed |
-| [029](ADR-029-post-resume-retention-diagnostics.md) | ADR-029: Per-condition diagnostics for post-resume candidate retention | Proposed |
+| [028](ADR-028-post-resume-candidate-retention-audit.md) | ADR-028: Post-resume candidate page-table retention audit | Accepted after CI #143 |
+| [029](ADR-029-post-resume-retention-diagnostics.md) | ADR-029: Per-condition diagnostics for post-resume candidate retention | Accepted after CI #143 |
 | [030](ADR-030-project-dual-license.md) | Dual licensing for project-authored ZyrOS materials | Accepted |
-| [031](ADR-031-hardware-accessed-bit-in-page-tables.md) | Accept the hardware-managed Accessed bit in intermediate page-table entries | Proposed; CI pending |
+| [031](ADR-031-hardware-accessed-bit-in-page-tables.md) | Accept the hardware-managed Accessed bit in intermediate page-table entries | Accepted after CI #143 |
 
 Current implementation status is maintained in [STATUS.md](../STATUS.md). Historical implementation notes are in [REFERENCE](../REFERENCE/PROJECT_HISTORY.md).
