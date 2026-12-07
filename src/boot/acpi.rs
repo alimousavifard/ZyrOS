@@ -32,7 +32,6 @@ impl AcpiRootKind {
             Self::Xsdt => "XSDT",
         }
     }
-
 }
 
 /// ZyrOS-owned, pointer-free RSDP summary.
