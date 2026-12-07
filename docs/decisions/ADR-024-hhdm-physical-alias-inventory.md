@@ -1,8 +1,8 @@
 # ADR-024: Complete active physical-alias inventory before HHDM NX mutation
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-07
-- Baseline: CI #133, commit `34c7265`
+- Accepted baseline: CI #134, commit `73cd3bf643390d08d6d750aa0f659902dd70dce`
 - Related: ADR-022 HHDM alias W^X remediation sequence; ADR-023 HHDM NX transition preflight
 
 ## Context
@@ -75,3 +75,19 @@ CR3 activation remains NO-GO until its independent gates pass.
   HHDM identity check.
 - The metadata checker and QEMU gate require the alias-inventory report.
 - The existing `mutation=deferred` status remains explicit.
+
+
+## Acceptance evidence
+
+CI #134 passed for commit `73cd3bf643390d08d6d750aa0f659902dd70dce`.
+The QEMU diagnostics reported 32 active alias records: 16 HHDM pages and
+16 kernel-image pages, with 16 executable/W+X entries and one distinct
+writable leaf-table page. The complete inventory and NX preflight passed in
+Normal, Exception, IST and CR3-rollback profiles. Active PTE mutation remained
+deferred in this accepted inventory-only stage.
+
+## Follow-up
+
+The next candidate is governed by ADR-025. Acceptance of this inventory does
+not itself authorize broad HHDM permission changes, CR3 activation, or SMP
+TLB shootdown claims.

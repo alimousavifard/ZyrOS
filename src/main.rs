@@ -6418,7 +6418,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_dec_u64(
         buddy_page_table_report.active_hhdm_writable_executable_pages(),
     );
-    arch::x86_64::serial::write_str(" source=limine-inherited scope=reserved-test-zone remediation=deferred\r\n");
+    arch::x86_64::serial::write_str(" source=limine-inherited scope=reserved-test-zone phase=pre-transition remediation=committed\r\n");
     arch::x86_64::serial::write_str("[BUDDY-HHDM-RANGE] physical_base=");
     arch::x86_64::serial::write_hex_u64(buddy_page_table_report.active_hhdm_physical_base());
     arch::x86_64::serial::write_str(" virtual_base=");
@@ -6442,7 +6442,18 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.nx_preflight_nxe_enabled() as u64);
     arch::x86_64::serial::write_str(" interrupts_disabled=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.nx_preflight_interrupts_disabled() as u64);
-    arch::x86_64::serial::write_str(" mutation=deferred\r\n");
+    arch::x86_64::serial::write_str(" status=passed\r\n");
+    arch::x86_64::serial::write_str("[BUDDY-HHDM-NX-COMMIT] pages=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.nx_transition_pages_updated());
+    arch::x86_64::serial::write_str(" ptes_updated=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.nx_transition_pages_updated());
+    arch::x86_64::serial::write_str(" tlb_invalidations=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.nx_transition_tlb_invalidations());
+    arch::x86_64::serial::write_str(" post_executable_aliases=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.post_alias_executable_entries());
+    arch::x86_64::serial::write_str(" post_wx_aliases=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.post_alias_writable_executable_entries());
+    arch::x86_64::serial::write_str(" rollback=not-needed status=committed\r\n");
     arch::x86_64::serial::write_str("[BUDDY-PHYSICAL-ALIASES] entries=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.physical_alias_entries());
     arch::x86_64::serial::write_str(" hhdm_pages=");
@@ -6455,7 +6466,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_dec_u64(
         buddy_page_table_report.physical_alias_executable_entries(),
     );
-    arch::x86_64::serial::write_str(" wx_entries=");
+    arch::x86_64::serial::write_str(" wx_entries_before=");
     arch::x86_64::serial::write_dec_u64(
         buddy_page_table_report.physical_alias_writable_executable_entries(),
     );
@@ -6463,11 +6474,26 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_dec_u64(
         buddy_page_table_report.physical_alias_writable_table_pages(),
     );
-    arch::x86_64::serial::write_str(" mutation=deferred\r\n");
+    arch::x86_64::serial::write_str(" mutation=committed\r\n");
+    arch::x86_64::serial::write_str("[BUDDY-PHYSICAL-ALIASES-POST] entries=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.post_alias_entries());
+    arch::x86_64::serial::write_str(" hhdm_pages=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.post_alias_hhdm_pages());
+    arch::x86_64::serial::write_str(" kernel_image_pages=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.post_alias_kernel_image_pages());
+    arch::x86_64::serial::write_str(" executable_entries=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.post_alias_executable_entries());
+    arch::x86_64::serial::write_str(" wx_entries=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.post_alias_writable_executable_entries());
+    arch::x86_64::serial::write_str(" writable_table_pages=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.post_alias_writable_table_pages());
+    arch::x86_64::serial::write_str(" status=verified\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_ALIAS_GEOMETRY_REPORTED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_PHYSICAL_ALIAS_INVENTORY_PASSED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_NX_PREFLIGHT_PASSED\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_NX_COMMIT_PASSED\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_PHYSICAL_ALIAS_POST_AUDIT_PASSED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED\r\n");
 
     // Capture candidate workspace geometry before its lifetime ends. In the

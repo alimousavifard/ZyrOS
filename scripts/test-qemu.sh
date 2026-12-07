@@ -715,18 +715,43 @@ if ! grep -Eq '\[BUDDY-PGTABLE\] zone_base=0x[0-9a-f]+ zone_frames=16 table_fram
   exit 1
 fi
 
-if ! grep -Eq '\[BUDDY-HHDM-ACTIVE\] pages=16 writable=16 user=0 executable=[0-9]+ wx=[0-9]+ source=limine-inherited scope=reserved-test-zone remediation=deferred' "$SERIAL_LOG" 2>/dev/null; then
+if ! grep -Eq '\[BUDDY-HHDM-ACTIVE\] pages=16 writable=16 user=0 executable=16 wx=16 source=limine-inherited scope=reserved-test-zone phase=pre-transition remediation=committed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: active Buddy test-zone HHDM permission/provenance report is missing or inconsistent." >&2
   exit 1
 fi
 
-if ! grep -Eq '\[BUDDY-PHYSICAL-ALIASES\] entries=[1-9][0-9]* hhdm_pages=16 kernel_image_pages=16 executable_entries=[1-9][0-9]* wx_entries=[1-9][0-9]* writable_table_pages=[1-9][0-9]* mutation=deferred' "$SERIAL_LOG" 2>/dev/null; then
+if ! grep -Eq '\[BUDDY-HHDM-NX-PREFLIGHT\] pages=16 tlb_plans=16 nxe=1 interrupts_disabled=1 status=passed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: NXE, interrupt and per-page TLB preflight evidence is missing." >&2
+  exit 1
+fi
+
+if ! grep -Eq '\[BUDDY-PHYSICAL-ALIASES\] entries=32 hhdm_pages=16 kernel_image_pages=16 executable_entries=16 wx_entries_before=16 writable_table_pages=1 mutation=committed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: complete physical-alias inventory or writable leaf-table preflight is missing or inconsistent." >&2
   exit 1
 fi
 
 if ! grep -Fq '[DEBUG] ZYROS_BUDDY_PHYSICAL_ALIAS_INVENTORY_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: complete active physical-alias inventory marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Eq '\[BUDDY-HHDM-NX-COMMIT\] pages=16 ptes_updated=16 tlb_invalidations=16 post_executable_aliases=0 post_wx_aliases=0 rollback=not-needed status=committed' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: active HHDM NX transaction did not commit and verify all 16 pages." >&2
+  exit 1
+fi
+
+if ! grep -Eq '\[BUDDY-PHYSICAL-ALIASES-POST\] entries=32 hhdm_pages=16 kernel_image_pages=16 executable_entries=0 wx_entries=0 writable_table_pages=0 status=verified' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: post-transition physical-alias audit did not prove complete W^X remediation." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_BUDDY_HHDM_NX_COMMIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: active HHDM NX commit marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_BUDDY_PHYSICAL_ALIAS_POST_AUDIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: post-transition physical-alias audit marker was not found." >&2
   exit 1
 fi
 

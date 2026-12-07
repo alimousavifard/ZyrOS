@@ -264,7 +264,7 @@ require("stress_orders = [0u8, 1, 2, 3]" in main
         "committed Buddy runtime is missing multi-order alignment, overlap, coalescing, or zone-inventory stress validation")
 require("writable_executable_pages" in read("src/arch/x86_64/buddy_page_table.rs")
         and "active_hhdm_writable_executable_pages" in main
-        and "source=limine-inherited scope=reserved-test-zone remediation=deferred" in main
+        and "source=limine-inherited scope=reserved-test-zone phase=pre-transition remediation=committed" in main
         and "ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED" in main
         and "ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED" in qemu_test,
         "active inherited HHDM W+X permissions are not counted and labeled separately from candidate NX policy")
@@ -342,9 +342,10 @@ require("active_hhdm_leaf_entries" in read("src/arch/x86_64/buddy_page_table.rs"
 require("ADR-022-hhdm-alias-wx-remediation.md" in "\n".join(
             str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md")),
         "HHDM alias W^X remediation decision record is missing")
-require("no active-root permission mutation" in readme
+require("C1.3.3 candidate" in readme
+        and "fail-closed rollback" in readme
         and "remediation remains" in " ".join(read("docs/decisions/ADR-022-hhdm-alias-wx-remediation.md").split()),
-        "C1.3 must remain diagnostic-only until active mapping mutation is reviewed")
+        "C1.3.3 candidate must remain clearly identified until exact-commit CI accepts the NX transaction")
 
 
 require("preflight_hhdm_nx_transition" in read("src/arch/x86_64/buddy_page_table.rs")
@@ -360,14 +361,26 @@ require("collect_physical_aliases" in read("src/arch/x86_64/paging_inspect.rs")
 require("[BUDDY-PHYSICAL-ALIASES]" in main
         and "ZYROS_BUDDY_PHYSICAL_ALIAS_INVENTORY_PASSED" in main
         and "ZYROS_BUDDY_PHYSICAL_ALIAS_INVENTORY_PASSED" in qemu_test
-        and "mutation=deferred" in qemu_test,
-        "C1.3.2 must report and gate the complete read-only physical-alias inventory")
+        and "mutation=committed" in qemu_test
+        and "BUDDY-PHYSICAL-ALIASES-POST" in main
+        and "ZYROS_BUDDY_PHYSICAL_ALIAS_POST_AUDIT_PASSED" in qemu_test,
+        "C1.3.3 must report, commit and gate the complete physical-alias W^X audit")
+require("commit_hhdm_nx_transition" in read("src/arch/x86_64/buddy_page_table.rs")
+        and "rollback_and_verify_hhdm_nx_transaction" in read("src/arch/x86_64/buddy_page_table.rs")
+        and "tlb::execute_local(plan)" in read("src/arch/x86_64/buddy_page_table.rs")
+        and "[BUDDY-HHDM-NX-COMMIT]" in main
+        and "ZYROS_BUDDY_HHDM_NX_COMMIT_PASSED" in qemu_test,
+        "C1.3.3 must implement, roll back and verify the active HHDM NX transaction")
 require("[BUDDY-HHDM-NX-PREFLIGHT]" in main
-        and "mutation=deferred" in main,
-        "C1.3.1 must report that active PTE mutation remains deferred")
+        and "status=passed" in main,
+        "C1.3.3 must retain the NXE, interrupt and TLB preflight evidence")
 require("ADR-023-hhdm-nx-transition-preflight.md" in "\n".join(
             str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md")),
         "HHDM NX preflight decision record is missing")
 require("ADR-024-hhdm-physical-alias-inventory.md" in "\n".join(
             str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md")),
         "complete active physical-alias inventory decision record is missing")
+require("ADR-025-hhdm-nx-active-transaction.md" in "\n".join(
+            str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md"))
+        and "rollback_hhdm_nx_transaction" in read("src/arch/x86_64/buddy_page_table.rs"),
+        "C1.3.3 active HHDM NX transaction decision record or rollback implementation is missing")
