@@ -28,6 +28,10 @@ jobs:
           test -n "$version"
           echo "value=$version" >> "$GITHUB_OUTPUT"
 
+      - name: Test repository inventory regression
+        shell: bash
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+
       - name: Validate project metadata and committed whitespace
         shell: bash
         run: |

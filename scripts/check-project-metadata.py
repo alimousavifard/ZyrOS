@@ -5,7 +5,13 @@
 from pathlib import Path
 import re
 
+from repository_inventory import GENERATED_DIRECTORIES, tracked_repository_files
+
 ROOT = Path(__file__).resolve().parents[1]
+try:
+    REPOSITORY_FILES = tracked_repository_files(ROOT)
+except RuntimeError as error:
+    raise SystemExit(f"metadata check: could not enumerate tracked repository files: {error}")
 
 def read(relative: str) -> str:
     path = ROOT / relative
@@ -17,6 +23,18 @@ def require(condition: bool, message: str) -> None:
     if not condition:
         raise SystemExit(f"metadata check: {message}")
 
+
+inventory_source = read("scripts/repository_inventory.py")
+inventory_tests = read("tests/test_repository_inventory.py")
+workflow = read(".github/workflows/ci.yml")
+require("git ls-files" in inventory_source and "--cached" in inventory_source,
+        "repository inventory must use the Git index in a checkout")
+require("test_git_metadata_is_not_in_repository_inventory" in inventory_tests
+        and "test_committed_generated_directory_remains_visible" in inventory_tests
+        and "test_source_archive_fallback_prunes_git_and_build_directories" in inventory_tests,
+        "repository inventory regression tests are incomplete")
+require("python3 -m unittest discover -s tests -p 'test_*.py' -v" in workflow,
+        "CI must run repository inventory regression tests before metadata validation")
 
 cargo = read("Cargo.toml")
 version_match = re.search(r'(?m)^version = "([0-9]+\.[0-9]+\.[0-9]+)"$', cargo)
@@ -543,16 +561,26 @@ require("ADR-030-project-dual-license.md" in adr_files
         and "MIT OR Apache-2.0" in read("docs/decisions/ADR-030-project-dual-license.md"),
         "dual-license decision record is missing")
 
-for source in ROOT.rglob("*.rs"):
-    if "target" in source.parts or ".git" in source.parts:
+# Inspect only files known to the repository. In CI this is the Git index
+# (`git ls-files --cached`), not a recursive walk through Git's internal `.git`
+# directory or arbitrary local build output. Source-only ZIPs use a pruned
+# filesystem fallback implemented by repository_inventory.py.
+for relative in REPOSITORY_FILES:
+    if relative.suffix != ".rs":
         continue
-    first_lines = "\\n".join(source.read_text(encoding="utf-8").splitlines()[:4])
+    source = ROOT / relative
+    if not source.is_file():
+        continue
+    first_lines = "\n".join(source.read_text(encoding="utf-8").splitlines()[:4])
     require("SPDX-License-Identifier: MIT OR Apache-2.0" in first_lines,
-            f"SPDX header missing from Rust source: {source.relative_to(ROOT)}")
+            f"SPDX header missing from Rust source: {relative.as_posix()}")
 
 # Fail on broken repository-local Markdown links, including the archived records.
-for markdown in ROOT.rglob("*.md"):
-    if "target" in markdown.parts or ".git" in markdown.parts:
+for relative in REPOSITORY_FILES:
+    if relative.suffix.lower() != ".md":
+        continue
+    markdown = ROOT / relative
+    if not markdown.is_file():
         continue
     body = markdown.read_text(encoding="utf-8")
     for match in re.finditer(r"\]\(([^)]+)\)", body):
@@ -561,7 +589,7 @@ for markdown in ROOT.rglob("*.md"):
             continue
         target = (markdown.parent / destination).resolve()
         require(target.exists(),
-                f"broken Markdown link in {markdown.relative_to(ROOT)}: {destination}")
+                f"broken Markdown link in {relative.as_posix()}: {destination}")
 
 # Current accepted decisions must agree with the exact passing CI evidence.
 for adr_path in (
@@ -581,15 +609,16 @@ require("GitHub Actions #143" in read("docs/STATUS.md")
         "STATUS.md must reflect CI #143 while preserving the production NO-GO boundary")
 
 # Generated run artifacts and per-version handoff bundles do not belong in source control.
-generated_directories = {".git", "target", "build", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "venv", "node_modules"}
-for path in ROOT.rglob("*"):
-    require(not any(part in generated_directories for part in path.parts),
-            f"generated/local directory must not be committed: {path.relative_to(ROOT)}")
+generated_suffixes = {".patch", ".zip", ".iso", ".log", ".qcow2", ".img", ".dmp", ".pyc", ".pyo"}
+for relative in REPOSITORY_FILES:
+    require(not any(part in GENERATED_DIRECTORIES for part in relative.parts),
+            f"generated/local directory must not be committed: {relative.as_posix()}")
+    path = ROOT / relative
     if not path.is_file():
         continue
-    require(path.suffix.lower() not in {".patch", ".zip", ".iso", ".log", ".qcow2", ".img", ".dmp", ".pyc", ".pyo"},
-            f"generated artifact must not be committed: {path.relative_to(ROOT)}")
+    require(path.suffix.lower() not in generated_suffixes,
+            f"generated artifact must not be committed: {relative.as_posix()}")
     require(not path.name.endswith("_APPLY_GUIDE.md"),
-            f"per-version apply guide must not be committed: {path.relative_to(ROOT)}")
+            f"per-version apply guide must not be committed: {relative.as_posix()}")
 
 print(f"ZyrOS metadata check passed for repository baseline {version}.")

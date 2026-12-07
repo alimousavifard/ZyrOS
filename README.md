@@ -14,6 +14,7 @@ The kernel is deliberately independent of AI, networking, cloud services, RHELMA
 
 - **Kernel package version:** `0.0.80` (experimental development version; not a stable release).
 - **Latest passing exact-commit CI:** [GitHub Actions #143](https://github.com/alimousavifard/ZyrOS/actions/runs/47812394499), commit `ac547545deb0b1fef24d89cb12c3f9948b89c112` (all jobs passed).
+- **Latest attempted validation:** run [47821744693](https://github.com/alimousavifard/ZyrOS/actions/runs/47821744693), commit `54d60dedadef0e2914e695bb0d32fccbeb7132ff`, stopped in the metadata gate because the checker recursively inspected Git's internal `.git` directory. Kernel build and QEMU did not run; this is a CI-checker regression, not a kernel result.
 - **Validated source baseline:** C1.3.8 repository hygiene and intermediate-entry Accessed-bit correction; CI #143 passed in 4m 36s and produced the ISO plus boot diagnostics.
 - **Resolved regression:** Previous failed run: GitHub Actions #142, commit `7dbbc59905425c8023a5eddeacb41aae2714578e`, exposed candidate kernel/stack translation failures (`failure_mask=0x14`). CI #143 accepted the hardware-managed Accessed bit on intermediate entries, retained rejection of unrelated flags, and passed the post-`IRETQ` audit with `failure_mask=0`.
 - **Production address-space activation:** `NO-GO`. The CR3 transition remains a test-only probe; its successful rollback/retention test does not authorize production activation.

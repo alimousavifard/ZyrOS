@@ -159,7 +159,21 @@ The following repository-level items remain open and must be closed before calli
 
 The root Kernel workspace already has a committed `Cargo.lock` and its build scripts use `--locked`. The hosted `platform/` workspace remains separate from the freestanding Kernel and is not a Kernel dependency.
 
-## 9. Release status
+## 9. Repository metadata-checker regression — run 47821744693
+
+The latest attempted validation on commit `54d60dedadef0e2914e695bb0d32fccbeb7132ff` stopped in `scripts/check-project-metadata.py` with:
+
+```text
+metadata check: generated/local directory must not be committed: .git
+```
+
+The checker used `ROOT.rglob("*")`, so it traversed Git's private administrative directory even though `.git` is not a tracked project path. The workflow stopped before host tests, freestanding compilation, ELF validation, ISO generation or QEMU. No Kernel or CR3 regression can be inferred from this run.
+
+The C1.3.10 correction obtains the source inventory from `git ls-files --cached -z` when running in the repository root. This checks staged/tracked paths only, excludes Git's internal metadata by construction, and still detects tracked generated paths such as `build/` or `target/`. Source-only ZIPs use a filesystem fallback that prunes known local/generated directories. Dedicated regression tests cover both behaviors and run before the metadata checker in CI.
+
+The latest passing Kernel evidence remains CI #143 on `ac54754`. The metadata-checker correction is not accepted until its own exact-commit CI completes the full build and QEMU matrix.
+
+## 10. Release status
 
 - Package version `0.0.80` is experimental; no stable release is declared.
 - No desktop, mobile, server or production device-fabric readiness claim is made.

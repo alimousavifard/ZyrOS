@@ -133,10 +133,13 @@ The repository ignores common generated artifacts. Review:
 ```bash
 git status --short
 git diff --check
+python3 -m unittest discover -s tests -p 'test_*.py' -v
 python3 scripts/check-project-metadata.py
 ```
 
-before committing.
+The metadata checker enumerates repository files from `git ls-files --cached -z` when run in the repository root. It does not recursively inspect `.git` or arbitrary untracked build output. A source-only ZIP without a Git working tree uses a pruned filesystem fallback. Tracked generated directories and artifacts remain rejected; the regression tests explicitly verify that `.git` is ignored while a tracked `build/` artifact is still detected.
+
+Run these checks before committing.
 
 ## 7. Full-source ZIP handling
 

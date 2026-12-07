@@ -6,7 +6,7 @@ This roadmap describes intended engineering order. A milestone is complete only 
 
 | Milestone | Goal | Status | Acceptance gate / remaining work |
 |---|---|---|---|
-| A0 | Canonical documentation, explicit license, provenance, security policy and repository hygiene | Baseline established; release hardening remains | Metadata checks and clean source set pass; platform lockfile, dependency license inventory and CI quality gates remain open |
+| A0 | Canonical documentation, explicit license, provenance, security policy and repository hygiene | Baseline established; metadata-checker correction awaiting exact-commit CI | Checker must enumerate Git-index paths, ignore `.git` metadata, reject tracked generated artifacts, and pass regression tests; platform lockfile, dependency license inventory and CI quality gates remain open |
 | A1 | Hardware Accessed-bit correctness in detached page-table walks | **Accepted — CI #143** | Accessed-only policy test and all QEMU profiles passed on `ac54754` |
 | A2 | Post-resume candidate retention audit | **Accepted — CI #143** | CR3 profile reports zero failure mask; root, workspace, translations and PMM predicates pass |
 | A3 | Reproducible hosted platform workspace | Open | Generate/commit `platform/Cargo.lock`; run platform tests with `--locked` |

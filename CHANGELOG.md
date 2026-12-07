@@ -2,7 +2,20 @@
 
 All notable project changes are recorded here. This file tracks source changes and validation evidence; it does not imply that an experimental candidate is a stable release.
 
-## Unreleased — C1.3.8 validated by exact-commit CI #143
+## Unreleased — C1.3.10 repository metadata-checker correction
+
+### Fixed
+- Enumerate repository content from the Git index (`git ls-files --cached -z`) in a Git checkout instead of recursively walking the working directory.
+- Prevent Git's internal `.git` administrative directory from being misclassified as a committed generated directory.
+- Continue rejecting generated directories and artifacts when they are actually tracked by Git.
+- Add source-ZIP fallback inventory that prunes known local/build directories.
+- Add regression tests for `.git` exclusion, tracked generated-path detection, untracked build output and source-ZIP fallback; run them before metadata validation in CI.
+
+### Validation boundary
+- The triggering run `47821744693` on `54d60dedadef0e2914e695bb0d32fccbeb7132ff` stopped at metadata validation. Kernel build and QEMU did not run.
+- The C1.3.10 correction remains unaccepted until exact-commit GitHub Actions runs the full workflow.
+
+## C1.3.8 baseline — validated by exact-commit CI #143
 
 ### Fixed and validated
 - Accept only the x86-64 hardware-managed Accessed bit when validating intermediate page-table entries.
