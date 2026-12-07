@@ -497,12 +497,9 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
                 self.next_address.max(start)
             };
 
-            while candidate < end {
-                candidate = skip_reserved_candidate(candidate, end, size, self.reservations)?;
-                if candidate >= end {
-                    break;
-                }
+            candidate = skip_reserved_candidate(candidate, end, size, self.reservations)?;
 
+            if candidate < end {
                 let next_address = candidate
                     .checked_add(size)
                     .ok_or(FrameAllocatorError::AddressOverflow)?;

@@ -330,6 +330,10 @@ fn planner_pmm_and_buddy_manager_agree_on_exact_allocatable_frames() {
     buddy_addresses.sort_unstable();
     pmm_addresses.sort_unstable();
     assert_eq!(buddy_addresses, pmm_addresses);
+    // The 0x4000 frame intersects the synthetic reservation at 0x4001;
+    // allocation must resume at the first unreserved frame, 0x5000.
+    assert!(!pmm_addresses.contains(&0x4000));
+    assert!(pmm_addresses.contains(&0x5000));
     assert!(!buddy_addresses.contains(&0x4000));
 
     for token in buddy_tokens.iter_mut() {

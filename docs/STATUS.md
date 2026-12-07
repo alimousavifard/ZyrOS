@@ -249,3 +249,27 @@ URLs. CI has also moved from formatting bootstrap to strict `--check` mode
 because the formatted source snapshot is included in the new full-source ZIP.
 No Kernel runtime code or Production CR3 readiness decision is changed by this
 governance-only candidate. Exact-commit CI is pending.
+
+
+## 14. CI #151 — physical-frame allocator Clippy failure and C1.3.14 fix
+
+CI #151 (`d0a5b04ee6ae5fc610d77fd90e02f8dc2d9d1028`) passed repository
+metadata/whitespace checks, Rust formatting, dependency-license audit, host
+memory tests, freestanding memory checks, Hosted Platform tests, and earlier
+Clippy checks. It failed when Clippy analyzed `zyros-memory-core` because the
+inner `while candidate < end` in `PhysicalFrameAllocator::allocate_frame`
+could never iterate: every path from its body returned or broke.
+
+C1.3.14 replaces that inner loop with one call to `skip_reserved_candidate`
+followed by `if candidate < end`. The outer loop over memory regions remains
+unchanged. Checked arithmetic and the order of allocator-accounting updates
+are preserved. The existing reservation integration test now explicitly
+asserts that the frame intersecting the reservation (`0x4000`) is skipped and
+the next valid frame (`0x5000`) is issued.
+
+This is a targeted source correction, not a waiver of Clippy. The reported
+58 warnings are not suppressed or globally allowed by this change; they are
+tracked separately after the blocking error is removed. C1.3.14 remains
+unaccepted until exact-commit CI passes both Clippy jobs, Kernel build, ELF,
+ISO and all QEMU profiles. Production CR3 remains NO-GO until its independent
+safety gates are satisfied.

@@ -80,7 +80,7 @@ acceptance evidence.
 - After committing that formatted snapshot, restore strict `--check` mode.
 
 
-## Repository governance acceptance gate — C1.3.13
+## Repository governance and allocator acceptance gate — C1.3.14
 
 Before moving to Production Address Space work, exact-commit CI must:
 - pass the package-specific legacy license override regression tests;
@@ -92,3 +92,11 @@ Before moving to Production Address Space work, exact-commit CI must:
 
 The two legacy license overrides are exact and checksum-bound. Any dependency
 version, source, declaration or checksum change requires renewed review.
+
+
+C1.3.14 additionally requires:
+- `clippy::never_loop` is removed by a semantically equivalent single-pass branch;
+- the reservation-aware PMM integration test proves the reserved frame is
+  skipped and the next valid frame is issued;
+- the exact-commit CI passes both Clippy jobs, Kernel build, ELF, ISO and the
+  full QEMU matrix without weakening lint policy.

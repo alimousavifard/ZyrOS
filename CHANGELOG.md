@@ -56,3 +56,16 @@ a stable release.
 ### Validation boundary
 - CI #149 (`e0a108caf55a884cb4606284c944b810e14a5989`) stopped at dependency-license audit after identifying exactly two legacy declarations. Kernel build and QEMU did not run.
 - C1.3.13 remains a candidate until exact-commit CI validates the audit, both workspaces, Kernel build, ELF, ISO and QEMU profiles.
+
+
+## Unreleased — C1.3.14 physical-frame allocator Clippy fix
+
+### Fixed
+- Replaced the inner `while candidate < end` in the physical-frame allocator with a single-pass `if` after `skip_reserved_candidate`, removing the `clippy::never_loop` error without changing the outer memory-region iteration.
+- Preserved checked address arithmetic and checked `issued_frames` / `allocated_frames` updates before committing allocator state.
+- Strengthened the reservation integration test to assert that the reserved `0x4000` frame is skipped and allocation resumes at `0x5000`.
+- Updated the full-source CI artifact identity and metadata expectation to C1.3.14.
+
+### Validation boundary
+- CI #151 (`d0a5b04ee6ae5fc610d77fd90e02f8dc2d9d1028`) passed repository checks, formatting, dependency audit, host memory tests, freestanding memory checks, platform tests, and memory-core Clippy prerequisites, then failed at `clippy::never_loop` in `crates/zyros-memory-core/src/frame.rs`.
+- C1.3.14 is a candidate only. Rustfmt, both Clippy jobs, Kernel build, ELF inspection, ISO creation and the QEMU matrix must pass on the exact resulting commit before acceptance.

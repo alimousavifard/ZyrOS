@@ -109,7 +109,7 @@ require("legacy_license_overrides" in read("license-policy.toml")
         "exact, lockfile-bound legacy license review and regression coverage are missing")
 require((ROOT / "scripts/package_source_zip.py").is_file()
         and (ROOT / "tests/test_source_package.py").is_file()
-        and "zyros-c1-3-13-full-source-with-platform-lock" in workflow,
+        and "zyros-c1-3-14-full-source-with-platform-lock" in workflow,
         "complete source ZIP packaging and CI artifact are missing")
 require("MIT OR Apache-2.0" in read("docs/COMMERCIAL_USE.md")
         and "commercial" in read("docs/COMMERCIAL_USE.md").lower()

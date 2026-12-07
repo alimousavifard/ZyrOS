@@ -18,7 +18,7 @@ The kernel is deliberately independent of AI, networking, cloud services, RHELMA
 - **Resolved repository regression:** run [47821744693](https://github.com/alimousavifard/ZyrOS/actions/runs/47821744693), commit `54d60dedadef0e2914e695bb0d32fccbeb7132ff`, stopped because the metadata checker traversed `.git`. CI #147 validates the Git-index inventory correction and completes the full workflow.
 - **Previous kernel regression:** GitHub Actions #142 on commit `7dbbc59905425c8023a5eddeacb41aae2714578e` exposed candidate kernel/stack translation failures (`failure_mask=0x14`). GitHub Actions #143 on commit `ac547545deb0b1fef24d89cb12c3f9948b89c112` accepted only the hardware-managed Accessed bit on intermediate entries and passed the post-`IRETQ` audit with `failure_mask=0`.
 - **Production address-space activation:** `NO-GO`. The CR3 transition remains a test-only probe; its successful rollback/retention test does not authorize production activation.
-- **Repository governance:** C1.3.11–C1.3.13 establish the hosted platform lockfile, commercial dual licensing, dependency-license review, strict formatting and Clippy gates. CI #149 identified two legacy non-SPDX Cargo license declarations; C1.3.13 adds exact lockfile-checksum-bound reviews while keeping unknown declarations fail-closed.
+- **Repository governance:** C1.3.11–C1.3.14 establish the hosted platform lockfile, commercial dual licensing, dependency-license review, strict formatting and Clippy gates. CI #149 identified two legacy non-SPDX Cargo license declarations; C1.3.13 adds exact lockfile-checksum-bound reviews while keeping unknown declarations fail-closed.
 - **Release status:** experimental kernel and hosted contracts; not a generally usable desktop, mobile, or server operating system.
 
 The authoritative current state and validation boundary are in [docs/STATUS.md](docs/STATUS.md).
@@ -81,3 +81,5 @@ Full prerequisites, profile-specific QEMU tests, and contribution workflow are d
 ## License and commercial use
 
 Project-authored ZyrOS code and documentation are dual-licensed under **MIT OR Apache-2.0**. Both options permit commercial use, modification, redistribution and sale, subject to their notice conditions. This is a non-exclusive permissive license: other recipients may also commercialize covered code. See [Commercial Use](docs/COMMERCIAL_USE.md), [Licensing](docs/LICENSING.md), [LICENSE](LICENSE), [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE), and [NOTICE](NOTICE). Third-party dependencies and trademarks remain under their own terms.
+
+- **C1.3.14:** removes a non-iterating allocator `while` loop flagged by Clippy and strengthens the reserved-frame integration assertion. Full CI validation is pending.

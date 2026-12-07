@@ -25,7 +25,7 @@ uses it for `--locked` tests, and uploads both the lockfile and a complete sourc
 they can be reviewed and committed without copying individual files. The lock
 and report artifact is named `zyros-platform-lock-and-license-report`; the
 complete source artifact is named
-`zyros-c1-3-13-full-source-with-platform-lock`. Do not claim the workspace is
+`zyros-c1-3-14-full-source-with-platform-lock`. Do not claim the workspace is
 fully reproducible until the generated lockfile is committed to the repository.
 
 Local generation and validation:
