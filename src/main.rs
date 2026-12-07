@@ -873,18 +873,17 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
     arch::x86_64::serial::write_str("[INFO] Capturing bootloader responses...\r\n");
 
-    let boot_info = match unsafe {
-        boot::BootInfoSnapshot::capture_from_limine(limine_base_revision)
-    } {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Boot information capture: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_BOOT_INFO_CAPTURE_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
+    let boot_info =
+        match unsafe { boot::BootInfoSnapshot::capture_from_limine(limine_base_revision) } {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Boot information capture: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BOOT_INFO_CAPTURE_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
 
     let hhdm_offset = boot_info.hhdm_offset();
     // This is an immutable view of ZyrOS-owned static snapshot storage. It is

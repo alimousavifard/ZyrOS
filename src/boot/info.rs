@@ -128,9 +128,8 @@ impl BootInfoSnapshot {
         // ACPI is optional for the current boot path. A missing or malformed
         // RSDP is retained as an explicit unavailable state; it never enables
         // APIC access or changes the interrupt-disabled boot contract.
-        let acpi = unsafe {
-            acpi::capture_from_limine(limine_base_revision, hhdm_offset, &memory_map)
-        };
+        let acpi =
+            unsafe { acpi::capture_from_limine(limine_base_revision, hhdm_offset, &memory_map) };
 
         // The request fields themselves also contain response pointers. Clear
         // them after copying so the kernel image retains no bootloader pointer.
