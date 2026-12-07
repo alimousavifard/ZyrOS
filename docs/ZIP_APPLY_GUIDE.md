@@ -1,26 +1,31 @@
-# Applying the ZyrOS C1.3.2 source overlay
+# Applying the ZyrOS C1.3.6 full-source ZIP
 
-This archive is a **source-only overlay** based on ZyrOS commit:
+This archive contains the complete ZyrOS source tree for the C1.3.6
+post-`IRETQ` candidate-retention audit. It is based on the accepted C1.3.5
+baseline: GitHub Actions CI #138, commit
+`f554f0631d45e1177cc3a04080856b60b3fcd463`.
 
-`34c7265dea2b80c8f1a5f5245083252b41487d5b`
-
-It contains the C1.3.2 candidate for complete active physical-alias inventory
-before any HHDM NX permission mutation. It intentionally excludes `.git/`,
-`target/`, `build/`, generated ISOs and local credentials.
+The ZIP intentionally excludes `.git/`, `target/`, `build/`, generated ISO
+images, temporary QEMU diagnostics, and local credentials. It is a complete
+source tree, not a patch. Do not combine it with earlier patch files.
 
 ## Recommended GitHub workflow
 
-1. Download and extract the ZIP into a temporary directory.
-2. Clone the existing GitHub repository into a separate clean directory.
-3. Create a feature branch, for example:
+1. Download and extract the complete ZIP into a temporary directory.
+2. Clone the repository into a separate clean directory and check out the
+   accepted baseline:
 
    ```bash
-   git switch -c hardening/c1-3-2-physical-alias-inventory
+   git clone https://github.com/alimousavifard/ZyrOS.git
+   cd ZyrOS
+   git fetch origin
+   git checkout f554f0631d45e1177cc3a04080856b60b3fcd463
+   git switch -c feature/c1-3-6-post-resume-retention-audit
    ```
 
-4. Copy the extracted source files into the clean clone, preserving the clone's
-   `.git/` directory. Do not replace or delete `.git/`.
-5. Review the complete change set:
+3. Copy the contents of the extracted `ZyrOS/` directory into the repository
+   root. Preserve the clone's `.git/` directory; do not replace or delete it.
+4. Review the complete source change set:
 
    ```bash
    git status --short
@@ -29,7 +34,7 @@ before any HHDM NX permission mutation. It intentionally excludes `.git/`,
    bash -n scripts/test-qemu.sh
    ```
 
-6. Run the complete validation workflow in Linux/WSL2:
+5. Run the complete validation workflow in Linux or WSL2:
 
    ```bash
    cargo test -p zyros-memory-core --target x86_64-unknown-linux-gnu
@@ -40,23 +45,27 @@ before any HHDM NX permission mutation. It intentionally excludes `.git/`,
    bash scripts/test-qemu.sh
    ```
 
-7. Push the branch and inspect the exact-commit GitHub Actions result before
-   accepting the candidate.
+6. Commit and push the branch, then inspect the exact-commit GitHub Actions
+   result and its five QEMU diagnostic profiles before accepting the candidate.
 
-## Validation status of this overlay
+## Candidate validation status
 
-The packaging environment did not contain `rustc`, `cargo`, or QEMU, and
-network access was unavailable. The Python metadata checker, shell syntax
-checks, Python bytecode checks, and `git diff --check` passed locally. Rust
-compilation, hosted Rust tests, ELF inspection, ISO generation, and QEMU boot
-profiles have **not** been run for this candidate. CI #133 is the accepted
-baseline; this overlay requires its own exact-commit CI run.
+The metadata checker, shell syntax validation, TOML/YAML parsing, archive
+integrity checks, and source whitespace checks passed in the packaging
+environment. This environment does not provide `rustc`, `cargo`, `rustfmt`,
+or QEMU, so Rust compilation, ELF inspection, ISO generation, and QEMU tests
+have **not** been run for C1.3.6. CI must validate this candidate.
 
 ## Safety boundary
 
-C1.3.2 remains read-only. It inventories active physical aliases and verifies
-writable supervisor access to the page-table pages containing executable
-leaves. It does not write active PTEs, execute INVLPG/INVPCID, change CR3, or
-claim W^X remediation. Do not add active permission mutation until a separate
-NX-only transaction, complete TLB invalidation plan, post-change audit, and
-exact rollback/fail-stop path have been reviewed and tested.
+C1.3.6 changes only the dedicated `qemu-cr3-rollback-test` profile and its
+acceptance checks. After `IRETQ`, it rechecks candidate page-table frame-token
+retention, workspace geometry and unique frame identities, candidate-root
+identity, kernel-entry and resumed-stack physical translations and permissions,
+PMM accounting, Buddy claims, and interrupt state.
+
+Candidate page-table frames remain retained until the test profile halts.
+This candidate does not reclaim them, set production
+`rollback_mechanism_verified` evidence, enable production CR3 activation, or
+change the ordinary boot `NO-GO` decision. It does not establish SMP or remote
+TLB-shootdown safety.

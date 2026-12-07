@@ -1,8 +1,8 @@
 # ADR-027: Resumable test-only CR3 rollback probe
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-07
-- Baseline: CI #136, commit `7ae073619ba815432c6a5ceefbc3595268fd47b3`
+- Baseline: CI #138, commit `f554f0631d45e1177cc3a04080856b60b3fcd463`
 - Related: ADR-026 HHDM NX rollback fault injection; existing CR3 activation and rollback primitives
 
 ## Context
@@ -58,3 +58,13 @@ Strengthen only the dedicated QEMU CR3 rollback profile:
   `scripts/test-qemu.sh`.
 - No non-test build can return from the common exception dispatcher.
 - Exact-commit CI, including ELF inspection and all QEMU profiles, passes.
+
+## Acceptance evidence
+
+Accepted after exact-commit GitHub Actions CI #138. The dedicated QEMU profile
+reported candidate CR3 active before the controlled `#UD`, exact restoration of
+the old CR3, verified two-byte `UD2` advancement, successful `IRETQ` return to
+the caller, the old root active after return, and maskable interrupts disabled.
+The profile also records candidate page-table frames as retained until halt.
+This acceptance is limited to the test-only rollback probe; production CR3
+activation remains `NO-GO`.

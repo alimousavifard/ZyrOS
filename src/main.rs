@@ -6525,6 +6525,8 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let candidate_table_capacity = critical_page_table.table_frame_capacity();
     let candidate_table_used = critical_page_table.used_table_frames();
     let candidate_table_available = critical_page_table.available_table_frames();
+    #[cfg(feature = "qemu-cr3-rollback-test")]
+    let candidate_table_mapping_count = critical_page_table.mapping_count();
     let candidate_root_physical_address = critical_page_table.root_physical_address();
 
     #[cfg(not(feature = "qemu-cr3-rollback-test"))]
@@ -7211,9 +7213,160 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
 
+        // IRETQ returned to the original Rust continuation. Re-audit the
+        // detached candidate hierarchy now, rather than relying on the
+        // pre-transition PMM snapshot or a hard-coded retention diagnostic.
+        // Candidate frames remain intentionally retained until this test
+        // profile halts; this is not a reclamation authorization.
+        let post_resume_rsp = unsafe {
+            arch::x86_64::activation::read_current_stack_pointer()
+        };
+        let post_resume_paging_state = unsafe {
+            arch::x86_64::activation::PagingCpuState::capture()
+        };
+        let post_resume_pmm_accounting = frame_allocator.accounting_snapshot();
+        let post_resume_claims_clear = handoff_claim_words.iter().all(|word| {
+            word.load(core::sync::atomic::Ordering::Acquire) == 0
+        });
+        let post_resume_interrupts_disabled =
+            !arch::x86_64::activation::interrupts_enabled();
+
+        let post_resume_workspace_slots = critical_page_table
+            .frame_workspace()
+            .iter()
+            .filter(|slot| slot.is_some())
+            .count();
+        let post_resume_active_slots = (0..candidate_table_capacity)
+            .filter(|index| critical_page_table.table_frame_is_active(*index) == Some(true))
+            .count();
+        let mut post_resume_unique_frame_addresses = true;
+        for index in 0..candidate_table_capacity {
+            let Some(address) = critical_page_table.table_frame_physical_address_at(index) else {
+                post_resume_unique_frame_addresses = false;
+                break;
+            };
+            if address == 0 || address & 0x0fff != 0 {
+                post_resume_unique_frame_addresses = false;
+                break;
+            }
+            for previous in 0..index {
+                if critical_page_table.table_frame_physical_address_at(previous) == Some(address) {
+                    post_resume_unique_frame_addresses = false;
+                    break;
+                }
+            }
+            if !post_resume_unique_frame_addresses {
+                break;
+            }
+        }
+        let post_resume_root_slot_verified =
+            critical_page_table.table_frame_physical_address_at(0)
+                == Some(candidate_root_physical_address);
+        let post_resume_root_verified =
+            critical_page_table.root_physical_address() == candidate_root_physical_address
+                && candidate_root_physical_address
+                    != post_resume_paging_state.active_root_physical_address()
+                && post_resume_paging_state.active_root_physical_address()
+                    == (old_cr3 & !0x0fff)
+                && (post_resume_paging_state.raw_cr3() & !(1u64 << 63)) == old_cr3;
+        let post_resume_workspace_verified =
+            critical_page_table.table_frame_capacity() == candidate_table_capacity
+                && critical_page_table.used_table_frames() == candidate_table_used
+                && critical_page_table.available_table_frames() == candidate_table_available
+                && critical_page_table.mapping_count() == candidate_table_mapping_count
+                && post_resume_workspace_slots == candidate_table_capacity
+                && post_resume_active_slots == candidate_table_used
+                && post_resume_unique_frame_addresses
+                && post_resume_root_slot_verified;
+
+        let kernel_virtual_address = memory::VirtualAddress::new(kernel_entry_address);
+        let candidate_kernel_translation =
+            critical_page_table.translate(kernel_virtual_address);
+        let active_kernel_translation =
+            page_table_inspector.translate(kernel_virtual_address);
+        let post_resume_kernel_translation_verified =
+            match (candidate_kernel_translation, active_kernel_translation) {
+                (Ok(Some(candidate)), Ok(Some(active))) => {
+                    candidate.physical_address() == active.physical_address()
+                        && candidate.is_executable()
+                        && !candidate.is_writable()
+                        && !candidate.is_user_accessible()
+                        && active.permissions().is_executable()
+                        && !active.permissions().is_writable()
+                        && !active.permissions().is_user_accessible()
+                }
+                _ => false,
+            };
+
+        let stack_range_after_resume = kernel_image_layout.bootstrap_stack();
+        let post_resume_stack_in_range = post_resume_rsp >= stack_range_after_resume.start()
+            && post_resume_rsp < stack_range_after_resume.end();
+        let stack_virtual_address = memory::VirtualAddress::new(post_resume_rsp);
+        let candidate_stack_translation =
+            critical_page_table.translate(stack_virtual_address);
+        let active_stack_translation =
+            page_table_inspector.translate(stack_virtual_address);
+        let post_resume_stack_translation_verified = post_resume_stack_in_range
+            && match (candidate_stack_translation, active_stack_translation) {
+                (Ok(Some(candidate)), Ok(Some(active))) => {
+                    candidate.physical_address() == active.physical_address()
+                        && candidate.is_writable()
+                        && !candidate.is_executable()
+                        && !candidate.is_user_accessible()
+                        && active.permissions().is_writable()
+                        && !active.permissions().is_executable()
+                        && !active.permissions().is_user_accessible()
+                }
+                _ => false,
+            };
+
+        let post_resume_pmm_verified = post_resume_pmm_accounting.is_consistent()
+            && post_resume_pmm_accounting.allocated_frames() == candidate_table_capacity as u64
+            && post_resume_pmm_accounting.total_frames() == handoff_summary.frame_count()
+            && post_resume_claims_clear
+            && post_resume_interrupts_disabled;
+
+        if !post_resume_root_verified
+            || !post_resume_workspace_verified
+            || !post_resume_kernel_translation_verified
+            || !post_resume_stack_translation_verified
+            || !post_resume_pmm_verified
+        {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Post-IRETQ candidate page-table retention audit failed.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+
+        arch::x86_64::serial::write_str("[PMM-CR3-POST-RESUME] consistent=1 allocated=");
+        arch::x86_64::serial::write_dec_u64(post_resume_pmm_accounting.allocated_frames());
+        arch::x86_64::serial::write_str(" candidate_frames=");
+        arch::x86_64::serial::write_dec_u64(candidate_table_capacity as u64);
+        arch::x86_64::serial::write_str(" candidate_used=");
+        arch::x86_64::serial::write_dec_u64(critical_page_table.used_table_frames() as u64);
+        arch::x86_64::serial::write_str(" candidate_available=");
+        arch::x86_64::serial::write_dec_u64(critical_page_table.available_table_frames() as u64);
+        arch::x86_64::serial::write_str(" workspace_slots=");
+        arch::x86_64::serial::write_dec_u64(post_resume_workspace_slots as u64);
+        arch::x86_64::serial::write_str(" active_slots=");
+        arch::x86_64::serial::write_dec_u64(post_resume_active_slots as u64);
+        arch::x86_64::serial::write_str(" unique_frames=1 root_slot_verified=1 mappings=");
+        arch::x86_64::serial::write_dec_u64(critical_page_table.mapping_count() as u64);
+        arch::x86_64::serial::write_str(" candidate_root=");
+        arch::x86_64::serial::write_hex_u64(candidate_root_physical_address);
+        arch::x86_64::serial::write_str(" active_root=");
+        arch::x86_64::serial::write_hex_u64(post_resume_paging_state.active_root_physical_address());
         arch::x86_64::serial::write_str(
-            "[TRANSITION-ROLLBACK-RESUME] exception_returned=1 old_root_active=1 interrupts_disabled=1 candidate_frames_retained=1 status=verified\r\n",
+            " root_verified=1 kernel_translation_verified=1 stack_translation_verified=1 claims_clear=1 interrupts_disabled=1 quiescence=deferred status=verified\\r\\n",
         );
+        arch::x86_64::serial::write_str(
+            "[TRANSITION-ROLLBACK-RESUME] exception_returned=1 old_root_active=1 ",
+        );
+        arch::x86_64::serial::write_str(
+            "interrupts_disabled=1 candidate_frames_retained=1 status=verified\\r\\n",
+        );
+        debugcon_write_str("[DEBUG] ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_PASSED\r\n");
         debugcon_write_str("[DEBUG] ZYROS_CR3_ROLLBACK_RESUMED\r\n");
     }
 

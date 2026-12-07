@@ -1041,6 +1041,52 @@ elif [[ "$EXPECT_CR3_ROLLBACK_TEST" == "1" ]]; then
     echo "CR3 ROLLBACK TEST FAILED: the resumed continuation marker is missing." >&2
     exit 1
   fi
+  if ! grep -Fq '[DEBUG] ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "CR3 ROLLBACK TEST FAILED: the post-resume retention audit marker is missing." >&2
+    exit 1
+  fi
+
+  POST_RESUME_LINE="$(grep -F '[PMM-CR3-POST-RESUME]' "$SERIAL_LOG" | tail -n 1 || true)"
+  if [[ -z "$POST_RESUME_LINE" ]]; then
+    echo "CR3 ROLLBACK TEST FAILED: the post-IRETQ candidate retention audit is missing." >&2
+    exit 1
+  fi
+  for required in \
+    "consistent=1" \
+    "root_verified=1" \
+    "kernel_translation_verified=1" \
+    "stack_translation_verified=1" \
+    "unique_frames=1" \
+    "root_slot_verified=1" \
+    "claims_clear=1" \
+    "interrupts_disabled=1" \
+    "quiescence=deferred" \
+    "status=verified"; do
+    if [[ "$POST_RESUME_LINE" != *"$required"* ]]; then
+      echo "CR3 ROLLBACK TEST FAILED: post-resume audit lacks $required." >&2
+      echo "Observed: $POST_RESUME_LINE" >&2
+      exit 1
+    fi
+  done
+
+  POST_ALLOCATED="$(sed -n 's/.* allocated=\([0-9][0-9]*\).*/\1/p' <<<"$POST_RESUME_LINE")"
+  POST_CANDIDATE_FRAMES="$(sed -n 's/.* candidate_frames=\([0-9][0-9]*\).*/\1/p' <<<"$POST_RESUME_LINE")"
+  POST_CANDIDATE_USED="$(sed -n 's/.* candidate_used=\([0-9][0-9]*\).*/\1/p' <<<"$POST_RESUME_LINE")"
+  POST_CANDIDATE_AVAILABLE="$(sed -n 's/.* candidate_available=\([0-9][0-9]*\).*/\1/p' <<<"$POST_RESUME_LINE")"
+  POST_WORKSPACE_SLOTS="$(sed -n 's/.* workspace_slots=\([0-9][0-9]*\).*/\1/p' <<<"$POST_RESUME_LINE")"
+  POST_ACTIVE_SLOTS="$(sed -n 's/.* active_slots=\([0-9][0-9]*\).*/\1/p' <<<"$POST_RESUME_LINE")"
+  if [[ -z "$POST_ALLOCATED" || -z "$POST_CANDIDATE_FRAMES" \
+      || -z "$POST_CANDIDATE_USED" || -z "$POST_CANDIDATE_AVAILABLE" \
+      || -z "$POST_WORKSPACE_SLOTS" || -z "$POST_ACTIVE_SLOTS" \
+      || "$POST_ALLOCATED" -ne "$POST_CANDIDATE_FRAMES" \
+      || "$POST_CANDIDATE_FRAMES" -ne "$POST_WORKSPACE_SLOTS" \
+      || "$POST_CANDIDATE_USED" -ne "$POST_ACTIVE_SLOTS" \
+      || "$POST_CANDIDATE_USED" -le 0 \
+      || $((POST_CANDIDATE_USED + POST_CANDIDATE_AVAILABLE)) -ne "$POST_WORKSPACE_SLOTS" ]]; then
+    echo "CR3 ROLLBACK TEST FAILED: post-resume candidate-frame accounting is inconsistent." >&2
+    echo "Observed: $POST_RESUME_LINE" >&2
+    exit 1
+  fi
 
   TRANSITION_LINE="$(grep -F '[TRANSITION] old_cr3=' "$SERIAL_LOG" | tail -n 1)"
   ROLLBACK_LINE="$(grep -F '[TRANSITION-ROLLBACK]' "$SERIAL_LOG" | tail -n 1)"

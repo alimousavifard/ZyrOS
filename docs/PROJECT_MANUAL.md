@@ -7877,20 +7877,28 @@ and finishes with zero executable and zero W+X aliases in the reserved 64 KiB
 test zone. This is a bounded test-zone result, not system-wide HHDM W^X or SMP
 shootdown proof. See ADR-026.
 
-### Phase C1.3.5 candidate — resumable test-only CR3 rollback
+### Phase C1.3.5 accepted — resumable test-only CR3 rollback
 
-Baseline: C1.3.4 accepted at CI #136, commit `7ae0736`.
+Accepted at GitHub Actions CI #138, commit
+`f554f0631d45e1177cc3a04080856b60b3fcd463`.
 
-The existing `qemu-cr3-rollback-test` switches to a detached candidate root,
-raises a controlled `#UD`, and verifies that the exception dispatcher restores
-the old CR3. The current test then halts in the exception path. C1.3.5 changes
-only this dedicated test profile: the dispatcher may advance the saved RIP
-past the exact two-byte UD2 and return through `IRETQ` only when the candidate
-was observed active, the old CR3 was restored, the exception came from ring 0,
-and the faulting opcode is the expected UD2.
+The dedicated `qemu-cr3-rollback-test` profile observes the candidate CR3
+active before the controlled `#UD`, restores the exact old CR3 in the exception
+path, validates the exact two-byte `UD2`, advances the saved RIP, and returns
+through `IRETQ`. The resumed caller independently verifies the old root and
+interrupt state. Candidate page-table frames remain retained until the test
+profile halts. This acceptance does not enable production CR3 activation or
+establish SMP safety. See ADR-027.
 
-The resumed kernel continuation must independently recapture CR3, verify the
-old root and PCID/control bits, confirm maskable interrupts remain disabled,
-and report that candidate page-table frames are intentionally retained. Normal
-boot and all non-CR3 test profiles retain the non-returning exception policy.
-This is not production CR3 activation and does not prove SMP safety. See ADR-027.
+### Phase C1.3.6 candidate — post-resume candidate retention audit
+
+Baseline: C1.3.5 accepted at CI #138, commit
+`f554f0631d45e1177cc3a04080856b60b3fcd463`.
+
+The next candidate strengthens the CR3 test profile after `IRETQ`: it rechecks
+the candidate root and page-table workspace, confirms that all candidate frame
+tokens remain allocated with unique, aligned frame identities, compares
+candidate and active physical translations and permissions for the kernel entry
+and resumed bootstrap stack, and revalidates PMM accounting and interrupt state.
+Candidate frames remain intentionally retained; reclamation
+and production CR3 activation are not part of this phase. See ADR-028.

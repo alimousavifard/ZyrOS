@@ -342,11 +342,12 @@ require("active_hhdm_leaf_entries" in read("src/arch/x86_64/buddy_page_table.rs"
 require("ADR-022-hhdm-alias-wx-remediation.md" in "\n".join(
             str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md")),
         "HHDM alias W^X remediation decision record is missing")
-require("GitHub Actions #136" in readme
-        and "7ae073619ba815432c6a5ceefbc3595268fd47b3" in readme
-        and "C1.3.5 recoverable CR3 rollback continuation candidate" in readme
+require("GitHub Actions #138" in readme
+        and "f554f0631d45e1177cc3a04080856b60b3fcd463" in readme
+        and "Accepted CR3 rollback probe" in readme
+        and "C1.3.6 re-audits candidate page-table frame retention" in readme
         and "remediation remains" in " ".join(read("docs/decisions/ADR-022-hhdm-alias-wx-remediation.md").split()),
-        "README must record accepted C1.3.4 evidence and identify the pending C1.3.5 CR3 rollback continuation")
+        "README must record accepted C1.3.4/C1.3.5 evidence and identify the C1.3.6 candidate")
 
 
 require("preflight_hhdm_nx_transition" in read("src/arch/x86_64/buddy_page_table.rs")
@@ -422,3 +423,17 @@ require('pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionF
         and "ZYROS_CR3_ROLLBACK_RESUMED" in qemu_test
         and "ADR-027-resumable-cr3-rollback-probe.md" in adr_files,
         "C1.3.5 must resume only the verified test UD2 after restoring the old CR3 and gate the continuation in QEMU")
+require("candidate_table_mapping_count" in main
+        and "frame_workspace()" in main
+        and "post_resume_active_slots" in main
+        and "post_resume_unique_frame_addresses" in main
+        and "post_resume_root_slot_verified" in main
+        and "post_resume_kernel_translation_verified" in main
+        and "post_resume_stack_translation_verified" in main
+        and "[PMM-CR3-POST-RESUME]" in main
+        and "ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_PASSED" in main
+        and "[PMM-CR3-POST-RESUME]" in qemu_test
+        and "ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_PASSED" in qemu_test
+        and "quiescence=deferred" in qemu_test
+        and "ADR-028-post-resume-candidate-retention-audit.md" in adr_files,
+        "C1.3.6 must re-audit candidate page-table ownership and kernel/stack translations after IRETQ resume")

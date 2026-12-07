@@ -11,17 +11,17 @@ The Kernel remains independent: boot and fundamental local operation must not de
 ## Current source baseline
 
 - **Kernel version:** 0.0.80 (experimental development source; no 0.0.81 release tag has been cut).
-- **Latest accepted source commit:** `7ae0736` (Phase C1.3.4; CI #136).
-- **Latest accepted CI:** GitHub Actions #136 passed for `7ae073619ba815432c6a5ceefbc3595268fd47b3` and produced the 0.0.80 ISO (1.46 MB) and boot diagnostics (39.8 KB).
-- **Accepted memory hardening:** C1.3.4 verifies a forced HHDM NX transaction rollback after five local TLB invalidations: all 16 original PTEs are restored, all 16 rollback invalidations execute, the alias audit matches its original state, and the subsequent ordinary NX commit leaves zero executable and zero W+X aliases in the reserved 64 KiB test zone.
-- **Previous accepted milestone:** 0.0.79 — all-zone Buddy construction and audit rehearsal; GitHub Actions #113 passed on commit `4f8660288f0e030533ea1b0784a9bd385bca9b9f`.
+- **Latest accepted source commit:** `f554f06` (Phase C1.3.5; CI #138).
+- **Latest accepted CI:** GitHub Actions #138 passed for `f554f0631d45e1177cc3a04080856b60b3fcd463` and produced the 0.0.80 ISO (1.46 MB) and boot diagnostics (39.8 KB).
 - **Historical exact-commit baseline:** GitHub Actions #132 accepted commit `970bbff19832a6665185a816dd53c0ed88887172` as the preceding C1.1.2 validation milestone.
-- **QEMU coverage:** Normal, Exception, IST1, CR3 Rollback, and HHDM NX Rollback profiles pass. The CR3 rollback probe still ends in the controlled exception path; production Address Space activation remains disabled.
+- **Accepted memory hardening:** C1.3.4 verifies a forced HHDM NX transaction rollback after five local TLB invalidations: all 16 original PTEs are restored, all 16 rollback invalidations execute, the alias audit matches its original state, and the subsequent NX commit leaves zero executable and zero W+X aliases in the reserved 64 KiB test zone.
+- **Accepted CR3 rollback probe:** C1.3.5 verifies candidate-root activation in the dedicated QEMU profile, restoration of the exact old CR3 after a controlled `#UD`, and continuation through `IRETQ`. Candidate page-table frames remain intentionally retained until the test profile halts.
+- **QEMU coverage:** Normal, Exception, IST1, CR3 Rollback, and HHDM NX Rollback profiles pass. The CR3 continuation remains test-only; production Address Space activation remains disabled.
 - **Target:** x86-64 in QEMU; freestanding Rust `no_std`; Limine boot adapter.
-- **Memory boundary:** the Buddy manager commits its source-derived zones and passes bounded allocation/free and multi-order stress tests in Normal, Exception and IST profiles. The CR3 rollback-only profile retains candidate page-table frames for its transition test. Profile-specific zone/frame counts are diagnostics and are not normalized.
-- **Next candidate:** C1.3.5 recoverable CR3 rollback continuation candidate; it makes the test-only CR3 rollback probe recover through `IRETQ`, continue on the restored old root, and verify the post-exception execution context. This does not authorize production CR3 activation or establish SMP safety.
+- **Memory boundary:** the Buddy manager commits its source-derived zones and passes bounded allocation/free and multi-order stress tests in Normal, Exception and IST profiles. The CR3 rollback-only profile retains candidate page-table frames for its transition and post-resume audit.
+- **Next candidate:** C1.3.6 re-audits candidate page-table frame retention, root identity, and kernel/stack translations after the verified `IRETQ` continuation. It does not reclaim candidate frames or authorize production CR3 activation.
 
-Production CR3 activation remains `decision=NO-GO`. The successful HHDM NX rollback test is a separate transaction and does not prove the safety of switching address spaces. The next candidate will strengthen the CR3 rollback probe by allowing only the exact, verified test `#UD` to return after the old root has been restored. ZyrOS remains experimental and is not a stable or generally usable desktop, mobile or server operating system. Scheduler, process isolation, user mode, production IPC, filesystem, networking, broad drivers, service manager and native application runtime remain future work.
+Production CR3 activation remains `decision=NO-GO`. The test-only rollback probe is not production transition evidence. Scheduler, process isolation, user mode, production IPC, filesystem, networking, broad drivers, service manager and native application runtime remain future work. ZyrOS remains experimental and is not a stable or generally usable desktop, mobile or server operating system.
 
 ## Architecture direction
 
@@ -58,7 +58,7 @@ cargo test --manifest-path platform/Cargo.toml --workspace --target x86_64-unkno
 - [Project Manual](docs/PROJECT_MANUAL.md) — canonical kernel status, implementation matrix, history and contribution rules.
 - [Master Architecture](docs/architecture/MASTER_ARCHITECTURE.md) — consolidated product and system architecture.
 - [RHELMA Integration](docs/integration/RHELMA_INTEGRATION.md) — ownership boundary, code reuse map and integration sequence.
-- [Architecture Decision Records](docs/decisions/) — proposed decisions requiring approval.
+- [Architecture Decision Records](docs/decisions/) — accepted and proposed architecture decisions.
 - [Platform Workspace](platform/README.md) — hosted Rust contracts and test commands.
 - [ZIP Apply Guide](docs/ZIP_APPLY_GUIDE.md) — safe steps for applying this source-only bundle to a Git branch.
 
