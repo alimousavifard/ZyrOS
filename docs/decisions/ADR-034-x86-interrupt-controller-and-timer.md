@@ -1,6 +1,6 @@
 # ADR-034: Staged x86-64 interrupt-controller and hardware-timer bring-up
 
-- **Status:** Accepted for staged implementation; B2.0A RSDP discovery candidate pending CI
+- **Status:** Accepted for staged implementation; B2.0A RSDP discovery correction pending exact-commit CI after #155
 - **Date:** 2026-12-07
 - **Baseline:** CI #153, commit `f92488b53e6ae694016f3d5a63d529f8b6240402`
 - **Related:** ADR-027, ADR-028, ADR-029, ADR-031
@@ -192,6 +192,14 @@ ACPI is non-fatal to the current memory-only boot path and explicitly leaves
 APIC/IRQ setup disabled.
 
 The synthetic boot contract covers ACPI 1.0 RSDT selection, ACPI 2.0+ XSDT
-selection, base and extended checksums, signature/length/root failures, and
-accepted/rejected ACPI memory-region classes. Exact-commit CI is required
-before this implementation stage is accepted.
+selection, base and extended checksums, signature/length/root failures,
+unaligned root-table addresses, and accepted/rejected ACPI memory-region
+classes. Exact-commit CI is required before this implementation stage is
+accepted.
+
+ACPI SDT addresses are treated as byte addresses. The RSDT/XSDT pointer
+validation must not invent a 4-byte or 8-byte alignment requirement; it must
+instead validate overflow-safe coverage of the complete header in an
+ACPI-mapped region. Subsequent table parsers must read packed firmware data
+through bounded byte operations and must not form naturally aligned Rust
+references to firmware-provided addresses.

@@ -8,18 +8,25 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **GitHub Actions #153** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/47891945016) · `f92488b53e6ae694016f3d5a63d529f8b6240402` | **Passed** · 4m 9s |
-| Kernel build, ELF and ISO | `f92488b` | Passed · ISO 1.46 MB |
-| Host memory-core tests and freestanding target check | `f92488b` | Passed |
-| Hosted platform tests and both Clippy jobs | `f92488b` | Passed |
-| Strict Rustfmt checks | `f92488b` | Passed for both workspaces |
-| Normal, Exception, IST1, CR3 Rollback and HHDM NX Rollback QEMU profiles | `f92488b` | All five passed |
-| Boot diagnostics artifact | CI #153 | Produced · 40.5 KB ZIP |
-| Full-source artifact | CI #153 | Produced · 573 KB |
-| Dependency report | CI #153 | 86 packages · 0 policy failures |
+| Latest exact-commit CI | **GitHub Actions #155** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/47907036338) · `92be4d215d5f337d6278ab0db211ecfaa114a855` | **Failed** · Normal QEMU ACPI snapshot assertion |
+| Repository inventory and metadata checks | `92be4d2` | Passed |
+| Kernel build, ELF and ISO | `92be4d2` | Passed · ISO 1.46 MB |
+| Host memory-core tests and freestanding target check | `92be4d2` | Passed |
+| Hosted platform tests and both Clippy jobs | `92be4d2` | Passed |
+| Strict Rustfmt checks | `92be4d2` | Passed for both workspaces |
+| Normal QEMU profile | `92be4d2` | Failed at ACPI snapshot acceptance; other profiles not reached |
+| Boot diagnostics artifact | CI #155 | Produced · 8.15 KB ZIP |
+| Full-source artifact | CI #155 | Produced · 581 KB |
+| Platform lock/license artifact | CI #155 | 86 packages · 0 policy failures · 6.66 KB ZIP |
 | Production CR3 activation | Current | **NO-GO** |
 
-The exact-commit workflow passed all jobs on CI #153. The CR3 rollback profile reports all six post-resume checks true with `failure_mask=0`; the HHDM NX rollback profile restores all 16 PTEs after the injected partial update and verifies the alias audit. The Exception and IST1 profiles deliberately trigger controlled exceptions and verify their handlers/stack paths; their expected halts are not Normal Boot failures. The Clippy commands passed, but the project has not yet promoted all warnings to errors with `-D warnings`. CI #153 also validates the documentation/IRQ-plan consolidation; it does not yet test the new B2.0A RSDP implementation candidate.
+The previous all-profile passing baseline remains GitHub Actions #153
+(`f92488b53e6ae694016f3d5a63d529f8b6240402`); CI #152
+(`28d1daf118f310ebd8a9751f6d7e1582cdd02d20`) remains part of the accepted
+platform/quality-gate history. Those baseline results are retained as historical
+evidence and are not presented as validation of the C1.3.17 correction.
+
+CI #155 reached the normal QEMU boot test and produced the 0.0.80 ISO plus boot diagnostics. Limine base revision 5 supplied an RSDP, and the kernel completed its memory and Buddy runtime checks, but B2.0A rejected the selected root-table address because the candidate imposed a 4-byte/8-byte alignment rule not required by the ACPI table format. The failure is isolated to ACPI root-header validation; the RSDP response itself was present. C1.3.17 removes that alignment assumption while retaining overflow-safe ACPI-memory coverage checks. The other QEMU profiles were not accepted by this failed workflow; they must be rerun on the corrected exact commit.
 
 ## 2. Resolution of CI #142
 
@@ -299,24 +306,30 @@ test-only timer interrupt. See proposed ADR-034. Normal boot must keep IF
 disabled until that work has its own acceptance evidence.
 
 
-## 16. B2.0A ACPI RSDP discovery candidate — C1.3.16
+## 16. B2.0A ACPI RSDP discovery — C1.3.16 / C1.3.17 correction
 
-The next full-source candidate is based on the exact CI #153 artifact and adds a
-read-only Limine RSDP request. It converts the base-revision-4+ HHDM virtual
-address to a physical address, requires the RSDP and selected root-table header
-to be covered by ACPI-reclaimable, ACPI-NVS or reserved-mapped memory, validates
-the RSDP signature/checksums/revision/length, and stores only scalar values in
-`BootInfoSnapshot`. The Limine response pointer is cleared with the existing
-memory-map and HHDM response pointers.
+C1.3.16 added a read-only Limine RSDP request. It converts the base-revision-4+
+HHDM virtual address to a physical address, validates the RSDP signature,
+checksums, revision and length, verifies the RSDP and selected root-table header
+ranges against ACPI-reclaimable, ACPI-NVS or reserved-mapped memory, and stores
+only scalar values in `BootInfoSnapshot`. The Limine response pointer is
+cleared with the existing memory-map and HHDM response pointers.
+
+CI #155 confirmed that the RSDP response is present under Limine base revision
+5. The candidate then rejected the root-table address because it required
+4-byte RSDT or 8-byte XSDT alignment. That alignment assumption is not part of
+the ACPI root-table pointer contract. C1.3.17 removes the alignment check and
+adds a regression case for an unaligned XSDT address. The complete 36-byte
+header must still be covered by an ACPI-mapped region, with overflow-safe range
+validation.
 
 The boot path treats missing or malformed ACPI as an explicit unavailable
-state; it does not halt the memory-only kernel. It does not parse XSDT/RSDT
-contents, MADT or FADT, does not inspect PAT, does not map MMIO, and does not
-touch APIC registers or enable interrupts. A synthetic parser/memory-map
-contract test runs during QEMU boot.
+state; it does not halt the memory-only kernel. This stage still does not parse
+XSDT/RSDT contents, MADT or FADT, inspect PAT, map MMIO, touch APIC registers
+or enable interrupts.
 
-**Acceptance pending:** exact-commit CI must compile the new Rust module, pass
+**Acceptance pending:** exact-commit CI must compile the correction, pass
 Rustfmt/Clippy, boot all five existing QEMU profiles, and emit
-`ZYROS_ACPI_RSDP_PARSER_TEST_PASSED` plus `ZYROS_ACPI_RSDP_SNAPSHOT_VALIDATED`
-on the Normal profile. ACPI absence must remain non-fatal and keep APIC/IRQ
-setup disabled.
+`ZYROS_ACPI_RSDP_PARSER_TEST_PASSED` plus
+`ZYROS_ACPI_RSDP_SNAPSHOT_VALIDATED` on the Normal profile. ACPI absence must
+remain non-fatal and keep APIC/IRQ setup disabled.

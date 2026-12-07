@@ -107,7 +107,7 @@ Implementation is not yet accepted.
 Required sequence:
 1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
    ACPI-region validation, RSDP checksum/length validation and pointer-free
-   boot snapshot. Implemented in candidate C1.3.16; exact-commit CI pending.
+   boot snapshot. C1.3.16 exposed an over-strict root-table alignment check in CI #155; C1.3.17 removes that assumption and awaits exact-commit CI.
 2. **B2.0B — ACPI tables:** validate RSDT/XSDT SDT headers/checksums and parse
    MADT/FADT with bounded entry lengths, capacities and immutable snapshots.
 3. **B2.0C — PAT/MMIO:** inspect active PAT, add audited UC 4 KiB device

@@ -4,6 +4,19 @@ All notable project changes are recorded here. This file tracks source changes
 and validation evidence; it does not imply that an experimental candidate is
 a stable release.
 
+## Unreleased — C1.3.17 ACPI root-table byte-address validation
+
+### Fixed
+- Removed the unsupported 4-byte/8-byte alignment requirement for RSDT/XSDT physical addresses.
+- Kept overflow-safe validation that the complete 36-byte root-table header is covered by ACPI-reclaimable, ACPI-NVS or reserved-mapped memory.
+- Documented that ACPI system-description tables are byte-addressed firmware data and future parsers must use bounded byte reads rather than aligned references.
+- Added a synthetic regression case for an unaligned XSDT address while preserving rejection of ranges outside ACPI-mapped memory.
+
+### Validation boundary
+- Diagnosed from CI #155 (`92be4d2`): Limine base revision 5 supplied an RSDP; the kernel rejected the selected root-table address solely because of an alignment assumption. The normal boot then completed its memory/Buddy tests, but the CI ACPI snapshot assertion failed.
+- The source package does not include Rust, rustfmt, Clippy or QEMU in the current editing environment. Exact-commit CI must compile the change and pass the normal ACPI QEMU profile before B2.0A is accepted.
+- No ACPI table is dereferenced by this correction; APIC/IRQ setup remains disabled, IF remains disabled, and production CR3 activation remains NO-GO.
+
 ## Unreleased — C1.3.11 commercial licensing and platform governance
 
 ### Added
@@ -91,13 +104,14 @@ a stable release.
 - Added the Limine RSDP request using the protocol-defined request identifier.
 - Added a fail-closed, read-only ACPI RSDP capture path for Limine base revision 4+.
 - Converted the returned HHDM virtual address to a physical address and checked the RSDP/root-header ranges against ACPI-reclaimable, ACPI-NVS and reserved-mapped memory.
-- Validated RSDP signature, v1 checksum, extended revision/length/checksum, root-table selection and alignment.
+- Validated RSDP signature, v1 checksum, extended revision/length/checksum and root-table selection; root-table header coverage is range-checked without imposing an unsupported alignment requirement.
 - Added a pointer-free ACPI RSDP summary to `BootInfoSnapshot` and cleared the Limine RSDP response pointer with the existing boot responses.
-- Added synthetic ACPI 1.0/2.0+ parser and ACPI memory-region contract tests.
+- Added synthetic ACPI 1.0/2.0+ parser and ACPI memory-region contract tests, including unaligned root-table address coverage.
 - Updated the QEMU harness to require the synthetic parser marker in every profile and a real Limine RSDP snapshot in the normal q35 profile.
 - Updated CI packaging and metadata expectations to C1.3.16.
 
 ### Validation boundary
-- This is an implementation candidate derived from the exact CI #153 full-source artifact. The current environment does not contain Rust, rustfmt, Clippy or QEMU, so this Rust change has not been compiled or boot-tested here.
-- Exact-commit CI must pass formatting, Clippy, Kernel/ELF/ISO checks and all five QEMU profiles, and must report the RSDP parser/snapshot markers before B2.0A is accepted.
+- CI #155 compiled and packaged this candidate, passed the repository inventory/metadata, Rustfmt, dependency-license, host memory-core, freestanding memory-core, hosted platform, both Clippy, kernel build, ELF and ISO steps.
+- CI #155 failed only when the Normal QEMU profile required a validated RSDP snapshot; diagnostics show the RSDP response was present, but the candidate rejected the selected root-table address for an unsupported alignment assumption.
+- The current editing environment does not contain Rust, rustfmt, Clippy or QEMU. The C1.3.17 correction therefore requires exact-commit CI before B2.0A is accepted.
 - XSDT/RSDT contents, MADT/FADT parsing, PAT inspection, UC MMIO mappings, APIC, IRQ dispatch and timer remain unimplemented. Production CR3 remains NO-GO and IF remains disabled.

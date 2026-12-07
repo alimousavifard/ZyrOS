@@ -33,12 +33,6 @@ impl AcpiRootKind {
         }
     }
 
-    const fn alignment(self) -> u64 {
-        match self {
-            Self::Rsdt => 4,
-            Self::Xsdt => 8,
-        }
-    }
 }
 
 /// ZyrOS-owned, pointer-free RSDP summary.
@@ -92,7 +86,6 @@ pub enum AcpiError {
     InvalidRsdpLength,
     InvalidExtendedRsdpChecksum,
     MissingRootTable,
-    MisalignedRootTableAddress,
     RootTableHeaderOutsideAcpiMemory,
 }
 
@@ -115,7 +108,6 @@ impl AcpiError {
             Self::InvalidRsdpLength => "ACPI RSDP extended length is invalid",
             Self::InvalidExtendedRsdpChecksum => "ACPI RSDP extended checksum is invalid",
             Self::MissingRootTable => "ACPI RSDP does not identify an RSDT or XSDT",
-            Self::MisalignedRootTableAddress => "ACPI root-table address is misaligned",
             Self::RootTableHeaderOutsideAcpiMemory => {
                 "ACPI root-table header is outside ACPI-mapped memory"
             }
@@ -254,9 +246,13 @@ unsafe fn capture_rsdp<S: MemoryRegionSource + ?Sized>(
     };
 
     let (root_kind, root_physical_address) = parsed.root()?;
-    if root_physical_address % root_kind.alignment() != 0 {
-        return Err(AcpiError::MisalignedRootTableAddress);
-    }
+
+    // ACPI supplies SDT locations as physical byte addresses and does not
+    // define a natural-alignment requirement for the table header itself.
+    // Firmware may therefore place a root table at an unaligned address.
+    // Keep this boundary byte-oriented: validate the complete header range
+    // against ACPI-mapped memory, and require future parsers to use bounded
+    // byte reads rather than aligned references to packed firmware data.
     if !acpi_region_contains(memory_map, root_physical_address, ACPI_SDT_HEADER_BYTES) {
         return Err(AcpiError::RootTableHeaderOutsideAcpiMemory);
     }
@@ -422,6 +418,21 @@ pub(crate) fn test_rsdp_parser_contract() -> bool {
         return false;
     }
 
+    // Root-table addresses are byte addresses; do not impose an alignment
+    // constraint that the ACPI table format does not require.
+    let mut unaligned_root = bytes;
+    unaligned_root[24..32].copy_from_slice(&0x2003u64.to_le_bytes());
+    if !set_checksum(&mut unaligned_root, 32) {
+        return false;
+    }
+    let unaligned_parsed = match parse_rsdp_bytes(&unaligned_root) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    if unaligned_parsed.root() != Ok((AcpiRootKind::Xsdt, 0x2003)) {
+        return false;
+    }
+
     let mut v1 = [0u8; RSDP_V1_BYTES];
     v1[..8].copy_from_slice(RSDP_SIGNATURE);
     v1[15] = 0;
@@ -489,6 +500,7 @@ pub(crate) fn test_rsdp_parser_contract() -> bool {
         kind: MemoryRegionKind::AcpiReclaimable,
     }]);
     if !acpi_region_contains(&acpi_region, 0x1000, 36)
+        || !acpi_region_contains(&acpi_region, 0x2003, ACPI_SDT_HEADER_BYTES)
         || !acpi_region_contains(&acpi_region, 0x4ff0, 0x10)
         || acpi_region_contains(&acpi_region, 0x4ff0, 0x20)
         || acpi_region_contains(&acpi_region, u64::MAX - 7, 16)
