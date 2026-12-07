@@ -1033,6 +1033,16 @@ elif [[ "$EXPECT_CR3_ROLLBACK_TEST" == "1" ]]; then
     echo "CR3 ROLLBACK TEST FAILED: the verified #UD path did not return through IRETQ." >&2
     exit 1
   fi
+  if ! grep -Fq '[DEBUG] ZYROS_CR3_POST_RESUME_RETENTION_DIAGNOSTICS_EMITTED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "CR3 ROLLBACK TEST FAILED: post-resume per-condition diagnostics were not emitted." >&2
+    grep -E '^\[(CR3-POST-RESUME|PMM-CR3-POST-RESUME|TRANSITION-ROLLBACK)' "$SERIAL_LOG" >&2 || true
+    exit 1
+  fi
+  if ! grep -Fq '[DEBUG] ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "CR3 ROLLBACK TEST FAILED: the post-resume retention audit did not pass. Per-condition diagnostics follow:" >&2
+    grep -E '^\[(CR3-POST-RESUME|PMM-CR3-POST-RESUME|TRANSITION-ROLLBACK)' "$SERIAL_LOG" >&2 || true
+    exit 1
+  fi
   if ! grep -Fq '[TRANSITION-ROLLBACK-RESUME] exception_returned=1 old_root_active=1 interrupts_disabled=1 candidate_frames_retained=1 status=verified' "$SERIAL_LOG" 2>/dev/null; then
     echo "CR3 ROLLBACK TEST FAILED: execution did not resume safely on the original CR3." >&2
     exit 1
@@ -1041,8 +1051,31 @@ elif [[ "$EXPECT_CR3_ROLLBACK_TEST" == "1" ]]; then
     echo "CR3 ROLLBACK TEST FAILED: the resumed continuation marker is missing." >&2
     exit 1
   fi
-  if ! grep -Fq '[DEBUG] ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
-    echo "CR3 ROLLBACK TEST FAILED: the post-resume retention audit marker is missing." >&2
+
+  for diagnostic in \
+    '[CR3-POST-RESUME-ROOT]' \
+    '[CR3-POST-RESUME-WORKSPACE]' \
+    '[CR3-POST-RESUME-KERNEL]' \
+    '[CR3-POST-RESUME-STACK]' \
+    '[CR3-POST-RESUME-PMM]' \
+    '[CR3-POST-RESUME-CHECKS]'; do
+    if ! grep -Fq "$diagnostic" "$SERIAL_LOG" 2>/dev/null; then
+      echo "CR3 ROLLBACK TEST FAILED: missing diagnostic record $diagnostic." >&2
+      grep -E '^\[(CR3-POST-RESUME|PMM-CR3-POST-RESUME|TRANSITION-ROLLBACK)' "$SERIAL_LOG" >&2 || true
+      exit 1
+    fi
+  done
+
+  POST_RESUME_CHECKS_LINE="$(grep -F '[CR3-POST-RESUME-CHECKS]' "$SERIAL_LOG" | tail -n 1 || true)"
+  if [[ "$POST_RESUME_CHECKS_LINE" != *"root=1"* \
+      || "$POST_RESUME_CHECKS_LINE" != *"workspace=1"* \
+      || "$POST_RESUME_CHECKS_LINE" != *"kernel_translation=1"* \
+      || "$POST_RESUME_CHECKS_LINE" != *"stack_in_range=1"* \
+      || "$POST_RESUME_CHECKS_LINE" != *"stack_translation=1"* \
+      || "$POST_RESUME_CHECKS_LINE" != *"pmm=1"* \
+      || "$POST_RESUME_CHECKS_LINE" != *"failure_mask=0x0000000000000000"* ]]; then
+    echo "CR3 ROLLBACK TEST FAILED: one or more post-resume retention predicates failed." >&2
+    echo "Observed: $POST_RESUME_CHECKS_LINE" >&2
     exit 1
   fi
 

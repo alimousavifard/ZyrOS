@@ -345,9 +345,9 @@ require("ADR-022-hhdm-alias-wx-remediation.md" in "\n".join(
 require("GitHub Actions #138" in readme
         and "f554f0631d45e1177cc3a04080856b60b3fcd463" in readme
         and "Accepted CR3 rollback probe" in readme
-        and "C1.3.6 re-audits candidate page-table frame retention" in readme
+        and "C1.3.7 adds per-condition diagnostics" in readme
         and "remediation remains" in " ".join(read("docs/decisions/ADR-022-hhdm-alias-wx-remediation.md").split()),
-        "README must record accepted C1.3.4/C1.3.5 evidence and identify the C1.3.6 candidate")
+        "README must record accepted C1.3.4/C1.3.5 evidence and identify the C1.3.7 diagnostic candidate")
 
 
 require("preflight_hhdm_nx_transition" in read("src/arch/x86_64/buddy_page_table.rs")
@@ -436,4 +436,27 @@ require("candidate_table_mapping_count" in main
         and "ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_PASSED" in qemu_test
         and "quiescence=deferred" in qemu_test
         and "ADR-028-post-resume-candidate-retention-audit.md" in adr_files,
-        "C1.3.6 must re-audit candidate page-table ownership and kernel/stack translations after IRETQ resume")
+        "C1.3.6 post-resume candidate retention audit baseline is missing")
+
+require(all(marker in main for marker in (
+            "[CR3-POST-RESUME-ROOT]",
+            "[CR3-POST-RESUME-WORKSPACE]",
+            "[CR3-POST-RESUME-KERNEL]",
+            "[CR3-POST-RESUME-STACK]",
+            "[CR3-POST-RESUME-PMM]",
+            "[CR3-POST-RESUME-CHECKS]",
+            "post_resume_failure_mask",
+            "post_resume_frame_issue_kind",
+            "frame_issue_index=",
+            "candidate_status=",
+            "error.as_str()",
+            "ZYROS_CR3_POST_RESUME_RETENTION_DIAGNOSTICS_EMITTED",
+            "ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_FAILED",
+        ))
+        and all(marker in qemu_test for marker in (
+            "ZYROS_CR3_POST_RESUME_RETENTION_DIAGNOSTICS_EMITTED",
+            "[CR3-POST-RESUME-CHECKS]",
+            "Per-condition diagnostics follow",
+        ))
+        and "ADR-029-post-resume-retention-diagnostics.md" in adr_files,
+        "C1.3.7 must emit per-condition post-IRETQ retention diagnostics without weakening the audit")

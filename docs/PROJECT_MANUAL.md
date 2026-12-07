@@ -105,7 +105,7 @@ before committing.
 
 ## Development status
 
-**Current kernel candidate:** 0.0.80 (Phase C1.3.5 recoverable CR3 rollback continuation candidate based on accepted C1.3.4 commit `7ae0736`; exact-commit CI pending; experimental, not a stable operating-system release)
+**Current kernel candidate:** 0.0.80 (Phase C1.3.7 post-`IRETQ` retention diagnostic candidate based on failed C1.3.6 commit `1235ec2`; exact-commit CI pending; experimental, not a stable operating-system release)
 **Previous accepted milestone:** 0.0.77 (full-capacity Buddy metadata workspace preflight; GitHub Actions #105 passed on commit `d393b41e71869a6448c478266c69fd38b6b628b1` and produced the 0.0.77 ISO (1.44 MB) and boot diagnostics (24.4 KB), per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), the Architecture and Roadmap sections of this manual, and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
@@ -949,27 +949,29 @@ unchanged. Exact-commit Rust, ELF, ISO, and QEMU validation remain pending.
 
 #### Latest accepted validation note
 
-Maintainer-reported GitHub Actions #136 passed on the exact 0.0.80 source
-commit `7ae073619ba815432c6a5ceefbc3595268fd47b3`, producing the 0.0.80 ISO
-and boot diagnostics. The dedicated HHDM NX rollback profile injected a
-recoverable failure after five local invalidations, restored all 16 original
-PTEs, executed all 16 rollback invalidations, verified the original alias
-audit, and then repeated the successful NX commit. The final reserved-zone
-audit reported zero executable and zero W+X aliases. Normal, Exception, IST1,
-CR3 Rollback and HHDM NX Rollback QEMU profiles passed. Production CR3
-readiness remains `NO-GO`.
+Maintainer-reported GitHub Actions #138 passed on the exact 0.0.80 source
+commit `f554f0631d45e1177cc3a04080856b60b3fcd463`, producing the 0.0.80 ISO
+and boot diagnostics. Normal, Exception, IST1, CR3 Rollback and HHDM NX
+Rollback QEMU profiles passed. The accepted C1.3.4 HHDM NX rollback result at
+CI #136 restored all 16 original PTEs after a forced failure following five
+local invalidations, executed all 16 rollback invalidations, verified the
+original alias audit, and then repeated the successful NX commit. Production
+CR3 readiness remains `NO-GO`.
 
-The next candidate is Phase C1.3.5: make the dedicated CR3 rollback probe return
-through `IRETQ` only after the exact test `#UD` is identified and the old root
-is verified restored. The kernel must then continue on the old root, verify
-CR3 and interrupt state, and retain candidate page-table frames until the
-test-only profile terminates. This is not production activation. System-wide
-W^X, remote TLB shootdown and SMP safety remain unproven.
+The C1.3.5 continuation milestone was subsequently accepted at CI #138.
+The C1.3.6 candidate based on commit `1235ec2` then passed build and the first
+three QEMU boot profiles, but failed its post-`IRETQ` candidate-retention audit.
+The diagnostics available from that run confirm old-CR3 restoration and
+continuation through `IRETQ`, but do not expose the individual predicate values.
+C1.3.7 therefore adds per-condition serial diagnostics without changing any
+acceptance predicate. Production CR3 activation remains NO-GO; candidate
+frames remain retained, and system-wide W^X, remote TLB shootdown and SMP
+safety remain unproven.
 
 ## Implementation matrix
 
 **Source baseline:** 0.0.80 Phase C1.3.4 accepted at commit `7ae073619ba815432c6a5ceefbc3595268fd47b3`; GitHub Actions #136 passed
-**Current kernel candidate:** 0.0.80 (Phase C1.3.5 recoverable CR3 rollback continuation pending exact-commit CI; experimental; the Kernel is not a stable OS)
+**Current kernel candidate:** 0.0.80 (Phase C1.3.7 post-`IRETQ` retention diagnostics pending exact-commit CI; experimental; the Kernel is not a stable OS)
 **Purpose:** distinguish implementation in source from integration and validation
 level. A type, API, or unit test does not by itself mean a capability is active
 in the normal kernel boot path.
@@ -7890,15 +7892,27 @@ interrupt state. Candidate page-table frames remain retained until the test
 profile halts. This acceptance does not enable production CR3 activation or
 establish SMP safety. See ADR-027.
 
-### Phase C1.3.6 candidate — post-resume candidate retention audit
+### Phase C1.3.6 candidate — post-resume candidate retention audit (validation failed)
 
 Baseline: C1.3.5 accepted at CI #138, commit
-`f554f0631d45e1177cc3a04080856b60b3fcd463`.
+`f554f0631d45e1177cc3a04080856b60b3fcd463`. Candidate commit `1235ec2`
+passed metadata, host tests, kernel build, ELF, ISO, and the Normal, Exception
+and IST1 boot profiles. The dedicated CR3 rollback profile verified candidate
+activation, restoration of the old CR3, and the `IRETQ` continuation, then
+failed the combined post-resume retention predicate. Its serial output did not
+report the individual root, workspace, translation, or PMM predicate values.
+The candidate is therefore not accepted. See ADR-028.
 
-The next candidate strengthens the CR3 test profile after `IRETQ`: it rechecks
-the candidate root and page-table workspace, confirms that all candidate frame
-tokens remain allocated with unique, aligned frame identities, compares
-candidate and active physical translations and permissions for the kernel entry
-and resumed bootstrap stack, and revalidates PMM accounting and interrupt state.
-Candidate frames remain intentionally retained; reclamation
-and production CR3 activation are not part of this phase. See ADR-028.
+### Phase C1.3.7 candidate — per-condition post-resume retention diagnostics
+
+Baseline: failed C1.3.6 candidate commit `1235ec2`.
+
+This diagnostic-only candidate emits independent results and actual/expected
+values for the post-`IRETQ` root identity, workspace capacity/usage/availability,
+mapping count, token-slot count, active slots, frame uniqueness/alignment,
+kernel-entry and stack translations/permissions, PMM consistency and frame
+accounting, Buddy claim state, and interrupt state. It also emits a bitmask
+identifying each failed top-level predicate. The QEMU test script prints these
+records when the audit fails, while preserving the same fail-closed acceptance
+gate. No condition is removed or weakened, candidate frames remain retained,
+and production CR3 activation remains NO-GO. See ADR-029.

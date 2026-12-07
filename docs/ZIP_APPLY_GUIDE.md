@@ -1,31 +1,46 @@
-# Applying the ZyrOS C1.3.6 full-source ZIP
+# Applying the ZyrOS C1.3.7 full-source ZIP
 
-This archive contains the complete ZyrOS source tree for the C1.3.6
-post-`IRETQ` candidate-retention audit. It is based on the accepted C1.3.5
-baseline: GitHub Actions CI #138, commit
-`f554f0631d45e1177cc3a04080856b60b3fcd463`.
+**Candidate:** Per-condition post-`IRETQ` candidate-retention diagnostics  
+**Kernel package version:** `0.0.80` (no release version change)  
+**Baseline:** failed C1.3.6 candidate commit `1235ec2`  
+**Accepted predecessor:** CI #138, commit `f554f0631d45e1177cc3a04080856b60b3fcd463`
 
-The ZIP intentionally excludes `.git/`, `target/`, `build/`, generated ISO
-images, temporary QEMU diagnostics, and local credentials. It is a complete
-source tree, not a patch. Do not combine it with earlier patch files.
+This is a complete source ZIP. Extract it and copy the contents of its
+`ZyrOS/` directory into a clean clone at the baseline candidate commit.
+Preserve the clone's `.git/` directory. No patch application is required.
 
-## Recommended GitHub workflow
+## What changed
+
+- Adds independent serial records for post-`IRETQ` root identity,
+  candidate-workspace integrity, kernel translation, stack translation and
+  permissions, and PMM accounting.
+- Reports actual and expected values for candidate frame capacity, used and
+  available slots, mapping count, token-slot count, active-slot count, frame
+  uniqueness/alignment, candidate and active roots, post-resume RSP and stack
+  bounds, translation physical addresses, page sizes, and effective
+  permissions.
+- Adds `[CR3-POST-RESUME-CHECKS]` with a stable failure bitmask.
+- Emits a debug marker proving the diagnostic records were written.
+- Updates the QEMU test script to print all post-resume records when the audit
+  fails.
+- Preserves every existing C1.3.6 audit predicate and the fail-closed behavior.
+
+## Recommended workflow
 
 1. Download and extract the complete ZIP into a temporary directory.
-2. Clone the repository into a separate clean directory and check out the
-   accepted baseline:
+2. In a clean repository clone, check out the exact failed candidate baseline:
 
    ```bash
    git clone https://github.com/alimousavifard/ZyrOS.git
    cd ZyrOS
    git fetch origin
-   git checkout f554f0631d45e1177cc3a04080856b60b3fcd463
-   git switch -c feature/c1-3-6-post-resume-retention-audit
+   git checkout 1235ec2
+   git switch -c feature/c1-3-7-post-resume-retention-diagnostics
    ```
 
 3. Copy the contents of the extracted `ZyrOS/` directory into the repository
-   root. Preserve the clone's `.git/` directory; do not replace or delete it.
-4. Review the complete source change set:
+   root. Preserve `.git/`.
+4. Review and run the static checks:
 
    ```bash
    git status --short
@@ -34,7 +49,7 @@ source tree, not a patch. Do not combine it with earlier patch files.
    bash -n scripts/test-qemu.sh
    ```
 
-5. Run the complete validation workflow in Linux or WSL2:
+5. Run the full validation workflow in Linux, WSL2, or GitHub Actions:
 
    ```bash
    cargo test -p zyros-memory-core --target x86_64-unknown-linux-gnu
@@ -45,27 +60,33 @@ source tree, not a patch. Do not combine it with earlier patch files.
    bash scripts/test-qemu.sh
    ```
 
-6. Commit and push the branch, then inspect the exact-commit GitHub Actions
-   result and its five QEMU diagnostic profiles before accepting the candidate.
+6. Commit and push the complete source update. Inspect the exact-commit CI
+   result and download the boot-diagnostics artifact even if the CR3 retention
+   profile fails. The new records are specifically intended to reveal which
+   unchanged predicate failed.
 
-## Candidate validation status
+## Diagnostic interpretation
 
-The metadata checker, shell syntax validation, TOML/YAML parsing, archive
-integrity checks, and source whitespace checks passed in the packaging
-environment. This environment does not provide `rustc`, `cargo`, `rustfmt`,
-or QEMU, so Rust compilation, ELF inspection, ISO generation, and QEMU tests
-have **not** been run for C1.3.6. CI must validate this candidate.
+The CR3 profile should emit these serial records before the audit decision:
+
+- `[CR3-POST-RESUME-ROOT]`
+- `[CR3-POST-RESUME-WORKSPACE]`
+- `[CR3-POST-RESUME-KERNEL]`
+- `[CR3-POST-RESUME-STACK]`
+- `[CR3-POST-RESUME-PMM]`
+- `[CR3-POST-RESUME-CHECKS]`
+
+The failure-mask bit assignments are documented in
+`docs/decisions/ADR-029-post-resume-retention-diagnostics.md`.
+
+A nonzero failure mask is an expected diagnostic outcome for this candidate
+if the underlying issue remains. Do not remove or bypass the failing predicate
+to make CI green. The exact failure must be diagnosed and corrected in a
+subsequent reviewed change.
 
 ## Safety boundary
 
-C1.3.6 changes only the dedicated `qemu-cr3-rollback-test` profile and its
-acceptance checks. After `IRETQ`, it rechecks candidate page-table frame-token
-retention, workspace geometry and unique frame identities, candidate-root
-identity, kernel-entry and resumed-stack physical translations and permissions,
-PMM accounting, Buddy claims, and interrupt state.
-
-Candidate page-table frames remain retained until the test profile halts.
-This candidate does not reclaim them, set production
-`rollback_mechanism_verified` evidence, enable production CR3 activation, or
-change the ordinary boot `NO-GO` decision. It does not establish SMP or remote
-TLB-shootdown safety.
+C1.3.7 is diagnostic-only. It does not free candidate page-table frames,
+authorize production CR3 activation, mark the production rollback mechanism
+verified, or change the normal-boot `NO-GO` decision. It does not prove SMP
+TLB shootdown or general process isolation.

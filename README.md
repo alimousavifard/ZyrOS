@@ -19,7 +19,8 @@ The Kernel remains independent: boot and fundamental local operation must not de
 - **QEMU coverage:** Normal, Exception, IST1, CR3 Rollback, and HHDM NX Rollback profiles pass. The CR3 continuation remains test-only; production Address Space activation remains disabled.
 - **Target:** x86-64 in QEMU; freestanding Rust `no_std`; Limine boot adapter.
 - **Memory boundary:** the Buddy manager commits its source-derived zones and passes bounded allocation/free and multi-order stress tests in Normal, Exception and IST profiles. The CR3 rollback-only profile retains candidate page-table frames for its transition and post-resume audit.
-- **Next candidate:** C1.3.6 re-audits candidate page-table frame retention, root identity, and kernel/stack translations after the verified `IRETQ` continuation. It does not reclaim candidate frames or authorize production CR3 activation.
+- **C1.3.6 validation result:** candidate commit `1235ec2` passed build and the first three boot profiles, but the dedicated CR3 rollback profile failed the post-`IRETQ` candidate-retention audit. The available log confirms CR3 restoration and IRETQ continuation, but did not identify which individual retention predicate failed.
+- **Next candidate:** C1.3.7 adds per-condition diagnostics for root identity, workspace geometry and frame uniqueness, kernel and stack translations/permissions, PMM accounting, Buddy claims, and interrupt state. It preserves every C1.3.6 acceptance predicate and the production `NO-GO` boundary; no audit condition is weakened or removed.
 
 Production CR3 activation remains `decision=NO-GO`. The test-only rollback probe is not production transition evidence. Scheduler, process isolation, user mode, production IPC, filesystem, networking, broad drivers, service manager and native application runtime remain future work. ZyrOS remains experimental and is not a stable or generally usable desktop, mobile or server operating system.
 
