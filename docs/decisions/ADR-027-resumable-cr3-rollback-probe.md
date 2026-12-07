@@ -58,4 +58,3 @@ Strengthen only the dedicated QEMU CR3 rollback profile:
   `scripts/test-qemu.sh`.
 - No non-test build can return from the common exception dispatcher.
 - Exact-commit CI, including ELF inspection and all QEMU profiles, passes.
-
