@@ -10,10 +10,13 @@
 //! activation: all runtime mappings, exception-entry dependencies, rollback
 //! behavior, and future per-CPU/TLB coordination must be proven independently.
 
-use core::arch::{asm, x86_64::{__cpuid, __cpuid_count}};
-use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use core::arch::{
+    asm,
+    x86_64::{__cpuid, __cpuid_count},
+};
 #[cfg(feature = "qemu-cr3-rollback-test")]
 use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 const RFLAGS_INTERRUPT_ENABLE: u64 = 1 << 9;
 
@@ -100,14 +103,9 @@ pub fn invpcid_supported() -> bool {
     maximum_leaf >= 7 && __cpuid_count(7, 0).ebx & (1 << 10) != 0
 }
 
-
 use super::borrowed_frame::{BorrowedPhysicalFrame, BorrowedPhysicalFrameError};
-use super::paging_build::{
-    DetachedPageTable, DetachedPageTranslation, PageTableBuildError,
-};
-use super::paging_inspect::{
-    HardwarePagePermissions, PageTableInspectError, PageTableInspector,
-};
+use super::paging_build::{DetachedPageTable, DetachedPageTranslation, PageTableBuildError};
+use super::paging_inspect::{HardwarePagePermissions, PageTableInspectError, PageTableInspector};
 
 const PAGE_BYTES: u64 = 4096;
 const EFER_MSR: u32 = 0xc000_0080;
@@ -169,10 +167,7 @@ pub struct CriticalMapping {
 }
 
 impl CriticalMapping {
-    pub const fn new(
-        role: CriticalMappingRole,
-        virtual_address: VirtualAddress,
-    ) -> Self {
+    pub const fn new(role: CriticalMappingRole, virtual_address: VirtualAddress) -> Self {
         Self {
             role,
             virtual_address,
@@ -382,7 +377,9 @@ impl CodeSegmentAuditError {
             Self::NonzeroPrivilegeLevel => "current CS selector is not ring 0",
             Self::DescriptorOutsideGdt => "current CS descriptor lies outside the active GDT limit",
             Self::AddressOverflow => "current CS descriptor address overflows",
-            Self::DescriptorNotMapped => "current CS descriptor is not mapped in the active address space",
+            Self::DescriptorNotMapped => {
+                "current CS descriptor is not mapped in the active address space"
+            }
             Self::NotPresent => "current CS descriptor is not present",
             Self::NotCodeSegment => "current CS descriptor is not a code segment",
             Self::WrongPrivilege => "current CS descriptor is not a DPL-0 segment",
@@ -441,9 +438,7 @@ pub unsafe fn audit_kernel_code_segment_descriptor(
     // SAFETY: the active page-table inspector proved that both ends of this
     // eight-byte descriptor are mapped in the current address space.
     // read_unaligned is required because GDTR.base need not be 8-byte aligned.
-    let descriptor = unsafe {
-        core::ptr::read_unaligned(descriptor_address as *const u64)
-    };
+    let descriptor = unsafe { core::ptr::read_unaligned(descriptor_address as *const u64) };
 
     if descriptor & (1 << 47) == 0 {
         return Err(CodeSegmentAuditError::NotPresent);
@@ -533,16 +528,26 @@ pub enum TaskStateSegmentError {
 impl TaskStateSegmentError {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::LocalDescriptorTableSelector => "TR references an LDT selector; reclaim is deferred",
-            Self::UnexpectedNullTaskRegister => "Limine base revision 5+ requires a loaded TR selector",
+            Self::LocalDescriptorTableSelector => {
+                "TR references an LDT selector; reclaim is deferred"
+            }
+            Self::UnexpectedNullTaskRegister => {
+                "Limine base revision 5+ requires a loaded TR selector"
+            }
             Self::SelectorOutsideGdt => "TR selector is outside the active GDT limit",
             Self::AddressOverflow => "TSS descriptor address or range overflows",
             Self::InvalidDescriptor => "TR does not reference a valid 64-bit TSS descriptor",
             Self::NotPresent => "active TSS descriptor is not present",
             Self::InvalidLimit => "active TSS descriptor has an invalid effective limit",
-            Self::InvalidIoMapOffset => "active TSS I/O-map offset overlaps the fixed TSS structure",
-            Self::DescriptorUnmapped => "active TSS descriptor or I/O-map field is not mapped by the current address space",
-            Self::DescriptorUserAccessible => "active TSS descriptor or I/O-map field is accessible from user mode",
+            Self::InvalidIoMapOffset => {
+                "active TSS I/O-map offset overlaps the fixed TSS structure"
+            }
+            Self::DescriptorUnmapped => {
+                "active TSS descriptor or I/O-map field is not mapped by the current address space"
+            }
+            Self::DescriptorUserAccessible => {
+                "active TSS descriptor or I/O-map field is accessible from user mode"
+            }
         }
     }
 }
@@ -848,22 +853,17 @@ pub fn test_task_state_segment_descriptor_contract() -> bool {
         Ok(tss) => tss,
         Err(_) => return false,
     };
-    if granular.descriptor_limit() != 0x67fff
-        || granular.length() != 0x68000
-    {
+    if granular.descriptor_limit() != 0x67fff || granular.length() != 0x68000 {
         return false;
     }
 
     // A zero raw limit with G=1 still describes one 4-KiB page.
     let minimum_granular_low = (low & !0xffff) | (1u64 << 55);
-    let minimum_granular =
-        match decode_task_state_segment_descriptor(minimum_granular_low, high) {
-            Ok(tss) => tss,
-            Err(_) => return false,
-        };
-    if minimum_granular.descriptor_limit() != 0xfff
-        || minimum_granular.length() != PAGE_BYTES
-    {
+    let minimum_granular = match decode_task_state_segment_descriptor(minimum_granular_low, high) {
+        Ok(tss) => tss,
+        Err(_) => return false,
+    };
+    if minimum_granular.descriptor_limit() != 0xfff || minimum_granular.length() != PAGE_BYTES {
         return false;
     }
 
@@ -900,8 +900,7 @@ pub fn test_task_state_segment_descriptor_contract() -> bool {
         || required_tss_backing_length(0x67fff, 104) != Ok(8_304)
         || required_tss_backing_length(103, u16::MAX) != Ok(104)
         || required_tss_backing_length(0x1ffff, u16::MAX) != Ok(73_735)
-        || required_tss_backing_length(103, 103)
-            != Err(TaskStateSegmentError::InvalidIoMapOffset)
+        || required_tss_backing_length(103, 103) != Err(TaskStateSegmentError::InvalidIoMapOffset)
     {
         return false;
     }
@@ -992,44 +991,75 @@ impl ActivationError {
             Self::NoExecuteDisabled => "execute-disable support is not enabled in EFER",
             Self::UnsupportedPhysicalAddressWidth => "CPU physical-address width is unsupported",
             Self::InvalidActiveRoot => "active CR3 does not contain a valid page-table root",
-            Self::ActiveInspectorMismatch => "captured CPU paging state differs from the active page-table inspector",
-            Self::CandidateRootInvalid => "candidate page-table root is zero, misaligned, or out of range",
-            Self::CandidateRootIsActive => "candidate page-table root is already the active CR3 root",
+            Self::ActiveInspectorMismatch => {
+                "captured CPU paging state differs from the active page-table inspector"
+            }
+            Self::CandidateRootInvalid => {
+                "candidate page-table root is zero, misaligned, or out of range"
+            }
+            Self::CandidateRootIsActive => {
+                "candidate page-table root is already the active CR3 root"
+            }
             Self::PagingLevelMismatch => "candidate paging depth differs from the active CPU mode",
-            Self::PhysicalAddressWidthMismatch => "candidate physical-address width differs from the CPU",
-            Self::NoCriticalMappings => "activation preflight requires at least one critical mapping",
+            Self::PhysicalAddressWidthMismatch => {
+                "candidate physical-address width differs from the CPU"
+            }
+            Self::NoCriticalMappings => {
+                "activation preflight requires at least one critical mapping"
+            }
             Self::ActiveMappingMissing(role) => match role {
                 CriticalMappingRole::KernelCode => "active kernel code mapping is missing",
-                CriticalMappingRole::KernelBootRequests => "active kernel boot-request mapping is missing",
-                CriticalMappingRole::KernelReadOnlyData => "active kernel read-only data mapping is missing",
-                CriticalMappingRole::KernelWritableData => "active kernel writable data mapping is missing",
+                CriticalMappingRole::KernelBootRequests => {
+                    "active kernel boot-request mapping is missing"
+                }
+                CriticalMappingRole::KernelReadOnlyData => {
+                    "active kernel read-only data mapping is missing"
+                }
+                CriticalMappingRole::KernelWritableData => {
+                    "active kernel writable data mapping is missing"
+                }
                 CriticalMappingRole::KernelStack => "active kernel stack mapping is missing",
                 CriticalMappingRole::InterruptDescriptorTable => "active IDT mapping is missing",
                 CriticalMappingRole::GlobalDescriptorTable => "active GDT mapping is missing",
                 CriticalMappingRole::TaskStateSegment => "active TSS mapping is missing",
-                CriticalMappingRole::ActivePageTable => "active page-table frame mapping is missing",
+                CriticalMappingRole::ActivePageTable => {
+                    "active page-table frame mapping is missing"
+                }
                 CriticalMappingRole::BootDirectMap => "active HHDM mapping is missing",
             },
             Self::CandidateMappingMissing(role) => match role {
                 CriticalMappingRole::KernelCode => "candidate kernel code mapping is missing",
-                CriticalMappingRole::KernelBootRequests => "candidate kernel boot-request mapping is missing",
-                CriticalMappingRole::KernelReadOnlyData => "candidate kernel read-only data mapping is missing",
-                CriticalMappingRole::KernelWritableData => "candidate kernel writable data mapping is missing",
+                CriticalMappingRole::KernelBootRequests => {
+                    "candidate kernel boot-request mapping is missing"
+                }
+                CriticalMappingRole::KernelReadOnlyData => {
+                    "candidate kernel read-only data mapping is missing"
+                }
+                CriticalMappingRole::KernelWritableData => {
+                    "candidate kernel writable data mapping is missing"
+                }
                 CriticalMappingRole::KernelStack => "candidate kernel stack mapping is missing",
                 CriticalMappingRole::InterruptDescriptorTable => "candidate IDT mapping is missing",
                 CriticalMappingRole::GlobalDescriptorTable => "candidate GDT mapping is missing",
                 CriticalMappingRole::TaskStateSegment => "candidate TSS mapping is missing",
-                CriticalMappingRole::ActivePageTable => "candidate page-table frame mapping is missing",
+                CriticalMappingRole::ActivePageTable => {
+                    "candidate page-table frame mapping is missing"
+                }
                 CriticalMappingRole::BootDirectMap => "candidate HHDM mapping is missing",
             },
-            Self::PhysicalTargetMismatch(_) => "candidate maps a critical virtual address to a different physical address",
-            Self::UnsafeActivePermissions(_) => "active critical mapping does not provide the access required by its role",
-            Self::UnsafeCandidatePermissions(_) => "candidate critical mapping is not supervisor-only and W^X-safe for its role",
+            Self::PhysicalTargetMismatch(_) => {
+                "candidate maps a critical virtual address to a different physical address"
+            }
+            Self::UnsafeActivePermissions(_) => {
+                "active critical mapping does not provide the access required by its role"
+            }
+            Self::UnsafeCandidatePermissions(_) => {
+                "candidate critical mapping is not supervisor-only and W^X-safe for its role"
+            }
             Self::ActivePageTable(error) => error.as_str(),
             Self::CandidatePageTable(error) => error.as_str(),
         }
     }
-
 }
 
 /// Successful report for a candidate that passed all supplied mapping checks.
@@ -1201,8 +1231,9 @@ fn candidate_permissions_for_role(
         // Boot request records are consumed after handoff. The detached image
         // keeps them read-only and NX even though Limine needed write access
         // while populating their response pointers.
-        CriticalMappingRole::KernelBootRequests
-        | CriticalMappingRole::KernelReadOnlyData => (false, false),
+        CriticalMappingRole::KernelBootRequests | CriticalMappingRole::KernelReadOnlyData => {
+            (false, false)
+        }
         CriticalMappingRole::KernelWritableData
         | CriticalMappingRole::KernelStack
         | CriticalMappingRole::BootDirectMap => (true, false),
@@ -1285,23 +1316,25 @@ pub unsafe fn populate_critical_mappings(
         let active_translation = active
             .translate(critical.virtual_address())
             .map_err(CriticalMappingBuildError::ActivePageTable)?
-            .ok_or(CriticalMappingBuildError::ActiveMappingMissing(critical.role()))?;
+            .ok_or(CriticalMappingBuildError::ActiveMappingMissing(
+                critical.role(),
+            ))?;
         validate_active_role_permissions(critical.role(), active_translation.permissions())
             .map_err(|_| CriticalMappingBuildError::UnsafeActivePermissions(critical.role()))?;
 
         let page = critical.virtual_address().value() & !(PAGE_BYTES - 1);
         let physical_page = active_translation.physical_address().value() & !(PAGE_BYTES - 1);
-        let permissions = candidate_permissions_for_role(
-            critical.role(),
-            active_translation.permissions(),
-        )?;
+        let permissions =
+            candidate_permissions_for_role(critical.role(), active_translation.permissions())?;
         let mut seen_before = false;
         for previous in &required[..index] {
             let previous_page = previous.virtual_address().value() & !(PAGE_BYTES - 1);
             let previous_translation = active
                 .translate(previous.virtual_address())
                 .map_err(CriticalMappingBuildError::ActivePageTable)?
-                .ok_or(CriticalMappingBuildError::ActiveMappingMissing(previous.role()))?;
+                .ok_or(CriticalMappingBuildError::ActiveMappingMissing(
+                    previous.role(),
+                ))?;
             let previous_physical_page =
                 previous_translation.physical_address().value() & !(PAGE_BYTES - 1);
             let previous_permissions = candidate_permissions_for_role(
@@ -1311,9 +1344,7 @@ pub unsafe fn populate_critical_mappings(
 
             // A writable alias of an executable physical page would defeat
             // the intended W^X policy even when the virtual pages differ.
-            if previous_physical_page == physical_page
-                && previous_permissions != permissions
-            {
+            if previous_physical_page == physical_page && previous_permissions != permissions {
                 return Err(CriticalMappingBuildError::ConflictingRolePolicies);
             }
 
@@ -1355,18 +1386,16 @@ pub unsafe fn populate_critical_mappings(
             }
         };
 
-        let permissions = match candidate_permissions_for_role(
-            critical.role(),
-            borrowed.source_permissions(),
-        ) {
-            Ok(value) => value,
-            Err(error) => {
-                if !rollback_critical_pages(candidate, mapped_pages, mapped_count) {
-                    return Err(CriticalMappingBuildError::RollbackFailed);
+        let permissions =
+            match candidate_permissions_for_role(critical.role(), borrowed.source_permissions()) {
+                Ok(value) => value,
+                Err(error) => {
+                    if !rollback_critical_pages(candidate, mapped_pages, mapped_count) {
+                        return Err(CriticalMappingBuildError::RollbackFailed);
+                    }
+                    return Err(error);
                 }
-                return Err(error);
-            }
-        };
+            };
 
         let mapping = match PageMapping::new(
             VirtualAddress::new(virtual_page),
@@ -1521,9 +1550,7 @@ fn validate_active_role_permissions(
         | CriticalMappingRole::KernelReadOnlyData
         | CriticalMappingRole::InterruptDescriptorTable
         | CriticalMappingRole::GlobalDescriptorTable
-        | CriticalMappingRole::ActivePageTable => {
-            !permissions.is_user_accessible()
-        }
+        | CriticalMappingRole::ActivePageTable => !permissions.is_user_accessible(),
     };
 
     if valid {
@@ -1547,8 +1574,7 @@ fn validate_candidate_role_permissions(
                 && !permissions.is_writable()
                 && !permissions.is_user_accessible()
         }
-        CriticalMappingRole::KernelBootRequests
-        | CriticalMappingRole::KernelReadOnlyData => {
+        CriticalMappingRole::KernelBootRequests | CriticalMappingRole::KernelReadOnlyData => {
             !permissions.is_writable()
                 && !permissions.is_executable()
                 && !permissions.is_user_accessible()
@@ -1576,7 +1602,6 @@ fn validate_candidate_role_permissions(
         Err(ActivationError::UnsafeCandidatePermissions(role))
     }
 }
-
 
 // A transition is armed only after the caller has completed every read-only
 // readiness audit and has disabled maskable interrupts. If an architectural
@@ -1631,13 +1656,21 @@ pub struct TransitionRollbackOutcome {
 }
 
 impl TransitionRollbackOutcome {
-    pub const fn expected_cr3(self) -> u64 { self.expected_cr3 }
-    pub const fn active_before_rollback_cr3(self) -> u64 { self.active_before_rollback_cr3 }
-    pub const fn observed_cr3(self) -> u64 { self.observed_cr3 }
+    pub const fn expected_cr3(self) -> u64 {
+        self.expected_cr3
+    }
+    pub const fn active_before_rollback_cr3(self) -> u64 {
+        self.active_before_rollback_cr3
+    }
+    pub const fn observed_cr3(self) -> u64 {
+        self.observed_cr3
+    }
     pub const fn candidate_was_active(self) -> bool {
         self.active_before_rollback_cr3 != self.expected_cr3
     }
-    pub const fn restored(self) -> bool { self.expected_cr3 == self.observed_cr3 }
+    pub const fn restored(self) -> bool {
+        self.expected_cr3 == self.observed_cr3
+    }
 }
 
 /// Arm one post-switch exception rollback.
@@ -1696,7 +1729,11 @@ pub unsafe fn rollback_on_exception() -> Option<TransitionRollbackOutcome> {
     let restored = expected_cr3 == observed_cr3;
 
     TRANSITION_ROLLBACK_STATE.store(
-        if restored { ROLLBACK_RESTORED } else { ROLLBACK_FAILED },
+        if restored {
+            ROLLBACK_RESTORED
+        } else {
+            ROLLBACK_FAILED
+        },
         Ordering::Release,
     );
 
@@ -1807,8 +1844,7 @@ fn arm_cr3_rollback_probe_resume(candidate_cr3: u64, probe_rip: u64) -> bool {
         return false;
     }
 
-    TRANSITION_ROLLBACK_PROBE_CANDIDATE_CR3
-        .store(candidate_cr3 & !CR3_NO_FLUSH, Ordering::Release);
+    TRANSITION_ROLLBACK_PROBE_CANDIDATE_CR3.store(candidate_cr3 & !CR3_NO_FLUSH, Ordering::Release);
     TRANSITION_ROLLBACK_PROBE_RIP.store(probe_rip, Ordering::Release);
     true
 }
@@ -1816,8 +1852,7 @@ fn arm_cr3_rollback_probe_resume(candidate_cr3: u64, probe_rip: u64) -> bool {
 /// Check the exact assembly probe address before dereferencing its opcode.
 #[cfg(feature = "qemu-cr3-rollback-test")]
 pub(super) fn is_cr3_rollback_probe_rip(fault_rip: u64) -> bool {
-    fault_rip != 0
-        && TRANSITION_ROLLBACK_PROBE_RIP.load(Ordering::Acquire) == fault_rip
+    fault_rip != 0 && TRANSITION_ROLLBACK_PROBE_RIP.load(Ordering::Acquire) == fault_rip
 }
 
 /// Consume the test-only resume authorization after a verified CR3 rollback.
@@ -1830,10 +1865,8 @@ pub(super) fn authorize_cr3_rollback_probe_resume(
     outcome: TransitionRollbackOutcome,
     fault_rip: u64,
 ) -> bool {
-    let expected_probe_rip = TRANSITION_ROLLBACK_PROBE_RIP
-        .load(Ordering::Acquire);
-    let expected_candidate = TRANSITION_ROLLBACK_PROBE_CANDIDATE_CR3
-        .load(Ordering::Acquire);
+    let expected_probe_rip = TRANSITION_ROLLBACK_PROBE_RIP.load(Ordering::Acquire);
+    let expected_candidate = TRANSITION_ROLLBACK_PROBE_CANDIDATE_CR3.load(Ordering::Acquire);
     if !outcome.restored()
         || !outcome.candidate_was_active()
         || outcome.active_before_rollback_cr3() != expected_candidate

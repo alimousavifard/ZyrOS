@@ -12,16 +12,14 @@ use core::sync::atomic::AtomicUsize;
 use crate::backend::PhysicalFrameToken;
 
 use crate::{
-    BuddyAllocation, BuddyAllocatorError, BuddyFreeBlockSlot, BuddyZone, BuddyZoneClass,
-    BuddyZoneClaimError, BuddyZoneManager, ClaimedBuddyZoneManager,
-    ClaimedBuddyZoneManagerError, DmaAllocationConstraints, FrameSize,
-    PreparedClaimedBuddyZoneManager, PreparedClaimedBuddyZoneManagerError,
-    MemoryMapZonePlanner, MemoryRegion,
-    MemoryRegionKind, MemoryRegionSource, MemoryReservationKind, MemoryReservationOwner,
-    MemoryReservationRegistry, MemoryReservationSlot, MemoryZoneClassPolicy, MemoryZonePlan,
-    MemoryZonePlanError, PhysicalFrame, PhysicalFrameAllocator, PhysicalFrameBackend,
-    PhysicalMemoryDomain,
-    PhysicalMemoryDomainOwner, ReservationLifetime,
+    BuddyAllocation, BuddyAllocatorError, BuddyFreeBlockSlot, BuddyZone, BuddyZoneClaimError,
+    BuddyZoneClass, BuddyZoneManager, ClaimedBuddyZoneManager, ClaimedBuddyZoneManagerError,
+    DmaAllocationConstraints, FrameSize, MemoryMapZonePlanner, MemoryRegion, MemoryRegionKind,
+    MemoryRegionSource, MemoryReservationKind, MemoryReservationOwner, MemoryReservationRegistry,
+    MemoryReservationSlot, MemoryZoneClassPolicy, MemoryZonePlan, MemoryZonePlanError,
+    PhysicalFrame, PhysicalFrameAllocator, PhysicalFrameBackend, PhysicalMemoryDomain,
+    PhysicalMemoryDomainOwner, PreparedClaimedBuddyZoneManager,
+    PreparedClaimedBuddyZoneManagerError, ReservationLifetime,
 };
 
 #[derive(Clone, Copy)]
@@ -164,10 +162,7 @@ fn planner_pmm_and_buddy_manager_agree_on_exact_allocatable_frames() {
         .map(|plan| plan.frame_count())
         .max()
         .expect("at least one planned zone");
-    let max_order = plans[..plan_count]
-        .iter()
-        .map(|plan| plan.order())
-        .max();
+    let max_order = plans[..plan_count].iter().map(|plan| plan.order()).max();
     assert_eq!(summary.zone_count(), plan_count);
     assert_eq!(summary.frame_count(), planned_frames);
     assert_eq!(summary.largest_zone_frames(), largest_zone_frames);
@@ -178,10 +173,8 @@ fn planner_pmm_and_buddy_manager_agree_on_exact_allocatable_frames() {
     let pmm_owner = PhysicalMemoryDomainOwner::new();
     // SAFETY: the test uses one synthetic, stable, non-overlapping map. This
     // is the sole live PMM claim for the fake range in this phase.
-    let pmm_domain = unsafe {
-        PhysicalMemoryDomain::claim_exclusive(&pmm_owner, SyntheticMap)
-    }
-    .expect("claim synthetic PMM domain");
+    let pmm_domain = unsafe { PhysicalMemoryDomain::claim_exclusive(&pmm_owner, SyntheticMap) }
+        .expect("claim synthetic PMM domain");
     let mut pmm_reuse = [0u64; 15];
     let mut pmm = PhysicalFrameAllocator::new_with_reservations(
         pmm_domain,
@@ -194,8 +187,7 @@ fn planner_pmm_and_buddy_manager_agree_on_exact_allocatable_frames() {
     assert_eq!(pmm.reserved_frames(), 1);
 
     let mut pmm_addresses = [0u64; 15];
-    let mut pmm_tokens: [Option<PhysicalFrame<'_>>; 15] =
-        core::array::from_fn(|_| None);
+    let mut pmm_tokens: [Option<PhysicalFrame<'_>>; 15] = core::array::from_fn(|_| None);
     for index in 0..pmm_tokens.len() {
         let token = pmm
             .allocate_frame()
@@ -223,8 +215,8 @@ fn planner_pmm_and_buddy_manager_agree_on_exact_allocatable_frames() {
     // Transfer the one-shot physical-domain claim out of the quiescent PMM.
     // SAFETY: this synthetic range is never mapped or accessed and has no
     // external aliases, DMA references, or device users in this host test.
-    let handoff = unsafe { pmm.into_handoff_domain() }
-        .expect("prepare transactional PMM-to-domain handoff");
+    let handoff =
+        unsafe { pmm.into_handoff_domain() }.expect("prepare transactional PMM-to-domain handoff");
     let mut handoff_plans = [MemoryZonePlan::EMPTY; 8];
     let handoff_plan_count = handoff
         .plan_zones(
@@ -292,30 +284,24 @@ fn planner_pmm_and_buddy_manager_agree_on_exact_allocatable_frames() {
     // returned. The six re-planned ranges are disjoint and reservation-free;
     // this test uses each plan once and retains the domain claim until after
     // all Buddy allocators are dropped. Workspaces are dedicated.
-    let allocator0 = unsafe {
-        handoff_plans[0].into_buddy_allocator(frame_size, &mut free0, &mut bitmap0)
-    }
-    .expect("construct buddy zone 0");
-    let allocator1 = unsafe {
-        handoff_plans[1].into_buddy_allocator(frame_size, &mut free1, &mut bitmap1)
-    }
-    .expect("construct buddy zone 1");
-    let allocator2 = unsafe {
-        handoff_plans[2].into_buddy_allocator(frame_size, &mut free2, &mut bitmap2)
-    }
-    .expect("construct buddy zone 2");
-    let allocator3 = unsafe {
-        handoff_plans[3].into_buddy_allocator(frame_size, &mut free3, &mut bitmap3)
-    }
-    .expect("construct buddy zone 3");
-    let allocator4 = unsafe {
-        handoff_plans[4].into_buddy_allocator(frame_size, &mut free4, &mut bitmap4)
-    }
-    .expect("construct buddy zone 4");
-    let allocator5 = unsafe {
-        handoff_plans[5].into_buddy_allocator(frame_size, &mut free5, &mut bitmap5)
-    }
-    .expect("construct buddy zone 5");
+    let allocator0 =
+        unsafe { handoff_plans[0].into_buddy_allocator(frame_size, &mut free0, &mut bitmap0) }
+            .expect("construct buddy zone 0");
+    let allocator1 =
+        unsafe { handoff_plans[1].into_buddy_allocator(frame_size, &mut free1, &mut bitmap1) }
+            .expect("construct buddy zone 1");
+    let allocator2 =
+        unsafe { handoff_plans[2].into_buddy_allocator(frame_size, &mut free2, &mut bitmap2) }
+            .expect("construct buddy zone 2");
+    let allocator3 =
+        unsafe { handoff_plans[3].into_buddy_allocator(frame_size, &mut free3, &mut bitmap3) }
+            .expect("construct buddy zone 3");
+    let allocator4 =
+        unsafe { handoff_plans[4].into_buddy_allocator(frame_size, &mut free4, &mut bitmap4) }
+            .expect("construct buddy zone 4");
+    let allocator5 =
+        unsafe { handoff_plans[5].into_buddy_allocator(frame_size, &mut free5, &mut bitmap5) }
+            .expect("construct buddy zone 5");
 
     let mut zones = [
         BuddyZone::new(handoff_plans[0].class(), allocator0),
@@ -330,8 +316,7 @@ fn planner_pmm_and_buddy_manager_agree_on_exact_allocatable_frames() {
     assert_eq!(manager.free_frames(), Some(planned_frames));
 
     let mut buddy_addresses = [0u64; 15];
-    let mut buddy_tokens: [Option<BuddyAllocation<'_>>; 15] =
-        core::array::from_fn(|_| None);
+    let mut buddy_tokens: [Option<BuddyAllocation<'_>>; 15] = core::array::from_fn(|_| None);
     for index in 0..buddy_tokens.len() {
         let token = manager
             .allocate(0, None)
@@ -391,12 +376,7 @@ fn buddy_zone_claims_are_exclusive_and_commit_the_domain_once() {
 
     let mut competing_words = [AtomicUsize::new(0)];
     assert!(matches!(
-        handoff.claim_zone_plans(
-            4,
-            classes,
-            &plans[..plan_count],
-            &mut competing_words,
-        ),
+        handoff.claim_zone_plans(4, classes, &plans[..plan_count], &mut competing_words,),
         Err(BuddyZoneClaimError::ClaimSetAlreadyActive)
     ));
 
@@ -475,12 +455,7 @@ fn buddy_zone_claims_are_exclusive_and_commit_the_domain_once() {
     // claim set nor PMM rollback may reopen this physical domain.
     let mut second_claim_words = [AtomicUsize::new(0)];
     assert!(matches!(
-        handoff.claim_zone_plans(
-            4,
-            classes,
-            &plans[..plan_count],
-            &mut second_claim_words,
-        ),
+        handoff.claim_zone_plans(4, classes, &plans[..plan_count], &mut second_claim_words,),
         Err(BuddyZoneClaimError::ClaimSetAlreadyActive)
     ));
     assert!(matches!(handoff.into_domain_parts(), Err(_)));
@@ -537,8 +512,8 @@ fn claimed_buddy_zone_manager_composes_zones_and_routes_domain_bound_tokens() {
 
     let mut zones = [zone0, zone1];
     let mut other_zones = [zone2];
-    let mut manager = ClaimedBuddyZoneManager::new(&mut zones)
-        .expect("compose zones from one claim set");
+    let mut manager =
+        ClaimedBuddyZoneManager::new(&mut zones).expect("compose zones from one claim set");
     exercise_frame_backend(&mut manager);
     let mut other_manager = ClaimedBuddyZoneManager::new(&mut other_zones)
         .expect("compose independent subset manager from the same claim set");
@@ -557,7 +532,9 @@ fn claimed_buddy_zone_manager_composes_zones_and_routes_domain_bound_tokens() {
         .expect("a claimed zone has a free frame");
     assert_eq!(allocation.physical_start(), plans[0].base_address());
     assert_eq!(manager.allocated_frames(), Some(1));
-    manager.free(allocation).expect("route token to its originating zone");
+    manager
+        .free(allocation)
+        .expect("route token to its originating zone");
     assert_eq!(manager.allocated_frames(), Some(0));
     assert_eq!(manager.free_frames(), Some(expected_frames));
 
@@ -698,8 +675,8 @@ fn claimed_buddy_zone_manager_audit_tracks_full_multi_zone_allocation_cycles() {
         .into_buddy_allocator(&mut free1, &mut bitmap1)
         .expect("construct second claimed Buddy zone");
     let mut zones = [zone0, zone1];
-    let mut manager = ClaimedBuddyZoneManager::new(&mut zones)
-        .expect("compose claimed Buddy zones");
+    let mut manager =
+        ClaimedBuddyZoneManager::new(&mut zones).expect("compose claimed Buddy zones");
 
     let initial = manager.audit().expect("initial multi-zone audit");
     assert_eq!(initial.zone_count(), 2);
@@ -720,11 +697,16 @@ fn claimed_buddy_zone_manager_audit_tracks_full_multi_zone_allocation_cycles() {
         assert_eq!(accounting.free_frames(), 15 - index as u64);
         assert_eq!(accounting.total_frames(), 16);
     }
-    assert!(manager.allocate(0, None).expect("fully allocated manager").is_none());
+    assert!(manager
+        .allocate(0, None)
+        .expect("fully allocated manager")
+        .is_none());
 
     for index in (0..allocations.len()).rev() {
         let allocation = allocations[index].take().expect("retain allocation token");
-        manager.free(allocation).expect("free through originating zone");
+        manager
+            .free(allocation)
+            .expect("free through originating zone");
         let accounting = manager.audit().expect("audit after release");
         assert_eq!(accounting.allocated_frames(), index as u64);
         assert_eq!(accounting.free_frames(), 16 - index as u64);
@@ -781,8 +763,8 @@ fn claimed_buddy_zone_manager_metadata_exhaustion_is_atomic_and_recoverable() {
         .into_buddy_allocator(&mut free_blocks, &mut bitmap)
         .expect("construct claimed zone with bounded free metadata");
     let mut zones = [zone];
-    let mut manager = ClaimedBuddyZoneManager::new(&mut zones)
-        .expect("compose the single claimed zone");
+    let mut manager =
+        ClaimedBuddyZoneManager::new(&mut zones).expect("compose the single claimed zone");
 
     let initial = manager.audit().expect("initial manager audit");
     assert_eq!(initial.total_frames(), 32);
@@ -803,7 +785,10 @@ fn claimed_buddy_zone_manager_metadata_exhaustion_is_atomic_and_recoverable() {
         "a class with no matching zones must return no allocation"
     );
     let after_rejected_requests = manager.audit().expect("audit after rejected requests");
-    assert_eq!(after_rejected_requests.total_frames(), initial.total_frames());
+    assert_eq!(
+        after_rejected_requests.total_frames(),
+        initial.total_frames()
+    );
     assert_eq!(after_rejected_requests.free_frames(), initial.free_frames());
     assert_eq!(after_rejected_requests.allocated_frames(), 0);
 
@@ -831,10 +816,22 @@ fn claimed_buddy_zone_manager_metadata_exhaustion_is_atomic_and_recoverable() {
     );
 
     let after_exhaustion = manager.audit().expect("audit after metadata exhaustion");
-    assert_eq!(after_exhaustion.total_frames(), before_exhaustion.total_frames());
-    assert_eq!(after_exhaustion.allocated_frames(), before_exhaustion.allocated_frames());
-    assert_eq!(after_exhaustion.free_frames(), before_exhaustion.free_frames());
-    assert_eq!(after_exhaustion.allocated_blocks(), before_exhaustion.allocated_blocks());
+    assert_eq!(
+        after_exhaustion.total_frames(),
+        before_exhaustion.total_frames()
+    );
+    assert_eq!(
+        after_exhaustion.allocated_frames(),
+        before_exhaustion.allocated_frames()
+    );
+    assert_eq!(
+        after_exhaustion.free_frames(),
+        before_exhaustion.free_frames()
+    );
+    assert_eq!(
+        after_exhaustion.allocated_blocks(),
+        before_exhaustion.allocated_blocks()
+    );
 
     manager.free(second).expect("release second live block");
     manager.free(first).expect("release first live block");
@@ -957,7 +954,9 @@ fn failed_buddy_construction_releases_plan_claim_and_allows_pmm_rollback() {
     assert_eq!(claims.claimed_count(), 0);
 
     // A failed constructor releases its uncommitted bit, so retry is possible.
-    let retry = claims.claim(0).expect("retry claim after failed construction");
+    let retry = claims
+        .claim(0)
+        .expect("retry claim after failed construction");
     drop(retry);
     assert_eq!(claims.claimed_count(), 0);
     drop(claims);
@@ -1096,19 +1095,18 @@ fn prepared_claimed_buddy_manager_commits_all_zones_after_complete_preflight() {
         .expect("prepare second zone without committing");
 
     let mut prepared_zones = [Some(prepared0), Some(prepared1)];
-    let mut committed_zones: [MaybeUninit<_>; 2] =
-        core::array::from_fn(|_| MaybeUninit::uninit());
+    let mut committed_zones: [MaybeUninit<_>; 2] = core::array::from_fn(|_| MaybeUninit::uninit());
 
-    let prepared_manager = PreparedClaimedBuddyZoneManager::new(
-        &mut prepared_zones,
-        &mut committed_zones,
-    )
-    .expect("preflight complete multi-zone batch before commit");
+    let prepared_manager =
+        PreparedClaimedBuddyZoneManager::new(&mut prepared_zones, &mut committed_zones)
+            .expect("preflight complete multi-zone batch before commit");
     assert_eq!(prepared_manager.zone_count(), 2);
     assert_eq!(prepared_manager.total_frames(), 16);
 
     let mut manager = prepared_manager.commit();
-    let initial = manager.audit().expect("audit committed global Buddy manager");
+    let initial = manager
+        .audit()
+        .expect("audit committed global Buddy manager");
     assert_eq!(initial.zone_count(), 2);
     assert_eq!(initial.total_frames(), 16);
     assert_eq!(initial.free_frames(), 16);
@@ -1125,7 +1123,9 @@ fn prepared_claimed_buddy_manager_commits_all_zones_after_complete_preflight() {
     manager
         .free(allocation)
         .expect("return allocation through its originating global manager");
-    let restored = manager.audit().expect("audit after global allocation cycle");
+    let restored = manager
+        .audit()
+        .expect("audit after global allocation cycle");
     assert!(restored.is_quiescent());
     assert_eq!(restored.free_frames(), 16);
     assert_eq!(restored.largest_free_order(), Some(3));
@@ -1178,15 +1178,10 @@ fn incomplete_prepared_buddy_batch_is_rejected_before_commit_and_allows_pmm_roll
         .prepare_buddy_allocator(&mut free0, &mut bitmap0)
         .expect("prepare first zone");
     let mut prepared_zones = [Some(prepared0), None];
-    let mut committed_zones: [MaybeUninit<_>; 2] =
-        core::array::from_fn(|_| MaybeUninit::uninit());
+    let mut committed_zones: [MaybeUninit<_>; 2] = core::array::from_fn(|_| MaybeUninit::uninit());
 
     assert_eq!(
-        PreparedClaimedBuddyZoneManager::new(
-            &mut prepared_zones,
-            &mut committed_zones,
-        )
-        .err(),
+        PreparedClaimedBuddyZoneManager::new(&mut prepared_zones, &mut committed_zones,).err(),
         Some(PreparedClaimedBuddyZoneManagerError::PreparedZoneMissing { index: 1 })
     );
 

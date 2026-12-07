@@ -14,6 +14,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Toolchain, build, test, CI and contribution workflow |
 | [SECURITY_MODEL.md](SECURITY_MODEL.md) | Trust boundaries, memory safety, execution policy and non-claims |
 | [LICENSING.md](LICENSING.md) | License expression, scope, provenance and third-party rules |
+| [DEPENDENCY_LICENSE_REVIEW.md](DEPENDENCY_LICENSE_REVIEW.md) | Exact-version evidence and checksum-bound legacy Cargo license reviews |
 | [COMMERCIAL_USE.md](COMMERCIAL_USE.md) | Commercial-use permissions, non-exclusivity, trademark and future relicensing boundaries |
 | [decisions/](decisions/README.md) | Architecture Decision Records |
 | [REFERENCE/PROJECT_HISTORY.md](REFERENCE/PROJECT_HISTORY.md) | Historical implementation and release notes |

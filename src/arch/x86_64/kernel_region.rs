@@ -9,13 +9,12 @@
 //! so it cannot be silently reused.
 
 use crate::memory::{
-    PageMapping, PagePermissions, PageSize, PhysicalAddress, PhysicalFrame,
-    VirtualAddress,
+    PageMapping, PagePermissions, PageSize, PhysicalAddress, PhysicalFrame, VirtualAddress,
 };
 
 use super::address_space::{RegisteredAddressSpace, RegisteredAddressSpaceError};
-use super::paging_build::PageTableBuildError;
 use super::kernel_mapping::{SharedKernelMapping, SharedKernelMappingError};
+use super::paging_build::PageTableBuildError;
 
 const PAGE_BYTES: u64 = 4096;
 
@@ -132,7 +131,9 @@ impl KernelMappingRegion {
         };
 
         if guard_before {
-            let guard_start = self.virtual_start.value()
+            let guard_start = self
+                .virtual_start
+                .value()
                 .checked_sub(PAGE_BYTES)
                 .ok_or(KernelMappingRegionError::GuardAddressOverflow)?;
             let guard_last = self.virtual_start.value() - 1;
@@ -233,15 +234,12 @@ impl KernelMappingRegion {
     }
 
     /// Build the one-page mapping description at `index`.
-    pub fn mapping_at(
-        self,
-        index: usize,
-    ) -> Result<PageMapping, KernelMappingRegionError> {
+    pub fn mapping_at(self, index: usize) -> Result<PageMapping, KernelMappingRegionError> {
         if index >= self.page_count {
             return Err(KernelMappingRegionError::PageIndexOutOfRange);
         }
-        let index_u64 = u64::try_from(index)
-            .map_err(|_| KernelMappingRegionError::AddressRangeOverflow)?;
+        let index_u64 =
+            u64::try_from(index).map_err(|_| KernelMappingRegionError::AddressRangeOverflow)?;
         let offset = index_u64
             .checked_mul(PAGE_BYTES)
             .ok_or(KernelMappingRegionError::AddressRangeOverflow)?;
@@ -256,8 +254,13 @@ impl KernelMappingRegion {
         let page_size = PageSize::new(PAGE_BYTES)
             .map_err(|_| KernelMappingRegionError::InvalidPageDescriptor)?;
 
-        PageMapping::new(virtual_address, physical_address, page_size, self.permissions)
-            .map_err(|_| KernelMappingRegionError::InvalidPageDescriptor)
+        PageMapping::new(
+            virtual_address,
+            physical_address,
+            page_size,
+            self.permissions,
+        )
+        .map_err(|_| KernelMappingRegionError::InvalidPageDescriptor)
     }
 
     fn virtual_overlaps(self, other: Self) -> bool {
@@ -362,40 +365,68 @@ pub enum KernelMappingRegionError {
 impl KernelMappingRegionError {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::UnsupportedPagingLevels => "kernel regions require four-level or five-level paging",
+            Self::UnsupportedPagingLevels => {
+                "kernel regions require four-level or five-level paging"
+            }
             Self::EmptyRegion => "kernel mapping region must contain at least one page",
             Self::MisalignedVirtualAddress => "kernel region virtual base is not 4 KiB aligned",
-            Self::InvalidPhysicalAddress => "kernel region physical base is zero or not 4 KiB aligned",
+            Self::InvalidPhysicalAddress => {
+                "kernel region physical base is zero or not 4 KiB aligned"
+            }
             Self::ReadPermissionRequired => "kernel regions must be readable",
             Self::AddressRangeOverflow => "kernel mapping region address range overflows",
-            Self::NonCanonicalVirtualAddress => "kernel mapping region contains a non-canonical virtual address",
+            Self::NonCanonicalVirtualAddress => {
+                "kernel mapping region contains a non-canonical virtual address"
+            }
             Self::NotKernelHalf => "kernel mapping region must remain in the supervisor high half",
-            Self::InvalidPageDescriptor => "kernel region could not produce a valid 4 KiB page descriptor",
+            Self::InvalidPageDescriptor => {
+                "kernel region could not produce a valid 4 KiB page descriptor"
+            }
             Self::PageIndexOutOfRange => "kernel region page index is out of range",
             Self::WorkspaceFull => "kernel mapping region registry is full",
             Self::IdentifierExhausted => "kernel mapping region identifier space is exhausted",
             Self::UnknownRegion => "kernel mapping region identifier is not registered",
-            Self::VirtualOverlap => "kernel mapping region overlaps an existing virtual reservation",
-            Self::PhysicalAliasPermissionConflict => "physical memory is aliased with conflicting kernel permissions",
+            Self::VirtualOverlap => {
+                "kernel mapping region overlaps an existing virtual reservation"
+            }
+            Self::PhysicalAliasPermissionConflict => {
+                "physical memory is aliased with conflicting kernel permissions"
+            }
             Self::GuardAddressOverflow => "guard-page address range overflows",
-            Self::GuardAddressNotCanonical => "guard-page address is not canonical in the supervisor high half",
+            Self::GuardAddressNotCanonical => {
+                "guard-page address is not canonical in the supervisor high half"
+            }
             Self::GuardFirstAddressSpace(error) => error.as_str(),
             Self::GuardSecondAddressSpace(error) => error.as_str(),
             Self::GuardReleaseFirstAddressSpace(error) => error.as_str(),
             Self::GuardReleaseSecondAddressSpace(error) => error.as_str(),
-            Self::GuardMismatch => "guard-page markers differ between the participating address spaces",
-            Self::GuardRollbackFailed => "guard-page transaction could not restore both address spaces",
+            Self::GuardMismatch => {
+                "guard-page markers differ between the participating address spaces"
+            }
+            Self::GuardRollbackFailed => {
+                "guard-page transaction could not restore both address spaces"
+            }
             Self::RegionAlreadyMapped => "kernel mapping region is already mapped",
             Self::RegionNotMapped => "kernel mapping region is not mapped",
             Self::RegionStillMapped => "mapped kernel region cannot be released",
-            Self::RegionInconsistent => "kernel mapping region is inconsistent and cannot be reused",
-            Self::BackingFrameCountMismatch => "backing-frame count does not match kernel region page count",
-            Self::BackingFramesNotContiguous => "backing frames do not match the region's contiguous physical range",
-            Self::MappingMismatch => "kernel region translations differ from the registered region descriptor",
+            Self::RegionInconsistent => {
+                "kernel mapping region is inconsistent and cannot be reused"
+            }
+            Self::BackingFrameCountMismatch => {
+                "backing-frame count does not match kernel region page count"
+            }
+            Self::BackingFramesNotContiguous => {
+                "backing frames do not match the region's contiguous physical range"
+            }
+            Self::MappingMismatch => {
+                "kernel region translations differ from the registered region descriptor"
+            }
             Self::SharedMapping(error) => error.as_str(),
             Self::MappingFailed(error) => error.as_str(),
             Self::UnmappingFailed(error) => error.as_str(),
-            Self::RollbackFailed => "kernel region transaction rollback failed; reservation was poisoned",
+            Self::RollbackFailed => {
+                "kernel region transaction rollback failed; reservation was poisoned"
+            }
         }
     }
 }
@@ -459,7 +490,9 @@ impl<'slots> KernelMappingRegionRegistry<'slots> {
         &self,
         id: KernelMappingRegionId,
     ) -> Result<KernelMappingRegionInfo, KernelMappingRegionError> {
-        let index = self.find_slot(id).ok_or(KernelMappingRegionError::UnknownRegion)?;
+        let index = self
+            .find_slot(id)
+            .ok_or(KernelMappingRegionError::UnknownRegion)?;
         let record = self.slots[index]
             .record
             .ok_or(KernelMappingRegionError::UnknownRegion)?;
@@ -471,11 +504,10 @@ impl<'slots> KernelMappingRegionRegistry<'slots> {
     }
 
     /// Release a reservation only after it has returned to the Reserved state.
-    pub fn release(
-        &mut self,
-        id: KernelMappingRegionId,
-    ) -> Result<(), KernelMappingRegionError> {
-        let index = self.find_slot(id).ok_or(KernelMappingRegionError::UnknownRegion)?;
+    pub fn release(&mut self, id: KernelMappingRegionId) -> Result<(), KernelMappingRegionError> {
+        let index = self
+            .find_slot(id)
+            .ok_or(KernelMappingRegionError::UnknownRegion)?;
         let record = self.slots[index]
             .record
             .ok_or(KernelMappingRegionError::UnknownRegion)?;
@@ -485,7 +517,9 @@ impl<'slots> KernelMappingRegionRegistry<'slots> {
                 Ok(())
             }
             KernelMappingRegionState::Mapped => Err(KernelMappingRegionError::RegionStillMapped),
-            KernelMappingRegionState::Inconsistent => Err(KernelMappingRegionError::RegionInconsistent),
+            KernelMappingRegionState::Inconsistent => {
+                Err(KernelMappingRegionError::RegionInconsistent)
+            }
         }
     }
 
@@ -494,7 +528,10 @@ impl<'slots> KernelMappingRegionRegistry<'slots> {
     }
 
     pub fn region_count(&self) -> usize {
-        self.slots.iter().filter(|slot| slot.record.is_some()).count()
+        self.slots
+            .iter()
+            .filter(|slot| slot.record.is_some())
+            .count()
     }
 
     /// Map every page in the region into two distinct detached address spaces.
@@ -503,8 +540,12 @@ impl<'slots> KernelMappingRegionRegistry<'slots> {
     /// contiguous. A failure rolls back all pages already installed. If rollback
     /// itself fails, the registry record becomes Inconsistent and is retained.
     pub fn map_into_two<
-        'record_a, 'view_a, 'table_slots_a,
-        'record_b, 'view_b, 'table_slots_b,
+        'record_a,
+        'view_a,
+        'table_slots_a,
+        'record_b,
+        'view_b,
+        'table_slots_b,
         'allocator,
     >(
         &mut self,
@@ -513,14 +554,20 @@ impl<'slots> KernelMappingRegionRegistry<'slots> {
         second: &mut RegisteredAddressSpace<'record_b, 'view_b, 'table_slots_b, 'allocator>,
         backing_frames: &[&PhysicalFrame<'allocator>],
     ) -> Result<(), KernelMappingRegionError> {
-        let slot_index = self.find_slot(id).ok_or(KernelMappingRegionError::UnknownRegion)?;
+        let slot_index = self
+            .find_slot(id)
+            .ok_or(KernelMappingRegionError::UnknownRegion)?;
         let record = self.slots[slot_index]
             .record
             .ok_or(KernelMappingRegionError::UnknownRegion)?;
         match record.state {
             KernelMappingRegionState::Reserved => {}
-            KernelMappingRegionState::Mapped => return Err(KernelMappingRegionError::RegionAlreadyMapped),
-            KernelMappingRegionState::Inconsistent => return Err(KernelMappingRegionError::RegionInconsistent),
+            KernelMappingRegionState::Mapped => {
+                return Err(KernelMappingRegionError::RegionAlreadyMapped)
+            }
+            KernelMappingRegionState::Inconsistent => {
+                return Err(KernelMappingRegionError::RegionInconsistent)
+            }
         }
         validate_backing_frames(record.region, backing_frames)?;
         // Validate every page descriptor before reserving guard markers so no
@@ -542,27 +589,20 @@ impl<'slots> KernelMappingRegionRegistry<'slots> {
             let mapping = record.region.mapping_at(index)?;
             let shared = SharedKernelMapping::new(mapping, record.region.levels)
                 .map_err(KernelMappingRegionError::SharedMapping)?;
-            if let Err(error) = shared.map_into_two(
-                first,
-                second,
-                backing_frames[index],
-            ) {
+            if let Err(error) = shared.map_into_two(first, second, backing_frames[index]) {
                 if matches!(error, SharedKernelMappingError::RollbackFailed) {
                     self.set_state(slot_index, KernelMappingRegionState::Inconsistent);
                     return Err(KernelMappingRegionError::RollbackFailed);
                 }
                 for rollback_index in (0..index).rev() {
                     let rollback_mapping = record.region.mapping_at(rollback_index)?;
-                    let rollback_shared = SharedKernelMapping::new(
-                        rollback_mapping,
-                        record.region.levels,
-                    )
-                    .map_err(KernelMappingRegionError::SharedMapping)?;
-                    if rollback_shared.unmap_from_two(
-                        first,
-                        second,
-                        backing_frames[rollback_index],
-                    ).is_err() {
+                    let rollback_shared =
+                        SharedKernelMapping::new(rollback_mapping, record.region.levels)
+                            .map_err(KernelMappingRegionError::SharedMapping)?;
+                    if rollback_shared
+                        .unmap_from_two(first, second, backing_frames[rollback_index])
+                        .is_err()
+                    {
                         self.set_state(slot_index, KernelMappingRegionState::Inconsistent);
                         return Err(KernelMappingRegionError::RollbackFailed);
                     }
@@ -584,8 +624,12 @@ impl<'slots> KernelMappingRegionRegistry<'slots> {
     /// The backing frames remain owned by the caller. A later-page failure
     /// restores pages already removed; failed restoration poisons the record.
     pub fn unmap_from_two<
-        'record_a, 'view_a, 'table_slots_a,
-        'record_b, 'view_b, 'table_slots_b,
+        'record_a,
+        'view_a,
+        'table_slots_a,
+        'record_b,
+        'view_b,
+        'table_slots_b,
         'allocator,
     >(
         &mut self,
@@ -594,14 +638,20 @@ impl<'slots> KernelMappingRegionRegistry<'slots> {
         second: &mut RegisteredAddressSpace<'record_b, 'view_b, 'table_slots_b, 'allocator>,
         backing_frames: &[&PhysicalFrame<'allocator>],
     ) -> Result<(), KernelMappingRegionError> {
-        let slot_index = self.find_slot(id).ok_or(KernelMappingRegionError::UnknownRegion)?;
+        let slot_index = self
+            .find_slot(id)
+            .ok_or(KernelMappingRegionError::UnknownRegion)?;
         let record = self.slots[slot_index]
             .record
             .ok_or(KernelMappingRegionError::UnknownRegion)?;
         match record.state {
             KernelMappingRegionState::Mapped => {}
-            KernelMappingRegionState::Reserved => return Err(KernelMappingRegionError::RegionNotMapped),
-            KernelMappingRegionState::Inconsistent => return Err(KernelMappingRegionError::RegionInconsistent),
+            KernelMappingRegionState::Reserved => {
+                return Err(KernelMappingRegionError::RegionNotMapped)
+            }
+            KernelMappingRegionState::Inconsistent => {
+                return Err(KernelMappingRegionError::RegionInconsistent)
+            }
         }
         validate_backing_frames(record.region, backing_frames)?;
         verify_guards_in_both(record.region, first, second)?;
@@ -612,15 +662,19 @@ impl<'slots> KernelMappingRegionRegistry<'slots> {
             let expected = mapping.physical_start().value();
             let first_translation = first
                 .translate(mapping.virtual_start())
-                .map_err(|error| KernelMappingRegionError::MappingFailed(
-                    SharedKernelMappingError::FirstAddressSpace(error),
-                ))?
+                .map_err(|error| {
+                    KernelMappingRegionError::MappingFailed(
+                        SharedKernelMappingError::FirstAddressSpace(error),
+                    )
+                })?
                 .ok_or(KernelMappingRegionError::MappingMismatch)?;
             let second_translation = second
                 .translate(mapping.virtual_start())
-                .map_err(|error| KernelMappingRegionError::MappingFailed(
-                    SharedKernelMappingError::SecondAddressSpace(error),
-                ))?
+                .map_err(|error| {
+                    KernelMappingRegionError::MappingFailed(
+                        SharedKernelMappingError::SecondAddressSpace(error),
+                    )
+                })?
                 .ok_or(KernelMappingRegionError::MappingMismatch)?;
             if !translation_matches(first_translation, expected, record.region.permissions)
                 || !translation_matches(second_translation, expected, record.region.permissions)
@@ -633,27 +687,20 @@ impl<'slots> KernelMappingRegionRegistry<'slots> {
             let mapping = record.region.mapping_at(index)?;
             let shared = SharedKernelMapping::new(mapping, record.region.levels)
                 .map_err(KernelMappingRegionError::SharedMapping)?;
-            if let Err(error) = shared.unmap_from_two(
-                first,
-                second,
-                backing_frames[index],
-            ) {
+            if let Err(error) = shared.unmap_from_two(first, second, backing_frames[index]) {
                 if matches!(error, SharedKernelMappingError::RollbackFailed) {
                     self.set_state(slot_index, KernelMappingRegionState::Inconsistent);
                     return Err(KernelMappingRegionError::RollbackFailed);
                 }
                 for rollback_index in (0..index).rev() {
                     let rollback_mapping = record.region.mapping_at(rollback_index)?;
-                    let rollback_shared = SharedKernelMapping::new(
-                        rollback_mapping,
-                        record.region.levels,
-                    )
-                    .map_err(KernelMappingRegionError::SharedMapping)?;
-                    if rollback_shared.map_into_two(
-                        first,
-                        second,
-                        backing_frames[rollback_index],
-                    ).is_err() {
+                    let rollback_shared =
+                        SharedKernelMapping::new(rollback_mapping, record.region.levels)
+                            .map_err(KernelMappingRegionError::SharedMapping)?;
+                    if rollback_shared
+                        .map_into_two(first, second, backing_frames[rollback_index])
+                        .is_err()
+                    {
                         self.set_state(slot_index, KernelMappingRegionState::Inconsistent);
                         return Err(KernelMappingRegionError::RollbackFailed);
                     }
@@ -672,25 +719,36 @@ impl<'slots> KernelMappingRegionRegistry<'slots> {
     }
 
     fn find_slot(&self, id: KernelMappingRegionId) -> Option<usize> {
-        self.slots.iter().position(|slot| {
-            slot.record.map(|record| record.id == id).unwrap_or(false)
-        })
+        self.slots
+            .iter()
+            .position(|slot| slot.record.map(|record| record.id == id).unwrap_or(false))
     }
 
     fn set_state(&mut self, index: usize, state: KernelMappingRegionState) {
-        if let Some(record) = self.slots.get_mut(index).and_then(|slot| slot.record.as_mut()) {
+        if let Some(record) = self
+            .slots
+            .get_mut(index)
+            .and_then(|slot| slot.record.as_mut())
+        {
             record.state = state;
         }
     }
 }
 
 fn guard_addresses(region: KernelMappingRegion) -> [Option<VirtualAddress>; 2] {
-    [region.leading_guard_address(), region.trailing_guard_address()]
+    [
+        region.leading_guard_address(),
+        region.trailing_guard_address(),
+    ]
 }
 
 fn reserve_guards_in_both<
-    'record_a, 'view_a, 'table_slots_a,
-    'record_b, 'view_b, 'table_slots_b,
+    'record_a,
+    'view_a,
+    'table_slots_a,
+    'record_b,
+    'view_b,
+    'table_slots_b,
     'allocator,
 >(
     region: KernelMappingRegion,
@@ -727,8 +785,12 @@ fn reserve_guards_in_both<
 }
 
 fn rollback_guard_pairs<
-    'record_a, 'view_a, 'table_slots_a,
-    'record_b, 'view_b, 'table_slots_b,
+    'record_a,
+    'view_a,
+    'table_slots_a,
+    'record_b,
+    'view_b,
+    'table_slots_b,
     'allocator,
 >(
     guards: &[VirtualAddress],
@@ -745,24 +807,26 @@ fn rollback_guard_pairs<
     restored
 }
 
-fn guard_is_reserved<
-    'record, 'view, 'table_slots, 'allocator,
->(
+fn guard_is_reserved<'record, 'view, 'table_slots, 'allocator>(
     space: &mut RegisteredAddressSpace<'record, 'view, 'table_slots, 'allocator>,
     address: VirtualAddress,
 ) -> Result<bool, RegisteredAddressSpaceError> {
     match space.translate(address) {
-        Err(RegisteredAddressSpaceError::PageTable(
-            PageTableBuildError::GuardPageEncountered,
-        )) => Ok(true),
+        Err(RegisteredAddressSpaceError::PageTable(PageTableBuildError::GuardPageEncountered)) => {
+            Ok(true)
+        }
         Ok(None) | Ok(Some(_)) => Ok(false),
         Err(error) => Err(error),
     }
 }
 
 fn verify_guards_in_both<
-    'record_a, 'view_a, 'table_slots_a,
-    'record_b, 'view_b, 'table_slots_b,
+    'record_a,
+    'view_a,
+    'table_slots_a,
+    'record_b,
+    'view_b,
+    'table_slots_b,
     'allocator,
 >(
     region: KernelMappingRegion,
@@ -782,8 +846,12 @@ fn verify_guards_in_both<
 }
 
 fn release_guards_in_both<
-    'record_a, 'view_a, 'table_slots_a,
-    'record_b, 'view_b, 'table_slots_b,
+    'record_a,
+    'view_a,
+    'table_slots_a,
+    'record_b,
+    'view_b,
+    'table_slots_b,
     'allocator,
 >(
     region: KernelMappingRegion,
@@ -803,14 +871,18 @@ fn release_guards_in_both<
             Ok(true) => {}
             Ok(false) => return Err(KernelMappingRegionError::GuardMismatch),
             Err(error) => {
-                return Err(KernelMappingRegionError::GuardReleaseFirstAddressSpace(error));
+                return Err(KernelMappingRegionError::GuardReleaseFirstAddressSpace(
+                    error,
+                ));
             }
         }
         match second_result {
             Ok(true) => {}
             Ok(false) => return Err(KernelMappingRegionError::GuardMismatch),
             Err(error) => {
-                return Err(KernelMappingRegionError::GuardReleaseSecondAddressSpace(error));
+                return Err(KernelMappingRegionError::GuardReleaseSecondAddressSpace(
+                    error,
+                ));
             }
         }
     }
@@ -833,8 +905,8 @@ fn validate_backing_frames<'allocator>(
         return Err(KernelMappingRegionError::BackingFrameCountMismatch);
     }
     for (index, frame) in backing_frames.iter().enumerate() {
-        let index_u64 = u64::try_from(index)
-            .map_err(|_| KernelMappingRegionError::AddressRangeOverflow)?;
+        let index_u64 =
+            u64::try_from(index).map_err(|_| KernelMappingRegionError::AddressRangeOverflow)?;
         let offset = index_u64
             .checked_mul(PAGE_BYTES)
             .ok_or(KernelMappingRegionError::AddressRangeOverflow)?;
@@ -865,6 +937,10 @@ fn is_canonical(address: u64, linear_address_bits: u8) -> bool {
     let lower_mask = (1u64 << linear_address_bits) - 1;
     let upper_mask = !lower_mask;
     let sign_bit = 1u64 << (linear_address_bits - 1);
-    let expected_upper = if address & sign_bit == 0 { 0 } else { upper_mask };
+    let expected_upper = if address & sign_bit == 0 {
+        0
+    } else {
+        upper_mask
+    };
     address & upper_mask == expected_upper
 }

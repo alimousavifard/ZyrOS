@@ -94,6 +94,70 @@ def parse_spdx(expression: str) -> Any:
     return _Parser(expression).parse()
 
 
+
+def load_legacy_license_overrides(
+    path: Path = ROOT / "license-policy.toml",
+) -> dict[tuple[str, str, str, str, str], dict[str, Any]]:
+    """Load package-specific legacy Cargo declaration reviews.
+
+    Keys bind the exact crate identity, registry source, original declaration,
+    and Cargo.lock archive checksum. No global slash-to-OR normalization occurs.
+    """
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    result: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
+    for entry in data.get("legacy_license_overrides", []):
+        key = (
+            entry["name"],
+            entry["version"],
+            entry["source"],
+            entry["declared"],
+            entry["checksum"],
+        )
+        if key in result:
+            raise ValueError(f"duplicate legacy license override for {key!r}")
+        result[key] = entry
+    return result
+
+
+def resolve_package_license(
+    package: dict[str, Any],
+    lock_checksum: str | None,
+    path: Path = ROOT / "license-policy.toml",
+) -> tuple[str | None, dict[str, Any] | None]:
+    """Resolve one Cargo package license, using only exact reviewed exceptions.
+
+    A valid SPDX expression is always evaluated as declared. A legacy override
+    is considered only when the upstream declaration is not parseable SPDX and
+    every package/registry/version/declaration/checksum field matches exactly.
+    """
+    declared = package.get("license")
+    if not declared:
+        return None, None
+
+    try:
+        parse_spdx(declared)
+    except SPDXParseError:
+        if not lock_checksum:
+            return declared, None
+        key = (
+            package.get("name", ""),
+            package.get("version", ""),
+            package.get("source") or "",
+            declared,
+            lock_checksum,
+        )
+        override = load_legacy_license_overrides(path).get(key)
+        if override is None:
+            return declared, None
+        normalized = override["normalized_spdx"]
+        try:
+            parse_spdx(normalized)
+        except SPDXParseError:
+            return declared, None
+        return normalized, override
+
+    return declared, None
+
 def expression_is_allowed(
     expression: str,
     allowed: set[str] | None = None,

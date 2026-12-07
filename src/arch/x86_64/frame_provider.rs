@@ -6,9 +6,7 @@
 //! release-error types. It does not activate Buddy, provide synchronization,
 //! map arbitrary memory, or manage TLB/DMA/device lifetimes.
 
-use crate::memory::{
-    PhysicalFrameBackend, PhysicalFrameBackendAccounting, PhysicalFrameToken,
-};
+use crate::memory::{PhysicalFrameBackend, PhysicalFrameBackendAccounting, PhysicalFrameToken};
 
 use super::direct_map::{DirectMapError, DirectMapView};
 
@@ -142,10 +140,7 @@ impl<'backend, B: PhysicalFrameBackend> KernelFrameProvider<'backend, B> {
 
         let address = frame.start_address();
         if address == 0 || address % self.backend.frame_size().bytes() != 0 {
-            return Err(KernelFrameProviderAllocationError::InvalidFrameAddress {
-                address,
-                frame,
-            });
+            return Err(KernelFrameProviderAllocationError::InvalidFrameAddress { address, frame });
         }
         Ok(Some(frame))
     }

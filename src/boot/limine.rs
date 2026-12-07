@@ -130,9 +130,7 @@ impl LimineMemoryMap {
     /// ZyrOS must not reclaim or overwrite those structures while this adapter
     /// is in use.
     pub unsafe fn from_handoff() -> Result<Self, LimineMemoryMapError> {
-        let response_ptr = unsafe {
-            ptr::addr_of!(MEMORY_MAP_REQUEST.response).read_volatile()
-        };
+        let response_ptr = unsafe { ptr::addr_of!(MEMORY_MAP_REQUEST.response).read_volatile() };
 
         if response_ptr.is_null() {
             return Err(LimineMemoryMapError::MissingResponse);
@@ -292,7 +290,6 @@ const _: () = assert!(core::mem::size_of::<LimineMemmapRequest>() == 48);
 const _: () = assert!(core::mem::size_of::<LimineMemmapResponse>() == 24);
 const _: () = assert!(core::mem::size_of::<LimineMemmapEntry>() == 24);
 
-
 /// Limine Higher Half Direct Map (HHDM) request ID.
 const HHDM_REQUEST_ID: [u64; 4] = [
     0xc7b1_dd30_df4c_8b88,
@@ -365,9 +362,7 @@ impl LimineHhdm {
     /// Must only be called after a successful Limine handoff. The response
     /// pointer supplied by Limine must remain mapped and readable.
     pub unsafe fn from_handoff() -> Result<Self, LimineHhdmError> {
-        let response_ptr = unsafe {
-            ptr::addr_of!(HHDM_REQUEST.response).read_volatile()
-        };
+        let response_ptr = unsafe { ptr::addr_of!(HHDM_REQUEST.response).read_volatile() };
 
         if response_ptr.is_null() {
             return Err(LimineHhdmError::MissingResponse);
@@ -401,7 +396,6 @@ impl LimineHhdm {
         self.offset
     }
 }
-
 
 /// Clear the two response pointers after their data has been copied into the
 /// ZyrOS-owned boot snapshot.

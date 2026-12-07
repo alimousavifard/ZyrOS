@@ -15,46 +15,43 @@ pub mod reservation;
 pub mod shared_frame;
 pub mod virtual_memory;
 
-pub use zyros_memory_core::{
-    PhysicalFrameBackend, PhysicalFrameBackendAccounting, PhysicalFrameBackendAuditError,
-    PhysicalFrameReleaseFailure, PhysicalFrameToken,
+pub use address_space::{
+    AddressSpaceError, AddressSpaceId, AddressSpaceInfo, AddressSpaceRecordHandle,
+    AddressSpaceRegistry, AddressSpaceSlot, AddressSpaceState,
 };
 pub use buddy::{
     BuddyAllocation, BuddyAllocator, BuddyAllocatorError, BuddyFreeBlockSlot, BuddyFreeError,
     BuddyZone, BuddyZoneClass, BuddyZoneManager, BuddyZoneManagerError,
 };
-pub use address_space::{
-    AddressSpaceError, AddressSpaceId, AddressSpaceInfo, AddressSpaceRecordHandle,
-    AddressSpaceRegistry, AddressSpaceSlot, AddressSpaceState,
-};
 pub use frame::{
-    FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,
-    PhysicalFrameAccounting, PhysicalFrameAllocator, PhysicalFrameHandoffError,
-    PhysicalFrameHandoffFailure, PhysicalMemoryDomain, PhysicalMemoryDomainOwner,
-    PhysicalMemoryHandoffDomain, PreparedClaimedBuddyAllocator,
-    PreparedClaimedBuddyZoneManager, PreparedClaimedBuddyZoneManagerError,
+    FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame, PhysicalFrameAccounting,
+    PhysicalFrameAllocator, PhysicalFrameHandoffError, PhysicalFrameHandoffFailure,
+    PhysicalMemoryDomain, PhysicalMemoryDomainOwner, PhysicalMemoryHandoffDomain,
+    PreparedClaimedBuddyAllocator, PreparedClaimedBuddyZoneManager,
+    PreparedClaimedBuddyZoneManagerError,
 };
 pub use map::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
 pub use reclaim::{BootloaderReclaimEvidence, BootloaderReclaimMap};
 pub use reservation::{
-    MemoryReservation, MemoryReservationError, MemoryReservationId,
-    MemoryReservationKind, MemoryReservationOwner, MemoryReservationRegistry,
-    MemoryReservationSlot, MemoryReservationSource, ReservationLifetime,
+    MemoryReservation, MemoryReservationError, MemoryReservationId, MemoryReservationKind,
+    MemoryReservationOwner, MemoryReservationRegistry, MemoryReservationSlot,
+    MemoryReservationSource, ReservationLifetime,
 };
 pub use shared_frame::{
     SharedPhysicalFrameError, SharedPhysicalFrameInfo, SharedPhysicalFrameRef,
-    SharedPhysicalFrameRegistry, SharedPhysicalFrameRelease,
-    SharedPhysicalFrameReleaseError, SharedPhysicalFrameRegistrationError,
-    SharedPhysicalFrameSlot,
+    SharedPhysicalFrameRegistrationError, SharedPhysicalFrameRegistry, SharedPhysicalFrameRelease,
+    SharedPhysicalFrameReleaseError, SharedPhysicalFrameSlot,
 };
 pub use virtual_memory::{
-    PageMapping, PagePermissions, PageSize, PhysicalAddress, VirtualAddress,
-    VirtualMemoryError,
+    PageMapping, PagePermissions, PageSize, PhysicalAddress, VirtualAddress, VirtualMemoryError,
+};
+pub use zyros_memory_core::{
+    PhysicalFrameBackend, PhysicalFrameBackendAccounting, PhysicalFrameBackendAuditError,
+    PhysicalFrameReleaseFailure, PhysicalFrameToken,
 };
 
 pub use zyros_memory_core::{
-    ClaimedBuddyPhysicalFrame, ClaimedBuddyPhysicalFrameFreeError,
-    ClaimedBuddyZoneAllocation, ClaimedBuddyZoneManager,
-    MemoryMapZonePlanner, MemoryZoneClassPolicy, MemoryZonePlan, MemoryZonePlanError,
-    MemoryZonePlanSummary,
+    ClaimedBuddyPhysicalFrame, ClaimedBuddyPhysicalFrameFreeError, ClaimedBuddyZoneAllocation,
+    ClaimedBuddyZoneManager, MemoryMapZonePlanner, MemoryZoneClassPolicy, MemoryZonePlan,
+    MemoryZonePlanError, MemoryZonePlanSummary,
 };

@@ -50,16 +50,12 @@ impl BootInfoCaptureError {
         match self {
             Self::MemoryMapResponse(message) => message,
             Self::HhdmResponse(message) => message,
-            Self::SnapshotAlreadyCaptured => {
-                "boot information snapshot has already been captured"
-            }
+            Self::SnapshotAlreadyCaptured => "boot information snapshot has already been captured",
             Self::ResponsePointersNotCleared => {
                 "Limine response pointers could not be cleared after capture"
             }
             Self::EmptyMemoryMap => "boot information contains no memory regions",
-            Self::TooManyMemoryRegions => {
-                "boot memory map exceeds the ZyrOS snapshot capacity"
-            }
+            Self::TooManyMemoryRegions => "boot memory map exceeds the ZyrOS snapshot capacity",
             Self::MissingMemoryRegion => {
                 "validated boot memory map changed while it was being copied"
             }
@@ -101,9 +97,7 @@ impl BootInfoSnapshot {
     /// Limine's response structures and the mappings used to read them remain
     /// valid. This is currently guaranteed by the single-CPU early boot path.
     pub(crate) unsafe fn capture_from_limine() -> Result<Self, BootInfoCaptureError> {
-        let already_captured = unsafe {
-            ptr::addr_of!(BOOT_INFO_CAPTURED).read_volatile()
-        };
+        let already_captured = unsafe { ptr::addr_of!(BOOT_INFO_CAPTURED).read_volatile() };
         if already_captured {
             return Err(BootInfoCaptureError::SnapshotAlreadyCaptured);
         }
@@ -116,14 +110,13 @@ impl BootInfoSnapshot {
             .map_err(|error| BootInfoCaptureError::HhdmResponse(error.as_str()))?;
 
         let hhdm_offset = hhdm.offset();
-        let storage_ptr = ptr::addr_of_mut!(BOOT_MEMORY_REGION_STORAGE)
-            .cast::<MaybeUninit<MemoryRegion>>();
+        let storage_ptr =
+            ptr::addr_of_mut!(BOOT_MEMORY_REGION_STORAGE).cast::<MaybeUninit<MemoryRegion>>();
         let copied_count = {
             // SAFETY: the one-shot guard above and single-CPU early-boot
             // contract ensure this is the only mutable access to the storage.
-            let destination = unsafe {
-                slice::from_raw_parts_mut(storage_ptr, MAX_BOOT_MEMORY_REGIONS)
-            };
+            let destination =
+                unsafe { slice::from_raw_parts_mut(storage_ptr, MAX_BOOT_MEMORY_REGIONS) };
             copy_memory_regions(&memory_map, destination)?
         };
 
@@ -141,9 +134,8 @@ impl BootInfoSnapshot {
         unsafe {
             ptr::addr_of_mut!(BOOT_INFO_CAPTURED).write_volatile(true);
         }
-        let memory_regions = unsafe {
-            slice::from_raw_parts(storage_ptr as *const MemoryRegion, copied_count)
-        };
+        let memory_regions =
+            unsafe { slice::from_raw_parts(storage_ptr as *const MemoryRegion, copied_count) };
 
         Ok(Self {
             memory_regions,

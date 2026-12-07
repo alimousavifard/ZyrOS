@@ -36,10 +36,10 @@ require("test_git_metadata_is_not_in_repository_inventory" in inventory_tests
 require("python3 -m unittest discover -s tests -p 'test_*.py' -v" in workflow,
         "CI must run repository inventory regression tests before metadata validation")
 format_script = read("scripts/format-rust-workspaces.sh")
-require("scripts/format-rust-workspaces.sh --bootstrap" in workflow
+require("scripts/format-rust-workspaces.sh --check" in workflow
         and "cargo fmt --all -- --check" in format_script
         and "cargo fmt --manifest-path platform/Cargo.toml --all -- --check" in format_script,
-        "CI must format and verify both independent Cargo workspaces during the one-time bootstrap")
+        "CI must enforce strict Rust formatting checks in both independent Cargo workspaces")
 require("metadata resolution failed" in read("scripts/check_cargo_licenses.py")
         and "audit started; detailed results pending" in read("scripts/check_cargo_licenses.py"),
         "dependency license audit must preserve diagnostics even when Cargo metadata fails")
@@ -101,9 +101,15 @@ require((ROOT / "license-policy.toml").is_file()
         and (ROOT / "scripts/license_policy.py").is_file()
         and (ROOT / "tests/test_license_policy.py").is_file(),
         "dependency license audit policy, implementation or tests are missing")
+require("legacy_license_overrides" in read("license-policy.toml")
+        and "resolve_package_license" in read("scripts/license_policy.py")
+        and "test_legacy_slash_not_accepted_as_global_spdx_alias" in read("tests/test_license_policy.py")
+        and (ROOT / "docs/DEPENDENCY_LICENSE_REVIEW.md").is_file()
+        and "ADR-033" in read("docs/decisions/README.md"),
+        "exact, lockfile-bound legacy license review and regression coverage are missing")
 require((ROOT / "scripts/package_source_zip.py").is_file()
         and (ROOT / "tests/test_source_package.py").is_file()
-        and "zyros-c1-3-11-full-source-with-platform-lock" in workflow,
+        and "zyros-c1-3-13-full-source-with-platform-lock" in workflow,
         "complete source ZIP packaging and CI artifact are missing")
 require("MIT OR Apache-2.0" in read("docs/COMMERCIAL_USE.md")
         and "commercial" in read("docs/COMMERCIAL_USE.md").lower()
@@ -118,7 +124,8 @@ require("verify_with_trusted_key" in read("platform/crates/zyros-device-protocol
         "device protocol must verify against an external trust anchor")
 require("verify_with_authority" in read("platform/crates/zyros-intelligence-profile/src/lib.rs"),
         "intelligence profiles must verify against a trusted authority")
-require("max_classification.can_handle" in read("platform/crates/zyros-model-router/src/lib.rs"),
+router_source = re.sub(r"\s+", "", read("platform/crates/zyros-model-router/src/lib.rs"))
+require("max_classification.can_handle" in router_source,
         "model router is missing provider classification-ceiling enforcement")
 require("placement_allows" in read("platform/crates/zyros-model-router/src/lib.rs"),
         "model router is missing placement-policy enforcement")
@@ -451,7 +458,8 @@ require("generic_registered_address_space_backend_compile_probe" in contract_tes
 require("begin_backend_destruction(&mut frame_allocator)" in main,
         "QEMU registered-address-space destruction test does not exercise the generic backend path")
 
-require("[Option<memory::ClaimedBuddyZoneAllocation<'_, '_, '_, '_, _>>; 4]" in main
+main_compact = re.sub(r"\s+", "", main)
+require("[Option<memory::ClaimedBuddyZoneAllocation<'_,'_,'_,'_,_>>;4]" in main_compact
         and "let mut stress_allocations:" in main
         and "ClaimedBuddyZoneAllocation" in read("src/memory/mod.rs"),
         "Buddy stress workspace must use the claimed-zone allocation token returned by the boot manager")

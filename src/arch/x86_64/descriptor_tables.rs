@@ -86,7 +86,9 @@ extern "C" {
 /// stack. Maskable interrupts must remain disabled; the function leaves them
 /// disabled and does not enable user mode.
 pub fn initialize() -> Result<(), &'static str> {
-    unsafe { asm!("cli", options(nomem, nostack)); }
+    unsafe {
+        asm!("cli", options(nomem, nostack));
+    }
 
     if INITIALIZED.load(Ordering::Acquire) {
         return if active_contract_valid() {
@@ -97,7 +99,11 @@ pub fn initialize() -> Result<(), &'static str> {
     }
 
     let paging_state = unsafe { activation::PagingCpuState::capture() };
-    let linear_address_bits = if paging_state.paging_levels() == 5 { 57 } else { 48 };
+    let linear_address_bits = if paging_state.paging_levels() == 5 {
+        57
+    } else {
+        48
+    };
     let old_gdtr = unsafe { activation::read_current_gdtr() };
     let old_cs = unsafe { activation::read_current_cs_selector() };
     let old_ss = unsafe { activation::read_current_ss_selector() };
@@ -144,12 +150,20 @@ pub fn initialize() -> Result<(), &'static str> {
         .ok_or("the new GDT limit exceeds the architectural 16-bit limit")?;
 
     let cs_offset = (old_cs & !0x7) as usize;
-    if cs_offset.checked_add(8).filter(|end| *end <= old_bytes).is_none() {
+    if cs_offset
+        .checked_add(8)
+        .filter(|end| *end <= old_bytes)
+        .is_none()
+    {
         return Err("the active CS descriptor is outside the bootloader GDT");
     }
     if old_ss != 0 {
         let ss_offset = (old_ss & !0x7) as usize;
-        if ss_offset.checked_add(8).filter(|end| *end <= old_bytes).is_none() {
+        if ss_offset
+            .checked_add(8)
+            .filter(|end| *end <= old_bytes)
+            .is_none()
+        {
             return Err("the active SS descriptor is outside the bootloader GDT");
         }
     }
@@ -167,7 +181,9 @@ pub fn initialize() -> Result<(), &'static str> {
         || !is_canonical(new_gdt_end - 1, linear_address_bits)
         || !is_canonical(old_gdt_end - 1, linear_address_bits)
     {
-        return Err("the source or destination GDT range is non-canonical for the active paging mode");
+        return Err(
+            "the source or destination GDT range is non-canonical for the active paging mode",
+        );
     }
     if old_gdtr.base() < new_gdt_end && new_gdt_base < old_gdt_end {
         return Err("the source and destination GDT ranges overlap");
@@ -178,11 +194,7 @@ pub fn initialize() -> Result<(), &'static str> {
     // distinct, aligned, kernel-owned static array with sufficient capacity.
     unsafe {
         let destination_bytes = gdt_ptr.cast::<u8>();
-        core::ptr::copy_nonoverlapping(
-            old_gdtr.base() as *const u8,
-            destination_bytes,
-            old_bytes,
-        );
+        core::ptr::copy_nonoverlapping(old_gdtr.base() as *const u8, destination_bytes, old_bytes);
         if padded_old_bytes > old_bytes {
             core::ptr::write_bytes(
                 destination_bytes.add(old_bytes),
@@ -239,7 +251,9 @@ pub fn initialize() -> Result<(), &'static str> {
         iomap_base: TSS_BYTES as u16,
     };
     let tss_ptr = unsafe { core::ptr::addr_of_mut!(ZYROS_TSS.0) };
-    unsafe { tss_ptr.write_unaligned(tss_value); }
+    unsafe {
+        tss_ptr.write_unaligned(tss_value);
+    }
     let tss_base = tss_ptr as u64;
     if !is_canonical(tss_base, linear_address_bits) {
         return Err("the kernel TSS base is non-canonical for the active paging mode");
@@ -286,7 +300,9 @@ pub fn initialize() -> Result<(), &'static str> {
     GDT_USED_ENTRIES.store(new_entries as u16, Ordering::Release);
 
     if !active_contract_valid() {
-        return Err("the loaded GDTR, CS, TR, TSS descriptor, or IST stack failed read-back validation");
+        return Err(
+            "the loaded GDTR, CS, TR, TSS descriptor, or IST stack failed read-back validation",
+        );
     }
 
     INITIALIZED.store(true, Ordering::Release);
@@ -299,7 +315,9 @@ pub fn active_contract_valid() -> bool {
     let code_selector = KERNEL_CS_SELECTOR.load(Ordering::Acquire);
     let stack_selector = KERNEL_SS_SELECTOR.load(Ordering::Acquire);
     let used_entries = GDT_USED_ENTRIES.load(Ordering::Acquire) as usize;
-    if selector == 0 || code_selector == 0 || used_entries < 3
+    if selector == 0
+        || code_selector == 0
+        || used_entries < 3
         || selector as usize != (used_entries - 2) * 8
     {
         return false;
@@ -310,7 +328,10 @@ pub fn active_contract_valid() -> bool {
     let ss = unsafe { activation::read_current_ss_selector() };
     let tr = unsafe { activation::read_current_tr_selector() };
     let ldtr = unsafe { activation::read_current_ldtr_selector() };
-    let expected_limit = match used_entries.checked_mul(8).and_then(|bytes| bytes.checked_sub(1)) {
+    let expected_limit = match used_entries
+        .checked_mul(8)
+        .and_then(|bytes| bytes.checked_sub(1))
+    {
         Some(limit) if limit <= u16::MAX as usize => limit as u16,
         _ => return false,
     };
@@ -327,7 +348,11 @@ pub fn active_contract_valid() -> bool {
     }
 
     let descriptor_offset = selector as usize;
-    if descriptor_offset.checked_add(16).filter(|end| *end <= gdtr.limit() as usize + 1).is_none() {
+    if descriptor_offset
+        .checked_add(16)
+        .filter(|end| *end <= gdtr.limit() as usize + 1)
+        .is_none()
+    {
         return false;
     }
     let descriptor_index = descriptor_offset / 8;
@@ -370,9 +395,7 @@ pub fn active_contract_valid() -> bool {
 /// Audit the active-root backing for the live IDT, GDT, TSS, and IST1 stack
 /// before the final IST1 IDT is installed. Every touched page must be supervisor
 /// RW/NX.
-pub fn audit_active_mappings(
-    inspector: &PageTableInspector<'_>,
-) -> Result<(), &'static str> {
+pub fn audit_active_mappings(inspector: &PageTableInspector<'_>) -> Result<(), &'static str> {
     if !active_contract_valid() {
         return Err("the live GDT/TSS descriptor contract is invalid");
     }
@@ -502,6 +525,10 @@ fn is_canonical(address: u64, linear_address_bits: u8) -> bool {
     let lower_mask = (1u64 << linear_address_bits) - 1;
     let upper_mask = !lower_mask;
     let sign_bit = 1u64 << (linear_address_bits - 1);
-    let expected_upper = if address & sign_bit == 0 { 0 } else { upper_mask };
+    let expected_upper = if address & sign_bit == 0 {
+        0
+    } else {
+        upper_mask
+    };
     address & upper_mask == expected_upper
 }

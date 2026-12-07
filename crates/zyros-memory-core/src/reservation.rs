@@ -169,10 +169,14 @@ impl MemoryReservationError {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::EmptyRange => "memory reservation range is empty",
-            Self::AddressOverflow => "memory reservation range overflows the physical address space",
+            Self::AddressOverflow => {
+                "memory reservation range overflows the physical address space"
+            }
             Self::CapacityFull => "memory reservation registry is full",
             Self::IdentifierExhausted => "memory reservation identifier space is exhausted",
-            Self::CorruptRegistry => "memory reservation registry contains a gap in its occupied prefix",
+            Self::CorruptRegistry => {
+                "memory reservation registry contains a gap in its occupied prefix"
+            }
             Self::ConflictingOwners => "overlapping physical claims have different owners",
         }
     }

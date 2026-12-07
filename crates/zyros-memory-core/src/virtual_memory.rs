@@ -190,11 +190,10 @@ impl PageMapping {
 
     /// Translate an address within this description, without consulting
     /// hardware page tables. Returns `None` when the address is outside it.
-    pub fn physical_address_at(
-        self,
-        virtual_address: VirtualAddress,
-    ) -> Option<PhysicalAddress> {
-        let offset = virtual_address.value().checked_sub(self.virtual_start.value())?;
+    pub fn physical_address_at(self, virtual_address: VirtualAddress) -> Option<PhysicalAddress> {
+        let offset = virtual_address
+            .value()
+            .checked_sub(self.virtual_start.value())?;
         if offset >= self.page_size.bytes() {
             return None;
         }

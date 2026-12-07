@@ -78,3 +78,14 @@ The Cargo manifests and committed lockfiles define the dependency graph. The
 CI license audit uses `license-policy.toml` and emits a report for both Cargo
 workspaces. A missing or unrecognized license is a release blocker requiring
 manual review; it is not silently treated as permissive.
+
+
+## 6. Legacy Cargo declarations
+
+Cargo metadata occasionally exposes legacy license strings that are not valid
+SPDX expressions. The dependency audit does not globally reinterpret such
+strings. Any exception must be documented for an exact package name, version,
+registry source, original declaration and lockfile checksum, with upstream
+license-file evidence. See
+[Dependency License Review](DEPENDENCY_LICENSE_REVIEW.md). Unknown or changed
+packages remain blocked pending review.

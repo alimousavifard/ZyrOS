@@ -9,8 +9,8 @@
 use crate::boot::BootInfoSnapshot;
 
 use crate::memory::{
-    BootloaderReclaimEvidence, MemoryRegionKind, MemoryRegionSource,
-    MemoryReservationKind, MemoryReservationOwner, MemoryReservationSource, VirtualAddress,
+    BootloaderReclaimEvidence, MemoryRegionKind, MemoryRegionSource, MemoryReservationKind,
+    MemoryReservationOwner, MemoryReservationSource, VirtualAddress,
 };
 
 use super::kernel_image::{KernelImageSegment, KernelImageSegmentKind};
@@ -56,17 +56,25 @@ impl MemoryInventoryError {
         match self {
             Self::InvalidRange => "runtime memory range is empty or invalid",
             Self::AddressOverflow => "runtime memory range overflows the address space",
-            Self::OutsideBootstrapStack => "runtime address or object is outside the owned bootstrap stack",
+            Self::OutsideBootstrapStack => {
+                "runtime address or object is outside the owned bootstrap stack"
+            }
             Self::UnmappedRuntimePage => "runtime object page is not mapped",
             Self::UnexpectedRuntimePagePermissions => {
                 "runtime object page does not have the required supervisor permissions"
             }
             Self::UnalignedPhysicalPage => "translated physical page is not 4 KiB aligned",
             Self::InvalidMemoryRegion => "memory-map source returned an invalid region",
-            Self::InvalidReservation => "memory-reservation source returned an invalid or unordered record",
-            Self::ReservationMissingFromMap => "reserved physical range is not contained in the boot memory map",
+            Self::InvalidReservation => {
+                "memory-reservation source returned an invalid or unordered record"
+            }
+            Self::ReservationMissingFromMap => {
+                "reserved physical range is not contained in the boot memory map"
+            }
             Self::ReservationInBadMemory => "reserved physical range overlaps memory marked as bad",
-            Self::ConflictingReservationOwners => "overlapping reservation claims have different owners",
+            Self::ConflictingReservationOwners => {
+                "overlapping reservation claims have different owners"
+            }
             Self::PageTableFrameMissingFromMap => {
                 "active page-table frame is not contained in the boot memory map"
             }
@@ -102,7 +110,9 @@ impl MemoryInventoryError {
                 "HHDM virtual address does not translate to its expected physical address"
             }
             Self::DirectMapUserAccessible => "HHDM mapping is accessible from user mode",
-            Self::AllocatableDirectMapNotWritable => "allocatable or reclaimable HHDM mapping is not writable",
+            Self::AllocatableDirectMapNotWritable => {
+                "allocatable or reclaimable HHDM mapping is not writable"
+            }
             Self::InvalidDirectMapPageSize => "HHDM translation reports an invalid page size",
             Self::Translation(error) => error.as_str(),
         }
@@ -585,8 +595,8 @@ fn audit_descriptor_table_reservations<R: MemoryReservationSource + ?Sized>(
         .checked_add(byte_length)
         .ok_or(MemoryInventoryError::AddressOverflow)?;
     let first_page = align_down(virtual_start, BASE_PAGE_BYTES);
-    let end_page = align_up(virtual_end, BASE_PAGE_BYTES)
-        .ok_or(MemoryInventoryError::AddressOverflow)?;
+    let end_page =
+        align_up(virtual_end, BASE_PAGE_BYTES).ok_or(MemoryInventoryError::AddressOverflow)?;
     if end_page <= first_page {
         return Err(MemoryInventoryError::InvalidRange);
     }
@@ -636,8 +646,8 @@ fn audit_runtime_object_reservations<R: MemoryReservationSource + ?Sized>(
         .checked_add(byte_length)
         .ok_or(MemoryInventoryError::AddressOverflow)?;
     let first_page = align_down(virtual_start, BASE_PAGE_BYTES);
-    let end_page = align_up(virtual_end, BASE_PAGE_BYTES)
-        .ok_or(MemoryInventoryError::AddressOverflow)?;
+    let end_page =
+        align_up(virtual_end, BASE_PAGE_BYTES).ok_or(MemoryInventoryError::AddressOverflow)?;
     if end_page <= first_page {
         return Err(MemoryInventoryError::InvalidRange);
     }
@@ -739,8 +749,8 @@ pub fn audit_bootstrap_stack_object(
     }
 
     let first_page = align_down(virtual_start, BASE_PAGE_BYTES);
-    let end_page = align_up(virtual_end, BASE_PAGE_BYTES)
-        .ok_or(MemoryInventoryError::AddressOverflow)?;
+    let end_page =
+        align_up(virtual_end, BASE_PAGE_BYTES).ok_or(MemoryInventoryError::AddressOverflow)?;
     if end_page <= first_page {
         return Err(MemoryInventoryError::InvalidRange);
     }
@@ -835,8 +845,7 @@ pub fn audit_page_table_frame_ownership<S: MemoryRegionSource + ?Sized>(
             MemoryRegionKind::Usable => {
                 return Err(MemoryInventoryError::PageTableFrameInUsableMemory);
             }
-            MemoryRegionKind::BootloaderReclaimable
-            | MemoryRegionKind::ReclaimedBootloader => {
+            MemoryRegionKind::BootloaderReclaimable | MemoryRegionKind::ReclaimedBootloader => {
                 bootloader_reclaimable_frames = bootloader_reclaimable_frames
                     .checked_add(1)
                     .ok_or(MemoryInventoryError::AddressOverflow)?;
@@ -916,10 +925,7 @@ pub fn audit_boot_direct_map<S: MemoryRegionSource + ?Sized>(
         {
             continue;
         }
-        if region.length == 0
-            || region.base & PAGE_MASK != 0
-            || region.length & PAGE_MASK != 0
-        {
+        if region.length == 0 || region.base & PAGE_MASK != 0 || region.length & PAGE_MASK != 0 {
             return Err(MemoryInventoryError::InvalidMemoryRegion);
         }
 

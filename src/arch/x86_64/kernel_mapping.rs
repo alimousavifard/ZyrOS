@@ -9,9 +9,7 @@
 
 use crate::memory::{AddressSpaceState, PageMapping, PhysicalFrame};
 
-use super::address_space::{
-    RegisteredAddressSpace, RegisteredAddressSpaceError,
-};
+use super::address_space::{RegisteredAddressSpace, RegisteredAddressSpaceError};
 use super::paging_build::DetachedPageTranslation;
 
 const PAGE_BYTES: u64 = 4096;
@@ -48,22 +46,40 @@ pub enum SharedKernelMappingError {
 impl SharedKernelMappingError {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::UnsupportedPagingLevels => "shared kernel mappings require four- or five-level paging",
-            Self::UnsupportedPageSize => "shared kernel mappings currently support 4 KiB pages only",
+            Self::UnsupportedPagingLevels => {
+                "shared kernel mappings require four- or five-level paging"
+            }
+            Self::UnsupportedPageSize => {
+                "shared kernel mappings currently support 4 KiB pages only"
+            }
             Self::ReadPermissionRequired => "shared kernel mappings must be readable",
             Self::NonCanonicalVirtualAddress => "shared kernel mapping address is not canonical",
-            Self::NotKernelHalf => "shared kernel mapping must reside in the supervisor kernel half",
-            Self::AddressSpacesMustBeDistinct => "shared mapping requires two distinct address spaces",
-            Self::PagingConfigurationMismatch => "address spaces use incompatible paging configurations",
-            Self::AddressSpaceRetired => "a retired address space cannot receive shared kernel mappings",
-            Self::BackingFrameMismatch => "the shared mapping physical address does not match its owned backing frame",
+            Self::NotKernelHalf => {
+                "shared kernel mapping must reside in the supervisor kernel half"
+            }
+            Self::AddressSpacesMustBeDistinct => {
+                "shared mapping requires two distinct address spaces"
+            }
+            Self::PagingConfigurationMismatch => {
+                "address spaces use incompatible paging configurations"
+            }
+            Self::AddressSpaceRetired => {
+                "a retired address space cannot receive shared kernel mappings"
+            }
+            Self::BackingFrameMismatch => {
+                "the shared mapping physical address does not match its owned backing frame"
+            }
             Self::FirstAddressSpace(error) => error.as_str(),
             Self::SecondAddressSpace(error) => error.as_str(),
             Self::SecondAddressSpaceMapFailed(error) => error.as_str(),
             Self::MappingNotPresent => "shared mapping is missing from one of the address spaces",
-            Self::MappingMismatch => "shared mapping does not resolve identically in both address spaces",
+            Self::MappingMismatch => {
+                "shared mapping does not resolve identically in both address spaces"
+            }
             Self::SecondAddressSpaceUnmapFailed(error) => error.as_str(),
-            Self::RollbackFailed => "shared mapping transaction could not restore both address spaces",
+            Self::RollbackFailed => {
+                "shared mapping transaction could not restore both address spaces"
+            }
         }
     }
 }
@@ -71,10 +87,7 @@ impl SharedKernelMappingError {
 impl SharedKernelMapping {
     /// Validate a 4 KiB mapping in the canonical high half of the selected
     /// x86-64 paging mode. PageMapping already enforces alignment and W^X.
-    pub fn new(
-        mapping: PageMapping,
-        levels: u8,
-    ) -> Result<Self, SharedKernelMappingError> {
+    pub fn new(mapping: PageMapping, levels: u8) -> Result<Self, SharedKernelMappingError> {
         let linear_address_bits = match levels {
             4 => 48,
             5 => 57,
@@ -95,9 +108,7 @@ impl SharedKernelMapping {
             .checked_sub(1)
             .ok_or(SharedKernelMappingError::NonCanonicalVirtualAddress)?;
 
-        if !is_canonical(start, linear_address_bits)
-            || !is_canonical(end, linear_address_bits)
-        {
+        if !is_canonical(start, linear_address_bits) || !is_canonical(end, linear_address_bits) {
             return Err(SharedKernelMappingError::NonCanonicalVirtualAddress);
         }
 
@@ -123,11 +134,7 @@ impl SharedKernelMapping {
     /// The same backing-frame token is borrowed for both mappings. The caller
     /// retains ownership and must keep the frame allocated until the mapping
     /// has been removed from every participating address space.
-    pub fn map_into_two<
-        'record_a, 'view_a, 'slots_a,
-        'record_b, 'view_b, 'slots_b,
-        'allocator,
-    >(
+    pub fn map_into_two<'record_a, 'view_a, 'slots_a, 'record_b, 'view_b, 'slots_b, 'allocator>(
         &self,
         first: &mut RegisteredAddressSpace<'record_a, 'view_a, 'slots_a, 'allocator>,
         second: &mut RegisteredAddressSpace<'record_b, 'view_b, 'slots_b, 'allocator>,
@@ -158,8 +165,12 @@ impl SharedKernelMapping {
     /// in both spaces before returning the original failure. It never releases
     /// the backing frame.
     pub fn unmap_from_two<
-        'record_a, 'view_a, 'slots_a,
-        'record_b, 'view_b, 'slots_b,
+        'record_a,
+        'view_a,
+        'slots_a,
+        'record_b,
+        'view_b,
+        'slots_b,
         'allocator,
     >(
         &self,
@@ -179,9 +190,7 @@ impl SharedKernelMapping {
             .map_err(SharedKernelMappingError::SecondAddressSpace)?
             .ok_or(SharedKernelMappingError::MappingNotPresent)?;
 
-        if !self.translation_matches(first_current)
-            || !self.translation_matches(second_current)
-        {
+        if !self.translation_matches(first_current) || !self.translation_matches(second_current) {
             return Err(SharedKernelMappingError::MappingMismatch);
         }
 
@@ -211,11 +220,7 @@ impl SharedKernelMapping {
         }
     }
 
-    fn validate_pair<
-        'record_a, 'view_a, 'slots_a,
-        'record_b, 'view_b, 'slots_b,
-        'allocator,
-    >(
+    fn validate_pair<'record_a, 'view_a, 'slots_a, 'record_b, 'view_b, 'slots_b, 'allocator>(
         &self,
         first: &RegisteredAddressSpace<'record_a, 'view_a, 'slots_a, 'allocator>,
         second: &RegisteredAddressSpace<'record_b, 'view_b, 'slots_b, 'allocator>,
@@ -266,9 +271,7 @@ impl SharedKernelMapping {
     }
 }
 
-fn ensure_first_present<
-    'record, 'view, 'slots, 'allocator,
->(
+fn ensure_first_present<'record, 'view, 'slots, 'allocator>(
     space: &mut RegisteredAddressSpace<'record, 'view, 'slots, 'allocator>,
     mapping: &SharedKernelMapping,
     backing_frame: &PhysicalFrame<'allocator>,
@@ -280,9 +283,7 @@ fn ensure_first_present<
     }
 }
 
-fn ensure_second_present<
-    'record, 'view, 'slots, 'allocator,
->(
+fn ensure_second_present<'record, 'view, 'slots, 'allocator>(
     space: &mut RegisteredAddressSpace<'record, 'view, 'slots, 'allocator>,
     mapping: &SharedKernelMapping,
     backing_frame: &PhysicalFrame<'allocator>,
@@ -298,6 +299,10 @@ fn is_canonical(address: u64, linear_address_bits: u8) -> bool {
     let lower_mask = (1u64 << linear_address_bits) - 1;
     let upper_mask = !lower_mask;
     let sign_bit = 1u64 << (linear_address_bits - 1);
-    let expected_upper = if address & sign_bit == 0 { 0 } else { upper_mask };
+    let expected_upper = if address & sign_bit == 0 {
+        0
+    } else {
+        upper_mask
+    };
     address & upper_mask == expected_upper
 }

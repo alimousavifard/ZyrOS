@@ -387,12 +387,7 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
             }
 
             let region_frames = (end - start) / size;
-            let reserved_in_region = count_reserved_frames(
-                start,
-                end,
-                size,
-                reservations,
-            )?;
+            let reserved_in_region = count_reserved_frames(start, end, size, reservations)?;
             let allocatable_frames = region_frames
                 .checked_sub(reserved_in_region)
                 .ok_or(FrameAllocatorError::InvalidReservationSource)?;
@@ -452,9 +447,7 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
     ///
     /// Returns `Ok(None)` when every eligible frame has been issued and none
     /// is waiting in the reuse workspace.
-    pub fn allocate_frame(
-        &mut self,
-    ) -> Result<Option<PhysicalFrame<'a>>, FrameAllocatorError> {
+    pub fn allocate_frame(&mut self) -> Result<Option<PhysicalFrame<'a>>, FrameAllocatorError> {
         if self.free_count > 0 {
             let address = self.free_storage[self.free_count - 1];
             let allocated_frames = self
@@ -505,12 +498,7 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
             };
 
             while candidate < end {
-                candidate = skip_reserved_candidate(
-                    candidate,
-                    end,
-                    size,
-                    self.reservations,
-                )?;
+                candidate = skip_reserved_candidate(candidate, end, size, self.reservations)?;
                 if candidate >= end {
                     break;
                 }
@@ -579,10 +567,7 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
     /// On failure, the original token is returned inside `FrameFreeError`.
     /// The caller must only release a frame when it has stopped using the
     /// frame and removed every mapping or alias to it.
-    pub fn free_frame(
-        &mut self,
-        frame: PhysicalFrame<'a>,
-    ) -> Result<(), FrameFreeError<'a>> {
+    pub fn free_frame(&mut self, frame: PhysicalFrame<'a>) -> Result<(), FrameFreeError<'a>> {
         let address = frame.start_address;
 
         if frame.allocator_id != self.allocator_id {
@@ -753,8 +738,8 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
     pub fn accounting_snapshot(&self) -> PhysicalFrameAccounting {
         let reusable_as_u64 = u64::try_from(self.free_count).ok();
         let never_issued_frames = self.total_frames.checked_sub(self.issued_frames);
-        let accounted_issued_frames = reusable_as_u64
-            .and_then(|reusable| self.allocated_frames.checked_add(reusable));
+        let accounted_issued_frames =
+            reusable_as_u64.and_then(|reusable| self.allocated_frames.checked_add(reusable));
         let consistent = self.free_count <= self.free_storage.len()
             && self.issued_frames <= self.total_frames
             && accounted_issued_frames == Some(self.issued_frames)
@@ -1002,12 +987,15 @@ impl<'a, S: MemoryRegionSource> PhysicalMemoryHandoffDomain<'a, S> {
     /// physical-domain claim is committed and this method returns `Err(self)`.
     pub fn into_domain_parts(
         self,
-    ) -> Result<(
-        PhysicalMemoryDomain<'a, S>,
-        Option<&'a dyn MemoryReservationSource>,
-        FrameSize,
-        PhysicalFrameAccounting,
-    ), Self> {
+    ) -> Result<
+        (
+            PhysicalMemoryDomain<'a, S>,
+            Option<&'a dyn MemoryReservationSource>,
+            FrameSize,
+            PhysicalFrameAccounting,
+        ),
+        Self,
+    > {
         if self.zone_claim_set_active.load(Ordering::Acquire)
             || self.domain.transferred.load(Ordering::Acquire)
         {
@@ -1100,13 +1088,13 @@ impl BuddyZoneClaimError {
             Self::PlanValidation(_) => "Buddy zone plans failed source-derived validation",
             Self::WorkspaceSizeOverflow => "Buddy zone claim workspace size overflowed",
             Self::ClaimWorkspaceTooSmall { .. } => "Buddy zone claim workspace is too small",
-            Self::ClaimWorkspaceNotEmpty => {
-                "Buddy zone claim workspace must be zero-initialized"
-            }
+            Self::ClaimWorkspaceNotEmpty => "Buddy zone claim workspace must be zero-initialized",
             Self::ClaimSetAlreadyActive => {
                 "this physical-memory domain already has an active or committed Buddy claim set"
             }
-            Self::PlanIndexOutOfRange { .. } => "Buddy zone plan index is outside the validated plan set",
+            Self::PlanIndexOutOfRange { .. } => {
+                "Buddy zone plan index is outside the validated plan set"
+            }
             Self::PlanAlreadyClaimed { .. } => "Buddy zone plan has already been claimed",
         }
     }
@@ -1202,9 +1190,7 @@ pub struct BuddyZonePlanClaim<'claim, 'set, 'source, S: MemoryRegionSource> {
     release_on_drop: bool,
 }
 
-impl<'claim, 'set, 'source, S: MemoryRegionSource>
-    BuddyZonePlanClaim<'claim, 'set, 'source, S>
-{
+impl<'claim, 'set, 'source, S: MemoryRegionSource> BuddyZonePlanClaim<'claim, 'set, 'source, S> {
     pub const fn plan(&self) -> MemoryZonePlan {
         self.plan
     }
@@ -1233,7 +1219,8 @@ impl<'claim, 'set, 'source, S: MemoryRegionSource>
         // PMM-to-domain handoff. The mutable metadata slices are dedicated to
         // this prepared allocator's lifetime.
         let allocator = unsafe {
-            self.plan.into_buddy_allocator(frame_size, free_blocks, allocation_bitmap)?
+            self.plan
+                .into_buddy_allocator(frame_size, free_blocks, allocation_bitmap)?
         };
         Ok(PreparedClaimedBuddyAllocator {
             allocator,
@@ -1251,10 +1238,8 @@ impl<'claim, 'set, 'source, S: MemoryRegionSource>
         self,
         free_blocks: &'workspace mut [BuddyFreeBlockSlot],
         allocation_bitmap: &'workspace mut [u64],
-    ) -> Result<
-        ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>,
-        BuddyAllocatorError,
-    > {
+    ) -> Result<ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>, BuddyAllocatorError>
+    {
         let prepared = self.prepare_buddy_allocator(free_blocks, allocation_bitmap)?;
         Ok(prepared.commit())
     }
@@ -1263,13 +1248,7 @@ impl<'claim, 'set, 'source, S: MemoryRegionSource>
 /// A constructed Buddy zone that has not yet committed its physical-memory
 /// domain claim. Dropping this value releases its single-use plan claim.
 #[must_use = "drop an uncommitted prepared Buddy allocator to release its zone claim"]
-pub struct PreparedClaimedBuddyAllocator<
-    'claim,
-    'set,
-    'workspace,
-    'source,
-    S: MemoryRegionSource,
-> {
+pub struct PreparedClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S: MemoryRegionSource> {
     allocator: BuddyAllocator<'workspace>,
     claim: BuddyZonePlanClaim<'claim, 'set, 'source, S>,
 }
@@ -1289,9 +1268,7 @@ impl<'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
     /// Convert this prepared zone into a claimed allocator without publishing
     /// the domain-wide ownership transfer. Only the batch manager may use this
     /// while it is building the complete committed output slice.
-    fn commit_for_batch(
-        self,
-    ) -> ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S> {
+    fn commit_for_batch(self) -> ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S> {
         let Self {
             allocator,
             mut claim,
@@ -1383,10 +1360,7 @@ impl<'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
     pub fn free(
         &mut self,
         allocation: ClaimedBuddyAllocation<'claim, 'workspace, 'set, 'source, S>,
-    ) -> Result<
-        (),
-        ClaimedBuddyFreeError<'claim, 'workspace, 'set, 'source, S>,
-    > {
+    ) -> Result<(), ClaimedBuddyFreeError<'claim, 'workspace, 'set, 'source, S>> {
         let claim_set = allocation._claim_set;
         match self.allocator.free(allocation.allocation) {
             Ok(()) => Ok(()),
@@ -1481,9 +1455,7 @@ impl<S: MemoryRegionSource> ClaimedBuddyAllocation<'_, '_, '_, '_, S> {
     }
 }
 
-impl<S: MemoryRegionSource> core::fmt::Debug
-    for ClaimedBuddyAllocation<'_, '_, '_, '_, S>
-{
+impl<S: MemoryRegionSource> core::fmt::Debug for ClaimedBuddyAllocation<'_, '_, '_, '_, S> {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter
             .debug_tuple("ClaimedBuddyAllocation")
@@ -1506,16 +1478,12 @@ impl<'claim, 'workspace, 'set, 'source, S: MemoryRegionSource>
         self.reason
     }
 
-    pub fn into_allocation(
-        self,
-    ) -> ClaimedBuddyAllocation<'claim, 'workspace, 'set, 'source, S> {
+    pub fn into_allocation(self) -> ClaimedBuddyAllocation<'claim, 'workspace, 'set, 'source, S> {
         self.allocation
     }
 }
 
-impl<S: MemoryRegionSource> core::fmt::Debug
-    for ClaimedBuddyFreeError<'_, '_, '_, '_, S>
-{
+impl<S: MemoryRegionSource> core::fmt::Debug for ClaimedBuddyFreeError<'_, '_, '_, '_, S> {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter
             .debug_struct("ClaimedBuddyFreeError")
@@ -1546,7 +1514,10 @@ fn validate_reservations(
             .reservation_at(index)
             .ok_or(FrameAllocatorError::InvalidReservationSource)?;
         if reservation.length() == 0
-            || reservation.base().checked_add(reservation.length()).is_none()
+            || reservation
+                .base()
+                .checked_add(reservation.length())
+                .is_none()
             || (index > 0 && reservation.base() < previous_base)
         {
             return Err(FrameAllocatorError::InvalidReservationSource);
@@ -1679,8 +1650,7 @@ fn skip_reserved_candidate(
 
             let clipped_end = reservation_end.min(region_end);
             next_candidate = Some(
-                align_up(clipped_end, frame_size)
-                    .ok_or(FrameAllocatorError::AddressOverflow)?,
+                align_up(clipped_end, frame_size).ok_or(FrameAllocatorError::AddressOverflow)?,
             );
             break;
         }
@@ -1728,7 +1698,6 @@ fn align_up(value: u64, alignment: u64) -> Option<u64> {
 fn align_down(value: u64, alignment: u64) -> u64 {
     value & !(alignment - 1)
 }
-
 
 /// Aggregate accounting returned by a successful claimed multi-zone audit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1786,11 +1755,23 @@ impl ClaimedBuddyZoneAccounting {
 pub enum ClaimedBuddyZoneAuditError {
     EmptyManager,
     DifferentClaimSets,
-    FrameSizeMismatch { index: usize },
-    ZonePlanMismatch { index: usize },
-    AddressOverflow { index: usize },
-    OverlappingZones { first_index: usize, second_index: usize },
-    ZoneAuditFailed { index: usize, reason: BuddyAuditError },
+    FrameSizeMismatch {
+        index: usize,
+    },
+    ZonePlanMismatch {
+        index: usize,
+    },
+    AddressOverflow {
+        index: usize,
+    },
+    OverlappingZones {
+        first_index: usize,
+        second_index: usize,
+    },
+    ZoneAuditFailed {
+        index: usize,
+        reason: BuddyAuditError,
+    },
     AggregateOverflow,
     AggregateAccountingMismatch,
 }
@@ -1825,8 +1806,13 @@ pub enum ClaimedBuddyZoneManagerError {
     NoZones,
     DifferentClaimSets,
     FrameSizeMismatch,
-    ZonePlanMismatch { index: usize },
-    ZoneAuditFailed { index: usize, reason: BuddyAuditError },
+    ZonePlanMismatch {
+        index: usize,
+    },
+    ZoneAuditFailed {
+        index: usize,
+        reason: BuddyAuditError,
+    },
     AddressOverflow,
     OverlappingZones,
 }
@@ -1859,22 +1845,55 @@ impl ClaimedBuddyZoneManagerError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreparedClaimedBuddyZoneManagerError {
     NoZones,
-    PreparedZoneMissing { index: usize },
-    OutputWorkspaceTooSmall { required: usize, provided: usize },
-    IncompletePlanSet { expected: usize, provided: usize },
+    PreparedZoneMissing {
+        index: usize,
+    },
+    OutputWorkspaceTooSmall {
+        required: usize,
+        provided: usize,
+    },
+    IncompletePlanSet {
+        expected: usize,
+        provided: usize,
+    },
     DifferentClaimSets,
-    ClaimSetClaimCountMismatch { expected: usize, actual: usize },
+    ClaimSetClaimCountMismatch {
+        expected: usize,
+        actual: usize,
+    },
     DomainAlreadyTransferred,
-    PlanIndexOutOfRange { index: usize, plan_count: usize },
-    DuplicatePlanIndex { index: usize },
-    FrameSizeMismatch { index: usize },
-    ZonePlanMismatch { index: usize },
-    ZoneAuditFailed { index: usize, reason: BuddyAuditError },
-    ZoneNotQuiescent { index: usize },
-    AddressOverflow { index: usize },
-    OverlappingZones { first_index: usize, second_index: usize },
+    PlanIndexOutOfRange {
+        index: usize,
+        plan_count: usize,
+    },
+    DuplicatePlanIndex {
+        index: usize,
+    },
+    FrameSizeMismatch {
+        index: usize,
+    },
+    ZonePlanMismatch {
+        index: usize,
+    },
+    ZoneAuditFailed {
+        index: usize,
+        reason: BuddyAuditError,
+    },
+    ZoneNotQuiescent {
+        index: usize,
+    },
+    AddressOverflow {
+        index: usize,
+    },
+    OverlappingZones {
+        first_index: usize,
+        second_index: usize,
+    },
     AggregateOverflow,
-    AggregateFrameCountMismatch { planned: u64, prepared: u64 },
+    AggregateFrameCountMismatch {
+        planned: u64,
+        prepared: u64,
+    },
 }
 
 impl PreparedClaimedBuddyZoneManagerError {
@@ -1903,21 +1922,15 @@ impl PreparedClaimedBuddyZoneManagerError {
             Self::DuplicatePlanIndex { .. } => {
                 "the prepared Buddy zone set contains a duplicate source-plan index"
             }
-            Self::FrameSizeMismatch { .. } => {
-                "prepared Buddy zones do not share one frame size"
-            }
+            Self::FrameSizeMismatch { .. } => "prepared Buddy zones do not share one frame size",
             Self::ZonePlanMismatch { .. } => {
                 "a prepared Buddy allocator differs from its source-derived plan"
             }
-            Self::ZoneAuditFailed { .. } => {
-                "a prepared Buddy allocator failed its metadata audit"
-            }
+            Self::ZoneAuditFailed { .. } => "a prepared Buddy allocator failed its metadata audit",
             Self::ZoneNotQuiescent { .. } => {
                 "a prepared Buddy zone is not completely free before activation"
             }
-            Self::AddressOverflow { .. } => {
-                "a prepared Buddy zone end address overflows"
-            }
+            Self::AddressOverflow { .. } => "a prepared Buddy zone end address overflows",
             Self::OverlappingZones { .. } => {
                 "prepared Buddy zones have overlapping physical ranges"
             }
@@ -1949,12 +1962,11 @@ pub struct PreparedClaimedBuddyZoneManager<
     'source,
     S: MemoryRegionSource,
 > {
-    prepared_zones: &'zones mut [
-        Option<PreparedClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>>
-    ],
-    committed_zones: &'zones mut [
-        core::mem::MaybeUninit<ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>>
-    ],
+    prepared_zones:
+        &'zones mut [Option<PreparedClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>>],
+    committed_zones: &'zones mut [core::mem::MaybeUninit<
+        ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>,
+    >],
     frame_size: FrameSize,
     total_frames: u64,
 }
@@ -1965,12 +1977,12 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
     /// Validate the complete prepared zone set and reserve its committed output
     /// workspace. No claim is committed and no prepared slot is consumed.
     pub fn new(
-        prepared_zones: &'zones mut [
-            Option<PreparedClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>>
-        ],
-        committed_zones: &'zones mut [
-            core::mem::MaybeUninit<ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>>
-        ],
+        prepared_zones: &'zones mut [Option<
+            PreparedClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>,
+        >],
+        committed_zones: &'zones mut [core::mem::MaybeUninit<
+            ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>,
+        >],
     ) -> Result<Self, PreparedClaimedBuddyZoneManagerError> {
         if prepared_zones.is_empty() {
             return Err(PreparedClaimedBuddyZoneManagerError::NoZones);
@@ -1990,15 +2002,11 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
         let claim_set = first.claim.set;
         let plan_count = claim_set.plan_count();
 
-        if prepared_zones.len() != plan_count
-            || claim_set.summary.zone_count() != plan_count
-        {
-            return Err(
-                PreparedClaimedBuddyZoneManagerError::IncompletePlanSet {
-                    expected: plan_count,
-                    provided: prepared_zones.len(),
-                },
-            );
+        if prepared_zones.len() != plan_count || claim_set.summary.zone_count() != plan_count {
+            return Err(PreparedClaimedBuddyZoneManagerError::IncompletePlanSet {
+                expected: plan_count,
+                provided: prepared_zones.len(),
+            });
         }
         if claim_set.domain.domain.transferred.load(Ordering::Acquire) {
             return Err(PreparedClaimedBuddyZoneManagerError::DomainAlreadyTransferred);
@@ -2008,9 +2016,7 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
         // count. This keeps malformed/incomplete batches fully reversible.
         for (index, prepared) in prepared_zones.iter().enumerate() {
             if prepared.is_none() {
-                return Err(
-                    PreparedClaimedBuddyZoneManagerError::PreparedZoneMissing { index },
-                );
+                return Err(PreparedClaimedBuddyZoneManagerError::PreparedZoneMissing { index });
             }
         }
 
@@ -2037,32 +2043,24 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
                 return Err(PreparedClaimedBuddyZoneManagerError::DifferentClaimSets);
             }
             if prepared.allocator.frame_size() != frame_size {
-                return Err(
-                    PreparedClaimedBuddyZoneManagerError::FrameSizeMismatch { index },
-                );
+                return Err(PreparedClaimedBuddyZoneManagerError::FrameSizeMismatch { index });
             }
 
             let plan_index = prepared.claim.plan_index;
             if plan_index >= plan_count {
-                return Err(
-                    PreparedClaimedBuddyZoneManagerError::PlanIndexOutOfRange {
-                        index: plan_index,
-                        plan_count,
-                    },
-                );
+                return Err(PreparedClaimedBuddyZoneManagerError::PlanIndexOutOfRange {
+                    index: plan_index,
+                    plan_count,
+                });
             }
             if claim_set.plans.get(plan_index).copied() != Some(prepared.plan()) {
-                return Err(
-                    PreparedClaimedBuddyZoneManagerError::ZonePlanMismatch { index },
-                );
+                return Err(PreparedClaimedBuddyZoneManagerError::ZonePlanMismatch { index });
             }
             for previous in prepared_zones.iter().take(index).flatten() {
                 if previous.claim.plan_index == plan_index {
-                    return Err(
-                        PreparedClaimedBuddyZoneManagerError::DuplicatePlanIndex {
-                            index: plan_index,
-                        },
-                    );
+                    return Err(PreparedClaimedBuddyZoneManagerError::DuplicatePlanIndex {
+                        index: plan_index,
+                    });
                 }
             }
 
@@ -2072,9 +2070,7 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
                 || plan.frame_size_bytes() != frame_size.bytes()
                 || plan.order() != prepared.allocator.max_order()
             {
-                return Err(
-                    PreparedClaimedBuddyZoneManagerError::ZonePlanMismatch { index },
-                );
+                return Err(PreparedClaimedBuddyZoneManagerError::ZonePlanMismatch { index });
             }
 
             let accounting = prepared.audit().map_err(|reason| {
@@ -2085,40 +2081,31 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
                 || accounting.allocated_frames() != 0
                 || accounting.allocated_blocks() != 0
             {
-                return Err(
-                    PreparedClaimedBuddyZoneManagerError::ZoneNotQuiescent { index },
-                );
+                return Err(PreparedClaimedBuddyZoneManagerError::ZoneNotQuiescent { index });
             }
 
             let zone_end = plan
                 .end_address_exclusive(frame_size)
                 .ok_or(PreparedClaimedBuddyZoneManagerError::AddressOverflow { index })?;
-            for (previous_index, previous) in
-                prepared_zones.iter().take(index).enumerate()
-            {
+            for (previous_index, previous) in prepared_zones.iter().take(index).enumerate() {
                 // SAFETY: the complete Some pass above also covers all
                 // preceding slots.
                 let previous = unsafe { previous.as_ref().unwrap_unchecked() };
-                let previous_end = previous
-                    .plan()
-                    .end_address_exclusive(frame_size)
-                    .ok_or(
-                        PreparedClaimedBuddyZoneManagerError::AddressOverflow {
-                            index: previous_index,
-                        },
-                    )?;
+                let previous_end = previous.plan().end_address_exclusive(frame_size).ok_or(
+                    PreparedClaimedBuddyZoneManagerError::AddressOverflow {
+                        index: previous_index,
+                    },
+                )?;
                 if claimed_ranges_overlap(
                     plan.base_address(),
                     zone_end,
                     previous.plan().base_address(),
                     previous_end,
                 ) {
-                    return Err(
-                        PreparedClaimedBuddyZoneManagerError::OverlappingZones {
-                            first_index: previous_index,
-                            second_index: index,
-                        },
-                    );
+                    return Err(PreparedClaimedBuddyZoneManagerError::OverlappingZones {
+                        first_index: previous_index,
+                        second_index: index,
+                    });
                 }
             }
 
@@ -2201,9 +2188,13 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
         // borrowed for the returned manager's lifetime.
         let committed_slice = unsafe {
             core::slice::from_raw_parts_mut(
-                committed_zones.as_mut_ptr().cast::<
-                    ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>,
-                >(),
+                committed_zones.as_mut_ptr().cast::<ClaimedBuddyAllocator<
+                    'claim,
+                    'set,
+                    'workspace,
+                    'source,
+                    S,
+                >>(),
                 zone_count,
             )
         };
@@ -2221,14 +2212,8 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
 /// eligible zones, with the candidate block order and physical address as
 /// deterministic selection keys. The manager does not activate Buddy in the
 /// normal kernel boot path or provide hardware DMA/cache-coherency operations.
-pub struct ClaimedBuddyZoneManager<
-    'zones,
-    'claim,
-    'set,
-    'workspace,
-    'source,
-    S: MemoryRegionSource,
-> {
+pub struct ClaimedBuddyZoneManager<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
+{
     zones: &'zones mut [ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>],
     frame_size: FrameSize,
 }
@@ -2260,11 +2245,13 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
             {
                 return Err(ClaimedBuddyZoneManagerError::ZonePlanMismatch { index });
             }
-            zone.audit().map_err(|reason| {
-                ClaimedBuddyZoneManagerError::ZoneAuditFailed { index, reason }
-            })?;
-            let zone_end = claimed_zone_end(zone)
-                .ok_or(ClaimedBuddyZoneManagerError::AddressOverflow)?;
+            zone.audit()
+                .map_err(|reason| ClaimedBuddyZoneManagerError::ZoneAuditFailed {
+                    index,
+                    reason,
+                })?;
+            let zone_end =
+                claimed_zone_end(zone).ok_or(ClaimedBuddyZoneManagerError::AddressOverflow)?;
 
             for previous in zones.iter().take(index) {
                 let previous_end = claimed_zone_end(previous)
@@ -2327,10 +2314,11 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
             let zone_end = claimed_zone_end(zone)
                 .ok_or(ClaimedBuddyZoneAuditError::AddressOverflow { index })?;
             for (previous_index, previous) in self.zones.iter().take(index).enumerate() {
-                let previous_end = claimed_zone_end(previous)
-                    .ok_or(ClaimedBuddyZoneAuditError::AddressOverflow {
+                let previous_end = claimed_zone_end(previous).ok_or(
+                    ClaimedBuddyZoneAuditError::AddressOverflow {
                         index: previous_index,
-                    })?;
+                    },
+                )?;
                 if claimed_ranges_overlap(
                     zone.base_address(),
                     zone_end,
@@ -2346,10 +2334,7 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
 
             let accounting = zone
                 .audit()
-                .map_err(|reason| ClaimedBuddyZoneAuditError::ZoneAuditFailed {
-                    index,
-                    reason,
-                })?;
+                .map_err(|reason| ClaimedBuddyZoneAuditError::ZoneAuditFailed { index, reason })?;
             total_frames = total_frames
                 .checked_add(accounting.total_frames())
                 .ok_or(ClaimedBuddyZoneAuditError::AggregateOverflow)?;
@@ -2442,12 +2427,10 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
                         None => true,
                         Some((best_index, best_order, best_start)) => {
                             candidate_order < best_order
-                                || (candidate_order == best_order
-                                    && physical_start < best_start)
+                                || (candidate_order == best_order && physical_start < best_start)
                                 || (candidate_order == best_order
                                     && physical_start == best_start
-                                    && zone.base_address()
-                                        < self.zones[best_index].base_address())
+                                    && zone.base_address() < self.zones[best_index].base_address())
                         }
                     };
                     if replace {
@@ -2489,9 +2472,8 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
         Option<ClaimedBuddyPhysicalFrame<'claim, 'workspace, 'set, 'source, S>>,
         BuddyAllocatorError,
     > {
-        self.allocate(0, class).map(|allocation| {
-            allocation.map(|allocation| ClaimedBuddyPhysicalFrame { allocation })
-        })
+        self.allocate(0, class)
+            .map(|allocation| allocation.map(|allocation| ClaimedBuddyPhysicalFrame { allocation }))
     }
 
     /// Return a frame-granular token to the manager that issued it.
@@ -2600,9 +2582,7 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
                 let Some(zone_end) = claimed_zone_end(zone) else {
                     return false;
                 };
-                if frame.start_address() >= zone.base_address()
-                    && frame_end <= zone_end
-                {
+                if frame.start_address() >= zone.base_address() && frame_end <= zone_end {
                     matching_zones += 1;
                 }
             }
@@ -2619,8 +2599,7 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
                 .iter()
                 .filter_map(Option::as_ref)
                 .filter(|frame| {
-                    frame.start_address() >= zone.base_address()
-                        && frame.start_address() < zone_end
+                    frame.start_address() >= zone.base_address() && frame.start_address() < zone_end
                 })
                 .count();
             if zone.free_metadata_slots() < required {
@@ -2652,21 +2631,19 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
     }
 
     pub fn zone_allocated_frames(&self, index: usize) -> Option<u64> {
-        self.zones
-            .get(index)
-            .map(|zone| zone.allocated_frames())
+        self.zones.get(index).map(|zone| zone.allocated_frames())
     }
 
     pub fn total_frames(&self) -> Option<u64> {
-        self.zones.iter().try_fold(0u64, |total, zone| {
-            total.checked_add(zone.total_frames())
-        })
+        self.zones
+            .iter()
+            .try_fold(0u64, |total, zone| total.checked_add(zone.total_frames()))
     }
 
     pub fn free_frames(&self) -> Option<u64> {
-        self.zones.iter().try_fold(0u64, |total, zone| {
-            total.checked_add(zone.free_frames())
-        })
+        self.zones
+            .iter()
+            .try_fold(0u64, |total, zone| total.checked_add(zone.free_frames()))
     }
 
     pub fn allocated_frames(&self) -> Option<u64> {
@@ -2771,16 +2748,12 @@ impl<'claim, 'workspace, 'set, 'source, S: MemoryRegionSource>
         self.reason
     }
 
-    pub fn into_frame(
-        self,
-    ) -> ClaimedBuddyPhysicalFrame<'claim, 'workspace, 'set, 'source, S> {
+    pub fn into_frame(self) -> ClaimedBuddyPhysicalFrame<'claim, 'workspace, 'set, 'source, S> {
         self.frame
     }
 }
 
-impl<S: MemoryRegionSource> core::fmt::Debug
-    for ClaimedBuddyPhysicalFrame<'_, '_, '_, '_, S>
-{
+impl<S: MemoryRegionSource> core::fmt::Debug for ClaimedBuddyPhysicalFrame<'_, '_, '_, '_, S> {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter
             .debug_struct("ClaimedBuddyPhysicalFrame")
@@ -2822,9 +2795,7 @@ impl<'claim, 'workspace, 'set, 'source, S: MemoryRegionSource>
     }
 }
 
-impl<S: MemoryRegionSource> core::fmt::Debug
-    for ClaimedBuddyZoneAllocation<'_, '_, '_, '_, S>
-{
+impl<S: MemoryRegionSource> core::fmt::Debug for ClaimedBuddyZoneAllocation<'_, '_, '_, '_, S> {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter
             .debug_tuple("ClaimedBuddyZoneAllocation")
@@ -2833,9 +2804,7 @@ impl<S: MemoryRegionSource> core::fmt::Debug
     }
 }
 
-impl<S: MemoryRegionSource> core::fmt::Debug
-    for ClaimedBuddyZoneFreeError<'_, '_, '_, '_, S>
-{
+impl<S: MemoryRegionSource> core::fmt::Debug for ClaimedBuddyZoneFreeError<'_, '_, '_, '_, S> {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter
             .debug_struct("ClaimedBuddyZoneFreeError")

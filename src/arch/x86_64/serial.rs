@@ -15,7 +15,7 @@ pub fn initialize() {
     unsafe {
         write_port(INTERRUPT_ENABLE, 0x00);
         write_port(LINE_CONTROL, 0x80); // Enable divisor latch.
-        write_port(COM1, 0x03);         // Divisor low: 38400 baud.
+        write_port(COM1, 0x03); // Divisor low: 38400 baud.
         write_port(INTERRUPT_ENABLE, 0x00);
         write_port(LINE_CONTROL, 0x03); // 8 data bits, no parity, one stop bit.
         write_port(FIFO_CONTROL, 0xC7);

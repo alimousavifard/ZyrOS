@@ -64,6 +64,9 @@ mod tests {
     fn placement_wire_names_are_stable() {
         let encoded = serde_json::to_string(&PlacementPolicy::LocalOnly).unwrap();
         assert_eq!(encoded, "\"LOCAL_ONLY\"");
-        assert_eq!(serde_json::from_str::<PlacementPolicy>(&encoded).unwrap(), PlacementPolicy::LocalOnly);
+        assert_eq!(
+            serde_json::from_str::<PlacementPolicy>(&encoded).unwrap(),
+            PlacementPolicy::LocalOnly
+        );
     }
 }

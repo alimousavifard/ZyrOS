@@ -32,7 +32,9 @@ impl BootstrapStackError {
             Self::MisalignedBounds => "bootstrap stack bounds are not word/page aligned",
             Self::StackPointerOutsideRange => "current RSP is outside the usable bootstrap stack",
             Self::CanaryCorrupted => "bootstrap stack bottom canary area was overwritten",
-            Self::InsufficientHeadroom => "bootstrap stack has less than the required safe headroom",
+            Self::InsufficientHeadroom => {
+                "bootstrap stack has less than the required safe headroom"
+            }
             Self::SizeOverflow => "bootstrap stack size or watermark calculation overflowed",
         }
     }
@@ -50,17 +52,31 @@ pub struct BootstrapStackReport {
 }
 
 impl BootstrapStackReport {
-    pub const fn start(self) -> u64 { self.start }
-    pub const fn end(self) -> u64 { self.end }
-    pub const fn current_rsp(self) -> u64 { self.current_rsp }
-    pub const fn stack_bytes(self) -> u64 { self.stack_bytes }
+    pub const fn start(self) -> u64 {
+        self.start
+    }
+    pub const fn end(self) -> u64 {
+        self.end
+    }
+    pub const fn current_rsp(self) -> u64 {
+        self.current_rsp
+    }
+    pub const fn stack_bytes(self) -> u64 {
+        self.stack_bytes
+    }
     /// Conservative observed usage, combining the lowest changed fill word
     /// with the current RSP. It may overestimate by up to one machine word.
-    pub const fn high_water_bytes(self) -> u64 { self.high_water_bytes }
+    pub const fn high_water_bytes(self) -> u64 {
+        self.high_water_bytes
+    }
     /// Remaining bytes between the observed low-water mark and the reserved
     /// bottom canary zone.
-    pub const fn headroom_bytes(self) -> u64 { self.headroom_bytes }
-    pub const fn canary_bytes(self) -> u64 { self.canary_bytes }
+    pub const fn headroom_bytes(self) -> u64 {
+        self.headroom_bytes
+    }
+    pub const fn canary_bytes(self) -> u64 {
+        self.canary_bytes
+    }
 }
 
 /// Analyze synthetic stack words. This is also used by the boot-time contract
@@ -80,9 +96,7 @@ pub fn analyze_words(
     let canary_bytes = canary_words
         .checked_mul(WORD_BYTES as usize)
         .ok_or(BootstrapStackError::SizeOverflow)? as u64;
-    if current_rsp_offset as u64 <= canary_bytes
-        || current_rsp_offset as u64 >= stack_bytes
-    {
+    if current_rsp_offset as u64 <= canary_bytes || current_rsp_offset as u64 >= stack_bytes {
         return Err(BootstrapStackError::StackPointerOutsideRange);
     }
     if words[..canary_words]
@@ -125,10 +139,11 @@ pub fn audit_bootstrap_stack(
     let stack_bytes = end
         .checked_sub(start)
         .ok_or(BootstrapStackError::SizeOverflow)?;
-    if stack_bytes < BOOTSTRAP_STACK_CANARY_BYTES
-        .checked_add(MIN_BOOTSTRAP_STACK_HEADROOM_BYTES)
-        .and_then(|value| value.checked_add(WORD_BYTES))
-        .ok_or(BootstrapStackError::SizeOverflow)?
+    if stack_bytes
+        < BOOTSTRAP_STACK_CANARY_BYTES
+            .checked_add(MIN_BOOTSTRAP_STACK_HEADROOM_BYTES)
+            .and_then(|value| value.checked_add(WORD_BYTES))
+            .ok_or(BootstrapStackError::SizeOverflow)?
         || stack_bytes % WORD_BYTES != 0
     {
         return Err(BootstrapStackError::InvalidBounds);
@@ -150,7 +165,11 @@ pub fn audit_bootstrap_stack(
     let mut first_changed_word = word_count;
     for index in 0..word_count {
         let address = start
-            .checked_add(index.checked_mul(WORD_BYTES).ok_or(BootstrapStackError::SizeOverflow)?)
+            .checked_add(
+                index
+                    .checked_mul(WORD_BYTES)
+                    .ok_or(BootstrapStackError::SizeOverflow)?,
+            )
             .ok_or(BootstrapStackError::SizeOverflow)?;
         let observed = unsafe { core::ptr::read_volatile(address as *const u64) };
         if observed != BOOTSTRAP_STACK_FILL_PATTERN {
@@ -162,8 +181,8 @@ pub fn audit_bootstrap_stack(
         return Err(BootstrapStackError::CanaryCorrupted);
     }
 
-    let current_rsp_offset = usize::try_from(current_rsp - start)
-        .map_err(|_| BootstrapStackError::SizeOverflow)?;
+    let current_rsp_offset =
+        usize::try_from(current_rsp - start).map_err(|_| BootstrapStackError::SizeOverflow)?;
     let first_changed_offset = first_changed_word
         .checked_mul(WORD_BYTES)
         .ok_or(BootstrapStackError::SizeOverflow)?;

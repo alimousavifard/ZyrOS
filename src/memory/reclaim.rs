@@ -7,9 +7,7 @@
 //! exclude every live reservation before issuing a frame.
 
 use super::map::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
-use super::reservation::{
-    MemoryReservationKind, MemoryReservationOwner, MemoryReservationSource,
-};
+use super::reservation::{MemoryReservationKind, MemoryReservationOwner, MemoryReservationSource};
 
 const BASE_PAGE_BYTES: u64 = 4096;
 const BASE_PAGE_MASK: u64 = BASE_PAGE_BYTES - 1;
@@ -168,16 +166,30 @@ impl BootloaderReclaimError {
         match self {
             Self::EvidenceIncomplete => "bootloader reclaim readiness evidence is incomplete",
             Self::EmptyMemoryMap => "boot memory map is empty",
-            Self::InvalidMemoryRegion => "boot memory map contains an invalid or overlapping region",
+            Self::InvalidMemoryRegion => {
+                "boot memory map contains an invalid or overlapping region"
+            }
             Self::AddressOverflow => "bootloader reclaim range arithmetic overflows",
             Self::UnalignedBootloaderRegion => "bootloader-reclaimable region is not 4 KiB aligned",
-            Self::NoBootloaderReclaimableRegions => "boot memory map has no bootloader-reclaimable region",
+            Self::NoBootloaderReclaimableRegions => {
+                "boot memory map has no bootloader-reclaimable region"
+            }
             Self::InvalidReservationSource => "memory reservation source is invalid or unordered",
-            Self::ReservationOutsideMemoryMap => "a reservation is not contained in one boot memory-map region",
-            Self::UnknownOwnerInReclaimableMemory => "a live reservation in bootloader-reclaimable memory has unknown ownership",
-            Self::ConflictingReservationOwners => "overlapping reservation ranges have different owners",
-            Self::CrossOwnerFrameConflict => "different owners claim the same 4 KiB allocation frame",
-            Self::MissingRequiredReservation => "required live-kernel reservation category is missing",
+            Self::ReservationOutsideMemoryMap => {
+                "a reservation is not contained in one boot memory-map region"
+            }
+            Self::UnknownOwnerInReclaimableMemory => {
+                "a live reservation in bootloader-reclaimable memory has unknown ownership"
+            }
+            Self::ConflictingReservationOwners => {
+                "overlapping reservation ranges have different owners"
+            }
+            Self::CrossOwnerFrameConflict => {
+                "different owners claim the same 4 KiB allocation frame"
+            }
+            Self::MissingRequiredReservation => {
+                "required live-kernel reservation category is missing"
+            }
         }
     }
 }
@@ -215,10 +227,7 @@ impl<S: MemoryRegionSource> BootloaderReclaimMap<S> {
         let (region_count, bytes) = validate_memory_map(&source)?;
         validate_reservations(&source, reservations)?;
         if evidence.task_state_segment_pages > 0
-            && !reservation_source_has_kind(
-                reservations,
-                MemoryReservationKind::TaskStateSegment,
-            )?
+            && !reservation_source_has_kind(reservations, MemoryReservationKind::TaskStateSegment)?
         {
             return Err(BootloaderReclaimError::MissingRequiredReservation);
         }
@@ -293,9 +302,7 @@ fn memory_map_fingerprint<S: MemoryRegionSource + ?Sized>(source: &S) -> Option<
     Some(hash)
 }
 
-fn reservation_fingerprint<R: MemoryReservationSource + ?Sized>(
-    reservations: &R,
-) -> Option<u64> {
+fn reservation_fingerprint<R: MemoryReservationSource + ?Sized>(reservations: &R) -> Option<u64> {
     let mut hash = FNV_OFFSET_BASIS;
     hash_u64(&mut hash, reservations.reservation_count() as u64);
     for index in 0..reservations.reservation_count() {
@@ -388,9 +395,7 @@ fn validate_reservations<S: MemoryRegionSource + ?Sized>(
         let reservation = reservations
             .reservation_at(index)
             .ok_or(BootloaderReclaimError::InvalidReservationSource)?;
-        if reservation.length() == 0
-            || (index > 0 && reservation.base() < previous_base)
-        {
+        if reservation.length() == 0 || (index > 0 && reservation.base() < previous_base) {
             return Err(BootloaderReclaimError::InvalidReservationSource);
         }
         let reservation_end = reservation
@@ -567,12 +572,36 @@ pub fn test_bootloader_reclaim_contract() -> bool {
     let mut slots = [MemoryReservationSlot::EMPTY; 6];
     let mut registry = MemoryReservationRegistry::new(&mut slots);
     let claims = [
-        (0x1000, MemoryReservationKind::KernelImage, MemoryReservationOwner::Kernel),
-        (0x2000, MemoryReservationKind::BootstrapStack, MemoryReservationOwner::Kernel),
-        (0x3000, MemoryReservationKind::BootInfoSnapshot, MemoryReservationOwner::Kernel),
-        (0x4000, MemoryReservationKind::AllocatorMetadata, MemoryReservationOwner::Kernel),
-        (0x8000, MemoryReservationKind::ActivePageTable, MemoryReservationOwner::Bootloader),
-        (0x9000, MemoryReservationKind::DescriptorTable, MemoryReservationOwner::Bootloader),
+        (
+            0x1000,
+            MemoryReservationKind::KernelImage,
+            MemoryReservationOwner::Kernel,
+        ),
+        (
+            0x2000,
+            MemoryReservationKind::BootstrapStack,
+            MemoryReservationOwner::Kernel,
+        ),
+        (
+            0x3000,
+            MemoryReservationKind::BootInfoSnapshot,
+            MemoryReservationOwner::Kernel,
+        ),
+        (
+            0x4000,
+            MemoryReservationKind::AllocatorMetadata,
+            MemoryReservationOwner::Kernel,
+        ),
+        (
+            0x8000,
+            MemoryReservationKind::ActivePageTable,
+            MemoryReservationOwner::Bootloader,
+        ),
+        (
+            0x9000,
+            MemoryReservationKind::DescriptorTable,
+            MemoryReservationOwner::Bootloader,
+        ),
     ];
     for (base, kind, owner) in claims {
         if registry
@@ -595,20 +624,21 @@ pub fn test_bootloader_reclaim_contract() -> bool {
         }
     }
 
-    let evidence = match BootloaderReclaimEvidence::from_verified_audits(1, 1, 1, 0, 1, 6, &source, &registry) {
-        Some(evidence) => evidence,
-        None => return false,
-    };
-    let mismatch_evidence = match BootloaderReclaimEvidence::from_verified_audits(
-        1, 1, 1, 0, 1, 6, &source, &registry,
-    ) {
-        Some(evidence) => evidence,
-        None => return false,
-    };
+    let evidence =
+        match BootloaderReclaimEvidence::from_verified_audits(1, 1, 1, 0, 1, 6, &source, &registry)
+        {
+            Some(evidence) => evidence,
+            None => return false,
+        };
+    let mismatch_evidence =
+        match BootloaderReclaimEvidence::from_verified_audits(1, 1, 1, 0, 1, 6, &source, &registry)
+        {
+            Some(evidence) => evidence,
+            None => return false,
+        };
     let reservation_mismatch_evidence =
-        match BootloaderReclaimEvidence::from_verified_audits(
-            1, 1, 1, 0, 1, 6, &source, &registry,
-        ) {
+        match BootloaderReclaimEvidence::from_verified_audits(1, 1, 1, 0, 1, 6, &source, &registry)
+        {
             Some(evidence) => evidence,
             None => return false,
         };
@@ -629,22 +659,17 @@ pub fn test_bootloader_reclaim_contract() -> bool {
 
     if reclaim_map.region_at(0).map(|region| region.kind)
         != Some(MemoryRegionKind::ExecutableAndModules)
-        || reclaim_map.region_at(1).map(|region| region.kind)
-            != Some(MemoryRegionKind::Usable)
+        || reclaim_map.region_at(1).map(|region| region.kind) != Some(MemoryRegionKind::Usable)
         || reclaim_map.region_at(2).map(|region| region.kind)
             != Some(MemoryRegionKind::ReclaimedBootloader)
         || reclaim_map.region_at(3).map(|region| region.kind)
             != Some(MemoryRegionKind::AcpiReclaimable)
-        || reclaim_map.region_at(4).map(|region| region.kind)
-            != Some(MemoryRegionKind::Framebuffer)
-        || reclaim_map.region_at(5).map(|region| region.kind)
-            != Some(MemoryRegionKind::Reserved)
+        || reclaim_map.region_at(4).map(|region| region.kind) != Some(MemoryRegionKind::Framebuffer)
+        || reclaim_map.region_at(5).map(|region| region.kind) != Some(MemoryRegionKind::Reserved)
         || reclaim_map.region_at(6).map(|region| region.kind)
             != Some(MemoryRegionKind::ReservedMapped)
-        || reclaim_map.region_at(7).map(|region| region.kind)
-            != Some(MemoryRegionKind::AcpiNvs)
-        || reclaim_map.region_at(8).map(|region| region.kind)
-            != Some(MemoryRegionKind::BadMemory)
+        || reclaim_map.region_at(7).map(|region| region.kind) != Some(MemoryRegionKind::AcpiNvs)
+        || reclaim_map.region_at(8).map(|region| region.kind) != Some(MemoryRegionKind::BadMemory)
         || reclaim_map.region_at(9).map(|region| region.kind)
             != Some(MemoryRegionKind::Unknown(0xfeed))
     {
@@ -659,9 +684,8 @@ pub fn test_bootloader_reclaim_contract() -> bool {
     // SAFETY: this contract test owns a synthetic reclaim map whose fake
     // physical ranges are not shared with another live allocator.
     let domain_owner = PhysicalMemoryDomainOwner::new();
-    let domain = match unsafe {
-        PhysicalMemoryDomain::claim_exclusive(&domain_owner, reclaim_map)
-    } {
+    let domain = match unsafe { PhysicalMemoryDomain::claim_exclusive(&domain_owner, reclaim_map) }
+    {
         Ok(domain) => domain,
         Err(_) => return false,
     };
@@ -727,12 +751,7 @@ pub fn test_bootloader_reclaim_contract() -> bool {
             return false;
         }
     }
-    if BootloaderReclaimMap::prepare(
-        source,
-        &altered_registry,
-        reservation_mismatch_evidence,
-    )
-    .err()
+    if BootloaderReclaimMap::prepare(source, &altered_registry, reservation_mismatch_evidence).err()
         != Some(BootloaderReclaimError::EvidenceIncomplete)
     {
         return false;
@@ -767,12 +786,20 @@ pub fn test_bootloader_reclaim_contract() -> bool {
     {
         return false;
     }
-    let unknown_evidence = match BootloaderReclaimEvidence::from_verified_audits(1, 1, 1, 0, 1, 7, &source, &unknown_registry) {
+    let unknown_evidence = match BootloaderReclaimEvidence::from_verified_audits(
+        1,
+        1,
+        1,
+        0,
+        1,
+        7,
+        &source,
+        &unknown_registry,
+    ) {
         Some(evidence) => evidence,
         None => return false,
     };
-    if BootloaderReclaimMap::prepare(source, &unknown_registry, unknown_evidence)
-        .err()
+    if BootloaderReclaimMap::prepare(source, &unknown_registry, unknown_evidence).err()
         != Some(BootloaderReclaimError::UnknownOwnerInReclaimableMemory)
     {
         return false;

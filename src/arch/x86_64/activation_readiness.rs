@@ -156,20 +156,48 @@ pub struct ActivationReadinessReport {
 }
 
 impl ActivationReadinessReport {
-    pub const fn decision(self) -> ActivationDecision { self.decision }
-    pub const fn blockers(self) -> u32 { self.blockers }
-    pub const fn blocker_count(self) -> u32 { self.blockers.count_ones() }
-    pub const fn passed_checks(self) -> u8 { self.passed_checks }
-    pub const fn active_root(self) -> u64 { self.active_root }
-    pub const fn candidate_root(self) -> u64 { self.candidate_root }
-    pub const fn candidate_cr3_value(self) -> u64 { self.candidate_cr3_value }
-    pub const fn paging_levels(self) -> u8 { self.paging_levels }
-    pub const fn pcid_enabled(self) -> bool { self.pcid_enabled }
-    pub const fn pcid_value(self) -> u16 { self.pcid_value }
-    pub const fn invpcid_supported(self) -> bool { self.invpcid_supported }
-    pub const fn global_pages_enabled(self) -> bool { self.global_pages_enabled }
-    pub const fn global_flush_strategy(self) -> GlobalFlushStrategy { self.global_flush_strategy }
-    pub const fn rollback_mechanism_verified(self) -> bool { self.rollback_mechanism_verified }
+    pub const fn decision(self) -> ActivationDecision {
+        self.decision
+    }
+    pub const fn blockers(self) -> u32 {
+        self.blockers
+    }
+    pub const fn blocker_count(self) -> u32 {
+        self.blockers.count_ones()
+    }
+    pub const fn passed_checks(self) -> u8 {
+        self.passed_checks
+    }
+    pub const fn active_root(self) -> u64 {
+        self.active_root
+    }
+    pub const fn candidate_root(self) -> u64 {
+        self.candidate_root
+    }
+    pub const fn candidate_cr3_value(self) -> u64 {
+        self.candidate_cr3_value
+    }
+    pub const fn paging_levels(self) -> u8 {
+        self.paging_levels
+    }
+    pub const fn pcid_enabled(self) -> bool {
+        self.pcid_enabled
+    }
+    pub const fn pcid_value(self) -> u16 {
+        self.pcid_value
+    }
+    pub const fn invpcid_supported(self) -> bool {
+        self.invpcid_supported
+    }
+    pub const fn global_pages_enabled(self) -> bool {
+        self.global_pages_enabled
+    }
+    pub const fn global_flush_strategy(self) -> GlobalFlushStrategy {
+        self.global_flush_strategy
+    }
+    pub const fn rollback_mechanism_verified(self) -> bool {
+        self.rollback_mechanism_verified
+    }
 
     pub const fn has_blocker(self, blocker: ActivationBlocker) -> bool {
         self.blockers & blocker.mask() != 0
@@ -251,31 +279,89 @@ pub fn evaluate(
         }
     };
 
-    add(ActivationBlocker::CpuStateChanged, evidence.cpu_state_unchanged);
-    add(ActivationBlocker::InterruptsEnabled, evidence.interrupts_disabled);
-    add(ActivationBlocker::StackOutsideBootstrapRange, evidence.stack_in_bootstrap_range);
-    add(ActivationBlocker::StackHeadroomInsufficient, evidence.stack_headroom_sufficient);
-    add(ActivationBlocker::TransitionStackNotMapped, evidence.transition_stack_mapped);
-    add(ActivationBlocker::DescriptorTablesNotPreserved, evidence.descriptor_tables_preserved);
-    add(ActivationBlocker::KernelCodeDescriptorInvalid, evidence.kernel_code_descriptor_valid);
-    add(ActivationBlocker::ExceptionPathIncomplete, evidence.exception_path_complete);
-    add(ActivationBlocker::UnsupportedTssOrIstState, evidence.tss_ist_policy_supported);
+    add(
+        ActivationBlocker::CpuStateChanged,
+        evidence.cpu_state_unchanged,
+    );
+    add(
+        ActivationBlocker::InterruptsEnabled,
+        evidence.interrupts_disabled,
+    );
+    add(
+        ActivationBlocker::StackOutsideBootstrapRange,
+        evidence.stack_in_bootstrap_range,
+    );
+    add(
+        ActivationBlocker::StackHeadroomInsufficient,
+        evidence.stack_headroom_sufficient,
+    );
+    add(
+        ActivationBlocker::TransitionStackNotMapped,
+        evidence.transition_stack_mapped,
+    );
+    add(
+        ActivationBlocker::DescriptorTablesNotPreserved,
+        evidence.descriptor_tables_preserved,
+    );
+    add(
+        ActivationBlocker::KernelCodeDescriptorInvalid,
+        evidence.kernel_code_descriptor_valid,
+    );
+    add(
+        ActivationBlocker::ExceptionPathIncomplete,
+        evidence.exception_path_complete,
+    );
+    add(
+        ActivationBlocker::UnsupportedTssOrIstState,
+        evidence.tss_ist_policy_supported,
+    );
     add(ActivationBlocker::LdtActive, evidence.ldt_inactive);
-    add(ActivationBlocker::AllocatableHhdmIncomplete, evidence.allocatable_hhdm_complete);
-    add(ActivationBlocker::CandidateTableFramesUnreachable, evidence.candidate_table_frames_reachable);
-    add(ActivationBlocker::CandidateRootNotReachable, evidence.candidate_root_reachable);
-    add(ActivationBlocker::RollbackRootNotReachable, evidence.rollback_root_reachable);
-    add(ActivationBlocker::AllocatorDependenciesIncomplete, evidence.allocator_dependencies_preserved);
+    add(
+        ActivationBlocker::AllocatableHhdmIncomplete,
+        evidence.allocatable_hhdm_complete,
+    );
+    add(
+        ActivationBlocker::CandidateTableFramesUnreachable,
+        evidence.candidate_table_frames_reachable,
+    );
+    add(
+        ActivationBlocker::CandidateRootNotReachable,
+        evidence.candidate_root_reachable,
+    );
+    add(
+        ActivationBlocker::RollbackRootNotReachable,
+        evidence.rollback_root_reachable,
+    );
+    add(
+        ActivationBlocker::AllocatorDependenciesIncomplete,
+        evidence.allocator_dependencies_preserved,
+    );
     add(ActivationBlocker::PagingDepthMismatch, paging_depth_valid);
-    add(ActivationBlocker::PcidFlushPlanUnavailable, pcid_flush_plan_valid);
-    add(ActivationBlocker::GlobalFlushStrategyUnavailable, global_flush_plan_valid);
-    add(ActivationBlocker::MultipleProcessorsNotQuiesced, evidence.single_processor);
-    add(ActivationBlocker::RollbackMechanismNotVerified, evidence.rollback_mechanism_verified);
+    add(
+        ActivationBlocker::PcidFlushPlanUnavailable,
+        pcid_flush_plan_valid,
+    );
+    add(
+        ActivationBlocker::GlobalFlushStrategyUnavailable,
+        global_flush_plan_valid,
+    );
+    add(
+        ActivationBlocker::MultipleProcessorsNotQuiesced,
+        evidence.single_processor,
+    );
+    add(
+        ActivationBlocker::RollbackMechanismNotVerified,
+        evidence.rollback_mechanism_verified,
+    );
     add(ActivationBlocker::InvalidCandidateRoot, root_valid);
 
     let blocker_count = blockers.count_ones() as u8;
     ActivationReadinessReport {
-        decision: if blockers == 0 { ActivationDecision::Go } else { ActivationDecision::NoGo },
+        decision: if blockers == 0 {
+            ActivationDecision::Go
+        } else {
+            ActivationDecision::NoGo
+        },
         blockers,
         passed_checks: CHECK_COUNT.saturating_sub(blocker_count),
         active_root: context.active_root,
@@ -366,9 +452,7 @@ pub fn test_contract() -> bool {
         ..context
     };
     let no_pcid_report = evaluate(no_pcid_context, ready);
-    if no_pcid_report.candidate_cr3_value() != (0x9000 | 0x18)
-        || no_pcid_report.pcid_value() != 0
-    {
+    if no_pcid_report.candidate_cr3_value() != (0x9000 | 0x18) || no_pcid_report.pcid_value() != 0 {
         return false;
     }
 

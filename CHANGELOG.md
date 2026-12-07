@@ -42,3 +42,17 @@ a stable release.
 - Made dependency-license auditing preserve a report even when Cargo metadata resolution fails; failures are isolated and labeled by workspace.
 - Source package manifests now disclose tracked working-tree modifications captured after formatting.
 - Added regression tests for license-audit diagnostics.
+
+
+## Unreleased — C1.3.13 exact dependency-license review
+
+### Fixed
+- Added exact package/version/registry/declaration/Cargo.lock-checksum-bound reviews for the two legacy `MIT/Apache-2.0` Cargo declarations found by CI #149.
+- Kept the SPDX parser strict: slash-form declarations remain rejected globally and unknown packages remain fail-closed.
+- Added regression tests for both exact overrides, checksum/version/source mismatches, and audit-report evidence.
+- Changed CI from the one-time rustfmt bootstrap to strict `cargo fmt --check` mode because the formatted source snapshot is now included in the full-source artifact.
+- Renamed source and governance artifacts from the stale C1.3.11 label to C1.3.13.
+
+### Validation boundary
+- CI #149 (`e0a108caf55a884cb4606284c944b810e14a5989`) stopped at dependency-license audit after identifying exactly two legacy declarations. Kernel build and QEMU did not run.
+- C1.3.13 remains a candidate until exact-commit CI validates the audit, both workspaces, Kernel build, ELF, ISO and QEMU profiles.

@@ -78,3 +78,17 @@ acceptance evidence.
 - Preserve a dependency-license report even when Cargo metadata fails.
 - Produce a complete source ZIP whose manifest identifies working-tree formatting changes.
 - After committing that formatted snapshot, restore strict `--check` mode.
+
+
+## Repository governance acceptance gate — C1.3.13
+
+Before moving to Production Address Space work, exact-commit CI must:
+- pass the package-specific legacy license override regression tests;
+- produce a zero-failure dependency report for the exact locked dependency set;
+- pass strict Rustfmt checks for both independent workspaces;
+- pass Host memory and Hosted Platform tests;
+- build and inspect the Kernel ELF;
+- generate the ISO and pass the complete existing QEMU profile matrix.
+
+The two legacy license overrides are exact and checksum-bound. Any dependency
+version, source, declaration or checksum change requires renewed review.

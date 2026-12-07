@@ -39,26 +39,32 @@ pub enum PageTableInspectError {
 impl PageTableInspectError {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::UnsupportedPhysicalAddressWidth =>
-                "CPU reported an unsupported physical-address width",
-            Self::InvalidRootAddress =>
-                "CR3 does not contain a valid page-table root address",
-            Self::NonCanonicalVirtualAddress =>
-                "virtual address is not canonical for the active paging mode",
-            Self::InvalidLargePageEntry =>
-                "a large-page bit appeared at an unsupported page-table level",
-            Self::PhysicalAddressOverflow =>
-                "translated physical address overflowed",
-            Self::TableInventoryStorageFull =>
-                "caller-provided page-table inventory storage is too small",
-            Self::PhysicalAliasStorageFull =>
-                "caller-provided physical-alias inventory storage is too small",
-            Self::InvalidPhysicalRange =>
-                "physical-alias inventory range is empty, unaligned, or overflows",
-            Self::InvalidTableFrameAddress =>
-                "page-table entry contains an invalid child-table frame address",
-            Self::ConflictingTableLevel =>
-                "one physical page is referenced as page tables at different levels",
+            Self::UnsupportedPhysicalAddressWidth => {
+                "CPU reported an unsupported physical-address width"
+            }
+            Self::InvalidRootAddress => "CR3 does not contain a valid page-table root address",
+            Self::NonCanonicalVirtualAddress => {
+                "virtual address is not canonical for the active paging mode"
+            }
+            Self::InvalidLargePageEntry => {
+                "a large-page bit appeared at an unsupported page-table level"
+            }
+            Self::PhysicalAddressOverflow => "translated physical address overflowed",
+            Self::TableInventoryStorageFull => {
+                "caller-provided page-table inventory storage is too small"
+            }
+            Self::PhysicalAliasStorageFull => {
+                "caller-provided physical-alias inventory storage is too small"
+            }
+            Self::InvalidPhysicalRange => {
+                "physical-alias inventory range is empty, unaligned, or overflows"
+            }
+            Self::InvalidTableFrameAddress => {
+                "page-table entry contains an invalid child-table frame address"
+            }
+            Self::ConflictingTableLevel => {
+                "one physical page is referenced as page tables at different levels"
+            }
             Self::DirectMap(error) => error.as_str(),
         }
     }
@@ -111,7 +117,6 @@ impl PageTranslation {
         self.permissions
     }
 }
-
 
 /// One physical page used as a table in the currently active paging hierarchy.
 ///
@@ -228,9 +233,7 @@ impl<'a> PageTableInspector<'a> {
     /// inspector is used. Under the current Limine contract, the bootloader
     /// page tables reside in BOOTLOADER_RECLAIMABLE memory and that memory
     /// class is HHDM-mapped.
-    pub unsafe fn current(
-        direct_map: &'a DirectMapView,
-    ) -> Result<Self, PageTableInspectError> {
+    pub unsafe fn current(direct_map: &'a DirectMapView) -> Result<Self, PageTableInspectError> {
         let cr3: u64;
         let cr4: u64;
 
@@ -259,18 +262,14 @@ impl<'a> PageTableInspector<'a> {
             ((1u64 << physical_address_bits) - 1) & !((1u64 << PAGE_SHIFT) - 1);
         let root_physical_address = cr3 & physical_address_mask;
 
-        if root_physical_address == 0
-            || root_physical_address % (1u64 << PAGE_SHIFT) != 0
-        {
+        if root_physical_address == 0 || root_physical_address % (1u64 << PAGE_SHIFT) != 0 {
             return Err(PageTableInspectError::InvalidRootAddress);
         }
 
         // Validate that the root table has an HHDM address. The unsafe
         // constructor contract guarantees that this address is mapped.
-        let _root = unsafe {
-            direct_map.mapped_page_entries(root_physical_address)
-        }
-        .map_err(PageTableInspectError::DirectMap)?;
+        let _root = unsafe { direct_map.mapped_page_entries(root_physical_address) }
+            .map_err(PageTableInspectError::DirectMap)?;
 
         Ok(Self {
             direct_map,
@@ -325,8 +324,7 @@ impl<'a> PageTableInspector<'a> {
 
                 let page_size_bytes = 1u64 << shift;
                 let page_mask = page_size_bytes - 1;
-                let physical_base =
-                    (entry & self.physical_address_mask) & !page_mask;
+                let physical_base = (entry & self.physical_address_mask) & !page_mask;
                 let offset = address & page_mask;
                 let physical_address = physical_base
                     .checked_add(offset)
@@ -370,19 +368,13 @@ impl<'a> PageTableInspector<'a> {
         Ok(None)
     }
 
-    fn table_entries(
-        &self,
-        physical_address: u64,
-    ) -> Result<NonNull<u64>, PageTableInspectError> {
+    fn table_entries(&self, physical_address: u64) -> Result<NonNull<u64>, PageTableInspectError> {
         // SAFETY: `current` requires the active Limine page-table hierarchy to
         // be reachable through HHDM. Each next-level table is a page-table
         // page referenced by a present entry in that hierarchy.
-        unsafe {
-            self.direct_map.mapped_page_entries(physical_address)
-        }
-        .map_err(PageTableInspectError::DirectMap)
+        unsafe { self.direct_map.mapped_page_entries(physical_address) }
+            .map_err(PageTableInspectError::DirectMap)
     }
-
 
     /// Inventory every distinct table page reachable from the active CR3 root.
     ///
@@ -544,10 +536,8 @@ impl<'a> PageTableInspector<'a> {
 
             let effective_writable = parent_writable && entry & WRITABLE != 0;
             let effective_executable = parent_executable && entry & NO_EXECUTE == 0;
-            let effective_user_accessible =
-                parent_user_accessible && entry & USER_ACCESSIBLE != 0;
-            let entry_virtual_prefix =
-                virtual_prefix | ((entry_index as u64) << shift);
+            let effective_user_accessible = parent_user_accessible && entry & USER_ACCESSIBLE != 0;
+            let entry_virtual_prefix = virtual_prefix | ((entry_index as u64) << shift);
             let huge_page = entry & HUGE_PAGE != 0;
 
             // At level one, bit 7 is the PAT selector rather than PS.
@@ -556,8 +546,7 @@ impl<'a> PageTableInspector<'a> {
             }
 
             if level == 1 || huge_page {
-                let physical_base =
-                    (entry & self.physical_address_mask) & !(leaf_size_bytes - 1);
+                let physical_base = (entry & self.physical_address_mask) & !(leaf_size_bytes - 1);
                 let mapped_physical_end = physical_base
                     .checked_add(leaf_size_bytes)
                     .ok_or(PageTableInspectError::PhysicalAddressOverflow)?;

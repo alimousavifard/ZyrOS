@@ -25,7 +25,7 @@ uses it for `--locked` tests, and uploads both the lockfile and a complete sourc
 they can be reviewed and committed without copying individual files. The lock
 and report artifact is named `zyros-platform-lock-and-license-report`; the
 complete source artifact is named
-`zyros-c1-3-11-full-source-with-platform-lock`. Do not claim the workspace is
+`zyros-c1-3-13-full-source-with-platform-lock`. Do not claim the workspace is
 fully reproducible until the generated lockfile is committed to the repository.
 
 Local generation and validation:
@@ -41,3 +41,15 @@ The workspace must remain independent of the freestanding Kernel. Do not add
 `platform/*` dependencies to the Kernel. See [Architecture](../docs/ARCHITECTURE.md),
 [Development](../docs/DEVELOPMENT.md), [Licensing](../docs/LICENSING.md), and
 [Commercial Use](../docs/COMMERCIAL_USE.md).
+
+
+## Reproducibility and dependency licensing
+
+This workspace has its own committed `Cargo.lock` and is tested with
+`--locked`. The repository CI audits the resolved packages in both the
+freestanding Kernel and Hosted Platform workspaces.
+
+The dependency policy accepts valid SPDX expressions only. Exact legacy
+Cargo declarations are documented in `docs/DEPENDENCY_LICENSE_REVIEW.md`
+and are normalized only when package identity and the lockfile checksum
+match the reviewed record. Do not add a global shorthand conversion.

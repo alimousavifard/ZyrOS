@@ -57,8 +57,8 @@ pub fn verify(
         .map_err(|_| ProtocolError::InvalidKey("Ed25519 public key must be 32 bytes".into()))?;
     let key = VerifyingKey::from_bytes(&key_bytes)
         .map_err(|error| ProtocolError::InvalidKey(error.to_string()))?;
-    let signature_bytes = hex::decode(signature_hex)
-        .map_err(|error| ProtocolError::InvalidKey(error.to_string()))?;
+    let signature_bytes =
+        hex::decode(signature_hex).map_err(|error| ProtocolError::InvalidKey(error.to_string()))?;
     let signature = Signature::from_slice(&signature_bytes)
         .map_err(|error| ProtocolError::InvalidKey(error.to_string()))?;
     key.verify(canonical, &signature)

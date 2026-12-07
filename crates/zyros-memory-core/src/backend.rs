@@ -6,9 +6,9 @@
 //! bus addresses, synchronize DMA, or make a backend safe for concurrent use.
 
 use crate::frame::{
-    ClaimedBuddyPhysicalFrame, ClaimedBuddyPhysicalFrameFreeError,
-    ClaimedBuddyZoneAuditError, ClaimedBuddyZoneManager, FrameAllocatorError,
-    FrameFreeError, FrameSize, PhysicalFrame, PhysicalFrameAllocator,
+    ClaimedBuddyPhysicalFrame, ClaimedBuddyPhysicalFrameFreeError, ClaimedBuddyZoneAuditError,
+    ClaimedBuddyZoneManager, FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,
+    PhysicalFrameAllocator,
 };
 use crate::map::MemoryRegionSource;
 
@@ -48,8 +48,7 @@ impl<'a> PhysicalFrameReleaseFailure for FrameFreeError<'a> {
     }
 }
 
-impl<'claim, 'workspace, 'set, 'source, S: MemoryRegionSource>
-    PhysicalFrameReleaseFailure
+impl<'claim, 'workspace, 'set, 'source, S: MemoryRegionSource> PhysicalFrameReleaseFailure
     for ClaimedBuddyPhysicalFrameFreeError<'claim, 'workspace, 'set, 'source, S>
 {
     type FrameToken = ClaimedBuddyPhysicalFrame<'claim, 'workspace, 'set, 'source, S>;
@@ -219,8 +218,7 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameBackend for PhysicalFrameAllocator<
     }
 }
 
-impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
-    PhysicalFrameBackend
+impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource> PhysicalFrameBackend
     for ClaimedBuddyZoneManager<'zones, 'claim, 'set, 'workspace, 'source, S>
 {
     type FrameToken = ClaimedBuddyPhysicalFrame<'claim, 'workspace, 'set, 'source, S>;

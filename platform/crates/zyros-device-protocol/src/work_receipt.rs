@@ -171,7 +171,9 @@ mod tests {
         let key = generate_signing_key();
         let trusted = hex::encode(key.verifying_key().to_bytes());
         let mut receipt = sample();
-        receipt.sign("node-1", &key, "2026-12-06T00:00:01Z").unwrap();
+        receipt
+            .sign("node-1", &key, "2026-12-06T00:00:01Z")
+            .unwrap();
         assert!(receipt.verify_for_provider("node-1", &trusted).is_ok());
         assert!(receipt.verify_for_provider("node-2", &trusted).is_err());
     }
@@ -181,11 +183,25 @@ mod tests {
         let key = generate_signing_key();
         let trusted = hex::encode(key.verifying_key().to_bytes());
         let mut receipt = sample();
-        receipt.sign("node-1", &key, "2026-12-06T00:00:01Z").unwrap();
+        receipt
+            .sign("node-1", &key, "2026-12-06T00:00:01Z")
+            .unwrap();
         receipt.verify_for_provider("node-1", &trusted).unwrap();
-        assert!(receipt.binds_work("work-1", "user-1", "compute.embedding", b"input", b"output").is_ok());
-        assert!(receipt.binds_work("work-1", "user-2", "compute.embedding", b"input", b"output").is_err());
-        assert!(receipt.binds_work("work-1", "user-1", "compute.embedding", b"input", b"tampered").is_err());
+        assert!(receipt
+            .binds_work("work-1", "user-1", "compute.embedding", b"input", b"output")
+            .is_ok());
+        assert!(receipt
+            .binds_work("work-1", "user-2", "compute.embedding", b"input", b"output")
+            .is_err());
+        assert!(receipt
+            .binds_work(
+                "work-1",
+                "user-1",
+                "compute.embedding",
+                b"input",
+                b"tampered"
+            )
+            .is_err());
     }
 
     #[test]

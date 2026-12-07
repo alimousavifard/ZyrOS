@@ -214,3 +214,38 @@ The formatting bootstrap is temporary: after the formatted full-source artifact
 is committed back to the repository, switch the workflow to the script's
 `--check` mode so future commits are rejected if they are not rustfmt-clean.
 No Kernel runtime behavior or Production CR3 readiness decision is changed.
+
+
+## 12. CI #149 dependency-license audit failure
+
+CI #149 (`e0a108caf55a884cb4606284c944b810e14a5989`) generated
+`platform/Cargo.lock` and the full-source artifact after the Rustfmt bootstrap.
+It then stopped at the dependency-license audit before host tests, freestanding
+compilation, ELF inspection, ISO generation or QEMU.
+
+The report inspected 86 packages and recorded exactly two policy failures:
+`curve25519-dalek-derive` 0.1.1 and `version_check` 0.9.5, both declaring the
+legacy non-SPDX Cargo string `MIT/Apache-2.0`. Exact-version upstream evidence
+identifies both `LICENSE-MIT` and `LICENSE-APACHE` for these packages.
+
+C1.3.13 adds exact overrides bound to package name, version, crates.io source,
+original declaration and Cargo.lock checksum. It does not globally normalize
+slash syntax; any mismatch remains denied. The corresponding audit tests and
+strict Rustfmt check await exact-commit CI. The Kernel build and QEMU status
+must not be inferred from CI #149.
+
+
+## 13. C1.3.13 dependency-license audit remediation candidate
+
+The #149 report identifies two legacy Cargo declarations, not disallowed
+license terms. Exact-version documentation/source evidence for both packages
+lists MIT and Apache-2.0. The policy records normalize only the exact package,
+version, crates.io source, original string and Cargo.lock checksum to the valid
+SPDX expression `MIT OR Apache-2.0`.
+
+The generic SPDX parser remains strict. The C1.3.13 audit report will retain
+the original declaration, normalized expression, checksum match and evidence
+URLs. CI has also moved from formatting bootstrap to strict `--check` mode
+because the formatted source snapshot is included in the new full-source ZIP.
+No Kernel runtime code or Production CR3 readiness decision is changed by this
+governance-only candidate. Exact-commit CI is pending.

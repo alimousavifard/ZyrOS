@@ -32,44 +32,40 @@ pub use buddy::{
     BuddyZoneManagerError, DmaAllocationConstraints, DmaConstraintError,
 };
 pub use dma::{
-    DmaBuffer, DmaBufferBuildError, DmaBufferError, DmaBufferInfo,
-    DmaBusAddress, DmaBusConstraintError, DmaBusConstraints,
-    DmaCpuOwned, DmaDeviceBufferView, DmaDeviceId, DmaDeviceOwned,
-    DmaMapRequest, DmaMappingBuildError, DmaMappingError, DmaMappingKind,
+    DmaBuffer, DmaBufferBuildError, DmaBufferError, DmaBufferInfo, DmaBusAddress,
+    DmaBusConstraintError, DmaBusConstraints, DmaCpuOwned, DmaDeviceBufferView, DmaDeviceId,
+    DmaDeviceOwned, DmaMapRequest, DmaMappingBuildError, DmaMappingError, DmaMappingKind,
     DmaMappingState, DmaMappingStateError, DmaPlatformMapping, DmaPlatformOps,
     DmaPlatformUnmapError, DmaTransferDirection,
 };
 pub use frame::{
-    BuddyZoneClaimError, BuddyZonePlanClaim, BuddyZonePlanClaimSet,
-    ClaimedBuddyAllocation, ClaimedBuddyAllocator, ClaimedBuddyFreeError,
-    ClaimedBuddyPhysicalFrame, ClaimedBuddyPhysicalFrameFreeError,
-    ClaimedBuddyZoneAccounting, ClaimedBuddyZoneAllocation, ClaimedBuddyZoneAuditError,
-    ClaimedBuddyZoneFreeError, ClaimedBuddyZoneManager, ClaimedBuddyZoneManagerError,
-    FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,
+    BuddyZoneClaimError, BuddyZonePlanClaim, BuddyZonePlanClaimSet, ClaimedBuddyAllocation,
+    ClaimedBuddyAllocator, ClaimedBuddyFreeError, ClaimedBuddyPhysicalFrame,
+    ClaimedBuddyPhysicalFrameFreeError, ClaimedBuddyZoneAccounting, ClaimedBuddyZoneAllocation,
+    ClaimedBuddyZoneAuditError, ClaimedBuddyZoneFreeError, ClaimedBuddyZoneManager,
+    ClaimedBuddyZoneManagerError, FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,
     PhysicalFrameAccounting, PhysicalFrameAllocator, PhysicalFrameHandoffError,
     PhysicalFrameHandoffFailure, PhysicalMemoryDomain, PhysicalMemoryDomainOwner,
-    PhysicalMemoryHandoffDomain, PreparedClaimedBuddyAllocator,
-    PreparedClaimedBuddyZoneManager, PreparedClaimedBuddyZoneManagerError,
+    PhysicalMemoryHandoffDomain, PreparedClaimedBuddyAllocator, PreparedClaimedBuddyZoneManager,
+    PreparedClaimedBuddyZoneManagerError,
 };
 pub use map::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
 pub use reservation::{
-    MemoryReservation, MemoryReservationError, MemoryReservationId,
-    MemoryReservationKind, MemoryReservationOwner, MemoryReservationRegistry,
-    MemoryReservationSlot, MemoryReservationSource, ReservationLifetime,
+    MemoryReservation, MemoryReservationError, MemoryReservationId, MemoryReservationKind,
+    MemoryReservationOwner, MemoryReservationRegistry, MemoryReservationSlot,
+    MemoryReservationSource, ReservationLifetime,
 };
 pub use shared_frame::{
     SharedPhysicalFrameError, SharedPhysicalFrameInfo, SharedPhysicalFrameRef,
-    SharedPhysicalFrameRegistry, SharedPhysicalFrameRelease,
-    SharedPhysicalFrameReleaseError, SharedPhysicalFrameRegistrationError,
-    SharedPhysicalFrameSlot,
-};
-pub use zone_planner::{
-    MemoryMapZonePlanner, MemoryZoneAddressClassPolicy, MemoryZoneClassPolicy,
-    MemoryZonePlan, MemoryZonePlanError, MemoryZonePlanSummary,
+    SharedPhysicalFrameRegistrationError, SharedPhysicalFrameRegistry, SharedPhysicalFrameRelease,
+    SharedPhysicalFrameReleaseError, SharedPhysicalFrameSlot,
 };
 pub use virtual_memory::{
-    PageMapping, PagePermissions, PageSize, PhysicalAddress, VirtualAddress,
-    VirtualMemoryError,
+    PageMapping, PagePermissions, PageSize, PhysicalAddress, VirtualAddress, VirtualMemoryError,
+};
+pub use zone_planner::{
+    MemoryMapZonePlanner, MemoryZoneAddressClassPolicy, MemoryZoneClassPolicy, MemoryZonePlan,
+    MemoryZonePlanError, MemoryZonePlanSummary,
 };
 
 #[cfg(test)]
@@ -105,7 +101,10 @@ mod tests {
     fn page_size_requires_a_nonzero_power_of_two() {
         assert_eq!(PageSize::new(4096).unwrap().bytes(), 4096);
         assert_eq!(PageSize::new(0), Err(VirtualMemoryError::InvalidPageSize));
-        assert_eq!(PageSize::new(3000), Err(VirtualMemoryError::InvalidPageSize));
+        assert_eq!(
+            PageSize::new(3000),
+            Err(VirtualMemoryError::InvalidPageSize)
+        );
     }
 
     #[test]
@@ -261,13 +260,14 @@ mod tests {
         );
 
         let mut allocator = failure.into_allocator();
-        allocator.free_frame(frame).expect("return outstanding token");
+        allocator
+            .free_frame(frame)
+            .expect("return outstanding token");
         assert!(allocator.accounting_snapshot().is_quiescent());
 
         // SAFETY: the synthetic range remains exclusively owned and has no
         // external references; all PMM-issued tokens have been returned.
-        let handoff = unsafe { allocator.into_handoff_domain() }
-            .expect("quiescent PMM handoff");
+        let handoff = unsafe { allocator.into_handoff_domain() }.expect("quiescent PMM handoff");
         assert!(handoff.accounting().is_quiescent());
         assert_eq!(handoff.total_frames(), 4);
     }
@@ -286,8 +286,7 @@ mod tests {
 
         // SAFETY: the synthetic range has no external mappings, aliases, or
         // device references and no frame tokens have been issued.
-        let handoff = unsafe { allocator.into_handoff_domain() }
-            .expect("quiescent PMM handoff");
+        let handoff = unsafe { allocator.into_handoff_domain() }.expect("quiescent PMM handoff");
         let mut plans = [MemoryZonePlan::EMPTY; 8];
         let plan_count = handoff
             .plan_zones(
@@ -305,26 +304,26 @@ mod tests {
             handoff.total_frames()
         );
 
-        let (domain, reservations, transferred_frame_size, accounting) =
-            handoff.into_domain_parts().expect("uncommitted handoff can roll back");
+        let (domain, reservations, transferred_frame_size, accounting) = handoff
+            .into_domain_parts()
+            .expect("uncommitted handoff can roll back");
         assert!(reservations.is_none());
         assert_eq!(transferred_frame_size, frame_size);
         assert!(accounting.is_quiescent());
 
         let mut retry_storage = [0u64; 4];
-        let mut retried = PhysicalFrameAllocator::new(
-            domain,
-            transferred_frame_size,
-            &mut retry_storage,
-        )
-        .expect("rebuild PMM from returned domain");
+        let mut retried =
+            PhysicalFrameAllocator::new(domain, transferred_frame_size, &mut retry_storage)
+                .expect("rebuild PMM from returned domain");
         assert_eq!(retried.total_frames(), 4);
         let frame = retried
             .allocate_frame()
             .expect("allocate after rollback")
             .expect("frame available after rollback");
         assert_eq!(frame.start_address(), 0x1000);
-        retried.free_frame(frame).expect("return frame after rollback");
+        retried
+            .free_frame(frame)
+            .expect("return frame after rollback");
     }
 
     #[test]

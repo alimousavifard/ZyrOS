@@ -10,13 +10,13 @@ use core::arch::{asm, x86_64::__cpuid};
 use core::marker::PhantomData;
 
 use crate::memory::{
-    FrameAllocatorError, MemoryRegionSource, PageMapping, PagePermissions,
-    PhysicalAddress, PhysicalFrame, PhysicalFrameAllocator, PhysicalFrameToken, VirtualAddress,
+    FrameAllocatorError, MemoryRegionSource, PageMapping, PagePermissions, PhysicalAddress,
+    PhysicalFrame, PhysicalFrameAllocator, PhysicalFrameToken, VirtualAddress,
 };
 
 use super::borrowed_frame::BorrowedPhysicalFrame;
-use super::paging_inspect::HardwarePagePermissions;
 use super::direct_map::{DirectMapError, DirectMapView};
+use super::paging_inspect::HardwarePagePermissions;
 
 const PAGE_BYTES: u64 = 4096;
 const LARGE_PAGE_BYTES: u64 = 2 * 1024 * 1024;
@@ -199,12 +199,7 @@ impl DetachedPageTranslation {
 /// form a bounded pool. Empty intermediate tables can be reclaimed and reused.
 ///
 /// The hierarchy is not active: this type never writes CR3 or invalidates TLBs.
-pub struct DetachedPageTable<
-    'view,
-    'slots,
-    'allocator,
-    T = PhysicalFrame<'allocator>,
->
+pub struct DetachedPageTable<'view, 'slots, 'allocator, T = PhysicalFrame<'allocator>>
 where
     T: PhysicalFrameToken,
 {
@@ -267,8 +262,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             return Err(PageTableBuildError::UnsupportedPhysicalAddressWidth);
         }
 
-        let physical_address_mask =
-            ((1u64 << physical_address_bits) - 1) & !(PAGE_BYTES - 1);
+        let physical_address_mask = ((1u64 << physical_address_bits) - 1) & !(PAGE_BYTES - 1);
 
         for index in 0..table_frames.len() {
             let address = table_frames[index]
@@ -276,10 +270,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
                 .ok_or(PageTableBuildError::MissingTableFrame)?
                 .start_address();
 
-            if address == 0
-                || address % PAGE_BYTES != 0
-                || address & !physical_address_mask != 0
-            {
+            if address == 0 || address % PAGE_BYTES != 0 || address & !physical_address_mask != 0 {
                 return Err(PageTableBuildError::InvalidTableFrame);
             }
 
@@ -296,12 +287,10 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             let frame = table_frames[index]
                 .as_mut()
                 .ok_or(PageTableBuildError::MissingTableFrame)?;
-            let mut window = unsafe { direct_map.view_frame(frame) }
-                .map_err(PageTableBuildError::DirectMap)?;
+            let mut window =
+                unsafe { direct_map.view_frame(frame) }.map_err(PageTableBuildError::DirectMap)?;
 
-            if window.len() != PAGE_BYTES as usize
-                || window.len() / ENTRY_BYTES != ENTRY_COUNT
-            {
+            if window.len() != PAGE_BYTES as usize || window.len() / ENTRY_BYTES != ENTRY_COUNT {
                 return Err(PageTableBuildError::UnsupportedFrameSize);
             }
 
@@ -411,10 +400,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         self.map_2m_at_physical(mapping)
     }
 
-    fn map_2m_at_physical(
-        &mut self,
-        mapping: PageMapping,
-    ) -> Result<(), PageTableBuildError> {
+    fn map_2m_at_physical(&mut self, mapping: PageMapping) -> Result<(), PageTableBuildError> {
         if self.mapping_count == usize::MAX {
             return Err(PageTableBuildError::MappingCountOverflow);
         }
@@ -446,9 +432,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         let physical_end = physical_address
             .checked_add(LARGE_PAGE_BYTES)
             .ok_or(PageTableBuildError::PhysicalAddressOverflow)?;
-        if physical_end > physical_limit
-            || physical_address & !self.physical_address_mask != 0
-        {
+        if physical_end > physical_limit || physical_address & !self.physical_address_mask != 0 {
             return Err(PageTableBuildError::PhysicalAddressOutOfRange);
         }
 
@@ -538,11 +522,19 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
 
         let leaf_flags = PRESENT
             | HUGE_PAGE
-            | (if mapping.permissions().is_writable() { WRITABLE } else { 0 })
+            | (if mapping.permissions().is_writable() {
+                WRITABLE
+            } else {
+                0
+            })
             | (if executable { 0 } else { NO_EXECUTE });
 
         let commit_result = (|| {
-            self.write_entry(leaf_frame_index, indices[leaf_depth], physical_address | leaf_flags)?;
+            self.write_entry(
+                leaf_frame_index,
+                indices[leaf_depth],
+                physical_address | leaf_flags,
+            )?;
 
             if let Some(depth) = missing_parent_depth {
                 for child_offset in (1..additional_frames).rev() {
@@ -580,10 +572,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         Ok(())
     }
 
-    fn map_4k_at_physical(
-        &mut self,
-        mapping: PageMapping,
-    ) -> Result<(), PageTableBuildError> {
+    fn map_4k_at_physical(&mut self, mapping: PageMapping) -> Result<(), PageTableBuildError> {
         if mapping.page_size().bytes() != PAGE_BYTES {
             return Err(PageTableBuildError::UnsupportedPageSize);
         }
@@ -610,7 +599,11 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         }
 
         let leaf_flags = PRESENT
-            | (if mapping.permissions().is_writable() { WRITABLE } else { 0 })
+            | (if mapping.permissions().is_writable() {
+                WRITABLE
+            } else {
+                0
+            })
             | (if executable { 0 } else { NO_EXECUTE });
 
         self.install_4k_leaf(virtual_address, physical_address | leaf_flags, false)
@@ -766,11 +759,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         // Build from the leaf upward. The link into the existing hierarchy is
         // written last, so an incomplete new branch is never root-reachable.
         let commit_result = (|| {
-            self.write_entry(
-                leaf_frame_index,
-                indices[leaf_depth],
-                leaf_value,
-            )?;
+            self.write_entry(leaf_frame_index, indices[leaf_depth], leaf_value)?;
 
             if let Some(depth) = missing_parent_depth {
                 for child_offset in (1..additional_frames).rev() {
@@ -1032,11 +1021,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
                 break;
             }
 
-            self.write_entry(
-                path_frames[child_depth - 1],
-                indices[child_depth - 1],
-                0,
-            )?;
+            self.write_entry(path_frames[child_depth - 1], indices[child_depth - 1], 0)?;
             self.table_frame_active[child_frame_index] = false;
             self.used_table_frames -= 1;
         }
@@ -1166,11 +1151,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
                 break;
             }
 
-            self.write_entry(
-                path_frames[child_depth - 1],
-                indices[child_depth - 1],
-                0,
-            )?;
+            self.write_entry(path_frames[child_depth - 1], indices[child_depth - 1], 0)?;
             self.table_frame_active[child_frame_index] = false;
             self.used_table_frames -= 1;
         }
@@ -1246,11 +1227,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
                     if !self.table_is_empty(child_frame_index)? {
                         break;
                     }
-                    self.write_entry(
-                        path_frames[child_depth - 1],
-                        indices[child_depth - 1],
-                        0,
-                    )?;
+                    self.write_entry(path_frames[child_depth - 1], indices[child_depth - 1], 0)?;
                     self.table_frame_active[child_frame_index] = false;
                     self.used_table_frames -= 1;
                 }
@@ -1411,8 +1388,8 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             .get_mut(frame_index)
             .and_then(Option::as_mut)
             .ok_or(PageTableBuildError::MissingTableFrame)?;
-        let window = unsafe { self.direct_map.view_frame(frame) }
-            .map_err(PageTableBuildError::DirectMap)?;
+        let window =
+            unsafe { self.direct_map.view_frame(frame) }.map_err(PageTableBuildError::DirectMap)?;
         window
             .read_u64(entry_index * ENTRY_BYTES)
             .map_err(PageTableBuildError::DirectMap)
@@ -1432,8 +1409,8 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             .get_mut(frame_index)
             .and_then(Option::as_mut)
             .ok_or(PageTableBuildError::MissingTableFrame)?;
-        let mut window = unsafe { self.direct_map.view_frame(frame) }
-            .map_err(PageTableBuildError::DirectMap)?;
+        let mut window =
+            unsafe { self.direct_map.view_frame(frame) }.map_err(PageTableBuildError::DirectMap)?;
         window
             .write_u64(entry_index * ENTRY_BYTES, value)
             .map_err(PageTableBuildError::DirectMap)
@@ -1469,11 +1446,13 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         Ok(())
     }
 
-    fn table_frame_address(
-        &self,
-        frame_index: usize,
-    ) -> Result<u64, PageTableBuildError> {
-        if !self.table_frame_active.get(frame_index).copied().unwrap_or(false) {
+    fn table_frame_address(&self, frame_index: usize) -> Result<u64, PageTableBuildError> {
+        if !self
+            .table_frame_active
+            .get(frame_index)
+            .copied()
+            .unwrap_or(false)
+        {
             return Err(PageTableBuildError::MissingTableFrame);
         }
         self.table_frames
@@ -1591,7 +1570,6 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
 
         Ok(self.table_frames)
     }
-
 }
 
 impl<'view, 'slots, 'allocator>
@@ -1649,10 +1627,7 @@ impl<'view, 'slots, 'allocator>
     pub unsafe fn into_reclaimable_frames<S: MemoryRegionSource>(
         mut self,
         allocator: &'slots mut PhysicalFrameAllocator<'allocator, S>,
-    ) -> Result<
-        ReclaimedPageTableFrames<'slots, 'allocator, S>,
-        (PageTableBuildError, Self),
-    > {
+    ) -> Result<ReclaimedPageTableFrames<'slots, 'allocator, S>, (PageTableBuildError, Self)> {
         if let Err(error) = self.validate_reclaimable(allocator) {
             return Err((error, self));
         }
@@ -1682,9 +1657,7 @@ pub struct ReclaimedPageTableFrames<'slots, 'allocator, S: MemoryRegionSource> {
     frames: &'slots mut [Option<PhysicalFrame<'allocator>>],
 }
 
-impl<'slots, 'allocator, S: MemoryRegionSource>
-    ReclaimedPageTableFrames<'slots, 'allocator, S>
-{
+impl<'slots, 'allocator, S: MemoryRegionSource> ReclaimedPageTableFrames<'slots, 'allocator, S> {
     /// Number of page-table ownership tokens not yet returned to the allocator.
     pub fn remaining_frames(&self) -> usize {
         self.frames.iter().filter(|slot| slot.is_some()).count()
@@ -1729,7 +1702,11 @@ fn is_canonical(address: u64, linear_address_bits: u8) -> bool {
     let lower_mask = (1u64 << linear_address_bits) - 1;
     let upper_mask = !lower_mask;
     let sign_bit = 1u64 << (linear_address_bits - 1);
-    let expected_upper = if address & sign_bit == 0 { 0 } else { upper_mask };
+    let expected_upper = if address & sign_bit == 0 {
+        0
+    } else {
+        upper_mask
+    };
     address & upper_mask == expected_upper
 }
 

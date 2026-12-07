@@ -26,3 +26,5 @@ ADRs record durable architecture and engineering decisions. Status is explicit: 
 | [032](ADR-032-commercial-use-and-contribution-rights.md) | Commercial use and future contribution rights | Accepted; CLA template remains inactive |
 
 Current implementation status is maintained in [STATUS.md](../STATUS.md). Historical implementation notes are in [REFERENCE](../REFERENCE/PROJECT_HISTORY.md).
+
+| [033](ADR-033-legacy-cargo-dual-license-review.md) | Exact, lockfile-bound review of two legacy Cargo dual-license declarations | Proposed; exact-commit CI pending |

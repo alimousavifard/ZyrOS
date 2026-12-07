@@ -8,17 +8,14 @@
 
 use crate::memory::{
     FrameSize, MemoryMapZonePlanner, MemoryRegion, MemoryRegionKind, MemoryRegionSource,
-    MemoryReservationSource, MemoryZoneClassPolicy, MemoryZonePlanError,
-    MemoryZonePlanSummary, PageMapping, PagePermissions, PageSize, PhysicalAddress,
-    VirtualAddress,
+    MemoryReservationSource, MemoryZoneClassPolicy, MemoryZonePlanError, MemoryZonePlanSummary,
+    PageMapping, PagePermissions, PageSize, PhysicalAddress, VirtualAddress,
 };
 
 use super::activation::{CriticalMapping, CriticalMappingRole};
 use super::borrowed_frame::BorrowedPhysicalFrame;
 use super::paging_build::{DetachedPageTable, PageTableBuildError};
-use super::paging_inspect::{
-    HardwarePagePermissions, PageTableInspectError, PageTableInspector,
-};
+use super::paging_inspect::{HardwarePagePermissions, PageTableInspectError, PageTableInspector};
 
 const PAGE_BYTES: u64 = 4096;
 const LARGE_PAGE_BYTES: u64 = 2 * 1024 * 1024;
@@ -98,11 +95,21 @@ pub struct KernelAddressSpaceBuildReport {
 }
 
 impl KernelAddressSpaceBuildReport {
-    pub const fn allocatable_regions(self) -> u64 { self.allocatable_regions }
-    pub const fn bytes_mapped(self) -> u64 { self.bytes_mapped }
-    pub const fn two_mib_mappings(self) -> u64 { self.two_mib_mappings }
-    pub const fn four_kib_mappings(self) -> u64 { self.four_kib_mappings }
-    pub const fn reused_pages(self) -> u64 { self.reused_pages }
+    pub const fn allocatable_regions(self) -> u64 {
+        self.allocatable_regions
+    }
+    pub const fn bytes_mapped(self) -> u64 {
+        self.bytes_mapped
+    }
+    pub const fn two_mib_mappings(self) -> u64 {
+        self.two_mib_mappings
+    }
+    pub const fn four_kib_mappings(self) -> u64 {
+        self.four_kib_mappings
+    }
+    pub const fn reused_pages(self) -> u64 {
+        self.reused_pages
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,9 +120,15 @@ pub struct KernelAddressSpaceAuditReport {
 }
 
 impl KernelAddressSpaceAuditReport {
-    pub const fn allocatable_regions(self) -> u64 { self.allocatable_regions }
-    pub const fn pages_checked(self) -> u64 { self.pages_checked }
-    pub const fn bytes_checked(self) -> u64 { self.bytes_checked }
+    pub const fn allocatable_regions(self) -> u64 {
+        self.allocatable_regions
+    }
+    pub const fn pages_checked(self) -> u64 {
+        self.pages_checked
+    }
+    pub const fn bytes_checked(self) -> u64 {
+        self.bytes_checked
+    }
 }
 
 /// Evidence that every source-derived Buddy-eligible frame lies inside the
@@ -131,10 +144,18 @@ pub struct BuddyHhdmAdmissionReport {
 }
 
 impl BuddyHhdmAdmissionReport {
-    pub const fn zone_count(self) -> usize { self.zone_count }
-    pub const fn planned_frames(self) -> u64 { self.planned_frames }
-    pub const fn frame_size_bytes(self) -> u64 { self.frame_size_bytes }
-    pub const fn hhdm_audit(self) -> KernelAddressSpaceAuditReport { self.hhdm }
+    pub const fn zone_count(self) -> usize {
+        self.zone_count
+    }
+    pub const fn planned_frames(self) -> u64 {
+        self.planned_frames
+    }
+    pub const fn frame_size_bytes(self) -> u64 {
+        self.frame_size_bytes
+    }
+    pub const fn hhdm_audit(self) -> KernelAddressSpaceAuditReport {
+        self.hhdm
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,8 +165,12 @@ pub struct CandidateTableAuditReport {
 }
 
 impl CandidateTableAuditReport {
-    pub const fn workspace_frames(self) -> u64 { self.workspace_frames }
-    pub const fn active_frames(self) -> u64 { self.active_frames }
+    pub const fn workspace_frames(self) -> u64 {
+        self.workspace_frames
+    }
+    pub const fn active_frames(self) -> u64 {
+        self.active_frames
+    }
 }
 
 fn is_hhdm_allocatable(kind: MemoryRegionKind) -> bool {
@@ -161,10 +186,7 @@ fn validate_region(
     region: MemoryRegion,
     physical_limit: u64,
 ) -> Result<(u64, u64), KernelAddressSpaceError> {
-    if region.length == 0
-        || region.base % PAGE_BYTES != 0
-        || region.length % PAGE_BYTES != 0
-    {
+    if region.length == 0 || region.base % PAGE_BYTES != 0 || region.length % PAGE_BYTES != 0 {
         return Err(KernelAddressSpaceError::InvalidMemoryRegion);
     }
     let end = region
@@ -234,7 +256,9 @@ fn verify_existing_candidate_page(
     let translation = candidate
         .translate(VirtualAddress::new(virtual_address))
         .map_err(KernelAddressSpaceError::CandidatePageTable)?;
-    let Some(translation) = translation else { return Ok(false) };
+    let Some(translation) = translation else {
+        return Ok(false);
+    };
 
     if translation.physical_address().value() != physical_address
         || !translation.is_writable()
@@ -259,16 +283,14 @@ fn map_hhdm_4k_page(
         return Ok(true);
     }
 
-    let borrowed = BorrowedPhysicalFrame::from_active_mapping(
-        active,
-        VirtualAddress::new(hhdm_virtual),
-    )
-    .map_err(|error| match error {
-        super::borrowed_frame::BorrowedPhysicalFrameError::ActivePageTable(inner) => {
-            KernelAddressSpaceError::ActivePageTable(inner)
-        }
-        _ => KernelAddressSpaceError::ActiveMappingMismatch,
-    })?;
+    let borrowed =
+        BorrowedPhysicalFrame::from_active_mapping(active, VirtualAddress::new(hhdm_virtual))
+            .map_err(|error| match error {
+                super::borrowed_frame::BorrowedPhysicalFrameError::ActivePageTable(inner) => {
+                    KernelAddressSpaceError::ActivePageTable(inner)
+                }
+                _ => KernelAddressSpaceError::ActiveMappingMismatch,
+            })?;
     if borrowed.physical_start().value() != physical {
         return Err(KernelAddressSpaceError::ActiveMappingMismatch);
     }
@@ -279,8 +301,8 @@ fn map_hhdm_4k_page(
         return Err(KernelAddressSpaceError::ActiveMappingUserAccessible);
     }
 
-    let page_size = PageSize::new(PAGE_BYTES)
-        .map_err(|_| KernelAddressSpaceError::InvalidMappingDescriptor)?;
+    let page_size =
+        PageSize::new(PAGE_BYTES).map_err(|_| KernelAddressSpaceError::InvalidMappingDescriptor)?;
     let permissions = PagePermissions::new(true, true, false)
         .map_err(|_| KernelAddressSpaceError::InvalidMappingDescriptor)?;
     let mapping = PageMapping::new(
@@ -438,12 +460,8 @@ pub unsafe fn populate_allocatable_hhdm(
                 && remaining >= LARGE_PAGE_BYTES;
 
             if can_use_2m {
-                let source_permissions = audit_active_span(
-                    active,
-                    virtual_address,
-                    physical,
-                    LARGE_PAGE_BYTES,
-                )?;
+                let source_permissions =
+                    audit_active_span(active, virtual_address, physical, LARGE_PAGE_BYTES)?;
                 let mapping = PageMapping::new(
                     VirtualAddress::new(virtual_address),
                     PhysicalAddress::new(physical),
@@ -557,12 +575,8 @@ pub fn verify_2m_mapping_lifecycle(
         return Err(KernelAddressSpaceError::LargePageLifecycleMismatch);
     }
 
-    let source_permissions = audit_active_span(
-        active,
-        virtual_start,
-        physical_start,
-        LARGE_PAGE_BYTES,
-    )?;
+    let source_permissions =
+        audit_active_span(active, virtual_start, physical_start, LARGE_PAGE_BYTES)?;
     let page_size = PageSize::new(LARGE_PAGE_BYTES)
         .map_err(|_| KernelAddressSpaceError::InvalidMappingDescriptor)?;
     let permissions = PagePermissions::new(true, true, false)
@@ -709,14 +723,9 @@ pub fn audit_buddy_hhdm_admission(
         return Err(KernelAddressSpaceError::BuddyPlanFrameSizeMismatch);
     }
 
-    let summary = MemoryMapZonePlanner::summarize(
-        regions,
-        reservations,
-        frame_size,
-        max_order,
-        classes,
-    )
-    .map_err(KernelAddressSpaceError::BuddyZonePlan)?;
+    let summary =
+        MemoryMapZonePlanner::summarize(regions, reservations, frame_size, max_order, classes)
+            .map_err(KernelAddressSpaceError::BuddyZonePlan)?;
 
     if summary != expected_summary || summary.zone_count() == 0 || summary.frame_count() == 0 {
         return Err(KernelAddressSpaceError::BuddyPlanSummaryMismatch);
@@ -730,9 +739,7 @@ pub fn audit_buddy_hhdm_admission(
         .frame_count()
         .checked_mul(frame_size.bytes())
         .ok_or(KernelAddressSpaceError::AddressOverflow)?;
-    if summary.frame_count() > hhdm.pages_checked()
-        || planned_bytes > hhdm.bytes_checked()
-    {
+    if summary.frame_count() > hhdm.pages_checked() || planned_bytes > hhdm.bytes_checked() {
         return Err(KernelAddressSpaceError::BuddyPlanHhdmCoverageMismatch);
     }
 
@@ -799,6 +806,10 @@ fn is_canonical(address: u64, linear_address_bits: u8) -> bool {
     let lower_mask = (1u64 << linear_address_bits) - 1;
     let upper_mask = !lower_mask;
     let sign_bit = 1u64 << (linear_address_bits - 1);
-    let expected_upper = if address & sign_bit == 0 { 0 } else { upper_mask };
+    let expected_upper = if address & sign_bit == 0 {
+        0
+    } else {
+        upper_mask
+    };
     address & upper_mask == expected_upper
 }

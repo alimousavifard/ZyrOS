@@ -99,24 +99,60 @@ pub struct CpuFeatures {
 }
 
 impl CpuFeatures {
-    pub const fn apic(self) -> bool { self.apic }
-    pub const fn x2apic(self) -> bool { self.x2apic }
-    pub const fn pcid(self) -> bool { self.pcid }
-    pub const fn invpcid(self) -> bool { self.invpcid }
-    pub const fn tsc(self) -> bool { self.tsc }
-    pub const fn tsc_deadline(self) -> bool { self.tsc_deadline }
-    pub const fn invariant_tsc(self) -> bool { self.invariant_tsc }
-    pub const fn nx(self) -> bool { self.nx }
-    pub const fn one_gib_pages(self) -> bool { self.one_gib_pages }
-    pub const fn rdtscp(self) -> bool { self.rdtscp }
-    pub const fn long_mode(self) -> bool { self.long_mode }
-    pub const fn fsgsbase(self) -> bool { self.fsgsbase }
-    pub const fn smep(self) -> bool { self.smep }
-    pub const fn smap(self) -> bool { self.smap }
-    pub const fn la57(self) -> bool { self.la57 }
-    pub const fn rdrand(self) -> bool { self.rdrand }
-    pub const fn rdseed(self) -> bool { self.rdseed }
-    pub const fn sse2(self) -> bool { self.sse2 }
+    pub const fn apic(self) -> bool {
+        self.apic
+    }
+    pub const fn x2apic(self) -> bool {
+        self.x2apic
+    }
+    pub const fn pcid(self) -> bool {
+        self.pcid
+    }
+    pub const fn invpcid(self) -> bool {
+        self.invpcid
+    }
+    pub const fn tsc(self) -> bool {
+        self.tsc
+    }
+    pub const fn tsc_deadline(self) -> bool {
+        self.tsc_deadline
+    }
+    pub const fn invariant_tsc(self) -> bool {
+        self.invariant_tsc
+    }
+    pub const fn nx(self) -> bool {
+        self.nx
+    }
+    pub const fn one_gib_pages(self) -> bool {
+        self.one_gib_pages
+    }
+    pub const fn rdtscp(self) -> bool {
+        self.rdtscp
+    }
+    pub const fn long_mode(self) -> bool {
+        self.long_mode
+    }
+    pub const fn fsgsbase(self) -> bool {
+        self.fsgsbase
+    }
+    pub const fn smep(self) -> bool {
+        self.smep
+    }
+    pub const fn smap(self) -> bool {
+        self.smap
+    }
+    pub const fn la57(self) -> bool {
+        self.la57
+    }
+    pub const fn rdrand(self) -> bool {
+        self.rdrand
+    }
+    pub const fn rdseed(self) -> bool {
+        self.rdseed
+    }
+    pub const fn sse2(self) -> bool {
+        self.sse2
+    }
 }
 
 /// Immutable CPU identity, topology, and feature snapshot.
@@ -304,14 +340,8 @@ impl CpuidSnapshot {
             CpuidRegisters::ZERO
         };
 
-        let topology_1f = TopologyRegisters::capture(
-            LEAF_TOPOLOGY_V2,
-            maximum_basic_leaf,
-        );
-        let topology_0b = TopologyRegisters::capture(
-            LEAF_TOPOLOGY,
-            maximum_basic_leaf,
-        );
+        let topology_1f = TopologyRegisters::capture(LEAF_TOPOLOGY_V2, maximum_basic_leaf);
+        let topology_0b = TopologyRegisters::capture(LEAF_TOPOLOGY, maximum_basic_leaf);
 
         Self {
             vendor,
@@ -373,8 +403,7 @@ impl CpuidSnapshot {
             apic,
             x2apic,
             pcid: self.leaf1.ecx & (1 << 17) != 0,
-            invpcid: self.maximum_basic_leaf >= 7
-                && self.leaf7.ebx & (1 << 10) != 0,
+            invpcid: self.maximum_basic_leaf >= 7 && self.leaf7.ebx & (1 << 10) != 0,
             tsc: self.leaf1.edx & (1 << 4) != 0,
             tsc_deadline: self.leaf1.ecx & (1 << 24) != 0,
             invariant_tsc: self.maximum_extended_leaf >= 0x8000_0007
@@ -510,10 +539,7 @@ fn decode_topology_leaf(
     })
 }
 
-fn decode_legacy_topology(
-    leaf1: CpuidRegisters,
-    leaf4: CpuidRegisters,
-) -> CpuTopology {
+fn decode_legacy_topology(leaf1: CpuidRegisters, leaf4: CpuidRegisters) -> CpuTopology {
     if leaf1.eax == 0 && leaf1.ebx == 0 && leaf1.ecx == 0 && leaf1.edx == 0 {
         return CpuTopology {
             apic_id: 0,

@@ -63,7 +63,10 @@ impl KernelImageSegmentKind {
     }
 
     const fn requires_write(self) -> bool {
-        matches!(self, Self::BootRequests | Self::WritableData | Self::BootstrapStack)
+        matches!(
+            self,
+            Self::BootRequests | Self::WritableData | Self::BootstrapStack
+        )
     }
 }
 
@@ -92,7 +95,6 @@ impl KernelImageSegment {
         self.end
     }
 }
-
 
 /// One 4 KiB virtual page belonging to a linker-defined kernel image segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,15 +167,25 @@ impl KernelImageAuditError {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::InvalidSegmentOrder => "linker kernel image segments are not in canonical order",
-            Self::InvalidSegmentBounds(_) => "linker kernel image segment has an empty or reversed range",
-            Self::UnalignedSegmentStart(_) => "linker kernel image segment start is not 4 KiB aligned",
+            Self::InvalidSegmentBounds(_) => {
+                "linker kernel image segment has an empty or reversed range"
+            }
+            Self::UnalignedSegmentStart(_) => {
+                "linker kernel image segment start is not 4 KiB aligned"
+            }
             Self::SegmentOverlap(_, _) => "linker kernel image segment page ranges overlap",
-            Self::AddressOverflow(_) => "linker kernel image segment end overflows while rounding to pages",
+            Self::AddressOverflow(_) => {
+                "linker kernel image segment end overflows while rounding to pages"
+            }
             Self::PageTable(error) => error.as_str(),
             Self::MissingPage(_) => "a kernel image page is not mapped in the active page tables",
-            Self::PhysicalPageUnaligned(_) => "kernel image translation is not aligned to a 4 KiB page",
+            Self::PhysicalPageUnaligned(_) => {
+                "kernel image translation is not aligned to a 4 KiB page"
+            }
             Self::UserAccessiblePage(_) => "kernel image page is accessible from user mode",
-            Self::RequiredPermissionMissing(_) => "active kernel image page lacks the access required by its ELF segment",
+            Self::RequiredPermissionMissing(_) => {
+                "active kernel image page lacks the access required by its ELF segment"
+            }
             Self::PageCountOverflow => "kernel image page counter overflowed",
         }
     }
@@ -395,7 +407,9 @@ impl KernelImageLayout {
                 if (segment.kind.requires_execute() && !permissions.is_executable())
                     || (segment.kind.requires_write() && !permissions.is_writable())
                 {
-                    return Err(KernelImageAuditError::RequiredPermissionMissing(segment.kind));
+                    return Err(KernelImageAuditError::RequiredPermissionMissing(
+                        segment.kind,
+                    ));
                 }
 
                 let audit = &mut audits[index];
@@ -443,5 +457,7 @@ impl KernelImageLayout {
 }
 
 fn align_up(value: u64) -> Option<u64> {
-    value.checked_add(PAGE_MASK).map(|rounded| rounded & !PAGE_MASK)
+    value
+        .checked_add(PAGE_MASK)
+        .map(|rounded| rounded & !PAGE_MASK)
 }

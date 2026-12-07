@@ -118,16 +118,22 @@ impl AddressSpaceError {
             Self::MappingCountUnderflow => "address-space mapping count is inconsistent",
             Self::GuardCountOverflow => "address-space guard count overflows",
             Self::GuardCountUnderflow => "address-space guard count is inconsistent",
-            Self::GuardPagesRemain => "address space cannot be retired while guard reservations remain",
-            Self::PageTableBranchesRemain => "address space cannot be retired while intermediate page-table frames remain",
+            Self::GuardPagesRemain => {
+                "address space cannot be retired while guard reservations remain"
+            }
+            Self::PageTableBranchesRemain => {
+                "address space cannot be retired while intermediate page-table frames remain"
+            }
             Self::PageTableBranchCountOverflow => "address-space page-table branch count overflows",
-            Self::PageTableBranchCountUnderflow => "address-space page-table branch count is inconsistent",
-            Self::SameAddressSpace => "two mutable address-space handles require distinct identifiers",
+            Self::PageTableBranchCountUnderflow => {
+                "address-space page-table branch count is inconsistent"
+            }
+            Self::SameAddressSpace => {
+                "two mutable address-space handles require distinct identifiers"
+            }
         }
     }
 }
-
-
 
 /// Exclusive handle to one registry record.
 ///
@@ -395,10 +401,8 @@ impl<'slots> AddressSpaceRegistry<'slots> {
         &'a mut self,
         first: AddressSpaceId,
         second: AddressSpaceId,
-    ) -> Result<
-        (AddressSpaceRecordHandle<'a>, AddressSpaceRecordHandle<'a>),
-        AddressSpaceError,
-    > {
+    ) -> Result<(AddressSpaceRecordHandle<'a>, AddressSpaceRecordHandle<'a>), AddressSpaceError>
+    {
         if first == second {
             return Err(AddressSpaceError::SameAddressSpace);
         }
@@ -443,10 +447,7 @@ impl<'slots> AddressSpaceRegistry<'slots> {
     /// Record one mapping after the architecture backend successfully installs it.
     ///
     /// This updates lifecycle bookkeeping only; it does not modify a page table.
-    pub fn record_mapping_added(
-        &mut self,
-        id: AddressSpaceId,
-    ) -> Result<(), AddressSpaceError> {
+    pub fn record_mapping_added(&mut self, id: AddressSpaceId) -> Result<(), AddressSpaceError> {
         let record = self.record_mut(id)?;
         if record.state == AddressSpaceState::Retired {
             return Err(AddressSpaceError::InvalidStateTransition);
@@ -462,10 +463,7 @@ impl<'slots> AddressSpaceRegistry<'slots> {
     ///
     /// This updates lifecycle bookkeeping only; it does not modify a page table
     /// or release the physical frame that was previously mapped.
-    pub fn record_mapping_removed(
-        &mut self,
-        id: AddressSpaceId,
-    ) -> Result<(), AddressSpaceError> {
+    pub fn record_mapping_removed(&mut self, id: AddressSpaceId) -> Result<(), AddressSpaceError> {
         let record = self.record_mut(id)?;
         if record.state == AddressSpaceState::Retired {
             return Err(AddressSpaceError::InvalidStateTransition);
@@ -481,10 +479,7 @@ impl<'slots> AddressSpaceRegistry<'slots> {
     ///
     /// Guard reservations are non-present leaves and are tracked separately
     /// from present mappings so retirement cannot discard a live guard marker.
-    pub fn record_guard_added(
-        &mut self,
-        id: AddressSpaceId,
-    ) -> Result<(), AddressSpaceError> {
+    pub fn record_guard_added(&mut self, id: AddressSpaceId) -> Result<(), AddressSpaceError> {
         let record = self.record_mut(id)?;
         if record.state == AddressSpaceState::Retired {
             return Err(AddressSpaceError::InvalidStateTransition);
@@ -497,10 +492,7 @@ impl<'slots> AddressSpaceRegistry<'slots> {
     }
 
     /// Record one guard release after the architecture backend removes it.
-    pub fn record_guard_removed(
-        &mut self,
-        id: AddressSpaceId,
-    ) -> Result<(), AddressSpaceError> {
+    pub fn record_guard_removed(&mut self, id: AddressSpaceId) -> Result<(), AddressSpaceError> {
         let record = self.record_mut(id)?;
         if record.state == AddressSpaceState::Retired {
             return Err(AddressSpaceError::InvalidStateTransition);
@@ -596,7 +588,10 @@ impl<'slots> AddressSpaceRegistry<'slots> {
     }
 
     pub fn used(&self) -> usize {
-        self.slots.iter().filter(|slot| slot.record.is_some()).count()
+        self.slots
+            .iter()
+            .filter(|slot| slot.record.is_some())
+            .count()
     }
 
     pub fn available(&self) -> usize {
@@ -610,7 +605,8 @@ impl<'slots> AddressSpaceRegistry<'slots> {
     }
 
     fn find_record(&self, id: AddressSpaceId) -> Option<AddressSpaceRecord> {
-        self.find_slot(id).and_then(|index| self.slots[index].record)
+        self.find_slot(id)
+            .and_then(|index| self.slots[index].record)
     }
 
     fn record_mut(

@@ -7,9 +7,9 @@
 use core::arch::asm;
 use core::mem::size_of;
 
-use super::serial;
 use super::halt_forever;
 use super::paging_build::DetachedPageTable;
+use super::serial;
 use crate::memory::VirtualAddress;
 
 #[repr(C, packed)]
@@ -133,7 +133,9 @@ extern "C" {
 /// handoff, without referencing an IST before the kernel TSS is loaded.
 pub fn initialize_bootstrap() {
     install_idt(false);
-    serial::write_str("[ OK ] Bootstrap CPU exception IDT installed for descriptor-table handoff\r\n");
+    serial::write_str(
+        "[ OK ] Bootstrap CPU exception IDT installed for descriptor-table handoff\r\n",
+    );
 }
 
 /// Install the final IDT for the 32 architectural CPU exception vectors.
@@ -157,14 +159,38 @@ fn install_idt(enable_ist: bool) {
         );
 
         let handlers: [unsafe extern "C" fn(); 32] = [
-            zyros_isr_0, zyros_isr_1, zyros_isr_2, zyros_isr_3,
-            zyros_isr_4, zyros_isr_5, zyros_isr_6, zyros_isr_7,
-            zyros_isr_8, zyros_isr_9, zyros_isr_10, zyros_isr_11,
-            zyros_isr_12, zyros_isr_13, zyros_isr_14, zyros_isr_15,
-            zyros_isr_16, zyros_isr_17, zyros_isr_18, zyros_isr_19,
-            zyros_isr_20, zyros_isr_21, zyros_isr_22, zyros_isr_23,
-            zyros_isr_24, zyros_isr_25, zyros_isr_26, zyros_isr_27,
-            zyros_isr_28, zyros_isr_29, zyros_isr_30, zyros_isr_31,
+            zyros_isr_0,
+            zyros_isr_1,
+            zyros_isr_2,
+            zyros_isr_3,
+            zyros_isr_4,
+            zyros_isr_5,
+            zyros_isr_6,
+            zyros_isr_7,
+            zyros_isr_8,
+            zyros_isr_9,
+            zyros_isr_10,
+            zyros_isr_11,
+            zyros_isr_12,
+            zyros_isr_13,
+            zyros_isr_14,
+            zyros_isr_15,
+            zyros_isr_16,
+            zyros_isr_17,
+            zyros_isr_18,
+            zyros_isr_19,
+            zyros_isr_20,
+            zyros_isr_21,
+            zyros_isr_22,
+            zyros_isr_23,
+            zyros_isr_24,
+            zyros_isr_25,
+            zyros_isr_26,
+            zyros_isr_27,
+            zyros_isr_28,
+            zyros_isr_29,
+            zyros_isr_30,
+            zyros_isr_31,
         ];
 
         let idt_ptr = core::ptr::addr_of_mut!(IDT.entries).cast::<IdtEntry>();
@@ -221,23 +247,47 @@ impl ExceptionPathAuditError {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::IdtBaseMismatch => "current IDTR does not point at the ZyrOS exception IDT",
-            Self::IdtLimitMismatch => "current IDTR limit does not cover the complete 256-entry IDT",
+            Self::IdtLimitMismatch => {
+                "current IDTR limit does not cover the complete 256-entry IDT"
+            }
             Self::IdtPageMissing => "candidate root does not map the complete exception IDT",
             Self::IdtPageUnsafe => "candidate exception IDT mapping is not supervisor RW/NX",
             Self::MissingGate(_) => "one of the architectural exception gates is not present",
-            Self::InvalidGate(_) => "an architectural exception gate has invalid type, DPL, or reserved bits",
-            Self::SelectorMismatch(_) => "an exception gate does not use the current kernel code selector",
-            Self::IstNotSupported(_) => "an exception gate IST index does not match the kernel-owned TSS policy",
+            Self::InvalidGate(_) => {
+                "an architectural exception gate has invalid type, DPL, or reserved bits"
+            }
+            Self::SelectorMismatch(_) => {
+                "an exception gate does not use the current kernel code selector"
+            }
+            Self::IstNotSupported(_) => {
+                "an exception gate IST index does not match the kernel-owned TSS policy"
+            }
             Self::TssNotInstalled => "the kernel-owned GDT/TSS contract is not active",
-            Self::TssIstPointerMismatch => "the live TSS IST1 pointer does not match the dedicated Double Fault stack",
-            Self::IstStackNotMapped => "the complete Double Fault IST1 stack is not mapped in the candidate root",
-            Self::IstStackUnsafe => "the Double Fault IST1 stack is not supervisor RW/NX in the candidate root",
+            Self::TssIstPointerMismatch => {
+                "the live TSS IST1 pointer does not match the dedicated Double Fault stack"
+            }
+            Self::IstStackNotMapped => {
+                "the complete Double Fault IST1 stack is not mapped in the candidate root"
+            }
+            Self::IstStackUnsafe => {
+                "the Double Fault IST1 stack is not supervisor RW/NX in the candidate root"
+            }
             Self::HandlerNotCanonical(_) => "an exception handler target is not canonical",
-            Self::HandlerOutsideKernelText(_) => "an exception handler target is outside the linker-defined kernel text segment",
-            Self::HandlerNotMapped(_) => "an exception handler target is not mapped in the candidate root",
-            Self::HandlerNotExecutable(_) => "an exception handler target is not executable in the candidate root",
-            Self::HandlerWritable(_) => "an exception handler target is writable in the candidate root",
-            Self::HandlerUserAccessible(_) => "an exception handler target is user-accessible in the candidate root",
+            Self::HandlerOutsideKernelText(_) => {
+                "an exception handler target is outside the linker-defined kernel text segment"
+            }
+            Self::HandlerNotMapped(_) => {
+                "an exception handler target is not mapped in the candidate root"
+            }
+            Self::HandlerNotExecutable(_) => {
+                "an exception handler target is not executable in the candidate root"
+            }
+            Self::HandlerWritable(_) => {
+                "an exception handler target is writable in the candidate root"
+            }
+            Self::HandlerUserAccessible(_) => {
+                "an exception handler target is user-accessible in the candidate root"
+            }
         }
     }
 }
@@ -251,9 +301,15 @@ pub struct ExceptionPathAuditReport {
 }
 
 impl ExceptionPathAuditReport {
-    pub const fn gate_count(self) -> u64 { self.gate_count }
-    pub const fn distinct_handler_pages(self) -> u64 { self.distinct_handler_pages }
-    pub const fn ist_gate_count(self) -> u64 { self.ist_gate_count }
+    pub const fn gate_count(self) -> u64 {
+        self.gate_count
+    }
+    pub const fn distinct_handler_pages(self) -> u64 {
+        self.distinct_handler_pages
+    }
+    pub const fn ist_gate_count(self) -> u64 {
+        self.ist_gate_count
+    }
 }
 
 /// Verify that every installed exception gate, handler, and the dedicated
@@ -308,8 +364,7 @@ pub fn audit_candidate_exception_path(
     if !super::descriptor_tables::active_contract_valid() {
         return Err(ExceptionPathAuditError::TssNotInstalled);
     }
-    let (ist_stack_start, ist_stack_end) =
-        super::descriptor_tables::double_fault_ist_stack_range();
+    let (ist_stack_start, ist_stack_end) = super::descriptor_tables::double_fault_ist_stack_range();
     if ist_stack_end <= ist_stack_start
         || ist_stack_end - ist_stack_start != 16 * 1024
         || ist_stack_start & 0xf != 0
@@ -384,7 +439,9 @@ pub fn audit_candidate_exception_path(
             || handler < kernel_text_start
             || handler >= kernel_text_end
         {
-            return Err(ExceptionPathAuditError::HandlerOutsideKernelText(vector as u8));
+            return Err(ExceptionPathAuditError::HandlerOutsideKernelText(
+                vector as u8,
+            ));
         }
 
         let translation = candidate
@@ -422,7 +479,11 @@ fn is_canonical(address: u64, linear_address_bits: u8) -> bool {
     let lower_mask = (1u64 << linear_address_bits) - 1;
     let upper_mask = !lower_mask;
     let sign_bit = 1u64 << (linear_address_bits - 1);
-    let expected_upper = if address & sign_bit == 0 { 0 } else { upper_mask };
+    let expected_upper = if address & sign_bit == 0 {
+        0
+    } else {
+        upper_mask
+    };
     address & upper_mask == expected_upper
 }
 
@@ -481,12 +542,12 @@ pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionFrame) -> 
                 && frame.error_code == 0
                 && super::activation::is_cr3_rollback_probe_rip(frame.rip)
             {
-                let opcode = unsafe {
-                    core::ptr::read_unaligned(frame.rip as *const u16)
-                };
+                let opcode = unsafe { core::ptr::read_unaligned(frame.rip as *const u16) };
                 if opcode == 0x0b0f {
                     if let Some(resume_rip) = frame.rip.checked_add(2) {
-                        if super::activation::authorize_cr3_rollback_probe_resume(outcome, frame.rip) {
+                        if super::activation::authorize_cr3_rollback_probe_resume(
+                            outcome, frame.rip,
+                        ) {
                             let frame_mut = frame_ptr as *mut ExceptionFrame;
                             unsafe {
                                 core::ptr::addr_of_mut!((*frame_mut).rip)

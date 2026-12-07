@@ -33,10 +33,7 @@ pub struct MemoryZoneClassPolicy {
 }
 
 impl MemoryZoneClassPolicy {
-    pub const fn new(
-        usable: BuddyZoneClass,
-        reclaimed_bootloader: BuddyZoneClass,
-    ) -> Self {
+    pub const fn new(usable: BuddyZoneClass, reclaimed_bootloader: BuddyZoneClass) -> Self {
         Self {
             usable,
             reclaimed_bootloader,
@@ -59,7 +56,6 @@ impl MemoryZoneClassPolicy {
         }
     }
 }
-
 
 /// Caller-defined classes for three disjoint physical-address reachability bands.
 ///
@@ -126,11 +122,7 @@ impl MemoryZoneAddressClassPolicy {
         Ok(())
     }
 
-    const fn class_for(
-        self,
-        kind: MemoryRegionKind,
-        address: u64,
-    ) -> Option<BuddyZoneClass> {
+    const fn class_for(self, kind: MemoryRegionKind, address: u64) -> Option<BuddyZoneClass> {
         let index = if address < self.low_address_limit_exclusive {
             0
         } else if address < self.mid_address_limit_exclusive {
@@ -141,9 +133,7 @@ impl MemoryZoneAddressClassPolicy {
 
         match kind {
             MemoryRegionKind::Usable => Some(self.usable_classes[index]),
-            MemoryRegionKind::ReclaimedBootloader => {
-                Some(self.reclaimed_bootloader_classes[index])
-            }
+            MemoryRegionKind::ReclaimedBootloader => Some(self.reclaimed_bootloader_classes[index]),
             _ => None,
         }
     }
@@ -389,9 +379,8 @@ impl MemoryZonePlan {
         let class = self.class;
         // SAFETY: this method forwards the caller's exclusive-range guarantee
         // to `into_buddy_allocator`; the resulting allocator owns this zone.
-        let allocator = unsafe {
-            self.into_buddy_allocator(frame_size, free_blocks, allocation_bitmap)?
-        };
+        let allocator =
+            unsafe { self.into_buddy_allocator(frame_size, free_blocks, allocation_bitmap)? };
         Ok(BuddyZone::new(class, allocator))
     }
 }
@@ -436,9 +425,7 @@ impl MemoryZonePlanError {
             Self::MetadataCapacityOverflow => {
                 "memory-zone metadata workspace requirements exceed usize capacity"
             }
-            Self::CapacityFull { .. } => {
-                "caller-provided memory-zone plan storage is too small"
-            }
+            Self::CapacityFull { .. } => "caller-provided memory-zone plan storage is too small",
             Self::PlanMismatch { .. } => {
                 "supplied memory-zone plan differs from the source-derived plan"
             }
@@ -858,9 +845,7 @@ where
     Ok(plan_count)
 }
 
-fn validate_memory_map(
-    memory_map: &dyn MemoryRegionSource,
-) -> Result<(), MemoryZonePlanError> {
+fn validate_memory_map(memory_map: &dyn MemoryRegionSource) -> Result<(), MemoryZonePlanError> {
     let mut previous_end = 0u64;
     for index in 0..memory_map.region_count() {
         let region = memory_map
@@ -894,9 +879,7 @@ fn validate_reservations(
         let reservation = source
             .reservation_at(index)
             .ok_or(MemoryZonePlanError::InvalidReservationSource)?;
-        if reservation.length() == 0
-            || (index > 0 && reservation.base() < previous_base)
-        {
+        if reservation.length() == 0 || (index > 0 && reservation.base() < previous_base) {
             return Err(MemoryZonePlanError::InvalidReservationSource);
         }
         let end = reservation
@@ -904,8 +887,7 @@ fn validate_reservations(
             .checked_add(reservation.length())
             .ok_or(MemoryZonePlanError::InvalidReservationSource)?;
         let rounded_start = align_down(reservation.base(), frame_bytes);
-        let rounded_end = align_up(end, frame_bytes)
-            .ok_or(MemoryZonePlanError::AddressOverflow)?;
+        let rounded_end = align_up(end, frame_bytes).ok_or(MemoryZonePlanError::AddressOverflow)?;
 
         // The reservation registry rejects byte-overlap between different
         // owners. The allocator's stronger contract is frame-granular: two
@@ -919,8 +901,8 @@ fn validate_reservations(
                 .checked_add(previous.length())
                 .ok_or(MemoryZonePlanError::InvalidReservationSource)?;
             let previous_start_frame = align_down(previous.base(), frame_bytes);
-            let previous_end_frame = align_up(previous_end, frame_bytes)
-                .ok_or(MemoryZonePlanError::AddressOverflow)?;
+            let previous_end_frame =
+                align_up(previous_end, frame_bytes).ok_or(MemoryZonePlanError::AddressOverflow)?;
             if ranges_overlap(
                 rounded_start,
                 rounded_end,
@@ -951,14 +933,7 @@ where
     F: FnMut(MemoryZonePlan),
 {
     let Some(policy) = address_classes else {
-        return emit_segment(
-            cursor,
-            end,
-            frame_bytes,
-            max_order,
-            default_class,
-            visitor,
-        );
+        return emit_segment(cursor, end, frame_bytes, max_order, default_class, visitor);
     };
 
     let mut total = 0usize;
@@ -973,14 +948,7 @@ where
             return Err(MemoryZonePlanError::InvalidAddressClassPolicy);
         }
 
-        let emitted = emit_segment(
-            cursor,
-            segment_end,
-            frame_bytes,
-            max_order,
-            class,
-            visitor,
-        )?;
+        let emitted = emit_segment(cursor, segment_end, frame_bytes, max_order, class, visitor)?;
         total = total
             .checked_add(emitted)
             .ok_or(MemoryZonePlanError::PlanCountOverflow)?;
@@ -1094,16 +1062,11 @@ mod tests {
     fn decomposes_aligned_region_into_maximum_order_zones() {
         let map = SliceMap(&[region(0x1_0000, 0x1_0000, MemoryRegionKind::Usable)]);
         let mut output = [MemoryZonePlan::EMPTY; 8];
-        let count = MemoryMapZonePlanner::plan(
-            &map, None, frame_size(), 2, classes(), &mut output,
-        )
-        .unwrap();
+        let count = MemoryMapZonePlanner::plan(&map, None, frame_size(), 2, classes(), &mut output)
+            .unwrap();
 
         assert_eq!(count, 4);
-        for (index, expected_base) in [0x1_0000, 0x1_4000, 0x1_8000, 0x1_c000]
-            .iter()
-            .enumerate()
-        {
+        for (index, expected_base) in [0x1_0000, 0x1_4000, 0x1_8000, 0x1_c000].iter().enumerate() {
             assert_eq!(output[index].base_address(), *expected_base);
             assert_eq!(output[index].frame_count(), 4);
             assert_eq!(output[index].order(), 2);
@@ -1266,10 +1229,8 @@ mod tests {
             region(0x8000, 0x4000, MemoryRegionKind::Unknown(99)),
         ]);
         let mut output = [MemoryZonePlan::EMPTY; 8];
-        let count = MemoryMapZonePlanner::plan(
-            &map, None, frame_size(), 4, classes(), &mut output,
-        )
-        .unwrap();
+        let count = MemoryMapZonePlanner::plan(&map, None, frame_size(), 4, classes(), &mut output)
+            .unwrap();
 
         assert_eq!(count, 1);
         assert_eq!(output[0].base_address(), 0x1000);
@@ -1284,10 +1245,8 @@ mod tests {
             MemoryRegionKind::ReclaimedBootloader,
         )]);
         let mut output = [MemoryZonePlan::EMPTY; 4];
-        let count = MemoryMapZonePlanner::plan(
-            &map, None, frame_size(), 2, classes(), &mut output,
-        )
-        .unwrap();
+        let count = MemoryMapZonePlanner::plan(&map, None, frame_size(), 2, classes(), &mut output)
+            .unwrap();
 
         assert_eq!(count, 1);
         assert_eq!(output[0].class(), BuddyZoneClass::new(2));
@@ -1335,15 +1294,8 @@ mod tests {
             region(0x3_0000, 0x4000, MemoryRegionKind::ReclaimedBootloader),
         ]);
         let mut output = [MemoryZonePlan::EMPTY; 8];
-        let count = MemoryMapZonePlanner::plan(
-            &map,
-            None,
-            frame_size(),
-            3,
-            classes(),
-            &mut output,
-        )
-        .unwrap();
+        let count = MemoryMapZonePlanner::plan(&map, None, frame_size(), 3, classes(), &mut output)
+            .unwrap();
 
         let summary = MemoryMapZonePlanner::validate_plans(
             &map,
@@ -1369,10 +1321,7 @@ mod tests {
                 None,
                 frame_size(),
                 3,
-                MemoryZoneClassPolicy::new(
-                    BuddyZoneClass::new(7),
-                    BuddyZoneClass::new(8),
-                ),
+                MemoryZoneClassPolicy::new(BuddyZoneClass::new(7), BuddyZoneClass::new(8),),
                 &output[..count],
             ),
             Err(MemoryZonePlanError::PlanMismatch { index: 0 })
@@ -1416,28 +1365,15 @@ mod tests {
             region(0x2_0000, 0x1000, MemoryRegionKind::Usable),
         ]);
         let mut plans = [MemoryZonePlan::EMPTY; 4];
-        let count = MemoryMapZonePlanner::plan(
-            &map,
-            None,
-            frame_size(),
-            3,
-            classes(),
-            &mut plans,
-        )
-        .unwrap();
+        let count =
+            MemoryMapZonePlanner::plan(&map, None, frame_size(), 3, classes(), &mut plans).unwrap();
 
         assert_eq!(count, 2);
         assert_eq!(plans[0].frame_count(), 8);
         assert_eq!(plans[1].frame_count(), 1);
 
-        let summary = MemoryMapZonePlanner::summarize(
-            &map,
-            None,
-            frame_size(),
-            3,
-            classes(),
-        )
-        .unwrap();
+        let summary =
+            MemoryMapZonePlanner::summarize(&map, None, frame_size(), 3, classes()).unwrap();
         let validated = MemoryMapZonePlanner::validate_plans(
             &map,
             None,
@@ -1466,19 +1402,9 @@ mod tests {
 
     #[test]
     fn claim_workspace_requirement_rounds_up_at_atomic_word_boundary() {
-        let map = SliceMap(&[region(
-            0x1_0000,
-            65 * 0x1000,
-            MemoryRegionKind::Usable,
-        )]);
-        let summary = MemoryMapZonePlanner::summarize(
-            &map,
-            None,
-            frame_size(),
-            0,
-            classes(),
-        )
-        .unwrap();
+        let map = SliceMap(&[region(0x1_0000, 65 * 0x1000, MemoryRegionKind::Usable)]);
+        let summary =
+            MemoryMapZonePlanner::summarize(&map, None, frame_size(), 0, classes()).unwrap();
 
         assert_eq!(summary.zone_count(), 65);
         assert_eq!(summary.required_claim_words(), Some(2));
@@ -1490,15 +1416,8 @@ mod tests {
     fn plan_reports_bounded_metadata_requirements() {
         let map = SliceMap(&[region(0x1_0000, 0x8000, MemoryRegionKind::Usable)]);
         let mut output = [MemoryZonePlan::EMPTY; 2];
-        let count = MemoryMapZonePlanner::plan(
-            &map,
-            None,
-            frame_size(),
-            3,
-            classes(),
-            &mut output,
-        )
-        .unwrap();
+        let count = MemoryMapZonePlanner::plan(&map, None, frame_size(), 3, classes(), &mut output)
+            .unwrap();
 
         assert_eq!(count, 1);
         assert_eq!(output[0].frame_count(), 8);
@@ -1515,11 +1434,7 @@ mod tests {
         // SAFETY: the empty sentinel is deliberately invalid; the constructor
         // must reject it before claiming or touching any physical range.
         let result = unsafe {
-            MemoryZonePlan::EMPTY.into_buddy_allocator(
-                frame_size(),
-                &mut free_blocks,
-                &mut bitmap,
-            )
+            MemoryZonePlan::EMPTY.into_buddy_allocator(frame_size(), &mut free_blocks, &mut bitmap)
         };
         assert!(matches!(
             result,
@@ -1535,22 +1450,13 @@ mod tests {
         let map = SliceMap(&[region(0x20_0000, 0x4000, MemoryRegionKind::Usable)]);
         let planned_frame_size = frame_size();
         let mut output = [MemoryZonePlan::EMPTY; 2];
-        let count = MemoryMapZonePlanner::plan(
-            &map,
-            None,
-            planned_frame_size,
-            2,
-            classes(),
-            &mut output,
-        )
-        .unwrap();
+        let count =
+            MemoryMapZonePlanner::plan(&map, None, planned_frame_size, 2, classes(), &mut output)
+                .unwrap();
         assert_eq!(count, 1);
         assert_eq!(output[0].frame_size_bytes(), 4096);
         assert_eq!(output[0].byte_length(planned_frame_size), Some(0x4000));
-        assert_eq!(
-            output[0].byte_length(FrameSize::new(8192).unwrap()),
-            None
-        );
+        assert_eq!(output[0].byte_length(FrameSize::new(8192).unwrap()), None);
         assert_eq!(
             output[0].end_address_exclusive(FrameSize::new(8192).unwrap()),
             None
@@ -1578,17 +1484,14 @@ mod tests {
 
     #[test]
     fn plan_to_buddy_zone_preserves_class_and_exact_geometry() {
-        let map = SliceMap(&[region(0x1_0000, 0x4000, MemoryRegionKind::ReclaimedBootloader)]);
+        let map = SliceMap(&[region(
+            0x1_0000,
+            0x4000,
+            MemoryRegionKind::ReclaimedBootloader,
+        )]);
         let mut output = [MemoryZonePlan::EMPTY; 2];
-        let count = MemoryMapZonePlanner::plan(
-            &map,
-            None,
-            frame_size(),
-            2,
-            classes(),
-            &mut output,
-        )
-        .unwrap();
+        let count = MemoryMapZonePlanner::plan(&map, None, frame_size(), 2, classes(), &mut output)
+            .unwrap();
         assert_eq!(count, 1);
 
         let mut free_blocks = [BuddyFreeBlockSlot::EMPTY; 4];
@@ -1650,9 +1553,7 @@ mod tests {
             assert_eq!(output[index].frame_count(), *frames);
             assert_eq!(output[index].order(), *order);
             assert_eq!(output[index].class(), BuddyZoneClass::new(*class));
-            let end = output[index]
-                .end_address_exclusive(frame_size())
-                .unwrap();
+            let end = output[index].end_address_exclusive(frame_size()).unwrap();
             match *class {
                 10 => assert!(end <= 0x1_0000),
                 11 => {
@@ -1798,14 +1699,8 @@ mod tests {
     #[test]
     fn summary_reports_zero_zones_without_allocating_a_workspace() {
         let map = SliceMap(&[region(0x1000, 0x8000, MemoryRegionKind::AcpiReclaimable)]);
-        let summary = MemoryMapZonePlanner::summarize(
-            &map,
-            None,
-            frame_size(),
-            4,
-            classes(),
-        )
-        .unwrap();
+        let summary =
+            MemoryMapZonePlanner::summarize(&map, None, frame_size(), 4, classes()).unwrap();
 
         assert_eq!(summary.zone_count(), 0);
         assert_eq!(summary.frame_count(), 0);

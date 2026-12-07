@@ -87,10 +87,7 @@ impl InputSchema {
         }
     }
 
-    pub fn required(
-        mut self,
-        fields: impl IntoIterator<Item = impl Into<String>>,
-    ) -> Self {
+    pub fn required(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.required = fields.into_iter().map(Into::into).collect();
         self
     }
@@ -297,9 +294,7 @@ pub struct CapabilityRegistry {
 }
 
 impl CapabilityRegistry {
-    pub fn try_new(
-        manifests: Vec<ServiceCapabilityManifest>,
-    ) -> Result<Self, CapabilityError> {
+    pub fn try_new(manifests: Vec<ServiceCapabilityManifest>) -> Result<Self, CapabilityError> {
         let mut registry = Self::default();
         for manifest in manifests {
             manifest.validate()?;
@@ -313,20 +308,32 @@ impl CapabilityRegistry {
                     || registry.aliases.contains_key(&action.action_type)
                 {
                     return Err(CapabilityError::InvalidManifest {
-                        reason: format!("action identifier is not globally unique: {}", action.action_type),
+                        reason: format!(
+                            "action identifier is not globally unique: {}",
+                            action.action_type
+                        ),
                     });
                 }
-                registry.actions.insert(action.action_type.clone(), manifest.service_name.clone());
+                registry
+                    .actions
+                    .insert(action.action_type.clone(), manifest.service_name.clone());
                 for alias in &action.legacy_aliases {
-                    if registry.actions.contains_key(alias) || registry.aliases.contains_key(alias) {
+                    if registry.actions.contains_key(alias) || registry.aliases.contains_key(alias)
+                    {
                         return Err(CapabilityError::InvalidManifest {
-                            reason: format!("alias conflicts with another action or alias: {alias}"),
+                            reason: format!(
+                                "alias conflicts with another action or alias: {alias}"
+                            ),
                         });
                     }
-                    registry.aliases.insert(alias.clone(), action.action_type.clone());
+                    registry
+                        .aliases
+                        .insert(alias.clone(), action.action_type.clone());
                 }
             }
-            registry.manifests.insert(manifest.service_name.clone(), manifest);
+            registry
+                .manifests
+                .insert(manifest.service_name.clone(), manifest);
         }
         Ok(registry)
     }
@@ -351,17 +358,18 @@ impl CapabilityRegistry {
             .get(action_type)
             .map(String::as_str)
             .unwrap_or(action_type);
-        let service_name = self
-            .actions
-            .get(canonical)
-            .ok_or_else(|| CapabilityError::UnknownAction {
-                action_type: action_type.to_string(),
-            })?;
-        let manifest = self.manifests.get(service_name).ok_or_else(|| {
-            CapabilityError::UnknownAction {
-                action_type: action_type.to_string(),
-            }
-        })?;
+        let service_name =
+            self.actions
+                .get(canonical)
+                .ok_or_else(|| CapabilityError::UnknownAction {
+                    action_type: action_type.to_string(),
+                })?;
+        let manifest =
+            self.manifests
+                .get(service_name)
+                .ok_or_else(|| CapabilityError::UnknownAction {
+                    action_type: action_type.to_string(),
+                })?;
         let definition = manifest
             .actions
             .iter()
@@ -446,13 +454,61 @@ impl DryRunResponse {
 /// actual execution is supplied later by ZyrOS System Services and guarded by policy.
 pub fn system_manifest() -> ServiceCapabilityManifest {
     let actions = vec![
-        action("system.health.read", ActionRiskLevel::Low, false, vec!["system.health.read"], InputSchema::new()),
-        action("service.status.read", ActionRiskLevel::Low, false, vec!["service.status.read"], InputSchema::new().required(["service_name"]).property("service_name", SchemaValueType::String)),
-        action("service.restart", ActionRiskLevel::High, true, vec!["service.restart"], InputSchema::new().required(["service_name"]).property("service_name", SchemaValueType::String)),
-        action("process.list", ActionRiskLevel::Low, false, vec!["process.list"], InputSchema::new()),
-        action("process.terminate", ActionRiskLevel::Critical, true, vec!["process.terminate"], InputSchema::new().required(["pid"]).property("pid", SchemaValueType::Integer)),
-        action("storage.health.read", ActionRiskLevel::Low, false, vec!["storage.health.read"], InputSchema::new().property("device_id", SchemaValueType::String)),
-        action("network.status.read", ActionRiskLevel::Low, false, vec!["network.status.read"], InputSchema::new()),
+        action(
+            "system.health.read",
+            ActionRiskLevel::Low,
+            false,
+            vec!["system.health.read"],
+            InputSchema::new(),
+        ),
+        action(
+            "service.status.read",
+            ActionRiskLevel::Low,
+            false,
+            vec!["service.status.read"],
+            InputSchema::new()
+                .required(["service_name"])
+                .property("service_name", SchemaValueType::String),
+        ),
+        action(
+            "service.restart",
+            ActionRiskLevel::High,
+            true,
+            vec!["service.restart"],
+            InputSchema::new()
+                .required(["service_name"])
+                .property("service_name", SchemaValueType::String),
+        ),
+        action(
+            "process.list",
+            ActionRiskLevel::Low,
+            false,
+            vec!["process.list"],
+            InputSchema::new(),
+        ),
+        action(
+            "process.terminate",
+            ActionRiskLevel::Critical,
+            true,
+            vec!["process.terminate"],
+            InputSchema::new()
+                .required(["pid"])
+                .property("pid", SchemaValueType::Integer),
+        ),
+        action(
+            "storage.health.read",
+            ActionRiskLevel::Low,
+            false,
+            vec!["storage.health.read"],
+            InputSchema::new().property("device_id", SchemaValueType::String),
+        ),
+        action(
+            "network.status.read",
+            ActionRiskLevel::Low,
+            false,
+            vec!["network.status.read"],
+            InputSchema::new(),
+        ),
     ];
     ServiceCapabilityManifest {
         service_name: "system".into(),
@@ -466,7 +522,10 @@ pub fn system_manifest() -> ServiceCapabilityManifest {
             "network.inspect".into(),
         ],
         actions,
-        events: vec!["system.health.changed.v1".into(), "service.state.changed.v1".into()],
+        events: vec![
+            "system.health.changed.v1".into(),
+            "service.state.changed.v1".into(),
+        ],
         permissions: vec![
             "system.health.read".into(),
             "service.status.read".into(),
@@ -526,8 +585,16 @@ mod tests {
     fn required_fields_and_types_are_checked() {
         let registry = CapabilityRegistry::system();
         let action = registry.resolve_action("process.terminate").unwrap();
-        assert!(action.definition.input_schema.validate(&json!({"pid": 42})).is_ok());
-        assert!(action.definition.input_schema.validate(&json!({"pid": "42"})).is_err());
+        assert!(action
+            .definition
+            .input_schema
+            .validate(&json!({"pid": 42}))
+            .is_ok());
+        assert!(action
+            .definition
+            .input_schema
+            .validate(&json!({"pid": "42"}))
+            .is_err());
         assert!(action.definition.input_schema.validate(&json!({})).is_err());
     }
 
@@ -535,7 +602,9 @@ mod tests {
     fn undeclared_fields_are_rejected_by_default() {
         let schema = InputSchema::new().property("name", SchemaValueType::String);
         assert!(schema.validate(&json!({"name":"ok"})).is_ok());
-        assert!(schema.validate(&json!({"name":"ok", "admin":true})).is_err());
+        assert!(schema
+            .validate(&json!({"name":"ok", "admin":true}))
+            .is_err());
     }
 
     #[test]

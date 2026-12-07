@@ -6,16 +6,14 @@
 //! easier to audit without changing test order, diagnostics, or runtime behavior.
 
 use crate::arch;
+use crate::arch::x86_64::address_space::{BackendAddressSpaceReleaseError, RegisteredAddressSpace};
+use crate::arch::x86_64::direct_map::DirectMapView;
+use crate::arch::x86_64::frame_provider::KernelFrameProvider;
+use crate::arch::x86_64::paging_build::{DetachedPageTable, PageTableBuildError};
 use crate::memory::{
     self, MemoryRegionSource, MemoryReservationSource, PageMapping, PhysicalFrameBackend,
     PhysicalFrameReleaseFailure, PhysicalFrameToken,
 };
-use crate::arch::x86_64::direct_map::DirectMapView;
-use crate::arch::x86_64::address_space::{
-    BackendAddressSpaceReleaseError, RegisteredAddressSpace,
-};
-use crate::arch::x86_64::frame_provider::KernelFrameProvider;
-use crate::arch::x86_64::paging_build::{DetachedPageTable, PageTableBuildError};
 use core::sync::atomic::AtomicUsize;
 
 /// Exercise the same frame-granular backend contract against PMM and Buddy.
@@ -66,7 +64,6 @@ fn exercise_frame_backend_contract<B: PhysicalFrameBackend>(backend: &mut B) -> 
         && restored.available_frames() == before.available_frames()
 }
 
-
 /// Exercise the kernel frame-provider adapter against the active PMM and HHDM.
 /// Unlike the synthetic Buddy contract, this test touches only a real PMM frame
 /// already covered by the active Limine direct map.
@@ -102,8 +99,7 @@ pub(crate) fn test_kernel_frame_provider_contract<'allocator, S: MemoryRegionSou
     let seeded = match unsafe { direct_map.view_frame(&mut frame) } {
         Ok(mut window) if !window.is_empty() => {
             let last = window.len() - 1;
-            window.write_byte(0, 0xA5).is_ok()
-                && window.write_byte(last, 0x5A).is_ok()
+            window.write_byte(0, 0xA5).is_ok() && window.write_byte(last, 0x5A).is_ok()
         }
         _ => false,
     };
@@ -192,8 +188,8 @@ where
         return Err(PageTableBuildError::InvalidConstructedEntry);
     }
     page_table.validate_empty_workspace()?;
-    let _workspace = unsafe { page_table.into_empty_frame_workspace() }
-        .map_err(|(error, _page_table)| error)?;
+    let _workspace =
+        unsafe { page_table.into_empty_frame_workspace() }.map_err(|(error, _page_table)| error)?;
     Ok(())
 }
 
@@ -223,21 +219,18 @@ unsafe fn generic_registered_address_space_backend_compile_probe<
 where
     B: PhysicalFrameBackend,
 {
-    let mut space: RegisteredAddressSpace<
-        'record,
-        'view,
-        'table_slots,
-        'allocator,
-        B::FrameToken,
-    > = RegisteredAddressSpace::attach_record(record, page_table).map_err(|_| ())?;
+    let mut space: RegisteredAddressSpace<'record, 'view, 'table_slots, 'allocator, B::FrameToken> =
+        RegisteredAddressSpace::attach_record(record, page_table).map_err(|_| ())?;
     space.map_4k(mapping, backing_frame).map_err(|_| ())?;
     space.unmap_4k(mapping.virtual_start()).map_err(|_| ())?;
     space.mark_ready().map_err(|_| ())?;
 
     let mut destruction = unsafe { space.begin_backend_destruction(backend) }.map_err(|_| ())?;
-    destruction.release_all().map_err(|error: BackendAddressSpaceReleaseError| {
-        let _ = error.as_str();
-    })?;
+    destruction
+        .release_all()
+        .map_err(|error: BackendAddressSpaceReleaseError| {
+            let _ = error.as_str();
+        })?;
     Ok(())
 }
 
@@ -245,8 +238,7 @@ where
 /// dedicated bootstrap stack, without touching hardware.
 pub(crate) fn test_kernel_image_layout_contract() -> bool {
     use arch::x86_64::kernel_image::{
-        KernelImageAuditError, KernelImageLayout, KernelImageSegment,
-        KernelImageSegmentKind,
+        KernelImageAuditError, KernelImageLayout, KernelImageSegment, KernelImageSegmentKind,
     };
 
     let valid = [
@@ -298,8 +290,14 @@ pub(crate) fn test_kernel_image_layout_contract() -> bool {
         (KernelImageSegmentKind::ReadOnlyData, 0xffff_ffff_8000_4000),
         (KernelImageSegmentKind::WritableData, 0xffff_ffff_8000_5000),
         (KernelImageSegmentKind::WritableData, 0xffff_ffff_8000_6000),
-        (KernelImageSegmentKind::BootstrapStack, 0xffff_ffff_8000_7000),
-        (KernelImageSegmentKind::BootstrapStack, 0xffff_ffff_8000_8000),
+        (
+            KernelImageSegmentKind::BootstrapStack,
+            0xffff_ffff_8000_7000,
+        ),
+        (
+            KernelImageSegmentKind::BootstrapStack,
+            0xffff_ffff_8000_8000,
+        ),
     ];
 
     let mut pages = layout.pages();
@@ -308,9 +306,7 @@ pub(crate) fn test_kernel_image_layout_contract() -> bool {
             Some(page) => page,
             None => return false,
         };
-        if page.kind() != expected_kind
-            || page.virtual_address().value() != expected_address
-        {
+        if page.kind() != expected_kind || page.virtual_address().value() != expected_address {
             return false;
         }
     }
@@ -359,13 +355,7 @@ pub(crate) fn test_kernel_image_layout_contract() -> bool {
         return false;
     }
 
-    let reversed_order = [
-        valid[1],
-        valid[0],
-        valid[2],
-        valid[3],
-        valid[4],
-    ];
+    let reversed_order = [valid[1], valid[0], valid[2], valid[3], valid[4]];
     if !matches!(
         KernelImageLayout::from_segments(reversed_order),
         Err(KernelImageAuditError::InvalidSegmentOrder)
@@ -394,8 +384,7 @@ pub(crate) fn test_kernel_image_layout_contract() -> bool {
 
 pub(crate) fn test_virtual_memory_contract() -> bool {
     use memory::{
-        PageMapping, PagePermissions, PageSize, PhysicalAddress, VirtualAddress,
-        VirtualMemoryError,
+        PageMapping, PagePermissions, PageSize, PhysicalAddress, VirtualAddress, VirtualMemoryError,
     };
 
     let page_size = match PageSize::new(4096) {
@@ -426,7 +415,9 @@ pub(crate) fn test_virtual_memory_contract() -> bool {
             != Some(PhysicalAddress::new(0x8000))
         || mapping.physical_address_at(VirtualAddress::new(0x4fff))
             != Some(PhysicalAddress::new(0x8fff))
-        || mapping.physical_address_at(VirtualAddress::new(0x5000)).is_some()
+        || mapping
+            .physical_address_at(VirtualAddress::new(0x5000))
+            .is_some()
     {
         return false;
     }
@@ -493,8 +484,6 @@ pub(crate) fn test_virtual_memory_contract() -> bool {
     true
 }
 
-
-
 /// This validates page alignment, non-overlap, guard metadata, bounded storage,
 /// address-range overflow, lookup boundaries, monotonic IDs, and slot reuse.
 /// It does not install page tables or alter active CPU permissions.
@@ -504,9 +493,7 @@ pub(crate) fn test_virtual_memory_contract() -> bool {
 /// accounting, state transitions, retirement guards, and slot reuse. It does not touch
 /// hardware page tables or switch the active address space.
 pub(crate) fn test_address_space_lifecycle() -> bool {
-    use memory::{
-        AddressSpaceError, AddressSpaceRegistry, AddressSpaceSlot, AddressSpaceState,
-    };
+    use memory::{AddressSpaceError, AddressSpaceRegistry, AddressSpaceSlot, AddressSpaceState};
 
     let mut slots = [AddressSpaceSlot::EMPTY; 2];
     let mut registry = AddressSpaceRegistry::new(&mut slots);
@@ -570,12 +557,22 @@ pub(crate) fn test_address_space_lifecycle() -> bool {
         || registry.record_page_table_branches_removed(first, 1).err()
             != Some(AddressSpaceError::PageTableBranchCountUnderflow)
         || registry.record_page_table_branches_added(first, 2).is_err()
-        || registry.info(first).map(|info| info.page_table_branch_count()) != Ok(2)
+        || registry
+            .info(first)
+            .map(|info| info.page_table_branch_count())
+            != Ok(2)
         || registry.retire(first).err() != Some(AddressSpaceError::PageTableBranchesRemain)
-        || registry.record_page_table_branches_removed(first, 1).is_err()
+        || registry
+            .record_page_table_branches_removed(first, 1)
+            .is_err()
         || registry.retire(first).err() != Some(AddressSpaceError::PageTableBranchesRemain)
-        || registry.record_page_table_branches_removed(first, 1).is_err()
-        || registry.info(first).map(|info| info.page_table_branch_count()) != Ok(0)
+        || registry
+            .record_page_table_branches_removed(first, 1)
+            .is_err()
+        || registry
+            .info(first)
+            .map(|info| info.page_table_branch_count())
+            != Ok(0)
         || registry.retire(first).is_err()
         || registry.info(first).map(|info| info.state()) != Ok(AddressSpaceState::Retired)
         || registry.record_mapping_added(first).err()
@@ -588,7 +585,10 @@ pub(crate) fn test_address_space_lifecycle() -> bool {
             != Some(AddressSpaceError::InvalidStateTransition)
         || registry.record_page_table_branches_removed(first, 1).err()
             != Some(AddressSpaceError::InvalidStateTransition)
-        || registry.lease_mut(first).and_then(|mut record| record.destroy_retired()).is_err()
+        || registry
+            .lease_mut(first)
+            .and_then(|mut record| record.destroy_retired())
+            .is_err()
         || registry.info(first).err() != Some(AddressSpaceError::UnknownAddressSpace)
     {
         return false;
@@ -599,19 +599,26 @@ pub(crate) fn test_address_space_lifecycle() -> bool {
         Ok(id) => id,
         Err(_) => return false,
     };
-    if third.value() <= second.value()
-        || registry.used() != 2
-        || registry.available() != 0
-    {
+    if third.value() <= second.value() || registry.used() != 2 || registry.available() != 0 {
         return false;
     }
 
-    if registry.record_page_table_branches_added(second, usize::MAX).is_err()
+    if registry
+        .record_page_table_branches_added(second, usize::MAX)
+        .is_err()
         || registry.record_page_table_branches_added(second, 1).err()
             != Some(AddressSpaceError::PageTableBranchCountOverflow)
-        || registry.info(second).map(|info| info.page_table_branch_count()) != Ok(usize::MAX)
-        || registry.record_page_table_branches_removed(second, usize::MAX).is_err()
-        || registry.info(second).map(|info| info.page_table_branch_count()) != Ok(0)
+        || registry
+            .info(second)
+            .map(|info| info.page_table_branch_count())
+            != Ok(usize::MAX)
+        || registry
+            .record_page_table_branches_removed(second, usize::MAX)
+            .is_err()
+        || registry
+            .info(second)
+            .map(|info| info.page_table_branch_count())
+            != Ok(0)
         || registry.mark_ready(second).is_err()
         || registry.retire(second).is_err()
         || registry.destroy(second).is_err()
@@ -690,8 +697,8 @@ impl MemoryRegionSource for SyntheticMemoryMap {
 pub(crate) fn test_claimed_multi_zone_buddy_audit() -> bool {
     use memory::{
         BuddyFreeBlockSlot, BuddyZoneClass, ClaimedBuddyZoneManager, FrameSize,
-        MemoryZoneClassPolicy, MemoryZonePlan, PhysicalFrameAllocator,
-        PhysicalMemoryDomain, PhysicalMemoryDomainOwner,
+        MemoryZoneClassPolicy, MemoryZonePlan, PhysicalFrameAllocator, PhysicalMemoryDomain,
+        PhysicalMemoryDomainOwner,
     };
 
     let source = SyntheticBuddyMemoryMap;
@@ -733,12 +740,8 @@ pub(crate) fn test_claimed_multi_zone_buddy_audit() -> bool {
     }
 
     let mut claim_words = [AtomicUsize::new(0)];
-    let claims = match handoff.claim_zone_plans(
-        3,
-        classes,
-        &plans[..plan_count],
-        &mut claim_words,
-    ) {
+    let claims = match handoff.claim_zone_plans(3, classes, &plans[..plan_count], &mut claim_words)
+    {
         Ok(value) => value,
         Err(_) => return false,
     };
@@ -828,20 +831,16 @@ pub(crate) fn test_bounded_reuse_workspace() -> bool {
     // SAFETY: this synthetic test map represents an isolated fake range and
     // no other live test allocator claims that range.
     let domain_owner = memory::PhysicalMemoryDomainOwner::new();
-    let domain = match unsafe {
-        memory::PhysicalMemoryDomain::claim_exclusive(&domain_owner, source)
-    } {
-        Ok(domain) => domain,
-        Err(_) => return false,
-    };
-    let mut allocator = match memory::PhysicalFrameAllocator::new(
-        domain,
-        frame_size,
-        &mut workspace,
-    ) {
-        Ok(allocator) => allocator,
-        Err(_) => return false,
-    };
+    let domain =
+        match unsafe { memory::PhysicalMemoryDomain::claim_exclusive(&domain_owner, source) } {
+            Ok(domain) => domain,
+            Err(_) => return false,
+        };
+    let mut allocator =
+        match memory::PhysicalFrameAllocator::new(domain, frame_size, &mut workspace) {
+            Ok(allocator) => allocator,
+            Err(_) => return false,
+        };
 
     let first = match allocator.allocate_frame() {
         Ok(Some(frame)) => frame,
@@ -861,9 +860,7 @@ pub(crate) fn test_bounded_reuse_workspace() -> bool {
         return false;
     }
 
-    if allocator.free_frame(first).is_err()
-        || allocator.free_storage_remaining() != 0
-    {
+    if allocator.free_frame(first).is_err() || allocator.free_storage_remaining() != 0 {
         return false;
     }
 
@@ -922,31 +919,19 @@ pub(crate) fn test_allocator_identity_is_unique() -> bool {
     // [0x1000, 0x4000). The domain token is consumed by allocator A.
     let domain_owner_a = memory::PhysicalMemoryDomainOwner::new();
     let domain_a = match unsafe {
-        memory::PhysicalMemoryDomain::claim_exclusive(
-            &domain_owner_a,
-            SyntheticMemoryMap,
-        )
+        memory::PhysicalMemoryDomain::claim_exclusive(&domain_owner_a, SyntheticMemoryMap)
     } {
         Ok(domain) => domain,
         Err(_) => return false,
     };
-    let allocator_a = match PhysicalFrameAllocator::new(
-        domain_a,
-        frame_size,
-        empty_workspace_a,
-    ) {
+    let allocator_a = match PhysicalFrameAllocator::new(domain_a, frame_size, empty_workspace_a) {
         Ok(allocator) => allocator,
         Err(_) => return false,
     };
     // SAFETY: this intentionally attempts a second claim through the same
     // one-shot owner; the expected result is a fail-closed rejection.
-    if unsafe {
-        memory::PhysicalMemoryDomain::claim_exclusive(
-            &domain_owner_a,
-            SyntheticMemoryMap,
-        )
-    }
-    .err()
+    if unsafe { memory::PhysicalMemoryDomain::claim_exclusive(&domain_owner_a, SyntheticMemoryMap) }
+        .err()
         != Some(memory::FrameAllocatorError::PhysicalMemoryDomainAlreadyClaimed)
     {
         return false;
@@ -955,19 +940,13 @@ pub(crate) fn test_allocator_identity_is_unique() -> bool {
     // its exclusive domain does not overlap allocator A's domain.
     let domain_owner_b = memory::PhysicalMemoryDomainOwner::new();
     let domain_b = match unsafe {
-        memory::PhysicalMemoryDomain::claim_exclusive(
-            &domain_owner_b,
-            SyntheticMemoryMapAt(0x8000),
-        )
+        memory::PhysicalMemoryDomain::claim_exclusive(&domain_owner_b, SyntheticMemoryMapAt(0x8000))
     } {
         Ok(domain) => domain,
         Err(_) => return false,
     };
-    let mut allocator_b = match PhysicalFrameAllocator::new(
-        domain_b,
-        frame_size,
-        empty_workspace_b,
-    ) {
+    let mut allocator_b = match PhysicalFrameAllocator::new(domain_b, frame_size, empty_workspace_b)
+    {
         Ok(allocator) => allocator,
         Err(_) => return false,
     };
@@ -984,9 +963,8 @@ pub(crate) fn test_allocator_identity_is_unique() -> bool {
 
 pub(crate) fn test_shared_physical_frame_reference_management() -> bool {
     use memory::{
-        FrameAllocatorError, FrameSize, PhysicalFrameAllocator,
-        SharedPhysicalFrameError, SharedPhysicalFrameRegistry,
-        SharedPhysicalFrameRelease, SharedPhysicalFrameSlot,
+        FrameAllocatorError, FrameSize, PhysicalFrameAllocator, SharedPhysicalFrameError,
+        SharedPhysicalFrameRegistry, SharedPhysicalFrameRelease, SharedPhysicalFrameSlot,
     };
 
     let frame_size = match FrameSize::new(0x1000) {
@@ -997,19 +975,12 @@ pub(crate) fn test_shared_physical_frame_reference_management() -> bool {
     // SAFETY: this isolated synthetic test exclusively claims its fake range.
     let domain_owner = memory::PhysicalMemoryDomainOwner::new();
     let domain = match unsafe {
-        memory::PhysicalMemoryDomain::claim_exclusive(
-            &domain_owner,
-            SyntheticMemoryMap,
-        )
+        memory::PhysicalMemoryDomain::claim_exclusive(&domain_owner, SyntheticMemoryMap)
     } {
         Ok(domain) => domain,
         Err(_) => return false,
     };
-    let mut allocator = match PhysicalFrameAllocator::new(
-        domain,
-        frame_size,
-        &mut free_storage,
-    ) {
+    let mut allocator = match PhysicalFrameAllocator::new(domain, frame_size, &mut free_storage) {
         Ok(allocator) => allocator,
         Err(_) => return false,
     };
@@ -1089,8 +1060,7 @@ pub(crate) fn test_shared_physical_frame_reference_management() -> bool {
     };
     let first_reference = match foreign_registry.release(first_reference, &mut allocator) {
         Err(error)
-            if error.reason()
-                == SharedPhysicalFrameError::ReferenceFromDifferentRegistry =>
+            if error.reason() == SharedPhysicalFrameError::ReferenceFromDifferentRegistry =>
         {
             error.into_reference()
         }
@@ -1288,10 +1258,8 @@ pub(crate) fn test_memory_reservation_contract() -> bool {
         return false;
     }
 
-    let audit = match arch::x86_64::memory_inventory::audit_reservation_coverage(
-        &source,
-        &registry,
-    ) {
+    let audit = match arch::x86_64::memory_inventory::audit_reservation_coverage(&source, &registry)
+    {
         Ok(report) => report,
         Err(_) => return false,
     };
@@ -1310,10 +1278,7 @@ pub(crate) fn test_memory_reservation_contract() -> bool {
 
     // Byte-disjoint claims by different owners may still share one allocation
     // frame. The PMM must reject that ambiguous ownership at its frame size.
-    let mut frame_owner_slots = [
-        MemoryReservationSlot::EMPTY,
-        MemoryReservationSlot::EMPTY,
-    ];
+    let mut frame_owner_slots = [MemoryReservationSlot::EMPTY, MemoryReservationSlot::EMPTY];
     let mut frame_owner_registry = MemoryReservationRegistry::new(&mut frame_owner_slots);
     if frame_owner_registry
         .reserve(
@@ -1380,12 +1345,11 @@ pub(crate) fn test_memory_reservation_contract() -> bool {
     // SAFETY: this test owns the synthetic map's fake physical range for the
     // lifetime of this one allocator.
     let domain_owner = memory::PhysicalMemoryDomainOwner::new();
-    let domain = match unsafe {
-        memory::PhysicalMemoryDomain::claim_exclusive(&domain_owner, source)
-    } {
-        Ok(domain) => domain,
-        Err(_) => return false,
-    };
+    let domain =
+        match unsafe { memory::PhysicalMemoryDomain::claim_exclusive(&domain_owner, source) } {
+            Ok(domain) => domain,
+            Err(_) => return false,
+        };
     let mut allocator = match memory::PhysicalFrameAllocator::new_with_reservations(
         domain,
         frame_size,
@@ -1398,15 +1362,15 @@ pub(crate) fn test_memory_reservation_contract() -> bool {
 
     // 9 usable frames minus the union of reservations (three frames in the
     // overlapping range and one active page-table frame) leaves five.
-    if allocator.total_frames() != 5 || allocator.reserved_frames() != 4
+    if allocator.total_frames() != 5
+        || allocator.reserved_frames() != 4
         || allocator.reservation_count() != 3
     {
         return false;
     }
 
     let expected = [0x1000, 0x5000, 0x6000, 0x8000, 0x9000];
-    let mut frames: [Option<memory::PhysicalFrame<'_>>; 5] =
-        [None, None, None, None, None];
+    let mut frames: [Option<memory::PhysicalFrame<'_>>; 5] = [None, None, None, None, None];
     for index in 0..expected.len() {
         let frame = match allocator.allocate_frame() {
             Ok(Some(frame)) => frame,
@@ -1476,15 +1440,15 @@ pub(crate) fn test_memory_reservation_contract() -> bool {
         return false;
     }
     if tiny_registry
-            .reserve(
-                0x3000,
-                0x1000,
-                MemoryReservationKind::Other,
-                MemoryReservationOwner::Unknown,
-                ReservationLifetime::ExplicitReleaseOnly,
-            )
-            .err()
-            != Some(MemoryReservationError::CapacityFull)
+        .reserve(
+            0x3000,
+            0x1000,
+            MemoryReservationKind::Other,
+            MemoryReservationOwner::Unknown,
+            ReservationLifetime::ExplicitReleaseOnly,
+        )
+        .err()
+        != Some(MemoryReservationError::CapacityFull)
         || tiny_registry
             .reserve(
                 u64::MAX - 0x7ff,

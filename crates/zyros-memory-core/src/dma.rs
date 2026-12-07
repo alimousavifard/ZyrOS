@@ -56,7 +56,6 @@ impl DmaTransferDirection {
     }
 }
 
-
 /// A device-visible bus address.
 ///
 /// This is deliberately a different type from a physical address. A platform
@@ -157,12 +156,7 @@ impl DmaBusConstraints {
         self.max_transfer_bytes
     }
 
-    pub(crate) fn permits(
-        self,
-        bus_start: u64,
-        bus_end_exclusive: u64,
-        byte_length: u64,
-    ) -> bool {
+    pub(crate) fn permits(self, bus_start: u64, bus_end_exclusive: u64, byte_length: u64) -> bool {
         if bus_start % self.alignment_bytes != 0 {
             return false;
         }
@@ -291,7 +285,6 @@ impl DmaMappingError {
         }
     }
 }
-
 
 /// Software lifecycle state of one device-visible DMA mapping.
 ///
@@ -980,10 +973,8 @@ mod tests {
         assert_eq!(cpu_owned.info().frame_size_bytes(), 4096);
         assert_eq!(cpu_owned.info().end_address_exclusive(), 0x1_1000);
 
-        let device_owned = cpu_owned.handoff_to_device(
-            DmaDeviceId::new(7),
-            DmaTransferDirection::ToDevice,
-        );
+        let device_owned =
+            cpu_owned.handoff_to_device(DmaDeviceId::new(7), DmaTransferDirection::ToDevice);
         {
             let mut view = device_owned.device_view();
             assert_eq!(view.device_id(), DmaDeviceId::new(7));
@@ -1032,9 +1023,8 @@ mod tests {
             DmaTransferDirection::Bidirectional,
         ] {
             let allocation = buddy.allocate(0).expect("allocate").unwrap();
-            let cpu_owned =
-                DmaBuffer::from_allocation(allocation, DmaAllocationConstraints::new())
-                    .expect("unconstrained allocation is valid");
+            let cpu_owned = DmaBuffer::from_allocation(allocation, DmaAllocationConstraints::new())
+                .expect("unconstrained allocation is valid");
             let device_owned = cpu_owned.handoff_to_device(DmaDeviceId::new(9), direction);
             assert_eq!(device_owned.ownership().direction(), direction);
             // SAFETY: this is a synthetic state-machine test with no hardware.
@@ -1228,10 +1218,8 @@ mod tests {
         let allocation = buddy.allocate(0).unwrap().unwrap();
         let cpu_owned =
             DmaBuffer::from_allocation(allocation, DmaAllocationConstraints::new()).unwrap();
-        let device_owned = cpu_owned.handoff_to_device(
-            DmaDeviceId::new(17),
-            DmaTransferDirection::FromDevice,
-        );
+        let device_owned =
+            cpu_owned.handoff_to_device(DmaDeviceId::new(17), DmaTransferDirection::FromDevice);
         let mut view = device_owned.device_view();
         let request = view.mapping_request(DmaBusConstraints::new());
 
@@ -1447,7 +1435,10 @@ mod tests {
             self.events[self.event_count] = 4;
             self.event_count += 1;
             if self.fail_unmap || !mapping.can_unmap() {
-                Err(DmaPlatformUnmapError::new(MockPlatformError::Failed, mapping))
+                Err(DmaPlatformUnmapError::new(
+                    MockPlatformError::Failed,
+                    mapping,
+                ))
             } else {
                 self.active_mappings -= 1;
                 drop(mapping);

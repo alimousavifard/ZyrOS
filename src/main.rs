@@ -51,8 +51,7 @@ struct BootstrapStack([u8; BOOTSTRAP_STACK_BYTES]);
 
 #[used]
 #[link_section = ".bootstrap_stack"]
-static mut ZYROS_BOOTSTRAP_STACK: BootstrapStack =
-    BootstrapStack([0; BOOTSTRAP_STACK_BYTES]);
+static mut ZYROS_BOOTSTRAP_STACK: BootstrapStack = BootstrapStack([0; BOOTSTRAP_STACK_BYTES]);
 
 mod arch;
 mod boot;
@@ -107,20 +106,19 @@ static mut ZYROS_BUDDY_COMMITTED_DESCRIPTOR_STORAGE: BuddyDescriptorStorage =
 
 #[used]
 #[link_section = ".bss.zyros_buddy_zone_plans"]
-static mut ZYROS_BUDDY_ZONE_PLAN_STORAGE:
-    [memory::MemoryZonePlan; BUDDY_ZONE_PLAN_CAPACITY] =
+static mut ZYROS_BUDDY_ZONE_PLAN_STORAGE: [memory::MemoryZonePlan; BUDDY_ZONE_PLAN_CAPACITY] =
     [memory::MemoryZonePlan::EMPTY; BUDDY_ZONE_PLAN_CAPACITY];
 
 #[used]
 #[link_section = ".bss.zyros_buddy_zone_claims"]
-static mut ZYROS_BUDDY_ZONE_CLAIM_STORAGE:
-    [core::sync::atomic::AtomicUsize; BUDDY_ZONE_CLAIM_WORD_CAPACITY] =
+static mut ZYROS_BUDDY_ZONE_CLAIM_STORAGE: [core::sync::atomic::AtomicUsize;
+    BUDDY_ZONE_CLAIM_WORD_CAPACITY] =
     [const { core::sync::atomic::AtomicUsize::new(0) }; BUDDY_ZONE_CLAIM_WORD_CAPACITY];
 
 #[used]
 #[link_section = ".bss.zyros_buddy_free_blocks"]
-static mut ZYROS_BUDDY_FREE_BLOCK_STORAGE:
-    [memory::BuddyFreeBlockSlot; BUDDY_FREE_BLOCK_STORAGE_CAPACITY] =
+static mut ZYROS_BUDDY_FREE_BLOCK_STORAGE: [memory::BuddyFreeBlockSlot;
+    BUDDY_FREE_BLOCK_STORAGE_CAPACITY] =
     [memory::BuddyFreeBlockSlot::EMPTY; BUDDY_FREE_BLOCK_STORAGE_CAPACITY];
 
 #[used]
@@ -135,12 +133,11 @@ const CRITICAL_MAPPING_CAPACITY: usize = 1_024;
 
 #[used]
 #[link_section = ".bss.zyros_critical_mapping_workspace"]
-static mut ZYROS_CRITICAL_MAPPING_WORKSPACE:
-    [arch::x86_64::activation::CriticalMapping; CRITICAL_MAPPING_CAPACITY] =
-    [arch::x86_64::activation::CriticalMapping::new(
-        arch::x86_64::activation::CriticalMappingRole::KernelCode,
-        memory::VirtualAddress::new(0),
-    ); CRITICAL_MAPPING_CAPACITY];
+static mut ZYROS_CRITICAL_MAPPING_WORKSPACE: [arch::x86_64::activation::CriticalMapping;
+    CRITICAL_MAPPING_CAPACITY] = [arch::x86_64::activation::CriticalMapping::new(
+    arch::x86_64::activation::CriticalMappingRole::KernelCode,
+    memory::VirtualAddress::new(0),
+); CRITICAL_MAPPING_CAPACITY];
 
 // Limine protocol markers and base revision tag.
 #[used]
@@ -154,11 +151,7 @@ static LIMINE_REQUESTS_START: [u64; 4] = [
 
 #[used]
 #[link_section = ".limine_requests"]
-static mut LIMINE_BASE_REVISION: [u64; 3] = [
-    0xf956_2b2d_5c95_a6c8,
-    0x6a7b_3849_4453_6bdc,
-    5,
-];
+static mut LIMINE_BASE_REVISION: [u64; 3] = [0xf956_2b2d_5c95_a6c8, 0x6a7b_3849_4453_6bdc, 5];
 
 const LIMINE_BASE_REVISION_MAGIC2: u64 = 0x6a7b_3849_4453_6bdc;
 const MINIMUM_LIMINE_BASE_REVISION: u64 = 5;
@@ -182,10 +175,7 @@ fn loaded_limine_base_revision() -> Option<u64> {
 
 #[used]
 #[link_section = ".limine_requests_end"]
-static LIMINE_REQUESTS_END: [u64; 2] = [
-    0xadc0_e053_1bb1_0d03,
-    0x9572_709f_3176_4c62,
-];
+static LIMINE_REQUESTS_END: [u64; 2] = [0xadc0_e053_1bb1_0d03, 0x9572_709f_3176_4c62];
 
 /// Write directly to QEMU's x86 debug console (I/O port 0xE9).
 /// This is independent of COM1 initialization and gives CI an early marker.
@@ -262,8 +252,7 @@ fn candidate_range_matches_active(
             != (candidate_translation.physical_address().value() & !(PAGE_BYTES - 1))
             || candidate_translation.is_executable()
             || candidate_translation.is_user_accessible()
-            || candidate_translation.is_writable()
-                != active_translation.permissions().is_writable()
+            || candidate_translation.is_writable() != active_translation.permissions().is_writable()
         {
             return false;
         }
@@ -346,10 +335,14 @@ impl BuddyBatchPreflightError {
     const fn as_str(self) -> &'static str {
         match self {
             Self::InvalidPlanSet => "Buddy batch plan set is empty or inconsistent",
-            Self::WorkspaceCapacity => "Buddy batch metadata or descriptor workspace is too small or misaligned",
+            Self::WorkspaceCapacity => {
+                "Buddy batch metadata or descriptor workspace is too small or misaligned"
+            }
             Self::Claim => "Buddy batch could not acquire every source-derived zone claim",
             Self::Preparation => "Buddy batch could not prepare every source-derived zone",
-            Self::ManagerValidation => "PreparedClaimedBuddyZoneManager rejected the complete prepared set",
+            Self::ManagerValidation => {
+                "PreparedClaimedBuddyZoneManager rejected the complete prepared set"
+            }
             Self::ClaimLeak => "Buddy batch cleanup left one or more zone claims active",
         }
     }
@@ -371,12 +364,22 @@ fn prepare_buddy_batch_preflight<'zones, 'claim, 'set, 'workspace, 'source, S>(
     prepared_descriptor_storage: &'zones mut [core::mem::MaybeUninit<u64>],
     committed_descriptor_storage: &'zones mut [core::mem::MaybeUninit<u64>],
     retain_prepared_batch: bool,
-) -> Result<(
-    Option<memory::frame::PreparedClaimedBuddyZoneManager<
-        'zones, 'claim, 'set, 'workspace, 'source, S,
-    >>,
-    BuddyBatchPreflightReport,
-), BuddyBatchPreflightError>
+) -> Result<
+    (
+        Option<
+            memory::frame::PreparedClaimedBuddyZoneManager<
+                'zones,
+                'claim,
+                'set,
+                'workspace,
+                'source,
+                S,
+            >,
+        >,
+        BuddyBatchPreflightReport,
+    ),
+    BuddyBatchPreflightError,
+>
 where
     S: memory::MemoryRegionSource,
 {
@@ -391,12 +394,11 @@ where
         return Err(BuddyBatchPreflightError::InvalidPlanSet);
     }
 
-    let prepared_slot_size = core::mem::size_of::<Option<
-        Prepared<'claim, 'set, 'workspace, 'source, S>,
-    >>();
-    let committed_slot_size = core::mem::size_of::<core::mem::MaybeUninit<
-        Committed<'claim, 'set, 'workspace, 'source, S>,
-    >>();
+    let prepared_slot_size =
+        core::mem::size_of::<Option<Prepared<'claim, 'set, 'workspace, 'source, S>>>();
+    let committed_slot_size = core::mem::size_of::<
+        core::mem::MaybeUninit<Committed<'claim, 'set, 'workspace, 'source, S>>,
+    >();
     let prepared_required_bytes = prepared_slot_size
         .checked_mul(zone_count)
         .ok_or(BuddyBatchPreflightError::WorkspaceCapacity)?;
@@ -408,12 +410,11 @@ where
 
     let prepared_base = prepared_descriptor_storage.as_mut_ptr();
     let committed_base = committed_descriptor_storage.as_mut_ptr();
-    let prepared_alignment = core::mem::align_of::<Option<
-        Prepared<'claim, 'set, 'workspace, 'source, S>,
-    >>();
-    let committed_alignment = core::mem::align_of::<core::mem::MaybeUninit<
-        Committed<'claim, 'set, 'workspace, 'source, S>,
-    >>();
+    let prepared_alignment =
+        core::mem::align_of::<Option<Prepared<'claim, 'set, 'workspace, 'source, S>>>();
+    let committed_alignment = core::mem::align_of::<
+        core::mem::MaybeUninit<Committed<'claim, 'set, 'workspace, 'source, S>>,
+    >();
 
     if summary.full_capacity_free_block_slots() > free_blocks_storage.len()
         || summary.required_bitmap_words() > bitmap_storage.len()
@@ -425,12 +426,10 @@ where
         return Err(BuddyBatchPreflightError::WorkspaceCapacity);
     }
 
-    let prepared_slots_ptr = prepared_base.cast::<Option<
-        Prepared<'claim, 'set, 'workspace, 'source, S>,
-    >>();
-    let committed_slots_ptr = committed_base.cast::<core::mem::MaybeUninit<
-        Committed<'claim, 'set, 'workspace, 'source, S>,
-    >>();
+    let prepared_slots_ptr =
+        prepared_base.cast::<Option<Prepared<'claim, 'set, 'workspace, 'source, S>>>();
+    let committed_slots_ptr = committed_base
+        .cast::<core::mem::MaybeUninit<Committed<'claim, 'set, 'workspace, 'source, S>>>();
 
     // SAFETY: capacity and alignment were checked above. Every Option slot is
     // initialized before a reference to the typed slice is created.
@@ -451,9 +450,8 @@ where
     let preparation_result = (|| -> Result<(), BuddyBatchPreflightError> {
         // SAFETY: the slots were initialized to None above, and this mutable
         // slice is the only typed access to the prepared descriptor arena.
-        let prepared_slots = unsafe {
-            core::slice::from_raw_parts_mut(prepared_slots_ptr, zone_count)
-        };
+        let prepared_slots =
+            unsafe { core::slice::from_raw_parts_mut(prepared_slots_ptr, zone_count) };
 
         for index in 0..zone_count {
             let claim = claim_set
@@ -489,10 +487,7 @@ where
                 )
             };
             let bitmap: &'workspace mut [u64] = unsafe {
-                core::slice::from_raw_parts_mut(
-                    bitmap_base.add(bitmap_cursor),
-                    bitmap_word_count,
-                )
+                core::slice::from_raw_parts_mut(bitmap_base.add(bitmap_cursor), bitmap_word_count)
             };
 
             let prepared = claim
@@ -519,9 +514,8 @@ where
     if let Err(error) = preparation_result {
         // SAFETY: no manager borrows the descriptor slice yet. Every initialized
         // Some slot is taken and dropped, releasing its reversible claim.
-        let prepared_slots = unsafe {
-            core::slice::from_raw_parts_mut(prepared_slots_ptr, zone_count)
-        };
+        let prepared_slots =
+            unsafe { core::slice::from_raw_parts_mut(prepared_slots_ptr, zone_count) };
         for slot in prepared_slots.iter_mut() {
             drop(slot.take());
         }
@@ -541,9 +535,8 @@ where
         Err(_) => {
             // `new` performs all checks before returning Err and does not
             // consume any prepared slot or initialize a committed output.
-            let prepared_slots = unsafe {
-                core::slice::from_raw_parts_mut(prepared_slots_ptr, zone_count)
-            };
+            let prepared_slots =
+                unsafe { core::slice::from_raw_parts_mut(prepared_slots_ptr, zone_count) };
             for slot in prepared_slots.iter_mut() {
                 drop(slot.take());
             }
@@ -558,9 +551,8 @@ where
         drop(manager);
         // SAFETY: the prepared manager has been dropped, so its exclusive
         // descriptor borrow has ended. Release every reversible plan claim.
-        let prepared_slots = unsafe {
-            core::slice::from_raw_parts_mut(prepared_slots_ptr, zone_count)
-        };
+        let prepared_slots =
+            unsafe { core::slice::from_raw_parts_mut(prepared_slots_ptr, zone_count) };
         for slot in prepared_slots.iter_mut() {
             drop(slot.take());
         }
@@ -584,9 +576,7 @@ where
     // The reversible rehearsal deliberately drops the complete manager and
     // every prepared zone before the claim set is released and PMM restored.
     drop(manager);
-    let prepared_slots = unsafe {
-        core::slice::from_raw_parts_mut(prepared_slots_ptr, zone_count)
-    };
+    let prepared_slots = unsafe { core::slice::from_raw_parts_mut(prepared_slots_ptr, zone_count) };
     for slot in prepared_slots.iter_mut() {
         drop(slot.take());
     }
@@ -700,13 +690,7 @@ fn reserve_runtime_object_range(
             .map_err(|error| error.as_str())?,
         };
         registry
-            .reserve(
-                physical_page,
-                PAGE_BYTES,
-                kind,
-                owner,
-                lifetime,
-            )
+            .reserve(physical_page, PAGE_BYTES, kind, owner, lifetime)
             .map_err(|error| error.as_str())?;
         reserved_pages = reserved_pages
             .checked_add(1)
@@ -757,12 +741,10 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str(boot_cpu.topology().source().as_str());
     arch::x86_64::serial::write_str(" logicals_at_topology_level=");
     arch::x86_64::serial::write_dec_u64(
-        boot_cpu.topology().logical_processors_at_topology_level() as u64,
+        boot_cpu.topology().logical_processors_at_topology_level() as u64
     );
     arch::x86_64::serial::write_str(" logicals_per_core=");
-    arch::x86_64::serial::write_dec_u64(
-        boot_cpu.topology().logical_processors_per_core() as u64,
-    );
+    arch::x86_64::serial::write_dec_u64(boot_cpu.topology().logical_processors_per_core() as u64);
     arch::x86_64::serial::write_str("\r\n");
 
     let cpu_features = boot_cpu.features();
@@ -810,19 +792,27 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     debugcon_write_str("[DEBUG] ZYROS_CPU_DISCOVERY_CAPTURED\r\n");
 
     if !arch::x86_64::activation_readiness::test_contract() {
-        arch::x86_64::serial::write_str("[FAIL] Activation-readiness decision contract test failed.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Activation-readiness decision contract test failed.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_READINESS_CONTRACT_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str("[ OK ] Activation-readiness decision and CR3 encoding contract test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Activation-readiness decision and CR3 encoding contract test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_READINESS_CONTRACT_PASSED\r\n");
 
     if !arch::x86_64::descriptor_tables::test_descriptor_contract() {
-        arch::x86_64::serial::write_str("[FAIL] Kernel GDT/TSS descriptor encoding contract test failed.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Kernel GDT/TSS descriptor encoding contract test failed.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_DESCRIPTOR_TABLE_CONTRACT_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str("[ OK ] Kernel GDT/TSS descriptor encoding contract test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Kernel GDT/TSS descriptor encoding contract test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_DESCRIPTOR_TABLE_CONTRACT_PASSED\r\n");
 
     let limine_base_revision = match loaded_limine_base_revision() {
@@ -855,15 +845,17 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let (ist_stack_start, ist_stack_end) =
         arch::x86_64::descriptor_tables::double_fault_ist_stack_range();
     arch::x86_64::serial::write_str("[TSS] selector=");
-    arch::x86_64::serial::write_hex_u64(
-        unsafe { arch::x86_64::activation::read_current_tr_selector() } as u64,
-    );
+    arch::x86_64::serial::write_hex_u64(unsafe {
+        arch::x86_64::activation::read_current_tr_selector()
+    } as u64);
     arch::x86_64::serial::write_str(" ist1_start=");
     arch::x86_64::serial::write_hex_u64(ist_stack_start);
     arch::x86_64::serial::write_str(" ist1_end=");
     arch::x86_64::serial::write_hex_u64(ist_stack_end);
     arch::x86_64::serial::write_str("\r\n");
-    arch::x86_64::serial::write_str("[ OK ] Dedicated 16 KiB Double Fault IST1 stack configured\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Dedicated 16 KiB Double Fault IST1 stack configured\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_DOUBLE_FAULT_IST1_CONFIGURED\r\n");
 
     arch::x86_64::serial::write_str("\r\n");
@@ -871,7 +863,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("             ZyrOS\r\n");
     arch::x86_64::serial::write_str("       ZyrOS Kernel ");
     arch::x86_64::serial::write_str(env!("CARGO_PKG_VERSION"));
-    arch::x86_64::serial::write_str(" (exclusive memory-domain ownership / allocator identity)\r\n");
+    arch::x86_64::serial::write_str(
+        " (exclusive memory-domain ownership / allocator identity)\r\n",
+    );
     arch::x86_64::serial::write_str("================================\r\n");
     arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
     arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
@@ -898,7 +892,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
     arch::x86_64::serial::write_str("[ OK ] Limine memory-map response validated and copied\r\n");
     arch::x86_64::serial::write_str("[ OK ] Limine HHDM response validated and copied\r\n");
-    arch::x86_64::serial::write_str("[ OK ] Limine response pointers cleared after snapshot capture\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Limine response pointers cleared after snapshot capture\r\n",
+    );
     arch::x86_64::serial::write_str("[ OK ] ZyrOS-owned boot information snapshot captured\r\n");
     arch::x86_64::serial::write_str("[BOOT] memory_regions=");
     arch::x86_64::serial::write_dec_u64(boot_info.memory_region_count() as u64);
@@ -916,7 +912,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     debugcon_write_str("[DEBUG] ZYROS_BOOT_SNAPSHOT_COPY_TEST_PASSED\r\n");
 
     if !boot::diagnostics::report_memory_map(&boot_info) {
-        arch::x86_64::serial::write_str("[FAIL] Could not read a ZyrOS-owned memory-region entry.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Could not read a ZyrOS-owned memory-region entry.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_BOOT_SNAPSHOT_READ_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -934,22 +932,19 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
     // This view consumes the HHDM mapping supplied by the bootloader. It
     // does not create or modify page tables and is isolated in x86-64 code.
-    let direct_map = match unsafe {
-        arch::x86_64::direct_map::DirectMapView::new(hhdm_offset, frame_size)
-    } {
-        Ok(view) => view,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] x86-64 direct-map view: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_DIRECT_MAP_INIT_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
+    let direct_map =
+        match unsafe { arch::x86_64::direct_map::DirectMapView::new(hhdm_offset, frame_size) } {
+            Ok(view) => view,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] x86-64 direct-map view: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_DIRECT_MAP_INIT_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
     arch::x86_64::serial::write_str("[ OK ] x86-64 boot direct-map view initialized\r\n");
-    if direct_map.offset() != hhdm_offset
-        || direct_map.frame_size().bytes() != frame_size.bytes()
-    {
+    if direct_map.offset() != hhdm_offset || direct_map.frame_size().bytes() != frame_size.bytes() {
         arch::x86_64::serial::write_str("[FAIL] Direct-map view configuration mismatch.\r\n");
         debugcon_write_str("[DEBUG] ZYROS_DIRECT_MAP_CONFIG_FAILED\r\n");
         arch::x86_64::halt_forever();
@@ -969,52 +964,50 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let free_storage_capacity = free_storage.len() as u64;
     let free_storage_virtual_start = free_storage.as_ptr() as usize as u64;
     let free_storage_byte_length = core::mem::size_of_val(&free_storage) as u64;
-    let restored_free_storage_virtual_start =
-        restored_free_storage.as_ptr() as usize as u64;
-    let restored_free_storage_byte_length =
-        core::mem::size_of_val(&restored_free_storage) as u64;
+    let restored_free_storage_virtual_start = restored_free_storage.as_ptr() as usize as u64;
+    let restored_free_storage_byte_length = core::mem::size_of_val(&restored_free_storage) as u64;
 
-    let page_table_inspector = match unsafe {
-        arch::x86_64::paging_inspect::PageTableInspector::current(&direct_map)
-    } {
-        Ok(inspector) => inspector,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Active page-table inspector: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
+    let page_table_inspector =
+        match unsafe { arch::x86_64::paging_inspect::PageTableInspector::current(&direct_map) } {
+            Ok(inspector) => inspector,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Active page-table inspector: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
 
-    if let Err(error) = arch::x86_64::descriptor_tables::audit_active_mappings(
-        &page_table_inspector,
-    ) {
+    if let Err(error) =
+        arch::x86_64::descriptor_tables::audit_active_mappings(&page_table_inspector)
+    {
         arch::x86_64::serial::write_str("[FAIL] Active IDT/GDT/TSS/IST1 mapping audit: ");
         arch::x86_64::serial::write_str(error);
         arch::x86_64::serial::write_str("\r\n");
         debugcon_write_str("[DEBUG] ZYROS_ACTIVE_IST_MAPPING_AUDIT_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str("[ OK ] Active IDT/GDT/TSS/IST1 backing mappings verified RW/NX\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Active IDT/GDT/TSS/IST1 backing mappings verified RW/NX\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_ACTIVE_IST_MAPPING_AUDIT_PASSED\r\n");
 
     // The final IDT uses IST1 only after the active stack and descriptor
     // backing pages have been proven supervisor RW/NX in the current root.
     arch::x86_64::exceptions::initialize();
 
-    let kernel_image_layout = match unsafe {
-        arch::x86_64::kernel_image::KernelImageLayout::from_linker_symbols()
-    } {
-        Ok(layout) => layout,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Kernel image linker layout: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
+    let kernel_image_layout =
+        match unsafe { arch::x86_64::kernel_image::KernelImageLayout::from_linker_symbols() } {
+            Ok(layout) => layout,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Kernel image linker layout: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
 
     let kernel_image_report = match kernel_image_layout.audit_active(&page_table_inspector) {
         Ok(report) => report,
@@ -1031,7 +1024,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let segment = match kernel_image_report.segment(index) {
             Some(segment) => segment,
             None => {
-                arch::x86_64::serial::write_str("[FAIL] Kernel image audit report is incomplete.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Kernel image audit report is incomplete.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -1055,25 +1050,23 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str(" writable_executable_pages=");
     arch::x86_64::serial::write_dec_u64(kernel_image_report.writable_executable_pages());
     arch::x86_64::serial::write_str("\r\n");
-    arch::x86_64::serial::write_str("[ OK ] Kernel ELF image layout and active mappings audited\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Kernel ELF image layout and active mappings audited\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_PASSED\r\n");
 
     // Inventory the active CR3 hierarchy before considering any future
     // address-space transition. The inventory is read-only and bounded.
     const ACTIVE_PAGE_TABLE_FRAME_CAPACITY: usize = 128;
-    let mut active_page_table_frames = [
-        arch::x86_64::paging_inspect::PageTableFrameRecord::EMPTY;
-        ACTIVE_PAGE_TABLE_FRAME_CAPACITY
-    ];
-    let mut empty_page_table_storage: [
-        arch::x86_64::paging_inspect::PageTableFrameRecord;
-        0
-    ] = [];
-    if page_table_inspector
-        .inventory_table_frames(&mut empty_page_table_storage)
+    let mut active_page_table_frames = [arch::x86_64::paging_inspect::PageTableFrameRecord::EMPTY;
+        ACTIVE_PAGE_TABLE_FRAME_CAPACITY];
+    let mut empty_page_table_storage: [arch::x86_64::paging_inspect::PageTableFrameRecord; 0] = [];
+    if page_table_inspector.inventory_table_frames(&mut empty_page_table_storage)
         != Err(arch::x86_64::paging_inspect::PageTableInspectError::TableInventoryStorageFull)
     {
-        arch::x86_64::serial::write_str("[FAIL] Empty page-table inventory workspace was not rejected.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Empty page-table inventory workspace was not rejected.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -1101,7 +1094,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         != page_table_inspector.root_physical_address()
         || active_page_table_records[0].level() != page_table_inspector.levels()
     {
-        arch::x86_64::serial::write_str("[FAIL] Active page-table inventory root record is inconsistent.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Active page-table inventory root record is inconsistent.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -1112,7 +1107,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || record.level() == 0
             || record.level() > page_table_inspector.levels()
         {
-            arch::x86_64::serial::write_str("[FAIL] Active page-table inventory contains an invalid record.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Active page-table inventory contains an invalid record.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -1120,25 +1117,28 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             .iter()
             .any(|previous| previous.physical_address() == record.physical_address())
         {
-            arch::x86_64::serial::write_str("[FAIL] Active page-table inventory contains a duplicate frame.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Active page-table inventory contains a duplicate frame.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
     }
 
-    let page_table_ownership = match arch::x86_64::memory_inventory::audit_page_table_frame_ownership(
-        &boot_info,
-        active_page_table_records,
-    ) {
-        Ok(report) => report,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Active page-table memory ownership: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
+    let page_table_ownership =
+        match arch::x86_64::memory_inventory::audit_page_table_frame_ownership(
+            &boot_info,
+            active_page_table_records,
+        ) {
+            Ok(report) => report,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Active page-table memory ownership: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
 
     if let Err(error) = arch::x86_64::memory_inventory::audit_page_table_frame_hhdm(
         &page_table_inspector,
@@ -1170,11 +1170,15 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     // Capture descriptor-table locations while the current boot environment
     // is stable. The values are reused by the later activation preflight.
     if !arch::x86_64::activation::test_task_state_segment_descriptor_contract() {
-        arch::x86_64::serial::write_str("[FAIL] Task State Segment descriptor contract test failed.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Task State Segment descriptor contract test failed.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_TSS_DESCRIPTOR_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str("[ OK ] Limine entry-state and TSS descriptor decoding contract test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Limine entry-state and TSS descriptor decoding contract test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_TSS_DESCRIPTOR_TEST_PASSED\r\n");
 
     let idtr = unsafe { arch::x86_64::activation::read_current_idtr() };
@@ -1195,15 +1199,14 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     let ldtr_selector = unsafe { arch::x86_64::activation::read_current_ldtr_selector() };
     if ldtr_selector != 0 {
-        arch::x86_64::serial::write_str("[FAIL] Active LDT is not inventoried; bootloader memory reclaim is unsafe.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Active LDT is not inventoried; bootloader memory reclaim is unsafe.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_READINESS_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
     let current_tss = match unsafe {
-        arch::x86_64::activation::inspect_active_task_state_segment(
-            &page_table_inspector,
-            gdtr,
-        )
+        arch::x86_64::activation::inspect_active_task_state_segment(&page_table_inspector, gdtr)
     } {
         Ok(tss) => tss,
         Err(error) => {
@@ -1214,8 +1217,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
     };
-    let task_state_segment_range =
-        current_tss.map(|tss| (tss.base(), tss.length()));
+    let task_state_segment_range = current_tss.map(|tss| (tss.base(), tss.length()));
     if let Some(tss) = current_tss {
         arch::x86_64::serial::write_str("[TSS] active_kernel_tss_base=");
         arch::x86_64::serial::write_hex_u64(tss.base());
@@ -1227,7 +1229,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::serial::write_dec_u64(tss.length());
         arch::x86_64::serial::write_str("\r\n");
     } else {
-        arch::x86_64::serial::write_str("[FAIL] no active kernel-owned TSS backing range was reported.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] no active kernel-owned TSS backing range was reported.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_TSS_INSPECTION_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -1242,14 +1246,13 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             MEMORY_RESERVATION_CAPACITY,
         )
     };
-    let mut reservation_registry =
-        memory::MemoryReservationRegistry::new_uninit(reservation_slots);
+    let mut reservation_registry = memory::MemoryReservationRegistry::new_uninit(reservation_slots);
 
     let mut kernel_image_reserved_pages = 0u64;
     let mut bootstrap_stack_reserved_pages = 0u64;
     for page in kernel_image_layout.pages() {
-        let is_bootstrap_stack = page.kind()
-            == arch::x86_64::kernel_image::KernelImageSegmentKind::BootstrapStack;
+        let is_bootstrap_stack =
+            page.kind() == arch::x86_64::kernel_image::KernelImageSegmentKind::BootstrapStack;
         let kind = if is_bootstrap_stack {
             memory::MemoryReservationKind::BootstrapStack
         } else {
@@ -1281,7 +1284,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         *counter = match (*counter).checked_add(reserved) {
             Some(count) => count,
             None => {
-                arch::x86_64::serial::write_str("[FAIL] Kernel image reservation counter overflow.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Kernel image reservation counter overflow.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -1312,7 +1317,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let mut active_page_table_reserved_frames = 0u64;
     for record in active_page_table_records {
         let physical_page = record.physical_address();
-        let owner = match reservation_registry.owner_for_overlapping_range(physical_page, arch::x86_64::BASE_PAGE_SIZE) {
+        let owner = match reservation_registry
+            .owner_for_overlapping_range(physical_page, arch::x86_64::BASE_PAGE_SIZE)
+        {
             Some(owner) => owner,
             None => match arch::x86_64::memory_inventory::owner_for_physical_range(
                 &boot_info,
@@ -1321,7 +1328,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             ) {
                 Ok(owner) => owner,
                 Err(error) => {
-                    arch::x86_64::serial::write_str("[FAIL] Active page-table owner classification: ");
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Active page-table owner classification: ",
+                    );
                     arch::x86_64::serial::write_str(error.as_str());
                     arch::x86_64::serial::write_str("\r\n");
                     debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
@@ -1345,7 +1354,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         active_page_table_reserved_frames = match active_page_table_reserved_frames.checked_add(1) {
             Some(count) => count,
             None => {
-                arch::x86_64::serial::write_str("[FAIL] Active page-table reservation counter overflow.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Active page-table reservation counter overflow.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -1441,7 +1452,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     ) {
         Ok(count) => count,
         Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Restored allocator metadata physical reservation: ");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Restored allocator metadata physical reservation: ",
+            );
             arch::x86_64::serial::write_str(error);
             arch::x86_64::serial::write_str("\r\n");
             debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
@@ -1514,7 +1527,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     ) {
         Ok(report) => report,
         Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Bootstrap stack watermark audit before reclaim: ");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Bootstrap stack watermark audit before reclaim: ",
+            );
             arch::x86_64::serial::write_str(error.as_str());
             arch::x86_64::serial::write_str("\r\n");
             debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_FAILED\r\n");
@@ -1533,38 +1548,43 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     if bootstrap_stack_for_reclaim.end() - bootstrap_stack_for_reclaim.start()
         != BOOTSTRAP_STACK_BYTES as u64
     {
-        arch::x86_64::serial::write_str("[FAIL] Bootstrap stack size is not the required 64 KiB before reclaim.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Bootstrap stack size is not the required 64 KiB before reclaim.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_READINESS_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    let (boot_info, reclaim_evidence) = match arch::x86_64::memory_inventory::audit_bootloader_reclaim_readiness(
-        &page_table_inspector,
-        boot_info,
-        active_page_table_records,
-        page_table_ownership,
-        direct_map_report,
-        &reservation_registry,
-        hhdm_offset,
-        idtr.base(),
-        idtr.limit(),
-        gdtr.base(),
-        gdtr.limit(),
-        task_state_segment_range,
-        ldtr_selector,
-        arch::x86_64::activation::interrupts_enabled(),
-        bootstrap_stack_for_reclaim,
-        current_rsp_before_reclaim,
-    ) {
-        Ok(evidence) => evidence,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Bootloader reclaim readiness audit: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_READINESS_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-    arch::x86_64::serial::write_str("[ OK ] Active bootstrap stack and bootloader memory lifecycle readiness audit passed\r\n");
+    let (boot_info, reclaim_evidence) =
+        match arch::x86_64::memory_inventory::audit_bootloader_reclaim_readiness(
+            &page_table_inspector,
+            boot_info,
+            active_page_table_records,
+            page_table_ownership,
+            direct_map_report,
+            &reservation_registry,
+            hhdm_offset,
+            idtr.base(),
+            idtr.limit(),
+            gdtr.base(),
+            gdtr.limit(),
+            task_state_segment_range,
+            ldtr_selector,
+            arch::x86_64::activation::interrupts_enabled(),
+            bootstrap_stack_for_reclaim,
+            current_rsp_before_reclaim,
+        ) {
+            Ok(evidence) => evidence,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Bootloader reclaim readiness audit: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_READINESS_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+    arch::x86_64::serial::write_str(
+        "[ OK ] Active bootstrap stack and bootloader memory lifecycle readiness audit passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_READINESS_PASSED\r\n");
 
     let reclaimed_memory_map = match memory::BootloaderReclaimMap::prepare(
@@ -1637,12 +1657,16 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     if frame_allocator.reclaimed_bootloader_frames() == 0
         || frame_allocator.bootloader_reserved_frames() == 0
     {
-        arch::x86_64::serial::write_str("[FAIL] Bootloader reclaim did not preserve dependencies and admit free frames.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Bootloader reclaim did not preserve dependencies and admit free frames.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_PMM_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
 
-    arch::x86_64::serial::write_str("[ OK ] Bootloader-reclaimable memory admitted to PMM after reservation exclusions\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Bootloader-reclaimable memory admitted to PMM after reservation exclusions\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_PMM_PASSED\r\n");
     arch::x86_64::serial::write_str("[ OK ] Physical frame allocator initialized\r\n");
     arch::x86_64::serial::write_str("[PMM] frame_size=");
@@ -1691,7 +1715,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         || buddy_zone_summary.frame_count() != frame_allocator.total_frames()
         || buddy_zone_summary.frame_size_bytes() != frame_size.bytes()
     {
-        arch::x86_64::serial::write_str("[FAIL] Buddy zone plan does not match the active PMM frame inventory.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Buddy zone plan does not match the active PMM frame inventory.\r\n",
+        );
         arch::x86_64::serial::write_str("[BUDDY-PLAN] planned_frames=");
         arch::x86_64::serial::write_dec_u64(buddy_zone_summary.frame_count());
         arch::x86_64::serial::write_str(" pmm_frames=");
@@ -1712,7 +1738,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str(" largest_zone_frames=");
     arch::x86_64::serial::write_dec_u64(buddy_zone_summary.largest_zone_frames());
     arch::x86_64::serial::write_str("\r\n");
-    arch::x86_64::serial::write_str("[ OK ] Buddy zone plan matches active PMM allocatable-frame inventory\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Buddy zone plan matches active PMM allocatable-frame inventory\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_ZONE_PLAN_PARITY_PASSED\r\n");
 
     // Compute the complete raw metadata-array budget before any future global
@@ -1721,7 +1749,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let buddy_claim_words = match buddy_zone_summary.required_claim_words() {
         Some(words) if words > 0 => words,
         _ => {
-            arch::x86_64::serial::write_str("[FAIL] Buddy zone claim-workspace requirement is invalid.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Buddy zone claim-workspace requirement is invalid.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_BUDDY_METADATA_PREFLIGHT_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -1729,7 +1759,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let buddy_metadata_bytes = match buddy_zone_summary.full_capacity_metadata_bytes() {
         Some(bytes) if bytes > 0 => bytes,
         _ => {
-            arch::x86_64::serial::write_str("[FAIL] Buddy metadata workspace size overflowed or is empty.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Buddy metadata workspace size overflowed or is empty.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_BUDDY_METADATA_PREFLIGHT_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -1738,7 +1770,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         || buddy_zone_summary.full_capacity_free_block_slots() as u64
             != buddy_zone_summary.frame_count()
     {
-        arch::x86_64::serial::write_str("[FAIL] Buddy metadata workspace does not cover the complete planned inventory.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Buddy metadata workspace does not cover the complete planned inventory.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_BUDDY_METADATA_PREFLIGHT_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -1749,15 +1783,15 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str(" bitmap_words=");
     arch::x86_64::serial::write_dec_u64(buddy_zone_summary.required_bitmap_words() as u64);
     arch::x86_64::serial::write_str(" free_block_slots=");
-    arch::x86_64::serial::write_dec_u64(
-        buddy_zone_summary.full_capacity_free_block_slots() as u64,
-    );
+    arch::x86_64::serial::write_dec_u64(buddy_zone_summary.full_capacity_free_block_slots() as u64);
     arch::x86_64::serial::write_str(" claim_words=");
     arch::x86_64::serial::write_dec_u64(buddy_claim_words as u64);
     arch::x86_64::serial::write_str(" raw_bytes=");
     arch::x86_64::serial::write_dec_u64(buddy_metadata_bytes as u64);
     arch::x86_64::serial::write_str("\r\n");
-    arch::x86_64::serial::write_str("[ OK ] Complete multi-zone Buddy metadata workspace preflight passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Complete multi-zone Buddy metadata workspace preflight passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_METADATA_PREFLIGHT_PASSED\r\n");
 
     // Rehearse the reversible PMM-to-Buddy domain handoff before issuing any
@@ -1807,7 +1841,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         || handoff_domain.total_frames() != buddy_zone_summary.frame_count()
         || handoff_reservation_count == 0
     {
-        arch::x86_64::serial::write_str("[FAIL] Handoff domain accounting or reservation identity is inconsistent.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Handoff domain accounting or reservation identity is inconsistent.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -1817,50 +1853,49 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     // bounds the returned slice.
     let handoff_plans_storage = unsafe {
         core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(ZYROS_BUDDY_ZONE_PLAN_STORAGE)
-                .cast::<memory::MemoryZonePlan>(),
+            core::ptr::addr_of_mut!(ZYROS_BUDDY_ZONE_PLAN_STORAGE).cast::<memory::MemoryZonePlan>(),
             BUDDY_ZONE_PLAN_CAPACITY,
         )
     };
-    let handoff_plan_count = match handoff_domain.plan_zones(
-        18,
-        handoff_classes,
-        handoff_plans_storage,
-    ) {
-        Ok(count) if count > 0 && count <= handoff_plans_storage.len() => count,
-        Ok(_) => {
-            arch::x86_64::serial::write_str("[FAIL] Handoff domain produced an empty or oversized Buddy plan set.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Handoff domain Buddy planning: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
+    let handoff_plan_count =
+        match handoff_domain.plan_zones(18, handoff_classes, handoff_plans_storage) {
+            Ok(count) if count > 0 && count <= handoff_plans_storage.len() => count,
+            Ok(_) => {
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Handoff domain produced an empty or oversized Buddy plan set.\r\n",
+                );
+                debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Handoff domain Buddy planning: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
     let handoff_plans = &handoff_plans_storage[..handoff_plan_count];
-    let handoff_summary = match handoff_domain.validate_zone_plans(
-        18,
-        handoff_classes,
-        handoff_plans,
-    ) {
-        Ok(summary) => summary,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Handoff domain source-derived plan validation: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
+    let handoff_summary =
+        match handoff_domain.validate_zone_plans(18, handoff_classes, handoff_plans) {
+            Ok(summary) => summary,
+            Err(error) => {
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Handoff domain source-derived plan validation: ",
+                );
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
     if handoff_summary != buddy_zone_summary
         || handoff_summary.zone_count() != handoff_plan_count
         || handoff_summary.required_claim_words() != Some(buddy_claim_words)
     {
-        arch::x86_64::serial::write_str("[FAIL] Replayed handoff plan differs from the PMM-derived Buddy preflight.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Replayed handoff plan differs from the PMM-derived Buddy preflight.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -1923,10 +1958,10 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
     };
-    if claim_set.summary() != handoff_summary
-        || claim_set.plan_count() != handoff_plan_count
-    {
-        arch::x86_64::serial::write_str("[FAIL] Exclusive Buddy claim set does not match the validated plan inventory.\r\n");
+    if claim_set.summary() != handoff_summary || claim_set.plan_count() != handoff_plan_count {
+        arch::x86_64::serial::write_str(
+            "[FAIL] Exclusive Buddy claim set does not match the validated plan inventory.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -1948,7 +1983,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     }
     drop(first_handoff_claim);
     if claim_set.claimed_count() != 0 {
-        arch::x86_64::serial::write_str("[FAIL] Buddy zone claim did not release its uncommitted claim bit.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Buddy zone claim did not release its uncommitted claim bit.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -2000,36 +2037,39 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         Err(error) => Err(error),
     };
     if claim_set.claimed_count() != 0 {
-        arch::x86_64::serial::write_str("[FAIL] Buddy claim rehearsal left outstanding plan claims.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Buddy claim rehearsal left outstanding plan claims.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
     drop(claim_set);
-    if handoff_claim_words.iter().any(|word| {
-        word.load(core::sync::atomic::Ordering::Acquire) != 0
-    }) {
-        arch::x86_64::serial::write_str("[FAIL] Buddy claim workspace was not cleared after the reversible rehearsal.\r\n");
+    if handoff_claim_words
+        .iter()
+        .any(|word| word.load(core::sync::atomic::Ordering::Acquire) != 0)
+    {
+        arch::x86_64::serial::write_str(
+            "[FAIL] Buddy claim workspace was not cleared after the reversible rehearsal.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
 
-    let (
-        restored_domain,
-        restored_reservations,
-        restored_frame_size,
-        restored_accounting,
-    ) = match handoff_domain.into_domain_parts() {
-        Ok(parts) => parts,
-        Err(_) => {
-            arch::x86_64::serial::write_str("[FAIL] Reversible Buddy rehearsal committed or retained a domain claim unexpectedly.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
+    let (restored_domain, restored_reservations, restored_frame_size, restored_accounting) =
+        match handoff_domain.into_domain_parts() {
+            Ok(parts) => parts,
+            Err(_) => {
+                arch::x86_64::serial::write_str("[FAIL] Reversible Buddy rehearsal committed or retained a domain claim unexpectedly.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
     let restored_reservations = match restored_reservations {
         Some(reservations) => reservations,
         None => {
-            arch::x86_64::serial::write_str("[FAIL] Reversible Buddy rehearsal lost the PMM reservation source.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Reversible Buddy rehearsal lost the PMM reservation source.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -2042,7 +2082,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     ) {
         Ok(allocator) => allocator,
         Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] PMM restoration after Buddy handoff rehearsal: ");
+            arch::x86_64::serial::write_str(
+                "[FAIL] PMM restoration after Buddy handoff rehearsal: ",
+            );
             arch::x86_64::serial::write_str(error.as_str());
             arch::x86_64::serial::write_str("\r\n");
             debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
@@ -2063,7 +2105,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         || frame_allocator.frame_size().bytes() != frame_size.bytes()
         || frame_allocator.reservation_count() != handoff_reservation_count
     {
-        arch::x86_64::serial::write_str("[FAIL] Restored PMM inventory differs from the pre-handoff accounting.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Restored PMM inventory differs from the pre-handoff accounting.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -2145,7 +2189,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let frame = match frame_allocator.allocate_frame() {
             Ok(Some(frame)) => frame,
             Ok(None) => {
-                arch::x86_64::serial::write_str("[FAIL] Physical frame allocator ran out during smoke test.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Physical frame allocator ran out during smoke test.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_FRAME_ALLOCATION_TEST_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -2162,7 +2208,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         if address % frame_allocator.frame_size().bytes() != 0
             || (index > 0 && address <= previous_address)
         {
-            arch::x86_64::serial::write_str("[FAIL] Physical frame alignment or uniqueness check failed.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Physical frame alignment or uniqueness check failed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_FRAME_ALLOCATION_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -2191,7 +2239,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     }
 
     if frame_allocator.allocated_frames() != 2 || frame_allocator.reusable_frames() != 1 {
-        arch::x86_64::serial::write_str("[FAIL] Frame counters are inconsistent after release.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Frame counters are inconsistent after release.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_FRAME_RELEASE_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -2199,7 +2249,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let reused_middle = match frame_allocator.allocate_frame() {
         Ok(Some(frame)) => frame,
         Ok(None) => {
-            arch::x86_64::serial::write_str("[FAIL] Released frame was not available for reuse.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Released frame was not available for reuse.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_FRAME_REUSE_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -2233,7 +2285,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     }
 
     if frame_allocator.allocated_frames() != 0 || frame_allocator.reusable_frames() != 3 {
-        arch::x86_64::serial::write_str("[FAIL] Frame counters are inconsistent after returning all frames.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Frame counters are inconsistent after returning all frames.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_FRAME_RELEASE_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -2255,7 +2309,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str(" never_issued=");
     arch::x86_64::serial::write_dec_u64(pmm_quiescence.never_issued_frames().unwrap_or(0));
     arch::x86_64::serial::write_str("\r\n");
-    arch::x86_64::serial::write_str("[ OK ] PMM frame-token quiescence accounting audit passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] PMM frame-token quiescence accounting audit passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_PMM_QUIESCENCE_AUDIT_PASSED\r\n");
 
     let mut reused_frames: [Option<memory::PhysicalFrame<'_>>; 3] = [None, None, None];
@@ -2288,7 +2344,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     }
 
     if reused_frames.iter().any(|slot| slot.is_none()) {
-        arch::x86_64::serial::write_str("[FAIL] Reallocated frame ownership tokens were not retained.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Reallocated frame ownership tokens were not retained.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_FRAME_REUSE_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -2297,7 +2355,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         || frame_allocator.reusable_frames() != 0
         || frame_allocator.issued_frames() != 3
     {
-        arch::x86_64::serial::write_str("[FAIL] Frame allocator counters failed the reuse test.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Frame allocator counters failed the reuse test.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_FRAME_REUSE_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -2329,7 +2389,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         };
 
         if window.is_empty() || window.len() < 2 {
-            arch::x86_64::serial::write_str("[FAIL] Physical frame is too small for direct-map test.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Physical frame is too small for direct-map test.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_DIRECT_MAP_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -2342,7 +2404,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         // frame, not just the first and last locations.
         for offset in 0..frame_length {
             if window.write_byte(offset, 0xA5).is_err() {
-                arch::x86_64::serial::write_str("[FAIL] Physical frame zero-fill seed write failed.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Physical frame zero-fill seed write failed.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_FRAME_ZERO_FILL_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -2351,7 +2415,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         window.zero_fill();
         for offset in 0..frame_length {
             if window.read_byte(offset) != Ok(0) {
-                arch::x86_64::serial::write_str("[FAIL] Physical frame zero-fill left non-zero data.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Physical frame zero-fill left non-zero data.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_FRAME_ZERO_FILL_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -2364,7 +2430,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || window.read_byte(out_of_bounds).is_ok()
             || window.write_byte(out_of_bounds, 0).is_ok()
         {
-            arch::x86_64::serial::write_str("[FAIL] Physical frame direct-map read/write test failed.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Physical frame direct-map read/write test failed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_DIRECT_MAP_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -2373,15 +2441,20 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         window.zero_fill();
     }
 
-    if !boot::contract_tests::test_kernel_frame_provider_contract(&direct_map, &mut frame_allocator) {
-        arch::x86_64::serial::write_str("[FAIL] Kernel physical-frame provider contract test failed.\r\n");
+    if !boot::contract_tests::test_kernel_frame_provider_contract(&direct_map, &mut frame_allocator)
+    {
+        arch::x86_64::serial::write_str(
+            "[FAIL] Kernel physical-frame provider contract test failed.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_KERNEL_FRAME_PROVIDER_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
     arch::x86_64::serial::write_str("[ OK ] Kernel physical-frame provider allocation, zero-fill, and release contract passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_KERNEL_FRAME_PROVIDER_PASSED\r\n");
 
-    arch::x86_64::serial::write_str("[ OK ] Physical frame zero-fill initialization test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Physical frame zero-fill initialization test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_FRAME_ZERO_FILL_PASSED\r\n");
     arch::x86_64::serial::write_str("[ OK ] Physical frame direct-map access test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_DIRECT_MAP_TEST_PASSED\r\n");
@@ -2408,19 +2481,27 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     debugcon_write_str("[DEBUG] ZYROS_FRAME_WORKSPACE_TEST_PASSED\r\n");
 
     if !boot::contract_tests::test_allocator_identity_is_unique() {
-        arch::x86_64::serial::write_str("[FAIL] Physical-frame allocator identity isolation test failed.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Physical-frame allocator identity isolation test failed.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_FRAME_ALLOCATOR_ID_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str("[ OK ] Physical-frame allocator identity isolation test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Physical-frame allocator identity isolation test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_FRAME_ALLOCATOR_ID_TEST_PASSED\r\n");
 
     if !boot::contract_tests::test_shared_physical_frame_reference_management() {
-        arch::x86_64::serial::write_str("[FAIL] Shared physical-frame reference management test failed.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Shared physical-frame reference management test failed.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_SHARED_PHYSICAL_FRAME_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str("[ OK ] Shared physical-frame reference management and retryable release test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Shared physical-frame reference management and retryable release test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_SHARED_PHYSICAL_FRAME_TEST_PASSED\r\n");
 
     if !arch::x86_64::cpu::test_contract() {
@@ -2428,19 +2509,27 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         debugcon_write_str("[DEBUG] ZYROS_CPU_DISCOVERY_CONTRACT_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str("[ OK ] x86-64 CPU feature and topology discovery contract test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] x86-64 CPU feature and topology discovery contract test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_CPU_DISCOVERY_CONTRACT_PASSED\r\n");
 
     if !arch::x86_64::tlb::test_contract() {
-        arch::x86_64::serial::write_str("[FAIL] x86-64 TLB invalidation planning contract test failed.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] x86-64 TLB invalidation planning contract test failed.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_TLB_INVALIDATION_CONTRACT_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str("[ OK ] x86-64 TLB invalidation planning contract test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] x86-64 TLB invalidation planning contract test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_TLB_INVALIDATION_CONTRACT_PASSED\r\n");
 
     if !unsafe { arch::x86_64::tlb::test_local_page_invalidation() } {
-        arch::x86_64::serial::write_str("[FAIL] local x86-64 TLB invalidation smoke test failed.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] local x86-64 TLB invalidation smoke test failed.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_TLB_LOCAL_INVALIDATION_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -2448,19 +2537,27 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     debugcon_write_str("[DEBUG] ZYROS_TLB_LOCAL_INVALIDATION_PASSED\r\n");
 
     if !boot::contract_tests::test_memory_reservation_contract() {
-        arch::x86_64::serial::write_str("[FAIL] Physical memory reservation contract test failed.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Physical memory reservation contract test failed.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATION_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str("[ OK ] Physical memory reservation and allocator exclusion test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Physical memory reservation and allocator exclusion test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATION_TEST_PASSED\r\n");
 
     if !boot::contract_tests::test_claimed_multi_zone_buddy_audit() {
-        arch::x86_64::serial::write_str("[FAIL] Claimed multi-zone Buddy accounting audit test failed.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Claimed multi-zone Buddy accounting audit test failed.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_CLAIMED_MULTI_ZONE_BUDDY_AUDIT_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str("[ OK ] Claimed multi-zone Buddy accounting audit test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Claimed multi-zone Buddy accounting audit test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_CLAIMED_MULTI_ZONE_BUDDY_AUDIT_PASSED\r\n");
 
     if !boot::contract_tests::test_virtual_memory_contract() {
@@ -2476,7 +2573,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         debugcon_write_str("[DEBUG] ZYROS_ADDRESS_SPACE_LIFECYCLE_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str("[ OK ] Portable address-space mapping/guard lifecycle test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Portable address-space mapping/guard lifecycle test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_ADDRESS_SPACE_LIFECYCLE_PASSED\r\n");
 
     if !boot::contract_tests::test_kernel_image_layout_contract() {
@@ -2500,11 +2599,15 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     debugcon_write_str("[DEBUG] ZYROS_INTERMEDIATE_PAGING_ACCESSED_POLICY_PASSED\r\n");
 
     if !arch::x86_64::stack::test_contract() {
-        arch::x86_64::serial::write_str("[FAIL] Bootstrap stack watermark contract test failed.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Bootstrap stack watermark contract test failed.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_CONTRACT_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str("[ OK ] Bootstrap stack watermark and canary-zone contract test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Bootstrap stack watermark and canary-zone contract test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_CONTRACT_PASSED\r\n");
 
     let bootstrap_stack = kernel_image_layout.bootstrap_stack();
@@ -2533,7 +2636,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     ) {
         Ok(report) => report,
         Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Physical allocator metadata workspace inventory: ");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Physical allocator metadata workspace inventory: ",
+            );
             arch::x86_64::serial::write_str(error.as_str());
             arch::x86_64::serial::write_str("\r\n");
             debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
@@ -2549,7 +2654,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(report) => report,
             Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] Restored physical allocator metadata workspace inventory: ");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Restored physical allocator metadata workspace inventory: ",
+                );
                 arch::x86_64::serial::write_str(error.as_str());
                 arch::x86_64::serial::write_str("\r\n");
                 debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
@@ -2599,29 +2706,32 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         }
     };
 
-    let hhdm_translation = match page_table_inspector.translate(
-        memory::VirtualAddress::new(hhdm_virtual_address)
-    ) {
-        Ok(Some(translation)) => translation,
-        Ok(None) => {
-            arch::x86_64::serial::write_str("[FAIL] Allocated frame is absent from the active HHDM.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] HHDM page-table walk: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
+    let hhdm_translation =
+        match page_table_inspector.translate(memory::VirtualAddress::new(hhdm_virtual_address)) {
+            Ok(Some(translation)) => translation,
+            Ok(None) => {
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Allocated frame is absent from the active HHDM.\r\n",
+                );
+                debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] HHDM page-table walk: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
 
     if hhdm_translation.physical_address().value() != frame_physical_address
         || !hhdm_translation.permissions().is_writable()
         || hhdm_translation.permissions().is_user_accessible()
     {
-        arch::x86_64::serial::write_str("[FAIL] HHDM translation or effective permissions are incorrect.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] HHDM translation or effective permissions are incorrect.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -2630,7 +2740,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let kernel_translation = match page_table_inspector.translate(kernel_virtual_address) {
         Ok(Some(translation)) => translation,
         Ok(None) => {
-            arch::x86_64::serial::write_str("[FAIL] Kernel entry is absent from active page tables.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Kernel entry is absent from active page tables.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -2646,17 +2758,22 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     if !kernel_translation.permissions().is_executable()
         || kernel_translation.permissions().is_user_accessible()
     {
-        arch::x86_64::serial::write_str("[FAIL] Kernel entry mapping has unexpected effective permissions.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Kernel entry mapping has unexpected effective permissions.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
 
     let noncanonical_address = 1u64 << page_table_inspector.linear_address_bits();
-    if page_table_inspector.translate(memory::VirtualAddress::new(noncanonical_address))
+    if page_table_inspector
+        .translate(memory::VirtualAddress::new(noncanonical_address))
         .err()
         != Some(arch::x86_64::paging_inspect::PageTableInspectError::NonCanonicalVirtualAddress)
     {
-        arch::x86_64::serial::write_str("[FAIL] Non-canonical virtual address was not rejected.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Non-canonical virtual address was not rejected.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_PAGE_TABLE_INSPECTION_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -2684,7 +2801,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let mut reused_frames_released = 0usize;
     for slot in reused_frames.iter_mut() {
         let Some(frame) = slot.take() else {
-            arch::x86_64::serial::write_str("[FAIL] Reused-frame smoke-test token was missing at final release.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Reused-frame smoke-test token was missing at final release.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
             arch::x86_64::halt_forever();
         };
@@ -2702,7 +2821,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         || frame_allocator.allocated_frames() + reused_frames_released as u64
             != reused_frames_allocated_before_release
     {
-        arch::x86_64::serial::write_str("[FAIL] Reused-frame smoke-test release accounting is inconsistent.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Reused-frame smoke-test release accounting is inconsistent.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -2717,11 +2838,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     const NATIVE_BACKING_FRAME_COUNT: usize = 6;
 
     let page_table_levels = page_table_inspector.levels();
-    let mut native_table_frames: [Option<memory::PhysicalFrame<'_>>; TABLE_FRAME_CAPACITY] =
-        [
-            None, None, None, None, None, None,
-            None, None, None, None, None, None,
-        ];
+    let mut native_table_frames: [Option<memory::PhysicalFrame<'_>>; TABLE_FRAME_CAPACITY] = [
+        None, None, None, None, None, None, None, None, None, None, None, None,
+    ];
     let mut native_table_frame_active = [false; TABLE_FRAME_CAPACITY];
 
     for slot in native_table_frames.iter_mut() {
@@ -2772,7 +2891,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let permissions_read_write = match memory::PagePermissions::new(true, true, false) {
         Ok(permissions) => permissions,
         Err(_) => {
-            arch::x86_64::serial::write_str("[FAIL] Could not describe read/write page permissions.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Could not describe read/write page permissions.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -2780,7 +2901,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let permissions_read_only = match memory::PagePermissions::new(true, false, false) {
         Ok(permissions) => permissions,
         Err(_) => {
-            arch::x86_64::serial::write_str("[FAIL] Could not describe read-only page permissions.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Could not describe read-only page permissions.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -2788,7 +2911,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let permissions_read_execute = match memory::PagePermissions::new(true, false, true) {
         Ok(permissions) => permissions,
         Err(_) => {
-            arch::x86_64::serial::write_str("[FAIL] Could not describe read/execute page permissions.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Could not describe read/execute page permissions.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -2823,14 +2948,18 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(mapping) => mapping,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Native page mapping descriptor was rejected.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Native page mapping descriptor was rejected.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
         };
 
         if let Err(error) = native_page_table.map_4k(mapping, backing_frame) {
-            arch::x86_64::serial::write_str("[FAIL] Native multi-mapping page-table construction: ");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Native multi-mapping page-table construction: ",
+            );
             arch::x86_64::serial::write_str(error.as_str());
             arch::x86_64::serial::write_str("\r\n");
             debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
@@ -2849,7 +2978,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     }
 
     if native_page_table.mapping_count() != TEST_MAPPING_COUNT {
-        arch::x86_64::serial::write_str("[FAIL] Detached page-table mapping count is inconsistent.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Detached page-table mapping count is inconsistent.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -2861,13 +2992,13 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let mapping = native_mappings[index].unwrap();
         let backing_frame = native_backing_frames[index].as_ref().unwrap();
         let offset = translation_offsets[index];
-        let virtual_address = memory::VirtualAddress::new(
-            mapping.virtual_start().value() + offset,
-        );
+        let virtual_address = memory::VirtualAddress::new(mapping.virtual_start().value() + offset);
         let translation = match native_page_table.translate(virtual_address) {
             Ok(Some(translation)) => translation,
             _ => {
-                arch::x86_64::serial::write_str("[FAIL] Detached multi-mapping translation failed.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Detached multi-mapping translation failed.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -2881,7 +3012,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || translation.is_executable() != expected_executable
             || translation.is_user_accessible()
         {
-            arch::x86_64::serial::write_str("[FAIL] Detached mapping translation or permissions mismatch.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Detached mapping translation or permissions mismatch.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -2892,19 +3025,24 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     match native_page_table.translate(unmapped_virtual_address) {
         Ok(None) => {}
         _ => {
-            arch::x86_64::serial::write_str("[FAIL] Detached page-table walker accepted an unmapped page.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Detached page-table walker accepted an unmapped page.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
     }
 
-    let noncanonical_detached_address = memory::VirtualAddress::new(
-        1u64 << page_table_inspector.linear_address_bits(),
-    );
-    if native_page_table.translate(noncanonical_detached_address).err()
+    let noncanonical_detached_address =
+        memory::VirtualAddress::new(1u64 << page_table_inspector.linear_address_bits());
+    if native_page_table
+        .translate(noncanonical_detached_address)
+        .err()
         != Some(arch::x86_64::paging_build::PageTableBuildError::NonCanonicalVirtualAddress)
     {
-        arch::x86_64::serial::write_str("[FAIL] Detached page-table walker accepted a non-canonical address.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Detached page-table walker accepted a non-canonical address.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -2915,21 +3053,23 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let protection_test_address = native_mappings[0].unwrap().virtual_start();
     let mapping_count_before_protection = native_page_table.mapping_count();
 
-    let previous_rw = match native_page_table.protect_4k(
-        protection_test_address,
-        permissions_read_only,
-    ) {
-        Ok(Some(previous)) => previous,
-        _ => {
-            arch::x86_64::serial::write_str("[FAIL] Detached RW-to-RO/NX protection transition failed.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
+    let previous_rw =
+        match native_page_table.protect_4k(protection_test_address, permissions_read_only) {
+            Ok(Some(previous)) => previous,
+            _ => {
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Detached RW-to-RO/NX protection transition failed.\r\n",
+                );
+                debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
     let read_only = match native_page_table.translate(protection_test_address) {
         Ok(Some(current)) => current,
         _ => {
-            arch::x86_64::serial::write_str("[FAIL] Read-only detached mapping could not be translated.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Read-only detached mapping could not be translated.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -2946,21 +3086,23 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::halt_forever();
     }
 
-    let previous_ro = match native_page_table.protect_4k(
-        protection_test_address,
-        permissions_read_execute,
-    ) {
-        Ok(Some(previous)) => previous,
-        _ => {
-            arch::x86_64::serial::write_str("[FAIL] Detached RO/NX-to-RX protection transition failed.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
+    let previous_ro =
+        match native_page_table.protect_4k(protection_test_address, permissions_read_execute) {
+            Ok(Some(previous)) => previous,
+            _ => {
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Detached RO/NX-to-RX protection transition failed.\r\n",
+                );
+                debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
     let read_execute = match native_page_table.translate(protection_test_address) {
         Ok(Some(current)) => current,
         _ => {
-            arch::x86_64::serial::write_str("[FAIL] RX detached mapping could not be translated.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] RX detached mapping could not be translated.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -2977,21 +3119,23 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::halt_forever();
     }
 
-    let previous_rx = match native_page_table.protect_4k(
-        protection_test_address,
-        permissions_read_write,
-    ) {
-        Ok(Some(previous)) => previous,
-        _ => {
-            arch::x86_64::serial::write_str("[FAIL] Detached RX-to-RW/NX protection transition failed.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
+    let previous_rx =
+        match native_page_table.protect_4k(protection_test_address, permissions_read_write) {
+            Ok(Some(previous)) => previous,
+            _ => {
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Detached RX-to-RW/NX protection transition failed.\r\n",
+                );
+                debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
     let restored_rw = match native_page_table.translate(protection_test_address) {
         Ok(Some(current)) => current,
         _ => {
-            arch::x86_64::serial::write_str("[FAIL] Restored RW/NX detached mapping could not be translated.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Restored RW/NX detached mapping could not be translated.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -3004,21 +3148,29 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         || restored_rw.physical_address() != read_execute.physical_address()
         || native_page_table.mapping_count() != mapping_count_before_protection
     {
-        arch::x86_64::serial::write_str("[FAIL] RX-to-RW/NX transition or mapping accounting verification failed.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] RX-to-RW/NX transition or mapping accounting verification failed.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
 
     if native_page_table.protect_4k(unmapped_virtual_address, permissions_read_only) != Ok(None)
-        || native_page_table.protect_4k(noncanonical_detached_address, permissions_read_only).err()
+        || native_page_table
+            .protect_4k(noncanonical_detached_address, permissions_read_only)
+            .err()
             != Some(arch::x86_64::paging_build::PageTableBuildError::NonCanonicalVirtualAddress)
     {
-        arch::x86_64::serial::write_str("[FAIL] Detached page protection accepted a missing or non-canonical mapping.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Detached page protection accepted a missing or non-canonical mapping.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
 
-    arch::x86_64::serial::write_str("[ OK ] Detached 4 KiB page permission-protection lifecycle test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Detached 4 KiB page permission-protection lifecycle test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_PAGE_PROTECTION_TEST_PASSED\r\n");
 
     // Reserve an explicitly non-present guard leaf in the same PT branch as
@@ -3034,7 +3186,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     ) {
         Ok(mapping) => mapping,
         Err(_) => {
-            arch::x86_64::serial::write_str("[FAIL] Guard-page collision fixture could not be described.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Guard-page collision fixture could not be described.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_GUARD_PAGE_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -3042,12 +3196,16 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let mappings_before_guard = native_page_table.mapping_count();
     let guards_before_guard = native_page_table.guard_count();
 
-    if native_page_table.reserve_guard_4k(guard_test_address).is_err()
+    if native_page_table
+        .reserve_guard_4k(guard_test_address)
+        .is_err()
         || native_page_table.guard_count() != guards_before_guard + 1
         || native_page_table.mapping_count() != mappings_before_guard
         || native_page_table.translate(guard_test_address).err()
             != Some(arch::x86_64::paging_build::PageTableBuildError::GuardPageEncountered)
-        || native_page_table.protect_4k(guard_test_address, permissions_read_only).err()
+        || native_page_table
+            .protect_4k(guard_test_address, permissions_read_only)
+            .err()
             != Some(arch::x86_64::paging_build::PageTableBuildError::GuardPageEncountered)
         || native_page_table.unmap_4k(guard_test_address).err()
             != Some(arch::x86_64::paging_build::PageTableBuildError::GuardPageEncountered)
@@ -3056,7 +3214,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         || native_page_table.map_4k(guard_mapping, guard_backing).err()
             != Some(arch::x86_64::paging_build::PageTableBuildError::GuardPageReserved)
     {
-        arch::x86_64::serial::write_str("[FAIL] Guard-page reservation did not remain non-present and exclusive.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Guard-page reservation did not remain non-present and exclusive.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_GUARD_PAGE_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -3066,24 +3226,37 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         || native_page_table.mapping_count() != mappings_before_guard
         || native_page_table.translate(guard_test_address) != Ok(None)
         || native_page_table.release_guard_4k(guard_test_address) != Ok(false)
-        || native_page_table.reserve_guard_4k(memory::VirtualAddress::new(native_base + 0x2001))
+        || native_page_table
+            .reserve_guard_4k(memory::VirtualAddress::new(native_base + 0x2001))
             .err()
             != Some(arch::x86_64::paging_build::PageTableBuildError::GuardPageMisaligned)
-        || native_page_table.reserve_guard_4k(noncanonical_detached_address).err()
+        || native_page_table
+            .reserve_guard_4k(noncanonical_detached_address)
+            .err()
             != Some(arch::x86_64::paging_build::PageTableBuildError::NonCanonicalVirtualAddress)
-        || native_page_table.reserve_guard_4k(native_mappings[0].unwrap().virtual_start()).err()
+        || native_page_table
+            .reserve_guard_4k(native_mappings[0].unwrap().virtual_start())
+            .err()
             != Some(arch::x86_64::paging_build::PageTableBuildError::EntryAlreadyOccupied)
-        || native_page_table.release_guard_4k(native_mappings[0].unwrap().virtual_start()).err()
+        || native_page_table
+            .release_guard_4k(native_mappings[0].unwrap().virtual_start())
+            .err()
             != Some(arch::x86_64::paging_build::PageTableBuildError::GuardPageNotReserved)
-        || native_page_table.release_guard_4k(noncanonical_detached_address).err()
+        || native_page_table
+            .release_guard_4k(noncanonical_detached_address)
+            .err()
             != Some(arch::x86_64::paging_build::PageTableBuildError::NonCanonicalVirtualAddress)
     {
-        arch::x86_64::serial::write_str("[FAIL] Guard-page release, accounting, or input validation failed.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Guard-page release, accounting, or input validation failed.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_GUARD_PAGE_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
 
-    arch::x86_64::serial::write_str("[ OK ] Detached guard-page reservation and release test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Detached guard-page reservation and release test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_GUARD_PAGE_TEST_PASSED\r\n");
 
     // A second mapping of an occupied virtual page must be rejected without
@@ -3106,21 +3279,20 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let exhausted_virtual_address = memory::VirtualAddress::new(native_base + (1u64 << 40));
     let exhausted_mapping = match memory::PageMapping::new(
         exhausted_virtual_address,
-        memory::PhysicalAddress::new(
-            native_backing_frames[0].as_ref().unwrap().start_address(),
-        ),
+        memory::PhysicalAddress::new(native_backing_frames[0].as_ref().unwrap().start_address()),
         native_page_size,
         permissions_read_only,
     ) {
         Ok(mapping) => mapping,
         Err(_) => {
-            arch::x86_64::serial::write_str("[FAIL] Could not describe workspace-exhaustion test mapping.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Could not describe workspace-exhaustion test mapping.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
     };
-    let available_frames_before_exhaustion =
-        native_page_table.available_table_frames();
+    let available_frames_before_exhaustion = native_page_table.available_table_frames();
     arch::x86_64::serial::write_str("[PAGING] table_frames_available_before_exhaustion=");
     arch::x86_64::serial::write_dec_u64(available_frames_before_exhaustion as u64);
     arch::x86_64::serial::write_str(" required_for_new_branch=3\r\n");
@@ -3149,7 +3321,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         || native_page_table.mapping_count() != mappings_before_exhaustion
         || native_page_table.translate(exhausted_virtual_address) != Ok(None)
     {
-        arch::x86_64::serial::write_str("[FAIL] Page-table workspace exhaustion was not atomic.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Page-table workspace exhaustion was not atomic.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -3178,7 +3352,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || native_page_table.translate(mapping.virtual_start()) != Ok(None)
             || native_page_table.mapping_count() != TEST_MAPPING_COUNT - index - 1
         {
-            arch::x86_64::serial::write_str("[FAIL] Unmapped page translation or mapping count mismatch.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Unmapped page translation or mapping count mismatch.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_UNMAP_RECLAIM_TEST_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -3189,7 +3365,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         || native_page_table.mapping_count() != 0
         || native_page_table.unmap_4k(native_mappings[0].unwrap().virtual_start()) != Ok(None)
     {
-        arch::x86_64::serial::write_str("[FAIL] Empty page-table branches were not fully reclaimed.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Empty page-table branches were not fully reclaimed.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_UNMAP_RECLAIM_TEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -3198,10 +3376,16 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     // it again. This verifies that reclamation is useful, not just accounting.
     let reuse_mapping = native_mappings[0].unwrap();
     let reuse_backing = native_backing_frames[0].as_ref().unwrap();
-    if native_page_table.map_4k(reuse_mapping, reuse_backing).is_err()
-        || native_page_table.verify_mapping(reuse_mapping, reuse_backing).is_err()
+    if native_page_table
+        .map_4k(reuse_mapping, reuse_backing)
+        .is_err()
+        || native_page_table
+            .verify_mapping(reuse_mapping, reuse_backing)
+            .is_err()
         || native_page_table.used_table_frames() != page_table_levels as usize
-        || native_page_table.unmap_4k(reuse_mapping.virtual_start()).is_err()
+        || native_page_table
+            .unmap_4k(reuse_mapping.virtual_start())
+            .is_err()
         || native_page_table.used_table_frames() != 1
         || native_page_table.mapping_count() != 0
     {
@@ -3210,14 +3394,18 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::halt_forever();
     }
 
-    arch::x86_64::serial::write_str("[ OK ] Detached page-table unmap and empty-table reclamation test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Detached page-table unmap and empty-table reclamation test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_UNMAP_RECLAIM_TEST_PASSED\r\n");
 
     // Guard-only branches own intermediate page-table frames too. Releasing
     // the final guard must prune the empty branch and return every table frame.
     let guard_branch_address = exhausted_virtual_address;
     if native_page_table.used_table_frames() != 1
-        || native_page_table.reserve_guard_4k(guard_branch_address).is_err()
+        || native_page_table
+            .reserve_guard_4k(guard_branch_address)
+            .is_err()
         || native_page_table.guard_count() != 1
         || native_page_table.used_table_frames() <= 1
         || native_page_table.translate(guard_branch_address).err()
@@ -3228,12 +3416,16 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         || native_page_table.available_table_frames() != TABLE_FRAME_CAPACITY - 1
         || native_page_table.translate(guard_branch_address) != Ok(None)
     {
-        arch::x86_64::serial::write_str("[FAIL] Guard-only page-table branch reclamation failed.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Guard-only page-table branch reclamation failed.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_GUARD_PAGE_RECLAIM_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
 
-    arch::x86_64::serial::write_str("[ OK ] Guard-only page-table branch reclamation test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Guard-only page-table branch reclamation test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_GUARD_PAGE_RECLAIM_PASSED\r\n");
 
     // Borrow an existing active kernel-code page without transferring its
@@ -3253,14 +3445,17 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             }
         };
 
-    let borrowed_kernel_virtual_page = memory::VirtualAddress::new(
-        kernel_virtual_address.value() & !(4096 - 1),
-    );
+    let borrowed_kernel_virtual_page =
+        memory::VirtualAddress::new(kernel_virtual_address.value() & !(4096 - 1));
     if borrowed_kernel_page.source_virtual_page() != borrowed_kernel_virtual_page
-        || borrowed_kernel_page.source_permissions().is_user_accessible()
+        || borrowed_kernel_page
+            .source_permissions()
+            .is_user_accessible()
         || !borrowed_kernel_page.source_permissions().is_executable()
     {
-        arch::x86_64::serial::write_str("[FAIL] Borrowed kernel page proof has invalid source metadata.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Borrowed kernel page proof has invalid source metadata.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -3273,20 +3468,20 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     ) {
         Ok(mapping) => mapping,
         Err(_) => {
-            arch::x86_64::serial::write_str("[FAIL] Borrowed kernel mapping descriptor was rejected.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Borrowed kernel mapping descriptor was rejected.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
     };
 
-    if unsafe {
-        native_page_table.map_borrowed_4k(
-            borrowed_kernel_mapping,
-            &borrowed_kernel_page,
-        )
-    }.is_err()
+    if unsafe { native_page_table.map_borrowed_4k(borrowed_kernel_mapping, &borrowed_kernel_page) }
+        .is_err()
     {
-        arch::x86_64::serial::write_str("[FAIL] Detached page table rejected a valid borrowed kernel page.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Detached page table rejected a valid borrowed kernel page.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -3294,7 +3489,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let borrowed_translation = match native_page_table.translate(borrowed_kernel_virtual_page) {
         Ok(Some(translation)) => translation,
         _ => {
-            arch::x86_64::serial::write_str("[FAIL] Borrowed kernel page translation was not found.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Borrowed kernel page translation was not found.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -3307,21 +3504,20 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         || borrowed_translation.is_user_accessible()
         || native_page_table.mapping_count() != 1
     {
-        arch::x86_64::serial::write_str("[FAIL] Borrowed kernel mapping translation or permissions mismatch.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Borrowed kernel mapping translation or permissions mismatch.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
 
-    if unsafe {
-        native_page_table.map_borrowed_4k(
-            borrowed_kernel_mapping,
-            &borrowed_kernel_page,
-        )
-    } != Err(
-        arch::x86_64::paging_build::PageTableBuildError::EntryAlreadyOccupied,
-    ) || native_page_table.mapping_count() != 1
+    if unsafe { native_page_table.map_borrowed_4k(borrowed_kernel_mapping, &borrowed_kernel_page) }
+        != Err(arch::x86_64::paging_build::PageTableBuildError::EntryAlreadyOccupied)
+        || native_page_table.mapping_count() != 1
     {
-        arch::x86_64::serial::write_str("[FAIL] Duplicate borrowed mapping changed the detached hierarchy.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Duplicate borrowed mapping changed the detached hierarchy.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -3332,7 +3528,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let writable_permissions = match memory::PagePermissions::new(true, true, false) {
             Ok(permissions) => permissions,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Writable permission descriptor could not be created.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Writable permission descriptor could not be created.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -3345,38 +3543,41 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(mapping) => mapping,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Permission-escalation test descriptor was rejected.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Permission-escalation test descriptor was rejected.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
         };
-        if unsafe {
-            native_page_table.map_borrowed_4k(
-                escalation_mapping,
-                &borrowed_kernel_page,
-            )
-        } != Err(
-            arch::x86_64::paging_build::PageTableBuildError::BorrowedPermissionEscalation,
-        ) || native_page_table.mapping_count() != 1
+        if unsafe { native_page_table.map_borrowed_4k(escalation_mapping, &borrowed_kernel_page) }
+            != Err(arch::x86_64::paging_build::PageTableBuildError::BorrowedPermissionEscalation)
+            || native_page_table.mapping_count() != 1
         {
-            arch::x86_64::serial::write_str("[FAIL] Borrowed mapping allowed permission escalation.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Borrowed mapping allowed permission escalation.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
     }
 
-    let noncanonical_source = memory::VirtualAddress::new(
-        1u64 << page_table_inspector.linear_address_bits(),
-    );
+    let noncanonical_source =
+        memory::VirtualAddress::new(1u64 << page_table_inspector.linear_address_bits());
     if arch::x86_64::borrowed_frame::BorrowedPhysicalFrame::from_active_mapping(
         &page_table_inspector,
         noncanonical_source,
-    ).err() != Some(
-        arch::x86_64::borrowed_frame::BorrowedPhysicalFrameError::ActivePageTable(
-            arch::x86_64::paging_inspect::PageTableInspectError::NonCanonicalVirtualAddress,
-        ),
-    ) {
-        arch::x86_64::serial::write_str("[FAIL] Borrowed-frame proof accepted a non-canonical source address.\r\n");
+    )
+    .err()
+        != Some(
+            arch::x86_64::borrowed_frame::BorrowedPhysicalFrameError::ActivePageTable(
+                arch::x86_64::paging_inspect::PageTableInspectError::NonCanonicalVirtualAddress,
+            ),
+        )
+    {
+        arch::x86_64::serial::write_str(
+            "[FAIL] Borrowed-frame proof accepted a non-canonical source address.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -3386,7 +3587,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             if removed.physical_address() == borrowed_kernel_page.physical_start()
                 && native_page_table.mapping_count() == 0 => {}
         _ => {
-            arch::x86_64::serial::write_str("[FAIL] Borrowed kernel mapping could not be removed cleanly.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Borrowed kernel mapping could not be removed cleanly.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_BORROWED_FRAME_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -3402,23 +3605,26 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         || native_page_table.guard_count() != 0
         || native_page_table.used_table_frames() != 1
     {
-        arch::x86_64::serial::write_str("[FAIL] Native page-table fixture is not empty at final reclamation.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Native page-table fixture is not empty at final reclamation.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
     let native_table_allocated_before_release = frame_allocator.allocated_frames();
-    let mut reclaimed_native_tables = match unsafe {
-        native_page_table.into_reclaimable_frames(&mut frame_allocator)
-    } {
-        Ok(reclaimed) => reclaimed,
-        Err((error, _table)) => {
-            arch::x86_64::serial::write_str("[FAIL] Native page-table fixture reclamation preflight: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
+    let mut reclaimed_native_tables =
+        match unsafe { native_page_table.into_reclaimable_frames(&mut frame_allocator) } {
+            Ok(reclaimed) => reclaimed,
+            Err((error, _table)) => {
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Native page-table fixture reclamation preflight: ",
+                );
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
     let native_tables_released = match reclaimed_native_tables.release_all() {
         Ok(count) => count,
         Err(error) => {
@@ -3432,20 +3638,26 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     if native_tables_released != TABLE_FRAME_CAPACITY
         || reclaimed_native_tables.remaining_frames() != 0
     {
-        arch::x86_64::serial::write_str("[FAIL] Native page-table fixture reclamation count is inconsistent.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Native page-table fixture reclamation count is inconsistent.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
     drop(reclaimed_native_tables);
     if native_table_frames.iter().any(Option::is_some)
         || frame_allocator.allocated_frames() + TABLE_FRAME_CAPACITY as u64
-        != native_table_allocated_before_release
+            != native_table_allocated_before_release
     {
-        arch::x86_64::serial::write_str("[FAIL] Native page-table fixture release did not restore PMM accounting.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Native page-table fixture release did not restore PMM accounting.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str("[PMM-TEST-FIXTURE-RELEASE] native_table_frames=12 returned=12\r\n");
+    arch::x86_64::serial::write_str(
+        "[PMM-TEST-FIXTURE-RELEASE] native_table_frames=12 returned=12\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_NATIVE_TABLE_FRAMES_RECLAIMED\r\n");
 
     // Create two independently backed address spaces and keep both attached
@@ -3453,20 +3665,18 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     // physical backing frame and a distinct detached page-table root.
     const REGISTERED_TABLE_FRAME_CAPACITY: usize = 16;
 
-    let mut space_a_table_frames:
-        [Option<memory::PhysicalFrame<'_>>; REGISTERED_TABLE_FRAME_CAPACITY] =
-        [
-            None, None, None, None, None, None, None, None,
-            None, None, None, None, None, None, None, None,
-        ];
+    let mut space_a_table_frames: [Option<memory::PhysicalFrame<'_>>;
+        REGISTERED_TABLE_FRAME_CAPACITY] = [
+        None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
+        None,
+    ];
     let mut space_a_table_frame_active = [false; REGISTERED_TABLE_FRAME_CAPACITY];
 
-    let mut space_b_table_frames:
-        [Option<memory::PhysicalFrame<'_>>; REGISTERED_TABLE_FRAME_CAPACITY] =
-        [
-            None, None, None, None, None, None, None, None,
-            None, None, None, None, None, None, None, None,
-        ];
+    let mut space_b_table_frames: [Option<memory::PhysicalFrame<'_>>;
+        REGISTERED_TABLE_FRAME_CAPACITY] = [
+        None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
+        None,
+    ];
     let mut space_b_table_frame_active = [false; REGISTERED_TABLE_FRAME_CAPACITY];
 
     for slot in space_a_table_frames.iter_mut() {
@@ -3488,8 +3698,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         memory::AddressSpaceSlot::EMPTY,
         memory::AddressSpaceSlot::EMPTY,
     ];
-    let mut registered_registry =
-        memory::AddressSpaceRegistry::new(&mut registered_slots);
+    let mut registered_registry = memory::AddressSpaceRegistry::new(&mut registered_slots);
 
     let space_a_id = match registered_registry.create() {
         Ok(id) => id,
@@ -3513,13 +3722,21 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     };
 
     if space_a_id == space_b_id
-        || registered_registry.lease_two_mut(space_a_id, space_a_id).err()
+        || registered_registry
+            .lease_two_mut(space_a_id, space_a_id)
+            .err()
             != Some(memory::AddressSpaceError::SameAddressSpace)
-        || registered_registry.lease_mut(space_a_id).map(|record| record.id())
+        || registered_registry
+            .lease_mut(space_a_id)
+            .map(|record| record.id())
             != Ok(space_a_id)
-        || registered_registry.lease_two_mut(space_b_id, space_a_id).is_err()
+        || registered_registry
+            .lease_two_mut(space_b_id, space_a_id)
+            .is_err()
     {
-        arch::x86_64::serial::write_str("[FAIL] Registry mutable address-space lease validation failed.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Registry mutable address-space lease validation failed.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -3561,10 +3778,10 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         }
     };
 
-    if space_a_page_table.root_physical_address()
-        == space_b_page_table.root_physical_address()
-    {
-        arch::x86_64::serial::write_str("[FAIL] Independent address spaces share a page-table root.\r\n");
+    if space_a_page_table.root_physical_address() == space_b_page_table.root_physical_address() {
+        arch::x86_64::serial::write_str(
+            "[FAIL] Independent address spaces share a page-table root.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -3574,7 +3791,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             match registered_registry.lease_two_mut(space_a_id, space_b_id) {
                 Ok(records) => records,
                 Err(error) => {
-                    arch::x86_64::serial::write_str("[FAIL] Leasing independent address-space records: ");
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Leasing independent address-space records: ",
+                    );
                     arch::x86_64::serial::write_str(error.as_str());
                     arch::x86_64::serial::write_str("\r\n");
                     debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
@@ -3582,44 +3801,42 @@ pub extern "C" fn zyros_kernel_main() -> ! {
                 }
             };
 
-        let mut space_a =
-            match arch::x86_64::address_space::RegisteredAddressSpace::attach_record(
-                space_a_record,
-                space_a_page_table,
-            ) {
-                Ok(space) => space,
-                Err(error) => {
-                    arch::x86_64::serial::write_str("[FAIL] Attaching address-space A: ");
-                    arch::x86_64::serial::write_str(error.as_str());
-                    arch::x86_64::serial::write_str("\r\n");
-                    debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-            };
+        let mut space_a = match arch::x86_64::address_space::RegisteredAddressSpace::attach_record(
+            space_a_record,
+            space_a_page_table,
+        ) {
+            Ok(space) => space,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Attaching address-space A: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
 
-        let mut space_b =
-            match arch::x86_64::address_space::RegisteredAddressSpace::attach_record(
-                space_b_record,
-                space_b_page_table,
-            ) {
-                Ok(space) => space,
-                Err(error) => {
-                    arch::x86_64::serial::write_str("[FAIL] Attaching address-space B: ");
-                    arch::x86_64::serial::write_str(error.as_str());
-                    arch::x86_64::serial::write_str("\r\n");
-                    debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-            };
+        let mut space_b = match arch::x86_64::address_space::RegisteredAddressSpace::attach_record(
+            space_b_record,
+            space_b_page_table,
+        ) {
+            Ok(space) => space,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Attaching address-space B: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
 
-        let shared_virtual_address = memory::VirtualAddress::new(
-            native_base + 0x1000_0000_0000,
-        );
+        let shared_virtual_address = memory::VirtualAddress::new(native_base + 0x1000_0000_0000);
         let space_a_backing = native_backing_frames[0].as_ref().unwrap();
         let space_b_backing = native_backing_frames[1].as_ref().unwrap();
 
         if space_a_backing.start_address() == space_b_backing.start_address() {
-            arch::x86_64::serial::write_str("[FAIL] Independent address spaces received the same backing frame.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Independent address spaces received the same backing frame.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -3632,7 +3849,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(mapping) => mapping,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Address-space A mapping descriptor was rejected.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Address-space A mapping descriptor was rejected.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -3645,7 +3864,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(mapping) => mapping,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Address-space B mapping descriptor was rejected.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Address-space B mapping descriptor was rejected.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -3662,7 +3883,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || space_b.info().map(|info| info.page_table_branch_count())
                 != Ok(space_b.page_table_branch_count())
         {
-            arch::x86_64::serial::write_str("[FAIL] Independent address-space mapping/accounting failed.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Independent address-space mapping/accounting failed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -3670,20 +3893,28 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         // The registry-backed adapter must expose permission updates without
         // changing the logical mapping count. Restore the original RO/NX
         // policy before continuing the independent-root translation checks.
-        if space_a.protect_4k(shared_virtual_address, permissions_read_write).is_err()
-            || space_a.translate(shared_virtual_address)
+        if space_a
+            .protect_4k(shared_virtual_address, permissions_read_write)
+            .is_err()
+            || space_a
+                .translate(shared_virtual_address)
                 .map(|translation| translation.map(|value| value.is_writable()))
                 != Ok(Some(true))
             || space_a.mapping_count() != 1
             || space_a.info().map(|info| info.mapping_count()) != Ok(1)
-            || space_a.protect_4k(shared_virtual_address, permissions_read_only).is_err()
-            || space_a.translate(shared_virtual_address)
+            || space_a
+                .protect_4k(shared_virtual_address, permissions_read_only)
+                .is_err()
+            || space_a
+                .translate(shared_virtual_address)
                 .map(|translation| translation.map(|value| value.is_writable()))
                 != Ok(Some(false))
             || space_a.mapping_count() != 1
             || space_a.info().map(|info| info.mapping_count()) != Ok(1)
         {
-            arch::x86_64::serial::write_str("[FAIL] Registered address-space permission update or accounting failed.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Registered address-space permission update or accounting failed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -3717,7 +3948,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || translated_a.is_user_accessible()
             || translated_b.is_user_accessible()
         {
-            arch::x86_64::serial::write_str("[FAIL] Same virtual address was not isolated between address spaces.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Same virtual address was not isolated between address spaces.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -3732,7 +3965,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || space_a.info().map(|info| info.mapping_count()) != Ok(1)
             || space_b.info().map(|info| info.mapping_count()) != Ok(1)
         {
-            arch::x86_64::serial::write_str("[FAIL] Failed mapping changed an address-space registry record.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Failed mapping changed an address-space registry record.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -3748,7 +3983,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || space_a.info().map(|info| info.state()) != Ok(memory::AddressSpaceState::Ready)
             || space_b.info().map(|info| info.state()) != Ok(memory::AddressSpaceState::Ready)
         {
-            arch::x86_64::serial::write_str("[FAIL] Independent address-space ready transition failed.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Independent address-space ready transition failed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -3765,7 +4002,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(mapping) => mapping,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Shared kernel mapping descriptor was rejected.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Shared kernel mapping descriptor was rejected.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -3789,7 +4028,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             page_table_levels,
         ) != Err(arch::x86_64::kernel_mapping::SharedKernelMappingError::NotKernelHalf)
         {
-            arch::x86_64::serial::write_str("[FAIL] User-half mapping was accepted as a shared kernel mapping.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] User-half mapping was accepted as a shared kernel mapping.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -3800,7 +4041,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || space_a.mapping_count() != 2
             || space_b.mapping_count() != 2
         {
-            arch::x86_64::serial::write_str("[FAIL] Shared kernel mapping installation failed.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Shared kernel mapping installation failed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -3808,7 +4051,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let shared_a = match space_a.translate(shared_kernel_virtual) {
             Ok(Some(translation)) => translation,
             _ => {
-                arch::x86_64::serial::write_str("[FAIL] Shared kernel mapping missing from address-space A.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Shared kernel mapping missing from address-space A.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -3816,7 +4061,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let shared_b = match space_b.translate(shared_kernel_virtual) {
             Ok(Some(translation)) => translation,
             _ => {
-                arch::x86_64::serial::write_str("[FAIL] Shared kernel mapping missing from address-space B.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Shared kernel mapping missing from address-space B.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -3830,7 +4077,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || shared_a.is_user_accessible()
             || shared_b.is_user_accessible()
         {
-            arch::x86_64::serial::write_str("[FAIL] Shared kernel mapping physical target or permissions differ.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Shared kernel mapping physical target or permissions differ.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -3850,30 +4099,30 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             match memory::SharedPhysicalFrameRegistry::new(&mut shared_frame_slots) {
                 Ok(registry) => registry,
                 Err(error) => {
-                    arch::x86_64::serial::write_str("[FAIL] Shared-frame mapping registry creation: ");
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Shared-frame mapping registry creation: ",
+                    );
                     arch::x86_64::serial::write_str(error.as_str());
                     arch::x86_64::serial::write_str("\r\n");
                     debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
                     arch::x86_64::halt_forever();
                 }
             };
-        let shared_owner_reference = match shared_frame_registry
-            .register(shared_backing_frame, &frame_allocator)
-        {
-            Ok(reference) => reference,
-            Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] Shared-frame ownership registration: ");
-                arch::x86_64::serial::write_str(error.reason().as_str());
-                arch::x86_64::serial::write_str("\r\n");
-                let _returned_frame = error.into_frame();
-                debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
+        let shared_owner_reference =
+            match shared_frame_registry.register(shared_backing_frame, &frame_allocator) {
+                Ok(reference) => reference,
+                Err(error) => {
+                    arch::x86_64::serial::write_str("[FAIL] Shared-frame ownership registration: ");
+                    arch::x86_64::serial::write_str(error.reason().as_str());
+                    arch::x86_64::serial::write_str("\r\n");
+                    let _returned_frame = error.into_frame();
+                    debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            };
 
-        let shared_mapping_virtual = memory::VirtualAddress::new(
-            shared_virtual_address.value() + 0x1000,
-        );
+        let shared_mapping_virtual =
+            memory::VirtualAddress::new(shared_virtual_address.value() + 0x1000);
         let shared_mapping = match memory::PageMapping::new(
             shared_mapping_virtual,
             memory::PhysicalAddress::new(shared_backing_address),
@@ -3882,7 +4131,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(mapping) => mapping,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Shared-frame mapping descriptor was rejected.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Shared-frame mapping descriptor was rejected.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -3898,7 +4149,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(mapping) => mapping,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Mismatched shared-frame mapping descriptor was rejected.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Mismatched shared-frame mapping descriptor was rejected.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -3911,15 +4164,14 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         );
         match mismatched_shared_map {
             Err(error) => {
-                let expected_cause =
-                    error.cause()
-                        == arch::x86_64::address_space::SharedFrameMapCause::AddressSpace(
-                            arch::x86_64::address_space::RegisteredAddressSpaceError::PageTable(
-                                arch::x86_64::paging_build::PageTableBuildError::BackingFrameMismatch,
-                            ),
-                        )
-                        && error.rollback_error().is_none()
-                        && !error.mapping_may_be_installed();
+                let expected_cause = error.cause()
+                    == arch::x86_64::address_space::SharedFrameMapCause::AddressSpace(
+                        arch::x86_64::address_space::RegisteredAddressSpaceError::PageTable(
+                            arch::x86_64::paging_build::PageTableBuildError::BackingFrameMismatch,
+                        ),
+                    )
+                    && error.rollback_error().is_none()
+                    && !error.mapping_may_be_installed();
                 let retained_reference = error.into_reference();
                 if !expected_cause || retained_reference.is_some() {
                     let _retained_reference = retained_reference;
@@ -3930,7 +4182,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             }
             Ok(reference) => {
                 let _unexpected_reference = reference;
-                arch::x86_64::serial::write_str("[FAIL] Shared-frame map accepted a mismatched backing address.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Shared-frame map accepted a mismatched backing address.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -3944,7 +4198,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(mapping) => mapping,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Occupied shared-frame mapping descriptor was rejected.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Occupied shared-frame mapping descriptor was rejected.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -3960,26 +4216,29 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         );
         match failed_shared_map {
             Err(error) => {
-                let expected_cause =
-                    error.cause()
-                        == arch::x86_64::address_space::SharedFrameMapCause::AddressSpace(
-                            arch::x86_64::address_space::RegisteredAddressSpaceError::PageTable(
-                                arch::x86_64::paging_build::PageTableBuildError::EntryAlreadyOccupied,
-                            ),
-                        )
-                        && error.rollback_error().is_none()
-                        && !error.mapping_may_be_installed();
+                let expected_cause = error.cause()
+                    == arch::x86_64::address_space::SharedFrameMapCause::AddressSpace(
+                        arch::x86_64::address_space::RegisteredAddressSpaceError::PageTable(
+                            arch::x86_64::paging_build::PageTableBuildError::EntryAlreadyOccupied,
+                        ),
+                    )
+                    && error.rollback_error().is_none()
+                    && !error.mapping_may_be_installed();
                 let retained_reference = error.into_reference();
                 if !expected_cause || retained_reference.is_some() {
                     let _retained_reference = retained_reference;
-                    arch::x86_64::serial::write_str("[FAIL] Shared-frame failed-map rollback returned an unexpected error.\r\n");
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Shared-frame failed-map rollback returned an unexpected error.\r\n",
+                    );
                     debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
                     arch::x86_64::halt_forever();
                 }
             }
             Ok(reference) => {
                 let _unexpected_reference = reference;
-                arch::x86_64::serial::write_str("[FAIL] Shared-frame mapping replaced an occupied leaf.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Shared-frame mapping replaced an occupied leaf.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -4003,7 +4262,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(reference) => reference,
             Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] Mapping shared frame into address-space A: ");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Mapping shared frame into address-space A: ",
+                );
                 arch::x86_64::serial::write_str(error.as_str());
                 arch::x86_64::serial::write_str("\r\n");
                 let _retained_reference = error.into_reference();
@@ -4019,7 +4280,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(reference) => reference,
             Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] Mapping shared frame into address-space B: ");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Mapping shared frame into address-space B: ",
+                );
                 arch::x86_64::serial::write_str(error.as_str());
                 arch::x86_64::serial::write_str("\r\n");
                 let _retained_reference = error.into_reference();
@@ -4031,7 +4294,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let shared_translation_a = match space_a.translate(shared_mapping_virtual) {
             Ok(Some(translation)) => translation,
             _ => {
-                arch::x86_64::serial::write_str("[FAIL] Shared-frame translation missing from address-space A.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Shared-frame translation missing from address-space A.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -4039,7 +4304,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let shared_translation_b = match space_b.translate(shared_mapping_virtual) {
             Ok(Some(translation)) => translation,
             _ => {
-                arch::x86_64::serial::write_str("[FAIL] Shared-frame translation missing from address-space B.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Shared-frame translation missing from address-space B.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -4054,7 +4321,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || space_a.mapping_count() != 3
             || space_b.mapping_count() != 3
         {
-            arch::x86_64::serial::write_str("[FAIL] Shared-frame aliases or reference count differ between address spaces.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Shared-frame aliases or reference count differ between address spaces.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -4076,40 +4345,50 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             }
             Err(error) => {
                 let _returned_reference = error.into_reference();
-                arch::x86_64::serial::write_str("[FAIL] Shared-frame mismatch guard returned an unexpected error.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Shared-frame mismatch guard returned an unexpected error.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
             Ok(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Shared-frame token removed a different physical mapping.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Shared-frame token removed a different physical mapping.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
         };
 
-        if space_a.unmap_shared_4k(
-            shared_mapping_virtual,
-            shared_mapping_reference_a,
-            &mut shared_frame_registry,
-            &mut frame_allocator,
-        ).is_err()
+        if space_a
+            .unmap_shared_4k(
+                shared_mapping_virtual,
+                shared_mapping_reference_a,
+                &mut shared_frame_registry,
+                &mut frame_allocator,
+            )
+            .is_err()
             || shared_frame_registry
                 .info(&shared_owner_reference)
                 .map(|info| info.reference_count())
                 != Ok(2)
             || frame_allocator.allocated_frames() != shared_allocated_before + 1
         {
-            arch::x86_64::serial::write_str("[FAIL] Removing the first shared alias released a still-shared frame.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Removing the first shared alias released a still-shared frame.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
 
-        if space_b.unmap_shared_4k(
-            shared_mapping_virtual,
-            shared_mapping_reference_b,
-            &mut shared_frame_registry,
-            &mut frame_allocator,
-        ).is_err()
+        if space_b
+            .unmap_shared_4k(
+                shared_mapping_virtual,
+                shared_mapping_reference_b,
+                &mut shared_frame_registry,
+                &mut frame_allocator,
+            )
+            .is_err()
             || shared_frame_registry
                 .info(&shared_owner_reference)
                 .map(|info| info.reference_count())
@@ -4121,11 +4400,12 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         }
 
         match shared_frame_registry.release(shared_owner_reference, &mut frame_allocator) {
-            Ok(memory::SharedPhysicalFrameRelease::LastReferenceReleased {
-                physical_address,
-            }) if physical_address == shared_backing_address => {}
+            Ok(memory::SharedPhysicalFrameRelease::LastReferenceReleased { physical_address })
+                if physical_address == shared_backing_address => {}
             Ok(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Final shared-frame reference did not release the frame.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Final shared-frame reference did not release the frame.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -4144,19 +4424,21 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || space_a.mapping_count() != 2
             || space_b.mapping_count() != 2
         {
-            arch::x86_64::serial::write_str("[FAIL] Final shared-frame release or address-space accounting failed.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Final shared-frame release or address-space accounting failed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
 
-        arch::x86_64::serial::write_str("[ OK ] Shared physical-frame mapping lifecycle test passed\r\n");
+        arch::x86_64::serial::write_str(
+            "[ OK ] Shared physical-frame mapping lifecycle test passed\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_SHARED_FRAME_MAPPING_PASSED\r\n");
 
         // Force the second install to fail at an occupied leaf. The first
         // address space must be rolled back without disturbing the second.
-        let rollback_virtual = memory::VirtualAddress::new(
-            shared_kernel_virtual.value() + 0x1000,
-        );
+        let rollback_virtual = memory::VirtualAddress::new(shared_kernel_virtual.value() + 0x1000);
         let rollback_existing_backing = native_backing_frames[3].as_ref().unwrap();
         let rollback_existing_mapping = match memory::PageMapping::new(
             rollback_virtual,
@@ -4166,13 +4448,20 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(mapping) => mapping,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Shared mapping rollback fixture was rejected.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Shared mapping rollback fixture was rejected.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
         };
-        if space_b.map_4k(rollback_existing_mapping, rollback_existing_backing).is_err() {
-            arch::x86_64::serial::write_str("[FAIL] Could not prepare shared mapping rollback fixture.\r\n");
+        if space_b
+            .map_4k(rollback_existing_mapping, rollback_existing_backing)
+            .is_err()
+        {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Could not prepare shared mapping rollback fixture.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -4185,7 +4474,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(mapping) => mapping,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Shared mapping rollback descriptor was rejected.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Shared mapping rollback descriptor was rejected.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -4196,39 +4487,41 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(mapping) => mapping,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Shared mapping rollback contract was rejected.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Shared mapping rollback contract was rejected.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
         };
 
-        if rollback_shared.map_into_two(
-            &mut space_a,
-            &mut space_b,
-            shared_kernel_backing,
-        ) != Err(
-            arch::x86_64::kernel_mapping::SharedKernelMappingError::SecondAddressSpaceMapFailed(
-                arch::x86_64::address_space::RegisteredAddressSpaceError::PageTable(
-                    arch::x86_64::paging_build::PageTableBuildError::EntryAlreadyOccupied,
+        if rollback_shared.map_into_two(&mut space_a, &mut space_b, shared_kernel_backing)
+            != Err(
+                arch::x86_64::kernel_mapping::SharedKernelMappingError::SecondAddressSpaceMapFailed(
+                    arch::x86_64::address_space::RegisteredAddressSpaceError::PageTable(
+                        arch::x86_64::paging_build::PageTableBuildError::EntryAlreadyOccupied,
+                    ),
                 ),
-            ),
-        )
+            )
             || space_a.translate(rollback_virtual) != Ok(None)
-            || space_b.translate(rollback_virtual)
+            || space_b
+                .translate(rollback_virtual)
                 .map(|translation| translation.map(|value| value.physical_address().value()))
                 != Ok(Some(rollback_existing_backing.start_address()))
             || space_a.mapping_count() != 2
             || space_b.mapping_count() != 3
         {
-            arch::x86_64::serial::write_str("[FAIL] Shared kernel mapping rollback was not atomic.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Shared kernel mapping rollback was not atomic.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
 
-        if space_b.unmap_4k(rollback_virtual).is_err()
-            || space_b.mapping_count() != 2
-        {
-            arch::x86_64::serial::write_str("[FAIL] Shared mapping rollback fixture cleanup failed.\r\n");
+        if space_b.unmap_4k(rollback_virtual).is_err() || space_b.mapping_count() != 2 {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Shared mapping rollback fixture cleanup failed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -4246,14 +4539,15 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
 
-        arch::x86_64::serial::write_str("[ OK ] Shared supervisor kernel mapping and rollback tests passed\r\n");
+        arch::x86_64::serial::write_str(
+            "[ OK ] Shared supervisor kernel mapping and rollback tests passed\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_SHARED_KERNEL_MAPPING_PASSED\r\n");
         // Reserve and transactionally map a two-page kernel region into both
         // detached roots. The two backing frames are adjacent allocator-issued
         // frames, and the region manager enforces one permission policy.
-        let region_virtual_start = memory::VirtualAddress::new(
-            shared_kernel_virtual.value() + 0x2000,
-        );
+        let region_virtual_start =
+            memory::VirtualAddress::new(shared_kernel_virtual.value() + 0x2000);
         let region_backing_first = native_backing_frames[4].as_ref().unwrap();
         let region_backing_second = native_backing_frames[5].as_ref().unwrap();
         let region_frames = [region_backing_first, region_backing_second];
@@ -4284,7 +4578,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
                 page_table_levels,
             ) != Err(arch::x86_64::kernel_region::KernelMappingRegionError::NotKernelHalf)
         {
-            arch::x86_64::serial::write_str("[FAIL] Kernel region bounds or supervisor-half validation failed.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Kernel region bounds or supervisor-half validation failed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -4315,7 +4611,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(region) => region,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Overlap test region descriptor was rejected.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Overlap test region descriptor was rejected.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -4323,7 +4621,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         if region_registry.reserve(overlapping_region)
             != Err(arch::x86_64::kernel_region::KernelMappingRegionError::VirtualOverlap)
         {
-            arch::x86_64::serial::write_str("[FAIL] Overlapping kernel virtual region was accepted.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Overlapping kernel virtual region was accepted.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -4337,7 +4637,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(region) => region,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Physical-alias test region descriptor was rejected.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Physical-alias test region descriptor was rejected.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -4359,7 +4661,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(region) => region,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Adjacent kernel region descriptor was rejected.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Adjacent kernel region descriptor was rejected.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -4383,7 +4687,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(region) => region,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Registry capacity test descriptor was rejected.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Registry capacity test descriptor was rejected.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -4392,7 +4698,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || region_registry.reserve(extra_region)
                 != Err(arch::x86_64::kernel_region::KernelMappingRegionError::WorkspaceFull)
         {
-            arch::x86_64::serial::write_str("[FAIL] Bounded kernel region registry capacity test failed.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Bounded kernel region registry capacity test failed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -4403,20 +4711,22 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             &mut space_a,
             &mut space_b,
             &noncontiguous_frames,
-        ) != Err(arch::x86_64::kernel_region::KernelMappingRegionError::BackingFramesNotContiguous)
-            || space_a.mapping_count() != 1
+        ) != Err(
+            arch::x86_64::kernel_region::KernelMappingRegionError::BackingFramesNotContiguous,
+        ) || space_a.mapping_count() != 1
             || space_b.mapping_count() != 1
         {
-            arch::x86_64::serial::write_str("[FAIL] Non-contiguous kernel region backing frames were accepted.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Non-contiguous kernel region backing frames were accepted.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
 
         // Force the second page to collide in address-space B. The batch must
         // remove the first page from both roots before returning the error.
-        let region_second_virtual = memory::VirtualAddress::new(
-            region_virtual_start.value() + 0x1000,
-        );
+        let region_second_virtual =
+            memory::VirtualAddress::new(region_virtual_start.value() + 0x1000);
         let region_conflict_backing = native_backing_frames[3].as_ref().unwrap();
         let region_conflict_mapping = match memory::PageMapping::new(
             region_second_virtual,
@@ -4426,7 +4736,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(mapping) => mapping,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Kernel region rollback fixture descriptor was rejected.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Kernel region rollback fixture descriptor was rejected.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -4455,20 +4767,17 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
-        if space_b.unmap_4k(region_second_virtual).is_err()
-            || space_b.mapping_count() != 1
-        {
-            arch::x86_64::serial::write_str("[FAIL] Kernel region rollback fixture cleanup failed.\r\n");
+        if space_b.unmap_4k(region_second_virtual).is_err() || space_b.mapping_count() != 1 {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Kernel region rollback fixture cleanup failed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
 
-        if region_registry.map_into_two(
-            region_id,
-            &mut space_a,
-            &mut space_b,
-            &region_frames,
-        ).is_err()
+        if region_registry
+            .map_into_two(region_id, &mut space_a, &mut space_b, &region_frames)
+            .is_err()
             || region_registry.info(region_id).map(|info| info.state())
                 != Ok(arch::x86_64::kernel_region::KernelMappingRegionState::Mapped)
             || region_registry.release(region_id)
@@ -4476,7 +4785,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || space_a.mapping_count() != 3
             || space_b.mapping_count() != 3
         {
-            arch::x86_64::serial::write_str("[FAIL] Kernel region batch mapping or lifecycle accounting failed.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Kernel region batch mapping or lifecycle accounting failed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -4485,7 +4796,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             let mapping = match region.mapping_at(page_index) {
                 Ok(mapping) => mapping,
                 Err(_) => {
-                    arch::x86_64::serial::write_str("[FAIL] Kernel region page descriptor generation failed.\r\n");
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Kernel region page descriptor generation failed.\r\n",
+                    );
                     debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
                     arch::x86_64::halt_forever();
                 }
@@ -4494,7 +4807,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             let translated_a = match space_a.translate(mapping.virtual_start()) {
                 Ok(Some(translation)) => translation,
                 _ => {
-                    arch::x86_64::serial::write_str("[FAIL] Kernel region page missing from address-space A.\r\n");
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Kernel region page missing from address-space A.\r\n",
+                    );
                     debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
                     arch::x86_64::halt_forever();
                 }
@@ -4502,7 +4817,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             let translated_b = match space_b.translate(mapping.virtual_start()) {
                 Ok(Some(translation)) => translation,
                 _ => {
-                    arch::x86_64::serial::write_str("[FAIL] Kernel region page missing from address-space B.\r\n");
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Kernel region page missing from address-space B.\r\n",
+                    );
                     debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
                     arch::x86_64::halt_forever();
                 }
@@ -4516,7 +4833,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
                 || translated_a.is_user_accessible()
                 || translated_b.is_user_accessible()
             {
-                arch::x86_64::serial::write_str("[FAIL] Kernel region page translation or permissions differ.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Kernel region page translation or permissions differ.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -4528,7 +4847,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let region_second_mapping = match region.mapping_at(1) {
             Ok(mapping) => mapping,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Kernel region preflight descriptor failed.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Kernel region preflight descriptor failed.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -4537,23 +4858,22 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             space_b.unmap_4k(region_second_mapping.virtual_start()),
             Ok(Some(_))
         ) {
-            arch::x86_64::serial::write_str("[FAIL] Could not prepare kernel region unmap preflight fixture.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Could not prepare kernel region unmap preflight fixture.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
-        let preflight_result = region_registry.unmap_from_two(
-            region_id,
-            &mut space_a,
-            &mut space_b,
-            &region_frames,
-        );
+        let preflight_result =
+            region_registry.unmap_from_two(region_id, &mut space_a, &mut space_b, &region_frames);
         let first_page_present_a = matches!(space_a.translate(region_virtual_start), Ok(Some(_)));
         let first_page_present_b = matches!(space_b.translate(region_virtual_start), Ok(Some(_)));
         let second_page_present_a = matches!(
             space_a.translate(region_second_mapping.virtual_start()),
             Ok(Some(_))
         );
-        let second_page_missing_b = space_b.translate(region_second_mapping.virtual_start()) == Ok(None);
+        let second_page_missing_b =
+            space_b.translate(region_second_mapping.virtual_start()) == Ok(None);
         if preflight_result
             != Err(arch::x86_64::kernel_region::KernelMappingRegionError::MappingMismatch)
             || !first_page_present_a
@@ -4565,27 +4885,27 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || region_registry.info(region_id).map(|info| info.state())
                 != Ok(arch::x86_64::kernel_region::KernelMappingRegionState::Mapped)
         {
-            arch::x86_64::serial::write_str("[FAIL] Kernel region unmap preflight changed a partial region.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Kernel region unmap preflight changed a partial region.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
-        if space_b.map_4k(
-            region_second_mapping,
-            region_backing_second,
-        ).is_err()
+        if space_b
+            .map_4k(region_second_mapping, region_backing_second)
+            .is_err()
             || space_b.mapping_count() != 3
         {
-            arch::x86_64::serial::write_str("[FAIL] Kernel region unmap preflight fixture restoration failed.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Kernel region unmap preflight fixture restoration failed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
 
-        if region_registry.unmap_from_two(
-            region_id,
-            &mut space_a,
-            &mut space_b,
-            &region_frames,
-        ).is_err()
+        if region_registry
+            .unmap_from_two(region_id, &mut space_a, &mut space_b, &region_frames)
+            .is_err()
             || region_registry.info(region_id).map(|info| info.state())
                 != Ok(arch::x86_64::kernel_region::KernelMappingRegionState::Reserved)
             || space_a.mapping_count() != 1
@@ -4599,7 +4919,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             let mapping = match region.mapping_at(page_index) {
                 Ok(mapping) => mapping,
                 Err(_) => {
-                    arch::x86_64::serial::write_str("[FAIL] Kernel region cleanup descriptor failed.\r\n");
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Kernel region cleanup descriptor failed.\r\n",
+                    );
                     debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
                     arch::x86_64::halt_forever();
                 }
@@ -4607,7 +4929,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             if space_a.translate(mapping.virtual_start()) != Ok(None)
                 || space_b.translate(mapping.virtual_start()) != Ok(None)
             {
-                arch::x86_64::serial::write_str("[FAIL] Kernel region unmap left a stale translation.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Kernel region unmap left a stale translation.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -4623,7 +4947,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let reused_region_id = match region_registry.reserve(extra_region) {
             Ok(id) => id,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Released kernel region slot was not reusable.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Released kernel region slot was not reusable.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -4632,23 +4958,26 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || region_registry.release(reused_region_id).is_err()
             || region_registry.region_count() != 0
         {
-            arch::x86_64::serial::write_str("[FAIL] Kernel region identifiers or slot reuse failed.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Kernel region identifiers or slot reuse failed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
 
         // A guarded kernel region reserves its leading/trailing guard markers
         // in both detached roots as part of the same lifecycle transaction.
-        let guarded_virtual_start = memory::VirtualAddress::new(
-            region_virtual_start.value() + 0x8000,
-        );
+        let guarded_virtual_start =
+            memory::VirtualAddress::new(region_virtual_start.value() + 0x8000);
         let guarded_region = match arch::x86_64::kernel_region::KernelMappingRegion::new(
             guarded_virtual_start,
             memory::PhysicalAddress::new(region_backing_first.start_address()),
             2,
             permissions_read_execute,
             page_table_levels,
-        ).and_then(|region| region.with_guard_pages(true, true)) {
+        )
+        .and_then(|region| region.with_guard_pages(true, true))
+        {
             Ok(region) => region,
             Err(error) => {
                 arch::x86_64::serial::write_str("[FAIL] Guarded kernel region descriptor: ");
@@ -4669,20 +4998,24 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             1,
             permissions_read_execute,
             page_table_levels,
-        ).and_then(|region| region.with_guard_pages(true, false));
+        )
+        .and_then(|region| region.with_guard_pages(true, false));
         let overflowing_trailing_guard = arch::x86_64::kernel_region::KernelMappingRegion::new(
             memory::VirtualAddress::new(0xffff_ffff_ffff_e000),
             memory::PhysicalAddress::new(region_backing_first.start_address()),
             1,
             permissions_read_execute,
             page_table_levels,
-        ).and_then(|region| region.with_guard_pages(false, true));
+        )
+        .and_then(|region| region.with_guard_pages(false, true));
         if invalid_leading_guard
             != Err(arch::x86_64::kernel_region::KernelMappingRegionError::GuardAddressNotCanonical)
             || overflowing_trailing_guard
                 != Err(arch::x86_64::kernel_region::KernelMappingRegionError::GuardAddressOverflow)
         {
-            arch::x86_64::serial::write_str("[FAIL] Guarded region canonical-boundary validation failed.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Guarded region canonical-boundary validation failed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -4704,10 +5037,11 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             }
         };
         if guarded_region.reserved_virtual_start() != leading_guard
-            || guarded_region.reserved_virtual_end().value()
-                != trailing_guard.value() + 0x1000
+            || guarded_region.reserved_virtual_end().value() != trailing_guard.value() + 0x1000
         {
-            arch::x86_64::serial::write_str("[FAIL] Guarded region reservation bounds are inconsistent.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Guarded region reservation bounds are inconsistent.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -4731,7 +5065,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(region) => region,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Guard-overlap fixture descriptor was rejected.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Guard-overlap fixture descriptor was rejected.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -4746,9 +5082,8 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
         // Force the second mapped page to collide in B. The region operation
         // must roll back the first page and both guard pairs before returning.
-        let guarded_second_virtual = memory::VirtualAddress::new(
-            guarded_virtual_start.value() + 0x1000,
-        );
+        let guarded_second_virtual =
+            memory::VirtualAddress::new(guarded_virtual_start.value() + 0x1000);
         let guarded_conflict_mapping = match memory::PageMapping::new(
             guarded_second_virtual,
             memory::PhysicalAddress::new(region_conflict_backing.start_address()),
@@ -4757,7 +5092,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(mapping) => mapping,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Guarded-region rollback fixture was rejected.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Guarded-region rollback fixture was rejected.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -4794,12 +5131,14 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
 
-        if region_registry.map_into_two(
-            guarded_region_id,
-            &mut space_a,
-            &mut space_b,
-            &region_frames,
-        ).is_err()
+        if region_registry
+            .map_into_two(
+                guarded_region_id,
+                &mut space_a,
+                &mut space_b,
+                &region_frames,
+            )
+            .is_err()
             || space_a.mapping_count() != 3
             || space_b.mapping_count() != 3
             || space_a.guard_count() != 2
@@ -4826,7 +5165,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(mapping) => mapping,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Guard collision mapping descriptor was rejected.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Guard collision mapping descriptor was rejected.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -4840,7 +5181,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
                     ),
                 )
         {
-            arch::x86_64::serial::write_str("[FAIL] Guard markers were not enforced in both address spaces.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Guard markers were not enforced in both address spaces.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -4854,21 +5197,31 @@ pub extern "C" fn zyros_kernel_main() -> ! {
                 &mut space_b,
                 &region_frames,
             ) != Err(arch::x86_64::kernel_region::KernelMappingRegionError::GuardMismatch)
-            || space_a.translate(guarded_virtual_start).map(|value| value.is_some()) != Ok(true)
-            || space_b.translate(guarded_virtual_start).map(|value| value.is_some()) != Ok(true)
+            || space_a
+                .translate(guarded_virtual_start)
+                .map(|value| value.is_some())
+                != Ok(true)
+            || space_b
+                .translate(guarded_virtual_start)
+                .map(|value| value.is_some())
+                != Ok(true)
             || space_b.reserve_guard_4k(leading_guard).is_err()
         {
-            arch::x86_64::serial::write_str("[FAIL] Guarded region unmap preflight was not fail-closed.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Guarded region unmap preflight was not fail-closed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
 
-        if region_registry.unmap_from_two(
-            guarded_region_id,
-            &mut space_a,
-            &mut space_b,
-            &region_frames,
-        ).is_err()
+        if region_registry
+            .unmap_from_two(
+                guarded_region_id,
+                &mut space_a,
+                &mut space_b,
+                &region_frames,
+            )
+            .is_err()
             || space_a.mapping_count() != 1
             || space_b.mapping_count() != 1
             || space_a.guard_count() != 0
@@ -4879,17 +5232,22 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || space_b.translate(guarded_virtual_start) != Ok(None)
             || region_registry.release(guarded_region_id).is_err()
         {
-            arch::x86_64::serial::write_str("[FAIL] Guarded kernel region unmap/release transaction failed.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Guarded kernel region unmap/release transaction failed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
 
-        arch::x86_64::serial::write_str("[ OK ] Guarded shared kernel-region transaction tests passed\r\n");
+        arch::x86_64::serial::write_str(
+            "[ OK ] Guarded shared kernel-region transaction tests passed\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_GUARDED_KERNEL_REGION_PASSED\r\n");
 
-        arch::x86_64::serial::write_str("[ OK ] Kernel mapping region reservation and batch transaction tests passed\r\n");
+        arch::x86_64::serial::write_str(
+            "[ OK ] Kernel mapping region reservation and batch transaction tests passed\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_KERNEL_MAPPING_REGION_PASSED\r\n");
-
 
         if space_a.unmap_4k(shared_virtual_address).is_err()
             || space_a.mapping_count() != 0
@@ -4906,7 +5264,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let still_mapped_b = match space_b.translate(shared_virtual_address) {
             Ok(Some(translation)) => translation,
             _ => {
-                arch::x86_64::serial::write_str("[FAIL] Address-space A unmap affected address-space B.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Address-space A unmap affected address-space B.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -4933,11 +5293,15 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || space_a.info().map(|info| info.page_table_branch_count())
                 != Ok(space_a.page_table_branch_count())
         {
-            arch::x86_64::serial::write_str("[FAIL] Registered address-space guard lifecycle failed.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Registered address-space guard lifecycle failed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_REGISTERED_GUARD_PAGE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
-        arch::x86_64::serial::write_str("[ OK ] Registered address-space guard lifecycle test passed\r\n");
+        arch::x86_64::serial::write_str(
+            "[ OK ] Registered address-space guard lifecycle test passed\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_REGISTERED_GUARD_PAGE_PASSED\r\n");
 
         if still_mapped_b.physical_address().value() != space_b_backing.start_address()
@@ -4954,7 +5318,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
                     arch::x86_64::address_space::RegisteredAddressSpaceError::AddressSpaceRetired,
                 )
         {
-            arch::x86_64::serial::write_str("[FAIL] Address-space isolation or retirement guard failed.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Address-space isolation or retirement guard failed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -4971,30 +5337,34 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
 
-        arch::x86_64::serial::write_str("[ OK ] Address-space intermediate page-table branch accounting test passed\r\n");
+        arch::x86_64::serial::write_str(
+            "[ OK ] Address-space intermediate page-table branch accounting test passed\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_ADDRESS_SPACE_TABLE_BRANCH_ACCOUNTING_PASSED\r\n");
     }
 
-    if registered_registry.info(space_a_id)
-        .map(|info| (
+    if registered_registry.info(space_a_id).map(|info| {
+        (
             info.state(),
             info.mapping_count(),
             info.guard_count(),
             info.page_table_branch_count(),
-        ))
-        != Ok((memory::AddressSpaceState::Retired, 0, 0, 0))
-        || registered_registry.info(space_b_id)
-            .map(|info| (
+        )
+    }) != Ok((memory::AddressSpaceState::Retired, 0, 0, 0))
+        || registered_registry.info(space_b_id).map(|info| {
+            (
                 info.state(),
                 info.mapping_count(),
                 info.guard_count(),
                 info.page_table_branch_count(),
-            ))
-            != Ok((memory::AddressSpaceState::Retired, 0, 0, 0))
+            )
+        }) != Ok((memory::AddressSpaceState::Retired, 0, 0, 0))
         || registered_registry.destroy(space_a_id).is_err()
         || registered_registry.destroy(space_b_id).is_err()
     {
-        arch::x86_64::serial::write_str("[FAIL] Independent address-space record destruction failed.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Independent address-space record destruction failed.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -5004,7 +5374,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let frame = match slot.take() {
             Some(frame) => frame,
             None => {
-                arch::x86_64::serial::write_str("[FAIL] Address-space A table-frame token was missing.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Address-space A table-frame token was missing.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -5022,7 +5394,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let frame = match slot.take() {
             Some(frame) => frame,
             None => {
-                arch::x86_64::serial::write_str("[FAIL] Address-space B table-frame token was missing.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Address-space B table-frame token was missing.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -5037,7 +5411,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         }
     }
 
-    arch::x86_64::serial::write_str("[ OK ] Registered native address-space lifecycle test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Registered native address-space lifecycle test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_PASSED\r\n");
     arch::x86_64::serial::write_str("[ OK ] Concurrent isolated address-space test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_MULTI_ADDRESS_SPACE_PASSED\r\n");
@@ -5062,7 +5438,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let mut native_backing_frames_released = 0usize;
     for slot in native_backing_frames.iter_mut() {
         let Some(frame) = slot.take() else {
-            arch::x86_64::serial::write_str("[FAIL] Native backing-frame token was missing at final release.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Native backing-frame token was missing at final release.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
             arch::x86_64::halt_forever();
         };
@@ -5080,15 +5458,21 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         || frame_allocator.allocated_frames() + native_backing_frames_released as u64
             != native_backing_allocated_before_release
     {
-        arch::x86_64::serial::write_str("[FAIL] Native backing-frame release accounting is inconsistent.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Native backing-frame release accounting is inconsistent.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str("[PMM-TEST-FIXTURE-RELEASE] native_backing_frames=6 returned=6\r\n");
+    arch::x86_64::serial::write_str(
+        "[PMM-TEST-FIXTURE-RELEASE] native_backing_frames=6 returned=6\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_NATIVE_BACKING_FRAMES_RECLAIMED\r\n");
     let remaining_test_fixture_tokens = frame_allocator.allocated_frames();
     if remaining_test_fixture_tokens != 0 {
-        arch::x86_64::serial::write_str("[FAIL] PMM still owns test-fixture tokens after all 21 known releases: ");
+        arch::x86_64::serial::write_str(
+            "[FAIL] PMM still owns test-fixture tokens after all 21 known releases: ",
+        );
         arch::x86_64::serial::write_dec_u64(remaining_test_fixture_tokens);
         arch::x86_64::serial::write_str("\r\n");
         debugcon_write_str("[DEBUG] ZYROS_PMM_TEST_FIXTURE_RECLAIM_FAILED\r\n");
@@ -5101,9 +5485,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
     // Capture the active CPU paging state and prove that an incomplete
     // detached root is rejected before any future CR3 transition is attempted.
-    let cpu_paging_state = unsafe {
-        arch::x86_64::activation::PagingCpuState::capture()
-    };
+    let cpu_paging_state = unsafe { arch::x86_64::activation::PagingCpuState::capture() };
     if let Err(error) = cpu_paging_state.validate() {
         arch::x86_64::serial::write_str("[FAIL] CPU paging-state validation: ");
         arch::x86_64::serial::write_str(error.as_str());
@@ -5113,23 +5495,20 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     }
 
     if cpu_paging_state.active_root_physical_address()
-            != page_table_inspector.root_physical_address()
+        != page_table_inspector.root_physical_address()
         || cpu_paging_state.paging_levels() != page_table_inspector.levels()
-        || cpu_paging_state.physical_address_bits()
-            != page_table_inspector.physical_address_bits()
+        || cpu_paging_state.physical_address_bits() != page_table_inspector.physical_address_bits()
         || !cpu_paging_state.write_protect_enabled()
         || !cpu_paging_state.nx_enabled()
     {
-        arch::x86_64::serial::write_str("[FAIL] CPU paging-state snapshot differs from active inspector.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] CPU paging-state snapshot differs from active inspector.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
 
-    if idtr.base() == 0
-        || idtr.limit() < 31 * 16
-        || gdtr.base() == 0
-        || gdtr.limit() < 0x37
-    {
+    if idtr.base() == 0 || idtr.limit() < 31 * 16 || gdtr.base() == 0 || gdtr.limit() < 0x37 {
         arch::x86_64::serial::write_str("[FAIL] Current IDTR/GDTR state is incomplete.\r\n");
         debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_FAILED\r\n");
         arch::x86_64::halt_forever();
@@ -5142,7 +5521,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     ) {
         Ok(report) => report,
         Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Bootstrap stack watermark audit before activation: ");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Bootstrap stack watermark audit before activation: ",
+            );
             arch::x86_64::serial::write_str(error.as_str());
             arch::x86_64::serial::write_str("\r\n");
             debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_FAILED\r\n");
@@ -5153,7 +5534,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let previous_stack_byte = match current_stack_pointer.checked_sub(1) {
         Some(address) => address,
         None => {
-            arch::x86_64::serial::write_str("[FAIL] Current stack pointer cannot be decremented safely.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Current stack pointer cannot be decremented safely.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_PREFLIGHT_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -5166,7 +5549,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         || (bootstrap_stack.start() & 0xfff) != 0
         || (bootstrap_stack.end() & 0xfff) != 0
     {
-        arch::x86_64::serial::write_str("[FAIL] Dedicated bootstrap stack bounds or active RSP are invalid.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Dedicated bootstrap stack bounds or active RSP are invalid.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_VALIDATION_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -5196,9 +5581,8 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     // hardware range while keeping exhaustion explicit and fail-closed.
     const CRITICAL_TABLE_FRAME_CAPACITY: usize = 512;
 
-    let mut critical_table_frames:
-        [Option<memory::PhysicalFrame<'_>>; CRITICAL_TABLE_FRAME_CAPACITY] =
-        core::array::from_fn(|_| None);
+    let mut critical_table_frames: [Option<memory::PhysicalFrame<'_>>;
+        CRITICAL_TABLE_FRAME_CAPACITY] = core::array::from_fn(|_| None);
     let mut critical_table_frame_active = [false; CRITICAL_TABLE_FRAME_CAPACITY];
 
     for slot in critical_table_frames.iter_mut() {
@@ -5220,7 +5604,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     } {
         Ok(table) => table,
         Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Complete kernel-image detached page-table initialization: ");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Complete kernel-image detached page-table initialization: ",
+            );
             arch::x86_64::serial::write_str(error.as_str());
             arch::x86_64::serial::write_str("\r\n");
             debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_MAPPING_FAILED\r\n");
@@ -5267,7 +5653,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         };
 
         if critical_mapping_count >= critical_mapping_workspace.len() {
-            arch::x86_64::serial::write_str("[FAIL] Complete kernel-image mapping workspace is too small.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Complete kernel-image mapping workspace is too small.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_MAPPING_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -5279,7 +5667,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
     let kernel_image_pages_planned = critical_mapping_count as u64;
     if kernel_image_pages_planned != kernel_image_report.total_pages() {
-        arch::x86_64::serial::write_str("[FAIL] Kernel-image page iterator disagrees with active audit count.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Kernel-image page iterator disagrees with active audit count.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_MAPPING_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -5313,7 +5703,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         }
         if !already_covered {
             if critical_mapping_count >= critical_mapping_workspace.len() {
-                arch::x86_64::serial::write_str("[FAIL] Complete critical mapping workspace is too small.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Complete critical mapping workspace is too small.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_MAPPING_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -5346,7 +5738,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let table_hhdm_address = match hhdm_offset.checked_add(physical) {
             Some(address) => address,
             None => {
-                arch::x86_64::serial::write_str("[FAIL] Active page-table HHDM dependency address overflowed.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Active page-table HHDM dependency address overflowed.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_ADDRESS_SPACE_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -5440,13 +5834,17 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
     };
-    arch::x86_64::serial::write_str("[ OK ] HHDM does not create writable aliases of protected code/read-only pages\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] HHDM does not create writable aliases of protected code/read-only pages\r\n",
+    );
     arch::x86_64::serial::write_str("[HHDM-ALIASES] critical_pages_in_allocatable_ranges=");
     arch::x86_64::serial::write_dec_u64(hhdm_alias_policy_pages);
     arch::x86_64::serial::write_str("\r\n");
     debugcon_write_str("[DEBUG] ZYROS_HHDM_ALIAS_POLICY_PASSED\r\n");
 
-    arch::x86_64::serial::write_str("[ OK ] Complete linker-defined kernel image pages planned\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Complete linker-defined kernel image pages planned\r\n",
+    );
     arch::x86_64::serial::write_str("[PAGING] kernel_image_pages=");
     arch::x86_64::serial::write_dec_u64(kernel_image_pages_planned);
     arch::x86_64::serial::write_str(" total_critical_pages=");
@@ -5468,15 +5866,18 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             critical_mappings,
             &mut undersized_critical_workspace,
         )
-    } != Err(
-        arch::x86_64::activation::CriticalMappingBuildError::WorkspaceTooSmall,
-    ) || critical_page_table.mapping_count() != 0
+    } != Err(arch::x86_64::activation::CriticalMappingBuildError::WorkspaceTooSmall)
+        || critical_page_table.mapping_count() != 0
     {
-        arch::x86_64::serial::write_str("[FAIL] Critical mapping builder did not reject an undersized workspace cleanly.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Critical mapping builder did not reject an undersized workspace cleanly.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_CRITICAL_KERNEL_MAPPING_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str("[ OK ] Critical mapping builder rejected undersized workspace without writes\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Critical mapping builder rejected undersized workspace without writes\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_CRITICAL_MAPPING_WORKSPACE_PASSED\r\n");
 
     let mut critical_page_workspace = [0u64; CRITICAL_MAPPING_CAPACITY];
@@ -5502,7 +5903,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         || critical_page_count != critical_page_table.mapping_count()
         || critical_page_count > critical_page_workspace.len()
     {
-        arch::x86_64::serial::write_str("[FAIL] Critical kernel mapping count is inconsistent.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Critical kernel mapping count is inconsistent.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_CRITICAL_KERNEL_MAPPING_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -5524,7 +5927,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
     };
-    arch::x86_64::serial::write_str("[ OK ] Complete allocatable HHDM ranges mapped into detached root\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Complete allocatable HHDM ranges mapped into detached root\r\n",
+    );
     arch::x86_64::serial::write_str("[HHDM-CANDIDATE] regions=");
     arch::x86_64::serial::write_dec_u64(direct_map_build_report.allocatable_regions());
     arch::x86_64::serial::write_str(" bytes=");
@@ -5549,7 +5954,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         debugcon_write_str("[DEBUG] ZYROS_2M_PAGE_LIFECYCLE_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str("[ OK ] Detached 2 MiB page mapping unmap/remap lifecycle passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Detached 2 MiB page mapping unmap/remap lifecycle passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_2M_PAGE_LIFECYCLE_PASSED\r\n");
 
     let buddy_hhdm_admission = match arch::x86_64::kernel_address_space::audit_buddy_hhdm_admission(
@@ -5576,7 +5983,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         }
     };
     let direct_map_audit_report = buddy_hhdm_admission.hhdm_audit();
-    arch::x86_64::serial::write_str("[ OK ] Complete allocatable HHDM coverage and RW/NX/supervisor permissions audited\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Complete allocatable HHDM coverage and RW/NX/supervisor permissions audited\r\n",
+    );
     arch::x86_64::serial::write_str("[HHDM-AUDIT] regions=");
     arch::x86_64::serial::write_dec_u64(direct_map_audit_report.allocatable_regions());
     arch::x86_64::serial::write_str(" pages=");
@@ -5585,7 +5994,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_dec_u64(direct_map_audit_report.bytes_checked());
     arch::x86_64::serial::write_str("\r\n");
     debugcon_write_str("[DEBUG] ZYROS_COMPLETE_HHDM_AUDIT_PASSED\r\n");
-    arch::x86_64::serial::write_str("[ OK ] Buddy zone inventory admitted by complete active/candidate HHDM audit\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Buddy zone inventory admitted by complete active/candidate HHDM audit\r\n",
+    );
     arch::x86_64::serial::write_str("[BUDDY-HHDM] zones=");
     arch::x86_64::serial::write_dec_u64(buddy_hhdm_admission.zone_count() as u64);
     arch::x86_64::serial::write_str(" planned_frames=");
@@ -5597,20 +6008,23 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_ADMISSION_PASSED\r\n");
 
-    let candidate_table_audit = match arch::x86_64::kernel_address_space::audit_candidate_table_frames(
-        &mut critical_page_table,
-        hhdm_offset,
-    ) {
-        Ok(report) => report,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Candidate page-table HHDM reachability: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_CANDIDATE_TABLE_HHDM_AUDIT_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-    arch::x86_64::serial::write_str("[ OK ] Candidate page-table workspace is reachable through candidate HHDM\r\n");
+    let candidate_table_audit =
+        match arch::x86_64::kernel_address_space::audit_candidate_table_frames(
+            &mut critical_page_table,
+            hhdm_offset,
+        ) {
+            Ok(report) => report,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Candidate page-table HHDM reachability: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_CANDIDATE_TABLE_HHDM_AUDIT_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+    arch::x86_64::serial::write_str(
+        "[ OK ] Candidate page-table workspace is reachable through candidate HHDM\r\n",
+    );
     arch::x86_64::serial::write_str("[TABLE-HHDM] workspace_frames=");
     arch::x86_64::serial::write_dec_u64(candidate_table_audit.workspace_frames());
     arch::x86_64::serial::write_str(" active_frames=");
@@ -5626,7 +6040,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     ) {
         Ok(report) => report,
         Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Populated address-space activation preflight: ");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Populated address-space activation preflight: ",
+            );
             arch::x86_64::serial::write_str(error.as_str());
             arch::x86_64::serial::write_str("\r\n");
             debugcon_write_str("[DEBUG] ZYROS_CRITICAL_KERNEL_MAPPING_FAILED\r\n");
@@ -5635,7 +6051,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     };
 
     if preflight_report.critical_mappings_verified() != critical_mappings.len() {
-        arch::x86_64::serial::write_str("[FAIL] Activation preflight did not verify every required page.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Activation preflight did not verify every required page.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_CRITICAL_KERNEL_MAPPING_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -5643,12 +6061,8 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     // Rehearse the proposed transition without executing MOV CR3. Capture all
     // architectural state again after the audits and prove that the rehearsal
     // itself left the current CPU and descriptor state unchanged.
-    let rehearsal_cpu_after = unsafe {
-        arch::x86_64::activation::PagingCpuState::capture()
-    };
-    let rehearsal_rsp_after = unsafe {
-        arch::x86_64::activation::read_current_stack_pointer()
-    };
+    let rehearsal_cpu_after = unsafe { arch::x86_64::activation::PagingCpuState::capture() };
+    let rehearsal_rsp_after = unsafe { arch::x86_64::activation::read_current_stack_pointer() };
     let idtr_after = unsafe { arch::x86_64::activation::read_current_idtr() };
     let gdtr_after = unsafe { arch::x86_64::activation::read_current_gdtr() };
     let cs_after = unsafe { arch::x86_64::activation::read_current_cs_selector() };
@@ -5744,7 +6158,11 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         .map(|report| report.ist_gate_count())
         .unwrap_or(u64::MAX);
 
-    let expected_ist_gate_count = if cfg!(feature = "qemu-ist-test") { 2 } else { 1 };
+    let expected_ist_gate_count = if cfg!(feature = "qemu-ist-test") {
+        2
+    } else {
+        1
+    };
     let tss_ist_policy_supported = limine_base_revision >= MINIMUM_LIMINE_BASE_REVISION
         && task_state_segment_range.is_some()
         && ist_gate_count == expected_ist_gate_count
@@ -5752,13 +6170,13 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let ldt_inactive = ldtr_selector == 0 && ldtr_after == 0;
 
     let hhdm_complete = direct_map_audit_report.pages_checked() > 0
-        && direct_map_audit_report.pages_checked()
+        && direct_map_audit_report
+            .pages_checked()
             .checked_mul(arch::x86_64::BASE_PAGE_SIZE)
             == Some(direct_map_audit_report.bytes_checked());
     let candidate_table_frames_reachable = candidate_table_audit.workspace_frames()
         == critical_page_table.table_frame_capacity() as u64
-        && candidate_table_audit.active_frames()
-            == critical_page_table.used_table_frames() as u64;
+        && candidate_table_audit.active_frames() == critical_page_table.used_table_frames() as u64;
 
     let candidate_root_physical = critical_page_table.root_physical_address();
     let active_root_physical = cpu_paging_state.active_root_physical_address();
@@ -5786,12 +6204,14 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         );
 
     let has_role = |role: arch::x86_64::activation::CriticalMappingRole| {
-        critical_mappings.iter().any(|mapping| mapping.role() == role)
+        critical_mappings
+            .iter()
+            .any(|mapping| mapping.role() == role)
     };
-    let allocator_dependencies_preserved = has_role(
-        arch::x86_64::activation::CriticalMappingRole::KernelWritableData,
-    ) && has_role(arch::x86_64::activation::CriticalMappingRole::KernelStack)
-        && preflight_report.critical_mappings_verified() == critical_mappings.len();
+    let allocator_dependencies_preserved =
+        has_role(arch::x86_64::activation::CriticalMappingRole::KernelWritableData)
+            && has_role(arch::x86_64::activation::CriticalMappingRole::KernelStack)
+            && preflight_report.critical_mappings_verified() == critical_mappings.len();
 
     // No AP startup, scheduler, or cross-CPU TLB protocol exists in this
     // milestone. The current QEMU boot is therefore a single-BSP environment.
@@ -5816,19 +6236,18 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         // transition test exercises the rollback path after this report.
         rollback_mechanism_verified: false,
     };
-    let readiness_context =
-        arch::x86_64::activation_readiness::ActivationReadinessContext {
-            active_root: active_root_physical,
-            candidate_root: candidate_root_physical,
-            raw_cr3: cpu_paging_state.raw_cr3(),
-            physical_address_bits: cpu_paging_state.physical_address_bits(),
-            active_paging_levels: cpu_paging_state.paging_levels(),
-            candidate_paging_levels: critical_page_table.levels(),
-            pcid_enabled: cpu_paging_state.pcid_enabled(),
-            pcid_supported: arch::x86_64::activation::pcid_supported(),
-            invpcid_supported: arch::x86_64::activation::invpcid_supported(),
-            global_pages_enabled: cpu_paging_state.global_pages_enabled(),
-        };
+    let readiness_context = arch::x86_64::activation_readiness::ActivationReadinessContext {
+        active_root: active_root_physical,
+        candidate_root: candidate_root_physical,
+        raw_cr3: cpu_paging_state.raw_cr3(),
+        physical_address_bits: cpu_paging_state.physical_address_bits(),
+        active_paging_levels: cpu_paging_state.paging_levels(),
+        candidate_paging_levels: critical_page_table.levels(),
+        pcid_enabled: cpu_paging_state.pcid_enabled(),
+        pcid_supported: arch::x86_64::activation::pcid_supported(),
+        invpcid_supported: arch::x86_64::activation::invpcid_supported(),
+        global_pages_enabled: cpu_paging_state.global_pages_enabled(),
+    };
     let readiness_report =
         arch::x86_64::activation_readiness::evaluate(readiness_context, evidence);
 
@@ -5841,9 +6260,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str(" stack_rsp=");
     arch::x86_64::serial::write_hex_u64(rehearsal_rsp_after);
     arch::x86_64::serial::write_str(" stack_headroom=");
-    arch::x86_64::serial::write_dec_u64(
-        rehearsal_rsp_after.saturating_sub(stack_range.start()),
-    );
+    arch::x86_64::serial::write_dec_u64(rehearsal_rsp_after.saturating_sub(stack_range.start()));
     arch::x86_64::serial::write_str("\r\n");
 
     arch::x86_64::serial::write_str("[READINESS-CHECKS] cpu_stable=");
@@ -5910,9 +6327,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str(" pge=");
     arch::x86_64::serial::write_dec_u64(readiness_report.global_pages_enabled() as u64);
     arch::x86_64::serial::write_str(" rollback_mechanism_verified=");
-    arch::x86_64::serial::write_dec_u64(
-        readiness_report.rollback_mechanism_verified() as u64,
-    );
+    arch::x86_64::serial::write_dec_u64(readiness_report.rollback_mechanism_verified() as u64);
     arch::x86_64::serial::write_str("\r\n");
 
     for blocker in arch::x86_64::activation_readiness::ActivationBlocker::ALL {
@@ -5930,12 +6345,16 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::activation_readiness::ActivationBlocker::RollbackMechanismNotVerified,
         );
     if !expected_no_go {
-        arch::x86_64::serial::write_str("[FAIL] Activation readiness has unexpected blockers or an invalid decision.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] Activation readiness has unexpected blockers or an invalid decision.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_READINESS_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
 
-    arch::x86_64::serial::write_str("[ OK ] Read-only activation rehearsal passed; CR3 and CPU paging state unchanged\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Read-only activation rehearsal passed; CR3 and CPU paging state unchanged\r\n",
+    );
     arch::x86_64::serial::write_str("[TLB-PLAN] non_global=");
     if readiness_report.pcid_enabled() {
         arch::x86_64::serial::write_str("CR3-reload-preserve-PCID-no-flush-clear");
@@ -5985,7 +6404,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_dec_u64(cpu_paging_state.smap_enabled() as u64);
     arch::x86_64::serial::write_str("\r\n");
 
-    arch::x86_64::serial::write_str("[ OK ] Complete independent kernel address-space dependency audit passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Complete independent kernel address-space dependency audit passed\r\n",
+    );
     arch::x86_64::serial::write_str("[PAGING] critical_pages_mapped=");
     arch::x86_64::serial::write_dec_u64(critical_page_count as u64);
     arch::x86_64::serial::write_str(" critical_mappings_verified=");
@@ -6010,7 +6431,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_dec_u64(critical_page_table.available_table_frames() as u64);
     arch::x86_64::serial::write_str("\r\n");
 
-    arch::x86_64::serial::write_str("[ OK ] Native detached x86-64 multi-mapping page-table test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Native detached x86-64 multi-mapping page-table test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_MULTI_MAPPING_TEST_PASSED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_NATIVE_PAGING_TEST_PASSED\r\n");
 
@@ -6021,10 +6444,8 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     {
         const TABLE_FRAME_WORKSPACE_CAPACITY: usize = 5;
         let table_frame_count = page_table_levels as usize;
-        let mut table_frame_slots: [
-            Option<memory::PhysicalFrame<'_>>;
-            TABLE_FRAME_WORKSPACE_CAPACITY
-        ] = core::array::from_fn(|_| None);
+        let mut table_frame_slots: [Option<memory::PhysicalFrame<'_>>;
+            TABLE_FRAME_WORKSPACE_CAPACITY] = core::array::from_fn(|_| None);
         let mut original_table_frame_addresses = [0u64; TABLE_FRAME_WORKSPACE_CAPACITY];
 
         for index in 0..table_frame_count {
@@ -6046,7 +6467,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let page_size = match memory::PageSize::new(4096) {
             Ok(value) => value,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Owned page-table lifecycle page size is invalid.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Owned page-table lifecycle page size is invalid.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -6054,7 +6477,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let page_permissions = match memory::PagePermissions::new(true, true, false) {
             Ok(value) => value,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Owned page-table lifecycle permissions are invalid.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Owned page-table lifecycle permissions are invalid.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -6068,7 +6493,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(value) => value,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Owned page-table lifecycle mapping descriptor is invalid.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Owned page-table lifecycle mapping descriptor is invalid.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -6085,7 +6512,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         } {
             Ok(table) => table,
             Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] Owned page-table lifecycle initialization: ");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Owned page-table lifecycle initialization: ",
+                );
                 arch::x86_64::serial::write_str(error.as_str());
                 arch::x86_64::serial::write_str("\r\n");
                 debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
@@ -6104,28 +6533,33 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || ownership_test_table.guard_count() != 0
             || ownership_test_table.used_table_frames() != 1
         {
-            arch::x86_64::serial::write_str("[FAIL] Owned page-table lifecycle did not return to an empty root.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Owned page-table lifecycle did not return to an empty root.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
 
-        let mut reclaimed_table_frames = match unsafe {
-            ownership_test_table.into_reclaimable_frames(&mut frame_allocator)
-        } {
-            Ok(frames) => frames,
-            Err((error, _table)) => {
-                arch::x86_64::serial::write_str("[FAIL] Owned page-table frame reclamation preflight: ");
-                arch::x86_64::serial::write_str(error.as_str());
-                arch::x86_64::serial::write_str("\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
+        let mut reclaimed_table_frames =
+            match unsafe { ownership_test_table.into_reclaimable_frames(&mut frame_allocator) } {
+                Ok(frames) => frames,
+                Err((error, _table)) => {
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Owned page-table frame reclamation preflight: ",
+                    );
+                    arch::x86_64::serial::write_str(error.as_str());
+                    arch::x86_64::serial::write_str("\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            };
 
         let released_table_frames = match reclaimed_table_frames.release_all() {
             Ok(count) => count,
             Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] Returning owned page-table frames to PMM: ");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Returning owned page-table frames to PMM: ",
+                );
                 arch::x86_64::serial::write_str(error.as_str());
                 arch::x86_64::serial::write_str("\r\n");
                 debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
@@ -6135,7 +6569,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         if released_table_frames != table_frame_count
             || reclaimed_table_frames.remaining_frames() != 0
         {
-            arch::x86_64::serial::write_str("[FAIL] Owned page-table frame release count is inconsistent.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Owned page-table frame release count is inconsistent.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -6145,29 +6581,30 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             .iter()
             .any(Option::is_some)
         {
-            arch::x86_64::serial::write_str("[FAIL] Released page-table workspace still contains ownership tokens.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Released page-table workspace still contains ownership tokens.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
 
-        let mut reused_table_frames: [
-            Option<memory::PhysicalFrame<'_>>;
-            TABLE_FRAME_WORKSPACE_CAPACITY
-        ] = core::array::from_fn(|_| None);
+        let mut reused_table_frames: [Option<memory::PhysicalFrame<'_>>;
+            TABLE_FRAME_WORKSPACE_CAPACITY] = core::array::from_fn(|_| None);
         for index in 0..table_frame_count {
             let frame = allocate_frame_or_halt(
                 &mut frame_allocator,
                 "Reused page-table lifecycle frame allocation",
                 "[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n",
             );
-            if !original_table_frame_addresses[..table_frame_count]
-                .contains(&frame.start_address())
+            if !original_table_frame_addresses[..table_frame_count].contains(&frame.start_address())
                 || reused_table_frames[..index]
                     .iter()
                     .filter_map(|slot| slot.as_ref())
                     .any(|previous| previous.start_address() == frame.start_address())
             {
-                arch::x86_64::serial::write_str("[FAIL] PMM did not uniquely reuse the reclaimed page-table frames.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] PMM did not uniquely reuse the reclaimed page-table frames.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -6176,7 +6613,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
         for slot in reused_table_frames[..table_frame_count].iter_mut() {
             let Some(frame) = slot.take() else {
-                arch::x86_64::serial::write_str("[FAIL] Reused page-table frame token disappeared.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Reused page-table frame token disappeared.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
                 arch::x86_64::halt_forever();
             };
@@ -6190,7 +6629,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         }
 
         if let Err(error) = frame_allocator.free_frame(backing_frame) {
-            arch::x86_64::serial::write_str("[FAIL] Returning page-table lifecycle backing frame: ");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Returning page-table lifecycle backing frame: ",
+            );
             arch::x86_64::serial::write_str(error.reason().as_str());
             arch::x86_64::serial::write_str("\r\n");
             debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
@@ -6207,13 +6648,15 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let allocated_frames_before = frame_allocator.allocated_frames();
         let table_frame_count = page_table_levels as usize;
         if table_frame_count == 0 || table_frame_count > DESTROY_TABLE_FRAME_CAPACITY {
-            arch::x86_64::serial::write_str("[FAIL] Registered destruction table-frame capacity is invalid.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Registered destruction table-frame capacity is invalid.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
 
-        let mut table_frame_slots: [Option<memory::PhysicalFrame<'_>>; DESTROY_TABLE_FRAME_CAPACITY] =
-            core::array::from_fn(|_| None);
+        let mut table_frame_slots: [Option<memory::PhysicalFrame<'_>>;
+            DESTROY_TABLE_FRAME_CAPACITY] = core::array::from_fn(|_| None);
         for slot in table_frame_slots[..table_frame_count].iter_mut() {
             *slot = Some(allocate_frame_or_halt(
                 &mut frame_allocator,
@@ -6227,7 +6670,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let address_space_id = match registry.create() {
             Ok(id) => id,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Registered destruction record creation failed.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Registered destruction record creation failed.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -6244,7 +6689,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         } {
             Ok(table) => table,
             Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] Registered destruction page-table initialization: ");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Registered destruction page-table initialization: ",
+                );
                 arch::x86_64::serial::write_str(error.as_str());
                 arch::x86_64::serial::write_str("\r\n");
                 debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
@@ -6276,7 +6723,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let destroy_page_size = match memory::PageSize::new(4096) {
             Ok(size) => size,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Registered destruction page size invalid.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Registered destruction page size invalid.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -6284,7 +6733,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let destroy_permissions = match memory::PagePermissions::new(true, true, false) {
             Ok(permissions) => permissions,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Registered destruction permissions invalid.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Registered destruction permissions invalid.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -6297,13 +6748,17 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         ) {
             Ok(mapping) => mapping,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Registered destruction mapping descriptor invalid.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Registered destruction mapping descriptor invalid.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
         };
 
-        if registered_space.map_4k(destroy_mapping, &backing_frame).is_err()
+        if registered_space
+            .map_4k(destroy_mapping, &backing_frame)
+            .is_err()
             || registered_space.mark_ready().is_err()
         {
             arch::x86_64::serial::write_str("[FAIL] Registered destruction setup failed.\r\n");
@@ -6317,17 +6772,22 @@ pub extern "C" fn zyros_kernel_main() -> ! {
                     memory::AddressSpaceError::MappingsRemain,
                 ),
             )
-            || registered_space.info().map(|info| info.state()) != Ok(memory::AddressSpaceState::Ready)
+            || registered_space.info().map(|info| info.state())
+                != Ok(memory::AddressSpaceState::Ready)
             || registered_space.info().map(|info| info.mapping_count()) != Ok(1)
             || registered_space.unmap_4k(destroy_virtual).is_err()
         {
-            arch::x86_64::serial::write_str("[FAIL] Registered destruction did not safely reject a live mapping.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Registered destruction did not safely reject a live mapping.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
 
         if let Err(error) = frame_allocator.free_frame(backing_frame) {
-            arch::x86_64::serial::write_str("[FAIL] Returning registered destruction backing frame: ");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Returning registered destruction backing frame: ",
+            );
             arch::x86_64::serial::write_str(error.reason().as_str());
             arch::x86_64::serial::write_str("\r\n");
             let _returned_frame = error.into_frame();
@@ -6335,23 +6795,26 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
 
-        let mut destruction = match unsafe {
-            registered_space.begin_backend_destruction(&mut frame_allocator)
-        } {
-            Ok(destruction) => destruction,
-            Err((error, _space)) => {
-                arch::x86_64::serial::write_str("[FAIL] Registered address-space destruction preflight: ");
-                arch::x86_64::serial::write_str(error.as_str());
-                arch::x86_64::serial::write_str("\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
+        let mut destruction =
+            match unsafe { registered_space.begin_backend_destruction(&mut frame_allocator) } {
+                Ok(destruction) => destruction,
+                Err((error, _space)) => {
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Registered address-space destruction preflight: ",
+                    );
+                    arch::x86_64::serial::write_str(error.as_str());
+                    arch::x86_64::serial::write_str("\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            };
 
         let released_count = match destruction.release_all() {
             Ok(count) => count,
             Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] Registered address-space resource release: ");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Registered address-space resource release: ",
+                );
                 arch::x86_64::serial::write_str(error.as_str());
                 arch::x86_64::serial::write_str("\r\n");
                 debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
@@ -6364,18 +6827,25 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             || destruction.id() != address_space_id
             || destruction.release_all() != Ok(0)
         {
-            arch::x86_64::serial::write_str("[FAIL] Registered address-space destruction audit failed.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Registered address-space destruction audit failed.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
         drop(destruction);
 
         if registry.used() != 0
-            || registry.info(address_space_id).err() != Some(memory::AddressSpaceError::UnknownAddressSpace)
-            || table_frame_slots[..table_frame_count].iter().any(Option::is_some)
+            || registry.info(address_space_id).err()
+                != Some(memory::AddressSpaceError::UnknownAddressSpace)
+            || table_frame_slots[..table_frame_count]
+                .iter()
+                .any(Option::is_some)
             || frame_allocator.allocated_frames() != allocated_frames_before
         {
-            arch::x86_64::serial::write_str("[FAIL] Registered address-space resources remained after destruction.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Registered address-space resources remained after destruction.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -6403,7 +6873,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
     };
-    arch::x86_64::serial::write_str("[ OK ] Buddy-backed detached page-table allocation, map/unmap, and reclamation passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Buddy-backed detached page-table allocation, map/unmap, and reclamation passed\r\n",
+    );
     arch::x86_64::serial::write_str("[BUDDY-PGTABLE] zone_base=");
     arch::x86_64::serial::write_hex_u64(buddy_page_table_report.zone_base());
     arch::x86_64::serial::write_str(" zone_frames=");
@@ -6424,7 +6896,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str(" writable=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_writable_pages());
     arch::x86_64::serial::write_str(" user=");
-    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_user_accessible_pages());
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.active_hhdm_user_accessible_pages(),
+    );
     arch::x86_64::serial::write_str(" executable=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_executable_pages());
     arch::x86_64::serial::write_str(" wx=");
@@ -6454,7 +6928,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str(" nxe=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.nx_preflight_nxe_enabled() as u64);
     arch::x86_64::serial::write_str(" interrupts_disabled=");
-    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.nx_preflight_interrupts_disabled() as u64);
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.nx_preflight_interrupts_disabled() as u64
+    );
     arch::x86_64::serial::write_str(" status=passed\r\n");
     if buddy_page_table_report.nx_rollback_test_verified() {
         arch::x86_64::serial::write_str("[BUDDY-HHDM-NX-ROLLBACK-TEST] published_ptes=");
@@ -6485,7 +6961,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str(" post_executable_aliases=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.post_alias_executable_entries());
     arch::x86_64::serial::write_str(" post_wx_aliases=");
-    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.post_alias_writable_executable_entries());
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.post_alias_writable_executable_entries(),
+    );
     arch::x86_64::serial::write_str(" rollback=not-needed status=committed\r\n");
     arch::x86_64::serial::write_str("[BUDDY-PHYSICAL-ALIASES] entries=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.physical_alias_entries());
@@ -6517,7 +6995,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str(" executable_entries=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.post_alias_executable_entries());
     arch::x86_64::serial::write_str(" wx_entries=");
-    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.post_alias_writable_executable_entries());
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.post_alias_writable_executable_entries(),
+    );
     arch::x86_64::serial::write_str(" writable_table_pages=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.post_alias_writable_table_pages());
     arch::x86_64::serial::write_str(" status=verified\r\n");
@@ -6544,11 +7024,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
     #[cfg(not(feature = "qemu-cr3-rollback-test"))]
     {
-        let current_paging_state = unsafe {
-            arch::x86_64::activation::PagingCpuState::capture()
-        };
+        let current_paging_state = unsafe { arch::x86_64::activation::PagingCpuState::capture() };
         if (current_paging_state.raw_cr3() & !(1u64 << 63))
-                != (cpu_paging_state.raw_cr3() & !(1u64 << 63))
+            != (cpu_paging_state.raw_cr3() & !(1u64 << 63))
             || current_paging_state.active_root_physical_address()
                 != cpu_paging_state.active_root_physical_address()
             || current_paging_state.active_root_physical_address()
@@ -6608,8 +7086,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         if critical_table_frames_returned != candidate_table_capacity
             || critical_table_frames.iter().any(Option::is_some)
             || critical_table_frame_active.iter().any(|active| *active)
-            || frame_allocator.allocated_frames()
-                + critical_table_frames_returned as u64
+            || frame_allocator.allocated_frames() + critical_table_frames_returned as u64
                 != critical_table_allocated_before_release
         {
             arch::x86_64::serial::write_str(
@@ -6640,14 +7117,12 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let late_expected_frames = handoff_summary.frame_count();
         let late_issued_frames = late_pmm_accounting.issued_frames();
         let late_reusable_frames = late_pmm_accounting.reusable_frames();
-        let late_buddy_claims_clear = handoff_claim_words.iter().all(|word| {
-            word.load(core::sync::atomic::Ordering::Acquire) == 0
-        });
-        let late_interrupts_disabled =
-            !arch::x86_64::activation::interrupts_enabled();
+        let late_buddy_claims_clear = handoff_claim_words
+            .iter()
+            .all(|word| word.load(core::sync::atomic::Ordering::Acquire) == 0);
+        let late_interrupts_disabled = !arch::x86_64::activation::interrupts_enabled();
 
-        let late_failed_mask =
-            (((!late_consistent) as u32) << 0)
+        let late_failed_mask = (((!late_consistent) as u32) << 0)
             | (((!late_quiescent) as u32) << 1)
             | (((late_allocated_frames != 0) as u32) << 2)
             | (((late_total_frames != late_expected_frames) as u32) << 3)
@@ -6690,7 +7165,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             debugcon_write_str("[DEBUG] ZYROS_LATE_BOOT_PMM_QUIESCENCE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
-        arch::x86_64::serial::write_str("[PMM-LATE-QUIESCENCE] consistent=1 quiescent=1 allocated=0 frames=");
+        arch::x86_64::serial::write_str(
+            "[PMM-LATE-QUIESCENCE] consistent=1 quiescent=1 allocated=0 frames=",
+        );
         arch::x86_64::serial::write_dec_u64(late_total_frames);
         arch::x86_64::serial::write_str(" issued=");
         arch::x86_64::serial::write_dec_u64(late_issued_frames);
@@ -6731,26 +7208,23 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
 
-        let final_summary = match final_handoff_domain.validate_zone_plans(
-            18,
-            handoff_classes,
-            handoff_plans,
-        ) {
-            Ok(summary) => summary,
-            Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] Final Buddy source-plan validation: ");
-                arch::x86_64::serial::write_str(error.as_str());
-                arch::x86_64::serial::write_str("\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
+        let final_summary =
+            match final_handoff_domain.validate_zone_plans(18, handoff_classes, handoff_plans) {
+                Ok(summary) => summary,
+                Err(error) => {
+                    arch::x86_64::serial::write_str("[FAIL] Final Buddy source-plan validation: ");
+                    arch::x86_64::serial::write_str(error.as_str());
+                    arch::x86_64::serial::write_str("\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+            };
         if final_summary != handoff_summary
             || final_summary.zone_count() != handoff_plan_count
             || final_summary.frame_count() != late_expected_frames
-            || handoff_claim_words.iter().any(|word| {
-                word.load(core::sync::atomic::Ordering::Acquire) != 0
-            })
+            || handoff_claim_words
+                .iter()
+                .any(|word| word.load(core::sync::atomic::Ordering::Acquire) != 0)
         {
             arch::x86_64::serial::write_str(
                 "[FAIL] Final Buddy plan, inventory, or claim workspace differs from preflight.\r\n",
@@ -6785,31 +7259,30 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
 
-        let (final_prepared_manager, final_report) =
-            match prepare_buddy_batch_preflight(
-                &final_claim_set,
-                &mut free_blocks_storage[..],
-                &mut bitmap_storage[..],
-                &mut prepared_descriptor_storage[..],
-                &mut committed_descriptor_storage[..],
-                true,
-            ) {
-                Ok((Some(prepared), report)) => (prepared, report),
-                Ok((None, _)) => {
-                    arch::x86_64::serial::write_str(
+        let (final_prepared_manager, final_report) = match prepare_buddy_batch_preflight(
+            &final_claim_set,
+            &mut free_blocks_storage[..],
+            &mut bitmap_storage[..],
+            &mut prepared_descriptor_storage[..],
+            &mut committed_descriptor_storage[..],
+            true,
+        ) {
+            Ok((Some(prepared), report)) => (prepared, report),
+            Ok((None, _)) => {
+                arch::x86_64::serial::write_str(
                         "[FAIL] Final Buddy preparation unexpectedly discarded its prepared manager.\r\n",
                     );
-                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-                Err(error) => {
-                    arch::x86_64::serial::write_str("[FAIL] Final simultaneous Buddy preparation: ");
-                    arch::x86_64::serial::write_str(error.as_str());
-                    arch::x86_64::serial::write_str("\r\n");
-                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-            };
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Final simultaneous Buddy preparation: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
         if final_report.zone_count != handoff_plan_count
             || final_report.total_frames != late_expected_frames
             || final_claim_set.claimed_count() != handoff_plan_count
@@ -6829,9 +7302,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::serial::write_str("[BUDDY-OWNERSHIP-COMMIT] zones=");
         arch::x86_64::serial::write_dec_u64(boot_buddy_manager.zone_count() as u64);
         arch::x86_64::serial::write_str(" frames=");
-        arch::x86_64::serial::write_dec_u64(
-            boot_buddy_manager.total_frames().unwrap_or(0),
-        );
+        arch::x86_64::serial::write_dec_u64(boot_buddy_manager.total_frames().unwrap_or(0));
         arch::x86_64::serial::write_str(" claims=");
         arch::x86_64::serial::write_dec_u64(final_claim_set.claimed_count() as u64);
         arch::x86_64::serial::write_str(" committed=1 pmm_restoration=forbidden\r\n");
@@ -6927,16 +7398,17 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         // Tokens remain live simultaneously so overlap, alignment and aggregate
         // accounting are checked before reverse-order release and coalescing.
         let stress_orders = [0u8, 1, 2, 3];
-        let mut stress_allocations:
-            [Option<memory::ClaimedBuddyZoneAllocation<'_, '_, '_, '_, _>>; 4] =
-            [None, None, None, None];
+        let mut stress_allocations: [Option<memory::ClaimedBuddyZoneAllocation<'_, '_, '_, '_, _>>;
+            4] = [None, None, None, None];
         let stress_frame_size = boot_buddy_manager.frame_size().bytes();
         let mut stress_allocated_frames = 0u64;
         for (index, order) in stress_orders.iter().copied().enumerate() {
             let allocation = match boot_buddy_manager.allocate(order, None) {
                 Ok(Some(allocation)) => allocation,
                 Ok(None) => {
-                    arch::x86_64::serial::write_str("[FAIL] Buddy stress allocation exhausted at order ");
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Buddy stress allocation exhausted at order ",
+                    );
                     arch::x86_64::serial::write_dec_u64(order as u64);
                     arch::x86_64::serial::write_str(".\r\n");
                     debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
@@ -6954,7 +7426,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             let alignment = match stress_frame_size.checked_mul(expected_frames) {
                 Some(alignment) => alignment,
                 None => {
-                    arch::x86_64::serial::write_str("[FAIL] Buddy stress alignment overflowed.\r\n");
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Buddy stress alignment overflowed.\r\n",
+                    );
                     debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
                     arch::x86_64::halt_forever();
                 }
@@ -6965,7 +7439,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
                 || allocation.physical_start() == 0
                 || allocation.physical_start() % alignment != 0
             {
-                arch::x86_64::serial::write_str("[FAIL] Buddy stress allocation has invalid order, size, or alignment.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Buddy stress allocation has invalid order, size, or alignment.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -6976,14 +7452,18 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             {
                 Some(end) => end,
                 None => {
-                    arch::x86_64::serial::write_str("[FAIL] Buddy stress allocation range overflowed.\r\n");
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Buddy stress allocation range overflowed.\r\n",
+                    );
                     debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
                     arch::x86_64::halt_forever();
                 }
             };
             for previous_index in 0..index {
                 let Some(previous) = stress_allocations[previous_index].as_ref() else {
-                    arch::x86_64::serial::write_str("[FAIL] Earlier Buddy stress allocation token is missing.\r\n");
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Earlier Buddy stress allocation token is missing.\r\n",
+                    );
                     debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
                     arch::x86_64::halt_forever();
                 };
@@ -6994,7 +7474,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
                 {
                     Some(end) => end,
                     None => {
-                        arch::x86_64::serial::write_str("[FAIL] Existing Buddy stress allocation range overflowed.\r\n");
+                        arch::x86_64::serial::write_str(
+                            "[FAIL] Existing Buddy stress allocation range overflowed.\r\n",
+                        );
                         debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
                         arch::x86_64::halt_forever();
                     }
@@ -7002,7 +7484,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
                 if allocation.physical_start() < previous_end
                     && previous.physical_start() < allocation_end
                 {
-                    arch::x86_64::serial::write_str("[FAIL] Buddy stress allocations overlap physically.\r\n");
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Buddy stress allocations overlap physically.\r\n",
+                    );
                     debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
                     arch::x86_64::halt_forever();
                 }
@@ -7010,7 +7494,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             stress_allocated_frames = match stress_allocated_frames.checked_add(expected_frames) {
                 Some(total) => total,
                 None => {
-                    arch::x86_64::serial::write_str("[FAIL] Buddy stress frame total overflowed.\r\n");
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Buddy stress frame total overflowed.\r\n",
+                    );
                     debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
                     arch::x86_64::halt_forever();
                 }
@@ -7021,17 +7507,22 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let stress_live_accounting = match boot_buddy_manager.audit() {
             Ok(accounting) => accounting,
             Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Buddy audit failed with multi-order allocations live.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Buddy audit failed with multi-order allocations live.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
         };
         if stress_live_accounting.total_frames() != late_expected_frames
             || stress_live_accounting.allocated_frames() != stress_allocated_frames
-            || stress_live_accounting.free_frames() + stress_allocated_frames != late_expected_frames
+            || stress_live_accounting.free_frames() + stress_allocated_frames
+                != late_expected_frames
             || stress_allocated_frames != 15
         {
-            arch::x86_64::serial::write_str("[FAIL] Buddy multi-order live-allocation accounting is inconsistent.\r\n");
+            arch::x86_64::serial::write_str(
+                "[FAIL] Buddy multi-order live-allocation accounting is inconsistent.\r\n",
+            );
             debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -7039,7 +7530,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         let mut stress_freed_allocations = 0u64;
         for index in (0..stress_allocations.len()).rev() {
             let Some(allocation) = stress_allocations[index].take() else {
-                arch::x86_64::serial::write_str("[FAIL] Buddy stress allocation token disappeared before release.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Buddy stress allocation token disappeared before release.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
                 arch::x86_64::halt_forever();
             };
@@ -7085,11 +7578,20 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         // layout and profile differences directly comparable in CI artifacts.
         for index in 0..boot_buddy_manager.zone_count() {
             let base = boot_buddy_manager.zone_base_address(index).unwrap_or(0);
-            let free = boot_buddy_manager.zone_free_frames(index).unwrap_or(u64::MAX);
-            let allocated = boot_buddy_manager.zone_allocated_frames(index).unwrap_or(u64::MAX);
-            let class = boot_buddy_manager.zone_class(index).map(|value| value.value()).unwrap_or(0) as u64;
+            let free = boot_buddy_manager
+                .zone_free_frames(index)
+                .unwrap_or(u64::MAX);
+            let allocated = boot_buddy_manager
+                .zone_allocated_frames(index)
+                .unwrap_or(u64::MAX);
+            let class = boot_buddy_manager
+                .zone_class(index)
+                .map(|value| value.value())
+                .unwrap_or(0) as u64;
             if base == 0 || free == u64::MAX || allocated == u64::MAX || allocated != 0 {
-                arch::x86_64::serial::write_str("[FAIL] Committed Buddy zone inventory is incomplete after stress test.\r\n");
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Committed Buddy zone inventory is incomplete after stress test.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_BUDDY_ZONE_INVENTORY_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -7123,11 +7625,10 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         // handoff profile, so the zero-token quiescence gate is explicitly
         // deferred while all non-candidate fixtures must already be returned.
         let rollback_pmm_accounting = frame_allocator.accounting_snapshot();
-        let rollback_claims_clear = handoff_claim_words.iter().all(|word| {
-            word.load(core::sync::atomic::Ordering::Acquire) == 0
-        });
-        let rollback_interrupts_disabled =
-            !arch::x86_64::activation::interrupts_enabled();
+        let rollback_claims_clear = handoff_claim_words
+            .iter()
+            .all(|word| word.load(core::sync::atomic::Ordering::Acquire) == 0);
+        let rollback_interrupts_disabled = !arch::x86_64::activation::interrupts_enabled();
         if !rollback_pmm_accounting.is_consistent()
             || rollback_pmm_accounting.allocated_frames() != candidate_table_capacity as u64
             || rollback_pmm_accounting.total_frames() != handoff_summary.frame_count()
@@ -7140,7 +7641,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             debugcon_write_str("[DEBUG] ZYROS_PMM_QUIESCENCE_CR3_PROFILE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
-        arch::x86_64::serial::write_str("[PMM-LATE-CHECK] mode=cr3-rollback-test consistent=1 allocated=");
+        arch::x86_64::serial::write_str(
+            "[PMM-LATE-CHECK] mode=cr3-rollback-test consistent=1 allocated=",
+        );
         arch::x86_64::serial::write_dec_u64(rollback_pmm_accounting.allocated_frames());
         arch::x86_64::serial::write_str(" candidate_frames=");
         arch::x86_64::serial::write_dec_u64(candidate_table_capacity as u64);
@@ -7148,7 +7651,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::serial::write_dec_u64(candidate_table_used as u64);
         arch::x86_64::serial::write_str(" candidate_available=");
         arch::x86_64::serial::write_dec_u64(candidate_table_available as u64);
-        arch::x86_64::serial::write_str(" claims_clear=1 interrupts_disabled=1 quiescence=deferred\r\n");
+        arch::x86_64::serial::write_str(
+            " claims_clear=1 interrupts_disabled=1 quiescence=deferred\r\n",
+        );
         arch::x86_64::serial::write_str("[PMM-CR3-ROLLBACK-RETENTION] candidate_frames=");
         arch::x86_64::serial::write_dec_u64(candidate_table_capacity as u64);
         arch::x86_64::serial::write_str(" retained=1 quiescence=deferred\r\n");
@@ -7186,9 +7691,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
 
-        if let Err(error) = unsafe {
-            arch::x86_64::activation::arm_transition_rollback(old_cr3)
-        } {
+        if let Err(error) = unsafe { arch::x86_64::activation::arm_transition_rollback(old_cr3) } {
             arch::x86_64::serial::write_str("[FAIL] Could not arm CR3 rollback: ");
             arch::x86_64::serial::write_str(error);
             arch::x86_64::serial::write_str("\r\n");
@@ -7205,12 +7708,10 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::serial::write_hex_u64(candidate_cr3);
         arch::x86_64::serial::write_str("\r\n");
 
-        let rollback_resumed = unsafe {
-            arch::x86_64::activation::switch_to_candidate_then_raise_ud(candidate_cr3)
-        };
-        let post_rollback_paging_state = unsafe {
-            arch::x86_64::activation::PagingCpuState::capture()
-        };
+        let rollback_resumed =
+            unsafe { arch::x86_64::activation::switch_to_candidate_then_raise_ud(candidate_cr3) };
+        let post_rollback_paging_state =
+            unsafe { arch::x86_64::activation::PagingCpuState::capture() };
         let old_root_restored = post_rollback_paging_state.active_root_physical_address()
             == (old_cr3 & !0x0fff)
             && (post_rollback_paging_state.raw_cr3() & !(1u64 << 63)) == old_cr3;
@@ -7231,18 +7732,14 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         // pre-transition PMM snapshot or a hard-coded retention diagnostic.
         // Candidate frames remain intentionally retained until this test
         // profile halts; this is not a reclamation authorization.
-        let post_resume_rsp = unsafe {
-            arch::x86_64::activation::read_current_stack_pointer()
-        };
-        let post_resume_paging_state = unsafe {
-            arch::x86_64::activation::PagingCpuState::capture()
-        };
+        let post_resume_rsp = unsafe { arch::x86_64::activation::read_current_stack_pointer() };
+        let post_resume_paging_state =
+            unsafe { arch::x86_64::activation::PagingCpuState::capture() };
         let post_resume_pmm_accounting = frame_allocator.accounting_snapshot();
-        let post_resume_claims_clear = handoff_claim_words.iter().all(|word| {
-            word.load(core::sync::atomic::Ordering::Acquire) == 0
-        });
-        let post_resume_interrupts_disabled =
-            !arch::x86_64::activation::interrupts_enabled();
+        let post_resume_claims_clear = handoff_claim_words
+            .iter()
+            .all(|word| word.load(core::sync::atomic::Ordering::Acquire) == 0);
+        let post_resume_interrupts_disabled = !arch::x86_64::activation::interrupts_enabled();
 
         let post_resume_workspace_slots = critical_page_table
             .frame_workspace()
@@ -7284,22 +7781,22 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             }
         }
         let post_resume_workspace_root = critical_page_table.root_physical_address();
-        let post_resume_root_slot_address =
-            critical_page_table.table_frame_physical_address_at(0).unwrap_or(0);
+        let post_resume_root_slot_address = critical_page_table
+            .table_frame_physical_address_at(0)
+            .unwrap_or(0);
         let post_resume_root_slot_verified =
             post_resume_root_slot_address == candidate_root_physical_address;
         let post_resume_active_root_matches =
             post_resume_paging_state.active_root_physical_address() == (old_cr3 & !0x0fff);
         let post_resume_raw_cr3_matches =
             (post_resume_paging_state.raw_cr3() & !(1u64 << 63)) == old_cr3;
-        let post_resume_candidate_root_distinct =
-            candidate_root_physical_address
-                != post_resume_paging_state.active_root_physical_address();
-        let post_resume_root_verified =
-            post_resume_workspace_root == candidate_root_physical_address
-                && post_resume_candidate_root_distinct
-                && post_resume_active_root_matches
-                && post_resume_raw_cr3_matches;
+        let post_resume_candidate_root_distinct = candidate_root_physical_address
+            != post_resume_paging_state.active_root_physical_address();
+        let post_resume_root_verified = post_resume_workspace_root
+            == candidate_root_physical_address
+            && post_resume_candidate_root_distinct
+            && post_resume_active_root_matches
+            && post_resume_raw_cr3_matches;
 
         let post_resume_capacity_matches =
             critical_page_table.table_frame_capacity() == candidate_table_capacity;
@@ -7311,32 +7808,26 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             critical_page_table.mapping_count() == candidate_table_mapping_count;
         let post_resume_workspace_slots_match =
             post_resume_workspace_slots == candidate_table_capacity;
-        let post_resume_active_slots_match =
-            post_resume_active_slots == candidate_table_used;
-        let post_resume_workspace_arithmetic_matches =
-            critical_page_table
-                .used_table_frames()
-                .checked_add(critical_page_table.available_table_frames())
-                == Some(critical_page_table.table_frame_capacity());
-        let post_resume_workspace_verified =
-            post_resume_capacity_matches
-                && post_resume_used_matches
-                && post_resume_available_matches
-                && post_resume_mapping_count_matches
-                && post_resume_workspace_slots_match
-                && post_resume_active_slots_match
-                && post_resume_unique_frame_addresses
-                && post_resume_root_slot_verified;
+        let post_resume_active_slots_match = post_resume_active_slots == candidate_table_used;
+        let post_resume_workspace_arithmetic_matches = critical_page_table
+            .used_table_frames()
+            .checked_add(critical_page_table.available_table_frames())
+            == Some(critical_page_table.table_frame_capacity());
+        let post_resume_workspace_verified = post_resume_capacity_matches
+            && post_resume_used_matches
+            && post_resume_available_matches
+            && post_resume_mapping_count_matches
+            && post_resume_workspace_slots_match
+            && post_resume_active_slots_match
+            && post_resume_unique_frame_addresses
+            && post_resume_root_slot_verified;
 
         let kernel_virtual_address = memory::VirtualAddress::new(kernel_entry_address);
-        let candidate_kernel_translation =
-            critical_page_table.translate(kernel_virtual_address);
-        let active_kernel_translation =
-            page_table_inspector.translate(kernel_virtual_address);
+        let candidate_kernel_translation = critical_page_table.translate(kernel_virtual_address);
+        let active_kernel_translation = page_table_inspector.translate(kernel_virtual_address);
         let post_resume_kernel_candidate_present =
             matches!(&candidate_kernel_translation, Ok(Some(_)));
-        let post_resume_kernel_active_present =
-            matches!(&active_kernel_translation, Ok(Some(_)));
+        let post_resume_kernel_active_present = matches!(&active_kernel_translation, Ok(Some(_)));
         let post_resume_kernel_physical_match =
             match (&candidate_kernel_translation, &active_kernel_translation) {
                 (Ok(Some(candidate)), Ok(Some(active))) => {
@@ -7344,43 +7835,38 @@ pub extern "C" fn zyros_kernel_main() -> ! {
                 }
                 _ => false,
             };
-        let post_resume_kernel_candidate_permissions_verified =
-            match &candidate_kernel_translation {
-                Ok(Some(candidate)) => {
-                    candidate.is_executable()
-                        && !candidate.is_writable()
-                        && !candidate.is_user_accessible()
-                }
-                _ => false,
-            };
-        let post_resume_kernel_active_permissions_verified =
-            match &active_kernel_translation {
-                Ok(Some(active)) => {
-                    active.permissions().is_executable()
-                        && !active.permissions().is_writable()
-                        && !active.permissions().is_user_accessible()
-                }
-                _ => false,
-            };
-        let post_resume_kernel_translation_verified =
-            post_resume_kernel_candidate_present
-                && post_resume_kernel_active_present
-                && post_resume_kernel_physical_match
-                && post_resume_kernel_candidate_permissions_verified
-                && post_resume_kernel_active_permissions_verified;
+        let post_resume_kernel_candidate_permissions_verified = match &candidate_kernel_translation
+        {
+            Ok(Some(candidate)) => {
+                candidate.is_executable()
+                    && !candidate.is_writable()
+                    && !candidate.is_user_accessible()
+            }
+            _ => false,
+        };
+        let post_resume_kernel_active_permissions_verified = match &active_kernel_translation {
+            Ok(Some(active)) => {
+                active.permissions().is_executable()
+                    && !active.permissions().is_writable()
+                    && !active.permissions().is_user_accessible()
+            }
+            _ => false,
+        };
+        let post_resume_kernel_translation_verified = post_resume_kernel_candidate_present
+            && post_resume_kernel_active_present
+            && post_resume_kernel_physical_match
+            && post_resume_kernel_candidate_permissions_verified
+            && post_resume_kernel_active_permissions_verified;
 
         let stack_range_after_resume = kernel_image_layout.bootstrap_stack();
         let post_resume_stack_in_range = post_resume_rsp >= stack_range_after_resume.start()
             && post_resume_rsp < stack_range_after_resume.end();
         let stack_virtual_address = memory::VirtualAddress::new(post_resume_rsp);
-        let candidate_stack_translation =
-            critical_page_table.translate(stack_virtual_address);
-        let active_stack_translation =
-            page_table_inspector.translate(stack_virtual_address);
+        let candidate_stack_translation = critical_page_table.translate(stack_virtual_address);
+        let active_stack_translation = page_table_inspector.translate(stack_virtual_address);
         let post_resume_stack_candidate_present =
             matches!(&candidate_stack_translation, Ok(Some(_)));
-        let post_resume_stack_active_present =
-            matches!(&active_stack_translation, Ok(Some(_)));
+        let post_resume_stack_active_present = matches!(&active_stack_translation, Ok(Some(_)));
         let post_resume_stack_physical_match =
             match (&candidate_stack_translation, &active_stack_translation) {
                 (Ok(Some(candidate)), Ok(Some(active))) => {
@@ -7388,31 +7874,28 @@ pub extern "C" fn zyros_kernel_main() -> ! {
                 }
                 _ => false,
             };
-        let post_resume_stack_candidate_permissions_verified =
-            match &candidate_stack_translation {
-                Ok(Some(candidate)) => {
-                    candidate.is_writable()
-                        && !candidate.is_executable()
-                        && !candidate.is_user_accessible()
-                }
-                _ => false,
-            };
-        let post_resume_stack_active_permissions_verified =
-            match &active_stack_translation {
-                Ok(Some(active)) => {
-                    active.permissions().is_writable()
-                        && !active.permissions().is_executable()
-                        && !active.permissions().is_user_accessible()
-                }
-                _ => false,
-            };
-        let post_resume_stack_translation_verified =
-            post_resume_stack_in_range
-                && post_resume_stack_candidate_present
-                && post_resume_stack_active_present
-                && post_resume_stack_physical_match
-                && post_resume_stack_candidate_permissions_verified
-                && post_resume_stack_active_permissions_verified;
+        let post_resume_stack_candidate_permissions_verified = match &candidate_stack_translation {
+            Ok(Some(candidate)) => {
+                candidate.is_writable()
+                    && !candidate.is_executable()
+                    && !candidate.is_user_accessible()
+            }
+            _ => false,
+        };
+        let post_resume_stack_active_permissions_verified = match &active_stack_translation {
+            Ok(Some(active)) => {
+                active.permissions().is_writable()
+                    && !active.permissions().is_executable()
+                    && !active.permissions().is_user_accessible()
+            }
+            _ => false,
+        };
+        let post_resume_stack_translation_verified = post_resume_stack_in_range
+            && post_resume_stack_candidate_present
+            && post_resume_stack_active_present
+            && post_resume_stack_physical_match
+            && post_resume_stack_candidate_permissions_verified
+            && post_resume_stack_active_permissions_verified;
 
         let post_resume_pmm_consistent = post_resume_pmm_accounting.is_consistent();
         let post_resume_pmm_allocated_matches =
@@ -7435,7 +7918,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::serial::write_str(" root_slot=");
         arch::x86_64::serial::write_hex_u64(post_resume_root_slot_address);
         arch::x86_64::serial::write_str(" active_root=");
-        arch::x86_64::serial::write_hex_u64(post_resume_paging_state.active_root_physical_address());
+        arch::x86_64::serial::write_hex_u64(
+            post_resume_paging_state.active_root_physical_address(),
+        );
         arch::x86_64::serial::write_str(" expected_old_root=");
         arch::x86_64::serial::write_hex_u64(old_cr3 & !0x0fff);
         arch::x86_64::serial::write_str(" raw_cr3=");
@@ -7498,56 +7983,46 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::serial::write_dec_u64(post_resume_workspace_verified as u64);
         arch::x86_64::serial::write_str("\r\n");
 
-        let candidate_kernel_physical_address =
-            match &candidate_kernel_translation {
-                Ok(Some(translation)) => translation.physical_address().value(),
-                _ => 0,
-            };
-        let active_kernel_physical_address =
-            match &active_kernel_translation {
-                Ok(Some(translation)) => translation.physical_address().value(),
-                _ => 0,
-            };
-        let candidate_kernel_page_size =
-            match &candidate_kernel_translation {
-                Ok(Some(translation)) => translation.page_size_bytes(),
-                _ => 0,
-            };
-        let active_kernel_page_size =
-            match &active_kernel_translation {
-                Ok(Some(translation)) => translation.page_size_bytes(),
-                _ => 0,
-            };
-        let candidate_kernel_writable =
-            match &candidate_kernel_translation {
-                Ok(Some(translation)) => translation.is_writable(),
-                _ => false,
-            };
-        let candidate_kernel_executable =
-            match &candidate_kernel_translation {
-                Ok(Some(translation)) => translation.is_executable(),
-                _ => false,
-            };
-        let candidate_kernel_user =
-            match &candidate_kernel_translation {
-                Ok(Some(translation)) => translation.is_user_accessible(),
-                _ => false,
-            };
-        let active_kernel_writable =
-            match &active_kernel_translation {
-                Ok(Some(translation)) => translation.permissions().is_writable(),
-                _ => false,
-            };
-        let active_kernel_executable =
-            match &active_kernel_translation {
-                Ok(Some(translation)) => translation.permissions().is_executable(),
-                _ => false,
-            };
-        let active_kernel_user =
-            match &active_kernel_translation {
-                Ok(Some(translation)) => translation.permissions().is_user_accessible(),
-                _ => false,
-            };
+        let candidate_kernel_physical_address = match &candidate_kernel_translation {
+            Ok(Some(translation)) => translation.physical_address().value(),
+            _ => 0,
+        };
+        let active_kernel_physical_address = match &active_kernel_translation {
+            Ok(Some(translation)) => translation.physical_address().value(),
+            _ => 0,
+        };
+        let candidate_kernel_page_size = match &candidate_kernel_translation {
+            Ok(Some(translation)) => translation.page_size_bytes(),
+            _ => 0,
+        };
+        let active_kernel_page_size = match &active_kernel_translation {
+            Ok(Some(translation)) => translation.page_size_bytes(),
+            _ => 0,
+        };
+        let candidate_kernel_writable = match &candidate_kernel_translation {
+            Ok(Some(translation)) => translation.is_writable(),
+            _ => false,
+        };
+        let candidate_kernel_executable = match &candidate_kernel_translation {
+            Ok(Some(translation)) => translation.is_executable(),
+            _ => false,
+        };
+        let candidate_kernel_user = match &candidate_kernel_translation {
+            Ok(Some(translation)) => translation.is_user_accessible(),
+            _ => false,
+        };
+        let active_kernel_writable = match &active_kernel_translation {
+            Ok(Some(translation)) => translation.permissions().is_writable(),
+            _ => false,
+        };
+        let active_kernel_executable = match &active_kernel_translation {
+            Ok(Some(translation)) => translation.permissions().is_executable(),
+            _ => false,
+        };
+        let active_kernel_user = match &active_kernel_translation {
+            Ok(Some(translation)) => translation.permissions().is_user_accessible(),
+            _ => false,
+        };
 
         arch::x86_64::serial::write_str("[CR3-POST-RESUME-KERNEL] va=");
         arch::x86_64::serial::write_hex_u64(kernel_entry_address);
@@ -7596,63 +8071,55 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::serial::write_str(" active_user=");
         arch::x86_64::serial::write_dec_u64(active_kernel_user as u64);
         arch::x86_64::serial::write_str(" candidate_permissions_verified=");
-        arch::x86_64::serial::write_dec_u64(post_resume_kernel_candidate_permissions_verified as u64);
+        arch::x86_64::serial::write_dec_u64(
+            post_resume_kernel_candidate_permissions_verified as u64,
+        );
         arch::x86_64::serial::write_str(" active_permissions_verified=");
         arch::x86_64::serial::write_dec_u64(post_resume_kernel_active_permissions_verified as u64);
         arch::x86_64::serial::write_str(" verified=");
         arch::x86_64::serial::write_dec_u64(post_resume_kernel_translation_verified as u64);
         arch::x86_64::serial::write_str("\r\n");
 
-        let candidate_stack_physical_address =
-            match &candidate_stack_translation {
-                Ok(Some(translation)) => translation.physical_address().value(),
-                _ => 0,
-            };
-        let active_stack_physical_address =
-            match &active_stack_translation {
-                Ok(Some(translation)) => translation.physical_address().value(),
-                _ => 0,
-            };
-        let candidate_stack_page_size =
-            match &candidate_stack_translation {
-                Ok(Some(translation)) => translation.page_size_bytes(),
-                _ => 0,
-            };
-        let active_stack_page_size =
-            match &active_stack_translation {
-                Ok(Some(translation)) => translation.page_size_bytes(),
-                _ => 0,
-            };
-        let candidate_stack_writable =
-            match &candidate_stack_translation {
-                Ok(Some(translation)) => translation.is_writable(),
-                _ => false,
-            };
-        let candidate_stack_executable =
-            match &candidate_stack_translation {
-                Ok(Some(translation)) => translation.is_executable(),
-                _ => false,
-            };
-        let candidate_stack_user =
-            match &candidate_stack_translation {
-                Ok(Some(translation)) => translation.is_user_accessible(),
-                _ => false,
-            };
-        let active_stack_writable =
-            match &active_stack_translation {
-                Ok(Some(translation)) => translation.permissions().is_writable(),
-                _ => false,
-            };
-        let active_stack_executable =
-            match &active_stack_translation {
-                Ok(Some(translation)) => translation.permissions().is_executable(),
-                _ => false,
-            };
-        let active_stack_user =
-            match &active_stack_translation {
-                Ok(Some(translation)) => translation.permissions().is_user_accessible(),
-                _ => false,
-            };
+        let candidate_stack_physical_address = match &candidate_stack_translation {
+            Ok(Some(translation)) => translation.physical_address().value(),
+            _ => 0,
+        };
+        let active_stack_physical_address = match &active_stack_translation {
+            Ok(Some(translation)) => translation.physical_address().value(),
+            _ => 0,
+        };
+        let candidate_stack_page_size = match &candidate_stack_translation {
+            Ok(Some(translation)) => translation.page_size_bytes(),
+            _ => 0,
+        };
+        let active_stack_page_size = match &active_stack_translation {
+            Ok(Some(translation)) => translation.page_size_bytes(),
+            _ => 0,
+        };
+        let candidate_stack_writable = match &candidate_stack_translation {
+            Ok(Some(translation)) => translation.is_writable(),
+            _ => false,
+        };
+        let candidate_stack_executable = match &candidate_stack_translation {
+            Ok(Some(translation)) => translation.is_executable(),
+            _ => false,
+        };
+        let candidate_stack_user = match &candidate_stack_translation {
+            Ok(Some(translation)) => translation.is_user_accessible(),
+            _ => false,
+        };
+        let active_stack_writable = match &active_stack_translation {
+            Ok(Some(translation)) => translation.permissions().is_writable(),
+            _ => false,
+        };
+        let active_stack_executable = match &active_stack_translation {
+            Ok(Some(translation)) => translation.permissions().is_executable(),
+            _ => false,
+        };
+        let active_stack_user = match &active_stack_translation {
+            Ok(Some(translation)) => translation.permissions().is_user_accessible(),
+            _ => false,
+        };
 
         arch::x86_64::serial::write_str("[CR3-POST-RESUME-STACK] rsp=");
         arch::x86_64::serial::write_hex_u64(post_resume_rsp);
@@ -7707,7 +8174,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::serial::write_str(" active_user=");
         arch::x86_64::serial::write_dec_u64(active_stack_user as u64);
         arch::x86_64::serial::write_str(" candidate_permissions_verified=");
-        arch::x86_64::serial::write_dec_u64(post_resume_stack_candidate_permissions_verified as u64);
+        arch::x86_64::serial::write_dec_u64(
+            post_resume_stack_candidate_permissions_verified as u64,
+        );
         arch::x86_64::serial::write_str(" active_permissions_verified=");
         arch::x86_64::serial::write_dec_u64(post_resume_stack_active_permissions_verified as u64);
         arch::x86_64::serial::write_str(" verified=");
@@ -7746,16 +8215,36 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::serial::write_str("\r\n");
 
         let mut post_resume_failure_mask = 0u64;
-        if !post_resume_root_verified { post_resume_failure_mask |= 1 << 0; }
-        if !post_resume_workspace_verified { post_resume_failure_mask |= 1 << 1; }
-        if !post_resume_kernel_translation_verified { post_resume_failure_mask |= 1 << 2; }
-        if !post_resume_stack_in_range { post_resume_failure_mask |= 1 << 3; }
-        if !post_resume_stack_translation_verified { post_resume_failure_mask |= 1 << 4; }
-        if !post_resume_pmm_consistent { post_resume_failure_mask |= 1 << 5; }
-        if !post_resume_pmm_allocated_matches { post_resume_failure_mask |= 1 << 6; }
-        if !post_resume_pmm_total_matches { post_resume_failure_mask |= 1 << 7; }
-        if !post_resume_claims_clear { post_resume_failure_mask |= 1 << 8; }
-        if !post_resume_interrupts_disabled { post_resume_failure_mask |= 1 << 9; }
+        if !post_resume_root_verified {
+            post_resume_failure_mask |= 1 << 0;
+        }
+        if !post_resume_workspace_verified {
+            post_resume_failure_mask |= 1 << 1;
+        }
+        if !post_resume_kernel_translation_verified {
+            post_resume_failure_mask |= 1 << 2;
+        }
+        if !post_resume_stack_in_range {
+            post_resume_failure_mask |= 1 << 3;
+        }
+        if !post_resume_stack_translation_verified {
+            post_resume_failure_mask |= 1 << 4;
+        }
+        if !post_resume_pmm_consistent {
+            post_resume_failure_mask |= 1 << 5;
+        }
+        if !post_resume_pmm_allocated_matches {
+            post_resume_failure_mask |= 1 << 6;
+        }
+        if !post_resume_pmm_total_matches {
+            post_resume_failure_mask |= 1 << 7;
+        }
+        if !post_resume_claims_clear {
+            post_resume_failure_mask |= 1 << 8;
+        }
+        if !post_resume_interrupts_disabled {
+            post_resume_failure_mask |= 1 << 9;
+        }
 
         arch::x86_64::serial::write_str("[CR3-POST-RESUME-CHECKS] root=");
         arch::x86_64::serial::write_dec_u64(post_resume_root_verified as u64);
@@ -7805,7 +8294,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::serial::write_str(" candidate_root=");
         arch::x86_64::serial::write_hex_u64(candidate_root_physical_address);
         arch::x86_64::serial::write_str(" active_root=");
-        arch::x86_64::serial::write_hex_u64(post_resume_paging_state.active_root_physical_address());
+        arch::x86_64::serial::write_hex_u64(
+            post_resume_paging_state.active_root_physical_address(),
+        );
         arch::x86_64::serial::write_str(
             " root_verified=1 kernel_translation_verified=1 stack_translation_verified=1 claims_clear=1 interrupts_disabled=1 quiescence=deferred status=verified\\r\\n",
         );
@@ -7825,7 +8316,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         unsafe {
             asm!("int3");
         }
-        arch::x86_64::serial::write_str("[FAIL] IST1 test interrupt returned without exception dispatch.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] IST1 test interrupt returned without exception dispatch.\r\n",
+        );
         debugcon_write_str("[DEBUG] ZYROS_IST_STACK_TEST_FAILED\r\n");
     }
 
@@ -7838,7 +8331,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         unsafe {
             asm!("int3");
         }
-        arch::x86_64::serial::write_str("[FAIL] INT3 returned without reaching the exception handler.\r\n");
+        arch::x86_64::serial::write_str(
+            "[FAIL] INT3 returned without reaching the exception handler.\r\n",
+        );
     }
 
     #[cfg(not(any(
@@ -7853,8 +8348,6 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
     arch::x86_64::halt_forever();
 }
-
-
 
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {

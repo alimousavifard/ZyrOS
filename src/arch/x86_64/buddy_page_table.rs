@@ -11,21 +11,19 @@
 use core::sync::atomic::{compiler_fence, fence, AtomicUsize, Ordering};
 
 use crate::memory::{
-    BuddyFreeBlockSlot, BuddyZoneClass, ClaimedBuddyZoneManager, FrameSize,
-    MemoryRegion, MemoryRegionKind, MemoryRegionSource, MemoryReservationKind,
-    MemoryReservationOwner, MemoryReservationSource, MemoryZoneClassPolicy,
-    MemoryZonePlan, PhysicalAddress, PhysicalFrameAllocator, PhysicalMemoryDomain,
-    PhysicalMemoryDomainOwner, PageMapping, PagePermissions, PageSize, VirtualAddress,
+    BuddyFreeBlockSlot, BuddyZoneClass, ClaimedBuddyZoneManager, FrameSize, MemoryRegion,
+    MemoryRegionKind, MemoryRegionSource, MemoryReservationKind, MemoryReservationOwner,
+    MemoryReservationSource, MemoryZoneClassPolicy, MemoryZonePlan, PageMapping, PagePermissions,
+    PageSize, PhysicalAddress, PhysicalFrameAllocator, PhysicalMemoryDomain,
+    PhysicalMemoryDomainOwner, VirtualAddress,
 };
 
+use super::activation;
 use super::direct_map::DirectMapView;
 use super::frame_provider::KernelFrameProvider;
-use super::activation;
 use super::paging_build::{self, DetachedPageTable};
 use super::paging_inspect::{PageTableInspector, PageTableLeafRecord};
-use super::tlb::{
-    self, TlbCpuState, TlbInvalidationRequest, TlbInvalidationStrategy,
-};
+use super::tlb::{self, TlbCpuState, TlbInvalidationRequest, TlbInvalidationStrategy};
 
 const PAGE_BYTES: u64 = 4096;
 const ZONE_FRAME_COUNT: u64 = 16;
@@ -70,9 +68,7 @@ static mut BUDDY_PAGE_TABLE_TEST_MEMORY: BuddyPageTableTestMemory =
 #[used]
 #[link_section = ".bss.zyros_buddy_physical_aliases"]
 static mut BUDDY_PHYSICAL_ALIAS_STORAGE: PhysicalAliasInventoryStorage =
-    PhysicalAliasInventoryStorage(
-        [PageTableLeafRecord::EMPTY; MAX_PHYSICAL_ALIAS_RECORDS],
-    );
+    PhysicalAliasInventoryStorage([PageTableLeafRecord::EMPTY; MAX_PHYSICAL_ALIAS_RECORDS]);
 
 // This owner is separate from the normal PMM owner because the test pool is a
 // disjoint subdomain carved out of the kernel-owned image reservation.
@@ -424,8 +420,8 @@ fn collect_hhdm_nx_snapshots(
     let mut found = 0usize;
 
     for alias in aliases.iter().copied() {
-        let is_hhdm_alias = alias.virtual_base() >= hhdm_virtual_base
-            && alias.virtual_base() < hhdm_virtual_end;
+        let is_hhdm_alias =
+            alias.virtual_base() >= hhdm_virtual_base && alias.virtual_base() < hhdm_virtual_end;
 
         if alias.permissions().is_executable() && !is_hhdm_alias {
             return Err("an executable physical alias exists outside the expected HHDM range");
@@ -514,9 +510,7 @@ fn collect_hhdm_nx_snapshots(
             return Err("HHDM NX transaction leaf-entry storage is not writable supervisor memory");
         }
 
-        let observed_entry = unsafe {
-            (entry_virtual_address as *const u64).read_volatile()
-        };
+        let observed_entry = unsafe { (entry_virtual_address as *const u64).read_volatile() };
         if !pte_matches_except_hardware_updated_bits(observed_entry, alias.raw_entry())
             || observed_entry & PRESENT == 0
             || observed_entry & WRITABLE == 0
@@ -556,12 +550,9 @@ fn rollback_hhdm_nx_transaction(
     // Validate the complete set before restoring any entry. Each entry must
     // still be either its exact pre-transaction value or that value with NX set.
     for snapshot in snapshots.iter().copied() {
-        let current = unsafe {
-            (snapshot.entry_virtual_address as *const u64).read_volatile()
-        };
+        let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
         let original = snapshot.original_entry & !HARDWARE_UPDATED_PTE_BITS;
-        let nx_updated = (snapshot.original_entry | NO_EXECUTE)
-            & !HARDWARE_UPDATED_PTE_BITS;
+        let nx_updated = (snapshot.original_entry | NO_EXECUTE) & !HARDWARE_UPDATED_PTE_BITS;
         let current_without_ad = current & !HARDWARE_UPDATED_PTE_BITS;
         if current_without_ad != original && current_without_ad != nx_updated {
             return Err("HHDM NX rollback found an unexpected PTE value");
@@ -570,8 +561,7 @@ fn rollback_hhdm_nx_transaction(
 
     for snapshot in snapshots.iter().copied() {
         unsafe {
-            (snapshot.entry_virtual_address as *mut u64)
-                .write_volatile(snapshot.original_entry);
+            (snapshot.entry_virtual_address as *mut u64).write_volatile(snapshot.original_entry);
         }
     }
     compiler_fence(Ordering::SeqCst);
@@ -582,9 +572,7 @@ fn rollback_hhdm_nx_transaction(
     }
 
     for snapshot in snapshots.iter().copied() {
-        let current = unsafe {
-            (snapshot.entry_virtual_address as *const u64).read_volatile()
-        };
+        let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
         if !pte_matches_except_hardware_updated_bits(current, snapshot.original_entry)
             || current & NO_EXECUTE != 0
         {
@@ -687,9 +675,7 @@ fn commit_hhdm_nx_transition(
         return Err("HHDM NX transaction CPU or NXE state changed before its first PTE write");
     }
     for snapshot in snapshots.iter().copied() {
-        let current = unsafe {
-            (snapshot.entry_virtual_address as *const u64).read_volatile()
-        };
+        let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
         if !pte_matches_except_hardware_updated_bits(current, snapshot.original_entry)
             || current & NO_EXECUTE != 0
         {
@@ -699,15 +685,20 @@ fn commit_hhdm_nx_transition(
 
     let mut pages_updated = 0u64;
     for snapshot in snapshots.iter().copied() {
-        let current = unsafe {
-            (snapshot.entry_virtual_address as *const u64).read_volatile()
-        };
+        let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
         if !pte_matches_except_hardware_updated_bits(current, snapshot.original_entry)
             || current & NO_EXECUTE != 0
         {
             let rollback = rollback_and_verify_hhdm_nx_transaction(
-                active, direct_map, physical_base, kernel_virtual_base,
-                hhdm_virtual_base, aliases, original_audit, &snapshots, cpu,
+                active,
+                direct_map,
+                physical_base,
+                kernel_virtual_base,
+                hhdm_virtual_base,
+                aliases,
+                original_audit,
+                &snapshots,
+                cpu,
             );
             return Err(if rollback.is_ok() {
                 "HHDM NX transaction changed during publication; original PTEs restored and verified"
@@ -716,8 +707,7 @@ fn commit_hhdm_nx_transition(
             });
         }
         unsafe {
-            (snapshot.entry_virtual_address as *mut u64)
-                .write_volatile(current | NO_EXECUTE);
+            (snapshot.entry_virtual_address as *mut u64).write_volatile(current | NO_EXECUTE);
         }
         pages_updated += 1;
     }
@@ -728,8 +718,15 @@ fn commit_hhdm_nx_transition(
     for index in 0..snapshots.len() {
         let Some(plan) = plans[index].as_ref() else {
             let rollback = rollback_and_verify_hhdm_nx_transaction(
-                active, direct_map, physical_base, kernel_virtual_base,
-                hhdm_virtual_base, aliases, original_audit, &snapshots, cpu,
+                active,
+                direct_map,
+                physical_base,
+                kernel_virtual_base,
+                hhdm_virtual_base,
+                aliases,
+                original_audit,
+                &snapshots,
+                cpu,
             );
             return Err(if rollback.is_ok() {
                 "HHDM NX invalidation plan disappeared; original PTEs restored and verified"
@@ -739,8 +736,15 @@ fn commit_hhdm_nx_transition(
         };
         if unsafe { tlb::execute_local(plan) }.is_err() {
             let rollback = rollback_and_verify_hhdm_nx_transaction(
-                active, direct_map, physical_base, kernel_virtual_base,
-                hhdm_virtual_base, aliases, original_audit, &snapshots, cpu,
+                active,
+                direct_map,
+                physical_base,
+                kernel_virtual_base,
+                hhdm_virtual_base,
+                aliases,
+                original_audit,
+                &snapshots,
+                cpu,
             );
             return Err(if rollback.is_ok() {
                 "HHDM NX TLB invalidation failed; original PTEs restored and rollback verified"
@@ -775,16 +779,20 @@ fn commit_hhdm_nx_transition(
     }
 
     for snapshot in snapshots.iter().copied() {
-        let current = unsafe {
-            (snapshot.entry_virtual_address as *const u64).read_volatile()
-        };
+        let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
         let expected = snapshot.original_entry | NO_EXECUTE;
-        if !pte_matches_except_hardware_updated_bits(current, expected)
-            || current & NO_EXECUTE == 0
+        if !pte_matches_except_hardware_updated_bits(current, expected) || current & NO_EXECUTE == 0
         {
             let rollback = rollback_and_verify_hhdm_nx_transaction(
-                active, direct_map, physical_base, kernel_virtual_base,
-                hhdm_virtual_base, aliases, original_audit, &snapshots, cpu,
+                active,
+                direct_map,
+                physical_base,
+                kernel_virtual_base,
+                hhdm_virtual_base,
+                aliases,
+                original_audit,
+                &snapshots,
+                cpu,
             );
             return Err(if rollback.is_ok() {
                 "HHDM NX post-write PTE verification failed; original PTEs restored"
@@ -794,8 +802,8 @@ fn commit_hhdm_nx_transition(
         }
 
         let translation = active.translate(VirtualAddress::new(snapshot.virtual_address));
-        let expected_physical = physical_base
-            .checked_add(snapshot.virtual_address - hhdm_virtual_base);
+        let expected_physical =
+            physical_base.checked_add(snapshot.virtual_address - hhdm_virtual_base);
         let valid = matches!(translation, Ok(Some(translation))
             if Some(translation.physical_address().value()) == expected_physical
                 && translation.page_size_bytes() == PAGE_BYTES
@@ -804,8 +812,15 @@ fn commit_hhdm_nx_transition(
                 && !translation.permissions().is_executable());
         if !valid {
             let rollback = rollback_and_verify_hhdm_nx_transaction(
-                active, direct_map, physical_base, kernel_virtual_base,
-                hhdm_virtual_base, aliases, original_audit, &snapshots, cpu,
+                active,
+                direct_map,
+                physical_base,
+                kernel_virtual_base,
+                hhdm_virtual_base,
+                aliases,
+                original_audit,
+                &snapshots,
+                cpu,
             );
             return Err(if rollback.is_ok() {
                 "HHDM NX effective-permission verification failed; original PTEs restored"
@@ -834,8 +849,15 @@ fn commit_hhdm_nx_transition(
         }
         _ => {
             let rollback = rollback_and_verify_hhdm_nx_transaction(
-                active, direct_map, physical_base, kernel_virtual_base,
-                hhdm_virtual_base, aliases, original_audit, &snapshots, cpu,
+                active,
+                direct_map,
+                physical_base,
+                kernel_virtual_base,
+                hhdm_virtual_base,
+                aliases,
+                original_audit,
+                &snapshots,
+                cpu,
             );
             return Err(if rollback.is_ok() {
                 "HHDM NX complete post-alias audit failed; original PTEs restored and verified"
@@ -847,8 +869,15 @@ fn commit_hhdm_nx_transition(
 
     if pages_updated != ZONE_FRAME_COUNT || tlb_invalidations != ZONE_FRAME_COUNT {
         let rollback = rollback_and_verify_hhdm_nx_transaction(
-            active, direct_map, physical_base, kernel_virtual_base,
-            hhdm_virtual_base, aliases, original_audit, &snapshots, cpu,
+            active,
+            direct_map,
+            physical_base,
+            kernel_virtual_base,
+            hhdm_virtual_base,
+            aliases,
+            original_audit,
+            &snapshots,
+            cpu,
         );
         return Err(if rollback.is_ok() {
             "HHDM NX transaction counters did not match the complete zone; original PTEs restored"
@@ -1129,9 +1158,7 @@ fn audit_physical_aliases(
             summary.kernel_image_pages += 1;
         }
     }
-    if summary.hhdm_pages != ZONE_FRAME_COUNT
-        || summary.kernel_image_pages != ZONE_FRAME_COUNT
-    {
+    if summary.hhdm_pages != ZONE_FRAME_COUNT || summary.kernel_image_pages != ZONE_FRAME_COUNT {
         return Err("physical-alias inventory did not prove both kernel-image and HHDM coverage");
     }
 
@@ -1150,12 +1177,16 @@ fn verify_kernel_image_reservation(
     base: u64,
     length: u64,
 ) -> Result<(), &'static str> {
-    let end = base.checked_add(length).ok_or("Buddy test-zone end overflowed")?;
+    let end = base
+        .checked_add(length)
+        .ok_or("Buddy test-zone end overflowed")?;
     let mut page = base;
 
     while page < end {
         let mut covered_by_kernel_image = false;
-        let page_end = page.checked_add(PAGE_BYTES).ok_or("Buddy test page end overflowed")?;
+        let page_end = page
+            .checked_add(PAGE_BYTES)
+            .ok_or("Buddy test page end overflowed")?;
 
         for index in 0..reservations.reservation_count() {
             let reservation = reservations
@@ -1169,7 +1200,9 @@ fn verify_kernel_image_reservation(
             }
             if reservation.kind() == MemoryReservationKind::KernelImage
                 && reservation.base() <= page
-                && reservation.end_exclusive().map_or(false, |reserved_end| reserved_end >= page_end)
+                && reservation
+                    .end_exclusive()
+                    .map_or(false, |reserved_end| reserved_end >= page_end)
             {
                 covered_by_kernel_image = true;
             } else {
@@ -1225,11 +1258,13 @@ fn verify_backing_and_hhdm_mappings(
         if kernel_permissions.is_executable() {
             return Err("Buddy test kernel mapping is executable");
         }
-        offset = offset.checked_add(PAGE_BYTES).ok_or("Buddy test page offset overflowed")?;
+        offset = offset
+            .checked_add(PAGE_BYTES)
+            .ok_or("Buddy test page offset overflowed")?;
     }
 
-    let zone_base = align_up(physical_base, ZONE_BYTES)
-        .ok_or("Buddy test-zone alignment overflowed")?;
+    let zone_base =
+        align_up(physical_base, ZONE_BYTES).ok_or("Buddy test-zone alignment overflowed")?;
     let zone_offset = zone_base
         .checked_sub(physical_base)
         .ok_or("Buddy test-zone base precedes its backing storage")?;
@@ -1278,10 +1313,8 @@ fn verify_backing_and_hhdm_mappings(
                 .ok_or("Buddy test-zone HHDM leaf counter overflowed")?;
             previous_leaf_base = Some(leaf_base);
         }
-        active_hhdm_audit.minimum_leaf_bytes =
-            active_hhdm_audit.minimum_leaf_bytes.min(leaf_bytes);
-        active_hhdm_audit.maximum_leaf_bytes =
-            active_hhdm_audit.maximum_leaf_bytes.max(leaf_bytes);
+        active_hhdm_audit.minimum_leaf_bytes = active_hhdm_audit.minimum_leaf_bytes.min(leaf_bytes);
+        active_hhdm_audit.maximum_leaf_bytes = active_hhdm_audit.maximum_leaf_bytes.max(leaf_bytes);
         if translation.physical_address().value() != physical {
             return Err("Buddy test-zone HHDM translation does not preserve physical identity");
         }
@@ -1353,9 +1386,7 @@ pub fn run(
 
     // SAFETY: Only the raw address is obtained here; no reference to the
     // mutable static is created.
-    let virtual_base = unsafe {
-        core::ptr::addr_of!(BUDDY_PAGE_TABLE_TEST_MEMORY.0) as u64
-    };
+    let virtual_base = unsafe { core::ptr::addr_of!(BUDDY_PAGE_TABLE_TEST_MEMORY.0) as u64 };
     let (physical_base, zone_base, active_hhdm_audit) =
         verify_backing_and_hhdm_mappings(active, direct_map, virtual_base)?;
     verify_kernel_image_reservation(reservations, zone_base, ZONE_BYTES)?;
@@ -1374,8 +1405,7 @@ pub fn run(
     // workspace is exclusively borrowed for the duration of this call.
     let physical_alias_records = unsafe {
         core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(BUDDY_PHYSICAL_ALIAS_STORAGE.0)
-                .cast::<PageTableLeafRecord>(),
+            core::ptr::addr_of_mut!(BUDDY_PHYSICAL_ALIAS_STORAGE.0).cast::<PageTableLeafRecord>(),
             MAX_PHYSICAL_ALIAS_RECORDS,
         )
     };
@@ -1421,7 +1451,8 @@ pub fn run(
         None,
     )?;
 
-    let frame_size = FrameSize::new(PAGE_BYTES).map_err(|_| "invalid Buddy experiment frame size")?;
+    let frame_size =
+        FrameSize::new(PAGE_BYTES).map_err(|_| "invalid Buddy experiment frame size")?;
     let source = DedicatedBuddyRegion {
         region: MemoryRegion {
             base: zone_base,
@@ -1446,8 +1477,8 @@ pub fn run(
     // No competing allocator or CPU/device client accesses this subdomain.
     // The validated active HHDM is retained as the controlled access path for
     // the receiving Buddy backend; the kernel-image alias is not dereferenced.
-    let handoff = unsafe { pmm.into_handoff_domain() }
-        .map_err(|failure| failure.reason().as_str())?;
+    let handoff =
+        unsafe { pmm.into_handoff_domain() }.map_err(|failure| failure.reason().as_str())?;
 
     let classes = MemoryZoneClassPolicy::new(BuddyZoneClass::new(1), BuddyZoneClass::new(2));
     let mut plans = [MemoryZonePlan::EMPTY; 1];
@@ -1490,8 +1521,7 @@ pub fn run(
     }
 
     let table_frame_count = levels as usize;
-    let mut table_frames: [Option<_>; MAX_TABLE_FRAMES] =
-        core::array::from_fn(|_| None);
+    let mut table_frames: [Option<_>; MAX_TABLE_FRAMES] = core::array::from_fn(|_| None);
     for slot in table_frames[..table_frame_count].iter_mut() {
         *slot = manager
             .allocate_frame(None)
@@ -1508,7 +1538,9 @@ pub fn run(
     {
         let provider = KernelFrameProvider::new(&mut manager);
         for slot in table_frames[..table_frame_count].iter_mut() {
-            let frame = slot.as_mut().ok_or("Buddy page-table token disappeared before zeroing")?;
+            let frame = slot
+                .as_mut()
+                .ok_or("Buddy page-table token disappeared before zeroing")?;
             // SAFETY: the token belongs to this exact manager, and the complete
             // frame's active HHDM mapping was verified writable, supervisor-only
             // and non-executable by the C1.3.3 transaction. The candidate's
@@ -1542,7 +1574,8 @@ pub fn run(
     .map_err(|_| "Buddy-backed detached page-table construction failed")?;
 
     let virtual_address = VirtualAddress::new(TEST_MAPPING_VIRTUAL_ADDRESS);
-    let page_size = PageSize::new(PAGE_BYTES).map_err(|_| "invalid Buddy test mapping page size")?;
+    let page_size =
+        PageSize::new(PAGE_BYTES).map_err(|_| "invalid Buddy test mapping page size")?;
     let permissions = PagePermissions::new(true, true, false)
         .map_err(|_| "invalid Buddy test mapping permissions")?;
     let mapping = PageMapping::new(
@@ -1640,8 +1673,8 @@ pub fn run(
         physical_alias_hhdm_pages: physical_alias_audit.hhdm_pages,
         physical_alias_kernel_image_pages: physical_alias_audit.kernel_image_pages,
         physical_alias_executable_entries: physical_alias_audit.executable_entries,
-        physical_alias_writable_executable_entries:
-            physical_alias_audit.writable_executable_entries,
+        physical_alias_writable_executable_entries: physical_alias_audit
+            .writable_executable_entries,
         physical_alias_writable_table_pages: physical_alias_audit.writable_table_pages,
         nx_transition_pages_updated: nx_transition.pages_updated,
         nx_transition_tlb_invalidations: nx_transition.tlb_invalidations,
@@ -1670,9 +1703,9 @@ pub fn run(
         post_alias_hhdm_pages: nx_transition.post_alias_audit.hhdm_pages,
         post_alias_kernel_image_pages: nx_transition.post_alias_audit.kernel_image_pages,
         post_alias_executable_entries: nx_transition.post_alias_audit.executable_entries,
-        post_alias_writable_executable_entries:
-            nx_transition.post_alias_audit.writable_executable_entries,
-        post_alias_writable_table_pages:
-            nx_transition.post_alias_audit.writable_table_pages,
+        post_alias_writable_executable_entries: nx_transition
+            .post_alias_audit
+            .writable_executable_entries,
+        post_alias_writable_table_pages: nx_transition.post_alias_audit.writable_table_pages,
     })
 }

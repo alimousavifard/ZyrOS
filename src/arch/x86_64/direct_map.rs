@@ -30,7 +30,9 @@ impl DirectMapError {
             Self::AddressOverflow => "physical-to-virtual address addition overflows",
             Self::NonCanonicalAddress => "translated address is not canonical",
             Self::InvalidFrameAddress => "physical frame address is zero or misaligned",
-            Self::AddressNotRepresentable => "translated address cannot be represented as a pointer",
+            Self::AddressNotRepresentable => {
+                "translated address cannot be represented as a pointer"
+            }
             Self::OffsetOutOfBounds => "frame-window byte offset is out of bounds",
             Self::MisalignedAccess => "frame-window access is not naturally aligned",
         }
@@ -58,10 +60,7 @@ impl DirectMapView {
     /// tables, and those mappings must remain active for the lifetime of this
     /// view. The caller must only use frames from memory regions covered by
     /// that HHDM (the current Limine adapter supplies `Usable` frames).
-    pub unsafe fn new(
-        offset: u64,
-        frame_size: FrameSize,
-    ) -> Result<Self, DirectMapError> {
+    pub unsafe fn new(offset: u64, frame_size: FrameSize) -> Result<Self, DirectMapError> {
         let size = frame_size.bytes();
         if offset == 0 || offset % size != 0 {
             return Err(DirectMapError::InvalidOffset);
@@ -115,12 +114,11 @@ impl DirectMapView {
             return Err(DirectMapError::NonCanonicalAddress);
         }
 
-        let pointer_value = usize::try_from(virtual_start)
-            .map_err(|_| DirectMapError::AddressNotRepresentable)?;
+        let pointer_value =
+            usize::try_from(virtual_start).map_err(|_| DirectMapError::AddressNotRepresentable)?;
         let base = NonNull::new(pointer_value as *mut u8)
             .ok_or(DirectMapError::AddressNotRepresentable)?;
-        let length = usize::try_from(size)
-            .map_err(|_| DirectMapError::AddressNotRepresentable)?;
+        let length = usize::try_from(size).map_err(|_| DirectMapError::AddressNotRepresentable)?;
 
         Ok(FrameWindow {
             base,
@@ -163,8 +161,8 @@ impl DirectMapView {
             return Err(DirectMapError::NonCanonicalAddress);
         }
 
-        let pointer_value = usize::try_from(virtual_start)
-            .map_err(|_| DirectMapError::AddressNotRepresentable)?;
+        let pointer_value =
+            usize::try_from(virtual_start).map_err(|_| DirectMapError::AddressNotRepresentable)?;
         let pointer = NonNull::new(pointer_value as *mut u64)
             .ok_or(DirectMapError::AddressNotRepresentable)?;
 
@@ -244,11 +242,7 @@ impl<T: PhysicalFrameToken> FrameWindow<'_, '_, T> {
     }
 
     /// Write one naturally aligned 64-bit page-table entry.
-    pub(crate) fn write_u64(
-        &mut self,
-        offset: usize,
-        value: u64,
-    ) -> Result<(), DirectMapError> {
+    pub(crate) fn write_u64(&mut self, offset: usize, value: u64) -> Result<(), DirectMapError> {
         let end = offset
             .checked_add(core::mem::size_of::<u64>())
             .ok_or(DirectMapError::OffsetOutOfBounds)?;
@@ -285,13 +279,7 @@ impl<T: PhysicalFrameToken> FrameWindow<'_, '_, T> {
 
         // SAFETY: the HHDM base is page-aligned, the offset is 8-byte aligned,
         // and the complete u64 access is within the borrowed frame window.
-        let value = unsafe {
-            self.base
-                .as_ptr()
-                .add(offset)
-                .cast::<u64>()
-                .read_volatile()
-        };
+        let value = unsafe { self.base.as_ptr().add(offset).cast::<u64>().read_volatile() };
         Ok(value)
     }
 }
@@ -308,7 +296,11 @@ fn detect_linear_address_bits() -> u8 {
         );
     }
 
-    if cr4 & (1 << 12) != 0 { 57 } else { 48 }
+    if cr4 & (1 << 12) != 0 {
+        57
+    } else {
+        48
+    }
 }
 
 fn is_canonical(address: u64, linear_address_bits: u8) -> bool {

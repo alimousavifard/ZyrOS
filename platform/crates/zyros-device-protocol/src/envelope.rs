@@ -94,22 +94,32 @@ impl SemanticEnvelope {
             )));
         }
         if self.message_id.is_nil() {
-            return Err(ProtocolError::InvalidEnvelope("message_id must not be nil".into()));
+            return Err(ProtocolError::InvalidEnvelope(
+                "message_id must not be nil".into(),
+            ));
         }
         for (name, value) in [
             ("audience", self.audience.as_str()),
             ("intent", self.intent.as_str()),
             ("capability", self.capability.as_str()),
             ("origin", self.origin.as_str()),
-            ("semantic_profile_version", self.semantic_profile_version.as_str()),
+            (
+                "semantic_profile_version",
+                self.semantic_profile_version.as_str(),
+            ),
             ("policy_version", self.policy_version.as_str()),
         ] {
             if value.trim().is_empty() {
-                return Err(ProtocolError::InvalidEnvelope(format!("{name} is required")));
+                return Err(ProtocolError::InvalidEnvelope(format!(
+                    "{name} is required"
+                )));
             }
         }
         if self.semantic_profile_digest.len() != 64
-            || !self.semantic_profile_digest.chars().all(|c| c.is_ascii_hexdigit())
+            || !self
+                .semantic_profile_digest
+                .chars()
+                .all(|c| c.is_ascii_hexdigit())
         {
             return Err(ProtocolError::InvalidEnvelope(
                 "semantic_profile_digest must be a 64-character SHA-256 hex digest".into(),
@@ -126,7 +136,9 @@ impl SemanticEnvelope {
     ) -> Result<(), ProtocolError> {
         self.validate_structure()?;
         if signer_id.trim().is_empty() {
-            return Err(ProtocolError::InvalidEnvelope("signer_id is required".into()));
+            return Err(ProtocolError::InvalidEnvelope(
+                "signer_id is required".into(),
+            ));
         }
         let body = self.canonical_body()?;
         self.provenance = Some(Provenance {
@@ -221,19 +233,16 @@ impl SemanticEnvelope {
             maximum_ttl,
         )?;
         let expires_at = parse_time(&self.expires_at)?;
-        if !replay_guard.claim_once(
-            expected_signer_id,
-            self.message_id,
-            expires_at,
-            now,
-        )? {
+        if !replay_guard.claim_once(expected_signer_id, self.message_id, expires_at, now)? {
             return Err(ProtocolError::ReplayDetected);
         }
         Ok(())
     }
 
     pub const fn respects_default_privacy(&self) -> bool {
-        if !self.data_classification.allowed_to_untrusted_worker_by_default()
+        if !self
+            .data_classification
+            .allowed_to_untrusted_worker_by_default()
             && self.placement_policy.permits_public_worker()
         {
             return false;
@@ -245,7 +254,9 @@ impl SemanticEnvelope {
 fn parse_time(value: &str) -> Result<DateTime<Utc>, ProtocolError> {
     DateTime::parse_from_rfc3339(value)
         .map(|value| value.with_timezone(&Utc))
-        .map_err(|error| ProtocolError::InvalidEnvelope(format!("invalid RFC3339 timestamp: {error}")))
+        .map_err(|error| {
+            ProtocolError::InvalidEnvelope(format!("invalid RFC3339 timestamp: {error}"))
+        })
 }
 
 /// Atomic replay-claim boundary. Production implementations must persist claims and
@@ -322,10 +333,37 @@ mod tests {
         let now = Utc::now();
         let (envelope, key) = sample(now);
         let trusted = hex::encode(key.verifying_key().to_bytes());
-        assert!(envelope.verify_with_trusted_key("node-a", &trusted, "node-b", now, Duration::seconds(5), Duration::minutes(5)).is_ok());
-        assert!(envelope.verify_with_trusted_key("attacker", &trusted, "node-b", now, Duration::seconds(5), Duration::minutes(5)).is_err());
+        assert!(envelope
+            .verify_with_trusted_key(
+                "node-a",
+                &trusted,
+                "node-b",
+                now,
+                Duration::seconds(5),
+                Duration::minutes(5)
+            )
+            .is_ok());
+        assert!(envelope
+            .verify_with_trusted_key(
+                "attacker",
+                &trusted,
+                "node-b",
+                now,
+                Duration::seconds(5),
+                Duration::minutes(5)
+            )
+            .is_err());
         let other_key = generate_signing_key();
-        assert!(envelope.verify_with_trusted_key("node-a", &hex::encode(other_key.verifying_key().to_bytes()), "node-b", now, Duration::seconds(5), Duration::minutes(5)).is_err());
+        assert!(envelope
+            .verify_with_trusted_key(
+                "node-a",
+                &hex::encode(other_key.verifying_key().to_bytes()),
+                "node-b",
+                now,
+                Duration::seconds(5),
+                Duration::minutes(5)
+            )
+            .is_err());
     }
 
     #[test]
@@ -333,10 +371,40 @@ mod tests {
         let now = Utc::now();
         let (envelope, key) = sample(now);
         let trusted = hex::encode(key.verifying_key().to_bytes());
-        assert!(matches!(envelope.verify_with_trusted_key("node-a", &trusted, "node-c", now, Duration::seconds(5), Duration::minutes(5)), Err(ProtocolError::WrongAudience)));
-        assert!(matches!(envelope.verify_with_trusted_key("node-a", &trusted, "node-b", now, Duration::seconds(5), Duration::seconds(30)), Err(ProtocolError::InvalidEnvelope(_))));
+        assert!(matches!(
+            envelope.verify_with_trusted_key(
+                "node-a",
+                &trusted,
+                "node-c",
+                now,
+                Duration::seconds(5),
+                Duration::minutes(5)
+            ),
+            Err(ProtocolError::WrongAudience)
+        ));
+        assert!(matches!(
+            envelope.verify_with_trusted_key(
+                "node-a",
+                &trusted,
+                "node-b",
+                now,
+                Duration::seconds(5),
+                Duration::seconds(30)
+            ),
+            Err(ProtocolError::InvalidEnvelope(_))
+        ));
         let expired_now = now + Duration::minutes(3);
-        assert!(matches!(envelope.verify_with_trusted_key("node-a", &trusted, "node-b", expired_now, Duration::seconds(5), Duration::minutes(5)), Err(ProtocolError::Expired)));
+        assert!(matches!(
+            envelope.verify_with_trusted_key(
+                "node-a",
+                &trusted,
+                "node-b",
+                expired_now,
+                Duration::seconds(5),
+                Duration::minutes(5)
+            ),
+            Err(ProtocolError::Expired)
+        ));
     }
 
     #[test]
@@ -345,7 +413,17 @@ mod tests {
         let (envelope, key) = sample(now);
         let trusted = hex::encode(key.verifying_key().to_bytes());
         let guard = InMemoryReplayGuard::default();
-        let verify = || envelope.verify_and_claim("node-a", &trusted, "node-b", now, Duration::seconds(5), Duration::minutes(5), &guard);
+        let verify = || {
+            envelope.verify_and_claim(
+                "node-a",
+                &trusted,
+                "node-b",
+                now,
+                Duration::seconds(5),
+                Duration::minutes(5),
+                &guard,
+            )
+        };
         assert!(verify().is_ok());
         assert!(matches!(verify(), Err(ProtocolError::ReplayDetected)));
     }

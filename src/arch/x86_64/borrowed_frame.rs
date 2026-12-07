@@ -10,9 +10,7 @@ use core::marker::PhantomData;
 
 use crate::memory::{PhysicalAddress, VirtualAddress};
 
-use super::paging_inspect::{
-    HardwarePagePermissions, PageTableInspectError, PageTableInspector,
-};
+use super::paging_inspect::{HardwarePagePermissions, PageTableInspectError, PageTableInspector};
 
 const PAGE_BYTES: u64 = 4096;
 
@@ -32,11 +30,21 @@ impl BorrowedPhysicalFrameError {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ActivePageTable(error) => error.as_str(),
-            Self::SourceNotMapped => "the source virtual page is not mapped in the active address space",
-            Self::SourceMappingMustBeSupervisorOnly => "borrowed kernel pages must be supervisor-only",
-            Self::UnsupportedSourcePageSize => "the active source mapping cannot cover a complete 4 KiB page",
-            Self::InvalidPhysicalAddress => "the borrowed physical page is zero or not 4 KiB aligned",
-            Self::PhysicalAddressOutOfRange => "the borrowed physical page exceeds the active CPU physical-address width",
+            Self::SourceNotMapped => {
+                "the source virtual page is not mapped in the active address space"
+            }
+            Self::SourceMappingMustBeSupervisorOnly => {
+                "borrowed kernel pages must be supervisor-only"
+            }
+            Self::UnsupportedSourcePageSize => {
+                "the active source mapping cannot cover a complete 4 KiB page"
+            }
+            Self::InvalidPhysicalAddress => {
+                "the borrowed physical page is zero or not 4 KiB aligned"
+            }
+            Self::PhysicalAddressOutOfRange => {
+                "the borrowed physical page exceeds the active CPU physical-address width"
+            }
             Self::PhysicalAddressOverflow => "the borrowed physical page range overflows",
         }
     }
@@ -67,9 +75,7 @@ impl<'source> BorrowedPhysicalFrame<'source> {
         inspector: &'source PageTableInspector<'inspector>,
         source_virtual_address: VirtualAddress,
     ) -> Result<Self, BorrowedPhysicalFrameError> {
-        let source_page = VirtualAddress::new(
-            source_virtual_address.value() & !(PAGE_BYTES - 1),
-        );
+        let source_page = VirtualAddress::new(source_virtual_address.value() & !(PAGE_BYTES - 1));
 
         let translation = inspector
             .translate(source_page)

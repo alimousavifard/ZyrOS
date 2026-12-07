@@ -72,12 +72,11 @@ cargo metadata --manifest-path platform/Cargo.toml --locked --format-version 1
 cargo test --manifest-path platform/Cargo.toml --workspace --locked --target x86_64-unknown-linux-gnu
 ```
 
-When the lockfile is absent, CI bootstraps it, uses it for the same locked test,
-and uploads it with the dependency-license report as the
-`zyros-platform-lock-and-license-report` artifact. CI also uploads a complete
-source snapshot named `zyros-c1-3-11-full-source-with-platform-lock`, which
-contains the generated lockfile and a SHA-256 source manifest. The repository
-is not fully reproducible until that exact generated lockfile is committed.
+The reviewed hosted lockfile is included in the full-source snapshot and must
+be committed to `platform/Cargo.lock`. Once committed, CI validates it with
+`--locked` and does not regenerate it. CI uploads the dependency-license report
+as `zyros-platform-lock-and-license-report` and the complete source snapshot as
+`zyros-c1-3-13-full-source-with-platform-lock`.
 
 ### Dependency license audit
 
@@ -164,22 +163,17 @@ QEMU profile, dependency license audit, and exact-commit GitHub Actions result.
 A feature is not accepted merely because it compiles or an ISO was uploaded.
 
 
-## One-time formatting bootstrap (C1.3.12)
+## Rust formatting policy
 
-The C1.3.12 workflow temporarily runs:
-
-```bash
-bash scripts/format-rust-workspaces.sh --bootstrap
-```
-
-This formats and then verifies both independent Cargo workspaces. The CI source
-ZIP captures the formatted tracked working-tree contents and records modified
-paths in `SOURCE_MANIFEST.json`. Replace the repository source with that ZIP and
-commit the formatted files. Then change the workflow invocation to:
+Both independent Cargo workspaces are now required to pass strict formatting
+checks in CI:
 
 ```bash
 bash scripts/format-rust-workspaces.sh --check
 ```
 
-The strict `--check` mode is the permanent policy. Do not leave the bootstrap
-mode enabled after the formatted snapshot has been committed.
+The one-time formatting bootstrap has been completed in the C1.3.12 source
+snapshot. The formatted files must be committed before this strict check is
+enabled. CI must not silently rewrite source files; local contributors may run
+`bash scripts/format-rust-workspaces.sh --bootstrap` deliberately when
+formatting changes are intended, then review and commit the resulting diff.

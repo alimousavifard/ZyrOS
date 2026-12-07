@@ -18,9 +18,7 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use super::frame::{
-    FrameAllocatorError, PhysicalFrame, PhysicalFrameAllocator,
-};
+use super::frame::{FrameAllocatorError, PhysicalFrame, PhysicalFrameAllocator};
 use super::map::MemoryRegionSource;
 
 static NEXT_REGISTRY_ID: AtomicUsize = AtomicUsize::new(1);
@@ -54,22 +52,14 @@ impl SharedPhysicalFrameError {
             Self::RegistryIdentifierExhausted => {
                 "shared-frame registry identifier space is exhausted"
             }
-            Self::WorkspaceNotEmpty => {
-                "shared-frame registry storage contains live records"
-            }
+            Self::WorkspaceNotEmpty => "shared-frame registry storage contains live records",
             Self::WorkspaceFull => "shared-frame registry workspace is full",
-            Self::GenerationExhausted => {
-                "shared-frame registry generation space is exhausted"
-            }
-            Self::ReferenceCountOverflow => {
-                "shared physical-frame reference count overflows"
-            }
+            Self::GenerationExhausted => "shared-frame registry generation space is exhausted",
+            Self::ReferenceCountOverflow => "shared physical-frame reference count overflows",
             Self::ReferenceCountUnderflow => {
                 "shared physical-frame reference count is inconsistent"
             }
-            Self::UnknownReference => {
-                "shared physical-frame reference is stale or unknown"
-            }
+            Self::UnknownReference => "shared physical-frame reference is stale or unknown",
             Self::ReferenceFromDifferentRegistry => {
                 "shared physical-frame reference belongs to another registry"
             }
@@ -199,8 +189,8 @@ impl<'slots, 'frame> SharedPhysicalFrameRegistry<'slots, 'frame> {
             return Err(SharedPhysicalFrameError::WorkspaceNotEmpty);
         }
 
-        let registry_id = allocate_registry_id()
-            .ok_or(SharedPhysicalFrameError::RegistryIdentifierExhausted)?;
+        let registry_id =
+            allocate_registry_id().ok_or(SharedPhysicalFrameError::RegistryIdentifierExhausted)?;
 
         Ok(Self {
             slots,
@@ -346,9 +336,7 @@ impl<'slots, 'frame> SharedPhysicalFrameRegistry<'slots, 'frame> {
         };
 
         let reference_count = match slot.record.as_ref() {
-            Some(record) if record.generation == reference.generation => {
-                record.reference_count
-            }
+            Some(record) if record.generation == reference.generation => record.reference_count,
             _ => {
                 return Err(SharedPhysicalFrameReleaseError {
                     reason: SharedPhysicalFrameError::UnknownReference,
@@ -390,9 +378,7 @@ impl<'slots, 'frame> SharedPhysicalFrameRegistry<'slots, 'frame> {
         let physical_address = record.frame.start_address();
 
         match allocator.free_frame(record.frame) {
-            Ok(()) => Ok(SharedPhysicalFrameRelease::LastReferenceReleased {
-                physical_address,
-            }),
+            Ok(()) => Ok(SharedPhysicalFrameRelease::LastReferenceReleased { physical_address }),
             Err(failure) => {
                 let reason = SharedPhysicalFrameError::FrameAllocator(failure.reason());
                 let frame = failure.into_frame();
@@ -401,10 +387,7 @@ impl<'slots, 'frame> SharedPhysicalFrameRegistry<'slots, 'frame> {
                     reference_count: 1,
                     frame,
                 });
-                Err(SharedPhysicalFrameReleaseError {
-                    reason,
-                    reference,
-                })
+                Err(SharedPhysicalFrameReleaseError { reason, reference })
             }
         }
     }

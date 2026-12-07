@@ -131,10 +131,7 @@ pub enum TlbInvalidationRequest {
     ///
     /// If `include_global` is true and PGE is active, the planner selects an
     /// all-context global flush because global translations are not PCID-local.
-    AddressSpace {
-        pcid: u16,
-        include_global: bool,
-    },
+    AddressSpace { pcid: u16, include_global: bool },
     /// Invalidate non-global translations for every PCID on this CPU.
     AllNonGlobal,
     /// Invalidate all translations, including global translations, on this CPU.
@@ -170,12 +167,18 @@ impl TlbPlanError {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::InvalidPagingLevels => "TLB planner requires four-level or five-level paging",
-            Self::InvalidCpuFeatureState => "CR4.PCIDE is set but the CPU does not report PCID support",
+            Self::InvalidCpuFeatureState => {
+                "CR4.PCIDE is set but the CPU does not report PCID support"
+            }
             Self::NonCanonicalLinearAddress => "TLB invalidation address is not canonical",
             Self::PcidOutOfRange => "PCID exceeds the architectural 12-bit range",
             Self::PcidUnavailable => "a nonzero PCID was requested while PCID is disabled",
-            Self::InactivePcidRequiresInvpcid => "an inactive PCID cannot be targeted without INVPCID or a safe all-context fallback",
-            Self::AllContextsUnavailable => "the CPU has no safe local strategy for the requested all-context invalidation",
+            Self::InactivePcidRequiresInvpcid => {
+                "an inactive PCID cannot be targeted without INVPCID or a safe all-context fallback"
+            }
+            Self::AllContextsUnavailable => {
+                "the CPU has no safe local strategy for the requested all-context invalidation"
+            }
         }
     }
 }
@@ -190,8 +193,12 @@ pub enum TlbExecuteError {
 impl TlbExecuteError {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::InterruptsEnabled => "local TLB execution requires maskable interrupts to be disabled",
-            Self::CpuStateChanged => "CR3, CR4, or paging-feature state changed after the plan was created",
+            Self::InterruptsEnabled => {
+                "local TLB execution requires maskable interrupts to be disabled"
+            }
+            Self::CpuStateChanged => {
+                "CR3, CR4, or paging-feature state changed after the plan was created"
+            }
         }
     }
 }
@@ -569,16 +576,10 @@ pub unsafe fn execute_local(
         Operation::InvpcidThenInvlpg {
             pcid,
             linear_address,
-        } => {
-            unsafe {
-                execute_invpcid(
-                    INVPCID_INDIVIDUAL_ADDRESS,
-                    pcid,
-                    linear_address,
-                );
-                execute_invlpg(linear_address);
-            }
-        }
+        } => unsafe {
+            execute_invpcid(INVPCID_INDIVIDUAL_ADDRESS, pcid, linear_address);
+            execute_invlpg(linear_address);
+        },
         Operation::ReloadCr3 => {
             unsafe { reload_current_cr3(plan.cpu_state.raw_cr3()) };
         }
@@ -592,13 +593,7 @@ pub unsafe fn execute_local(
 
 /// Deterministic policy tests. No CR3/CR4 writes or TLB instructions execute.
 pub fn test_contract() -> bool {
-    let pcid_state = TlbCpuState::from_snapshot(
-        0x1000 | 0x123,
-        CR4_PCIDE | CR4_PGE,
-        true,
-        true,
-        4,
-    );
+    let pcid_state = TlbCpuState::from_snapshot(0x1000 | 0x123, CR4_PCIDE | CR4_PGE, true, true, 4);
 
     let current_page = plan_invalidation(
         TlbInvalidationRequest::Page {
@@ -671,13 +666,7 @@ pub fn test_contract() -> bool {
         return false;
     }
 
-    let legacy_state = TlbCpuState::from_snapshot(
-        0x2000 | (1 << 3) | (1 << 4),
-        0,
-        false,
-        false,
-        4,
-    );
+    let legacy_state = TlbCpuState::from_snapshot(0x2000 | (1 << 3) | (1 << 4), 0, false, false, 4);
     if !matches!(
         plan_invalidation(
             TlbInvalidationRequest::Page {
@@ -707,13 +696,8 @@ pub fn test_contract() -> bool {
         return false;
     }
 
-    let pge_fallback_state = TlbCpuState::from_snapshot(
-        0x3000 | 0x007,
-        CR4_PCIDE | CR4_PGE,
-        true,
-        false,
-        4,
-    );
+    let pge_fallback_state =
+        TlbCpuState::from_snapshot(0x3000 | 0x007, CR4_PCIDE | CR4_PGE, true, false, 4);
     if !matches!(
         plan_invalidation(
             TlbInvalidationRequest::Page {
@@ -731,13 +715,7 @@ pub fn test_contract() -> bool {
         return false;
     }
 
-    let no_safe_fallback = TlbCpuState::from_snapshot(
-        0x4000 | 0x001,
-        CR4_PCIDE,
-        true,
-        false,
-        4,
-    );
+    let no_safe_fallback = TlbCpuState::from_snapshot(0x4000 | 0x001, CR4_PCIDE, true, false, 4);
     if !matches!(
         plan_invalidation(
             TlbInvalidationRequest::AddressSpace {
@@ -809,13 +787,7 @@ pub fn test_contract() -> bool {
         return false;
     }
 
-    let five_level_state = TlbCpuState::from_snapshot(
-        0x5000,
-        0,
-        false,
-        false,
-        5,
-    );
+    let five_level_state = TlbCpuState::from_snapshot(0x5000, 0, false, false, 5);
     plan_invalidation(
         TlbInvalidationRequest::Page {
             linear_address: 0x00ff_ffff_ffff_f000,
@@ -880,9 +852,7 @@ pub unsafe fn test_local_page_invalidation() -> bool {
             },
             cpu,
         ) {
-            Ok(plan)
-                if plan.strategy() == TlbInvalidationStrategy::InvpcidIndividualAddress =>
-            {
+            Ok(plan) if plan.strategy() == TlbInvalidationStrategy::InvpcidIndividualAddress => {
                 plan
             }
             _ => return false,
