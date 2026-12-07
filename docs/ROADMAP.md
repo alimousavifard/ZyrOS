@@ -1,19 +1,22 @@
 # ZyrOS roadmap
 
-This roadmap describes intended engineering order. A milestone is complete only when its acceptance criteria pass on the exact pushed commit. The roadmap is not a release-date promise.
+This roadmap describes intended engineering order. A milestone is complete
+only when its acceptance criteria pass on the exact pushed commit. It is not
+a release-date promise.
 
 ## Track A — Repository and engineering foundation
 
 | Milestone | Goal | Status | Acceptance gate / remaining work |
 |---|---|---|---|
-| A0 | Canonical documentation, explicit license, provenance, security policy and repository hygiene | Baseline established; metadata-checker correction awaiting exact-commit CI | Checker must enumerate Git-index paths, ignore `.git` metadata, reject tracked generated artifacts, and pass regression tests; platform lockfile, dependency license inventory and CI quality gates remain open |
-| A1 | Hardware Accessed-bit correctness in detached page-table walks | **Accepted — CI #143** | Accessed-only policy test and all QEMU profiles passed on `ac54754` |
-| A2 | Post-resume candidate retention audit | **Accepted — CI #143** | CR3 profile reports zero failure mask; root, workspace, translations and PMM predicates pass |
-| A3 | Reproducible hosted platform workspace | Open | Generate/commit `platform/Cargo.lock`; run platform tests with `--locked` |
-| A4 | Automated source quality gates | Open | Establish formatting baseline and add `cargo fmt --check`; define and adopt Clippy warning policy |
-| A5 | Dependency and release governance | Open | Review transitive licenses/advisories; define hardware support, release tags and artifact signing |
+| A0 | Canonical documentation, explicit license, provenance, security policy and repository hygiene | **Accepted — CI #147** | Git-index inventory regression tests and full workflow pass on `9050443` |
+| A1 | Hardware Accessed-bit correctness in detached page-table walks | **Accepted — CI #143, retained by #147** | Accessed-only policy test and all QEMU profiles pass |
+| A2 | Post-resume candidate retention audit | **Accepted — CI #143, retained by #147** | CR3 profile reports zero failure mask; root, workspace, translations and PMM predicates pass |
+| A3 | Reproducible hosted platform workspace | In progress | CI bootstraps `platform/Cargo.lock`, runs tests with `--locked`, and uploads the lockfile; commit the reviewed artifact to close this item |
+| A4 | Automated source quality gates | In progress | Rustfmt is a required CI gate; Clippy runs to establish warning baseline before adopting `-D warnings` |
+| A5 | Dependency and release governance | In progress | SPDX license audit added; complete advisory review, supported hardware matrix, release tags and artifact signing |
 
-Do not treat Track A as release-ready until A3–A5 are closed. Kernel feature development may continue only where it does not rely on unresolved production activation assumptions.
+Track A is not release-ready until A3–A5 are closed. Kernel feature work must
+not rely on unresolved production activation assumptions.
 
 ## Track B — Kernel execution foundation
 
@@ -31,7 +34,8 @@ Do not treat Track A as release-ready until A3–A5 are closed. Kernel feature d
 
 ## Track C — Intelligence Core (parallel hosted development)
 
-This track can progress in a hosted environment without waiting for the kernel scheduler or filesystem.
+This track can progress in a hosted environment without waiting for the kernel
+scheduler or filesystem:
 
 1. Model Gateway and provider adapters.
 2. Policy and data-classification enforcement.
@@ -43,7 +47,8 @@ This track can progress in a hosted environment without waiting for the kernel s
 8. Local/offline baseline and optional remote providers.
 9. Integration through a versioned ZyrOS System API.
 
-The hosted runtime must not be granted privileged kernel access merely because it is part of the same product.
+The hosted runtime must not receive privileged Kernel authority merely because
+it is part of the same product.
 
 ## Track D — Device Fabric
 
@@ -58,15 +63,9 @@ The hosted runtime must not be granted privileged kernel access merely because i
 
 ## Release gates
 
-No milestone may be described as accepted until:
-
-- host tests pass;
-- freestanding target checks and kernel build pass;
-- ELF permission checks pass;
-- ISO creation passes;
-- all relevant QEMU profiles pass;
-- metadata and whitespace checks pass;
-- diagnostics match the claimed acceptance criteria;
-- documentation reflects the exact tested commit.
-
-Production CR3 activation, SMP, process isolation, or AI-controlled system execution must not be enabled by roadmap pressure. Each requires its own security review and acceptance evidence.
+No milestone may be described as accepted until host tests, freestanding
+checks, Kernel build, ELF permission checks, ISO creation, relevant QEMU
+profiles, metadata and whitespace checks, dependency policy, and exact-commit
+diagnostics pass. Production CR3 activation, SMP, process isolation, and
+AI-controlled system execution each require independent security review and
+acceptance evidence.

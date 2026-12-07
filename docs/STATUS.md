@@ -8,16 +8,16 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | [GitHub Actions #143](https://github.com/alimousavifard/ZyrOS/actions/runs/47812394499) · `ac547545deb0b1fef24d89cb12c3f9948b89c112` | **Passed** · 4m 36s |
-| Kernel build and ELF validation | `ac54754` | Passed |
-| Host memory-core tests and freestanding target check | `ac54754` | Passed |
-| Hosted platform contract tests | `ac54754` | Passed |
-| ISO generation | `ac54754` | Passed · `zyros-0.0.80-iso`, 1.46 MB |
-| Normal, Exception, IST1, CR3 Rollback and HHDM NX Rollback QEMU profiles | `ac54754` | All passed |
-| Boot diagnostics artifact | CI #143 | Produced · 40.5 KB ZIP |
+| Latest exact-commit CI | [GitHub Actions #147](https://github.com/alimousavifard/ZyrOS/actions/runs/47824521619) · `905044332dfa15ea3229cb32557a98ed7707a985` | **Passed** · 3m 42s |
+| Kernel build and ELF validation | `9050443` | Passed |
+| Host memory-core tests and freestanding target check | `9050443` | Passed |
+| Hosted platform contract tests | `9050443` | Passed |
+| ISO generation | `9050443` | Passed · `zyros-0.0.80-iso`, 1.46 MB |
+| Normal, Exception, IST1, CR3 Rollback and HHDM NX Rollback QEMU profiles | `9050443` | All passed |
+| Boot diagnostics artifact | CI #147 | Produced · 40.5 KB ZIP |
 | Production CR3 activation | Current | **NO-GO** |
 
-The exact-commit workflow passed all jobs. The exception profile deliberately raises a controlled CPU exception and verifies its handler; its expected halt is not a Normal Boot failure.
+The exact-commit workflow passed all jobs on CI #147. Its diagnostics retain the CI #143 zero-mask post-`IRETQ` audit and the bounded HHDM NX rollback/commit evidence. The exception profile deliberately raises a controlled CPU exception and verifies its handler; its expected halt is not a Normal Boot failure. CI #147 also validates the Git-index metadata inventory correction.
 
 ## 2. Resolution of CI #142
 
@@ -150,18 +150,18 @@ These are bounded implementations and test results, not evidence of a complete g
 
 The C1.3.8 baseline establishes a canonical documentation set, dual MIT OR Apache-2.0 licensing for project-authored materials, RHELMA provenance notice, SPDX identifiers, consistent Cargo license metadata, editor/line-ending rules, and removal of generated per-run guides and duplicate notices.
 
-The following repository-level items remain open and must be closed before calling the repository fully release-ready:
+The following repository-level items remain open before calling the repository fully release-ready:
 
-1. Generate and commit `platform/Cargo.lock` using the pinned stable toolchain; then change the platform CI test to `--locked`.
-2. Generate and review a transitive third-party dependency license inventory and vulnerability/advisory report before distribution.
-3. Promote `cargo fmt --check` and an agreed Clippy policy to CI acceptance gates after formatting and warning baselines are reviewed.
+1. Commit the exact `platform/Cargo.lock` generated and tested by CI; the hosted tests already use `--locked` after bootstrap.
+2. Review the CI-generated transitive dependency license report and complete a vulnerability/advisory review before distribution.
+3. Review the first Rustfmt and Clippy CI baseline; Clippy warnings are reported but are not yet denied with `-D warnings`.
 4. Define a supported hardware matrix, release-tag policy, artifact-signing process and reproducible release procedure.
 
-The root Kernel workspace already has a committed `Cargo.lock` and its build scripts use `--locked`. The hosted `platform/` workspace remains separate from the freestanding Kernel and is not a Kernel dependency.
+The root Kernel workspace has a committed `Cargo.lock` and uses `--locked`. The hosted `platform/` workspace remains separate from the freestanding Kernel and is not a Kernel dependency. C1.3.11 packages the generated lockfile and license report into a full-source CI artifact so the reviewed lockfile can be committed without copying individual files.
 
-## 9. Repository metadata-checker regression — run 47821744693
+## 9. Historical repository metadata-checker regression — run 47821744693
 
-The latest attempted validation on commit `54d60dedadef0e2914e695bb0d32fccbeb7132ff` stopped in `scripts/check-project-metadata.py` with:
+A failed validation on commit `54d60dedadef0e2914e695bb0d32fccbeb7132ff` stopped in `scripts/check-project-metadata.py` with:
 
 ```text
 metadata check: generated/local directory must not be committed: .git
@@ -171,9 +171,24 @@ The checker used `ROOT.rglob("*")`, so it traversed Git's private administrative
 
 The C1.3.10 correction obtains the source inventory from `git ls-files --cached -z` when running in the repository root. This checks staged/tracked paths only, excludes Git's internal metadata by construction, and still detects tracked generated paths such as `build/` or `target/`. Source-only ZIPs use a filesystem fallback that prunes known local/generated directories. Dedicated regression tests cover both behaviors and run before the metadata checker in CI.
 
-The latest passing Kernel evidence remains CI #143 on `ac54754`. The metadata-checker correction is not accepted until its own exact-commit CI completes the full build and QEMU matrix.
+CI #147 on `9050443` accepted the metadata-checker correction and completed the full build and QEMU matrix. The checker now uses the Git index in a checkout, excludes `.git` by construction, and retains regression coverage for tracked generated artifacts and source-ZIP fallback.
 
-## 10. Release status
+## 10. C1.3.11 repository and commercial governance work
+
+The next source candidate keeps the existing `MIT OR Apache-2.0` dual license.
+Both options permit commercial use, modification, redistribution and sale,
+subject to notice conditions. The license is non-exclusive: third parties may
+also commercialize covered code. A draft CLA is included only to preserve a
+future relicensing option for contributions; it is not active until the
+rights-holder identity and legal process are finalized.
+
+C1.3.11 adds a fail-closed SPDX dependency-license audit, a platform lockfile
+bootstrap-and-upload step, formatting checks, and Clippy baseline runs. These
+new checks await exact-commit CI. `platform/Cargo.lock` is still not committed;
+CI will generate and upload it for review. The repository must not be called
+fully reproducible until the reviewed lockfile is committed.
+
+## 11. Release status
 
 - Package version `0.0.80` is experimental; no stable release is declared.
 - No desktop, mobile, server or production device-fabric readiness claim is made.

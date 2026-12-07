@@ -35,3 +35,15 @@ The repository includes `LICENSE-MIT`, `LICENSE-APACHE`, a root `LICENSE` select
 - The `platform/` workspace remains separate from the freestanding Kernel workspace.
 - Third-party dependency licenses must be reviewed before each release.
 - The old statement that the workspace is `UNLICENSED` is historical and no longer current.
+
+
+## Commercial interpretation
+
+Both selected licenses permit commercial use, sale, modification and
+redistribution subject to their respective notice conditions. The choice is
+non-exclusive: recipients may also commercialize covered source. The project
+rights-holder may offer separate services, OEM terms or additional commercial
+licenses for rights it controls. A proprietary relicensing path for community
+contributions requires additional contributor rights; see
+`CONTRIBUTOR_LICENSE_AGREEMENT_TEMPLATE.md`. DCO sign-off alone does not grant
+those rights.

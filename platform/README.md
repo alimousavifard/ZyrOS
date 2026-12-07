@@ -1,6 +1,8 @@
 # Hosted ZyrOS platform workspace
 
-This directory is a separate Cargo workspace for hosted/user-space Rust contracts. It is intentionally not a member or dependency of the freestanding Kernel workspace.
+This directory is a separate Cargo workspace for hosted/user-space Rust
+contracts. It is intentionally not a member or dependency of the freestanding
+Kernel workspace.
 
 ## Crates
 
@@ -11,20 +13,31 @@ This directory is a separate Cargo workspace for hosted/user-space Rust contract
 | `zyros-intelligence-profile` | Signed, versioned per-Node intelligence profiles |
 | `zyros-model-router` | Placement- and classification-aware model/provider selection |
 
-These crates define contracts and algorithms. They do not constitute a complete Intelligence Core runtime, persistent Device Fabric, System API or privileged execution broker.
+These crates define contracts and algorithms. They do not constitute a
+complete Intelligence Core runtime, persistent Device Fabric, System API or
+privileged execution broker.
 
 ## Dependency and test workflow
 
-This workspace currently has no committed `Cargo.lock`. Its semver ranges are
-therefore resolved at test time and are not yet reproducible. Generate and
-review the lockfile before release:
+The hosted workspace uses its own `platform/Cargo.lock`, separate from the
+Kernel lockfile. If the lockfile is absent, the CI bootstrap step generates it,
+uses it for `--locked` tests, and uploads both the lockfile and a complete source ZIP as CI artifacts so
+they can be reviewed and committed without copying individual files. The lock
+and report artifact is named `zyros-platform-lock-and-license-report`; the
+complete source artifact is named
+`zyros-c1-3-11-full-source-with-platform-lock`. Do not claim the workspace is
+fully reproducible until the generated lockfile is committed to the repository.
+
+Local generation and validation:
 
 ```bash
 bash scripts/generate-platform-lock.sh
+cargo metadata --manifest-path platform/Cargo.toml --locked --format-version 1
 cargo test --manifest-path platform/Cargo.toml --workspace --locked --target x86_64-unknown-linux-gnu
+cargo clippy --manifest-path platform/Cargo.toml --workspace --all-targets --locked --target x86_64-unknown-linux-gnu
 ```
 
-The platform workspace must remain independent of the root freestanding
-Kernel workspace. Do not add a `platform/*` dependency to the Kernel.
-
-See [Architecture](../docs/ARCHITECTURE.md), [Development](../docs/DEVELOPMENT.md), and [Licensing](../docs/LICENSING.md).
+The workspace must remain independent of the freestanding Kernel. Do not add
+`platform/*` dependencies to the Kernel. See [Architecture](../docs/ARCHITECTURE.md),
+[Development](../docs/DEVELOPMENT.md), [Licensing](../docs/LICENSING.md), and
+[Commercial Use](../docs/COMMERCIAL_USE.md).

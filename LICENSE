@@ -1,10 +1,19 @@
-ZyrOS is dual-licensed under either of the following licenses, at your option:
+ZyrOS project-authored source code and documentation are offered under a
+permissive dual-license model. You may choose either license, at your option:
 
-- MIT License (see LICENSE-MIT)
-- Apache License, Version 2.0 (see LICENSE-APACHE)
+- MIT License: see LICENSE-MIT.
+- Apache License, Version 2.0: see LICENSE-APACHE.
 
 SPDX-License-Identifier: MIT OR Apache-2.0
 
-This licensing statement applies to project-authored ZyrOS materials. Third-party
-dependencies and separately identified external materials remain under their
-respective licenses. See NOTICE and docs/LICENSING.md.
+Commercial use is permitted under either license, including use in paid
+products and services, modification, redistribution, and sale of copies or
+derivative works, subject to the selected license's notice and attribution
+conditions. Neither license requires publication of modifications solely
+because they are used in a commercial product.
+
+This grant applies only to project-authored ZyrOS materials and specifically
+identified materials for which the project has documented reuse permission.
+Third-party dependencies, bootloader binaries, firmware, tools, trademarks,
+logos, and other external materials remain under their own terms. See NOTICE,
+docs/LICENSING.md, and docs/COMMERCIAL_USE.md.

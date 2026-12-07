@@ -2,19 +2,22 @@
 
 ## 1. Supported environment
 
-The supported and CI-matched development environment is Ubuntu 24.04, including WSL2 and the repository Dev Container.
+The supported and CI-matched development environment is Ubuntu 24.04,
+including WSL2 and the repository Dev Container.
 
 Required host tools:
 
-- Rust stable via rustup;
-- `x86_64-unknown-none` Rust target;
+- Rust stable via rustup, including `rustfmt` and `clippy`;
+- `x86_64-unknown-none` and `x86_64-unknown-linux-gnu` Rust targets;
 - `binutils` and `readelf`;
 - `make`, `curl`, `tar`, `sha256sum`;
 - `xorriso`;
 - `qemu-system-x86_64`;
-- Python 3.
+- Python 3.11 or newer.
 
-The repository pins the Rust channel to `stable` in `rust-toolchain.toml`. Limine binaries are downloaded by `scripts/fetch-limine.sh` from a pinned release and verified against a SHA-256 digest. They are not committed.
+The repository pins the Rust channel to `stable` in `rust-toolchain.toml`.
+Limine binaries are downloaded by `scripts/fetch-limine.sh` from a pinned
+release and verified against a SHA-256 digest. They are not committed.
 
 ## 2. Initial setup
 
@@ -24,9 +27,8 @@ rustup target add --toolchain stable x86_64-unknown-linux-gnu
 rustup component add --toolchain stable rustfmt clippy
 ```
 
-Install the host packages listed above using the package manager for your Linux distribution.
-
-The Dev Container definition is in `.devcontainer/`. `rustfmt` and `clippy` are included for local quality checks.
+Install the host packages listed above using the package manager for your
+Linux distribution. The Dev Container definition is in `.devcontainer/`.
 
 ## 3. Kernel build
 
@@ -37,21 +39,15 @@ bash scripts/build.sh
 bash scripts/make-iso.sh
 ```
 
-The default target is `x86_64-unknown-none`. The kernel ELF is written to:
+The default target is `x86_64-unknown-none`. The kernel ELF is written to
+`target/x86_64-unknown-none/release/zyros-kernel`; the normal ISO is written to
+`build/zyros.iso`.
 
-```text
-target/x86_64-unknown-none/release/zyros-kernel
-```
+PowerShell users may use `scripts/build.ps1` for the Rust kernel build. ISO
+creation and QEMU tests currently use Linux shell scripts; WSL2 is the
+recommended Windows path.
 
-The normal ISO is written to:
-
-```text
-build/zyros.iso
-```
-
-PowerShell users may use `scripts/build.ps1` for the Rust kernel build. ISO creation and QEMU tests currently use the Linux shell scripts; WSL2 is the recommended Windows path.
-
-## 4. Tests
+## 4. Tests and reproducible dependency resolution
 
 ### Platform-neutral memory core
 
@@ -62,21 +58,37 @@ cargo check --locked -p zyros-memory-core --target x86_64-unknown-none
 
 ### Hosted platform contracts
 
-The hosted workspace is separate from the freestanding Kernel workspace.
-Its initial lockfile is not yet committed in the current baseline. Generate it
-once with the helper below, review the resolved dependency versions, and commit
-`platform/Cargo.lock`:
+The hosted workspace is separate from the freestanding Kernel workspace and
+has its own `platform/Cargo.lock`. Generate and validate it once:
 
 ```bash
 bash scripts/generate-platform-lock.sh
+```
+
+Review and commit `platform/Cargo.lock`, then use locked commands:
+
+```bash
+cargo metadata --manifest-path platform/Cargo.toml --locked --format-version 1
 cargo test --manifest-path platform/Cargo.toml --workspace --locked --target x86_64-unknown-linux-gnu
 ```
 
-The root Kernel workspace already uses a committed `Cargo.lock` and `--locked`.
-Until `platform/Cargo.lock` is committed, platform dependency resolution is not
-fully reproducible and the platform test command in CI intentionally does not
-use `--locked`. Do not claim a reproducible hosted dependency graph before the
-lockfile is committed.
+When the lockfile is absent, CI bootstraps it, uses it for the same locked test,
+and uploads it with the dependency-license report as the
+`zyros-platform-lock-and-license-report` artifact. CI also uploads a complete
+source snapshot named `zyros-c1-3-11-full-source-with-platform-lock`, which
+contains the generated lockfile and a SHA-256 source manifest. The repository
+is not fully reproducible until that exact generated lockfile is committed.
+
+### Dependency license audit
+
+```bash
+python3 scripts/check_cargo_licenses.py
+```
+
+The audit reads resolved metadata from both locked workspaces and applies
+`license-policy.toml`. Missing, malformed, copyleft, or unrecognized license
+expressions fail closed and require manual review. The report is written to
+`build/dependency-license-report.txt`.
 
 ### Kernel and QEMU
 
@@ -86,49 +98,46 @@ bash scripts/make-iso.sh
 bash scripts/test-qemu.sh
 ```
 
-The CI workflow additionally builds and boots separate feature profiles for Exception, IST1, CR3 rollback and HHDM NX rollback. Use the same feature names and environment variables defined in `.github/workflows/ci.yml` and `scripts/test-qemu.sh`; do not invent a passing profile from a normal boot.
+CI additionally builds and boots separate Exception, IST1, CR3 rollback and
+HHDM NX rollback profiles. Use only the feature names and environment
+variables defined in `.github/workflows/ci.yml` and `scripts/test-qemu.sh`.
 
-### Formatting and linting
+## 5. Formatting and linting
 
-Run both workspaces independently:
+Both workspaces are checked independently:
 
 ```bash
 cargo fmt --all -- --check
 cargo fmt --manifest-path platform/Cargo.toml --all -- --check
-cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu
-cargo clippy --manifest-path platform/Cargo.toml --workspace --all-targets --target x86_64-unknown-linux-gnu
+cargo clippy --locked -p zyros-memory-core --all-targets --target x86_64-unknown-linux-gnu
+cargo clippy --manifest-path platform/Cargo.toml --workspace --all-targets --locked --target x86_64-unknown-linux-gnu
 ```
 
-These are maintainer checks, not yet CI acceptance gates. Establish and review
-the existing warning baseline before adopting `-D warnings` or making Clippy a
-required CI gate. Apply formatting only to files changed by your work, then
-inspect the full diff.
+Formatting is a required CI gate. Clippy runs in CI to establish and expose the
+warning baseline; warnings are not yet promoted to `-D warnings`. Do not hide
+or suppress a warning without understanding its cause. A later ADR will set
+the deny-level policy after the current baseline has been reviewed.
 
-## 5. Change workflow
+## 6. Change workflow
 
 1. Start from the exact latest accepted or explicitly selected baseline commit.
 2. Create a dedicated branch for one coherent change.
-3. Read the relevant ADR, current status and subsystem implementation before editing.
-4. Keep kernel and hosted platform workspaces separate.
-5. Add or update tests with the implementation.
+3. Read the relevant ADR, current status and subsystem implementation.
+4. Keep Kernel and hosted platform workspaces separate.
+5. Add focused tests and update documentation when behavior or status changes.
 6. Run metadata, whitespace, host, build, ELF, ISO and relevant QEMU checks.
 7. Inspect diagnostics; do not rely on a green compile alone.
-8. Update `STATUS.md`, `ROADMAP.md` and the relevant ADR when behavior or acceptance state changes.
-9. Commit the source and documentation together.
+8. Update `STATUS.md`, `ROADMAP.md` and relevant ADRs.
+9. Sign off commits with `git commit -s` according to the root `DCO`.
 10. Push and wait for CI on the exact commit.
 
-## 6. Repository hygiene
+## 7. Repository hygiene
 
-Do not commit:
+Do not commit generated patch files, per-run repair bundles, per-version ZIP
+guides, build outputs, ISO images, QEMU logs, downloaded Limine binaries,
+credentials, private keys, tokens, `.env` files, or duplicate canonical docs.
 
-- generated patch files or per-run repair bundles;
-- per-version ZIP apply guides;
-- build outputs, ISO images, QEMU logs or temporary diagnostics;
-- downloaded Limine binaries;
-- local credentials, private keys, tokens or `.env` files;
-- duplicate copies of canonical architecture/status/roadmap documents.
-
-The repository ignores common generated artifacts. Review:
+Run before committing:
 
 ```bash
 git status --short
@@ -137,30 +146,19 @@ python3 -m unittest discover -s tests -p 'test_*.py' -v
 python3 scripts/check-project-metadata.py
 ```
 
-The metadata checker enumerates repository files from `git ls-files --cached -z` when run in the repository root. It does not recursively inspect `.git` or arbitrary untracked build output. A source-only ZIP without a Git working tree uses a pruned filesystem fallback. Tracked generated directories and artifacts remain rejected; the regression tests explicitly verify that `.git` is ignored while a tracked `build/` artifact is still detected.
+The metadata checker uses `git ls-files --cached -z` in a Git checkout and a
+pruned filesystem fallback for source-only ZIPs. It excludes `.git` metadata
+without hiding tracked generated artifacts.
 
-Run these checks before committing.
+## 8. Full-source ZIP handling
 
-## 7. Full-source ZIP handling
+A full-source ZIP is a distribution snapshot, not a replacement for a Git
+working tree. Extract it into a clean directory, preserve `.git` in an existing
+clone, review the file list, and never overwrite a dirty working tree.
 
-A full-source ZIP is a distribution snapshot, not a replacement for a Git working tree.
+## 9. Acceptance and reporting
 
-- Extract it into a clean directory.
-- Do not overwrite or delete `.git` in an existing clone.
-- Copy the source into a clean branch only after reviewing the file list.
-- Never apply a source ZIP over a dirty working tree.
-- Do not commit the ZIP itself or generated bundle manifests unless a release process explicitly requires them.
-
-## 8. Acceptance and reporting
-
-Report only tests that actually ran. Distinguish:
-
-- source/static checks;
-- host unit tests;
-- freestanding compilation;
-- ELF validation;
-- ISO generation;
-- each QEMU profile;
-- exact-commit GitHub Actions result.
-
-A feature is not accepted merely because its code compiles or because an ISO artifact was uploaded. The relevant runtime test and diagnostics must pass.
+Report only tests that actually ran. Distinguish source/static checks, host
+unit tests, freestanding compilation, ELF validation, ISO generation, each
+QEMU profile, dependency license audit, and exact-commit GitHub Actions result.
+A feature is not accepted merely because it compiles or an ISO was uploaded.

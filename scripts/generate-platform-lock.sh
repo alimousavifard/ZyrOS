@@ -6,11 +6,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 if [[ -f platform/Cargo.lock ]]; then
-  echo "platform/Cargo.lock already exists; review/update it deliberately with cargo update." >&2
-  exit 1
+  echo "platform/Cargo.lock already exists; validate it with cargo metadata --locked." >&2
+  cargo metadata --manifest-path platform/Cargo.toml --locked --format-version 1 >/dev/null
+  echo "Existing platform lockfile is valid."
+  exit 0
 fi
 
 cargo generate-lockfile --manifest-path platform/Cargo.toml
 cargo metadata --manifest-path platform/Cargo.toml --locked --format-version 1 >/dev/null
 
-echo "Generated and validated platform/Cargo.lock. Review and commit it before enabling --locked in platform CI."
+echo "Generated and validated platform/Cargo.lock. Review and commit this exact file."

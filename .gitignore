@@ -45,3 +45,6 @@ venv/
 # Handoff bundles and temporary review artifacts
 *.patch
 *_APPLY_GUIDE.md
+
+# Generated source archive manifest
+/SOURCE_MANIFEST.json

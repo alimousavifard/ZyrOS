@@ -67,6 +67,25 @@ jobs:
           rustup component add --toolchain stable rustfmt clippy
           rustup default stable
 
+      - name: Bootstrap or validate hosted platform lockfile
+        shell: bash
+        run: |
+          if [[ ! -f platform/Cargo.lock ]]; then
+            bash scripts/generate-platform-lock.sh
+          else
+            cargo metadata --manifest-path platform/Cargo.toml --locked --format-version 1 >/dev/null
+          fi
+
+      - name: Check Rust formatting in both workspaces
+        shell: bash
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path platform/Cargo.toml --all -- --check
+
+      - name: Audit resolved dependency licenses
+        shell: bash
+        run: python3 scripts/check_cargo_licenses.py
+
       - name: Test platform-neutral memory core on host
         shell: bash
         run: cargo test --locked -p zyros-memory-core --target x86_64-unknown-linux-gnu
@@ -77,7 +96,15 @@ jobs:
 
       - name: Test hosted ZyrOS platform contracts
         shell: bash
-        run: cargo test --manifest-path platform/Cargo.toml --workspace --target x86_64-unknown-linux-gnu
+        run: cargo test --manifest-path platform/Cargo.toml --workspace --locked --target x86_64-unknown-linux-gnu
+
+      - name: Run Clippy on platform-neutral memory core
+        shell: bash
+        run: cargo clippy --locked -p zyros-memory-core --all-targets --target x86_64-unknown-linux-gnu
+
+      - name: Run Clippy on hosted platform contracts
+        shell: bash
+        run: cargo clippy --manifest-path platform/Cargo.toml --workspace --all-targets --locked --target x86_64-unknown-linux-gnu
 
       - name: Build kernel
         shell: bash
@@ -194,6 +221,34 @@ jobs:
           QEMU_TEST_LOG_PREFIX: qemu-hhdm-nx-rollback
           QEMU_EXPECT_HHDM_NX_ROLLBACK_TEST: "1"
         run: bash ./scripts/test-qemu.sh
+
+      - name: Package full source with generated platform lockfile
+        if: always() && hashFiles('platform/Cargo.lock') != ''
+        shell: bash
+        run: |
+          python3 scripts/package_source_zip.py \
+            --output build/ZyrOS_C1.3.11_Full_Source_With_Platform_Lock.zip \
+            --include-platform-lock
+
+      - name: Upload dependency governance artifacts
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: zyros-platform-lock-and-license-report
+          path: |
+            platform/Cargo.lock
+            build/dependency-license-report.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload complete source snapshot with generated lockfile
+        if: always() && hashFiles('build/ZyrOS_C1.3.11_Full_Source_With_Platform_Lock.zip') != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: zyros-c1-3-11-full-source-with-platform-lock
+          path: build/ZyrOS_C1.3.11_Full_Source_With_Platform_Lock.zip
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload boot diagnostics
         if: always()

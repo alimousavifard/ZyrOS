@@ -23,5 +23,6 @@ ADRs record durable architecture and engineering decisions. Status is explicit: 
 | [029](ADR-029-post-resume-retention-diagnostics.md) | ADR-029: Per-condition diagnostics for post-resume candidate retention | Accepted after CI #143 |
 | [030](ADR-030-project-dual-license.md) | Dual licensing for project-authored ZyrOS materials | Accepted |
 | [031](ADR-031-hardware-accessed-bit-in-page-tables.md) | Accept the hardware-managed Accessed bit in intermediate page-table entries | Accepted after CI #143 |
+| [032](ADR-032-commercial-use-and-contribution-rights.md) | Commercial use and future contribution rights | Accepted; CLA template remains inactive |
 
 Current implementation status is maintained in [STATUS.md](../STATUS.md). Historical implementation notes are in [REFERENCE](../REFERENCE/PROJECT_HISTORY.md).

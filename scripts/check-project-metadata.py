@@ -35,6 +35,18 @@ require("test_git_metadata_is_not_in_repository_inventory" in inventory_tests
         "repository inventory regression tests are incomplete")
 require("python3 -m unittest discover -s tests -p 'test_*.py' -v" in workflow,
         "CI must run repository inventory regression tests before metadata validation")
+require("cargo fmt --all -- --check" in workflow
+        and "cargo fmt --manifest-path platform/Cargo.toml --all -- --check" in workflow,
+        "CI must check formatting in both independent Cargo workspaces")
+require("scripts/generate-platform-lock.sh" in workflow
+        and "cargo test --manifest-path platform/Cargo.toml --workspace --locked" in workflow,
+        "CI must bootstrap and use the hosted platform lockfile")
+require("scripts/check_cargo_licenses.py" in workflow
+        and "zyros-platform-lock-and-license-report" in workflow
+        and "scripts/package_source_zip.py" in workflow,
+        "CI must audit dependency licenses and publish lock, report and full-source artifacts")
+require("cargo clippy" in workflow,
+        "CI must run Clippy baseline checks")
 
 cargo = read("Cargo.toml")
 version_match = re.search(r'(?m)^version = "([0-9]+\.[0-9]+\.[0-9]+)"$', cargo)
@@ -72,8 +84,26 @@ for crate_name in ("zyros-capabilities", "zyros-device-protocol", "zyros-intelli
 require("platform/" not in cargo, "hosted platform workspace must not be a Kernel dependency")
 require("cargo generate-lockfile --manifest-path platform/Cargo.toml" in read("scripts/generate-platform-lock.sh"),
         "platform lockfile generation helper is missing")
-require("no committed `Cargo.lock`" in read("platform/README.md"),
-        "platform README must disclose the current lockfile reproducibility gap")
+require("platform/Cargo.lock" in read("platform/README.md")
+        and "--locked" in read("platform/README.md")
+        and "zyros-platform-lock-and-license-report" in read("platform/README.md"),
+        "platform README must document its separate lockfile and CI bootstrap")
+require((ROOT / "license-policy.toml").is_file()
+        and (ROOT / "scripts/check_cargo_licenses.py").is_file()
+        and (ROOT / "scripts/license_policy.py").is_file()
+        and (ROOT / "tests/test_license_policy.py").is_file(),
+        "dependency license audit policy, implementation or tests are missing")
+require((ROOT / "scripts/package_source_zip.py").is_file()
+        and (ROOT / "tests/test_source_package.py").is_file()
+        and "zyros-c1-3-11-full-source-with-platform-lock" in workflow,
+        "complete source ZIP packaging and CI artifact are missing")
+require("MIT OR Apache-2.0" in read("docs/COMMERCIAL_USE.md")
+        and "commercial" in read("docs/COMMERCIAL_USE.md").lower()
+        and "non-exclusive" in read("docs/COMMERCIAL_USE.md"),
+        "commercial-use policy must document permissive rights and non-exclusivity")
+require((ROOT / "DCO").is_file()
+        and (ROOT / "CONTRIBUTOR_LICENSE_AGREEMENT_TEMPLATE.md").is_file(),
+        "DCO or future relicensing CLA template is missing")
 require("verify_and_claim" in read("platform/crates/zyros-device-protocol/src/envelope.rs"),
         "device protocol is missing replay-guarded trusted verification")
 require("verify_with_trusted_key" in read("platform/crates/zyros-device-protocol/src/envelope.rs"),
@@ -108,11 +138,13 @@ require(f"**Kernel package version:** `{version}`" in readme,
         "README.md does not identify the Cargo kernel version")
 require(f"**Kernel package version:** `{version}`" in status,
         "STATUS.md kernel package version does not match Cargo")
-require("GitHub Actions #143" in readme
+require("GitHub Actions #147" in readme
+        and "905044332dfa15ea3229cb32557a98ed7707a985" in readme
+        and "GitHub Actions #143" in readme
         and "ac547545deb0b1fef24d89cb12c3f9948b89c112" in readme
         and "GitHub Actions #142" in readme
         and "7dbbc59905425c8023a5eddeacb41aae2714578e" in readme,
-        "README.md must identify the latest passing exact-commit CI and the prior failed run")
+        "README.md must identify CI #147, the accepted CI #143 kernel correction and the prior CI #142 failure")
 require("failure_mask=0x0000000000000014" in status
         and "failure_mask=0x0000000000000000" in status
         and "kernel_translation=1" in status
@@ -424,13 +456,15 @@ require("active_hhdm_leaf_entries" in read("src/arch/x86_64/buddy_page_table.rs"
 require("ADR-022-hhdm-alias-wx-remediation.md" in "\n".join(
             str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md")),
         "HHDM alias W^X remediation decision record is missing")
-require("GitHub Actions #143" in readme
+require("GitHub Actions #147" in readme
+        and "905044332dfa15ea3229cb32557a98ed7707a985" in readme
+        and "GitHub Actions #143" in readme
         and "ac547545deb0b1fef24d89cb12c3f9948b89c112" in readme
         and "GitHub Actions #142" in readme
         and "7dbbc59905425c8023a5eddeacb41aae2714578e" in readme
         and "hardware-managed Accessed bit" in readme
         and "remediation remains" in " ".join(read("docs/decisions/ADR-022-hhdm-alias-wx-remediation.md").split()),
-        "README must record the current passing CI, previous failure and bounded security status")
+        "README must record CI #147, the prior kernel validation chain and bounded security status")
 
 
 require("preflight_hhdm_nx_transition" in read("src/arch/x86_64/buddy_page_table.rs")
@@ -560,6 +594,9 @@ require("test_intermediate_page_table_accessed_bit_policy" in contract_tests
 require("ADR-030-project-dual-license.md" in adr_files
         and "MIT OR Apache-2.0" in read("docs/decisions/ADR-030-project-dual-license.md"),
         "dual-license decision record is missing")
+require("ADR-032-commercial-use-and-contribution-rights.md" in adr_files
+        and "non-exclusive" in read("docs/decisions/ADR-032-commercial-use-and-contribution-rights.md"),
+        "commercial-use and future contribution-rights ADR is missing")
 
 # Inspect only files known to the repository. In CI this is the Git index
 # (`git ls-files --cached`), not a recursive walk through Git's internal `.git`
@@ -603,10 +640,11 @@ for adr_path in (
             f"{adr_path} does not record its CI #143 acceptance evidence")
 require("Accepted after CI #143" in read("docs/decisions/README.md"),
         "ADR index does not reflect the accepted post-resume and Accessed-bit decisions")
-require("GitHub Actions #143" in read("docs/STATUS.md")
+require("GitHub Actions #147" in read("docs/STATUS.md")
+        and "905044332dfa15ea3229cb32557a98ed7707a985" in read("docs/STATUS.md")
         and "failure_mask=0x0000000000000000" in read("docs/STATUS.md")
         and "decision=NO-GO" in read("docs/STATUS.md"),
-        "STATUS.md must reflect CI #143 while preserving the production NO-GO boundary")
+        "STATUS.md must reflect CI #147 while preserving the production NO-GO boundary")
 
 # Generated run artifacts and per-version handoff bundles do not belong in source control.
 generated_suffixes = {".patch", ".zip", ".iso", ".log", ".qcow2", ".img", ".dmp", ".pyc", ".pyo"}

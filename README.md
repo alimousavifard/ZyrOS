@@ -13,12 +13,12 @@ The kernel is deliberately independent of AI, networking, cloud services, RHELMA
 ## Current engineering status
 
 - **Kernel package version:** `0.0.80` (experimental development version; not a stable release).
-- **Latest passing exact-commit CI:** [GitHub Actions #143](https://github.com/alimousavifard/ZyrOS/actions/runs/47812394499), commit `ac547545deb0b1fef24d89cb12c3f9948b89c112` (all jobs passed).
-- **Latest attempted validation:** run [47821744693](https://github.com/alimousavifard/ZyrOS/actions/runs/47821744693), commit `54d60dedadef0e2914e695bb0d32fccbeb7132ff`, stopped in the metadata gate because the checker recursively inspected Git's internal `.git` directory. Kernel build and QEMU did not run; this is a CI-checker regression, not a kernel result.
-- **Validated source baseline:** C1.3.8 repository hygiene and intermediate-entry Accessed-bit correction; CI #143 passed in 4m 36s and produced the ISO plus boot diagnostics.
-- **Resolved regression:** Previous failed run: GitHub Actions #142, commit `7dbbc59905425c8023a5eddeacb41aae2714578e`, exposed candidate kernel/stack translation failures (`failure_mask=0x14`). CI #143 accepted the hardware-managed Accessed bit on intermediate entries, retained rejection of unrelated flags, and passed the post-`IRETQ` audit with `failure_mask=0`.
+- **Latest passing exact-commit CI:** [GitHub Actions #147](https://github.com/alimousavifard/ZyrOS/actions/runs/47824521619), commit `905044332dfa15ea3229cb32557a98ed7707a985` (all jobs passed in 3m 42s).
+- **Latest validated kernel behavior:** CI #147 retained the CI #143 Accessed-bit correction, zero-mask post-`IRETQ` retention audit, HHDM NX transaction/rollback tests, and all five QEMU profiles; it produced a 1.46 MB ISO and 40.5 KB boot-diagnostics artifact.
+- **Resolved repository regression:** run [47821744693](https://github.com/alimousavifard/ZyrOS/actions/runs/47821744693), commit `54d60dedadef0e2914e695bb0d32fccbeb7132ff`, stopped because the metadata checker traversed `.git`. CI #147 validates the Git-index inventory correction and completes the full workflow.
+- **Previous kernel regression:** GitHub Actions #142 on commit `7dbbc59905425c8023a5eddeacb41aae2714578e` exposed candidate kernel/stack translation failures (`failure_mask=0x14`). GitHub Actions #143 on commit `ac547545deb0b1fef24d89cb12c3f9948b89c112` accepted only the hardware-managed Accessed bit on intermediate entries and passed the post-`IRETQ` audit with `failure_mask=0`.
 - **Production address-space activation:** `NO-GO`. The CR3 transition remains a test-only probe; its successful rollback/retention test does not authorize production activation.
-- **Repository hardening still open:** the separate hosted `platform/` workspace needs its own committed `Cargo.lock`; transitive dependency license/advisory review and CI formatting/lint gates remain pre-release work.
+- **Repository governance candidate:** C1.3.11 adds platform lockfile bootstrapping, dependency-license policy checks, formatting checks and Clippy baseline runs. These new gates await exact-commit CI; the generated platform lockfile must still be committed.
 - **Release status:** experimental kernel and hosted contracts; not a generally usable desktop, mobile, or server operating system.
 
 The authoritative current state and validation boundary are in [docs/STATUS.md](docs/STATUS.md).
@@ -53,10 +53,12 @@ cargo test --locked -p zyros-memory-core --target x86_64-unknown-linux-gnu
 cargo check --locked -p zyros-memory-core --target x86_64-unknown-none
 ```
 
-Hosted platform contract tests:
+Hosted platform contract tests and dependency audit:
 
 ```bash
-cargo test --manifest-path platform/Cargo.toml --workspace --target x86_64-unknown-linux-gnu
+bash scripts/generate-platform-lock.sh
+cargo test --manifest-path platform/Cargo.toml --workspace --locked --target x86_64-unknown-linux-gnu
+python3 scripts/check_cargo_licenses.py
 ```
 
 Full prerequisites, profile-specific QEMU tests, and contribution workflow are documented in [Development](docs/DEVELOPMENT.md).
@@ -71,10 +73,11 @@ Full prerequisites, profile-specific QEMU tests, and contribution workflow are d
 - [Development and CI workflow](docs/DEVELOPMENT.md)
 - [Security model and current limits](docs/SECURITY_MODEL.md)
 - [Licensing and provenance](docs/LICENSING.md)
+- [Commercial use and licensing strategy](docs/COMMERCIAL_USE.md)
 - [Architecture Decision Records](docs/decisions/README.md)
 - [Historical implementation archive](docs/REFERENCE/PROJECT_HISTORY.md)
 - [Buddy runtime design history](docs/REFERENCE/BUDDY_RUNTIME_HISTORY.md)
 
-## License
+## License and commercial use
 
-Project-authored ZyrOS code is dual-licensed under **MIT OR Apache-2.0**. See [LICENSE](LICENSE), [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE), and [NOTICE](NOTICE). Third-party dependencies remain under their respective upstream licenses.
+Project-authored ZyrOS code and documentation are dual-licensed under **MIT OR Apache-2.0**. Both options permit commercial use, modification, redistribution and sale, subject to their notice conditions. This is a non-exclusive permissive license: other recipients may also commercialize covered code. See [Commercial Use](docs/COMMERCIAL_USE.md), [Licensing](docs/LICENSING.md), [LICENSE](LICENSE), [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE), and [NOTICE](NOTICE). Third-party dependencies and trademarks remain under their own terms.

@@ -22,7 +22,10 @@ Source areas adapted:
 - apps/ai-orchestrator/src/orchestrator/router.rs
 
 The ZyrOS adaptations have been renamed, narrowed and modified. The project
-owner authorized reuse and modification of this RHELMA code for ZyrOS.
+owner recorded authorization for reuse and modification of this RHELMA code
+for ZyrOS. Before public commercial distribution, verify that the underlying
+written authorization expressly covers commercial redistribution and
+sublicensing under MIT OR Apache-2.0; see docs/LICENSING.md.
 
 Third-party materials
 ---------------------
@@ -30,3 +33,10 @@ Third-party dependencies and external tools retain their own upstream
 licenses and notices. This project license does not relicense those materials.
 Limine binaries are downloaded separately by scripts/fetch-limine.sh and are
 not included in this source archive.
+
+Commercial use and marks
+-----------------------
+The project-authored materials covered by MIT OR Apache-2.0 may be used in
+commercial products subject to the selected license. No trademark, logo,
+domain-name, or endorsement rights are granted by those software licenses.
+See docs/COMMERCIAL_USE.md for the commercial-use boundary.

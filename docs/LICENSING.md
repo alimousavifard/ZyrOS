@@ -2,45 +2,79 @@
 
 ## 1. Project license
 
-Project-authored ZyrOS source and documentation are dual-licensed, at the recipient's option, under:
+Project-authored ZyrOS source and documentation are dual-licensed, at the
+recipient's option, under:
 
-- [MIT License](../LICENSE-MIT)
-- [Apache License, Version 2.0](../LICENSE-APACHE)
+- [MIT License](../LICENSE-MIT); or
+- [Apache License, Version 2.0](../LICENSE-APACHE).
 
-The canonical license texts are maintained by the [Open Source Initiative for MIT](https://opensource.org/license/mit) and the [Apache Software Foundation for Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0.txt).
+The SPDX expression is `MIT OR Apache-2.0`. This is a permissive, commercial-
+friendly license choice commonly used by Rust projects. It permits commercial
+use, modification, redistribution, and sale, subject to the selected license's
+notice and attribution conditions. It does not impose a general copyleft
+requirement to publish modifications merely because they are used in a paid
+product.
 
-The SPDX license expression is:
+The root [LICENSE](../LICENSE) summarizes the choice. The canonical license
+texts are the complete `LICENSE-MIT` and `LICENSE-APACHE` files. Cargo package
+metadata and Rust source SPDX headers use the same expression.
 
-```text
-MIT OR Apache-2.0
-```
+## 2. Commercial use and future licensing
 
-The same expression is recorded in the Cargo package metadata for the Kernel, memory core and hosted platform workspace.
+See [COMMERCIAL_USE.md](COMMERCIAL_USE.md) for the commercial-use policy and
+its limits. The project rights-holder may separately offer support, OEM,
+enterprise, hosted, integration, or additional commercial licensing for
+rights it controls. Existing MIT/Apache grants remain valid for recipients who
+received the code under those terms.
 
-## 2. Scope
+The public dual license is non-exclusive: third parties can also commercially
+use and redistribute covered code. If the project later wants to relicense
+community contributions under proprietary terms, it needs additional rights
+from those contributors. The included
+[CLA template](../CONTRIBUTOR_LICENSE_AGREEMENT_TEMPLATE.md) is not active
+until formally adopted. DCO sign-off records contributor certification but
+does not transfer copyright or grant extra relicensing rights.
 
-The project license applies to ZyrOS-authored materials in this repository, including the owner-authorized RHELMA-derived adaptations identified in the root [NOTICE](../NOTICE).
+MIT and Apache-2.0 do not grant ZyrOS trademark or endorsement rights.
 
-It does not relicense third-party dependencies, bootloader binaries, toolchains, firmware, fonts, trademarks, logos, or separately identified external materials. Those remain subject to their respective licenses and terms.
+## 3. Scope and exclusions
 
-## 3. RHELMA provenance
+The project license applies only to project-authored ZyrOS materials and the
+specific RHELMA-derived adaptations for which the project records owner-
+authorized reuse. It does not relicense third-party dependencies, bootloader
+binaries, toolchains, firmware, fonts, trademarks, logos, or separately
+identified external materials. Those remain subject to their respective
+licenses and terms.
 
-The initial hosted ZyrOS contracts were adapted with the project owner's authorization from the supplied RHELMA source snapshot:
+## 4. RHELMA provenance
+
+The initial hosted ZyrOS contracts were adapted with the project owner's
+authorization from the supplied RHELMA source snapshot:
 
 - Branch: `p2-implementation`
 - Recorded source HEAD: `14ccc4501752f67cc37908177de32c9e413c1fe2`
 - Supplied review bundle: `rhelma-review-bundle-20260914T065623Z.tar.gz`
 
-The adapted areas are listed in `NOTICE` and [ARCHITECTURE.md](ARCHITECTURE.md). The adaptations are renamed, narrowed and modified for ZyrOS.
+The adapted areas are listed in the root [NOTICE](../NOTICE). The adaptations
+are renamed, narrowed, and modified for ZyrOS. Retain the written authorization
+and source snapshot evidence for any public or commercial distribution. Before
+commercial distribution, verify that the written permission expressly covers
+commercial use, redistribution, and sublicensing under the selected MIT or
+Apache-2.0 terms. If it does not, obtain expanded permission or replace the
+adapted material before release. This notice does not grant rights to the
+RHELMA name, unrelated RHELMA code, or future RHELMA versions.
 
-## 4. Dependency compliance
+## 5. Dependency compliance
 
-Before adding a dependency:
+Before adding or distributing a dependency:
 
-1. Review its license and transitive dependencies.
-2. Confirm compatibility with the project distribution model.
-3. Preserve required notices and attribution.
-4. Record any non-standard notice in `NOTICE` or a dedicated third-party notice.
-5. Do not copy source code merely because it is available in a public repository.
+1. Review its SPDX license expression and transitive dependencies.
+2. Confirm compatibility with the project's permissive distribution model.
+3. Preserve required license texts, copyright notices, and attributions.
+4. Record non-standard notices in `NOTICE` or a dedicated third-party notice.
+5. Do not copy source code merely because it is publicly accessible.
 
-The Cargo manifests are the authoritative dependency declarations. Dependency license metadata must be reviewed before a release.
+The Cargo manifests and committed lockfiles define the dependency graph. The
+CI license audit uses `license-policy.toml` and emits a report for both Cargo
+workspaces. A missing or unrecognized license is a release blocker requiring
+manual review; it is not silently treated as permissive.
