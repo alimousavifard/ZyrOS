@@ -1,7 +1,7 @@
 # Dependency license review — C1.3.13
 
-**Review date:** 2026-12-07  
-**Scope:** Exact packages reported as `REVIEW/DENY` by CI #149  
+**Review date:** 2026-12-07
+**Scope:** Exact packages reported as `REVIEW/DENY` by CI #149
 **Policy:** Unknown or non-SPDX declarations remain denied unless a package-specific, lockfile-bound review exists.
 
 ## Why CI #149 failed
