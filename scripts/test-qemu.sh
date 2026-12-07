@@ -720,6 +720,16 @@ if ! grep -Eq '\[BUDDY-HHDM-ACTIVE\] pages=16 writable=16 user=0 executable=[0-9
   exit 1
 fi
 
+if ! grep -Eq '\[BUDDY-PHYSICAL-ALIASES\] entries=[1-9][0-9]* hhdm_pages=16 kernel_image_pages=16 executable_entries=[1-9][0-9]* wx_entries=[1-9][0-9]* writable_table_pages=[1-9][0-9]* mutation=deferred' "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: complete physical-alias inventory or writable leaf-table preflight is missing or inconsistent." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_BUDDY_PHYSICAL_ALIAS_INVENTORY_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: complete active physical-alias inventory marker was not found." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[DEBUG] ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED' "$DEBUGCON_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: active Buddy HHDM permission audit marker was not found." >&2
   exit 1

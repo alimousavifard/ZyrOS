@@ -7805,3 +7805,30 @@ The preflight does not mutate page-table entries or execute INVLPG/INVPCID.
 This is intentional: active PTE mutation remains a separate transaction
 requiring a reviewed rollback/fail-stop strategy and complete alias accounting.
 See ADR-023.
+
+
+### Phase C1.3.2 candidate — complete active physical-alias inventory
+
+Baseline: C1.3.1 accepted at CI #133, commit `34c7265`.
+
+The C1.3.2 candidate extends the active page-table inspector with a read-only
+walk that collects every leaf mapping overlapping the dedicated 16-frame
+Buddy test zone. Each record preserves the leaf's virtual and physical bases,
+page size, effective permissions, owning page-table frame, entry index, and
+exact raw entry.
+
+The boot audit verifies complete coverage through both the kernel-image and
+HHDM aliases, rejects user-accessible aliases, rejects executable large-page
+leaves and shared executable leaf slots, and proves that every page-table page
+containing an executable leaf has writable supervisor HHDM access with the
+expected physical identity. Fixed inventory capacity is fail-closed; a partial
+alias list is never accepted.
+
+The new `[BUDDY-PHYSICAL-ALIASES]` serial record and QEMU gate report and check
+alias-entry count, HHDM/kernel-image coverage, executable/W+X entries, and the
+number of distinct writable leaf-table pages. This remains a diagnostic-only
+phase: no active PTE is written, no TLB instruction is executed, and W^X is not
+reported as remediated. The next phase requires a transaction that changes
+only NX, revalidates exact raw PTEs, invalidates every affected virtual alias,
+verifies the result, and restores exact original entries on failure. See
+ADR-024.

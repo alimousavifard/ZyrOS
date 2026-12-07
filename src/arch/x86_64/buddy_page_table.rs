@@ -21,7 +21,7 @@ use super::direct_map::DirectMapView;
 use super::frame_provider::KernelFrameProvider;
 use super::activation;
 use super::paging_build::{self, DetachedPageTable};
-use super::paging_inspect::PageTableInspector;
+use super::paging_inspect::{PageTableInspector, PageTableLeafRecord};
 use super::tlb::{
     self, TlbCpuState, TlbInvalidationRequest, TlbInvalidationStrategy,
 };
@@ -31,11 +31,16 @@ const ZONE_FRAME_COUNT: u64 = 16;
 const ZONE_BYTES: u64 = PAGE_BYTES * ZONE_FRAME_COUNT;
 const TEST_BUFFER_BYTES: usize = 128 * 1024;
 const MAX_TABLE_FRAMES: usize = 5;
+const MAX_PHYSICAL_ALIAS_RECORDS: usize = 128;
 const BUDDY_FREE_BLOCK_SLOTS: usize = 16;
 const TEST_MAPPING_VIRTUAL_ADDRESS: u64 = 0x0000_4000_0000_0000;
+const NO_EXECUTE: u64 = 1 << 63;
 
 #[repr(C, align(65536))]
 struct BuddyPageTableTestMemory([u8; TEST_BUFFER_BYTES]);
+
+#[repr(C, align(4096))]
+struct PhysicalAliasInventoryStorage([PageTableLeafRecord; MAX_PHYSICAL_ALIAS_RECORDS]);
 
 // This storage is part of the linker-defined writable kernel image and is
 // therefore reserved from the normal PMM before the allocator is created.
@@ -45,6 +50,17 @@ struct BuddyPageTableTestMemory([u8; TEST_BUFFER_BYTES]);
 #[link_section = ".bss.zyros_buddy_page_table_test"]
 static mut BUDDY_PAGE_TABLE_TEST_MEMORY: BuddyPageTableTestMemory =
     BuddyPageTableTestMemory([0; TEST_BUFFER_BYTES]);
+
+// Keep the full alias inventory in KernelImage BSS rather than consuming
+// several KiB of the 64 KiB bootstrap stack. This storage is reserved from the
+// PMM by the existing KernelImage reservation and is used only by this
+// single-CPU, one-shot boot audit.
+#[used]
+#[link_section = ".bss.zyros_buddy_physical_aliases"]
+static mut BUDDY_PHYSICAL_ALIAS_STORAGE: PhysicalAliasInventoryStorage =
+    PhysicalAliasInventoryStorage(
+        [PageTableLeafRecord::EMPTY; MAX_PHYSICAL_ALIAS_RECORDS],
+    );
 
 // This owner is separate from the normal PMM owner because the test pool is a
 // disjoint subdomain carved out of the kernel-owned image reservation.
@@ -93,6 +109,12 @@ pub struct BuddyPageTableExperimentReport {
     nx_preflight_tlb_plans: u64,
     nx_preflight_nxe_enabled: bool,
     nx_preflight_interrupts_disabled: bool,
+    physical_alias_entries: u64,
+    physical_alias_hhdm_pages: u64,
+    physical_alias_kernel_image_pages: u64,
+    physical_alias_executable_entries: u64,
+    physical_alias_writable_executable_entries: u64,
+    physical_alias_writable_table_pages: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +232,30 @@ impl BuddyPageTableExperimentReport {
     pub const fn nx_preflight_interrupts_disabled(self) -> bool {
         self.nx_preflight_interrupts_disabled
     }
+
+    pub const fn physical_alias_entries(self) -> u64 {
+        self.physical_alias_entries
+    }
+
+    pub const fn physical_alias_hhdm_pages(self) -> u64 {
+        self.physical_alias_hhdm_pages
+    }
+
+    pub const fn physical_alias_kernel_image_pages(self) -> u64 {
+        self.physical_alias_kernel_image_pages
+    }
+
+    pub const fn physical_alias_executable_entries(self) -> u64 {
+        self.physical_alias_executable_entries
+    }
+
+    pub const fn physical_alias_writable_executable_entries(self) -> u64 {
+        self.physical_alias_writable_executable_entries
+    }
+
+    pub const fn physical_alias_writable_table_pages(self) -> u64 {
+        self.physical_alias_writable_table_pages
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,6 +264,16 @@ struct HhdmNxPreflightSummary {
     tlb_plans: u64,
     nxe_enabled: bool,
     interrupts_disabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PhysicalAliasAuditSummary {
+    entries: u64,
+    hhdm_pages: u64,
+    kernel_image_pages: u64,
+    executable_entries: u64,
+    writable_executable_entries: u64,
+    writable_table_pages: u64,
 }
 
 /// Validate every precondition needed by a later, separately reviewed NX
@@ -306,6 +362,193 @@ fn preflight_hhdm_nx_transition(
         nxe_enabled,
         interrupts_disabled,
     })
+}
+
+/// Audit every active virtual alias of the dedicated physical test zone.
+///
+/// This remains read-only. In addition to proving that the expected kernel
+/// image and HHDM aliases cover all 16 physical pages, it identifies every
+/// executable leaf and verifies that the page-table page containing that leaf
+/// is writable through a validated HHDM mapping. Executable large leaves and
+/// shared leaf-table slots are rejected because they need a separate splitting
+/// or alias-coordination design before a permission transaction can be safe.
+fn audit_physical_aliases(
+    active: &PageTableInspector<'_>,
+    direct_map: &DirectMapView,
+    physical_base: u64,
+    kernel_virtual_base: u64,
+    hhdm_virtual_base: u64,
+    storage: &mut [PageTableLeafRecord],
+) -> Result<PhysicalAliasAuditSummary, &'static str> {
+    let physical_end = physical_base
+        .checked_add(ZONE_BYTES)
+        .ok_or("physical-alias audit range overflowed")?;
+    let alias_count = active
+        .collect_physical_aliases(physical_base, ZONE_BYTES, storage)
+        .map_err(|_| "active page-table physical-alias inventory failed or exceeded capacity")?;
+    if alias_count == 0 {
+        return Err("active page tables contain no aliases for the reserved physical zone");
+    }
+
+    let mut page_coverage = [0u8; ZONE_FRAME_COUNT as usize];
+    let mut hhdm_coverage = [false; ZONE_FRAME_COUNT as usize];
+    let mut kernel_coverage = [false; ZONE_FRAME_COUNT as usize];
+    let mut writable_table_frames = [0u64; MAX_PHYSICAL_ALIAS_RECORDS];
+    let mut writable_table_frame_count = 0usize;
+    let mut summary = PhysicalAliasAuditSummary {
+        entries: alias_count as u64,
+        hhdm_pages: 0,
+        kernel_image_pages: 0,
+        executable_entries: 0,
+        writable_executable_entries: 0,
+        writable_table_pages: 0,
+    };
+
+    for (record_index, alias) in storage[..alias_count].iter().copied().enumerate() {
+        let leaf_bytes = alias.page_size_bytes();
+        if leaf_bytes < PAGE_BYTES || !leaf_bytes.is_power_of_two() {
+            return Err("physical-alias inventory reported an invalid leaf size");
+        }
+        if alias.entry_index() >= 512 {
+            return Err("physical-alias inventory reported an invalid leaf-entry index");
+        }
+
+        let alias_physical_end = alias
+            .physical_base()
+            .checked_add(leaf_bytes)
+            .ok_or("physical-alias leaf end overflowed")?;
+        let overlap_start = alias.physical_base().max(physical_base);
+        let overlap_end = alias_physical_end.min(physical_end);
+        if overlap_start >= overlap_end {
+            return Err("physical-alias inventory returned a non-overlapping record");
+        }
+
+        let permissions = alias.permissions();
+        if permissions.is_user_accessible() {
+            return Err("reserved physical zone has a user-accessible active alias");
+        }
+
+        let mut page = overlap_start;
+        while page < overlap_end {
+            if (page - physical_base) % PAGE_BYTES != 0 {
+                return Err("physical-alias overlap is not aligned to the 4 KiB frame size");
+            }
+            let page_index = ((page - physical_base) / PAGE_BYTES) as usize;
+            if page_index >= ZONE_FRAME_COUNT as usize {
+                return Err("physical-alias inventory produced an out-of-range page index");
+            }
+            page_coverage[page_index] = page_coverage[page_index]
+                .checked_add(1)
+                .ok_or("physical-alias coverage counter overflowed")?;
+
+            let virtual_page = alias
+                .virtual_base()
+                .checked_add(page - alias.physical_base())
+                .ok_or("physical-alias virtual page overflowed")?;
+            let expected_offset = (page_index as u64)
+                .checked_mul(PAGE_BYTES)
+                .ok_or("physical-alias expected offset overflowed")?;
+            let expected_hhdm_page = hhdm_virtual_base
+                .checked_add(expected_offset)
+                .ok_or("expected HHDM page address overflowed")?;
+            let expected_kernel_page = kernel_virtual_base
+                .checked_add(expected_offset)
+                .ok_or("expected kernel-image page address overflowed")?;
+            if virtual_page == expected_hhdm_page {
+                hhdm_coverage[page_index] = true;
+            }
+            if virtual_page == expected_kernel_page {
+                kernel_coverage[page_index] = true;
+            }
+
+            page = page
+                .checked_add(PAGE_BYTES)
+                .ok_or("physical-alias page cursor overflowed")?;
+        }
+
+        if !permissions.is_executable() {
+            continue;
+        }
+
+        summary.executable_entries = summary
+            .executable_entries
+            .checked_add(1)
+            .ok_or("physical-alias executable-entry counter overflowed")?;
+        if permissions.is_writable() {
+            summary.writable_executable_entries = summary
+                .writable_executable_entries
+                .checked_add(1)
+                .ok_or("physical-alias W+X counter overflowed")?;
+        }
+
+        if leaf_bytes != PAGE_BYTES || alias.raw_entry() & NO_EXECUTE != 0 {
+            return Err("executable physical alias is not an editable 4 KiB leaf");
+        }
+        if alias.table_physical_address() >= physical_base
+            && alias.table_physical_address() < physical_end
+        {
+            return Err("active page-table storage overlaps the physical zone being audited");
+        }
+
+        // The same hardware slot reached through multiple virtual paths would
+        // require deduplicated PTE writes and multiple TLB invalidations. Check
+        // the complete alias set, including records that appear later and may
+        // inherit NX from a different parent entry. Keep this stage fail-closed
+        // until shared-slot mutation has an explicit transaction model.
+        for (other_index, other) in storage[..alias_count].iter().copied().enumerate() {
+            if other_index != record_index
+                && other.table_physical_address() == alias.table_physical_address()
+                && other.entry_index() == alias.entry_index()
+            {
+                return Err("one executable leaf-table slot is reachable through multiple aliases");
+            }
+        }
+
+        let table_virtual_address = direct_map
+            .offset()
+            .checked_add(alias.table_physical_address())
+            .ok_or("page-table HHDM address overflowed")?;
+        let table_translation = active
+            .translate(VirtualAddress::new(table_virtual_address))
+            .map_err(|_| "could not inspect the HHDM mapping of an executable leaf-table page")?
+            .ok_or("executable leaf-table page is not mapped through the HHDM")?;
+        if table_translation.physical_address().value() != alias.table_physical_address()
+            || !table_translation.permissions().is_writable()
+            || table_translation.permissions().is_user_accessible()
+        {
+            return Err("executable leaf-table page lacks writable supervisor HHDM access");
+        }
+
+        if !writable_table_frames[..writable_table_frame_count]
+            .contains(&alias.table_physical_address())
+        {
+            if writable_table_frame_count >= writable_table_frames.len() {
+                return Err("writable page-table frame audit workspace is too small");
+            }
+            writable_table_frames[writable_table_frame_count] = alias.table_physical_address();
+            writable_table_frame_count += 1;
+        }
+    }
+
+    for page_index in 0..ZONE_FRAME_COUNT as usize {
+        if page_coverage[page_index] == 0 {
+            return Err("physical-alias inventory did not cover every reserved frame");
+        }
+        if hhdm_coverage[page_index] {
+            summary.hhdm_pages += 1;
+        }
+        if kernel_coverage[page_index] {
+            summary.kernel_image_pages += 1;
+        }
+    }
+    if summary.hhdm_pages != ZONE_FRAME_COUNT
+        || summary.kernel_image_pages != ZONE_FRAME_COUNT
+    {
+        return Err("physical-alias inventory did not prove both kernel-image and HHDM coverage");
+    }
+
+    summary.writable_table_pages = writable_table_frame_count as u64;
+    Ok(summary)
 }
 
 fn align_up(value: u64, alignment: u64) -> Option<u64> {
@@ -524,9 +767,37 @@ pub fn run(
     let virtual_base = unsafe {
         core::ptr::addr_of!(BUDDY_PAGE_TABLE_TEST_MEMORY.0) as u64
     };
-    let (_, zone_base, active_hhdm_audit) =
+    let (physical_base, zone_base, active_hhdm_audit) =
         verify_backing_and_hhdm_mappings(active, direct_map, virtual_base)?;
     verify_kernel_image_reservation(reservations, zone_base, ZONE_BYTES)?;
+    let zone_offset = zone_base
+        .checked_sub(physical_base)
+        .ok_or("Buddy test-zone physical base precedes its backing buffer")?;
+    let kernel_zone_virtual_base = virtual_base
+        .checked_add(zone_offset)
+        .ok_or("Buddy test-zone kernel virtual address overflowed")?;
+    let hhdm_virtual_base = direct_map
+        .offset()
+        .checked_add(zone_base)
+        .ok_or("Buddy test-zone HHDM virtual address overflowed")?;
+    // SAFETY: this one-shot boot audit is executed by the bootstrap CPU before
+    // secondary CPUs or concurrent page-table mutators exist. The static
+    // workspace is exclusively borrowed for the duration of this call.
+    let physical_alias_records = unsafe {
+        core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(BUDDY_PHYSICAL_ALIAS_STORAGE.0)
+                .cast::<PageTableLeafRecord>(),
+            MAX_PHYSICAL_ALIAS_RECORDS,
+        )
+    };
+    let physical_alias_audit = audit_physical_aliases(
+        active,
+        direct_map,
+        zone_base,
+        kernel_zone_virtual_base,
+        hhdm_virtual_base,
+        physical_alias_records,
+    )?;
     let nx_preflight = preflight_hhdm_nx_transition(active, active_hhdm_audit)?;
 
     let frame_size = FrameSize::new(PAGE_BYTES).map_err(|_| "invalid Buddy experiment frame size")?;
@@ -745,5 +1016,12 @@ pub fn run(
         nx_preflight_tlb_plans: nx_preflight.tlb_plans,
         nx_preflight_nxe_enabled: nx_preflight.nxe_enabled,
         nx_preflight_interrupts_disabled: nx_preflight.interrupts_disabled,
+        physical_alias_entries: physical_alias_audit.entries,
+        physical_alias_hhdm_pages: physical_alias_audit.hhdm_pages,
+        physical_alias_kernel_image_pages: physical_alias_audit.kernel_image_pages,
+        physical_alias_executable_entries: physical_alias_audit.executable_entries,
+        physical_alias_writable_executable_entries:
+            physical_alias_audit.writable_executable_entries,
+        physical_alias_writable_table_pages: physical_alias_audit.writable_table_pages,
     })
 }

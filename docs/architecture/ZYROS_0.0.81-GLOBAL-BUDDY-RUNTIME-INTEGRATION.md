@@ -609,3 +609,29 @@ The next candidate validates, without changing hardware state:
 
 No PTE is written and no TLB instruction is executed. This preflight is a
 gate before the actual NX-only permission transaction is designed and tested.
+
+
+## Phase C1.3.2 — complete active physical-alias inventory
+
+The C1.3.2 candidate adds a read-only recursive walk of the active page-table
+hierarchy. It collects every leaf mapping whose physical extent overlaps the
+dedicated 16-frame Buddy test zone and records the leaf's virtual/physical
+bases, page size, effective permissions, owning table-frame address, entry
+index, and exact raw entry.
+
+The boot audit proves that every target frame is covered by both its expected
+kernel-image mapping and HHDM mapping, rejects user-accessible aliases, and
+requires every executable alias to be a 4 KiB leaf. For each executable leaf,
+it also verifies that the page-table page is reachable through a writable,
+supervisor HHDM mapping that preserves physical identity. Executable large
+leaves, duplicate executable leaf slots reached through multiple virtual
+paths, malformed hierarchy entries, and insufficient inventory capacity are
+rejected rather than partially processed.
+
+The new `[BUDDY-PHYSICAL-ALIASES]` diagnostic reports the complete leaf-entry
+count, HHDM and kernel-image coverage, executable/W+X counts, and distinct
+writable leaf-table pages. This phase remains diagnostic-only: it does not
+write active PTEs, execute TLB invalidation, switch CR3, or claim W^X has been
+remediated. The next phase must implement and test an NX-only transaction with
+exact-entry revalidation, all-alias invalidation, post-change verification,
+and exact rollback.

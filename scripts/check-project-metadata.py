@@ -351,9 +351,23 @@ require("preflight_hhdm_nx_transition" in read("src/arch/x86_64/buddy_page_table
         and "TlbInvalidationStrategy::InvlpgCurrentPage" in read("src/arch/x86_64/buddy_page_table.rs")
         and "nx_preflight_tlb_plans" in read("src/arch/x86_64/buddy_page_table.rs"),
         "C1.3.1 must validate NXE and local TLB preflight")
+require("collect_physical_aliases" in read("src/arch/x86_64/paging_inspect.rs")
+        and "PageTableLeafRecord" in read("src/arch/x86_64/paging_inspect.rs")
+        and "audit_physical_aliases" in read("src/arch/x86_64/buddy_page_table.rs")
+        and "writable_table_pages" in read("src/arch/x86_64/buddy_page_table.rs")
+        and "BUDDY_PHYSICAL_ALIAS_STORAGE" in read("src/arch/x86_64/buddy_page_table.rs"),
+        "C1.3.2 must inventory every active physical alias and prove writable page-table access before mutation")
+require("[BUDDY-PHYSICAL-ALIASES]" in main
+        and "ZYROS_BUDDY_PHYSICAL_ALIAS_INVENTORY_PASSED" in main
+        and "ZYROS_BUDDY_PHYSICAL_ALIAS_INVENTORY_PASSED" in qemu_test
+        and "mutation=deferred" in qemu_test,
+        "C1.3.2 must report and gate the complete read-only physical-alias inventory")
 require("[BUDDY-HHDM-NX-PREFLIGHT]" in main
         and "mutation=deferred" in main,
         "C1.3.1 must report that active PTE mutation remains deferred")
 require("ADR-023-hhdm-nx-transition-preflight.md" in "\n".join(
             str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md")),
         "HHDM NX preflight decision record is missing")
+require("ADR-024-hhdm-physical-alias-inventory.md" in "\n".join(
+            str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md")),
+        "complete active physical-alias inventory decision record is missing")

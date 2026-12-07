@@ -1,7 +1,7 @@
 # ZyrOS Master Architecture
 
-**Status:** Proposed architecture baseline, 6 December 2026
-**Kernel candidate:** 0.0.79, based on accepted base commit `4491398a3d2b2cf3ff785434f2639bee530c27bc`; candidate CI pending
+**Status:** Proposed architecture baseline, 7 December 2026
+**Kernel candidate:** 0.0.80, accepted source commit `34c7265` (CI #133); C1.3.2 physical-alias inventory candidate pending validation
 **Platform workspace:** 0.1.0, host-side contracts; not a production user-space yet
 
 ## 1. Product definition

@@ -28,6 +28,8 @@ pub enum PageTableInspectError {
     InvalidLargePageEntry,
     PhysicalAddressOverflow,
     TableInventoryStorageFull,
+    PhysicalAliasStorageFull,
+    InvalidPhysicalRange,
     InvalidTableFrameAddress,
     ConflictingTableLevel,
     DirectMap(DirectMapError),
@@ -48,6 +50,10 @@ impl PageTableInspectError {
                 "translated physical address overflowed",
             Self::TableInventoryStorageFull =>
                 "caller-provided page-table inventory storage is too small",
+            Self::PhysicalAliasStorageFull =>
+                "caller-provided physical-alias inventory storage is too small",
+            Self::InvalidPhysicalRange =>
+                "physical-alias inventory range is empty, unaligned, or overflows",
             Self::InvalidTableFrameAddress =>
                 "page-table entry contains an invalid child-table frame address",
             Self::ConflictingTableLevel =>
@@ -129,6 +135,71 @@ impl PageTableFrameRecord {
 
     pub const fn level(self) -> u8 {
         self.level
+    }
+}
+
+/// One active leaf mapping whose physical range intersects a caller-supplied
+/// physical interval. The record identifies the exact page-table slot that
+/// owns the leaf, allowing a later, separately reviewed mutation phase to
+/// revalidate the slot before changing it.
+///
+/// `virtual_base` and `physical_base` are aligned to `page_size_bytes`. For a
+/// large-page leaf, the record may cover only part of the requested physical
+/// interval; callers must account for the complete leaf range before editing
+/// it. `raw_entry` is the exact hardware entry observed during the read-only
+/// inventory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageTableLeafRecord {
+    table_physical_address: u64,
+    entry_index: usize,
+    raw_entry: u64,
+    virtual_base: u64,
+    physical_base: u64,
+    page_size_bytes: u64,
+    permissions: HardwarePagePermissions,
+}
+
+impl PageTableLeafRecord {
+    pub const EMPTY: Self = Self {
+        table_physical_address: 0,
+        entry_index: 0,
+        raw_entry: 0,
+        virtual_base: 0,
+        physical_base: 0,
+        page_size_bytes: 0,
+        permissions: HardwarePagePermissions {
+            writable: false,
+            executable: false,
+            user_accessible: false,
+        },
+    };
+
+    pub const fn table_physical_address(self) -> u64 {
+        self.table_physical_address
+    }
+
+    pub const fn entry_index(self) -> usize {
+        self.entry_index
+    }
+
+    pub const fn raw_entry(self) -> u64 {
+        self.raw_entry
+    }
+
+    pub const fn virtual_base(self) -> u64 {
+        self.virtual_base
+    }
+
+    pub const fn physical_base(self) -> u64 {
+        self.physical_base
+    }
+
+    pub const fn page_size_bytes(self) -> u64 {
+        self.page_size_bytes
+    }
+
+    pub const fn permissions(self) -> HardwarePagePermissions {
+        self.permissions
     }
 }
 
@@ -393,6 +464,153 @@ impl<'a> PageTableInspector<'a> {
         Ok(count)
     }
 
+    /// Collect every active leaf mapping whose physical extent overlaps the
+    /// requested page-aligned physical range. Unlike `translate`, this walks
+    /// the complete active hierarchy, so aliases outside the HHDM can be
+    /// discovered before a physical page's permissions are changed.
+    ///
+    /// The caller owns the fixed-capacity output storage. If it is too small,
+    /// the method returns `PhysicalAliasStorageFull`; the written prefix must
+    /// not be treated as a complete alias inventory.
+    ///
+    /// This operation is read-only: it does not write page tables, change CR3,
+    /// or invalidate translations. Shared lower-level tables are visited once
+    /// for every virtual path because each path represents a distinct alias.
+    /// Callers should first run `inventory_table_frames` so conflicting table
+    /// levels and an undersized table-frame workspace are rejected separately.
+    pub fn collect_physical_aliases(
+        &self,
+        physical_start: u64,
+        byte_length: u64,
+        storage: &mut [PageTableLeafRecord],
+    ) -> Result<usize, PageTableInspectError> {
+        const PAGE_BYTES: u64 = 1 << PAGE_SHIFT;
+
+        if physical_start == 0
+            || physical_start % PAGE_BYTES != 0
+            || byte_length == 0
+            || byte_length % PAGE_BYTES != 0
+        {
+            return Err(PageTableInspectError::InvalidPhysicalRange);
+        }
+        let physical_end = physical_start
+            .checked_add(byte_length)
+            .ok_or(PageTableInspectError::InvalidPhysicalRange)?;
+
+        let mut count = 0usize;
+        self.collect_physical_aliases_from_table(
+            self.root_physical_address,
+            self.levels,
+            0,
+            true,
+            true,
+            true,
+            physical_start,
+            physical_end,
+            storage,
+            &mut count,
+        )?;
+        Ok(count)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_physical_aliases_from_table(
+        &self,
+        table_physical_address: u64,
+        level: u8,
+        virtual_prefix: u64,
+        parent_writable: bool,
+        parent_executable: bool,
+        parent_user_accessible: bool,
+        physical_start: u64,
+        physical_end: u64,
+        storage: &mut [PageTableLeafRecord],
+        count: &mut usize,
+    ) -> Result<(), PageTableInspectError> {
+        if level == 0 {
+            return Err(PageTableInspectError::InvalidTableFrameAddress);
+        }
+
+        let entries = self.table_entries(table_physical_address)?;
+        let shift = PAGE_SHIFT + 9 * (level - 1);
+        let leaf_size_bytes = 1u64 << shift;
+
+        for entry_index in 0..512usize {
+            let entry = unsafe { entries.as_ptr().add(entry_index).read_volatile() };
+            if entry & PRESENT == 0 {
+                continue;
+            }
+
+            let effective_writable = parent_writable && entry & WRITABLE != 0;
+            let effective_executable = parent_executable && entry & NO_EXECUTE == 0;
+            let effective_user_accessible =
+                parent_user_accessible && entry & USER_ACCESSIBLE != 0;
+            let entry_virtual_prefix =
+                virtual_prefix | ((entry_index as u64) << shift);
+            let huge_page = entry & HUGE_PAGE != 0;
+
+            // At level one, bit 7 is the PAT selector rather than PS.
+            if level > 1 && huge_page && level != 2 && level != 3 {
+                return Err(PageTableInspectError::InvalidLargePageEntry);
+            }
+
+            if level == 1 || huge_page {
+                let physical_base =
+                    (entry & self.physical_address_mask) & !(leaf_size_bytes - 1);
+                let mapped_physical_end = physical_base
+                    .checked_add(leaf_size_bytes)
+                    .ok_or(PageTableInspectError::PhysicalAddressOverflow)?;
+
+                if physical_base < physical_end && physical_start < mapped_physical_end {
+                    if *count >= storage.len() {
+                        return Err(PageTableInspectError::PhysicalAliasStorageFull);
+                    }
+
+                    storage[*count] = PageTableLeafRecord {
+                        table_physical_address,
+                        entry_index,
+                        raw_entry: entry,
+                        virtual_base: canonicalize_virtual_address(
+                            entry_virtual_prefix,
+                            self.linear_address_bits,
+                        ),
+                        physical_base,
+                        page_size_bytes: leaf_size_bytes,
+                        permissions: HardwarePagePermissions {
+                            writable: effective_writable,
+                            executable: effective_executable,
+                            user_accessible: effective_user_accessible,
+                        },
+                    };
+                    *count += 1;
+                }
+                continue;
+            }
+
+            let child_table_physical_address = entry & self.physical_address_mask;
+            if child_table_physical_address == 0
+                || child_table_physical_address & ((1u64 << PAGE_SHIFT) - 1) != 0
+            {
+                return Err(PageTableInspectError::InvalidTableFrameAddress);
+            }
+
+            self.collect_physical_aliases_from_table(
+                child_table_physical_address,
+                level - 1,
+                entry_virtual_prefix,
+                effective_writable,
+                effective_executable,
+                effective_user_accessible,
+                physical_start,
+                physical_end,
+                storage,
+                count,
+            )?;
+        }
+
+        Ok(())
+    }
+
     pub const fn root_physical_address(&self) -> u64 {
         self.root_physical_address
     }
@@ -407,6 +625,16 @@ impl<'a> PageTableInspector<'a> {
 
     pub const fn physical_address_bits(&self) -> u8 {
         self.physical_address_bits
+    }
+}
+
+fn canonicalize_virtual_address(address: u64, linear_address_bits: u8) -> u64 {
+    let lower_mask = (1u64 << linear_address_bits) - 1;
+    let sign_bit = 1u64 << (linear_address_bits - 1);
+    if address & sign_bit != 0 {
+        address | !lower_mask
+    } else {
+        address & lower_mask
     }
 }
 
