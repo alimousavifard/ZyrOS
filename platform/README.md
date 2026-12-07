@@ -38,7 +38,7 @@ git diff --exit-code -- platform/Cargo.lock
 The dependency lock/report artifact is named
 `zyros-platform-lock-and-license-report`. The complete source artifact for
 the next documentation candidate is named
-`zyros-c1-3-15-full-source-with-platform-lock`.
+`zyros-c1-3-16-full-source-with-platform-lock`.
 
 Local generation and validation:
 

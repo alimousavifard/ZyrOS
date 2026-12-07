@@ -138,6 +138,7 @@ jobs:
         shell: bash
         env:
           QEMU_TEST_LOG_PREFIX: qemu-normal
+          QEMU_EXPECT_ACPI_RSDP: "1"
         run: bash ./scripts/test-qemu.sh
 
       - name: Build exception-test kernel
@@ -225,7 +226,7 @@ jobs:
         shell: bash
         run: |
           python3 scripts/package_source_zip.py \
-            --output build/ZyrOS_C1.3.15_Full_Source_With_Platform_Lock.zip \
+            --output build/ZyrOS_C1.3.16_Full_Source_With_Platform_Lock.zip \
             --include-platform-lock
 
       - name: Upload dependency governance artifacts
@@ -241,11 +242,11 @@ jobs:
           retention-days: 14
 
       - name: Upload complete source snapshot with generated lockfile
-        if: always() && hashFiles('build/ZyrOS_C1.3.15_Full_Source_With_Platform_Lock.zip') != ''
+        if: always() && hashFiles('build/ZyrOS_C1.3.16_Full_Source_With_Platform_Lock.zip') != ''
         uses: actions/upload-artifact@v6
         with:
-          name: zyros-c1-3-15-full-source-with-platform-lock
-          path: build/ZyrOS_C1.3.15_Full_Source_With_Platform_Lock.zip
+          name: zyros-c1-3-16-full-source-with-platform-lock
+          path: build/ZyrOS_C1.3.16_Full_Source_With_Platform_Lock.zip
           if-no-files-found: ignore
           retention-days: 14
 

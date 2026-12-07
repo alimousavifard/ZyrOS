@@ -76,7 +76,7 @@ The reviewed hosted lockfile is included in the full-source snapshot and must
 be committed to `platform/Cargo.lock`. Once committed, CI validates it with
 `--locked` and does not regenerate it. CI uploads the dependency-license report
 as `zyros-platform-lock-and-license-report` and the complete source snapshot as
-`zyros-c1-3-15-full-source-with-platform-lock`.
+`zyros-c1-3-16-full-source-with-platform-lock`.
 
 ### Dependency license audit
 

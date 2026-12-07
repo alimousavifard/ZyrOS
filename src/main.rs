@@ -873,7 +873,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
     arch::x86_64::serial::write_str("[INFO] Capturing bootloader responses...\r\n");
 
-    let boot_info = match unsafe { boot::BootInfoSnapshot::capture_from_limine() } {
+    let boot_info = match unsafe {
+        boot::BootInfoSnapshot::capture_from_limine(limine_base_revision)
+    } {
         Ok(snapshot) => snapshot,
         Err(error) => {
             arch::x86_64::serial::write_str("[FAIL] Boot information capture: ");
@@ -902,6 +904,37 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_hex_u64(hhdm_offset);
     arch::x86_64::serial::write_str(" retained_bootloader_pointers=0\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BOOT_INFO_SNAPSHOT_CAPTURED\r\n");
+
+    match boot_info.acpi_discovery() {
+        boot::acpi::AcpiDiscovery::Available(snapshot) => {
+            arch::x86_64::serial::write_str("[ACPI-RSDP] available=1 revision=");
+            arch::x86_64::serial::write_dec_u64(snapshot.revision() as u64);
+            arch::x86_64::serial::write_str(" physical=");
+            arch::x86_64::serial::write_hex_u64(snapshot.physical_address());
+            arch::x86_64::serial::write_str(" root_kind=");
+            arch::x86_64::serial::write_str(snapshot.root_kind().as_str());
+            arch::x86_64::serial::write_str(" root_physical=");
+            arch::x86_64::serial::write_hex_u64(snapshot.root_physical_address());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_ACPI_RSDP_SNAPSHOT_VALIDATED\r\n");
+        }
+        boot::acpi::AcpiDiscovery::Unavailable(error) => {
+            arch::x86_64::serial::write_str("[WARN] ACPI RSDP unavailable: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("; APIC and IRQ setup remain disabled\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_ACPI_RSDP_UNAVAILABLE\r\n");
+        }
+    }
+
+    if !boot::acpi::test_rsdp_parser_contract() {
+        arch::x86_64::serial::write_str("[FAIL] ACPI RSDP parser contract test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_ACPI_RSDP_PARSER_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str(
+        "[ OK ] ACPI RSDP parser and ACPI memory-map contract tests passed\r\n",
+    );
+    debugcon_write_str("[DEBUG] ZYROS_ACPI_RSDP_PARSER_TEST_PASSED\r\n");
 
     if !boot::info::test_snapshot_copy_contract() {
         arch::x86_64::serial::write_str("[FAIL] Boot snapshot copy contract test failed.\r\n");

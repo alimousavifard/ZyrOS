@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Minimal Limine boot protocol definitions and its memory-map adapter.
+//! Minimal Limine boot protocol definitions and memory-map/HHDM/ACPI adapters.
 //!
 //! This module is the only place where the memory core knows about Limine's
 //! memory-map ABI. The rest of ZyrOS consumes normalized MemoryRegion values.
@@ -397,17 +397,18 @@ impl LimineHhdm {
     }
 }
 
-/// Clear the two response pointers after their data has been copied into the
-/// ZyrOS-owned boot snapshot.
+/// Clear all consumed Limine response pointers after their data has been
+/// copied or reduced to ZyrOS-owned scalar values.
 ///
 /// # Safety
 /// The Limine handoff must be complete, and the caller must have validated and
-/// copied both responses. The bootloader no longer owns these request fields
-/// after transferring control to the kernel.
+/// copied or reduced all three responses. The bootloader no longer owns these
+/// request fields after transferring control to the kernel.
 pub(super) unsafe fn clear_consumed_response_pointers() -> bool {
     unsafe {
         ptr::addr_of_mut!(MEMORY_MAP_REQUEST.response).write_volatile(ptr::null_mut());
         ptr::addr_of_mut!(HHDM_REQUEST.response).write_volatile(ptr::null_mut());
+        ptr::addr_of_mut!(RSDP_REQUEST.response).write_volatile(ptr::null_mut());
 
         ptr::addr_of!(MEMORY_MAP_REQUEST.response)
             .read_volatile()
@@ -415,5 +416,101 @@ pub(super) unsafe fn clear_consumed_response_pointers() -> bool {
             && ptr::addr_of!(HHDM_REQUEST.response)
                 .read_volatile()
                 .is_null()
+            && ptr::addr_of!(RSDP_REQUEST.response)
+                .read_volatile()
+                .is_null()
     }
 }
+
+/// Limine RSDP request ID (base revision 4+ returns an HHDM virtual address).
+const RSDP_REQUEST_ID: [u64; 4] = [
+    0xc7b1_dd30_df4c_8b88,
+    0x0a82_e883_a194_f07b,
+    0xc5e7_7b6b_397e_7b43,
+    0x2763_7845_accd_cf3c,
+];
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LimineRsdpResponse {
+    revision: u64,
+    address: *const u8,
+}
+
+#[repr(C)]
+struct LimineRsdpRequest {
+    id: [u64; 4],
+    revision: u64,
+    response: *mut LimineRsdpResponse,
+}
+
+/// Limine fills this response before the kernel entry point is called.
+#[used]
+#[link_section = ".limine_requests"]
+static mut RSDP_REQUEST: LimineRsdpRequest = LimineRsdpRequest {
+    id: RSDP_REQUEST_ID,
+    revision: 0,
+    response: ptr::null_mut(),
+};
+
+/// Validated RSDP virtual address returned by Limine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LimineRsdp {
+    virtual_address: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimineRsdpError {
+    MisalignedResponse,
+    ResponseAddressOverflow,
+    UnsupportedResponseRevision,
+    NullRsdpAddress,
+}
+
+impl LimineRsdp {
+    /// Read the RSDP address supplied by Limine.
+    ///
+    /// A missing response is represented by `Ok(None)`: ACPI is optional for
+    /// the current memory-only boot path, but hardware interrupt setup will
+    /// remain unavailable until a validated ACPI snapshot exists.
+    ///
+    /// # Safety
+    /// Must be called after a successful Limine base-revision-4-or-newer
+    /// handoff while Limine response memory remains mapped and readable.
+    pub unsafe fn from_handoff() -> Result<Option<Self>, LimineRsdpError> {
+        let response_ptr = unsafe { ptr::addr_of!(RSDP_REQUEST.response).read_volatile() };
+        if response_ptr.is_null() {
+            return Ok(None);
+        }
+
+        if (response_ptr as usize) % align_of::<LimineRsdpResponse>() != 0 {
+            return Err(LimineRsdpError::MisalignedResponse);
+        }
+
+        if (response_ptr as usize)
+            .checked_add(size_of::<LimineRsdpResponse>())
+            .is_none()
+        {
+            return Err(LimineRsdpError::ResponseAddressOverflow);
+        }
+
+        let response = unsafe { response_ptr.read_volatile() };
+        if response.revision != 0 {
+            return Err(LimineRsdpError::UnsupportedResponseRevision);
+        }
+        if response.address.is_null() {
+            return Err(LimineRsdpError::NullRsdpAddress);
+        }
+
+        Ok(Some(Self {
+            virtual_address: response.address as u64,
+        }))
+    }
+
+    pub const fn virtual_address(self) -> u64 {
+        self.virtual_address
+    }
+}
+
+const _: () = assert!(core::mem::size_of::<LimineRsdpResponse>() == 16);
+const _: () = assert!(core::mem::size_of::<LimineRsdpRequest>() == 48);

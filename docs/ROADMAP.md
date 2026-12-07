@@ -105,11 +105,22 @@ The design phase is recorded in [ADR-034](decisions/ADR-034-x86-interrupt-contro
 Implementation is not yet accepted.
 
 Required sequence:
-1. **B2.0 — ACPI and MMIO prerequisites:** acquire a validated ACPI RSDP/MADT snapshot; add x86 page-cache attributes and audited Uncacheable 4 KiB MMIO mappings. Do not use the ordinary-RAM page-table API for device memory.
-2. **B2.1 — IRQ entry and xAPIC:** keep CPU exceptions (vectors 0–31) separate from hardware IRQ dispatch; install audited IRQ stubs; discover the Local APIC and IOAPIC from architectural/ACPI data; mask all external routes before enabling IF.
-3. **B2.2 — Timer:** calibrate a Local APIC one-shot timer against the ACPI PM timer, with a documented PIT fallback. Do not assume x2APIC, TSC-deadline or invariant-TSC support.
-4. **B2.3 — QEMU proof:** exercise one bounded timer interrupt in a dedicated test-only candidate address space, verify EOI and interrupt accounting, disable the timer and IF, then restore the old CR3 and pass the existing retention audit.
-5. **B2.4 — External IRQ routing:** add individually enabled and tested IOAPIC routes only after the timer-only path is accepted.
+1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
+   ACPI-region validation, RSDP checksum/length validation and pointer-free
+   boot snapshot. Implemented in candidate C1.3.16; exact-commit CI pending.
+2. **B2.0B — ACPI tables:** validate RSDT/XSDT SDT headers/checksums and parse
+   MADT/FADT with bounded entry lengths, capacities and immutable snapshots.
+3. **B2.0C — PAT/MMIO:** inspect active PAT, add audited UC 4 KiB device
+   mappings and cache-alias checks. Do not reuse ordinary-RAM mapping APIs.
+4. **B2.1 — IRQ and xAPIC:** IRQ vector map, normalized assembly entry, xAPIC
+   register access, IOAPIC discovery/masking and PIC/LINT masking.
+5. **B2.2 — Hardware timer:** PM-timer/PIT calibration and one-shot Local APIC
+   timer handler.
+6. **B2.3 — QEMU proof:** dedicated candidate-root timer test, bounded IF
+   window, one tick, one EOI, timer shutdown, CR3 rollback and zero-mask
+   retention audit.
+7. **B2.4 — External routes:** individually enabled IOAPIC routes with
+   source-specific tests and recovery.
 
 Normal boot must keep maskable interrupts disabled until the complete controller,
 IDT, stack, routing and recovery contracts are independently validated.

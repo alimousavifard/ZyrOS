@@ -1,8 +1,8 @@
 # ADR-034: Staged x86-64 interrupt-controller and hardware-timer bring-up
 
-- **Status:** Proposed; architecture plan only, no IRQ/APIC implementation accepted
+- **Status:** Accepted for staged implementation; B2.0A RSDP discovery candidate pending CI
 - **Date:** 2026-12-07
-- **Baseline:** CI #152, commit `28d1daf118f310ebd8a9751f6d7e1582cdd02d20`
+- **Baseline:** CI #153, commit `f92488b53e6ae694016f3d5a63d529f8b6240402`
 - **Related:** ADR-027, ADR-028, ADR-029, ADR-031
 
 ## Context
@@ -31,6 +31,12 @@ MMIO base is commonly `0xFEE00000`, but the kernel must read the actual Local
 APIC base from `IA32_APIC_BASE`; it must not hardcode it. IOAPIC addresses and
 GSI bases must come from a validated ACPI MADT, not from QEMU-specific
 constants.
+
+Candidate C1.3.16 adds only the first RSDP handoff boundary. It validates the
+Limine response and RSDP checksums, converts the base-revision-4+ HHDM virtual
+address to a physical address, checks the RSDP and root-table header ranges
+against ACPI-mapped memory types, and retains a pointer-free scalar snapshot.
+It does not yet validate the root SDT checksum or parse MADT/FADT entries.
 
 The current detached page-table builder explicitly documents that its
 borrowed mapping APIs do not preserve PAT/PCD/PWT attributes and must not be
@@ -64,8 +70,11 @@ path is not a safe APIC/IOAPIC access path.
   address override, IOAPIC address/GSI base, interrupt-source overrides and
   supported processor/APIC records. Unknown well-formed entries may be
   skipped; malformed entries fail closed.
-- Copy the validated facts needed after boot into an immutable ZyrOS-owned
-  snapshot and reserve the backing ranges until all readers are finished.
+- Copy validated facts needed after boot into an immutable ZyrOS-owned
+  snapshot; do not retain Limine or firmware pointers.
+- ACPI reclaimable, ACPI NVS and reserved-mapped ranges are not allocatable in
+  the current memory core. Do not add an ACPI reclaim path until every consumer
+  has copied its required facts and released its references.
 - Do not hardcode the Local APIC or IOAPIC physical addresses.
 
 ### 3. Add explicit x86 MMIO cache policy before device mapping
@@ -141,15 +150,18 @@ path is not a safe APIC/IOAPIC access path.
 
 ## Implementation sequence
 
-1. **B2.0:** Limine RSDP request, owned ACPI snapshot, MADT/FADT validation,
-   PAT inspection and UC 4 KiB MMIO mapping/audit.
-2. **B2.1:** IRQ vector map, IRQ assembly entry, xAPIC register access,
-   IOAPIC discovery/masking and PIC/LINT masking.
-3. **B2.2:** PM-timer/PIT calibration and one-shot Local APIC timer handler.
-4. **B2.3:** Dedicated QEMU candidate-root test, bounded IF window, one tick,
-   one EOI, timer shutdown, CR3 rollback and zero-mask retention audit.
-5. **B2.4:** Individually enabled IOAPIC external routes with source-specific
-   tests and recovery.
+1. **B2.0A — RSDP handoff:** Limine request, HHDM address conversion, ACPI
+   memory-range checks, RSDP signature/checksum/length validation and a
+   pointer-free snapshot. Candidate C1.3.16 implements this stage; CI pending.
+2. **B2.0B — ACPI tables:** validate RSDT/XSDT headers/checksums and parse
+   MADT/FADT entries into bounded immutable snapshots.
+3. **B2.0C — PAT/MMIO:** inspect PAT and add audited UC 4 KiB device mappings.
+4. **B2.1 — IRQ and xAPIC:** vector map, IRQ assembly entry, xAPIC/IOAPIC
+   discovery and masking.
+5. **B2.2 — Hardware timer:** PM-timer/PIT calibration and one-shot LAPIC timer.
+6. **B2.3 — QEMU proof:** bounded candidate-root timer test, one tick/EOI,
+   shutdown, CR3 rollback and zero-mask retention audit.
+7. **B2.4 — External routes:** individually enabled IOAPIC routes and recovery.
 
 ## Acceptance criteria
 
@@ -168,3 +180,18 @@ The milestone is not accepted until exact-commit CI demonstrates:
 Kernel threads (B3) must precede the scheduler (B4). This ADR does not authorize
 SMP, user mode, production preemption, production CR3 activation or device
 driver enablement.
+
+
+## B2.0A implementation boundary
+
+The RSDP handoff is intentionally isolated in `src/boot/acpi.rs` and
+`src/boot/limine.rs`. The boot snapshot records only the RSDP physical address,
+revision, declared length, RSDT address, selected root kind and selected root
+physical address. It does not retain any firmware pointer. Missing or invalid
+ACPI is non-fatal to the current memory-only boot path and explicitly leaves
+APIC/IRQ setup disabled.
+
+The synthetic boot contract covers ACPI 1.0 RSDT selection, ACPI 2.0+ XSDT
+selection, base and extended checksums, signature/length/root failures, and
+accepted/rejected ACPI memory-region classes. Exact-commit CI is required
+before this implementation stage is accepted.

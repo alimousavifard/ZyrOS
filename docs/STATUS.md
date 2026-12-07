@@ -8,18 +8,18 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **GitHub Actions #152** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/47885812442) · `28d1daf118f310ebd8a9751f6d7e1582cdd02d20` | **Passed** · 5m 56s |
-| Kernel build, ELF and ISO | `28d1daf` | Passed · ISO 1.46 MB |
-| Host memory-core tests and freestanding target check | `28d1daf` | Passed |
-| Hosted platform tests and both Clippy jobs | `28d1daf` | Passed |
-| Strict Rustfmt checks | `28d1daf` | Passed for both workspaces |
-| Normal, Exception, IST1, CR3 Rollback and HHDM NX Rollback QEMU profiles | `28d1daf` | All five passed |
-| Boot diagnostics artifact | CI #152 | Produced · 40.5 KB ZIP |
-| Full-source artifact | CI #152 | Produced · 567 KB |
-| Dependency report | CI #152 | 86 packages · 0 policy failures |
+| Latest exact-commit CI | **GitHub Actions #153** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/47891945016) · `f92488b53e6ae694016f3d5a63d529f8b6240402` | **Passed** · 4m 9s |
+| Kernel build, ELF and ISO | `f92488b` | Passed · ISO 1.46 MB |
+| Host memory-core tests and freestanding target check | `f92488b` | Passed |
+| Hosted platform tests and both Clippy jobs | `f92488b` | Passed |
+| Strict Rustfmt checks | `f92488b` | Passed for both workspaces |
+| Normal, Exception, IST1, CR3 Rollback and HHDM NX Rollback QEMU profiles | `f92488b` | All five passed |
+| Boot diagnostics artifact | CI #153 | Produced · 40.5 KB ZIP |
+| Full-source artifact | CI #153 | Produced · 573 KB |
+| Dependency report | CI #153 | 86 packages · 0 policy failures |
 | Production CR3 activation | Current | **NO-GO** |
 
-The exact-commit workflow passed all jobs on CI #152. The CR3 rollback profile reports all six post-resume checks true with `failure_mask=0`; the HHDM NX rollback profile restores all 16 PTEs after the injected partial update and verifies the alias audit. The Exception and IST1 profiles deliberately trigger controlled exceptions and verify their handlers/stack paths; their expected halts are not Normal Boot failures. The Clippy commands passed, but the project has not yet promoted all warnings to errors with `-D warnings`.
+The exact-commit workflow passed all jobs on CI #153. The CR3 rollback profile reports all six post-resume checks true with `failure_mask=0`; the HHDM NX rollback profile restores all 16 PTEs after the injected partial update and verifies the alias audit. The Exception and IST1 profiles deliberately trigger controlled exceptions and verify their handlers/stack paths; their expected halts are not Normal Boot failures. The Clippy commands passed, but the project has not yet promoted all warnings to errors with `-D warnings`. CI #153 also validates the documentation/IRQ-plan consolidation; it does not yet test the new B2.0A RSDP implementation candidate.
 
 ## 2. Resolution of CI #142
 
@@ -263,7 +263,7 @@ outer memory-region loop, checked arithmetic, allocator counter ordering and
 region advancement remain intact. The reservation integration test asserts
 that the reserved `0x4000` frame is skipped and `0x5000` is issued next.
 
-**Accepted by exact-commit CI #152** on
+**Accepted by exact-commit GitHub Actions #152** on
 `28d1daf118f310ebd8a9751f6d7e1582cdd02d20`. Both Clippy commands, both
 workspace formatting checks, host/freestanding/platform checks, Kernel build,
 ELF validation, ISO creation and all five QEMU profiles passed.
@@ -297,3 +297,26 @@ validated RSDP/MADT snapshot. Therefore B2 must begin with ACPI discovery and
 audited Uncacheable MMIO mapping, then xAPIC/IOAPIC setup and a bounded
 test-only timer interrupt. See proposed ADR-034. Normal boot must keep IF
 disabled until that work has its own acceptance evidence.
+
+
+## 16. B2.0A ACPI RSDP discovery candidate — C1.3.16
+
+The next full-source candidate is based on the exact CI #153 artifact and adds a
+read-only Limine RSDP request. It converts the base-revision-4+ HHDM virtual
+address to a physical address, requires the RSDP and selected root-table header
+to be covered by ACPI-reclaimable, ACPI-NVS or reserved-mapped memory, validates
+the RSDP signature/checksums/revision/length, and stores only scalar values in
+`BootInfoSnapshot`. The Limine response pointer is cleared with the existing
+memory-map and HHDM response pointers.
+
+The boot path treats missing or malformed ACPI as an explicit unavailable
+state; it does not halt the memory-only kernel. It does not parse XSDT/RSDT
+contents, MADT or FADT, does not inspect PAT, does not map MMIO, and does not
+touch APIC registers or enable interrupts. A synthetic parser/memory-map
+contract test runs during QEMU boot.
+
+**Acceptance pending:** exact-commit CI must compile the new Rust module, pass
+Rustfmt/Clippy, boot all five existing QEMU profiles, and emit
+`ZYROS_ACPI_RSDP_PARSER_TEST_PASSED` plus `ZYROS_ACPI_RSDP_SNAPSHOT_VALIDATED`
+on the Normal profile. ACPI absence must remain non-fatal and keep APIC/IRQ
+setup disabled.

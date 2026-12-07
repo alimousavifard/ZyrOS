@@ -2,9 +2,9 @@
 //! ZyrOS-owned snapshot of the boot information needed after handoff.
 //!
 //! The current Limine adapter is deliberately confined to this module. It
-//! validates the two response objects currently consumed by the kernel
-//! (memory map and HHDM), copies their useful values into kernel-owned static
-//! storage, and returns a snapshot that retains no Limine response pointers.
+//! validates the memory-map and HHDM responses, captures a pointer-free ACPI
+//! RSDP summary when available, copies normalized memory regions into
+//! kernel-owned static storage, and returns no Limine response pointers.
 
 use core::mem::MaybeUninit;
 use core::ptr;
@@ -12,6 +12,7 @@ use core::slice;
 
 use crate::memory::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
 
+use super::acpi::{self, AcpiDiscovery};
 use super::limine::{LimineHhdm, LimineMemoryMap, MAX_MEMORY_MAP_ENTRIES};
 
 /// Maximum number of normalized memory regions retained by the boot snapshot.
@@ -80,6 +81,7 @@ impl BootInfoCaptureError {
 pub struct BootInfoSnapshot {
     memory_regions: &'static [MemoryRegion],
     hhdm_offset: u64,
+    acpi: AcpiDiscovery,
 }
 
 impl BootInfoSnapshot {
@@ -87,16 +89,19 @@ impl BootInfoSnapshot {
     /// kernel-owned storage.
     ///
     /// The current response inventory is intentionally small and explicit:
-    /// (1) the memory-map response and its entry array/entries, and (2) the
-    /// HHDM response and offset. The memory map is normalized into ZyrOS types;
-    /// the HHDM offset is retained as a plain integer. No bootloader pointer
-    /// escapes this function.
+    /// (1) the memory-map response and its entry array/entries, (2) the HHDM
+    /// response and offset, and (3) the ACPI RSDP response reduced to a
+    /// pointer-free scalar snapshot. No bootloader pointer escapes this
+    /// function. ACPI discovery failure is recorded without blocking the
+    /// existing memory-only boot path.
     ///
     /// # Safety
     /// Must be called exactly once after a successful Limine handoff while
     /// Limine's response structures and the mappings used to read them remain
     /// valid. This is currently guaranteed by the single-CPU early boot path.
-    pub(crate) unsafe fn capture_from_limine() -> Result<Self, BootInfoCaptureError> {
+    pub(crate) unsafe fn capture_from_limine(
+        limine_base_revision: u64,
+    ) -> Result<Self, BootInfoCaptureError> {
         let already_captured = unsafe { ptr::addr_of!(BOOT_INFO_CAPTURED).read_volatile() };
         if already_captured {
             return Err(BootInfoCaptureError::SnapshotAlreadyCaptured);
@@ -120,6 +125,13 @@ impl BootInfoSnapshot {
             copy_memory_regions(&memory_map, destination)?
         };
 
+        // ACPI is optional for the current boot path. A missing or malformed
+        // RSDP is retained as an explicit unavailable state; it never enables
+        // APIC access or changes the interrupt-disabled boot contract.
+        let acpi = unsafe {
+            acpi::capture_from_limine(limine_base_revision, hhdm_offset, &memory_map)
+        };
+
         // The request fields themselves also contain response pointers. Clear
         // them after copying so the kernel image retains no bootloader pointer.
         if !unsafe { super::limine::clear_consumed_response_pointers() } {
@@ -140,6 +152,7 @@ impl BootInfoSnapshot {
         Ok(Self {
             memory_regions,
             hhdm_offset,
+            acpi,
         })
     }
 
@@ -157,6 +170,11 @@ impl BootInfoSnapshot {
     /// Return the HHDM offset copied from the validated Limine response.
     pub const fn hhdm_offset(&self) -> u64 {
         self.hhdm_offset
+    }
+
+    /// Return the pointer-free ACPI RSDP discovery result.
+    pub const fn acpi_discovery(&self) -> AcpiDiscovery {
+        self.acpi
     }
 
     /// Return the virtual byte range of the complete kernel-owned snapshot

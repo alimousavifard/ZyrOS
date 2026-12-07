@@ -109,12 +109,18 @@ require("legacy_license_overrides" in read("license-policy.toml")
         "exact, lockfile-bound legacy license review and regression coverage are missing")
 require((ROOT / "scripts/package_source_zip.py").is_file()
         and (ROOT / "tests/test_source_package.py").is_file()
-        and "zyros-c1-3-15-full-source-with-platform-lock" in workflow,
+        and "zyros-c1-3-16-full-source-with-platform-lock" in workflow,
         "complete source ZIP packaging and CI artifact are missing")
 require((ROOT / "docs/decisions/ADR-034-x86-interrupt-controller-and-timer.md").is_file()
         and "ADR-034" in read("docs/decisions/README.md")
-        and "Uncacheable" in read("docs/decisions/ADR-034-x86-interrupt-controller-and-timer.md"),
-        "staged x86 interrupt/timer architecture decision is missing")
+        and "Uncacheable" in read("docs/decisions/ADR-034-x86-interrupt-controller-and-timer.md")
+        and (ROOT / "src/boot/acpi.rs").is_file()
+        and "RSDP_REQUEST_ID" in read("src/boot/limine.rs")
+        and "test_rsdp_parser_contract" in read("src/boot/acpi.rs")
+        and "ZYROS_ACPI_RSDP_PARSER_TEST_PASSED" in read("scripts/test-qemu.sh")
+        and "ZYROS_ACPI_RSDP_SNAPSHOT_VALIDATED" in read("scripts/test-qemu.sh")
+        and 'QEMU_EXPECT_ACPI_RSDP: "1"' in workflow,
+        "staged x86 interrupt/timer plan or B2.0A RSDP discovery is missing")
 require("MIT OR Apache-2.0" in read("docs/COMMERCIAL_USE.md")
         and "commercial" in read("docs/COMMERCIAL_USE.md").lower()
         and "non-exclusive" in read("docs/COMMERCIAL_USE.md"),
@@ -157,7 +163,9 @@ require(f"**Kernel package version:** `{version}`" in readme,
         "README.md does not identify the Cargo kernel version")
 require(f"**Kernel package version:** `{version}`" in status,
         "STATUS.md kernel package version does not match Cargo")
-require("GitHub Actions #152" in readme
+require("GitHub Actions #153" in readme
+        and "f92488b53e6ae694016f3d5a63d529f8b6240402" in readme
+        and "GitHub Actions #152" in readme
         and "28d1daf118f310ebd8a9751f6d7e1582cdd02d20" in readme
         and "GitHub Actions #147" in readme
         and "905044332dfa15ea3229cb32557a98ed7707a985" in readme
@@ -165,7 +173,7 @@ require("GitHub Actions #152" in readme
         and "ac547545deb0b1fef24d89cb12c3f9948b89c112" in readme
         and "GitHub Actions #142" in readme
         and "7dbbc59905425c8023a5eddeacb41aae2714578e" in readme,
-        "README.md must identify CI #152, the accepted CI #147/#143 chain and the prior CI #142 failure")
+        "README.md must identify CI #153/#152, the accepted CI #147/#143 chain and the prior CI #142 failure")
 require("failure_mask=0x0000000000000014" in status
         and "failure_mask=0x0000000000000000" in status
         and "kernel_translation=1" in status
@@ -478,7 +486,9 @@ require("active_hhdm_leaf_entries" in read("src/arch/x86_64/buddy_page_table.rs"
 require("ADR-022-hhdm-alias-wx-remediation.md" in "\n".join(
             str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md")),
         "HHDM alias W^X remediation decision record is missing")
-require("GitHub Actions #152" in readme
+require("GitHub Actions #153" in readme
+        and "f92488b53e6ae694016f3d5a63d529f8b6240402" in readme
+        and "GitHub Actions #152" in readme
         and "28d1daf118f310ebd8a9751f6d7e1582cdd02d20" in readme
         and "GitHub Actions #147" in readme
         and "905044332dfa15ea3229cb32557a98ed7707a985" in readme
@@ -488,7 +498,7 @@ require("GitHub Actions #152" in readme
         and "7dbbc59905425c8023a5eddeacb41aae2714578e" in readme
         and "hardware-managed Accessed bit" in readme
         and "remediation remains" in " ".join(read("docs/decisions/ADR-022-hhdm-alias-wx-remediation.md").split()),
-        "README must record CI #152, the prior kernel validation chain and bounded security status")
+        "README must record CI #153/#152, the prior kernel validation chain and bounded security status")
 
 
 require("preflight_hhdm_nx_transition" in read("src/arch/x86_64/buddy_page_table.rs")
@@ -664,11 +674,13 @@ for adr_path in (
             f"{adr_path} does not record its CI #143 acceptance evidence")
 require("Accepted after CI #143" in read("docs/decisions/README.md"),
         "ADR index does not reflect the accepted post-resume and Accessed-bit decisions")
-require("GitHub Actions #152" in read("docs/STATUS.md")
+require("GitHub Actions #153" in read("docs/STATUS.md")
+        and "f92488b53e6ae694016f3d5a63d529f8b6240402" in read("docs/STATUS.md")
+        and "GitHub Actions #152" in read("docs/STATUS.md")
         and "28d1daf118f310ebd8a9751f6d7e1582cdd02d20" in read("docs/STATUS.md")
         and "failure_mask=0x0000000000000000" in read("docs/STATUS.md")
         and "decision=NO-GO" in read("docs/STATUS.md"),
-        "STATUS.md must reflect CI #152 while preserving the production NO-GO boundary")
+        "STATUS.md must reflect CI #153 while preserving the production NO-GO boundary")
 
 # Generated run artifacts and per-version handoff bundles do not belong in source control.
 generated_suffixes = {".patch", ".zip", ".iso", ".log", ".qcow2", ".img", ".dmp", ".pyc", ".pyo"}

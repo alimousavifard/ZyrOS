@@ -83,3 +83,21 @@ a stable release.
 ### Validation boundary
 - This is a documentation/architecture-planning candidate based on the exact CI #152 source artifact. It does not add an IRQ driver, APIC code, MMIO mapping implementation, timer, scheduler or production CR3 activation.
 - The next implementation must first provide validated ACPI/MADT discovery and audited Uncacheable MMIO mappings. Normal boot continues to keep IF disabled.
+
+
+## Unreleased — C1.3.16 B2.0A ACPI RSDP discovery
+
+### Added
+- Added the Limine RSDP request using the protocol-defined request identifier.
+- Added a fail-closed, read-only ACPI RSDP capture path for Limine base revision 4+.
+- Converted the returned HHDM virtual address to a physical address and checked the RSDP/root-header ranges against ACPI-reclaimable, ACPI-NVS and reserved-mapped memory.
+- Validated RSDP signature, v1 checksum, extended revision/length/checksum, root-table selection and alignment.
+- Added a pointer-free ACPI RSDP summary to `BootInfoSnapshot` and cleared the Limine RSDP response pointer with the existing boot responses.
+- Added synthetic ACPI 1.0/2.0+ parser and ACPI memory-region contract tests.
+- Updated the QEMU harness to require the synthetic parser marker in every profile and a real Limine RSDP snapshot in the normal q35 profile.
+- Updated CI packaging and metadata expectations to C1.3.16.
+
+### Validation boundary
+- This is an implementation candidate derived from the exact CI #153 full-source artifact. The current environment does not contain Rust, rustfmt, Clippy or QEMU, so this Rust change has not been compiled or boot-tested here.
+- Exact-commit CI must pass formatting, Clippy, Kernel/ELF/ISO checks and all five QEMU profiles, and must report the RSDP parser/snapshot markers before B2.0A is accepted.
+- XSDT/RSDT contents, MADT/FADT parsing, PAT inspection, UC MMIO mappings, APIC, IRQ dispatch and timer remain unimplemented. Production CR3 remains NO-GO and IF remains disabled.
