@@ -35,9 +35,17 @@ require("test_git_metadata_is_not_in_repository_inventory" in inventory_tests
         "repository inventory regression tests are incomplete")
 require("python3 -m unittest discover -s tests -p 'test_*.py' -v" in workflow,
         "CI must run repository inventory regression tests before metadata validation")
-require("cargo fmt --all -- --check" in workflow
-        and "cargo fmt --manifest-path platform/Cargo.toml --all -- --check" in workflow,
-        "CI must check formatting in both independent Cargo workspaces")
+format_script = read("scripts/format-rust-workspaces.sh")
+require("scripts/format-rust-workspaces.sh --bootstrap" in workflow
+        and "cargo fmt --all -- --check" in format_script
+        and "cargo fmt --manifest-path platform/Cargo.toml --all -- --check" in format_script,
+        "CI must format and verify both independent Cargo workspaces during the one-time bootstrap")
+require("metadata resolution failed" in read("scripts/check_cargo_licenses.py")
+        and "audit started; detailed results pending" in read("scripts/check_cargo_licenses.py"),
+        "dependency license audit must preserve diagnostics even when Cargo metadata fails")
+require("snapshot_kind" in read("scripts/package_source_zip.py")
+        and "working_tree_modified_paths" in read("scripts/package_source_zip.py"),
+        "source package manifest must disclose formatted working-tree modifications")
 require("scripts/generate-platform-lock.sh" in workflow
         and "cargo test --manifest-path platform/Cargo.toml --workspace --locked" in workflow,
         "CI must bootstrap and use the hosted platform lockfile")

@@ -43,6 +43,8 @@ class SourcePackageTests(unittest.TestCase):
                 self.assertNotIn("ZyrOS/build/output.iso", names)
                 self.assertNotIn("ZyrOS/platform/Cargo.lock", names)
 
+            # A modified tracked source file must be captured and disclosed.
+            (root / "README.md").write_text("ZyrOS formatted snapshot\n", encoding="utf-8")
             with_lock_zip = root / "with-lock.zip"
             subprocess.run([
                 sys.executable, str(script), "--output", str(with_lock_zip),
@@ -51,11 +53,20 @@ class SourcePackageTests(unittest.TestCase):
             with zipfile.ZipFile(with_lock_zip) as archive:
                 names = set(archive.namelist())
                 self.assertIn("ZyrOS/platform/Cargo.lock", names)
+                self.assertEqual(
+                    archive.read("ZyrOS/README.md"),
+                    b"ZyrOS formatted snapshot\n",
+                )
                 manifest = json.loads(archive.read("ZyrOS/SOURCE_MANIFEST.json"))
                 self.assertTrue(manifest["includes_generated_platform_lock"])
                 self.assertEqual(manifest["snapshot_commit"], subprocess.check_output(
                     ["git", "rev-parse", "HEAD"], cwd=root, text=True
                 ).strip())
+                self.assertEqual(
+                    manifest["snapshot_kind"],
+                    "tracked working-tree contents at packaging time",
+                )
+                self.assertIn("README.md", manifest["working_tree_modified_paths"])
 
 
 if __name__ == "__main__":

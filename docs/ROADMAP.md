@@ -69,3 +69,12 @@ profiles, metadata and whitespace checks, dependency policy, and exact-commit
 diagnostics pass. Production CR3 activation, SMP, process isolation, and
 AI-controlled system execution each require independent security review and
 acceptance evidence.
+
+
+## C1.3.12 acceptance gate
+
+- Format both independent Cargo workspaces in the CI bootstrap run.
+- Verify both workspaces with rustfmt after formatting.
+- Preserve a dependency-license report even when Cargo metadata fails.
+- Produce a complete source ZIP whose manifest identifies working-tree formatting changes.
+- After committing that formatted snapshot, restore strict `--check` mode.

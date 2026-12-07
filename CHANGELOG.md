@@ -35,3 +35,10 @@ a stable release.
 - Preserve rejection of unrelated flags and pass the post-`IRETQ` retention audit with a zero failure mask.
 - Preserve the test-only CR3 rollback boundary and keep production CR3 activation at `NO-GO`.
 - Establish canonical docs, `MIT OR Apache-2.0` licensing, SPDX identifiers and RHELMA provenance notice.
+
+## Unreleased — C1.3.12 CI bootstrap
+
+- Added a one-time Rust formatting bootstrap for the independent Kernel and Hosted Platform workspaces. CI formats, verifies, tests, and packages the resulting working-tree snapshot.
+- Made dependency-license auditing preserve a report even when Cargo metadata resolution fails; failures are isolated and labeled by workspace.
+- Source package manifests now disclose tracked working-tree modifications captured after formatting.
+- Added regression tests for license-audit diagnostics.

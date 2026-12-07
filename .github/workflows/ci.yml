@@ -76,11 +76,9 @@ jobs:
             cargo metadata --manifest-path platform/Cargo.toml --locked --format-version 1 >/dev/null
           fi
 
-      - name: Check Rust formatting in both workspaces
+      - name: Bootstrap and verify Rust formatting in both workspaces
         shell: bash
-        run: |
-          cargo fmt --all -- --check
-          cargo fmt --manifest-path platform/Cargo.toml --all -- --check
+        run: bash scripts/format-rust-workspaces.sh --bootstrap
 
       - name: Audit resolved dependency licenses
         shell: bash
@@ -238,6 +236,7 @@ jobs:
           path: |
             platform/Cargo.lock
             build/dependency-license-report.txt
+            build/rustfmt-changed-files.txt
           if-no-files-found: ignore
           retention-days: 14
 

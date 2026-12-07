@@ -162,3 +162,24 @@ Report only tests that actually ran. Distinguish source/static checks, host
 unit tests, freestanding compilation, ELF validation, ISO generation, each
 QEMU profile, dependency license audit, and exact-commit GitHub Actions result.
 A feature is not accepted merely because it compiles or an ISO was uploaded.
+
+
+## One-time formatting bootstrap (C1.3.12)
+
+The C1.3.12 workflow temporarily runs:
+
+```bash
+bash scripts/format-rust-workspaces.sh --bootstrap
+```
+
+This formats and then verifies both independent Cargo workspaces. The CI source
+ZIP captures the formatted tracked working-tree contents and records modified
+paths in `SOURCE_MANIFEST.json`. Replace the repository source with that ZIP and
+commit the formatted files. Then change the workflow invocation to:
+
+```bash
+bash scripts/format-rust-workspaces.sh --check
+```
+
+The strict `--check` mode is the permanent policy. Do not leave the bootstrap
+mode enabled after the formatted snapshot has been committed.

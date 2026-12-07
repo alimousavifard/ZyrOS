@@ -194,3 +194,23 @@ fully reproducible until the reviewed lockfile is committed.
 - No desktop, mobile, server or production device-fabric readiness claim is made.
 - AI/Agent components do not receive privileged Kernel authority.
 - Production CR3 activation remains `NO-GO`.
+
+
+## C1.3.12 — CI formatting and license-audit diagnostics
+
+CI #148 (commit `405223a48cc2844680332948c541d76a32d74674`) generated the hosted
+platform lockfile and source snapshot, but the workflow failed before a
+dependency-license report was uploaded. The available artifact does not contain
+the failing job's console log, so it does not prove whether the combined
+formatting gate or the license-audit command was the first failing command.
+
+The C1.3.12 recovery separates those gates. It performs a one-time rustfmt
+bootstrap for both independent Cargo workspaces, verifies the formatted result,
+and packages the formatted working tree. The license auditor now writes a
+durable report before invoking Cargo and records per-workspace metadata errors,
+so a future failure cannot silently omit its diagnostic report.
+
+The formatting bootstrap is temporary: after the formatted full-source artifact
+is committed back to the repository, switch the workflow to the script's
+`--check` mode so future commits are rejected if they are not rustfmt-clean.
+No Kernel runtime behavior or Production CR3 readiness decision is changed.

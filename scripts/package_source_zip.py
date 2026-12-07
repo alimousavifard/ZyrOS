@@ -65,6 +65,14 @@ def main() -> int:
     output = args.output if args.output.is_absolute() else ROOT / args.output
     output.parent.mkdir(parents=True, exist_ok=True)
     commit = git_output("rev-parse", "HEAD")
+    modified_result = subprocess.run(
+        ["git", "diff", "--name-only", "--no-renames"],
+        cwd=ROOT, check=True, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True,
+    )
+    modified_paths = sorted(
+        line for line in modified_result.stdout.splitlines() if line
+    )
     entries = []
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for relative in sorted(paths, key=lambda item: item.as_posix()):
@@ -81,6 +89,8 @@ def main() -> int:
         manifest = {
             "project": "ZyrOS",
             "snapshot_commit": commit,
+            "snapshot_kind": "tracked working-tree contents at packaging time",
+            "working_tree_modified_paths": modified_paths,
             "includes_generated_platform_lock": bool(args.include_platform_lock),
             "file_count": len(entries),
             "files": entries,
