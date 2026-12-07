@@ -109,7 +109,7 @@ require("legacy_license_overrides" in read("license-policy.toml")
         "exact, lockfile-bound legacy license review and regression coverage are missing")
 require((ROOT / "scripts/package_source_zip.py").is_file()
         and (ROOT / "tests/test_source_package.py").is_file()
-        and "zyros-c1-3-16-full-source-with-platform-lock" in workflow,
+        and "zyros-c1-3-18-full-source-with-platform-lock" in workflow,
         "complete source ZIP packaging and CI artifact are missing")
 require((ROOT / "docs/decisions/ADR-034-x86-interrupt-controller-and-timer.md").is_file()
         and "ADR-034" in read("docs/decisions/README.md")
@@ -117,10 +117,15 @@ require((ROOT / "docs/decisions/ADR-034-x86-interrupt-controller-and-timer.md").
         and (ROOT / "src/boot/acpi.rs").is_file()
         and "RSDP_REQUEST_ID" in read("src/boot/limine.rs")
         and "test_rsdp_parser_contract" in read("src/boot/acpi.rs")
+        and "parse_root_table_bytes" in read("src/boot/acpi.rs")
+        and "MAX_ACPI_ROOT_TABLE_ENTRIES" in read("src/boot/acpi.rs")
         and "ZYROS_ACPI_RSDP_PARSER_TEST_PASSED" in read("scripts/test-qemu.sh")
+        and "ZYROS_ACPI_ROOT_TABLE_PARSER_TEST_PASSED" in read("scripts/test-qemu.sh")
         and "ZYROS_ACPI_RSDP_SNAPSHOT_VALIDATED" in read("scripts/test-qemu.sh")
-        and 'QEMU_EXPECT_ACPI_RSDP: "1"' in workflow,
-        "staged x86 interrupt/timer plan or B2.0A RSDP discovery is missing")
+        and "ZYROS_ACPI_ROOT_TABLE_SNAPSHOT_VALIDATED" in read("scripts/test-qemu.sh")
+        and 'QEMU_EXPECT_ACPI_RSDP: "1"' in workflow
+        and 'QEMU_EXPECT_ACPI_ROOT_TABLE: "1"' in workflow,
+        "staged x86 interrupt/timer plan or ACPI RSDP/root-table discovery is missing")
 require("MIT OR Apache-2.0" in read("docs/COMMERCIAL_USE.md")
         and "commercial" in read("docs/COMMERCIAL_USE.md").lower()
         and "non-exclusive" in read("docs/COMMERCIAL_USE.md"),

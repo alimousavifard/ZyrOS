@@ -4,7 +4,23 @@ All notable project changes are recorded here. This file tracks source changes
 and validation evidence; it does not imply that an experimental candidate is
 a stable release.
 
-## Unreleased — C1.3.17 ACPI root-table byte-address validation
+## Unreleased — C1.3.18 bounded ACPI root-table catalog
+
+### Added
+- Added byte-oriented RSDT/XSDT parsing for the selected ACPI root table.
+- Validate the selected signature, 36-byte minimum header, declared length, entry-array width, whole-table checksum, nonzero addresses and a fixed 256-entry snapshot capacity.
+- Read the potentially unaligned root table through Limine's HHDM only after checked address arithmetic and complete ACPI-memory range validation.
+- Copy only scalar root-header facts and physical child-table addresses into the ZyrOS-owned snapshot; no firmware pointer is retained.
+- Add synthetic RSDT/XSDT tests covering 32-bit and 64-bit entries, unaligned addresses, invalid signatures, lengths, entry arrays, checksums, null entries and capacity overflow.
+- Require the parser input slice to match the SDT's declared length exactly, including a regression test for trailing bytes; expose the fixed-capacity catalog by reference so the 2 KiB snapshot is not copied through the boot-info accessor.
+- Extend the QEMU acceptance gate to require the synthetic root-parser contract on every profile and the actual root-table snapshot on the Normal profile.
+
+### Validation boundary
+- This is a candidate pending exact-commit CI. The editing environment does not provide Rust, rustfmt, Clippy or QEMU.
+- B2.0B.1 does not dereference child tables or parse MADT/FADT. It does not inspect PAT, map MMIO, access APIC registers or enable interrupts.
+- ACPI absence remains non-fatal; IF remains disabled and production CR3 activation remains NO-GO.
+
+## C1.3.17 — ACPI root-table byte-address validation
 
 ### Fixed
 - Removed the unsupported 4-byte/8-byte alignment requirement for RSDT/XSDT physical addresses.
@@ -14,7 +30,7 @@ a stable release.
 
 ### Validation boundary
 - Diagnosed from CI #155 (`92be4d2`): Limine base revision 5 supplied an RSDP; the kernel rejected the selected root-table address solely because of an alignment assumption. The normal boot then completed its memory/Buddy tests, but the CI ACPI snapshot assertion failed.
-- The source package does not include Rust, rustfmt, Clippy or QEMU in the current editing environment. Exact-commit CI must compile the change and pass the normal ACPI QEMU profile before B2.0A is accepted.
+- Exact-commit GitHub Actions #157 accepted the correction. All five QEMU profiles passed; the Normal profile discovered the unaligned RSDT at `0x0ffe230e` and emitted the validated RSDP snapshot marker.
 - No ACPI table is dereferenced by this correction; APIC/IRQ setup remains disabled, IF remains disabled, and production CR3 activation remains NO-GO.
 
 ## Unreleased — C1.3.11 commercial licensing and platform governance
@@ -98,7 +114,7 @@ a stable release.
 - The next implementation must first provide validated ACPI/MADT discovery and audited Uncacheable MMIO mappings. Normal boot continues to keep IF disabled.
 
 
-## Unreleased — C1.3.16 B2.0A ACPI RSDP discovery
+## C1.3.16 / C1.3.17 — B2.0A ACPI RSDP discovery (accepted by CI #157)
 
 ### Added
 - Added the Limine RSDP request using the protocol-defined request identifier.
@@ -111,7 +127,6 @@ a stable release.
 - Updated CI packaging and metadata expectations to C1.3.16.
 
 ### Validation boundary
-- CI #155 compiled and packaged this candidate, passed the repository inventory/metadata, Rustfmt, dependency-license, host memory-core, freestanding memory-core, hosted platform, both Clippy, kernel build, ELF and ISO steps.
-- CI #155 failed only when the Normal QEMU profile required a validated RSDP snapshot; diagnostics show the RSDP response was present, but the candidate rejected the selected root-table address for an unsupported alignment assumption.
-- The current editing environment does not contain Rust, rustfmt, Clippy or QEMU. The C1.3.17 correction therefore requires exact-commit CI before B2.0A is accepted.
-- XSDT/RSDT contents, MADT/FADT parsing, PAT inspection, UC MMIO mappings, APIC, IRQ dispatch and timer remain unimplemented. Production CR3 remains NO-GO and IF remains disabled.
+- CI #155 compiled and packaged this candidate, then failed in the Normal QEMU profile because the selected root-table address was rejected for an unsupported alignment assumption.
+- C1.3.17 removed that assumption. Exact-commit CI #157 passed Rustfmt, dependency governance, host/freestanding/platform checks, both Clippy jobs, Kernel/ELF/ISO and all five QEMU profiles; the Normal profile validated the unaligned RSDT address `0x0ffe230e`.
+- At the accepted C1.3.17 baseline, RSDT/XSDT contents, MADT/FADT parsing, PAT inspection, UC MMIO mappings, APIC, IRQ dispatch and timer remained unimplemented. C1.3.18 adds the separate B2.0B.1 root-table parser candidate. Production CR3 remains NO-GO and IF remains disabled.

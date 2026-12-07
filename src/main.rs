@@ -916,6 +916,19 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::serial::write_hex_u64(snapshot.root_physical_address());
             arch::x86_64::serial::write_str("\r\n");
             debugcon_write_str("[DEBUG] ZYROS_ACPI_RSDP_SNAPSHOT_VALIDATED\r\n");
+            let root_table = snapshot.root_table();
+            arch::x86_64::serial::write_str("[ACPI-ROOT] available=1 kind=");
+            arch::x86_64::serial::write_str(snapshot.root_kind().as_str());
+            arch::x86_64::serial::write_str(" physical=");
+            arch::x86_64::serial::write_hex_u64(snapshot.root_physical_address());
+            arch::x86_64::serial::write_str(" revision=");
+            arch::x86_64::serial::write_dec_u64(root_table.revision() as u64);
+            arch::x86_64::serial::write_str(" length=");
+            arch::x86_64::serial::write_dec_u64(root_table.length() as u64);
+            arch::x86_64::serial::write_str(" entries=");
+            arch::x86_64::serial::write_dec_u64(root_table.entry_count() as u64);
+            arch::x86_64::serial::write_str(" checksum=valid\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_ACPI_ROOT_TABLE_SNAPSHOT_VALIDATED\r\n");
         }
         boot::acpi::AcpiDiscovery::Unavailable(error) => {
             arch::x86_64::serial::write_str("[WARN] ACPI RSDP unavailable: ");
@@ -931,9 +944,10 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::halt_forever();
     }
     arch::x86_64::serial::write_str(
-        "[ OK ] ACPI RSDP parser and ACPI memory-map contract tests passed\r\n",
+        "[ OK ] ACPI RSDP/root-table parser and ACPI memory-map contract tests passed\r\n",
     );
     debugcon_write_str("[DEBUG] ZYROS_ACPI_RSDP_PARSER_TEST_PASSED\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_ACPI_ROOT_TABLE_PARSER_TEST_PASSED\r\n");
 
     if !boot::info::test_snapshot_copy_contract() {
         arch::x86_64::serial::write_str("[FAIL] Boot snapshot copy contract test failed.\r\n");

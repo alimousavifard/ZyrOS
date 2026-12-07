@@ -1,6 +1,6 @@
 # ZyrOS engineering status
 
-**Snapshot date:** 2026-12-07
+**Snapshot date:** 2026-12-08
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable release
 
@@ -8,16 +8,16 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **GitHub Actions #155** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/47907036338) · `92be4d215d5f337d6278ab0db211ecfaa114a855` | **Failed** · Normal QEMU ACPI snapshot assertion |
-| Repository inventory and metadata checks | `92be4d2` | Passed |
-| Kernel build, ELF and ISO | `92be4d2` | Passed · ISO 1.46 MB |
-| Host memory-core tests and freestanding target check | `92be4d2` | Passed |
-| Hosted platform tests and both Clippy jobs | `92be4d2` | Passed |
-| Strict Rustfmt checks | `92be4d2` | Passed for both workspaces |
-| Normal QEMU profile | `92be4d2` | Failed at ACPI snapshot acceptance; other profiles not reached |
-| Boot diagnostics artifact | CI #155 | Produced · 8.15 KB ZIP |
-| Full-source artifact | CI #155 | Produced · 581 KB |
-| Platform lock/license artifact | CI #155 | 86 packages · 0 policy failures · 6.66 KB ZIP |
+| Latest exact-commit CI | **GitHub Actions #157** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/47917457859) · `43679d16e90dd195226d8db9395ed06dd918238e` | **Passed** · 9m 42s |
+| Repository inventory and metadata checks | `43679d1` | Passed |
+| Kernel build, ELF and ISO | `43679d1` | Passed · ISO 1.46 MB |
+| Host memory-core tests and freestanding target check | `43679d1` | Passed |
+| Hosted platform tests and both Clippy jobs | `43679d1` | Passed |
+| Strict Rustfmt checks | `43679d1` | Passed for both workspaces |
+| QEMU profiles | `43679d1` | All five profiles passed: Normal, Exception, IST1, CR3 rollback and HHDM NX rollback |
+| Boot diagnostics artifact | CI #157 | Produced · 41 KB ZIP |
+| Full-source artifact | CI #157 | Produced · 582 KB |
+| Platform lock/license artifact | CI #157 | 86 packages · 0 policy failures · 6.66 KB ZIP |
 | Production CR3 activation | Current | **NO-GO** |
 
 The previous all-profile passing baseline remains GitHub Actions #153
@@ -26,7 +26,7 @@ The previous all-profile passing baseline remains GitHub Actions #153
 platform/quality-gate history. Those baseline results are retained as historical
 evidence and are not presented as validation of the C1.3.17 correction.
 
-CI #155 reached the normal QEMU boot test and produced the 0.0.80 ISO plus boot diagnostics. Limine base revision 5 supplied an RSDP, and the kernel completed its memory and Buddy runtime checks, but B2.0A rejected the selected root-table address because the candidate imposed a 4-byte/8-byte alignment rule not required by the ACPI table format. The failure is isolated to ACPI root-header validation; the RSDP response itself was present. C1.3.17 removes that alignment assumption while retaining overflow-safe ACPI-memory coverage checks. The other QEMU profiles were not accepted by this failed workflow; they must be rerun on the corrected exact commit.
+CI #155 reached the normal QEMU boot test and produced the 0.0.80 ISO plus boot diagnostics. Limine base revision 5 supplied an RSDP, and the kernel completed its memory and Buddy runtime checks, but B2.0A rejected the selected root-table address because the candidate imposed a 4-byte/8-byte alignment rule not required by the ACPI table format. C1.3.17 removed that alignment assumption. Exact-commit CI #157 then passed the complete workflow and all five QEMU profiles. The Normal profile reports ACPI revision 0, an RSDT at physical address `0x0ffe230e`, and a validated pointer-free RSDP snapshot. The root table contents/checksum are not yet parsed by the accepted baseline.
 
 ## 2. Resolution of CI #142
 
@@ -328,8 +328,40 @@ state; it does not halt the memory-only kernel. This stage still does not parse
 XSDT/RSDT contents, MADT or FADT, inspect PAT, map MMIO, touch APIC registers
 or enable interrupts.
 
-**Acceptance pending:** exact-commit CI must compile the correction, pass
-Rustfmt/Clippy, boot all five existing QEMU profiles, and emit
-`ZYROS_ACPI_RSDP_PARSER_TEST_PASSED` plus
-`ZYROS_ACPI_RSDP_SNAPSHOT_VALIDATED` on the Normal profile. ACPI absence must
-remain non-fatal and keep APIC/IRQ setup disabled.
+**Accepted by exact-commit CI #157** on
+`43679d16e90dd195226d8db9395ed06dd918238e`. Rustfmt, both Clippy jobs,
+host/freestanding/platform checks, Kernel/ELF/ISO, and all five QEMU profiles
+passed. The Normal profile emitted `ZYROS_ACPI_RSDP_PARSER_TEST_PASSED` and
+`ZYROS_ACPI_RSDP_SNAPSHOT_VALIDATED`; its selected RSDT physical address is
+`0x0ffe230e`, which is intentionally not naturally aligned. ACPI absence
+remains non-fatal and APIC/IRQ setup remains disabled.
+
+## 17. B2.0B.1 bounded RSDT/XSDT parser — C1.3.18 candidate
+
+The next candidate extends the accepted RSDP handoff boundary without enabling
+hardware. It reads the selected root table through the Limine HHDM as a byte
+slice, after checked HHDM arithmetic and complete-range coverage by
+ACPI-reclaimable, ACPI-NVS or reserved-mapped memory.
+
+The parser validates:
+- `RSDT`/`XSDT` signature against the selected root kind;
+- the 36-byte minimum header, declared length and a 256-entry capacity bound;
+- the entry-array width (4 bytes for RSDT, 8 bytes for XSDT);
+- the whole-table checksum and nonzero physical entry addresses;
+- unaligned root and child table addresses without creating aligned firmware
+  references.
+
+Only a bounded array of physical table addresses and scalar root-header facts
+is copied into the ZyrOS-owned snapshot. The large catalog is exposed through
+borrowed accessors rather than copied out of `BootInfoSnapshot`, and the parser
+requires the input byte slice to match the declared SDT length exactly. The
+parser does not dereference child
+tables, parse MADT/FADT, map MMIO, touch APIC registers or enable interrupts.
+The QEMU acceptance script now requires the synthetic root-parser marker on
+every profile and the real root-table snapshot on the Normal profile.
+
+**Acceptance pending:** exact-commit CI must run Rustfmt, Clippy, all host and
+freestanding checks, Kernel/ELF/ISO, and all five QEMU profiles. The Normal
+profile must report `ZYROS_ACPI_ROOT_TABLE_SNAPSHOT_VALIDATED` with a valid
+RSDT/XSDT signature, length, entry count and checksum. B2.0B.2 will separately
+validate and parse the referenced MADT/FADT tables.

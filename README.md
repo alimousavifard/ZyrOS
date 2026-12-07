@@ -13,13 +13,14 @@ The kernel is deliberately independent of AI, networking, cloud services, RHELMA
 ## Current engineering status
 
 - **Kernel package version:** `0.0.80` (experimental development version; not a stable release).
-- **Latest passing exact-commit CI:** [GitHub Actions #153](https://github.com/alimousavifard/ZyrOS/actions/runs/47891945016), commit `f92488b53e6ae694016f3d5a63d529f8b6240402` (all jobs passed in 4m 9s).
-- **Latest validated kernel behavior:** GitHub Actions #153 retained the successful Clippy, formatting, Kernel/ELF/ISO gates and all five QEMU profiles from #152. CR3 post-`IRETQ` retention still reports `failure_mask=0`; HHDM NX rollback restores all 16 PTEs. Artifacts include a 1.46 MB ISO, 40.5 KB boot diagnostics, 573 KB full source and 6.66 KB dependency report.
-- **B2.0A implementation candidate:** Limine RSDP request and pointer-free RSDP snapshot now validate the HHDM address, ACPI memory-region ownership, RSDP signature/checksums, revision/length and selected root-table header range. XSDT/RSDT contents, MADT/FADT, PAT and MMIO are not yet implemented.
+- **Latest passing exact-commit CI:** [GitHub Actions #157](https://github.com/alimousavifard/ZyrOS/actions/runs/47917457859), commit `43679d16e90dd195226d8db9395ed06dd918238e` (all jobs passed in 9m 42s).
+- **Latest validated kernel behavior:** CI #157 passed formatting, dependency audit, host/freestanding/platform checks, both Clippy jobs, Kernel/ELF/ISO gates and all five QEMU profiles. The normal QEMU boot validated an ACPI 1.0 RSDP and selected an unaligned RSDT address at `0x0ffe230e`; IST1, CR3 rollback retention and HHDM NX rollback tests passed. Production CR3 activation remains `NO-GO`.
+- **B2.0A status:** Accepted by exact-commit CI #157. The kernel validates the Limine RSDP and ACPI-mapped root-header range without imposing a false natural-alignment rule. Full RSDT/XSDT parsing, MADT/FADT, PAT and MMIO are not yet implemented.
+- **B2.0B.1 candidate:** Adds bounded byte-oriented RSDT/XSDT validation, checksum verification and a pointer-free root-entry catalog. Exact-commit CI is pending; MADT/FADT parsing remains a separate next step.
 - **Resolved repository regression:** run [47821744693](https://github.com/alimousavifard/ZyrOS/actions/runs/47821744693), commit `54d60dedadef0e2914e695bb0d32fccbeb7132ff`, stopped because the metadata checker traversed `.git`. GitHub Actions #147 (`905044332dfa15ea3229cb32557a98ed7707a985`) validates the Git-index inventory correction and completes the full workflow.
 - **Previous kernel regression:** GitHub Actions #142 on commit `7dbbc59905425c8023a5eddeacb41aae2714578e` exposed candidate kernel/stack translation failures (`failure_mask=0x14`). GitHub Actions #143 on commit `ac547545deb0b1fef24d89cb12c3f9948b89c112` accepted only the hardware-managed Accessed bit on intermediate entries and passed the post-`IRETQ` audit with `failure_mask=0`.
 - **Production address-space activation:** `NO-GO`. The CR3 transition remains a test-only probe; its successful rollback/retention test does not authorize production activation.
-- **Repository governance:** C1.3.14 was accepted by GitHub Actions #152 (`28d1daf118f310ebd8a9751f6d7e1582cdd02d20`), and C1.3.15 by #153. The dependency audit inspected 86 packages with zero policy failures; the two legacy Cargo declarations remain accepted only through exact lockfile-checksum-bound reviews. Verify the hosted lockfile's Git-index membership and complete advisory/release governance before calling the repository release-ready.
+- **Repository governance:** C1.3.14 was accepted by GitHub Actions #152 (`28d1daf118f310ebd8a9751f6d7e1582cdd02d20`), and C1.3.15 was accepted by GitHub Actions #153 (`f92488b53e6ae694016f3d5a63d529f8b6240402`). The dependency audit inspected 86 packages with zero policy failures; the two legacy Cargo declarations remain accepted only through exact lockfile-checksum-bound reviews. Verify the hosted lockfile's Git-index membership and complete advisory/release governance before calling the repository release-ready.
 - **Release status:** experimental kernel and hosted contracts; not a generally usable desktop, mobile, or server operating system.
 
 The authoritative current state and validation boundary are in [docs/STATUS.md](docs/STATUS.md).
@@ -85,5 +86,6 @@ Project-authored ZyrOS code and documentation are dual-licensed under **MIT OR A
 
 - **C1.3.14:** accepted by CI #152; the physical-frame allocator Clippy failure is fixed, both Clippy jobs pass, all five QEMU profiles pass, and the CR3 post-resume retention audit has a zero failure mask.
 - **C1.3.15:** documentation and IRQ architecture plan accepted by CI #153.
-- **C1.3.16:** B2.0A ACPI RSDP discovery candidate; read-only and fail-closed. No APIC registers, MMIO mappings or interrupts are enabled.
-- **Next kernel milestone:** B2 interrupt-controller and hardware-timer foundation, beginning with ACPI/MADT discovery and Uncacheable MMIO mapping. CPU exceptions remain separate from hardware IRQs; normal boot continues to keep interrupts disabled.
+- **C1.3.16/C1.3.17:** B2.0A ACPI RSDP discovery and unaligned root-header correction accepted by CI #157.
+- **C1.3.18:** B2.0B.1 root-table parser candidate; read-only, bounded and fail-closed. It does not parse MADT/FADT or enable APIC, MMIO or interrupts.
+- **Next kernel milestone:** validate the root-table catalog on exact-commit CI, then parse MADT/FADT into immutable snapshots. CPU exceptions remain separate from hardware IRQs; normal boot continues to keep interrupts disabled.

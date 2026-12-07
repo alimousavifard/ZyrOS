@@ -107,20 +107,39 @@ Implementation is not yet accepted.
 Required sequence:
 1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
    ACPI-region validation, RSDP checksum/length validation and pointer-free
-   boot snapshot. C1.3.16 exposed an over-strict root-table alignment check in CI #155; C1.3.17 removes that assumption and awaits exact-commit CI.
-2. **B2.0B — ACPI tables:** validate RSDT/XSDT SDT headers/checksums and parse
-   MADT/FADT with bounded entry lengths, capacities and immutable snapshots.
-3. **B2.0C — PAT/MMIO:** inspect active PAT, add audited UC 4 KiB device
+   boot snapshot. **Accepted by exact-commit CI #157**.
+2. **B2.0B.1 — Root-table catalog:** validate the selected RSDT/XSDT signature,
+   length, entry geometry and whole-table checksum; capture a bounded
+   pointer-free catalog of physical table addresses. C1.3.18 candidate; CI
+   pending.
+3. **B2.0B.2 — MADT/FADT:** validate referenced SDT headers/checksums and parse
+   bounded MADT/FADT records into immutable snapshots.
+4. **B2.0C — PAT/MMIO:** inspect active PAT, add audited UC 4 KiB device
    mappings and cache-alias checks. Do not reuse ordinary-RAM mapping APIs.
-4. **B2.1 — IRQ and xAPIC:** IRQ vector map, normalized assembly entry, xAPIC
+5. **B2.1 — IRQ and xAPIC:** IRQ vector map, normalized assembly entry, xAPIC
    register access, IOAPIC discovery/masking and PIC/LINT masking.
-5. **B2.2 — Hardware timer:** PM-timer/PIT calibration and one-shot Local APIC
+6. **B2.2 — Hardware timer:** PM-timer/PIT calibration and one-shot Local APIC
    timer handler.
-6. **B2.3 — QEMU proof:** dedicated candidate-root timer test, bounded IF
+7. **B2.3 — QEMU proof:** dedicated candidate-root timer test, bounded IF
    window, one tick, one EOI, timer shutdown, CR3 rollback and zero-mask
    retention audit.
-7. **B2.4 — External routes:** individually enabled IOAPIC routes with
+8. **B2.4 — External routes:** individually enabled IOAPIC routes with
    source-specific tests and recovery.
+
+### B2.0A — RSDP handoff accepted
+
+Exact-commit GitHub Actions #157 passed on commit
+`43679d16e90dd195226d8db9395ed06dd918238e`. The Normal QEMU profile discovered
+an ACPI 1.0 RSDP and accepted its unaligned RSDT physical address at
+`0x0ffe230e`. All five QEMU profiles passed. The accepted boundary does not yet
+validate the RSDT/XSDT checksum or parse child tables.
+
+### B2.0B.1 — Root-table catalog candidate
+
+C1.3.18 adds bounded RSDT/XSDT parsing and a pointer-free entry catalog. It is
+not accepted until exact-commit CI proves the actual Normal-profile root-table
+signature, length, checksum, entry geometry and snapshot marker.
+
 
 Normal boot must keep maskable interrupts disabled until the complete controller,
 IDT, stack, routing and recovery contracts are independently validated.

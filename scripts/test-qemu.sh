@@ -12,6 +12,7 @@ EXPECT_CR3_ROLLBACK_TEST="${QEMU_EXPECT_CR3_ROLLBACK_TEST:-0}"
 EXPECT_IST_TEST="${QEMU_EXPECT_IST_TEST:-0}"
 EXPECT_HHDM_NX_ROLLBACK_TEST="${QEMU_EXPECT_HHDM_NX_ROLLBACK_TEST:-0}"
 EXPECT_ACPI_RSDP="${QEMU_EXPECT_ACPI_RSDP:-0}"
+EXPECT_ACPI_ROOT_TABLE="${QEMU_EXPECT_ACPI_ROOT_TABLE:-0}"
 SERIAL_LOG="build/${LOG_PREFIX}-serial.log"
 DEBUGCON_LOG="build/${LOG_PREFIX}-debugcon.log"
 QEMU_LOG="build/${LOG_PREFIX}-debug.log"
@@ -89,6 +90,11 @@ if ! grep -Fq '[DEBUG] ZYROS_ACPI_RSDP_PARSER_TEST_PASSED' "$DEBUGCON_LOG" 2>/de
   exit 1
 fi
 
+if ! grep -Fq '[DEBUG] ZYROS_ACPI_ROOT_TABLE_PARSER_TEST_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "ACPI ROOT TABLE TEST FAILED: synthetic RSDT/XSDT parser contract marker was not found." >&2
+  exit 1
+fi
+
 if [[ "$EXPECT_ACPI_RSDP" == "1" ]]; then
   if ! grep -Fq '[DEBUG] ZYROS_ACPI_RSDP_SNAPSHOT_VALIDATED' "$DEBUGCON_LOG" 2>/dev/null; then
     echo "ACPI RSDP TEST FAILED: Limine did not produce a validated pointer-free RSDP snapshot." >&2
@@ -97,6 +103,18 @@ if [[ "$EXPECT_ACPI_RSDP" == "1" ]]; then
   fi
   if ! grep -Eq '\[ACPI-RSDP\] available=1 revision=[0-9]+ physical=0x[0-9a-f]+ root_kind=(RSDT|XSDT) root_physical=0x[0-9a-f]+' "$SERIAL_LOG" 2>/dev/null; then
     echo "ACPI RSDP TEST FAILED: the validated root-table selection diagnostic is missing." >&2
+    exit 1
+  fi
+fi
+
+if [[ "$EXPECT_ACPI_ROOT_TABLE" == "1" ]]; then
+  if ! grep -Fq '[DEBUG] ZYROS_ACPI_ROOT_TABLE_SNAPSHOT_VALIDATED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "ACPI ROOT TABLE TEST FAILED: Limine's selected root table was not validated and snapshotted." >&2
+    grep -E '^\[(ACPI-RSDP|ACPI-ROOT|WARN)\]' "$SERIAL_LOG" >&2 || true
+    exit 1
+  fi
+  if ! grep -Eq '^\[ACPI-ROOT\] available=1 kind=(RSDT|XSDT) physical=0x[0-9a-f]+ revision=[0-9]+ length=[0-9]+ entries=[0-9]+ checksum=valid[[:space:]]*$' "$SERIAL_LOG" 2>/dev/null; then
+    echo "ACPI ROOT TABLE TEST FAILED: validated root-table diagnostics are missing or malformed." >&2
     exit 1
   fi
 fi

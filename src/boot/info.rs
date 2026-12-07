@@ -171,9 +171,10 @@ impl BootInfoSnapshot {
         self.hhdm_offset
     }
 
-    /// Return the pointer-free ACPI RSDP discovery result.
-    pub const fn acpi_discovery(&self) -> AcpiDiscovery {
-        self.acpi
+    /// Borrow the pointer-free ACPI RSDP discovery result without copying its
+    /// bounded table catalog.
+    pub const fn acpi_discovery(&self) -> &AcpiDiscovery {
+        &self.acpi
     }
 
     /// Return the virtual byte range of the complete kernel-owned snapshot

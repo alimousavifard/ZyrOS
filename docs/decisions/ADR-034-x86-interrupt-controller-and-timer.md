@@ -1,6 +1,6 @@
 # ADR-034: Staged x86-64 interrupt-controller and hardware-timer bring-up
 
-- **Status:** Accepted for staged implementation; B2.0A RSDP discovery correction pending exact-commit CI after #155
+- **Status:** Accepted for staged implementation; B2.0A accepted by exact-commit CI #157; B2.0B.1 root-table parser candidate pending CI
 - **Date:** 2026-12-07
 - **Baseline:** CI #153, commit `f92488b53e6ae694016f3d5a63d529f8b6240402`
 - **Related:** ADR-027, ADR-028, ADR-029, ADR-031
@@ -32,11 +32,13 @@ APIC base from `IA32_APIC_BASE`; it must not hardcode it. IOAPIC addresses and
 GSI bases must come from a validated ACPI MADT, not from QEMU-specific
 constants.
 
-Candidate C1.3.16 adds only the first RSDP handoff boundary. It validates the
-Limine response and RSDP checksums, converts the base-revision-4+ HHDM virtual
-address to a physical address, checks the RSDP and root-table header ranges
-against ACPI-mapped memory types, and retains a pointer-free scalar snapshot.
-It does not yet validate the root SDT checksum or parse MADT/FADT entries.
+Candidate C1.3.16 added the first RSDP handoff boundary. C1.3.17 removed the
+unsupported root-table natural-alignment assumption and was accepted by exact-
+commit CI #157. The accepted boundary validates the Limine response and RSDP
+checksums, converts the base-revision-4+ HHDM virtual address to a physical
+address, checks the RSDP and root-table header ranges against ACPI-mapped memory
+types, and retains a pointer-free scalar snapshot. It does not yet validate the
+root SDT checksum or parse MADT/FADT entries.
 
 The current detached page-table builder explicitly documents that its
 borrowed mapping APIs do not preserve PAT/PCD/PWT attributes and must not be
@@ -152,16 +154,22 @@ path is not a safe APIC/IOAPIC access path.
 
 1. **B2.0A — RSDP handoff:** Limine request, HHDM address conversion, ACPI
    memory-range checks, RSDP signature/checksum/length validation and a
-   pointer-free snapshot. Candidate C1.3.16 implements this stage; CI pending.
-2. **B2.0B — ACPI tables:** validate RSDT/XSDT headers/checksums and parse
-   MADT/FADT entries into bounded immutable snapshots.
-3. **B2.0C — PAT/MMIO:** inspect PAT and add audited UC 4 KiB device mappings.
-4. **B2.1 — IRQ and xAPIC:** vector map, IRQ assembly entry, xAPIC/IOAPIC
+   pointer-free snapshot. Accepted by exact-commit CI #157.
+2. **B2.0B.1 — Root-table catalog:** validate the selected RSDT/XSDT signature,
+   bounded length, entry-array geometry and whole-table checksum; copy its
+   physical entry addresses into a bounded immutable snapshot. Candidate
+   C1.3.18; exact-commit CI pending.
+3. **B2.0B.2 — MADT/FADT:** validate referenced SDT headers/checksums and parse
+   MADT/FADT records with bounded entry lengths, capacities and immutable
+   snapshots. Unknown well-formed MADT records may be skipped; malformed
+   records fail closed.
+4. **B2.0C — PAT/MMIO:** inspect PAT and add audited UC 4 KiB device mappings.
+5. **B2.1 — IRQ and xAPIC:** vector map, IRQ assembly entry, xAPIC/IOAPIC
    discovery and masking.
-5. **B2.2 — Hardware timer:** PM-timer/PIT calibration and one-shot LAPIC timer.
-6. **B2.3 — QEMU proof:** bounded candidate-root timer test, one tick/EOI,
+6. **B2.2 — Hardware timer:** PM-timer/PIT calibration and one-shot LAPIC timer.
+7. **B2.3 — QEMU proof:** bounded candidate-root timer test, one tick/EOI,
    shutdown, CR3 rollback and zero-mask retention audit.
-7. **B2.4 — External routes:** individually enabled IOAPIC routes and recovery.
+8. **B2.4 — External routes:** individually enabled IOAPIC routes and recovery.
 
 ## Acceptance criteria
 
@@ -184,22 +192,31 @@ driver enablement.
 
 ## B2.0A implementation boundary
 
-The RSDP handoff is intentionally isolated in `src/boot/acpi.rs` and
-`src/boot/limine.rs`. The boot snapshot records only the RSDP physical address,
-revision, declared length, RSDT address, selected root kind and selected root
-physical address. It does not retain any firmware pointer. Missing or invalid
+The RSDP handoff is isolated in `src/boot/acpi.rs` and `src/boot/limine.rs`.
+The accepted B2.0A snapshot records the RSDP physical address, revision,
+declared length, RSDT address, selected root kind and selected root physical
+address. It does not retain any Limine response pointer. Missing or invalid
 ACPI is non-fatal to the current memory-only boot path and explicitly leaves
 APIC/IRQ setup disabled.
 
-The synthetic boot contract covers ACPI 1.0 RSDT selection, ACPI 2.0+ XSDT
-selection, base and extended checksums, signature/length/root failures,
+The synthetic B2.0A boot contract covers ACPI 1.0 RSDT selection, ACPI 2.0+
+XSDT selection, base and extended checksums, signature/length/root failures,
 unaligned root-table addresses, and accepted/rejected ACPI memory-region
-classes. Exact-commit CI is required before this implementation stage is
-accepted.
+classes. Exact-commit CI #157 accepted the correction.
 
-ACPI SDT addresses are treated as byte addresses. The RSDT/XSDT pointer
-validation must not invent a 4-byte or 8-byte alignment requirement; it must
-instead validate overflow-safe coverage of the complete header in an
-ACPI-mapped region. Subsequent table parsers must read packed firmware data
-through bounded byte operations and must not form naturally aligned Rust
-references to firmware-provided addresses.
+ACPI SDT addresses are treated as byte addresses. RSDT/XSDT parsing must not
+invent a 4-byte or 8-byte alignment requirement; it must instead validate
+overflow-safe coverage of the complete declared table in an ACPI-mapped region.
+Firmware data is read through bounded byte operations, never naturally aligned
+Rust references to firmware-provided addresses.
+
+## B2.0B.1 root-table parser boundary
+
+Candidate C1.3.18 extends the early capture path to validate the selected
+RSDT/XSDT signature, length, entry width, checksum and bounded entry capacity.
+The snapshot stores only scalar header facts and up to 256 physical table
+addresses. Its large fixed-capacity catalog is borrowed by reference to avoid
+unnecessary stack copies. The parser requires an exact declared-length slice.
+Child tables are not dereferenced in this substep. The Normal QEMU
+profile must prove that Limine's actual root table is captured and that its
+checksum is valid. MADT/FADT validation and parsing remain B2.0B.2.
