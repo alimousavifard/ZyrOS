@@ -60,15 +60,16 @@ jobs:
           rustup toolchain install stable --profile minimal \
             --target x86_64-unknown-none
           rustup target add --toolchain stable x86_64-unknown-linux-gnu
+          rustup component add --toolchain stable rustfmt clippy
           rustup default stable
 
       - name: Test platform-neutral memory core on host
         shell: bash
-        run: cargo test -p zyros-memory-core --target x86_64-unknown-linux-gnu
+        run: cargo test --locked -p zyros-memory-core --target x86_64-unknown-linux-gnu
 
       - name: Check platform-neutral memory core for freestanding target
         shell: bash
-        run: cargo check -p zyros-memory-core --target x86_64-unknown-none
+        run: cargo check --locked -p zyros-memory-core --target x86_64-unknown-none
 
       - name: Test hosted ZyrOS platform contracts
         shell: bash
@@ -112,7 +113,7 @@ jobs:
 
       - name: Build exception-test kernel
         shell: bash
-        run: cargo build --release --features qemu-exception-test
+        run: cargo build --locked --release --features qemu-exception-test
 
       - name: Build exception-test ISO
         shell: bash
@@ -132,7 +133,7 @@ jobs:
 
       - name: Build IST1-test kernel
         shell: bash
-        run: cargo build --release --features qemu-ist-test
+        run: cargo build --locked --release --features qemu-ist-test
 
       - name: Build IST1-test ISO
         shell: bash
@@ -152,7 +153,7 @@ jobs:
 
       - name: Build CR3 rollback-test kernel
         shell: bash
-        run: cargo build --release --features qemu-cr3-rollback-test
+        run: cargo build --locked --release --features qemu-cr3-rollback-test
 
       - name: Build CR3 rollback-test ISO
         shell: bash
@@ -172,7 +173,7 @@ jobs:
 
       - name: Build HHDM NX rollback-test kernel
         shell: bash
-        run: cargo build --release --features qemu-hhdm-nx-rollback-test
+        run: cargo build --locked --release --features qemu-hhdm-nx-rollback-test
 
       - name: Build HHDM NX rollback-test ISO
         shell: bash
