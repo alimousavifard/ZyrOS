@@ -27,4 +27,5 @@ ADRs record durable architecture and engineering decisions. Status is explicit: 
 
 Current implementation status is maintained in [STATUS.md](../STATUS.md). Historical implementation notes are in [REFERENCE](../REFERENCE/PROJECT_HISTORY.md).
 
-| [033](ADR-033-legacy-cargo-dual-license-review.md) | Exact, lockfile-bound review of two legacy Cargo dual-license declarations | Proposed; exact-commit CI pending |
+| [033](ADR-033-legacy-cargo-dual-license-review.md) | Exact, lockfile-bound review of two legacy Cargo dual-license declarations | Accepted after CI #152; applies to the exact locked dependency set |
+| [034](ADR-034-x86-interrupt-controller-and-timer.md) | Staged x86-64 interrupt-controller and hardware-timer bring-up | Proposed; design only, no IRQ/APIC implementation accepted |

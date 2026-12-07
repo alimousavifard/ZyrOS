@@ -29,3 +29,6 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 - Files under `REFERENCE/` are historical records. They do not override current status or architecture documents.
 
 Per-run ZIP guides, patches, generated manifests, CI logs, and build outputs are not repository documentation and must not be committed.
+
+
+The next interrupt/timer design is documented in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).

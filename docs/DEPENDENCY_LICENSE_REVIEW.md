@@ -56,6 +56,13 @@ The dependency audit report is not a substitute for third-party notices. A relea
 
 ## Validation boundary
 
-CI #149 generated the platform lockfile and formatting report, then failed the dependency audit with exactly two policy failures. The Kernel build and QEMU matrix did not run in that workflow. C1.3.13 adds exact, lockfile-bound review records and regression tests; it is not considered accepted until exact-commit CI passes.
+CI #149 generated the platform lockfile and failed the dependency audit on
+these two exact legacy declarations. C1.3.13 added lockfile-bound review
+records and regression tests. The remediation was accepted by exact-commit
+CI #152 (`28d1daf118f310ebd8a9751f6d7e1582cdd02d20`): 86 packages inspected,
+zero policy failures, and both exact override checksum matches verified.
 
-The generated report prints the exact registry source and Cargo.lock checksum alongside each applied legacy override, plus both evidence URLs.
+The CI #152 report prints the exact registry source and Cargo.lock checksum
+alongside each applied legacy override, plus both evidence URLs. This approval
+is limited to the reviewed locked dependency set and is not a global SPDX
+shorthand conversion.

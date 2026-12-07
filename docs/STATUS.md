@@ -8,16 +8,18 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | [GitHub Actions #147](https://github.com/alimousavifard/ZyrOS/actions/runs/47824521619) · `905044332dfa15ea3229cb32557a98ed7707a985` | **Passed** · 3m 42s |
-| Kernel build and ELF validation | `9050443` | Passed |
-| Host memory-core tests and freestanding target check | `9050443` | Passed |
-| Hosted platform contract tests | `9050443` | Passed |
-| ISO generation | `9050443` | Passed · `zyros-0.0.80-iso`, 1.46 MB |
-| Normal, Exception, IST1, CR3 Rollback and HHDM NX Rollback QEMU profiles | `9050443` | All passed |
-| Boot diagnostics artifact | CI #147 | Produced · 40.5 KB ZIP |
+| Latest exact-commit CI | **GitHub Actions #152** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/47885812442) · `28d1daf118f310ebd8a9751f6d7e1582cdd02d20` | **Passed** · 5m 56s |
+| Kernel build, ELF and ISO | `28d1daf` | Passed · ISO 1.46 MB |
+| Host memory-core tests and freestanding target check | `28d1daf` | Passed |
+| Hosted platform tests and both Clippy jobs | `28d1daf` | Passed |
+| Strict Rustfmt checks | `28d1daf` | Passed for both workspaces |
+| Normal, Exception, IST1, CR3 Rollback and HHDM NX Rollback QEMU profiles | `28d1daf` | All five passed |
+| Boot diagnostics artifact | CI #152 | Produced · 40.5 KB ZIP |
+| Full-source artifact | CI #152 | Produced · 567 KB |
+| Dependency report | CI #152 | 86 packages · 0 policy failures |
 | Production CR3 activation | Current | **NO-GO** |
 
-The exact-commit workflow passed all jobs on CI #147. Its diagnostics retain the CI #143 zero-mask post-`IRETQ` audit and the bounded HHDM NX rollback/commit evidence. The exception profile deliberately raises a controlled CPU exception and verifies its handler; its expected halt is not a Normal Boot failure. CI #147 also validates the Git-index metadata inventory correction.
+The exact-commit workflow passed all jobs on CI #152. The CR3 rollback profile reports all six post-resume checks true with `failure_mask=0`; the HHDM NX rollback profile restores all 16 PTEs after the injected partial update and verifies the alias audit. The Exception and IST1 profiles deliberately trigger controlled exceptions and verify their handlers/stack paths; their expected halts are not Normal Boot failures. The Clippy commands passed, but the project has not yet promoted all warnings to errors with `-D warnings`.
 
 ## 2. Resolution of CI #142
 
@@ -120,7 +122,7 @@ Production CR3 activation must remain disabled until those requirements have ind
 |---|---|
 | Boot | Limine-based x86-64 entry, validated boot responses, owned boot snapshot and bootstrap stack |
 | CPU | CPUID identity, feature and topology discovery |
-| Exceptions | CPU exception IDT, serial diagnostics and controlled exception tests |
+| Exceptions | CPU exception IDT for vectors 0–31, serial diagnostics and controlled exception tests; no general IRQ dispatch |
 | Descriptor tables | Kernel-owned GDT, TSS and dedicated Double Fault IST1 |
 | Physical memory | Reservation-aware PMM, ownership tokens, explicit zeroing and reuse |
 | Buddy allocator | Multi-zone planning, ownership transfer, bounded allocation/free and stress tests |
@@ -152,9 +154,9 @@ The C1.3.8 baseline establishes a canonical documentation set, dual MIT OR Apach
 
 The following repository-level items remain open before calling the repository fully release-ready:
 
-1. Commit the exact `platform/Cargo.lock` generated and tested by CI; the hosted tests already use `--locked` after bootstrap.
-2. Review the CI-generated transitive dependency license report and complete a vulnerability/advisory review before distribution.
-3. Review the first Rustfmt and Clippy CI baseline; Clippy warnings are reported but are not yet denied with `-D warnings`.
+1. Verify that `platform/Cargo.lock` is committed (`git ls-files --error-unmatch platform/Cargo.lock`); CI #152 included it and used `--locked`, but the source artifact alone does not prove Git-index membership.
+2. Complete a vulnerability/advisory review of the locked transitive dependency set before distribution. The SPDX policy audit itself passed for all 86 packages with zero policy failures in CI #152.
+3. Review the Clippy warning baseline; both Clippy commands passed, but warnings are not yet denied with `-D warnings`.
 4. Define a supported hardware matrix, release-tag policy, artifact-signing process and reproducible release procedure.
 
 The root Kernel workspace has a committed `Cargo.lock` and uses `--locked`. The hosted `platform/` workspace remains separate from the freestanding Kernel and is not a Kernel dependency. C1.3.11 packages the generated lockfile and license report into a full-source CI artifact so the reviewed lockfile can be committed without copying individual files.
@@ -235,41 +237,63 @@ strict Rustfmt check await exact-commit CI. The Kernel build and QEMU status
 must not be inferred from CI #149.
 
 
-## 13. C1.3.13 dependency-license audit remediation candidate
+## 13. C1.3.13 dependency-license review — accepted by CI #152
 
-The #149 report identifies two legacy Cargo declarations, not disallowed
-license terms. Exact-version documentation/source evidence for both packages
-lists MIT and Apache-2.0. The policy records normalize only the exact package,
-version, crates.io source, original string and Cargo.lock checksum to the valid
-SPDX expression `MIT OR Apache-2.0`.
+The exact overrides for `curve25519-dalek-derive` 0.1.1 and `version_check`
+0.9.5 remain bound to package name, version, crates.io source, original
+`MIT/Apache-2.0` declaration and Cargo.lock checksum. The generic SPDX parser
+does not accept slash syntax globally.
 
-The generic SPDX parser remains strict. The C1.3.13 audit report will retain
-the original declaration, normalized expression, checksum match and evidence
-URLs. CI has also moved from formatting bootstrap to strict `--check` mode
-because the formatted source snapshot is included in the new full-source ZIP.
-No Kernel runtime code or Production CR3 readiness decision is changed by this
-governance-only candidate. Exact-commit CI is pending.
+CI #152 inspected 86 resolved packages and reported zero policy failures.
+Both exact legacy overrides matched their lockfile checksums and the report
+retained the upstream license-file evidence. ADR-033 is accepted for this
+exact locked dependency set; any version, source, declaration or checksum
+change requires renewed review. This is not a relicensing of upstream crates.
 
-
-## 14. CI #151 — physical-frame allocator Clippy failure and C1.3.14 fix
+## 14. C1.3.14 physical-frame allocator Clippy fix — accepted by CI #152
 
 CI #151 (`d0a5b04ee6ae5fc610d77fd90e02f8dc2d9d1028`) passed repository
-metadata/whitespace checks, Rust formatting, dependency-license audit, host
-memory tests, freestanding memory checks, Hosted Platform tests, and earlier
-Clippy checks. It failed when Clippy analyzed `zyros-memory-core` because the
-inner `while candidate < end` in `PhysicalFrameAllocator::allocate_frame`
-could never iterate: every path from its body returned or broke.
+metadata/whitespace checks, formatting, dependency-license audit, host memory
+tests, freestanding memory checks and Hosted Platform tests, then failed at
+`clippy::never_loop` in `crates/zyros-memory-core/src/frame.rs`.
 
-C1.3.14 replaces that inner loop with one call to `skip_reserved_candidate`
-followed by `if candidate < end`. The outer loop over memory regions remains
-unchanged. Checked arithmetic and the order of allocator-accounting updates
-are preserved. The existing reservation integration test now explicitly
-asserts that the frame intersecting the reservation (`0x4000`) is skipped and
-the next valid frame (`0x5000`) is issued.
+The correction replaces the inner non-iterating `while candidate < end` with
+one call to `skip_reserved_candidate` followed by `if candidate < end`. The
+outer memory-region loop, checked arithmetic, allocator counter ordering and
+region advancement remain intact. The reservation integration test asserts
+that the reserved `0x4000` frame is skipped and `0x5000` is issued next.
 
-This is a targeted source correction, not a waiver of Clippy. The reported
-58 warnings are not suppressed or globally allowed by this change; they are
-tracked separately after the blocking error is removed. C1.3.14 remains
-unaccepted until exact-commit CI passes both Clippy jobs, Kernel build, ELF,
-ISO and all QEMU profiles. Production CR3 remains NO-GO until its independent
-safety gates are satisfied.
+**Accepted by exact-commit CI #152** on
+`28d1daf118f310ebd8a9751f6d7e1582cdd02d20`. Both Clippy commands, both
+workspace formatting checks, host/freestanding/platform checks, Kernel build,
+ELF validation, ISO creation and all five QEMU profiles passed.
+
+The CR3 test profile reports:
+- `root=1`, `workspace=1`, `kernel_translation=1`,
+  `stack_in_range=1`, `stack_translation=1`, `pmm=1`;
+- `failure_mask=0x0000000000000000`;
+- 512 candidate frames retained, with 10 used and 502 available;
+- the old CR3 restored and the candidate root retained for audit.
+
+The HHDM NX rollback profile reports 16 PTEs published, fault injection after
+five TLB invalidations, all 16 PTEs restored, 16 rollback invalidations and a
+restored alias audit.
+
+The normal boot still deliberately reports `decision=NO-GO` because it did not
+execute the test-only rollback probe. Production CR3 activation, ordinary
+interrupt enablement, SMP and scheduling remain disabled/unimplemented.
+
+## 15. B2 interrupt-controller and timer design boundary
+
+The current kernel installs CPU exception gates for vectors 0–31 only. It has
+no general IRQ dispatcher, Local APIC/IOAPIC driver or production timer.
+CI #152's QEMU CPU reports `apic=1`, `x2apic=0`, `tsc_deadline=0` and
+`invariant_tsc=0`. The current HHDM top is `0x40000000`; the conventional
+xAPIC MMIO region is outside that range and must not be assumed mapped.
+
+The detached page-table builder explicitly says its borrowed mapping APIs do
+not preserve PAT/PCD/PWT and must not be used for MMIO. The kernel also lacks a
+validated RSDP/MADT snapshot. Therefore B2 must begin with ACPI discovery and
+audited Uncacheable MMIO mapping, then xAPIC/IOAPIC setup and a bounded
+test-only timer interrupt. See proposed ADR-034. Normal boot must keep IF
+disabled until that work has its own acceptance evidence.

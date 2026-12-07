@@ -19,14 +19,26 @@ privileged execution broker.
 
 ## Dependency and test workflow
 
-The hosted workspace uses its own `platform/Cargo.lock`, separate from the
-Kernel lockfile. If the lockfile is absent, the CI bootstrap step generates it,
-uses it for `--locked` tests, and uploads both the lockfile and a complete source ZIP as CI artifacts so
-they can be reviewed and committed without copying individual files. The lock
-and report artifact is named `zyros-platform-lock-and-license-report`; the
-complete source artifact is named
-`zyros-c1-3-14-full-source-with-platform-lock`. Do not claim the workspace is
-fully reproducible until the generated lockfile is committed to the repository.
+The hosted workspace has a separate `platform/Cargo.lock`; it is independent
+from the root Kernel lockfile. CI uses `cargo metadata --locked`, tests and
+Clippy with `--locked` when the lockfile is present. If it is absent, CI
+generates it and uploads it with the dependency report and complete source
+artifact for review.
+
+CI #152's full-source and governance artifacts include `platform/Cargo.lock`,
+and its report inspected 86 packages with zero policy failures. Artifact
+inclusion does not by itself prove that the lockfile is tracked in Git. Before
+calling the workspace fully reproducible, verify this in the repository:
+
+```bash
+git ls-files --error-unmatch platform/Cargo.lock
+git diff --exit-code -- platform/Cargo.lock
+```
+
+The dependency lock/report artifact is named
+`zyros-platform-lock-and-license-report`. The complete source artifact for
+the next documentation candidate is named
+`zyros-c1-3-15-full-source-with-platform-lock`.
 
 Local generation and validation:
 
@@ -42,14 +54,11 @@ The workspace must remain independent of the freestanding Kernel. Do not add
 [Development](../docs/DEVELOPMENT.md), [Licensing](../docs/LICENSING.md), and
 [Commercial Use](../docs/COMMERCIAL_USE.md).
 
-
 ## Reproducibility and dependency licensing
 
-This workspace has its own committed `Cargo.lock` and is tested with
-`--locked`. The repository CI audits the resolved packages in both the
-freestanding Kernel and Hosted Platform workspaces.
-
-The dependency policy accepts valid SPDX expressions only. Exact legacy
-Cargo declarations are documented in `docs/DEPENDENCY_LICENSE_REVIEW.md`
-and are normalized only when package identity and the lockfile checksum
-match the reviewed record. Do not add a global shorthand conversion.
+The repository CI audits the resolved packages in both the freestanding
+Kernel and Hosted Platform workspaces. The dependency policy accepts valid
+SPDX expressions only. Exact legacy Cargo declarations are documented in
+`docs/DEPENDENCY_LICENSE_REVIEW.md` and normalized only when package identity
+and lockfile checksum match the reviewed record. Do not add a global shorthand
+conversion.

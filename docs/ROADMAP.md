@@ -11,9 +11,9 @@ a release-date promise.
 | A0 | Canonical documentation, explicit license, provenance, security policy and repository hygiene | **Accepted — CI #147** | Git-index inventory regression tests and full workflow pass on `9050443` |
 | A1 | Hardware Accessed-bit correctness in detached page-table walks | **Accepted — CI #143, retained by #147** | Accessed-only policy test and all QEMU profiles pass |
 | A2 | Post-resume candidate retention audit | **Accepted — CI #143, retained by #147** | CR3 profile reports zero failure mask; root, workspace, translations and PMM predicates pass |
-| A3 | Reproducible hosted platform workspace | In progress | CI bootstraps `platform/Cargo.lock`, runs tests with `--locked`, and uploads the lockfile; commit the reviewed artifact to close this item |
-| A4 | Automated source quality gates | In progress | Rustfmt is a required CI gate; Clippy runs to establish warning baseline before adopting `-D warnings` |
-| A5 | Dependency and release governance | In progress | SPDX license audit added; complete advisory review, supported hardware matrix, release tags and artifact signing |
+| A3 | Reproducible hosted platform workspace | In progress | CI #152 includes and uses the separate platform lockfile with `--locked`; verify it is committed with `git ls-files --error-unmatch platform/Cargo.lock` |
+| A4 | Automated source quality gates | In progress | Strict Rustfmt and both Clippy commands pass CI #152; review remaining warnings before adopting `-D warnings` |
+| A5 | Dependency and release governance | In progress | CI #152 audits 86 packages with zero policy failures; advisory review, supported hardware matrix, release tags and artifact signing remain open |
 
 Track A is not release-ready until A3–A5 are closed. Kernel feature work must
 not rely on unresolved production activation assumptions.
@@ -80,23 +80,41 @@ acceptance evidence.
 - After committing that formatted snapshot, restore strict `--check` mode.
 
 
-## Repository governance and allocator acceptance gate — C1.3.14
+## C1.3.14 — allocator Clippy and repository validation (Accepted)
 
-Before moving to Production Address Space work, exact-commit CI must:
-- pass the package-specific legacy license override regression tests;
-- produce a zero-failure dependency report for the exact locked dependency set;
-- pass strict Rustfmt checks for both independent workspaces;
-- pass Host memory and Hosted Platform tests;
-- build and inspect the Kernel ELF;
-- generate the ISO and pass the complete existing QEMU profile matrix.
+**Accepted by exact-commit CI #152** on commit
+`28d1daf118f310ebd8a9751f6d7e1582cdd02d20`
+([run 47885812442](https://github.com/alimousavifard/ZyrOS/actions/runs/47885812442)).
 
-The two legacy license overrides are exact and checksum-bound. Any dependency
-version, source, declaration or checksum change requires renewed review.
+Acceptance evidence:
+- Strict Rustfmt checks passed for both independent workspaces.
+- Host memory-core tests, freestanding memory-core check and Hosted Platform tests passed.
+- Clippy passed for the memory core and Hosted Platform workspace. This does not yet mean warnings are denied with `-D warnings`.
+- Kernel build, ELF checks and ISO creation passed.
+- Normal, Exception, IST1, CR3 rollback and HHDM NX rollback QEMU profiles passed.
+- The CR3 post-resume retention audit reported all six predicates true and `failure_mask=0`.
+- The HHDM NX fault-injection test restored all 16 PTEs after five injected TLB invalidations and verified all 16 rollback invalidations and the alias audit.
+- The dependency audit inspected 86 packages and reported zero policy failures.
 
+The passing test-only rollback does not authorize production CR3 activation.
+The normal boot's expected production activation decision remains `NO-GO`.
 
-C1.3.14 additionally requires:
-- `clippy::never_loop` is removed by a semantically equivalent single-pass branch;
-- the reservation-aware PMM integration test proves the reserved frame is
-  skipped and the next valid frame is issued;
-- the exact-commit CI passes both Clippy jobs, Kernel build, ELF, ISO and the
-  full QEMU matrix without weakening lint policy.
+## B2 — Interrupt controller and hardware timer
+
+The design phase is recorded in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
+Implementation is not yet accepted.
+
+Required sequence:
+1. **B2.0 — ACPI and MMIO prerequisites:** acquire a validated ACPI RSDP/MADT snapshot; add x86 page-cache attributes and audited Uncacheable 4 KiB MMIO mappings. Do not use the ordinary-RAM page-table API for device memory.
+2. **B2.1 — IRQ entry and xAPIC:** keep CPU exceptions (vectors 0–31) separate from hardware IRQ dispatch; install audited IRQ stubs; discover the Local APIC and IOAPIC from architectural/ACPI data; mask all external routes before enabling IF.
+3. **B2.2 — Timer:** calibrate a Local APIC one-shot timer against the ACPI PM timer, with a documented PIT fallback. Do not assume x2APIC, TSC-deadline or invariant-TSC support.
+4. **B2.3 — QEMU proof:** exercise one bounded timer interrupt in a dedicated test-only candidate address space, verify EOI and interrupt accounting, disable the timer and IF, then restore the old CR3 and pass the existing retention audit.
+5. **B2.4 — External IRQ routing:** add individually enabled and tested IOAPIC routes only after the timer-only path is accepted.
+
+Normal boot must keep maskable interrupts disabled until the complete controller,
+IDT, stack, routing and recovery contracts are independently validated.
+Production CR3 remains `NO-GO`; the test-only candidate-root path is not a
+production activation mechanism.
+
+Kernel threads (B3) precede the scheduler (B4). A timer interrupt alone does
+not establish safe preemption or scheduling.

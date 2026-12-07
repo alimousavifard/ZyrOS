@@ -69,3 +69,17 @@ a stable release.
 ### Validation boundary
 - CI #151 (`d0a5b04ee6ae5fc610d77fd90e02f8dc2d9d1028`) passed repository checks, formatting, dependency audit, host memory tests, freestanding memory checks, platform tests, and memory-core Clippy prerequisites, then failed at `clippy::never_loop` in `crates/zyros-memory-core/src/frame.rs`.
 - C1.3.14 is a candidate only. Rustfmt, both Clippy jobs, Kernel build, ELF inspection, ISO creation and the QEMU matrix must pass on the exact resulting commit before acceptance.
+
+
+## Unreleased — C1.3.15 CI #152 closeout and interrupt/timer architecture plan
+
+### Documentation and governance
+- Recorded exact-commit acceptance of C1.3.14 after CI #152.
+- Accepted ADR-033 for the exact locked dependency set after the 86-package audit reported zero policy failures.
+- Consolidated the C1.3.14 roadmap acceptance gate and corrected the Hosted Platform lockfile wording so artifact inclusion is not confused with Git-index membership.
+- Added proposed ADR-034 for staged x86-64 interrupt-controller and hardware-timer bring-up.
+- Updated the next full-source artifact identity to C1.3.15.
+
+### Validation boundary
+- This is a documentation/architecture-planning candidate based on the exact CI #152 source artifact. It does not add an IRQ driver, APIC code, MMIO mapping implementation, timer, scheduler or production CR3 activation.
+- The next implementation must first provide validated ACPI/MADT discovery and audited Uncacheable MMIO mappings. Normal boot continues to keep IF disabled.

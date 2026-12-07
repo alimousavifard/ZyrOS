@@ -1,6 +1,6 @@
 # ADR-033: Exact review of legacy Cargo dual-license declarations
 
-- **Status:** Proposed; awaiting exact-commit CI
+- **Status:** Accepted after exact-commit CI #152
 - **Date:** 2026-12-07
 - **Scope:** Dependency-license audit for the Kernel and Hosted Platform Cargo workspaces
 - **Related:** ADR-030, ADR-032, `license-policy.toml`, `docs/DEPENDENCY_LICENSE_REVIEW.md`
@@ -23,6 +23,15 @@ Do not weaken the SPDX parser and do not globally convert `/` to `OR`.
 Add two exact legacy-declaration records, each bound to package name, version, crates.io source, original declaration, and the SHA-256 archive checksum recorded in `platform/Cargo.lock`. The audit may normalize only these exact records to `MIT OR Apache-2.0` for allowlist evaluation.
 
 A mismatch in any bound field, a missing lockfile checksum, a new package version, or any other slash-form declaration remains denied and requires a fresh review.
+
+## Acceptance evidence
+
+CI #152 (`28d1daf118f310ebd8a9751f6d7e1582cdd02d20`) inspected 86 resolved
+packages and reported zero policy failures. Both exact legacy records matched
+their package identity, version, crates.io source, original declaration and
+Cargo.lock checksum. The report retained both upstream evidence URLs and
+license-file names. This acceptance applies only to the exact reviewed locked
+dependency set; any change to a bound field requires renewed review.
 
 ## Consequences
 
