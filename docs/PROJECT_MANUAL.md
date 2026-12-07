@@ -10,11 +10,11 @@ strategy, release-note, and per-version instruction files.
 
 ## Document control and current snapshot
 
-- **Current kernel package version:** 0.0.80 — latest accepted source milestone is Phase C1.0; GitHub Actions #127 passed.
-- **Latest accepted source commit:** `2ab034e52a7f5da63d404ed627e0576ae44734a5`.
-- **Accepted CI evidence:** GitHub Actions #127 passed for this exact commit and produced the 0.0.80 ISO and boot diagnostics.
+- **Current kernel package version:** 0.0.80 — latest accepted source milestone is Phase C1.3.3; GitHub Actions #135 passed.
+- **Latest accepted source commit:** `179af8419bbf9a90219f5300b205ab3bff36527d`.
+- **Accepted CI evidence:** GitHub Actions #135 passed for this exact commit and produced the 0.0.80 ISO and boot diagnostics; all 16 reserved HHDM leaf PTEs were changed to NX, all 16 local TLB invalidations executed, and the full alias post-audit found zero executable and zero W+X aliases.
 - **Previous accepted milestone:** 0.0.79 — all-zone Buddy construction and audit rehearsal; GitHub Actions #113 passed on commit `4f8660288f0e030533ea1b0784a9bd385bca9b9f`.
-- **Current validation boundary:** accepted Phase C1.0 commits 57 Buddy zones covering 64,790 frames in Normal, IST and Exception profiles; all four QEMU profiles pass, with CR3 Rollback intentionally remaining PMM-owned. C1.1 adds multi-order runtime stress, exact zone inventories and explicit inherited W+X reporting. Production CR3 activation remains disabled.
+- **Current validation boundary:** CI #135 accepts the C1.3.3 NX transaction for the reserved 16-frame Buddy test zone. Normal, Exception, IST1 and CR3-rollback QEMU profiles report the NX commit and complete post-alias audit. Production CR3 activation remains disabled. C1.3.4 adds a dedicated forced-rollback QEMU profile; exact-commit CI is pending.
 - **Target:** x86-64 in QEMU; freestanding Rust `no_std`; Limine is the current
   boot adapter, not a permanent architectural commitment.
 - **Runtime boundary:** Buddy owns the transferred physical-memory inventory
@@ -105,7 +105,7 @@ before committing.
 
 ## Development status
 
-**Current kernel candidate:** 0.0.80 (Phase C1.1 source candidate based on accepted C1.0 commit `2ab034e`; multi-order stress and memory-map parity checks pending exact-commit CI; experimental, not a stable operating-system release)
+**Current kernel candidate:** 0.0.80 (Phase C1.3.4 source candidate based on accepted C1.3.3 commit `179af84`; forced HHDM NX rollback test pending exact-commit CI; experimental, not a stable operating-system release)
 **Previous accepted milestone:** 0.0.77 (full-capacity Buddy metadata workspace preflight; GitHub Actions #105 passed on commit `d393b41e71869a6448c478266c69fd38b6b628b1` and produced the 0.0.77 ISO (1.44 MB) and boot diagnostics (24.4 KB), per maintainer-provided result)
 **Canonical status sources:** [README](../README.md), the Architecture and Roadmap sections of this manual, and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
 
@@ -947,28 +947,29 @@ reclamation, normal boot allocation, CR3 activation, and TLB/SMP behavior are
 unchanged. Exact-commit Rust, ELF, ISO, and QEMU validation remain pending.
 
 
-#### Latest candidate validation note
+#### Latest accepted validation note
 
-Maintainer-reported GitHub Actions #114 passed on the exact 0.0.80 commit
-`f39187f6e2de6143121f605f9431e2a164431b6c`, producing the 0.0.80 ISO and boot
-diagnostics. The uploaded diagnostics show all four configured QEMU variants
-passed. The normal boot report records 56 Buddy zones and 64,835 4 KiB frames;
-all zones were constructed and audited, then dropped before ownership commit,
-and PMM was restored (`committed=0 restored=1`). The dedicated Buddy-backed
-page-table test allocated and released four frames from its reserved 16-frame
-test zone. Production CR3 readiness remains `NO-GO` with one blocker; the
-separate controlled CR3 rollback scenario does not change that readiness result.
+Maintainer-reported GitHub Actions #135 passed on the exact 0.0.80 source
+commit `179af8419bbf9a90219f5300b205ab3bff36527d`, producing the 0.0.80 ISO
+and boot diagnostics. All four configured QEMU profiles report the active
+HHDM NX transaction: 16 PTE updates, 16 local invalidations, and a complete
+post-alias audit with zero executable and zero W+X aliases in the reserved
+64 KiB Buddy test zone. Normal boot reaches the boot-complete marker; the
+Exception and CR3 rollback profiles trigger their controlled exception paths;
+the IST1 profile confirms the exception frame is on IST1. Production CR3
+readiness remains `NO-GO`.
 
-The next candidate is Phase C1.1: validate simultaneous Buddy orders 0–3,
-physical alignment, non-overlap, full release/coalescing, exact per-zone plan
-parity, and committed-zone accounting. The active Limine HHDM's reserved test
-alias remains an explicit inherited W+X hardening item; production CR3 activation
-stays disabled.
+The next candidate is Phase C1.3.4: force a recoverable failure after the 16 NX
+PTE writes and five local invalidations, verify restoration of all 16 original PTE mappings and permission/software
+bits (with hardware A/D bits masked) plus all 16 rollback invalidations, then
+repeat the ordinary NX commit. The
+test-only feature must not affect default boot. System-wide W^X and SMP
+shootdown safety remain unproven.
 
 ## Implementation matrix
 
-**Source baseline:** 0.0.80 Phase C1.0 accepted at commit `2ab034e52a7f5da63d404ed627e0576ae44734a5`; GitHub Actions #127 passed
-**Current kernel candidate:** 0.0.80 (Phase C1.1 source candidate pending exact-commit CI; experimental; the Kernel is not a stable OS)
+**Source baseline:** 0.0.80 Phase C1.3.3 accepted at commit `179af8419bbf9a90219f5300b205ab3bff36527d`; GitHub Actions #135 passed
+**Current kernel candidate:** 0.0.80 (Phase C1.3.4 forced HHDM NX rollback test pending exact-commit CI; experimental; the Kernel is not a stable OS)
 **Purpose:** distinguish implementation in source from integration and validation
 level. A type, API, or unit test does not by itself mean a capability is active
 in the normal kernel boot path.
@@ -7827,8 +7828,51 @@ alias list is never accepted.
 The new `[BUDDY-PHYSICAL-ALIASES]` serial record and QEMU gate report and check
 alias-entry count, HHDM/kernel-image coverage, executable/W+X entries, and the
 number of distinct writable leaf-table pages. This remains a diagnostic-only
-phase: no active PTE is written, no TLB instruction is executed, and W^X is not
-reported as remediated. The next phase requires a transaction that changes
-only NX, revalidates exact raw PTEs, invalidates every affected virtual alias,
-verifies the result, and restores exact original entries on failure. See
-ADR-024.
+phase: C1.3.2 itself does not write active PTEs or execute TLB instructions.
+The accepted C1.3.3 phase adds the narrowly scoped NX-only transaction and
+complete post-transition alias audit; forced rollback validation is tracked
+separately in C1.3.4. See ADR-024, ADR-025 and ADR-026.
+
+### Phase C1.3.3 accepted — transactional NX remediation for the reserved HHDM zone
+
+Accepted at GitHub Actions CI #135, commit
+`179af8419bbf9a90219f5300b205ab3bff36527d`.
+
+The transaction changes only the NX bit in the 16 active 4 KiB HHDM leaf
+entries covering the reserved 64 KiB Buddy test zone. It retains exact PTE
+snapshots and local global-safe TLB plans, revalidates CPU paging state and
+entry values before mutation, publishes the NX changes, invalidates all 16
+addresses, and verifies the resulting translations and complete 32-record
+physical-alias inventory.
+
+CI #135 diagnostics report:
+
+- `pages=16`, `ptes_updated=16`, `tlb_invalidations=16`;
+- `post_executable_aliases=0`, `post_wx_aliases=0`;
+- post-audit `entries=32`, `hhdm_pages=16`, `kernel_image_pages=16`,
+  `executable_entries=0`, `wx_entries=0`;
+- Normal Boot reaches `ZyrOS is alive`; the Exception and CR3 rollback profiles
+  intentionally trigger their controlled exception paths; IST1 confirms the
+  exception frame is on the dedicated IST1 stack.
+
+The failure/rollback implementation exists, but CI #135 exercises the
+successful commit path only. The reserved-zone scope does not establish
+system-wide HHDM W^X or SMP shootdown safety. Production CR3 activation remains
+NO-GO. See ADR-025.
+
+### Phase C1.3.4 candidate — forced rollback after partial HHDM NX publication
+
+Baseline: C1.3.3 accepted at CI #135, commit `179af84`.
+
+The new `qemu-hhdm-nx-rollback-test` profile injects a recoverable failure after
+all 16 target PTEs have been published with NX and five local TLB invalidations
+have executed. It then exercises the production transaction rollback routine:
+all original PTE mappings and permission/software bits must be restored, all
+16 affected addresses must be invalidated again, and the complete original
+alias summary must be recovered. Verification masks hardware-maintained
+Accessed/Dirty bits.
+
+After the injected rollback is verified, the same profile runs the ordinary NX
+transaction again and must finish with the normal zero-executable/zero-W+X
+post-audit. The additional profile is test-only and is not enabled in normal
+boot. Its exact-commit CI result is pending. See ADR-026.

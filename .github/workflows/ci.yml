@@ -170,6 +170,26 @@ jobs:
           QEMU_EXPECT_CR3_ROLLBACK_TEST: "1"
         run: bash ./scripts/test-qemu.sh
 
+      - name: Build HHDM NX rollback-test kernel
+        shell: bash
+        run: cargo build --release --features qemu-hhdm-nx-rollback-test
+
+      - name: Build HHDM NX rollback-test ISO
+        shell: bash
+        env:
+          KERNEL_PATH: target/x86_64-unknown-none/release/zyros-kernel
+          ISO_ROOT: build/iso-root-hhdm-nx-rollback
+          ISO_OUTPUT: build/zyros-hhdm-nx-rollback-test.iso
+        run: bash ./scripts/make-iso.sh
+
+      - name: Test partial HHDM NX transaction rollback in QEMU
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-hhdm-nx-rollback-test.iso
+          QEMU_TEST_LOG_PREFIX: qemu-hhdm-nx-rollback
+          QEMU_EXPECT_HHDM_NX_ROLLBACK_TEST: "1"
+        run: bash ./scripts/test-qemu.sh
+
       - name: Upload boot diagnostics
         if: always()
         uses: actions/upload-artifact@v6

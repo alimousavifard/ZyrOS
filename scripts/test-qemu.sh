@@ -9,6 +9,7 @@ LOG_PREFIX="${QEMU_TEST_LOG_PREFIX:-qemu}"
 EXPECT_EXCEPTION_TEST="${QEMU_EXPECT_EXCEPTION_TEST:-0}"
 EXPECT_CR3_ROLLBACK_TEST="${QEMU_EXPECT_CR3_ROLLBACK_TEST:-0}"
 EXPECT_IST_TEST="${QEMU_EXPECT_IST_TEST:-0}"
+EXPECT_HHDM_NX_ROLLBACK_TEST="${QEMU_EXPECT_HHDM_NX_ROLLBACK_TEST:-0}"
 SERIAL_LOG="build/${LOG_PREFIX}-serial.log"
 DEBUGCON_LOG="build/${LOG_PREFIX}-debugcon.log"
 QEMU_LOG="build/${LOG_PREFIX}-debug.log"
@@ -750,6 +751,17 @@ if ! grep -Fq '[DEBUG] ZYROS_BUDDY_HHDM_NX_COMMIT_PASSED' "$DEBUGCON_LOG" 2>/dev
   exit 1
 fi
 
+if [[ "$EXPECT_HHDM_NX_ROLLBACK_TEST" == "1" ]]; then
+  if ! grep -Eq '\[BUDDY-HHDM-NX-ROLLBACK-TEST\] published_ptes=16 injected_after_tlb_invalidations=5 restored_ptes=16 rollback_tlb_invalidations=16 alias_audit_restored=1 status=verified' "$SERIAL_LOG" 2>/dev/null; then
+    echo "HHDM NX ROLLBACK TEST FAILED: partial-commit fault injection did not restore all original PTEs, all TLB entries, and the alias audit." >&2
+    exit 1
+  fi
+  if ! grep -Fq '[DEBUG] ZYROS_BUDDY_HHDM_NX_ROLLBACK_TEST_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "HHDM NX ROLLBACK TEST FAILED: rollback verification debug marker was not found." >&2
+    exit 1
+  fi
+fi
+
 if ! grep -Fq '[DEBUG] ZYROS_BUDDY_PHYSICAL_ALIAS_POST_AUDIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: post-transition physical-alias audit marker was not found." >&2
   exit 1
@@ -1064,7 +1076,9 @@ if [[ "$QEMU_STATUS" -ne 124 && "$QEMU_STATUS" -ne 137 ]]; then
 fi
 
 echo
-if [[ "$EXPECT_IST_TEST" == "1" ]]; then
+if [[ "$EXPECT_HHDM_NX_ROLLBACK_TEST" == "1" ]]; then
+  echo "QEMU HHDM NX partial-commit rollback test passed."
+elif [[ "$EXPECT_IST_TEST" == "1" ]]; then
   echo "QEMU IST1 stack-switch test passed."
 elif [[ "$EXPECT_CR3_ROLLBACK_TEST" == "1" ]]; then
   echo "QEMU post-switch CR3 rollback test passed."

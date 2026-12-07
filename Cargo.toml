@@ -10,6 +10,7 @@ default = []
 qemu-exception-test = []
 qemu-cr3-rollback-test = []
 qemu-ist-test = []
+qemu-hhdm-nx-rollback-test = []
 
 [profile.dev]
 panic = "abort"

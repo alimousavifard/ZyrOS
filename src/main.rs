@@ -6443,6 +6443,26 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str(" interrupts_disabled=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.nx_preflight_interrupts_disabled() as u64);
     arch::x86_64::serial::write_str(" status=passed\r\n");
+    if buddy_page_table_report.nx_rollback_test_verified() {
+        arch::x86_64::serial::write_str("[BUDDY-HHDM-NX-ROLLBACK-TEST] published_ptes=");
+        arch::x86_64::serial::write_dec_u64(
+            buddy_page_table_report.nx_rollback_test_published_ptes(),
+        );
+        arch::x86_64::serial::write_str(" injected_after_tlb_invalidations=");
+        arch::x86_64::serial::write_dec_u64(
+            buddy_page_table_report.nx_rollback_test_fault_after_invalidations(),
+        );
+        arch::x86_64::serial::write_str(" restored_ptes=");
+        arch::x86_64::serial::write_dec_u64(
+            buddy_page_table_report.nx_rollback_test_restored_ptes(),
+        );
+        arch::x86_64::serial::write_str(" rollback_tlb_invalidations=");
+        arch::x86_64::serial::write_dec_u64(
+            buddy_page_table_report.nx_rollback_test_tlb_invalidations(),
+        );
+        arch::x86_64::serial::write_str(" alias_audit_restored=1 status=verified\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_NX_ROLLBACK_TEST_PASSED\r\n");
+    }
     arch::x86_64::serial::write_str("[BUDDY-HHDM-NX-COMMIT] pages=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.nx_transition_pages_updated());
     arch::x86_64::serial::write_str(" ptes_updated=");

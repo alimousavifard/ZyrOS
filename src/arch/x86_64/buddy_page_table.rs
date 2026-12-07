@@ -41,6 +41,12 @@ const DIRTY: u64 = 1 << 6;
 const HARDWARE_UPDATED_PTE_BITS: u64 = ACCESSED | DIRTY;
 const NO_EXECUTE: u64 = 1 << 63;
 
+const HHDM_NX_ROLLBACK_TEST_RECOVERED: &str =
+    "HHDM NX fault injection completed; original PTEs and alias audit restored";
+const HHDM_NX_ROLLBACK_TEST_FAILED: &str =
+    "HHDM NX fault injection failed to restore original PTEs and alias audit";
+const HHDM_NX_ROLLBACK_TEST_FAULT_AFTER_INVALIDATIONS: u64 = 5;
+
 #[repr(C, align(65536))]
 struct BuddyPageTableTestMemory([u8; TEST_BUFFER_BYTES]);
 
@@ -122,6 +128,11 @@ pub struct BuddyPageTableExperimentReport {
     physical_alias_writable_table_pages: u64,
     nx_transition_pages_updated: u64,
     nx_transition_tlb_invalidations: u64,
+    nx_rollback_test_verified: bool,
+    nx_rollback_test_published_ptes: u64,
+    nx_rollback_test_fault_after_invalidations: u64,
+    nx_rollback_test_restored_ptes: u64,
+    nx_rollback_test_tlb_invalidations: u64,
     post_alias_entries: u64,
     post_alias_hhdm_pages: u64,
     post_alias_kernel_image_pages: u64,
@@ -276,6 +287,26 @@ impl BuddyPageTableExperimentReport {
 
     pub const fn nx_transition_tlb_invalidations(self) -> u64 {
         self.nx_transition_tlb_invalidations
+    }
+
+    pub const fn nx_rollback_test_verified(self) -> bool {
+        self.nx_rollback_test_verified
+    }
+
+    pub const fn nx_rollback_test_published_ptes(self) -> u64 {
+        self.nx_rollback_test_published_ptes
+    }
+
+    pub const fn nx_rollback_test_fault_after_invalidations(self) -> u64 {
+        self.nx_rollback_test_fault_after_invalidations
+    }
+
+    pub const fn nx_rollback_test_restored_ptes(self) -> u64 {
+        self.nx_rollback_test_restored_ptes
+    }
+
+    pub const fn nx_rollback_test_tlb_invalidations(self) -> u64 {
+        self.nx_rollback_test_tlb_invalidations
     }
 
     pub const fn post_alias_entries(self) -> u64 {
@@ -608,6 +639,7 @@ fn commit_hhdm_nx_transition(
     hhdm_virtual_base: u64,
     aliases: &mut [PageTableLeafRecord],
     original_audit: PhysicalAliasAuditSummary,
+    fault_after_tlb_invalidations: Option<u64>,
 ) -> Result<HhdmNxTransitionSummary, &'static str> {
     let alias_count = usize::try_from(original_audit.entries)
         .map_err(|_| "HHDM NX transaction alias count does not fit usize")?;
@@ -716,6 +748,29 @@ fn commit_hhdm_nx_transition(
             });
         }
         tlb_invalidations += 1;
+
+        // The dedicated QEMU rollback profile injects a recoverable failure
+        // only after every PTE has been published and a prefix of the retained
+        // invalidation plans has executed. This exercises the real rollback
+        // path from a partially invalidated active mapping set.
+        if fault_after_tlb_invalidations == Some(tlb_invalidations) {
+            let rollback = rollback_and_verify_hhdm_nx_transaction(
+                active,
+                direct_map,
+                physical_base,
+                kernel_virtual_base,
+                hhdm_virtual_base,
+                aliases,
+                original_audit,
+                &snapshots,
+                cpu,
+            );
+            return Err(if rollback.is_ok() {
+                HHDM_NX_ROLLBACK_TEST_RECOVERED
+            } else {
+                HHDM_NX_ROLLBACK_TEST_FAILED
+            });
+        }
     }
 
     for snapshot in snapshots.iter().copied() {
@@ -1332,6 +1387,28 @@ pub fn run(
         physical_alias_records,
     )?;
     let nx_preflight = preflight_hhdm_nx_transition(active, active_hhdm_audit)?;
+    #[cfg(feature = "qemu-hhdm-nx-rollback-test")]
+    let nx_rollback_test_verified = match commit_hhdm_nx_transition(
+        active,
+        direct_map,
+        zone_base,
+        kernel_zone_virtual_base,
+        hhdm_virtual_base,
+        physical_alias_records,
+        physical_alias_audit,
+        Some(HHDM_NX_ROLLBACK_TEST_FAULT_AFTER_INVALIDATIONS),
+    ) {
+        Err(error) if error == HHDM_NX_ROLLBACK_TEST_RECOVERED => true,
+        Err(error) => return Err(error),
+        Ok(_) => return Err("HHDM NX rollback fault injection did not trigger"),
+    };
+
+    #[cfg(not(feature = "qemu-hhdm-nx-rollback-test"))]
+    let nx_rollback_test_verified = false;
+
+    // After the forced rollback has been verified, execute the ordinary
+    // successful transaction again. The test profile therefore ends with the
+    // same protected RW/NX state as every normal boot profile.
     let nx_transition = commit_hhdm_nx_transition(
         active,
         direct_map,
@@ -1340,6 +1417,7 @@ pub fn run(
         hhdm_virtual_base,
         physical_alias_records,
         physical_alias_audit,
+        None,
     )?;
 
     let frame_size = FrameSize::new(PAGE_BYTES).map_err(|_| "invalid Buddy experiment frame size")?;
@@ -1566,6 +1644,27 @@ pub fn run(
         physical_alias_writable_table_pages: physical_alias_audit.writable_table_pages,
         nx_transition_pages_updated: nx_transition.pages_updated,
         nx_transition_tlb_invalidations: nx_transition.tlb_invalidations,
+        nx_rollback_test_verified,
+        nx_rollback_test_published_ptes: if nx_rollback_test_verified {
+            ZONE_FRAME_COUNT
+        } else {
+            0
+        },
+        nx_rollback_test_fault_after_invalidations: if nx_rollback_test_verified {
+            HHDM_NX_ROLLBACK_TEST_FAULT_AFTER_INVALIDATIONS
+        } else {
+            0
+        },
+        nx_rollback_test_restored_ptes: if nx_rollback_test_verified {
+            ZONE_FRAME_COUNT
+        } else {
+            0
+        },
+        nx_rollback_test_tlb_invalidations: if nx_rollback_test_verified {
+            ZONE_FRAME_COUNT
+        } else {
+            0
+        },
         post_alias_entries: nx_transition.post_alias_audit.entries,
         post_alias_hhdm_pages: nx_transition.post_alias_audit.hhdm_pages,
         post_alias_kernel_image_pages: nx_transition.post_alias_audit.kernel_image_pages,

@@ -342,10 +342,11 @@ require("active_hhdm_leaf_entries" in read("src/arch/x86_64/buddy_page_table.rs"
 require("ADR-022-hhdm-alias-wx-remediation.md" in "\n".join(
             str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md")),
         "HHDM alias W^X remediation decision record is missing")
-require("C1.3.3 candidate" in readme
-        and "fail-closed rollback" in readme
+require("GitHub Actions #135" in readme
+        and "179af8419bbf9a90219f5300b205ab3bff36527d" in readme
+        and "C1.3.4 candidate" in readme
         and "remediation remains" in " ".join(read("docs/decisions/ADR-022-hhdm-alias-wx-remediation.md").split()),
-        "C1.3.3 candidate must remain clearly identified until exact-commit CI accepts the NX transaction")
+        "README must record accepted C1.3.3 evidence and clearly identify the pending C1.3.4 rollback-test candidate")
 
 
 require("preflight_hhdm_nx_transition" in read("src/arch/x86_64/buddy_page_table.rs")
@@ -384,3 +385,18 @@ require("ADR-025-hhdm-nx-active-transaction.md" in "\n".join(
             str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md"))
         and "rollback_hhdm_nx_transaction" in read("src/arch/x86_64/buddy_page_table.rs"),
         "C1.3.3 active HHDM NX transaction decision record or rollback implementation is missing")
+require("default = []" in cargo
+        and "qemu-hhdm-nx-rollback-test = []" in cargo
+        and "HHDM_NX_ROLLBACK_TEST_FAULT_AFTER_INVALIDATIONS: u64 = 5" in buddy_page_table
+        and "fault_after_tlb_invalidations == Some(tlb_invalidations)" in buddy_page_table
+        and "HHDM_NX_ROLLBACK_TEST_RECOVERED" in buddy_page_table
+        and "nx_rollback_test_verified" in buddy_page_table
+        and "nx_rollback_test_published_ptes" in buddy_page_table
+        and "[BUDDY-HHDM-NX-ROLLBACK-TEST]" in main
+        and "ZYROS_BUDDY_HHDM_NX_ROLLBACK_TEST_PASSED" in main
+        and "QEMU_EXPECT_HHDM_NX_ROLLBACK_TEST" in qemu_test
+        and "ZYROS_BUDDY_HHDM_NX_ROLLBACK_TEST_PASSED" in qemu_test
+        and "qemu-hhdm-nx-rollback-test" in read(".github/workflows/ci.yml")
+        and "ADR-026-hhdm-nx-rollback-fault-injection.md" in "\n".join(
+            str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md")),
+        "C1.3.4 must inject a partial NX-commit failure, verify rollback, and gate a dedicated QEMU profile")
