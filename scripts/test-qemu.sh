@@ -1029,12 +1029,16 @@ elif [[ "$EXPECT_CR3_ROLLBACK_TEST" == "1" ]]; then
     echo "CR3 ROLLBACK TEST FAILED: the exception path did not verify restoration of the old CR3." >&2
     exit 1
   fi
-  if ! grep -Fq '[EXCEPTION] vector=6 error=0x0000000000000000' "$SERIAL_LOG" 2>/dev/null; then
-    echo "CR3 ROLLBACK TEST FAILED: the controlled invalid-opcode exception was not reported." >&2
+  if ! grep -Fq '[TRANSITION-ROLLBACK-IRETQ] opcode=ud2 rip_advanced=2 rollback_verified=1 status=resume' "$SERIAL_LOG" 2>/dev/null; then
+    echo "CR3 ROLLBACK TEST FAILED: the verified #UD path did not return through IRETQ." >&2
     exit 1
   fi
-  if ! grep -Fq '[ OK ] CPU exception handler captured exception' "$SERIAL_LOG" 2>/dev/null; then
-    echo "CR3 ROLLBACK TEST FAILED: the common exception handler did not complete its report." >&2
+  if ! grep -Fq '[TRANSITION-ROLLBACK-RESUME] exception_returned=1 old_root_active=1 interrupts_disabled=1 candidate_frames_retained=1 status=verified' "$SERIAL_LOG" 2>/dev/null; then
+    echo "CR3 ROLLBACK TEST FAILED: execution did not resume safely on the original CR3." >&2
+    exit 1
+  fi
+  if ! grep -Fq '[DEBUG] ZYROS_CR3_ROLLBACK_RESUMED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "CR3 ROLLBACK TEST FAILED: the resumed continuation marker is missing." >&2
     exit 1
   fi
 

@@ -1,23 +1,20 @@
 # ADR-026: Fault-injection validation for HHDM NX transaction rollback
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-07
-- Baseline: CI #135, commit `179af8419bbf9a90219f5300b205ab3bff36527d`
+- Accepted baseline: GitHub Actions CI #136, commit `7ae073619ba815432c6a5ceefbc3595268fd47b3`
 - Related: ADR-022 HHDM alias W^X remediation; ADR-024 complete physical-alias inventory; ADR-025 active HHDM NX transaction
 
 ## Context
 
-CI #135 verifies the successful C1.3.3 transaction:
+CI #135 verified the successful C1.3.3 transaction:
 
 - all 16 reserved HHDM leaf PTEs are updated with NX;
 - all 16 local TLB invalidation plans execute;
 - the complete physical-alias post-audit reports zero executable and zero
   writable/executable aliases in the target 64 KiB range.
 
-The transaction contains a fail-closed rollback path, but the accepted QEMU
-profiles do not force a recoverable failure after publication. The successful
-path therefore does not prove that a partially invalidated transaction restores
-the original PTE mapping, permission/software state and translations.
+The transaction contains a fail-closed rollback path. CI #136 adds a dedicated QEMU profile that forces a recoverable failure after five local invalidations, proving that a partially invalidated transaction restores the original PTE mappings, permission/software state and translations.
 
 ## Decision
 
@@ -65,3 +62,22 @@ The feature is not enabled by default and must not change normal boot behavior.
 - The test-only feature is absent from the default Cargo feature set.
 - The exact commit's CI artifacts include the new profile's serial and debugcon
   diagnostics.
+
+
+## Accepted validation
+
+GitHub Actions #136 passed on commit
+`7ae073619ba815432c6a5ceefbc3595268fd47b3`. The dedicated profile reported:
+
+- `published_ptes=16`;
+- `injected_after_tlb_invalidations=5`;
+- `restored_ptes=16`;
+- `rollback_tlb_invalidations=16`;
+- `alias_audit_restored=1`;
+- `status=verified`.
+
+The same profile then repeated the ordinary NX transaction and its post-audit
+reported zero executable aliases and zero W+X aliases in the reserved test
+zone. This acceptance is limited to the 64 KiB test zone, the local TLB and the
+single bootstrap CPU. It does not prove system-wide HHDM W^X, remote TLB
+shootdown, SMP safety or production Address Space activation.

@@ -11,6 +11,8 @@
 
 use core::arch::{asm, x86_64::{__cpuid, __cpuid_count}};
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+#[cfg(feature = "qemu-cr3-rollback-test")]
+use core::sync::atomic::AtomicBool;
 
 const RFLAGS_INTERRUPT_ENABLE: u64 = 1 << 9;
 
@@ -1591,6 +1593,20 @@ const CR4_PCID_ENABLE: u64 = 1 << 17;
 static TRANSITION_ROLLBACK_STATE: AtomicU8 = AtomicU8::new(ROLLBACK_IDLE);
 static TRANSITION_ROLLBACK_CR3: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(feature = "qemu-cr3-rollback-test")]
+static TRANSITION_ROLLBACK_PROBE_ARMED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "qemu-cr3-rollback-test")]
+static TRANSITION_ROLLBACK_PROBE_RECOVERED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "qemu-cr3-rollback-test")]
+static TRANSITION_ROLLBACK_PROBE_CANDIDATE_CR3: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "qemu-cr3-rollback-test")]
+static TRANSITION_ROLLBACK_PROBE_RIP: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(feature = "qemu-cr3-rollback-test")]
+extern "C" {
+    fn zyros_cr3_rollback_ud2_probe();
+}
+
 #[repr(C, align(16))]
 struct InvpcidDescriptor {
     pcid: u64,
@@ -1769,23 +1785,101 @@ unsafe fn invpcid_all_contexts() {
     }
 }
 
-/// Test-only hardware probe: load the candidate CR3 and immediately raise #UD.
-/// The common exception path must restore the armed old CR3 before diagnostics.
+/// Arm the one-shot return path for the dedicated CR3 rollback probe.
+///
+/// This state is compiled only into the QEMU test profile. The exception
+/// dispatcher may return from the injected #UD only when the old root was
+/// restored and the candidate root was observed active immediately beforehand.
+#[cfg(feature = "qemu-cr3-rollback-test")]
+fn arm_cr3_rollback_probe_resume(candidate_cr3: u64, probe_rip: u64) -> bool {
+    if TRANSITION_ROLLBACK_PROBE_RECOVERED.load(Ordering::Acquire)
+        || candidate_cr3 == 0
+        || probe_rip == 0
+    {
+        return false;
+    }
+
+    if TRANSITION_ROLLBACK_PROBE_ARMED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
+
+    TRANSITION_ROLLBACK_PROBE_CANDIDATE_CR3
+        .store(candidate_cr3 & !CR3_NO_FLUSH, Ordering::Release);
+    TRANSITION_ROLLBACK_PROBE_RIP.store(probe_rip, Ordering::Release);
+    true
+}
+
+/// Check the exact assembly probe address before dereferencing its opcode.
+#[cfg(feature = "qemu-cr3-rollback-test")]
+pub(super) fn is_cr3_rollback_probe_rip(fault_rip: u64) -> bool {
+    fault_rip != 0
+        && TRANSITION_ROLLBACK_PROBE_RIP.load(Ordering::Acquire) == fault_rip
+}
+
+/// Consume the test-only resume authorization after a verified CR3 rollback.
+///
+/// The caller must already have validated the exception vector and the exact
+/// UD2 instruction at the saved RIP. This function additionally requires that
+/// the candidate was active and the old CR3 was observed restored.
+#[cfg(feature = "qemu-cr3-rollback-test")]
+pub(super) fn authorize_cr3_rollback_probe_resume(
+    outcome: TransitionRollbackOutcome,
+    fault_rip: u64,
+) -> bool {
+    let expected_probe_rip = TRANSITION_ROLLBACK_PROBE_RIP
+        .load(Ordering::Acquire);
+    let expected_candidate = TRANSITION_ROLLBACK_PROBE_CANDIDATE_CR3
+        .load(Ordering::Acquire);
+    if !outcome.restored()
+        || !outcome.candidate_was_active()
+        || outcome.active_before_rollback_cr3() != expected_candidate
+        || fault_rip != expected_probe_rip
+    {
+        return false;
+    }
+
+    if TRANSITION_ROLLBACK_PROBE_ARMED
+        .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
+
+    TRANSITION_ROLLBACK_PROBE_RECOVERED.store(true, Ordering::Release);
+    true
+}
+
+/// Report whether the controlled exception returned to the original kernel
+/// continuation after the old CR3 had been restored.
+#[cfg(feature = "qemu-cr3-rollback-test")]
+pub fn cr3_rollback_probe_recovered() -> bool {
+    TRANSITION_ROLLBACK_PROBE_RECOVERED.load(Ordering::Acquire)
+}
+
+/// Test-only hardware probe: load the candidate CR3, raise #UD, and resume the
+/// caller only after the exception path restores and verifies the old CR3.
 ///
 /// # Safety
 /// The caller must first arm rollback with the currently active CR3, disable
 /// maskable interrupts, and prove that the candidate preserves the complete
 /// exception-entry path and all memory used by `write_cr3_and_flush`.
 #[cfg(feature = "qemu-cr3-rollback-test")]
-pub unsafe fn switch_to_candidate_then_raise_ud(candidate_cr3: u64) -> ! {
-    unsafe { write_cr3_and_flush(candidate_cr3) };
-    unsafe {
-        asm!("ud2", options(preserves_flags));
+pub unsafe fn switch_to_candidate_then_raise_ud(candidate_cr3: u64) -> bool {
+    let probe_rip = zyros_cr3_rollback_ud2_probe as *const () as usize as u64;
+    if !arm_cr3_rollback_probe_resume(candidate_cr3, probe_rip) {
+        return false;
     }
 
-    // UD2 must not return. Keep a fail-closed path if the execution environment
-    // ever violates the architectural exception contract.
-    loop {
-        unsafe { asm!("cli", "hlt", options(nomem, nostack)); }
+    unsafe { write_cr3_and_flush(candidate_cr3) };
+    // The assembly probe consists of exactly `ud2; ret`. The exception
+    // dispatcher may skip only that UD2 after validating its exact address,
+    // opcode, candidate CR3 and successful restoration of the old root.
+    unsafe {
+        zyros_cr3_rollback_ud2_probe();
     }
+
+    cr3_rollback_probe_recovered()
 }

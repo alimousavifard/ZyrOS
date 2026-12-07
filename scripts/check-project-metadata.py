@@ -342,11 +342,11 @@ require("active_hhdm_leaf_entries" in read("src/arch/x86_64/buddy_page_table.rs"
 require("ADR-022-hhdm-alias-wx-remediation.md" in "\n".join(
             str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md")),
         "HHDM alias W^X remediation decision record is missing")
-require("GitHub Actions #135" in readme
-        and "179af8419bbf9a90219f5300b205ab3bff36527d" in readme
-        and "C1.3.4 candidate" in readme
+require("GitHub Actions #136" in readme
+        and "7ae073619ba815432c6a5ceefbc3595268fd47b3" in readme
+        and "C1.3.5 recoverable CR3 rollback continuation candidate" in readme
         and "remediation remains" in " ".join(read("docs/decisions/ADR-022-hhdm-alias-wx-remediation.md").split()),
-        "README must record accepted C1.3.3 evidence and clearly identify the pending C1.3.4 rollback-test candidate")
+        "README must record accepted C1.3.4 evidence and identify the pending C1.3.5 CR3 rollback continuation")
 
 
 require("preflight_hhdm_nx_transition" in read("src/arch/x86_64/buddy_page_table.rs")
@@ -400,3 +400,25 @@ require("default = []" in cargo
         and "ADR-026-hhdm-nx-rollback-fault-injection.md" in "\n".join(
             str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md")),
         "C1.3.4 must inject a partial NX-commit failure, verify rollback, and gate a dedicated QEMU profile")
+
+exceptions = read("src/arch/x86_64/exceptions.rs")
+activation = read("src/arch/x86_64/activation.rs")
+adr_files = "\n".join(str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md"))
+require('pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionFrame) -> u64' in exceptions
+        and "mov r12, rsp" in exceptions
+        and "iretq" in exceptions
+        and "[TRANSITION-ROLLBACK-IRETQ]" in exceptions
+        and "opcode == 0x0b0f" in exceptions
+        and "authorize_cr3_rollback_probe_resume" in activation
+        and "is_cr3_rollback_probe_rip" in activation
+        and "TRANSITION_ROLLBACK_PROBE_CANDIDATE_CR3" in activation
+        and "zyros_cr3_rollback_ud2_probe" in activation
+        and "cr3_rollback_probe_recovered" in activation
+        and "switch_to_candidate_then_raise_ud(candidate_cr3)" in main
+        and "[TRANSITION-ROLLBACK-RESUME]" in main
+        and "ZYROS_CR3_ROLLBACK_RESUMED" in main
+        and "[TRANSITION-ROLLBACK-IRETQ]" in qemu_test
+        and "[TRANSITION-ROLLBACK-RESUME]" in qemu_test
+        and "ZYROS_CR3_ROLLBACK_RESUMED" in qemu_test
+        and "ADR-027-resumable-cr3-rollback-probe.md" in adr_files,
+        "C1.3.5 must resume only the verified test UD2 after restoring the old CR3 and gate the continuation in QEMU")

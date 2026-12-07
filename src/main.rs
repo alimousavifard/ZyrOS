@@ -7190,9 +7190,31 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::serial::write_hex_u64(candidate_cr3);
         arch::x86_64::serial::write_str("\r\n");
 
-        unsafe {
-            arch::x86_64::activation::switch_to_candidate_then_raise_ud(candidate_cr3);
+        let rollback_resumed = unsafe {
+            arch::x86_64::activation::switch_to_candidate_then_raise_ud(candidate_cr3)
+        };
+        let post_rollback_paging_state = unsafe {
+            arch::x86_64::activation::PagingCpuState::capture()
+        };
+        let old_root_restored = post_rollback_paging_state.active_root_physical_address()
+            == (old_cr3 & !0x0fff)
+            && (post_rollback_paging_state.raw_cr3() & !(1u64 << 63)) == old_cr3;
+        if !rollback_resumed
+            || !arch::x86_64::activation::cr3_rollback_probe_recovered()
+            || !old_root_restored
+            || arch::x86_64::activation::interrupts_enabled()
+        {
+            arch::x86_64::serial::write_str(
+                "[FAIL] CR3 rollback probe did not resume safely on the original root.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_CR3_ROLLBACK_RESUME_FAILED\r\n");
+            arch::x86_64::halt_forever();
         }
+
+        arch::x86_64::serial::write_str(
+            "[TRANSITION-ROLLBACK-RESUME] exception_returned=1 old_root_active=1 interrupts_disabled=1 candidate_frames_retained=1 status=verified\r\n",
+        );
+        debugcon_write_str("[DEBUG] ZYROS_CR3_ROLLBACK_RESUMED\r\n");
     }
 
     #[cfg(feature = "qemu-ist-test")]

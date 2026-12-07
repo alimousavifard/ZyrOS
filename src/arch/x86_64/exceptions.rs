@@ -425,9 +425,13 @@ fn is_canonical(address: u64, linear_address_bits: u8) -> bool {
     address & upper_mask == expected_upper
 }
 
-/// Common entry point called by the assembly stubs. It never returns.
+/// Common entry point called by the assembly stubs.
+///
+/// Ordinary exceptions never return. The dedicated CR3 rollback QEMU profile
+/// has one narrowly authorized exception-return path: a verified #UD probe
+/// after the candidate root was loaded and the old root was restored.
 #[no_mangle]
-pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionFrame) -> ! {
+pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionFrame) -> u64 {
     // Roll back before dereferencing the exception frame or doing diagnostics.
     // The candidate was audited to preserve this stack and dispatcher, but
     // restoring the old root first minimizes work under the candidate root.
@@ -463,6 +467,40 @@ pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionFrame) -> 
 
     // The assembly entry preserves all GPRs and passes a pointer to the frame.
     let frame = unsafe { core::ptr::read_unaligned(frame_ptr) };
+
+    #[cfg(feature = "qemu-cr3-rollback-test")]
+    if frame.vector == 6 {
+        if let Some(outcome) = rollback_outcome {
+            // Only resume the exact test UD2 after a verified candidate->old
+            // root rollback. Check the privilege level, error code and opcode
+            // before consuming the one-shot authorization.
+            if outcome.restored()
+                && outcome.candidate_was_active()
+                && frame.cs & 0x3 == 0
+                && frame.error_code == 0
+                && super::activation::is_cr3_rollback_probe_rip(frame.rip)
+            {
+                let opcode = unsafe {
+                    core::ptr::read_unaligned(frame.rip as *const u16)
+                };
+                if opcode == 0x0b0f {
+                    if let Some(resume_rip) = frame.rip.checked_add(2) {
+                        if super::activation::authorize_cr3_rollback_probe_resume(outcome, frame.rip) {
+                            let frame_mut = frame_ptr as *mut ExceptionFrame;
+                            unsafe {
+                                core::ptr::addr_of_mut!((*frame_mut).rip)
+                                    .write_unaligned(resume_rip);
+                            }
+                            serial::write_str(
+                                "[TRANSITION-ROLLBACK-IRETQ] opcode=ud2 rip_advanced=2 rollback_verified=1 status=resume\r\n",
+                            );
+                            return 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[cfg(feature = "qemu-ist-test")]
     if frame.vector == 3 {
@@ -516,6 +554,20 @@ pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionFrame) -> 
     serial::write_str("[PANIC] ZyrOS halted after a CPU exception.\r\n");
     halt_forever();
 }
+
+#[cfg(feature = "qemu-cr3-rollback-test")]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_cr3_rollback_probe,"ax"
+    .global zyros_cr3_rollback_ud2_probe
+    .type zyros_cr3_rollback_ud2_probe, @function
+zyros_cr3_rollback_ud2_probe:
+        ud2
+        ret
+    .size zyros_cr3_rollback_ud2_probe, .-zyros_cr3_rollback_ud2_probe
+    .previous
+    "#
+);
 
 core::arch::global_asm!(
     r#"
@@ -589,13 +641,39 @@ zyros_isr_common:
         push r14
         push r15
 
+        // Preserve the exact exception-frame stack pointer in a callee-saved
+        // register. The dispatcher may return only for the test-only verified
+        // CR3 rollback path; all ordinary exceptions remain non-returning.
+        mov r12, rsp
         mov rdi, rsp
         and rsp, -16
         call zyros_exception_dispatch
+        test eax, eax
+        jnz .Lzyros_exception_resume
 
 .Lzyros_exception_halt:
         cli
         hlt
         jmp .Lzyros_exception_halt
+
+.Lzyros_exception_resume:
+        mov rsp, r12
+        pop r15
+        pop r14
+        pop r13
+        pop r12
+        pop r11
+        pop r10
+        pop r9
+        pop r8
+        pop rbp
+        pop rdi
+        pop rsi
+        pop rdx
+        pop rcx
+        pop rbx
+        pop rax
+        add rsp, 16
+        iretq
     "#
 );

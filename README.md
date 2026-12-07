@@ -10,17 +10,18 @@ The Kernel remains independent: boot and fundamental local operation must not de
 
 ## Current source baseline
 
-- **Kernel version:** 0.0.80 (the source remains an experimental development candidate; no 0.0.81 release tag has been cut).
-- **Latest accepted source commit:** `179af84` (Phase C1.3.3; CI #135).
-- **Latest accepted CI:** GitHub Actions #135 passed for `179af8419bbf9a90219f5300b205ab3bff36527d`; the bounded active HHDM NX transaction updated 16 PTEs, executed 16 local TLB invalidations, and verified zero executable and zero W+X aliases across the 32-record inventory for the reserved 16-frame zone.
+- **Kernel version:** 0.0.80 (experimental development source; no 0.0.81 release tag has been cut).
+- **Latest accepted source commit:** `7ae0736` (Phase C1.3.4; CI #136).
+- **Latest accepted CI:** GitHub Actions #136 passed for `7ae073619ba815432c6a5ceefbc3595268fd47b3` and produced the 0.0.80 ISO (1.46 MB) and boot diagnostics (39.8 KB).
+- **Accepted memory hardening:** C1.3.4 verifies a forced HHDM NX transaction rollback after five local TLB invalidations: all 16 original PTEs are restored, all 16 rollback invalidations execute, the alias audit matches its original state, and the subsequent ordinary NX commit leaves zero executable and zero W+X aliases in the reserved 64 KiB test zone.
+- **Previous accepted milestone:** 0.0.79 — all-zone Buddy construction and audit rehearsal; GitHub Actions #113 passed on commit `4f8660288f0e030533ea1b0784a9bd385bca9b9f`.
+- **Historical exact-commit baseline:** GitHub Actions #132 accepted commit `970bbff19832a6665185a816dd53c0ed88887172` as the preceding C1.1.2 validation milestone.
+- **QEMU coverage:** Normal, Exception, IST1, CR3 Rollback, and HHDM NX Rollback profiles pass. The CR3 rollback probe still ends in the controlled exception path; production Address Space activation remains disabled.
 - **Target:** x86-64 in QEMU; freestanding Rust `no_std`; Limine boot adapter.
-- **Memory boundary:** CI #135 Normal and Exception profiles commit 58 Buddy zones covering 64,795 frames; IST commits 58 zones covering 64,796 frames. All three pass PMM quiescence, ownership commit, one-frame allocate/free, multi-order stress and zone-inventory audits. The CR3 rollback-only profile reports 59 planned zones/64,793 frames and intentionally retains candidate page-table frames instead of committing Buddy. These profile-specific memory-map counts are diagnostics and are not normalized.
-- **Latest accepted memory hardening:** Phase C1.3.3 is accepted by CI #135 and commits the narrowly scoped NX-only transition for the 16 reserved HHDM leaves, with retained local TLB plans and a complete post-transition alias audit. The C1.3.4 candidate adds a dedicated fault-injection profile: after all PTEs are published and five invalidations execute, it forces rollback, verifies all 16 original PTE mappings and permission/software bits (with hardware A/D bits masked), all 16 rollback invalidations, then repeats the normal NX commit.
-- **Historical exact-commit baseline:** GitHub Actions #132 accepted the preceding `970bbff19832a6665185a816dd53c0ed88887172` milestone; it remains part of the recorded C1.1.2 validation history.
-- **Known profile difference:** CI #130 Normal/IST/Exception report 58 zones and 64,792 frames; CR3 Rollback intentionally does not commit Buddy and retains its candidate resources. Per-profile inventory remains diagnostic evidence and is not normalized.
+- **Memory boundary:** the Buddy manager commits its source-derived zones and passes bounded allocation/free and multi-order stress tests in Normal, Exception and IST profiles. The CR3 rollback-only profile retains candidate page-table frames for its transition test. Profile-specific zone/frame counts are diagnostics and are not normalized.
+- **Next candidate:** C1.3.5 recoverable CR3 rollback continuation candidate; it makes the test-only CR3 rollback probe recover through `IRETQ`, continue on the restored old root, and verify the post-exception execution context. This does not authorize production CR3 activation or establish SMP safety.
 
-
-Production CR3 activation remains `decision=NO-GO`: the normal boot does not execute the test-only CR3 rollback probe, and the dedicated rollback scenario alone does not establish production activation readiness. CI #135 verifies the C1.3.3 NX-only transaction on the reserved 64 KiB Buddy test zone: all 16 HHDM PTEs were updated, 16 local invalidations executed, and the complete 32-alias post-audit found zero executable and zero W+X aliases. The transaction's failure path is implemented but has not yet been forced by fault injection. C1.3.4 adds a dedicated QEMU profile to inject a failure after five of the 16 invalidations, verify restoration of all 16 original PTE mappings and permission/software bits plus all 16 rollback invalidations, and then repeat the successful NX commit. The change remains a candidate until exact-commit CI validates it. The scope remains only the reserved test zone; it does not claim global HHDM W^X completion or SMP shootdown safety. ZyrOS remains experimental and is not a stable or generally usable desktop, mobile or server operating system. Scheduler, process isolation, user mode, production IPC, filesystem, networking, broad drivers, service manager and native application runtime remain future work.
+Production CR3 activation remains `decision=NO-GO`. The successful HHDM NX rollback test is a separate transaction and does not prove the safety of switching address spaces. The next candidate will strengthen the CR3 rollback probe by allowing only the exact, verified test `#UD` to return after the old root has been restored. ZyrOS remains experimental and is not a stable or generally usable desktop, mobile or server operating system. Scheduler, process isolation, user mode, production IPC, filesystem, networking, broad drivers, service manager and native application runtime remain future work.
 
 ## Architecture direction
 
@@ -66,7 +67,7 @@ cargo test --manifest-path platform/Cargo.toml --workspace --target x86_64-unkno
 Do not commit generated patch files, per-run repair patches, local build outputs, ISO images, temporary diagnostics, credentials or private keys. Keep the root Kernel workspace independent from the hosted platform workspace. Use a clean clone/branch and review `git status --short` before committing.
 
 
-## Current next phase — C1.3 HHDM alias geometry
+## Historical phase — C1.3 HHDM alias geometry
 
 The accepted CI #131 baseline reports 16 pages in the reserved Buddy test-zone
 HHDM alias as writable and executable under the Limine-inherited active root.
