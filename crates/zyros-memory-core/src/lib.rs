@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Platform-neutral, allocation-free memory primitives for the ZyrOS kernel.
 //!
 //! This crate is deliberately `no_std` and does not depend on a boot protocol,

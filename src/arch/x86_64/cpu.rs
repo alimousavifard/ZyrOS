@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Read-only x86-64 CPU feature and topology discovery.
 //!
 //! This module executes CPUID only. It does not enable APIC/x2APIC, write

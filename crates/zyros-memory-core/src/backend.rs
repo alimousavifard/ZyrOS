@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Common frame-granular contract for physical-memory allocation backends.
 //!
 //! The contract deliberately describes allocation ownership and accounting

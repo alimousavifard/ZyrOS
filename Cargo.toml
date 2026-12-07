@@ -2,8 +2,11 @@
 name = "zyros-kernel"
 version = "0.0.80"
 edition = "2021"
-license = "UNLICENSED"
-description = "The minimal experimental kernel of ZyrOS"
+license = "MIT OR Apache-2.0"
+description = "The experimental freestanding kernel of ZyrOS"
+repository = "https://github.com/alimousavifard/ZyrOS"
+homepage = "https://zyros.ir/"
+readme = "README.md"
 
 [features]
 default = []

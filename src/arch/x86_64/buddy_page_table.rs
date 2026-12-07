@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! QEMU integration experiment: build a detached page table with real Buddy
 //! frame tokens backed by a dedicated kernel-reserved physical-memory pool.
 //!

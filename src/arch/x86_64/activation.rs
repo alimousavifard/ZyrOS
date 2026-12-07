@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! x86-64 address-space preflight and guarded transition rollback primitives.
 //!
 //! The preflight captures processor paging state and verifies caller-supplied

@@ -1,0 +1,32 @@
+ZyrOS project notices
+=====================
+
+Project license
+---------------
+Project-authored ZyrOS source and documentation are dual-licensed under
+MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE.
+
+RHELMA-derived source provenance
+--------------------------------
+The initial hosted ZyrOS platform contracts were adapted with the project
+owner's authorization from the supplied RHELMA source snapshot:
+
+- Branch: p2-implementation
+- Recorded source HEAD: 14ccc4501752f67cc37908177de32c9e413c1fe2
+- Review bundle: rhelma-review-bundle-20260914T065623Z.tar.gz
+
+Source areas adapted:
+- crates/rhelma-capabilities
+- crates/rhelma-node-protocol
+- crates/rhelma-native-intelligence
+- apps/ai-orchestrator/src/orchestrator/router.rs
+
+The ZyrOS adaptations have been renamed, narrowed and modified. The project
+owner authorized reuse and modification of this RHELMA code for ZyrOS.
+
+Third-party materials
+---------------------
+Third-party dependencies and external tools retain their own upstream
+licenses and notices. This project license does not relicense those materials.
+Limine binaries are downloaded separately by scripts/fetch-limine.sh and are
+not included in this source archive.

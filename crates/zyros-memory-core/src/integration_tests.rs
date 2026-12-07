@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Cross-component validation for the physical-frame allocator, memory-map
 //! zone planner, and buddy-zone manager.
 //!

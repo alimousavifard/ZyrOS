@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Boot-time diagnostics for normalized, ZyrOS-owned boot information.
 
 use crate::arch::x86_64::serial;

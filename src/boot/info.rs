@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! ZyrOS-owned snapshot of the boot information needed after handoff.
 //!
 //! The current Limine adapter is deliberately confined to this module. It

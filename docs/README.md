@@ -1,0 +1,29 @@
+# ZyrOS documentation
+
+This directory contains the maintained documentation set. The root [README](../README.md) is the project landing page; this page is the documentation index.
+
+## Maintained documents
+
+The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and validation boundaries.
+
+| Document | Purpose |
+|---|---|
+| [STATUS.md](STATUS.md) | Exact current implementation and validation status |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Product planes, subsystem boundaries, RHELMA relationship |
+| [ROADMAP.md](ROADMAP.md) | Milestones, dependencies and acceptance gates |
+| [DEVELOPMENT.md](DEVELOPMENT.md) | Toolchain, build, test, CI and contribution workflow |
+| [SECURITY_MODEL.md](SECURITY_MODEL.md) | Trust boundaries, memory safety, execution policy and non-claims |
+| [LICENSING.md](LICENSING.md) | License expression, scope, provenance and third-party rules |
+| [decisions/](decisions/README.md) | Architecture Decision Records |
+| [REFERENCE/PROJECT_HISTORY.md](REFERENCE/PROJECT_HISTORY.md) | Historical implementation and release notes |
+| [REFERENCE/BUDDY_RUNTIME_HISTORY.md](REFERENCE/BUDDY_RUNTIME_HISTORY.md) | Detailed history of the global Buddy runtime work |
+
+## Documentation authority
+
+- `STATUS.md` is the source of truth for current implementation and validation.
+- `ARCHITECTURE.md` is the source of truth for intended product and subsystem boundaries.
+- `ROADMAP.md` is a plan, not a claim that planned capabilities exist.
+- ADRs record decisions and their status. A proposed ADR is not an accepted implementation.
+- Files under `REFERENCE/` are historical records. They do not override current status or architecture documents.
+
+Per-run ZIP guides, patches, generated manifests, CI logs, and build outputs are not repository documentation and must not be committed.

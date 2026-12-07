@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Platform-neutral virtual-memory mapping descriptions.
 //!
 //! This module validates mapping intent only. It does not create page tables,

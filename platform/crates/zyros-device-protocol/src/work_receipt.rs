@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Signed evidence describing the result of a delegated workload.
 
 use ed25519_dalek::SigningKey;

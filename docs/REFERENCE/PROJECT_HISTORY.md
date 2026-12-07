@@ -1,120 +1,17 @@
-# ZyrOS Project Manual
+# Historical project manual archive
 
-**Canonical documentation for the ZyrOS source repository.**
+> **Historical reference only.** This file preserves implementation notes and
+> milestone history from earlier development snapshots. Its old status,
+> roadmap, version and CI statements are not authoritative for the current
+> source tree. Use [STATUS](../STATUS.md), [ARCHITECTURE](../ARCHITECTURE.md),
+> [ROADMAP](../ROADMAP.md) and [DEVELOPMENT](../DEVELOPMENT.md) for current
+> information.
 
-This manual consolidates the project's development status, implementation
-matrix, architecture notes, product strategy, roadmap, release notes,
-contribution rules, build environment guidance, and Limine dependency notes.
-It replaces the former collection of overlapping status, architecture, roadmap,
-strategy, release-note, and per-version instruction files.
+## Historical implementation snapshot
 
-## Document control and current snapshot
-
-- **Current kernel package version:** 0.0.80 — latest accepted source milestone is Phase C1.3.4; GitHub Actions #136 passed.
-- **Latest accepted source commit:** `7ae073619ba815432c6a5ceefbc3595268fd47b3`.
-- **Accepted CI evidence:** GitHub Actions #136 passed for this exact commit and produced the 0.0.80 ISO (1.46 MB) and boot diagnostics (39.8 KB). The HHDM NX rollback profile injected a failure after five invalidations, restored all 16 original PTEs, executed all 16 rollback invalidations, verified the original alias audit, and then completed the ordinary NX commit with zero executable and zero W+X aliases in the reserved test zone.
-- **Previous accepted milestone:** 0.0.79 — all-zone Buddy construction and audit rehearsal; GitHub Actions #113 passed on commit `4f8660288f0e030533ea1b0784a9bd385bca9b9f`.
-- **Current validation boundary:** C1.3.4 is accepted for the bounded 64 KiB HHDM test zone. Normal, Exception, IST1, CR3 Rollback and HHDM NX Rollback QEMU profiles pass. Production CR3 activation remains disabled; the CR3 rollback probe still halts after the controlled exception and does not prove that execution can safely resume through `IRETQ`.
-- **Target:** x86-64 in QEMU; freestanding Rust `no_std`; Limine is the current
-  boot adapter, not a permanent architectural commitment.
-- **Runtime boundary:** Buddy owns the transferred physical-memory inventory
-  in the accepted Normal/IST/Exception boot path and passes a bounded one-frame
-  allocate/free proof. The manager remains on the bootstrap stack and is not
-  published as a synchronized system-wide allocator service. Detached
-  page-table workspaces are not active address spaces, and the project does not
-  yet provide process isolation.
-- **Release status:** experimental development candidate, not a stable or
-  generally usable desktop, mobile, or server operating system.
-
-### Repository documentation policy
-
-This file is the canonical source for kernel status, implementation evidence,
-release history and contribution rules. The Master Architecture and RHELMA
-Integration documents are the canonical sources for the expanded product and
-platform architecture. The root `README.md` is the entry point and build
-quick-start; `CONTRIBUTING.md` points to the contribution rules in this manual. Generated
-patches, per-run fixes, per-version apply instructions, and build artifacts
-belong outside the source repository and must not be committed into it.
-
-### Quick build and test commands
-
-Run these commands from Linux, WSL2, or the GitHub Actions environment with
-the pinned project toolchain and required host tools installed:
-
-```bash
-bash scripts/build.sh
-bash scripts/make-iso.sh
-bash scripts/test-qemu.sh
-```
-
-The freestanding Rust target is `x86_64-unknown-none`. Host tests for the
-platform-neutral memory core use:
-
-```bash
-cargo test -p zyros-memory-core --target x86_64-unknown-linux-gnu
-cargo check -p zyros-memory-core --target x86_64-unknown-none
-cargo test --manifest-path platform/Cargo.toml --workspace --target x86_64-unknown-linux-gnu
-```
-
-The build scripts target Linux/WSL2. On Windows, use WSL2 or GitHub Actions;
-do not extract a source ZIP over an existing Git working tree or replace its
-`.git` directory. Use a clean clone/branch and review `git status --short`
-before committing.
-
-### Core project rules
-
-- Keep the kernel small and the boot path deterministic.
-- Do not adopt UNIX/POSIX semantics as an architectural requirement.
-- Keep boot-protocol details inside boot adapters and architecture details
-  inside architecture backends.
-- Do not add a universal abstraction layer before a second implementation
-  or a concrete requirement exists.
-- Do not reclaim active bootloader dependencies, executable modules, ACPI,
-  NVS, device, reserved, or unknown memory.
-- Do not modify active page tables or load a new CR3 without a separately
-  reviewed design and tests. Detached operations are not active mappings.
-- Keep address-space identity and lifecycle bookkeeping platform-neutral.
-- Do not assume arbitrary physical addresses are mapped.
-- Access only owned or explicitly borrowed frames through a validated mapping
-  view, and release a frame only after all mappings and uses have ended.
-- Do not put AI in the kernel or make boot depend on the internet, website,
-  cloud control plane, RHELMA, or an AI model.
-- Keep hosted platform crates in the separate `platform/` workspace; do not add
-  them as Kernel dependencies.
-- Signed messages must be verified against externally trusted identity keys;
-  an embedded public key is not a trust anchor.
-- Local ZyrOS policy must independently authorize operations requested by a
-  RHELMA Agent.
-- Every milestone must have reproducible tests, and unrun tests must not be
-  reported as passing.
-
-## Table of contents
-
-1. [Development status](#development-status)
-2. [Implementation matrix](#implementation-matrix)
-3. [Architecture reference](#architecture-reference)
-4. [Product strategy](#product-strategy)
-5. [Roadmap](#roadmap)
-6. [Release history](#release-history)
-7. [Contribution guidelines](#contribution-guidelines)
-8. [Limine dependency](#limine-dependency)
-9. [Master Architecture](architecture/MASTER_ARCHITECTURE.md)
-10. [RHELMA Integration](integration/RHELMA_INTEGRATION.md)
-
-
-
-## Development status
-
-**Current kernel candidate:** 0.0.80 (Phase C1.3.7 post-`IRETQ` retention diagnostic candidate based on failed C1.3.6 commit `1235ec2`; exact-commit CI pending; experimental, not a stable operating-system release)
-**Previous accepted milestone:** 0.0.77 (full-capacity Buddy metadata workspace preflight; GitHub Actions #105 passed on commit `d393b41e71869a6448c478266c69fd38b6b628b1` and produced the 0.0.77 ISO (1.44 MB) and boot diagnostics (24.4 KB), per maintainer-provided result)
-**Canonical status sources:** [README](../README.md), the Architecture and Roadmap sections of this manual, and [GitHub Actions](https://github.com/alimousavifard/ZyrOS/actions).
-
-#### Platform and boot
-
-- Kernel: freestanding Rust `no_std` / `no_main`.
-- Current test target: x86-64 in QEMU.
-- Current boot adapter: Limine.
-- The kernel is experimental. It is not a desktop, mobile, or general-purpose operating system.
+The following notes are retained as historical context from the former
+consolidated project manual. They describe the project at the time they were
+written and are not a current acceptance checklist.
 
 #### Implemented foundations in the source tree
 
@@ -167,12 +64,11 @@ before committing.
 
 A general-purpose heap, scheduler, task/process and thread execution, system calls, filesystem, networking stack, graphics system, broad device-driver set, application runtime, and AI agent runtime are not implemented. The long-term AI coordination direction is outside the kernel and must not be required for boot.
 
-#### How to verify current status
+## Historical milestone, architecture and release notes
 
-1. Read the Roadmap section of this manual.
-2. Inspect the [latest GitHub Actions runs](https://github.com/alimousavifard/ZyrOS/actions).
-3. Confirm that the relevant QEMU checks passed on the exact commit being evaluated.
-4. Review the Architecture section of this manual before describing implementation boundaries.
+The remaining sections below preserve the former project manual's milestone
+and release-history record. Any old file paths or "current" labels in this
+archive refer to the repository layout and source state at the time of writing.
 
 
 #### 0.0.30 — complete detached kernel address space (accepted)
@@ -2949,9 +2845,9 @@ CR3 activation, TLB shootdown, or SMP synchronization is added.
 The current Kernel status above remains the source of truth for implemented
 operating-system capabilities. The broader AI-Native Computing Platform
 architecture is documented separately in
-[Master Architecture](architecture/MASTER_ARCHITECTURE.md). The initial RHELMA
+[Architecture](../ARCHITECTURE.md). The initial RHELMA
 code reuse and integration boundary are documented in
-[RHELMA Integration](integration/RHELMA_INTEGRATION.md). Hosted contracts live
+[Architecture](../ARCHITECTURE.md). Hosted contracts live
 in the separate `platform/` Cargo workspace and are not Kernel dependencies.
 
 ## Product strategy

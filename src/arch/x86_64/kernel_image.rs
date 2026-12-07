@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Linker-defined kernel image layout and read-only active-mapping audit.
 //!
 //! The linker script is the source of truth for the kernel's loadable sections.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Explicit, fail-closed admission of Limine bootloader-reclaimable RAM.
 //!
 //! This adapter does not edit the boot memory map or touch physical memory. It

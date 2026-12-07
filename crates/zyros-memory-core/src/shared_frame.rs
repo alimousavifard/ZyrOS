@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Bounded reference counting for physical frames shared by address spaces.
 //!
 //! The registry owns each [`PhysicalFrame`] token and issues one non-copyable

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Fixed-capacity binary buddy allocation for one contiguous physical-memory zone.
 //!
 //! This is an additive allocator primitive. It does not replace

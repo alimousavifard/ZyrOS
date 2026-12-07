@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Bounded shared-kernel mapping operations for detached x86-64 address spaces.
 //!
 //! A shared kernel mapping means that the same supervisor virtual page maps to

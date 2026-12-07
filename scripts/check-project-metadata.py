@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
 """Validate ZyrOS package metadata and canonical documentation layout."""
 
 from pathlib import Path
@@ -27,8 +28,27 @@ memory_version = re.search(r'(?m)^version = "([^"]+)"$', memory_cargo)
 require(memory_version is not None, "could not read memory-core package version")
 require(memory_version.group(1) == version, "kernel and memory-core package versions differ")
 
-# The hosted platform workspace must remain separate from the freestanding Kernel.
+# Licensing must be consistent across the two independent Cargo workspaces.
+license_expression = 'license = "MIT OR Apache-2.0"'
+require(license_expression in cargo, "Kernel package license metadata is missing or inconsistent")
+require(license_expression in memory_cargo, "memory-core license metadata is missing or inconsistent")
 platform_manifest = read("platform/Cargo.toml")
+require(license_expression in platform_manifest, "hosted platform workspace license metadata is missing")
+for license_file in ("LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "docs/LICENSING.md"):
+    require((ROOT / license_file).is_file(), f"licensing file is missing: {license_file}")
+require("SPDX-License-Identifier: MIT OR Apache-2.0" in read("src/main.rs"),
+        "Kernel source SPDX identifier is missing")
+require("SPDX-License-Identifier: MIT OR Apache-2.0" in read("crates/zyros-memory-core/src/lib.rs"),
+        "memory-core source SPDX identifier is missing")
+root_lock = read("Cargo.lock")
+require('name = "zyros-kernel"' in root_lock and f'version = "{version}"' in root_lock,
+        "root Cargo.lock does not pin the current Kernel package")
+require("--locked" in read("scripts/build.sh") and "--locked" in read("scripts/build.ps1"),
+        "Kernel build scripts must enforce the committed Cargo.lock")
+require("CHANGELOG.md" in read("README.md") and (ROOT / "CHANGELOG.md").is_file(),
+        "root changelog is missing from the project entry point")
+
+# The hosted platform workspace must remain separate from the freestanding Kernel.
 for crate_name in ("zyros-capabilities", "zyros-device-protocol", "zyros-intelligence-profile", "zyros-model-router"):
     require(crate_name in platform_manifest, f"platform workspace is missing {crate_name}")
 require("platform/" not in cargo, "hosted platform workspace must not be a Kernel dependency")
@@ -42,31 +62,66 @@ require("max_classification.can_handle" in read("platform/crates/zyros-model-rou
         "model router is missing provider classification-ceiling enforcement")
 require("placement_allows" in read("platform/crates/zyros-model-router/src/lib.rs"),
         "model router is missing placement-policy enforcement")
-require("RHELMA" in read("platform/NOTICE.md"), "platform code provenance notice is missing")
+require("RHELMA" in read("NOTICE"), "root provenance notice is missing")
+require(not (ROOT / "platform/NOTICE.md").exists(), "duplicate platform provenance notice remains")
+require("rand_core.workspace = true" not in read("platform/crates/zyros-device-protocol/Cargo.toml"),
+        "unused direct rand_core dependency remains in device protocol")
+require('features = ["serde", "v4", "v7"]' not in platform_manifest,
+        "unused UUID v7 feature remains in platform workspace")
+profile_manifest = read("platform/crates/zyros-intelligence-profile/Cargo.toml")
+require("serde_json.workspace = true" not in profile_manifest
+        and "sha2.workspace = true" not in profile_manifest
+        and "chrono.workspace = true" not in profile_manifest.split("[dev-dependencies]")[0]
+        and "chrono.workspace = true" in profile_manifest.split("[dev-dependencies]")[-1],
+        "intelligence-profile dependencies must be limited to runtime use, with chrono test-only")
 
 readme = read("README.md")
-manual = read("docs/PROJECT_MANUAL.md")
-require(f"**Kernel version:** {version}" in readme,
+status = read("docs/STATUS.md")
+architecture = read("docs/ARCHITECTURE.md")
+development = read("docs/DEVELOPMENT.md")
+roadmap = read("docs/ROADMAP.md")
+security_model = read("docs/SECURITY_MODEL.md")
+history = read("docs/REFERENCE/PROJECT_HISTORY.md")
+require(f"**Kernel package version:** `{version}`" in readme,
         "README.md does not identify the Cargo kernel version")
-require(f"**Current kernel candidate:** {version}" in manual,
-        "project manual kernel candidate does not match Cargo version")
-require("## Architecture reference" in manual and f"{version}" in manual,
-        "project manual architecture/candidate section does not match Cargo version")
-require(f"{version} accepted — atomic multi-zone Buddy manager contract" in manual,
-        "project manual release history has no accepted atomic multi-zone Buddy manager section")
-require("GitHub Actions #132" in readme and "970bbff19832a6665185a816dd53c0ed88887172" in readme,
-        "README.md does not record the accepted Phase C1.1.2 exact-commit CI result")
-require("ZYROS_0.0.81-GLOBAL-BUDDY-RUNTIME-INTEGRATION.md" in manual
-        and "ADR-019" in manual,
-        "project manual is missing the 0.0.81 global Buddy runtime design and ADR")
-require("GitHub Actions #107" in manual and "5225d4a32b457ca4b16ae5efc66355d70cf1ac8e" in manual,
-        "project manual does not preserve the accepted 0.0.78 exact-commit CI result")
-require("GitHub Actions #105" in manual and "0.0.77 accepted" in manual,
-        "project manual does not record the accepted 0.0.77 exact-commit CI result")
-require("Buddy-backed detached page-table experiment" in manual,
-        "project manual is missing the current Buddy page-table experiment notes")
-require("GitHub Actions #103" in manual and "0.0.76 accepted" in manual,
-        "project manual does not record the accepted 0.0.76 exact-commit CI result")
+require(f"**Kernel package version:** `{version}`" in status,
+        "STATUS.md kernel package version does not match Cargo")
+require("GitHub Actions #142" in readme and "7dbbc59905425c8023a5eddeacb41aae2714578e" in readme,
+        "README.md does not identify the latest failed exact-commit CI")
+require("failure_mask=0x0000000000000014" in status
+        and "kernel_translation=0" in status
+        and "stack_translation=0" in status,
+        "STATUS.md does not document the CI #142 retention-audit failure")
+require("hardware-managed Accessed bit" in status
+        and "Production CR3 activation" in status
+        and "`NO-GO`" in status,
+        "STATUS.md is missing the Accessed-bit diagnosis or production activation boundary")
+require("## 6. RHELMA relationship and ownership boundary" in architecture
+        and "platform/" in architecture,
+        "ARCHITECTURE.md is missing the RHELMA boundary or hosted workspace split")
+require("## 4. Tests" in development and "scripts/test-qemu.sh" in development,
+        "DEVELOPMENT.md is missing build/test workflow")
+require("## Release gates" in roadmap,
+        "ROADMAP.md is missing explicit acceptance gates")
+require("test-only CR3 rollback probe" in security_model,
+        "SECURITY_MODEL.md is missing the test-only CR3 safety boundary")
+
+# Preserve historical milestone evidence without treating it as current status.
+require("0.0.80 accepted — atomic multi-zone Buddy manager contract" in history,
+        "historical archive is missing the accepted atomic multi-zone Buddy manager milestone")
+require("GitHub Actions #107" in history and "5225d4a32b457ca4b16ae5efc66355d70cf1ac8e" in history,
+        "historical archive does not preserve the 0.0.78 exact-commit CI result")
+require("GitHub Actions #105" in history and "0.0.77 accepted" in history,
+        "historical archive does not preserve the 0.0.77 exact-commit CI result")
+require("Buddy-backed detached page-table experiment" in history,
+        "historical archive is missing the Buddy page-table experiment notes")
+require("GitHub Actions #103" in history and "0.0.76 accepted" in history,
+        "historical archive does not preserve the 0.0.76 exact-commit CI result")
+require("Buddy HHDM admission audit" in history,
+        "historical archive is missing the Buddy HHDM admission notes")
+require("GitHub Actions #99" in history and "GitHub Actions #98" in history and "GitHub Actions #97" in history,
+        "historical archive does not preserve the accepted 0.0.75, 0.0.74 and 0.0.73 milestones")
+
 zone_planner = read("crates/zyros-memory-core/src/zone_planner.rs")
 require("required_bitmap_words" in zone_planner
         and "full_capacity_free_block_slots" in zone_planner
@@ -77,10 +132,6 @@ require("summary_reports_complete_multi_zone_metadata_requirements" in zone_plan
         "Buddy metadata summary is missing multi-zone host coverage")
 require("claim_workspace_requirement_rounds_up_at_atomic_word_boundary" in zone_planner,
         "Buddy metadata summary is missing atomic claim-word boundary coverage")
-require("Buddy HHDM admission audit" in manual,
-        "project manual is missing the accepted Buddy HHDM admission notes")
-require("GitHub Actions #99" in manual and "GitHub Actions #98" in manual and "GitHub Actions #97" in manual,
-        "project manual does not record the accepted 0.0.75, 0.0.74, and 0.0.73 milestones")
 require("audit_buddy_hhdm_admission" in read("src/arch/x86_64/kernel_address_space.rs"),
         "Buddy HHDM admission audit API is missing")
 buddy_page_table = read("src/arch/x86_64/buddy_page_table.rs")
@@ -90,22 +141,26 @@ require("BuddyPageTableExperimentReport" in buddy_page_table and "into_empty_fra
         "Buddy-backed detached page-table lifecycle/reclamation experiment is incomplete")
 require("pub mod buddy_page_table;" in read("src/arch/x86_64/mod.rs"),
         "Buddy page-table experiment module is not wired into the x86-64 backend")
-require("## Release history" in manual, "release history is missing from project manual")
-require("## Contribution guidelines" in manual, "contribution guidelines are missing from project manual")
-require("## Limine dependency" in manual, "Limine dependency notes are missing from project manual")
 
-# The canonical manual replaces overlapping per-file documentation.
+# Canonical documentation is consolidated under docs/. Per-run and generated
+# repair material must never be committed into the source repository.
+for relative in ("docs/STATUS.md", "docs/ARCHITECTURE.md", "docs/ROADMAP.md",
+                 "docs/DEVELOPMENT.md", "docs/SECURITY_MODEL.md", "docs/LICENSING.md",
+                 "docs/decisions/README.md", "docs/REFERENCE/PROJECT_HISTORY.md"):
+    require((ROOT / relative).is_file(), f"canonical documentation is missing: {relative}")
 obsolete_docs = (
-    "docs/ARCHITECTURE.md",
-    "docs/DEVELOPMENT_STATUS.md",
-    "docs/IMPLEMENTATION_MATRIX.md",
-    "docs/PRODUCT_STRATEGY.md",
-    "docs/ROADMAP.md",
+    "docs/PROJECT_MANUAL.md",
+    "docs/architecture/MASTER_ARCHITECTURE.md",
+    "docs/architecture/ZYROS_0.0.81-GLOBAL-BUDDY-RUNTIME-INTEGRATION.md",
+    "docs/integration/RHELMA_INTEGRATION.md",
+    "docs/ZIP_APPLY_GUIDE.md",
+    "docs/history/C1.3.6_APPLY_GUIDE.md",
+    "C1.3.7_APPLY_GUIDE.md",
+    "C1.3.7_SOURCE_MANIFEST.sha256",
+    "apply_zyros_0_0_81_phase_b.py",
 )
 for relative in obsolete_docs:
-    require(not (ROOT / relative).exists(), f"obsolete split document remains: {relative}")
-require(not list((ROOT / "docs").glob("RELEASE_NOTES_*.md")),
-        "per-version release-note files remain outside the consolidated manual")
+    require(not (ROOT / relative).exists(), f"obsolete or one-off repository file remains: {relative}")
 require(not list(ROOT.glob("ZyrOS_*.patch")),
         "generated/version-specific patch file remains in repository root")
 require(not list(ROOT.glob("ZyrOS_*_APPLY_INSTRUCTIONS.txt")),
@@ -117,7 +172,9 @@ require(not list(ROOT.glob("ZyrOS_*_README.txt")),
 for obsolete in ("PACKAGE-INFO.txt", "PATCH-README.md", "README-WINDOWS.txt", "COMPILE-FIX-0.0.32.md"):
     require(not (ROOT / obsolete).exists(), f"obsolete root documentation remains: {obsolete}")
 
-for relative in ("README.md", "CONTRIBUTING.md", "docs/PROJECT_MANUAL.md"):
+for relative in ("README.md", "CONTRIBUTING.md", "docs/STATUS.md", "docs/ARCHITECTURE.md",
+                 "docs/ROADMAP.md", "docs/DEVELOPMENT.md", "docs/SECURITY_MODEL.md",
+                 "docs/LICENSING.md", "NOTICE"):
     for line_number, line in enumerate(read(relative).splitlines(), start=1):
         require(line == line.rstrip(" \t"),
                 f"trailing whitespace in {relative}:{line_number}")
@@ -286,6 +343,7 @@ test_names = (
     "test_virtual_memory_contract",
     "test_address_space_lifecycle",
     "test_kernel_image_layout_contract",
+    "test_intermediate_page_table_accessed_bit_policy",
 )
 call_positions = []
 for name in test_names:
@@ -327,8 +385,6 @@ require("generic_registered_address_space_backend_compile_probe" in contract_tes
 require("begin_backend_destruction(&mut frame_allocator)" in main,
         "QEMU registered-address-space destruction test does not exercise the generic backend path")
 
-print(f"ZyrOS metadata check passed for development candidate {version}.")
-
 require("[Option<memory::ClaimedBuddyZoneAllocation<'_, '_, '_, '_, _>>; 4]" in main
         and "let mut stress_allocations:" in main
         and "ClaimedBuddyZoneAllocation" in read("src/memory/mod.rs"),
@@ -344,10 +400,11 @@ require("ADR-022-hhdm-alias-wx-remediation.md" in "\n".join(
         "HHDM alias W^X remediation decision record is missing")
 require("GitHub Actions #138" in readme
         and "f554f0631d45e1177cc3a04080856b60b3fcd463" in readme
-        and "Accepted CR3 rollback probe" in readme
-        and "C1.3.7 adds per-condition diagnostics" in readme
+        and "GitHub Actions #142" in readme
+        and "7dbbc59905425c8023a5eddeacb41aae2714578e" in readme
+        and "hardware-managed Accessed bit" in readme
         and "remediation remains" in " ".join(read("docs/decisions/ADR-022-hhdm-alias-wx-remediation.md").split()),
-        "README must record accepted C1.3.4/C1.3.5 evidence and identify the C1.3.7 diagnostic candidate")
+        "README must record the last passing baseline, current failed CI and source-supported Accessed-bit diagnosis")
 
 
 require("preflight_hhdm_nx_transition" in read("src/arch/x86_64/buddy_page_table.rs")
@@ -460,3 +517,42 @@ require(all(marker in main for marker in (
         ))
         and "ADR-029-post-resume-retention-diagnostics.md" in adr_files,
         "C1.3.7 must emit per-condition post-IRETQ retention diagnostics without weakening the audit")
+
+
+paging_build = read("src/arch/x86_64/paging_build.rs")
+require("const ACCESSED: u64 = 1 << 5" in paging_build
+        and "is_valid_intermediate_entry" in paging_build
+        and paging_build.count("is_valid_intermediate_entry(entry, child_physical_address)") >= 7
+        and "entry != (child_physical_address | PRESENT | WRITABLE)" not in paging_build,
+        "intermediate page-table validation must accept only the hardware Accessed bit")
+require("test_intermediate_page_table_accessed_bit_policy" in contract_tests
+        and "ZYROS_INTERMEDIATE_PAGING_ACCESSED_POLICY_PASSED" in main
+        and "ZYROS_INTERMEDIATE_PAGING_ACCESSED_POLICY_PASSED" in qemu_test
+        and "ADR-031-hardware-accessed-bit-in-page-tables.md" in adr_files,
+        "Accessed-bit policy must have a boot contract test, QEMU gate and ADR")
+
+require("ADR-030-project-dual-license.md" in adr_files
+        and "MIT OR Apache-2.0" in read("docs/decisions/ADR-030-project-dual-license.md"),
+        "dual-license decision record is missing")
+
+for source in ROOT.rglob("*.rs"):
+    if "target" in source.parts or ".git" in source.parts:
+        continue
+    first_lines = "\\n".join(source.read_text(encoding="utf-8").splitlines()[:4])
+    require("SPDX-License-Identifier: MIT OR Apache-2.0" in first_lines,
+            f"SPDX header missing from Rust source: {source.relative_to(ROOT)}")
+
+# Fail on broken repository-local Markdown links, including the archived records.
+for markdown in ROOT.rglob("*.md"):
+    if "target" in markdown.parts or ".git" in markdown.parts:
+        continue
+    body = markdown.read_text(encoding="utf-8")
+    for match in re.finditer(r"\]\(([^)]+)\)", body):
+        destination = match.group(1).split("#", 1)[0].strip()
+        if not destination or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", destination):
+            continue
+        target = (markdown.parent / destination).resolve()
+        require(target.exists(),
+                f"broken Markdown link in {markdown.relative_to(ROOT)}: {destination}")
+
+print(f"ZyrOS metadata check passed for repository baseline {version}.")

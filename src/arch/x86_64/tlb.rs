@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Local x86-64 TLB invalidation planning and execution.
 //!
 //! This module is deliberately local-CPU only. It can invalidate translations

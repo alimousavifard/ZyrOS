@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Platform-neutral physical-memory reservations and ownership metadata.
 //!
 //! Reservations are immutable claims over physical byte ranges. Nested claims

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Read-only inspection of the currently active x86-64 page tables.
 //!
 //! The inspector never changes CR3 or any page-table entry. It walks the

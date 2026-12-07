@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Minimal Limine boot protocol definitions and its memory-map adapter.
 //!
 //! This module is the only place where the memory core knows about Limine's

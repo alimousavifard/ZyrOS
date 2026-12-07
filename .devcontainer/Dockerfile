@@ -18,6 +18,7 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     | sh -s -- -y --profile minimal \
     && . "$HOME/.cargo/env" \
     && rustup toolchain install stable --profile minimal \
+       --component rustfmt --component clippy \
        --target x86_64-unknown-none \
     && rustup default stable
 

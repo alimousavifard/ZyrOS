@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Minimal x86-64 CPU exception reporting.
 //!
 //! This installs handlers for architectural exception vectors 0..=31 only.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 #![no_std]
 #![no_main]
 
@@ -2485,6 +2486,18 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     }
     arch::x86_64::serial::write_str("[ OK ] Kernel image layout contract test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_LAYOUT_CONTRACT_PASSED\r\n");
+
+    if !boot::contract_tests::test_intermediate_page_table_accessed_bit_policy() {
+        arch::x86_64::serial::write_str(
+            "[FAIL] x86-64 intermediate page-table Accessed-bit policy contract test failed.\r\n",
+        );
+        debugcon_write_str("[DEBUG] ZYROS_INTERMEDIATE_PAGING_ACCESSED_POLICY_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str(
+        "[ OK ] x86-64 intermediate page-table Accessed-bit policy contract test passed\r\n",
+    );
+    debugcon_write_str("[DEBUG] ZYROS_INTERMEDIATE_PAGING_ACCESSED_POLICY_PASSED\r\n");
 
     if !arch::x86_64::stack::test_contract() {
         arch::x86_64::serial::write_str("[FAIL] Bootstrap stack watermark contract test failed.\r\n");

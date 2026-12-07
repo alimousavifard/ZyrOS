@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Allocation-free planning of buddy zones from normalized physical memory maps.
 //!
 //! This module converts allocatable memory-map ranges into naturally aligned,

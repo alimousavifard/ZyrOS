@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Read-only inventory of physical memory that the current kernel still needs.
 //!
 //! This module does not reclaim bootloader memory, modify page tables, or

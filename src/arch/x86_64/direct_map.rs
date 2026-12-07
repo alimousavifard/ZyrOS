@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Access to exclusively owned physical frames through the bootloader-provided HHDM.
 //!
 //! This is not a page-table manager. It consumes an HHDM offset supplied by

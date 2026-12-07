@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Read-only evaluation of the final prerequisites for a future paging-root
 //! transition. This module creates a report, never an activation capability.
 

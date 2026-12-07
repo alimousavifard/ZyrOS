@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Platform-neutral address-space identity and lifecycle bookkeeping.
 //!
 //! This module deliberately does not create page tables, switch address

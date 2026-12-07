@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Kernel-owned x86-64 GDT, TSS, and emergency IST stack.
 //!
 //! The bootloader's GDT is copied before a new 64-bit TSS descriptor is

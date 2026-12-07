@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Bootstrap-stack watermark and canary-zone diagnostics.
 //!
 //! The entry trampoline fills the linker-defined stack with a fixed pattern

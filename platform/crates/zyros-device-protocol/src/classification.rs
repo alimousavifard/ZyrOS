@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Canonical data sensitivity and placement vocabulary for device-fabric work.
 
 use serde::{Deserialize, Serialize};

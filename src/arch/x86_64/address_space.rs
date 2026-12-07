@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! x86-64 address spaces backed by detached native page tables.
 //!
 //! This adapter composes the platform-neutral address-space registry with the

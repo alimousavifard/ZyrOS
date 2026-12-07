@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 pub mod borrowed_frame;
 pub mod cpu;
 pub mod activation;

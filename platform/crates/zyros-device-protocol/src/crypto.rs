@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Deterministic message encoding, hashing and Ed25519 primitives.
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};

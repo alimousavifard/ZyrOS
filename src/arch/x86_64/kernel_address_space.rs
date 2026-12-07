@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Complete detached kernel-address-space construction for the current boot ABI.
 //!
 //! This module adds the HHDM mappings required by every allocatable physical

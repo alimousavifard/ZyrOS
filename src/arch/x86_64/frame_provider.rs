@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Kernel-facing adapter for frame-granular physical-memory backends.
 //!
 //! The provider normalizes access to PMM and claimed Buddy through

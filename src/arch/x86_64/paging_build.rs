@@ -1,8 +1,10 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Construction, walking, and validation of a detached x86-64 page-table hierarchy.
 //!
-//! This module writes real x86-64 paging entries into allocator-owned frames,
-//! but deliberately does not load the new root into CR3. The active Limine
-//! address space therefore remains untouched in this milestone.
+//! This module writes real x86-64 paging entries into allocator-owned frames.
+//! Ordinary builder operations keep the candidate root detached. A dedicated,
+//! test-only rollback probe may temporarily load a candidate root and must
+//! restore the previous CR3 before returning to the normal boot path.
 
 use core::arch::{asm, x86_64::__cpuid};
 use core::marker::PhantomData;
@@ -24,11 +26,44 @@ const ENTRY_BYTES: usize = core::mem::size_of::<u64>();
 const PRESENT: u64 = 1 << 0;
 const WRITABLE: u64 = 1 << 1;
 const USER_ACCESSIBLE: u64 = 1 << 2;
+const ACCESSED: u64 = 1 << 5;
 const NO_EXECUTE: u64 = 1 << 63;
 const HUGE_PAGE: u64 = 1 << 7;
 // Bit 9 is available for software use when PRESENT is clear. Guard entries
 // remain architecturally non-present and are recognized only by this walker.
 const GUARD_PAGE_MARKER: u64 = 1 << 9;
+
+/// Validate an intermediate page-table entry while accounting for the
+/// architecturally mutable Accessed bit.
+///
+/// x86 hardware may set Accessed on every paging-structure entry traversed
+/// while a detached candidate root is temporarily active. All other flags
+/// remain constrained to the builder's supervisor, writable, present policy.
+#[inline]
+const fn is_valid_intermediate_entry(entry: u64, child_physical_address: u64) -> bool {
+    (entry & !ACCESSED) == (child_physical_address | PRESENT | WRITABLE)
+}
+
+/// Deterministic contract probe for the intermediate-entry flag policy.
+pub(crate) fn test_intermediate_entry_accessed_bit_policy() -> bool {
+    let child = 0x0000_0000_1234_5000u64;
+    let expected = child | PRESENT | WRITABLE;
+
+    is_valid_intermediate_entry(expected, child)
+        && is_valid_intermediate_entry(expected | ACCESSED, child)
+        && !is_valid_intermediate_entry(expected & !PRESENT, child)
+        && !is_valid_intermediate_entry(expected & !WRITABLE, child)
+        && !is_valid_intermediate_entry(expected | USER_ACCESSIBLE, child)
+        && !is_valid_intermediate_entry(expected | NO_EXECUTE, child)
+        && !is_valid_intermediate_entry(expected | HUGE_PAGE, child)
+        && !is_valid_intermediate_entry(expected | (1 << 3), child)
+        && !is_valid_intermediate_entry(expected | (1 << 4), child)
+        && !is_valid_intermediate_entry(expected | (1 << 6), child)
+        && !is_valid_intermediate_entry(expected | (1 << 8), child)
+        && !is_valid_intermediate_entry(expected | (1 << 9), child)
+        && !is_valid_intermediate_entry(expected | (1 << 10), child)
+        && !is_valid_intermediate_entry(expected | (1 << 11), child)
+}
 
 /// Errors returned by the detached page-table builder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -448,7 +483,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             let child_frame_index = self
                 .find_used_table_frame(child_physical_address)
                 .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
-            if entry != (child_physical_address | PRESENT | WRITABLE) {
+            if !is_valid_intermediate_entry(entry, child_physical_address) {
                 return Err(PageTableBuildError::InvalidConstructedEntry);
             }
             path_frames[depth + 1] = child_frame_index;
@@ -658,7 +693,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             let child_frame_index = self
                 .find_used_table_frame(child_physical_address)
                 .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
-            if entry != (child_physical_address | PRESENT | WRITABLE) {
+            if !is_valid_intermediate_entry(entry, child_physical_address) {
                 return Err(PageTableBuildError::InvalidConstructedEntry);
             }
 
@@ -833,7 +868,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             let child_frame_index = self
                 .find_used_table_frame(child_physical_address)
                 .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
-            if entry != (child_physical_address | PRESENT | WRITABLE) {
+            if !is_valid_intermediate_entry(entry, child_physical_address) {
                 return Err(PageTableBuildError::InvalidConstructedEntry);
             }
             current_frame_index = child_frame_index;
@@ -958,7 +993,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             let child_frame_index = self
                 .find_used_table_frame(child_physical_address)
                 .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
-            if entry != (child_physical_address | PRESENT | WRITABLE) {
+            if !is_valid_intermediate_entry(entry, child_physical_address) {
                 return Err(PageTableBuildError::InvalidConstructedEntry);
             }
 
@@ -1072,7 +1107,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             let child_frame_index = self
                 .find_used_table_frame(child_physical_address)
                 .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
-            if entry != (child_physical_address | PRESENT | WRITABLE) {
+            if !is_valid_intermediate_entry(entry, child_physical_address) {
                 return Err(PageTableBuildError::InvalidConstructedEntry);
             }
 
@@ -1229,7 +1264,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             let child_frame_index = self
                 .find_used_table_frame(child_physical_address)
                 .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
-            if entry != (child_physical_address | PRESENT | WRITABLE) {
+            if !is_valid_intermediate_entry(entry, child_physical_address) {
                 return Err(PageTableBuildError::InvalidConstructedEntry);
             }
             path_frames[depth + 1] = child_frame_index;
@@ -1243,7 +1278,9 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
     ///
     /// The walk reads only the allocator-owned table frames through the
     /// existing HHDM. It does not activate the root or dereference the
-    /// resulting virtual address.
+    /// resulting virtual address. Intermediate entries may contain the
+    /// hardware-managed Accessed bit after a test-only temporary CR3 load;
+    /// all other non-leaf flags remain strictly validated.
     pub fn translate(
         &mut self,
         virtual_address: VirtualAddress,
@@ -1323,7 +1360,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             let child_frame_index = self
                 .find_used_table_frame(child_physical_address)
                 .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
-            if entry != (child_physical_address | PRESENT | WRITABLE) {
+            if !is_valid_intermediate_entry(entry, child_physical_address) {
                 return Err(PageTableBuildError::InvalidConstructedEntry);
             }
             current_frame_index = child_frame_index;

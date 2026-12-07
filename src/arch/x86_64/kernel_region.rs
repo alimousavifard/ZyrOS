@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Bounded management and transactional application of contiguous shared kernel regions.
 //!
 //! A region describes consecutive 4 KiB supervisor pages with one permission

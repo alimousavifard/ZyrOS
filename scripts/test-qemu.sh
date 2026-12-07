@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -421,6 +422,11 @@ fi
 
 if ! grep -Fq '[DEBUG] ZYROS_KERNEL_IMAGE_LAYOUT_CONTRACT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: kernel image layout contract debug marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Fq '[DEBUG] ZYROS_INTERMEDIATE_PAGING_ACCESSED_POLICY_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: intermediate page-table Accessed-bit policy contract test did not pass." >&2
   exit 1
 fi
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Signed, audience-bound, time-limited semantic envelopes for device communication.
 
 use std::collections::HashMap;

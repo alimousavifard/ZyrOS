@@ -1,0 +1,58 @@
+# ZyrOS security model
+
+## 1. Security objectives
+
+ZyrOS aims to preserve local user authority, isolate privileged mechanisms, minimize the kernel attack surface, and prevent probabilistic components from directly authorizing system side effects.
+
+## 2. Trust boundaries
+
+### Kernel boundary
+
+The kernel owns CPU privilege state, memory mappings, frame ownership, interrupt state, process isolation and privileged device access. Kernel mechanisms must be deterministic and must not depend on AI, network connectivity or a remote control plane.
+
+### Intelligence boundary
+
+Models and Agents may interpret intent, produce plans and request capabilities. They are not security principals by themselves and do not receive ambient kernel authority.
+
+Every side effect must pass through a local policy and execution boundary that checks principal identity, capability, scope, data classification, user consent and current system state.
+
+### RHELMA boundary
+
+RHELMA may authenticate a global/workspace principal and issue a signed request. The destination ZyrOS Node independently authenticates the service identity and applies local authorization. Remote authority cannot silently widen local authority.
+
+### Device Fabric boundary
+
+A signed message is not automatically trusted. Verification must use an externally resolved trust anchor, expected signer, audience, time bounds and a persistent atomic replay claim before side effects. The current in-memory replay guard is a test/development adapter, not a production implementation.
+
+## 3. Memory and page-table rules
+
+- A physical frame is accessed only through an owned token or an explicitly borrowed, validated mapping.
+- A frame is not reclaimed while a mapping, CPU, device or other consumer may still reference it.
+- Active page-table mutation requires complete alias inventory, exact-entry revalidation, TLB invalidation and rollback.
+- The Accessed bit is hardware-maintained and may change when a page-table hierarchy is used. Only this architecturally mutable bit is ignored when validating intermediate entries; unrelated flags remain rejected.
+- Candidate Address Spaces remain detached unless a separately reviewed transition protocol explicitly activates them.
+- A test-only CR3 rollback probe is not evidence of production activation.
+- Local TLB invalidation does not provide an SMP shootdown protocol.
+
+## 4. W^X and NX
+
+The project has tested a transactional NX update and forced rollback for a reserved 64 KiB test zone. This is scoped evidence only. It does not establish whole-system W^X compliance, complete HHDM alias safety, large-page splitting, global TLB correctness or SMP safety.
+
+## 5. Current security non-claims
+
+The current source does not provide:
+
+- production CR3 activation;
+- user/kernel privilege separation;
+- process isolation;
+- SMP or remote TLB shootdown;
+- a production interrupt-controller or driver framework;
+- a production sandbox;
+- production persistent replay protection;
+- an AI execution broker connected to privileged operations.
+
+The current production activation decision remains `NO-GO`.
+
+## 6. Vulnerability reporting
+
+Do not publish exploitable vulnerability details in a public issue. Use GitHub Security Advisories for private vulnerability reporting where the repository settings permit it. Include the affected commit, reproduction steps, impact and any relevant QEMU diagnostics. Do not include private keys, credentials or unrelated personal data.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Allocation-free DMA ownership and platform-mapping contracts.
 //!
 //! This module defines portable ownership states and the contracts a platform

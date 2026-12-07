@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Platform-neutral physical-frame ownership and reuse.
 //!
 //! The allocator works with ZyrOS memory-region descriptions, an optional

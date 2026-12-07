@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Platform-neutral descriptions of physical memory regions.
 //!
 //! Boot protocols and platform backends translate their native memory maps

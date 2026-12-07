@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Kernel-facing memory facade.
 //!
 //! Platform-neutral allocation and mapping primitives are implemented by the

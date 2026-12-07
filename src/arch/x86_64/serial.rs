@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Minimal 16550-compatible COM1 serial output for QEMU's serial console.
 
 use core::arch::asm;

@@ -1,6 +1,6 @@
 # ADR-016: RHELMA Code Reuse and Shared Contracts
 
-- **Status:** Proposed for approval
+- **Status:** Accepted; licensing clause superseded by ADR-030
 - **Date:** 2026-12-06
 
 ## Context
@@ -22,5 +22,5 @@ Do not add these crates to the root Kernel workspace. Do not copy pilot-only or 
 
 - Shared logic can be tested without changing the freestanding Kernel build.
 - The Kernel remains AI-, network- and RHELMA-independent.
-- Code provenance is documented in `platform/NOTICE.md`.
-- ZyrOS remains `UNLICENSED` until the owner selects a license; third-party dependencies retain their upstream licenses.
+- Code provenance is documented in the repository-root `NOTICE` file.
+- The original unlicensed state was superseded by ADR-030: project-authored ZyrOS code is dual-licensed under MIT OR Apache-2.0; third-party dependencies retain their upstream licenses.

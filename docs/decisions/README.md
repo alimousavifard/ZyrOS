@@ -1,0 +1,27 @@
+# Architecture Decision Records
+
+ADRs record durable architecture and engineering decisions. Status is explicit: **Proposed** is not accepted; **Accepted** requires the stated evidence. Historical ADRs remain available even when superseded.
+
+| ADR | Decision | Status |
+|---|---|---|
+| [013](ADR-013-rhelma-zyros-boundary.md) | ADR-013: RHELMA and ZyrOS Product Boundary |  Proposed for approval |
+| [014](ADR-014-device-identity-and-protocol.md) | ADR-014: Device Identity and Authenticated Fabric Protocol |  Proposed for approval |
+| [015](ADR-015-dual-authority-agent-execution.md) | ADR-015: Dual-Authority Agent Execution |  Proposed for approval |
+| [016](ADR-016-rhelma-code-reuse.md) | ADR-016: RHELMA Code Reuse and Shared Contracts |  Accepted; licensing clause superseded by ADR-030 |
+| [017](ADR-017-buddy-prepare-commit-boundary.md) | ADR-017: Separate Buddy Construction from Physical-Domain Commit |  Proposed for review; implemented as an experimental 0.0.79 candidate |
+| [018](ADR-018-atomic-buddy-zone-manager-commit.md) | ADR-018: Two-Phase Multi-Zone Buddy Manager Commit |  Proposed for review; implemented as an experimental 0.0.80 candidate |
+| [019](ADR-019-late-boot-global-buddy-runtime-activation.md) | ADR-019: Late-Boot Global Buddy Runtime Activation |  Accepted for the bounded single-BSP boot integration; CI #127 passed on 6 December 2026 |
+| [020](ADR-020-buddy-runtime-hardening-c1.1.md) | ADR-020: Buddy Runtime Hardening and Memory-Map Inventory (C1.1) |  Proposed; exact-commit CI pending |
+| [021](ADR-021-buddy-c1.2-failure-semantics.md) | ADR-021: Buddy C1.2 bounded-metadata failure semantics | Proposed |
+| [022](ADR-022-hhdm-alias-wx-remediation.md) | ADR-022: HHDM alias W^X remediation sequence | Proposed |
+| [023](ADR-023-hhdm-nx-transition-preflight.md) | ADR-023: HHDM NX transition preflight | Proposed |
+| [024](ADR-024-hhdm-physical-alias-inventory.md) | ADR-024: Complete active physical-alias inventory before HHDM NX mutation | Accepted |
+| [025](ADR-025-hhdm-nx-active-transaction.md) | ADR-025: Transactional NX remediation for the reserved HHDM test zone | Implemented; rollback fault-injection validation pending |
+| [026](ADR-026-hhdm-nx-rollback-fault-injection.md) | ADR-026: Fault-injection validation for HHDM NX transaction rollback | Accepted |
+| [027](ADR-027-resumable-cr3-rollback-probe.md) | ADR-027: Resumable test-only CR3 rollback probe | Accepted |
+| [028](ADR-028-post-resume-candidate-retention-audit.md) | ADR-028: Post-resume candidate page-table retention audit | Proposed |
+| [029](ADR-029-post-resume-retention-diagnostics.md) | ADR-029: Per-condition diagnostics for post-resume candidate retention | Proposed |
+| [030](ADR-030-project-dual-license.md) | Dual licensing for project-authored ZyrOS materials | Accepted |
+| [031](ADR-031-hardware-accessed-bit-in-page-tables.md) | Accept the hardware-managed Accessed bit in intermediate page-table entries | Proposed; CI pending |
+
+Current implementation status is maintained in [STATUS.md](../STATUS.md). Historical implementation notes are in [REFERENCE](../REFERENCE/PROJECT_HISTORY.md).

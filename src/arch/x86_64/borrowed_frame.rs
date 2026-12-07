@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Non-owning references to physical pages already mapped by the active address space.
 //!
 //! A borrowed frame is proof that one 4 KiB physical page is reachable through

@@ -1,4 +1,12 @@
-# ZyrOS 0.0.81 — Global Buddy Runtime Integration
+# Historical Buddy runtime integration record
+
+> **Historical reference only.** This document preserves the detailed design
+> and implementation history of the global Buddy runtime integration. Current
+> implementation and validation status are maintained in
+> [STATUS](../STATUS.md); current architecture boundaries are in
+> [ARCHITECTURE](../ARCHITECTURE.md).
+
+## ZyrOS 0.0.81 — Global Buddy Runtime Integration
 
 - **Status:** Proposed implementation plan; not implemented
 - **Base:** accepted 0.0.80, GitHub Actions #114

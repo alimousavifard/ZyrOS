@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! QEMU-executed kernel contract tests.
 //!
 //! These tests intentionally run during the current single-CPU boot smoke test.
@@ -1511,4 +1512,9 @@ pub(crate) fn test_memory_reservation_contract() -> bool {
     allocator.allocated_frames() == 5
         && allocator.issued_frames() == 5
         && allocator.reusable_frames() == 0
+}
+/// Verify that hardware-managed Accessed bits are accepted on intermediate
+/// page-table entries while all unrelated permission and reserved flags fail.
+pub(crate) fn test_intermediate_page_table_accessed_bit_policy() -> bool {
+    arch::x86_64::paging_build::test_intermediate_entry_accessed_bit_policy()
 }
