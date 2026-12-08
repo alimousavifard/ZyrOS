@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — stage-local Bootstrap Stack checkpoint candidate (K-02A.2)
+
+### Changed
+- Add named checkpoints after candidate page-table pool initialization, candidate mapping construction, HHDM admission, activation readiness, page-table experiments, HHDM NX auditing, critical table reclamation, Buddy ownership/runtime, allocator setup, and CR3 rollback.
+- Include current RSP and current depth at each new checkpoint so the active pointer can be compared with the persistent fill-pattern high-water mark.
+- Require the common checkpoint sequence in every QEMU profile and validate the distinct non-CR3 Buddy and CR3 rollback sequences.
+- Preserve the 64 KiB bootstrap stack, 256-byte canary, 2 KiB hard minimum, 512-frame page-table workspace, allocator ownership and CR3 NO-GO policy.
+
+### Validation boundary
+- Local validation: 43 Python tests passed, including normal and CR3-profile parser cases; metadata, Bash syntax, workflow YAML and whitespace checks passed.
+- Rustfmt, Clippy, Kernel build, ELF/ISO and all five QEMU profiles remain pending exact-commit CI.
+- This change adds diagnostic checkpoints only; it does not claim a stack-usage reduction.
+
 ## Unreleased — CI #178 accepted Bootstrap Stack telemetry baseline
 
 ### Accepted evidence

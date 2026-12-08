@@ -148,7 +148,7 @@ commitment. Product validation may change the initial host target.
 | Architecture | ARCH-00 | Product Vision, Device Model, ADR-036 and documentation authority | Current source baseline |
 | Kernel | K-01 | CI telemetry ordering, exact status and repository hygiene | Current source baseline |
 | Kernel | K-02A | Add phase-specific Stack telemetry and QEMU summary validation | Accepted by CI #178; no stack-size change |
-| Kernel | K-02A.2 | Add stage-local checkpoints to identify first high-water growth | K-02A accepted; diagnostic-only |
+| Kernel | K-02A.2 | Add stage-local checkpoints to identify first high-water growth | Local candidate; exact-commit CI pending; diagnostic-only |
 | Platform | D-01 | Hosted `zyros-device-model` types and contract tests | ARCH-00 reviewed; separate workspace |
 | Kernel | K-02B | Reduce measured Bootstrap Stack usage using accepted K-02A.2 evidence | K-02A.2 accepted; target 16 KiB final headroom |
 | Kernel | K-03 | Correct Buddy/PMM fallback and prove ownership invariants | Independent Kernel memory fix; avoid overlapping Boot refactors |

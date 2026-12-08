@@ -108,3 +108,38 @@ pub(crate) fn report_bootstrap_stack_audit_failure(
     debugcon::write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_FAILED\r\n");
     arch::x86_64::halt_forever();
 }
+
+/// Emit a named, low-overhead bootstrap-stack watermark checkpoint.
+///
+/// The reporter is forced inline so the checkpoint itself does not add a
+/// separate Rust call frame to the measured bootstrap stack. The watermark
+/// audit remains the same fail-closed implementation used by the original
+/// pre-reclaim and final-runtime checkpoints.
+#[inline(always)]
+pub(crate) fn report_bootstrap_stack_checkpoint(phase: &'static str, start: u64, end: u64) {
+    let report = match arch::x86_64::stack::audit_bootstrap_stack(start, end) {
+        Ok(report) => report,
+        Err(error) => report_bootstrap_stack_audit_failure(phase, error),
+    };
+    let current_depth_bytes = end - report.current_rsp();
+
+    serial::write_str("[STACK-CHECKPOINT] phase=");
+    serial::write_str(phase);
+    serial::write_str(" start=");
+    serial::write_hex_u64(report.start());
+    serial::write_str(" end=");
+    serial::write_hex_u64(report.end());
+    serial::write_str(" stack_bytes=");
+    serial::write_dec_u64(report.stack_bytes());
+    serial::write_str(" current_rsp=");
+    serial::write_hex_u64(report.current_rsp());
+    serial::write_str(" current_depth_bytes=");
+    serial::write_dec_u64(current_depth_bytes);
+    serial::write_str(" high_water_bytes=");
+    serial::write_dec_u64(report.high_water_bytes());
+    serial::write_str(" headroom_bytes=");
+    serial::write_dec_u64(report.headroom_bytes());
+    serial::write_str(" canary_bytes=");
+    serial::write_dec_u64(report.canary_bytes());
+    serial::write_str("\r\n");
+}

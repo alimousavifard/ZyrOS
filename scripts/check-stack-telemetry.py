@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Validate phase-specific bootstrap stack watermark records from a QEMU log."""
+"""Validate ordered bootstrap-stack watermark records from a QEMU log."""
 
 from __future__ import annotations
 
@@ -9,34 +9,133 @@ import re
 import sys
 from pathlib import Path
 
-STACK_RECORD = re.compile(
-    r"^\[STACK\]\s+phase=(pre_reclaim|pre_cr3_transition|final_runtime_ready).*?"
-    r"stack_bytes=(\d+).*?"
-    r"high_water_bytes=(\d+).*?"
-    r"headroom_bytes=(\d+).*?"
-    r"canary_bytes=(\d+)"
+STACK_PREFIX = re.compile(r"^\[(STACK|STACK-CHECKPOINT)\]\s+")
+KEY_VALUE = re.compile(r"([a-z_]+)=([^\s]+)")
+PHASE_ORDER = (
+    "pre_reclaim",
+    "pre_cr3_transition",
+    "post_candidate_table_pool_init",
+    "post_candidate_mapping_build",
+    "post_hhdm_admission",
+    "post_activation_readiness",
+    "post_page_table_experiments",
+    "post_hhdm_nx_audit",
+    "post_critical_table_reclaim",
+    "post_buddy_ownership_commit",
+    "post_buddy_runtime",
+    "post_allocator_pre_transition",
+    "post_cr3_rollback",
+    "final_runtime_ready",
 )
-REQUIRED_PHASES = ("pre_reclaim", "pre_cr3_transition", "final_runtime_ready")
+REQUIRED_PHASES = (
+    "pre_reclaim",
+    "pre_cr3_transition",
+    "post_candidate_table_pool_init",
+    "post_candidate_mapping_build",
+    "post_hhdm_admission",
+    "post_activation_readiness",
+    "post_page_table_experiments",
+    "post_hhdm_nx_audit",
+    "post_allocator_pre_transition",
+    "final_runtime_ready",
+)
+LEGACY_PHASES = {"pre_reclaim", "pre_cr3_transition", "final_runtime_ready"}
+
+
+def _parse_integer(value: str, field: str, phase: str) -> int:
+    try:
+        hexadecimal_fields = {"start", "end", "current_rsp"}
+        return int(
+            value,
+            16 if field in hexadecimal_fields and value.lower().startswith("0x") else 10,
+        )
+    except ValueError as error:
+        raise ValueError(f"{phase}: invalid {field} value {value!r}") from error
 
 
 def parse_records(text: str) -> dict[str, dict[str, int]]:
     records: dict[str, dict[str, int]] = {}
+    observed_order: list[str] = []
+
     for line_number, line in enumerate(text.splitlines(), start=1):
-        match = STACK_RECORD.match(line)
-        if match is None:
+        prefix = STACK_PREFIX.match(line)
+        if prefix is None:
             continue
-        phase, stack_bytes, high_water, headroom, canary = match.groups()
+
+        record_kind = prefix.group(1)
+        fields = dict(KEY_VALUE.findall(line))
+        phase = fields.get("phase")
+        if phase is None:
+            raise ValueError(f"stack record at line {line_number} has no phase")
+        if phase not in PHASE_ORDER:
+            raise ValueError(f"unknown stack telemetry phase {phase!r} at line {line_number}")
         if phase in records:
             raise ValueError(f"duplicate {phase} stack record at line {line_number}")
-        records[phase] = {
-            "stack_bytes": int(stack_bytes),
-            "high_water_bytes": int(high_water),
-            "headroom_bytes": int(headroom),
-            "canary_bytes": int(canary),
+        expected_kind = "STACK" if phase in LEGACY_PHASES else "STACK-CHECKPOINT"
+        if record_kind != expected_kind:
+            raise ValueError(
+                f"{phase}: expected [{expected_kind}] record, observed [{record_kind}]"
+            )
+
+        required_fields = (
+            "stack_bytes",
+            "high_water_bytes",
+            "headroom_bytes",
+            "canary_bytes",
+        )
+        missing_fields = [field for field in required_fields if field not in fields]
+        if missing_fields:
+            raise ValueError(
+                f"{phase}: missing telemetry field(s): {', '.join(missing_fields)}"
+            )
+
+        record = {
+            field: _parse_integer(fields[field], field, phase)
+            for field in required_fields
         }
+        for optional_field in ("start", "end", "current_rsp", "current_depth_bytes"):
+            if optional_field in fields:
+                record[optional_field] = _parse_integer(
+                    fields[optional_field], optional_field, phase
+                )
+        if "current_depth_bytes" in record and "current_rsp" not in record:
+            raise ValueError(f"{phase}: current_depth_bytes requires current_rsp")
+        if record_kind == "STACK-CHECKPOINT" and not {
+            "start",
+            "end",
+            "current_rsp",
+            "current_depth_bytes",
+        }.issubset(record):
+            raise ValueError(
+                f"{phase}: checkpoint requires start, end, current_rsp and current_depth_bytes"
+            )
+
+        records[phase] = record
+        observed_order.append(phase)
+
     missing = [phase for phase in REQUIRED_PHASES if phase not in records]
     if missing:
         raise ValueError(f"missing stack telemetry phase(s): {', '.join(missing)}")
+
+    expected_order = [phase for phase in PHASE_ORDER if phase in records]
+    if observed_order != expected_order:
+        raise ValueError(
+            "stack telemetry phases are out of order: " + ", ".join(observed_order)
+        )
+
+    buddy_phases = (
+        "post_critical_table_reclaim",
+        "post_buddy_ownership_commit",
+        "post_buddy_runtime",
+    )
+    buddy_presence = [phase in records for phase in buddy_phases]
+    if any(buddy_presence) and not all(buddy_presence):
+        raise ValueError("incomplete non-CR3 Buddy checkpoint sequence")
+    if "post_cr3_rollback" in records and any(buddy_presence):
+        raise ValueError("CR3 rollback and non-CR3 Buddy checkpoint groups cannot coexist")
+    if not any(buddy_presence) and "post_cr3_rollback" not in records:
+        raise ValueError("missing profile-specific Buddy or CR3 rollback checkpoints")
+
     return records
 
 
@@ -46,7 +145,8 @@ def validate_records(
     minimum_headroom_bytes: int,
     expected_canary_bytes: int,
 ) -> None:
-    for phase in REQUIRED_PHASES:
+    present_phases = [phase for phase in PHASE_ORDER if phase in records]
+    for phase in present_phases:
         record = records[phase]
         if record["stack_bytes"] != expected_stack_bytes:
             raise ValueError(
@@ -73,9 +173,29 @@ def validate_records(
                 f"{phase}: high-water + headroom + canary = {accounted}, "
                 f"expected {record['stack_bytes']}"
             )
+        if {"start", "end", "current_rsp"}.issubset(record):
+            if record["end"] <= record["start"]:
+                raise ValueError(f"{phase}: stack end must be above stack start")
+            if record["end"] - record["start"] != record["stack_bytes"]:
+                raise ValueError(f"{phase}: stack bounds do not match stack_bytes")
+            rsp_in_usable_range = (
+                record["start"] + record["canary_bytes"]
+                < record["current_rsp"]
+                < record["end"]
+            )
+            if not rsp_in_usable_range:
+                raise ValueError(f"{phase}: current RSP is outside the usable stack range")
+        if "current_depth_bytes" in record:
+            expected_depth = record["end"] - record["current_rsp"]
+            if record["current_depth_bytes"] != expected_depth:
+                raise ValueError(f"{phase}: current depth does not match stack bounds and RSP")
+            if record["current_depth_bytes"] > record["high_water_bytes"]:
+                raise ValueError(
+                    f"{phase}: current stack depth exceeds observed high-water depth"
+                )
 
-    previous_phase = REQUIRED_PHASES[0]
-    for phase in REQUIRED_PHASES[1:]:
+    previous_phase = present_phases[0]
+    for phase in present_phases[1:]:
         previous = records[previous_phase]
         current = records[phase]
         if current["high_water_bytes"] < previous["high_water_bytes"]:
@@ -106,7 +226,9 @@ def main() -> int:
         print(f"BOOT DIAGNOSIS: {error}", file=sys.stderr)
         return 1
 
-    for phase in REQUIRED_PHASES:
+    for phase in PHASE_ORDER:
+        if phase not in records:
+            continue
         record = records[phase]
         print(
             "\t".join(

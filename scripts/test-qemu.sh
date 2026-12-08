@@ -1142,6 +1142,15 @@ while IFS=$'\t' read -r phase stack_bytes high_water headroom canary; do
       ;;
   esac
 done <<< "$STACK_TELEMETRY"
+if [[ "$EXPECT_CR3_ROLLBACK_TEST" == "1" ]]; then
+  EXPECTED_STACK_PROFILE_CHECKPOINT="post_cr3_rollback"
+else
+  EXPECTED_STACK_PROFILE_CHECKPOINT="post_buddy_runtime"
+fi
+if ! grep -Fq "[STACK-CHECKPOINT] phase=$EXPECTED_STACK_PROFILE_CHECKPOINT " "$SERIAL_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: expected profile-specific stack checkpoint $EXPECTED_STACK_PROFILE_CHECKPOINT is missing." >&2
+  exit 1
+fi
 if [[ -z "$STACK_PRE_RECLAIM_HEADROOM_BYTES" \
       || -z "$STACK_PRE_CR3_TRANSITION_HEADROOM_BYTES" \
       || -z "$STACK_FINAL_HEADROOM_BYTES" ]]; then

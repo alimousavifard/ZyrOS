@@ -3,7 +3,7 @@
 **Snapshot date:** 2026-12-08
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable release
-**Working-copy note:** `main` at `1d57065` passed exact-commit GitHub Actions #178. All five QEMU profiles passed and the workflow produced four artifacts. K-02A phase-specific Stack telemetry is accepted. The measured final headroom remains low (3,144–6,056 bytes), so K-02B remains open and no Stack reduction is claimed.
+**Working-copy note:** CI #178 accepted parent commit `1d57065`; local `main` now includes the CI #178 status reconciliation and a K-02A.2 stage-local telemetry candidate. The candidate is not yet accepted by Rustfmt, Clippy, Kernel build or exact-commit QEMU CI. K-02B remains open; no Stack reduction is claimed.
 
 ## 1. Validation snapshot
 
@@ -46,10 +46,16 @@ identify where the high-water mark first increases before changing workspace
 sizes or storage strategy.
 
 The exact source snapshot attached to CI #178 matches all 164 manifest-listed
-files in the Git tree at `1d57065`. Production CR3 activation remains
-**NO-GO**; the test-only rollback probe is not production transition-safety
-proof. Keep the single-job workflow until measured stage timings justify a
-change in job topology.
+files in the Git tree at `1d57065`. K-02A.2 is now implemented locally as a
+diagnostic-only candidate: it adds stage-local checkpoints around page-table
+construction, HHDM admission, activation readiness, page-table experiments,
+allocator reclamation/commit, and the CR3 rollback probe. The parser requires
+the common checkpoints, validates the profile-specific optional sequence,
+and checks current RSP depth against the observed high-water mark. Local Python
+regression tests pass; Rustfmt, Clippy, Kernel build and exact-commit QEMU CI
+are still required. Production CR3 activation remains **NO-GO**; the test-only
+rollback probe is not production transition-safety proof. Keep the single-job
+workflow until measured stage timings justify a change in job topology.
 
 ## CI #175 — accepted deterministic QEMU shutdown and Cargo cache
 

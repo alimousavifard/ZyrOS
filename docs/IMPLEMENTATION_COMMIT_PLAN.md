@@ -134,7 +134,9 @@ page-table capacity, ownership, or allocator behavior.
 
 **Primary files**: `src/boot/diagnostics.rs`,
 `src/boot/orchestrator/mod.rs`, `scripts/check-stack-telemetry.py`,
-`tests/test_stack_telemetry.py`, `docs/STATUS.md`, `docs/ROADMAP.md`.
+`scripts/test-qemu.sh`, `tests/test_stack_telemetry.py`,
+`tests/test_boot_diagnostics.py`, `docs/STATUS.md`, `docs/ROADMAP.md`,
+`CHANGELOG.md`.
 
 **Acceptance**: all common checkpoints appear exactly once in every QEMU
 profile; the CR3-only checkpoint appears exactly once only in that profile;
@@ -168,8 +170,8 @@ diagnostics.
 `src/boot/orchestrator/`, relevant memory-inventory audits, QEMU tests and
 `docs/STATUS.md`.
 
-**Acceptance**: demonstrate a measured reduction against the accepted K-02A
-baseline; target at least 16 KiB final headroom in every required profile, but
+**Acceptance**: demonstrate a measured reduction against the accepted K-02A.2
+stage-localized baseline; target at least 16 KiB final headroom in every required profile, but
 do not represent this target as achieved before CI evidence exists. Preserve
 stack bounds, canary, memory inventory, writable/NX mapping and failure-path
 checks. All five QEMU profiles and exact-commit CI must pass. Do not increase
@@ -489,18 +491,19 @@ Native ZyrOS integration waits for the local System API and networking runtime.
 1. ARCH-00
 2. K-01
 3. K-02A
-4. D-01 (hosted Device Model contracts may proceed independently after ARCH-00)
-5. K-02B (after K-02A telemetry is accepted)
-6. K-03 (independent Kernel memory fix; coordinate with K-02B only if files overlap)
-7. K-04
-8. K-05
-9. K-06
-10. K-07
-11. K-08
-12. K-09
-13. S-01
-14. D-02 and I-01 (hosted tracks; may proceed independently after their contracts)
-15. F-01 (requires D-01, D-02 and accepted transport/security contracts)
+4. K-02A.2 (stage-localize the high-water increase before optimizing)
+5. D-01 (hosted Device Model contracts may proceed independently after ARCH-00)
+6. K-02B (after K-02A.2 evidence is accepted)
+7. K-03 (independent Kernel memory fix; coordinate with K-02B only if files overlap)
+8. K-04
+9. K-05
+10. K-06
+11. K-07
+12. K-08
+13. K-09
+14. S-01
+15. D-02 and I-01 (hosted tracks; may proceed independently after their contracts)
+16. F-01 (requires D-01, D-02 and accepted transport/security contracts)
 
 The order is a dependency-aware default, not a rule that independent hosted
 work must wait for all Kernel milestones. Each PR must remain independently

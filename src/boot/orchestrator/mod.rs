@@ -14,7 +14,9 @@ use crate::boot::activation::{
 };
 use crate::boot::allocator::allocate_frame_or_halt;
 use crate::boot::buddy_handoff::{prepare_buddy_batch_preflight, BuddyBatchPreflightError};
-use crate::boot::diagnostics::report_bootstrap_stack_audit_failure;
+use crate::boot::diagnostics::{
+    report_bootstrap_stack_audit_failure, report_bootstrap_stack_checkpoint,
+};
 use crate::boot::reservations::{reserve_runtime_object_range, reserve_virtual_range};
 use crate::boot::workspaces::{BootWorkspaces, BUDDY_DESCRIPTOR_STORAGE_WORDS};
 use crate::{arch, boot, memory};
@@ -4413,6 +4415,11 @@ pub(crate) fn run() -> ! {
             arch::x86_64::halt_forever();
         }
     };
+    report_bootstrap_stack_checkpoint(
+        "post_candidate_table_pool_init",
+        bootstrap_stack.start(),
+        bootstrap_stack.end(),
+    );
 
     let empty_mapping = arch::x86_64::activation::CriticalMapping::new(
         arch::x86_64::activation::CriticalMappingRole::KernelCode,
@@ -4731,6 +4738,11 @@ pub(crate) fn run() -> ! {
     arch::x86_64::serial::write_dec_u64(direct_map_build_report.reused_pages());
     arch::x86_64::serial::write_str("\r\n");
     debugcon_write_str("[DEBUG] ZYROS_COMPLETE_HHDM_POPULATION_PASSED\r\n");
+    report_bootstrap_stack_checkpoint(
+        "post_candidate_mapping_build",
+        bootstrap_stack.start(),
+        bootstrap_stack.end(),
+    );
 
     if let Err(error) = arch::x86_64::kernel_address_space::verify_2m_mapping_lifecycle(
         &page_table_inspector,
@@ -4796,6 +4808,11 @@ pub(crate) fn run() -> ! {
     arch::x86_64::serial::write_dec_u64(direct_map_audit_report.pages_checked());
     arch::x86_64::serial::write_str("\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_ADMISSION_PASSED\r\n");
+    report_bootstrap_stack_checkpoint(
+        "post_hhdm_admission",
+        bootstrap_stack.start(),
+        bootstrap_stack.end(),
+    );
 
     let candidate_table_audit =
         match arch::x86_64::kernel_address_space::audit_candidate_table_frames(
@@ -5168,6 +5185,11 @@ pub(crate) fn run() -> ! {
     arch::x86_64::serial::write_str("[NO-GO] Normal boot keeps address-space activation disabled; the rollback probe is test-only and does not prove production switching safety.\r\n");
     debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_REHEARSAL_PASSED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_READINESS_NO_GO_EXPECTED\r\n");
+    report_bootstrap_stack_checkpoint(
+        "post_activation_readiness",
+        bootstrap_stack.start(),
+        bootstrap_stack.end(),
+    );
 
     arch::x86_64::serial::write_str("[CPU] CR0=");
     arch::x86_64::serial::write_hex_u64(cpu_paging_state.raw_cr0());
@@ -5680,6 +5702,11 @@ pub(crate) fn run() -> ! {
     arch::x86_64::serial::write_str(" final_free_frames=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.final_free_frames());
     arch::x86_64::serial::write_str("\r\n");
+    report_bootstrap_stack_checkpoint(
+        "post_page_table_experiments",
+        bootstrap_stack.start(),
+        bootstrap_stack.end(),
+    );
     arch::x86_64::serial::write_str("[BUDDY-HHDM-ACTIVE] pages=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_pages_checked());
     arch::x86_64::serial::write_str(" writable=");
@@ -5797,6 +5824,11 @@ pub(crate) fn run() -> ! {
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_NX_COMMIT_PASSED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_PHYSICAL_ALIAS_POST_AUDIT_PASSED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED\r\n");
+    report_bootstrap_stack_checkpoint(
+        "post_hhdm_nx_audit",
+        bootstrap_stack.start(),
+        bootstrap_stack.end(),
+    );
 
     // Capture candidate workspace geometry before its lifetime ends. In the
     // normal/IST/exception profiles the detached root has never been loaded
@@ -5894,6 +5926,11 @@ pub(crate) fn run() -> ! {
         arch::x86_64::serial::write_dec_u64(critical_table_frames_returned as u64);
         arch::x86_64::serial::write_str(" root_never_active=1\r\n");
         debugcon_write_str("[DEBUG] ZYROS_CRITICAL_TABLE_FRAMES_RECLAIMED\r\n");
+        report_bootstrap_stack_checkpoint(
+            "post_critical_table_reclaim",
+            bootstrap_stack.start(),
+            bootstrap_stack.end(),
+        );
 
         // Final PMM token-quiescence checkpoint. This proves allocator-token
         // quiescence only; mappings, aliases, DMA/device users, and CPU clients
@@ -6096,6 +6133,11 @@ pub(crate) fn run() -> ! {
         arch::x86_64::serial::write_dec_u64(final_claim_set.claimed_count() as u64);
         arch::x86_64::serial::write_str(" committed=1 pmm_restoration=forbidden\r\n");
         debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMITTED\r\n");
+        report_bootstrap_stack_checkpoint(
+            "post_buddy_ownership_commit",
+            bootstrap_stack.start(),
+            bootstrap_stack.end(),
+        );
 
         let committed_accounting = match boot_buddy_manager.audit() {
             Ok(accounting) => accounting,
@@ -6397,6 +6439,11 @@ pub(crate) fn run() -> ! {
             arch::x86_64::serial::write_str("\r\n");
         }
         debugcon_write_str("[DEBUG] ZYROS_BUDDY_COMMITTED_ZONE_INVENTORY_PASSED\r\n");
+        report_bootstrap_stack_checkpoint(
+            "post_buddy_runtime",
+            bootstrap_stack.start(),
+            bootstrap_stack.end(),
+        );
 
         // Keep the committed manager, claim set, handoff domain, and all BSS
         // metadata borrows alive on the non-returning kernel bootstrap stack.
@@ -6448,6 +6495,11 @@ pub(crate) fn run() -> ! {
         arch::x86_64::serial::write_str(" retained=1 quiescence=deferred\r\n");
         debugcon_write_str("[DEBUG] ZYROS_PMM_QUIESCENCE_SKIPPED_CR3_TEST\r\n");
     }
+    report_bootstrap_stack_checkpoint(
+        "post_allocator_pre_transition",
+        bootstrap_stack.start(),
+        bootstrap_stack.end(),
+    );
 
     #[cfg(feature = "qemu-cr3-rollback-test")]
     {
@@ -7095,6 +7147,11 @@ pub(crate) fn run() -> ! {
             "interrupts_disabled=1 candidate_frames_retained=1 status=verified\r\n",
         );
         debugcon_write_str("[DEBUG] ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_PASSED\r\n");
+        report_bootstrap_stack_checkpoint(
+            "post_cr3_rollback",
+            bootstrap_stack.start(),
+            bootstrap_stack.end(),
+        );
     }
 
     let final_stack_report = match arch::x86_64::stack::audit_bootstrap_stack(
