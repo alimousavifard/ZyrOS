@@ -587,9 +587,7 @@ pub(crate) fn test_rsdp_parser_contract() -> bool {
     use crate::memory::MemoryRegion;
 
     let unavailable = AcpiDiscovery::Unavailable(AcpiError::MissingResponse);
-    if unavailable.snapshot().is_some()
-        || unavailable.error() != Some(AcpiError::MissingResponse)
-    {
+    if unavailable.snapshot().is_some() || unavailable.error() != Some(AcpiError::MissingResponse) {
         return false;
     }
 
