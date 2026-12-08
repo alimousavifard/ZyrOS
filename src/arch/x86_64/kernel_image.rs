@@ -345,6 +345,11 @@ impl KernelImageLayout {
         &self.segments
     }
 
+    /// Return the linker-defined writable data/BSS image range.
+    pub const fn writable_data(&self) -> KernelImageSegment {
+        self.segments[3]
+    }
+
     /// Return the linker-defined, dedicated kernel bootstrap stack range.
     pub const fn bootstrap_stack(&self) -> KernelImageSegment {
         self.segments[4]

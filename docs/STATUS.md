@@ -8,16 +8,17 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **GitHub Actions #157** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/47917457859) · `43679d16e90dd195226d8db9395ed06dd918238e` | **Passed** · 9m 42s |
-| Repository inventory and metadata checks | `43679d1` | Passed |
-| Kernel build, ELF and ISO | `43679d1` | Passed · ISO 1.46 MB |
-| Host memory-core tests and freestanding target check | `43679d1` | Passed |
-| Hosted platform tests and both Clippy jobs | `43679d1` | Passed |
-| Strict Rustfmt checks | `43679d1` | Passed for both workspaces |
-| QEMU profiles | `43679d1` | All five profiles passed: Normal, Exception, IST1, CR3 rollback and HHDM NX rollback |
-| Boot diagnostics artifact | CI #157 | Produced · 41 KB ZIP |
-| Full-source artifact | CI #157 | Produced · 582 KB |
-| Platform lock/license artifact | CI #157 | 86 packages · 0 policy failures · 6.66 KB ZIP |
+| Latest exact-commit CI | **GitHub Actions #164** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48024261458) · `26817c42b1ae384e71110529f59c1ea15d2fb74b` | **Failed** · Normal QEMU bootstrap-stack watermark audit |
+| Repository inventory, metadata and Rustfmt | `26817c4` | Passed |
+| Host memory-core tests and freestanding target check | `26817c4` | Passed |
+| Hosted platform tests and both Clippy jobs | `26817c4` | Passed |
+| Kernel build, ELF security audit and ISO | `26817c4` | Passed · ISO 1.47 MB |
+| Normal QEMU boot | `26817c4` | Failed · RSP 4,552 bytes below 64 KiB stack start |
+| Exception / IST / CR3 rollback / HHDM NX rollback profiles | CI #164 | Not reached after Normal profile failure |
+| Boot diagnostics artifact | CI #164 | Produced · 3.6 KB ZIP |
+| Full-source artifact | CI #164 | Produced · 587 KB |
+| Platform lock/license artifact | CI #164 | 86 packages · 0 policy failures · 6.66 KB ZIP |
+| Latest all-profile passing baseline | **GitHub Actions #157** · `43679d16e90dd195226d8db9395ed06dd918238e` | All five QEMU profiles passed |
 | Production CR3 activation | Current | **NO-GO** |
 
 The previous all-profile passing baseline remains GitHub Actions #153
@@ -28,25 +29,29 @@ evidence and are not presented as validation of the C1.3.17 correction.
 
 CI #155 reached the normal QEMU boot test and produced the 0.0.80 ISO plus boot diagnostics. Limine base revision 5 supplied an RSDP, and the kernel completed its memory and Buddy runtime checks, but B2.0A rejected the selected root-table address because the candidate imposed a 4-byte/8-byte alignment rule not required by the ACPI table format. C1.3.17 removed that alignment assumption. Exact-commit CI #157 then passed the complete workflow and all five QEMU profiles. The Normal profile reports ACPI revision 0, an RSDT at physical address `0x0ffe230e`, and a validated pointer-free RSDP snapshot. The root table contents/checksum are not yet parsed by the accepted baseline.
 
-## 1.1 Bootstrap-stack QEMU regression — run 48019738517
+## 1.1 Bootstrap-stack QEMU regression — run 48024261458
 
 The Normal QEMU serial log reaches the pre-reclaim bootstrap-stack watermark
-audit and stops with `StackPointerOutsideRange`. The same log confirms that the
-kernel entered Rust, installed GDT/IDT/TSS and IST1, validated the ACPI RSDP
-and bounded root-table catalog, audited the kernel image mappings, recorded
-630 memory reservations, and passed the bootloader-reclaim contract.
+audit after the CPU, GDT/IDT/TSS/IST1, ACPI root catalog, kernel-image mapping,
+reservation, and bootloader-reclaim checks pass. The new numeric diagnostics
+prove that the active RSP has crossed the lower stack bound:
 
-The 64 KiB stack size and linker bounds are validated by the source and ELF
-audit, but the supplied failure log does not print the actual RSP, stack start,
-stack end, or canary end. It therefore does not prove whether the failure is a
-stack-frame overrun, a stack switch/bounds mismatch, or a corrupted pointer.
+- RSP: `0xffffffff80247e38`
+- Stack start: `0xffffffff80249000`
+- Stack end: `0xffffffff80259000`
+- Distance below stack start: 4,552 bytes
+- Depth from stack top: 70,088 bytes, versus a 65,536-byte stack
 
-The next diagnostic candidate records the exact RSP and linker bounds at the
-failure site, including whether RSP is below the stack, inside the canary,
-or above the stack. It deliberately preserves the fail-closed audit and does
-not change stack size or reclaim behavior. This candidate is not accepted
-until exact-commit CI verifies Rustfmt, kernel build, and all relevant QEMU
-profiles.
+This is an actual stack-frame exhaustion condition, not a linker-boundary
+mismatch. The 64 KiB stack remains unchanged.
+
+The CI #165 candidate moves the two 640-word PMM workspaces, the 128-entry
+active page-table inventory, and the 1024-word critical-page workspace into
+dedicated writable kernel-image BSS sections. PMM workspaces are explicitly
+audited as supervisor RW/NX objects in the writable image segment; the
+existing whole-image audit covers all new BSS storage. The bootstrap stack
+watermark and canary checks remain fail-closed. Exact-commit Rustfmt, kernel
+build, and QEMU validation are pending.
 
 ## 2. Resolution of CI #142
 

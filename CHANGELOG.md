@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — bootstrap-stack failure diagnostics
+## Unreleased — bootstrap-stack overflow remediation
 
 ### Added
 - Preserve the exact RSP, linker-defined bootstrap-stack start/end, and canary boundary when the runtime stack audit rejects the active pointer.
@@ -8,11 +8,17 @@
 - Route both pre-reclaim and pre-activation stack-audit failures through one fail-closed diagnostic path.
 - Extend the stack contract test to verify that the diagnostic payload preserves all captured addresses.
 
+### Fixed
+- Moved the two 640-word PMM free/rollback workspaces, the 128-entry active page-table inventory, and the 1024-word critical-page workspace from the Rust function stack into dedicated writable kernel-image BSS sections.
+- Kept the bootstrap stack at 64 KiB and preserved its watermark, canary, minimum-headroom, and fail-closed checks.
+- Added an explicit supervisor RW/NX image-segment audit for the PMM BSS workspaces; the complete writable image remains covered by the existing kernel-image audit.
+- Updated repository metadata checks to reject regression to stack-local PMM workspaces.
+
 ### Validation boundary
-- Based on the full-source artifact for commit `9e3a0ae58a26e58c0187baa9c41187bdb266b4aa` and QEMU boot diagnostics from run `48019738517`.
-- The Normal profile reached the pre-reclaim watermark audit after the CPU, descriptor tables, ACPI root catalog, memory-map, image-mapping, reservation, and bootloader-reclaim checks passed.
-- The supplied serial log does not contain numeric RSP or stack-bound values; therefore it does not distinguish a stack-frame overrun from a bounds/entry-state mismatch.
-- This candidate adds diagnostics only. It does not enlarge the stack, weaken the watermark/canary checks, reclaim memory, enable interrupts, or activate production CR3. Exact-commit Rustfmt, build, and QEMU validation remain pending.
+- Based on the exact full-source artifact for commit `26817c42b1ae384e71110529f59c1ea15d2fb74b` and QEMU diagnostics from run `48024261458`.
+- The Normal profile reached the pre-reclaim watermark audit after CPU, descriptor tables, ACPI root catalog, memory-map, image-mapping, reservation, and bootloader-reclaim checks passed.
+- The serial log measured `RSP=0xffffffff80247e38`, stack start `0xffffffff80249000`, and stack end `0xffffffff80259000`: RSP was 4,552 bytes below the lower bound and 70,088 bytes below the stack top. This confirms actual bootstrap-stack exhaustion, not merely a missing diagnostic or an unsupported bounds assumption.
+- The candidate moves large fixed workspaces out of the stack without increasing its size or weakening checks. Exact-commit Rustfmt, build, and QEMU validation remain pending.
 
 All notable project changes are recorded here. This file tracks source changes
 and validation evidence; it does not imply that an experimental candidate is

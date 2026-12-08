@@ -4,7 +4,7 @@
 //! This module does not reclaim bootloader memory, modify page tables, or
 //! activate a detached address space. It records the current page-table tree,
 //! audits HHDM coverage for memory classes used by the kernel, and verifies
-//! that allocator metadata remains inside the owned bootstrap stack.
+//! that runtime metadata remains in mapped, supervisor-only writable image storage.
 
 use crate::boot::BootInfoSnapshot;
 
@@ -25,6 +25,7 @@ pub enum MemoryInventoryError {
     InvalidRange,
     AddressOverflow,
     OutsideBootstrapStack,
+    OutsideKernelImageSegment,
     UnmappedRuntimePage,
     UnexpectedRuntimePagePermissions,
     UnalignedPhysicalPage,
@@ -58,6 +59,9 @@ impl MemoryInventoryError {
             Self::AddressOverflow => "runtime memory range overflows the address space",
             Self::OutsideBootstrapStack => {
                 "runtime address or object is outside the owned bootstrap stack"
+            }
+            Self::OutsideKernelImageSegment => {
+                "runtime object is outside the writable kernel-image segment"
             }
             Self::UnmappedRuntimePage => "runtime object page is not mapped",
             Self::UnexpectedRuntimePagePermissions => {
@@ -119,7 +123,7 @@ impl MemoryInventoryError {
     }
 }
 
-/// Result of checking a kernel-owned object stored in the bootstrap stack.
+/// Result of checking a kernel-owned runtime object in a mapped image segment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RuntimeObjectAudit {
     page_count: u64,
@@ -729,14 +733,52 @@ pub fn owner_for_physical_range<S: MemoryRegionSource + ?Sized>(
 
 /// Verify that a runtime object is fully backed by supervisor RW/NX pages
 /// inside the linker-defined ZyrOS bootstrap stack.
-///
-/// The audit walks each 4 KiB virtual page touched by the object. Physical
-/// contiguity is not assumed or required.
 pub fn audit_bootstrap_stack_object(
     inspector: &PageTableInspector<'_>,
     stack: KernelImageSegment,
     virtual_start: u64,
     byte_length: u64,
+) -> Result<RuntimeObjectAudit, MemoryInventoryError> {
+    if stack.kind() != KernelImageSegmentKind::BootstrapStack {
+        return Err(MemoryInventoryError::OutsideBootstrapStack);
+    }
+    audit_runtime_object_in_segment(
+        inspector,
+        stack,
+        virtual_start,
+        byte_length,
+        MemoryInventoryError::OutsideBootstrapStack,
+    )
+}
+
+/// Verify that a fixed runtime workspace is fully backed by supervisor RW/NX
+/// pages inside the linker-defined writable data/BSS segment.
+pub fn audit_writable_kernel_image_object(
+    inspector: &PageTableInspector<'_>,
+    writable_data: KernelImageSegment,
+    virtual_start: u64,
+    byte_length: u64,
+) -> Result<RuntimeObjectAudit, MemoryInventoryError> {
+    if writable_data.kind() != KernelImageSegmentKind::WritableData {
+        return Err(MemoryInventoryError::OutsideKernelImageSegment);
+    }
+    audit_runtime_object_in_segment(
+        inspector,
+        writable_data,
+        virtual_start,
+        byte_length,
+        MemoryInventoryError::OutsideKernelImageSegment,
+    )
+}
+
+/// Walk every 4 KiB page touched by a runtime object. Physical contiguity is
+/// not assumed or required.
+fn audit_runtime_object_in_segment(
+    inspector: &PageTableInspector<'_>,
+    segment: KernelImageSegment,
+    virtual_start: u64,
+    byte_length: u64,
+    outside_error: MemoryInventoryError,
 ) -> Result<RuntimeObjectAudit, MemoryInventoryError> {
     if byte_length == 0 {
         return Err(MemoryInventoryError::InvalidRange);
@@ -744,8 +786,8 @@ pub fn audit_bootstrap_stack_object(
     let virtual_end = virtual_start
         .checked_add(byte_length)
         .ok_or(MemoryInventoryError::AddressOverflow)?;
-    if virtual_start < stack.start() || virtual_end > stack.end() {
-        return Err(MemoryInventoryError::OutsideBootstrapStack);
+    if virtual_start < segment.start() || virtual_end > segment.end() {
+        return Err(outside_error);
     }
 
     let first_page = align_down(virtual_start, BASE_PAGE_BYTES);

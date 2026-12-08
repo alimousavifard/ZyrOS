@@ -62,6 +62,9 @@ static ZYROS_PHYSICAL_MEMORY_DOMAIN_OWNER: memory::PhysicalMemoryDomainOwner =
     memory::PhysicalMemoryDomainOwner::new();
 
 const MEMORY_RESERVATION_CAPACITY: usize = 1024;
+const PMM_FREE_STORAGE_CAPACITY: usize = 640;
+const PMM_RESTORED_FREE_STORAGE_CAPACITY: usize = 640;
+const ACTIVE_PAGE_TABLE_FRAME_CAPACITY: usize = 128;
 
 // Fixed, kernel-owned metadata storage. It is placed in the linker-defined
 // writable image and is itself covered by the KernelImage reservations built
@@ -71,6 +74,26 @@ const MEMORY_RESERVATION_CAPACITY: usize = 1024;
 static mut ZYROS_MEMORY_RESERVATION_STORAGE: core::mem::MaybeUninit<
     [memory::MemoryReservationSlot; MEMORY_RESERVATION_CAPACITY],
 > = core::mem::MaybeUninit::uninit();
+
+// Large, fixed-capacity boot workspaces belong to writable kernel-image BSS,
+// not to the bounded bootstrap stack. Their exact ranges are still inventoried
+// and reserved as allocator metadata before the PMM can issue frames.
+#[used]
+#[link_section = ".bss.zyros_pmm_free_storage"]
+static mut ZYROS_PMM_FREE_STORAGE: [u64; PMM_FREE_STORAGE_CAPACITY] =
+    [0; PMM_FREE_STORAGE_CAPACITY];
+
+#[used]
+#[link_section = ".bss.zyros_pmm_restored_free_storage"]
+static mut ZYROS_PMM_RESTORED_FREE_STORAGE: [u64; PMM_RESTORED_FREE_STORAGE_CAPACITY] =
+    [0; PMM_RESTORED_FREE_STORAGE_CAPACITY];
+
+#[used]
+#[link_section = ".bss.zyros_active_page_table_frames"]
+static mut ZYROS_ACTIVE_PAGE_TABLE_FRAME_STORAGE:
+    [arch::x86_64::paging_inspect::PageTableFrameRecord; ACTIVE_PAGE_TABLE_FRAME_CAPACITY] =
+    [arch::x86_64::paging_inspect::PageTableFrameRecord::EMPTY;
+        ACTIVE_PAGE_TABLE_FRAME_CAPACITY];
 
 // Bounded boot-time workspaces for source-derived Buddy planning and
 // construction. These arrays live inside the linker-owned kernel image and are
@@ -138,6 +161,11 @@ static mut ZYROS_CRITICAL_MAPPING_WORKSPACE: [arch::x86_64::activation::Critical
     arch::x86_64::activation::CriticalMappingRole::KernelCode,
     memory::VirtualAddress::new(0),
 ); CRITICAL_MAPPING_CAPACITY];
+
+#[used]
+#[link_section = ".bss.zyros_critical_page_workspace"]
+static mut ZYROS_CRITICAL_PAGE_WORKSPACE: [u64; CRITICAL_MAPPING_CAPACITY] =
+    [0; CRITICAL_MAPPING_CAPACITY];
 
 // Limine protocol markers and base revision tag.
 #[used]
@@ -1059,17 +1087,28 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     // batch: 512 detached candidate page-table frames plus the 21 test-fixture
     // frames that may already be in the reuse stack. Keep rollback storage
     // equally sized because it reconstructs the allocator after a failed
-    // pre-commit ownership rehearsal. Both workspaces are separately reserved
-    // and audited as bootstrap-stack metadata below.
-    const PMM_FREE_STORAGE_CAPACITY: usize = 640;
-    const PMM_RESTORED_FREE_STORAGE_CAPACITY: usize = 640;
-    let mut free_storage = [0u64; PMM_FREE_STORAGE_CAPACITY];
-    let mut restored_free_storage = [0u64; PMM_RESTORED_FREE_STORAGE_CAPACITY];
+    // pre-commit ownership rehearsal. Both BSS workspaces are separately
+    // reserved and audited inside the writable kernel-image segment below.
+    // SAFETY: the boot CPU is the sole user of these fixed BSS workspaces.
+    // Their storage is part of the writable kernel image, is zero-initialized
+    // before Rust entry, and remains exclusively borrowed by the PMM lifecycle.
+    let free_storage = unsafe {
+        core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(ZYROS_PMM_FREE_STORAGE).cast::<u64>(),
+            PMM_FREE_STORAGE_CAPACITY,
+        )
+    };
+    let restored_free_storage = unsafe {
+        core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(ZYROS_PMM_RESTORED_FREE_STORAGE).cast::<u64>(),
+            PMM_RESTORED_FREE_STORAGE_CAPACITY,
+        )
+    };
     let free_storage_capacity = free_storage.len() as u64;
     let free_storage_virtual_start = free_storage.as_ptr() as usize as u64;
-    let free_storage_byte_length = core::mem::size_of_val(&free_storage) as u64;
+    let free_storage_byte_length = core::mem::size_of_val(free_storage) as u64;
     let restored_free_storage_virtual_start = restored_free_storage.as_ptr() as usize as u64;
-    let restored_free_storage_byte_length = core::mem::size_of_val(&restored_free_storage) as u64;
+    let restored_free_storage_byte_length = core::mem::size_of_val(restored_free_storage) as u64;
 
     let page_table_inspector =
         match unsafe { arch::x86_64::paging_inspect::PageTableInspector::current(&direct_map) } {
@@ -1161,9 +1200,15 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
     // Inventory the active CR3 hierarchy before considering any future
     // address-space transition. The inventory is read-only and bounded.
-    const ACTIVE_PAGE_TABLE_FRAME_CAPACITY: usize = 128;
-    let mut active_page_table_frames = [arch::x86_64::paging_inspect::PageTableFrameRecord::EMPTY;
-        ACTIVE_PAGE_TABLE_FRAME_CAPACITY];
+    // SAFETY: this boot-time inventory has one exclusive BSP owner. The
+    // zeroed BSS records are initialized by the inventory routine before use.
+    let mut active_page_table_frames = unsafe {
+        core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(ZYROS_ACTIVE_PAGE_TABLE_FRAME_STORAGE)
+                .cast::<arch::x86_64::paging_inspect::PageTableFrameRecord>(),
+            ACTIVE_PAGE_TABLE_FRAME_CAPACITY,
+        )
+    };
     let mut empty_page_table_storage: [arch::x86_64::paging_inspect::PageTableFrameRecord; 0] = [];
     if page_table_inspector.inventory_table_frames(&mut empty_page_table_storage)
         != Err(arch::x86_64::paging_inspect::PageTableInspectError::TableInventoryStorageFull)
@@ -1176,7 +1221,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     }
 
     let active_page_table_frame_count = match page_table_inspector
-        .inventory_table_frames(&mut active_page_table_frames)
+        .inventory_table_frames(active_page_table_frames.as_mut())
     {
         Ok(count) if count > 0 => count,
         Ok(_) => {
@@ -1737,7 +1782,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let frame_allocator = match memory::PhysicalFrameAllocator::new_with_reservations(
         physical_memory_domain,
         frame_size,
-        &mut free_storage,
+        free_storage,
         &reservation_registry,
     ) {
         Ok(allocator) => allocator,
@@ -2173,7 +2218,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     let mut frame_allocator = match memory::PhysicalFrameAllocator::new_with_reservations(
         restored_domain,
         restored_frame_size,
-        &mut restored_free_storage,
+        restored_free_storage,
         restored_reservations,
     ) {
         Ok(allocator) => allocator,
@@ -2724,27 +2769,29 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             arch::x86_64::halt_forever();
         }
     };
-    let free_workspace_audit = match arch::x86_64::memory_inventory::audit_bootstrap_stack_object(
-        &page_table_inspector,
-        bootstrap_stack,
-        free_storage_virtual_start,
-        free_storage_byte_length,
-    ) {
-        Ok(report) => report,
-        Err(error) => {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Physical allocator metadata workspace inventory: ",
-            );
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-    let restored_free_workspace_audit =
-        match arch::x86_64::memory_inventory::audit_bootstrap_stack_object(
+    let writable_data_segment = kernel_image_layout.writable_data();
+    let free_workspace_audit =
+        match arch::x86_64::memory_inventory::audit_writable_kernel_image_object(
             &page_table_inspector,
-            bootstrap_stack,
+            writable_data_segment,
+            free_storage_virtual_start,
+            free_storage_byte_length,
+        ) {
+            Ok(report) => report,
+            Err(error) => {
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Physical allocator metadata workspace inventory: ",
+                );
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+    let restored_free_workspace_audit =
+        match arch::x86_64::memory_inventory::audit_writable_kernel_image_object(
+            &page_table_inspector,
+            writable_data_segment,
             restored_free_storage_virtual_start,
             restored_free_storage_byte_length,
         ) {
@@ -2776,9 +2823,9 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("[ALLOC-META] allocator_object_pages=");
     arch::x86_64::serial::write_dec_u64(allocator_object_audit.page_count());
-    arch::x86_64::serial::write_str(" free_workspace_pages=");
+    arch::x86_64::serial::write_str(" free_workspace_bss_pages=");
     arch::x86_64::serial::write_dec_u64(free_workspace_audit.page_count());
-    arch::x86_64::serial::write_str(" restored_free_workspace_pages=");
+    arch::x86_64::serial::write_str(" restored_free_workspace_bss_pages=");
     arch::x86_64::serial::write_dec_u64(restored_free_workspace_audit.page_count());
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("[ OK ] Active page-table frames, allocator metadata, and required HHDM ranges inventoried\r\n");
@@ -5968,13 +6015,20 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     );
     debugcon_write_str("[DEBUG] ZYROS_CRITICAL_MAPPING_WORKSPACE_PASSED\r\n");
 
-    let mut critical_page_workspace = [0u64; CRITICAL_MAPPING_CAPACITY];
+    // SAFETY: the single BSP owns this zero-initialized BSS workspace for
+    // the complete detached-address-space construction transaction.
+    let mut critical_page_workspace = unsafe {
+        core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(ZYROS_CRITICAL_PAGE_WORKSPACE).cast::<u64>(),
+            CRITICAL_MAPPING_CAPACITY,
+        )
+    };
     let critical_page_count = match unsafe {
         arch::x86_64::activation::populate_critical_mappings(
             &page_table_inspector,
             &mut critical_page_table,
             critical_mappings,
-            &mut critical_page_workspace,
+            critical_page_workspace.as_mut(),
         )
     } {
         Ok(count) => count,

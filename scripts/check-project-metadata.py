@@ -380,11 +380,17 @@ require("prepare_buddy_batch_preflight" in main
         "Buddy Phase B must validate and drop the prepared batch without committing ownership")
 require("const PMM_FREE_STORAGE_CAPACITY: usize = 640" in main
         and "const PMM_RESTORED_FREE_STORAGE_CAPACITY: usize = 640" in main
-        and "let mut free_storage = [0u64; PMM_FREE_STORAGE_CAPACITY]" in main
-        and "let mut restored_free_storage = [0u64; PMM_RESTORED_FREE_STORAGE_CAPACITY]" in main
-        and "&mut restored_free_storage" in main
-        and "restored_free_workspace_audit" in main,
-        "PMM and rollback reuse workspaces must each hold the bounded 512-frame release batch plus existing test-fixture releases")
+        and "static mut ZYROS_PMM_FREE_STORAGE" in main
+        and "static mut ZYROS_PMM_RESTORED_FREE_STORAGE" in main
+        and "static mut ZYROS_ACTIVE_PAGE_TABLE_FRAME_STORAGE" in main
+        and "static mut ZYROS_CRITICAL_PAGE_WORKSPACE" in main
+        and "let free_storage = unsafe" in main
+        and "let restored_free_storage = unsafe" in main
+        and "audit_writable_kernel_image_object" in main
+        and "restored_free_workspace_audit" in main
+        and "let mut free_storage = [0u64; PMM_FREE_STORAGE_CAPACITY]" not in main
+        and "let mut restored_free_storage = [0u64; PMM_RESTORED_FREE_STORAGE_CAPACITY]" not in main,
+        "PMM and rollback reuse workspaces must be BSS-backed, RW/NX-audited, and each hold the bounded 512-frame release batch plus existing test-fixture releases")
 require(".required_claim_words()" in read("crates/zyros-memory-core/src/frame.rs"),
         "PMM-to-domain handoff does not reuse the planner's checked claim-workspace requirement")
 require("ZYROS_BUDDY_METADATA_PREFLIGHT_PASSED" in qemu_test
