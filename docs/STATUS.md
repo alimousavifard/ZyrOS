@@ -28,6 +28,26 @@ evidence and are not presented as validation of the C1.3.17 correction.
 
 CI #155 reached the normal QEMU boot test and produced the 0.0.80 ISO plus boot diagnostics. Limine base revision 5 supplied an RSDP, and the kernel completed its memory and Buddy runtime checks, but B2.0A rejected the selected root-table address because the candidate imposed a 4-byte/8-byte alignment rule not required by the ACPI table format. C1.3.17 removed that alignment assumption. Exact-commit CI #157 then passed the complete workflow and all five QEMU profiles. The Normal profile reports ACPI revision 0, an RSDT at physical address `0x0ffe230e`, and a validated pointer-free RSDP snapshot. The root table contents/checksum are not yet parsed by the accepted baseline.
 
+## 1.1 Bootstrap-stack QEMU regression — run 48019738517
+
+The Normal QEMU serial log reaches the pre-reclaim bootstrap-stack watermark
+audit and stops with `StackPointerOutsideRange`. The same log confirms that the
+kernel entered Rust, installed GDT/IDT/TSS and IST1, validated the ACPI RSDP
+and bounded root-table catalog, audited the kernel image mappings, recorded
+630 memory reservations, and passed the bootloader-reclaim contract.
+
+The 64 KiB stack size and linker bounds are validated by the source and ELF
+audit, but the supplied failure log does not print the actual RSP, stack start,
+stack end, or canary end. It therefore does not prove whether the failure is a
+stack-frame overrun, a stack switch/bounds mismatch, or a corrupted pointer.
+
+The next diagnostic candidate records the exact RSP and linker bounds at the
+failure site, including whether RSP is below the stack, inside the canary,
+or above the stack. It deliberately preserves the fail-closed audit and does
+not change stack size or reclaim behavior. This candidate is not accepted
+until exact-commit CI verifies Rustfmt, kernel build, and all relevant QEMU
+profiles.
+
 ## 2. Resolution of CI #142
 
 CI #142 (`7dbbc59905425c8023a5eddeacb41aae2714578e`) built the kernel and passed Normal, Exception and IST1, but failed the dedicated post-`IRETQ` retention audit:

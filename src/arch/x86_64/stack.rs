@@ -40,6 +40,75 @@ impl BootstrapStackError {
     }
 }
 
+/// Exact addresses captured by the runtime audit when RSP is outside the
+/// linker-defined usable bootstrap-stack range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootstrapStackPointerDiagnostic {
+    start: u64,
+    end: u64,
+    current_rsp: u64,
+    canary_end: u64,
+}
+
+impl BootstrapStackPointerDiagnostic {
+    pub const fn start(self) -> u64 {
+        self.start
+    }
+
+    pub const fn end(self) -> u64 {
+        self.end
+    }
+
+    pub const fn current_rsp(self) -> u64 {
+        self.current_rsp
+    }
+
+    pub const fn canary_end(self) -> u64 {
+        self.canary_end
+    }
+}
+
+/// Runtime audit failure. Most validation errors have no RSP context; the
+/// out-of-range failure carries the exact values captured before returning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootstrapStackAuditFailure {
+    error: BootstrapStackError,
+    pointer: Option<BootstrapStackPointerDiagnostic>,
+}
+
+impl BootstrapStackAuditFailure {
+    const fn new(error: BootstrapStackError) -> Self {
+        Self {
+            error,
+            pointer: None,
+        }
+    }
+
+    const fn with_pointer(
+        error: BootstrapStackError,
+        pointer: BootstrapStackPointerDiagnostic,
+    ) -> Self {
+        Self {
+            error,
+            pointer: Some(pointer),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        self.error.as_str()
+    }
+
+    pub const fn pointer_diagnostic(self) -> Option<BootstrapStackPointerDiagnostic> {
+        self.pointer
+    }
+}
+
+impl From<BootstrapStackError> for BootstrapStackAuditFailure {
+    fn from(error: BootstrapStackError) -> Self {
+        Self::new(error)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BootstrapStackReport {
     start: u64,
@@ -129,12 +198,12 @@ pub fn analyze_words(
 pub fn audit_bootstrap_stack(
     start: u64,
     end: u64,
-) -> Result<BootstrapStackReport, BootstrapStackError> {
+) -> Result<BootstrapStackReport, BootstrapStackAuditFailure> {
     if end <= start {
-        return Err(BootstrapStackError::InvalidBounds);
+        return Err(BootstrapStackError::InvalidBounds.into());
     }
     if (start | end) & 0xfff != 0 || (start | end) & (WORD_BYTES - 1) != 0 {
-        return Err(BootstrapStackError::MisalignedBounds);
+        return Err(BootstrapStackError::MisalignedBounds.into());
     }
     let stack_bytes = end
         .checked_sub(start)
@@ -146,7 +215,7 @@ pub fn audit_bootstrap_stack(
             .ok_or(BootstrapStackError::SizeOverflow)?
         || stack_bytes % WORD_BYTES != 0
     {
-        return Err(BootstrapStackError::InvalidBounds);
+        return Err(BootstrapStackError::InvalidBounds.into());
     }
 
     let current_rsp: u64;
@@ -157,7 +226,15 @@ pub fn audit_bootstrap_stack(
         .checked_add(BOOTSTRAP_STACK_CANARY_BYTES)
         .ok_or(BootstrapStackError::SizeOverflow)?;
     if current_rsp <= canary_end || current_rsp >= end {
-        return Err(BootstrapStackError::StackPointerOutsideRange);
+        return Err(BootstrapStackAuditFailure::with_pointer(
+            BootstrapStackError::StackPointerOutsideRange,
+            BootstrapStackPointerDiagnostic {
+                start,
+                end,
+                current_rsp,
+                canary_end,
+            },
+        ));
     }
 
     let word_count = stack_bytes / WORD_BYTES;
@@ -178,7 +255,15 @@ pub fn audit_bootstrap_stack(
         }
     }
     if first_changed_word < canary_words {
-        return Err(BootstrapStackError::CanaryCorrupted);
+        return Err(BootstrapStackAuditFailure::with_pointer(
+            BootstrapStackError::CanaryCorrupted,
+            BootstrapStackPointerDiagnostic {
+                start,
+                end,
+                current_rsp,
+                canary_end,
+            },
+        ));
     }
 
     let current_rsp_offset =
@@ -194,10 +279,26 @@ pub fn audit_bootstrap_stack(
         .checked_sub(BOOTSTRAP_STACK_CANARY_BYTES)
         .ok_or(BootstrapStackError::SizeOverflow)?;
     if current_rsp_offset as u64 <= BOOTSTRAP_STACK_CANARY_BYTES {
-        return Err(BootstrapStackError::StackPointerOutsideRange);
+        return Err(BootstrapStackAuditFailure::with_pointer(
+            BootstrapStackError::StackPointerOutsideRange,
+            BootstrapStackPointerDiagnostic {
+                start,
+                end,
+                current_rsp,
+                canary_end,
+            },
+        ));
     }
     if headroom_bytes < MIN_BOOTSTRAP_STACK_HEADROOM_BYTES {
-        return Err(BootstrapStackError::InsufficientHeadroom);
+        return Err(BootstrapStackAuditFailure::with_pointer(
+            BootstrapStackError::InsufficientHeadroom,
+            BootstrapStackPointerDiagnostic {
+                start,
+                end,
+                current_rsp,
+                canary_end,
+            },
+        ));
     }
 
     Ok(BootstrapStackReport {
@@ -213,6 +314,22 @@ pub fn audit_bootstrap_stack(
 
 /// Deterministic contract tests for watermark calculation and canary-zone checks.
 pub fn test_contract() -> bool {
+    let pointer = BootstrapStackPointerDiagnostic {
+        start: 0x1000,
+        end: 0x11000,
+        current_rsp: 0x800,
+        canary_end: 0x1100,
+    };
+    let failure = BootstrapStackAuditFailure::with_pointer(
+        BootstrapStackError::StackPointerOutsideRange,
+        pointer,
+    );
+    if failure.as_str() != BootstrapStackError::StackPointerOutsideRange.as_str()
+        || failure.pointer_diagnostic() != Some(pointer)
+    {
+        return false;
+    }
+
     let mut words = [BOOTSTRAP_STACK_FILL_PATTERN; 64];
     words[60] = 0;
     let (used, headroom, canary) = match analyze_words(&words, 58 * 8, 4) {

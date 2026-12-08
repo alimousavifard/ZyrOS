@@ -193,6 +193,64 @@ fn debugcon_write_str(message: &str) {
     }
 }
 
+/// Report a bootstrap-stack audit failure with the exact RSP and linker bounds.
+/// This deliberately fails closed: diagnostics never relax the stack check.
+#[inline(always)]
+fn report_bootstrap_stack_audit_failure(
+    context: &'static str,
+    error: arch::x86_64::stack::BootstrapStackAuditFailure,
+) -> ! {
+    arch::x86_64::serial::write_str("[FAIL] Bootstrap stack watermark audit ");
+    arch::x86_64::serial::write_str(context);
+    arch::x86_64::serial::write_str(": ");
+    arch::x86_64::serial::write_str(error.as_str());
+    arch::x86_64::serial::write_str("\r\n");
+
+    if let Some(pointer) = error.pointer_diagnostic() {
+        let current_rsp = pointer.current_rsp();
+        let start = pointer.start();
+        let end = pointer.end();
+        let canary_end = pointer.canary_end();
+
+        arch::x86_64::serial::write_str("[STACK-DIAG] rsp=");
+        arch::x86_64::serial::write_hex_u64(current_rsp);
+        arch::x86_64::serial::write_str(" start=");
+        arch::x86_64::serial::write_hex_u64(start);
+        arch::x86_64::serial::write_str(" end=");
+        arch::x86_64::serial::write_hex_u64(end);
+        arch::x86_64::serial::write_str(" canary_end=");
+        arch::x86_64::serial::write_hex_u64(canary_end);
+        arch::x86_64::serial::write_str(" stack_bytes=");
+        arch::x86_64::serial::write_dec_u64(end - start);
+        arch::x86_64::serial::write_str("\r\n");
+
+        arch::x86_64::serial::write_str("[STACK-DIAG] relation=");
+        if current_rsp < start {
+            arch::x86_64::serial::write_str("below_start bytes_below_start=");
+            arch::x86_64::serial::write_dec_u64(start - current_rsp);
+        } else if current_rsp <= canary_end {
+            arch::x86_64::serial::write_str("inside_canary bytes_into_canary=");
+            arch::x86_64::serial::write_dec_u64(current_rsp - start);
+        } else if current_rsp >= end {
+            arch::x86_64::serial::write_str("above_end bytes_above_end=");
+            arch::x86_64::serial::write_dec_u64(current_rsp - end);
+        } else {
+            arch::x86_64::serial::write_str("inside_usable_range offset_from_start=");
+            arch::x86_64::serial::write_dec_u64(current_rsp - start);
+        }
+        arch::x86_64::serial::write_str("\r\n");
+
+        if current_rsp <= end {
+            arch::x86_64::serial::write_str("[STACK-DIAG] depth_from_top_bytes=");
+            arch::x86_64::serial::write_dec_u64(end - current_rsp);
+            arch::x86_64::serial::write_str("\r\n");
+        }
+    }
+
+    debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_FAILED\r\n");
+    arch::x86_64::halt_forever();
+}
+
 /// Allocate one frame for a bounded boot-time smoke test or stop with a useful diagnostic.
 fn allocate_frame_or_halt<'a, S: memory::MemoryRegionSource>(
     allocator: &mut memory::PhysicalFrameAllocator<'a, S>,
@@ -1572,15 +1630,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         bootstrap_stack_for_reclaim.end(),
     ) {
         Ok(report) => report,
-        Err(error) => {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Bootstrap stack watermark audit before reclaim: ",
-            );
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
+        Err(error) => report_bootstrap_stack_audit_failure("before reclaim", error),
     };
     let current_rsp_before_reclaim = stack_report_before_reclaim.current_rsp();
     arch::x86_64::serial::write_str("[STACK] pre_reclaim_high_water_bytes=");
@@ -5566,15 +5616,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         bootstrap_stack.end(),
     ) {
         Ok(report) => report,
-        Err(error) => {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Bootstrap stack watermark audit before activation: ",
-            );
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
+        Err(error) => report_bootstrap_stack_audit_failure("before activation", error),
     };
     let current_stack_pointer = stack_report.current_rsp();
     let previous_stack_byte = match current_stack_pointer.checked_sub(1) {

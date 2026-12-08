@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased — bootstrap-stack failure diagnostics
+
+### Added
+- Preserve the exact RSP, linker-defined bootstrap-stack start/end, and canary boundary when the runtime stack audit rejects the active pointer.
+- Emit stack relation (`below_start`, `inside_canary`, or `above_end`), byte distance from the violated boundary, total stack size, and depth from stack top in the QEMU serial log.
+- Route both pre-reclaim and pre-activation stack-audit failures through one fail-closed diagnostic path.
+- Extend the stack contract test to verify that the diagnostic payload preserves all captured addresses.
+
+### Validation boundary
+- Based on the full-source artifact for commit `9e3a0ae58a26e58c0187baa9c41187bdb266b4aa` and QEMU boot diagnostics from run `48019738517`.
+- The Normal profile reached the pre-reclaim watermark audit after the CPU, descriptor tables, ACPI root catalog, memory-map, image-mapping, reservation, and bootloader-reclaim checks passed.
+- The supplied serial log does not contain numeric RSP or stack-bound values; therefore it does not distinguish a stack-frame overrun from a bounds/entry-state mismatch.
+- This candidate adds diagnostics only. It does not enlarge the stack, weaken the watermark/canary checks, reclaim memory, enable interrupts, or activate production CR3. Exact-commit Rustfmt, build, and QEMU validation remain pending.
+
 All notable project changes are recorded here. This file tracks source changes
 and validation evidence; it does not imply that an experimental candidate is
 a stable release.
