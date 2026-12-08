@@ -5452,6 +5452,11 @@ pub(crate) fn run() -> ! {
         arch::x86_64::serial::write_str("[ OK ] Detached page-table frame ownership, reclamation, and PMM reuse test passed\r\n");
         debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_PASSED\r\n");
     }
+    report_bootstrap_stack_checkpoint(
+        "post_owned_page_table_lifecycle",
+        bootstrap_stack.start(),
+        bootstrap_stack.end(),
+    );
 
     // Exercise the end-to-end registered address-space destruction transaction.
     {
@@ -5664,10 +5669,20 @@ pub(crate) fn run() -> ! {
         arch::x86_64::serial::write_str("[ OK ] Registered detached address-space destruction and resource audit test passed\r\n");
         debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_PASSED\r\n");
     }
+    report_bootstrap_stack_checkpoint(
+        "post_registered_address_space_destruction",
+        bootstrap_stack.start(),
+        bootstrap_stack.end(),
+    );
 
     // Exercise the generic page-table builder with real, domain-claimed Buddy
     // frame tokens. The test uses a dedicated subrange of the KernelImage
     // reservation, so it cannot overlap the normal PMM's allocatable inventory.
+    report_bootstrap_stack_checkpoint(
+        "pre_buddy_page_table_experiment",
+        bootstrap_stack.start(),
+        bootstrap_stack.end(),
+    );
     let buddy_page_table_report = match arch::x86_64::buddy_page_table::run(
         &page_table_inspector,
         &direct_map,
@@ -5684,6 +5699,11 @@ pub(crate) fn run() -> ! {
             arch::x86_64::halt_forever();
         }
     };
+    report_bootstrap_stack_checkpoint(
+        "post_buddy_page_table_experiment",
+        bootstrap_stack.start(),
+        bootstrap_stack.end(),
+    );
     arch::x86_64::serial::write_str(
         "[ OK ] Buddy-backed detached page-table allocation, map/unmap, and reclamation passed\r\n",
     );

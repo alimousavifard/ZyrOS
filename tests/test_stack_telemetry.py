@@ -21,6 +21,10 @@ COMMON = (
     ("post_candidate_mapping_build", 5500, "STACK-CHECKPOINT"),
     ("post_hhdm_admission", 5200, "STACK-CHECKPOINT"),
     ("post_activation_readiness", 4800, "STACK-CHECKPOINT"),
+    ("post_owned_page_table_lifecycle", 4700, "STACK-CHECKPOINT"),
+    ("post_registered_address_space_destruction", 4500, "STACK-CHECKPOINT"),
+    ("pre_buddy_page_table_experiment", 4500, "STACK-CHECKPOINT"),
+    ("post_buddy_page_table_experiment", 4300, "STACK-CHECKPOINT"),
     ("post_page_table_experiments", 4300, "STACK-CHECKPOINT"),
     ("post_hhdm_nx_audit", 4000, "STACK-CHECKPOINT"),
 )
@@ -94,6 +98,29 @@ class StackTelemetryTests(unittest.TestCase):
         self.assertIn("post_candidate_table_pool_init\t65536", result.stdout)
         self.assertIn("post_buddy_runtime\t65536", result.stdout)
         self.assertIn("final_runtime_ready\t65536", result.stdout)
+
+    def test_reports_page_table_experiment_boundaries(self) -> None:
+        result = self.run_parser(build_log("normal"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        phases = [
+            "post_owned_page_table_lifecycle",
+            "post_registered_address_space_destruction",
+            "pre_buddy_page_table_experiment",
+            "post_buddy_page_table_experiment",
+            "post_page_table_experiments",
+        ]
+        positions = [result.stdout.index(phase) for phase in phases]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_rejects_missing_buddy_experiment_boundary(self) -> None:
+        text = build_log("normal")
+        text = "".join(
+            line for line in text.splitlines(keepends=True)
+            if "phase=post_buddy_page_table_experiment" not in line
+        )
+        result = self.run_parser(text)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing stack telemetry phase", result.stderr)
 
     def test_accepts_cr3_profile_with_profile_specific_checkpoint(self) -> None:
         result = self.run_parser(build_log("cr3"))
