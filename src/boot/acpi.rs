@@ -162,8 +162,9 @@ impl AcpiError {
                 "complete ACPI root table is outside ACPI-mapped memory"
             }
             Self::InvalidRootTableSignature => "ACPI root-table signature does not match RSDT/XSDT",
-            Self::InvalidRootTableLength =>
-                "ACPI root-table length is invalid or exceeds the bound",
+            Self::InvalidRootTableLength => {
+                "ACPI root-table length is invalid or exceeds the bound"
+            }
             Self::InvalidRootTableEntryArray => {
                 "ACPI root-table entry array has an invalid byte length"
             }
@@ -192,7 +193,7 @@ impl AcpiDiscovery {
     pub const fn error(&self) -> Option<AcpiError> {
         match self {
             Self::Available(_) => None,
-            Self::Unavailable(error) => Some(error),
+            Self::Unavailable(error) => Some(*error),
         }
     }
 }
@@ -310,14 +311,8 @@ unsafe fn capture_rsdp<S: MemoryRegionSource + ?Sized>(
     // define a natural-alignment requirement for the table header itself.
     // Read the packed firmware data as bytes and validate the complete table
     // before copying its bounded entry list into the kernel-owned snapshot.
-    let root_table = unsafe {
-        capture_root_table(
-            root_kind,
-            root_physical_address,
-            hhdm_offset,
-            memory_map,
-        )?
-    };
+    let root_table =
+        unsafe { capture_root_table(root_kind, root_physical_address, hhdm_offset, memory_map)? };
 
     Ok(AcpiRsdpSnapshot {
         physical_address,
@@ -370,14 +365,10 @@ unsafe fn capture_root_table<S: MemoryRegionSource + ?Sized>(
     };
     let length = read_u32(header, 4).ok_or(AcpiError::InvalidRootTableLength)?;
     let length_usize = usize::try_from(length).map_err(|_| AcpiError::InvalidRootTableLength)?;
-    if length_usize < ACPI_SDT_HEADER_BYTES as usize
-        || length_usize > MAX_ACPI_ROOT_TABLE_BYTES
-    {
+    if length_usize < ACPI_SDT_HEADER_BYTES as usize || length_usize > MAX_ACPI_ROOT_TABLE_BYTES {
         return Err(AcpiError::InvalidRootTableLength);
     }
-    if root_virtual_address
-        .checked_add(length as u64)
-        .is_none()
+    if root_virtual_address.checked_add(length as u64).is_none()
         || root_virtual_address_usize
             .checked_add(length_usize)
             .is_none()
@@ -391,9 +382,8 @@ unsafe fn capture_root_table<S: MemoryRegionSource + ?Sized>(
     // SAFETY: The complete declared table range is covered by validated
     // ACPI-mapped memory and therefore present in Limine's HHDM. The length
     // is bounded above and the byte pointer does not require natural alignment.
-    let table = unsafe {
-        slice::from_raw_parts(root_virtual_address_usize as *const u8, length_usize)
-    };
+    let table =
+        unsafe { slice::from_raw_parts(root_virtual_address_usize as *const u8, length_usize) };
     parse_root_table_bytes(table, root_kind)
 }
 
@@ -414,8 +404,7 @@ fn parse_root_table_bytes(
     }
 
     let length = read_u32(bytes, 4).ok_or(AcpiError::InvalidRootTableLength)?;
-    let length_usize =
-        usize::try_from(length).map_err(|_| AcpiError::InvalidRootTableLength)?;
+    let length_usize = usize::try_from(length).map_err(|_| AcpiError::InvalidRootTableLength)?;
     if length_usize < ACPI_SDT_HEADER_BYTES as usize
         || length_usize > MAX_ACPI_ROOT_TABLE_BYTES
         || bytes.len() != length_usize
@@ -597,6 +586,13 @@ fn set_checksum(bytes: &mut [u8], checksum_offset: usize) -> bool {
 pub(crate) fn test_rsdp_parser_contract() -> bool {
     use crate::memory::MemoryRegion;
 
+    let unavailable = AcpiDiscovery::Unavailable(AcpiError::MissingResponse);
+    if unavailable.snapshot().is_some()
+        || unavailable.error() != Some(AcpiError::MissingResponse)
+    {
+        return false;
+    }
+
     let mut bytes = [0u8; RSDP_V2_MIN_BYTES];
     bytes[..8].copy_from_slice(RSDP_SIGNATURE);
     bytes[15] = 2;
@@ -702,9 +698,8 @@ pub(crate) fn test_rsdp_parser_contract() -> bool {
 
     let mut oversized_root_table = [0u8; ACPI_SDT_HEADER_BYTES as usize];
     oversized_root_table[..4].copy_from_slice(b"RSDT");
-    oversized_root_table[4..8].copy_from_slice(
-        &((MAX_ACPI_ROOT_TABLE_BYTES as u32) + 1).to_le_bytes(),
-    );
+    oversized_root_table[4..8]
+        .copy_from_slice(&((MAX_ACPI_ROOT_TABLE_BYTES as u32) + 1).to_le_bytes());
     if parse_root_table_bytes(&oversized_root_table, AcpiRootKind::Rsdt)
         != Err(AcpiError::InvalidRootTableLength)
     {
@@ -734,8 +729,7 @@ pub(crate) fn test_rsdp_parser_contract() -> bool {
         return false;
     }
 
-    let too_many_length = ACPI_SDT_HEADER_BYTES as usize
-        + (MAX_ACPI_ROOT_TABLE_ENTRIES + 1) * 4;
+    let too_many_length = ACPI_SDT_HEADER_BYTES as usize + (MAX_ACPI_ROOT_TABLE_ENTRIES + 1) * 4;
     let mut too_many_entries = [0u8; MAX_ACPI_ROOT_TABLE_BYTES];
     too_many_entries[..4].copy_from_slice(b"RSDT");
     too_many_entries[4..8].copy_from_slice(&(too_many_length as u32).to_le_bytes());
@@ -747,10 +741,8 @@ pub(crate) fn test_rsdp_parser_contract() -> bool {
     if !set_checksum(&mut too_many_entries[..too_many_length], 9) {
         return false;
     }
-    if parse_root_table_bytes(
-        &too_many_entries[..too_many_length],
-        AcpiRootKind::Rsdt,
-    ) != Err(AcpiError::TooManyRootTableEntries)
+    if parse_root_table_bytes(&too_many_entries[..too_many_length], AcpiRootKind::Rsdt)
+        != Err(AcpiError::TooManyRootTableEntries)
     {
         return false;
     }
