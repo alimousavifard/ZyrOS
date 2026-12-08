@@ -3,7 +3,7 @@
 **Snapshot date:** 2026-12-09
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable release
-**Working-copy note:** GitHub Actions CI #179 accepted commit `f025163`. Local `main` now contains the corresponding K-02A.2 stack-diagnostics baseline. The next candidate adds checkpoints around the owned page-table lifecycle, registered address-space destruction, and Buddy-backed page-table experiment to isolate the observed high-water increase. This candidate is not yet accepted by Rustfmt, Clippy, Kernel build or exact-commit QEMU CI. No stack reduction is claimed; K-02B remains open.
+**Working-copy note:** GitHub Actions CI #179 accepted commit `f025163`. Local `main` now contains K-02A.3 diagnostic candidate `75dfefb` and its roadmap/changelog updates. The candidate adds checkpoints around the owned page-table lifecycle, registered address-space destruction, and Buddy-backed page-table experiment to isolate the observed high-water increase. It is not yet accepted by Rustfmt, Clippy, Kernel build or exact-commit QEMU CI. No stack reduction is claimed; K-02B remains open.
 
 ## 1. Validation snapshot
 
@@ -54,10 +54,10 @@ than a lower RSP at the checkpoint itself. Later Buddy ownership/runtime
 checkpoints do not report further high-water growth. These observations
 localize the area of interest but do not yet identify one responsible function.
 
-The next diagnostic candidate adds checkpoints around three operations:
+K-02A.3 at commit `75dfefb` adds checkpoints around three operations:
 owned page-table lifecycle/reclamation, registered address-space destruction,
-and the Buddy-backed page-table experiment. The parser will require these
-boundaries and validate their order. The goal is to identify which operation
+and the Buddy-backed page-table experiment. The parser requires these
+boundaries and validates their order. The goal is to identify which operation
 first touches the additional stack region before changing any workspace size,
 array capacity, or storage strategy.
 

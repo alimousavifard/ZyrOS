@@ -1,17 +1,30 @@
 # Changelog
 
-## Unreleased — stage-local Bootstrap Stack checkpoint candidate (K-02A.2)
+## Unreleased — page-table experiment Stack isolation candidate (K-02A.3)
 
 ### Changed
-- Add named checkpoints after candidate page-table pool initialization, candidate mapping construction, HHDM admission, activation readiness, page-table experiments, HHDM NX auditing, critical table reclamation, Buddy ownership/runtime, allocator setup, and CR3 rollback.
-- Include current RSP and current depth at each new checkpoint so the active pointer can be compared with the persistent fill-pattern high-water mark.
-- Require the common checkpoint sequence in every QEMU profile and validate the distinct non-CR3 Buddy and CR3 rollback sequences.
+- Add checkpoints after the owned page-table lifecycle test and registered address-space destruction test.
+- Add immediately-before and immediately-after checkpoints around the Buddy-backed page-table experiment.
+- Require the new boundaries in the telemetry parser and test their ordering, presence and missing-phase rejection.
 - Preserve the 64 KiB bootstrap stack, 256-byte canary, 2 KiB hard minimum, 512-frame page-table workspace, allocator ownership and CR3 NO-GO policy.
 
 ### Validation boundary
-- Local validation: 43 Python tests passed, including normal and CR3-profile parser cases; metadata, Bash syntax, workflow YAML and whitespace checks passed.
+- Local validation: 45 Python tests passed; project metadata, Bash syntax, workflow YAML and whitespace checks passed.
 - Rustfmt, Clippy, Kernel build, ELF/ISO and all five QEMU profiles remain pending exact-commit CI.
-- This change adds diagnostic checkpoints only; it does not claim a stack-usage reduction.
+- This change is diagnostic-only; it does not claim a stack-usage reduction.
+
+## CI #179 accepted — stage-local Bootstrap Stack high-water localization (K-02A.2)
+
+### Accepted evidence
+- Commit `f025163` passed GitHub Actions #179 in 1m 29s with all five QEMU profiles.
+- The logs show a 2,816-byte high-water increase between `post_activation_readiness` and `post_page_table_experiments` in Normal, Exception, IST1 and CR3 rollback profiles.
+- HHDM NX rollback shows a 3,040-byte increase over the same interval, 224 bytes above the other profiles.
+- The reported `current_rsp` remains unchanged across those checkpoints; later Buddy ownership/runtime checkpoints show no additional increase.
+- The 64 KiB stack, 512-frame table workspace and allocator ownership behavior remain unchanged.
+
+### Next
+- K-02A.3 adds sub-phase checkpoints to distinguish the owned page-table lifecycle test, registered address-space destruction test and Buddy-backed page-table experiment.
+- Do not change workspace sizes, array capacities or stack reservation until the responsible operation is isolated and validated.
 
 ## Unreleased — CI #178 accepted Bootstrap Stack telemetry baseline
 

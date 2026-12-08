@@ -146,6 +146,37 @@ all five QEMU profiles and exact-commit CI pass. This is diagnostic-only and
 must not change the 64 KiB stack, 512-frame page-table capacity, or ownership
 semantics.
 
+### K-02A.3 — Page-table experiment sub-phase Stack isolation
+
+**Proposed subject**
+
+```text
+test(boot): isolate stack growth across page-table experiments
+```
+
+**Suggested body**
+
+```text
+Add checkpoints after the owned page-table lifecycle test and registered
+address-space destruction test, plus immediately before and after the
+Buddy-backed page-table experiment. Require the new phases in the ordered
+telemetry parser and add regression coverage for phase presence and ordering.
+Keep all memory ownership, workspace capacities, the 64 KiB stack and
+production CR3 NO-GO behavior unchanged. This is diagnostic-only; it does not
+claim a reduction in Stack usage.
+```
+
+**Primary files**: `src/boot/orchestrator/mod.rs`,
+`scripts/check-stack-telemetry.py`, `tests/test_stack_telemetry.py`,
+`docs/STATUS.md`, `docs/ROADMAP.md`, `CHANGELOG.md`.
+
+**Acceptance**: all new checkpoints appear exactly once and in order in all
+five QEMU profiles; the existing profile-specific Buddy/CR3 checkpoint
+sequences remain valid; stack accounting, current-RSP bounds, canary and
+monotonic high-water checks pass; all five QEMU profiles and exact-commit CI
+pass. No stack resize, frame-capacity reduction, allocator behavior or
+ownership transfer change is permitted in this commit.
+
 ### K-02B — Data-driven Bootstrap Stack usage reduction
 
 **Proposed subject**
