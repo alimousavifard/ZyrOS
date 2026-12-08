@@ -4,6 +4,39 @@ This roadmap describes intended engineering order. A milestone is complete
 only when its acceptance criteria pass on the exact pushed commit. It is not
 a release-date promise.
 
+## Execution model — parallel tracks with explicit dependencies
+
+The roadmap has one critical kernel path and parallel hosted/platform paths.
+The hosted Intelligence and Device Model work may proceed without becoming a
+Kernel dependency. Parallel design does not mean that runtime integrations may
+skip their prerequisites.
+
+- **Product and architecture contracts** define vocabulary and boundaries
+  before implementation.
+- **Kernel track** stabilizes boot, memory, hardware mechanisms and the native
+  execution environment.
+- **Hosted platform tracks** validate Device Model, Intelligence and Managed
+  Node contracts using ordinary hosted Rust tests.
+- **Native integration** begins only after the relevant local System API,
+  process/runtime and networking services exist.
+
+A PR number is not a dependency declaration. Kernel and hosted-platform PRs
+may be reviewed in parallel when their interfaces are stable and neither
+introduces a dependency from `platform/` into the freestanding Kernel.
+
+## Track P — Product and architecture contracts
+
+| Milestone | Goal | Status | Acceptance gate |
+|---|---|---|---|
+| P0 | Canonical product definition and non-goals | **Documented in proposed baseline** | `PRODUCT_VISION.md` reviewed; scope and product pillars do not imply implementation |
+| P1 | Canonical Node/Device model | **Proposed** | `DEVICE_MODEL.md` and ADR-036 reviewed; Node/Device ownership, execution mode, deployment form, identity, trust, state and capability boundaries are unambiguous |
+| P2 | Hosted Device Model contract | Planned | Proposed `zyros-device-model` crate has versioned types, validation, serialization and compatibility tests; no Kernel dependency |
+| P3 | Managed Node product boundary | Planned | Agent privilege model, supported host API, enrollment, update, offline and recovery contracts reviewed before host-specific implementation |
+
+Track P is architecture work, not evidence that Device Registry, discovery,
+Managed Agent or remote management is implemented.
+
+
 ## Track A — Repository and engineering foundation
 
 | Milestone | Goal | Status | Acceptance gate / remaining work |
@@ -11,11 +44,11 @@ a release-date promise.
 | A0 | Canonical documentation, explicit license, provenance, security policy and repository hygiene | **Accepted — CI #147** | Git-index inventory regression tests and full workflow pass on `9050443` |
 | A1 | Hardware Accessed-bit correctness in detached page-table walks | **Accepted — CI #143, retained by #147** | Accessed-only policy test and all QEMU profiles pass |
 | A2 | Post-resume candidate retention audit | **Accepted — CI #143, retained by #147** | CR3 profile reports zero failure mask; root, workspace, translations and PMM predicates pass |
-| A3 | Reproducible hosted platform workspace | In progress | CI #152 includes and uses the separate platform lockfile with `--locked`; verify it is committed with `git ls-files --error-unmatch platform/Cargo.lock` |
-| A4 | Automated source quality gates | In progress | Strict Rustfmt and both Clippy commands pass CI #152; review remaining warnings before adopting `-D warnings` |
-| A5 | Dependency and release governance | In progress | CI #152 audits 86 packages with zero policy failures; advisory review, supported hardware matrix, release tags and artifact signing remain open |
+| A3 | Reproducible hosted platform workspace | **Accepted — source and CI #176** | Both root and `platform/Cargo.lock` are tracked; CI runs platform metadata, tests and Clippy with `--locked`; exact-commit CI #176 passed |
+| A4 | Automated source quality gates | In progress | Strict Rustfmt and both Clippy commands pass CI #176; review remaining warnings before adopting `-D warnings` |
+| A5 | Dependency and release governance | In progress | CI #176 retains the 86-package license audit with zero policy failures; advisory review, supported hardware matrix, release tags and artifact signing remain open |
 
-Track A is not release-ready until A3–A5 are closed. Kernel feature work must
+Track A is not release-ready until A4–A5 are closed. Kernel feature work must
 not rely on unresolved production activation assumptions.
 
 ## Track B — Kernel execution foundation
@@ -50,16 +83,82 @@ scheduler or filesystem:
 The hosted runtime must not receive privileged Kernel authority merely because
 it is part of the same product.
 
-## Track D — Device Fabric
+## Track D — Device Fabric and Device Management
 
-1. Stable Node identity and trust enrollment.
-2. Authenticated discovery and capability exchange.
-3. Persistent atomic replay protection.
-4. Versioned transport and message lifecycle.
-5. Classification-aware work placement.
-6. Destination-side policy enforcement.
-7. Signed receipts and cross-Node audit.
-8. Failure recovery, retry and cancellation.
+This track consumes the proposed Track P model and existing hosted protocol
+contracts. It does not depend on the Kernel for its first Hosted prototype.
+
+1. Accept the Node/Device schema and compatibility boundary (P1/P2).
+2. Implement a hosted in-memory Device Registry for tests and prototypes; do
+   not call it production-persistent.
+3. Implement explicit Node enrollment, trust-anchor resolution, key rotation
+   and revocation contracts.
+4. Add authenticated discovery and capability exchange.
+5. Replace the in-memory replay guard with a persistent atomic implementation
+   before production side effects.
+6. Define versioned transport, message lifecycle, timeout, retry and
+   cancellation semantics.
+7. Enforce data classification and destination-side policy.
+8. Bind signed work receipts to the request, capability, input/output digests
+   and executing Node.
+9. Add health/availability observations with timestamps and freshness rules.
+10. Add failure recovery and cross-Node audit.
+
+## Track E — Managed Node and product delivery
+
+The Managed Node path is a product route, not a substitute for the Native
+Kernel. The first prototype should target one host platform to avoid building
+multiple incomplete adapters at once.
+
+1. Define the Agent privilege boundary, update model, enrollment and local
+   authorization contract.
+2. Build a Linux Managed Agent prototype as the recommended first engineering
+   target; validate inventory, heartbeat and read-only diagnostics.
+3. Add one low-risk, policy-bounded operation with destination-side audit.
+4. Prove safe offline behavior, credential revocation and update rollback.
+5. Add Windows support after the Agent contract and Linux prototype are stable.
+6. Integrate a Native ZyrOS Node only after the local System API and networking
+   runtime are available.
+7. Add VM/container packaging as deployment forms; do not treat Virtual as a
+   mutually exclusive Node execution mode.
+
+The Linux-first choice is a proposed engineering wedge, not a final market
+commitment. Product validation may change the initial host target.
+
+## Cross-track dependency rules
+
+- P0/P1 documentation and review can start immediately.
+- P2 hosted Device Model work may proceed alongside Kernel PRs after P1 is
+  reviewed; it must remain in the separate `platform/` workspace.
+- Kernel PRs for Stack, Buddy and Typed Boot Phases do not depend on Device
+  Fabric implementation.
+- A Managed Agent prototype may run on Linux before Native ZyrOS has User Mode,
+  provided it has its own host-side privilege and security boundary.
+- Native Node integration waits for the local System API, process/runtime and
+  networking foundations.
+- Distributed resource scheduling waits for trustworthy telemetry, workload
+  lifecycle, policy enforcement and failure/recovery semantics.
+- Robotics and industrial actuation remain deferred until deterministic local
+  safety controls and independent interlocks exist.
+
+## Proposed PR sequence
+
+| Track | PR | Scope | Dependency |
+|---|---|---|---|
+| Architecture | ARCH-00 | Product Vision, Device Model, ADR-036 and documentation authority | Current source baseline |
+| Kernel | K-01 | CI telemetry ordering, exact status and repository hygiene | Current source baseline |
+| Kernel | K-02 | Re-measure and improve Bootstrap Stack headroom | K-01 recommended; no Device Fabric dependency |
+| Kernel | K-03 | Correct Buddy/PMM fallback and prove ownership invariants | K-02 recommended; independent of hosted contracts |
+| Platform | D-01 | Hosted `zyros-device-model` types and contract tests | ARCH-00 reviewed; separate workspace |
+| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | K-03 accepted |
+| Kernel | K-05 | ACPI, MMIO, interrupt controller and timer sequence | Existing ADR-034 and Kernel acceptance gates |
+| Platform | D-02 | Linux Managed Agent read-only prototype | D-01 plus Agent security/update design |
+| Platform | I-01 | Intelligence runtime and policy-bounded diagnostics | Existing hosted contracts; no Kernel privilege |
+| Integration | F-01 | First two-Node Device Management MVP | D-01, D-02 and secure enrollment/transport contracts |
+
+This is a dependency-aware plan, not a requirement to serialize independent
+hosted and Kernel work. Do not combine Kernel behavior changes and broad
+Device Fabric implementation in one PR.
 
 ## Release gates
 

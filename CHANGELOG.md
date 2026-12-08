@@ -1,19 +1,32 @@
 # Changelog
 
-## Unreleased — CI performance telemetry and Node 24 cache maintenance
+## Unreleased — product and Device Model architecture baseline
 
 ### Changed
-- Upgrade `actions/cache` from v4 to v6 to remove the Node.js 20 deprecation warning on GitHub-hosted runners.
-- Record whether Cargo cache restoration was an exact hit, a restore-key hit, or a miss.
-- Publish cache-directory sizes before and after the build.
-- Record each QEMU profile runtime, QMP shutdown result, QEMU exit code, and final acceptance status in the GitHub job summary.
-- Record total post-checkout workflow wall-clock time.
-- Preserve the existing single-job topology until measured per-stage data justifies parallelization.
+- Add a product-vision document that separates product intent and non-goals from technical architecture.
+- Add a proposed Device/Node model defining identity, ownership, execution mode, deployment environment, capabilities and independent state dimensions.
+- Add proposed ADR-036 to complement ADR-014 without replacing the existing authenticated Node protocol decision.
+- Clarify that Native/Managed execution mode and Bare Metal/VM/Container deployment form are orthogonal.
+- Expand the roadmap into parallel Kernel, hosted Intelligence, Device Fabric and Managed Node tracks with explicit integration dependencies.
+- Correct the stale platform lockfile status: both workspace lockfiles are tracked and the hosted workspace is checked with `--locked`.
 
 ### Validation boundary
-- Based on exact successful CI #175 source (`5518319691fe8651b01a402c178f2360d9b676ec`).
-- This follow-up does not change kernel code, QEMU profile selection, test markers, timeout policy, release profile, or memory/security behavior.
-- Node 24 cache action and telemetry changes require exact-commit GitHub Actions validation. Parallelization is intentionally deferred because CI #175 already completed in 1m 46s and no per-step/cache-hit telemetry was captured in that run.
+- Documentation-only architecture baseline based on source commit `cc241d9056dfd7dbebe5602525cdff389ad701cc`.
+- No Kernel, boot, memory, protocol implementation or runtime behavior is changed.
+- ADR-036 remains proposed; the Device Model and Managed Agent are not implemented by this documentation change.
+- The source baseline passed exact-commit CI #176. This documentation update itself still requires its own CI run.
+
+## Unreleased — CI #176 accepted telemetry baseline
+
+### Accepted CI evidence
+- GitHub Actions #176 (`cc241d9056dfd7dbebe5602525cdff389ad701cc`) completed successfully in 1m 35s; the kernel/QEMU job completed in 1m 31s.
+- The workflow retained the five QEMU acceptance profiles and produced four artifacts: ISO, boot diagnostics, full-source snapshot with platform lockfile, and platform lock/license report.
+- The run includes the `actions/cache@v6` upgrade and cache/QEMU timing telemetry.
+
+### Validation boundary
+- CI #176 validates the source commit shown above, not the documentation-only changes in this working copy.
+- The QEMU profile rows still need a summary-layout correction; do not infer table correctness from workflow success.
+- Production CR3 activation remains NO-GO.
 
 ## Unreleased — CI #175 accepted performance baseline
 
@@ -26,7 +39,7 @@
 - CI #175 emitted a non-fatal Node.js 20 deprecation warning for `actions/cache@v4`; migration to the Node.js 24 cache action is tracked separately.
 
 ### Validation boundary
-- CI #175 is the latest accepted exact-commit baseline.
+- CI #175 was the latest accepted baseline at that point; it was superseded by CI #176 on commit `cc241d9`.
 - Production CR3 activation remains NO-GO.
 - No QEMU profile or acceptance gate was removed to achieve the shorter run.
 

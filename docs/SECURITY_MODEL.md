@@ -6,6 +6,8 @@ ZyrOS aims to preserve local user authority, isolate privileged mechanisms, mini
 
 ## 2. Trust boundaries
 
+The proposed Node/Device vocabulary and the distinction between identity, trust, health, availability and lifecycle are defined in [DEVICE_MODEL.md](DEVICE_MODEL.md). An identifier or discovered capability is not an authorization grant.
+
 ### Kernel boundary
 
 The kernel owns CPU privilege state, memory mappings, frame ownership, interrupt state, process isolation and privileged device access. Kernel mechanisms must be deterministic and must not depend on AI, network connectivity or a remote control plane.
@@ -22,7 +24,7 @@ RHELMA may authenticate a global/workspace principal and issue a signed request.
 
 ### Device Fabric boundary
 
-A signed message is not automatically trusted. Verification must use an externally resolved trust anchor, expected signer, audience, time bounds and a persistent atomic replay claim before side effects. The current in-memory replay guard is a test/development adapter, not a production implementation.
+A signed message is not automatically trusted. Node identity is the authenticated execution-boundary identity; Device identity identifies an inventoried resource and does not independently grant network or execution authority. Verification must use an externally resolved trust anchor, expected signer, audience, time bounds and a persistent atomic replay claim before side effects. The current in-memory replay guard is a test/development adapter, not a production implementation.
 
 ## 3. Memory and page-table rules
 

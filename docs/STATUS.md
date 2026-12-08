@@ -3,35 +3,36 @@
 **Snapshot date:** 2026-12-08
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable release
+**Working-copy note:** the source baseline below passed CI #176; the documentation-only changes in this working copy have not yet run through CI.
 
 ## 1. Validation snapshot
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **GitHub Actions #175** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48106751917) · `5518319691fe8651b01a402c178f2360d9b676ec` | **Passed** · all quality gates and five QEMU profiles |
-| Total CI duration | CI #175 | 1m 46s |
-| Rustfmt, metadata and dependency governance | CI #175 | Passed; 86 packages, 0 policy failures |
-| Memory Core and hosted platform tests | CI #175 | Passed |
-| Both Clippy jobs and freestanding check | CI #175 | Passed |
-| Kernel build, ELF/W^X audit and ISO | CI #175 | Passed |
-| Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #175 | All five profiles passed |
-| Boot diagnostics artifact | CI #175 | Produced; 20 log files across five profiles |
-| Full-source artifact | CI #175 | Produced; 155 manifest-tracked source files |
-| Platform lock/license artifact | CI #175 | 86 packages; 0 policy failures |
+| Latest exact-commit CI | **GitHub Actions #176** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48112868938) · `cc241d9056dfd7dbebe5602525cdff389ad701cc` | **Passed** · workflow and five QEMU profiles |
+| Total CI duration | CI #176 | 1m 35s; Kernel/QEMU job 1m 31s |
+| Rustfmt, metadata and dependency governance | CI #176 | Passed; 86 packages, 0 policy failures |
+| Memory Core and hosted platform tests | CI #176 | Passed |
+| Both Clippy jobs and freestanding check | CI #176 | Passed |
+| Kernel build, ELF/W^X audit and ISO | CI #176 | Passed |
+| Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #176 | All five profiles passed |
+| Boot diagnostics artifact | CI #176 | Produced; 20 log files across five profiles |
+| Full-source artifact | CI #176 | Produced; 155 manifest-tracked source files |
+| Platform lock/license artifact | CI #176 | 86 packages; 0 policy failures |
 | Production CR3 activation | Current | **NO-GO** |
 
-CI #175 completed in 1m 46s compared with 17m 16s for CI #174, an observed
-89.7% reduction in total wall-clock time. This is a measured run-to-run
-difference, not a controlled attribution: #175 did not publish the exact Cargo
-cache-hit state or per-step timings. The shorter run may reflect the combined
-QMP shutdown and cache behavior as well as runner/cache conditions. The next
-CI maintenance change adds cache-state, directory-size, per-QEMU-profile and
-overall-duration telemetry before considering parallel jobs.
+CI #176 completed in 1m 35s; the Build kernel and boot-test in QEMU job
+completed in 1m 31s. The run produced four artifacts: bootable ISO, boot
+diagnostics, full-source snapshot with hosted lockfile, and platform
+lock/license report. CI #176 upgrades `actions/cache` to v6 and adds cache and
+per-QEMU-profile timing telemetry. This run-to-run duration is an observation,
+not a controlled benchmark of every optimization.
 
-The #175 diagnostics contain all five profile log sets. Each reaches its
-profile-specific terminal marker, no kernel failure marker appears, and the
-successful workflow confirms that the runner's QMP shutdown, zero QEMU exit
-status and complete post-exit serial/debug-console acceptance checks passed.
+The current workflow still needs a summary-layout correction: QEMU profile
+rows are appended by `scripts/test-qemu.sh` after the initial summary has
+already opened the cache-directory table. The follow-up should buffer profile
+rows and render the QEMU table in a finalization step. Keep the single-job
+workflow until per-stage telemetry justifies parallelization.
 
 ## CI #175 — accepted deterministic QEMU shutdown and Cargo cache
 
@@ -56,12 +57,12 @@ remains fail-closed. The workflow also restores Cargo registries, Git
 dependencies and workspace target directories through a Rust-version- and
 lockfile-aware cache.
 
-CI #175 reported a non-fatal Node.js 20 deprecation warning because
-`actions/cache@v4` was forced to Node.js 24. The next maintenance change upgrades
-the action to v6 and adds cache-hit, directory-size, QEMU profile runtime and
-overall-duration reporting.
+Subsequent CI #176 upgrades `actions/cache` to v6 and adds cache-state,
+directory-size, QEMU profile runtime and overall-duration reporting. The QEMU summary row
+placement remains a small follow-up; the successful workflow does not imply
+that the generated Markdown tables are grouped as intended.
 
-Parallel job decomposition is deliberately deferred. At 1m 46s, the current
+Parallel job decomposition is deliberately deferred. At 1m 35s, the current
 single-job workflow is already short; additional runners, toolchain setup,
 artifact transfer and cache duplication may cost more than they save. Use
 measured stage timings before changing job topology.
@@ -352,7 +353,8 @@ These are bounded implementations and test results, not evidence of a complete g
 - Persistent filesystem, block storage and networking stack
 - Graphics, desktop shell and native application runtime
 - Intelligence Core runtime, durable memory/context, planner and Agent execution
-- Device Fabric discovery, transport, persistent replay protection and distributed execution
+- Canonical Node/Device Model crate, production Device Registry and Managed Agent
+- Device Fabric discovery, production transport, persistent replay protection and distributed execution
 
 ## 8. Repository and platform hygiene
 
@@ -360,12 +362,12 @@ The C1.3.8 baseline establishes a canonical documentation set, dual MIT OR Apach
 
 The following repository-level items remain open before calling the repository fully release-ready:
 
-1. Verify that `platform/Cargo.lock` is committed (`git ls-files --error-unmatch platform/Cargo.lock`); CI #152 included it and used `--locked`, but the source artifact alone does not prove Git-index membership.
+1. **Resolved in source baseline `cc241d9`:** both `Cargo.lock` and `platform/Cargo.lock` are tracked by Git. The workflow validates hosted platform metadata, tests and Clippy with `--locked`; exact-commit CI #176 passed.
 2. Complete a vulnerability/advisory review of the locked transitive dependency set before distribution. The SPDX policy audit itself passed for all 86 packages with zero policy failures in CI #152.
 3. Review the Clippy warning baseline; both Clippy commands passed, but warnings are not yet denied with `-D warnings`.
 4. Define a supported hardware matrix, release-tag policy, artifact-signing process and reproducible release procedure.
 
-The root Kernel workspace has a committed `Cargo.lock` and uses `--locked`. The hosted `platform/` workspace remains separate from the freestanding Kernel and is not a Kernel dependency. C1.3.11 packages the generated lockfile and license report into a full-source CI artifact so the reviewed lockfile can be committed without copying individual files.
+The root Kernel workspace and hosted `platform/` workspace each have a tracked `Cargo.lock` and are validated independently with `--locked`. The hosted workspace is not a Kernel dependency. CI #176 produced the full-source artifact with the hosted lockfile and the platform lock/license report.
 
 ## 9. Historical repository metadata-checker regression — run 47821744693
 

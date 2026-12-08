@@ -8,6 +8,8 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 
 | Document | Purpose |
 |---|---|
+| [PRODUCT_VISION.md](PRODUCT_VISION.md) | Product definition, pillars, scope, deployment dimensions and non-goals |
+| [DEVICE_MODEL.md](DEVICE_MODEL.md) | Proposed Node/Device identity, inventory, capability and state contract |
 | [STATUS.md](STATUS.md) | Exact current implementation and validation status |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Product planes, subsystem boundaries, RHELMA relationship |
 | [ROADMAP.md](ROADMAP.md) | Milestones, dependencies and acceptance gates |
@@ -22,8 +24,10 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 
 ## Documentation authority
 
+- `PRODUCT_VISION.md` is the source of truth for product intent, scope and non-goals.
+- `ARCHITECTURE.md` is the source of truth for technical planes, subsystem boundaries and dependency rules.
+- `DEVICE_MODEL.md` defines the proposed Node/Device vocabulary; it does not claim implementation.
 - `STATUS.md` is the source of truth for current implementation and validation.
-- `ARCHITECTURE.md` is the source of truth for intended product and subsystem boundaries.
 - `ROADMAP.md` is a plan, not a claim that planned capabilities exist.
 - ADRs record decisions and their status. A proposed ADR is not an accepted implementation.
 - Files under `REFERENCE/` are historical records. They do not override current status or architecture documents.
