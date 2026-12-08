@@ -1,33 +1,33 @@
 # ZyrOS engineering status
 
-**Snapshot date:** 2026-12-08
+**Snapshot date:** 2026-12-09
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable release
-**Working-copy note:** CI #178 accepted parent commit `1d57065`; local `main` now includes the CI #178 status reconciliation and a K-02A.2 stage-local telemetry candidate. The candidate is not yet accepted by Rustfmt, Clippy, Kernel build or exact-commit QEMU CI. K-02B remains open; no Stack reduction is claimed.
+**Working-copy note:** GitHub Actions CI #179 accepted commit `f025163`. Local `main` now contains the corresponding K-02A.2 stack-diagnostics baseline. The next candidate adds checkpoints around the owned page-table lifecycle, registered address-space destruction, and Buddy-backed page-table experiment to isolate the observed high-water increase. This candidate is not yet accepted by Rustfmt, Clippy, Kernel build or exact-commit QEMU CI. No stack reduction is claimed; K-02B remains open.
 
 ## 1. Validation snapshot
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **GitHub Actions #178** · `1d570654e6ba9ecc6832ed26ad6fda6250a4f031` | **Passed** · workflow and five QEMU profiles |
-| Total CI duration | CI #178 | 1m 23s |
-| Rust compiler / Cargo | CI #178 | `rustc 1.100.1`; `cargo 1.100.1` |
-| Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #178 | All five profiles passed |
-| Boot diagnostics artifact | CI #178 | Produced; 20 log files across five profiles |
-| Full-source artifact | CI #178 | Produced; 641 KB |
-| Platform lock/license artifact | CI #178 | Produced; 6.66 KB |
-| ISO artifact | CI #178 | Produced; 1.47 MB |
+| Latest exact-commit CI | **GitHub Actions #179** · `f0251637e97d91ffdd79e0624b9c265186ee40cc` | **Passed** · workflow and five QEMU profiles |
+| Total CI duration | CI #179 | 1m 29s |
+| Rust compiler / Cargo | CI #179 | `rustc 1.100.1`; `cargo 1.100.1` |
+| Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #179 | All five profiles passed |
+| Boot diagnostics artifact | CI #179 | Produced; 20 log files across five profiles |
+| Full-source artifact | CI #179 | Produced; 645 KB |
+| Platform lock/license artifact | CI #179 | Produced; 6.66 KB |
+| ISO artifact | CI #179 | Produced; 1.47 MB |
 | Production CR3 activation | Current | **NO-GO** |
 
-CI #178 completed in 1m 23s for commit `1d57065`. The run produced four
-artifacts: a 1.47 MB bootable ISO, 41.2 KB boot diagnostics archive, 641 KB
+CI #179 completed in 1m 29s for commit `f025163`. The run produced four
+artifacts: a 1.47 MB bootable ISO, 41.9 KB boot diagnostics archive, 645 KB
 full-source snapshot with hosted lockfile, and 6.66 KB platform lock/license
 report. The recorded cache state was `non-exact-or-miss` with
 `Exact cache hit=false`; the report lists 57 MB Cargo registry, 21 MB root
 target, and 357 MB `platform/target` after restore. This run-to-run duration
 is an observation, not a controlled benchmark of the cache or code changes.
 
-K-02A is accepted by exact-commit CI #178. The QEMU acceptance matrix reports
+K-02A.2 is accepted by exact-commit CI #179. The QEMU acceptance matrix reports
 the following 64 KiB bootstrap-stack measurements (bytes):
 
 | Profile | Pre-reclaim | Pre-CR3 | Final | Final high-water |
@@ -41,21 +41,33 @@ the following 64 KiB bootstrap-stack measurements (bytes):
 The lowest final headroom is 3,144 bytes in the HHDM NX rollback profile.
 All values exceed the existing 2 KiB hard minimum, but none meets the 16 KiB
 engineering target. K-02A is measurement-only: no stack resize or usage
-reduction has been performed. K-02B must use finer-grained checkpoints to
-identify where the high-water mark first increases before changing workspace
-sizes or storage strategy.
+reduction has been performed.
 
-The exact source snapshot attached to CI #178 matches all 164 manifest-listed
-files in the Git tree at `1d57065`. K-02A.2 is now implemented locally as a
-diagnostic-only candidate: it adds stage-local checkpoints around page-table
-construction, HHDM admission, activation readiness, page-table experiments,
-allocator reclamation/commit, and the CR3 rollback probe. The parser requires
-the common checkpoints, validates the profile-specific optional sequence,
-and checks current RSP depth against the observed high-water mark. Local Python
-regression tests pass; Rustfmt, Clippy, Kernel build and exact-commit QEMU CI
-are still required. Production CR3 activation remains **NO-GO**; the test-only
-rollback probe is not production transition-safety proof. Keep the single-job
-workflow until measured stage timings justify a change in job topology.
+The detailed serial logs show that the high-water mark first rises by 2,816
+bytes between `post_activation_readiness` and `post_page_table_experiments`
+in Normal, Exception, IST1 and CR3 rollback profiles. The HHDM NX rollback
+profile rises by 3,040 bytes over the same interval, an additional 224 bytes
+relative to the other profiles. The reported `current_rsp` remains unchanged
+across these checkpoints, so the observed increase is caused by previously
+untouched stack words being written during the intervening test path, rather
+than a lower RSP at the checkpoint itself. Later Buddy ownership/runtime
+checkpoints do not report further high-water growth. These observations
+localize the area of interest but do not yet identify one responsible function.
+
+The next diagnostic candidate adds checkpoints around three operations:
+owned page-table lifecycle/reclamation, registered address-space destruction,
+and the Buddy-backed page-table experiment. The parser will require these
+boundaries and validate their order. The goal is to identify which operation
+first touches the additional stack region before changing any workspace size,
+array capacity, or storage strategy.
+
+The exact source snapshot attached to CI #179 matches all 164 Git-tracked
+files at `f025163`; the archive also contains one generated source manifest. The new
+boundary-checkpoint candidate is based on that exact source. Local Python regression tests pass (45/45); Rustfmt, Clippy, Kernel build
+and exact-commit QEMU CI remain required for acceptance. Production CR3 activation
+remains **NO-GO**; the test-only rollback probe is not production
+transition-safety proof. Keep the single-job workflow until measured stage
+timings justify a change in job topology.
 
 ## CI #175 — accepted deterministic QEMU shutdown and Cargo cache
 
