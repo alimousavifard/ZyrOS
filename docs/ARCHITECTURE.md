@@ -163,3 +163,35 @@ No `platform/*` crate may become a Kernel dependency. CI tests these workspaces 
 - [Roadmap](ROADMAP.md)
 - [RHELMA source provenance and license scope](LICENSING.md)
 - [Architecture decisions](decisions/README.md)
+
+
+## 9. Kernel source organization and boot ownership
+
+The kernel source is organized around ownership and hardware boundaries rather
+than file size alone:
+
+| Module | Responsibility |
+|---|---|
+| `arch::x86_64::entry` | Limine entry trampoline, stack switch, linker-owned bootstrap stack |
+| `arch::x86_64::debugcon` | Earliest QEMU debug-port output, independent of COM1 |
+| `boot::limine` | Limine request markers, protocol ABI and base-revision validation |
+| `boot::workspaces` | Fixed-capacity BSS metadata and the single-owner `BootWorkspaces` bundle |
+| `boot::cpu_init` | Read-only CPUID capture, descriptor-table installation and IST1 bootstrap |
+| `boot::capture` | Pointer-free boot snapshot, ACPI root snapshot and boot contract checks |
+| `boot::reservations` | Translation of live virtual objects into physical reservation claims |
+| `boot::buddy_handoff` | Reversible all-zone Buddy preparation and complete-set validation |
+| `boot::activation` | Candidate page-table identity and HHDM permission checks |
+| `boot::diagnostics` | Boot-map and fail-closed stack diagnostics |
+
+The boot-workspace bundle is acquired once by the bootstrap processor. It is
+non-Copy and exposes disjoint mutable slices for reservation, PMM rollback,
+page-table inventory, Buddy preparation and critical mapping metadata. The
+backing arrays remain in linker-defined writable image sections and must be
+covered by image reservation and supervisor RW/NX audits before allocator
+activation.
+
+`zyros_kernel_main` remains the top-level orchestrator in the first
+modularization phase. Subsequent decomposition must use typed phase-state
+structures and explicit ownership transitions. Do not split a function
+mechanically if doing so obscures allocator lifetimes, frame ownership,
+interrupt state, CR3 rollback, or failure cleanup.

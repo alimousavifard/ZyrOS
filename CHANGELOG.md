@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased — boot architecture modularization (Phase 1)
+
+### Changed
+- Moved the x86-64 `_start` trampoline and linker-owned bootstrap-stack storage into `arch::x86_64::entry`; the stack watermark module now imports its fill pattern from that architecture boundary.
+- Moved QEMU debug-console I/O into `arch::x86_64::debugcon`, keeping early diagnostics separate from COM1 serial output.
+- Moved Limine base-revision request markers and volatile revision validation into the Limine protocol adapter.
+- Added `boot::workspaces::BootWorkspaces`, a non-Copy ownership bundle protected by an atomic one-shot acquisition gate. The underlying linker sections and capacities are preserved.
+- Extracted CPU discovery/descriptor-table initialization, Limine boot-info/ACPI capture, physical reservation translation, Buddy batch preflight, activation candidate checks, and fail-closed frame/stack diagnostics into focused boot modules.
+- Updated metadata regression checks to enforce the new module boundaries and preserve the existing boot contracts.
+
+### Compatibility and safety boundaries
+- This is a source-organization refactor. It does not enable interrupts, change CR3, alter physical-memory ownership, change BSS capacities, increase the 64 KiB bootstrap stack, or relax stack/ELF/RW-NX checks.
+- `zyros_kernel_main` remains the top-level boot orchestrator in this phase. Its remaining long memory, page-table, and rollback sequences are intentionally deferred for typed phase-state extraction rather than split mechanically by line count.
+
+### Validation boundary
+- Based on the exact CI #165 full-source artifact at commit `7f09dd567ec46c10cfcd33aa3e957f15e63e1e60`.
+- GitHub Actions #165 failed at `Verify Rust formatting in both workspaces`; the kernel build and QEMU tests did not run. The candidate also normalizes the obvious formatter mismatch in the newly moved BSS array initializer.
+- The editing environment has no Rust toolchain or QEMU. Python repository tests, metadata checks, shell syntax, ZIP/manifest integrity, and patch applicability are checked locally; exact-commit Rustfmt, Clippy, kernel build, ELF audit, and all QEMU profiles remain pending.
+
 ## Unreleased — bootstrap-stack overflow remediation
 
 ### Added

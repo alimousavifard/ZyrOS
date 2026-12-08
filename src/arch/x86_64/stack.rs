@@ -9,8 +9,9 @@
 
 use core::arch::asm;
 
-/// Must match the fill pattern written by `_start` in `src/main.rs`.
-pub const BOOTSTRAP_STACK_FILL_PATTERN: u64 = crate::BOOTSTRAP_STACK_FILL_PATTERN;
+/// Must match the fill pattern written by `_start` in `src/arch/x86_64/entry.rs`.
+pub const BOOTSTRAP_STACK_FILL_PATTERN: u64 =
+    crate::arch::x86_64::entry::BOOTSTRAP_STACK_FILL_PATTERN;
 pub const BOOTSTRAP_STACK_CANARY_BYTES: u64 = 256;
 pub const MIN_BOOTSTRAP_STACK_HEADROOM_BYTES: u64 = 2048;
 const WORD_BYTES: u64 = core::mem::size_of::<u64>() as u64;

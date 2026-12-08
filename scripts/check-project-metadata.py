@@ -276,6 +276,13 @@ contract_tests = read("src/boot/contract_tests.rs")
 main = read("src/main.rs")
 boot_mod = read("src/boot/mod.rs")
 diagnostics = read("src/boot/diagnostics.rs")
+workspaces = read("src/boot/workspaces.rs")
+buddy_handoff = read("src/boot/buddy_handoff.rs")
+reservations = read("src/boot/reservations.rs")
+activation_helpers = read("src/boot/activation.rs")
+cpu_init = read("src/boot/cpu_init.rs")
+boot_capture = read("src/boot/capture.rs")
+limine_adapter = read("src/boot/limine.rs")
 require("audit_buddy_hhdm_admission(" in main and "ZYROS_BUDDY_HHDM_ADMISSION_PASSED" in main,
         "normal QEMU boot path does not exercise the Buddy HHDM admission audit")
 require("buddy_page_table::run(" in main and "ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED" in main,
@@ -293,6 +300,33 @@ require("into_handoff_domain()" in main
         and "into_domain_parts()" in main
         and "ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_PASSED" in main,
         "kernel boot path is missing the reversible PMM-to-Buddy handoff rehearsal")
+require("reserve_virtual_range" in reservations
+        and "reserve_runtime_object_range" in reservations,
+        "boot-time physical reservation translation must remain in its dedicated module")
+require("candidate_range_matches_active" in activation_helpers
+        and "candidate_hhdm_frame_is_safe" in activation_helpers,
+        "detached address-space candidate checks must remain in their dedicated module")
+require("CpuInfo::detect()" in cpu_init
+        and "descriptor_tables::initialize()" in cpu_init
+        and "CpuBootstrapState" in cpu_init
+        and "boot::cpu_init::initialize()" in main
+        and "CpuInfo::detect()" not in main,
+        "CPU discovery and descriptor-table bootstrap must remain a typed boot stage")
+require("capture_and_validate" in boot_capture
+        and "AcpiDiscovery" in boot_capture
+        and "BootInfoSnapshot::capture_from_limine" in boot_capture
+        and "boot::capture::capture_and_validate" in main
+        and "BootInfoSnapshot::capture_from_limine" not in main,
+        "Limine boot-info capture and ACPI contract validation must remain a dedicated boot stage")
+require("LIMINE_REQUESTS_START" in limine_adapter
+        and "LIMINE_REQUESTS_END" in limine_adapter
+        and "loaded_base_revision" in limine_adapter
+        and "MINIMUM_LIMINE_BASE_REVISION" in limine_adapter,
+        "Limine request markers and base-revision validation must be owned by the Limine adapter")
+require("pub(crate) mod workspaces;" in boot_mod
+        and "pub mod entry;" in read("src/arch/x86_64/mod.rs")
+        and "pub mod debugcon;" in read("src/arch/x86_64/mod.rs"),
+        "boot workspace and x86 entry/debug-console module boundaries are missing")
 frame_core = read("crates/zyros-memory-core/src/frame.rs")
 integration_tests = read("crates/zyros-memory-core/src/integration_tests.rs")
 require("prepare_buddy_allocator" in frame_core
@@ -327,13 +361,13 @@ require((ROOT / "docs/decisions/ADR-021-buddy-c1.2-failure-semantics.md").is_fil
         "Buddy C1.2 failure-semantics decision record is missing")
 require("physical-domain transferred flag exactly once" in read("docs/decisions/ADR-018-atomic-buddy-zone-manager-commit.md"),
         "ADR-018 does not record the one-shot domain ownership publication boundary")
-require("ZYROS_BUDDY_PREPARED_DESCRIPTOR_STORAGE" in main
-        and "ZYROS_BUDDY_COMMITTED_DESCRIPTOR_STORAGE" in main,
+require("ZYROS_BUDDY_PREPARED_DESCRIPTOR_STORAGE" in workspaces
+        and "ZYROS_BUDDY_COMMITTED_DESCRIPTOR_STORAGE" in workspaces,
         "late-boot Buddy descriptor arenas are missing from KernelImage BSS")
-require("ZYROS_BUDDY_ZONE_PLAN_STORAGE" in main
-        and "ZYROS_BUDDY_ZONE_CLAIM_STORAGE" in main,
+require("ZYROS_BUDDY_ZONE_PLAN_STORAGE" in workspaces
+        and "ZYROS_BUDDY_ZONE_CLAIM_STORAGE" in workspaces,
         "Buddy plan/claim workspaces are not reserved in KernelImage BSS")
-require("align(4096)" in main and "BuddyDescriptorStorage" in main,
+require("align(4096)" in workspaces and "BuddyDescriptorStorage" in workspaces,
         "Buddy descriptor storage is not explicitly page-aligned")
 require("ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED" in main
         and "[PMM-LATE-QUIESCENCE]" in main
@@ -363,11 +397,11 @@ require("ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED" in qemu_test
         and "ZYROS_PMM_QUIESCENCE_SKIPPED_CR3_TEST" in qemu_test
         and "ZYROS_PMM_TEST_FIXTURE_FRAMES_RECLAIMED" in qemu_test,
         "QEMU test does not enforce normal PMM quiescence and the explicit CR3-test retention exception")
-require("prepare_buddy_batch_preflight" in main
-        and "PreparedClaimedBuddyZoneManager::new" in main
+require("prepare_buddy_batch_preflight" in buddy_handoff
+        and "PreparedClaimedBuddyZoneManager::new" in buddy_handoff
         and "BUDDY-BATCH-PREFLIGHT" in main
         and "manager_preflight=1 committed=0 restored=1" in main,
-        "kernel boot path is missing simultaneous all-zone Buddy batch preparation and manager validation")
+        "kernel boot path is missing modular all-zone Buddy batch preparation and manager validation")
 require("final_prepared_manager.commit()" in main
         and "ZYROS_BUDDY_OWNERSHIP_COMMITTED" in main
         and "ZYROS_BUDDY_RUNTIME_SELFTEST_PASSED" in main
@@ -375,22 +409,25 @@ require("final_prepared_manager.commit()" in main
         and "boot_buddy_manager.allocate_frame(None)" in main
         and "boot_buddy_manager.free_frame(buddy_probe_frame)" in main,
         "normal boot path does not commit the complete Buddy domain and verify live allocate/free after the one-way boundary")
-require("prepare_buddy_batch_preflight" in main
-        and ".commit()" not in main[main.find("fn prepare_buddy_batch_preflight"):main.find("fn reserve_virtual_range")],
+buddy_preflight_body = buddy_handoff[buddy_handoff.find("pub(crate) fn prepare_buddy_batch_preflight"):]
+require("pub(crate) fn prepare_buddy_batch_preflight" in buddy_handoff
+        and ".commit()" not in buddy_preflight_body,
         "Buddy Phase B must validate and drop the prepared batch without committing ownership")
-require("const PMM_FREE_STORAGE_CAPACITY: usize = 640" in main
-        and "const PMM_RESTORED_FREE_STORAGE_CAPACITY: usize = 640" in main
-        and "static mut ZYROS_PMM_FREE_STORAGE" in main
-        and "static mut ZYROS_PMM_RESTORED_FREE_STORAGE" in main
-        and "static mut ZYROS_ACTIVE_PAGE_TABLE_FRAME_STORAGE" in main
-        and "static mut ZYROS_CRITICAL_PAGE_WORKSPACE" in main
-        and "let free_storage = unsafe" in main
-        and "let restored_free_storage = unsafe" in main
+require("const PMM_FREE_STORAGE_CAPACITY: usize = 640" in workspaces
+        and "const PMM_RESTORED_FREE_STORAGE_CAPACITY: usize = 640" in workspaces
+        and "static mut ZYROS_PMM_FREE_STORAGE" in workspaces
+        and "static mut ZYROS_PMM_RESTORED_FREE_STORAGE" in workspaces
+        and "static mut ZYROS_ACTIVE_PAGE_TABLE_FRAME_STORAGE" in workspaces
+        and "static mut ZYROS_CRITICAL_PAGE_WORKSPACE" in workspaces
+        and "pub(crate) fn acquire() -> Result<Self, BootWorkspaceAcquireError>" in workspaces
+        and "BOOT_WORKSPACES_ACQUIRED" in workspaces
+        and ".compare_exchange(false, true" in workspaces
+        and "BootWorkspaces::acquire()" in main
         and "audit_writable_kernel_image_object" in main
         and "restored_free_workspace_audit" in main
         and "let mut free_storage = [0u64; PMM_FREE_STORAGE_CAPACITY]" not in main
         and "let mut restored_free_storage = [0u64; PMM_RESTORED_FREE_STORAGE_CAPACITY]" not in main,
-        "PMM and rollback reuse workspaces must be BSS-backed, RW/NX-audited, and each hold the bounded 512-frame release batch plus existing test-fixture releases")
+        "PMM and rollback workspaces must be acquired as one BSS-backed owner bundle and RW/NX-audited")
 require(".required_claim_words()" in read("crates/zyros-memory-core/src/frame.rs"),
         "PMM-to-domain handoff does not reuse the planner's checked claim-workspace requirement")
 require("ZYROS_BUDDY_METADATA_PREFLIGHT_PASSED" in qemu_test
@@ -456,8 +493,8 @@ require(not any(f"fn {name}() -> bool" in main for name in test_names),
 require("pub(crate) mod contract_tests;" in boot_mod, "boot contract-test module is not declared")
 require("pub mod diagnostics;" in boot_mod, "boot diagnostics module is not declared")
 require("pub(crate) fn report_memory_map" in diagnostics, "boot memory-map diagnostic function is missing")
-require("boot::diagnostics::report_memory_map(&boot_info)" in main,
-        "kernel entry does not use the boot diagnostics module")
+require("diagnostics::report_memory_map(&boot_info)" in boot_capture,
+        "boot snapshot capture does not use the boot diagnostics module")
 require("pub(crate) fn test_kernel_frame_provider_contract<'allocator, S: MemoryRegionSource>(" in contract_tests,
         "kernel frame-provider contract test is missing")
 require("boot::contract_tests::test_kernel_frame_provider_contract(&direct_map, &mut frame_allocator)" in main,

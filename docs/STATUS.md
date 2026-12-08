@@ -8,13 +8,14 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **GitHub Actions #164** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48024261458) · `26817c42b1ae384e71110529f59c1ea15d2fb74b` | **Failed** · Normal QEMU bootstrap-stack watermark audit |
-| Repository inventory, metadata and Rustfmt | `26817c4` | Passed |
+| Latest exact-commit CI | **GitHub Actions #165** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48028312461) · `7f09dd567ec46c10cfcd33aa3e957f15e63e1e60` | **Failed** · Strict Rustfmt check; build/QEMU not reached |
+| Repository inventory and metadata | `7f09dd5` | Passed |
+| Strict Rustfmt | `7f09dd5` | Failed · `Verify Rust formatting in both workspaces` |
 | Host memory-core tests and freestanding target check | `26817c4` | Passed |
 | Hosted platform tests and both Clippy jobs | `26817c4` | Passed |
-| Kernel build, ELF security audit and ISO | `26817c4` | Passed · ISO 1.47 MB |
-| Normal QEMU boot | `26817c4` | Failed · RSP 4,552 bytes below 64 KiB stack start |
-| Exception / IST / CR3 rollback / HHDM NX rollback profiles | CI #164 | Not reached after Normal profile failure |
+| Kernel build, ELF security audit and ISO | CI #164 · `26817c4` | Passed · ISO 1.47 MB |
+| Normal QEMU boot | CI #164 · `26817c4` | Failed · RSP 4,552 bytes below 64 KiB stack start |
+| Exception / IST / CR3 rollback / HHDM NX rollback profiles | CI #164 | Not reached after Normal profile failure; CI #165 stopped earlier at Rustfmt |
 | Boot diagnostics artifact | CI #164 | Produced · 3.6 KB ZIP |
 | Full-source artifact | CI #164 | Produced · 587 KB |
 | Platform lock/license artifact | CI #164 | 86 packages · 0 policy failures · 6.66 KB ZIP |
@@ -52,6 +53,26 @@ audited as supervisor RW/NX objects in the writable image segment; the
 existing whole-image audit covers all new BSS storage. The bootstrap stack
 watermark and canary checks remain fail-closed. Exact-commit Rustfmt, kernel
 build, and QEMU validation are pending.
+
+## 1.2 Boot modularization candidate
+
+The latest CI #165 run stopped at strict Rust formatting before the kernel build
+and QEMU stages. It therefore provides no new evidence about the BSS workspace
+move. The current source candidate is based on the exact #165 artifact and
+organizes the entry trampoline, debug console, Limine revision request, boot
+workspaces, CPU/descriptor bring-up, boot-info/ACPI capture, reservation
+translation, Buddy preflight, and activation checks into dedicated modules.
+
+The candidate deliberately keeps `zyros_kernel_main` as the orchestrator for
+now. The next refactor should introduce typed phase-state structures around
+memory inventory/reclaim, PMM ownership, detached page-table construction, and
+CR3 activation. No phase is to be extracted until its inputs, borrowed storage,
+ownership transitions, failure behavior, and rollback obligations are explicit.
+
+The local editing environment has no Rust toolchain or QEMU. Python repository
+tests, metadata checks, shell syntax, source-manifest integrity, and patch
+applicability can be checked locally; exact-commit Rustfmt, Clippy, kernel
+build, ELF audit, and all QEMU profiles remain CI acceptance requirements.
 
 ## 2. Resolution of CI #142
 

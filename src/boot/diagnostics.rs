@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Boot-time diagnostics for normalized, ZyrOS-owned boot information.
 
-use crate::arch::x86_64::serial;
+use crate::arch;
+use crate::arch::x86_64::{debugcon, serial};
 use crate::memory::{MemoryRegionKind, MemoryRegionSource};
 
 /// Print normalized memory-region data without coupling the memory core to
@@ -48,4 +49,62 @@ pub(crate) fn report_memory_map(source: &impl MemoryRegionSource) -> bool {
     serial::write_str("\r\n");
 
     true
+}
+
+/// Report a bootstrap-stack audit failure with the exact RSP and linker bounds.
+/// This deliberately fails closed: diagnostics never relax the stack check.
+#[inline(always)]
+pub(crate) fn report_bootstrap_stack_audit_failure(
+    context: &'static str,
+    error: arch::x86_64::stack::BootstrapStackAuditFailure,
+) -> ! {
+    arch::x86_64::serial::write_str("[FAIL] Bootstrap stack watermark audit ");
+    arch::x86_64::serial::write_str(context);
+    arch::x86_64::serial::write_str(": ");
+    arch::x86_64::serial::write_str(error.as_str());
+    arch::x86_64::serial::write_str("\r\n");
+
+    if let Some(pointer) = error.pointer_diagnostic() {
+        let current_rsp = pointer.current_rsp();
+        let start = pointer.start();
+        let end = pointer.end();
+        let canary_end = pointer.canary_end();
+
+        arch::x86_64::serial::write_str("[STACK-DIAG] rsp=");
+        arch::x86_64::serial::write_hex_u64(current_rsp);
+        arch::x86_64::serial::write_str(" start=");
+        arch::x86_64::serial::write_hex_u64(start);
+        arch::x86_64::serial::write_str(" end=");
+        arch::x86_64::serial::write_hex_u64(end);
+        arch::x86_64::serial::write_str(" canary_end=");
+        arch::x86_64::serial::write_hex_u64(canary_end);
+        arch::x86_64::serial::write_str(" stack_bytes=");
+        arch::x86_64::serial::write_dec_u64(end - start);
+        arch::x86_64::serial::write_str("\r\n");
+
+        arch::x86_64::serial::write_str("[STACK-DIAG] relation=");
+        if current_rsp < start {
+            arch::x86_64::serial::write_str("below_start bytes_below_start=");
+            arch::x86_64::serial::write_dec_u64(start - current_rsp);
+        } else if current_rsp <= canary_end {
+            arch::x86_64::serial::write_str("inside_canary bytes_into_canary=");
+            arch::x86_64::serial::write_dec_u64(current_rsp - start);
+        } else if current_rsp >= end {
+            arch::x86_64::serial::write_str("above_end bytes_above_end=");
+            arch::x86_64::serial::write_dec_u64(current_rsp - end);
+        } else {
+            arch::x86_64::serial::write_str("inside_usable_range offset_from_start=");
+            arch::x86_64::serial::write_dec_u64(current_rsp - start);
+        }
+        arch::x86_64::serial::write_str("\r\n");
+
+        if current_rsp <= end {
+            arch::x86_64::serial::write_str("[STACK-DIAG] depth_from_top_bytes=");
+            arch::x86_64::serial::write_dec_u64(end - current_rsp);
+            arch::x86_64::serial::write_str("\r\n");
+        }
+    }
+
+    debugcon::write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_FAILED\r\n");
+    arch::x86_64::halt_forever();
 }

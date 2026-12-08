@@ -9,6 +9,44 @@ use core::ptr;
 
 use crate::memory::map::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
 
+// Limine base-revision request markers are owned by this protocol adapter.
+#[used]
+#[link_section = ".limine_requests_start"]
+static LIMINE_REQUESTS_START: [u64; 4] = [
+    0xf6b8_f4b3_9de7_d1ae,
+    0xfab9_1a69_40fc_b9cf,
+    0x785c_6ed0_15d3_e316,
+    0x181e_920a_7852_b9d9,
+];
+
+#[used]
+#[link_section = ".limine_requests"]
+static mut LIMINE_BASE_REVISION: [u64; 3] =
+    [0xf956_2b2d_5c95_a6c8, 0x6a7b_3849_4453_6bdc, 5];
+
+const LIMINE_BASE_REVISION_MAGIC2: u64 = 0x6a7b_3849_4453_6bdc;
+pub(crate) const MINIMUM_LIMINE_BASE_REVISION: u64 = 5;
+
+#[used]
+#[link_section = ".limine_requests_end"]
+static LIMINE_REQUESTS_END: [u64; 2] = [0xadc0_e053_1bb1_0d03, 0x9572_709f_3176_4c62];
+
+/// Read the bootloader-updated Limine base-revision tag using volatile loads.
+pub(crate) fn loaded_base_revision() -> Option<u64> {
+    let tag = core::ptr::addr_of!(LIMINE_BASE_REVISION).cast::<u64>();
+    let loaded_revision = unsafe { tag.add(1).read_volatile() };
+    let request_status = unsafe { tag.add(2).read_volatile() };
+
+    if request_status == 0
+        && loaded_revision != LIMINE_BASE_REVISION_MAGIC2
+        && loaded_revision >= MINIMUM_LIMINE_BASE_REVISION
+    {
+        Some(loaded_revision)
+    } else {
+        None
+    }
+}
+
 /// Limine memory-map request ID (protocol revision 0).
 const MEMMAP_REQUEST_ID: [u64; 4] = [
     0xc7b1_dd30_df4c_8b88,

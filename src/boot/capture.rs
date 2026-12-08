@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Capture and validate the immutable Limine boot-information snapshot.
+
+use crate::arch;
+use crate::arch::x86_64::debugcon;
+use super::{acpi, diagnostics, info, BootInfoSnapshot};
+
+/// Capture Limine responses into ZyrOS-owned storage and validate the
+/// normalized memory-map, ACPI, and snapshot-copy contracts.
+pub(crate) fn capture_and_validate(limine_base_revision: u64) -> BootInfoSnapshot {
+    let boot_info =
+        match unsafe { BootInfoSnapshot::capture_from_limine(limine_base_revision) } {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Boot information capture: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon::write_str("[DEBUG] ZYROS_BOOT_INFO_CAPTURE_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
+
+    let hhdm_offset = boot_info.hhdm_offset();
+    arch::x86_64::serial::write_str("[ OK ] Limine memory-map response validated and copied\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Limine HHDM response validated and copied\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Limine response pointers cleared after snapshot capture\r\n",
+    );
+    arch::x86_64::serial::write_str("[ OK ] ZyrOS-owned boot information snapshot captured\r\n");
+    arch::x86_64::serial::write_str("[BOOT] memory_regions=");
+    arch::x86_64::serial::write_dec_u64(boot_info.memory_region_count() as u64);
+    arch::x86_64::serial::write_str(" hhdm_offset=");
+    arch::x86_64::serial::write_hex_u64(hhdm_offset);
+    arch::x86_64::serial::write_str(" retained_bootloader_pointers=0\r\n");
+    debugcon::write_str("[DEBUG] ZYROS_BOOT_INFO_SNAPSHOT_CAPTURED\r\n");
+
+    match boot_info.acpi_discovery() {
+        acpi::AcpiDiscovery::Available(snapshot) => {
+            arch::x86_64::serial::write_str("[ACPI-RSDP] available=1 revision=");
+            arch::x86_64::serial::write_dec_u64(snapshot.revision() as u64);
+            arch::x86_64::serial::write_str(" physical=");
+            arch::x86_64::serial::write_hex_u64(snapshot.physical_address());
+            arch::x86_64::serial::write_str(" root_kind=");
+            arch::x86_64::serial::write_str(snapshot.root_kind().as_str());
+            arch::x86_64::serial::write_str(" root_physical=");
+            arch::x86_64::serial::write_hex_u64(snapshot.root_physical_address());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon::write_str("[DEBUG] ZYROS_ACPI_RSDP_SNAPSHOT_VALIDATED\r\n");
+            let root_table = snapshot.root_table();
+            arch::x86_64::serial::write_str("[ACPI-ROOT] available=1 kind=");
+            arch::x86_64::serial::write_str(snapshot.root_kind().as_str());
+            arch::x86_64::serial::write_str(" physical=");
+            arch::x86_64::serial::write_hex_u64(snapshot.root_physical_address());
+            arch::x86_64::serial::write_str(" revision=");
+            arch::x86_64::serial::write_dec_u64(root_table.revision() as u64);
+            arch::x86_64::serial::write_str(" length=");
+            arch::x86_64::serial::write_dec_u64(root_table.length() as u64);
+            arch::x86_64::serial::write_str(" entries=");
+            arch::x86_64::serial::write_dec_u64(root_table.entry_count() as u64);
+            arch::x86_64::serial::write_str(" checksum=valid\r\n");
+            debugcon::write_str("[DEBUG] ZYROS_ACPI_ROOT_TABLE_SNAPSHOT_VALIDATED\r\n");
+        }
+        acpi::AcpiDiscovery::Unavailable(error) => {
+            arch::x86_64::serial::write_str("[WARN] ACPI RSDP unavailable: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("; APIC and IRQ setup remain disabled\r\n");
+            debugcon::write_str("[DEBUG] ZYROS_ACPI_RSDP_UNAVAILABLE\r\n");
+        }
+    }
+
+    if !acpi::test_rsdp_parser_contract() {
+        arch::x86_64::serial::write_str("[FAIL] ACPI RSDP parser contract test failed.\r\n");
+        debugcon::write_str("[DEBUG] ZYROS_ACPI_RSDP_PARSER_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str(
+        "[ OK ] ACPI RSDP/root-table parser and ACPI memory-map contract tests passed\r\n",
+    );
+    debugcon::write_str("[DEBUG] ZYROS_ACPI_RSDP_PARSER_TEST_PASSED\r\n");
+    debugcon::write_str("[DEBUG] ZYROS_ACPI_ROOT_TABLE_PARSER_TEST_PASSED\r\n");
+
+    if !info::test_snapshot_copy_contract() {
+        arch::x86_64::serial::write_str("[FAIL] Boot snapshot copy contract test failed.\r\n");
+        debugcon::write_str("[DEBUG] ZYROS_BOOT_SNAPSHOT_COPY_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] Boot snapshot copy contract test passed\r\n");
+    debugcon::write_str("[DEBUG] ZYROS_BOOT_SNAPSHOT_COPY_TEST_PASSED\r\n");
+
+    if !diagnostics::report_memory_map(&boot_info) {
+        arch::x86_64::serial::write_str(
+            "[FAIL] Could not read a ZyrOS-owned memory-region entry.\r\n",
+        );
+        debugcon::write_str("[DEBUG] ZYROS_BOOT_SNAPSHOT_READ_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
+    boot_info
+}

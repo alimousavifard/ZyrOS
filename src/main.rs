@@ -2,1054 +2,67 @@
 #![no_std]
 #![no_main]
 
-use core::arch::asm;
 use core::panic::PanicInfo;
-
-const BOOTSTRAP_STACK_BYTES: usize = 64 * 1024;
-const BOOTSTRAP_STACK_FILL_PATTERN: u64 = 0xA55A_A55A_A55A_A55A;
-
-// Limine enters at _start using a bootloader-owned stack. Switch immediately
-// to a kernel-owned stack before entering Rust, so every subsequent stack page
-// has linker-defined bounds and can be audited as part of the kernel image.
-core::arch::global_asm!(
-    r#"
-    .section .text._start,"ax"
-    .global _start
-    .type _start, @function
-_start:
-        cli
-        cld
-        // Paint the complete bootstrap stack before using it. The x86-64
-        // backend scans this pattern later to report conservative high-water
-        // usage and verify the reserved bottom canary zone.
-        lea rdi, [rip + __zyros_bootstrap_stack_start]
-        mov ecx, {stack_words}
-        mov rax, {stack_pattern}
-        rep stosq
-        lea rsp, [rip + __zyros_bootstrap_stack_top]
-        and rsp, -16
-        xor rbp, rbp
-        call zyros_kernel_main
-
-.Lzyros_bootstrap_halt:
-        cli
-        hlt
-        jmp .Lzyros_bootstrap_halt
-    .size _start, .-_start
-    "#,
-    stack_words = const BOOTSTRAP_STACK_BYTES / 8,
-    stack_pattern = const BOOTSTRAP_STACK_FILL_PATTERN,
-);
-
-extern "C" {
-    fn _start();
-}
-
-#[allow(dead_code)]
-#[repr(C, align(4096))]
-struct BootstrapStack([u8; BOOTSTRAP_STACK_BYTES]);
-
-#[used]
-#[link_section = ".bootstrap_stack"]
-static mut ZYROS_BOOTSTRAP_STACK: BootstrapStack = BootstrapStack([0; BOOTSTRAP_STACK_BYTES]);
 
 mod arch;
 mod boot;
 mod memory;
 
+use arch::x86_64::entry::BOOTSTRAP_STACK_BYTES;
+use arch::x86_64::debugcon::write_str as debugcon_write_str;
+use boot::activation::{
+    append_critical_range_or_halt, candidate_hhdm_frame_is_safe,
+    candidate_range_matches_active,
+};
+use boot::allocator::allocate_frame_or_halt;
+use boot::buddy_handoff::{prepare_buddy_batch_preflight, BuddyBatchPreflightError};
+use boot::diagnostics::report_bootstrap_stack_audit_failure;
+use boot::reservations::{reserve_runtime_object_range, reserve_virtual_range};
+use boot::workspaces::{BootWorkspaces, BUDDY_DESCRIPTOR_STORAGE_WORDS};
+
 // One-shot authority for the machine's single boot-time physical-memory domain.
 static ZYROS_PHYSICAL_MEMORY_DOMAIN_OWNER: memory::PhysicalMemoryDomainOwner =
     memory::PhysicalMemoryDomainOwner::new();
-
-const MEMORY_RESERVATION_CAPACITY: usize = 1024;
-const PMM_FREE_STORAGE_CAPACITY: usize = 640;
-const PMM_RESTORED_FREE_STORAGE_CAPACITY: usize = 640;
-const ACTIVE_PAGE_TABLE_FRAME_CAPACITY: usize = 128;
-
-// Fixed, kernel-owned metadata storage. It is placed in the linker-defined
-// writable image and is itself covered by the KernelImage reservations built
-// before the physical frame allocator is enabled.
-#[used]
-#[link_section = ".bss.zyros_memory_reservations"]
-static mut ZYROS_MEMORY_RESERVATION_STORAGE: core::mem::MaybeUninit<
-    [memory::MemoryReservationSlot; MEMORY_RESERVATION_CAPACITY],
-> = core::mem::MaybeUninit::uninit();
-
-// Large, fixed-capacity boot workspaces belong to writable kernel-image BSS,
-// not to the bounded bootstrap stack. Their exact ranges are still inventoried
-// and reserved as allocator metadata before the PMM can issue frames.
-#[used]
-#[link_section = ".bss.zyros_pmm_free_storage"]
-static mut ZYROS_PMM_FREE_STORAGE: [u64; PMM_FREE_STORAGE_CAPACITY] =
-    [0; PMM_FREE_STORAGE_CAPACITY];
-
-#[used]
-#[link_section = ".bss.zyros_pmm_restored_free_storage"]
-static mut ZYROS_PMM_RESTORED_FREE_STORAGE: [u64; PMM_RESTORED_FREE_STORAGE_CAPACITY] =
-    [0; PMM_RESTORED_FREE_STORAGE_CAPACITY];
-
-#[used]
-#[link_section = ".bss.zyros_active_page_table_frames"]
-static mut ZYROS_ACTIVE_PAGE_TABLE_FRAME_STORAGE:
-    [arch::x86_64::paging_inspect::PageTableFrameRecord; ACTIVE_PAGE_TABLE_FRAME_CAPACITY] =
-    [arch::x86_64::paging_inspect::PageTableFrameRecord::EMPTY;
-        ACTIVE_PAGE_TABLE_FRAME_CAPACITY];
-
-// Bounded boot-time workspaces for source-derived Buddy planning and
-// construction. These arrays live inside the linker-owned kernel image and are
-// therefore excluded from the PMM by the existing KernelImage reservation.
-// The 256 MiB QEMU profile fits within these capacities; larger memory maps
-// safely retain PMM as the active allocator until a dynamic metadata arena is
-// implemented. The descriptor arenas are preparation for the late-boot batch
-// activation; they do not themselves activate Buddy or change ownership.
-const BUDDY_FREE_BLOCK_STORAGE_CAPACITY: usize = 65_536;
-const BUDDY_BITMAP_STORAGE_CAPACITY: usize = 2_048;
-const BUDDY_ZONE_PLAN_CAPACITY: usize = 128;
-const BUDDY_ZONE_CLAIM_WORD_CAPACITY: usize =
-    (BUDDY_ZONE_PLAN_CAPACITY + usize::BITS as usize - 1) / usize::BITS as usize;
-const BUDDY_DESCRIPTOR_STORAGE_WORDS: usize = 8_192;
-
-// Raw, page-aligned descriptor arenas for the next late-boot batch activation.
-// They are deliberately byte storage: the concrete prepared/committed allocator
-// types carry boot-local lifetimes and are initialized only after the exact
-// handoff domain and claim set exist. Before casting, the activation path must
-// check size_of::<T>() * zone_count, align_of::<T>(), and the storage capacity.
-#[repr(C, align(4096))]
-struct BuddyDescriptorStorage([core::mem::MaybeUninit<u64>; BUDDY_DESCRIPTOR_STORAGE_WORDS]);
-
-#[used]
-#[link_section = ".bss.zyros_buddy_prepared_descriptors"]
-static mut ZYROS_BUDDY_PREPARED_DESCRIPTOR_STORAGE: BuddyDescriptorStorage =
-    BuddyDescriptorStorage([core::mem::MaybeUninit::uninit(); BUDDY_DESCRIPTOR_STORAGE_WORDS]);
-
-#[used]
-#[link_section = ".bss.zyros_buddy_committed_descriptors"]
-static mut ZYROS_BUDDY_COMMITTED_DESCRIPTOR_STORAGE: BuddyDescriptorStorage =
-    BuddyDescriptorStorage([core::mem::MaybeUninit::uninit(); BUDDY_DESCRIPTOR_STORAGE_WORDS]);
-
-#[used]
-#[link_section = ".bss.zyros_buddy_zone_plans"]
-static mut ZYROS_BUDDY_ZONE_PLAN_STORAGE: [memory::MemoryZonePlan; BUDDY_ZONE_PLAN_CAPACITY] =
-    [memory::MemoryZonePlan::EMPTY; BUDDY_ZONE_PLAN_CAPACITY];
-
-#[used]
-#[link_section = ".bss.zyros_buddy_zone_claims"]
-static mut ZYROS_BUDDY_ZONE_CLAIM_STORAGE: [core::sync::atomic::AtomicUsize;
-    BUDDY_ZONE_CLAIM_WORD_CAPACITY] =
-    [const { core::sync::atomic::AtomicUsize::new(0) }; BUDDY_ZONE_CLAIM_WORD_CAPACITY];
-
-#[used]
-#[link_section = ".bss.zyros_buddy_free_blocks"]
-static mut ZYROS_BUDDY_FREE_BLOCK_STORAGE: [memory::BuddyFreeBlockSlot;
-    BUDDY_FREE_BLOCK_STORAGE_CAPACITY] =
-    [memory::BuddyFreeBlockSlot::EMPTY; BUDDY_FREE_BLOCK_STORAGE_CAPACITY];
-
-#[used]
-#[link_section = ".bss.zyros_buddy_bitmap"]
-static mut ZYROS_BUDDY_BITMAP_STORAGE: [u64; BUDDY_BITMAP_STORAGE_CAPACITY] =
-    [0; BUDDY_BITMAP_STORAGE_CAPACITY];
-
-// The complete kernel-image mapping audit now covers the bounded Buddy
-// metadata arrays as part of the writable KernelImage segment. Keep its
-// descriptor workspace out of the 64 KiB bootstrap stack.
-const CRITICAL_MAPPING_CAPACITY: usize = 1_024;
-
-#[used]
-#[link_section = ".bss.zyros_critical_mapping_workspace"]
-static mut ZYROS_CRITICAL_MAPPING_WORKSPACE: [arch::x86_64::activation::CriticalMapping;
-    CRITICAL_MAPPING_CAPACITY] = [arch::x86_64::activation::CriticalMapping::new(
-    arch::x86_64::activation::CriticalMappingRole::KernelCode,
-    memory::VirtualAddress::new(0),
-); CRITICAL_MAPPING_CAPACITY];
-
-#[used]
-#[link_section = ".bss.zyros_critical_page_workspace"]
-static mut ZYROS_CRITICAL_PAGE_WORKSPACE: [u64; CRITICAL_MAPPING_CAPACITY] =
-    [0; CRITICAL_MAPPING_CAPACITY];
-
-// Limine protocol markers and base revision tag.
-#[used]
-#[link_section = ".limine_requests_start"]
-static LIMINE_REQUESTS_START: [u64; 4] = [
-    0xf6b8_f4b3_9de7_d1ae,
-    0xfab9_1a69_40fc_b9cf,
-    0x785c_6ed0_15d3_e316,
-    0x181e_920a_7852_b9d9,
-];
-
-#[used]
-#[link_section = ".limine_requests"]
-static mut LIMINE_BASE_REVISION: [u64; 3] = [0xf956_2b2d_5c95_a6c8, 0x6a7b_3849_4453_6bdc, 5];
-
-const LIMINE_BASE_REVISION_MAGIC2: u64 = 0x6a7b_3849_4453_6bdc;
-const MINIMUM_LIMINE_BASE_REVISION: u64 = 5;
-
-/// Read the bootloader-updated Limine base-revision tag without allowing the
-/// compiler to fold the boot-time fields back to their initial constants.
-fn loaded_limine_base_revision() -> Option<u64> {
-    let tag = core::ptr::addr_of!(LIMINE_BASE_REVISION).cast::<u64>();
-    let loaded_revision = unsafe { tag.add(1).read_volatile() };
-    let request_status = unsafe { tag.add(2).read_volatile() };
-
-    if request_status == 0
-        && loaded_revision != LIMINE_BASE_REVISION_MAGIC2
-        && loaded_revision >= MINIMUM_LIMINE_BASE_REVISION
-    {
-        Some(loaded_revision)
-    } else {
-        None
-    }
-}
-
-#[used]
-#[link_section = ".limine_requests_end"]
-static LIMINE_REQUESTS_END: [u64; 2] = [0xadc0_e053_1bb1_0d03, 0x9572_709f_3176_4c62];
-
-/// Write directly to QEMU's x86 debug console (I/O port 0xE9).
-/// This is independent of COM1 initialization and gives CI an early marker.
-#[inline]
-fn debugcon_write_str(message: &str) {
-    for byte in message.bytes() {
-        unsafe {
-            asm!(
-                "out dx, al",
-                in("dx") 0x00e9u16,
-                in("al") byte,
-                options(nomem, nostack, preserves_flags)
-            );
-        }
-    }
-}
-
-/// Report a bootstrap-stack audit failure with the exact RSP and linker bounds.
-/// This deliberately fails closed: diagnostics never relax the stack check.
-#[inline(always)]
-fn report_bootstrap_stack_audit_failure(
-    context: &'static str,
-    error: arch::x86_64::stack::BootstrapStackAuditFailure,
-) -> ! {
-    arch::x86_64::serial::write_str("[FAIL] Bootstrap stack watermark audit ");
-    arch::x86_64::serial::write_str(context);
-    arch::x86_64::serial::write_str(": ");
-    arch::x86_64::serial::write_str(error.as_str());
-    arch::x86_64::serial::write_str("\r\n");
-
-    if let Some(pointer) = error.pointer_diagnostic() {
-        let current_rsp = pointer.current_rsp();
-        let start = pointer.start();
-        let end = pointer.end();
-        let canary_end = pointer.canary_end();
-
-        arch::x86_64::serial::write_str("[STACK-DIAG] rsp=");
-        arch::x86_64::serial::write_hex_u64(current_rsp);
-        arch::x86_64::serial::write_str(" start=");
-        arch::x86_64::serial::write_hex_u64(start);
-        arch::x86_64::serial::write_str(" end=");
-        arch::x86_64::serial::write_hex_u64(end);
-        arch::x86_64::serial::write_str(" canary_end=");
-        arch::x86_64::serial::write_hex_u64(canary_end);
-        arch::x86_64::serial::write_str(" stack_bytes=");
-        arch::x86_64::serial::write_dec_u64(end - start);
-        arch::x86_64::serial::write_str("\r\n");
-
-        arch::x86_64::serial::write_str("[STACK-DIAG] relation=");
-        if current_rsp < start {
-            arch::x86_64::serial::write_str("below_start bytes_below_start=");
-            arch::x86_64::serial::write_dec_u64(start - current_rsp);
-        } else if current_rsp <= canary_end {
-            arch::x86_64::serial::write_str("inside_canary bytes_into_canary=");
-            arch::x86_64::serial::write_dec_u64(current_rsp - start);
-        } else if current_rsp >= end {
-            arch::x86_64::serial::write_str("above_end bytes_above_end=");
-            arch::x86_64::serial::write_dec_u64(current_rsp - end);
-        } else {
-            arch::x86_64::serial::write_str("inside_usable_range offset_from_start=");
-            arch::x86_64::serial::write_dec_u64(current_rsp - start);
-        }
-        arch::x86_64::serial::write_str("\r\n");
-
-        if current_rsp <= end {
-            arch::x86_64::serial::write_str("[STACK-DIAG] depth_from_top_bytes=");
-            arch::x86_64::serial::write_dec_u64(end - current_rsp);
-            arch::x86_64::serial::write_str("\r\n");
-        }
-    }
-
-    debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_FAILED\r\n");
-    arch::x86_64::halt_forever();
-}
-
-/// Allocate one frame for a bounded boot-time smoke test or stop with a useful diagnostic.
-fn allocate_frame_or_halt<'a, S: memory::MemoryRegionSource>(
-    allocator: &mut memory::PhysicalFrameAllocator<'a, S>,
-    context: &'static str,
-    debug_marker: &'static str,
-) -> memory::PhysicalFrame<'a> {
-    match allocator.allocate_frame() {
-        Ok(Some(frame)) => frame,
-        Ok(None) => {
-            arch::x86_64::serial::write_str("[FAIL] ");
-            arch::x86_64::serial::write_str(context);
-            arch::x86_64::serial::write_str(": no allocatable frame available\r\n");
-            debugcon_write_str(debug_marker);
-            arch::x86_64::halt_forever();
-        }
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] ");
-            arch::x86_64::serial::write_str(context);
-            arch::x86_64::serial::write_str(": ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str(debug_marker);
-            arch::x86_64::halt_forever();
-        }
-    }
-}
-
-fn candidate_range_matches_active(
-    active: &arch::x86_64::paging_inspect::PageTableInspector<'_>,
-    candidate: &mut arch::x86_64::paging_build::DetachedPageTable<'_, '_, '_>,
-    virtual_start: u64,
-    byte_length: u64,
-) -> bool {
-    const PAGE_BYTES: u64 = 4096;
-    if byte_length == 0 {
-        return false;
-    }
-    let end = match virtual_start.checked_add(byte_length) {
-        Some(value) => value,
-        None => return false,
-    };
-    let mut page = virtual_start & !(PAGE_BYTES - 1);
-    let end_page = match end.checked_add(PAGE_BYTES - 1) {
-        Some(value) => value & !(PAGE_BYTES - 1),
-        None => return false,
-    };
-    while page < end_page {
-        let active_translation = match active.translate(memory::VirtualAddress::new(page)) {
-            Ok(Some(value)) => value,
-            _ => return false,
-        };
-        let candidate_translation = match candidate.translate(memory::VirtualAddress::new(page)) {
-            Ok(Some(value)) => value,
-            _ => return false,
-        };
-        if (active_translation.physical_address().value() & !(PAGE_BYTES - 1))
-            != (candidate_translation.physical_address().value() & !(PAGE_BYTES - 1))
-            || candidate_translation.is_executable()
-            || candidate_translation.is_user_accessible()
-            || candidate_translation.is_writable() != active_translation.permissions().is_writable()
-        {
-            return false;
-        }
-        page = match page.checked_add(PAGE_BYTES) {
-            Some(value) => value,
-            None => return false,
-        };
-    }
-    true
-}
-
-fn candidate_hhdm_frame_is_safe(
-    candidate: &mut arch::x86_64::paging_build::DetachedPageTable<'_, '_, '_>,
-    hhdm_offset: u64,
-    physical_address: u64,
-) -> bool {
-    let virtual_address = match hhdm_offset.checked_add(physical_address) {
-        Some(value) => value,
-        None => return false,
-    };
-    match candidate.translate(memory::VirtualAddress::new(virtual_address)) {
-        Ok(Some(translation)) => {
-            translation.physical_address().value() == physical_address
-                && translation.is_writable()
-                && !translation.is_executable()
-                && !translation.is_user_accessible()
-        }
-        _ => false,
-    }
-}
-
-fn append_critical_range_or_halt(
-    workspace: &mut [arch::x86_64::activation::CriticalMapping],
-    count: &mut usize,
-    role: arch::x86_64::activation::CriticalMappingRole,
-    virtual_start: u64,
-    byte_length: u64,
-    context: &'static str,
-) {
-    if let Err(error) = arch::x86_64::activation::append_critical_range(
-        workspace,
-        count,
-        role,
-        virtual_start,
-        byte_length,
-    ) {
-        arch::x86_64::serial::write_str("[FAIL] ");
-        arch::x86_64::serial::write_str(context);
-        arch::x86_64::serial::write_str(": ");
-        arch::x86_64::serial::write_str(error.as_str());
-        arch::x86_64::serial::write_str("\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_ADDRESS_SPACE_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
-}
-
-#[derive(Clone, Copy)]
-struct BuddyBatchPreflightReport {
-    zone_count: usize,
-    total_frames: u64,
-    free_block_slots: usize,
-    bitmap_words: usize,
-    prepared_slot_bytes: usize,
-    prepared_storage_bytes: usize,
-    committed_slot_bytes: usize,
-    committed_storage_bytes: usize,
-}
-
-#[derive(Clone, Copy)]
-enum BuddyBatchPreflightError {
-    InvalidPlanSet,
-    WorkspaceCapacity,
-    Claim,
-    Preparation,
-    ManagerValidation,
-    ClaimLeak,
-}
-
-impl BuddyBatchPreflightError {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::InvalidPlanSet => "Buddy batch plan set is empty or inconsistent",
-            Self::WorkspaceCapacity => {
-                "Buddy batch metadata or descriptor workspace is too small or misaligned"
-            }
-            Self::Claim => "Buddy batch could not acquire every source-derived zone claim",
-            Self::Preparation => "Buddy batch could not prepare every source-derived zone",
-            Self::ManagerValidation => {
-                "PreparedClaimedBuddyZoneManager rejected the complete prepared set"
-            }
-            Self::ClaimLeak => "Buddy batch cleanup left one or more zone claims active",
-        }
-    }
-}
-
-/// Construct every source-derived Buddy zone at once and validate the complete
-/// prepared set. Rehearsal callers set `retain_prepared_batch=false`, causing
-/// every claim to be dropped before PMM restoration. The final C1 caller sets
-/// it to true and receives the still-reversible prepared manager for commit.
-///
-/// The descriptor arenas contain raw `MaybeUninit<u64>` storage. The prepared
-/// Option slots are initialized to `None` before a typed slice is formed.
-/// Committed output slots remain `MaybeUninit` until the manager's infallible
-/// commit moves every prepared allocator into the complete output prefix.
-fn prepare_buddy_batch_preflight<'zones, 'claim, 'set, 'workspace, 'source, S>(
-    claim_set: &'claim memory::frame::BuddyZonePlanClaimSet<'set, 'source, S>,
-    free_blocks_storage: &'workspace mut [memory::BuddyFreeBlockSlot],
-    bitmap_storage: &'workspace mut [u64],
-    prepared_descriptor_storage: &'zones mut [core::mem::MaybeUninit<u64>],
-    committed_descriptor_storage: &'zones mut [core::mem::MaybeUninit<u64>],
-    retain_prepared_batch: bool,
-) -> Result<
-    (
-        Option<
-            memory::frame::PreparedClaimedBuddyZoneManager<
-                'zones,
-                'claim,
-                'set,
-                'workspace,
-                'source,
-                S,
-            >,
-        >,
-        BuddyBatchPreflightReport,
-    ),
-    BuddyBatchPreflightError,
->
-where
-    S: memory::MemoryRegionSource,
-{
-    type Prepared<'claim, 'set, 'workspace, 'source, S: memory::MemoryRegionSource> =
-        memory::PreparedClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>;
-    type Committed<'claim, 'set, 'workspace, 'source, S: memory::MemoryRegionSource> =
-        memory::frame::ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>;
-
-    let zone_count = claim_set.plan_count();
-    let summary = claim_set.summary();
-    if zone_count == 0 || summary.zone_count() != zone_count {
-        return Err(BuddyBatchPreflightError::InvalidPlanSet);
-    }
-
-    let prepared_slot_size =
-        core::mem::size_of::<Option<Prepared<'claim, 'set, 'workspace, 'source, S>>>();
-    let committed_slot_size = core::mem::size_of::<
-        core::mem::MaybeUninit<Committed<'claim, 'set, 'workspace, 'source, S>>,
-    >();
-    let prepared_required_bytes = prepared_slot_size
-        .checked_mul(zone_count)
-        .ok_or(BuddyBatchPreflightError::WorkspaceCapacity)?;
-    let committed_required_bytes = committed_slot_size
-        .checked_mul(zone_count)
-        .ok_or(BuddyBatchPreflightError::WorkspaceCapacity)?;
-    let prepared_capacity_bytes = core::mem::size_of_val(prepared_descriptor_storage);
-    let committed_capacity_bytes = core::mem::size_of_val(committed_descriptor_storage);
-
-    let prepared_base = prepared_descriptor_storage.as_mut_ptr();
-    let committed_base = committed_descriptor_storage.as_mut_ptr();
-    let prepared_alignment =
-        core::mem::align_of::<Option<Prepared<'claim, 'set, 'workspace, 'source, S>>>();
-    let committed_alignment = core::mem::align_of::<
-        core::mem::MaybeUninit<Committed<'claim, 'set, 'workspace, 'source, S>>,
-    >();
-
-    if summary.full_capacity_free_block_slots() > free_blocks_storage.len()
-        || summary.required_bitmap_words() > bitmap_storage.len()
-        || prepared_required_bytes > prepared_capacity_bytes
-        || committed_required_bytes > committed_capacity_bytes
-        || (prepared_base as usize) % prepared_alignment != 0
-        || (committed_base as usize) % committed_alignment != 0
-    {
-        return Err(BuddyBatchPreflightError::WorkspaceCapacity);
-    }
-
-    let prepared_slots_ptr =
-        prepared_base.cast::<Option<Prepared<'claim, 'set, 'workspace, 'source, S>>>();
-    let committed_slots_ptr = committed_base
-        .cast::<core::mem::MaybeUninit<Committed<'claim, 'set, 'workspace, 'source, S>>>();
-
-    // SAFETY: capacity and alignment were checked above. Every Option slot is
-    // initialized before a reference to the typed slice is created.
-    for index in 0..zone_count {
-        unsafe {
-            prepared_slots_ptr.add(index).write(None);
-        }
-    }
-
-    let free_blocks_base = free_blocks_storage.as_mut_ptr();
-    let free_blocks_capacity = free_blocks_storage.len();
-    let bitmap_base = bitmap_storage.as_mut_ptr();
-    let bitmap_capacity = bitmap_storage.len();
-
-    let mut free_block_cursor = 0usize;
-    let mut bitmap_cursor = 0usize;
-
-    let preparation_result = (|| -> Result<(), BuddyBatchPreflightError> {
-        // SAFETY: the slots were initialized to None above, and this mutable
-        // slice is the only typed access to the prepared descriptor arena.
-        let prepared_slots =
-            unsafe { core::slice::from_raw_parts_mut(prepared_slots_ptr, zone_count) };
-
-        for index in 0..zone_count {
-            let claim = claim_set
-                .claim(index)
-                .map_err(|_| BuddyBatchPreflightError::Claim)?;
-            let plan = claim.plan();
-
-            let free_slot_count = plan
-                .full_capacity_free_block_slots()
-                .filter(|count| *count > 0)
-                .ok_or(BuddyBatchPreflightError::WorkspaceCapacity)?;
-            let bitmap_word_count = plan
-                .required_bitmap_words()
-                .filter(|count| *count > 0)
-                .ok_or(BuddyBatchPreflightError::WorkspaceCapacity)?;
-
-            let free_block_end = free_block_cursor
-                .checked_add(free_slot_count)
-                .filter(|end| *end <= free_blocks_capacity)
-                .ok_or(BuddyBatchPreflightError::WorkspaceCapacity)?;
-            let bitmap_end = bitmap_cursor
-                .checked_add(bitmap_word_count)
-                .filter(|end| *end <= bitmap_capacity)
-                .ok_or(BuddyBatchPreflightError::WorkspaceCapacity)?;
-
-            // SAFETY: checked monotonic cursors partition the free-block and
-            // bitmap arrays into disjoint per-zone slices. Each prepared
-            // allocator retains only its own pair of slices.
-            let free_blocks: &'workspace mut [memory::BuddyFreeBlockSlot] = unsafe {
-                core::slice::from_raw_parts_mut(
-                    free_blocks_base.add(free_block_cursor),
-                    free_slot_count,
-                )
-            };
-            let bitmap: &'workspace mut [u64] = unsafe {
-                core::slice::from_raw_parts_mut(bitmap_base.add(bitmap_cursor), bitmap_word_count)
-            };
-
-            let prepared = claim
-                .prepare_buddy_allocator(free_blocks, bitmap)
-                .map_err(|_| BuddyBatchPreflightError::Preparation)?;
-            if prepared.plan() != plan {
-                drop(prepared);
-                return Err(BuddyBatchPreflightError::Preparation);
-            }
-
-            prepared_slots[index] = Some(prepared);
-            free_block_cursor = free_block_end;
-            bitmap_cursor = bitmap_end;
-        }
-
-        if free_block_cursor != summary.full_capacity_free_block_slots()
-            || bitmap_cursor != summary.required_bitmap_words()
-        {
-            return Err(BuddyBatchPreflightError::WorkspaceCapacity);
-        }
-        Ok(())
-    })();
-
-    if let Err(error) = preparation_result {
-        // SAFETY: no manager borrows the descriptor slice yet. Every initialized
-        // Some slot is taken and dropped, releasing its reversible claim.
-        let prepared_slots =
-            unsafe { core::slice::from_raw_parts_mut(prepared_slots_ptr, zone_count) };
-        for slot in prepared_slots.iter_mut() {
-            drop(slot.take());
-        }
-        return Err(error);
-    }
-
-    // SAFETY: every prepared slot is Some and committed storage has sufficient
-    // capacity/alignment. MaybeUninit slots are valid before initialization.
-    let manager_result = unsafe {
-        let prepared_slots = core::slice::from_raw_parts_mut(prepared_slots_ptr, zone_count);
-        let committed_slots = core::slice::from_raw_parts_mut(committed_slots_ptr, zone_count);
-        memory::PreparedClaimedBuddyZoneManager::new(prepared_slots, committed_slots)
-    };
-
-    let manager = match manager_result {
-        Ok(manager) => manager,
-        Err(_) => {
-            // `new` performs all checks before returning Err and does not
-            // consume any prepared slot or initialize a committed output.
-            let prepared_slots =
-                unsafe { core::slice::from_raw_parts_mut(prepared_slots_ptr, zone_count) };
-            for slot in prepared_slots.iter_mut() {
-                drop(slot.take());
-            }
-            return Err(BuddyBatchPreflightError::ManagerValidation);
-        }
-    };
-
-    if manager.zone_count() != zone_count
-        || manager.total_frames() != summary.frame_count()
-        || claim_set.claimed_count() != zone_count
-    {
-        drop(manager);
-        // SAFETY: the prepared manager has been dropped, so its exclusive
-        // descriptor borrow has ended. Release every reversible plan claim.
-        let prepared_slots =
-            unsafe { core::slice::from_raw_parts_mut(prepared_slots_ptr, zone_count) };
-        for slot in prepared_slots.iter_mut() {
-            drop(slot.take());
-        }
-        return Err(BuddyBatchPreflightError::ClaimLeak);
-    }
-
-    let report = BuddyBatchPreflightReport {
-        zone_count,
-        total_frames: summary.frame_count(),
-        free_block_slots: free_block_cursor,
-        bitmap_words: bitmap_cursor,
-        prepared_slot_bytes: prepared_slot_size,
-        prepared_storage_bytes: prepared_required_bytes,
-        committed_slot_bytes: committed_slot_size,
-        committed_storage_bytes: committed_required_bytes,
-    };
-    if retain_prepared_batch {
-        return Ok((Some(manager), report));
-    }
-
-    // The reversible rehearsal deliberately drops the complete manager and
-    // every prepared zone before the claim set is released and PMM restored.
-    drop(manager);
-    let prepared_slots = unsafe { core::slice::from_raw_parts_mut(prepared_slots_ptr, zone_count) };
-    for slot in prepared_slots.iter_mut() {
-        drop(slot.take());
-    }
-    if claim_set.claimed_count() != 0 {
-        return Err(BuddyBatchPreflightError::ClaimLeak);
-    }
-    Ok((None, report))
-}
-/// Translate a virtual byte range through the active page tables and add
-/// one reservation record for every physical 4 KiB page it touches.
-fn reserve_virtual_range(
-    inspector: &arch::x86_64::paging_inspect::PageTableInspector<'_>,
-    registry: &mut memory::MemoryReservationRegistry<'_>,
-    virtual_start: u64,
-    byte_length: u64,
-    kind: memory::MemoryReservationKind,
-    owner: memory::MemoryReservationOwner,
-    lifetime: memory::ReservationLifetime,
-) -> Result<u64, &'static str> {
-    const PAGE_BYTES: u64 = 4096;
-    const PAGE_MASK: u64 = PAGE_BYTES - 1;
-
-    if byte_length == 0 {
-        return Err("reservation virtual range is empty");
-    }
-    let virtual_end = virtual_start
-        .checked_add(byte_length)
-        .ok_or("reservation virtual range overflows")?;
-    let first_page = virtual_start & !PAGE_MASK;
-    let end_page = virtual_end
-        .checked_add(PAGE_MASK)
-        .map(|value| value & !PAGE_MASK)
-        .ok_or("reservation virtual range rounding overflows")?;
-    if end_page <= first_page {
-        return Err("reservation virtual range is invalid");
-    }
-
-    let mut page = first_page;
-    let mut reserved_pages = 0u64;
-    while page < end_page {
-        let translation = inspector
-            .translate(memory::VirtualAddress::new(page))
-            .map_err(|error| error.as_str())?
-            .ok_or("reservation virtual page is not mapped")?;
-        let physical = translation.physical_address().value();
-        if physical & PAGE_MASK != 0 {
-            return Err("reservation translation is not physically page-aligned");
-        }
-        registry
-            .reserve(physical, PAGE_BYTES, kind, owner, lifetime)
-            .map_err(|error| error.as_str())?;
-        reserved_pages = reserved_pages
-            .checked_add(1)
-            .ok_or("reservation page counter overflows")?;
-        page = page
-            .checked_add(PAGE_BYTES)
-            .ok_or("reservation page iteration overflows")?;
-    }
-
-    Ok(reserved_pages)
-}
-
-/// Reserve the physical pages backing a live runtime object such as IDT, GDT,
-/// or TSS. Existing claims determine the owner for nested pages; otherwise
-/// ownership is inferred from the normalized boot memory map.
-fn reserve_runtime_object_range(
-    inspector: &arch::x86_64::paging_inspect::PageTableInspector<'_>,
-    registry: &mut memory::MemoryReservationRegistry<'_>,
-    memory_map: &impl memory::MemoryRegionSource,
-    virtual_start: u64,
-    byte_length: u64,
-    kind: memory::MemoryReservationKind,
-    lifetime: memory::ReservationLifetime,
-) -> Result<u64, &'static str> {
-    const PAGE_BYTES: u64 = 4096;
-    const PAGE_MASK: u64 = PAGE_BYTES - 1;
-
-    if virtual_start == 0 || byte_length == 0 {
-        return Err("runtime-object range is empty");
-    }
-    let virtual_end = virtual_start
-        .checked_add(byte_length)
-        .ok_or("runtime-object range overflows")?;
-    let mut virtual_page = virtual_start & !PAGE_MASK;
-    let virtual_end_page = virtual_end
-        .checked_add(PAGE_MASK)
-        .map(|value| value & !PAGE_MASK)
-        .ok_or("runtime-object range rounding overflows")?;
-    if virtual_end_page <= virtual_page {
-        return Err("runtime-object range is invalid");
-    }
-
-    let mut reserved_pages = 0u64;
-    while virtual_page < virtual_end_page {
-        let translation = inspector
-            .translate(memory::VirtualAddress::new(virtual_page))
-            .map_err(|error| error.as_str())?
-            .ok_or("runtime-object page is not mapped")?;
-        let physical_page = translation.physical_address().value();
-        if physical_page & PAGE_MASK != 0 {
-            return Err("runtime-object translation is not page-aligned");
-        }
-
-        let owner = match registry.owner_for_overlapping_range(physical_page, PAGE_BYTES) {
-            Some(owner) => owner,
-            None => arch::x86_64::memory_inventory::owner_for_physical_range(
-                memory_map,
-                physical_page,
-                PAGE_BYTES,
-            )
-            .map_err(|error| error.as_str())?,
-        };
-        registry
-            .reserve(physical_page, PAGE_BYTES, kind, owner, lifetime)
-            .map_err(|error| error.as_str())?;
-        reserved_pages = reserved_pages
-            .checked_add(1)
-            .ok_or("runtime-object page counter overflows")?;
-        virtual_page = virtual_page
-            .checked_add(PAGE_BYTES)
-            .ok_or("runtime-object page iteration overflows")?;
-    }
-
-    Ok(reserved_pages)
-}
 
 /// Rust kernel entry point, called only after the assembly trampoline has
 /// switched from Limine's temporary stack to the dedicated ZyrOS bootstrap stack.
 #[no_mangle]
 pub extern "C" fn zyros_kernel_main() -> ! {
-    debugcon_write_str("[DEBUG] ZYROS_KERNEL_ENTRY\r\n");
-
-    arch::x86_64::serial::initialize();
-    debugcon_write_str("[DEBUG] COM1_INITIALIZED\r\n");
-
-    let boot_cpu = arch::x86_64::cpu::CpuInfo::detect();
-    let boot_cpu_vendor = boot_cpu.vendor_bytes();
-    arch::x86_64::serial::write_str("[CPU] vendor=");
-    match core::str::from_utf8(&boot_cpu_vendor) {
-        Ok(vendor) => arch::x86_64::serial::write_str(vendor),
-        Err(_) => arch::x86_64::serial::write_str("unknown"),
-    }
-    arch::x86_64::serial::write_str(" family=");
-    arch::x86_64::serial::write_dec_u64(boot_cpu.family() as u64);
-    arch::x86_64::serial::write_str(" model=");
-    arch::x86_64::serial::write_dec_u64(boot_cpu.model() as u64);
-    arch::x86_64::serial::write_str(" stepping=");
-    arch::x86_64::serial::write_dec_u64(boot_cpu.stepping() as u64);
-    arch::x86_64::serial::write_str(" max_basic_leaf=");
-    arch::x86_64::serial::write_dec_u64(boot_cpu.max_basic_leaf() as u64);
-    arch::x86_64::serial::write_str(" max_extended_leaf=");
-    arch::x86_64::serial::write_hex_u64(boot_cpu.max_extended_leaf() as u64);
-    arch::x86_64::serial::write_str(" apic_id=");
-    arch::x86_64::serial::write_dec_u64(boot_cpu.topology().apic_id() as u64);
-    arch::x86_64::serial::write_str(" package_id=");
-    arch::x86_64::serial::write_dec_u64(boot_cpu.topology().package_id() as u64);
-    arch::x86_64::serial::write_str(" core_id=");
-    arch::x86_64::serial::write_dec_u64(boot_cpu.topology().core_id() as u64);
-    arch::x86_64::serial::write_str(" thread_id=");
-    arch::x86_64::serial::write_dec_u64(boot_cpu.topology().thread_id() as u64);
-    arch::x86_64::serial::write_str(" topology=");
-    arch::x86_64::serial::write_str(boot_cpu.topology().source().as_str());
-    arch::x86_64::serial::write_str(" logicals_at_topology_level=");
-    arch::x86_64::serial::write_dec_u64(
-        boot_cpu.topology().logical_processors_at_topology_level() as u64
-    );
-    arch::x86_64::serial::write_str(" logicals_per_core=");
-    arch::x86_64::serial::write_dec_u64(boot_cpu.topology().logical_processors_per_core() as u64);
-    arch::x86_64::serial::write_str("\r\n");
-
-    let cpu_features = boot_cpu.features();
-    arch::x86_64::serial::write_str("[CPU-FEATURES] apic=");
-    arch::x86_64::serial::write_dec_u64(cpu_features.apic() as u64);
-    arch::x86_64::serial::write_str(" x2apic=");
-    arch::x86_64::serial::write_dec_u64(cpu_features.x2apic() as u64);
-    arch::x86_64::serial::write_str(" pcid=");
-    arch::x86_64::serial::write_dec_u64(cpu_features.pcid() as u64);
-    arch::x86_64::serial::write_str(" invpcid=");
-    arch::x86_64::serial::write_dec_u64(cpu_features.invpcid() as u64);
-    arch::x86_64::serial::write_str(" nx=");
-    arch::x86_64::serial::write_dec_u64(cpu_features.nx() as u64);
-    arch::x86_64::serial::write_str(" smep=");
-    arch::x86_64::serial::write_dec_u64(cpu_features.smep() as u64);
-    arch::x86_64::serial::write_str(" smap=");
-    arch::x86_64::serial::write_dec_u64(cpu_features.smap() as u64);
-    arch::x86_64::serial::write_str(" la57=");
-    arch::x86_64::serial::write_dec_u64(cpu_features.la57() as u64);
-    arch::x86_64::serial::write_str(" tsc=");
-    arch::x86_64::serial::write_dec_u64(cpu_features.tsc() as u64);
-    arch::x86_64::serial::write_str(" tsc_deadline=");
-    arch::x86_64::serial::write_dec_u64(cpu_features.tsc_deadline() as u64);
-    arch::x86_64::serial::write_str(" invariant_tsc=");
-    arch::x86_64::serial::write_dec_u64(cpu_features.invariant_tsc() as u64);
-    arch::x86_64::serial::write_str(" 1g_pages=");
-    arch::x86_64::serial::write_dec_u64(cpu_features.one_gib_pages() as u64);
-    arch::x86_64::serial::write_str(" rdtscp=");
-    arch::x86_64::serial::write_dec_u64(cpu_features.rdtscp() as u64);
-    arch::x86_64::serial::write_str(" long_mode=");
-    arch::x86_64::serial::write_dec_u64(cpu_features.long_mode() as u64);
-    arch::x86_64::serial::write_str(" fsgsbase=");
-    arch::x86_64::serial::write_dec_u64(cpu_features.fsgsbase() as u64);
-    arch::x86_64::serial::write_str(" rdrand=");
-    arch::x86_64::serial::write_dec_u64(cpu_features.rdrand() as u64);
-    arch::x86_64::serial::write_str(" rdseed=");
-    arch::x86_64::serial::write_dec_u64(cpu_features.rdseed() as u64);
-    arch::x86_64::serial::write_str(" sse2=");
-    arch::x86_64::serial::write_dec_u64(cpu_features.sse2() as u64);
-    arch::x86_64::serial::write_str(" physical_bits=");
-    arch::x86_64::serial::write_dec_u64(boot_cpu.physical_address_bits() as u64);
-    arch::x86_64::serial::write_str(" linear_bits=");
-    arch::x86_64::serial::write_dec_u64(boot_cpu.linear_address_bits() as u64);
-    arch::x86_64::serial::write_str("\r\n");
-    debugcon_write_str("[DEBUG] ZYROS_CPU_DISCOVERY_CAPTURED\r\n");
-
-    if !arch::x86_64::activation_readiness::test_contract() {
-        arch::x86_64::serial::write_str(
-            "[FAIL] Activation-readiness decision contract test failed.\r\n",
-        );
-        debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_READINESS_CONTRACT_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
-    arch::x86_64::serial::write_str(
-        "[ OK ] Activation-readiness decision and CR3 encoding contract test passed\r\n",
-    );
-    debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_READINESS_CONTRACT_PASSED\r\n");
-
-    if !arch::x86_64::descriptor_tables::test_descriptor_contract() {
-        arch::x86_64::serial::write_str(
-            "[FAIL] Kernel GDT/TSS descriptor encoding contract test failed.\r\n",
-        );
-        debugcon_write_str("[DEBUG] ZYROS_DESCRIPTOR_TABLE_CONTRACT_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
-    arch::x86_64::serial::write_str(
-        "[ OK ] Kernel GDT/TSS descriptor encoding contract test passed\r\n",
-    );
-    debugcon_write_str("[DEBUG] ZYROS_DESCRIPTOR_TABLE_CONTRACT_PASSED\r\n");
-
-    let limine_base_revision = match loaded_limine_base_revision() {
-        Some(revision) => revision,
-        None => {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Limine base revision 5 or newer was not acknowledged by the bootloader.\r\n",
-            );
-            debugcon_write_str("[DEBUG] ZYROS_LIMINE_BASE_REVISION_FAILED\r\n");
+    let boot_workspaces = match BootWorkspaces::acquire() {
+        Ok(workspaces) => workspaces,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Boot workspace acquisition: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BOOT_WORKSPACES_ACQUIRE_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
     };
-    arch::x86_64::serial::write_str("[BOOT] Limine base revision=");
-    arch::x86_64::serial::write_dec_u64(limine_base_revision);
-    arch::x86_64::serial::write_str("\r\n");
+    let BootWorkspaces {
+        reservation_slots,
+        pmm_free_storage: free_storage,
+        pmm_restored_free_storage: restored_free_storage,
+        active_page_table_frames: mut active_page_table_frames,
+        buddy_zone_plans: mut handoff_plans_storage,
+        buddy_zone_claim_words: mut handoff_claim_words,
+        buddy_free_blocks: mut free_blocks_storage,
+        buddy_bitmap: mut bitmap_storage,
+        buddy_prepared_descriptors: mut prepared_descriptor_storage,
+        buddy_committed_descriptors: mut committed_descriptor_storage,
+        critical_mappings: mut critical_mapping_workspace,
+        critical_pages: mut critical_page_workspace,
+    } = boot_workspaces;
+    debugcon_write_str("[DEBUG] ZYROS_KERNEL_ENTRY\r\n");
 
-    // Install an IST0-only kernel IDT first. It remains valid across the GDT
-    // copy because the current CS descriptor and selector index are preserved.
-    arch::x86_64::exceptions::initialize_bootstrap();
+    let cpu_bootstrap = boot::cpu_init::initialize();
+    let cpu_features = cpu_bootstrap.features;
+    let limine_base_revision = cpu_bootstrap.limine_base_revision;
 
-    if let Err(error) = arch::x86_64::descriptor_tables::initialize() {
-        arch::x86_64::serial::write_str("[FAIL] Kernel-owned GDT/TSS initialization: ");
-        arch::x86_64::serial::write_str(error);
-        arch::x86_64::serial::write_str("\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_DESCRIPTOR_TABLES_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
-    arch::x86_64::serial::write_str("[ OK ] ZyrOS-owned GDT installed and TSS loaded\r\n");
-    debugcon_write_str("[DEBUG] ZYROS_DESCRIPTOR_TABLES_INSTALLED\r\n");
-    let (ist_stack_start, ist_stack_end) =
-        arch::x86_64::descriptor_tables::double_fault_ist_stack_range();
-    arch::x86_64::serial::write_str("[TSS] selector=");
-    arch::x86_64::serial::write_hex_u64(unsafe {
-        arch::x86_64::activation::read_current_tr_selector()
-    } as u64);
-    arch::x86_64::serial::write_str(" ist1_start=");
-    arch::x86_64::serial::write_hex_u64(ist_stack_start);
-    arch::x86_64::serial::write_str(" ist1_end=");
-    arch::x86_64::serial::write_hex_u64(ist_stack_end);
-    arch::x86_64::serial::write_str("\r\n");
-    arch::x86_64::serial::write_str(
-        "[ OK ] Dedicated 16 KiB Double Fault IST1 stack configured\r\n",
-    );
-    debugcon_write_str("[DEBUG] ZYROS_DOUBLE_FAULT_IST1_CONFIGURED\r\n");
-
-    arch::x86_64::serial::write_str("\r\n");
-    arch::x86_64::serial::write_str("================================\r\n");
-    arch::x86_64::serial::write_str("             ZyrOS\r\n");
-    arch::x86_64::serial::write_str("       ZyrOS Kernel ");
-    arch::x86_64::serial::write_str(env!("CARGO_PKG_VERSION"));
-    arch::x86_64::serial::write_str(
-        " (exclusive memory-domain ownership / allocator identity)\r\n",
-    );
-    arch::x86_64::serial::write_str("================================\r\n");
-    arch::x86_64::serial::write_str("[ OK ] Bootloader handoff received\r\n");
-    arch::x86_64::serial::write_str("[ OK ] Rust kernel entry reached\r\n");
-    arch::x86_64::serial::write_str("[ OK ] COM1 serial output initialized\r\n");
-
-    arch::x86_64::serial::write_str("[INFO] Capturing bootloader responses...\r\n");
-
-    let boot_info =
-        match unsafe { boot::BootInfoSnapshot::capture_from_limine(limine_base_revision) } {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] Boot information capture: ");
-                arch::x86_64::serial::write_str(error.as_str());
-                arch::x86_64::serial::write_str("\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_BOOT_INFO_CAPTURE_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
-
+    let boot_info = boot::capture::capture_and_validate(limine_base_revision);
     let hhdm_offset = boot_info.hhdm_offset();
-    // This is an immutable view of ZyrOS-owned static snapshot storage. It is
-    // retained separately because the non-Copy BootInfoSnapshot is moved into
-    // the reclaim-map/PMM ownership chain below.
+    // This immutable view points into ZyrOS-owned static snapshot storage. It
+    // is retained separately because BootInfoSnapshot moves into reclaim/PMM.
     let boot_memory_regions = boot_info.memory_regions();
-
-    arch::x86_64::serial::write_str("[ OK ] Limine memory-map response validated and copied\r\n");
-    arch::x86_64::serial::write_str("[ OK ] Limine HHDM response validated and copied\r\n");
-    arch::x86_64::serial::write_str(
-        "[ OK ] Limine response pointers cleared after snapshot capture\r\n",
-    );
-    arch::x86_64::serial::write_str("[ OK ] ZyrOS-owned boot information snapshot captured\r\n");
-    arch::x86_64::serial::write_str("[BOOT] memory_regions=");
-    arch::x86_64::serial::write_dec_u64(boot_info.memory_region_count() as u64);
-    arch::x86_64::serial::write_str(" hhdm_offset=");
-    arch::x86_64::serial::write_hex_u64(hhdm_offset);
-    arch::x86_64::serial::write_str(" retained_bootloader_pointers=0\r\n");
-    debugcon_write_str("[DEBUG] ZYROS_BOOT_INFO_SNAPSHOT_CAPTURED\r\n");
-
-    match boot_info.acpi_discovery() {
-        boot::acpi::AcpiDiscovery::Available(snapshot) => {
-            arch::x86_64::serial::write_str("[ACPI-RSDP] available=1 revision=");
-            arch::x86_64::serial::write_dec_u64(snapshot.revision() as u64);
-            arch::x86_64::serial::write_str(" physical=");
-            arch::x86_64::serial::write_hex_u64(snapshot.physical_address());
-            arch::x86_64::serial::write_str(" root_kind=");
-            arch::x86_64::serial::write_str(snapshot.root_kind().as_str());
-            arch::x86_64::serial::write_str(" root_physical=");
-            arch::x86_64::serial::write_hex_u64(snapshot.root_physical_address());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_ACPI_RSDP_SNAPSHOT_VALIDATED\r\n");
-            let root_table = snapshot.root_table();
-            arch::x86_64::serial::write_str("[ACPI-ROOT] available=1 kind=");
-            arch::x86_64::serial::write_str(snapshot.root_kind().as_str());
-            arch::x86_64::serial::write_str(" physical=");
-            arch::x86_64::serial::write_hex_u64(snapshot.root_physical_address());
-            arch::x86_64::serial::write_str(" revision=");
-            arch::x86_64::serial::write_dec_u64(root_table.revision() as u64);
-            arch::x86_64::serial::write_str(" length=");
-            arch::x86_64::serial::write_dec_u64(root_table.length() as u64);
-            arch::x86_64::serial::write_str(" entries=");
-            arch::x86_64::serial::write_dec_u64(root_table.entry_count() as u64);
-            arch::x86_64::serial::write_str(" checksum=valid\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_ACPI_ROOT_TABLE_SNAPSHOT_VALIDATED\r\n");
-        }
-        boot::acpi::AcpiDiscovery::Unavailable(error) => {
-            arch::x86_64::serial::write_str("[WARN] ACPI RSDP unavailable: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("; APIC and IRQ setup remain disabled\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_ACPI_RSDP_UNAVAILABLE\r\n");
-        }
-    }
-
-    if !boot::acpi::test_rsdp_parser_contract() {
-        arch::x86_64::serial::write_str("[FAIL] ACPI RSDP parser contract test failed.\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_ACPI_RSDP_PARSER_TEST_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
-    arch::x86_64::serial::write_str(
-        "[ OK ] ACPI RSDP/root-table parser and ACPI memory-map contract tests passed\r\n",
-    );
-    debugcon_write_str("[DEBUG] ZYROS_ACPI_RSDP_PARSER_TEST_PASSED\r\n");
-    debugcon_write_str("[DEBUG] ZYROS_ACPI_ROOT_TABLE_PARSER_TEST_PASSED\r\n");
-
-    if !boot::info::test_snapshot_copy_contract() {
-        arch::x86_64::serial::write_str("[FAIL] Boot snapshot copy contract test failed.\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_BOOT_SNAPSHOT_COPY_TEST_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
-    arch::x86_64::serial::write_str("[ OK ] Boot snapshot copy contract test passed\r\n");
-    debugcon_write_str("[DEBUG] ZYROS_BOOT_SNAPSHOT_COPY_TEST_PASSED\r\n");
-
-    if !boot::diagnostics::report_memory_map(&boot_info) {
-        arch::x86_64::serial::write_str(
-            "[FAIL] Could not read a ZyrOS-owned memory-region entry.\r\n",
-        );
-        debugcon_write_str("[DEBUG] ZYROS_BOOT_SNAPSHOT_READ_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
 
     arch::x86_64::serial::write_str("[INFO] Initializing physical frame allocator...\r\n");
     let frame_size = match memory::FrameSize::new(arch::x86_64::BASE_PAGE_SIZE) {
@@ -1089,21 +102,6 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     // equally sized because it reconstructs the allocator after a failed
     // pre-commit ownership rehearsal. Both BSS workspaces are separately
     // reserved and audited inside the writable kernel-image segment below.
-    // SAFETY: the boot CPU is the sole user of these fixed BSS workspaces.
-    // Their storage is part of the writable kernel image, is zero-initialized
-    // before Rust entry, and remains exclusively borrowed by the PMM lifecycle.
-    let free_storage = unsafe {
-        core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(ZYROS_PMM_FREE_STORAGE).cast::<u64>(),
-            PMM_FREE_STORAGE_CAPACITY,
-        )
-    };
-    let restored_free_storage = unsafe {
-        core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(ZYROS_PMM_RESTORED_FREE_STORAGE).cast::<u64>(),
-            PMM_RESTORED_FREE_STORAGE_CAPACITY,
-        )
-    };
     let free_storage_capacity = free_storage.len() as u64;
     let free_storage_virtual_start = free_storage.as_ptr() as usize as u64;
     let free_storage_byte_length = core::mem::size_of_val(free_storage) as u64;
@@ -1200,15 +198,6 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 
     // Inventory the active CR3 hierarchy before considering any future
     // address-space transition. The inventory is read-only and bounded.
-    // SAFETY: this boot-time inventory has one exclusive BSP owner. The
-    // zeroed BSS records are initialized by the inventory routine before use.
-    let mut active_page_table_frames = unsafe {
-        core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(ZYROS_ACTIVE_PAGE_TABLE_FRAME_STORAGE)
-                .cast::<arch::x86_64::paging_inspect::PageTableFrameRecord>(),
-            ACTIVE_PAGE_TABLE_FRAME_CAPACITY,
-        )
-    };
     let mut empty_page_table_storage: [arch::x86_64::paging_inspect::PageTableFrameRecord; 0] = [];
     if page_table_inspector.inventory_table_frames(&mut empty_page_table_storage)
         != Err(arch::x86_64::paging_inspect::PageTableInspectError::TableInventoryStorageFull)
@@ -1388,13 +377,6 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     // Build the physical ownership ledger before the PMM is allowed to issue
     // frames. The registry storage itself is in the writable kernel image and
     // is therefore covered by the image-page reservations below.
-    let reservation_slots = unsafe {
-        core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(ZYROS_MEMORY_RESERVATION_STORAGE)
-                .cast::<core::mem::MaybeUninit<memory::MemoryReservationSlot>>(),
-            MEMORY_RESERVATION_CAPACITY,
-        )
-    };
     let mut reservation_registry = memory::MemoryReservationRegistry::new_uninit(reservation_slots);
 
     let mut kernel_image_reserved_pages = 0u64;
@@ -1989,15 +971,6 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::halt_forever();
     }
 
-    // SAFETY: this single-BSP boot path owns the BSS plan workspace. The
-    // previous rehearsal has no live borrow of it, and the checked capacity
-    // bounds the returned slice.
-    let handoff_plans_storage = unsafe {
-        core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(ZYROS_BUDDY_ZONE_PLAN_STORAGE).cast::<memory::MemoryZonePlan>(),
-            BUDDY_ZONE_PLAN_CAPACITY,
-        )
-    };
     let handoff_plan_count =
         match handoff_domain.plan_zones(18, handoff_classes, handoff_plans_storage) {
             Ok(count) if count > 0 && count <= handoff_plans_storage.len() => count,
@@ -2075,15 +1048,6 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     }
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_ZONE_INVENTORY_REPORTED\r\n");
 
-    // SAFETY: this claim bitset is dedicated to the one active claim set.
-    // The preceding rehearsal has released and verified every bit as zero.
-    let handoff_claim_words = unsafe {
-        core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(ZYROS_BUDDY_ZONE_CLAIM_STORAGE)
-                .cast::<core::sync::atomic::AtomicUsize>(),
-            BUDDY_ZONE_CLAIM_WORD_CAPACITY,
-        )
-    };
     let claim_set = match handoff_domain.claim_zone_plans(
         18,
         handoff_classes,
@@ -2134,34 +1098,6 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     // Prepare every zone concurrently in its own metadata slices, then run the
     // complete-set manager validation. This phase deliberately drops the
     // prepared batch before restoring PMM; it does not commit ownership.
-    let free_blocks_storage = unsafe {
-        core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(ZYROS_BUDDY_FREE_BLOCK_STORAGE)
-                .cast::<memory::BuddyFreeBlockSlot>(),
-            BUDDY_FREE_BLOCK_STORAGE_CAPACITY,
-        )
-    };
-    let bitmap_storage = unsafe {
-        core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(ZYROS_BUDDY_BITMAP_STORAGE).cast::<u64>(),
-            BUDDY_BITMAP_STORAGE_CAPACITY,
-        )
-    };
-    let prepared_descriptor_storage = unsafe {
-        core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(ZYROS_BUDDY_PREPARED_DESCRIPTOR_STORAGE)
-                .cast::<core::mem::MaybeUninit<u64>>(),
-            BUDDY_DESCRIPTOR_STORAGE_WORDS,
-        )
-    };
-    let committed_descriptor_storage = unsafe {
-        core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(ZYROS_BUDDY_COMMITTED_DESCRIPTOR_STORAGE)
-                .cast::<core::mem::MaybeUninit<u64>>(),
-            BUDDY_DESCRIPTOR_STORAGE_WORDS,
-        )
-    };
-
     let batch_preflight_result = match prepare_buddy_batch_preflight(
         &claim_set,
         free_blocks_storage,
@@ -5753,16 +4689,6 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::activation::CriticalMappingRole::KernelCode,
         memory::VirtualAddress::new(0),
     );
-    // SAFETY: the workspace is one kernel-image BSS object and this boot path
-    // is its sole user. The slice is bounded by the declared static capacity;
-    // it is initialized before any element is read or passed to the builder.
-    let mut critical_mapping_workspace = unsafe {
-        core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(ZYROS_CRITICAL_MAPPING_WORKSPACE)
-                .cast::<arch::x86_64::activation::CriticalMapping>(),
-            CRITICAL_MAPPING_CAPACITY,
-        )
-    };
     critical_mapping_workspace.fill(empty_mapping);
     let mut critical_mapping_count = 0usize;
 
@@ -5881,7 +4807,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
             }
         };
         append_critical_range_or_halt(
-            &mut critical_mapping_workspace,
+            critical_mapping_workspace,
             &mut critical_mapping_count,
             arch::x86_64::activation::CriticalMappingRole::ActivePageTable,
             table_hhdm_address,
@@ -5895,7 +4821,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     // first/last bytes: a future larger IDT, GDT, TSS, or metadata object must
     // not leave an unmapped middle page.
     append_critical_range_or_halt(
-        &mut critical_mapping_workspace,
+        critical_mapping_workspace,
         &mut critical_mapping_count,
         arch::x86_64::activation::CriticalMappingRole::InterruptDescriptorTable,
         idtr.base(),
@@ -5903,7 +4829,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         "IDT dependency range",
     );
     append_critical_range_or_halt(
-        &mut critical_mapping_workspace,
+        critical_mapping_workspace,
         &mut critical_mapping_count,
         arch::x86_64::activation::CriticalMappingRole::GlobalDescriptorTable,
         gdtr.base(),
@@ -5912,7 +4838,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     );
     if let Some((tss_base, tss_length)) = task_state_segment_range {
         append_critical_range_or_halt(
-            &mut critical_mapping_workspace,
+            critical_mapping_workspace,
             &mut critical_mapping_count,
             arch::x86_64::activation::CriticalMappingRole::TaskStateSegment,
             tss_base,
@@ -5921,7 +4847,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         );
     }
     append_critical_range_or_halt(
-        &mut critical_mapping_workspace,
+        critical_mapping_workspace,
         &mut critical_mapping_count,
         arch::x86_64::activation::CriticalMappingRole::KernelWritableData,
         snapshot_virtual_start,
@@ -5929,7 +4855,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         "boot snapshot dependency range",
     );
     append_critical_range_or_halt(
-        &mut critical_mapping_workspace,
+        critical_mapping_workspace,
         &mut critical_mapping_count,
         arch::x86_64::activation::CriticalMappingRole::KernelStack,
         allocator_object_virtual_start,
@@ -5937,7 +4863,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         "physical allocator object dependency range",
     );
     append_critical_range_or_halt(
-        &mut critical_mapping_workspace,
+        critical_mapping_workspace,
         &mut critical_mapping_count,
         arch::x86_64::activation::CriticalMappingRole::KernelStack,
         free_storage_virtual_start,
@@ -5945,7 +4871,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         "allocator metadata workspace dependency range",
     );
     append_critical_range_or_halt(
-        &mut critical_mapping_workspace,
+        critical_mapping_workspace,
         &mut critical_mapping_count,
         arch::x86_64::activation::CriticalMappingRole::KernelStack,
         restored_free_storage_virtual_start,
@@ -6015,20 +4941,12 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     );
     debugcon_write_str("[DEBUG] ZYROS_CRITICAL_MAPPING_WORKSPACE_PASSED\r\n");
 
-    // SAFETY: the single BSP owns this zero-initialized BSS workspace for
-    // the complete detached-address-space construction transaction.
-    let mut critical_page_workspace = unsafe {
-        core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(ZYROS_CRITICAL_PAGE_WORKSPACE).cast::<u64>(),
-            CRITICAL_MAPPING_CAPACITY,
-        )
-    };
     let critical_page_count = match unsafe {
         arch::x86_64::activation::populate_critical_mappings(
             &page_table_inspector,
             &mut critical_page_table,
             critical_mappings,
-            critical_page_workspace.as_mut(),
+            critical_page_workspace,
         )
     } {
         Ok(count) => count,
@@ -6305,7 +5223,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     } else {
         1
     };
-    let tss_ist_policy_supported = limine_base_revision >= MINIMUM_LIMINE_BASE_REVISION
+    let tss_ist_policy_supported = limine_base_revision >= boot::MINIMUM_LIMINE_BASE_REVISION
         && task_state_segment_range.is_some()
         && ist_gate_count == expected_ist_gate_count
         && arch::x86_64::descriptor_tables::active_contract_valid();
