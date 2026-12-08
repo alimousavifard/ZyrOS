@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Fail-closed frame acquisition helpers used by boot-time contract exercises.
 
-use crate::{arch, memory};
 use crate::arch::x86_64::debugcon;
+use crate::{arch, memory};
 
 /// Allocate one frame for a bounded boot-time smoke test or stop with a useful diagnostic.
 pub(crate) fn allocate_frame_or_halt<'a, S: memory::MemoryRegionSource>(

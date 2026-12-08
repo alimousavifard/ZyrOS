@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Boot-time validation helpers for detached address-space activation.
 
-use crate::{arch, memory};
 use crate::arch::x86_64::debugcon;
+use crate::{arch, memory};
 
 pub(crate) fn candidate_range_matches_active(
     active: &arch::x86_64::paging_inspect::PageTableInspector<'_>,

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — CI #166 Rustfmt and module-registry correction
+
+### Fixed
+- Canonicalized Rust import and module declaration ordering in the boot refactor according to the default Rustfmt ordering rules.
+- Removed duplicate `debugcon` and `entry` module declarations from the x86-64 module registry. These duplicates were latent compile-time namespace errors that the failed formatting gate had prevented CI from reaching.
+- Added metadata regression checks requiring the x86-64 and boot module registries to be unique and alphabetically ordered.
+
+### Validation boundary
+- Based on the exact full-source artifact for commit `0966c4ab6f89eea82b1cbf99546c7f990a0be82f` and GitHub Actions run `48052267282`.
+- The actual failing job annotation identifies `Verify Rust formatting in both workspaces`; Kernel Build and QEMU were not reached.
+- The candidate has passed local source-package, manifest, Python repository, metadata, shell syntax, and patch-applicability checks. Rustfmt, Clippy, kernel build, ELF audit, and QEMU remain pending exact-commit CI.
+
 ## Unreleased — boot architecture modularization (Phase 1)
 
 ### Changed

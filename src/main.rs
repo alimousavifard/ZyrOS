@@ -8,11 +8,10 @@ mod arch;
 mod boot;
 mod memory;
 
-use arch::x86_64::entry::BOOTSTRAP_STACK_BYTES;
 use arch::x86_64::debugcon::write_str as debugcon_write_str;
+use arch::x86_64::entry::BOOTSTRAP_STACK_BYTES;
 use boot::activation::{
-    append_critical_range_or_halt, candidate_hhdm_frame_is_safe,
-    candidate_range_matches_active,
+    append_critical_range_or_halt, candidate_hhdm_frame_is_safe, candidate_range_matches_active,
 };
 use boot::allocator::allocate_frame_or_halt;
 use boot::buddy_handoff::{prepare_buddy_batch_preflight, BuddyBatchPreflightError};

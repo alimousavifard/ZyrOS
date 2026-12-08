@@ -56,6 +56,22 @@ require("scripts/check_cargo_licenses.py" in workflow
 require("cargo clippy" in workflow,
         "CI must run Clippy baseline checks")
 
+# Module registries are part of the source architecture. Keep them unique and
+# alphabetically canonical so duplicate declarations are caught before Rustfmt
+# or the kernel compiler has to diagnose the same source defect.
+for relative, label in (
+    ("src/arch/x86_64/mod.rs", "x86-64 architecture"),
+    ("src/boot/mod.rs", "boot"),
+):
+    module_names = re.findall(
+        r"(?m)^\\s*(?:pub(?:\\([^)]*\\))?\\s+)?mod\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*;",
+        read(relative),
+    )
+    require(len(module_names) == len(set(module_names)),
+            f"{label} module registry contains duplicate declarations")
+    require(module_names == sorted(module_names),
+            f"{label} module registry must remain alphabetically ordered")
+
 cargo = read("Cargo.toml")
 version_match = re.search(r'(?m)^version = "([0-9]+\.[0-9]+\.[0-9]+)"$', cargo)
 require(version_match is not None, "could not read kernel package version from Cargo.toml")

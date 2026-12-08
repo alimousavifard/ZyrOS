@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Capture and validate the immutable Limine boot-information snapshot.
 
+use super::{acpi, diagnostics, info, BootInfoSnapshot};
 use crate::arch;
 use crate::arch::x86_64::debugcon;
-use super::{acpi, diagnostics, info, BootInfoSnapshot};
 
 /// Capture Limine responses into ZyrOS-owned storage and validate the
 /// normalized memory-map, ACPI, and snapshot-copy contracts.

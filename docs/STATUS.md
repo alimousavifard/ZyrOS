@@ -8,9 +8,9 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **GitHub Actions #165** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48028312461) · `7f09dd567ec46c10cfcd33aa3e957f15e63e1e60` | **Failed** · Strict Rustfmt check; build/QEMU not reached |
+| Latest exact-commit CI | **GitHub Actions #166** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48052267282) · `0966c4ab6f89eea82b1cbf99546c7f990a0be82f` | **Failed** · `Verify Rust formatting in both workspaces`; build/QEMU not reached |
 | Repository inventory and metadata | `7f09dd5` | Passed |
-| Strict Rustfmt | `7f09dd5` | Failed · `Verify Rust formatting in both workspaces` |
+| Strict Rustfmt | `0966c4a` | Failed · `Verify Rust formatting in both workspaces`; candidate correction prepared, pending rerun |
 | Host memory-core tests and freestanding target check | `26817c4` | Passed |
 | Hosted platform tests and both Clippy jobs | `26817c4` | Passed |
 | Kernel build, ELF security audit and ISO | CI #164 · `26817c4` | Passed · ISO 1.47 MB |
@@ -29,6 +29,25 @@ platform/quality-gate history. Those baseline results are retained as historical
 evidence and are not presented as validation of the C1.3.17 correction.
 
 CI #155 reached the normal QEMU boot test and produced the 0.0.80 ISO plus boot diagnostics. Limine base revision 5 supplied an RSDP, and the kernel completed its memory and Buddy runtime checks, but B2.0A rejected the selected root-table address because the candidate imposed a 4-byte/8-byte alignment rule not required by the ACPI table format. C1.3.17 removed that alignment assumption. Exact-commit CI #157 then passed the complete workflow and all five QEMU profiles. The Normal profile reports ACPI revision 0, an RSDT at physical address `0x0ffe230e`, and a validated pointer-free RSDP snapshot. The root table contents/checksum are not yet parsed by the accepted baseline.
+
+## 1.0.1 CI #166 Rustfmt and module-registry correction
+
+GitHub Actions #166 (`0966c4a`) failed at `Verify Rust formatting in both
+workspaces`. The job page does not expose the detailed per-file rustfmt diff
+without an authenticated GitHub session, but the uploaded exact-commit source
+shows non-canonical module/import ordering in the newly split boot modules and
+duplicate `debugcon` and `entry` declarations in the x86-64 module registry.
+
+The recovery candidate:
+- sorts both boot and x86-64 module registries;
+- removes the duplicate declarations;
+- orders imports in the affected boot files and `main.rs`;
+- adds a metadata guard against duplicate or unsorted module declarations.
+
+The duplicate module declarations are a separate latent compile error, not
+merely a formatting issue. CI #166 stopped before Build, so no new evidence
+about kernel compilation or QEMU boot is available. Exact-commit Rustfmt,
+Clippy, Build, ELF and QEMU acceptance remain pending.
 
 ## 1.1 Bootstrap-stack QEMU regression — run 48024261458
 
