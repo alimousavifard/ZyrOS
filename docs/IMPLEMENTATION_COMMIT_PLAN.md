@@ -112,6 +112,38 @@ minimum; all five QEMU profiles and exact-commit CI pass. The existing 6,024
 byte pre-reclaim observation remains historical until replaced by fresh CI
 artifacts. No stack-size change is allowed in this commit.
 
+### K-02A.2 — Stage-local Bootstrap Stack high-water localization
+
+**Proposed subject**
+
+```text
+test(boot): localize bootstrap stack high-water growth
+```
+
+**Suggested body**
+
+```text
+Add low-overhead stack-watermark checkpoints after candidate page-table pool
+initialization, candidate mapping construction, HHDM admission, activation
+readiness, page-table lifecycle tests, HHDM NX auditing, allocator setup and
+profile-specific CR3 rollback. Include current RSP/depth with each checkpoint.
+Extend the QEMU parser to require common phases, accept the CR3-only checkpoint,
+and validate ordered monotonic high-water records. Do not change stack size,
+page-table capacity, ownership, or allocator behavior.
+```
+
+**Primary files**: `src/boot/diagnostics.rs`,
+`src/boot/orchestrator/mod.rs`, `scripts/check-stack-telemetry.py`,
+`tests/test_stack_telemetry.py`, `docs/STATUS.md`, `docs/ROADMAP.md`.
+
+**Acceptance**: all common checkpoints appear exactly once in every QEMU
+profile; the CR3-only checkpoint appears exactly once only in that profile;
+stack accounting and canary remain exact; current RSP depth never exceeds the
+observed high-water depth; high-water is monotonic and headroom non-increasing;
+all five QEMU profiles and exact-commit CI pass. This is diagnostic-only and
+must not change the 64 KiB stack, 512-frame page-table capacity, or ownership
+semantics.
+
 ### K-02B — Data-driven Bootstrap Stack usage reduction
 
 **Proposed subject**

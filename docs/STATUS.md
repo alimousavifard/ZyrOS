@@ -3,48 +3,53 @@
 **Snapshot date:** 2026-12-08
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable release
-**Working-copy note:** source baseline `cc241d9` passed CI #176. Local `main` now contains ARCH-00 (`6a49167`) and K-01 (`56f8f6f`); both require exact-commit GitHub CI. K-02A adds phase-specific stack telemetry and remains unvalidated by Rust/QEMU in this editing environment. `origin/main` has not yet received these local commits.
+**Working-copy note:** `main` at `1d57065` passed exact-commit GitHub Actions #178. All five QEMU profiles passed and the workflow produced four artifacts. K-02A phase-specific Stack telemetry is accepted. The measured final headroom remains low (3,144–6,056 bytes), so K-02B remains open and no Stack reduction is claimed.
 
 ## 1. Validation snapshot
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **GitHub Actions #176** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48112868938) · `cc241d9056dfd7dbebe5602525cdff389ad701cc` | **Passed** · workflow and five QEMU profiles |
-| Total CI duration | CI #176 | 1m 35s; Kernel/QEMU job 1m 31s |
-| Rustfmt, metadata and dependency governance | CI #176 | Passed; 86 packages, 0 policy failures |
-| Memory Core and hosted platform tests | CI #176 | Passed |
-| Both Clippy jobs and freestanding check | CI #176 | Passed |
-| Kernel build, ELF/W^X audit and ISO | CI #176 | Passed |
-| Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #176 | All five profiles passed |
-| Boot diagnostics artifact | CI #176 | Produced; 20 log files across five profiles |
-| Full-source artifact | CI #176 | Produced; 155 manifest-tracked source files |
-| Platform lock/license artifact | CI #176 | 86 packages; 0 policy failures |
+| Latest exact-commit CI | **GitHub Actions #178** · `1d570654e6ba9ecc6832ed26ad6fda6250a4f031` | **Passed** · workflow and five QEMU profiles |
+| Total CI duration | CI #178 | 1m 23s |
+| Rust compiler / Cargo | CI #178 | `rustc 1.100.1`; `cargo 1.100.1` |
+| Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #178 | All five profiles passed |
+| Boot diagnostics artifact | CI #178 | Produced; 20 log files across five profiles |
+| Full-source artifact | CI #178 | Produced; 641 KB |
+| Platform lock/license artifact | CI #178 | Produced; 6.66 KB |
+| ISO artifact | CI #178 | Produced; 1.47 MB |
 | Production CR3 activation | Current | **NO-GO** |
 
-CI #176 completed in 1m 35s; the Build kernel and boot-test in QEMU job
-completed in 1m 31s. The run produced four artifacts: bootable ISO, boot
-diagnostics, full-source snapshot with hosted lockfile, and platform
-lock/license report. CI #176 upgrades `actions/cache` to v6 and adds cache and
-per-QEMU-profile timing telemetry. This run-to-run duration is an observation,
-not a controlled benchmark of every optimization.
+CI #178 completed in 1m 23s for commit `1d57065`. The run produced four
+artifacts: a 1.47 MB bootable ISO, 41.2 KB boot diagnostics archive, 641 KB
+full-source snapshot with hosted lockfile, and 6.66 KB platform lock/license
+report. The recorded cache state was `non-exact-or-miss` with
+`Exact cache hit=false`; the report lists 57 MB Cargo registry, 21 MB root
+target, and 357 MB `platform/target` after restore. This run-to-run duration
+is an observation, not a controlled benchmark of the cache or code changes.
 
-K-01 is committed locally as `56f8f6f`. Each QEMU step writes its result to a
-shared `RUNNER_TEMP` TSV through an EXIT trap; `scripts/render-qemu-summary.sh`
-renders the consolidated table in the always-run finalizer. Failed and skipped
-profiles are visible. Local Python regression, metadata, Bash syntax, workflow
-YAML and whitespace checks pass; exact-commit GitHub Actions is still required.
-Keep the single-job workflow until measured per-stage telemetry justifies
-parallelization.
+K-02A is accepted by exact-commit CI #178. The QEMU acceptance matrix reports
+the following 64 KiB bootstrap-stack measurements (bytes):
 
-K-02A adds three explicitly named bootstrap-stack checkpoints:
-`pre_reclaim`, `pre_cr3_transition`, and `final_runtime_ready`. The QEMU
-acceptance script validates exact 64 KiB accounting, the 256-byte canary,
-monotonic high-water growth and the existing 2 KiB minimum headroom, then
-publishes all three headroom values for every profile. This is a measurement
-change only: it does not resize the stack or claim a reduction. The historical
-59,256-byte high-water / 6,024-byte headroom observation is not substituted for fresh measurements; CI artifacts must
-establish the new per-phase baseline. Exact-commit Rustfmt, Clippy, kernel build
-and all five QEMU profiles remain pending.
+| Profile | Pre-reclaim | Pre-CR3 | Final | Final high-water |
+|---|---:|---:|---:|---:|
+| Normal | 6,184 | 6,184 | 3,368 | 61,912 |
+| Exception | 6,184 | 6,184 | 3,368 | 61,912 |
+| IST1 | 6,184 | 6,184 | 3,368 | 61,912 |
+| CR3 rollback | 8,872 | 8,872 | 6,056 | 59,224 |
+| HHDM NX rollback | 6,184 | 6,184 | 3,144 | 62,136 |
+
+The lowest final headroom is 3,144 bytes in the HHDM NX rollback profile.
+All values exceed the existing 2 KiB hard minimum, but none meets the 16 KiB
+engineering target. K-02A is measurement-only: no stack resize or usage
+reduction has been performed. K-02B must use finer-grained checkpoints to
+identify where the high-water mark first increases before changing workspace
+sizes or storage strategy.
+
+The exact source snapshot attached to CI #178 matches all 164 manifest-listed
+files in the Git tree at `1d57065`. Production CR3 activation remains
+**NO-GO**; the test-only rollback probe is not production transition-safety
+proof. Keep the single-job workflow until measured stage timings justify a
+change in job topology.
 
 ## CI #175 — accepted deterministic QEMU shutdown and Cargo cache
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — CI #178 accepted Bootstrap Stack telemetry baseline
+
+### Accepted evidence
+- Commit `1d57065` passed GitHub Actions #178 in 1m 23s with all five QEMU profiles.
+- Final bootstrap-stack headroom ranged from 3,144 to 6,056 bytes; the 16 KiB engineering target remains unmet.
+- Four artifacts were produced: ISO, boot diagnostics, full-source snapshot with hosted lockfile, and platform lock/license report.
+- Production CR3 activation remains NO-GO.
+
+### Next
+- Add stage-local Stack checkpoints before attempting to reduce stack usage.
+- Do not reduce the 512-frame page-table workspace or resize the 64 KiB stack without measured evidence and full ownership/mapping audits.
+
 ## Unreleased — phase-specific bootstrap stack telemetry candidate
 
 ### Changed
