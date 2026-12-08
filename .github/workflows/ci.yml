@@ -20,6 +20,10 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v6
 
+      - name: Record CI performance start
+        shell: bash
+        run: date +%s > "$RUNNER_TEMP/zyros-ci-start-epoch"
+
       - name: Read kernel package version
         id: kernel_version
         shell: bash
@@ -74,7 +78,8 @@ jobs:
           echo "version=$(rustc --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
 
       - name: Cache Cargo registries and build artifacts
-        uses: actions/cache@v4
+        id: cargo_cache
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -85,6 +90,43 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-${{ steps.rust_cache.outputs.version }}-${{ hashFiles('Cargo.lock', 'platform/Cargo.lock') }}-
             ${{ runner.os }}-cargo-${{ steps.rust_cache.outputs.version }}-
+
+      - name: Initialize CI performance summary
+        shell: bash
+        env:
+          CARGO_CACHE_HIT: ${{ steps.cargo_cache.outputs.cache-hit }}
+        run: |
+          case "${CARGO_CACHE_HIT:-}" in
+            true) cache_state="exact-hit" ;;
+            false) cache_state="restore-key-hit" ;;
+            *) cache_state="miss" ;;
+          esac
+          {
+            echo "# ZyrOS CI performance"
+            echo
+            echo "| Metric | Value |"
+            echo "|---|---:|"
+            echo "| Cargo cache state | ${cache_state} |"
+            echo "| Exact cache hit | ${CARGO_CACHE_HIT:-false} |"
+            echo
+            echo "## QEMU profile runtimes"
+            echo
+            echo "| Profile | Runtime (seconds) | QMP quit sent | QEMU exit code | Acceptance |"
+            echo "|---|---:|---:|---:|---|"
+            echo
+            echo "## Cache directory sizes after restore"
+            echo
+            echo "| Directory | Size |"
+            echo "|---|---:|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for path in "$HOME/.cargo/registry" "$HOME/.cargo/git" target platform/target; do
+            if [[ -d "$path" ]]; then
+              size="$(du -sh "$path" | awk '{print $1}')"
+            else
+              size="not-created"
+            fi
+            printf '| `%s` | %s |\n' "$path" "$size" >> "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Bootstrap or validate hosted platform lockfile
         shell: bash
@@ -287,3 +329,35 @@ jobs:
           path: build/zyros.iso
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Finalize CI performance summary
+        if: always()
+        shell: bash
+        run: |
+          start_file="$RUNNER_TEMP/zyros-ci-start-epoch"
+          if [[ -f "$start_file" ]]; then
+            started="$(cat "$start_file")"
+            finished="$(date +%s)"
+            elapsed=$((finished - started))
+            {
+              echo
+              echo "## Overall CI wall-clock time"
+              echo
+              echo "- Elapsed after checkout: **${elapsed} seconds**"
+              echo
+              echo "## Cache/build directory sizes at job end"
+              echo
+              echo "| Directory | Size |"
+              echo "|---|---:|"
+            } >> "$GITHUB_STEP_SUMMARY"
+            for path in "$HOME/.cargo/registry" "$HOME/.cargo/git" target platform/target; do
+              if [[ -d "$path" ]]; then
+                size="$(du -sh "$path" | awk '{print $1}')"
+              else
+                size="not-created"
+              fi
+              printf '| `%s` | %s |\n' "$path" "$size" >> "$GITHUB_STEP_SUMMARY"
+            done
+          else
+            echo "CI start timestamp was not recorded." >> "$GITHUB_STEP_SUMMARY"
+          fi

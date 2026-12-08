@@ -57,19 +57,25 @@ require("cargo clippy" in workflow,
         "CI must run Clippy baseline checks")
 
 # CI performance optimizations must preserve the existing acceptance gates.
-require("actions/cache@v4" in workflow
+require("actions/cache@v6" in workflow
+        and "id: cargo_cache" in workflow
+        and "steps.cargo_cache.outputs.cache-hit" in workflow
+        and "Record CI performance start" in workflow
+        and "Finalize CI performance summary" in workflow
         and "~/.cargo/registry" in workflow
         and "~/.cargo/git" in workflow
         and "target" in workflow
         and "platform/target" in workflow
         and "rustc --version" in workflow,
-        "CI must cache Cargo registries and build outputs with a Rust-version-aware key")
+        "CI must use the Node 24 cache action, preserve Cargo cache paths, and report cache/timing telemetry")
 qemu_test = read("scripts/test-qemu.sh")
 qmp_client = read("scripts/qemu_qmp.py")
 qmp_tests = read("tests/test_qemu_qmp.py")
 require('-qmp "unix:${QMP_SOCKET},server=on,wait=off"' in qemu_test
         and "scripts/qemu_qmp.py" in qemu_test
         and "QMP_QUIT_SENT" in qemu_test
+        and "GITHUB_STEP_SUMMARY" in qemu_test
+        and "QEMU_ELAPSED_SECONDS" in qemu_test
         and "TIMEOUT_SECONDS" in qemu_test
         and 'if [[ "$QEMU_STATUS" -ne 0 ]]' in qemu_test
         and "[ OK ] ZyrOS is alive. CPU halted safely." in qemu_test

@@ -1,18 +1,34 @@
 # Changelog
 
-## Unreleased — CI performance engineering candidate
+## Unreleased — CI performance telemetry and Node 24 cache maintenance
 
 ### Changed
-- Add a Rust-version- and lockfile-aware GitHub Actions cache for Cargo registries, Git checkouts, and both workspace target directories.
-- Replace the five fixed 30-second QEMU halt waits with profile-specific terminal-marker detection and a graceful QMP shutdown request.
-- Keep the QEMU timeout as a fail-closed watchdog and retain all serial/debug-console acceptance checks after QEMU exits.
-- Add a small QMP client and protocol-level regression tests.
+- Upgrade `actions/cache` from v4 to v6 to remove the Node.js 20 deprecation warning on GitHub-hosted runners.
+- Record whether Cargo cache restoration was an exact hit, a restore-key hit, or a miss.
+- Publish cache-directory sizes before and after the build.
+- Record each QEMU profile runtime, QMP shutdown result, QEMU exit code, and final acceptance status in the GitHub job summary.
+- Record total post-checkout workflow wall-clock time.
+- Preserve the existing single-job topology until measured per-stage data justifies parallelization.
 
 ### Validation boundary
-- Based on the exact successful CI #174 source snapshot (`43ef85871578c16c27c1ac178b74d94b49890cc6`).
-- CI #174 boot diagnostics show all five QEMU processes were terminated by the 30-second timeout after their profile completion output. The current runner accepts that timeout as expected; the candidate requests clean shutdown as soon as the terminal marker is observed.
-- Local Python, shell, YAML, metadata, manifest and patch checks are required before delivery. Rustfmt, Clippy, kernel build, ELF audit, ISO generation and all five QEMU profiles remain pending exact-commit GitHub Actions validation.
-- No kernel behavior, release profile, memory policy, security gate, or QEMU acceptance marker is intentionally removed.
+- Based on exact successful CI #175 source (`5518319691fe8651b01a402c178f2360d9b676ec`).
+- This follow-up does not change kernel code, QEMU profile selection, test markers, timeout policy, release profile, or memory/security behavior.
+- Node 24 cache action and telemetry changes require exact-commit GitHub Actions validation. Parallelization is intentionally deferred because CI #175 already completed in 1m 46s and no per-step/cache-hit telemetry was captured in that run.
+
+## Unreleased — CI #175 accepted performance baseline
+
+### Accepted CI evidence
+- GitHub Actions #175 (`5518319691fe8651b01a402c178f2360d9b676ec`) completed successfully in 1m 46s.
+- All quality gates passed, including Rust formatting, repository metadata, dependency license audit, memory-core tests, freestanding target check, hosted platform tests, both Clippy jobs, kernel build, ELF/W^X audit, ISO generation, and all five QEMU profiles.
+- The five QEMU diagnostic sets contain the expected terminal markers and no kernel failure markers. The successful workflow also establishes that each test runner completed its QMP shutdown and post-exit acceptance checks.
+- Dependency governance inspected 86 packages with zero policy failures.
+- Total wall-clock time was 89.7% lower than CI #174 (17m 16s). The #175 artifact does not record cache-hit state or per-step timing, so the exact contribution of cache restoration, QMP shutdown, runner variability, and other factors is not known.
+- CI #175 emitted a non-fatal Node.js 20 deprecation warning for `actions/cache@v4`; migration to the Node.js 24 cache action is tracked separately.
+
+### Validation boundary
+- CI #175 is the latest accepted exact-commit baseline.
+- Production CR3 activation remains NO-GO.
+- No QEMU profile or acceptance gate was removed to achieve the shorter run.
 
 ## Unreleased — CI #174 accepted baseline
 

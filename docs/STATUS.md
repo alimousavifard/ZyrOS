@@ -8,48 +8,63 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **GitHub Actions #174** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48096444427) · `43ef85871578c16c27c1ac178b74d94b49890cc6` | **Passed** · Rustfmt, host tests, Clippy, kernel/ELF/ISO, all five QEMU profiles |
-| Total CI duration | CI #174 | 17m 16s |
-| Repository inventory and metadata | CI #174 · `43ef858` | Passed |
-| Strict Rustfmt | CI #174 · `43ef858` | Passed in both workspaces |
-| Host memory-core tests and freestanding target check | CI #174 · `43ef858` | Passed |
-| Hosted platform tests and both Clippy jobs | CI #174 · `43ef858` | Passed |
-| Kernel build, ELF security audit and ISO | CI #174 · `43ef858` | Passed |
-| Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #174 | All five profiles passed |
-| Boot diagnostics artifact | CI #174 | Produced · 41.2 KB ZIP; five profile log sets |
-| Full-source artifact | CI #174 | Produced · 604 KB |
-| Platform lock/license artifact | CI #174 | 86 packages · 0 policy failures · 6.66 KB ZIP |
+| Latest exact-commit CI | **GitHub Actions #175** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48106751917) · `5518319691fe8651b01a402c178f2360d9b676ec` | **Passed** · all quality gates and five QEMU profiles |
+| Total CI duration | CI #175 | 1m 46s |
+| Rustfmt, metadata and dependency governance | CI #175 | Passed; 86 packages, 0 policy failures |
+| Memory Core and hosted platform tests | CI #175 | Passed |
+| Both Clippy jobs and freestanding check | CI #175 | Passed |
+| Kernel build, ELF/W^X audit and ISO | CI #175 | Passed |
+| Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #175 | All five profiles passed |
+| Boot diagnostics artifact | CI #175 | Produced; 20 log files across five profiles |
+| Full-source artifact | CI #175 | Produced; 155 manifest-tracked source files |
+| Platform lock/license artifact | CI #175 | 86 packages; 0 policy failures |
 | Production CR3 activation | Current | **NO-GO** |
 
-CI #174 is the current accepted engineering baseline. Its five QEMU serial
-and debug-console log sets contain the expected terminal output. Each QEMU
-process was then terminated by the 30-second `timeout` watchdog; the runner
-accepted exit status 124/137 as its historical shutdown contract. This accounts
-for up to 150 seconds of fixed emulator waiting, but it does not explain the
-entire 17m 16s workflow duration. Per-step timing must be captured in the next
-run before assigning the remaining time to compilation, dependency resolution,
-or other stages.
+CI #175 completed in 1m 46s compared with 17m 16s for CI #174, an observed
+89.7% reduction in total wall-clock time. This is a measured run-to-run
+difference, not a controlled attribution: #175 did not publish the exact Cargo
+cache-hit state or per-step timings. The shorter run may reflect the combined
+QMP shutdown and cache behavior as well as runner/cache conditions. The next
+CI maintenance change adds cache-state, directory-size, per-QEMU-profile and
+overall-duration telemetry before considering parallel jobs.
 
-## Working source candidate — CI performance engineering
+The #175 diagnostics contain all five profile log sets. Each reaches its
+profile-specific terminal marker, no kernel failure marker appears, and the
+successful workflow confirms that the runner's QMP shutdown, zero QEMU exit
+status and complete post-exit serial/debug-console acceptance checks passed.
 
-This candidate is based on the exact CI #174 source snapshot
-(`43ef85871578c16c27c1ac178b74d94b49890cc6`). It adds a Rust-version- and
-lockfile-aware Cargo cache and changes QEMU shutdown from fixed timeout-only
-termination to profile-specific terminal-marker detection followed by a
-graceful QMP `quit` request.
+## CI #175 — accepted deterministic QEMU shutdown and Cargo cache
 
-The QMP marker is not a replacement for acceptance checks. The existing
-serial/debug-console audits remain in place and run after QEMU exits. The
-30-second timeout remains a fail-closed watchdog. Protocol behavior is covered
-by a new Python test that exercises QMP capability negotiation, the quit
-command, and QMP error handling.
+GitHub Actions #175 (`5518319691fe8651b01a402c178f2360d9b676ec`) passed the
+complete workflow. The five profiles remain enabled:
+- Normal boot reaches `[ OK ] ZyrOS is alive. CPU halted safely.` and
+  `[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE`.
+- Exception profile dispatches vector 3, reports the exception frame, and
+  halts through the expected CPU-exception path.
+- IST1 profile reports `vector=3 frame_on_ist1=1` and verifies the dedicated
+  IST1 stack switch.
+- CR3 rollback restores the old root, resumes through IRETQ, and passes the
+  post-resume root/workspace/kernel/stack/PMM retention audit.
+- HHDM NX rollback completes the normal boot path after the profile-specific
+  rollback checks; the script's full serial/debug-console acceptance remains
+  authoritative.
 
-Local acceptance requires Python unit tests, metadata, shell/Python/TOML
-syntax, YAML parsing, manifest SHA-256 verification, and exact-base patch
-application. This environment has no Rust/Cargo/rustfmt/QEMU toolchain, so
-Rust formatting, Clippy, kernel build, ELF audit, ISO generation, and all five
-QEMU profiles remain pending exact-commit GitHub Actions validation. CI #174
-remains the latest accepted commit; this candidate is not yet a CI pass.
+The QEMU runner now requests graceful shutdown through host-side QMP after
+observing the profile-specific terminal marker. A marker only triggers
+shutdown; it does not replace the acceptance audit. The 30-second watchdog
+remains fail-closed. The workflow also restores Cargo registries, Git
+dependencies and workspace target directories through a Rust-version- and
+lockfile-aware cache.
+
+CI #175 reported a non-fatal Node.js 20 deprecation warning because
+`actions/cache@v4` was forced to Node.js 24. The next maintenance change upgrades
+the action to v6 and adds cache-hit, directory-size, QEMU profile runtime and
+overall-duration reporting.
+
+Parallel job decomposition is deliberately deferred. At 1m 46s, the current
+single-job workflow is already short; additional runners, toolchain setup,
+artifact transfer and cache duplication may cost more than they save. Use
+measured stage timings before changing job topology.
 
 The previous all-profile passing baseline remains GitHub Actions #153
 (`f92488b53e6ae694016f3d5a63d529f8b6240402`); CI #152

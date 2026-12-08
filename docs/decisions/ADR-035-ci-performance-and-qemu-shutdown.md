@@ -1,12 +1,14 @@
 # ADR-035: Deterministic QEMU shutdown and CI cache policy
 
-- **Status:** Proposed for review; implementation candidate based on CI #174
+- **Status:** Accepted after exact-commit CI #175; Node.js 24 cache-action and telemetry follow-up tracked separately
 - **Date:** 8 December 2026
 - **Decision owners:** ZyrOS maintainers
 
 ## Context
 
-GitHub Actions #174 completed successfully in 17m 16s. The five QEMU
+GitHub Actions #174 completed successfully in 17m 16s. The implementation
+was accepted by exact-commit CI #175 (`5518319691fe8651b01a402c178f2360d9b676ec`),
+which completed in 1m 46s with all five QEMU profiles passing. The five QEMU
 serial/debug-console diagnostic sets each contain the expected profile terminal
 output, after which the emulator was terminated by the 30-second `timeout`
 watchdog. The existing runner treats timeout exit codes 124/137 as the expected
@@ -43,11 +45,12 @@ remaining cost of compilation, dependency resolution, or host setup.
    commit SHA. Restore prefixes permit reuse for source-only changes. Cargo
    fingerprints and all existing `--locked` checks remain authoritative.
 
-5. **Measure before parallelizing.** The first candidate deliberately keeps
-   the current job topology. After the QMP and cache changes are measured on an
-   exact commit, a separate change may split independent validation into
-   parallel jobs. This isolates performance gains and makes regressions easier
-   to diagnose.
+5. **Measure before parallelizing.** CI #175 retained the single-job topology
+   and completed in 1m 46s. Because the run did not record exact cache-hit state
+   or per-step durations, parallelization is deferred. A separate change may
+   split independent validation only if the new telemetry shows a material
+   wall-clock benefit after accounting for runner setup, artifact transfer and
+   duplicated cache costs.
 
 ## Consequences
 
@@ -58,8 +61,13 @@ remaining cost of compilation, dependency resolution, or host setup.
   the cache.
 - Cache hits do not waive Rustfmt, unit tests, Clippy, freestanding builds,
   ELF/W^X audits, ISO generation, or QEMU acceptance.
-- The expected performance improvement must be measured from exact-commit
-  Actions timings. No fixed wall-clock target is guaranteed by this ADR.
+- CI #175 observed 1m 46s versus 17m 16s in #174 (89.7% lower total wall-clock
+  time). This run-to-run comparison is not a controlled attribution because
+  exact cache-hit state and per-step timing were not captured.
+- CI #175 emitted a non-fatal Node.js 20 deprecation warning for
+  `actions/cache@v4`; a follow-up upgrades the action to v6 and records cache
+  state, cache-directory sizes, per-profile QEMU runtime and total job time.
+- No fixed wall-clock target is guaranteed by this ADR.
 
 ## Validation
 
@@ -74,3 +82,9 @@ The implementation must pass:
 
 The CI #174 baseline remains accepted until this candidate passes the complete
 exact-commit workflow.
+
+## Exact-commit acceptance
+
+- **Accepted:** GitHub Actions #175, commit `5518319691fe8651b01a402c178f2360d9b676ec`, completed all quality gates and all five QEMU profiles in 1m 46s.
+- The uploaded diagnostics contain five profile log sets with their terminal markers and no kernel failure markers. Successful completion also required QMP shutdown, QEMU exit status zero and the full post-exit acceptance audit.
+- The Node.js 20 warning is a non-fatal maintenance issue, not a test failure; the cache action upgrade and timing telemetry are tracked as a separate follow-up.

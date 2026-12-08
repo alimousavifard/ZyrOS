@@ -1266,3 +1266,13 @@ elif [[ "$EXPECT_EXCEPTION_TEST" == "1" ]]; then
 else
   echo "QEMU normal boot smoke test passed."
 fi
+
+# Publish a profile row only after every serial/debug-console acceptance
+# check and the clean QMP shutdown contract have passed.
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+  printf '| `%s` | %s | %s | %s | PASS |\n' \
+    "${LOG_PREFIX#qemu-}" \
+    "$QEMU_ELAPSED_SECONDS" \
+    "$QMP_QUIT_SENT" \
+    "$QEMU_STATUS" >> "$GITHUB_STEP_SUMMARY"
+fi

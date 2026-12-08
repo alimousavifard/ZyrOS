@@ -201,3 +201,18 @@ snapshot. The formatted files must be committed before this strict check is
 enabled. CI must not silently rewrite source files; local contributors may run
 `bash scripts/format-rust-workspaces.sh --bootstrap` deliberately when
 formatting changes are intended, then review and commit the resulting diff.
+
+
+## 5. CI performance diagnostics
+
+The CI workflow records the Cargo cache result (exact hit, restore-key hit or
+miss), cache/build directory sizes, each QEMU profile's elapsed runtime, QMP
+shutdown result, QEMU exit status, and total post-checkout wall-clock time in
+the GitHub Actions job summary.
+
+Do not infer a cache hit from a short workflow duration. Review the cache
+status and per-step timing data from the exact run. The workflow currently
+keeps a single job because the accepted CI #175 completed in 1m 46s; split
+independent jobs only when measured stage timings show that parallel execution
+will reduce wall-clock time after accounting for duplicated setup and artifact
+transfer.
