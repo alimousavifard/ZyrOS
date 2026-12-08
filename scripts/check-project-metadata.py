@@ -343,6 +343,12 @@ require("pub(crate) mod workspaces;" in boot_mod
         and "pub mod entry;" in read("src/arch/x86_64/mod.rs")
         and "pub mod debugcon;" in read("src/arch/x86_64/mod.rs"),
         "boot workspace and x86 entry/debug-console module boundaries are missing")
+entry_module = read("src/arch/x86_64/entry.rs")
+require("pub fn kernel_entry_address() -> u64" in entry_module
+        and "_start as *const () as usize as u64" in entry_module
+        and main.count("arch::x86_64::entry::kernel_entry_address()") == 3
+        and not re.search(r"\b_start\b", main),
+        "assembly entry symbol must remain encapsulated behind the x86-64 entry module API")
 frame_core = read("crates/zyros-memory-core/src/frame.rs")
 integration_tests = read("crates/zyros-memory-core/src/integration_tests.rs")
 require("prepare_buddy_allocator" in frame_core

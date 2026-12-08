@@ -21,8 +21,7 @@ static LIMINE_REQUESTS_START: [u64; 4] = [
 
 #[used]
 #[link_section = ".limine_requests"]
-static mut LIMINE_BASE_REVISION: [u64; 3] =
-    [0xf956_2b2d_5c95_a6c8, 0x6a7b_3849_4453_6bdc, 5];
+static mut LIMINE_BASE_REVISION: [u64; 3] = [0xf956_2b2d_5c95_a6c8, 0x6a7b_3849_4453_6bdc, 5];
 
 const LIMINE_BASE_REVISION_MAGIC2: u64 = 0x6a7b_3849_4453_6bdc;
 pub(crate) const MINIMUM_LIMINE_BASE_REVISION: u64 = 5;

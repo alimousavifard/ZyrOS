@@ -8,17 +8,17 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **GitHub Actions #167** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48055567645) · `87909e81df2f7020cbb31bb4d5e9ba82d01ec5ef` | **Failed** · formatting gate; one-time canonical Rustfmt recovery candidate prepared |
+| Latest exact-commit CI | **GitHub Actions #168** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48058345899) · `de579ce22c611fcf9601bcb6137d32fe85b83baa` | **Failed** · Kernel Build: three `E0425` references to private `_start`; ELF/ISO/QEMU not reached |
 | Repository inventory and metadata | `7f09dd5` | Passed |
-| Strict Rustfmt | `0966c4a` | Failed · `Verify Rust formatting in both workspaces`; candidate correction prepared, pending rerun |
-| Host memory-core tests and freestanding target check | `26817c4` | Passed |
-| Hosted platform tests and both Clippy jobs | `26817c4` | Passed |
-| Kernel build, ELF security audit and ISO | CI #164 · `26817c4` | Passed · ISO 1.47 MB |
-| Normal QEMU boot | CI #164 · `26817c4` | Failed · RSP 4,552 bytes below 64 KiB stack start |
-| Exception / IST / CR3 rollback / HHDM NX rollback profiles | CI #164 | Not reached after Normal profile failure; CI #165 stopped earlier at Rustfmt |
+| Strict Rustfmt | CI #168 · `de579ce` | Passed in both independent workspaces after one-time bootstrap; canonical changes are included in this candidate |
+| Host memory-core tests and freestanding target check | CI #168 · `de579ce` | Passed |
+| Hosted platform tests and both Clippy jobs | CI #168 · `de579ce` | Passed |
+| Kernel build | CI #168 · `de579ce` | Failed · three unresolved `_start` references in `src/main.rs`; ELF/ISO not reached |
+| Normal QEMU boot | CI #168 | Not reached because Kernel Build failed |
+| Exception / IST / CR3 rollback / HHDM NX rollback profiles | CI #168 | Not reached because Kernel Build failed |
 | Boot diagnostics artifact | CI #164 | Produced · 3.6 KB ZIP |
 | Full-source artifact | CI #164 | Produced · 587 KB |
-| Platform lock/license artifact | CI #164 | 86 packages · 0 policy failures · 6.66 KB ZIP |
+| Platform lock/license artifact | CI #168 | 86 packages · 0 policy failures · 6.66 KB ZIP |
 | Latest all-profile passing baseline | **GitHub Actions #157** · `43679d16e90dd195226d8db9395ed06dd918238e` | All five QEMU profiles passed |
 | Production CR3 activation | Current | **NO-GO** |
 
@@ -30,19 +30,32 @@ evidence and are not presented as validation of the C1.3.17 correction.
 
 CI #155 reached the normal QEMU boot test and produced the 0.0.80 ISO plus boot diagnostics. Limine base revision 5 supplied an RSDP, and the kernel completed its memory and Buddy runtime checks, but B2.0A rejected the selected root-table address because the candidate imposed a 4-byte/8-byte alignment rule not required by the ACPI table format. C1.3.17 removed that alignment assumption. Exact-commit CI #157 then passed the complete workflow and all five QEMU profiles. The Normal profile reports ACPI revision 0, an RSDT at physical address `0x0ffe230e`, and a validated pointer-free RSDP snapshot. The root table contents/checksum are not yet parsed by the accepted baseline.
 
-## CI #167 canonical formatting recovery
+## CI #168 — x86-64 entry-symbol visibility
 
-GitHub Actions #167 (`87909e8`) stops at the Rust formatting gate before
-dependency audit, host tests, Clippy, kernel build, ELF inspection and QEMU.
-The uploaded source package does not contain the formatter's per-file diff.
-The recovery candidate temporarily invokes the repository's existing
-`format-rust-workspaces.sh --bootstrap` with the CI-installed stable rustfmt,
-then immediately invokes the unchanged strict `--check` gate for both
-workspaces. This makes CI produce the canonical source and the existing
-source-package step captures the exact formatted working tree plus the
-`rustfmt-changed-files.txt` report. Once that artifact is committed, the
-temporary bootstrap step must be removed. This does not validate compilation
-or boot; those remain pending the next exact-commit CI run.
+GitHub Actions #168 (`de579ce`) successfully ran the one-time Rustfmt
+bootstrap and then passed the strict formatting check in both Cargo
+workspaces. The source artifact records canonical formatting changes in
+`src/boot/capture.rs`, `src/boot/limine.rs`, and `src/boot/workspaces.rs`.
+Host tests, project metadata, platform checks, Clippy and the dependency
+license audit also passed.
+
+Kernel Build then reported three `E0425` errors because `src/main.rs`
+referenced `_start` directly after the assembly declaration had been moved
+into the private scope of `arch::x86_64::entry`. The linker symbol exists;
+the Rust declaration is simply not accessible from the parent module.
+
+The candidate:
+- exposes `kernel_entry_address()` from the owning `entry` module while
+  keeping the extern `_start` declaration private;
+- replaces all three direct references in `main.rs` with that accessor;
+- adds a metadata regression guard for this module boundary;
+- commits the three Rustfmt-normalized files and removes the temporary
+  formatter bootstrap from CI, retaining the strict `--check` gate.
+
+The editing environment has no Rust toolchain or QEMU. Local Python tests,
+metadata, shell syntax, patch applicability, source-manifest hashes and
+archive integrity are checked; exact-commit Rustfmt, Clippy, kernel build,
+ELF audit and all QEMU profiles remain pending.
 
 ## CI #166 Rustfmt and module-registry correction
 

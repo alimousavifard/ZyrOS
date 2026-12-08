@@ -1814,7 +1814,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::halt_forever();
     }
 
-    let kernel_virtual_address = memory::VirtualAddress::new(_start as *const () as usize as u64);
+    let kernel_virtual_address = memory::VirtualAddress::new(arch::x86_64::entry::kernel_entry_address());
     let kernel_translation = match page_table_inspector.translate(kernel_virtual_address) {
         Ok(Some(translation)) => translation,
         Ok(None) => {
@@ -1865,7 +1865,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     arch::x86_64::serial::write_str("\r\n");
 
     arch::x86_64::serial::write_str("[PAGING] kernel_va=");
-    arch::x86_64::serial::write_hex_u64(_start as *const () as usize as u64);
+    arch::x86_64::serial::write_hex_u64(arch::x86_64::entry::kernel_entry_address());
     arch::x86_64::serial::write_str(" -> kernel_pa=");
     arch::x86_64::serial::write_hex_u64(kernel_translation.physical_address().value());
     arch::x86_64::serial::write_str("\r\n");
@@ -4643,7 +4643,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_VALIDATED\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_PASSED\r\n");
 
-    let kernel_entry_address = _start as *const () as usize as u64;
+    let kernel_entry_address = arch::x86_64::entry::kernel_entry_address();
     let exception_dispatch_address =
         arch::x86_64::exceptions::zyros_exception_dispatch as *const () as usize as u64;
     // A 2 MiB HHDM leaf requires one Page Directory table per 1 GiB of

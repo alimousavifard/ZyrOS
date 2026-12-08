@@ -8,17 +8,16 @@ use crate::arch::x86_64::debugcon;
 /// Capture Limine responses into ZyrOS-owned storage and validate the
 /// normalized memory-map, ACPI, and snapshot-copy contracts.
 pub(crate) fn capture_and_validate(limine_base_revision: u64) -> BootInfoSnapshot {
-    let boot_info =
-        match unsafe { BootInfoSnapshot::capture_from_limine(limine_base_revision) } {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] Boot information capture: ");
-                arch::x86_64::serial::write_str(error.as_str());
-                arch::x86_64::serial::write_str("\r\n");
-                debugcon::write_str("[DEBUG] ZYROS_BOOT_INFO_CAPTURE_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
+    let boot_info = match unsafe { BootInfoSnapshot::capture_from_limine(limine_base_revision) } {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Boot information capture: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon::write_str("[DEBUG] ZYROS_BOOT_INFO_CAPTURE_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
 
     let hhdm_offset = boot_info.hhdm_offset();
     arch::x86_64::serial::write_str("[ OK ] Limine memory-map response validated and copied\r\n");

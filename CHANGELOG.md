@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — CI #168 x86-64 entry-symbol encapsulation
+
+### Fixed
+- Keep the assembly `_start` symbol private to `arch::x86_64::entry` and expose its linked virtual address through `kernel_entry_address()`.
+- Replace all three direct `_start` references in `src/main.rs` with the owning module's accessor.
+- Add a project-metadata regression guard requiring the three call sites and rejecting direct `_start` references from the kernel orchestrator.
+- Commit the three Rustfmt-normalized boot source files produced by the one-time #168 formatting bootstrap, then remove that temporary bootstrap step from CI. The permanent strict formatting check remains enabled.
+
+### Validation boundary
+- Based on GitHub Actions #168, commit `de579ce22c611fcf9601bcb6137d32fe85b83baa`, and its exact full-source artifact.
+- Formatting, host tests, metadata, platform tests, Clippy and dependency-license checks passed in #168. Kernel Build then failed at three `E0425` references to the private `_start` declaration; ELF, ISO and QEMU stages were not reached.
+- The source-level fix and repository checks are validated locally. Rustfmt, Clippy, freestanding kernel build, ELF audit and QEMU profiles remain acceptance gates for the next exact-commit CI run.
+
 ## Unreleased — CI #167 canonical Rustfmt recovery
 
 ### Changed

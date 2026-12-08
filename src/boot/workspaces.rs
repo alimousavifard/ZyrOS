@@ -12,9 +12,7 @@ use crate::arch::x86_64::{
     activation::{CriticalMapping, CriticalMappingRole},
     paging_inspect::PageTableFrameRecord,
 };
-use crate::memory::{
-    BuddyFreeBlockSlot, MemoryReservationSlot, MemoryZonePlan, VirtualAddress,
-};
+use crate::memory::{BuddyFreeBlockSlot, MemoryReservationSlot, MemoryZonePlan, VirtualAddress};
 
 static BOOT_WORKSPACES_ACQUIRED: AtomicBool = AtomicBool::new(false);
 
@@ -65,8 +63,8 @@ static mut ZYROS_PMM_RESTORED_FREE_STORAGE: [u64; PMM_RESTORED_FREE_STORAGE_CAPA
 
 #[used]
 #[link_section = ".bss.zyros_active_page_table_frames"]
-static mut ZYROS_ACTIVE_PAGE_TABLE_FRAME_STORAGE:
-    [PageTableFrameRecord; ACTIVE_PAGE_TABLE_FRAME_CAPACITY] =
+static mut ZYROS_ACTIVE_PAGE_TABLE_FRAME_STORAGE: [PageTableFrameRecord;
+    ACTIVE_PAGE_TABLE_FRAME_CAPACITY] =
     [PageTableFrameRecord::EMPTY; ACTIVE_PAGE_TABLE_FRAME_CAPACITY];
 
 // The 256 MiB QEMU profile fits these bounded Buddy capacities. Larger maps
@@ -93,8 +91,7 @@ static mut ZYROS_BUDDY_ZONE_CLAIM_STORAGE: [AtomicUsize; BUDDY_ZONE_CLAIM_WORD_C
 
 #[used]
 #[link_section = ".bss.zyros_buddy_free_blocks"]
-static mut ZYROS_BUDDY_FREE_BLOCK_STORAGE: [BuddyFreeBlockSlot;
-    BUDDY_FREE_BLOCK_STORAGE_CAPACITY] =
+static mut ZYROS_BUDDY_FREE_BLOCK_STORAGE: [BuddyFreeBlockSlot; BUDDY_FREE_BLOCK_STORAGE_CAPACITY] =
     [BuddyFreeBlockSlot::EMPTY; BUDDY_FREE_BLOCK_STORAGE_CAPACITY];
 
 #[used]
@@ -102,10 +99,8 @@ static mut ZYROS_BUDDY_FREE_BLOCK_STORAGE: [BuddyFreeBlockSlot;
 static mut ZYROS_BUDDY_BITMAP_STORAGE: [u64; BUDDY_BITMAP_STORAGE_CAPACITY] =
     [0; BUDDY_BITMAP_STORAGE_CAPACITY];
 
-const EMPTY_CRITICAL_MAPPING: CriticalMapping = CriticalMapping::new(
-    CriticalMappingRole::KernelCode,
-    VirtualAddress::new(0),
-);
+const EMPTY_CRITICAL_MAPPING: CriticalMapping =
+    CriticalMapping::new(CriticalMappingRole::KernelCode, VirtualAddress::new(0));
 
 #[used]
 #[link_section = ".bss.zyros_critical_mapping_workspace"]
@@ -176,13 +171,11 @@ impl BootWorkspaces {
                     ACTIVE_PAGE_TABLE_FRAME_CAPACITY,
                 ),
                 buddy_zone_plans: exclusive_static_slice(
-                    core::ptr::addr_of_mut!(ZYROS_BUDDY_ZONE_PLAN_STORAGE)
-                        .cast::<MemoryZonePlan>(),
+                    core::ptr::addr_of_mut!(ZYROS_BUDDY_ZONE_PLAN_STORAGE).cast::<MemoryZonePlan>(),
                     BUDDY_ZONE_PLAN_CAPACITY,
                 ),
                 buddy_zone_claim_words: exclusive_static_slice(
-                    core::ptr::addr_of_mut!(ZYROS_BUDDY_ZONE_CLAIM_STORAGE)
-                        .cast::<AtomicUsize>(),
+                    core::ptr::addr_of_mut!(ZYROS_BUDDY_ZONE_CLAIM_STORAGE).cast::<AtomicUsize>(),
                     BUDDY_ZONE_CLAIM_WORD_CAPACITY,
                 ),
                 buddy_free_blocks: exclusive_static_slice(

@@ -37,9 +37,16 @@ _start:
     stack_pattern = const BOOTSTRAP_STACK_FILL_PATTERN,
 );
 
-#[allow(dead_code)]
 extern "C" {
     fn _start();
+}
+
+/// Return the linked virtual address of the x86-64 assembly entry trampoline.
+///
+/// The assembly symbol remains private to this module; callers use this
+/// accessor when they need to inspect or map the kernel entry address.
+pub fn kernel_entry_address() -> u64 {
+    _start as *const () as usize as u64
 }
 
 #[allow(dead_code)]
