@@ -1,0 +1,53 @@
+ZyrOS project notices
+=====================
+
+Project license
+---------------
+Project-authored ZyrOS source and documentation are dual-licensed under
+MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE.
+
+RHELMA-derived source provenance
+--------------------------------
+The initial hosted ZyrOS platform contracts were adapted with the project
+owner's authorization from the supplied RHELMA source snapshot:
+
+- Branch: p2-implementation
+- Recorded source HEAD: 14ccc4501752f67cc37908177de32c9e413c1fe2
+- Review bundle: rhelma-review-bundle-20260914T065623Z.tar.gz
+
+Source areas adapted:
+- crates/rhelma-capabilities
+- crates/rhelma-node-protocol
+- crates/rhelma-native-intelligence
+- apps/ai-orchestrator/src/orchestrator/router.rs
+
+The ZyrOS adaptations have been renamed, narrowed and modified. The project
+owner recorded authorization for reuse and modification of this RHELMA code
+for ZyrOS. Before public commercial distribution, verify that the underlying
+written authorization expressly covers commercial redistribution and
+sublicensing under MIT OR Apache-2.0; see docs/LICENSING.md.
+
+Third-party materials
+---------------------
+Third-party dependencies and external tools retain their own upstream
+licenses and notices. This project license does not relicense those materials.
+Limine binaries are downloaded separately by scripts/fetch-limine.sh and are
+not included in this source archive.
+
+Commercial use and marks
+-----------------------
+The project-authored materials covered by MIT OR Apache-2.0 may be used in
+commercial products subject to the selected license. No trademark, logo,
+domain-name, or endorsement rights are granted by those software licenses.
+See docs/COMMERCIAL_USE.md for the commercial-use boundary.
+
+
+Reviewed legacy Cargo license declarations
+------------------------------------------
+The exact dependency versions curve25519-dalek-derive 0.1.1 and
+version_check 0.9.5 declare the legacy Cargo string "MIT/Apache-2.0".
+Their exact-version upstream evidence identifies LICENSE-MIT and
+LICENSE-APACHE. ZyrOS normalizes these two exact, lockfile-checksum-bound
+records to the SPDX expression "MIT OR Apache-2.0" for dependency-policy
+evaluation only. This does not modify or relicense either dependency.
+See docs/DEPENDENCY_LICENSE_REVIEW.md for evidence and distribution duties.

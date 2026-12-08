@@ -1,0 +1,47 @@
+[policy]
+# Deliberately permissive allowlist. Unknown, missing, or copyleft licenses
+# require an explicit human review before the dependency can be distributed.
+allowed = [
+  "0BSD",
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "CC0-1.0",
+  "ISC",
+  "MIT",
+  "OpenSSL",
+  "Unicode-3.0",
+  "Zlib",
+]
+
+allowed_exceptions = [
+  "Classpath-exception-2.0",
+  "LLVM-exception",
+]
+
+
+# Exact, reviewed compatibility records for legacy non-SPDX Cargo declarations.
+# These are NOT parser-wide aliases. Every record is bound to the package name,
+# version, crates.io source, original declaration, and Cargo.lock checksum.
+[[legacy_license_overrides]]
+name = "curve25519-dalek-derive"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f46882e17999c6cc590af592290432be3bce0428cb0d5f8b6715e4dc7b383eb3"
+declared = "MIT/Apache-2.0"
+normalized_spdx = "MIT OR Apache-2.0"
+license_files = ["LICENSE-MIT", "LICENSE-APACHE"]
+evidence = "https://docs.rs/crate/curve25519-dalek-derive/0.1.1/source/"
+source_evidence = "https://github.com/dalek-cryptography/curve25519-dalek"
+
+[[legacy_license_overrides]]
+name = "version_check"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+declared = "MIT/Apache-2.0"
+normalized_spdx = "MIT OR Apache-2.0"
+license_files = ["LICENSE-MIT", "LICENSE-APACHE"]
+evidence = "https://docs.rs/crate/version_check/0.9.5"
+source_evidence = "https://chromium.googlesource.com/external/github.com/SergioBenitez/version_check/+/refs/tags/upstream/v0.9.5/"

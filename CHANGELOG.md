@@ -1,0 +1,333 @@
+# Changelog
+
+## Unreleased — PR-01 CI summary correction candidate
+
+### Changed
+- Buffer each QEMU profile outcome in a shared `RUNNER_TEMP` TSV from an EXIT trap, including early failures, QMP shutdown status, QEMU exit code and acceptance result.
+- Render one consolidated QEMU profile table in the always-run finalizer, with explicit rows for failed and skipped profiles.
+- Extract rendering into `scripts/render-qemu-summary.sh` and add regression tests for early failure, failed/skipped rows, unknown profiles and missing summary configuration.
+- Label `cache-hit=false` as `non-exact-or-miss`, and record the exact Rust and Cargo versions without prematurely pinning the moving `stable` channel.
+
+### Validation boundary
+- Local validation: 25 Python tests passed; Bash syntax, workflow YAML parsing, metadata and whitespace checks passed.
+- Cargo, Rustfmt, Clippy, Kernel build, ELF/ISO and QEMU are not available in this editing environment. Exact-commit GitHub Actions remains required.
+- No Kernel behavior, QEMU acceptance profile, timeout policy, release profile or memory/security behavior is changed.
+
+## Unreleased — product and Device Model architecture baseline
+
+### Changed
+- Add a product-vision document that separates product intent and non-goals from technical architecture.
+- Add a proposed Device/Node model defining identity, ownership, execution mode, deployment environment, capabilities and independent state dimensions.
+- Add proposed ADR-036 to complement ADR-014 without replacing the existing authenticated Node protocol decision.
+- Clarify that Native/Managed execution mode and Bare Metal/VM/Container deployment form are orthogonal.
+- Expand the roadmap into parallel Kernel, hosted Intelligence, Device Fabric and Managed Node tracks with explicit integration dependencies.
+- Correct the stale platform lockfile status: both workspace lockfiles are tracked and the hosted workspace is checked with `--locked`.
+
+### Validation boundary
+- Documentation-only architecture baseline based on source commit `cc241d9056dfd7dbebe5602525cdff389ad701cc`.
+- No Kernel, boot, memory, protocol implementation or runtime behavior is changed.
+- ADR-036 remains proposed; the Device Model and Managed Agent are not implemented by this documentation change.
+- The source baseline passed exact-commit CI #176. This documentation update itself still requires its own CI run.
+
+## Unreleased — CI #176 accepted telemetry baseline
+
+### Accepted CI evidence
+- GitHub Actions #176 (`cc241d9056dfd7dbebe5602525cdff389ad701cc`) completed successfully in 1m 35s; the kernel/QEMU job completed in 1m 31s.
+- The workflow retained the five QEMU acceptance profiles and produced four artifacts: ISO, boot diagnostics, full-source snapshot with platform lockfile, and platform lock/license report.
+- The run includes the `actions/cache@v6` upgrade and cache/QEMU timing telemetry.
+
+### Validation boundary
+- CI #176 validates the source commit shown above, not the documentation-only changes in this working copy.
+- The QEMU profile rows still need a summary-layout correction; do not infer table correctness from workflow success.
+- Production CR3 activation remains NO-GO.
+
+## Unreleased — CI #175 accepted performance baseline
+
+### Accepted CI evidence
+- GitHub Actions #175 (`5518319691fe8651b01a402c178f2360d9b676ec`) completed successfully in 1m 46s.
+- All quality gates passed, including Rust formatting, repository metadata, dependency license audit, memory-core tests, freestanding target check, hosted platform tests, both Clippy jobs, kernel build, ELF/W^X audit, ISO generation, and all five QEMU profiles.
+- The five QEMU diagnostic sets contain the expected terminal markers and no kernel failure markers. The successful workflow also establishes that each test runner completed its QMP shutdown and post-exit acceptance checks.
+- Dependency governance inspected 86 packages with zero policy failures.
+- Total wall-clock time was 89.7% lower than CI #174 (17m 16s). The #175 artifact does not record cache-hit state or per-step timing, so the exact contribution of cache restoration, QMP shutdown, runner variability, and other factors is not known.
+- CI #175 emitted a non-fatal Node.js 20 deprecation warning for `actions/cache@v4`; migration to the Node.js 24 cache action is tracked separately.
+
+### Validation boundary
+- CI #175 was the latest accepted baseline at that point; it was superseded by CI #176 on commit `cc241d9`.
+- Production CR3 activation remains NO-GO.
+- No QEMU profile or acceptance gate was removed to achieve the shorter run.
+
+## Unreleased — CI #174 accepted baseline
+
+### Accepted CI evidence
+- GitHub Actions #174 (`43ef85871578c16c27c1ac178b74d94b49890cc6`) completed successfully in 17m 16s.
+- Rust formatting, memory-core tests, platform contracts, Clippy, kernel build, ELF/W^X audit, ISO generation, dependency license audit, and all five QEMU profiles passed.
+- Dependency governance inspected 86 packages with zero policy failures.
+- The five QEMU diagnostic sets show that each emulator was stopped by the 30-second timeout after its terminal profile output; this is the performance issue addressed by the next CI-only candidate.
+
+### Validation boundary
+- CI #174 is the accepted baseline. Its success does not validate the subsequent CI cache or QMP runner changes.
+- Production CR3 activation remains NO-GO.
+
+## Unreleased — PMM frame smoke-test phase extraction candidate
+
+### Changed
+- Extract the real-PMM allocation, release, reuse, accounting, zero-fill, HHDM direct-map and frame-provider smoke tests into `src/boot/orchestrator/frame_smoke_test.rs`.
+- Give the extracted phase an explicit generic allocator boundary and return the three still-owned `PhysicalFrame` tokens with the original physical-memory-domain lifetime.
+- Keep all existing serial/debug diagnostics and QEMU acceptance markers in the extracted phase.
+- Add a project-metadata regression guard for the module registration, call boundary, typed token return and key diagnostics.
+
+### Validation boundary
+- Based on the exact CI #171 source plus the prior boot-orchestrator boundary candidate. The 278-line inline phase is moved without intentionally changing its operations or marker text.
+- The orchestrator falls from 7,409 to 7,135 lines. Project metadata, 20 Python tests, shell/Python/TOML syntax checks, manifest hashes and exact-base patch application pass locally. This does not establish a lower stack watermark; the exact candidate must be measured by the full QEMU matrix.
+- Rustfmt, Clippy, freestanding kernel build, ELF audit, ISO generation and all five QEMU profiles remain pending exact-commit CI.
+
+## Unreleased — CI #171 baseline and boot-orchestrator boundary
+
+### Accepted CI evidence
+- CI #171 (`c7f18b4420d3045eb1a5de650d7035638ea16bb1`) completed successfully.
+- All five QEMU profiles passed: Normal, controlled CPU Exception, IST1, CR3 rollback, and HHDM NX partial-commit rollback.
+- CR3 rollback restored the previous root after the controlled #UD, returned through IRETQ, and passed the post-resume candidate-retention audit.
+- HHDM NX rollback restored all 16 published PTEs after the injected partial-commit failure; the separate commit path retained zero executable and W+X aliases.
+- Dependency governance inspected 86 packages with zero policy failures.
+
+### Changed
+- Move the kernel boot body and its one-shot physical-memory owner into `src/boot/orchestrator/mod.rs`.
+- Keep `src/main.rs` as the small assembly ABI entry, module root, and panic handler.
+- Preserve the exported `zyros_kernel_main` symbol and delegate it to `boot::orchestrator::run()`.
+- Retarget repository metadata invariants to the orchestrator and add a thin-crate-root regression check.
+
+### Validation boundary
+- This is a source-structure refactor based on the exact successful CI #171 source snapshot. No boot logic, QEMU feature behavior, linker symbol, or serial/debug marker is intentionally changed.
+- The orchestrator is not yet decomposed into smaller phase modules. Rustfmt, Clippy, kernel build, ELF audit and all QEMU profiles must pass again on the next exact commit.
+
+## Unreleased — CI #170 feature-gated inline-assembly path
+
+### Fixed
+- Fully qualify both feature-gated INT3 probes in `src/main.rs` as `core::arch::asm!`, so the exception-test and IST-test build configurations do not depend on an unimported macro name.
+- Add a repository metadata regression guard requiring both explicit macro paths and rejecting bare `asm!` invocations in the kernel entry source.
+
+### CI #170 evidence and validation boundary
+- Based on the exact source artifact for commit `1d8b261ee48044ee14ad44fa178689a5ed37cc26`.
+- The uploaded Normal-profile serial and debug-console logs reach `[ OK ] ZyrOS is alive. CPU halted safely.` and `[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE`. The 64 KiB bootstrap stack reports `high_water_bytes=59256`, `headroom_bytes=6024`, and `canary_bytes=256`; all Normal-profile post-boot checks pass when replayed against the captured logs.
+- The artifact contains only `qemu-normal-*` logs, not exception/IST/rollback profile logs. The failure is after Normal boot and before the first exception-profile QEMU diagnostics. Source review finds two feature-gated bare `asm!("int3")` calls with no `core::arch::asm` import; this candidate fixes that likely feature-build issue. The exact `rustc` diagnostic for the failing step was not included in the supplied artifacts, so the feature-build fix remains to be confirmed by the next CI run.
+- Rustfmt, feature builds, ELF audit, ISO creation and all QEMU profiles remain CI acceptance gates; this environment has no Rust/Cargo/QEMU toolchain.
+
+## Unreleased — CI #169 Rustfmt correction
+
+### Fixed
+- Wrap the `kernel_entry_address()` call assigned to `kernel_virtual_address` in `src/main.rs` according to canonical Rustfmt line breaking.
+- Keep the `_start` assembly symbol private to `arch::x86_64::entry`; the three call sites continue to use the public address accessor.
+- Preserve the permanent strict Rust formatting gate in both Cargo workspaces; no formatter bootstrap or check bypass is reintroduced.
+
+### Validation boundary
+- Based on the exact full-source artifact for commit `a03e2a9e7cb3e31a8fb7048b9aa93d0c7f0d42f8` (GitHub Actions #169).
+- The failed job annotation points to workflow step 9. Counting the implicit job setup step, this is `Verify Rust formatting in both workspaces`, before dependency-license audit, tests, Clippy, Kernel Build, ELF, ISO and QEMU.
+- The uploaded #169 source is byte-for-byte the prior candidate apart from its generated manifest. The over-width line at `src/main.rs` is the newly introduced Rust expression that did not follow Rustfmt's default 100-column wrapping.
+- Rustfmt, Clippy, kernel build, ELF audit and QEMU remain pending the next exact-commit CI run because this editing environment has no Rust toolchain.
+
+## Unreleased — CI #168 x86-64 entry-symbol encapsulation
+
+### Fixed
+- Keep the assembly `_start` symbol private to `arch::x86_64::entry` and expose its linked virtual address through `kernel_entry_address()`.
+- Replace all three direct `_start` references in `src/main.rs` with the owning module's accessor.
+- Add a project-metadata regression guard requiring the three call sites and rejecting direct `_start` references from the kernel orchestrator.
+- Commit the three Rustfmt-normalized boot source files produced by the one-time #168 formatting bootstrap, then remove that temporary bootstrap step from CI. The permanent strict formatting check remains enabled.
+
+### Validation boundary
+- Based on GitHub Actions #168, commit `de579ce22c611fcf9601bcb6137d32fe85b83baa`, and its exact full-source artifact.
+- Formatting, host tests, metadata, platform tests, Clippy and dependency-license checks passed in #168. Kernel Build then failed at three `E0425` references to the private `_start` declaration; ELF, ISO and QEMU stages were not reached.
+- The source-level fix and repository checks are validated locally. Rustfmt, Clippy, freestanding kernel build, ELF audit and QEMU profiles remain acceptance gates for the next exact-commit CI run.
+
+## Unreleased — CI #167 canonical Rustfmt recovery
+
+### Changed
+- Add a one-time CI bootstrap step that runs the repository's existing formatting script in both independent Cargo workspaces using the stable Rust toolchain installed by CI.
+- Preserve the strict `--check` step immediately after bootstrap. The recovery does not skip formatting validation or use `continue-on-error`.
+- Keep the source-package workflow so the artifact captures any canonical Rustfmt changes and its manifest lists the modified paths.
+
+### Validation boundary
+- Based on the exact full-source artifact for commit `87909e81df2f7020cbb31bb4d5e9ba82d01ec5ef` (GitHub Actions #167).
+- The supplied run annotation points to step 9; the current workflow's formatting gate is the failing gate before dependency audit, tests, Clippy, kernel build and QEMU.
+- The editing environment does not contain Rust/Cargo/rustfmt. The exact pinned CI formatter will normalize both workspaces and then immediately run the strict checks. Build, ELF and QEMU results remain pending the next GitHub Actions run.
+
+## Unreleased — CI #166 Rustfmt and module-registry correction
+
+### Fixed
+- Canonicalized Rust import and module declaration ordering in the boot refactor according to the default Rustfmt ordering rules.
+- Removed duplicate `debugcon` and `entry` module declarations from the x86-64 module registry. These duplicates were latent compile-time namespace errors that the failed formatting gate had prevented CI from reaching.
+- Added metadata regression checks requiring the x86-64 and boot module registries to be unique and alphabetically ordered.
+
+### Validation boundary
+- Based on the exact full-source artifact for commit `0966c4ab6f89eea82b1cbf99546c7f990a0be82f` and GitHub Actions run `48052267282`.
+- The actual failing job annotation identifies `Verify Rust formatting in both workspaces`; Kernel Build and QEMU were not reached.
+- The candidate has passed local source-package, manifest, Python repository, metadata, shell syntax, and patch-applicability checks. Rustfmt, Clippy, kernel build, ELF audit, and QEMU remain pending exact-commit CI.
+
+## Unreleased — boot architecture modularization (Phase 1)
+
+### Changed
+- Moved the x86-64 `_start` trampoline and linker-owned bootstrap-stack storage into `arch::x86_64::entry`; the stack watermark module now imports its fill pattern from that architecture boundary.
+- Moved QEMU debug-console I/O into `arch::x86_64::debugcon`, keeping early diagnostics separate from COM1 serial output.
+- Moved Limine base-revision request markers and volatile revision validation into the Limine protocol adapter.
+- Added `boot::workspaces::BootWorkspaces`, a non-Copy ownership bundle protected by an atomic one-shot acquisition gate. The underlying linker sections and capacities are preserved.
+- Extracted CPU discovery/descriptor-table initialization, Limine boot-info/ACPI capture, physical reservation translation, Buddy batch preflight, activation candidate checks, and fail-closed frame/stack diagnostics into focused boot modules.
+- Updated metadata regression checks to enforce the new module boundaries and preserve the existing boot contracts.
+
+### Compatibility and safety boundaries
+- This is a source-organization refactor. It does not enable interrupts, change CR3, alter physical-memory ownership, change BSS capacities, increase the 64 KiB bootstrap stack, or relax stack/ELF/RW-NX checks.
+- `zyros_kernel_main` remains the top-level boot orchestrator in this phase. Its remaining long memory, page-table, and rollback sequences are intentionally deferred for typed phase-state extraction rather than split mechanically by line count.
+
+### Validation boundary
+- Based on the exact CI #165 full-source artifact at commit `7f09dd567ec46c10cfcd33aa3e957f15e63e1e60`.
+- GitHub Actions #165 failed at `Verify Rust formatting in both workspaces`; the kernel build and QEMU tests did not run. The candidate also normalizes the obvious formatter mismatch in the newly moved BSS array initializer.
+- The editing environment has no Rust toolchain or QEMU. Python repository tests, metadata checks, shell syntax, ZIP/manifest integrity, and patch applicability are checked locally; exact-commit Rustfmt, Clippy, kernel build, ELF audit, and all QEMU profiles remain pending.
+
+## Unreleased — bootstrap-stack overflow remediation
+
+### Added
+- Preserve the exact RSP, linker-defined bootstrap-stack start/end, and canary boundary when the runtime stack audit rejects the active pointer.
+- Emit stack relation (`below_start`, `inside_canary`, or `above_end`), byte distance from the violated boundary, total stack size, and depth from stack top in the QEMU serial log.
+- Route both pre-reclaim and pre-activation stack-audit failures through one fail-closed diagnostic path.
+- Extend the stack contract test to verify that the diagnostic payload preserves all captured addresses.
+
+### Fixed
+- Moved the two 640-word PMM free/rollback workspaces, the 128-entry active page-table inventory, and the 1024-word critical-page workspace from the Rust function stack into dedicated writable kernel-image BSS sections.
+- Kept the bootstrap stack at 64 KiB and preserved its watermark, canary, minimum-headroom, and fail-closed checks.
+- Added an explicit supervisor RW/NX image-segment audit for the PMM BSS workspaces; the complete writable image remains covered by the existing kernel-image audit.
+- Updated repository metadata checks to reject regression to stack-local PMM workspaces.
+
+### Validation boundary
+- Based on the exact full-source artifact for commit `26817c42b1ae384e71110529f59c1ea15d2fb74b` and QEMU diagnostics from run `48024261458`.
+- The Normal profile reached the pre-reclaim watermark audit after CPU, descriptor tables, ACPI root catalog, memory-map, image-mapping, reservation, and bootloader-reclaim checks passed.
+- The serial log measured `RSP=0xffffffff80247e38`, stack start `0xffffffff80249000`, and stack end `0xffffffff80259000`: RSP was 4,552 bytes below the lower bound and 70,088 bytes below the stack top. This confirms actual bootstrap-stack exhaustion, not merely a missing diagnostic or an unsupported bounds assumption.
+- The candidate moves large fixed workspaces out of the stack without increasing its size or weakening checks. Exact-commit Rustfmt, build, and QEMU validation remain pending.
+
+All notable project changes are recorded here. This file tracks source changes
+and validation evidence; it does not imply that an experimental candidate is
+a stable release.
+
+## Unreleased — C1.3.18 bounded ACPI root-table catalog
+
+### Added
+- Added byte-oriented RSDT/XSDT parsing for the selected ACPI root table.
+- Validate the selected signature, 36-byte minimum header, declared length, entry-array width, whole-table checksum, nonzero addresses and a fixed 256-entry snapshot capacity.
+- Read the potentially unaligned root table through Limine's HHDM only after checked address arithmetic and complete ACPI-memory range validation.
+- Copy only scalar root-header facts and physical child-table addresses into the ZyrOS-owned snapshot; no firmware pointer is retained.
+- Add synthetic RSDT/XSDT tests covering 32-bit and 64-bit entries, unaligned addresses, invalid signatures, lengths, entry arrays, checksums, null entries and capacity overflow.
+- Require the parser input slice to match the SDT's declared length exactly, including a regression test for trailing bytes; expose the fixed-capacity catalog by reference so the 2 KiB snapshot is not copied through the boot-info accessor.
+- Extend the QEMU acceptance gate to require the synthetic root-parser contract on every profile and the actual root-table snapshot on the Normal profile.
+
+### Validation boundary
+- This is a candidate pending exact-commit CI. The editing environment does not provide Rust, rustfmt, Clippy or QEMU.
+- B2.0B.1 does not dereference child tables or parse MADT/FADT. It does not inspect PAT, map MMIO, access APIC registers or enable interrupts.
+- ACPI absence remains non-fatal; IF remains disabled and production CR3 activation remains NO-GO.
+
+## C1.3.17 — ACPI root-table byte-address validation
+
+### Fixed
+- Removed the unsupported 4-byte/8-byte alignment requirement for RSDT/XSDT physical addresses.
+- Kept overflow-safe validation that the complete 36-byte root-table header is covered by ACPI-reclaimable, ACPI-NVS or reserved-mapped memory.
+- Documented that ACPI system-description tables are byte-addressed firmware data and future parsers must use bounded byte reads rather than aligned references.
+- Added a synthetic regression case for an unaligned XSDT address while preserving rejection of ranges outside ACPI-mapped memory.
+
+### Validation boundary
+- Diagnosed from CI #155 (`92be4d2`): Limine base revision 5 supplied an RSDP; the kernel rejected the selected root-table address solely because of an alignment assumption. The normal boot then completed its memory/Buddy tests, but the CI ACPI snapshot assertion failed.
+- Exact-commit GitHub Actions #157 accepted the correction. All five QEMU profiles passed; the Normal profile discovered the unaligned RSDT at `0x0ffe230e` and emitted the validated RSDP snapshot marker.
+- No ACPI table is dereferenced by this correction; APIC/IRQ setup remains disabled, IF remains disabled, and production CR3 activation remains NO-GO.
+
+## Unreleased — C1.3.11 commercial licensing and platform governance
+
+### Added
+- Explicit commercial-use policy for the existing permissive `MIT OR Apache-2.0` dual license.
+- Contributor DCO and a non-active CLA template to preserve a future proprietary relicensing option when contributor rights are obtained.
+- Fail-closed SPDX expression audit for resolved packages in both Cargo workspaces.
+- CI formatting checks, Clippy baseline runs, hosted platform lockfile bootstrap, and dependency governance artifacts.
+
+### Changed
+- Hosted platform tests now use `--locked` after CI bootstrap generates or validates `platform/Cargo.lock`.
+- Documentation and repository status now identify exact-commit CI #147 (`9050443`) as the latest passing workflow.
+- Commercial, trademark, RHELMA provenance, and third-party dependency boundaries are documented separately.
+
+### Validation boundary
+- This source package is based on the C1.3.10 full-source snapshot corresponding to the changes accepted by CI #147.
+- CI #147 passed on `905044332dfa15ea3229cb32557a98ed7707a985` in 3m 42s and produced a 1.46 MB ISO and 40.5 KB diagnostics artifact.
+- The C1.3.11 changes have not yet run on GitHub Actions. Rust formatting, Clippy, Cargo dependency resolution, license audit, Kernel build and QEMU remain pending exact-commit CI.
+- `platform/Cargo.lock` is generated during CI and uploaded as an artifact; it must be reviewed and committed before declaring the hosted workspace fully reproducible.
+
+## C1.3.10 — Git-index metadata inventory
+
+- Enumerate repository content from `git ls-files --cached -z` in a Git checkout.
+- Exclude Git's internal `.git` directory by construction while continuing to reject tracked generated files.
+- Add regression tests for Git metadata, tracked generated paths, untracked artifacts and source-ZIP fallback.
+
+## C1.3.8 baseline — validated by exact-commit CI #143 and retained by CI #147
+
+- Accept only the x86-64 hardware-managed Accessed bit when validating intermediate page-table entries.
+- Preserve rejection of unrelated flags and pass the post-`IRETQ` retention audit with a zero failure mask.
+- Preserve the test-only CR3 rollback boundary and keep production CR3 activation at `NO-GO`.
+- Establish canonical docs, `MIT OR Apache-2.0` licensing, SPDX identifiers and RHELMA provenance notice.
+
+## Unreleased — C1.3.12 CI bootstrap
+
+- Added a one-time Rust formatting bootstrap for the independent Kernel and Hosted Platform workspaces. CI formats, verifies, tests, and packages the resulting working-tree snapshot.
+- Made dependency-license auditing preserve a report even when Cargo metadata resolution fails; failures are isolated and labeled by workspace.
+- Source package manifests now disclose tracked working-tree modifications captured after formatting.
+- Added regression tests for license-audit diagnostics.
+
+
+## Unreleased — C1.3.13 exact dependency-license review
+
+### Fixed
+- Added exact package/version/registry/declaration/Cargo.lock-checksum-bound reviews for the two legacy `MIT/Apache-2.0` Cargo declarations found by CI #149.
+- Kept the SPDX parser strict: slash-form declarations remain rejected globally and unknown packages remain fail-closed.
+- Added regression tests for both exact overrides, checksum/version/source mismatches, and audit-report evidence.
+- Changed CI from the one-time rustfmt bootstrap to strict `cargo fmt --check` mode because the formatted source snapshot is now included in the full-source artifact.
+- Renamed source and governance artifacts from the stale C1.3.11 label to C1.3.13.
+
+### Validation boundary
+- CI #149 (`e0a108caf55a884cb4606284c944b810e14a5989`) stopped at dependency-license audit after identifying exactly two legacy declarations. Kernel build and QEMU did not run.
+- C1.3.13 remains a candidate until exact-commit CI validates the audit, both workspaces, Kernel build, ELF, ISO and QEMU profiles.
+
+
+## Unreleased — C1.3.14 physical-frame allocator Clippy fix
+
+### Fixed
+- Replaced the inner `while candidate < end` in the physical-frame allocator with a single-pass `if` after `skip_reserved_candidate`, removing the `clippy::never_loop` error without changing the outer memory-region iteration.
+- Preserved checked address arithmetic and checked `issued_frames` / `allocated_frames` updates before committing allocator state.
+- Strengthened the reservation integration test to assert that the reserved `0x4000` frame is skipped and allocation resumes at `0x5000`.
+- Updated the full-source CI artifact identity and metadata expectation to C1.3.14.
+
+### Validation boundary
+- CI #151 (`d0a5b04ee6ae5fc610d77fd90e02f8dc2d9d1028`) passed repository checks, formatting, dependency audit, host memory tests, freestanding memory checks, platform tests, and memory-core Clippy prerequisites, then failed at `clippy::never_loop` in `crates/zyros-memory-core/src/frame.rs`.
+- C1.3.14 is a candidate only. Rustfmt, both Clippy jobs, Kernel build, ELF inspection, ISO creation and the QEMU matrix must pass on the exact resulting commit before acceptance.
+
+
+## Unreleased — C1.3.15 CI #152 closeout and interrupt/timer architecture plan
+
+### Documentation and governance
+- Recorded exact-commit acceptance of C1.3.14 after CI #152.
+- Accepted ADR-033 for the exact locked dependency set after the 86-package audit reported zero policy failures.
+- Consolidated the C1.3.14 roadmap acceptance gate and corrected the Hosted Platform lockfile wording so artifact inclusion is not confused with Git-index membership.
+- Added proposed ADR-034 for staged x86-64 interrupt-controller and hardware-timer bring-up.
+- Updated the next full-source artifact identity to C1.3.15.
+
+### Validation boundary
+- This is a documentation/architecture-planning candidate based on the exact CI #152 source artifact. It does not add an IRQ driver, APIC code, MMIO mapping implementation, timer, scheduler or production CR3 activation.
+- The next implementation must first provide validated ACPI/MADT discovery and audited Uncacheable MMIO mappings. Normal boot continues to keep IF disabled.
+
+
+## C1.3.16 / C1.3.17 — B2.0A ACPI RSDP discovery (accepted by CI #157)
+
+### Added
+- Added the Limine RSDP request using the protocol-defined request identifier.
+- Added a fail-closed, read-only ACPI RSDP capture path for Limine base revision 4+.
+- Converted the returned HHDM virtual address to a physical address and checked the RSDP/root-header ranges against ACPI-reclaimable, ACPI-NVS and reserved-mapped memory.
+- Validated RSDP signature, v1 checksum, extended revision/length/checksum and root-table selection; root-table header coverage is range-checked without imposing an unsupported alignment requirement.
+- Added a pointer-free ACPI RSDP summary to `BootInfoSnapshot` and cleared the Limine RSDP response pointer with the existing boot responses.
+- Added synthetic ACPI 1.0/2.0+ parser and ACPI memory-region contract tests, including unaligned root-table address coverage.
+- Updated the QEMU harness to require the synthetic parser marker in every profile and a real Limine RSDP snapshot in the normal q35 profile.
+- Updated CI packaging and metadata expectations to C1.3.16.
+
+### Validation boundary
+- CI #155 compiled and packaged this candidate, then failed in the Normal QEMU profile because the selected root-table address was rejected for an unsupported alignment assumption.
+- C1.3.17 removed that assumption. Exact-commit CI #157 passed Rustfmt, dependency governance, host/freestanding/platform checks, both Clippy jobs, Kernel/ELF/ISO and all five QEMU profiles; the Normal profile validated the unaligned RSDT address `0x0ffe230e`.
+- At the accepted C1.3.17 baseline, RSDT/XSDT contents, MADT/FADT parsing, PAT inspection, UC MMIO mappings, APIC, IRQ dispatch and timer remained unimplemented. C1.3.18 adds the separate B2.0B.1 root-table parser candidate. Production CR3 remains NO-GO and IF remains disabled.
