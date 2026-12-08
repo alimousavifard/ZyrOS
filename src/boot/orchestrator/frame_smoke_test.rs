@@ -274,8 +274,7 @@ pub(super) fn run<'allocator, S: memory::MemoryRegionSource>(
         window.zero_fill();
     }
 
-    if !boot::contract_tests::test_kernel_frame_provider_contract(direct_map, frame_allocator)
-    {
+    if !boot::contract_tests::test_kernel_frame_provider_contract(direct_map, frame_allocator) {
         arch::x86_64::serial::write_str(
             "[FAIL] Kernel physical-frame provider contract test failed.\r\n",
         );
