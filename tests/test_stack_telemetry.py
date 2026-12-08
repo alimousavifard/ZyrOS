@@ -41,6 +41,18 @@ class StackTelemetryTests(unittest.TestCase):
         self.assertIn("pre_cr3_transition\t65536\t60000\t5280\t256", result.stdout)
         self.assertIn("final_runtime_ready\t65536\t61000\t4280\t256", result.stdout)
 
+    def test_rejects_stack_marker_embedded_in_another_diagnostic_line(self) -> None:
+        result = self.run_parser(
+            "previous diagnostic text [STACK] phase=pre_reclaim stack_bytes=65536 "
+            "high_water_bytes=59256 headroom_bytes=6024 canary_bytes=256\\n"
+            "[STACK] phase=pre_cr3_transition stack_bytes=65536 "
+            "high_water_bytes=60000 headroom_bytes=5280 canary_bytes=256\\n"
+            "[STACK] phase=final_runtime_ready stack_bytes=65536 "
+            "high_water_bytes=61000 headroom_bytes=4280 canary_bytes=256\\n"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing stack telemetry phase", result.stderr)
+
     def test_rejects_missing_phase(self) -> None:
         result = self.run_parser(
             "[STACK] phase=final_runtime_ready stack_bytes=65536 "

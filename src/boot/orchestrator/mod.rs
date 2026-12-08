@@ -7062,7 +7062,6 @@ pub(crate) fn run() -> ! {
                 "[FAIL] Post-IRETQ candidate page-table retention audit failed.\r\n",
             );
             debugcon_write_str("[DEBUG] ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_FAILED\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
 
@@ -7087,13 +7086,13 @@ pub(crate) fn run() -> ! {
             post_resume_paging_state.active_root_physical_address(),
         );
         arch::x86_64::serial::write_str(
-            " root_verified=1 kernel_translation_verified=1 stack_translation_verified=1 claims_clear=1 interrupts_disabled=1 quiescence=deferred status=verified\\r\\n",
+            " root_verified=1 kernel_translation_verified=1 stack_translation_verified=1 claims_clear=1 interrupts_disabled=1 quiescence=deferred status=verified\r\n",
         );
         arch::x86_64::serial::write_str(
             "[TRANSITION-ROLLBACK-RESUME] exception_returned=1 old_root_active=1 ",
         );
         arch::x86_64::serial::write_str(
-            "interrupts_disabled=1 candidate_frames_retained=1 status=verified\\r\\n",
+            "interrupts_disabled=1 candidate_frames_retained=1 status=verified\r\n",
         );
         debugcon_write_str("[DEBUG] ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_PASSED\r\n");
     }

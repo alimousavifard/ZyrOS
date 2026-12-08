@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 STACK_RECORD = re.compile(
-    r"\[STACK\]\s+phase=(pre_reclaim|pre_cr3_transition|final_runtime_ready).*?"
+    r"^\[STACK\]\s+phase=(pre_reclaim|pre_cr3_transition|final_runtime_ready).*?"
     r"stack_bytes=(\d+).*?"
     r"high_water_bytes=(\d+).*?"
     r"headroom_bytes=(\d+).*?"
@@ -22,7 +22,7 @@ REQUIRED_PHASES = ("pre_reclaim", "pre_cr3_transition", "final_runtime_ready")
 def parse_records(text: str) -> dict[str, dict[str, int]]:
     records: dict[str, dict[str, int]] = {}
     for line_number, line in enumerate(text.splitlines(), start=1):
-        match = STACK_RECORD.search(line)
+        match = STACK_RECORD.match(line)
         if match is None:
             continue
         phase, stack_bytes, high_water, headroom, canary = match.groups()
