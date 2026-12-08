@@ -162,9 +162,8 @@ impl AcpiError {
                 "complete ACPI root table is outside ACPI-mapped memory"
             }
             Self::InvalidRootTableSignature => "ACPI root-table signature does not match RSDT/XSDT",
-            Self::InvalidRootTableLength => {
-                "ACPI root-table length is invalid or exceeds the bound"
-            }
+            Self::InvalidRootTableLength =>
+                "ACPI root-table length is invalid or exceeds the bound",
             Self::InvalidRootTableEntryArray => {
                 "ACPI root-table entry array has an invalid byte length"
             }
