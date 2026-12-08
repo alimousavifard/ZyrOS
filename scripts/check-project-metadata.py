@@ -74,8 +74,9 @@ qmp_tests = read("tests/test_qemu_qmp.py")
 require('-qmp "unix:${QMP_SOCKET},server=on,wait=off"' in qemu_test
         and "scripts/qemu_qmp.py" in qemu_test
         and "QMP_QUIT_SENT" in qemu_test
-        and "GITHUB_STEP_SUMMARY" in qemu_test
         and "QEMU_ELAPSED_SECONDS" in qemu_test
+        and "QEMU_PROFILE_SUMMARY_FILE" in qemu_test
+        and "record_qemu_profile_result" in qemu_test
         and "TIMEOUT_SECONDS" in qemu_test
         and 'if [[ "$QEMU_STATUS" -ne 0 ]]' in qemu_test
         and "[ OK ] ZyrOS is alive. CPU halted safely." in qemu_test
@@ -83,6 +84,12 @@ require('-qmp "unix:${QMP_SOCKET},server=on,wait=off"' in qemu_test
         and "[ OK ] Dedicated IST1 stack switch verified" in qemu_test
         and "[DEBUG] ZYROS_CR3_ROLLBACK_RESUMED" in qemu_test,
         "QEMU tests must request deterministic QMP shutdown, preserve all profile markers, and retain a fail-closed watchdog")
+qemu_summary_renderer = read("scripts/render-qemu-summary.sh")
+require("scripts/render-qemu-summary.sh" in workflow
+        and "test_finalizer_renders_recorded_failed_and_unrun_profiles" in read("tests/test_qemu_summary.py")
+        and "NOT RUN" in qemu_summary_renderer
+        and "Ignoring unknown QEMU profile" in qemu_summary_renderer,
+        "QEMU profile summary renderer and regression tests are incomplete")
 require("def request_quit" in qmp_client
         and "qmp_capabilities" in qmp_client
         and 'writer.write(b\'{"execute":"quit"}\\r\\n\')' in qmp_client

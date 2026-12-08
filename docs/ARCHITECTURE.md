@@ -1,8 +1,8 @@
 # ZyrOS architecture
 
-## 1. Product definition
+## 1. Product boundary and document authority
 
-ZyrOS is an independent AI-native computing platform built around a small, hardware-focused Rust kernel and a separate hosted Intelligence Core. The long-term goal is one coherent computing environment across personal computers, servers, edge devices, industrial systems and robotics.
+The product definition, pillars, deployment scope and product non-goals are maintained in [PRODUCT_VISION.md](PRODUCT_VISION.md). This document is the technical source of truth for subsystem boundaries and dependency rules.
 
 The kernel is not an AI runtime. It must boot and provide fundamental local system operation without an AI model, network, cloud service, RHELMA, or external control plane.
 
@@ -73,6 +73,8 @@ The kernel owns boot, CPU state, physical and virtual memory, address spaces, in
 The current implementation is an experimental x86-64 Rust `no_std` kernel using Limine as its boot adapter. The current validated foundations and limitations are listed in [STATUS.md](STATUS.md).
 
 ## 4. Device Fabric
+
+The canonical proposed meanings and relationships of Node, Device, execution mode, deployment environment, inventory, capability and state are defined in [DEVICE_MODEL.md](DEVICE_MODEL.md). That model is a hosted/platform contract and does not create a Kernel dependency.
 
 Device Fabric is the authenticated cross-Node coordination layer. Its intended responsibilities include:
 
@@ -158,6 +160,8 @@ No `platform/*` crate may become a Kernel dependency. CI tests these workspaces 
 
 ## 8. Architecture references
 
+- [Product vision and scope](PRODUCT_VISION.md)
+- [Device and Node model](DEVICE_MODEL.md)
 - [Current implementation status](STATUS.md)
 - [Security model](SECURITY_MODEL.md)
 - [Roadmap](ROADMAP.md)

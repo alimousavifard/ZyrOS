@@ -18,8 +18,41 @@ DEBUGCON_LOG="build/${LOG_PREFIX}-debugcon.log"
 QEMU_LOG="build/${LOG_PREFIX}-debug.log"
 QEMU_STDOUT_LOG="build/${LOG_PREFIX}-stdout.log"
 QMP_SOCKET="build/${LOG_PREFIX}-qmp.sock"
+QEMU_ELAPSED_SECONDS=0
+QMP_QUIT_SENT=0
+QEMU_STATUS="not-started"
+PROFILE_ACCEPTANCE="INCOMPLETE"
+PROFILE_RESULT_FILE="${QEMU_PROFILE_SUMMARY_FILE:-}"
+STACK_PRE_RECLAIM_HEADROOM_BYTES=""
+STACK_PRE_CR3_TRANSITION_HEADROOM_BYTES=""
+STACK_FINAL_HEADROOM_BYTES=""
 
-for tool in qemu-system-x86_64 timeout ps; do
+record_qemu_profile_result() {
+  local script_status="$1"
+  local acceptance="FAIL (exit ${script_status})"
+
+  if [[ "$script_status" -eq 0 && "$PROFILE_ACCEPTANCE" == "PASS" ]]; then
+    acceptance="PASS"
+  fi
+
+  if [[ -n "$PROFILE_RESULT_FILE" ]]; then
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "${LOG_PREFIX#qemu-}" \
+      "$QEMU_ELAPSED_SECONDS" \
+      "$QMP_QUIT_SENT" \
+      "$QEMU_STATUS" \
+      "$acceptance" \
+      "$STACK_PRE_RECLAIM_HEADROOM_BYTES" \
+      "$STACK_PRE_CR3_TRANSITION_HEADROOM_BYTES" \
+      "$STACK_FINAL_HEADROOM_BYTES" >> "$PROFILE_RESULT_FILE" || true
+  fi
+}
+
+# GITHUB_STEP_SUMMARY is isolated per step. Persist one compact result per
+# profile in RUNNER_TEMP; the always-run finalizer renders the combined table.
+trap 'record_qemu_profile_result "$?"' EXIT
+
+for tool in qemu-system-x86_64 timeout ps python3; do
   command -v "$tool" >/dev/null 2>&1 || {
     echo "Missing required tool: $tool" >&2
     exit 1
@@ -69,7 +102,6 @@ timeout --signal=TERM --kill-after=2s "${TIMEOUT_SECONDS}s" \
 QEMU_PID=$!
 set -e
 
-QMP_QUIT_SENT=0
 QEMU_DEADLINE=$((SECONDS + TIMEOUT_SECONDS))
 while (( SECONDS < QEMU_DEADLINE )); do
   if grep -Fq "$COMPLETION_MARKER" "$COMPLETION_LOG" 2>/dev/null; then
@@ -1089,15 +1121,36 @@ if ! grep -Fq '[DEBUG] ZYROS_BOOTSTRAP_STACK_WATERMARK_CONTRACT_PASSED' "$DEBUGC
   exit 1
 fi
 
-STACK_DIAGNOSTIC="$(grep -E '\[STACK\].*high_water_bytes=' "$SERIAL_LOG" | tail -n 1 || true)"
-STACK_HEADROOM="$(sed -n 's/.*headroom_bytes=\([0-9][0-9]*\).*/\1/p' <<< "$STACK_DIAGNOSTIC")"
-STACK_CANARY="$(sed -n 's/.*canary_bytes=\([0-9][0-9]*\).*/\1/p' <<< "$STACK_DIAGNOSTIC")"
-if [[ -z "$STACK_DIAGNOSTIC" || -z "$STACK_HEADROOM" || -z "$STACK_CANARY" \
-      || "$STACK_HEADROOM" -lt 2048 || "$STACK_CANARY" -ne 256 ]]; then
-  echo "BOOT DIAGNOSIS: bootstrap stack watermark telemetry is missing or outside policy." >&2
-  echo "Observed: ${STACK_DIAGNOSTIC:-<missing>}" >&2
+if ! grep -Fq '[DEBUG] ZYROS_BOOTSTRAP_STACK_FINAL_WATERMARK_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: final runtime-ready stack watermark audit did not pass." >&2
   exit 1
 fi
+
+STACK_TELEMETRY="$(
+  python3 scripts/check-stack-telemetry.py --serial-log "$SERIAL_LOG"
+)" || exit 1
+while IFS=$'\t' read -r phase stack_bytes high_water headroom canary; do
+  case "$phase" in
+    pre_reclaim)
+      STACK_PRE_RECLAIM_HEADROOM_BYTES="$headroom"
+      ;;
+    pre_cr3_transition)
+      STACK_PRE_CR3_TRANSITION_HEADROOM_BYTES="$headroom"
+      ;;
+    final_runtime_ready)
+      STACK_FINAL_HEADROOM_BYTES="$headroom"
+      ;;
+  esac
+done <<< "$STACK_TELEMETRY"
+if [[ -z "$STACK_PRE_RECLAIM_HEADROOM_BYTES" \
+      || -z "$STACK_PRE_CR3_TRANSITION_HEADROOM_BYTES" \
+      || -z "$STACK_FINAL_HEADROOM_BYTES" ]]; then
+  echo "BOOT DIAGNOSIS: phase-specific bootstrap stack telemetry is incomplete." >&2
+  exit 1
+fi
+echo "[QEMU] bootstrap_stack_pre_reclaim_headroom_bytes=$STACK_PRE_RECLAIM_HEADROOM_BYTES"
+echo "[QEMU] bootstrap_stack_pre_cr3_transition_headroom_bytes=$STACK_PRE_CR3_TRANSITION_HEADROOM_BYTES"
+echo "[QEMU] bootstrap_stack_final_headroom_bytes=$STACK_FINAL_HEADROOM_BYTES"
 
 
 
@@ -1254,6 +1307,7 @@ if [[ "$QEMU_STATUS" -ne 0 ]]; then
   exit 1
 fi
 
+PROFILE_ACCEPTANCE="PASS"
 echo
 if [[ "$EXPECT_HHDM_NX_ROLLBACK_TEST" == "1" ]]; then
   echo "QEMU HHDM NX partial-commit rollback test passed."
@@ -1265,14 +1319,4 @@ elif [[ "$EXPECT_EXCEPTION_TEST" == "1" ]]; then
   echo "QEMU exception smoke test passed."
 else
   echo "QEMU normal boot smoke test passed."
-fi
-
-# Publish a profile row only after every serial/debug-console acceptance
-# check and the clean QMP shutdown contract have passed.
-if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-  printf '| `%s` | %s | %s | %s | PASS |\n' \
-    "${LOG_PREFIX#qemu-}" \
-    "$QEMU_ELAPSED_SECONDS" \
-    "$QMP_QUIT_SENT" \
-    "$QEMU_STATUS" >> "$GITHUB_STEP_SUMMARY"
 fi

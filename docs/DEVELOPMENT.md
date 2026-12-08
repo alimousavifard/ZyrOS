@@ -15,9 +15,13 @@ Required host tools:
 - `qemu-system-x86_64`;
 - Python 3.11 or newer.
 
-The repository pins the Rust channel to `stable` in `rust-toolchain.toml`.
-Limine binaries are downloaded by `scripts/fetch-limine.sh` from a pinned
-release and verified against a SHA-256 digest. They are not committed.
+The repository currently selects the moving `stable` Rust channel in
+`rust-toolchain.toml`. CI records the exact `rustc` and Cargo versions used by
+each run. A date-based toolchain pin is deferred until the compiler version from
+the accepted baseline has been captured and deliberately validated; do not
+silently change the toolchain as part of an unrelated Kernel change. Limine
+binaries are downloaded by `scripts/fetch-limine.sh` from a pinned release and
+verified against a SHA-256 digest. They are not committed.
 
 ## 2. Initial setup
 
@@ -59,24 +63,21 @@ cargo check --locked -p zyros-memory-core --target x86_64-unknown-none
 ### Hosted platform contracts
 
 The hosted workspace is separate from the freestanding Kernel workspace and
-has its own `platform/Cargo.lock`. Generate and validate it once:
+has its own tracked `platform/Cargo.lock`. Confirm that the lockfile remains in
+the Git index and validate it without modifying dependency resolution:
 
 ```bash
-bash scripts/generate-platform-lock.sh
-```
-
-Review and commit `platform/Cargo.lock`, then use locked commands:
-
-```bash
+git ls-files --error-unmatch platform/Cargo.lock
 cargo metadata --manifest-path platform/Cargo.toml --locked --format-version 1
 cargo test --manifest-path platform/Cargo.toml --workspace --locked --target x86_64-unknown-linux-gnu
 ```
 
-The reviewed hosted lockfile is included in the full-source snapshot and must
-be committed to `platform/Cargo.lock`. Once committed, CI validates it with
-`--locked` and does not regenerate it. CI uploads the dependency-license report
-as `zyros-platform-lock-and-license-report` and the complete source snapshot as
-`zyros-c1-3-18-full-source-with-platform-lock`.
+Run `bash scripts/generate-platform-lock.sh` only when a deliberate manifest or
+dependency change requires regenerating the hosted lockfile. Review the complete
+lockfile diff and rerun the dependency-license audit before accepting it. CI
+validates the committed lockfile with `--locked` and uploads the dependency-
+license report as `zyros-platform-lock-and-license-report` plus the full-source
+snapshot as `zyros-c1-3-18-full-source-with-platform-lock`.
 
 ### Dependency license audit
 
@@ -205,14 +206,24 @@ formatting changes are intended, then review and commit the resulting diff.
 
 ## 5. CI performance diagnostics
 
-The CI workflow records the Cargo cache result (exact hit, restore-key hit or
-miss), cache/build directory sizes, each QEMU profile's elapsed runtime, QMP
-shutdown result, QEMU exit status, and total post-checkout wall-clock time in
-the GitHub Actions job summary.
+The CI workflow records the Cargo cache result, exact `rustc` and Cargo
+versions, cache/build directory sizes, each QEMU profile's elapsed runtime,
+QMP shutdown result, QEMU exit status, acceptance result, and total
+post-checkout wall-clock time in the GitHub Actions job summary. Because
+`GITHUB_STEP_SUMMARY` is isolated per step, each QEMU runner writes a compact
+result to a shared `RUNNER_TEMP` TSV and the always-run finalizer renders one
+consolidated table through `scripts/render-qemu-summary.sh`. Results are
+recorded on both success and failure, and skipped profiles are shown explicitly
+when an earlier step fails. The renderer and early-failure recording behavior
+are covered by `tests/test_qemu_summary.py`.
 
-Do not infer a cache hit from a short workflow duration. Review the cache
-status and per-step timing data from the exact run. The workflow currently
-keeps a single job because the accepted CI #175 completed in 1m 46s; split
-independent jobs only when measured stage timings show that parallel execution
-will reduce wall-clock time after accounting for duplicated setup and artifact
-transfer.
+The `actions/cache` `cache-hit` output identifies an exact cache-key match.
+A `false` result does not distinguish a restore-key match from a complete
+miss; the summary therefore labels it `non-exact-or-miss` rather than claiming
+a restore-key hit. An empty output is labelled `miss-or-unset`. Do not infer a
+cache hit from a short workflow duration. Review
+the cache status and per-step timing data from the exact run. The workflow
+currently keeps a single job because accepted CI #176 completed in 1m 35s
+(1m 31s for the build-and-boot job); split independent jobs only when measured
+stage timings show that parallel execution will reduce wall-clock time after
+accounting for duplicated setup and artifact transfer.

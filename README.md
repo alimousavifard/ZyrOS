@@ -13,16 +13,16 @@ The kernel is deliberately independent of AI, networking, cloud services, RHELMA
 ## Current engineering status
 
 - **Kernel package version:** `0.0.80` (experimental development version; not a stable release).
-- **Latest passing exact-commit CI:** [GitHub Actions #175](https://github.com/alimousavifard/ZyrOS/actions/runs/48106751917), commit `5518319691fe8651b01a402c178f2360d9b676ec` (all jobs passed in 1m 46s).
-- **Latest validated kernel behavior:** CI #175 passed strict Rust formatting, repository metadata, dependency audit, memory-core and platform tests, both Clippy jobs, freestanding kernel build, ELF/W^X audits, ISO generation, and all five QEMU profiles. QMP shutdown and full post-exit acceptance checks passed in every profile.
-- **CI performance:** observed wall-clock time fell from 17m 16s in #174 to 1m 46s in #175 (89.7% lower). CI #175 did not publish exact cache-hit state or per-step timings, so the improvement is not attributed solely to caching or QMP. The next CI change adds those measurements before any parallel-job redesign.
+- **Latest passing exact-commit CI:** [GitHub Actions #176](https://github.com/alimousavifard/ZyrOS/actions/runs/48112868938), commit `cc241d9056dfd7dbebe5602525cdff389ad701cc` (workflow passed in 1m 35s; the kernel/QEMU job completed in 1m 31s).
+- **Latest validated kernel behavior:** CI #176 passed the workflow on source baseline `cc241d9`, retaining the formatting, repository metadata, dependency audit, memory-core and hosted platform tests, Clippy, freestanding kernel build, ELF/W^X audits, ISO generation and five QEMU acceptance profiles. The documentation-only changes in this working copy still require their own CI run.
+- **CI performance:** CI #176 completed in 1m 35s, with the kernel/QEMU job in 1m 31s. The workflow now publishes cache and per-profile timing telemetry; keep the single-job topology until those measurements justify a change.
 - **QEMU coverage:** Normal, Exception, IST1, CR3 rollback and HHDM NX rollback remain enabled. No acceptance profile was removed.
-- **Dependency governance:** CI #175 inspected 86 resolved packages with zero policy failures.
+- **Dependency governance:** the latest accepted dependency-license audit inspected 86 resolved packages with zero policy failures; CI #176 retained the hosted platform lockfile and `--locked` checks.
 - **Historical repository regression:** run [47821744693](https://github.com/alimousavifard/ZyrOS/actions/runs/47821744693), commit `54d60dedadef0e2914e695bb0d32fccbeb7132ff`, stopped because the metadata checker traversed `.git`; GitHub Actions #147 (`905044332dfa15ea3229cb32557a98ed7707a985`) validated the Git-index inventory correction.
 - **Historical kernel regression:** GitHub Actions #142 (`7dbbc59905425c8023a5eddeacb41aae2714578e`) exposed candidate translation failures with `failure_mask=0x14`; GitHub Actions #143 (`ac547545deb0b1fef24d89cb12c3f9948b89c112`) accepted the hardware-managed Accessed bit policy and passed with a zero failure mask.
 - **HHDM alias W^X:** remediation remains deferred until active aliases, page sizes, ownership, TLB invalidation and rollback are fully covered by an accepted mutation design; see ADR-022.
 - **Historical governance:** C1.3.14 was accepted by GitHub Actions #152 (`28d1daf118f310ebd8a9751f6d7e1582cdd02d20`) and C1.3.15 by GitHub Actions #153 (`f92488b53e6ae694016f3d5a63d529f8b6240402`); dependency review remains tied to exact lockfile checksums.
-- **CI maintenance follow-up:** #175 reported the Node.js 20 deprecation warning for `actions/cache@v4`; the next change upgrades the cache action to its Node.js 24 line and adds explicit performance telemetry.
+- **CI maintenance:** CI #176 upgrades `actions/cache` to v6 and adds cache/QEMU performance telemetry. A PR-01 candidate now buffers every profile outcome and renders one consolidated table, including failed and skipped profiles; exact-commit CI is pending.
 - **Production address-space activation:** `NO-GO`. The CR3 transition remains a test-only probe; its successful rollback/retention test does not authorize production activation.
 - **Release status:** experimental kernel and hosted contracts; not a generally usable desktop, mobile, or server operating system.
 
@@ -35,10 +35,10 @@ The authoritative current state and validation boundary are in [docs/STATUS.md](
 | Kernel & hardware | Boot, CPU, memory, page tables, interrupts, scheduling, drivers | Early x86-64 foundation |
 | System platform | System API, services, storage, networking, security, observability | Architecture and contracts |
 | Intelligence Core | Model routing, context, planning, agents, policy, execution and verification | Hosted contracts; runtime not yet implemented |
-| Device Fabric | Node identity, capability exchange and controlled cross-device work | Protocol contracts; transport/runtime not yet implemented |
+| Device Fabric | Node identity, device inventory, capability exchange and controlled cross-device work | Protocol contracts and proposed Device Model; Registry, transport and runtime not yet implemented |
 | Experience | Shell, desktop, voice and application interaction | Design direction; not implemented |
 
-See [Architecture](docs/ARCHITECTURE.md) for boundaries and the RHELMA relationship.
+See [Product Vision](docs/PRODUCT_VISION.md) for product scope, [Architecture](docs/ARCHITECTURE.md) for technical boundaries, and [Device Model](docs/DEVICE_MODEL.md) for the proposed Node/Device contract.
 
 ## Build and test
 
@@ -73,8 +73,11 @@ Full prerequisites, profile-specific QEMU tests, and contribution workflow are d
 - [Changelog](CHANGELOG.md)
 - [Documentation index](docs/README.md)
 - [Current status and implementation matrix](docs/STATUS.md)
-- [System and product architecture](docs/ARCHITECTURE.md)
+- [Product vision and scope](docs/PRODUCT_VISION.md)
+- [System architecture](docs/ARCHITECTURE.md)
+- [Device and Node model](docs/DEVICE_MODEL.md)
 - [Roadmap and acceptance gates](docs/ROADMAP.md)
+- [Implementation and commit plan](docs/IMPLEMENTATION_COMMIT_PLAN.md)
 - [Development and CI workflow](docs/DEVELOPMENT.md)
 - [Security model and current limits](docs/SECURITY_MODEL.md)
 - [Licensing and provenance](docs/LICENSING.md)

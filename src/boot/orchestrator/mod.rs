@@ -661,7 +661,9 @@ pub(crate) fn run() -> ! {
         Err(error) => report_bootstrap_stack_audit_failure("before reclaim", error),
     };
     let current_rsp_before_reclaim = stack_report_before_reclaim.current_rsp();
-    arch::x86_64::serial::write_str("[STACK] pre_reclaim_high_water_bytes=");
+    arch::x86_64::serial::write_str("[STACK] phase=pre_reclaim stack_bytes=");
+    arch::x86_64::serial::write_dec_u64(stack_report_before_reclaim.stack_bytes());
+    arch::x86_64::serial::write_str(" high_water_bytes=");
     arch::x86_64::serial::write_dec_u64(stack_report_before_reclaim.high_water_bytes());
     arch::x86_64::serial::write_str(" headroom_bytes=");
     arch::x86_64::serial::write_dec_u64(stack_report_before_reclaim.headroom_bytes());
@@ -4324,7 +4326,7 @@ pub(crate) fn run() -> ! {
         bootstrap_stack.end(),
     ) {
         Ok(report) => report,
-        Err(error) => report_bootstrap_stack_audit_failure("before activation", error),
+        Err(error) => report_bootstrap_stack_audit_failure("before CR3 transition", error),
     };
     let current_stack_pointer = stack_report.current_rsp();
     let previous_stack_byte = match current_stack_pointer.checked_sub(1) {
@@ -4353,10 +4355,12 @@ pub(crate) fn run() -> ! {
     }
 
     arch::x86_64::serial::write_str("[ OK ] Dedicated 64 KiB bootstrap stack bounds validated\r\n");
-    arch::x86_64::serial::write_str("[STACK] start=");
+    arch::x86_64::serial::write_str("[STACK] phase=pre_cr3_transition start=");
     arch::x86_64::serial::write_hex_u64(bootstrap_stack.start());
     arch::x86_64::serial::write_str(" end=");
     arch::x86_64::serial::write_hex_u64(bootstrap_stack.end());
+    arch::x86_64::serial::write_str(" stack_bytes=");
+    arch::x86_64::serial::write_dec_u64(stack_report.stack_bytes());
     arch::x86_64::serial::write_str(" current_rsp=");
     arch::x86_64::serial::write_hex_u64(current_stack_pointer);
     arch::x86_64::serial::write_str(" high_water_bytes=");
@@ -7092,6 +7096,27 @@ pub(crate) fn run() -> ! {
             "interrupts_disabled=1 candidate_frames_retained=1 status=verified\\r\\n",
         );
         debugcon_write_str("[DEBUG] ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_PASSED\r\n");
+    }
+
+    let final_stack_report = match arch::x86_64::stack::audit_bootstrap_stack(
+        bootstrap_stack.start(),
+        bootstrap_stack.end(),
+    ) {
+        Ok(report) => report,
+        Err(error) => report_bootstrap_stack_audit_failure("final runtime ready", error),
+    };
+    arch::x86_64::serial::write_str("[STACK] phase=final_runtime_ready stack_bytes=");
+    arch::x86_64::serial::write_dec_u64(final_stack_report.stack_bytes());
+    arch::x86_64::serial::write_str(" high_water_bytes=");
+    arch::x86_64::serial::write_dec_u64(final_stack_report.high_water_bytes());
+    arch::x86_64::serial::write_str(" headroom_bytes=");
+    arch::x86_64::serial::write_dec_u64(final_stack_report.headroom_bytes());
+    arch::x86_64::serial::write_str(" canary_bytes=");
+    arch::x86_64::serial::write_dec_u64(final_stack_report.canary_bytes());
+    arch::x86_64::serial::write_str("\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_FINAL_WATERMARK_PASSED\r\n");
+    #[cfg(feature = "qemu-cr3-rollback-test")]
+    {
         debugcon_write_str("[DEBUG] ZYROS_CR3_ROLLBACK_RESUMED\r\n");
     }
 
