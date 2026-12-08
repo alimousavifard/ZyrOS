@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — CI #170 feature-gated inline-assembly path
+
+### Fixed
+- Fully qualify both feature-gated INT3 probes in `src/main.rs` as `core::arch::asm!`, so the exception-test and IST-test build configurations do not depend on an unimported macro name.
+- Add a repository metadata regression guard requiring both explicit macro paths and rejecting bare `asm!` invocations in the kernel entry source.
+
+### CI #170 evidence and validation boundary
+- Based on the exact source artifact for commit `1d8b261ee48044ee14ad44fa178689a5ed37cc26`.
+- The uploaded Normal-profile serial and debug-console logs reach `[ OK ] ZyrOS is alive. CPU halted safely.` and `[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE`. The 64 KiB bootstrap stack reports `high_water_bytes=59256`, `headroom_bytes=6024`, and `canary_bytes=256`; all Normal-profile post-boot checks pass when replayed against the captured logs.
+- The artifact contains only `qemu-normal-*` logs, not exception/IST/rollback profile logs. The failure is after Normal boot and before the first exception-profile QEMU diagnostics. Source review finds two feature-gated bare `asm!("int3")` calls with no `core::arch::asm` import; this candidate fixes that likely feature-build issue. The exact `rustc` diagnostic for the failing step was not included in the supplied artifacts, so the feature-build fix remains to be confirmed by the next CI run.
+- Rustfmt, feature builds, ELF audit, ISO creation and all QEMU profiles remain CI acceptance gates; this environment has no Rust/Cargo/QEMU toolchain.
+
 ## Unreleased — CI #169 Rustfmt correction
 
 ### Fixed

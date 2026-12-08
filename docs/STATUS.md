@@ -8,7 +8,7 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **GitHub Actions #169** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48066758760) · `a03e2a9e7cb3e31a8fb7048b9aa93d0c7f0d42f8` | **Failed** · strict Rustfmt gate; Kernel Build and QEMU not reached |
+| Latest exact-commit CI | **GitHub Actions #170** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48072160149) · `1d8b261ee48044ee14ad44fa178689a5ed37cc26` | Normal QEMU reaches boot-complete marker; workflow then fails before any exception-profile diagnostics; feature-build candidate prepared |
 | Repository inventory and metadata | `7f09dd5` | Passed |
 | Strict Rustfmt | CI #168 · `de579ce` | Passed in both independent workspaces after one-time bootstrap; canonical changes are included in this candidate |
 | Host memory-core tests and freestanding target check | CI #168 · `de579ce` | Passed |
@@ -30,22 +30,36 @@ evidence and are not presented as validation of the C1.3.17 correction.
 
 CI #155 reached the normal QEMU boot test and produced the 0.0.80 ISO plus boot diagnostics. Limine base revision 5 supplied an RSDP, and the kernel completed its memory and Buddy runtime checks, but B2.0A rejected the selected root-table address because the candidate imposed a 4-byte/8-byte alignment rule not required by the ACPI table format. C1.3.17 removed that alignment assumption. Exact-commit CI #157 then passed the complete workflow and all five QEMU profiles. The Normal profile reports ACPI revision 0, an RSDT at physical address `0x0ffe230e`, and a validated pointer-free RSDP snapshot. The root table contents/checksum are not yet parsed by the accepted baseline.
 
-## CI #169 — canonical Rustfmt follow-up
+## CI #170 — normal boot complete; feature-gated build follow-up
 
-GitHub Actions #169 (`a03e2a9`) stopped at workflow step 9, which is the
-strict `Verify Rust formatting in both workspaces` step (the Actions UI
-counts the implicit job setup step). The dependency-license audit and all
-subsequent tests/build/boot stages were not reached. The governance artifact
-contains only `platform/Cargo.lock`, consistent with an early stop before the
-license report was generated.
+GitHub Actions #170 (`1d8b261`) passed the ordinary kernel build, ELF
+inspection, W^X segment audit, normal ISO creation and the Normal QEMU boot
+path far enough to emit both:
+- `[ OK ] ZyrOS is alive. CPU halted safely.`
+- `[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE`
 
-The exact #169 source artifact matches the previous entry-symbol candidate
-apart from the generated manifest. Review identified the long assignment at
-`src/main.rs` around line 1817 as the non-canonical Rustfmt expression:
-the `VirtualAddress::new(kernel_entry_address())` call now continues on the
-next indented line. The x86-64 entry API and all three call sites are otherwise
-unchanged. This candidate is pending exact-commit Rustfmt, Clippy, Kernel
-Build, ELF, ISO and QEMU validation.
+The captured Normal QEMU log also reports a 64 KiB bootstrap stack with
+`high_water_bytes=59256`, `headroom_bytes=6024`, and `canary_bytes=256`.
+The repository's `scripts/test-qemu.sh` normal-profile acceptance checks were
+replayed against the exact uploaded serial/debugcon logs and passed when the
+expected timeout status was simulated.
+
+The boot-diagnostics artifact contains only `qemu-normal-*` files. It does
+not contain exception, IST, CR3 rollback or HHDM NX rollback logs. The
+failure is therefore after Normal boot and before the first exception-profile
+QEMU diagnostics. The Actions step index places the failure at the first
+feature-specific exception-test build boundary. The exact rustc stderr was
+not present in the uploaded artifacts.
+
+Source review found two `asm!("int3")` invocations in feature-gated code in
+`src/main.rs`, with no `core::arch::asm` import in that module. The candidate
+fully qualifies both as `core::arch::asm!` and adds a metadata regression
+guard. This is a source-supported likely correction, not yet a confirmed
+compiler diagnosis.
+
+The next exact-commit CI run must confirm Rustfmt, the exception-test kernel
+build, exception/IST/CR3/HHDM rollback builds and QEMU profiles. Production
+CR3 activation remains **NO-GO**.
 
 ## CI #168 — x86-64 entry-symbol visibility
 

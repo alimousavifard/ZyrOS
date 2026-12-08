@@ -7374,7 +7374,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     {
         arch::x86_64::serial::write_str("[TEST] Triggering INT3 through the IST1 test gate...\r\n");
         unsafe {
-            asm!("int3");
+            core::arch::asm!("int3");
         }
         arch::x86_64::serial::write_str(
             "[FAIL] IST1 test interrupt returned without exception dispatch.\r\n",
@@ -7389,7 +7389,7 @@ pub extern "C" fn zyros_kernel_main() -> ! {
     {
         arch::x86_64::serial::write_str("[TEST] Triggering controlled INT3 breakpoint...\r\n");
         unsafe {
-            asm!("int3");
+            core::arch::asm!("int3");
         }
         arch::x86_64::serial::write_str(
             "[FAIL] INT3 returned without reaching the exception handler.\r\n",

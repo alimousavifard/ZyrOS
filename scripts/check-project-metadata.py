@@ -349,6 +349,9 @@ require("pub fn kernel_entry_address() -> u64" in entry_module
         and main.count("arch::x86_64::entry::kernel_entry_address()") == 3
         and not re.search(r"\b_start\b", main),
         "assembly entry symbol must remain encapsulated behind the x86-64 entry module API")
+require(main.count('core::arch::asm!("int3");') == 2
+        and not re.search(r"(?<!::)\basm!\(", main),
+        "feature-gated x86-64 breakpoint probes must use the explicit core::arch::asm! path")
 frame_core = read("crates/zyros-memory-core/src/frame.rs")
 integration_tests = read("crates/zyros-memory-core/src/integration_tests.rs")
 require("prepare_buddy_allocator" in frame_core
