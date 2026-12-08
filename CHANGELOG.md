@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — CI #169 Rustfmt correction
+
+### Fixed
+- Wrap the `kernel_entry_address()` call assigned to `kernel_virtual_address` in `src/main.rs` according to canonical Rustfmt line breaking.
+- Keep the `_start` assembly symbol private to `arch::x86_64::entry`; the three call sites continue to use the public address accessor.
+- Preserve the permanent strict Rust formatting gate in both Cargo workspaces; no formatter bootstrap or check bypass is reintroduced.
+
+### Validation boundary
+- Based on the exact full-source artifact for commit `a03e2a9e7cb3e31a8fb7048b9aa93d0c7f0d42f8` (GitHub Actions #169).
+- The failed job annotation points to workflow step 9. Counting the implicit job setup step, this is `Verify Rust formatting in both workspaces`, before dependency-license audit, tests, Clippy, Kernel Build, ELF, ISO and QEMU.
+- The uploaded #169 source is byte-for-byte the prior candidate apart from its generated manifest. The over-width line at `src/main.rs` is the newly introduced Rust expression that did not follow Rustfmt's default 100-column wrapping.
+- Rustfmt, Clippy, kernel build, ELF audit and QEMU remain pending the next exact-commit CI run because this editing environment has no Rust toolchain.
+
 ## Unreleased — CI #168 x86-64 entry-symbol encapsulation
 
 ### Fixed

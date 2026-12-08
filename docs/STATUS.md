@@ -8,7 +8,7 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **GitHub Actions #168** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48058345899) · `de579ce22c611fcf9601bcb6137d32fe85b83baa` | **Failed** · Kernel Build: three `E0425` references to private `_start`; ELF/ISO/QEMU not reached |
+| Latest exact-commit CI | **GitHub Actions #169** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48066758760) · `a03e2a9e7cb3e31a8fb7048b9aa93d0c7f0d42f8` | **Failed** · strict Rustfmt gate; Kernel Build and QEMU not reached |
 | Repository inventory and metadata | `7f09dd5` | Passed |
 | Strict Rustfmt | CI #168 · `de579ce` | Passed in both independent workspaces after one-time bootstrap; canonical changes are included in this candidate |
 | Host memory-core tests and freestanding target check | CI #168 · `de579ce` | Passed |
@@ -29,6 +29,23 @@ platform/quality-gate history. Those baseline results are retained as historical
 evidence and are not presented as validation of the C1.3.17 correction.
 
 CI #155 reached the normal QEMU boot test and produced the 0.0.80 ISO plus boot diagnostics. Limine base revision 5 supplied an RSDP, and the kernel completed its memory and Buddy runtime checks, but B2.0A rejected the selected root-table address because the candidate imposed a 4-byte/8-byte alignment rule not required by the ACPI table format. C1.3.17 removed that alignment assumption. Exact-commit CI #157 then passed the complete workflow and all five QEMU profiles. The Normal profile reports ACPI revision 0, an RSDT at physical address `0x0ffe230e`, and a validated pointer-free RSDP snapshot. The root table contents/checksum are not yet parsed by the accepted baseline.
+
+## CI #169 — canonical Rustfmt follow-up
+
+GitHub Actions #169 (`a03e2a9`) stopped at workflow step 9, which is the
+strict `Verify Rust formatting in both workspaces` step (the Actions UI
+counts the implicit job setup step). The dependency-license audit and all
+subsequent tests/build/boot stages were not reached. The governance artifact
+contains only `platform/Cargo.lock`, consistent with an early stop before the
+license report was generated.
+
+The exact #169 source artifact matches the previous entry-symbol candidate
+apart from the generated manifest. Review identified the long assignment at
+`src/main.rs` around line 1817 as the non-canonical Rustfmt expression:
+the `VirtualAddress::new(kernel_entry_address())` call now continues on the
+next indented line. The x86-64 entry API and all three call sites are otherwise
+unchanged. This candidate is pending exact-commit Rustfmt, Clippy, Kernel
+Build, ELF, ISO and QEMU validation.
 
 ## CI #168 — x86-64 entry-symbol visibility
 

@@ -1814,7 +1814,8 @@ pub extern "C" fn zyros_kernel_main() -> ! {
         arch::x86_64::halt_forever();
     }
 
-    let kernel_virtual_address = memory::VirtualAddress::new(arch::x86_64::entry::kernel_entry_address());
+    let kernel_virtual_address =
+        memory::VirtualAddress::new(arch::x86_64::entry::kernel_entry_address());
     let kernel_translation = match page_table_inspector.translate(kernel_virtual_address) {
         Ok(Some(translation)) => translation,
         Ok(None) => {
