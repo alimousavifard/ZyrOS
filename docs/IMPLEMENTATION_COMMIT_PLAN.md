@@ -1,0 +1,441 @@
+# ZyrOS implementation and commit plan
+
+This document defines the proposed commit boundaries for the next engineering
+stages. It is a planning artifact, not evidence that any listed change has been
+implemented or accepted. Each commit must be signed off with `git commit -s`
+under the repository DCO and validated on its exact pushed commit.
+
+## Commit rules
+
+- One commit should represent one coherent behavior or architecture change.
+- Do not combine Kernel behavior changes with hosted Device Fabric or AI work.
+- Keep `platform/` independent from the freestanding Kernel workspace.
+- Add focused tests and failure-path evidence with the implementation.
+- Update `STATUS.md`, `ROADMAP.md`, the relevant ADR and `CHANGELOG.md` when
+  implementation state or an accepted boundary changes.
+- A commit subject is a proposed Conventional Commit title. The body below is
+  the suggested commit body; adapt only when the final diff requires it.
+- Do not call a stage accepted until the exact-commit CI and its required
+  runtime/diagnostic evidence pass.
+
+## Architecture baseline
+
+### ARCH-00 — Product and Device Model documentation
+
+**Proposed subject**
+
+```text
+docs(architecture): define product vision and device model boundaries
+```
+
+**Suggested body**
+
+```text
+Define ZyrOS product scope and non-goals independently from implementation
+status. Specify the proposed Node/Device ownership model, orthogonal execution
+and deployment dimensions, identity and trust separation, capability
+boundaries, independent health/availability/trust/lifecycle states, and
+schema-evolution rules. Add ADR-036 and align the architecture, security,
+roadmap, status, and documentation index. No Kernel or runtime behavior changes.
+```
+
+**Primary files**: `docs/PRODUCT_VISION.md`, `docs/DEVICE_MODEL.md`,
+`docs/ARCHITECTURE.md`, `docs/SECURITY_MODEL.md`, `docs/ROADMAP.md`,
+`docs/STATUS.md`, `docs/decisions/ADR-036-device-and-node-resource-model.md`,
+`docs/decisions/README.md`, root `README.md`, `CHANGELOG.md`.
+
+**Acceptance**: link/reference checks, metadata checks, review against ADR-014
+and all existing hosted crates, explicit Proposed status for ADR-036, and exact-
+commit CI. The documentation must not claim a Device Registry, Managed Agent,
+remote management or production Fabric exists.
+
+## Kernel foundation
+
+### K-01 — CI telemetry and accepted baseline reconciliation
+
+**Proposed subject**
+
+```text
+ci: consolidate QEMU profile telemetry reporting
+```
+
+**Suggested body**
+
+```text
+Collect each QEMU profile result in a shared RUNNER_TEMP file so the
+always-run finalizer can render one consolidated table. Record early failures,
+QMP shutdown status, QEMU exit status and skipped profiles. Correct cache-hit
+wording and report the exact Rust/Cargo versions. Add renderer and failure-path
+regression tests, and reconcile the documented CI #176 baseline. No Kernel
+behavior or QEMU acceptance profile changes.
+```
+
+**Primary files**: `.github/workflows/ci.yml`, `scripts/test-qemu.sh`,
+`scripts/render-qemu-summary.sh`, `tests/test_qemu_summary.py`,
+`scripts/check-project-metadata.py`, `README.md`, `CHANGELOG.md`,
+`docs/DEVELOPMENT.md`, `docs/ROADMAP.md`, `docs/STATUS.md`.
+
+**Acceptance**: Bash syntax checks; Python tests for recorded, failed, skipped
+and early-failure rows; metadata and whitespace checks; workflow YAML/action
+validation; all five existing QEMU profiles retained; exact-commit CI. Keep the
+single-job topology unless measured timings justify a change.
+
+### K-02 — Bootstrap Stack measurement and hardening
+
+**Proposed subject**
+
+```text
+fix(boot): measure and harden bootstrap stack headroom
+```
+
+**Suggested body**
+
+```text
+Re-measure bootstrap stack high-water usage at named boot phases and identify
+the largest stack consumers. Move suitable large temporary values into
+bounded, ownership-explicit workspaces. Change the stack reservation only if
+the new measurements and linker/runtime audits justify it. Preserve canary and
+fail-closed overflow diagnostics.
+```
+
+**Primary files**: `src/arch/x86_64/entry.rs`,
+`src/arch/x86_64/stack.rs`, `linker.ld`, `src/boot/workspaces.rs`,
+`src/boot/orchestrator/`, `scripts/test-qemu.sh`, `.github/workflows/ci.yml`,
+`docs/STATUS.md`.
+
+**Acceptance**: per-phase high-water diagnostics, at least 16 KiB measured
+headroom in every required profile (target, not an assumed result), linker
+symbol/section checks, canary/fault-path checks where safely testable, all five
+QEMU profiles and exact-commit CI. Do not increase the stack size merely to hide
+an unexplained high-water value.
+
+### K-03 — Buddy workspace capacity fallback
+
+**Proposed subject**
+
+```text
+fix(memory): preserve PMM on Buddy capacity fallback
+```
+
+**Suggested body**
+
+```text
+Make Buddy capacity assessment authoritative for the final allocator handoff.
+When bounded Buddy metadata is insufficient, perform no ownership transfer and
+continue with the validated PMM backend. Keep corruption, ownership mismatch,
+and invalid reservation failures fail-closed. Add fault-injection coverage for
+each metadata workspace and prove that fallback leaves PMM usable.
+```
+
+**Primary files**: `src/boot/workspaces.rs`,
+`src/boot/orchestrator/`, `crates/zyros-memory-core/`,
+`tests/` or the relevant hosted memory-core test modules, QEMU scripts,
+`docs/STATUS.md`, relevant Buddy ADRs.
+
+**Acceptance**: Buddy-success path unchanged; capacity-only failure selects PMM;
+no partial claim/ownership transfer; PMM allocation and release remain valid;
+corruption and ownership errors still stop boot; 256 MiB, 512 MiB and 1 GiB
+profiles plus injected workspace-capacity failures pass. Any larger-memory
+profile may run in extended/nightly CI if it would materially lengthen PR CI.
+
+## Hosted architecture and platform
+
+### D-01 — Versioned Device Model contracts
+
+**Proposed subject**
+
+```text
+feat(platform): add versioned device model contracts
+```
+
+**Suggested body**
+
+```text
+Add a hosted zyros-device-model crate for stable opaque NodeId and DeviceId,
+Node execution mode, deployment environment, Device descriptors, namespaced
+capability descriptors, ownership relationships, and independent health,
+availability, trust and lifecycle states. Keep service/action capabilities in
+zyros-capabilities and wire-envelope semantics in zyros-device-protocol. Add
+versioned serialization, validation and compatibility tests without adding a
+Kernel dependency.
+```
+
+**Primary files**: `platform/Cargo.toml`, `platform/Cargo.lock`,
+`platform/crates/zyros-device-model/`, `platform/crates/zyros-capabilities/`,
+`platform/crates/zyros-device-protocol/`, hosted workspace tests,
+`docs/DEVICE_MODEL.md`, `docs/STATUS.md`.
+
+**Acceptance**: stable ID semantics; Native/Managed mode separated from
+BareMetal/VM/Container/Edge deployment; one authoritative owner per Device in
+the initial model; optional namespaced capability extensions; no implicit
+trust from discovery; backward-compatible serialization tests; hosted tests,
+Clippy, lockfile and dependency audit; no `platform/` dependency from Kernel.
+
+### D-02 — Linux Managed Node read-only prototype
+
+**Proposed subject**
+
+```text
+feat(agent): add constrained Linux managed node diagnostics
+```
+
+**Suggested body**
+
+```text
+Add the first Linux Managed Agent prototype with explicit host privilege
+boundaries, enrollment hooks, versioned inventory and heartbeat reporting, and
+read-only diagnostics. Do not claim control of the host Kernel. Keep privileged
+operations disabled until local authorization, update rollback and audit
+contracts are accepted.
+```
+
+**Primary files**: new managed-agent workspace/crate, packaging and service
+files, hosted Device Model/protocol integration, tests, `docs/SECURITY_MODEL.md`,
+`docs/DEVICE_MODEL.md`, `docs/STATUS.md`.
+
+**Acceptance**: least-privilege installation, explicit host API allowlist,
+identity enrollment and revocation tests, read-only inventory/heartbeat,
+network-loss behavior, signed update and rollback design, audit records, and
+Linux integration tests. Windows support is a later separate stage.
+
+## Kernel execution milestones
+
+### K-04 — Typed Boot Phases
+
+**Proposed subject**
+
+```text
+refactor(boot): extract typed bootstrap phases
+```
+
+**Suggested body**
+
+```text
+Extract discovery, memory setup, paging validation, allocator handoff and
+finalization into explicit boot phases with typed inputs and outputs. Preserve
+existing ordering, ownership, rollback and diagnostic markers. Keep the
+orchestrator as a coordinator and avoid new global mutable state or dynamic
+allocation during bootstrap.
+```
+
+**Primary files**: `src/boot/orchestrator/`, `src/boot/workspaces.rs`,
+`src/boot/mod.rs`, relevant boot tests and `docs/STATUS.md`.
+
+**Acceptance**: no intended behavior change; phase-level contracts and tests;
+all five QEMU profiles; no regression in Stack high-water; ownership and
+rollback audits; exact-commit CI.
+
+### K-05 — ACPI MADT/FADT, MMIO and interrupt bring-up
+
+**Proposed subject**
+
+```text
+feat(acpi): validate MADT and FADT snapshots
+```
+
+**Suggested body**
+
+```text
+Extend the accepted pointer-free ACPI root catalog with bounded validation of
+referenced MADT/FADT tables and immutable record snapshots. Keep ACPI parsing
+read-only and fail-closed. Do not enable APIC, IOAPIC, MMIO mutation or maskable
+interrupts in the same change; those require separately reviewed stages.
+```
+
+**Primary files**: `src/boot/acpi.rs`, `src/boot/limine.rs`,
+`src/arch/x86_64/`, `scripts/test-qemu.sh`, `.github/workflows/ci.yml`,
+`docs/decisions/ADR-034-x86-interrupt-controller-and-timer.md`,
+`docs/STATUS.md`.
+
+**Acceptance**: synthetic malformed-table tests, checksum/length/bounds tests,
+real QEMU ACPI diagnostics, pointer-free snapshots, all existing profiles and
+exact-commit CI. Subsequent separate commits should handle PAT/MMIO, xAPIC/
+IOAPIC, IRQ dispatch and hardware timer proof.
+
+### K-06 — Runtime memory service and Kernel Heap
+
+**Proposed subject**
+
+```text
+feat(memory): add runtime memory service and kernel heap
+```
+
+**Suggested body**
+
+```text
+Expose a Kernel-owned RuntimeMemory service over the validated physical-frame
+backend and introduce a bounded, auditable Kernel Heap. Define allocation,
+release, alignment, zeroing, failure and shutdown semantics before consumers
+are migrated. Preserve PMM fallback and allocator ownership invariants.
+```
+
+**Primary files**: `src/memory/`, `src/arch/x86_64/`,
+`crates/zyros-memory-core/`, boot handoff, tests and memory ADRs.
+
+**Acceptance**: allocator contract tests, alignment/zeroing/release tests,
+fragmentation and exhaustion tests, no double-free or ownership violation,
+QEMU integration, and measured allocation benchmarks. Thread creation must not
+precede a safe runtime allocation/stack ownership design.
+
+### K-07 — Kernel Threads and context switching
+
+**Proposed subject**
+
+```text
+feat(sched): add kernel threads and context switching
+```
+
+**Suggested body**
+
+```text
+Introduce Kernel Thread Control Blocks, owned kernel stacks, explicit thread
+lifecycle states and a minimal architecture context-switch boundary. Start
+with controlled single-core switching and deterministic tests; do not enable
+preemptive scheduling until timer, interrupt and reclamation contracts are
+proven.
+```
+
+**Primary files**: new `src/task/` or `src/sched/` modules,
+`src/arch/x86_64/`, RuntimeMemory, interrupt/timer integration and tests.
+
+**Acceptance**: context preservation, stack isolation, lifecycle and
+cancellation tests, safe resource reclamation, controlled QEMU switch test,
+no reliance on production CR3 activation before its separate gate is met.
+
+### K-08 — Single-core scheduler and timer integration
+
+**Proposed subject**
+
+```text
+feat(sched): add single-core scheduler and timer integration
+```
+
+**Suggested body**
+
+```text
+Add deterministic single-core run queues, scheduling policy, timer-driven
+preemption and bounded critical-section rules. Keep exception and hardware IRQ
+paths separate. Defer SMP and cross-core TLB shootdown until the single-core
+scheduler and interrupt lifecycle are accepted.
+```
+
+**Primary files**: scheduler modules, x86-64 timer/IRQ code, thread lifecycle,
+QEMU tests, performance benchmarks and `docs/STATUS.md`.
+
+**Acceptance**: fairness and starvation tests, timer accuracy bounds, interrupt
+EOI and shutdown tests, preemption safety, no scheduling in forbidden contexts,
+QEMU stress runs and latency benchmarks.
+
+### K-09 — Process isolation, User Mode and System Call ABI
+
+**Proposed subject**
+
+```text
+feat(process): add isolated user address spaces and syscall ABI
+```
+
+**Suggested body**
+
+```text
+Add per-process address spaces, privilege-separated user execution, validated
+system-call entry/exit and a versioned syscall ABI. Enforce capability checks
+at the System API boundary and provide complete process teardown and resource
+reclamation. Production address-space activation requires its own security
+acceptance evidence.
+```
+
+**Primary files**: `src/process/`, `src/memory/address_space.rs`,
+`src/arch/x86_64/`, syscall entry code, tests and security documentation.
+
+**Acceptance**: user/kernel isolation tests, invalid pointer and syscall tests,
+page-fault containment, process teardown, TLB and reclamation audits, controlled
+QEMU user-mode execution and exact-commit CI.
+
+## System platform and product integration
+
+### S-01 — Storage, filesystem, networking and service interfaces
+
+**Proposed subject**
+
+```text
+feat(platform): add storage filesystem and network services
+```
+
+**Suggested body**
+
+```text
+Add versioned System Platform interfaces for block storage, filesystem,
+networking and service lifecycle. Start with the smallest supported drivers and
+formats needed by the developer preview. Keep hosted Device Fabric contracts
+separate from privileged Kernel mechanisms.
+```
+
+**Acceptance**: block-device fault tests, filesystem integrity/recovery tests,
+network protocol tests, service lifecycle and observability, QEMU integration,
+and no dependency from Kernel into hosted `platform/` crates.
+
+### I-01 — Policy-bounded diagnostic Intelligence runtime
+
+**Proposed subject**
+
+```text
+feat(intelligence): add policy-bounded diagnostic agent runtime
+```
+
+**Suggested body**
+
+```text
+Connect the existing model-router and intelligence-profile contracts to a
+bounded hosted Agent Runtime. Add diagnostic planning, read-only tools,
+classification-aware routing, destination-side policy checks, audit and result
+verification. Keep models outside the Kernel trust boundary and require
+explicit authorization for every side effect.
+```
+
+**Acceptance**: offline/no-provider behavior, provider failure tests, tool
+allowlist enforcement, classification and placement tests, prompt/tool output
+validation, audit completeness and no privileged Kernel access.
+
+### F-01 — Two-Node Device Management MVP
+
+**Proposed subject**
+
+```text
+feat(fabric): add authenticated two-node management MVP
+```
+
+**Suggested body**
+
+```text
+Connect two enrolled Nodes through versioned authenticated transport and the
+hosted Device Registry. Exchange inventory, capabilities and fresh health
+observations; execute one low-risk operation through destination-side policy
+and record an auditable receipt. Prove safe offline behavior and revocation.
+```
+
+**Acceptance**: two-Node integration tests, mutual authentication, expiry and
+replay protection, key rotation/revocation, capability authorization, stale
+telemetry handling, signed receipts, audit and network-partition recovery.
+Native ZyrOS integration waits for the local System API and networking runtime.
+
+## Suggested commit order
+
+1. ARCH-00
+2. K-01
+3. K-02
+4. K-03
+5. D-01 (may be reviewed and implemented in parallel with K-04 after ARCH-00)
+6. K-04
+7. K-05
+8. K-06
+9. K-07
+10. K-08
+11. K-09
+12. S-01
+13. D-02 and I-01 (hosted tracks; may proceed independently after their contracts)
+14. F-01 (requires D-01, D-02 and accepted transport/security contracts)
+
+The order is a dependency-aware default, not a rule that independent hosted
+work must wait for all Kernel milestones. Each PR must remain independently
+reviewable and must not introduce cross-workspace or privilege-boundary
+violations.

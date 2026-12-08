@@ -158,7 +158,9 @@ commitment. Product validation may change the initial host target.
 
 This is a dependency-aware plan, not a requirement to serialize independent
 hosted and Kernel work. Do not combine Kernel behavior changes and broad
-Device Fabric implementation in one PR.
+Device Fabric implementation in one PR. Proposed commit subjects, bodies,
+file scopes and acceptance evidence are maintained in
+[IMPLEMENTATION_COMMIT_PLAN.md](IMPLEMENTATION_COMMIT_PLAN.md).
 
 ## Release gates
 
@@ -209,8 +211,8 @@ Required sequence:
    boot snapshot. **Accepted by exact-commit CI #157**.
 2. **B2.0B.1 — Root-table catalog:** validate the selected RSDT/XSDT signature,
    length, entry geometry and whole-table checksum; capture a bounded
-   pointer-free catalog of physical table addresses. C1.3.18 candidate; CI
-   pending.
+   pointer-free catalog of physical table addresses. **Accepted by exact-commit
+   CI #176**.
 3. **B2.0B.2 — MADT/FADT:** validate referenced SDT headers/checksums and parse
    bounded MADT/FADT records into immutable snapshots.
 4. **B2.0C — PAT/MMIO:** inspect active PAT, add audited UC 4 KiB device
@@ -233,11 +235,15 @@ an ACPI 1.0 RSDP and accepted its unaligned RSDT physical address at
 `0x0ffe230e`. All five QEMU profiles passed. The accepted boundary does not yet
 validate the RSDT/XSDT checksum or parse child tables.
 
-### B2.0B.1 — Root-table catalog candidate
+### B2.0B.1 — Root-table catalog accepted
 
-C1.3.18 adds bounded RSDT/XSDT parsing and a pointer-free entry catalog. It is
-not accepted until exact-commit CI proves the actual Normal-profile root-table
-signature, length, checksum, entry geometry and snapshot marker.
+C1.3.18 adds bounded RSDT/XSDT parsing and a pointer-free entry catalog.
+**Accepted by exact-commit GitHub Actions #176** on commit
+`cc241d9056dfd7dbebe5602525cdff389ad701cc`
+([run 48112868938](https://github.com/alimousavifard/ZyrOS/actions/runs/48112868938)).
+The Normal-profile root-table snapshot acceptance and all five QEMU profiles
+passed. The accepted boundary remains read-only: it does not parse MADT/FADT,
+map MMIO, touch APIC registers or enable interrupts.
 
 
 Normal boot must keep maskable interrupts disabled until the complete controller,

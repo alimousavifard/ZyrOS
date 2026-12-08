@@ -22,7 +22,7 @@ The kernel is deliberately independent of AI, networking, cloud services, RHELMA
 - **Historical kernel regression:** GitHub Actions #142 (`7dbbc59905425c8023a5eddeacb41aae2714578e`) exposed candidate translation failures with `failure_mask=0x14`; GitHub Actions #143 (`ac547545deb0b1fef24d89cb12c3f9948b89c112`) accepted the hardware-managed Accessed bit policy and passed with a zero failure mask.
 - **HHDM alias W^X:** remediation remains deferred until active aliases, page sizes, ownership, TLB invalidation and rollback are fully covered by an accepted mutation design; see ADR-022.
 - **Historical governance:** C1.3.14 was accepted by GitHub Actions #152 (`28d1daf118f310ebd8a9751f6d7e1582cdd02d20`) and C1.3.15 by GitHub Actions #153 (`f92488b53e6ae694016f3d5a63d529f8b6240402`); dependency review remains tied to exact lockfile checksums.
-- **CI maintenance:** CI #176 upgrades `actions/cache` to v6 and adds cache/QEMU performance telemetry. A follow-up should correct the placement of QEMU rows in the generated job summary before changing CI parallelism.
+- **CI maintenance:** CI #176 upgrades `actions/cache` to v6 and adds cache/QEMU performance telemetry. A PR-01 candidate now buffers every profile outcome and renders one consolidated table, including failed and skipped profiles; exact-commit CI is pending.
 - **Production address-space activation:** `NO-GO`. The CR3 transition remains a test-only probe; its successful rollback/retention test does not authorize production activation.
 - **Release status:** experimental kernel and hosted contracts; not a generally usable desktop, mobile, or server operating system.
 
@@ -77,6 +77,7 @@ Full prerequisites, profile-specific QEMU tests, and contribution workflow are d
 - [System architecture](docs/ARCHITECTURE.md)
 - [Device and Node model](docs/DEVICE_MODEL.md)
 - [Roadmap and acceptance gates](docs/ROADMAP.md)
+- [Implementation and commit plan](docs/IMPLEMENTATION_COMMIT_PLAN.md)
 - [Development and CI workflow](docs/DEVELOPMENT.md)
 - [Security model and current limits](docs/SECURITY_MODEL.md)
 - [Licensing and provenance](docs/LICENSING.md)

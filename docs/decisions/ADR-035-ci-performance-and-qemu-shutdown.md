@@ -1,6 +1,6 @@
 # ADR-035: Deterministic QEMU shutdown and CI cache policy
 
-- **Status:** Accepted after exact-commit CI #176; QEMU summary-table layout follow-up remains open
+- **Status:** Accepted after exact-commit CI #175; Node.js 24 cache-action and telemetry follow-up tracked separately
 - **Date:** 8 December 2026
 - **Decision owners:** ZyrOS maintainers
 
@@ -15,10 +15,10 @@ watchdog. The existing runner treats timeout exit codes 124/137 as the expected
 shutdown contract. This creates up to 150 seconds of fixed waiting across the
 five profiles, even when the kernel has already completed its test path.
 
-The workflow also installs and rebuilds the two Cargo workspaces. A later
-change adds a cache for Cargo registry sources, Git checkouts and target
-artifacts, upgrades `actions/cache` to v6, and records cache and per-QEMU timing
-telemetry. The CI job remains sequential.
+The workflow also installs and rebuilds the two Cargo workspaces without an
+explicit cache for Cargo registry sources, Git checkouts, or target artifacts.
+The CI job is sequential, so the total duration alone does not identify the
+remaining cost of compilation, dependency resolution, or host setup.
 
 ## Decision
 
@@ -45,11 +45,12 @@ telemetry. The CI job remains sequential.
    commit SHA. Restore prefixes permit reuse for source-only changes. Cargo
    fingerprints and all existing `--locked` checks remain authoritative.
 
-5. **Measure before parallelizing.** CI #176 retained the single-job topology
-   and completed in 1m 35s. The run now records cache and per-profile timing
-   telemetry. Parallelization remains deferred until those measurements show a
-   material wall-clock benefit after runner setup, artifact transfer and
-   duplicated cache costs are included.
+5. **Measure before parallelizing.** CI #175 retained the single-job topology
+   and completed in 1m 46s. Because the run did not record exact cache-hit state
+   or per-step durations, parallelization is deferred. A separate change may
+   split independent validation only if the new telemetry shows a material
+   wall-clock benefit after accounting for runner setup, artifact transfer and
+   duplicated cache costs.
 
 ## Consequences
 
@@ -60,13 +61,12 @@ telemetry. The CI job remains sequential.
   the cache.
 - Cache hits do not waive Rustfmt, unit tests, Clippy, freestanding builds,
   ELF/W^X audits, ISO generation, or QEMU acceptance.
-- CI #176 completed in 1m 35s; its kernel/QEMU job completed in 1m 31s. The
-  workflow produced the ISO, boot diagnostics, full-source snapshot and
-  platform lock/license report.
-- CI #176 upgraded `actions/cache` to v6 and added cache state, cache-directory
-  sizes, per-profile QEMU runtime and total job time. The QEMU rows are currently
-  appended after the cache-size table has begun, so a summary-layout correction
-  remains necessary; workflow success does not validate Markdown table layout.
+- CI #175 observed 1m 46s versus 17m 16s in #174 (89.7% lower total wall-clock
+  time). This run-to-run comparison is not a controlled attribution because
+  exact cache-hit state and per-step timing were not captured.
+- CI #175 emitted a non-fatal Node.js 20 deprecation warning for
+  `actions/cache@v4`; a follow-up upgrades the action to v6 and records cache
+  state, cache-directory sizes, per-profile QEMU runtime and total job time.
 - No fixed wall-clock target is guaranteed by this ADR.
 
 ## Validation
@@ -80,12 +80,11 @@ The implementation must pass:
 - ISO generation and all five QEMU profiles;
 - dependency license audit and full-source artifact generation.
 
-The original QMP/cache behavior was accepted by CI #175. The cache v6 and
-telemetry follow-up was accepted by exact-commit CI #176; the summary-layout
-correction is a separate documentation/reporting fix.
+The CI #174 baseline remains accepted until this candidate passes the complete
+exact-commit workflow.
 
 ## Exact-commit acceptance
 
-- **QMP/cache behavior accepted:** GitHub Actions #175, commit `5518319691fe8651b01a402c178f2360d9b676ec`, completed all quality gates and all five QEMU profiles in 1m 46s.
-- **Cache v6/telemetry accepted:** GitHub Actions #176, commit `cc241d9056dfd7dbebe5602525cdff389ad701cc`, completed successfully in 1m 35s; the kernel/QEMU job completed in 1m 31s.
-- CI #176 produced four artifacts and retained the five QEMU profiles. The separate summary-layout correction remains pending.
+- **Accepted:** GitHub Actions #175, commit `5518319691fe8651b01a402c178f2360d9b676ec`, completed all quality gates and all five QEMU profiles in 1m 46s.
+- The uploaded diagnostics contain five profile log sets with their terminal markers and no kernel failure markers. Successful completion also required QMP shutdown, QEMU exit status zero and the full post-exit acceptance audit.
+- The Node.js 20 warning is a non-fatal maintenance issue, not a test failure; the cache action upgrade and timing telemetry are tracked as a separate follow-up.

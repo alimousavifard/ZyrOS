@@ -28,6 +28,6 @@ ADRs record durable architecture and engineering decisions. Status is explicit: 
 Current implementation status is maintained in [STATUS.md](../STATUS.md). Historical implementation notes are in [REFERENCE](../REFERENCE/PROJECT_HISTORY.md).
 
 | [033](ADR-033-legacy-cargo-dual-license-review.md) | Exact, lockfile-bound review of two legacy Cargo dual-license declarations | Accepted after CI #152; applies to the exact locked dependency set |
-| [034](ADR-034-x86-interrupt-controller-and-timer.md) | Staged x86-64 interrupt-controller and hardware-timer bring-up | Accepted for staged implementation; B2.0A accepted by CI #157; B2.0B.1 candidate pending CI |
+| [034](ADR-034-x86-interrupt-controller-and-timer.md) | Staged x86-64 interrupt-controller and hardware-timer bring-up | Accepted for staged implementation; B2.0A accepted by CI #157; B2.0B.1 accepted by CI #176 |
 | [035](ADR-035-ci-performance-and-qemu-shutdown.md) | Deterministic QEMU shutdown and CI Cargo cache policy | Accepted after exact-commit CI #176; QEMU summary-table layout follow-up pending |
 | [036](ADR-036-device-and-node-resource-model.md) | Separate Node identity from Device resource identity and deployment dimensions | Proposed for review |

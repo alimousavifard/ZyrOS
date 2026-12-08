@@ -13,6 +13,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [STATUS.md](STATUS.md) | Exact current implementation and validation status |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Product planes, subsystem boundaries, RHELMA relationship |
 | [ROADMAP.md](ROADMAP.md) | Milestones, dependencies and acceptance gates |
+| [IMPLEMENTATION_COMMIT_PLAN.md](IMPLEMENTATION_COMMIT_PLAN.md) | Proposed commit subjects, scopes, dependencies and acceptance evidence |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Toolchain, build, test, CI and contribution workflow |
 | [SECURITY_MODEL.md](SECURITY_MODEL.md) | Trust boundaries, memory safety, execution policy and non-claims |
 | [LICENSING.md](LICENSING.md) | License expression, scope, provenance and third-party rules |
@@ -29,6 +30,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 - `DEVICE_MODEL.md` defines the proposed Node/Device vocabulary; it does not claim implementation.
 - `STATUS.md` is the source of truth for current implementation and validation.
 - `ROADMAP.md` is a plan, not a claim that planned capabilities exist.
+- `IMPLEMENTATION_COMMIT_PLAN.md` proposes reviewable commit boundaries; it does not mean the listed work has been completed.
 - ADRs record decisions and their status. A proposed ADR is not an accepted implementation.
 - Files under `REFERENCE/` are historical records. They do not override current status or architecture documents.
 

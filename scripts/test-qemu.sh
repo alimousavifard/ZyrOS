@@ -18,6 +18,33 @@ DEBUGCON_LOG="build/${LOG_PREFIX}-debugcon.log"
 QEMU_LOG="build/${LOG_PREFIX}-debug.log"
 QEMU_STDOUT_LOG="build/${LOG_PREFIX}-stdout.log"
 QMP_SOCKET="build/${LOG_PREFIX}-qmp.sock"
+QEMU_ELAPSED_SECONDS=0
+QMP_QUIT_SENT=0
+QEMU_STATUS="not-started"
+PROFILE_ACCEPTANCE="INCOMPLETE"
+PROFILE_RESULT_FILE="${QEMU_PROFILE_SUMMARY_FILE:-}"
+
+record_qemu_profile_result() {
+  local script_status="$1"
+  local acceptance="FAIL (exit ${script_status})"
+
+  if [[ "$script_status" -eq 0 && "$PROFILE_ACCEPTANCE" == "PASS" ]]; then
+    acceptance="PASS"
+  fi
+
+  if [[ -n "$PROFILE_RESULT_FILE" ]]; then
+    printf '%s\t%s\t%s\t%s\t%s\n' \
+      "${LOG_PREFIX#qemu-}" \
+      "$QEMU_ELAPSED_SECONDS" \
+      "$QMP_QUIT_SENT" \
+      "$QEMU_STATUS" \
+      "$acceptance" >> "$PROFILE_RESULT_FILE" || true
+  fi
+}
+
+# GITHUB_STEP_SUMMARY is isolated per step. Persist one compact result per
+# profile in RUNNER_TEMP; the always-run finalizer renders the combined table.
+trap 'record_qemu_profile_result "$?"' EXIT
 
 for tool in qemu-system-x86_64 timeout ps; do
   command -v "$tool" >/dev/null 2>&1 || {
@@ -69,7 +96,6 @@ timeout --signal=TERM --kill-after=2s "${TIMEOUT_SECONDS}s" \
 QEMU_PID=$!
 set -e
 
-QMP_QUIT_SENT=0
 QEMU_DEADLINE=$((SECONDS + TIMEOUT_SECONDS))
 while (( SECONDS < QEMU_DEADLINE )); do
   if grep -Fq "$COMPLETION_MARKER" "$COMPLETION_LOG" 2>/dev/null; then
@@ -1254,6 +1280,7 @@ if [[ "$QEMU_STATUS" -ne 0 ]]; then
   exit 1
 fi
 
+PROFILE_ACCEPTANCE="PASS"
 echo
 if [[ "$EXPECT_HHDM_NX_ROLLBACK_TEST" == "1" ]]; then
   echo "QEMU HHDM NX partial-commit rollback test passed."
@@ -1265,14 +1292,4 @@ elif [[ "$EXPECT_EXCEPTION_TEST" == "1" ]]; then
   echo "QEMU exception smoke test passed."
 else
   echo "QEMU normal boot smoke test passed."
-fi
-
-# Publish a profile row only after every serial/debug-console acceptance
-# check and the clean QMP shutdown contract have passed.
-if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-  printf '| `%s` | %s | %s | %s | PASS |\n' \
-    "${LOG_PREFIX#qemu-}" \
-    "$QEMU_ELAPSED_SECONDS" \
-    "$QMP_QUIT_SENT" \
-    "$QEMU_STATUS" >> "$GITHUB_STEP_SUMMARY"
 fi

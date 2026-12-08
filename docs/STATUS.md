@@ -3,7 +3,7 @@
 **Snapshot date:** 2026-12-08
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable release
-**Working-copy note:** the source baseline below passed CI #176; the documentation-only changes in this working copy have not yet run through CI.
+**Working-copy note:** source baseline `cc241d9` passed CI #176. ARCH-00 and PR-01 are working-tree candidates and require exact-commit CI after review.
 
 ## 1. Validation snapshot
 
@@ -28,11 +28,13 @@ lock/license report. CI #176 upgrades `actions/cache` to v6 and adds cache and
 per-QEMU-profile timing telemetry. This run-to-run duration is an observation,
 not a controlled benchmark of every optimization.
 
-The current workflow still needs a summary-layout correction: QEMU profile
-rows are appended by `scripts/test-qemu.sh` after the initial summary has
-already opened the cache-directory table. The follow-up should buffer profile
-rows and render the QEMU table in a finalization step. Keep the single-job
-workflow until per-stage telemetry justifies parallelization.
+PR-01 is a working-tree candidate for the summary-layout correction. Each QEMU
+step writes its result to a shared `RUNNER_TEMP` TSV through an EXIT trap;
+`scripts/render-qemu-summary.sh` renders the consolidated table in the always-
+run finalizer. Failed and skipped profiles are visible. Local Python regression,
+metadata, Bash syntax, workflow YAML and whitespace checks pass; exact-commit
+GitHub Actions is still required. Keep the single-job workflow until measured
+per-stage telemetry justifies parallelization.
 
 ## CI #175 — accepted deterministic QEMU shutdown and Cargo cache
 
@@ -537,9 +539,9 @@ passed. The Normal profile emitted `ZYROS_ACPI_RSDP_PARSER_TEST_PASSED` and
 `0x0ffe230e`, which is intentionally not naturally aligned. ACPI absence
 remains non-fatal and APIC/IRQ setup remains disabled.
 
-## 17. B2.0B.1 bounded RSDT/XSDT parser — C1.3.18 candidate
+## 17. B2.0B.1 bounded RSDT/XSDT parser — C1.3.18 accepted
 
-The next candidate extends the accepted RSDP handoff boundary without enabling
+The accepted implementation extends the RSDP handoff boundary without enabling
 hardware. It reads the selected root table through the Limine HHDM as a byte
 slice, after checked HHDM arithmetic and complete-range coverage by
 ACPI-reclaimable, ACPI-NVS or reserved-mapped memory.
@@ -561,8 +563,9 @@ tables, parse MADT/FADT, map MMIO, touch APIC registers or enable interrupts.
 The QEMU acceptance script now requires the synthetic root-parser marker on
 every profile and the real root-table snapshot on the Normal profile.
 
-**Acceptance pending:** exact-commit CI must run Rustfmt, Clippy, all host and
-freestanding checks, Kernel/ELF/ISO, and all five QEMU profiles. The Normal
-profile must report `ZYROS_ACPI_ROOT_TABLE_SNAPSHOT_VALIDATED` with a valid
+**Accepted by exact-commit CI #176** on commit
+`cc241d9056dfd7dbebe5602525cdff389ad701cc`. Rustfmt, Clippy, host and
+freestanding checks, Kernel/ELF/ISO and all five QEMU profiles passed. The
+Normal profile reported `ZYROS_ACPI_ROOT_TABLE_SNAPSHOT_VALIDATED` with a valid
 RSDT/XSDT signature, length, entry count and checksum. B2.0B.2 will separately
 validate and parse the referenced MADT/FADT tables.

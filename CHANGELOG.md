@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — PR-01 CI summary correction candidate
+
+### Changed
+- Buffer each QEMU profile outcome in a shared `RUNNER_TEMP` TSV from an EXIT trap, including early failures, QMP shutdown status, QEMU exit code and acceptance result.
+- Render one consolidated QEMU profile table in the always-run finalizer, with explicit rows for failed and skipped profiles.
+- Extract rendering into `scripts/render-qemu-summary.sh` and add regression tests for early failure, failed/skipped rows, unknown profiles and missing summary configuration.
+- Label `cache-hit=false` as `non-exact-or-miss`, and record the exact Rust and Cargo versions without prematurely pinning the moving `stable` channel.
+
+### Validation boundary
+- Local validation: 25 Python tests passed; Bash syntax, workflow YAML parsing, metadata and whitespace checks passed.
+- Cargo, Rustfmt, Clippy, Kernel build, ELF/ISO and QEMU are not available in this editing environment. Exact-commit GitHub Actions remains required.
+- No Kernel behavior, QEMU acceptance profile, timeout policy, release profile or memory/security behavior is changed.
+
 ## Unreleased — product and Device Model architecture baseline
 
 ### Changed
