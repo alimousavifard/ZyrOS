@@ -17,8 +17,9 @@ SERIAL_LOG="build/${LOG_PREFIX}-serial.log"
 DEBUGCON_LOG="build/${LOG_PREFIX}-debugcon.log"
 QEMU_LOG="build/${LOG_PREFIX}-debug.log"
 QEMU_STDOUT_LOG="build/${LOG_PREFIX}-stdout.log"
+QMP_SOCKET="build/${LOG_PREFIX}-qmp.sock"
 
-for tool in qemu-system-x86_64 timeout; do
+for tool in qemu-system-x86_64 timeout ps; do
   command -v "$tool" >/dev/null 2>&1 || {
     echo "Missing required tool: $tool" >&2
     exit 1
@@ -31,8 +32,22 @@ test -f "$ISO" || {
 }
 
 mkdir -p build
-rm -f "$SERIAL_LOG" "$DEBUGCON_LOG" "$QEMU_LOG" "$QEMU_STDOUT_LOG"
+rm -f "$SERIAL_LOG" "$DEBUGCON_LOG" "$QEMU_LOG" "$QEMU_STDOUT_LOG" "$QMP_SOCKET"
 
+# Select a terminal marker that is emitted only after the profile's final
+# acceptance operation. The complete marker audit below remains authoritative.
+COMPLETION_LOG="$SERIAL_LOG"
+COMPLETION_MARKER='[ OK ] ZyrOS is alive. CPU halted safely.'
+if [[ "$EXPECT_CR3_ROLLBACK_TEST" == "1" ]]; then
+  COMPLETION_LOG="$DEBUGCON_LOG"
+  COMPLETION_MARKER='[DEBUG] ZYROS_CR3_ROLLBACK_RESUMED'
+elif [[ "$EXPECT_EXCEPTION_TEST" == "1" ]]; then
+  COMPLETION_MARKER='[PANIC] ZyrOS halted after a CPU exception.'
+elif [[ "$EXPECT_IST_TEST" == "1" ]]; then
+  COMPLETION_MARKER='[ OK ] Dedicated IST1 stack switch verified'
+fi
+
+QEMU_START_SECONDS="$SECONDS"
 set +e
 timeout --signal=TERM --kill-after=2s "${TIMEOUT_SECONDS}s" \
   qemu-system-x86_64 \
@@ -48,10 +63,39 @@ timeout --signal=TERM --kill-after=2s "${TIMEOUT_SECONDS}s" \
     -d guest_errors,cpu_reset \
     -D "$QEMU_LOG" \
     -monitor none \
+    -qmp "unix:${QMP_SOCKET},server=on,wait=off" \
     -no-reboot \
-    -no-shutdown >"$QEMU_STDOUT_LOG" 2>&1
+    -no-shutdown >"$QEMU_STDOUT_LOG" 2>&1 &
+QEMU_PID=$!
+set -e
+
+QMP_QUIT_SENT=0
+QEMU_DEADLINE=$((SECONDS + TIMEOUT_SECONDS))
+while (( SECONDS < QEMU_DEADLINE )); do
+  if grep -Fq "$COMPLETION_MARKER" "$COMPLETION_LOG" 2>/dev/null; then
+    if python3 scripts/qemu_qmp.py --socket "$QMP_SOCKET" --timeout 5; then
+      QMP_QUIT_SENT=1
+      echo "[QEMU] terminal kernel marker observed; graceful QMP shutdown requested."
+    else
+      echo "QEMU TEST FAILED: terminal marker appeared but QMP shutdown could not be requested." >&2
+    fi
+    break
+  fi
+
+  QEMU_STATE="$(ps -o stat= -p "$QEMU_PID" 2>/dev/null || true)"
+  if [[ -z "$QEMU_STATE" || "$QEMU_STATE" == Z* ]]; then
+    break
+  fi
+  sleep 0.1
+done
+
+set +e
+wait "$QEMU_PID"
 QEMU_STATUS=$?
 set -e
+QEMU_ELAPSED_SECONDS=$((SECONDS - QEMU_START_SECONDS))
+rm -f "$QMP_SOCKET"
+echo "[QEMU] profile_runtime_seconds=${QEMU_ELAPSED_SECONDS}"
 
 echo "===== COM1 serial output ====="
 if [[ -f "$SERIAL_LOG" ]]; then cat "$SERIAL_LOG"; else echo "(no serial log)"; fi
@@ -1194,9 +1238,19 @@ else
   fi
 fi
 
-# Both test kernels intentionally halt forever; timeout is the expected stop.
-if [[ "$QEMU_STATUS" -ne 124 && "$QEMU_STATUS" -ne 137 ]]; then
-  echo "QEMU exited unexpectedly with status $QEMU_STATUS." >&2
+# A terminal marker alone is not sufficient: the complete serial/debugcon
+# acceptance audit below must still pass. Timeout remains a fail-closed watchdog.
+if [[ "$QMP_QUIT_SENT" -ne 1 ]]; then
+  if [[ "$QEMU_STATUS" -eq 124 || "$QEMU_STATUS" -eq 137 ]]; then
+    echo "QEMU TEST FAILED: completion marker was not observed before the watchdog timeout." >&2
+  else
+    echo "QEMU TEST FAILED: QEMU exited before the expected completion marker (status $QEMU_STATUS)." >&2
+  fi
+  exit 1
+fi
+
+if [[ "$QEMU_STATUS" -ne 0 ]]; then
+  echo "QEMU TEST FAILED: QMP shutdown returned unexpected status $QEMU_STATUS." >&2
   exit 1
 fi
 

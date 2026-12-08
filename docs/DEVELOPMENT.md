@@ -101,6 +101,30 @@ CI additionally builds and boots separate Exception, IST1, CR3 rollback and
 HHDM NX rollback profiles. Use only the feature names and environment
 variables defined in `.github/workflows/ci.yml` and `scripts/test-qemu.sh`.
 
+#### Deterministic QEMU test shutdown
+
+The QEMU test runner observes a profile-specific terminal serial/debug-console
+marker and then requests a graceful QEMU shutdown over the QMP Unix socket.
+The marker only triggers emulator shutdown; it does not determine test success.
+After QEMU exits with status zero, `scripts/test-qemu.sh` still validates the
+complete profile-specific serial and debug-console acceptance contract.
+`QEMU_TEST_TIMEOUT_SECONDS` remains a fail-closed watchdog: a missing terminal
+marker or a QEMU process that does not accept the QMP shutdown request fails
+the test.
+
+The `scripts/qemu_qmp.py` client performs the QMP capability handshake before
+issuing `quit`. Its protocol behavior is covered by
+`tests/test_qemu_qmp.py`.
+
+#### CI Cargo cache
+
+CI caches Cargo registry sources, Git checkouts, and both workspace target
+directories. Cache keys include the runner OS, installed `rustc` version,
+both lockfiles, and the commit SHA. Restore prefixes permit reuse when only
+source files change; Cargo still validates fingerprints and recompiles stale
+artifacts. A cache hit never replaces `--locked`, Rustfmt, Clippy, build,
+ELF, or QEMU validation.
+
 ## 5. Formatting and linting
 
 Both workspaces are checked independently:

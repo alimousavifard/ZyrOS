@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased — CI performance engineering candidate
+
+### Changed
+- Add a Rust-version- and lockfile-aware GitHub Actions cache for Cargo registries, Git checkouts, and both workspace target directories.
+- Replace the five fixed 30-second QEMU halt waits with profile-specific terminal-marker detection and a graceful QMP shutdown request.
+- Keep the QEMU timeout as a fail-closed watchdog and retain all serial/debug-console acceptance checks after QEMU exits.
+- Add a small QMP client and protocol-level regression tests.
+
+### Validation boundary
+- Based on the exact successful CI #174 source snapshot (`43ef85871578c16c27c1ac178b74d94b49890cc6`).
+- CI #174 boot diagnostics show all five QEMU processes were terminated by the 30-second timeout after their profile completion output. The current runner accepts that timeout as expected; the candidate requests clean shutdown as soon as the terminal marker is observed.
+- Local Python, shell, YAML, metadata, manifest and patch checks are required before delivery. Rustfmt, Clippy, kernel build, ELF audit, ISO generation and all five QEMU profiles remain pending exact-commit GitHub Actions validation.
+- No kernel behavior, release profile, memory policy, security gate, or QEMU acceptance marker is intentionally removed.
+
+## Unreleased — CI #174 accepted baseline
+
+### Accepted CI evidence
+- GitHub Actions #174 (`43ef85871578c16c27c1ac178b74d94b49890cc6`) completed successfully in 17m 16s.
+- Rust formatting, memory-core tests, platform contracts, Clippy, kernel build, ELF/W^X audit, ISO generation, dependency license audit, and all five QEMU profiles passed.
+- Dependency governance inspected 86 packages with zero policy failures.
+- The five QEMU diagnostic sets show that each emulator was stopped by the 30-second timeout after its terminal profile output; this is the performance issue addressed by the next CI-only candidate.
+
+### Validation boundary
+- CI #174 is the accepted baseline. Its success does not validate the subsequent CI cache or QMP runner changes.
+- Production CR3 activation remains NO-GO.
+
 ## Unreleased — PMM frame smoke-test phase extraction candidate
 
 ### Changed

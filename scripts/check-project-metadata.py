@@ -56,6 +56,34 @@ require("scripts/check_cargo_licenses.py" in workflow
 require("cargo clippy" in workflow,
         "CI must run Clippy baseline checks")
 
+# CI performance optimizations must preserve the existing acceptance gates.
+require("actions/cache@v4" in workflow
+        and "~/.cargo/registry" in workflow
+        and "~/.cargo/git" in workflow
+        and "target" in workflow
+        and "platform/target" in workflow
+        and "rustc --version" in workflow,
+        "CI must cache Cargo registries and build outputs with a Rust-version-aware key")
+qemu_test = read("scripts/test-qemu.sh")
+qmp_client = read("scripts/qemu_qmp.py")
+qmp_tests = read("tests/test_qemu_qmp.py")
+require('-qmp "unix:${QMP_SOCKET},server=on,wait=off"' in qemu_test
+        and "scripts/qemu_qmp.py" in qemu_test
+        and "QMP_QUIT_SENT" in qemu_test
+        and "TIMEOUT_SECONDS" in qemu_test
+        and 'if [[ "$QEMU_STATUS" -ne 0 ]]' in qemu_test
+        and "[ OK ] ZyrOS is alive. CPU halted safely." in qemu_test
+        and "[PANIC] ZyrOS halted after a CPU exception." in qemu_test
+        and "[ OK ] Dedicated IST1 stack switch verified" in qemu_test
+        and "[DEBUG] ZYROS_CR3_ROLLBACK_RESUMED" in qemu_test,
+        "QEMU tests must request deterministic QMP shutdown, preserve all profile markers, and retain a fail-closed watchdog")
+require("def request_quit" in qmp_client
+        and "qmp_capabilities" in qmp_client
+        and 'writer.write(b\'{"execute":"quit"}\\r\\n\')' in qmp_client
+        and "test_request_quit_negotiates_qmp_and_sends_quit" in qmp_tests
+        and "test_qmp_command_error_is_reported" in qmp_tests,
+        "QMP shutdown client and protocol regression tests are incomplete")
+
 # Module registries are part of the source architecture. Keep them unique and
 # alphabetically canonical so duplicate declarations are caught before Rustfmt
 # or the kernel compiler has to diagnose the same source defect.
@@ -123,6 +151,10 @@ require("legacy_license_overrides" in read("license-policy.toml")
         and (ROOT / "docs/DEPENDENCY_LICENSE_REVIEW.md").is_file()
         and "ADR-033" in read("docs/decisions/README.md"),
         "exact, lockfile-bound legacy license review and regression coverage are missing")
+require((ROOT / "docs/decisions/ADR-035-ci-performance-and-qemu-shutdown.md").is_file()
+        and "ADR-035" in read("docs/decisions/README.md")
+        and "terminal markers separate from test acceptance" in read("docs/decisions/ADR-035-ci-performance-and-qemu-shutdown.md"),
+        "CI performance and fail-closed QEMU shutdown decision record is missing")
 require((ROOT / "scripts/package_source_zip.py").is_file()
         and (ROOT / "tests/test_source_package.py").is_file()
         and "zyros-c1-3-18-full-source-with-platform-lock" in workflow,

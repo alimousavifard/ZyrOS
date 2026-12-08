@@ -29,3 +29,4 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 
 | [033](ADR-033-legacy-cargo-dual-license-review.md) | Exact, lockfile-bound review of two legacy Cargo dual-license declarations | Accepted after CI #152; applies to the exact locked dependency set |
 | [034](ADR-034-x86-interrupt-controller-and-timer.md) | Staged x86-64 interrupt-controller and hardware-timer bring-up | Accepted for staged implementation; B2.0A accepted by CI #157; B2.0B.1 candidate pending CI |
+| [035](ADR-035-ci-performance-and-qemu-shutdown.md) | Deterministic QEMU shutdown and CI Cargo cache policy | Proposed for review; implementation candidate based on CI #174 |

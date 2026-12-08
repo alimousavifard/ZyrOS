@@ -67,6 +67,25 @@ jobs:
           rustup component add --toolchain stable rustfmt clippy
           rustup default stable
 
+      - name: Record Rust compiler cache identity
+        id: rust_cache
+        shell: bash
+        run: |
+          echo "version=$(rustc --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Cargo registries and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            platform/target
+          key: ${{ runner.os }}-cargo-${{ steps.rust_cache.outputs.version }}-${{ hashFiles('Cargo.lock', 'platform/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ steps.rust_cache.outputs.version }}-${{ hashFiles('Cargo.lock', 'platform/Cargo.lock') }}-
+            ${{ runner.os }}-cargo-${{ steps.rust_cache.outputs.version }}-
+
       - name: Bootstrap or validate hosted platform lockfile
         shell: bash
         run: |
