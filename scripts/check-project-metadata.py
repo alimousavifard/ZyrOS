@@ -289,7 +289,9 @@ for relative in ("README.md", "CONTRIBUTING.md", "docs/STATUS.md", "docs/ARCHITE
 
 # Preserve the existing boot contract test wiring checks.
 contract_tests = read("src/boot/contract_tests.rs")
-main = read("src/main.rs")
+main = read("src/boot/orchestrator/mod.rs")
+frame_smoke_test = read("src/boot/orchestrator/frame_smoke_test.rs")
+kernel_entry = read("src/main.rs")
 boot_mod = read("src/boot/mod.rs")
 diagnostics = read("src/boot/diagnostics.rs")
 workspaces = read("src/boot/workspaces.rs")
@@ -340,9 +342,22 @@ require("LIMINE_REQUESTS_START" in limine_adapter
         and "MINIMUM_LIMINE_BASE_REVISION" in limine_adapter,
         "Limine request markers and base-revision validation must be owned by the Limine adapter")
 require("pub(crate) mod workspaces;" in boot_mod
+        and "pub(crate) mod orchestrator;" in boot_mod
+        and "pub(crate) fn run() -> !" in main
+        and "boot::orchestrator::run()" in kernel_entry
+        and 'pub extern "C" fn zyros_kernel_main() -> !' in kernel_entry
+        and "BootWorkspaces::acquire()" not in kernel_entry
+        and "zyros_kernel_main" not in main
         and "pub mod entry;" in read("src/arch/x86_64/mod.rs")
         and "pub mod debugcon;" in read("src/arch/x86_64/mod.rs"),
-        "boot workspace and x86 entry/debug-console module boundaries are missing")
+        "crate-root entry and boot-orchestrator module boundaries are missing")
+require("mod frame_smoke_test;" in main
+        and "frame_smoke_test::run(&direct_map, &mut frame_allocator)" in main
+        and "pub(super) fn run<'allocator, S: memory::MemoryRegionSource>" in frame_smoke_test
+        and "-> [Option<memory::PhysicalFrame<'allocator>>; 3]" in frame_smoke_test
+        and "ZYROS_FRAME_ALLOCATION_TEST_FAILED" in frame_smoke_test
+        and "ZYROS_DIRECT_MAP_TEST_PASSED" in frame_smoke_test,
+        "real-PMM frame smoke-test phase must retain typed token ownership and diagnostics")
 entry_module = read("src/arch/x86_64/entry.rs")
 require("pub fn kernel_entry_address() -> u64" in entry_module
         and "_start as *const () as usize as u64" in entry_module
@@ -514,7 +529,7 @@ for name in test_names:
     call_positions.append(main.index(call))
 require(call_positions == sorted(call_positions), "kernel contract-test call order changed")
 require(not any(f"fn {name}() -> bool" in main for name in test_names),
-        "a moved contract-test function is still defined in main.rs")
+        "a moved contract-test function is still defined in the boot orchestrator")
 require("pub(crate) mod contract_tests;" in boot_mod, "boot contract-test module is not declared")
 require("pub mod diagnostics;" in boot_mod, "boot diagnostics module is not declared")
 require("pub(crate) fn report_memory_map" in diagnostics, "boot memory-map diagnostic function is missing")
@@ -522,8 +537,8 @@ require("diagnostics::report_memory_map(&boot_info)" in boot_capture,
         "boot snapshot capture does not use the boot diagnostics module")
 require("pub(crate) fn test_kernel_frame_provider_contract<'allocator, S: MemoryRegionSource>(" in contract_tests,
         "kernel frame-provider contract test is missing")
-require("boot::contract_tests::test_kernel_frame_provider_contract(&direct_map, &mut frame_allocator)" in main,
-        "kernel entry does not invoke the frame-provider contract test")
+require("boot::contract_tests::test_kernel_frame_provider_contract(direct_map, frame_allocator)" in frame_smoke_test,
+        "extracted PMM smoke-test phase does not invoke the frame-provider contract test")
 require("generic_page_table_backend_compile_probe" in contract_tests,
         "generic page-table backend compile probe is missing")
 require("pub unsafe fn into_empty_frame_workspace" in read("src/arch/x86_64/paging_build.rs"),

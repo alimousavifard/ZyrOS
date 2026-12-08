@@ -182,6 +182,8 @@ than file size alone:
 | `boot::buddy_handoff` | Reversible all-zone Buddy preparation and complete-set validation |
 | `boot::activation` | Candidate page-table identity and HHDM permission checks |
 | `boot::diagnostics` | Boot-map and fail-closed stack diagnostics |
+| `boot::orchestrator` | Single-BSP boot lifecycle and fail-closed phase ordering |
+| `boot::orchestrator::frame_smoke_test` | Real-PMM allocation/reuse, frame-token accounting, zero-fill and HHDM smoke tests |
 
 The boot-workspace bundle is acquired once by the bootstrap processor. It is
 non-Copy and exposes disjoint mutable slices for reservation, PMM rollback,
@@ -190,8 +192,20 @@ backing arrays remain in linker-defined writable image sections and must be
 covered by image reservation and supervisor RW/NX audits before allocator
 activation.
 
-`zyros_kernel_main` remains the top-level orchestrator in the first
-modularization phase. Subsequent decomposition must use typed phase-state
-structures and explicit ownership transitions. Do not split a function
-mechanically if doing so obscures allocator lifetimes, frame ownership,
-interrupt state, CR3 rollback, or failure cleanup.
+The crate root (`src/main.rs`) now owns only the stable
+`zyros_kernel_main` assembly ABI wrapper, module registration and panic
+handler. It delegates the boot lifecycle to `boot::orchestrator::run()`.
+
+The orchestrator remains a large function, but the real-PMM frame smoke-test
+phase has been extracted into `boot::orchestrator::frame_smoke_test`. Its typed
+boundary borrows the active allocator and HHDM view and returns the three live
+physical-frame tokens with their original domain lifetime. The caller retains
+those tokens for later detached page-table tests and releases them only after
+their final consumers complete.
+
+Subsequent decomposition must use typed phase-state structures and explicit
+ownership transitions. Do not split code mechanically if doing so obscures
+allocator lifetimes, frame ownership, interrupt state, CR3 rollback, or failure
+cleanup. Every phase extraction must preserve the five QEMU acceptance
+profiles and fail-closed diagnostics. Stack-watermark improvement is not
+claimed until the exact candidate is measured by QEMU.

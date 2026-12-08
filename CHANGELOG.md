@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased — PMM frame smoke-test phase extraction candidate
+
+### Changed
+- Extract the real-PMM allocation, release, reuse, accounting, zero-fill, HHDM direct-map and frame-provider smoke tests into `src/boot/orchestrator/frame_smoke_test.rs`.
+- Give the extracted phase an explicit generic allocator boundary and return the three still-owned `PhysicalFrame` tokens with the original physical-memory-domain lifetime.
+- Keep all existing serial/debug diagnostics and QEMU acceptance markers in the extracted phase.
+- Add a project-metadata regression guard for the module registration, call boundary, typed token return and key diagnostics.
+
+### Validation boundary
+- Based on the exact CI #171 source plus the prior boot-orchestrator boundary candidate. The 278-line inline phase is moved without intentionally changing its operations or marker text.
+- The orchestrator falls from 7,409 to 7,135 lines. Project metadata, 20 Python tests, shell/Python/TOML syntax checks, manifest hashes and exact-base patch application pass locally. This does not establish a lower stack watermark; the exact candidate must be measured by the full QEMU matrix.
+- Rustfmt, Clippy, freestanding kernel build, ELF audit, ISO generation and all five QEMU profiles remain pending exact-commit CI.
+
+## Unreleased — CI #171 baseline and boot-orchestrator boundary
+
+### Accepted CI evidence
+- CI #171 (`c7f18b4420d3045eb1a5de650d7035638ea16bb1`) completed successfully.
+- All five QEMU profiles passed: Normal, controlled CPU Exception, IST1, CR3 rollback, and HHDM NX partial-commit rollback.
+- CR3 rollback restored the previous root after the controlled #UD, returned through IRETQ, and passed the post-resume candidate-retention audit.
+- HHDM NX rollback restored all 16 published PTEs after the injected partial-commit failure; the separate commit path retained zero executable and W+X aliases.
+- Dependency governance inspected 86 packages with zero policy failures.
+
+### Changed
+- Move the kernel boot body and its one-shot physical-memory owner into `src/boot/orchestrator/mod.rs`.
+- Keep `src/main.rs` as the small assembly ABI entry, module root, and panic handler.
+- Preserve the exported `zyros_kernel_main` symbol and delegate it to `boot::orchestrator::run()`.
+- Retarget repository metadata invariants to the orchestrator and add a thin-crate-root regression check.
+
+### Validation boundary
+- This is a source-structure refactor based on the exact successful CI #171 source snapshot. No boot logic, QEMU feature behavior, linker symbol, or serial/debug marker is intentionally changed.
+- The orchestrator is not yet decomposed into smaller phase modules. Rustfmt, Clippy, kernel build, ELF audit and all QEMU profiles must pass again on the next exact commit.
+
 ## Unreleased — CI #170 feature-gated inline-assembly path
 
 ### Fixed

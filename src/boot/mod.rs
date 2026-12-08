@@ -11,6 +11,7 @@ pub(crate) mod cpu_init;
 pub mod diagnostics;
 pub mod info;
 mod limine;
+pub(crate) mod orchestrator;
 pub(crate) mod reservations;
 pub(crate) mod workspaces;
 

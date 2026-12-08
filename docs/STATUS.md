@@ -8,18 +8,18 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **GitHub Actions #170** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48072160149) · `1d8b261ee48044ee14ad44fa178689a5ed37cc26` | Normal QEMU reaches boot-complete marker; workflow then fails before any exception-profile diagnostics; feature-build candidate prepared |
-| Repository inventory and metadata | `7f09dd5` | Passed |
-| Strict Rustfmt | CI #168 · `de579ce` | Passed in both independent workspaces after one-time bootstrap; canonical changes are included in this candidate |
-| Host memory-core tests and freestanding target check | CI #168 · `de579ce` | Passed |
-| Hosted platform tests and both Clippy jobs | CI #168 · `de579ce` | Passed |
-| Kernel build | CI #168 · `de579ce` | Failed · three unresolved `_start` references in `src/main.rs`; ELF/ISO not reached |
-| Normal QEMU boot | CI #168 | Not reached because Kernel Build failed |
-| Exception / IST / CR3 rollback / HHDM NX rollback profiles | CI #168 | Not reached because Kernel Build failed |
-| Boot diagnostics artifact | CI #164 | Produced · 3.6 KB ZIP |
-| Full-source artifact | CI #164 | Produced · 587 KB |
-| Platform lock/license artifact | CI #168 | 86 packages · 0 policy failures · 6.66 KB ZIP |
-| Latest all-profile passing baseline | **GitHub Actions #157** · `43679d16e90dd195226d8db9395ed06dd918238e` | All five QEMU profiles passed |
+| Latest exact-commit CI | **GitHub Actions #171** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48076404272) · `c7f18b4420d3045eb1a5de650d7035638ea16bb1` | **Passed** · Rustfmt, host tests, Clippy, kernel/ELF/ISO, all five QEMU profiles |
+| Repository inventory and metadata | CI #171 · `c7f18b4` | Passed |
+| Strict Rustfmt | CI #171 · `c7f18b4` | Passed in both workspaces; no formatter changes required |
+| Host memory-core tests and freestanding target check | CI #171 · `c7f18b4` | Passed |
+| Hosted platform tests and both Clippy jobs | CI #171 · `c7f18b4` | Passed |
+| Kernel build, ELF security audit and ISO | CI #171 · `c7f18b4` | Passed |
+| Normal QEMU boot | CI #171 | Passed · boot-complete marker observed |
+| Exception / IST / CR3 rollback / HHDM NX rollback profiles | CI #171 | Four additional profiles passed; all five QEMU profiles green |
+| Boot diagnostics artifact | CI #171 | Produced · 41.2 KB ZIP; five profile log sets |
+| Full-source artifact | CI #171 | Produced · 600 KB |
+| Platform lock/license artifact | CI #171 | 86 packages · 0 policy failures · 6.66 KB ZIP |
+| Latest all-profile passing baseline | **GitHub Actions #171** · `c7f18b4420d3045eb1a5de650d7035638ea16bb1` | All five QEMU profiles passed |
 | Production CR3 activation | Current | **NO-GO** |
 
 The previous all-profile passing baseline remains GitHub Actions #153
@@ -29,6 +29,65 @@ platform/quality-gate history. Those baseline results are retained as historical
 evidence and are not presented as validation of the C1.3.17 correction.
 
 CI #155 reached the normal QEMU boot test and produced the 0.0.80 ISO plus boot diagnostics. Limine base revision 5 supplied an RSDP, and the kernel completed its memory and Buddy runtime checks, but B2.0A rejected the selected root-table address because the candidate imposed a 4-byte/8-byte alignment rule not required by the ACPI table format. C1.3.17 removed that alignment assumption. Exact-commit CI #157 then passed the complete workflow and all five QEMU profiles. The Normal profile reports ACPI revision 0, an RSDT at physical address `0x0ffe230e`, and a validated pointer-free RSDP snapshot. The root table contents/checksum are not yet parsed by the accepted baseline.
+
+## Working source candidate — PMM frame smoke-test extraction
+
+This uncommitted candidate is based on the exact CI #171 source and the prior
+boot-orchestrator boundary candidate. It extracts the 278-line real-PMM frame
+smoke-test sequence from the orchestrator into
+`src/boot/orchestrator/frame_smoke_test.rs`.
+
+The helper borrows the active `PhysicalFrameAllocator` and HHDM view, preserves
+the physical-domain lifetime in its return type, and returns the three live
+frame tokens required by later detached page-table tests. Allocation, release,
+reuse, accounting, zero-fill, direct-map, and frame-provider diagnostics remain
+inside the extracted phase. No QEMU marker is intentionally removed or renamed.
+
+The orchestrator is reduced from 7,409 to 7,135 lines; the new helper contains
+296 lines including its module contract and typed function boundary. This is a
+source-organization result, not evidence of lower runtime stack use. The CI #171
+64 KiB bootstrap-stack watermark remains the accepted baseline; the new exact
+candidate must be measured again before claiming any stack improvement.
+
+Local validation passed: project metadata, all 20 Python unit tests, eight
+shell-script syntax checks, nine Python syntax checks, ten TOML parses,
+`git diff --check`, manifest SHA-256 verification and exact-base patch
+application. This environment has no Rust/Cargo/rustfmt/QEMU toolchain, so
+Rustfmt, Clippy, freestanding kernel build, ELF audit, ISO generation and all
+five QEMU profiles remain pending on the exact candidate commit. CI #171 remains
+the latest validated commit; this working candidate is not a release or CI pass.
+
+## CI #171 — all five QEMU profiles passed
+
+GitHub Actions #171 (`c7f18b4420d3045eb1a5de650d7035638ea16bb1`)
+completed successfully. Rust formatting, repository metadata, dependency
+license audit, memory-core tests, freestanding target check, hosted platform
+tests, both Clippy jobs, kernel build, ELF inspection, W^X segment audit,
+normal ISO creation, and all five QEMU profiles passed.
+
+The boot diagnostics artifact contains Normal, Exception, IST1, CR3 rollback,
+and HHDM NX rollback serial/debug-console logs:
+- Normal boot reaches `[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE`.
+- Exception profile dispatches vector 3, reports the saved frame, and halts
+  through the expected CPU-exception path.
+- IST1 profile reports `vector=3 frame_on_ist1=1` and verifies the dedicated
+  16 KiB IST1 stack switch.
+- CR3 rollback restores the old root after the controlled #UD, resumes through
+  IRETQ, and passes the post-resume root/workspace/kernel/stack/PMM retention
+  audit. Candidate frames are intentionally retained in this test profile.
+- HHDM NX rollback restores all 16 PTEs after failure injection following five
+  TLB invalidations, then the normal commit path reports zero executable and
+  W+X aliases.
+
+The normal stack watermark remains a risk to address: the 64 KiB bootstrap
+stack reports `high_water_bytes=59256`, `headroom_bytes=6024`, and
+`canary_bytes=256`. Production CR3 activation remains **NO-GO** because the
+normal boot's readiness decision intentionally has one blocker: the
+test-only rollback probe is not production transition-safety proof.
+
+The current candidate moves the kernel lifecycle out of the crate root.
+The next structural step is to decompose the large orchestrator into typed
+phases. Every extraction must rerun the complete CI profile matrix.
 
 ## CI #170 — normal boot complete; feature-gated build follow-up
 
