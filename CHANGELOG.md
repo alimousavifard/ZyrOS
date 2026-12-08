@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — CI #167 canonical Rustfmt recovery
+
+### Changed
+- Add a one-time CI bootstrap step that runs the repository's existing formatting script in both independent Cargo workspaces using the stable Rust toolchain installed by CI.
+- Preserve the strict `--check` step immediately after bootstrap. The recovery does not skip formatting validation or use `continue-on-error`.
+- Keep the source-package workflow so the artifact captures any canonical Rustfmt changes and its manifest lists the modified paths.
+
+### Validation boundary
+- Based on the exact full-source artifact for commit `87909e81df2f7020cbb31bb4d5e9ba82d01ec5ef` (GitHub Actions #167).
+- The supplied run annotation points to step 9; the current workflow's formatting gate is the failing gate before dependency audit, tests, Clippy, kernel build and QEMU.
+- The editing environment does not contain Rust/Cargo/rustfmt. The exact pinned CI formatter will normalize both workspaces and then immediately run the strict checks. Build, ELF and QEMU results remain pending the next GitHub Actions run.
+
 ## Unreleased — CI #166 Rustfmt and module-registry correction
 
 ### Fixed

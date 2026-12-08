@@ -8,7 +8,7 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **GitHub Actions #166** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48052267282) · `0966c4ab6f89eea82b1cbf99546c7f990a0be82f` | **Failed** · `Verify Rust formatting in both workspaces`; build/QEMU not reached |
+| Latest exact-commit CI | **GitHub Actions #167** [run](https://github.com/alimousavifard/ZyrOS/actions/runs/48055567645) · `87909e81df2f7020cbb31bb4d5e9ba82d01ec5ef` | **Failed** · formatting gate; one-time canonical Rustfmt recovery candidate prepared |
 | Repository inventory and metadata | `7f09dd5` | Passed |
 | Strict Rustfmt | `0966c4a` | Failed · `Verify Rust formatting in both workspaces`; candidate correction prepared, pending rerun |
 | Host memory-core tests and freestanding target check | `26817c4` | Passed |
@@ -30,7 +30,21 @@ evidence and are not presented as validation of the C1.3.17 correction.
 
 CI #155 reached the normal QEMU boot test and produced the 0.0.80 ISO plus boot diagnostics. Limine base revision 5 supplied an RSDP, and the kernel completed its memory and Buddy runtime checks, but B2.0A rejected the selected root-table address because the candidate imposed a 4-byte/8-byte alignment rule not required by the ACPI table format. C1.3.17 removed that alignment assumption. Exact-commit CI #157 then passed the complete workflow and all five QEMU profiles. The Normal profile reports ACPI revision 0, an RSDT at physical address `0x0ffe230e`, and a validated pointer-free RSDP snapshot. The root table contents/checksum are not yet parsed by the accepted baseline.
 
-## 1.0.1 CI #166 Rustfmt and module-registry correction
+## CI #167 canonical formatting recovery
+
+GitHub Actions #167 (`87909e8`) stops at the Rust formatting gate before
+dependency audit, host tests, Clippy, kernel build, ELF inspection and QEMU.
+The uploaded source package does not contain the formatter's per-file diff.
+The recovery candidate temporarily invokes the repository's existing
+`format-rust-workspaces.sh --bootstrap` with the CI-installed stable rustfmt,
+then immediately invokes the unchanged strict `--check` gate for both
+workspaces. This makes CI produce the canonical source and the existing
+source-package step captures the exact formatted working tree plus the
+`rustfmt-changed-files.txt` report. Once that artifact is committed, the
+temporary bootstrap step must be removed. This does not validate compilation
+or boot; those remain pending the next exact-commit CI run.
+
+## CI #166 Rustfmt and module-registry correction
 
 GitHub Actions #166 (`0966c4a`) failed at `Verify Rust formatting in both
 workspaces`. The job page does not expose the detailed per-file rustfmt diff
