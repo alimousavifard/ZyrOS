@@ -5689,6 +5689,9 @@ pub(crate) fn run() -> ! {
         &reservation_registry,
         page_table_levels,
         cpu_paging_state.physical_address_bits(),
+        bootstrap_stack.start(),
+        bootstrap_stack.end(),
+        report_bootstrap_stack_checkpoint,
     ) {
         Ok(report) => report,
         Err(error) => {

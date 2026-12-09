@@ -21,6 +21,23 @@ PHASE_ORDER = (
     "post_owned_page_table_lifecycle",
     "post_registered_address_space_destruction",
     "pre_buddy_page_table_experiment",
+    "buddy_run_entry",
+    "buddy_backing_hhdm_verified",
+    "buddy_reservation_verified",
+    "buddy_alias_audit_complete",
+    "buddy_nx_preflight_complete",
+    "buddy_nx_rollback_verified",
+    "buddy_nx_transition_complete",
+    "buddy_domain_claimed",
+    "buddy_pmm_handoff_complete",
+    "buddy_allocator_initialized",
+    "buddy_table_frames_allocated",
+    "buddy_table_frames_zeroed",
+    "buddy_detached_table_constructed",
+    "buddy_mapping_verified",
+    "buddy_mapping_unmapped",
+    "buddy_workspace_released",
+    "buddy_final_audit_complete",
     "post_buddy_page_table_experiment",
     "post_page_table_experiments",
     "post_hhdm_nx_audit",
@@ -41,6 +58,22 @@ REQUIRED_PHASES = (
     "post_owned_page_table_lifecycle",
     "post_registered_address_space_destruction",
     "pre_buddy_page_table_experiment",
+    "buddy_run_entry",
+    "buddy_backing_hhdm_verified",
+    "buddy_reservation_verified",
+    "buddy_alias_audit_complete",
+    "buddy_nx_preflight_complete",
+    "buddy_nx_transition_complete",
+    "buddy_domain_claimed",
+    "buddy_pmm_handoff_complete",
+    "buddy_allocator_initialized",
+    "buddy_table_frames_allocated",
+    "buddy_table_frames_zeroed",
+    "buddy_detached_table_constructed",
+    "buddy_mapping_verified",
+    "buddy_mapping_unmapped",
+    "buddy_workspace_released",
+    "buddy_final_audit_complete",
     "post_buddy_page_table_experiment",
     "post_page_table_experiments",
     "post_hhdm_nx_audit",
@@ -143,6 +176,12 @@ def parse_records(text: str) -> dict[str, dict[str, int]]:
         raise ValueError("CR3 rollback and non-CR3 Buddy checkpoint groups cannot coexist")
     if not any(buddy_presence) and "post_cr3_rollback" not in records:
         raise ValueError("missing profile-specific Buddy or CR3 rollback checkpoints")
+
+    if "buddy_nx_rollback_verified" in records and (
+        "buddy_nx_preflight_complete" not in records
+        or "buddy_nx_transition_complete" not in records
+    ):
+        raise ValueError("HHDM NX rollback checkpoint is outside the Buddy NX transaction")
 
     return records
 

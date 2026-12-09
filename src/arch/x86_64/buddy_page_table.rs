@@ -1376,6 +1376,9 @@ pub fn run(
     reservations: &dyn MemoryReservationSource,
     levels: u8,
     physical_address_bits: u8,
+    stack_start: u64,
+    stack_end: u64,
+    mut stack_checkpoint: impl FnMut(&'static str, u64, u64),
 ) -> Result<BuddyPageTableExperimentReport, &'static str> {
     if levels != 4 && levels != 5 {
         return Err("Buddy page-table experiment requires four- or five-level paging");
@@ -1383,13 +1386,20 @@ pub fn run(
     if direct_map.frame_size().bytes() != PAGE_BYTES {
         return Err("Buddy page-table experiment requires 4 KiB frames");
     }
+    // Compare these checkpoints against buddy_run_entry and one another. The
+    // same audit/report frame is present at every checkpoint, so phase deltas
+    // localize additional stack writes without treating reporter overhead as
+    // application stack reduction.
+    stack_checkpoint("buddy_run_entry", stack_start, stack_end);
 
     // SAFETY: Only the raw address is obtained here; no reference to the
     // mutable static is created.
     let virtual_base = unsafe { core::ptr::addr_of!(BUDDY_PAGE_TABLE_TEST_MEMORY.0) as u64 };
     let (physical_base, zone_base, active_hhdm_audit) =
         verify_backing_and_hhdm_mappings(active, direct_map, virtual_base)?;
+    stack_checkpoint("buddy_backing_hhdm_verified", stack_start, stack_end);
     verify_kernel_image_reservation(reservations, zone_base, ZONE_BYTES)?;
+    stack_checkpoint("buddy_reservation_verified", stack_start, stack_end);
     let zone_offset = zone_base
         .checked_sub(physical_base)
         .ok_or("Buddy test-zone physical base precedes its backing buffer")?;
@@ -1417,7 +1427,9 @@ pub fn run(
         hhdm_virtual_base,
         physical_alias_records,
     )?;
+    stack_checkpoint("buddy_alias_audit_complete", stack_start, stack_end);
     let nx_preflight = preflight_hhdm_nx_transition(active, active_hhdm_audit)?;
+    stack_checkpoint("buddy_nx_preflight_complete", stack_start, stack_end);
     #[cfg(feature = "qemu-hhdm-nx-rollback-test")]
     let nx_rollback_test_verified = match commit_hhdm_nx_transition(
         active,
@@ -1437,6 +1449,10 @@ pub fn run(
     #[cfg(not(feature = "qemu-hhdm-nx-rollback-test"))]
     let nx_rollback_test_verified = false;
 
+    if nx_rollback_test_verified {
+        stack_checkpoint("buddy_nx_rollback_verified", stack_start, stack_end);
+    }
+
     // After the forced rollback has been verified, execute the ordinary
     // successful transaction again. The test profile therefore ends with the
     // same protected RW/NX state as every normal boot profile.
@@ -1450,6 +1466,7 @@ pub fn run(
         physical_alias_audit,
         None,
     )?;
+    stack_checkpoint("buddy_nx_transition_complete", stack_start, stack_end);
 
     let frame_size =
         FrameSize::new(PAGE_BYTES).map_err(|_| "invalid Buddy experiment frame size")?;
@@ -1469,6 +1486,7 @@ pub fn run(
         PhysicalMemoryDomain::claim_exclusive(&BUDDY_PAGE_TABLE_TEST_DOMAIN_OWNER, source)
     }
     .map_err(|_| "could not claim the dedicated Buddy experiment domain")?;
+    stack_checkpoint("buddy_domain_claimed", stack_start, stack_end);
 
     let mut pmm_reuse = [0u64; 1];
     let pmm = PhysicalFrameAllocator::new(domain, frame_size, &mut pmm_reuse)
@@ -1479,6 +1497,7 @@ pub fn run(
     // the receiving Buddy backend; the kernel-image alias is not dereferenced.
     let handoff =
         unsafe { pmm.into_handoff_domain() }.map_err(|failure| failure.reason().as_str())?;
+    stack_checkpoint("buddy_pmm_handoff_complete", stack_start, stack_end);
 
     let classes = MemoryZoneClassPolicy::new(BuddyZoneClass::new(1), BuddyZoneClass::new(2));
     let mut plans = [MemoryZonePlan::EMPTY; 1];
@@ -1519,6 +1538,7 @@ pub fn run(
     {
         return Err("initial Buddy experiment accounting is not quiescent");
     }
+    stack_checkpoint("buddy_allocator_initialized", stack_start, stack_end);
 
     let table_frame_count = levels as usize;
     let mut table_frames: [Option<_>; MAX_TABLE_FRAMES] = core::array::from_fn(|_| None);
@@ -1534,6 +1554,7 @@ pub fn run(
         .allocate_frame(None)
         .map_err(|_| "Buddy failed to allocate the mapped backing frame")?
         .ok_or("Buddy experiment zone exhausted while allocating the backing frame")?;
+    stack_checkpoint("buddy_table_frames_allocated", stack_start, stack_end);
 
     {
         let provider = KernelFrameProvider::new(&mut manager);
@@ -1555,6 +1576,7 @@ pub fn run(
         unsafe { provider.zero_frame(direct_map, &mut backing_frame) }
             .map_err(|_| "could not zero the Buddy mapping backing frame through HHDM")?;
     }
+    stack_checkpoint("buddy_table_frames_zeroed", stack_start, stack_end);
 
     let mut table_frame_activity = [false; MAX_TABLE_FRAMES];
     // SAFETY: all workspace tokens were issued by the same live manager, each
@@ -1572,6 +1594,7 @@ pub fn run(
         )
     }
     .map_err(|_| "Buddy-backed detached page-table construction failed")?;
+    stack_checkpoint("buddy_detached_table_constructed", stack_start, stack_end);
 
     let virtual_address = VirtualAddress::new(TEST_MAPPING_VIRTUAL_ADDRESS);
     let page_size =
@@ -1600,6 +1623,7 @@ pub fn run(
     {
         return Err("Buddy-backed detached mapping identity or permissions are incorrect");
     }
+    stack_checkpoint("buddy_mapping_verified", stack_start, stack_end);
 
     let removed = page_table
         .unmap_4k(virtual_address)
@@ -1616,6 +1640,7 @@ pub fn run(
     page_table
         .validate_empty_workspace()
         .map_err(|_| "Buddy-backed detached page-table workspace is not empty after unmap")?;
+    stack_checkpoint("buddy_mapping_unmapped", stack_start, stack_end);
 
     // SAFETY: the detached root was never loaded into CR3, all mappings and
     // intermediate branches were removed, and no external code retains its
@@ -1633,6 +1658,7 @@ pub fn run(
             .map_err(|_| "Buddy rejected the mapped backing-frame token")?;
         released
     };
+    stack_checkpoint("buddy_workspace_released", stack_start, stack_end);
 
     let final_accounting = manager
         .audit()
@@ -1646,6 +1672,7 @@ pub fn run(
     {
         return Err("Buddy experiment did not restore the complete 16-frame zone");
     }
+    stack_checkpoint("buddy_final_audit_complete", stack_start, stack_end);
 
     Ok(BuddyPageTableExperimentReport {
         zone_base,

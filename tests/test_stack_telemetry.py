@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import tempfile
 import unittest
@@ -24,17 +25,38 @@ COMMON = (
     ("post_owned_page_table_lifecycle", 4700, "STACK-CHECKPOINT"),
     ("post_registered_address_space_destruction", 4500, "STACK-CHECKPOINT"),
     ("pre_buddy_page_table_experiment", 4500, "STACK-CHECKPOINT"),
-    ("post_buddy_page_table_experiment", 4300, "STACK-CHECKPOINT"),
-    ("post_page_table_experiments", 4300, "STACK-CHECKPOINT"),
-    ("post_hhdm_nx_audit", 4000, "STACK-CHECKPOINT"),
+)
+BUDDY_EXPERIMENT = (
+    ("buddy_run_entry", 4400, "STACK-CHECKPOINT"),
+    ("buddy_backing_hhdm_verified", 4350, "STACK-CHECKPOINT"),
+    ("buddy_reservation_verified", 4350, "STACK-CHECKPOINT"),
+    ("buddy_alias_audit_complete", 4200, "STACK-CHECKPOINT"),
+    ("buddy_nx_preflight_complete", 4150, "STACK-CHECKPOINT"),
+    ("buddy_nx_transition_complete", 3950, "STACK-CHECKPOINT"),
+    ("buddy_domain_claimed", 3900, "STACK-CHECKPOINT"),
+    ("buddy_pmm_handoff_complete", 3850, "STACK-CHECKPOINT"),
+    ("buddy_allocator_initialized", 3800, "STACK-CHECKPOINT"),
+    ("buddy_table_frames_allocated", 3750, "STACK-CHECKPOINT"),
+    ("buddy_table_frames_zeroed", 3700, "STACK-CHECKPOINT"),
+    ("buddy_detached_table_constructed", 3600, "STACK-CHECKPOINT"),
+    ("buddy_mapping_verified", 3500, "STACK-CHECKPOINT"),
+    ("buddy_mapping_unmapped", 3450, "STACK-CHECKPOINT"),
+    ("buddy_workspace_released", 3400, "STACK-CHECKPOINT"),
+    ("buddy_final_audit_complete", 3350, "STACK-CHECKPOINT"),
+)
+BUDDY_ROLLBACK = ("buddy_nx_rollback_verified", 4050, "STACK-CHECKPOINT")
+POST_BUDDY_EXPERIMENT = ("post_buddy_page_table_experiment", 3350, "STACK-CHECKPOINT")
+POST_EXPERIMENTS = (
+    ("post_page_table_experiments", 3350, "STACK-CHECKPOINT"),
+    ("post_hhdm_nx_audit", 3350, "STACK-CHECKPOINT"),
 )
 BUDDY = (
-    ("post_critical_table_reclaim", 3800, "STACK-CHECKPOINT"),
-    ("post_buddy_ownership_commit", 3600, "STACK-CHECKPOINT"),
-    ("post_buddy_runtime", 3400, "STACK-CHECKPOINT"),
+    ("post_critical_table_reclaim", 3300, "STACK-CHECKPOINT"),
+    ("post_buddy_ownership_commit", 3250, "STACK-CHECKPOINT"),
+    ("post_buddy_runtime", 3200, "STACK-CHECKPOINT"),
 )
-ALLOCATOR = ("post_allocator_pre_transition", 3300, "STACK-CHECKPOINT")
-CR3 = ("post_cr3_rollback", 3200, "STACK-CHECKPOINT")
+ALLOCATOR = ("post_allocator_pre_transition", 3180, "STACK-CHECKPOINT")
+CR3 = ("post_cr3_rollback", 3180, "STACK-CHECKPOINT")
 FINAL = ("final_runtime_ready", 3144, "STACK")
 
 
@@ -66,15 +88,21 @@ def make_record(phase: str, headroom: int, kind: str) -> str:
 
 
 def build_log(profile: str = "normal") -> str:
+    if profile not in ("normal", "cr3", "hhdm"):
+        raise ValueError(profile)
     records = list(COMMON)
-    if profile == "normal":
-        records.extend(BUDDY)
-        records.append(ALLOCATOR)
-    elif profile == "cr3":
+    records.extend(BUDDY_EXPERIMENT[:5])
+    if profile == "hhdm":
+        records.append(BUDDY_ROLLBACK)
+    records.extend(BUDDY_EXPERIMENT[5:])
+    records.append(POST_BUDDY_EXPERIMENT)
+    records.extend(POST_EXPERIMENTS)
+    if profile == "cr3":
         records.append(ALLOCATOR)
         records.append(CR3)
     else:
-        raise ValueError(profile)
+        records.extend(BUDDY)
+        records.append(ALLOCATOR)
     records.append(FINAL)
     return "".join(make_record(phase, headroom, kind) for phase, headroom, kind in records)
 
@@ -171,6 +199,39 @@ class StackTelemetryTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("out of order", result.stderr)
 
+    def test_accepts_internal_buddy_experiment_checkpoints(self) -> None:
+        result = self.run_parser(build_log("normal"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        phases = (
+            "buddy_run_entry",
+            "buddy_alias_audit_complete",
+            "buddy_nx_transition_complete",
+            "buddy_final_audit_complete",
+        )
+        positions = [result.stdout.index(phase) for phase in phases]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_rejects_missing_internal_buddy_checkpoint(self) -> None:
+        text = build_log("normal")
+        text = "".join(
+            line for line in text.splitlines(keepends=True)
+            if "phase=buddy_alias_audit_complete" not in line
+        )
+        result = self.run_parser(text)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing stack telemetry phase(s): buddy_alias_audit_complete", result.stderr)
+
+    def test_accepts_internal_buddy_checkpoints_in_cr3_profile(self) -> None:
+        result = self.run_parser(build_log("cr3"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("buddy_alias_audit_complete", result.stdout)
+        self.assertIn("post_cr3_rollback", result.stdout)
+
+    def test_accepts_profile_specific_hhdm_rollback_checkpoint(self) -> None:
+        result = self.run_parser(build_log("hhdm"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("buddy_nx_rollback_verified", result.stdout)
+
     def test_rejects_incomplete_buddy_checkpoint_group(self) -> None:
         text = build_log("normal")
         text = "".join(
@@ -210,51 +271,74 @@ class StackTelemetryTests(unittest.TestCase):
         self.assertIn("cannot coexist", result.stderr)
 
     def test_rejects_insufficient_headroom(self) -> None:
-        text = build_log("normal").replace(
-            "phase=post_hhdm_nx_audit stack_bytes=65536 high_water_bytes=61280 headroom_bytes=4000",
-            "phase=post_hhdm_nx_audit stack_bytes=65536 high_water_bytes=64000 headroom_bytes=1280",
-        )
-        result = self.run_parser(text)
+        lines = build_log("normal").splitlines()
+        index = next(i for i, line in enumerate(lines) if "phase=post_hhdm_nx_audit" in line)
+        lines[index] = lines[index].replace("high_water_bytes=62186", "high_water_bytes=64000")
+        lines[index] = lines[index].replace("headroom_bytes=3350", "headroom_bytes=1280")
+        result = self.run_parser("\n".join(lines) + "\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("below minimum", result.stderr)
 
     def test_rejects_non_monotonic_high_water(self) -> None:
-        text = build_log("normal").replace(
-            "phase=post_hhdm_nx_audit stack_bytes=65536 high_water_bytes=61280 headroom_bytes=4000",
-            "phase=post_hhdm_nx_audit stack_bytes=65536 high_water_bytes=60000 headroom_bytes=5280",
-        ).replace(
-            "current_rsp=0xffffffff8024a2a0 current_depth_bytes=60768",
-            "current_rsp=0xffffffff8024a988 current_depth_bytes=59000",
-            1,
+        lines = build_log("normal").splitlines()
+        index = next(i for i, line in enumerate(lines) if "phase=post_hhdm_nx_audit" in line)
+        lines[index] = lines[index].replace("high_water_bytes=61930", "high_water_bytes=60000")
+        lines[index] = lines[index].replace("headroom_bytes=3350", "headroom_bytes=5280")
+        stack_end = int(re.search(r"end=(0x[0-9a-f]+)", lines[index]).group(1), 16)
+        current_depth = 59488
+        current_rsp = stack_end - current_depth
+        lines[index] = re.sub(
+            r"current_rsp=0x[0-9a-f]+",
+            f"current_rsp=0x{current_rsp:016x}",
+            lines[index],
         )
-        result = self.run_parser(text)
+        lines[index] = re.sub(
+            r"current_depth_bytes=\d+",
+            f"current_depth_bytes={current_depth}",
+            lines[index],
+        )
+        result = self.run_parser("\n".join(lines) + "\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("high-water regressed", result.stderr)
 
     def test_rejects_inconsistent_stack_accounting(self) -> None:
-        text = build_log("normal").replace(
-            "phase=post_hhdm_nx_audit stack_bytes=65536 high_water_bytes=61280 headroom_bytes=4000",
-            "phase=post_hhdm_nx_audit stack_bytes=65536 high_water_bytes=61000 headroom_bytes=4000",
-        )
-        result = self.run_parser(text)
+        lines = build_log("normal").splitlines()
+        index = next(i for i, line in enumerate(lines) if "phase=post_hhdm_nx_audit" in line)
+        lines[index] = lines[index].replace("high_water_bytes=61930", "high_water_bytes=61000")
+        result = self.run_parser("\n".join(lines) + "\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("high-water + headroom + canary", result.stderr)
 
     def test_rejects_current_depth_greater_than_high_water(self) -> None:
-        text = build_log("normal").replace(
-            "current_rsp=0xffffffff8024a2a0 current_depth_bytes=60768",
-            "current_rsp=0xffffffff80249218 current_depth_bytes=65000",
-            1,
+        lines = build_log("normal").splitlines()
+        index = next(i for i, line in enumerate(lines) if "phase=post_candidate_table_pool_init" in line)
+        high_water = int(re.search(r"high_water_bytes=(\d+)", lines[index]).group(1))
+        stack_end = int(re.search(r"end=(0x[0-9a-f]+)", lines[index]).group(1), 16)
+        current_depth = high_water + 1
+        current_rsp = stack_end - current_depth
+        lines[index] = re.sub(
+            r"current_rsp=0x[0-9a-f]+",
+            f"current_rsp=0x{current_rsp:016x}",
+            lines[index],
         )
-        result = self.run_parser(text)
+        lines[index] = re.sub(
+            r"current_depth_bytes=\d+",
+            f"current_depth_bytes={current_depth}",
+            lines[index],
+        )
+        result = self.run_parser("\n".join(lines) + "\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("current stack depth exceeds", result.stderr)
 
     def test_rejects_current_depth_that_disagrees_with_rsp(self) -> None:
-        text = build_log("normal").replace(
-            "current_depth_bytes=58768", "current_depth_bytes=58769", 1
+        lines = build_log("normal").splitlines()
+        index = next(i for i, line in enumerate(lines) if "phase=post_candidate_table_pool_init" in line)
+        lines[index] = re.sub(
+            r"current_depth_bytes=(\d+)",
+            lambda match: f"current_depth_bytes={int(match.group(1)) + 1}",
+            lines[index],
         )
-        result = self.run_parser(text)
+        result = self.run_parser("\n".join(lines) + "\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("current depth does not match", result.stderr)
 

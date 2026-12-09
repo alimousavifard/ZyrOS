@@ -26,6 +26,10 @@ PROFILE_RESULT_FILE="${QEMU_PROFILE_SUMMARY_FILE:-}"
 STACK_PRE_RECLAIM_HEADROOM_BYTES=""
 STACK_PRE_CR3_TRANSITION_HEADROOM_BYTES=""
 STACK_FINAL_HEADROOM_BYTES=""
+STACK_BUDDY_RUN_ENTRY_HEADROOM_BYTES=""
+STACK_BUDDY_ALIAS_AUDIT_HEADROOM_BYTES=""
+STACK_BUDDY_NX_TRANSITION_HEADROOM_BYTES=""
+STACK_BUDDY_FINAL_AUDIT_HEADROOM_BYTES=""
 
 record_qemu_profile_result() {
   local script_status="$1"
@@ -36,7 +40,7 @@ record_qemu_profile_result() {
   fi
 
   if [[ -n "$PROFILE_RESULT_FILE" ]]; then
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
       "${LOG_PREFIX#qemu-}" \
       "$QEMU_ELAPSED_SECONDS" \
       "$QMP_QUIT_SENT" \
@@ -44,7 +48,11 @@ record_qemu_profile_result() {
       "$acceptance" \
       "$STACK_PRE_RECLAIM_HEADROOM_BYTES" \
       "$STACK_PRE_CR3_TRANSITION_HEADROOM_BYTES" \
-      "$STACK_FINAL_HEADROOM_BYTES" >> "$PROFILE_RESULT_FILE" || true
+      "$STACK_FINAL_HEADROOM_BYTES" \
+      "$STACK_BUDDY_RUN_ENTRY_HEADROOM_BYTES" \
+      "$STACK_BUDDY_ALIAS_AUDIT_HEADROOM_BYTES" \
+      "$STACK_BUDDY_NX_TRANSITION_HEADROOM_BYTES" \
+      "$STACK_BUDDY_FINAL_AUDIT_HEADROOM_BYTES" >> "$PROFILE_RESULT_FILE" || true
   fi
 }
 
@@ -1140,6 +1148,18 @@ while IFS=$'\t' read -r phase stack_bytes high_water headroom canary; do
     final_runtime_ready)
       STACK_FINAL_HEADROOM_BYTES="$headroom"
       ;;
+    buddy_run_entry)
+      STACK_BUDDY_RUN_ENTRY_HEADROOM_BYTES="$headroom"
+      ;;
+    buddy_alias_audit_complete)
+      STACK_BUDDY_ALIAS_AUDIT_HEADROOM_BYTES="$headroom"
+      ;;
+    buddy_nx_transition_complete)
+      STACK_BUDDY_NX_TRANSITION_HEADROOM_BYTES="$headroom"
+      ;;
+    buddy_final_audit_complete)
+      STACK_BUDDY_FINAL_AUDIT_HEADROOM_BYTES="$headroom"
+      ;;
   esac
 done <<< "$STACK_TELEMETRY"
 if [[ "$EXPECT_CR3_ROLLBACK_TEST" == "1" ]]; then
@@ -1157,9 +1177,20 @@ if [[ -z "$STACK_PRE_RECLAIM_HEADROOM_BYTES" \
   echo "BOOT DIAGNOSIS: phase-specific bootstrap stack telemetry is incomplete." >&2
   exit 1
 fi
+if [[ -z "$STACK_BUDDY_RUN_ENTRY_HEADROOM_BYTES" \
+      || -z "$STACK_BUDDY_ALIAS_AUDIT_HEADROOM_BYTES" \
+      || -z "$STACK_BUDDY_NX_TRANSITION_HEADROOM_BYTES" \
+      || -z "$STACK_BUDDY_FINAL_AUDIT_HEADROOM_BYTES" ]]; then
+  echo "BOOT DIAGNOSIS: internal Buddy experiment stack telemetry is incomplete." >&2
+  exit 1
+fi
 echo "[QEMU] bootstrap_stack_pre_reclaim_headroom_bytes=$STACK_PRE_RECLAIM_HEADROOM_BYTES"
 echo "[QEMU] bootstrap_stack_pre_cr3_transition_headroom_bytes=$STACK_PRE_CR3_TRANSITION_HEADROOM_BYTES"
 echo "[QEMU] bootstrap_stack_final_headroom_bytes=$STACK_FINAL_HEADROOM_BYTES"
+echo "[QEMU] bootstrap_stack_buddy_run_entry_headroom_bytes=$STACK_BUDDY_RUN_ENTRY_HEADROOM_BYTES"
+echo "[QEMU] bootstrap_stack_buddy_alias_audit_headroom_bytes=$STACK_BUDDY_ALIAS_AUDIT_HEADROOM_BYTES"
+echo "[QEMU] bootstrap_stack_buddy_nx_transition_headroom_bytes=$STACK_BUDDY_NX_TRANSITION_HEADROOM_BYTES"
+echo "[QEMU] bootstrap_stack_buddy_final_audit_headroom_bytes=$STACK_BUDDY_FINAL_AUDIT_HEADROOM_BYTES"
 
 
 

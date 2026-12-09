@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
+BUDDY_PAGE_TABLE = ROOT / "src" / "arch" / "x86_64" / "buddy_page_table.rs"
 QEMU_TEST_SCRIPT = ROOT / "scripts" / "test-qemu.sh"
 
 
@@ -47,6 +48,41 @@ class BootDiagnosticTests(unittest.TestCase):
             self.assertEqual(source.count(marker), 1, phase)
             positions.append(source.index(marker))
         self.assertEqual(positions, sorted(positions))
+
+    def test_buddy_page_table_internal_stack_checkpoints_are_ordered(self) -> None:
+        source = BUDDY_PAGE_TABLE.read_text(encoding="utf-8")
+        phases = (
+            "buddy_run_entry",
+            "buddy_backing_hhdm_verified",
+            "buddy_reservation_verified",
+            "buddy_alias_audit_complete",
+            "buddy_nx_preflight_complete",
+            "buddy_nx_transition_complete",
+            "buddy_domain_claimed",
+            "buddy_pmm_handoff_complete",
+            "buddy_allocator_initialized",
+            "buddy_table_frames_allocated",
+            "buddy_table_frames_zeroed",
+            "buddy_detached_table_constructed",
+            "buddy_mapping_verified",
+            "buddy_mapping_unmapped",
+            "buddy_workspace_released",
+            "buddy_final_audit_complete",
+        )
+        positions = []
+        for phase in phases:
+            marker = f'"{phase}"'
+            self.assertEqual(source.count(marker), 1, phase)
+            positions.append(source.index(marker))
+        self.assertEqual(positions, sorted(positions))
+
+        orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
+        call_start = orchestrator.index("arch::x86_64::buddy_page_table::run(")
+        call_end = orchestrator.index(") {", call_start)
+        call = orchestrator[call_start:call_end]
+        self.assertIn("bootstrap_stack.start()", call)
+        self.assertIn("bootstrap_stack.end()", call)
+        self.assertIn("report_bootstrap_stack_checkpoint", call)
 
     def test_qemu_acceptance_requires_the_matching_profile_checkpoint(self) -> None:
         source = QEMU_TEST_SCRIPT.read_text(encoding="utf-8")

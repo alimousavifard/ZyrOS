@@ -22,9 +22,9 @@ class QemuSummaryTests(unittest.TestCase):
             profile_results = temporary_root / "profiles.tsv"
             summary = temporary_root / "summary.md"
             profile_results.write_text(
-                "normal\t7\t1\t0\tPASS\t6024\t5280\t4280\n"
-                "exception\t2\t0\t124\tFAIL (exit 1)\t—\t—\t—\n"
-                "unknown-profile\t1\t1\t0\tPASS\t6000\t5000\t4000\n",
+                "normal\t7\t1\t0\tPASS\t6024\t5280\t4280\t4400\t4200\t3600\t3350\n"
+                "exception\t2\t0\t124\tFAIL (exit 1)\t—\t—\t—\t—\t—\t—\t—\n"
+                "unknown-profile\t1\t1\t0\tPASS\t6000\t5000\t4000\t4500\t4300\t3900\t3800\n",
                 encoding="utf-8",
             )
             environment = os.environ.copy()
@@ -46,11 +46,17 @@ class QemuSummaryTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 0, result.stderr)
             rendered = summary.read_text(encoding="utf-8")
-            self.assertIn("| `normal` | 7 | 1 | 0 | 6024 | 5280 | 4280 | PASS |", rendered)
-            self.assertIn("| `exception` | 2 | 0 | 124 | — | — | — | FAIL (exit 1) |", rendered)
-            self.assertIn("| `ist` | — | — | — | — | — | — | NOT RUN |", rendered)
-            self.assertIn("| `cr3-rollback` | — | — | — | — | — | — | NOT RUN |", rendered)
-            self.assertIn("| `hhdm-nx-rollback` | — | — | — | — | — | — | NOT RUN |", rendered)
+            self.assertIn(
+                "| `normal` | 7 | 1 | 0 | 6024 | 5280 | 4400 | 4200 | 3600 | 3350 | 4280 | PASS |",
+                rendered,
+            )
+            self.assertIn(
+                "| `exception` | 2 | 0 | 124 | — | — | — | — | — | — | — | FAIL (exit 1) |",
+                rendered,
+            )
+            self.assertIn("| `ist` | — | — | — | — | — | — | — | — | — | — | NOT RUN |", rendered)
+            self.assertIn("| `cr3-rollback` | — | — | — | — | — | — | — | — | — | — | NOT RUN |", rendered)
+            self.assertIn("| `hhdm-nx-rollback` | — | — | — | — | — | — | — | — | — | — | NOT RUN |", rendered)
             self.assertIn("Ignoring unknown QEMU profile", result.stderr)
 
     def test_finalizer_requires_summary_destination(self) -> None:
@@ -103,7 +109,7 @@ class QemuSummaryTests(unittest.TestCase):
             self.assertIn("Missing required tool: qemu-system-x86_64", result.stderr)
             self.assertEqual(
                 summary.read_text(encoding="utf-8").splitlines(),
-                ["early-failure\t0\t0\tnot-started\tFAIL (exit 1)\t\t\t"],
+                ["early-failure\t0\t0\tnot-started\tFAIL (exit 1)\t\t\t\t\t\t\t"],
             )
 
 
