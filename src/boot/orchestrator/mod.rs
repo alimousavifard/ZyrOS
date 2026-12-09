@@ -62,9 +62,8 @@ pub(crate) fn run() -> ! {
     let limine_base_revision = cpu_bootstrap.limine_base_revision;
 
     // SAFETY: the linker script defines both dedicated bootstrap-stack symbols.
-    let (early_stack_start, early_stack_end) = unsafe {
-        arch::x86_64::kernel_image::bootstrap_stack_bounds()
-    };
+    let (early_stack_start, early_stack_end) =
+        unsafe { arch::x86_64::kernel_image::bootstrap_stack_bounds() };
     report_bootstrap_stack_checkpoint("post_cpu_init", early_stack_start, early_stack_end);
 
     let boot_info = boot::capture::capture_and_validate(limine_base_revision);
@@ -72,11 +71,7 @@ pub(crate) fn run() -> ! {
     // This immutable view points into ZyrOS-owned static snapshot storage. It
     // is retained separately because BootInfoSnapshot moves into reclaim/PMM.
     let boot_memory_regions = boot_info.memory_regions();
-    report_bootstrap_stack_checkpoint(
-        "post_boot_info_capture",
-        early_stack_start,
-        early_stack_end,
-    );
+    report_bootstrap_stack_checkpoint("post_boot_info_capture", early_stack_start, early_stack_end);
 
     arch::x86_64::serial::write_str("[INFO] Initializing physical frame allocator...\r\n");
     let frame_size = match memory::FrameSize::new(arch::x86_64::BASE_PAGE_SIZE) {
