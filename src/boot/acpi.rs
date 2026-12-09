@@ -8,6 +8,7 @@
 
 use core::slice;
 
+use crate::boot::diagnostics::report_bootstrap_stack_checkpoint;
 use crate::memory::{MemoryRegionKind, MemoryRegionSource};
 
 use super::limine::LimineRsdp;
@@ -231,6 +232,8 @@ pub(crate) unsafe fn capture_from_limine<S: MemoryRegionSource + ?Sized>(
     base_revision: u64,
     hhdm_offset: u64,
     memory_map: &S,
+    stack_start: u64,
+    stack_end: u64,
 ) -> AcpiDiscovery {
     if base_revision < 4 {
         return AcpiDiscovery::Unavailable(AcpiError::UnsupportedBaseRevision);
@@ -242,7 +245,15 @@ pub(crate) unsafe fn capture_from_limine<S: MemoryRegionSource + ?Sized>(
         Err(_) => return AcpiDiscovery::Unavailable(AcpiError::InvalidLimineResponse),
     };
 
-    match unsafe { capture_rsdp(rsdp.virtual_address(), hhdm_offset, memory_map) } {
+    match unsafe {
+        capture_rsdp(
+            rsdp.virtual_address(),
+            hhdm_offset,
+            memory_map,
+            stack_start,
+            stack_end,
+        )
+    } {
         Ok(snapshot) => AcpiDiscovery::Available(snapshot),
         Err(error) => AcpiDiscovery::Unavailable(error),
     }
@@ -252,6 +263,8 @@ unsafe fn capture_rsdp<S: MemoryRegionSource + ?Sized>(
     rsdp_virtual_address: u64,
     hhdm_offset: u64,
     memory_map: &S,
+    stack_start: u64,
+    stack_end: u64,
 ) -> Result<AcpiRsdpSnapshot, AcpiError> {
     let physical_address = rsdp_virtual_address
         .checked_sub(hhdm_offset)
@@ -313,6 +326,11 @@ unsafe fn capture_rsdp<S: MemoryRegionSource + ?Sized>(
     // before copying its bounded entry list into the kernel-owned snapshot.
     let root_table =
         unsafe { capture_root_table(root_kind, root_physical_address, hhdm_offset, memory_map)? };
+    report_bootstrap_stack_checkpoint(
+        "boot_info_acpi_root_table_captured",
+        stack_start,
+        stack_end,
+    );
 
     Ok(AcpiRsdpSnapshot {
         physical_address,

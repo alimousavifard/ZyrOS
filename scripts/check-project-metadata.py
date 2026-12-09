@@ -376,7 +376,7 @@ require("candidate_range_matches_active" in activation_helpers
 require("CpuInfo::detect()" in cpu_init
         and "descriptor_tables::initialize()" in cpu_init
         and "CpuBootstrapState" in cpu_init
-        and "boot::cpu_init::initialize()" in main
+        and "boot::cpu_init::initialize(early_stack_start, early_stack_end)" in main
         and "CpuInfo::detect()" not in main,
         "CPU discovery and descriptor-table bootstrap must remain a typed boot stage")
 require("capture_and_validate" in boot_capture

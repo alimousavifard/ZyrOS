@@ -3,6 +3,7 @@
 
 use crate::arch;
 use crate::arch::x86_64::debugcon;
+use crate::boot::diagnostics::report_bootstrap_stack_checkpoint;
 
 #[derive(Clone, Copy)]
 pub(crate) struct CpuBootstrapState {
@@ -12,9 +13,11 @@ pub(crate) struct CpuBootstrapState {
 
 /// Initialize serial output, capture CPU capabilities, and install the
 /// bootstrap descriptor tables/IST1 before memory ownership is established.
-pub(crate) fn initialize() -> CpuBootstrapState {
+pub(crate) fn initialize(stack_start: u64, stack_end: u64) -> CpuBootstrapState {
     arch::x86_64::serial::initialize();
     debugcon::write_str("[DEBUG] COM1_INITIALIZED\r\n");
+
+    report_bootstrap_stack_checkpoint("post_cpu_serial_init", stack_start, stack_end);
 
     let boot_cpu = arch::x86_64::cpu::CpuInfo::detect();
     let boot_cpu_vendor = boot_cpu.vendor_bytes();
@@ -52,6 +55,7 @@ pub(crate) fn initialize() -> CpuBootstrapState {
     arch::x86_64::serial::write_str("\r\n");
 
     let cpu_features = boot_cpu.features();
+    report_bootstrap_stack_checkpoint("post_cpu_discovery", stack_start, stack_end);
     arch::x86_64::serial::write_str("[CPU-FEATURES] apic=");
     arch::x86_64::serial::write_dec_u64(cpu_features.apic() as u64);
     arch::x86_64::serial::write_str(" x2apic=");
@@ -119,6 +123,8 @@ pub(crate) fn initialize() -> CpuBootstrapState {
     );
     debugcon::write_str("[DEBUG] ZYROS_DESCRIPTOR_TABLE_CONTRACT_PASSED\r\n");
 
+    report_bootstrap_stack_checkpoint("post_cpu_contract_tests", stack_start, stack_end);
+
     let limine_base_revision = match super::limine::loaded_base_revision() {
         Some(revision) => revision,
         None => {
@@ -161,6 +167,8 @@ pub(crate) fn initialize() -> CpuBootstrapState {
         "[ OK ] Dedicated 16 KiB Double Fault IST1 stack configured\r\n",
     );
     debugcon::write_str("[DEBUG] ZYROS_DOUBLE_FAULT_IST1_CONFIGURED\r\n");
+
+    report_bootstrap_stack_checkpoint("post_cpu_descriptor_setup", stack_start, stack_end);
 
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("================================\r\n");

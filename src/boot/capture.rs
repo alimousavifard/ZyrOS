@@ -4,11 +4,19 @@
 use super::{acpi, diagnostics, info, BootInfoSnapshot};
 use crate::arch;
 use crate::arch::x86_64::debugcon;
+use crate::boot::diagnostics::report_bootstrap_stack_checkpoint;
 
 /// Capture Limine responses into ZyrOS-owned storage and validate the
 /// normalized memory-map, ACPI, and snapshot-copy contracts.
-pub(crate) fn capture_and_validate(limine_base_revision: u64) -> BootInfoSnapshot {
-    let boot_info = match unsafe { BootInfoSnapshot::capture_from_limine(limine_base_revision) } {
+pub(crate) fn capture_and_validate(
+    limine_base_revision: u64,
+    stack_start: u64,
+    stack_end: u64,
+) -> BootInfoSnapshot {
+    report_bootstrap_stack_checkpoint("boot_info_capture_entry", stack_start, stack_end);
+    let boot_info = match unsafe {
+        BootInfoSnapshot::capture_from_limine(limine_base_revision, stack_start, stack_end)
+    } {
         Ok(snapshot) => snapshot,
         Err(error) => {
             arch::x86_64::serial::write_str("[FAIL] Boot information capture: ");

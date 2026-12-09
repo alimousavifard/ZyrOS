@@ -57,16 +57,21 @@ pub(crate) fn run() -> ! {
     } = boot_workspaces;
     debugcon_write_str("[DEBUG] ZYROS_KERNEL_ENTRY\r\n");
 
-    let cpu_bootstrap = boot::cpu_init::initialize();
-    let cpu_features = cpu_bootstrap.features;
-    let limine_base_revision = cpu_bootstrap.limine_base_revision;
-
     // SAFETY: the linker script defines both dedicated bootstrap-stack symbols.
+    // Reading these linker bounds does not depend on serial or descriptor setup.
     let (early_stack_start, early_stack_end) =
         unsafe { arch::x86_64::kernel_image::bootstrap_stack_bounds() };
+
+    let cpu_bootstrap = boot::cpu_init::initialize(early_stack_start, early_stack_end);
+    let cpu_features = cpu_bootstrap.features;
+    let limine_base_revision = cpu_bootstrap.limine_base_revision;
     report_bootstrap_stack_checkpoint("post_cpu_init", early_stack_start, early_stack_end);
 
-    let boot_info = boot::capture::capture_and_validate(limine_base_revision);
+    let boot_info = boot::capture::capture_and_validate(
+        limine_base_revision,
+        early_stack_start,
+        early_stack_end,
+    );
     let hhdm_offset = boot_info.hhdm_offset();
     // This immutable view points into ZyrOS-owned static snapshot storage. It
     // is retained separately because BootInfoSnapshot moves into reclaim/PMM.
@@ -287,6 +292,12 @@ pub(crate) fn run() -> ! {
         }
     }
 
+    report_bootstrap_stack_checkpoint(
+        "post_active_page_table_inventory",
+        early_stack_start,
+        early_stack_end,
+    );
+
     let page_table_ownership =
         match arch::x86_64::memory_inventory::audit_page_table_frame_ownership(
             &boot_info,
@@ -328,6 +339,12 @@ pub(crate) fn run() -> ! {
             arch::x86_64::halt_forever();
         }
     };
+
+    report_bootstrap_stack_checkpoint(
+        "post_page_table_ownership_and_hhdm_audit",
+        early_stack_start,
+        early_stack_end,
+    );
 
     // Capture descriptor-table locations while the current boot environment
     // is stable. The values are reused by the later activation preflight.
@@ -397,6 +414,12 @@ pub(crate) fn run() -> ! {
         debugcon_write_str("[DEBUG] ZYROS_TSS_INSPECTION_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
+
+    report_bootstrap_stack_checkpoint(
+        "post_descriptor_state_capture",
+        early_stack_start,
+        early_stack_end,
+    );
 
     // Build the physical ownership ledger before the PMM is allowed to issue
     // frames. The registry storage itself is in the writable kernel image and
@@ -518,6 +541,12 @@ pub(crate) fn run() -> ! {
         };
     }
 
+    report_bootstrap_stack_checkpoint(
+        "post_kernel_reservation_set",
+        early_stack_start,
+        early_stack_end,
+    );
+
     let idt_reserved_pages = match reserve_runtime_object_range(
         &page_table_inspector,
         &mut reservation_registry,
@@ -577,6 +606,12 @@ pub(crate) fn run() -> ! {
         None => 0,
     };
 
+    report_bootstrap_stack_checkpoint(
+        "post_runtime_object_reservations",
+        early_stack_start,
+        early_stack_end,
+    );
+
     let allocator_metadata_reserved_pages = match reserve_virtual_range(
         &page_table_inspector,
         &mut reservation_registry,
@@ -617,6 +652,12 @@ pub(crate) fn run() -> ! {
         }
     };
 
+    report_bootstrap_stack_checkpoint(
+        "post_allocator_metadata_reservations",
+        early_stack_start,
+        early_stack_end,
+    );
+
     let reservation_audit = match arch::x86_64::memory_inventory::audit_reservation_coverage(
         &boot_info,
         &reservation_registry,
@@ -630,6 +671,12 @@ pub(crate) fn run() -> ! {
             arch::x86_64::halt_forever();
         }
     };
+
+    report_bootstrap_stack_checkpoint(
+        "post_reservation_coverage_audit",
+        early_stack_start,
+        early_stack_end,
+    );
 
     arch::x86_64::serial::write_str("[RESERVATION] records=");
     arch::x86_64::serial::write_dec_u64(reservation_audit.record_count());
@@ -674,6 +721,12 @@ pub(crate) fn run() -> ! {
     }
     arch::x86_64::serial::write_str("[ OK ] Bootloader reclaim map contract test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_TEST_PASSED\r\n");
+
+    report_bootstrap_stack_checkpoint(
+        "post_reclaim_contract",
+        early_stack_start,
+        early_stack_end,
+    );
 
     let bootstrap_stack_for_reclaim = kernel_image_layout.bootstrap_stack();
     let stack_report_before_reclaim = match arch::x86_64::stack::audit_bootstrap_stack(

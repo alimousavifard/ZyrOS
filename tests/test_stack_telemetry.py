@@ -16,11 +16,31 @@ STACK_BYTES = 65536
 CANARY_BYTES = 256
 
 COMMON = (
+    ("post_cpu_serial_init", 6500, "STACK-CHECKPOINT"),
+    ("post_cpu_discovery", 6450, "STACK-CHECKPOINT"),
+    ("post_cpu_contract_tests", 6400, "STACK-CHECKPOINT"),
+    ("post_cpu_descriptor_setup", 6400, "STACK-CHECKPOINT"),
     ("post_cpu_init", 6400, "STACK-CHECKPOINT"),
+    ("boot_info_capture_entry", 6400, "STACK-CHECKPOINT"),
+    ("boot_info_memory_map_validated", 6400, "STACK-CHECKPOINT"),
+    ("boot_info_hhdm_validated", 6400, "STACK-CHECKPOINT"),
+    ("boot_info_regions_copied", 6400, "STACK-CHECKPOINT"),
+    ("boot_info_acpi_root_table_captured", 6300, "STACK-CHECKPOINT"),
+    ("boot_info_acpi_snapshot_captured", 6300, "STACK-CHECKPOINT"),
+    ("boot_info_response_pointers_cleared", 6300, "STACK-CHECKPOINT"),
+    ("boot_info_snapshot_published", 6300, "STACK-CHECKPOINT"),
     ("post_boot_info_capture", 6300, "STACK-CHECKPOINT"),
     ("post_page_table_inspector", 6250, "STACK-CHECKPOINT"),
     ("post_descriptor_tables_init", 6200, "STACK-CHECKPOINT"),
     ("post_kernel_image_audit", 6184, "STACK-CHECKPOINT"),
+    ("post_active_page_table_inventory", 6184, "STACK-CHECKPOINT"),
+    ("post_page_table_ownership_and_hhdm_audit", 6184, "STACK-CHECKPOINT"),
+    ("post_descriptor_state_capture", 6184, "STACK-CHECKPOINT"),
+    ("post_kernel_reservation_set", 6184, "STACK-CHECKPOINT"),
+    ("post_runtime_object_reservations", 6184, "STACK-CHECKPOINT"),
+    ("post_allocator_metadata_reservations", 6184, "STACK-CHECKPOINT"),
+    ("post_reservation_coverage_audit", 6184, "STACK-CHECKPOINT"),
+    ("post_reclaim_contract", 6184, "STACK-CHECKPOINT"),
     ("pre_reclaim", 6184, "STACK"),
     ("pre_cr3_transition", 6184, "STACK"),
     ("post_candidate_table_pool_init", 6000, "STACK-CHECKPOINT"),
@@ -160,6 +180,45 @@ class StackTelemetryTests(unittest.TestCase):
         result = self.run_parser(text)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("missing stack telemetry phase(s): post_boot_info_capture", result.stderr)
+
+    def test_requires_cpu_initialization_subphase_checkpoints(self) -> None:
+        text = build_log("normal")
+        text = "".join(
+            line for line in text.splitlines(keepends=True)
+            if "phase=post_cpu_discovery" not in line
+        )
+        result = self.run_parser(text)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "missing stack telemetry phase(s): post_cpu_discovery",
+            result.stderr,
+        )
+
+    def test_requires_acpi_root_table_capture_checkpoint(self) -> None:
+        text = build_log("normal")
+        text = "".join(
+            line for line in text.splitlines(keepends=True)
+            if "phase=boot_info_acpi_root_table_captured" not in line
+        )
+        result = self.run_parser(text)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "missing stack telemetry phase(s): boot_info_acpi_root_table_captured",
+            result.stderr,
+        )
+
+    def test_requires_pre_reclaim_localization_checkpoints(self) -> None:
+        text = build_log("normal")
+        text = "".join(
+            line for line in text.splitlines(keepends=True)
+            if "phase=post_reservation_coverage_audit" not in line
+        )
+        result = self.run_parser(text)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "missing stack telemetry phase(s): post_reservation_coverage_audit",
+            result.stderr,
+        )
 
     def test_rejects_out_of_order_early_orchestrator_checkpoints(self) -> None:
         lines = build_log("normal").splitlines(keepends=True)

@@ -10,6 +10,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
 BUDDY_PAGE_TABLE = ROOT / "src" / "arch" / "x86_64" / "buddy_page_table.rs"
+CPU_INIT = ROOT / "src" / "boot" / "cpu_init.rs"
+BOOT_CAPTURE = ROOT / "src" / "boot" / "capture.rs"
+BOOT_INFO = ROOT / "src" / "boot" / "info.rs"
+BOOT_ACPI = ROOT / "src" / "boot" / "acpi.rs"
 QEMU_TEST_SCRIPT = ROOT / "scripts" / "test-qemu.sh"
 
 
@@ -43,9 +47,9 @@ class BootDiagnosticTests(unittest.TestCase):
             positions.append(source.index(marker))
         self.assertEqual(positions, sorted(positions))
         anchors = (
-            "boot::cpu_init::initialize()",
             "bootstrap_stack_bounds()",
-            "boot::capture::capture_and_validate(limine_base_revision)",
+            "boot::cpu_init::initialize(early_stack_start, early_stack_end)",
+            "boot::capture::capture_and_validate(",
             "PageTableInspector::current(&direct_map)",
             "exceptions::initialize()",
             "kernel_image_layout.audit_active(&page_table_inspector)",
@@ -66,6 +70,65 @@ class BootDiagnosticTests(unittest.TestCase):
         self.assertGreater(
             full_layout_validation,
             source.index('"post_descriptor_tables_init"'),
+        )
+
+    def test_cpu_initialization_subphase_checkpoints_are_ordered(self) -> None:
+        source = CPU_INIT.read_text(encoding="utf-8")
+        phases = (
+            "post_cpu_serial_init",
+            "post_cpu_discovery",
+            "post_cpu_contract_tests",
+            "post_cpu_descriptor_setup",
+        )
+        positions = []
+        for phase in phases:
+            marker = f'"{phase}"'
+            self.assertEqual(source.count(marker), 1, phase)
+            positions.append(source.index(marker))
+        self.assertEqual(positions, sorted(positions))
+
+    def test_boot_info_and_acpi_subphase_checkpoints_are_ordered(self) -> None:
+        capture = BOOT_CAPTURE.read_text(encoding="utf-8")
+        info = BOOT_INFO.read_text(encoding="utf-8")
+        acpi = BOOT_ACPI.read_text(encoding="utf-8")
+        self.assertEqual(capture.count('"boot_info_capture_entry"'), 1)
+        phases = (
+            "boot_info_memory_map_validated",
+            "boot_info_hhdm_validated",
+            "boot_info_regions_copied",
+            "boot_info_acpi_snapshot_captured",
+            "boot_info_response_pointers_cleared",
+            "boot_info_snapshot_published",
+        )
+        positions = []
+        for phase in phases:
+            marker = f'"{phase}"'
+            self.assertEqual(info.count(marker), 1, phase)
+            positions.append(info.index(marker))
+        self.assertEqual(positions, sorted(positions))
+        self.assertEqual(acpi.count('"boot_info_acpi_root_table_captured"'), 1)
+
+    def test_pre_reclaim_subphase_checkpoints_are_ordered(self) -> None:
+        source = ORCHESTRATOR.read_text(encoding="utf-8")
+        phases = (
+            "post_active_page_table_inventory",
+            "post_page_table_ownership_and_hhdm_audit",
+            "post_descriptor_state_capture",
+            "post_kernel_reservation_set",
+            "post_runtime_object_reservations",
+            "post_allocator_metadata_reservations",
+            "post_reservation_coverage_audit",
+            "post_reclaim_contract",
+        )
+        positions = []
+        for phase in phases:
+            marker = f'"{phase}"'
+            self.assertEqual(source.count(marker), 1, phase)
+            positions.append(source.index(marker))
+        self.assertEqual(positions, sorted(positions))
+        self.assertLess(
+            positions[-1],
+            source.index('phase=pre_reclaim'),
         )
 
     def test_stage_local_stack_checkpoints_are_emitted_in_boot_order(self) -> None:

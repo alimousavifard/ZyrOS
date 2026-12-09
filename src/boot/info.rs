@@ -10,6 +10,7 @@ use core::mem::MaybeUninit;
 use core::ptr;
 use core::slice;
 
+use crate::boot::diagnostics::report_bootstrap_stack_checkpoint;
 use crate::memory::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
 
 use super::acpi::{self, AcpiDiscovery};
@@ -101,6 +102,8 @@ impl BootInfoSnapshot {
     /// valid. This is currently guaranteed by the single-CPU early boot path.
     pub(crate) unsafe fn capture_from_limine(
         limine_base_revision: u64,
+        stack_start: u64,
+        stack_end: u64,
     ) -> Result<Self, BootInfoCaptureError> {
         let already_captured = unsafe { ptr::addr_of!(BOOT_INFO_CAPTURED).read_volatile() };
         if already_captured {
@@ -111,8 +114,19 @@ impl BootInfoSnapshot {
         // entries. Their pointer-bearing values remain local to this function.
         let memory_map = unsafe { LimineMemoryMap::from_handoff() }
             .map_err(|error| BootInfoCaptureError::MemoryMapResponse(error.as_str()))?;
+        report_bootstrap_stack_checkpoint(
+            "boot_info_memory_map_validated",
+            stack_start,
+            stack_end,
+        );
         let hhdm = unsafe { LimineHhdm::from_handoff() }
             .map_err(|error| BootInfoCaptureError::HhdmResponse(error.as_str()))?;
+
+        report_bootstrap_stack_checkpoint(
+            "boot_info_hhdm_validated",
+            stack_start,
+            stack_end,
+        );
 
         let hhdm_offset = hhdm.offset();
         let storage_ptr =
@@ -124,18 +138,41 @@ impl BootInfoSnapshot {
                 unsafe { slice::from_raw_parts_mut(storage_ptr, MAX_BOOT_MEMORY_REGIONS) };
             copy_memory_regions(&memory_map, destination)?
         };
+        report_bootstrap_stack_checkpoint(
+            "boot_info_regions_copied",
+            stack_start,
+            stack_end,
+        );
 
         // ACPI is optional for the current boot path. A missing or malformed
         // RSDP is retained as an explicit unavailable state; it never enables
         // APIC access or changes the interrupt-disabled boot contract.
-        let acpi =
-            unsafe { acpi::capture_from_limine(limine_base_revision, hhdm_offset, &memory_map) };
+        let acpi = unsafe {
+            acpi::capture_from_limine(
+                limine_base_revision,
+                hhdm_offset,
+                &memory_map,
+                stack_start,
+                stack_end,
+            )
+        };
+        report_bootstrap_stack_checkpoint(
+            "boot_info_acpi_snapshot_captured",
+            stack_start,
+            stack_end,
+        );
 
         // The request fields themselves also contain response pointers. Clear
         // them after copying so the kernel image retains no bootloader pointer.
         if !unsafe { super::limine::clear_consumed_response_pointers() } {
             return Err(BootInfoCaptureError::ResponsePointersNotCleared);
         }
+
+        report_bootstrap_stack_checkpoint(
+            "boot_info_response_pointers_cleared",
+            stack_start,
+            stack_end,
+        );
 
         // The pointer-bearing adapter is not stored in the returned snapshot;
         // its local lifetime ends when this capture function returns.
@@ -148,11 +185,17 @@ impl BootInfoSnapshot {
         let memory_regions =
             unsafe { slice::from_raw_parts(storage_ptr as *const MemoryRegion, copied_count) };
 
-        Ok(Self {
+        let snapshot = Self {
             memory_regions,
             hhdm_offset,
             acpi,
-        })
+        };
+        report_bootstrap_stack_checkpoint(
+            "boot_info_snapshot_published",
+            stack_start,
+            stack_end,
+        );
+        Ok(snapshot)
     }
 
     /// Borrow the immutable, kernel-owned normalized memory-map snapshot.
