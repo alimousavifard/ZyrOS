@@ -799,3 +799,37 @@ The order is a dependency-aware default, not a rule that independent hosted
 work must wait for all Kernel milestones. Each PR must remain independently
 reviewable and must not introduce cross-workspace or privilege-boundary
 violations.
+
+### K-02B.3 — BSS-backed critical page-table token pool
+
+**Proposed subject**
+
+```text
+perf(boot): move critical page-table token pool into BSS
+```
+
+**Scope**
+
+- Move the 512 `Option<PhysicalFrame>` candidate-token slots and 512 activity
+  flags out of `run_after_boot_info()` local storage into the one-shot
+  `BootWorkspaces` BSS inventory.
+- Use aligned raw `MaybeUninit<u64>` backing and construct a typed
+  `Option<PhysicalFrame<'allocator>>` slice only after the PMM exists. The view
+  must be tied to the allocator lifetime; never transmute tokens to
+  `PhysicalFrame<'static>`.
+- Initialize every token slot to `None`, initialize the activity bitmap to
+  `false`, and preserve the existing token-return, zeroing, accounting and
+  all-slots-empty checks.
+- Add a pre-test stack checkpoint before the synthetic bootloader-reclaim
+  contract test and require the matching ordered parser/test fixture entry.
+
+**Acceptance**: all existing Python regressions, strict Rustfmt, both Clippy
+jobs, host/freestanding/platform checks, Kernel/ELF/ISO, and all five QEMU
+profiles pass on the exact commit. QEMU must report a headroom value at both
+`pre_reclaim_contract_test` and `post_reclaim_contract`; no claim of a 16 KiB
+headroom improvement is accepted until those measurements support it.
+
+**Follow-up if required**: if the synthetic reclaim test still causes the
+largest transient watermark, split its fixture phases or move purely synthetic
+cases to a host-side test target. Do not remove the real boot-time reclaim-map
+validation or lower the 2 KiB safety threshold.

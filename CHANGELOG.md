@@ -539,3 +539,20 @@ a stable release.
 - CI #155 compiled and packaged this candidate, then failed in the Normal QEMU profile because the selected root-table address was rejected for an unsupported alignment assumption.
 - C1.3.17 removed that assumption. Exact-commit CI #157 passed Rustfmt, dependency governance, host/freestanding/platform checks, both Clippy jobs, Kernel/ELF/ISO and all five QEMU profiles; the Normal profile validated the unaligned RSDT address `0x0ffe230e`.
 - At the accepted C1.3.17 baseline, RSDT/XSDT contents, MADT/FADT parsing, PAT inspection, UC MMIO mappings, APIC, IRQ dispatch and timer remained unimplemented. C1.3.18 adds the separate B2.0B.1 root-table parser candidate. Production CR3 remains NO-GO and IF remains disabled.
+
+## Unreleased — CI #190 bootstrap Stack follow-up
+
+### Changed
+- Recorded the exact CI #190 failure point: the Normal guest halts at the
+  `post_reclaim_contract` Stack watermark audit after the synthetic reclaim
+  contract test; QEMU exit 124 is the host timeout wrapper's consequence.
+- Moved the 512-slot critical page-table frame-token pool and activity bitmap
+  into the one-shot BSS workspace inventory, with a typed view tied to the live
+  allocator lifetime rather than a widened `'static` token lifetime.
+- Added a pre-reclaim-contract Stack checkpoint and parser regression coverage
+  to isolate the synthetic test's additional transient Stack use.
+
+### Validation boundary
+- The source-level Python regression suite passes. Rustfmt, Clippy, Kernel
+  build, ELF/ISO and QEMU have not yet validated this candidate; it must not be
+  treated as accepted until exact-commit CI passes all five profiles.

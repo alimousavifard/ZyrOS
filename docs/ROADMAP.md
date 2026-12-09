@@ -264,3 +264,20 @@ production activation mechanism.
 
 Kernel threads (B3) precede the scheduler (B4). A timer interrupt alone does
 not establish safe preemption or scheduling.
+
+## K-02B.3 — BSS-backed critical page-table token workspace
+
+CI #190 proves that the post-BootInfo phase handoff still enters a very large
+`run_after_boot_info()` frame (60,664 B current depth at the first handoff
+checkpoint). The next bounded optimization moves the 512-slot critical
+page-table token pool and its activity bitmap into the already-reserved kernel
+BSS workspace. Token lifetimes must remain tied to the live PMM allocator; do
+not store `PhysicalFrame<'static>` tokens or widen their lifetime. The next QEMU
+run must report both `pre_reclaim_contract_test` and `post_reclaim_contract` so
+the synthetic reclaim test's additional Stack use is visible.
+
+Acceptance requires exact-commit Rustfmt, Clippy, host/freestanding/platform
+checks, Kernel/ELF/ISO, and all five QEMU profiles. Preserve the 2,048 B hard
+minimum; pursue 16 KiB only as a measured engineering target. If the reclaim
+test remains the transient peak after the BSS move, reduce or relocate its
+synthetic fixture work without weakening the real reclaim-map checks.

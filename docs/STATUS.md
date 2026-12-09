@@ -768,3 +768,46 @@ The `cargo metadata unavailable` text in the CI #186 log is emitted by the
 intentional unit test `test_main_writes_report_when_metadata_fails`; it is not
 the workflow failure. The dedicated hosted-platform lockfile validation step
 completed and the workflow advanced to Rustfmt.
+
+## 19. CI #190 stack-frame diagnosis and K-02B.3 candidate
+
+Exact-commit CI #190 on `6e30853` completed Rust formatting, Clippy,
+freestanding/platform checks, Kernel/ELF inspection and ISO creation. The first
+Normal QEMU profile then halted at the fail-closed bootstrap Stack watermark
+audit immediately after `memory::reclaim::test_bootloader_reclaim_contract()`.
+The host-side 30-second wrapper subsequently terminated QEMU with exit 124; the
+serial/debugcon evidence identifies a guest watermark failure, not a QEMU
+transport hang or an unexplained CPU deadlock. The other four profiles were
+not run.
+
+The uploaded serial log gives the following exact checkpoints:
+
+- `post_boot_info_capture`: high-water 17,848 B; headroom 47,432 B.
+- `post_boot_info_phase_handoff`: current depth 60,664 B; high-water 60,688 B;
+  headroom 4,592 B.
+- `post_descriptor_tables_init`: high-water 60,960 B; headroom 4,320 B.
+- `post_kernel_image_audit`: high-water 61,096 B; headroom 4,184 B.
+- The synthetic bootloader-reclaim contract test reports success. The following
+  `post_reclaim_contract` watermark audit fails the 2,048 B minimum.
+
+The phase split introduced by `d523255` successfully keeps the large
+post-BootInfo frame out of the earlier Limine-capture phase, but it does not
+reduce the later frame's size: entering `run_after_boot_info()` moves RSP from
+7,336 B current depth after BootInfo to 60,664 B. The split is therefore a
+phase-ordering boundary, not yet a Stack-footprint optimization. CI #190 does
+not print the exact failing high-water value after the reclaim test, so no
+exact post-test headroom is inferred here.
+
+The next candidate moves the 512-slot critical page-table frame-token pool and
+its activity bitmap from local arrays into the existing one-shot BSS
+`BootWorkspaces` inventory. The token backing is raw aligned `MaybeUninit<u64>`
+storage; the typed `Option<PhysicalFrame<'allocator>>` view is created only
+when the PMM exists and is tied to that allocator lifetime. This avoids
+extending ownership-token lifetimes to `'static`. The BSS pages remain covered
+by the existing kernel-image reservation audit. A new checkpoint immediately
+before the synthetic reclaim contract test brackets its additional Stack use.
+
+This is a candidate implementation only. Python source/regression tests pass,
+but Rustfmt, Clippy, Kernel build, ELF/ISO and all five QEMU profiles must pass
+on the exact next commit before this change is accepted. The 16 KiB engineering
+target remains separate from the 2 KiB hard minimum.
