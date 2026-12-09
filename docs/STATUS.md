@@ -8,7 +8,8 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **GitHub Actions #197** · `23955c7c8b80f22e8788dea88c7cefc6c9439c36` | **Passed** · full workflow and all nine QEMU profiles |
+| Latest accepted exact-commit CI | **GitHub Actions #197** · `23955c7c8b80f22e8788dea88c7cefc6c9439c36` | **Passed** · full workflow and all nine QEMU profiles |
+| Latest attempted CI | **GitHub Actions #198** · `814f5da17da0d60d2b7467f7efeb113461e37bf7` | Failed at strict Rustfmt: one line-wrap difference in `src/boot/info.rs`; Cargo, Clippy, Kernel/ELF/ISO and QEMU did not run |
 | Kernel package | CI #197 | `0.0.80` experimental |
 | Rust compiler / Cargo | CI #197 | `rustc 1.100.1` / `cargo 1.100.1` |
 | Python repository regressions | CI #197 | **92 passed** |
@@ -102,6 +103,20 @@ headroom in every required profile while preserving the 2,048-byte hard
 minimum. If headroom remains below target, use compiler-backed frame-size
 evidence and additional phase extraction; do not treat the BSS move as proof
 until QEMU measurements confirm it.
+
+### CI #198 — Rustfmt-only rejection and correction candidate
+
+Exact-commit CI #198 on `814f5da17da0d60d2b7467f7efeb113461e37bf7` passed
+the 93 Python repository regressions and project metadata/committed-whitespace
+checks. It then failed strict Rustfmt on one canonical line-wrap difference
+in `src/boot/info.rs` at the `memory_region_storage_ptr` cast. The correction
+matches the formatter output reported by CI.
+
+No Cargo compilation, Clippy, Kernel/ELF/ISO build or QEMU profile ran in
+#198. Therefore this is a formatting-only recovery candidate; the K-03A BSS
+change and its Stack effect remain unvalidated. CI #197 remains the latest
+accepted exact-commit baseline. Rustfmt and every later gate must pass on the
+next exact commit before any runtime or Stack-reduction claim is made.
 
 ## 4. Project completion boundary
 

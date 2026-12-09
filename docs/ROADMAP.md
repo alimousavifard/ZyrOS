@@ -318,3 +318,10 @@ range will remain explicitly reserved. This is a source-level frame-footprint
 reduction hypothesis; only exact-commit QEMU telemetry can prove the result.
 K-03 remains unaccepted until every required profile reaches at least 16 KiB
 final headroom and all ownership/fallback checks remain green.
+
+CI #198 (`814f5da`) rejected the candidate at strict Rustfmt on one line-wrap
+difference in `src/boot/info.rs`; the Python regression and metadata gates had
+passed, but no Rust build or QEMU profile ran. The formatting correction is
+prepared, not yet accepted. CI #197 remains the latest complete passing
+baseline; K-03A and K-03 remain open pending exact-commit validation and the
+16 KiB final-headroom target in all nine profiles.

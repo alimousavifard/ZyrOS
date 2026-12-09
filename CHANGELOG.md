@@ -1,3 +1,15 @@
+## Unreleased — CI #198 Rustfmt recovery candidate
+
+- Apply the exact single-line cast formatting reported by strict Rustfmt in
+  `src/boot/info.rs` for `memory_region_storage_ptr`; no intended behavior or
+  ownership change.
+- Record that CI #198 on `814f5da17da0d60d2b7467f7efeb113461e37bf7` passed 93
+  Python repository regressions and project metadata/committed-whitespace
+  checks, then stopped at Rustfmt.
+- Cargo, Clippy, Kernel/ELF/ISO and all nine QEMU profiles did not run. The
+  ACPI BSS storage candidate and its Stack effect remain unvalidated pending
+  exact-commit CI. CI #197 remains the latest accepted baseline.
+
 ## Unreleased — K-03A ACPI catalog BSS storage candidate
 
 - Move the bounded ACPI discovery value from the inline `BootInfoSnapshot`

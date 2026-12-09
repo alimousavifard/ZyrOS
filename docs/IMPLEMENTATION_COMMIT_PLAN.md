@@ -627,6 +627,14 @@ any existing ownership, canary, PMM fallback, NX, TLB, rollback or fail-closed
 contract. If the BSS move does not meet the target, use compiler-backed frame
 size evidence before selecting the next extraction.
 
+**CI #198 recovery**: exact commit `814f5da17da0d60d2b7467f7efeb113461e37bf7`
+passed the 93 Python regressions and metadata/committed-whitespace checks, then
+failed strict Rustfmt on one line-wrap difference in
+`src/boot/info.rs` (`memory_region_storage_ptr`). The formatter-requested
+single-line cast is applied in the recovery candidate. Cargo, Clippy,
+Kernel/ELF/ISO and all nine QEMU profiles did not run in #198; no runtime or
+Stack-reduction conclusion is supported by that run.
+
 ### K-04 — Typed Boot Phases
 
 **Proposed subject**

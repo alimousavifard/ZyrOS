@@ -135,8 +135,7 @@ impl BootInfoSnapshot {
         let hhdm_offset = hhdm.offset();
         let storage_ptr = ptr::addr_of_mut!(BOOT_INFO_STORAGE).cast::<BootInfoStorage>();
         let memory_region_storage_ptr = unsafe {
-            ptr::addr_of_mut!((*storage_ptr).memory_regions)
-                .cast::<MaybeUninit<MemoryRegion>>()
+            ptr::addr_of_mut!((*storage_ptr).memory_regions).cast::<MaybeUninit<MemoryRegion>>()
         };
         let copied_count = {
             // SAFETY: the one-shot guard above and single-CPU early-boot
