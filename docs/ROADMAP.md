@@ -154,7 +154,7 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-02A.5 | Isolate HHDM NX commit and rollback stack phases | Accepted by CI #184; post-alias audit was the remaining inner growth point |
 | Kernel | K-02B.1 | Remove redundant 1,024-byte physical-alias audit scratch array | Accepted by CI #185; measured +1,056 B final headroom in all five profiles |
 | Kernel | K-02A.6 | Localize early Orchestrator stack usage before pre-reclaim | Accepted by CI #187; identified 1,832 B boot-info and 1,696 B post-image-audit increases |
-| Kernel | K-02A.7 | Split CPU-init, BootInfo/ACPI and pre-reclaim stack measurements | Candidate; measurement-only; exact-commit CI #188 required |
+| Kernel | K-02A.7 | Split CPU-init, BootInfo/ACPI and pre-reclaim stack measurements | Candidate; CI #188 stopped at six Rustfmt diffs; formatting recovery `8727541` awaits exact-commit CI #189 |
 | Kernel | K-02B.2 | Move ACPI root-table entry backing off the boot stack if K-02A.7 confirms the 2 KiB snapshot as the source | Conditional; preserve one-shot ownership and static BSS reservation |
 | Kernel | K-02B.3 | Reduce the remaining pre-reclaim audit frame if phase telemetry identifies a safe target | Conditional on K-02A.7 evidence |
 | Kernel | K-02B | Continue measured Bootstrap Stack reduction | Active; target 16 KiB final headroom, preserve stack and ownership contracts |

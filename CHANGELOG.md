@@ -1,3 +1,26 @@
+## Unreleased — CI #188 Rustfmt recovery candidate for K-02A.7
+
+### Fixed
+- Apply the six exact line-wrapping changes reported by strict Rustfmt in
+  `src/boot/acpi.rs` (one), `src/boot/info.rs` (four) and
+  `src/boot/orchestrator/mod.rs` (one).
+- Preserve all checkpoint names and ordering, BootInfo/ACPI ownership,
+  memory-map copying, reclaim behavior, Stack accounting and Kernel behavior.
+
+### Validation boundary
+- Exact-commit CI #188 on `d70507d` completed repository inventory, project
+  metadata, host-tool installation, Rust toolchain installation and hosted
+  platform lockfile validation, then failed at
+  `scripts/format-rust-workspaces.sh --check` on the six formatting diffs.
+- Kernel/ELF/ISO build, Clippy and all five QEMU profiles did not run in CI #188;
+  no conclusion about K-02A.7 runtime behavior can be drawn from that run.
+- Local Python regression suite: 71 tests passed across the nine test modules;
+  project metadata, Python compilation, Bash syntax, workflow YAML parsing and
+  `git diff --check` passed. Rustfmt itself and Rust/Kernel/QEMU checks still
+  require exact-commit CI.
+- Formatting-only source correction is recorded in commit `8727541`; no Stack
+  reduction or behavioral change is claimed. Exact-commit CI #189 is required.
+
 ## Unreleased — K-02A.7 early CPU, BootInfo and pre-reclaim telemetry candidate
 
 ### Changed

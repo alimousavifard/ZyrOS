@@ -361,6 +361,15 @@ Rustfmt, Clippy, Kernel/ELF/ISO build, all five QEMU profiles and exact-commit
 CI must pass. The measurement-only change must not alter ACPI, memory ownership,
 page-table, NX, PMM or Buddy behavior.
 
+**CI #188 recovery note**: exact-commit CI #188 on `d70507d` passed repository
+inventory, project metadata and hosted-platform lockfile validation, then
+failed strict Rustfmt on six line-wrapping differences: one in
+`src/boot/acpi.rs`, four in `src/boot/info.rs` and one in
+`src/boot/orchestrator/mod.rs`. Kernel/ELF/ISO build, Clippy and QEMU did not
+run. Commit `8727541` applies only those formatter-requested changes. The
+K-02A.7 milestone remains pending exact-commit CI #189; no runtime acceptance
+or Stack reduction is claimed.
+
 ### K-02B — Data-driven Bootstrap Stack usage reduction
 
 **Proposed subject**

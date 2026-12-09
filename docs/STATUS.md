@@ -3,17 +3,17 @@
 **Snapshot date:** 2026-12-09
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable release
-**Working-copy note:** CI #187 accepted commit `b3bf598` and validated K-02A.6 early Orchestrator checkpoints. The five QEMU profiles passed. Standard profiles measured 9,728 B headroom after CPU initialization, 7,896 B after boot-info capture, and 6,200 B before reclaim; final headroom was 4,408 B (4,136 B in HHDM NX rollback, 7,128 B in CR3 rollback). The 16 KiB target remains unmet. CI #187 localizes an 1,832-byte high-water increase during boot-info capture and a further 1,696-byte increase between kernel-image audit and pre-reclaim. The current K-02A.7 candidate adds internal CPU-init, boot-info/ACPI, page-table inventory, descriptor and reservation checkpoints; it is measurement-only.
+**Working-copy note:** CI #187 accepted commit `b3bf598` and validated K-02A.6 early Orchestrator checkpoints. CI #188 on `d70507d` failed only at strict Rustfmt, reporting six line-wrapping differences across `src/boot/acpi.rs`, `src/boot/info.rs` and `src/boot/orchestrator/mod.rs`; Kernel/ELF/ISO build and all five QEMU profiles did not run. Commit `8727541` applies those exact formatting-only corrections. The K-02A.7 measurement-only candidate remains pending exact-commit CI #189. CI #187 measured 9,728 B headroom after CPU initialization, 7,896 B after boot-info capture, and 6,200 B before reclaim in standard profiles; final headroom was 4,408 B (4,136 B in HHDM NX rollback, 7,128 B in CR3 rollback). The 16 KiB target remains unmet. No Stack reduction or behavioral change is claimed for K-02A.7.
 
 ## 1. Validation snapshot
 
 | Evidence | Commit / run | Result |
 |---|---|---|
 | Latest accepted exact-commit CI | **GitHub Actions #187** · `b3bf598` | **Passed** · workflow and five QEMU profiles |
-| Latest failed exact-commit CI | **GitHub Actions #186** · `020bed1` | **Failed at strict Rustfmt check** · corrected by `d7057a5`; CI #187 passed |
+| Latest failed exact-commit CI | **GitHub Actions #188** · `d70507d` | **Failed at strict Rustfmt check** · six line-wrapping diffs; corrected by `8727541`; CI #189 pending |
 | Latest accepted stack optimization | `3099af7` + `5122930` | **Accepted by CI #185** · +1,056 B final headroom in all five profiles |
 | Latest accepted diagnostic stage | `3283466` + `020bed1` | **Accepted by CI #187** · five early Orchestrator checkpoints |
-| Current local candidate | K-02A.7 internal CPU/BootInfo/pre-reclaim checkpoints | Pending exact-commit CI; no memory/NX/allocator behavior change intended |
+| Current local candidate | `8727541` · K-02A.7 formatting recovery | Formatting-only correction; pending exact-commit CI #189 |
 | Total CI duration | CI #187 | 2m 13s |
 | Rust compiler / Cargo | CI #187 | `rustc 1.100.1`; `cargo 1.100.1` |
 | Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #187 | All five profiles passed |
@@ -22,6 +22,14 @@
 | Platform lock/license artifact | CI #187 | Produced; 6.66 KB |
 | ISO artifact | CI #187 | Produced; 1.48 MB |
 | Production CR3 activation | Current | **NO-GO** |
+
+CI #188 on `d70507d` stopped at strict Rustfmt after hosted-platform lockfile
+validation. The formatter reported six line-wrapping differences: one in
+`src/boot/acpi.rs`, four in `src/boot/info.rs` and one in
+`src/boot/orchestrator/mod.rs`. Kernel build, Clippy, ELF/ISO and QEMU were not
+run. Commit `8727541` applies exactly those formatter-requested changes; it does
+not alter BootInfo/ACPI ownership or boot behavior. Exact-commit CI #189 is the
+acceptance gate.
 
 CI #187 completed in 2m 13s for commit `b3bf598`. It produced a 1.48 MB
 bootable ISO, 44.3 KB boot diagnostics archive, 660 KB full-source snapshot
