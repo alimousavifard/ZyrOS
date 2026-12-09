@@ -1,4 +1,28 @@
-## Unreleased — CI #186 K-02A.6 Rustfmt recovery candidate
+## Unreleased — K-02A.7 early CPU, BootInfo and pre-reclaim telemetry candidate
+
+### Changed
+- Add internal bootstrap-stack checkpoints inside CPU initialization after serial setup, CPU discovery, contract tests and descriptor/IST setup.
+- Split boot-information capture into checkpoints for Limine memory-map validation, HHDM validation, normalized memory-region copy, ACPI root-table capture, consumed-response pointer clearing and snapshot publication.
+- Add checkpoints after active page-table inventory, ownership/HHDM audit, descriptor-state capture, kernel/runtime/allocator reservation groups, reservation-coverage audit and the bootloader-reclaim contract.
+- Extend the telemetry parser and regression tests to require the complete ordered sequence in all five QEMU profiles.
+- Preserve the 64 KiB stack, 256-byte canary, 2 KiB hard minimum, BootInfo/ACPI ownership, memory reservations, page-table/NX behavior and Buddy/PMM contracts.
+
+### Validation boundary
+- CI #187 accepted K-02A.6 on `b3bf598`: 2m 13s, all five QEMU profiles passed, and four artifacts were produced.
+- CI #187 measured 1,832 B of additional high-water during boot-info capture and 1,696 B between kernel-image audit and pre-reclaim in every profile.
+- Source inspection finds a 2,048-byte `[u64; 256]` in `AcpiRootTableSnapshot`; this is a plausible cause of the boot-info increase, not a confirmed root cause.
+- Local validation: 71 Python tests, project metadata, Python compilation, Bash syntax, workflow YAML and `git diff --check` pass. Rustfmt, Clippy, Kernel/ELF/ISO and QEMU validation must run on the exact commit. No stack reduction is claimed.
+
+## CI #187 accepted — K-02A.6 early Orchestrator Stack localization
+
+- Add five ordered checkpoints after CPU initialization, boot-info capture, page-table inspector construction, descriptor-table setup and kernel-image audit; require them in the telemetry parser and regression tests.
+- Commit `b3bf598` passed GitHub Actions #187 in 2m 13s; all five QEMU profiles passed.
+- Standard profiles reported 9,728 B headroom after CPU initialization, 7,896 B after boot-info capture and 6,200 B pre-reclaim. CR3 rollback reported 12,448 B, 10,616 B and 8,920 B at the same boundaries.
+- Final headroom was 4,408 B in Normal/Exception/IST1, 7,128 B in CR3 rollback and 4,136 B in HHDM NX rollback.
+- The 32 B improvement over CI #185 is treated as run-to-run variation, not a new optimization.
+- The early checkpoint sequence proves the first visible growth occurs during boot-info capture, followed by a second growth interval after kernel-image audit and before reclaim.
+
+## CI #186 Rustfmt recovery — K-02A.6 accepted by CI #187
 
 ### Fixed
 - Apply the two exact Rustfmt line-wrapping changes reported for
@@ -15,18 +39,6 @@
   license-audit diagnostics unit test, not the workflow failure.
 - Commit `d7057a5` contains the formatting-only correction. Rustfmt and all
   later gates remain pending exact-commit CI; K-02A.6 is not yet accepted.
-
-## Unreleased — K-02A.6 early Orchestrator Stack localization candidate
-
-### Changed
-- Add ordered bootstrap-stack checkpoints after CPU initialization, boot-info capture, page-table inspector construction, descriptor-table setup and kernel-image audit.
-- Require all five early checkpoints in the telemetry parser and add missing/out-of-order regression coverage.
-- Obtain only the linker-defined stack symbols for early diagnostics; keep full `KernelImageLayout` validation at its original boot stage.
-- Keep the 64 KiB bootstrap stack, 256-byte canary, 2 KiB hard minimum, all workspaces, page-table capacities, NX transaction and ownership behavior unchanged.
-
-### Validation boundary
-- Local validation: 65 Python tests, project metadata validation, Bash syntax, Python compilation and `git diff --check` pass.
-- Rustfmt, Clippy, Cargo builds, ELF/ISO and all five QEMU profiles require exact-commit CI. This is a diagnostic-only candidate and makes no stack-reduction claim.
 
 ## CI #185 accepted — K-02B.1 physical-alias audit Stack reduction
 

@@ -320,11 +320,46 @@ Rustfmt, Clippy, Kernel/ELF/ISO build, all five QEMU profiles and exact-commit C
 must pass. Interpret the first phase with high-water growth as the next refactor
 target; do not infer that an unchanged high-water proves low stack use.
 
-**CI #186 recovery note**: exact-commit CI #186 stopped at strict Rustfmt in
-`src/boot/orchestrator/mod.rs` before Kernel build or QEMU. Commit `d7057a5`
-contains only the two formatter-requested line-wrapping changes. The next exact
-CI must validate this correction; do not treat K-02A.6 as accepted until all
-required build and QEMU gates pass.
+**Acceptance (met by CI #187)**: commit `b3bf598` passed Rustfmt, Kernel/ELF/ISO
+build and all five QEMU profiles. Standard profiles report 9,728 B after CPU
+initialization, 7,896 B after boot-info capture and 6,200 B pre-reclaim; CR3
+rollback reports the same phase deltas with 2,720 B more headroom. K-02A.6 is
+accepted as a diagnostic milestone, not as a Stack reduction.
+
+### K-02A.7 — CPU, BootInfo/ACPI and pre-reclaim sub-phase telemetry
+
+**Proposed subject**
+
+```text
+test(boot): isolate early CPU and boot-info stack phases
+```
+
+**Suggested body**
+
+```text
+Add ordered Stack checkpoints inside CPU initialization, Limine memory-map and
+HHDM capture, normalized region copying, ACPI root-table capture, response
+pointer clearing and snapshot publication. Add checkpoints after active
+page-table inventory, ownership/HHDM audit, descriptor-state capture, kernel
+and runtime reservation groups, reservation-coverage audit and reclaim
+contract validation. Require every checkpoint in the telemetry parser and
+regression fixtures. Preserve boot order, the 64 KiB stack, ACPI snapshot
+ownership, all memory/page-table/NX behavior and failure semantics. This is
+measurement-only; do not move storage or resize the stack.
+```
+
+**Primary files**: `src/boot/cpu_init.rs`, `src/boot/capture.rs`,
+`src/boot/info.rs`, `src/boot/acpi.rs`, `src/boot/orchestrator/mod.rs`,
+`scripts/check-stack-telemetry.py`, `tests/test_stack_telemetry.py`,
+`docs/STATUS.md`, `docs/ROADMAP.md`, `CHANGELOG.md`.
+
+**Acceptance**: the parser requires every CPU, BootInfo/ACPI and pre-reclaim
+checkpoint exactly once and in order; all five QEMU profiles emit the full
+sequence; Stack accounting remains 65,536 bytes with a 256-byte canary and
+current RSP inside bounds; no profile drops below the 2 KiB hard minimum.
+Rustfmt, Clippy, Kernel/ELF/ISO build, all five QEMU profiles and exact-commit
+CI must pass. The measurement-only change must not alter ACPI, memory ownership,
+page-table, NX, PMM or Buddy behavior.
 
 ### K-02B — Data-driven Bootstrap Stack usage reduction
 
@@ -337,12 +372,15 @@ fix(boot): reduce measured bootstrap stack usage
 **Suggested body**
 
 ```text
-Use accepted K-02A.5/K-02A.6 telemetry, CI #185's measured K-02B.1 reduction,
-and compiler/source analysis to identify the largest bootstrap stack consumers. Move only proven large
-temporaries into bounded, ownership-explicit workspaces and preserve their
-mapping, lifetime and audit contracts. Change the stack reservation only when
-measured evidence and linker/runtime audits justify it. Preserve canary and
-fail-closed overflow diagnostics.
+Use accepted K-02A.5/K-02A.6 telemetry, the K-02A.7 sub-phase measurements,
+CI #185's measured K-02B.1 reduction and compiler/source analysis to identify
+the largest bootstrap stack consumers. If telemetry confirms the ACPI root-table
+snapshot as a major source, move its bounded entry storage into a one-shot,
+ownership-explicit BSS workspace while preserving pointer-free snapshot
+semantics and kernel-image reservation coverage. Refactor other large
+temporaries only after their exact phase is identified. Change the stack
+reservation only when measured evidence and linker/runtime audits justify it.
+Preserve canary and fail-closed overflow diagnostics.
 ```
 
 **Primary files**: `src/arch/x86_64/entry.rs`,

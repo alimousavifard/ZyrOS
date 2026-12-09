@@ -3,46 +3,48 @@
 **Snapshot date:** 2026-12-09
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable release
-**Working-copy note:** CI #185 accepted commit `5122930` and measured the K-02B.1 physical-alias audit optimization. Removing the 1,024-byte local scratch array increased final headroom by 1,056 bytes in all five QEMU profiles. The outer Buddy alias-audit checkpoint no longer increases high-water; the post-NX alias audit still adds 792 bytes while nested inside the NX transaction. The pre-reclaim baseline remains 6,168 bytes of headroom; the 16 KiB target remains unmet. The current K-02A.6 candidate adds early Orchestrator checkpoints after CPU initialization, boot-info capture, page-table inspector setup, descriptor-table setup and kernel-image audit. It obtains only the linker-defined stack bounds for these early diagnostics; full `KernelImageLayout` validation remains at its original boot stage. The candidate is diagnostic-only and awaits exact-commit CI.
+**Working-copy note:** CI #187 accepted commit `b3bf598` and validated K-02A.6 early Orchestrator checkpoints. The five QEMU profiles passed. Standard profiles measured 9,728 B headroom after CPU initialization, 7,896 B after boot-info capture, and 6,200 B before reclaim; final headroom was 4,408 B (4,136 B in HHDM NX rollback, 7,128 B in CR3 rollback). The 16 KiB target remains unmet. CI #187 localizes an 1,832-byte high-water increase during boot-info capture and a further 1,696-byte increase between kernel-image audit and pre-reclaim. The current K-02A.7 candidate adds internal CPU-init, boot-info/ACPI, page-table inventory, descriptor and reservation checkpoints; it is measurement-only.
 
 ## 1. Validation snapshot
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #185** · `5122930` | **Passed** · workflow and five QEMU profiles |
-| Latest failed exact-commit CI | **GitHub Actions #183** · `9e5f31f` | **Failed at strict Rustfmt check** · corrected by `3c00f1a`; CI #184 passed |
+| Latest accepted exact-commit CI | **GitHub Actions #187** · `b3bf598` | **Passed** · workflow and five QEMU profiles |
+| Latest failed exact-commit CI | **GitHub Actions #186** · `020bed1` | **Failed at strict Rustfmt check** · corrected by `d7057a5`; CI #187 passed |
 | Latest accepted stack optimization | `3099af7` + `5122930` | **Accepted by CI #185** · +1,056 B final headroom in all five profiles |
-| Current local candidate | K-02A.6 early Orchestrator checkpoints | Pending exact-commit CI; no page-table/NX/allocator behavior change intended |
-| Total CI duration | CI #185 | 1m 53s |
-| Rust compiler / Cargo | CI #185 | `rustc 1.100.1`; `cargo 1.100.1` |
-| Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #185 | All five profiles passed |
-| Boot diagnostics artifact | CI #185 | Produced; 20 log files across five profiles |
-| Full-source artifact | CI #185 | Produced; 656 KB |
-| Platform lock/license artifact | CI #185 | Produced; 6.66 KB |
-| ISO artifact | CI #185 | Produced; 1.47 MB |
+| Latest accepted diagnostic stage | `3283466` + `020bed1` | **Accepted by CI #187** · five early Orchestrator checkpoints |
+| Current local candidate | K-02A.7 internal CPU/BootInfo/pre-reclaim checkpoints | Pending exact-commit CI; no memory/NX/allocator behavior change intended |
+| Total CI duration | CI #187 | 2m 13s |
+| Rust compiler / Cargo | CI #187 | `rustc 1.100.1`; `cargo 1.100.1` |
+| Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #187 | All five profiles passed |
+| Boot diagnostics artifact | CI #187 | Produced; 20 log files across five profiles |
+| Full-source artifact | CI #187 | Produced; 660 KB |
+| Platform lock/license artifact | CI #187 | Produced; 6.66 KB |
+| ISO artifact | CI #187 | Produced; 1.48 MB |
 | Production CR3 activation | Current | **NO-GO** |
 
-CI #185 completed in 1m 53s for commit `5122930`. It produced a 1.47 MB
-bootable ISO, 43.8 KB boot diagnostics archive, 656 KB full-source snapshot
+CI #187 completed in 2m 13s for commit `b3bf598`. It produced a 1.48 MB
+bootable ISO, 44.3 KB boot diagnostics archive, 660 KB full-source snapshot
 with hosted lockfile, and 6.66 KB platform lock/license report. The recorded
 cache state was `non-exact-or-miss` with `Exact cache hit=false`; the report
 lists a 57 MB Cargo registry, 21 MB root target and 357 MB `platform/target`
 after restore. This single run is not a controlled performance benchmark.
 
-The CI #185 QEMU acceptance matrix reports these 64 KiB bootstrap-stack
+The CI #187 QEMU acceptance matrix reports these 64 KiB bootstrap-stack
 measurements (bytes):
 
 | Profile | Pre-reclaim | Pre-CR3 | Final | Final high-water |
 |---|---:|---:|---:|---:|
-| Normal | 6,168 | 6,168 | 4,376 | 60,904 |
-| Exception | 6,168 | 6,168 | 4,376 | 60,904 |
-| IST1 | 6,168 | 6,168 | 4,376 | 60,904 |
-| CR3 rollback | 8,888 | 8,888 | 7,096 | 58,184 |
-| HHDM NX rollback | 6,168 | 6,168 | 4,104 | 61,176 |
+| Normal | 6,200 | 6,200 | 4,408 | 60,872 |
+| Exception | 6,200 | 6,200 | 4,408 | 60,872 |
+| IST1 | 6,200 | 6,200 | 4,408 | 60,872 |
+| CR3 rollback | 8,920 | 8,920 | 7,128 | 58,152 |
+| HHDM NX rollback | 6,200 | 6,200 | 4,136 | 61,144 |
 
 All five profiles passed and remain above the 2 KiB hard minimum. The 16 KiB
-engineering target remains unmet. Final headroom is 4,104–7,096 bytes, an
-increase of exactly 1,056 bytes over CI #184 in every profile.
+engineering target remains unmet. Final headroom is 4,136–7,128 bytes, 32 bytes
+higher than CI #185 in each profile; this small difference is not treated as
+a material optimization.
 
 The CI #185 internal checkpoints confirm that the outer Buddy alias audit no
 longer increases high-water: `buddy_run_entry` and
@@ -61,14 +63,50 @@ rejection, unique table-frame counting, writable supervisor HHDM validation,
 128-record capacity and fail-closed behavior remain intact. The measured
 headroom gain is 1,056 bytes, not an assumed one-to-one 1,024-byte reduction.
 
-K-02A.6 is the next diagnostic stage. The earliest current watermark is already
-6,168 bytes before the pre-reclaim boundary, while `boot::orchestrator::run()`
-remains a large monolithic function. The new early checkpoints will determine
-whether high-water is already elevated after CPU initialization or whether
-boot-info capture, page-table inspection, descriptor setup or kernel-image
-audit causes the first additional growth. Do not change Stack size, workspace
-capacity or NX transaction semantics until exact-commit evidence identifies
-the next safe optimization.
+K-02A.6 is accepted by exact-commit CI #187. In the standard profiles,
+`post_cpu_init` reports 9,728 B headroom; `post_boot_info_capture` reports
+7,896 B, an 1,832-byte high-water increase. Page-table inspector,
+descriptor-table setup and kernel-image audit checkpoints remain at 7,896 B.
+The pre-reclaim checkpoint falls to 6,200 B, a further 1,696-byte increase
+after kernel-image audit. The CR3 rollback profile has the same deltas with a
+2,720-byte higher baseline.
+
+Source inspection identifies a strong but unproven boot-info candidate:
+`AcpiRootTableSnapshot` embeds `[u64; 256]` (2,048 bytes), and
+`BootInfoSnapshot` retains `AcpiDiscovery` by value. Do not move this storage
+or alter its ownership until the new ACPI sub-phase checkpoints confirm where
+the watermark rises. The 1,696-byte post-image-audit interval also needs
+phase-local checkpoints before any refactor.
+
+The current K-02A.7 candidate adds checkpoints inside CPU initialization,
+Limine memory-map/HHDM capture, memory-region copy, ACPI root-table capture,
+response-pointer clearing, active page-table inventory, ownership/HHDM audit,
+descriptor-state capture, reservation groups and reclaim-contract validation.
+Local validation passes 71 Python tests, project metadata, Python compilation,
+Bash syntax, workflow YAML and `git diff --check`. Rustfmt, Clippy, Cargo
+builds, ELF/ISO and QEMU remain pending exact-commit CI because those toolchains
+are not installed in this editing environment. Do not change Stack size,
+workspace capacity, NX transaction semantics or BootInfo ownership until
+exact-commit evidence identifies the next safe optimization.
+
+## CI #187 accepted — K-02A.6 early Orchestrator Stack localization
+
+- Commit `b3bf598` passed GitHub Actions #187 in 2m 13s; all five QEMU profiles passed and four artifacts were produced.
+- Standard profiles report 9,728 B headroom after CPU initialization, 7,896 B after boot-info capture, 7,896 B after page-table inspector/descriptor/kernel-image audit, and 6,200 B pre-reclaim.
+- CR3 rollback reports 12,448 B after CPU initialization, 10,616 B after boot-info capture and 8,920 B pre-reclaim. The same 1,832 B boot-info and 1,696 B post-image-audit increases are present.
+- Final headroom is 4,408 B in Normal/Exception/IST1, 7,128 B in CR3 rollback and 4,136 B in HHDM NX rollback.
+- The 32 B increase over CI #185 is within run-to-run variation and is not claimed as a new optimization.
+- Source inspection finds a 2,048-byte `[u64; 256]` inside `AcpiRootTableSnapshot`, retained by value in `BootInfoSnapshot`. This is a plausible explanation for the 1,832 B boot-info high-water increase, not yet a proven root cause.
+- A further 1,696 B is added between `post_kernel_image_audit` and `pre_reclaim`; K-02A.7 adds checkpoints to localize both intervals before any behavior change.
+
+## Unreleased — K-02A.7 CPU, BootInfo and pre-reclaim sub-phase telemetry
+
+- Add internal CPU initialization checkpoints after serial setup, CPU discovery, CPU contract tests and descriptor/IST setup.
+- Add BootInfo capture checkpoints around Limine memory-map/HHDM validation, normalized region copy, ACPI root-table capture, response-pointer clearing and snapshot publication.
+- Add pre-reclaim checkpoints after active page-table inventory, ownership/HHDM audit, descriptor-state capture, kernel reservation groups, allocator metadata reservations, reservation-coverage audit and reclaim-contract validation.
+- Extend the parser and regression tests to require the complete ordered phase sequence.
+- This is measurement-only: no Stack size, BSS workspace capacity, ACPI ownership, page-table, NX, PMM or Buddy behavior changes.
+- Rustfmt, Clippy, Kernel Build, ELF/ISO and all five QEMU profiles require exact-commit CI #188. No Stack reduction is claimed.
 
 Production CR3 activation remains **NO-GO**; the test-only rollback probe is
 not production transition-safety proof. Keep the single-job workflow until
@@ -665,27 +703,26 @@ Normal profile reported `ZYROS_ACPI_ROOT_TABLE_SNAPSHOT_VALIDATED` with a valid
 RSDT/XSDT signature, length, entry count and checksum. B2.0B.2 will separately
 validate and parse the referenced MADT/FADT tables.
 
-## 18. K-02A.6 early Orchestrator Stack localization — CI #186 formatting correction pending
+## 18. K-02A.6 early Orchestrator Stack localization — CI #186 recovery and CI #187 acceptance
 
 Commit `020bed1` triggered GitHub Actions #186. The 65 Python regression tests,
 project metadata/whitespace checks, host-tool installation, Rust toolchain
-installation and hosted-platform lockfile validation completed before the
-strict formatting step. CI then stopped at
-`scripts/format-rust-workspaces.sh --check`; QEMU profiles were not run and no
-Kernel build, Clippy, ELF or ISO result is available for this candidate.
+installation and hosted-platform lockfile validation completed before strict
+Rustfmt rejected two line-wrapping differences in
+`src/boot/orchestrator/mod.rs`. Commit `d7057a5` corrected those exact
+formatting differences; it changed no boot behavior, checkpoint order, Stack
+accounting, workspace, page-table, NX, TLB or ownership contract.
 
-The exact Rustfmt diff identifies two formatting-only changes in
-`src/boot/orchestrator/mod.rs`: the wrapping of the unsafe
-`bootstrap_stack_bounds()` call and the wrapping of the
-`post_boot_info_capture` checkpoint call. The source correction is recorded
-in commit `d7057a5` (`style(boot): apply rustfmt to early stack checkpoints`).
-It changes no boot behavior, checkpoint order, Stack accounting, workspace,
-page-table, NX, TLB or ownership contract.
+The corrected candidate passed exact-commit CI #187 on `b3bf598` in 2m 13s.
+Rustfmt, Clippy, Kernel/ELF/ISO build and all five QEMU profiles passed. The
+first early checkpoint reports 9,728 B headroom in the standard profiles;
+boot-info capture lowers this to 7,896 B. Page-table inspector, descriptor
+setup and kernel-image audit do not add further high-water in the current
+checkpoint set. The pre-reclaim checkpoint is 6,200 B. The same 1,832 B and
+1,696 B increases are present in CR3 rollback, with a 2,720 B higher baseline.
+K-02A.6 is accepted as a diagnostic milestone; it does not reduce Stack usage.
 
-The `cargo metadata unavailable` text in the log is emitted by the intentional
-unit test `test_main_writes_report_when_metadata_fails`; it is not the workflow
-failure. The dedicated hosted-platform lockfile validation step completed and
-the workflow advanced to Rustfmt. The next exact-commit CI must confirm
-formatting, then continue through Clippy, Kernel/ELF/ISO and all five QEMU
-profiles before K-02A.6 can be accepted. No early-stack measurement or
-optimization conclusion is drawn from CI #186.
+The `cargo metadata unavailable` text in the CI #186 log is emitted by the
+intentional unit test `test_main_writes_report_when_metadata_fails`; it is not
+the workflow failure. The dedicated hosted-platform lockfile validation step
+completed and the workflow advanced to Rustfmt.
