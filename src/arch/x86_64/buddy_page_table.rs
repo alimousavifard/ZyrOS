@@ -776,26 +776,6 @@ fn commit_hhdm_nx_transition(
         stack_end,
     );
 
-    macro_rules! rollback_and_verify {
-        () => {
-            rollback_and_verify_hhdm_nx_transaction(
-                active,
-                direct_map,
-                physical_base,
-                kernel_virtual_base,
-                hhdm_virtual_base,
-                aliases,
-                original_audit,
-                &snapshots,
-                cpu,
-                stack_start,
-                stack_end,
-                checkpoint_namespace,
-                &mut stack_checkpoint,
-            )
-        };
-    }
-
     let alias_count = usize::try_from(original_audit.entries)
         .map_err(|_| "HHDM NX transaction alias count does not fit usize")?;
     if alias_count > aliases.len() {
@@ -827,6 +807,26 @@ fn commit_hhdm_nx_transition(
     let cpu = unsafe { TlbCpuState::capture() };
     if cpu.paging_levels() != active.levels() {
         return Err("HHDM NX transaction paging level changed during preparation");
+    }
+
+    macro_rules! rollback_and_verify {
+        () => {
+            rollback_and_verify_hhdm_nx_transaction(
+                active,
+                direct_map,
+                physical_base,
+                kernel_virtual_base,
+                hhdm_virtual_base,
+                aliases,
+                original_audit,
+                &snapshots,
+                cpu,
+                stack_start,
+                stack_end,
+                checkpoint_namespace,
+                &mut stack_checkpoint,
+            )
+        };
     }
 
     // Retain every local, global-safe invalidation plan before the first PTE
