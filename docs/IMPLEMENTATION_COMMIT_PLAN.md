@@ -100,7 +100,7 @@ reduction in this measurement-only change.
 ```
 
 **Primary files**: `src/boot/orchestrator/mod.rs`,
-`scripts/check-stack-telemetry.py`, `scripts/test-qemu.sh`,
+`src/arch/x86_64/kernel_image.rs`, `scripts/check-stack-telemetry.py`, `scripts/test-qemu.sh`,
 `scripts/render-qemu-summary.sh`, `tests/test_stack_telemetry.py`,
 `tests/test_qemu_summary.py`, `docs/STATUS.md`, `docs/ROADMAP.md`.
 
@@ -250,7 +250,13 @@ root cause of those CI failures.
 
 ### K-02B.1 — Remove redundant physical-alias audit Stack scratch buffer
 
-**Proposed subject**
+**Accepted by exact-commit CI #185** on commit `5122930`. The five QEMU
+profiles passed and each profile gained 1,056 bytes of final headroom compared
+with CI #184. The outer Buddy alias-audit checkpoint no longer increases
+high-water; the post-NX audit still adds 792 bytes while nested in the NX
+transaction. The 16 KiB target remains unmet.
+
+**Original proposed subject**
 
 ```text
 perf(boot): remove redundant physical-alias audit stack buffer
@@ -271,15 +277,48 @@ checks, alias coverage accounting and fail-closed behavior. Do not change the
 `tests/test_nx_transaction_source.py`, `docs/STATUS.md`, `docs/ROADMAP.md`,
 `CHANGELOG.md`.
 
-**Acceptance**: source regression tests prove the fixed-capacity local u64
-array is absent, unique executable table frames are counted from prior
-validated records, and duplicate leaf-slot rejection remains fail-closed.
-Rustfmt, both Clippy jobs, host/freestanding/platform checks, Kernel/ELF/ISO,
-all five QEMU profiles and exact-commit CI must pass. Compare the new
-`buddy_nx_commit_alias_audit_complete` and rollback alias-audit headroom against
-CI #184; claim a measured reduction only if the exact-commit logs show it.
+**Acceptance (met by CI #185)**: source regression tests prove the
+fixed-capacity local u64 array is absent, unique executable table frames are
+counted from prior validated records, and duplicate leaf-slot rejection
+remains fail-closed. Rustfmt, Clippy, host/freestanding/platform checks,
+Kernel/ELF/ISO and all five QEMU profiles passed on the exact commit. CI #185
+measured the 1,056-byte final-headroom improvement against CI #184.
 Preserve the 64 KiB stack, 256-byte canary, 2 KiB hard minimum, 128-record
 alias capacity, 512-frame page-table workspace and production CR3 NO-GO policy.
+
+### K-02A.6 — Early Orchestrator Stack localization
+
+**Proposed subject**
+
+```text
+test(boot): localize early orchestrator stack usage
+```
+
+**Suggested body**
+
+```text
+Add ordered bootstrap-stack checkpoints after CPU initialization, boot-info
+capture, active page-table inspector construction, descriptor-table setup and
+kernel-image mapping audit. Extend the parser and regression fixtures to require
+the early phases before pre-reclaim. Obtain only the linker-defined stack
+symbols for early diagnostics; keep full KernelImageLayout validation at its
+original boot stage. Preserve all boot, mapping, ownership and failure behavior.
+This is a measurement-only change; do not resize the stack or move workspaces.
+```
+
+**Primary files**: `src/boot/orchestrator/mod.rs`,
+`src/arch/x86_64/kernel_image.rs`, `scripts/check-stack-telemetry.py`,
+`tests/test_stack_telemetry.py`, `tests/test_boot_diagnostics.py`,
+`docs/STATUS.md`, `docs/ROADMAP.md`, `CHANGELOG.md`.
+
+**Acceptance**: exactly one early checkpoint for each named phase, in boot
+order and before `pre_reclaim`, in all five QEMU profiles; parser rejects missing,
+duplicate and out-of-order phases; each checkpoint preserves 65,536-byte stack
+accounting, the 256-byte canary, current-RSP bounds and the 2 KiB hard minimum.
+No stack-size, workspace-capacity, NX, TLB, ownership or CR3 behavior change.
+Rustfmt, Clippy, Kernel/ELF/ISO build, all five QEMU profiles and exact-commit CI
+must pass. Interpret the first phase with high-water growth as the next refactor
+target; do not infer that an unchanged high-water proves low stack use.
 
 ### K-02B — Data-driven Bootstrap Stack usage reduction
 
@@ -292,8 +331,8 @@ fix(boot): reduce measured bootstrap stack usage
 **Suggested body**
 
 ```text
-Use accepted K-02A.5 transaction telemetry and compiler/source analysis to
-identify the largest bootstrap stack consumers. Move only proven large
+Use accepted K-02A.5/K-02A.6 telemetry, CI #185's measured K-02B.1 reduction,
+and compiler/source analysis to identify the largest bootstrap stack consumers. Move only proven large
 temporaries into bounded, ownership-explicit workspaces and preserve their
 mapping, lifetime and audit contracts. Change the stack reservation only when
 measured evidence and linker/runtime audits justify it. Preserve canary and

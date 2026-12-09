@@ -3,23 +3,76 @@
 **Snapshot date:** 2026-12-09
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable release
-**Working-copy note:** CI #184 accepted commit `3c00f1a` after the strict Rustfmt failure in CI #183 was corrected. The CI #184 diagnostics isolate a 1,848-byte high-water increase at the post-alias-audit checkpoint inside the HHDM NX commit and rollback paths. The current local `main` candidate `3099af7` removes the 1,024-byte `writable_table_frames` scratch array from `audit_physical_aliases` by reusing the existing alias inventory scan. This is a source-level stack reduction candidate; its measured effect awaits exact-commit CI. The macro-scope recovery change remains in the source but was not established as the cause of CI #182/#183 failures.
+**Working-copy note:** CI #185 accepted commit `5122930` and measured the K-02B.1 physical-alias audit optimization. Removing the 1,024-byte local scratch array increased final headroom by 1,056 bytes in all five QEMU profiles. The outer Buddy alias-audit checkpoint no longer increases high-water; the post-NX alias audit still adds 792 bytes while nested inside the NX transaction. The pre-reclaim baseline remains 6,168 bytes of headroom; the 16 KiB target remains unmet. The current K-02A.6 candidate adds early Orchestrator checkpoints after CPU initialization, boot-info capture, page-table inspector setup, descriptor-table setup and kernel-image audit. It obtains only the linker-defined stack bounds for these early diagnostics; full `KernelImageLayout` validation remains at its original boot stage. The candidate is diagnostic-only and awaits exact-commit CI.
 
 ## 1. Validation snapshot
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #184** · `3c00f1aaa9b16f2aa9292dfdee18ae5cc5d76521` | **Passed** · workflow and five QEMU profiles |
-| Latest failed exact-commit CI | **GitHub Actions #183** · `9e5f31f` | **Failed at strict Rustfmt check** · no QEMU profiles ran |
-| Current local candidate | `3099af7` | Pending exact-commit CI; one 1,024-byte audit scratch array removed |
-| Total CI duration | CI #184 | 2m 07s |
-| Rust compiler / Cargo | CI #184 | `rustc 1.100.1`; `cargo 1.100.1` |
-| Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #184 | All five profiles passed |
-| Boot diagnostics artifact | CI #184 | Produced; 20 log files across five profiles |
-| Full-source artifact | CI #184 | Produced; 655 KB |
-| Platform lock/license artifact | CI #184 | Produced; 6.66 KB |
-| ISO artifact | CI #184 | Produced; 1.47 MB |
+| Latest accepted exact-commit CI | **GitHub Actions #185** · `5122930` | **Passed** · workflow and five QEMU profiles |
+| Latest failed exact-commit CI | **GitHub Actions #183** · `9e5f31f` | **Failed at strict Rustfmt check** · corrected by `3c00f1a`; CI #184 passed |
+| Latest accepted stack optimization | `3099af7` + `5122930` | **Accepted by CI #185** · +1,056 B final headroom in all five profiles |
+| Current local candidate | K-02A.6 early Orchestrator checkpoints | Pending exact-commit CI; no page-table/NX/allocator behavior change intended |
+| Total CI duration | CI #185 | 1m 53s |
+| Rust compiler / Cargo | CI #185 | `rustc 1.100.1`; `cargo 1.100.1` |
+| Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #185 | All five profiles passed |
+| Boot diagnostics artifact | CI #185 | Produced; 20 log files across five profiles |
+| Full-source artifact | CI #185 | Produced; 656 KB |
+| Platform lock/license artifact | CI #185 | Produced; 6.66 KB |
+| ISO artifact | CI #185 | Produced; 1.47 MB |
 | Production CR3 activation | Current | **NO-GO** |
+
+CI #185 completed in 1m 53s for commit `5122930`. It produced a 1.47 MB
+bootable ISO, 43.8 KB boot diagnostics archive, 656 KB full-source snapshot
+with hosted lockfile, and 6.66 KB platform lock/license report. The recorded
+cache state was `non-exact-or-miss` with `Exact cache hit=false`; the report
+lists a 57 MB Cargo registry, 21 MB root target and 357 MB `platform/target`
+after restore. This single run is not a controlled performance benchmark.
+
+The CI #185 QEMU acceptance matrix reports these 64 KiB bootstrap-stack
+measurements (bytes):
+
+| Profile | Pre-reclaim | Pre-CR3 | Final | Final high-water |
+|---|---:|---:|---:|---:|
+| Normal | 6,168 | 6,168 | 4,376 | 60,904 |
+| Exception | 6,168 | 6,168 | 4,376 | 60,904 |
+| IST1 | 6,168 | 6,168 | 4,376 | 60,904 |
+| CR3 rollback | 8,888 | 8,888 | 7,096 | 58,184 |
+| HHDM NX rollback | 6,168 | 6,168 | 4,104 | 61,176 |
+
+All five profiles passed and remain above the 2 KiB hard minimum. The 16 KiB
+engineering target remains unmet. Final headroom is 4,104–7,096 bytes, an
+increase of exactly 1,056 bytes over CI #184 in every profile.
+
+The CI #185 internal checkpoints confirm that the outer Buddy alias audit no
+longer increases high-water: `buddy_run_entry` and
+`buddy_alias_audit_complete` both retain 6,168 bytes in the three standard
+profiles. Entering the NX commit frame reduces headroom to 5,168 bytes. The
+Snapshot, TLB-plan, pre-write validation, PTE publication, TLB invalidation and
+PTE verification checkpoints remain flat. The post-NX alias audit then adds
+792 bytes, leaving 4,376 bytes. In the rollback profile, rollback PTE
+validation adds 272 bytes and restored alias-audit verification adds a further
+792 bytes, leaving 4,104 bytes.
+
+K-02B.1 is accepted by exact-commit CI #185: the 1,024-byte
+`writable_table_frames` scratch array was removed from `audit_physical_aliases`
+by reusing the existing alias inventory scan. Duplicate executable leaf-slot
+rejection, unique table-frame counting, writable supervisor HHDM validation,
+128-record capacity and fail-closed behavior remain intact. The measured
+headroom gain is 1,056 bytes, not an assumed one-to-one 1,024-byte reduction.
+
+K-02A.6 is the next diagnostic stage. The earliest current watermark is already
+6,168 bytes before the pre-reclaim boundary, while `boot::orchestrator::run()`
+remains a large monolithic function. The new early checkpoints will determine
+whether high-water is already elevated after CPU initialization or whether
+boot-info capture, page-table inspection, descriptor setup or kernel-image
+audit causes the first additional growth. Do not change Stack size, workspace
+capacity or NX transaction semantics until exact-commit evidence identifies
+the next safe optimization.
+
+Production CR3 activation remains **NO-GO**; the test-only rollback probe is
+not production transition-safety proof. Keep the single-job workflow until
+measured stage timings justify a change in job topology.
 
 CI #184 completed in 2m 07s for commit `3c00f1a`. It produced a 1.47 MB
 bootable ISO, 43.9 KB boot diagnostics archive, 655 KB full-source snapshot

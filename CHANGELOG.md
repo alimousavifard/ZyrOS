@@ -1,15 +1,22 @@
-## Unreleased — K-02B.1 physical-alias audit stack-buffer reduction candidate
+## Unreleased — K-02A.6 early Orchestrator Stack localization candidate
 
 ### Changed
-- Remove the local `[u64; MAX_PHYSICAL_ALIAS_RECORDS]` scratch array from `audit_physical_aliases`; at the current capacity of 128 records it reserved 1,024 bytes on the function's stack.
-- Reuse the existing complete alias-inventory scan to identify previously validated executable aliases that reference the same page-table frame.
-- Preserve duplicate leaf-slot rejection, writable supervisor HHDM translation checks, bounded workspace accounting, alias coverage validation and fail-closed behavior.
-- Keep the 128-record alias inventory, 512-frame page-table workspace, 64 KiB bootstrap stack, PTE/NX transaction, TLB invalidation and rollback semantics unchanged.
+- Add ordered bootstrap-stack checkpoints after CPU initialization, boot-info capture, page-table inspector construction, descriptor-table setup and kernel-image audit.
+- Require all five early checkpoints in the telemetry parser and add missing/out-of-order regression coverage.
+- Obtain only the linker-defined stack symbols for early diagnostics; keep full `KernelImageLayout` validation at its original boot stage.
+- Keep the 64 KiB bootstrap stack, 256-byte canary, 2 KiB hard minimum, all workspaces, page-table capacities, NX transaction and ownership behavior unchanged.
 
 ### Validation boundary
-- CI #184 accepted parent commit `3c00f1a` with all five QEMU profiles. Its internal telemetry shows a 1,848-byte high-water increase at the post-alias-audit checkpoint in both normal commit and rollback audit paths; the preceding NX transaction checkpoints remain flat.
-- The 1,024-byte array is a concrete stack-resident candidate, but the actual headroom improvement is not claimed until exact-commit CI measures the change.
-- Local validation: 62 Python tests, metadata validation, Bash syntax, Python compilation, workflow YAML parsing and `git diff --check` pass. Rustfmt, Clippy, Cargo, Kernel build, ELF/ISO and QEMU require exact-commit CI.
+- Local validation: 65 Python tests, project metadata validation, Bash syntax, Python compilation and `git diff --check` pass.
+- Rustfmt, Clippy, Cargo builds, ELF/ISO and all five QEMU profiles require exact-commit CI. This is a diagnostic-only candidate and makes no stack-reduction claim.
+
+## CI #185 accepted — K-02B.1 physical-alias audit Stack reduction
+
+- Commit `5122930` passed GitHub Actions #185 in 1m 53s; all five QEMU profiles passed and four artifacts were produced.
+- Removing the 1,024-byte local `writable_table_frames` array from `audit_physical_aliases` increased final headroom by 1,056 bytes in every profile: Normal/Exception/IST1 3,320→4,376 B; CR3 rollback 6,040→7,096 B; HHDM NX rollback 3,048→4,104 B.
+- The outer Buddy alias-audit checkpoint now remains at 6,168 B in the standard profiles. Inside the NX transaction, the post-alias audit still adds 792 B after the 5,168 B transaction-entry checkpoint; rollback PTE validation adds 272 B before its 792 B alias-audit increase.
+- Duplicate executable leaf-slot rejection, unique table-frame counting, writable supervisor HHDM validation, the 128-record inventory capacity and fail-closed behavior remain intact.
+- The 16 KiB engineering headroom target remains unmet. The next diagnostic stage adds early Orchestrator checkpoints before pre-reclaim; no further workspace or Stack-size changes are accepted without exact-commit evidence.
 
 ## CI #184 accepted — K-02A.5 HHDM NX transaction Stack-phase isolation
 
