@@ -1,3 +1,31 @@
+## Unreleased — Buddy page-table internal Stack isolation candidate (K-02A.4, `56d4c27`)
+
+### Changed
+- Add named Stack checkpoints inside `buddy_page_table::run` to distinguish the function-entry frame, backing/HHDM validation, reservation validation, physical-alias audit, NX preflight/rollback/transition, Buddy domain and allocator setup, table-frame lifecycle, detached mapping lifecycle, workspace release and final accounting.
+- Pass the bootstrap-stack bounds and a monomorphized checkpoint callback into the Buddy experiment; keep the architecture module independent of the boot diagnostics module.
+- Require the new internal checkpoints in the telemetry parser for both ordinary and CR3-rollback profiles; keep the HHDM rollback checkpoint profile-specific and optional.
+- Add selected internal checkpoint headroom columns to the consolidated QEMU summary and require those measurements in every profile that executes the Buddy experiment, including CR3 rollback.
+- Preserve the 64 KiB stack, 256-byte canary, 2 KiB hard minimum, 512-frame candidate page-table workspace, Buddy ownership rules and production CR3 NO-GO policy.
+
+### Validation boundary
+- Local validation: all 50 Python tests pass; Bash syntax, Python compilation, workflow YAML parsing and `git diff --check` pass.
+- The internal checkpoints use the same stack-audit/report frame; compare deltas from `buddy_run_entry` and between phases rather than treating reporter overhead as application stack reduction.
+- Rustfmt, Clippy, Kernel build, ELF/ISO and all five QEMU profiles require exact-commit CI; Cargo/Rust/QEMU are not installed in this editing environment.
+- This is an instrumentation-only change; it does not claim reduced Stack usage or a changed memory ownership contract.
+
+## CI #180 accepted — Buddy experiment boundary isolation (K-02A.3)
+
+### Accepted evidence
+- Commit `9fb59a9` passed GitHub Actions #180 in 1m 50s with all five QEMU profiles.
+- Final 64 KiB bootstrap-stack headroom ranged from 3,128 to 6,072 bytes; the 16 KiB engineering target remains unmet.
+- Serial diagnostics show the first 2,816-byte high-water increase inside the outer `buddy_page_table::run` call boundary in four profiles; HHDM NX rollback adds 224 bytes.
+- The evidence narrows the suspect region but does not yet identify a specific inner function or variable.
+- Four CI artifacts were produced: ISO, boot diagnostics, full-source snapshot with platform lockfile, and platform lock/license report.
+
+### Next
+- K-02A.4 adds internal checkpoints inside `buddy_page_table::run`.
+- Do not resize the stack or alter fixed workspace capacities until the inner source of high-water growth is isolated and accepted by exact-commit CI.
+
 # Changelog
 
 ## Unreleased — page-table experiment Stack isolation candidate (K-02A.3)
