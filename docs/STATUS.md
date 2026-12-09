@@ -54,16 +54,39 @@ feature-gated QEMU profiles inject shortages in free-block, bitmap,
 prepared-descriptor and committed-descriptor storage.
 
 CI #195 on `f157f58` passed the 89 Python regression tests and project metadata
-check, then stopped at the strict Rustfmt gate. No Cargo host/freestanding
-tests, Clippy, Kernel build, ISO or QEMU profile ran. The log identified
-formatting-only differences in `integration_tests.rs` and
-`orchestrator/mod.rs`. The follow-up candidate applies those exact Rustfmt
-changes and also makes the metadata guard accept Rustfmt's canonical trailing
-comma in the nested generic type; this prevents the next metadata step from
-failing after formatting. Local validation now passes 90 Python tests and the
-metadata check. Rustfmt itself, Cargo, Clippy, Kernel/ELF/ISO and all nine QEMU
-profiles still require exact-commit CI. K-03 remains **not accepted** until
-those gates pass.
+check, then stopped at the strict Rustfmt gate. CI #196 on `08d09f9` passed the
+updated Python inventory, metadata, strict Rustfmt, dependency-license audit,
+host/freestanding memory-core checks, 33 Hosted Platform tests, both Clippy
+jobs, Kernel build, ELF/W^X checks and ISO generation. The five established
+QEMU profiles all passed.
+
+The first new `buddy-capacity-free-blocks` QEMU profile reached the terminal
+boot marker and emitted `workspace=free-blocks frames=64763 reservations=647
+pmm_probe=1 committed=0 restored=1`, plus
+`ZYROS_BUDDY_CAPACITY_FALLBACK_PASSED`. Its QEMU harness then failed because a
+later generic audit still required a final Buddy ownership-commit inventory in
+all non-CR3 profiles. That requirement contradicts the intentionally restored
+PMM state in a capacity-fallback profile. The remaining three capacity profiles
+were not run. The current follow-up changes the harness to require Buddy commit
+only when no capacity fallback is requested, and to reject any Buddy ownership
+commit marker in a fallback profile. The metadata guard is updated to enforce
+this distinction. Local validation passes 92 Python tests, the project
+metadata check, Bash syntax checks and Python compilation. Rustfmt, Cargo,
+Clippy, Kernel/ELF/ISO and QEMU still require exact-commit CI #197.
+
+CI #196 also exposes a separate Stack regression: final headroom is 14,600 B
+in Normal/Exception/IST1, 24,248 B in CR3 rollback and 14,328 B in HHDM NX
+rollback. The 2 KiB hard minimum remains satisfied, but the previously met
+16 KiB engineering target is now missed in four of five established profiles.
+This is not the CI #196 failure cause; it is a material high-water regression.
+Compared with CI #193, the high-water increased by 7,040 B in Normal,
+Exception, IST1 and HHDM NX rollback, and by 32 B in CR3 rollback. The increase
+is already present at `post_boot_info_phase_handoff` (45,104 B versus 38,064 B),
+so it is attributable to the enlarged `run_after_boot_info` frame before later
+Buddy work begins. The new fallback locals are a likely source, but the exact
+stack allocation still needs compiler-backed confirmation. K-03 remains
+**not accepted** until all nine QEMU profiles pass and this regression has a
+reviewed resolution or explicit engineering decision.
 
 ## 4. Project completion boundary
 

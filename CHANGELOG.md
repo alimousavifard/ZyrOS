@@ -1,3 +1,19 @@
+## Unreleased — CI #196 Buddy fallback harness correction
+
+- Require the final Buddy ownership-commit inventory only for normal committed
+  Buddy profiles; capacity-fallback profiles instead prove that PMM ownership
+  was restored and reject any final Buddy ownership-commit marker.
+- Update the metadata guard and add regression coverage for both the fallback
+  and normal commit branches.
+- Record that CI #196 passed the five established QEMU profiles and the full
+  build through ISO creation. The first free-block fallback reached the boot
+  completion marker and passed the PMM allocation/release probe, but the test
+  harness incorrectly required a Buddy commit. The other three capacity
+  profiles were not run; exact-commit CI #197 remains required.
+- Record the separate Stack regression: 14,328–14,600 B final headroom in four
+  non-CR3 profiles, below the 16 KiB engineering target but above the 2 KiB
+  hard minimum. This remains an open follow-up, not a reason to relax checks.
+
 ## Unreleased — CI #195 formatting and metadata-guard recovery
 
 - Apply the exact Rustfmt line wrapping reported by CI #195 in the memory-core

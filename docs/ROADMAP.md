@@ -293,5 +293,23 @@ in writable-image, HHDM alias and critical-mapping audits.
 Four new QEMU feature profiles inject a shortage into free-block, bitmap,
 prepared-descriptor and committed-descriptor storage. Each must prove that
 claim words are clear, the original reservation inventory is preserved, and a
-real PMM frame can be allocated and returned. This remains a candidate until
-the exact-commit CI passes all nine QEMU profiles and the full workflow.
+real PMM frame can be allocated and returned.
+
+CI #196 (`08d09f9`) passed the five established profiles and all build/test
+gates through ISO creation. The first free-block fallback profile reached the
+terminal boot marker and verified PMM reconstruction plus a real allocate/free
+probe (`pmm_probe=1 committed=0 restored=1`). The workflow then failed in the
+QEMU harness because its generic non-CR3 audit still required a committed Buddy
+manager. That audit is invalid for a fallback profile; the other three new
+profiles were not run. The follow-up makes the commit audit conditional on no
+capacity fallback being requested and rejects any final Buddy commit marker in
+a fallback profile. Local validation passes 92 Python tests, metadata, Bash
+syntax and Python compilation; exact-commit CI #197 must validate the full
+workflow and all nine QEMU profiles.
+
+CI #196 also reports a separate Stack high-water regression: final headroom is
+14,600 B in Normal/Exception/IST1 and 14,328 B in HHDM NX rollback, below the
+16 KiB engineering target (the CR3 rollback profile retains 24,248 B). The
+2 KiB hard minimum remains satisfied. Investigate this regression independently
+before K-03 is accepted; do not increase the Stack size or weaken its checks to
+mask the new frame usage.

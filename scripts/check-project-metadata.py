@@ -535,8 +535,10 @@ require("ZYROS_BUDDY_OWNERSHIP_COMMITTED" in qemu_test
         and "ZYROS_BUDDY_RUNTIME_SELFTEST_PASSED" in qemu_test
         and "BUDDY-OWNERSHIP-COMMIT" in qemu_test
         and "BUDDY-RUNTIME-SELFTEST" in qemu_test
-        and 'if [[ "$EXPECT_CR3_ROLLBACK_TEST" != "1" ]]' in qemu_test,
-        "QEMU test does not require actual Buddy ownership commit and runtime allocation/free in non-CR3 profiles")
+        and 'if [[ "$EXPECT_CR3_ROLLBACK_TEST" != "1" && -z "$EXPECT_BUDDY_CAPACITY_FALLBACK" ]]' in qemu_test
+        and 'elif [[ -n "$EXPECT_BUDDY_CAPACITY_FALLBACK" ]]' in qemu_test
+        and "capacity-fallback profile unexpectedly committed Buddy ownership" in qemu_test,
+        "QEMU test does not distinguish final Buddy ownership commit from capacity-only PMM fallback")
 require("stress_orders = [0u8, 1, 2, 3]" in main
         and "ZYROS_BUDDY_RUNTIME_STRESS_PASSED" in main
         and "stress_final_accounting.largest_free_order()" in main

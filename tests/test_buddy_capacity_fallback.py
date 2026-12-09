@@ -89,6 +89,30 @@ class BuddyCapacityFallbackTests(unittest.TestCase):
         self.assertIn("Corruption, invalid plans/layout, ownership failures, and", source[fail_closed:])
         self.assertIn("ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED", source[fail_closed:])
 
+    def test_qemu_fallback_profile_skips_final_buddy_commit_inventory(self) -> None:
+        qemu = (ROOT / "scripts/test-qemu.sh").read_text(encoding="utf-8")
+        start = qemu.index(
+            'if [[ "$EXPECT_CR3_ROLLBACK_TEST" != "1" && -z "$EXPECT_BUDDY_CAPACITY_FALLBACK" ]]'
+        )
+        end = qemu.index('\nBUDDY_METADATA_LINE=', start)
+        audit = qemu[start:end]
+        self.assertIn('BUDDY-OWNERSHIP-COMMIT', audit)
+        self.assertIn('BUDDY-COMMITTED-ZONE', audit)
+        self.assertIn('elif [[ -n "$EXPECT_BUDDY_CAPACITY_FALLBACK" ]]', audit)
+        self.assertIn('capacity-fallback profile unexpectedly committed Buddy ownership', audit)
+        self.assertIn('ZYROS_BUDDY_OWNERSHIP_COMMITTED', audit)
+
+    def test_normal_profile_still_requires_buddy_commit_inventory(self) -> None:
+        qemu = (ROOT / "scripts/test-qemu.sh").read_text(encoding="utf-8")
+        start = qemu.index(
+            'if [[ "$EXPECT_CR3_ROLLBACK_TEST" != "1" && -z "$EXPECT_BUDDY_CAPACITY_FALLBACK" ]]'
+        )
+        end = qemu.index('\nBUDDY_METADATA_LINE=', start)
+        audit = qemu[start:end]
+        self.assertIn('BUDDY_COMMIT_LINE=', audit)
+        self.assertIn('committed=1 pmm_restoration=forbidden', audit)
+        self.assertIn('BUDDY-COMMITTED-ZONE', audit)
+
     def test_metadata_guard_accepts_rustfmt_generic_trailing_comma(self) -> None:
         metadata = (ROOT / "scripts/check-project-metadata.py").read_text(encoding="utf-8")
         self.assertIn("stress_workspace_matches = re.search(", metadata)

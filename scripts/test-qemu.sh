@@ -825,7 +825,7 @@ if [[ -z "$BUDDY_BATCH_ZONES" || -z "$BUDDY_BATCH_FRAMES" \
   echo "BOOT DIAGNOSIS: Buddy batch-preflight report is missing or its inventory, descriptor sizing, audit, or rollback fields are inconsistent." >&2
   exit 1
 fi
-if [[ "$EXPECT_CR3_ROLLBACK_TEST" != "1" ]]; then
+if [[ "$EXPECT_CR3_ROLLBACK_TEST" != "1" && -z "$EXPECT_BUDDY_CAPACITY_FALLBACK" ]]; then
   BUDDY_COMMIT_LINE="$(grep -E '^\[BUDDY-OWNERSHIP-COMMIT\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
   BUDDY_COMMIT_ZONES="$(sed -nE 's/^\[BUDDY-OWNERSHIP-COMMIT\] zones=([0-9]+) .*/\1/p' <<<"$BUDDY_COMMIT_LINE")"
   BUDDY_COMMIT_FRAMES="$(sed -nE 's/.* frames=([0-9]+) .*/\1/p' <<<"$BUDDY_COMMIT_LINE")"
@@ -846,6 +846,14 @@ if [[ "$EXPECT_CR3_ROLLBACK_TEST" != "1" ]]; then
     || "$COMMITTED_ZONE_FRAMES" -ne "$BUDDY_COMMIT_FRAMES" \
     || "$COMMITTED_ZONE_ALLOCATED" -ne 0 ]]; then
     echo "BOOT DIAGNOSIS: committed per-zone free inventory does not sum to the committed manager total." >&2
+    exit 1
+  fi
+elif [[ -n "$EXPECT_BUDDY_CAPACITY_FALLBACK" ]]; then
+  # A capacity-fallback profile must preserve PMM ownership; accepting a
+  # simultaneous final Buddy commit would hide a split/duplicate ownership bug.
+  if grep -Eq '^\[BUDDY-OWNERSHIP-COMMIT\] |^\[BUDDY-COMMITTED-ZONE\] ' "$SERIAL_LOG" 2>/dev/null \
+      || grep -Fq '[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMITTED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: capacity-fallback profile unexpectedly committed Buddy ownership." >&2
     exit 1
   fi
 fi
