@@ -668,6 +668,14 @@ alignment warning; ELF audit proves the Buddy pool symbol is 64 KiB aligned and
 no PT_LOAD is W+X; ISO and all nine QEMU profiles pass with existing stack,
 PMM/Buddy, NX, TLB and rollback telemetry unchanged in meaning.
 
+**CI #200 failure and recovery**: the exact-commit run `db4b9b2` passed the
+Kernel build and ELF inspection; the linker alignment warning was gone. The
+new audit failed because `nm -C` emits the fully qualified demangled Rust
+symbol, while the `awk` predicate compared only `$NF` with the unqualified
+name. The recovery searches the full line and retains the independent
+64 KiB-address check. Regression tests accept a qualified Rust symbol and
+reject a misaligned one. CI #200 did not run W^X completion, ISO or QEMU.
+
 ### K-04 — Typed Boot Phases
 
 **Proposed subject**

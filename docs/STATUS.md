@@ -80,17 +80,23 @@ K-03 and K-03A are accepted.
 
 ## 4. K-03B follow-up — linker BSS output alignment
 
-CI #199 exposed a linker warning:
+CI #199 exposed a linker warning because the output `.bss` section was only
+4 KiB aligned while `BuddyPageTableTestMemory` requires 64 KiB. The K-03B
+candidate aligned the output section to 64 KiB and added a linker assertion.
+CI #200 (`db4b9b2`, `Align BSS for 64 KiB Buddy storage`) successfully built
+the Kernel and ELF, and the previous rust-lld alignment warning disappeared.
+The new ELF audit then failed because it compared `$NF` from `nm -C` with the
+bare symbol name. Rust demangling emits the fully qualified module path, so
+the symbol existed but the exact-field comparison could not find it. No QEMU
+profile ran in #200.
 
-`rust-lld: address (0xffffffff8005e000) of section .bss is not a multiple of alignment (65536)`
-
-The source contains `BuddyPageTableTestMemory` with `#[repr(C, align(65536))]`
-inside `.bss.zyros_buddy_page_table_test`, while `linker.ld` aligned the output
-`.bss` section to only 4 KiB. The next bounded maintenance change aligns the
-output `.bss` section to 64 KiB, adds a linker assertion and verifies the
-linked `BUDDY_PAGE_TABLE_TEST_MEMORY` symbol address in the ELF audit. This is
-a linker/ELF correctness cleanup; it must preserve the 64 KiB bootstrap Stack,
-all BSS reservations, W^X and all nine QEMU behaviors.
+The recovery candidate changes the lookup to search the complete demangled
+line for `BUDDY_PAGE_TABLE_TEST_MEMORY`, while still validating that the
+extracted address is hexadecimal and ends in `0000`. Regression tests cover
+a fully qualified symbol and reject a misaligned address. K-03B remains
+unaccepted until exact-commit CI completes the ELF audit and all nine QEMU
+profiles. Preserve the 64 KiB bootstrap Stack, all BSS reservations, W^X and
+all existing PMM/Buddy/NX/TLB/rollback behavior.
 
 CI #199 also completed Clippy with warnings (58 memory-core warnings and 52
 Kernel warnings in the reported jobs, plus hosted-platform warnings). These are

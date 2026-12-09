@@ -22,7 +22,7 @@ fi
 # The Buddy page-table experiment owns a 128 KiB static pool but deliberately
 # suballocates a single 64 KiB aligned range. Verify the linker kept the symbol
 # aligned; this complements the linker-script assertion on the .bss section.
-buddy_pool_address="$("$nm_bin" -C -n "$elf_path" | awk '$NF == "BUDDY_PAGE_TABLE_TEST_MEMORY" { print $1; exit }')"
+buddy_pool_address="$("$nm_bin" -C -n "$elf_path" | awk 'index($0, "BUDDY_PAGE_TABLE_TEST_MEMORY") { print $1; exit }')"
 if [[ -z "$buddy_pool_address" ]]; then
     echo "[FAIL] 64 KiB Buddy page-table test pool symbol is missing from the ELF" >&2
     exit 1

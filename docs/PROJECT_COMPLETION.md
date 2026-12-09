@@ -1,6 +1,6 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline:** exact-commit CI #197, commit `23955c7c8b80f22e8788dea88c7cefc6c9439c36`, 2026-12-09.
+**Assessment baseline:** exact-commit CI #199, commit `e3b12554bb9ddf8ec9f8f33c99471c391bc8048c`, 2026-12-09.
 **Kernel package:** `0.0.80` experimental.
 **Release status:** no stable or generally usable OS release.
 
@@ -71,3 +71,13 @@ CR3 rollback and HHDM NX rollback paths. They do not prove production CR3
 activation, SMP, preemption, user-mode isolation, filesystem durability,
 networking, APIC routing, hardware-timer operation or a usable end-user
 environment. Production CR3 activation remains **NO-GO**.
+
+## Latest pending change — K-03B linker/ELF audit
+
+CI #200 (`db4b9b2`) successfully built the Kernel and ELF after the `.bss`
+output alignment change; the prior rust-lld alignment warning was absent.
+The new ELF audit failed because the demangled Rust symbol includes a module
+path and the audit compared only the final field. A recovery candidate now
+matches the symbol name within the full demangled line and keeps the 64 KiB
+alignment check. CI #200 did not reach W^X completion, ISO or QEMU, so K-03B
+is not accepted yet.

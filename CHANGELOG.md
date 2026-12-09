@@ -1,3 +1,19 @@
+## Unreleased — CI #200 ELF audit false-negative recovery
+
+- CI #200 (`db4b9b2`, `Align BSS for 64 KiB Buddy storage`) passed formatting,
+  repository tests, host/platform checks, Clippy, Kernel build and ELF
+  inspection. The previous rust-lld BSS alignment warning was absent.
+- The new ELF audit stopped before W^X completion and QEMU because its `awk`
+  predicate required the final field of `nm -C` output to equal the bare
+  `BUDDY_PAGE_TABLE_TEST_MEMORY` name. Rust's demangled output includes the
+  module path, so the predicate produced a false "symbol missing" failure.
+- Search the full demangled line for the symbol name, then validate the
+  extracted address remains 64 KiB aligned. Add positive regression coverage
+  for a fully qualified Rust symbol and negative coverage for a misaligned
+  symbol address.
+- CI #200 did not complete the ELF audit, ISO packaging or any of the nine
+  QEMU profiles. K-03B remains pending exact-commit CI.
+
 ## Accepted — CI #199 K-03 / K-03A; K-03B linker alignment follow-up
 
 - Exact-commit CI #199 (`e3b12554bb9ddf8ec9f8f33c99471c391bc8048c`) passed the

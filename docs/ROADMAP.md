@@ -327,15 +327,16 @@ K-03 and K-03A are accepted; production CR3 activation remains NO-GO.
 
 ## K-03B — Linker BSS output alignment (Candidate)
 
-CI #199 passed all functional gates but emitted:
+CI #199 exposed a 64 KiB input/output BSS alignment mismatch. K-03B aligned
+the output `.bss` section to 64 KiB and added a linker `ASSERT`. CI #200
+successfully built the Kernel and ELF with the linker warning gone, but the
+ELF audit failed because it compared the final whitespace-delimited field of
+`nm -C` output with the bare Rust symbol name. The demangled name includes its
+module path. The recovery candidate searches the complete line and tests both
+qualified-symbol acceptance and rejection of a misaligned address.
 
-`rust-lld: address (0xffffffff8005e000) of section .bss is not a multiple of alignment (65536)`
-
-The source declares `BuddyPageTableTestMemory` with
-`#[repr(C, align(65536))]` in `.bss.zyros_buddy_page_table_test`, while the
-linker script aligned the output `.bss` section to 4 KiB. This follow-up aligns
-the output section to 64 KiB, adds a linker `ASSERT`, and makes the ELF audit
-verify that the linked `BUDDY_PAGE_TABLE_TEST_MEMORY` symbol address is 64 KiB
-aligned. The change must preserve the 64 KiB bootstrap Stack, all BSS
-reservations, W^X, and all nine QEMU behaviors. K-04 follows after K-03B is
-accepted.
+CI #200 did not complete W^X validation, ISO packaging or QEMU. K-03B remains
+a candidate until exact-commit CI passes the corrected ELF audit and all nine
+QEMU profiles. Preserve the 64 KiB bootstrap Stack, all BSS reservations,
+W^X, and existing memory ownership and rollback behavior. K-04 follows only
+after K-03B is accepted.
