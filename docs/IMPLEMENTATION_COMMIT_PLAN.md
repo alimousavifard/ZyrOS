@@ -479,10 +479,15 @@ fix(memory): preserve PMM on Buddy capacity fallback
 
 ```text
 Make Buddy capacity assessment authoritative for the final allocator handoff.
-When bounded Buddy metadata is insufficient, perform no ownership transfer and
-continue with the validated PMM backend. Keep corruption, ownership mismatch,
-and invalid reservation failures fail-closed. Add fault-injection coverage for
-each metadata workspace and prove that fallback leaves PMM usable.
+The reversible rehearsal already skips Buddy on a capacity-only shortfall,
+but the final prepared-batch path currently halts on every preparation error.
+Before the one-way Buddy commit, classify capacity-only errors, release every
+uncommitted zone claim, recover the original physical-domain parts, and
+reconstruct a PMM with the same memory map, reservations, frame size and
+accounting. Prove PMM allocation/release remains usable after fallback.
+Keep corruption, ownership mismatch, invalid plans/reservations, accounting
+mismatch and claim leaks fail-closed. Add fault-injection coverage for each
+metadata workspace and for rollback after partial preparation.
 ```
 
 **Primary files**: `src/boot/workspaces.rs`,
@@ -490,11 +495,14 @@ each metadata workspace and prove that fallback leaves PMM usable.
 `tests/` or the relevant hosted memory-core test modules, QEMU scripts,
 `docs/STATUS.md`, relevant Buddy ADRs.
 
-**Acceptance**: Buddy-success path unchanged; capacity-only failure selects PMM;
-no partial claim/ownership transfer; PMM allocation and release remain valid;
-corruption and ownership errors still stop boot; 256 MiB, 512 MiB and 1 GiB
-profiles plus injected workspace-capacity failures pass. Any larger-memory
-profile may run in extended/nightly CI if it would materially lengthen PR CI.
+**Acceptance**: Buddy-success path unchanged; final capacity-only failure
+selects PMM before commit; every reversible claim and prepared slot is empty;
+no partial ownership transfer; reconstructed PMM has identical total-frame
+accounting and can allocate/release a probe frame; corruption, invalid plans,
+ownership errors and claim leaks still stop boot. Inject shortfalls separately
+for free-block, bitmap, prepared-descriptor and committed-descriptor workspaces.
+Run 256 MiB, 512 MiB and 1 GiB profiles plus the injected failures. Any larger
+profile may run in extended/nightly CI if it materially lengthens PR CI.
 
 ## Hosted architecture and platform
 
@@ -800,7 +808,21 @@ work must wait for all Kernel milestones. Each PR must remain independently
 reviewable and must not introduce cross-workspace or privilege-boundary
 violations.
 
-### K-02B.3 — BSS-backed critical page-table token pool
+### K-02B.3 — BSS-backed critical page-table token pool (Accepted)
+
+**Accepted by exact-commit CI #193** on `df0333d`. The 512-slot candidate
+frame-token pool and activity bitmap use the one-shot `BootWorkspaces` BSS
+inventory. The raw backing is aligned `MaybeUninit<u64>` storage; typed
+`Option<PhysicalFrame<'allocator>>` views are created only while borrowing the
+live PMM allocator. No ownership token is widened to `'static`.
+
+All five QEMU profiles passed. Final headroom is 21,640 B in Normal/Exception/
+IST1, 24,280 B in CR3 rollback and 21,368 B in HHDM NX rollback. The 16 KiB
+engineering target is met in all profiles; the 2 KiB hard minimum remains
+unchanged. The synthetic reclaim-contract test reduces headroom by 3,376 B in
+the standard profiles and 3,376 B in CR3 rollback, leaving the accepted
+minimum above target.
+
 
 **Proposed subject**
 

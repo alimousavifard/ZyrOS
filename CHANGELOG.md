@@ -1,4 +1,16 @@
-## Unreleased — K-02B.2 Orchestrator phase-frame split candidate
+# Changelog
+
+## Unreleased — CI #193 baseline reconciliation
+
+- Record exact-commit CI #193 acceptance for K-02B.3 and all five QEMU profiles.
+- Record measured final Bootstrap Stack headroom of 21,368–24,280 bytes; the
+  16 KiB engineering target is met in all five profiles.
+- Add a workstream-based project completion assessment; do not imply that the
+  experimental Kernel is a generally usable or stable operating system.
+- Clarify K-03 as the next memory milestone: capacity-only failure in the final
+  Buddy preparation path must reconstruct PMM before the one-way commit, while
+  corruption and ownership failures remain fail-closed.
+
 
 Implementation candidate: DCO-signed commit `d523255`; exact-commit CI #190 pending.
 

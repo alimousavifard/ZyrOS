@@ -3,26 +3,109 @@
 **Snapshot date:** 2026-12-09
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable release
-**Working-copy note:** CI #187 accepted the early Orchestrator telemetry. CI #188 was a Rustfmt-only failure; its formatting correction `8727541` passed strict Rustfmt in CI #189. CI #189 on `6ef8385` passed Clippy, Kernel/ELF/ISO build, then Normal QEMU failed closed at `boot_info_memory_map_validated` with 1,576 B usable headroom against the 2,048 B minimum; four profiles did not run. The current K-02B.2 candidate splits the early `run()` frame from a non-inlined post-BootInfo phase and adds a handoff checkpoint; it is pending exact-commit CI #190. No Stack reduction is claimed until QEMU measures it.
+**Latest accepted exact-commit CI:** GitHub Actions #193 · `df0333d` · workflow passed in 1m 37s.
+**Current engineering focus:** K-03 Buddy/PMM capacity fallback, followed by typed boot-phase extraction and ACPI MADT/FADT parsing. Production CR3 activation remains **NO-GO**.
 
-## 1. Validation snapshot
+## 1. Current validation snapshot
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #187** · `b3bf598` | **Passed** · workflow and five QEMU profiles |
-| Latest failed exact-commit CI | **GitHub Actions #189** · `6ef8385` | **Normal QEMU failed closed** at `boot_info_memory_map_validated`; 1,576 B headroom vs 2,048 B minimum; four profiles not run |
-| Latest formatting recovery | `8727541` + `6ef8385` | **Accepted by CI #189** · strict Rustfmt passed |
-| Current local candidate | `d523255` · K-02B.2 Orchestrator phase split | DCO-signed implementation candidate; pending exact-commit CI #190 |
-| Latest accepted stack optimization | `3099af7` + `5122930` | **Accepted by CI #185** · +1,056 B final headroom in all five profiles |
-| Latest accepted diagnostic stage | `3283466` + `020bed1` | **Accepted by CI #187** · five early Orchestrator checkpoints |
-| Total CI duration | CI #187 | 2m 13s |
-| Rust compiler / Cargo | CI #187 | `rustc 1.100.1`; `cargo 1.100.1` |
-| Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #187 | All five profiles passed |
-| Boot diagnostics artifact | CI #187 | Produced; 20 log files across five profiles |
-| Full-source artifact | CI #187 | Produced; 660 KB |
-| Platform lock/license artifact | CI #187 | Produced; 6.66 KB |
-| ISO artifact | CI #187 | Produced; 1.48 MB |
+| Latest exact-commit CI | **#193** · `df0333d` | **Passed** · all workflow jobs and five QEMU profiles |
+| Kernel package | CI #193 | `0.0.80` experimental |
+| Rust compiler / Cargo | CI #193 | `rustc 1.100.1` / `cargo 1.100.1` |
+| Host memory-core tests | CI #193 | **88 passed** |
+| Hosted platform tests | CI #193 | **33 passed** across four crates |
+| Kernel Clippy | CI #193 | Passed; warnings remain |
+| Hosted platform Clippy | CI #193 | Passed; warnings remain |
+| Kernel / ELF / W^X / ISO | CI #193 | Passed; bootable ISO produced |
+| Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #193 | **5/5 PASS** |
+| Final Stack headroom | CI #193 | **21,368–24,280 B** across all profiles |
+| 16 KiB Stack engineering target | CI #193 | **Met in all five profiles** |
 | Production CR3 activation | Current | **NO-GO** |
+| Stable OS release | Current | **Not released** |
+
+### CI #193 — accepted K-02B.3 Stack workspace relocation
+
+Commit `df0333d` passed GitHub Actions #193 in 1m 37s. The 512-slot critical
+page-table frame-token workspace and its activity bitmap are backed by the
+reserved kernel BSS workspace rather than the large post-BootInfo stack frame.
+The token view remains tied to the live PMM allocator lifetime; no
+`PhysicalFrame<'static>` ownership token is created.
+
+The five QEMU profiles passed:
+
+| Profile | Pre-reclaim headroom | Pre-CR3 headroom | Final headroom |
+|---|---:|---:|---:|
+| Normal | 23,432 B | 23,432 B | 21,640 B |
+| Exception | 23,432 B | 23,432 B | 21,640 B |
+| IST1 | 23,432 B | 23,432 B | 21,640 B |
+| CR3 rollback | 26,072 B | 26,072 B | 24,280 B |
+| HHDM NX rollback | 23,432 B | 23,432 B | 21,368 B |
+
+The reclaim-contract checkpoints report 26,808 B before the synthetic
+reclaim-contract test and 23,432 B after it in the standard profiles; the CR3
+rollback profile reports 29,448 B and 26,072 B respectively. The 16 KiB
+engineering target is now met in every profile, while the existing 2 KiB hard
+minimum remains unchanged. This is an accepted measured result, not a
+project-wide completion claim.
+
+CI #193 also passed 88 host memory-core tests and 33 hosted platform tests
+across four crates. Both Clippy jobs passed, but they still emit warnings:
+the memory core reports unused/deprecated/style warnings, and the Kernel build
+reports approximately 50 warnings, including unused APIs/imports and a linker
+BSS-alignment warning. Warnings are not build failures, but they are technical
+debt to address before enabling warning-denial gates.
+
+## 2. Project completion assessment
+
+ZyrOS is an experimental kernel/platform foundation, not yet a usable general
+purpose operating system. Completion must be tracked by independently
+accepted workstreams rather than a single percentage, because the product
+scope includes a native kernel, hosted intelligence, device management,
+system services and an end-user experience.
+
+| Workstream | Current state | Main remaining gates |
+|---|---|---|
+| Product and architecture | Vision and boundaries documented; Node/Device model proposed | Review and accept P1/P2 contracts |
+| Repository and CI | Reproducible workspaces, license audit and full QEMU CI | Reduce warnings; advisory/release governance and signed artifacts |
+| Boot and CPU foundation | Limine handoff, x86-64 boot, GDT/TSS/IDT, exception and IST tests | Typed boot phases; hardware IRQ separation |
+| Memory management | PMM, Buddy, DMA/shared-frame contracts, page tables, NX transaction and rollback tests | K-03 capacity-only PMM fallback; production address-space activation remains blocked |
+| ACPI and interrupt hardware | RSDP and bounded RSDT/XSDT catalog validated | MADT/FADT parsing, PAT/MMIO, xAPIC/IOAPIC and timer |
+| Kernel execution | Early single-CPU boot and allocator runtime checks | Kernel threads, scheduler, process isolation, User Mode, syscall ABI and IPC |
+| System platform | Four hosted Rust contract crates | Persistent services, storage, filesystem, networking and local System API |
+| Intelligence Core | Hosted model routing, capability and profile/protocol contracts | Provider execution, policy runtime, context/memory, planner, agent broker and verification |
+| Device Fabric | Protocol/envelope/crypto/work-receipt contracts | Device Model, registry, enrollment, trust lifecycle, discovery, transport and persistent replay protection |
+| Experience and product | Vision only | Shell, desktop, applications, voice and usable product workflows |
+
+No defensible single completion percentage is assigned. The native kernel has
+a meaningful early foundation, while the system services, process/runtime,
+networking, Intelligence runtime, Device Fabric runtime and user experience
+remain largely unimplemented.
+
+## 3. Next engineering sequence
+
+1. **K-03 — Buddy workspace capacity fallback.** The early reversible
+   preflight already treats a capacity-only shortfall as a reason to retain
+   PMM. The final ownership path still treats preparation errors as fatal
+   after entering the handoff domain. Complete this milestone by making only
+   capacity insufficiency eligible for PMM reconstruction before commit;
+   corruption, ownership mismatch, invalid plans and claim leaks must remain
+   fail-closed. Add fault injection and QEMU coverage.
+2. **K-04 — Typed Boot Phases.** Extract phase ownership and transitions only
+   after K-03 is accepted; preserve boot order and all safety gates.
+3. **B2.0B.2 — ACPI MADT/FADT.** Parse bounded immutable snapshots from
+   validated child SDTs before PAT/MMIO or APIC access.
+4. **B2.0C/B2.1 — PAT/MMIO and xAPIC/IOAPIC.** Keep interrupts disabled in
+   normal boot and use a test-only candidate address space.
+5. **B2.2/B2.3 — One-shot hardware timer proof.** One bounded tick and EOI,
+   followed by masking, rollback and retention audit.
+6. **K-06/K-07/K-08/K-09 — Heap, threads, scheduler, processes and syscall ABI.**
+7. **S-01/I-01/D-01/D-02/F-01 — System services, Intelligence and Device
+   Fabric hosted runtimes and integration.**
+8. **Experience and release gates — shell/desktop, applications, hardware
+   matrix, security review, recovery, release signing and stable release.**
+
+## 4. Historical CI and implementation notes
 
 ## CI #189 diagnosis — early BootInfo Stack watermark failure
 

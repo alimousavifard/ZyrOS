@@ -11,6 +11,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [PRODUCT_VISION.md](PRODUCT_VISION.md) | Product definition, pillars, scope, deployment dimensions and non-goals |
 | [DEVICE_MODEL.md](DEVICE_MODEL.md) | Proposed Node/Device identity, inventory, capability and state contract |
 | [STATUS.md](STATUS.md) | Exact current implementation and validation status |
+| [PROJECT_COMPLETION.md](PROJECT_COMPLETION.md) | Workstream-based completion assessment and remaining release gates |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Product planes, subsystem boundaries, RHELMA relationship |
 | [ROADMAP.md](ROADMAP.md) | Milestones, dependencies and acceptance gates |
 | [IMPLEMENTATION_COMMIT_PLAN.md](IMPLEMENTATION_COMMIT_PLAN.md) | Proposed commit subjects, scopes, dependencies and acceptance evidence |
@@ -38,3 +39,5 @@ Per-run ZIP guides, patches, generated manifests, CI logs, and build outputs are
 
 
 The next interrupt/timer design is documented in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
+
+- [Project completion assessment](PROJECT_COMPLETION.md)

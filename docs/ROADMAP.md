@@ -155,10 +155,10 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-02B.1 | Remove redundant 1,024-byte physical-alias audit scratch array | Accepted by CI #185; measured +1,056 B final headroom in all five profiles |
 | Kernel | K-02A.6 | Localize early Orchestrator stack usage before pre-reclaim | Accepted by CI #187; identified 1,832 B boot-info and 1,696 B post-image-audit increases |
 | Kernel | K-02A.7 | Split CPU-init, BootInfo/ACPI and pre-reclaim stack measurements | Instrumentation ran in CI #189; Normal QEMU correctly failed closed at `boot_info_memory_map_validated` with 1,576 B headroom, 472 B below the 2 KiB minimum; other profiles not run |
-| Kernel | K-02B.2 | Split `run()` after BootInfo capture into a non-inlined post-BootInfo phase | Implementation candidate `d523255` (DCO-signed); pending CI #190; defers late-phase locals and measures `post_boot_info_phase_handoff` |
-| Kernel | K-02B.3 | Move ACPI root-table entry backing off the boot stack only if a successful BootInfo run confirms that checkpoint as a major source | Conditional; preserve one-shot ownership and static BSS reservation |
-| Kernel | K-02B.4 | Reduce the remaining pre-reclaim audit frame if telemetry identifies a safe target | Conditional on successful K-02B.2 measurements |
-| Kernel | K-02B | Continue measured Bootstrap Stack reduction | Active; target 16 KiB final headroom, preserve stack and ownership contracts |
+| Kernel | K-02B.2 | Split `run()` after BootInfo capture into a non-inlined post-BootInfo phase | Accepted as part of the exact-commit CI #193 descendant; phase handoff and all five QEMU profiles pass |
+| Kernel | K-02B.3 | Move the critical page-table token pool and activity bitmap into BSS | Accepted by CI #193; 16 KiB final-headroom target met in all five profiles |
+| Kernel | K-02B.4 | Further pre-reclaim frame reduction | Deferred; CI #193 now meets the 16 KiB Stack engineering target in every profile |
+| Kernel | K-02B | Measured Bootstrap Stack reduction | Engineering target accepted by CI #193; preserve telemetry and 2 KiB hard minimum |
 | Platform | D-01 | Hosted `zyros-device-model` types and contract tests | ARCH-00 reviewed; separate workspace; may proceed in parallel |
 | Kernel | K-03 | Correct Buddy/PMM fallback and prove ownership invariants | Independent Kernel memory fix; avoid overlapping Boot refactors |
 | Kernel | K-04 | Extract Typed Boot Phases without behavior changes | K-03 accepted |
@@ -265,19 +265,23 @@ production activation mechanism.
 Kernel threads (B3) precede the scheduler (B4). A timer interrupt alone does
 not establish safe preemption or scheduling.
 
-## K-02B.3 — BSS-backed critical page-table token workspace
+## K-02B.3 — BSS-backed critical page-table token workspace (Accepted)
 
-CI #190 proves that the post-BootInfo phase handoff still enters a very large
-`run_after_boot_info()` frame (60,664 B current depth at the first handoff
-checkpoint). The next bounded optimization moves the 512-slot critical
-page-table token pool and its activity bitmap into the already-reserved kernel
-BSS workspace. Token lifetimes must remain tied to the live PMM allocator; do
-not store `PhysicalFrame<'static>` tokens or widen their lifetime. The next QEMU
-run must report both `pre_reclaim_contract_test` and `post_reclaim_contract` so
-the synthetic reclaim test's additional Stack use is visible.
+**Accepted by exact-commit CI #193** on commit `df0333d`. The 512-slot critical
+page-table frame-token pool and activity bitmap now use the existing reserved
+kernel BSS workspace. Raw aligned `MaybeUninit<u64>` storage is reinterpreted
+as typed `Option<PhysicalFrame<'allocator>>` slots only while the live PMM
+allocator is borrowed; token lifetimes are not widened to `'static`.
 
-Acceptance requires exact-commit Rustfmt, Clippy, host/freestanding/platform
-checks, Kernel/ELF/ISO, and all five QEMU profiles. Preserve the 2,048 B hard
-minimum; pursue 16 KiB only as a measured engineering target. If the reclaim
-test remains the transient peak after the BSS move, reduce or relocate its
-synthetic fixture work without weakening the real reclaim-map checks.
+All five QEMU profiles passed. Final Bootstrap Stack headroom is 21,640 B in
+Normal/Exception/IST1, 24,280 B in CR3 rollback and 21,368 B in HHDM NX
+rollback. The 16 KiB engineering target is met in all five profiles; the 2 KiB
+hard minimum and all existing ownership, reclaim, NX, TLB and rollback
+contracts remain unchanged.
+
+The next kernel memory milestone is **K-03 — Buddy workspace capacity
+fallback**. The existing early reversible preflight already skips Buddy
+preparation on a capacity-only shortfall and restores PMM. The final ownership
+path still halts on any final batch-preparation error. K-03 must make only
+capacity insufficiency eligible for PMM reconstruction before Buddy commit;
+corruption, ownership mismatch, invalid plans and claim leaks remain fatal.
