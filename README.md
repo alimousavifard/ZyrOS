@@ -13,13 +13,14 @@ The kernel is deliberately independent of AI, networking, cloud services, RHELMA
 ## Current engineering status
 
 - **Kernel package version:** `0.0.80` (experimental development version; not a stable release).
-- **Latest passing exact-commit CI:** [GitHub Actions #199](https://github.com/alimousavifard/ZyrOS/actions), commit `e3b12554bb9ddf8ec9f8f33c99471c391bc8048c` (`Fix Rustfmt line wrap in boot info`); the complete workflow passed in 2m 34s.
-- **Latest validated kernel behavior:** CI #199 passed 93 Python regressions, 88 host memory-core tests plus one compile-fail documentation test, 33 hosted platform tests, 86-package dependency governance, both Clippy jobs, Kernel build, ELF/W^X checks, ISO creation and all nine QEMU profiles.
-- **K-03 / K-03A:** accepted by CI #199. All four Buddy capacity-only fault injections prove PMM restoration and a real allocation/release probe. The bounded ACPI root-table catalog is stored in the reserved BootInfo BSS object; `BootInfoSnapshot` has a compile-time 32-byte size guard.
-- **Bootstrap Stack boundary:** CI #199 reports 47,944–49,224 bytes final headroom across all nine profiles. The 16 KiB engineering target and 2 KiB hard minimum are met in every profile; the 64 KiB Stack and 256-byte canary are unchanged.
-- **Current linker follow-up:** K-03B aligns `.bss` to 64 KiB and its linker assertion passed in CI #200; the ELF symbol audit had a false negative because it matched only the final field of a demangled Rust symbol. The lookup now searches the complete line and is covered by positive and negative regression tests. Exact-commit CI must still pass the audit and all nine QEMU profiles.
-- **Clippy debt:** both Clippy jobs pass, but warnings remain (58 memory-core and 52 Kernel warnings in CI #199, plus hosted-platform warnings). Review them incrementally; do not blindly apply automated fixes.
-- **Dependency governance:** CI #199 inspected 86 resolved packages with zero policy failures; the hosted platform lockfile and `--locked` checks remain enforced.
+- **Latest accepted exact-commit CI:** [GitHub Actions #201](https://github.com/alimousavifard/ZyrOS/actions/runs/48388511565), commit `9d5a441ebb37ab4acf49f706346c121d2136e613` (`Fix demangled Buddy symbol audit`); the complete workflow passed in 1m 58s.
+- **Latest validated kernel behavior:** CI #201 passed 98 Python regressions, 88 host memory-core tests plus one compile-fail documentation test, 33 hosted platform tests, 86-package dependency governance, both Clippy jobs, Kernel build, ELF/W^X checks, ISO creation and all nine QEMU profiles.
+- **K-03 / K-03A:** accepted by CI #199 and retained by #201. All four Buddy capacity-only fault injections prove PMM restoration and a real allocation/release probe. The bounded ACPI root-table catalog is stored in the reserved BootInfo BSS object; `BootInfoSnapshot` has a compile-time 32-byte size guard.
+- **K-03B:** accepted by CI #201. The output `.bss` is 64 KiB aligned; ELF audit found `BUDDY_PAGE_TABLE_TEST_MEMORY` at `0xffffffff80230000`; all four PT_LOAD segments passed W^X validation.
+- **Bootstrap Stack boundary:** CI #201 reports 47,944–49,224 bytes final headroom across all nine profiles. The 16 KiB engineering target and 2 KiB hard minimum are met in every profile; the 64 KiB Stack and 256-byte canary are unchanged.
+- **Next Kernel milestone:** K-04 Typed Boot Phases. The first K-04A candidate introduces a private `CapturedBootState` handoff for `BootWorkspaces`, `BootInfoSnapshot`, Stack bounds and Limine revision; three new Python regression tests pass locally. Exact-commit Rust/QEMU CI is pending.
+- **Clippy debt:** both Clippy jobs pass, but warnings remain (58 memory-core Clippy warnings, 51 Kernel build warnings, plus hosted-platform warnings). Review them incrementally; do not blindly apply automated fixes.
+- **Dependency governance:** CI #201 inspected 86 resolved packages with zero policy failures; the hosted platform lockfile and `--locked` checks remain enforced.
 - **Production address-space activation:** `NO-GO`. The CR3 transition remains a test-only probe; its successful rollback/retention test does not authorize production activation.
 - **Release status:** experimental kernel and hosted contracts; not a generally usable desktop, mobile, or server operating system.
 

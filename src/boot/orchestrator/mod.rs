@@ -21,6 +21,17 @@ use crate::boot::reservations::{reserve_runtime_object_range, reserve_virtual_ra
 use crate::boot::workspaces::{BootWorkspaces, BUDDY_DESCRIPTOR_STORAGE_WORDS};
 use crate::{arch, boot, memory};
 
+// The validated handoff between early boot discovery and the post-BootInfo
+// orchestration phase. Keep this value compact: BootInfoSnapshot borrows the
+// reserved BSS snapshot, and BootWorkspaces contains borrowed static storage.
+struct CapturedBootState {
+    workspaces: BootWorkspaces,
+    boot_info: boot::BootInfoSnapshot,
+    early_stack_start: u64,
+    early_stack_end: u64,
+    limine_base_revision: u64,
+}
+
 // One-shot authority for the machine's single boot-time physical-memory domain.
 static ZYROS_PHYSICAL_MEMORY_DOMAIN_OWNER: memory::PhysicalMemoryDomainOwner =
     memory::PhysicalMemoryDomainOwner::new();
@@ -103,13 +114,14 @@ pub(crate) fn run() -> ! {
     );
     report_bootstrap_stack_checkpoint("post_boot_info_capture", early_stack_start, early_stack_end);
 
-    run_after_boot_info(
-        boot_workspaces,
+    let captured_boot_state = CapturedBootState {
+        workspaces: boot_workspaces,
         boot_info,
         early_stack_start,
         early_stack_end,
         limine_base_revision,
-    )
+    };
+    run_after_boot_info(captured_boot_state)
 }
 
 /// Continue boot only after the bounded Limine handoff snapshot is captured.
@@ -122,13 +134,14 @@ pub(crate) fn run() -> ! {
 /// bundle and fail-closed sequence while moving this frame to the phase that
 /// needs it.
 #[inline(never)]
-fn run_after_boot_info(
-    boot_workspaces: BootWorkspaces,
-    boot_info: boot::BootInfoSnapshot,
-    early_stack_start: u64,
-    early_stack_end: u64,
-    limine_base_revision: u64,
-) -> ! {
+fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
+    let CapturedBootState {
+        workspaces: boot_workspaces,
+        boot_info,
+        early_stack_start,
+        early_stack_end,
+        limine_base_revision,
+    } = captured_boot_state;
     let BootWorkspaces {
         reservation_slots,
         pmm_free_storage: free_storage,

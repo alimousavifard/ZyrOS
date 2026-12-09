@@ -8,17 +8,17 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #199** · `e3b12554bb9ddf8ec9f8f33c99471c391bc8048c` | **Passed** · full workflow and all nine QEMU profiles |
-| Kernel package | CI #199 | `0.0.80` experimental |
-| Rust compiler / Cargo | CI #199 | `rustc 1.100.1` / `cargo 1.100.1` |
-| Python repository regressions | CI #199 | **93 passed** |
-| Host memory-core tests | CI #199 | **88 passed**; one compile-fail documentation test passed |
-| Hosted platform tests | CI #199 | **33 passed** across four crates |
-| Dependency governance | CI #199 | 86 packages · 0 policy failures |
-| Clippy | CI #199 | Both memory-core and hosted-platform checks completed; warnings remain |
-| Kernel / ELF / W^X / ISO | CI #199 | Passed; four PT_LOAD segments checked, no W+X segment; ISO produced |
-| Established + Buddy capacity-fallback profiles | CI #199 | **9/9 PASS** |
-| Final Bootstrap Stack headroom | CI #199 | **47,944–49,224 B**; 16 KiB target met in all nine profiles |
+| Latest accepted exact-commit CI | **[GitHub Actions #201](https://github.com/alimousavifard/ZyrOS/actions/runs/48388511565)** · `9d5a441ebb37ab4acf49f706346c121d2136e613` | **Passed** · full workflow and all nine QEMU profiles |
+| Kernel package | CI #201 | `0.0.80` experimental |
+| Rust compiler / Cargo | CI #201 | `rustc 1.100.1` / `cargo 1.100.1` |
+| Python repository regressions | CI #201 | **98 passed** |
+| Host memory-core tests | CI #201 | **88 passed**; one compile-fail documentation test passed |
+| Hosted platform tests | CI #201 | **33 passed** across four crates |
+| Dependency governance | CI #201 | 86 packages · 0 policy failures |
+| Clippy / Kernel warnings | CI #201 | Both Clippy jobs and Kernel build completed; warnings remain (58 memory-core Clippy warnings, 51 Kernel build warnings, plus hosted-platform warnings) |
+| Kernel / ELF / W^X / ISO | CI #201 | Passed; Buddy pool at `0xffffffff80230000` is 64 KiB aligned; four PT_LOAD segments checked, no W+X segment; ISO produced |
+| Established + Buddy capacity-fallback profiles | CI #201 | **9/9 PASS** |
+| Final Bootstrap Stack headroom | CI #201 | **47,944–49,224 B**; 16 KiB target met in all nine profiles |
 | Production CR3 activation | Current | **NO-GO** |
 | Stable OS release | Current | **Not released** |
 
@@ -78,35 +78,57 @@ All nine profiles retain the 256-byte canary, 2 KiB hard minimum and at least
 profile without enlarging the 64 KiB bootstrap Stack or weakening checks.
 K-03 and K-03A are accepted.
 
-## 4. K-03B follow-up — linker BSS output alignment
+## 4. Accepted K-03B — linker BSS output alignment
 
 CI #199 exposed a linker warning because the output `.bss` section was only
-4 KiB aligned while `BuddyPageTableTestMemory` requires 64 KiB. The K-03B
-candidate aligned the output section to 64 KiB and added a linker assertion.
-CI #200 (`db4b9b2`, `Align BSS for 64 KiB Buddy storage`) successfully built
-the Kernel and ELF, and the previous rust-lld alignment warning disappeared.
-The new ELF audit then failed because it compared `$NF` from `nm -C` with the
-bare symbol name. Rust demangling emits the fully qualified module path, so
-the symbol existed but the exact-field comparison could not find it. No QEMU
-profile ran in #200.
+4 KiB aligned while `BuddyPageTableTestMemory` requires 64 KiB. K-03B aligned
+the output section to 64 KiB and added a linker assertion. CI #200 then
+confirmed the linker warning was gone but exposed a false negative in the ELF
+audit: `nm -C` emitted the fully qualified Rust symbol while the audit matched
+only the final whitespace-delimited field.
 
-The recovery candidate changes the lookup to search the complete demangled
-line for `BUDDY_PAGE_TABLE_TEST_MEMORY`, while still validating that the
-extracted address is hexadecimal and ends in `0000`. Regression tests cover
-a fully qualified symbol and reject a misaligned address. K-03B remains
-unaccepted until exact-commit CI completes the ELF audit and all nine QEMU
-profiles. Preserve the 64 KiB bootstrap Stack, all BSS reservations, W^X and
-all existing PMM/Buddy/NX/TLB/rollback behavior.
+**Accepted by exact-commit CI #201** (`9d5a441ebb37ab4acf49f706346c121d2136e613`, run
+[48388511565](https://github.com/alimousavifard/ZyrOS/actions/runs/48388511565)). The corrected audit found the actual Buddy pool at
+`0xffffffff80230000`, proved 64 KiB alignment, and confirmed that none of the
+four ELF PT_LOAD segments is writable and executable. Kernel build and ISO
+creation passed; all nine QEMU profiles passed, including exception, IST,
+test-only CR3 rollback, HHDM NX rollback and all four Buddy capacity-fallback
+profiles.
 
-CI #199 also completed Clippy with warnings (58 memory-core warnings and 52
-Kernel warnings in the reported jobs, plus hosted-platform warnings). These are
-tracked as engineering debt; do not apply broad `cargo clippy --fix` changes
-without reviewing semantics and exact diffs.
+CI #201 passed 98 Python repository regressions, 88 host memory-core tests,
+one compile-fail documentation test, 33 hosted-platform tests, dependency
+governance (86 packages, zero policy failures), both Clippy jobs, Kernel build,
+ELF/W^X checks, ISO creation and all nine QEMU profiles. Final Bootstrap Stack
+headroom was 47,944–49,224 bytes; the 16 KiB engineering target and 2 KiB hard
+minimum passed in every profile. The 64 KiB bootstrap Stack, 256-byte canary,
+BSS reservations, ownership contracts, PMM fallback, NX, TLB and rollback
+behavior remain intact. **K-03B is accepted.**
 
-After K-03B is accepted, the next architectural milestone is K-04 Typed Boot
-Phases. Production CR3 activation remains **NO-GO**.
+Clippy/build warnings remain as engineering debt: 58 memory-core Clippy
+warnings, 51 Kernel build warnings and hosted-platform warnings. Do not apply
+broad `cargo clippy --fix` changes without reviewing semantics and exact diffs.
 
-## 5. Project completion boundary
+The next architectural milestone is **K-04 Typed Boot Phases**. Production
+CR3 activation remains **NO-GO**.
+
+## 5. K-04A candidate — captured boot-state handoff (CI pending)
+
+The next behavior-preserving refactor starts by making the already validated
+post-BootInfo handoff explicit. A private `CapturedBootState` now groups
+`BootWorkspaces`, `BootInfoSnapshot`, the early Bootstrap Stack bounds and
+Limine base revision. `run_after_boot_info()` accepts that single typed value
+and destructures it at entry. The existing `#[inline(never)]` boundary and
+both `post_boot_info_capture` / `post_boot_info_phase_handoff` Stack
+checkpoints are preserved; no PMM, paging, allocator or rollback logic moved.
+
+Three new Python regression tests verify the state fields, typed/non-inlined
+handoff and capture/checkpoint ordering. Those three tests pass locally.
+K-04A is a candidate only: this environment has no Rust toolchain or QEMU, so
+the Rust build, strict Rustfmt, Kernel/ELF/ISO and all nine QEMU profiles must
+be confirmed by exact-commit CI before acceptance. The next stage, K-04B,
+must wait until K-04A is accepted.
+
+## 6. Project completion boundary
 
 ZyrOS is an experimental x86-64 kernel and hosted-platform foundation, not yet
 a general-purpose operating system or usable desktop. The kernel has boot,

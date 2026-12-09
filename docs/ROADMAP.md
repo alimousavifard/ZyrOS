@@ -162,8 +162,8 @@ commitment. Product validation may change the initial host target.
 | Platform | D-01 | Hosted `zyros-device-model` types and contract tests | ARCH-00 reviewed; separate workspace; may proceed in parallel |
 | Kernel | K-03 | Correct final Buddy workspace capacity fallback to PMM | **Accepted — CI #199**; four capacity-fallback profiles prove PMM restoration and allocation/release |
 | Kernel | K-03A | Keep the ACPI catalog in reserved BootInfo BSS | **Accepted — CI #199**; 32-byte snapshot and 16 KiB+ headroom in all nine profiles |
-| Kernel | K-03B | Align linker `.bss` output for 64 KiB-aligned static storage | Candidate; linker assertion and ELF symbol audit require exact-commit CI |
-| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | K-03B accepted |
+| Kernel | K-03B | Align linker `.bss` output for 64 KiB-aligned static storage | **Accepted — CI #201**; symbol `0xffffffff80230000`, W^X, ISO and 9/9 QEMU pass |
+| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04A candidate prepared**; exact-commit CI pending |
 | Kernel | K-05 | ACPI, MMIO, interrupt controller and timer sequence | Existing ADR-034 and Kernel acceptance gates |
 | Platform | D-02 | Linux Managed Agent read-only prototype | D-01 plus Agent security/update design |
 | Platform | I-01 | Intelligence runtime and policy-bounded diagnostics | Existing hosted contracts; no Kernel privilege |
@@ -325,18 +325,73 @@ All nine profiles retain the 256-byte canary and 2 KiB hard minimum, and all
 exceed the 16 KiB engineering target. The 64 KiB Stack was not enlarged.
 K-03 and K-03A are accepted; production CR3 activation remains NO-GO.
 
-## K-03B — Linker BSS output alignment (Candidate)
+## K-03B — Linker BSS output alignment (Accepted — CI #201)
 
 CI #199 exposed a 64 KiB input/output BSS alignment mismatch. K-03B aligned
 the output `.bss` section to 64 KiB and added a linker `ASSERT`. CI #200
-successfully built the Kernel and ELF with the linker warning gone, but the
-ELF audit failed because it compared the final whitespace-delimited field of
-`nm -C` output with the bare Rust symbol name. The demangled name includes its
-module path. The recovery candidate searches the complete line and tests both
-qualified-symbol acceptance and rejection of a misaligned address.
+confirmed the linker warning was gone but exposed an ELF-audit false negative
+because `nm -C` emitted a fully qualified Rust symbol. CI #201 accepted the
+recovery: the audit found `BUDDY_PAGE_TABLE_TEST_MEMORY` at
+`0xffffffff80230000`, verified its 64 KiB alignment and confirmed that all
+four PT_LOAD segments are free of W+X permissions.
 
-CI #200 did not complete W^X validation, ISO packaging or QEMU. K-03B remains
-a candidate until exact-commit CI passes the corrected ELF audit and all nine
-QEMU profiles. Preserve the 64 KiB bootstrap Stack, all BSS reservations,
-W^X, and existing memory ownership and rollback behavior. K-04 follows only
-after K-03B is accepted.
+Exact-commit CI #201 (`9d5a441ebb37ab4acf49f706346c121d2136e613`, run [48388511565](https://github.com/alimousavifard/ZyrOS/actions/runs/48388511565)) passed
+98 Python regressions, 88 host memory-core tests plus one compile-fail
+documentation test, 33 hosted-platform tests, 86-package dependency
+governance, both Clippy jobs, Kernel build, ELF/W^X, ISO creation and all nine
+QEMU profiles. Final Bootstrap Stack headroom remained 47,944–49,224 bytes;
+the 16 KiB target and 2 KiB hard minimum passed in every profile. K-03B is
+accepted. Preserve the 64 KiB bootstrap Stack, BSS reservations, W^X,
+ownership contracts and rollback behavior in future changes.
+
+## K-04 — Typed Boot Phases (In progress; K-04A candidate pending CI)
+
+The current `src/boot/orchestrator/mod.rs` is a 7,661-line single-BSP
+orchestrator. Its public execution path is concentrated in `run()` and
+`run_after_boot_info()`; the latter contains machine inventory, reservation
+audits, PMM construction and reversible Buddy preflight, detached paging and
+address-space experiments, final PMM-to-Buddy ownership commit, capacity-only
+fallback and test-only CR3 rollback/finalization. `frame_smoke_test.rs` is an
+existing example of a separately extracted phase.
+
+Extract these responsibilities incrementally into private typed phase
+functions/modules. Each phase should accept explicit validated inputs and
+return a bounded evidence-bearing state for the next phase. Do not create a
+generic phase framework, new global mutable state, dynamic allocation or
+self-referential context object.
+
+The ownership boundaries are non-negotiable: `BootInfoSnapshot` remains a
+borrowed view over reserved BSS backing; the first PMM-to-Buddy handoff is
+reversible and must reconstruct/audit PMM; the final handoff is one-way only
+after token quiescence and full preflight; only pure capacity failures may
+restore PMM before commit; production CR3 activation remains **NO-GO**.
+
+Suggested extraction order:
+1. **K-04A — Captured boot state:** replace the five-argument post-capture
+   handoff with one private `CapturedBootState` carrying `BootWorkspaces`,
+   `BootInfoSnapshot`, stack bounds and Limine revision. Preserve the current
+   `#[inline(never)]` boundary and stack checkpoints.
+2. **K-04B — Machine inventory and reservation evidence:** isolate direct-map,
+   descriptor-table, kernel-image, active page-table, writable-workspace and
+   reservation/reclaim audits. Return only compact validated reports/handles.
+3. **K-04C — PMM preparation and reversible Buddy rehearsal:** isolate
+   reclaim-map creation, PMM construction, zone planning, exclusive-claim
+   preflight and exact PMM reconstruction. Keep capacity/error distinctions.
+4. **K-04D — Detached paging validation:** extract candidate page-table
+   construction, mapping/permission lifecycle, address-space destruction,
+   HHDM admission and NX transaction/rollback while preserving frame-token
+   lifetimes and all audit markers.
+5. **K-04E — Final allocator handoff:** isolate critical-table reclamation,
+   PMM token quiescence, one-way Buddy commit, post-commit audit/runtime
+   probes and capacity-only PMM fallback.
+6. **K-04F — Finalization:** isolate test-only CR3 rollback, post-resume
+   retention audit, final Stack watermark and IST/terminal checks.
+
+Each substep is a separate, reviewable change with no intended behavior
+change. Acceptance for every substep: strict Rustfmt, all repository and
+host/platform tests, freestanding memory-core checks, both Clippy jobs,
+Kernel/ELF/W^X/ISO, all **nine** QEMU profiles, unchanged ordered serial/debug
+markers, all ownership/rollback invariants and at least 16,384 bytes final
+Stack headroom in every profile. Do not combine this refactor with production
+CR3 activation, interrupt enablement, SMP, broad Clippy cleanup or new
+allocator behavior.

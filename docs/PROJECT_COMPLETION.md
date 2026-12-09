@@ -1,6 +1,6 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline:** exact-commit CI #199, commit `e3b12554bb9ddf8ec9f8f33c99471c391bc8048c`, 2026-12-09.
+**Assessment baseline:** exact-commit CI #201, commit `9d5a441ebb37ab4acf49f706346c121d2136e613`, run [48388511565](https://github.com/alimousavifard/ZyrOS/actions/runs/48388511565), 2026-12-09.
 **Kernel package:** `0.0.80` experimental.
 **Release status:** no stable or generally usable OS release.
 
@@ -24,14 +24,17 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 - BSS-backed 512-slot critical page-table token workspace with allocator-bound
   token lifetimes.
 - ACPI RSDP capture and bounded, checksummed RSDT/XSDT root-table catalog.
-- CI #197 exact-commit acceptance: 92 Python tests, 88 host memory-core tests,
-  33 hosted platform tests, dependency governance, both Clippy jobs,
+- CI #201 exact-commit acceptance: 98 Python regressions, 88 host memory-core
+  tests plus one compile-fail documentation test, 33 hosted platform tests,
+  86-package dependency governance with zero policy failures, both Clippy jobs,
   Kernel/ELF/W^X/ISO and all nine QEMU profiles.
 - All four Buddy capacity-fallback fault injections passed and verified PMM
-  restoration plus a real allocation/release probe; K-03 remains open only
-  because its separate 16 KiB Stack engineering target is not met.
-- Final Bootstrap Stack headroom is 14,328–24,248 bytes; the 2 KiB hard minimum
-  passes in all nine profiles, while the 16 KiB target is missed in eight.
+  restoration plus a real allocation/release probe; K-03, K-03A and K-03B are
+  accepted.
+- The ELF audit verified the 64 KiB-aligned Buddy pool at
+  `0xffffffff80230000`; all four PT_LOAD segments passed W^X validation.
+- Final Bootstrap Stack headroom is 47,944–49,224 bytes; both the 2 KiB hard
+  minimum and 16 KiB engineering target pass in all nine profiles.
 
 ## Workstream maturity
 
@@ -40,7 +43,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 | Product and architecture | Vision and initial contracts | Final reviewed product requirements and complete canonical Node/Device contract |
 | Repository and CI | Strong experimental foundation | Warning cleanup, security/advisory governance, signed release pipeline |
 | Boot and CPU | Early implementation | Typed boot phases, hardware IRQ entry and interrupt-controller runtime |
-| Memory management | Advanced early implementation | K-03 Stack-target closeout after 9/9 fallback/QEMU pass; production address-space activation |
+| Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service |
 | ACPI and hardware | Discovery foundation | MADT/FADT parsing, PAT/MMIO, xAPIC/IOAPIC and hardware timer |
 | Kernel execution | Boot-time execution only | Heap, kernel threads, scheduler, process isolation, user mode, syscall ABI and IPC |
 | System platform | Four hosted contract crates | Native persistent services, storage, filesystem, networking and System API runtime |
@@ -50,34 +53,39 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 
 ## Dependency-aware next sequence
 
-1. K-03B: align the linker `.bss` output section to the 64 KiB input-section
-   alignment required by `BuddyPageTableTestMemory`; add linker and ELF symbol
-   assertions and preserve all nine QEMU behaviors.
-2. K-04: extract typed boot phases without changing boot behavior.
-4. B2.0B.2: parse bounded immutable ACPI MADT/FADT snapshots.
-5. B2.0C/B2.1/B2.2/B2.3: PAT/MMIO, xAPIC/IOAPIC and one-shot hardware timer
+1. K-04A–K-04F: extract typed boot phases incrementally, starting with the
+   captured boot-state handoff and preserving all nine QEMU behaviors.
+2. B2.0B.2: parse bounded immutable ACPI MADT/FADT snapshots.
+3. B2.0C/B2.1/B2.2/B2.3: PAT/MMIO, xAPIC/IOAPIC and one-shot hardware timer
    proof.
-6. K-06 through K-09: heap, threads, scheduler, processes, user mode and
+4. K-06 through K-09: heap, threads, scheduler, processes, user mode and
    syscall/IPC.
-7. S-01, I-01, D-01, D-02 and F-01: native services and hosted Intelligence/
+5. S-01, I-01, D-01, D-02 and F-01: native services and hosted Intelligence/
    Device Fabric runtimes with explicit trust and privilege boundaries.
-8. Experience, hardware support matrix, security review, recovery, packaging
+6. Experience, hardware support matrix, security review, recovery, packaging
    and stable-release gates.
 
 ## Release boundary
 
-The nine CI #197 QEMU profiles prove the tested boot, exception, IST, four PMM capacity-fallback paths, test-only
+The nine CI #201 QEMU profiles prove the tested boot, exception, IST, four PMM capacity-fallback paths, test-only
 CR3 rollback and HHDM NX rollback paths. They do not prove production CR3
 activation, SMP, preemption, user-mode isolation, filesystem durability,
 networking, APIC routing, hardware-timer operation or a usable end-user
 environment. Production CR3 activation remains **NO-GO**.
 
-## Latest pending change — K-03B linker/ELF audit
+## Latest accepted change — K-03B; current candidate K-04A
 
-CI #200 (`db4b9b2`) successfully built the Kernel and ELF after the `.bss`
-output alignment change; the prior rust-lld alignment warning was absent.
-The new ELF audit failed because the demangled Rust symbol includes a module
-path and the audit compared only the final field. A recovery candidate now
-matches the symbol name within the full demangled line and keeps the 64 KiB
-alignment check. CI #200 did not reach W^X completion, ISO or QEMU, so K-03B
-is not accepted yet.
+CI #201 (`9d5a441ebb37ab4acf49f706346c121d2136e613`, run [48388511565](https://github.com/alimousavifard/ZyrOS/actions/runs/48388511565)) accepted K-03B. The
+64 KiB `.bss` output alignment assertion passed; the ELF audit found the Buddy
+pool at `0xffffffff80230000` and rejected no valid image segments for W+X.
+The complete workflow produced the `0.0.80` ISO and passed all nine QEMU
+profiles with 47,944–49,224 bytes final Bootstrap Stack headroom.
+
+The next Kernel milestone is K-04 Typed Boot Phases. The first K-04A candidate
+introduces a private `CapturedBootState` for the post-BootInfo handoff and
+preserves the non-inlined function boundary and existing Stack checkpoints.
+Three new Python regression tests pass locally; exact-commit Rust/ELF/ISO and
+all nine QEMU gates remain pending. K-04B must wait until K-04A is accepted.
+The larger refactor then proceeds through machine inventory/reservations,
+PMM preparation, detached paging validation, final Buddy ownership commit and
+finalization. Production CR3 activation remains **NO-GO**.

@@ -1,18 +1,43 @@
-## Unreleased — CI #200 ELF audit false-negative recovery
+## Unreleased — K-04A typed captured-boot handoff candidate
 
-- CI #200 (`db4b9b2`, `Align BSS for 64 KiB Buddy storage`) passed formatting,
-  repository tests, host/platform checks, Clippy, Kernel build and ELF
-  inspection. The previous rust-lld BSS alignment warning was absent.
-- The new ELF audit stopped before W^X completion and QEMU because its `awk`
-  predicate required the final field of `nm -C` output to equal the bare
-  `BUDDY_PAGE_TABLE_TEST_MEMORY` name. Rust's demangled output includes the
-  module path, so the predicate produced a false "symbol missing" failure.
-- Search the full demangled line for the symbol name, then validate the
-  extracted address remains 64 KiB aligned. Add positive regression coverage
-  for a fully qualified Rust symbol and negative coverage for a misaligned
-  symbol address.
-- CI #200 did not complete the ELF audit, ISO packaging or any of the nine
-  QEMU profiles. K-03B remains pending exact-commit CI.
+- Introduce a private `CapturedBootState` carrying `BootWorkspaces`,
+  `BootInfoSnapshot`, Bootstrap Stack bounds and Limine base revision.
+- Replace the five-argument `run_after_boot_info()` call with one typed
+  argument; destructure at function entry.
+- Preserve `#[inline(never)]`, capture ordering and both existing Stack
+  checkpoints. No PMM, paging, allocator or rollback logic is moved.
+- Three new Python regression tests pass locally. Rustfmt, Rust compilation,
+  ELF/W^X, ISO and all nine QEMU profiles remain pending exact-commit CI.
+- K-04A is not accepted until that CI run passes; K-04B remains blocked.
+
+## Accepted — CI #201 K-03B linker BSS alignment
+
+- Exact-commit CI #201 (`9d5a441ebb37ab4acf49f706346c121d2136e613`, run [48388511565](https://github.com/alimousavifard/ZyrOS/actions/runs/48388511565)) passed
+  the complete workflow in 1m 58s.
+- The corrected ELF audit found `BUDDY_PAGE_TABLE_TEST_MEMORY` at
+  `0xffffffff80230000` and verified its 64 KiB alignment.
+- All four ELF PT_LOAD segments passed the W^X audit; the Kernel built and the
+  `0.0.80` bootable ISO was produced.
+- Validation passed: 98 Python regressions, 88 host memory-core tests, one
+  compile-fail documentation test, 33 hosted-platform tests, 86 dependency
+  packages with zero license-policy failures, both Clippy jobs and all nine
+  QEMU profiles.
+- Final Bootstrap Stack headroom was 47,944–49,224 bytes in all nine profiles.
+  The 16 KiB engineering target, 2 KiB hard minimum, 64 KiB Stack and
+  256-byte canary remain intact.
+- Accept K-03B. K-04 Typed Boot Phases is the next Kernel milestone.
+- CI #200's demangled-symbol false negative is retained below as historical
+  failure evidence; its recovery is now accepted by #201.
+
+## Historical — CI #200 ELF audit false negative
+
+- CI #200 (`db4b9b2`) passed the Kernel build and ELF inspection, and the
+  previous rust-lld BSS alignment warning was absent.
+- The audit compared only the final field of `nm -C` output with the bare
+  symbol name. Rust's demangled name includes the module path, so a present
+  symbol was incorrectly reported missing.
+- CI #200 stopped before W^X completion, ISO packaging and QEMU. CI #201
+  corrected the full-line lookup and passed all downstream gates.
 
 ## Accepted — CI #199 K-03 / K-03A; K-03B linker alignment follow-up
 
