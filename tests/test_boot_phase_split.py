@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Source-level regression tests for the early/post-BootInfo frame split."""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
+
+
+class BootPhaseSplitTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.source = ORCHESTRATOR.read_text(encoding="utf-8")
+        cls.run_start = cls.source.index("pub(crate) fn run() -> ! {")
+        cls.handoff_call = cls.source.index("    run_after_boot_info(\n", cls.run_start)
+        cls.helper_marker = "#[inline(never)]\nfn run_after_boot_info("
+        cls.helper_start = cls.source.index(cls.helper_marker)
+
+    def test_early_run_frame_does_not_own_late_page_table_pool(self) -> None:
+        early_body = self.source[self.run_start : self.handoff_call]
+        self.assertNotIn("CRITICAL_TABLE_FRAME_CAPACITY", early_body)
+        self.assertNotIn("critical_table_frames", early_body)
+        self.assertNotIn("critical_table_frame_active", early_body)
+
+    def test_post_boot_info_helper_is_a_non_inlined_frame(self) -> None:
+        self.assertGreater(self.helper_start, self.handoff_call)
+        helper_body = self.source[self.helper_start :]
+        self.assertIn("let mut critical_table_frames", helper_body)
+        self.assertIn("let mut critical_table_frame_active", helper_body)
+        self.assertIn("CRITICAL_TABLE_FRAME_CAPACITY: usize = 512", helper_body)
+
+    def test_phase_handoff_occurs_after_boot_info_capture(self) -> None:
+        early_body = self.source[self.run_start : self.handoff_call]
+        capture = early_body.index("boot::capture::capture_and_validate(")
+        checkpoint = early_body.index('"post_boot_info_capture"')
+        self.assertLess(capture, checkpoint)
+        helper_body = self.source[self.helper_start :]
+        self.assertIn('"post_boot_info_phase_handoff"', helper_body)
+
+    def test_workspace_ownership_bundle_is_moved_to_late_phase(self) -> None:
+        early_body = self.source[self.run_start : self.handoff_call]
+        self.assertIn("let boot_workspaces = match BootWorkspaces::acquire()", early_body)
+        self.assertNotIn("let BootWorkspaces {", early_body)
+        helper_body = self.source[self.helper_start :]
+        self.assertIn("let BootWorkspaces {", helper_body)
+        self.assertIn("} = boot_workspaces;", helper_body)
+
+
+if __name__ == "__main__":
+    unittest.main()

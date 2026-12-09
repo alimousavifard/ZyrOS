@@ -30,6 +30,7 @@ COMMON = (
     ("boot_info_response_pointers_cleared", 6300, "STACK-CHECKPOINT"),
     ("boot_info_snapshot_published", 6300, "STACK-CHECKPOINT"),
     ("post_boot_info_capture", 6300, "STACK-CHECKPOINT"),
+    ("post_boot_info_phase_handoff", 6290, "STACK-CHECKPOINT"),
     ("post_page_table_inspector", 6250, "STACK-CHECKPOINT"),
     ("post_descriptor_tables_init", 6200, "STACK-CHECKPOINT"),
     ("post_kernel_image_audit", 6184, "STACK-CHECKPOINT"),
@@ -180,6 +181,19 @@ class StackTelemetryTests(unittest.TestCase):
         result = self.run_parser(text)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("missing stack telemetry phase(s): post_boot_info_capture", result.stderr)
+
+    def test_requires_post_boot_info_phase_handoff_checkpoint(self) -> None:
+        text = build_log("normal")
+        text = "".join(
+            line for line in text.splitlines(keepends=True)
+            if "phase=post_boot_info_phase_handoff" not in line
+        )
+        result = self.run_parser(text)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "missing stack telemetry phase(s): post_boot_info_phase_handoff",
+            result.stderr,
+        )
 
     def test_requires_cpu_initialization_subphase_checkpoints(self) -> None:
         text = build_log("normal")

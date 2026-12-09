@@ -41,6 +41,48 @@ pub(crate) fn run() -> ! {
             arch::x86_64::halt_forever();
         }
     };
+    debugcon_write_str("[DEBUG] ZYROS_KERNEL_ENTRY\r\n");
+
+    // SAFETY: the linker script defines both dedicated bootstrap-stack symbols.
+    // Reading these linker bounds does not depend on serial or descriptor setup.
+    let (early_stack_start, early_stack_end) =
+        unsafe { arch::x86_64::kernel_image::bootstrap_stack_bounds() };
+
+    let limine_base_revision =
+        boot::cpu_init::initialize(early_stack_start, early_stack_end).limine_base_revision;
+    report_bootstrap_stack_checkpoint("post_cpu_init", early_stack_start, early_stack_end);
+
+    let boot_info = boot::capture::capture_and_validate(
+        limine_base_revision,
+        early_stack_start,
+        early_stack_end,
+    );
+    report_bootstrap_stack_checkpoint("post_boot_info_capture", early_stack_start, early_stack_end);
+
+    run_after_boot_info(
+        boot_workspaces,
+        boot_info,
+        early_stack_start,
+        early_stack_end,
+        limine_base_revision,
+    )
+}
+
+/// Continue boot only after the bounded Limine handoff snapshot is captured.
+///
+/// Keeping the post-BootInfo orchestration in a separate, non-inlined frame
+/// prevents its later-phase workspaces from being reserved in the early
+/// `run` frame while Limine responses are still being validated. The helper
+/// retains the same ownership bundle and fail-closed sequence; it only moves
+/// the lifetime of the large post-capture frame to the phase that needs it.
+#[inline(never)]
+fn run_after_boot_info(
+    boot_workspaces: BootWorkspaces,
+    boot_info: boot::BootInfoSnapshot,
+    early_stack_start: u64,
+    early_stack_end: u64,
+    limine_base_revision: u64,
+) -> ! {
     let BootWorkspaces {
         reservation_slots,
         pmm_free_storage: free_storage,
@@ -55,28 +97,15 @@ pub(crate) fn run() -> ! {
         critical_mappings: mut critical_mapping_workspace,
         critical_pages: mut critical_page_workspace,
     } = boot_workspaces;
-    debugcon_write_str("[DEBUG] ZYROS_KERNEL_ENTRY\r\n");
-
-    // SAFETY: the linker script defines both dedicated bootstrap-stack symbols.
-    // Reading these linker bounds does not depend on serial or descriptor setup.
-    let (early_stack_start, early_stack_end) =
-        unsafe { arch::x86_64::kernel_image::bootstrap_stack_bounds() };
-
-    let cpu_bootstrap = boot::cpu_init::initialize(early_stack_start, early_stack_end);
-    let cpu_features = cpu_bootstrap.features;
-    let limine_base_revision = cpu_bootstrap.limine_base_revision;
-    report_bootstrap_stack_checkpoint("post_cpu_init", early_stack_start, early_stack_end);
-
-    let boot_info = boot::capture::capture_and_validate(
-        limine_base_revision,
-        early_stack_start,
-        early_stack_end,
-    );
     let hhdm_offset = boot_info.hhdm_offset();
     // This immutable view points into ZyrOS-owned static snapshot storage. It
     // is retained separately because BootInfoSnapshot moves into reclaim/PMM.
     let boot_memory_regions = boot_info.memory_regions();
-    report_bootstrap_stack_checkpoint("post_boot_info_capture", early_stack_start, early_stack_end);
+    report_bootstrap_stack_checkpoint(
+        "post_boot_info_phase_handoff",
+        early_stack_start,
+        early_stack_end,
+    );
 
     arch::x86_64::serial::write_str("[INFO] Initializing physical frame allocator...\r\n");
     let frame_size = match memory::FrameSize::new(arch::x86_64::BASE_PAGE_SIZE) {
