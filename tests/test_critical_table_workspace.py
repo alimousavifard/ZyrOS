@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 import unittest
 from pathlib import Path
 
@@ -16,7 +17,10 @@ WORKFLOW = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 class CriticalTableWorkspaceTests(unittest.TestCase):
     def test_token_storage_is_raw_bss_backing_not_static_lifetime_tokens(self) -> None:
         self.assertIn('.bss.zyros_critical_table_frame_tokens', WORKSPACES)
-        self.assertIn("[MaybeUninit<u64>; CRITICAL_TABLE_FRAME_TOKEN_STORAGE_WORDS]", WORKSPACES)
+        self.assertRegex(
+            WORKSPACES,
+            re.escape("[MaybeUninit<u64>;") + r"\s*CRITICAL_TABLE_FRAME_TOKEN_STORAGE_WORDS\s*]",
+        )
         self.assertIn("size_of::<Option<PhysicalFrame<'static>>>()", WORKSPACES)
         self.assertNotIn(
             "static mut ZYROS_CRITICAL_TABLE_FRAME_TOKEN_STORAGE: [MaybeUninit<Option<PhysicalFrame<'static>>>",

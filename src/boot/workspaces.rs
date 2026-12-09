@@ -13,8 +13,8 @@ use crate::arch::x86_64::{
     paging_inspect::PageTableFrameRecord,
 };
 use crate::memory::{
-    BuddyFreeBlockSlot, MemoryReservationSlot, MemoryRegionSource, MemoryZonePlan,
-    PhysicalFrame, PhysicalFrameAllocator, VirtualAddress,
+    BuddyFreeBlockSlot, MemoryRegionSource, MemoryReservationSlot, MemoryZonePlan, PhysicalFrame,
+    PhysicalFrameAllocator, VirtualAddress,
 };
 
 static BOOT_WORKSPACES_ACQUIRED: AtomicBool = AtomicBool::new(false);
@@ -82,8 +82,8 @@ const CRITICAL_TABLE_FRAME_TOKEN_STORAGE_WORDS: usize =
 // the PMM exists, so no token lifetime is widened to 'static.
 #[used]
 #[link_section = ".bss.zyros_critical_table_frame_tokens"]
-static mut ZYROS_CRITICAL_TABLE_FRAME_TOKEN_STORAGE:
-    [MaybeUninit<u64>; CRITICAL_TABLE_FRAME_TOKEN_STORAGE_WORDS] =
+static mut ZYROS_CRITICAL_TABLE_FRAME_TOKEN_STORAGE: [MaybeUninit<u64>;
+    CRITICAL_TABLE_FRAME_TOKEN_STORAGE_WORDS] =
     [const { MaybeUninit::uninit() }; CRITICAL_TABLE_FRAME_TOKEN_STORAGE_WORDS];
 
 #[used]
