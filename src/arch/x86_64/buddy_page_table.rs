@@ -1132,7 +1132,6 @@ fn audit_physical_aliases(
     let mut page_coverage = [0u8; ZONE_FRAME_COUNT as usize];
     let mut hhdm_coverage = [false; ZONE_FRAME_COUNT as usize];
     let mut kernel_coverage = [false; ZONE_FRAME_COUNT as usize];
-    let mut writable_table_frames = [0u64; MAX_PHYSICAL_ALIAS_RECORDS];
     let mut writable_table_frame_count = 0usize;
     let mut summary = PhysicalAliasAuditSummary {
         entries: alias_count as u64,
@@ -1234,12 +1233,24 @@ fn audit_physical_aliases(
         // the complete alias set, including records that appear later and may
         // inherit NX from a different parent entry. Keep this stage fail-closed
         // until shared-slot mutation has an explicit transaction model.
+        // Reuse the complete alias inventory to count distinct executable
+        // page-table frames. Scanning prior validated records avoids a second
+        // fixed-capacity scratch array on the bootstrap stack.
+        let mut writable_table_frame_seen = false;
         for (other_index, other) in storage[..alias_count].iter().copied().enumerate() {
-            if other_index != record_index
-                && other.table_physical_address() == alias.table_physical_address()
+            if other_index == record_index {
+                continue;
+            }
+            if other.table_physical_address() == alias.table_physical_address()
                 && other.entry_index() == alias.entry_index()
             {
                 return Err("one executable leaf-table slot is reachable through multiple aliases");
+            }
+            if other_index < record_index
+                && other.permissions().is_executable()
+                && other.table_physical_address() == alias.table_physical_address()
+            {
+                writable_table_frame_seen = true;
             }
         }
 
@@ -1258,13 +1269,10 @@ fn audit_physical_aliases(
             return Err("executable leaf-table page lacks writable supervisor HHDM access");
         }
 
-        if !writable_table_frames[..writable_table_frame_count]
-            .contains(&alias.table_physical_address())
-        {
-            if writable_table_frame_count >= writable_table_frames.len() {
+        if !writable_table_frame_seen {
+            if writable_table_frame_count >= storage.len() {
                 return Err("writable page-table frame audit workspace is too small");
             }
-            writable_table_frames[writable_table_frame_count] = alias.table_physical_address();
             writable_table_frame_count += 1;
         }
     }

@@ -50,5 +50,39 @@ class NxTransactionSourceTests(unittest.TestCase):
             self.assertIn(required, macro)
 
 
+class PhysicalAliasAuditWorkspaceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        source = SOURCE.read_text(encoding="utf-8")
+        start = source.index("fn audit_physical_aliases(")
+        end = source.index("\nfn align_up", start)
+        cls.audit = source[start:end]
+
+    def test_alias_audit_does_not_allocate_a_full_table_frame_scratch_array(self) -> None:
+        self.assertNotIn("let mut writable_table_frames", self.audit)
+        self.assertIn("let mut writable_table_frame_seen = false;", self.audit)
+
+    def test_unique_table_frames_are_counted_from_prior_executable_aliases(self) -> None:
+        self.assertIn("other_index < record_index", self.audit)
+        self.assertIn("other.permissions().is_executable()", self.audit)
+        self.assertIn(
+            "other.table_physical_address() == alias.table_physical_address()",
+            self.audit,
+        )
+        self.assertIn("if !writable_table_frame_seen", self.audit)
+        self.assertIn("writable_table_frame_count >= storage.len()", self.audit)
+
+    def test_duplicate_leaf_slot_rejection_remains_fail_closed(self) -> None:
+        self.assertIn(
+            "other.table_physical_address() == alias.table_physical_address()",
+            self.audit,
+        )
+        self.assertIn("other.entry_index() == alias.entry_index()", self.audit)
+        self.assertIn(
+            "one executable leaf-table slot is reachable through multiple aliases",
+            self.audit,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
