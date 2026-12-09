@@ -320,6 +320,12 @@ Rustfmt, Clippy, Kernel/ELF/ISO build, all five QEMU profiles and exact-commit C
 must pass. Interpret the first phase with high-water growth as the next refactor
 target; do not infer that an unchanged high-water proves low stack use.
 
+**CI #186 recovery note**: exact-commit CI #186 stopped at strict Rustfmt in
+`src/boot/orchestrator/mod.rs` before Kernel build or QEMU. Commit `d7057a5`
+contains only the two formatter-requested line-wrapping changes. The next exact
+CI must validate this correction; do not treat K-02A.6 as accepted until all
+required build and QEMU gates pass.
+
 ### K-02B — Data-driven Bootstrap Stack usage reduction
 
 **Proposed subject**

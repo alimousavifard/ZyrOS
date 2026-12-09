@@ -664,3 +664,28 @@ freestanding checks, Kernel/ELF/ISO and all five QEMU profiles passed. The
 Normal profile reported `ZYROS_ACPI_ROOT_TABLE_SNAPSHOT_VALIDATED` with a valid
 RSDT/XSDT signature, length, entry count and checksum. B2.0B.2 will separately
 validate and parse the referenced MADT/FADT tables.
+
+## 18. K-02A.6 early Orchestrator Stack localization — CI #186 formatting correction pending
+
+Commit `020bed1` triggered GitHub Actions #186. The 65 Python regression tests,
+project metadata/whitespace checks, host-tool installation, Rust toolchain
+installation and hosted-platform lockfile validation completed before the
+strict formatting step. CI then stopped at
+`scripts/format-rust-workspaces.sh --check`; QEMU profiles were not run and no
+Kernel build, Clippy, ELF or ISO result is available for this candidate.
+
+The exact Rustfmt diff identifies two formatting-only changes in
+`src/boot/orchestrator/mod.rs`: the wrapping of the unsafe
+`bootstrap_stack_bounds()` call and the wrapping of the
+`post_boot_info_capture` checkpoint call. The source correction is recorded
+in commit `d7057a5` (`style(boot): apply rustfmt to early stack checkpoints`).
+It changes no boot behavior, checkpoint order, Stack accounting, workspace,
+page-table, NX, TLB or ownership contract.
+
+The `cargo metadata unavailable` text in the log is emitted by the intentional
+unit test `test_main_writes_report_when_metadata_fails`; it is not the workflow
+failure. The dedicated hosted-platform lockfile validation step completed and
+the workflow advanced to Rustfmt. The next exact-commit CI must confirm
+formatting, then continue through Clippy, Kernel/ELF/ISO and all five QEMU
+profiles before K-02A.6 can be accepted. No early-stack measurement or
+optimization conclusion is drawn from CI #186.

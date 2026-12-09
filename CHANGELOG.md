@@ -1,3 +1,21 @@
+## Unreleased — CI #186 K-02A.6 Rustfmt recovery candidate
+
+### Fixed
+- Apply the two exact Rustfmt line-wrapping changes reported for
+  `src/boot/orchestrator/mod.rs`: the unsafe bootstrap-stack-bounds call and
+  the `post_boot_info_capture` checkpoint call.
+- Preserve boot behavior, checkpoint ordering, Stack accounting, memory
+  ownership, page-table and NX behavior.
+
+### Validation boundary
+- Exact-commit CI #186 passed 65 Python tests, metadata/whitespace checks and
+  hosted-platform lockfile validation, then stopped at strict Rustfmt. Kernel
+  build, Clippy, ELF/ISO and all five QEMU profiles did not run.
+- The `cargo metadata unavailable` text is expected output from the
+  license-audit diagnostics unit test, not the workflow failure.
+- Commit `d7057a5` contains the formatting-only correction. Rustfmt and all
+  later gates remain pending exact-commit CI; K-02A.6 is not yet accepted.
+
 ## Unreleased — K-02A.6 early Orchestrator Stack localization candidate
 
 ### Changed
