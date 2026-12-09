@@ -88,8 +88,12 @@ qemu_summary_renderer = read("scripts/render-qemu-summary.sh")
 require("scripts/render-qemu-summary.sh" in workflow
         and "test_finalizer_renders_recorded_failed_and_unrun_profiles" in read("tests/test_qemu_summary.py")
         and "NOT RUN" in qemu_summary_renderer
+        and "## HHDM NX commit Stack checkpoints" in qemu_summary_renderer
+        and "## HHDM NX rollback-probe Stack checkpoints" in qemu_summary_renderer
+        and "STACK_NX_COMMIT_ENTRY_HEADROOM_BYTES" in qemu_test
+        and "STACK_NX_PROBE_ROLLBACK_ALIAS_AUDIT_HEADROOM_BYTES" in qemu_test
         and "Ignoring unknown QEMU profile" in qemu_summary_renderer,
-        "QEMU profile summary renderer and regression tests are incomplete")
+        "QEMU profile and HHDM NX transaction summary gates are incomplete")
 require("def request_quit" in qmp_client
         and "qmp_capabilities" in qmp_client
         and 'writer.write(b\'{"execute":"quit"}\\r\\n\')' in qmp_client
@@ -660,6 +664,16 @@ require("commit_hhdm_nx_transition" in read("src/arch/x86_64/buddy_page_table.rs
 require("[BUDDY-HHDM-NX-PREFLIGHT]" in main
         and "status=passed" in main,
         "C1.3.3 must retain the NXE, interrupt and TLB preflight evidence")
+stack_telemetry_parser = read("scripts/check-stack-telemetry.py")
+require("buddy_nx_commit_snapshots_collected" in buddy_page_table
+        and "buddy_nx_commit_plans_built" in buddy_page_table
+        and "buddy_nx_commit_ptes_published" in buddy_page_table
+        and "buddy_nx_commit_alias_audit_complete" in buddy_page_table
+        and "buddy_nx_probe_fault_injected" in buddy_page_table
+        and "buddy_nx_probe_rollback_alias_audit_verified" in buddy_page_table
+        and "NX_PROBE_PHASES" in stack_telemetry_parser
+        and "buddy_nx_commit_complete" in stack_telemetry_parser,
+        "HHDM NX transaction stack checkpoints and parser acceptance gates are incomplete")
 require("ADR-023-hhdm-nx-transition-preflight.md" in "\n".join(
             str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md")),
         "HHDM NX preflight decision record is missing")

@@ -45,6 +45,30 @@ BUDDY_EXPERIMENT = (
     ("buddy_final_audit_complete", 3350, "STACK-CHECKPOINT"),
 )
 BUDDY_ROLLBACK = ("buddy_nx_rollback_verified", 4050, "STACK-CHECKPOINT")
+NX_PROBE = (
+    ("buddy_nx_probe_entry", 4100, "STACK-CHECKPOINT"),
+    ("buddy_nx_probe_snapshots_collected", 4080, "STACK-CHECKPOINT"),
+    ("buddy_nx_probe_plans_built", 4060, "STACK-CHECKPOINT"),
+    ("buddy_nx_probe_prewrite_revalidated", 4060, "STACK-CHECKPOINT"),
+    ("buddy_nx_probe_ptes_published", 4055, "STACK-CHECKPOINT"),
+    ("buddy_nx_probe_fault_injected", 4055, "STACK-CHECKPOINT"),
+    ("buddy_nx_probe_rollback_ptes_validated", 4050, "STACK-CHECKPOINT"),
+    ("buddy_nx_probe_rollback_ptes_restored", 4050, "STACK-CHECKPOINT"),
+    ("buddy_nx_probe_rollback_tlb_invalidated", 4050, "STACK-CHECKPOINT"),
+    ("buddy_nx_probe_rollback_translations_verified", 4050, "STACK-CHECKPOINT"),
+    ("buddy_nx_probe_rollback_alias_audit_verified", 4050, "STACK-CHECKPOINT"),
+)
+NX_COMMIT = (
+    ("buddy_nx_commit_entry", 3950, "STACK-CHECKPOINT"),
+    ("buddy_nx_commit_snapshots_collected", 3950, "STACK-CHECKPOINT"),
+    ("buddy_nx_commit_plans_built", 3950, "STACK-CHECKPOINT"),
+    ("buddy_nx_commit_prewrite_revalidated", 3950, "STACK-CHECKPOINT"),
+    ("buddy_nx_commit_ptes_published", 3950, "STACK-CHECKPOINT"),
+    ("buddy_nx_commit_tlb_invalidations_complete", 3950, "STACK-CHECKPOINT"),
+    ("buddy_nx_commit_ptes_verified", 3950, "STACK-CHECKPOINT"),
+    ("buddy_nx_commit_alias_audit_complete", 3950, "STACK-CHECKPOINT"),
+    ("buddy_nx_commit_complete", 3950, "STACK-CHECKPOINT"),
+)
 POST_BUDDY_EXPERIMENT = ("post_buddy_page_table_experiment", 3350, "STACK-CHECKPOINT")
 POST_EXPERIMENTS = (
     ("post_page_table_experiments", 3350, "STACK-CHECKPOINT"),
@@ -93,7 +117,9 @@ def build_log(profile: str = "normal") -> str:
     records = list(COMMON)
     records.extend(BUDDY_EXPERIMENT[:5])
     if profile == "hhdm":
+        records.extend(NX_PROBE)
         records.append(BUDDY_ROLLBACK)
+    records.extend(NX_COMMIT)
     records.extend(BUDDY_EXPERIMENT[5:])
     records.append(POST_BUDDY_EXPERIMENT)
     records.extend(POST_EXPERIMENTS)
@@ -210,6 +236,57 @@ class StackTelemetryTests(unittest.TestCase):
         )
         positions = [result.stdout.index(phase) for phase in phases]
         self.assertEqual(positions, sorted(positions))
+
+    def test_accepts_internal_hhdm_nx_commit_checkpoints(self) -> None:
+        result = self.run_parser(build_log("normal"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        phases = tuple(phase for phase, _, _ in NX_COMMIT)
+        positions = [result.stdout.index(phase) for phase in phases]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_rejects_missing_hhdm_nx_commit_checkpoint(self) -> None:
+        text = build_log("normal")
+        text = "".join(
+            line
+            for line in text.splitlines(keepends=True)
+            if "phase=buddy_nx_commit_plans_built" not in line
+        )
+        result = self.run_parser(text)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "missing stack telemetry phase(s): buddy_nx_commit_plans_built",
+            result.stderr,
+        )
+
+    def test_accepts_complete_hhdm_nx_rollback_probe_checkpoints(self) -> None:
+        result = self.run_parser(build_log("hhdm"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        phases = tuple(phase for phase, _, _ in NX_PROBE)
+        positions = [result.stdout.index(phase) for phase in phases]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn("buddy_nx_rollback_verified", result.stdout)
+
+    def test_rejects_incomplete_hhdm_nx_rollback_probe_checkpoints(self) -> None:
+        text = build_log("hhdm")
+        text = "".join(
+            line
+            for line in text.splitlines(keepends=True)
+            if "phase=buddy_nx_probe_rollback_tlb_invalidated" not in line
+        )
+        result = self.run_parser(text)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("incomplete HHDM NX rollback-probe", result.stderr)
+
+    def test_rejects_rollback_marker_without_internal_probe_checkpoints(self) -> None:
+        text = build_log("hhdm")
+        text = "".join(
+            line
+            for line in text.splitlines(keepends=True)
+            if "phase=buddy_nx_probe_" not in line
+        )
+        result = self.run_parser(text)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("rollback marker and internal rollback-probe", result.stderr)
 
     def test_rejects_missing_internal_buddy_checkpoint(self) -> None:
         text = build_log("normal")

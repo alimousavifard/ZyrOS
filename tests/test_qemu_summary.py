@@ -22,9 +22,18 @@ class QemuSummaryTests(unittest.TestCase):
             profile_results = temporary_root / "profiles.tsv"
             summary = temporary_root / "summary.md"
             profile_results.write_text(
-                "normal\t7\t1\t0\tPASS\t6024\t5280\t4280\t4400\t4200\t3600\t3350\n"
-                "exception\t2\t0\t124\tFAIL (exit 1)\t—\t—\t—\t—\t—\t—\t—\n"
-                "unknown-profile\t1\t1\t0\tPASS\t6000\t5000\t4000\t4500\t4300\t3900\t3800\n",
+                "normal\t7\t1\t0\tPASS\t6024\t5280\t4280\t4400\t4200\t3600\t3350"
+                "\t3900\t3800\t3700\t3600\t3500\t3400\t3300\t3200\t3100"
+                "\t—\t—\t—\t—\t—\t—\t—\t—\t—\t—\t—\n"
+                "exception\t2\t0\t124\tFAIL (exit 1)"
+                "\t—\t—\t—\t—\t—\t—\t—\t—\t—\t—\t—\t—\t—\t—\t—\t—"
+                "\t—\t—\t—\t—\t—\t—\t—\t—\t—\t—\t—\n"
+                "hhdm-nx-rollback\t3\t1\t0\tPASS\t6168\t6168\t3128\t6168\t5736\t3128\t3128"
+                "\t3112\t3112\t3112\t3112\t3112\t3112\t3112\t3112\t3112"
+                "\t6168\t6100\t6000\t5900\t5800\t5700\t5600\t5500\t5400\t5300\t5200\n"
+                "unknown-profile\t1\t1\t0\tPASS\t6000\t5000\t4000\t4500\t4300\t3900\t3800"
+                "\t3700\t3600\t3500\t3400\t3300\t3200\t3100\t3000\t2900"
+                "\t—\t—\t—\t—\t—\t—\t—\t—\t—\t—\t—\n",
                 encoding="utf-8",
             )
             environment = os.environ.copy()
@@ -54,9 +63,20 @@ class QemuSummaryTests(unittest.TestCase):
                 "| `exception` | 2 | 0 | 124 | — | — | — | — | — | — | — | FAIL (exit 1) |",
                 rendered,
             )
+            self.assertIn(
+                "| `normal` | 3900 | 3800 | 3700 | 3600 | 3500 | 3400 | 3300 | 3200 | 3100 |",
+                rendered,
+            )
+            self.assertIn(
+                "| `hhdm-nx-rollback` | 6168 | 6100 | 6000 | 5900 | 5800 | 5700 | 5600 | 5500 | 5400 | 5300 | 5200 |",
+                rendered,
+            )
             self.assertIn("| `ist` | — | — | — | — | — | — | — | — | — | — | NOT RUN |", rendered)
             self.assertIn("| `cr3-rollback` | — | — | — | — | — | — | — | — | — | — | NOT RUN |", rendered)
-            self.assertIn("| `hhdm-nx-rollback` | — | — | — | — | — | — | — | — | — | — | NOT RUN |", rendered)
+            self.assertIn(
+                "| `hhdm-nx-rollback` | 3 | 1 | 0 | 6168 | 6168 | 6168 | 5736 | 3128 | 3128 | 3128 | PASS |",
+                rendered,
+            )
             self.assertIn("Ignoring unknown QEMU profile", result.stderr)
 
     def test_finalizer_requires_summary_destination(self) -> None:
@@ -107,10 +127,13 @@ class QemuSummaryTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 1)
             self.assertIn("Missing required tool: qemu-system-x86_64", result.stderr)
+            fields = summary.read_text(encoding="utf-8").splitlines()[0].split("\t")
             self.assertEqual(
-                summary.read_text(encoding="utf-8").splitlines(),
-                ["early-failure\t0\t0\tnot-started\tFAIL (exit 1)\t\t\t\t\t\t\t"],
+                fields[:5],
+                ["early-failure", "0", "0", "not-started", "FAIL (exit 1)"],
             )
+            self.assertEqual(len(fields), 32)
+            self.assertEqual(fields[5:], ["—"] * 27)
 
 
 if __name__ == "__main__":

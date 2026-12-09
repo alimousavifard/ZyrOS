@@ -84,6 +84,50 @@ class BootDiagnosticTests(unittest.TestCase):
         self.assertIn("bootstrap_stack.end()", call)
         self.assertIn("report_bootstrap_stack_checkpoint", call)
 
+    def test_hhdm_nx_transaction_stack_checkpoints_are_ordered(self) -> None:
+        source = BUDDY_PAGE_TABLE.read_text(encoding="utf-8")
+        commit_phases = (
+            "buddy_nx_commit_entry",
+            "buddy_nx_commit_snapshots_collected",
+            "buddy_nx_commit_plans_built",
+            "buddy_nx_commit_prewrite_revalidated",
+            "buddy_nx_commit_ptes_published",
+            "buddy_nx_commit_tlb_invalidations_complete",
+            "buddy_nx_commit_ptes_verified",
+            "buddy_nx_commit_alias_audit_complete",
+            "buddy_nx_commit_complete",
+        )
+        positions = []
+        for phase in commit_phases:
+            marker = f'"{phase}"'
+            self.assertEqual(source.count(marker), 1, phase)
+            positions.append(source.index(marker))
+        self.assertEqual(positions, sorted(positions))
+
+        probe_phases = (
+            "buddy_nx_probe_entry",
+            "buddy_nx_probe_snapshots_collected",
+            "buddy_nx_probe_plans_built",
+            "buddy_nx_probe_prewrite_revalidated",
+            "buddy_nx_probe_ptes_published",
+            "buddy_nx_probe_fault_injected",
+            "buddy_nx_probe_rollback_ptes_validated",
+            "buddy_nx_probe_rollback_ptes_restored",
+            "buddy_nx_probe_rollback_tlb_invalidated",
+            "buddy_nx_probe_rollback_translations_verified",
+            "buddy_nx_probe_rollback_alias_audit_verified",
+        )
+        positions = []
+        for phase in probe_phases:
+            marker = f'"{phase}"'
+            self.assertEqual(source.count(marker), 1, phase)
+            positions.append(source.index(marker))
+        self.assertEqual(positions, sorted(positions))
+
+        self.assertIn("stack_start", source[source.index("fn commit_hhdm_nx_transition"):])
+        self.assertIn("stack_end", source[source.index("fn commit_hhdm_nx_transition"):])
+        self.assertIn("&mut stack_checkpoint", source[source.index("pub fn run("):])
+
     def test_qemu_acceptance_requires_the_matching_profile_checkpoint(self) -> None:
         source = QEMU_TEST_SCRIPT.read_text(encoding="utf-8")
         self.assertIn('EXPECTED_STACK_PROFILE_CHECKPOINT="post_cr3_rollback"', source)

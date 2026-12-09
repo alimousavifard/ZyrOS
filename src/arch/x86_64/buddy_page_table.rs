@@ -371,6 +371,97 @@ struct HhdmNxTransitionSummary {
     post_alias_audit: PhysicalAliasAuditSummary,
 }
 
+#[derive(Clone, Copy)]
+enum HhdmNxCheckpointNamespace {
+    RollbackProbe,
+    Commit,
+}
+
+#[derive(Clone, Copy)]
+enum HhdmNxCheckpointStage {
+    Entry,
+    SnapshotsCollected,
+    PlansBuilt,
+    PrewriteRevalidated,
+    PtesPublished,
+    FaultInjected,
+    TlbInvalidationsComplete,
+    PtesVerified,
+    AliasAuditComplete,
+    RollbackPtesValidated,
+    RollbackPtesRestored,
+    RollbackTlbInvalidated,
+    RollbackTranslationsVerified,
+    RollbackAliasAuditVerified,
+    Complete,
+}
+
+impl HhdmNxCheckpointNamespace {
+    const fn phase(self, stage: HhdmNxCheckpointStage) -> &'static str {
+        use HhdmNxCheckpointNamespace::{Commit, RollbackProbe};
+        use HhdmNxCheckpointStage as Stage;
+
+        match (self, stage) {
+            (RollbackProbe, Stage::Entry) => "buddy_nx_probe_entry",
+            (RollbackProbe, Stage::SnapshotsCollected) => "buddy_nx_probe_snapshots_collected",
+            (RollbackProbe, Stage::PlansBuilt) => "buddy_nx_probe_plans_built",
+            (RollbackProbe, Stage::PrewriteRevalidated) => "buddy_nx_probe_prewrite_revalidated",
+            (RollbackProbe, Stage::PtesPublished) => "buddy_nx_probe_ptes_published",
+            (RollbackProbe, Stage::FaultInjected) => "buddy_nx_probe_fault_injected",
+            (RollbackProbe, Stage::RollbackPtesValidated) => {
+                "buddy_nx_probe_rollback_ptes_validated"
+            }
+            (RollbackProbe, Stage::RollbackPtesRestored) => {
+                "buddy_nx_probe_rollback_ptes_restored"
+            }
+            (RollbackProbe, Stage::RollbackTlbInvalidated) => {
+                "buddy_nx_probe_rollback_tlb_invalidated"
+            }
+            (RollbackProbe, Stage::RollbackTranslationsVerified) => {
+                "buddy_nx_probe_rollback_translations_verified"
+            }
+            (RollbackProbe, Stage::RollbackAliasAuditVerified) => {
+                "buddy_nx_probe_rollback_alias_audit_verified"
+            }
+            (RollbackProbe, Stage::TlbInvalidationsComplete) => {
+                "buddy_nx_probe_tlb_invalidations_complete"
+            }
+            (RollbackProbe, Stage::PtesVerified) => "buddy_nx_probe_ptes_verified",
+            (RollbackProbe, Stage::AliasAuditComplete) => {
+                "buddy_nx_probe_alias_audit_complete"
+            }
+            (RollbackProbe, Stage::Complete) => "buddy_nx_probe_complete",
+            (Commit, Stage::Entry) => "buddy_nx_commit_entry",
+            (Commit, Stage::SnapshotsCollected) => "buddy_nx_commit_snapshots_collected",
+            (Commit, Stage::PlansBuilt) => "buddy_nx_commit_plans_built",
+            (Commit, Stage::PrewriteRevalidated) => "buddy_nx_commit_prewrite_revalidated",
+            (Commit, Stage::PtesPublished) => "buddy_nx_commit_ptes_published",
+            (Commit, Stage::FaultInjected) => "buddy_nx_commit_fault_injected",
+            (Commit, Stage::TlbInvalidationsComplete) => {
+                "buddy_nx_commit_tlb_invalidations_complete"
+            }
+            (Commit, Stage::PtesVerified) => "buddy_nx_commit_ptes_verified",
+            (Commit, Stage::AliasAuditComplete) => "buddy_nx_commit_alias_audit_complete",
+            (Commit, Stage::Complete) => "buddy_nx_commit_complete",
+            (Commit, Stage::RollbackPtesValidated) => {
+                "buddy_nx_commit_rollback_ptes_validated"
+            }
+            (Commit, Stage::RollbackPtesRestored) => {
+                "buddy_nx_commit_rollback_ptes_restored"
+            }
+            (Commit, Stage::RollbackTlbInvalidated) => {
+                "buddy_nx_commit_rollback_tlb_invalidated"
+            }
+            (Commit, Stage::RollbackTranslationsVerified) => {
+                "buddy_nx_commit_rollback_translations_verified"
+            }
+            (Commit, Stage::RollbackAliasAuditVerified) => {
+                "buddy_nx_commit_rollback_alias_audit_verified"
+            }
+        }
+    }
+}
+
 fn pte_matches_except_hardware_updated_bits(left: u64, right: u64) -> bool {
     (left & !HARDWARE_UPDATED_PTE_BITS) == (right & !HARDWARE_UPDATED_PTE_BITS)
 }
@@ -538,6 +629,10 @@ fn rollback_hhdm_nx_transaction(
     active: &PageTableInspector<'_>,
     snapshots: &[NxPteSnapshot; ZONE_FRAME_COUNT as usize],
     cpu: TlbCpuState,
+    stack_start: u64,
+    stack_end: u64,
+    checkpoint_namespace: HhdmNxCheckpointNamespace,
+    stack_checkpoint: &mut impl FnMut(&'static str, u64, u64),
 ) -> Result<(), &'static str> {
     if activation::interrupts_enabled() {
         return Err("HHDM NX rollback requires maskable interrupts to remain disabled");
@@ -558,6 +653,11 @@ fn rollback_hhdm_nx_transaction(
             return Err("HHDM NX rollback found an unexpected PTE value");
         }
     }
+    stack_checkpoint(
+        checkpoint_namespace.phase(HhdmNxCheckpointStage::RollbackPtesValidated),
+        stack_start,
+        stack_end,
+    );
 
     for snapshot in snapshots.iter().copied() {
         unsafe {
@@ -566,10 +666,20 @@ fn rollback_hhdm_nx_transaction(
     }
     compiler_fence(Ordering::SeqCst);
     fence(Ordering::SeqCst);
+    stack_checkpoint(
+        checkpoint_namespace.phase(HhdmNxCheckpointStage::RollbackPtesRestored),
+        stack_start,
+        stack_end,
+    );
 
     for snapshot in snapshots.iter().copied() {
         execute_hhdm_nx_invalidation(snapshot.virtual_address, cpu)?;
     }
+    stack_checkpoint(
+        checkpoint_namespace.phase(HhdmNxCheckpointStage::RollbackTlbInvalidated),
+        stack_start,
+        stack_end,
+    );
 
     for snapshot in snapshots.iter().copied() {
         let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
@@ -591,6 +701,11 @@ fn rollback_hhdm_nx_transaction(
             return Err("HHDM NX rollback could not verify original effective permissions");
         }
     }
+    stack_checkpoint(
+        checkpoint_namespace.phase(HhdmNxCheckpointStage::RollbackTranslationsVerified),
+        stack_start,
+        stack_end,
+    );
     Ok(())
 }
 
@@ -604,8 +719,20 @@ fn rollback_and_verify_hhdm_nx_transaction(
     original_audit: PhysicalAliasAuditSummary,
     snapshots: &[NxPteSnapshot; ZONE_FRAME_COUNT as usize],
     cpu: TlbCpuState,
+    stack_start: u64,
+    stack_end: u64,
+    checkpoint_namespace: HhdmNxCheckpointNamespace,
+    stack_checkpoint: &mut impl FnMut(&'static str, u64, u64),
 ) -> Result<(), &'static str> {
-    rollback_hhdm_nx_transaction(active, snapshots, cpu)?;
+    rollback_hhdm_nx_transaction(
+        active,
+        snapshots,
+        cpu,
+        stack_start,
+        stack_end,
+        checkpoint_namespace,
+        stack_checkpoint,
+    )?;
     let restored_audit = audit_physical_aliases(
         active,
         direct_map,
@@ -617,6 +744,11 @@ fn rollback_and_verify_hhdm_nx_transaction(
     if restored_audit != original_audit {
         return Err("HHDM NX rollback restored PTEs but the complete alias audit differs");
     }
+    stack_checkpoint(
+        checkpoint_namespace.phase(HhdmNxCheckpointStage::RollbackAliasAuditVerified),
+        stack_start,
+        stack_end,
+    );
     Ok(())
 }
 
@@ -629,7 +761,41 @@ fn commit_hhdm_nx_transition(
     aliases: &mut [PageTableLeafRecord],
     original_audit: PhysicalAliasAuditSummary,
     fault_after_tlb_invalidations: Option<u64>,
+    stack_start: u64,
+    stack_end: u64,
+    mut stack_checkpoint: impl FnMut(&'static str, u64, u64),
 ) -> Result<HhdmNxTransitionSummary, &'static str> {
+    let checkpoint_namespace = if fault_after_tlb_invalidations.is_some() {
+        HhdmNxCheckpointNamespace::RollbackProbe
+    } else {
+        HhdmNxCheckpointNamespace::Commit
+    };
+    stack_checkpoint(
+        checkpoint_namespace.phase(HhdmNxCheckpointStage::Entry),
+        stack_start,
+        stack_end,
+    );
+
+    macro_rules! rollback_and_verify {
+        () => {
+            rollback_and_verify_hhdm_nx_transaction(
+                active,
+                direct_map,
+                physical_base,
+                kernel_virtual_base,
+                hhdm_virtual_base,
+                aliases,
+                original_audit,
+                &snapshots,
+                cpu,
+                stack_start,
+                stack_end,
+                checkpoint_namespace,
+                &mut stack_checkpoint,
+            )
+        };
+    }
+
     let alias_count = usize::try_from(original_audit.entries)
         .map_err(|_| "HHDM NX transaction alias count does not fit usize")?;
     if alias_count > aliases.len() {
@@ -645,6 +811,11 @@ fn commit_hhdm_nx_transition(
         &aliases[..alias_count],
         &mut snapshots,
     )?;
+    stack_checkpoint(
+        checkpoint_namespace.phase(HhdmNxCheckpointStage::SnapshotsCollected),
+        stack_start,
+        stack_end,
+    );
 
     if !paging_build::nx_is_enabled() {
         return Err("HHDM NX transaction requires CPU NX and EFER.NXE");
@@ -665,6 +836,11 @@ fn commit_hhdm_nx_transition(
     for (index, snapshot) in snapshots.iter().copied().enumerate() {
         plans[index] = Some(hhdm_nx_invalidation_plan(snapshot.virtual_address, cpu)?);
     }
+    stack_checkpoint(
+        checkpoint_namespace.phase(HhdmNxCheckpointStage::PlansBuilt),
+        stack_start,
+        stack_end,
+    );
 
     // Revalidate CPU state, interrupt state and every exact PTE immediately
     // before beginning the write phase.
@@ -682,6 +858,11 @@ fn commit_hhdm_nx_transition(
             return Err("HHDM NX transaction exact PTE revalidation failed before mutation");
         }
     }
+    stack_checkpoint(
+        checkpoint_namespace.phase(HhdmNxCheckpointStage::PrewriteRevalidated),
+        stack_start,
+        stack_end,
+    );
 
     let mut pages_updated = 0u64;
     for snapshot in snapshots.iter().copied() {
@@ -689,17 +870,7 @@ fn commit_hhdm_nx_transition(
         if !pte_matches_except_hardware_updated_bits(current, snapshot.original_entry)
             || current & NO_EXECUTE != 0
         {
-            let rollback = rollback_and_verify_hhdm_nx_transaction(
-                active,
-                direct_map,
-                physical_base,
-                kernel_virtual_base,
-                hhdm_virtual_base,
-                aliases,
-                original_audit,
-                &snapshots,
-                cpu,
-            );
+            let rollback = rollback_and_verify!();
             return Err(if rollback.is_ok() {
                 "HHDM NX transaction changed during publication; original PTEs restored and verified"
             } else {
@@ -713,21 +884,16 @@ fn commit_hhdm_nx_transition(
     }
     compiler_fence(Ordering::SeqCst);
     fence(Ordering::SeqCst);
+    stack_checkpoint(
+        checkpoint_namespace.phase(HhdmNxCheckpointStage::PtesPublished),
+        stack_start,
+        stack_end,
+    );
 
     let mut tlb_invalidations = 0u64;
     for index in 0..snapshots.len() {
         let Some(plan) = plans[index].as_ref() else {
-            let rollback = rollback_and_verify_hhdm_nx_transaction(
-                active,
-                direct_map,
-                physical_base,
-                kernel_virtual_base,
-                hhdm_virtual_base,
-                aliases,
-                original_audit,
-                &snapshots,
-                cpu,
-            );
+            let rollback = rollback_and_verify!();
             return Err(if rollback.is_ok() {
                 "HHDM NX invalidation plan disappeared; original PTEs restored and verified"
             } else {
@@ -735,17 +901,7 @@ fn commit_hhdm_nx_transition(
             });
         };
         if unsafe { tlb::execute_local(plan) }.is_err() {
-            let rollback = rollback_and_verify_hhdm_nx_transaction(
-                active,
-                direct_map,
-                physical_base,
-                kernel_virtual_base,
-                hhdm_virtual_base,
-                aliases,
-                original_audit,
-                &snapshots,
-                cpu,
-            );
+            let rollback = rollback_and_verify!();
             return Err(if rollback.is_ok() {
                 "HHDM NX TLB invalidation failed; original PTEs restored and rollback verified"
             } else {
@@ -759,17 +915,12 @@ fn commit_hhdm_nx_transition(
         // invalidation plans has executed. This exercises the real rollback
         // path from a partially invalidated active mapping set.
         if fault_after_tlb_invalidations == Some(tlb_invalidations) {
-            let rollback = rollback_and_verify_hhdm_nx_transaction(
-                active,
-                direct_map,
-                physical_base,
-                kernel_virtual_base,
-                hhdm_virtual_base,
-                aliases,
-                original_audit,
-                &snapshots,
-                cpu,
+            stack_checkpoint(
+                checkpoint_namespace.phase(HhdmNxCheckpointStage::FaultInjected),
+                stack_start,
+                stack_end,
             );
+            let rollback = rollback_and_verify!();
             return Err(if rollback.is_ok() {
                 HHDM_NX_ROLLBACK_TEST_RECOVERED
             } else {
@@ -777,23 +928,18 @@ fn commit_hhdm_nx_transition(
             });
         }
     }
+    stack_checkpoint(
+        checkpoint_namespace.phase(HhdmNxCheckpointStage::TlbInvalidationsComplete),
+        stack_start,
+        stack_end,
+    );
 
     for snapshot in snapshots.iter().copied() {
         let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
         let expected = snapshot.original_entry | NO_EXECUTE;
         if !pte_matches_except_hardware_updated_bits(current, expected) || current & NO_EXECUTE == 0
         {
-            let rollback = rollback_and_verify_hhdm_nx_transaction(
-                active,
-                direct_map,
-                physical_base,
-                kernel_virtual_base,
-                hhdm_virtual_base,
-                aliases,
-                original_audit,
-                &snapshots,
-                cpu,
-            );
+            let rollback = rollback_and_verify!();
             return Err(if rollback.is_ok() {
                 "HHDM NX post-write PTE verification failed; original PTEs restored"
             } else {
@@ -811,17 +957,7 @@ fn commit_hhdm_nx_transition(
                 && !translation.permissions().is_user_accessible()
                 && !translation.permissions().is_executable());
         if !valid {
-            let rollback = rollback_and_verify_hhdm_nx_transaction(
-                active,
-                direct_map,
-                physical_base,
-                kernel_virtual_base,
-                hhdm_virtual_base,
-                aliases,
-                original_audit,
-                &snapshots,
-                cpu,
-            );
+            let rollback = rollback_and_verify!();
             return Err(if rollback.is_ok() {
                 "HHDM NX effective-permission verification failed; original PTEs restored"
             } else {
@@ -829,6 +965,11 @@ fn commit_hhdm_nx_transition(
             });
         }
     }
+    stack_checkpoint(
+        checkpoint_namespace.phase(HhdmNxCheckpointStage::PtesVerified),
+        stack_start,
+        stack_end,
+    );
 
     let post_alias_audit = match audit_physical_aliases(
         active,
@@ -848,17 +989,7 @@ fn commit_hhdm_nx_transition(
             audit
         }
         _ => {
-            let rollback = rollback_and_verify_hhdm_nx_transaction(
-                active,
-                direct_map,
-                physical_base,
-                kernel_virtual_base,
-                hhdm_virtual_base,
-                aliases,
-                original_audit,
-                &snapshots,
-                cpu,
-            );
+            let rollback = rollback_and_verify!();
             return Err(if rollback.is_ok() {
                 "HHDM NX complete post-alias audit failed; original PTEs restored and verified"
             } else {
@@ -866,25 +997,26 @@ fn commit_hhdm_nx_transition(
             });
         }
     };
+    stack_checkpoint(
+        checkpoint_namespace.phase(HhdmNxCheckpointStage::AliasAuditComplete),
+        stack_start,
+        stack_end,
+    );
 
     if pages_updated != ZONE_FRAME_COUNT || tlb_invalidations != ZONE_FRAME_COUNT {
-        let rollback = rollback_and_verify_hhdm_nx_transaction(
-            active,
-            direct_map,
-            physical_base,
-            kernel_virtual_base,
-            hhdm_virtual_base,
-            aliases,
-            original_audit,
-            &snapshots,
-            cpu,
-        );
+        let rollback = rollback_and_verify!();
         return Err(if rollback.is_ok() {
             "HHDM NX transaction counters did not match the complete zone; original PTEs restored"
         } else {
             "HHDM NX transaction counter verification and rollback failed; fail-stop"
         });
     }
+
+    stack_checkpoint(
+        checkpoint_namespace.phase(HhdmNxCheckpointStage::Complete),
+        stack_start,
+        stack_end,
+    );
 
     Ok(HhdmNxTransitionSummary {
         pages_updated,
@@ -1440,6 +1572,9 @@ pub fn run(
         physical_alias_records,
         physical_alias_audit,
         Some(HHDM_NX_ROLLBACK_TEST_FAULT_AFTER_INVALIDATIONS),
+        stack_start,
+        stack_end,
+        &mut stack_checkpoint,
     ) {
         Err(error) if error == HHDM_NX_ROLLBACK_TEST_RECOVERED => true,
         Err(error) => return Err(error),
@@ -1465,6 +1600,9 @@ pub fn run(
         physical_alias_records,
         physical_alias_audit,
         None,
+        stack_start,
+        stack_end,
+        &mut stack_checkpoint,
     )?;
     stack_checkpoint("buddy_nx_transition_complete", stack_start, stack_end);
 

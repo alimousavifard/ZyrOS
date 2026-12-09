@@ -22,9 +22,29 @@ declare -A qemu_buddy_run_entry_headroom=()
 declare -A qemu_buddy_alias_audit_headroom=()
 declare -A qemu_buddy_nx_transition_headroom=()
 declare -A qemu_buddy_final_audit_headroom=()
+declare -A qemu_nx_commit_entry=()
+declare -A qemu_nx_commit_snapshots=()
+declare -A qemu_nx_commit_plans=()
+declare -A qemu_nx_commit_prewrite=()
+declare -A qemu_nx_commit_ptes_published=()
+declare -A qemu_nx_commit_tlb_complete=()
+declare -A qemu_nx_commit_ptes_verified=()
+declare -A qemu_nx_commit_alias_audit=()
+declare -A qemu_nx_commit_complete=()
+declare -A qemu_nx_probe_entry=()
+declare -A qemu_nx_probe_snapshots=()
+declare -A qemu_nx_probe_plans=()
+declare -A qemu_nx_probe_prewrite=()
+declare -A qemu_nx_probe_ptes_published=()
+declare -A qemu_nx_probe_fault=()
+declare -A qemu_nx_probe_rollback_ptes_validated=()
+declare -A qemu_nx_probe_rollback_ptes_restored=()
+declare -A qemu_nx_probe_rollback_tlb=()
+declare -A qemu_nx_probe_rollback_translations=()
+declare -A qemu_nx_probe_rollback_alias_audit=()
 
 if [[ -n "$PROFILE_RESULT_FILE" && -f "$PROFILE_RESULT_FILE" ]]; then
-  while IFS=$'\t' read -r profile runtime qmp_quit qemu_exit acceptance pre_reclaim_headroom pre_cr3_transition_headroom final_headroom buddy_run_entry_headroom buddy_alias_audit_headroom buddy_nx_transition_headroom buddy_final_audit_headroom; do
+  while IFS=$'\t' read -r profile runtime qmp_quit qemu_exit acceptance pre_reclaim_headroom pre_cr3_transition_headroom final_headroom buddy_run_entry_headroom buddy_alias_audit_headroom buddy_nx_transition_headroom buddy_final_audit_headroom nx_commit_entry nx_commit_snapshots nx_commit_plans nx_commit_prewrite nx_commit_ptes_published nx_commit_tlb_complete nx_commit_ptes_verified nx_commit_alias_audit nx_commit_complete nx_probe_entry nx_probe_snapshots nx_probe_plans nx_probe_prewrite nx_probe_ptes_published nx_probe_fault nx_probe_rollback_ptes_validated nx_probe_rollback_ptes_restored nx_probe_rollback_tlb nx_probe_rollback_translations nx_probe_rollback_alias_audit; do
     [[ -n "${profile:-}" ]] || continue
     case "$profile" in
       normal|exception|ist|cr3-rollback|hhdm-nx-rollback) ;;
@@ -44,6 +64,26 @@ if [[ -n "$PROFILE_RESULT_FILE" && -f "$PROFILE_RESULT_FILE" ]]; then
     qemu_buddy_alias_audit_headroom["$profile"]="${buddy_alias_audit_headroom:-—}"
     qemu_buddy_nx_transition_headroom["$profile"]="${buddy_nx_transition_headroom:-—}"
     qemu_buddy_final_audit_headroom["$profile"]="${buddy_final_audit_headroom:-—}"
+    qemu_nx_commit_entry["$profile"]="${nx_commit_entry:-—}"
+    qemu_nx_commit_snapshots["$profile"]="${nx_commit_snapshots:-—}"
+    qemu_nx_commit_plans["$profile"]="${nx_commit_plans:-—}"
+    qemu_nx_commit_prewrite["$profile"]="${nx_commit_prewrite:-—}"
+    qemu_nx_commit_ptes_published["$profile"]="${nx_commit_ptes_published:-—}"
+    qemu_nx_commit_tlb_complete["$profile"]="${nx_commit_tlb_complete:-—}"
+    qemu_nx_commit_ptes_verified["$profile"]="${nx_commit_ptes_verified:-—}"
+    qemu_nx_commit_alias_audit["$profile"]="${nx_commit_alias_audit:-—}"
+    qemu_nx_commit_complete["$profile"]="${nx_commit_complete:-—}"
+    qemu_nx_probe_entry["$profile"]="${nx_probe_entry:-—}"
+    qemu_nx_probe_snapshots["$profile"]="${nx_probe_snapshots:-—}"
+    qemu_nx_probe_plans["$profile"]="${nx_probe_plans:-—}"
+    qemu_nx_probe_prewrite["$profile"]="${nx_probe_prewrite:-—}"
+    qemu_nx_probe_ptes_published["$profile"]="${nx_probe_ptes_published:-—}"
+    qemu_nx_probe_fault["$profile"]="${nx_probe_fault:-—}"
+    qemu_nx_probe_rollback_ptes_validated["$profile"]="${nx_probe_rollback_ptes_validated:-—}"
+    qemu_nx_probe_rollback_ptes_restored["$profile"]="${nx_probe_rollback_ptes_restored:-—}"
+    qemu_nx_probe_rollback_tlb["$profile"]="${nx_probe_rollback_tlb:-—}"
+    qemu_nx_probe_rollback_translations["$profile"]="${nx_probe_rollback_translations:-—}"
+    qemu_nx_probe_rollback_alias_audit["$profile"]="${nx_probe_rollback_alias_audit:-—}"
   done < "$PROFILE_RESULT_FILE"
 fi
 
@@ -69,6 +109,54 @@ fi
         "${qemu_acceptance[$profile]}"
     else
       printf '| `%s` | — | — | — | — | — | — | — | — | — | — | NOT RUN |\n' "$profile"
+    fi
+  done
+
+  echo
+  echo "## HHDM NX commit Stack checkpoints"
+  echo
+  echo "| Profile | Entry | Snapshots | TLB plans | Pre-write validation | PTE publication | TLB invalidation | PTE verification | Alias audit | Complete |"
+  echo "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+  for profile in "${profiles[@]}"; do
+    if [[ -n "${qemu_acceptance[$profile]:-}" ]]; then
+      printf '| `%s` | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n' \
+        "$profile" \
+        "${qemu_nx_commit_entry[$profile]}" \
+        "${qemu_nx_commit_snapshots[$profile]}" \
+        "${qemu_nx_commit_plans[$profile]}" \
+        "${qemu_nx_commit_prewrite[$profile]}" \
+        "${qemu_nx_commit_ptes_published[$profile]}" \
+        "${qemu_nx_commit_tlb_complete[$profile]}" \
+        "${qemu_nx_commit_ptes_verified[$profile]}" \
+        "${qemu_nx_commit_alias_audit[$profile]}" \
+        "${qemu_nx_commit_complete[$profile]}"
+    else
+      printf '| `%s` | — | — | — | — | — | — | — | — | — |\n' "$profile"
+    fi
+  done
+
+  echo
+  echo "## HHDM NX rollback-probe Stack checkpoints"
+  echo
+  echo "| Profile | Entry | Snapshots | TLB plans | Pre-write validation | PTE publication | Fault injection | Rollback PTE validation | PTE restore | TLB restore | Translation verification | Alias audit verification |"
+  echo "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+  for profile in "${profiles[@]}"; do
+    if [[ -n "${qemu_acceptance[$profile]:-}" ]]; then
+      printf '| `%s` | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n' \
+        "$profile" \
+        "${qemu_nx_probe_entry[$profile]}" \
+        "${qemu_nx_probe_snapshots[$profile]}" \
+        "${qemu_nx_probe_plans[$profile]}" \
+        "${qemu_nx_probe_prewrite[$profile]}" \
+        "${qemu_nx_probe_ptes_published[$profile]}" \
+        "${qemu_nx_probe_fault[$profile]}" \
+        "${qemu_nx_probe_rollback_ptes_validated[$profile]}" \
+        "${qemu_nx_probe_rollback_ptes_restored[$profile]}" \
+        "${qemu_nx_probe_rollback_tlb[$profile]}" \
+        "${qemu_nx_probe_rollback_translations[$profile]}" \
+        "${qemu_nx_probe_rollback_alias_audit[$profile]}"
+    else
+      printf '| `%s` | — | — | — | — | — | — | — | — | — | — | — |\n' "$profile"
     fi
   done
 } >> "$SUMMARY_FILE"

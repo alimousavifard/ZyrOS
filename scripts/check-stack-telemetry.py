@@ -26,7 +26,27 @@ PHASE_ORDER = (
     "buddy_reservation_verified",
     "buddy_alias_audit_complete",
     "buddy_nx_preflight_complete",
+    "buddy_nx_probe_entry",
+    "buddy_nx_probe_snapshots_collected",
+    "buddy_nx_probe_plans_built",
+    "buddy_nx_probe_prewrite_revalidated",
+    "buddy_nx_probe_ptes_published",
+    "buddy_nx_probe_fault_injected",
+    "buddy_nx_probe_rollback_ptes_validated",
+    "buddy_nx_probe_rollback_ptes_restored",
+    "buddy_nx_probe_rollback_tlb_invalidated",
+    "buddy_nx_probe_rollback_translations_verified",
+    "buddy_nx_probe_rollback_alias_audit_verified",
     "buddy_nx_rollback_verified",
+    "buddy_nx_commit_entry",
+    "buddy_nx_commit_snapshots_collected",
+    "buddy_nx_commit_plans_built",
+    "buddy_nx_commit_prewrite_revalidated",
+    "buddy_nx_commit_ptes_published",
+    "buddy_nx_commit_tlb_invalidations_complete",
+    "buddy_nx_commit_ptes_verified",
+    "buddy_nx_commit_alias_audit_complete",
+    "buddy_nx_commit_complete",
     "buddy_nx_transition_complete",
     "buddy_domain_claimed",
     "buddy_pmm_handoff_complete",
@@ -63,6 +83,15 @@ REQUIRED_PHASES = (
     "buddy_reservation_verified",
     "buddy_alias_audit_complete",
     "buddy_nx_preflight_complete",
+    "buddy_nx_commit_entry",
+    "buddy_nx_commit_snapshots_collected",
+    "buddy_nx_commit_plans_built",
+    "buddy_nx_commit_prewrite_revalidated",
+    "buddy_nx_commit_ptes_published",
+    "buddy_nx_commit_tlb_invalidations_complete",
+    "buddy_nx_commit_ptes_verified",
+    "buddy_nx_commit_alias_audit_complete",
+    "buddy_nx_commit_complete",
     "buddy_nx_transition_complete",
     "buddy_domain_claimed",
     "buddy_pmm_handoff_complete",
@@ -81,6 +110,19 @@ REQUIRED_PHASES = (
     "final_runtime_ready",
 )
 LEGACY_PHASES = {"pre_reclaim", "pre_cr3_transition", "final_runtime_ready"}
+NX_PROBE_PHASES = (
+    "buddy_nx_probe_entry",
+    "buddy_nx_probe_snapshots_collected",
+    "buddy_nx_probe_plans_built",
+    "buddy_nx_probe_prewrite_revalidated",
+    "buddy_nx_probe_ptes_published",
+    "buddy_nx_probe_fault_injected",
+    "buddy_nx_probe_rollback_ptes_validated",
+    "buddy_nx_probe_rollback_ptes_restored",
+    "buddy_nx_probe_rollback_tlb_invalidated",
+    "buddy_nx_probe_rollback_translations_verified",
+    "buddy_nx_probe_rollback_alias_audit_verified",
+)
 
 
 def _parse_integer(value: str, field: str, phase: str) -> int:
@@ -182,6 +224,20 @@ def parse_records(text: str) -> dict[str, dict[str, int]]:
         or "buddy_nx_transition_complete" not in records
     ):
         raise ValueError("HHDM NX rollback checkpoint is outside the Buddy NX transaction")
+
+    nx_probe_presence = [phase in records for phase in NX_PROBE_PHASES]
+    if any(nx_probe_presence) and not all(nx_probe_presence):
+        missing_probe = [
+            phase for phase in NX_PROBE_PHASES if phase not in records
+        ]
+        raise ValueError(
+            "incomplete HHDM NX rollback-probe checkpoint sequence: "
+            + ", ".join(missing_probe)
+        )
+    if bool("buddy_nx_rollback_verified" in records) != all(nx_probe_presence):
+        raise ValueError(
+            "HHDM NX rollback marker and internal rollback-probe checkpoints disagree"
+        )
 
     return records
 
