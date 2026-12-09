@@ -4506,7 +4506,7 @@ fn run_after_boot_info(
     let mut critical_page_table = match unsafe {
         arch::x86_64::paging_build::DetachedPageTable::new(
             &direct_map,
-            &mut critical_table_frames,
+            &mut *critical_table_frames,
             &mut critical_table_frame_active,
             page_table_levels,
             page_table_inspector.physical_address_bits(),
