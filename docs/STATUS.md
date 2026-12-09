@@ -3,17 +3,18 @@
 **Snapshot date:** 2026-12-09
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable release
-**Working-copy note:** CI #187 accepted commit `b3bf598` and validated K-02A.6 early Orchestrator checkpoints. CI #188 on `d70507d` failed only at strict Rustfmt, reporting six line-wrapping differences across `src/boot/acpi.rs`, `src/boot/info.rs` and `src/boot/orchestrator/mod.rs`; Kernel/ELF/ISO build and all five QEMU profiles did not run. Commit `8727541` applies those exact formatting-only corrections. The K-02A.7 measurement-only candidate remains pending exact-commit CI #189. CI #187 measured 9,728 B headroom after CPU initialization, 7,896 B after boot-info capture, and 6,200 B before reclaim in standard profiles; final headroom was 4,408 B (4,136 B in HHDM NX rollback, 7,128 B in CR3 rollback). The 16 KiB target remains unmet. No Stack reduction or behavioral change is claimed for K-02A.7.
+**Working-copy note:** CI #187 accepted the early Orchestrator telemetry. CI #188 was a Rustfmt-only failure; its formatting correction `8727541` passed strict Rustfmt in CI #189. CI #189 on `6ef8385` passed Clippy, Kernel/ELF/ISO build, then Normal QEMU failed closed at `boot_info_memory_map_validated` with 1,576 B usable headroom against the 2,048 B minimum; four profiles did not run. The current K-02B.2 candidate splits the early `run()` frame from a non-inlined post-BootInfo phase and adds a handoff checkpoint; it is pending exact-commit CI #190. No Stack reduction is claimed until QEMU measures it.
 
 ## 1. Validation snapshot
 
 | Evidence | Commit / run | Result |
 |---|---|---|
 | Latest accepted exact-commit CI | **GitHub Actions #187** · `b3bf598` | **Passed** · workflow and five QEMU profiles |
-| Latest failed exact-commit CI | **GitHub Actions #188** · `d70507d` | **Failed at strict Rustfmt check** · six line-wrapping diffs; corrected by `8727541`; CI #189 pending |
+| Latest failed exact-commit CI | **GitHub Actions #189** · `6ef8385` | **Normal QEMU failed closed** at `boot_info_memory_map_validated`; 1,576 B headroom vs 2,048 B minimum; four profiles not run |
+| Latest formatting recovery | `8727541` + `6ef8385` | **Accepted by CI #189** · strict Rustfmt passed |
+| Current local candidate | `d523255` · K-02B.2 Orchestrator phase split | DCO-signed implementation candidate; pending exact-commit CI #190 |
 | Latest accepted stack optimization | `3099af7` + `5122930` | **Accepted by CI #185** · +1,056 B final headroom in all five profiles |
 | Latest accepted diagnostic stage | `3283466` + `020bed1` | **Accepted by CI #187** · five early Orchestrator checkpoints |
-| Current local candidate | `8727541` · K-02A.7 formatting recovery | Formatting-only correction; pending exact-commit CI #189 |
 | Total CI duration | CI #187 | 2m 13s |
 | Rust compiler / Cargo | CI #187 | `rustc 1.100.1`; `cargo 1.100.1` |
 | Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #187 | All five profiles passed |
@@ -23,13 +24,49 @@
 | ISO artifact | CI #187 | Produced; 1.48 MB |
 | Production CR3 activation | Current | **NO-GO** |
 
+## CI #189 diagnosis — early BootInfo Stack watermark failure
+
+Exact-commit CI #189 on `6ef8385` passed repository tests, metadata, hosted
+platform lock validation, strict Rustfmt, Clippy, Kernel build, ELF checks and
+ISO creation. The first Normal QEMU profile then failed closed at
+`boot_info_memory_map_validated`; Exception, IST1, CR3 rollback and HHDM NX
+rollback were not run.
+
+The serial log records a 65,536-byte stack, 256-byte canary and 2,048-byte
+minimum headroom. At `boot_info_capture_entry`, current depth was 55,304 B and
+high-water was 56,736 B (8,544 B headroom). At the failing audit, RSP was
+1,832 B above stack start, giving 1,576 B usable headroom after the canary —
+472 B below the hard minimum. The canary was not reported corrupted; this is
+an insufficient-headroom rejection, not evidence of a canary overwrite.
+
+The failing checkpoint occurs immediately after `LimineMemoryMap::from_handoff`
+returns, before HHDM validation, normalized-region copying and ACPI capture.
+Therefore the 2,048-byte ACPI root-table catalog is not established as the
+cause of this first failure. Do not move ACPI storage based on this run alone.
+
+Source inspection shows that the monolithic `orchestrator::run()` contains
+large later-phase locals, including the 512-slot `critical_table_frames` pool
+and its activity array, even though those values are first used much later.
+This is a plausible contributor to the early function frame, but the log does
+not independently quantify each local's stack contribution. The K-02B.2
+candidate moves all post-BootInfo orchestration into an `#[inline(never)]`
+helper so its large frame is not entered until after BootInfo capture. A new
+`post_boot_info_phase_handoff` checkpoint measures the helper after that frame
+is established. The 64 KiB stack, 256-byte canary, 2 KiB hard minimum, page
+frame capacity, ownership rules, NX and rollback semantics remain unchanged.
+
+Implementation candidate `d523255` is DCO-signed. Local validation: 76 Python
+tests passed; project metadata, Python compilation, Bash syntax, workflow YAML
+and `git diff --check` passed. Rustfmt, Clippy, Kernel/ELF/ISO and all five QEMU
+profiles remain pending exact-commit CI #190. No Stack reduction is claimed yet.
+
 CI #188 on `d70507d` stopped at strict Rustfmt after hosted-platform lockfile
 validation. The formatter reported six line-wrapping differences: one in
 `src/boot/acpi.rs`, four in `src/boot/info.rs` and one in
 `src/boot/orchestrator/mod.rs`. Kernel build, Clippy, ELF/ISO and QEMU were not
 run. Commit `8727541` applies exactly those formatter-requested changes; it does
-not alter BootInfo/ACPI ownership or boot behavior. Exact-commit CI #189 is the
-acceptance gate.
+not alter BootInfo/ACPI ownership or boot behavior. CI #189 passed formatting;
+its QEMU failure is recorded above and CI #190 is the next runtime acceptance gate.
 
 CI #187 completed in 2m 13s for commit `b3bf598`. It produced a 1.48 MB
 bootable ISO, 44.3 KB boot diagnostics archive, 660 KB full-source snapshot
@@ -86,16 +123,13 @@ or alter its ownership until the new ACPI sub-phase checkpoints confirm where
 the watermark rises. The 1,696-byte post-image-audit interval also needs
 phase-local checkpoints before any refactor.
 
-The current K-02A.7 candidate adds checkpoints inside CPU initialization,
-Limine memory-map/HHDM capture, memory-region copy, ACPI root-table capture,
-response-pointer clearing, active page-table inventory, ownership/HHDM audit,
-descriptor-state capture, reservation groups and reclaim-contract validation.
-Local validation passes 71 Python tests, project metadata, Python compilation,
-Bash syntax, workflow YAML and `git diff --check`. Rustfmt, Clippy, Cargo
-builds, ELF/ISO and QEMU remain pending exact-commit CI because those toolchains
-are not installed in this editing environment. Do not change Stack size,
-workspace capacity, NX transaction semantics or BootInfo ownership until
-exact-commit evidence identifies the next safe optimization.
+K-02A.7's telemetry reached the first BootInfo memory-map checkpoint in CI #189
+and correctly rejected the 1,576 B headroom value. The next candidate is a
+phase-boundary refactor: `run()` now ends its large early frame after BootInfo
+capture and calls a non-inlined `run_after_boot_info` helper for the later boot
+sequence. The helper emits `post_boot_info_phase_handoff` so CI can compare the
+small early frame with the later orchestration frame. ACPI storage is not moved
+until a successful run reaches its ACPI checkpoints and measures that interval.
 
 ## CI #187 accepted — K-02A.6 early Orchestrator Stack localization
 

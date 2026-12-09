@@ -361,14 +361,13 @@ Rustfmt, Clippy, Kernel/ELF/ISO build, all five QEMU profiles and exact-commit
 CI must pass. The measurement-only change must not alter ACPI, memory ownership,
 page-table, NX, PMM or Buddy behavior.
 
-**CI #188 recovery note**: exact-commit CI #188 on `d70507d` passed repository
-inventory, project metadata and hosted-platform lockfile validation, then
-failed strict Rustfmt on six line-wrapping differences: one in
-`src/boot/acpi.rs`, four in `src/boot/info.rs` and one in
-`src/boot/orchestrator/mod.rs`. Kernel/ELF/ISO build, Clippy and QEMU did not
-run. Commit `8727541` applies only those formatter-requested changes. The
-K-02A.7 milestone remains pending exact-commit CI #189; no runtime acceptance
-or Stack reduction is claimed.
+**CI #188/#189 evidence**: CI #188 on `d70507d` failed strict Rustfmt on six
+line-wrapping differences; `8727541` corrected them. CI #189 on `6ef8385` then
+passed Rustfmt, Clippy, Kernel/ELF/ISO build, but Normal QEMU failed closed at
+`boot_info_memory_map_validated` with 1,576 B usable headroom, 472 B below the
+2,048 B minimum. The failure occurs before HHDM validation and ACPI capture;
+no ACPI-storage root cause is established. Four other QEMU profiles did not
+run. K-02A.7 instrumentation is useful but not accepted as a full runtime gate.
 
 ### K-02B — Data-driven Bootstrap Stack usage reduction
 
@@ -403,6 +402,70 @@ do not represent this target as achieved before CI evidence exists. Preserve
 stack bounds, canary, memory inventory, writable/NX mapping and failure-path
 checks. All five QEMU profiles and exact-commit CI must pass. Do not increase
 the stack size merely to hide an unexplained high-water value.
+
+### K-02B.2 — Defer the post-BootInfo Orchestrator frame
+
+**Implementation candidate**: DCO-signed commit `d523255`; exact-commit CI #190 pending.
+
+**Proposed subject**
+
+```text
+refactor(boot): split orchestration after boot info capture
+```
+
+**Suggested body**
+
+```text
+Keep the initial run() frame limited to workspace acquisition, CPU setup and
+Limine BootInfo capture. Move the existing post-capture boot sequence and its
+large later-phase locals into an #[inline(never)] run_after_boot_info helper.
+Move the BootWorkspaces ownership bundle into that helper without changing its
+one-shot acquisition or field ownership. Add a post_boot_info_phase_handoff
+watermark checkpoint and require it in the ordered telemetry parser. Preserve
+the 64 KiB stack, canary, 2 KiB hard minimum, 512-frame page-table pool,
+allocator ownership, ACPI semantics, page-table/NX behavior and fail-closed
+checks. This defers the later frame; it does not claim a reduction in the
+maximum stack depth until exact-commit QEMU measurements confirm it.
+```
+
+**Primary files**: `src/boot/orchestrator/mod.rs`,
+`scripts/check-stack-telemetry.py`, `tests/test_stack_telemetry.py`,
+`tests/test_boot_phase_split.py`, `docs/STATUS.md`, `docs/ROADMAP.md`,
+`CHANGELOG.md`.
+
+**Acceptance**: CI must pass strict Rustfmt, Clippy, Kernel/ELF/ISO build and all
+five QEMU profiles. `boot_info_memory_map_validated` and
+`post_boot_info_capture` must retain at least 2,048 B headroom; the new
+`post_boot_info_phase_handoff` checkpoint must appear exactly once and in
+order. The phase split must not increase later high-water beyond the prior
+accepted profile baseline without a separately reviewed explanation. Keep the
+64 KiB stack and 256-byte canary; do not weaken the 2 KiB hard minimum or change
+page-table, PMM, ACPI, NX, TLB, rollback or ownership semantics. The 16 KiB
+engineering target remains a separate, unmet goal.
+
+**CI #189 basis**: the Normal profile failed at `boot_info_memory_map_validated`
+with RSP offset 1,832 B from stack start, leaving 1,576 B after the 256-byte
+canary. The 512-slot `critical_table_frames` and activity arrays are later-phase
+locals inside the same monolithic `run()` function. Moving the post-BootInfo
+sequence into a non-inlined helper is a source-level hypothesis to defer that
+frame until after capture; exact QEMU measurements must confirm the effect.
+
+### K-02B.3 — ACPI root-table snapshot storage (conditional)
+
+Do not implement this merely because `AcpiRootTableSnapshot` contains a
+2,048-byte `[u64; 256]`. CI #189 fails before ACPI capture. Proceed only if a
+successful BootInfo run shows a material high-water increase at
+`boot_info_acpi_root_table_captured` or `boot_info_acpi_snapshot_captured`.
+If confirmed, design a one-shot immutable BSS workspace with explicit
+reservation coverage and ownership; preserve the pointer-free snapshot API,
+entry bound, checksum validation and ACPI-unavailable fallback.
+
+### K-02B.4 — Pre-reclaim frame reduction (conditional)
+
+Proceed only after a successful run emits all pre-reclaim checkpoints and
+localizes the remaining high-water increase. Extract or reduce only the
+specific frame/workspace shown by telemetry; preserve reservation coverage,
+allocator metadata ownership, PMM/Buddy fallback and fail-closed behavior.
 
 ### K-03 — Buddy workspace capacity fallback
 

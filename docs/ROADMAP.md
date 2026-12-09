@@ -154,9 +154,10 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-02A.5 | Isolate HHDM NX commit and rollback stack phases | Accepted by CI #184; post-alias audit was the remaining inner growth point |
 | Kernel | K-02B.1 | Remove redundant 1,024-byte physical-alias audit scratch array | Accepted by CI #185; measured +1,056 B final headroom in all five profiles |
 | Kernel | K-02A.6 | Localize early Orchestrator stack usage before pre-reclaim | Accepted by CI #187; identified 1,832 B boot-info and 1,696 B post-image-audit increases |
-| Kernel | K-02A.7 | Split CPU-init, BootInfo/ACPI and pre-reclaim stack measurements | Candidate; CI #188 stopped at six Rustfmt diffs; formatting recovery `8727541` awaits exact-commit CI #189 |
-| Kernel | K-02B.2 | Move ACPI root-table entry backing off the boot stack if K-02A.7 confirms the 2 KiB snapshot as the source | Conditional; preserve one-shot ownership and static BSS reservation |
-| Kernel | K-02B.3 | Reduce the remaining pre-reclaim audit frame if phase telemetry identifies a safe target | Conditional on K-02A.7 evidence |
+| Kernel | K-02A.7 | Split CPU-init, BootInfo/ACPI and pre-reclaim stack measurements | Instrumentation ran in CI #189; Normal QEMU correctly failed closed at `boot_info_memory_map_validated` with 1,576 B headroom, 472 B below the 2 KiB minimum; other profiles not run |
+| Kernel | K-02B.2 | Split `run()` after BootInfo capture into a non-inlined post-BootInfo phase | Implementation candidate `d523255` (DCO-signed); pending CI #190; defers late-phase locals and measures `post_boot_info_phase_handoff` |
+| Kernel | K-02B.3 | Move ACPI root-table entry backing off the boot stack only if a successful BootInfo run confirms that checkpoint as a major source | Conditional; preserve one-shot ownership and static BSS reservation |
+| Kernel | K-02B.4 | Reduce the remaining pre-reclaim audit frame if telemetry identifies a safe target | Conditional on successful K-02B.2 measurements |
 | Kernel | K-02B | Continue measured Bootstrap Stack reduction | Active; target 16 KiB final headroom, preserve stack and ownership contracts |
 | Platform | D-01 | Hosted `zyros-device-model` types and contract tests | ARCH-00 reviewed; separate workspace; may proceed in parallel |
 | Kernel | K-03 | Correct Buddy/PMM fallback and prove ownership invariants | Independent Kernel memory fix; avoid overlapping Boot refactors |

@@ -1,3 +1,33 @@
+## Unreleased — K-02B.2 Orchestrator phase-frame split candidate
+
+Implementation candidate: DCO-signed commit `d523255`; exact-commit CI #190 pending.
+
+### Changed
+- Keep `run()` limited to workspace acquisition, CPU initialization and
+  Limine BootInfo capture, then move the existing post-capture boot sequence
+  into an `#[inline(never)] run_after_boot_info` helper.
+- Move the `BootWorkspaces` ownership bundle into the helper without changing
+  its one-shot acquisition, workspace capacities or field ownership.
+- Add the `post_boot_info_phase_handoff` stack checkpoint after the helper frame
+  is established; require it in the ordered stack telemetry parser.
+- Remove the unused `cpu_features` local identified by CI #189 compiler output.
+- Preserve the 64 KiB stack, 256-byte canary, 2 KiB hard minimum, 512-frame
+  page-table pool, ACPI/BootInfo ownership, PMM, NX, TLB and rollback behavior.
+
+### Validation boundary
+- CI #189 on `6ef8385` passed Rustfmt, Clippy, Kernel/ELF/ISO build, then the
+  Normal QEMU profile failed closed at `boot_info_memory_map_validated` with
+  1,576 B usable headroom (472 B below the 2,048 B minimum); four profiles did
+  not run. The canary was not reported corrupted.
+- The failure occurs before HHDM validation and ACPI capture. ACPI root-table
+  storage is not confirmed as the cause and is not moved in this candidate.
+- The 512-slot page-table token pool is a later-phase local in the monolithic
+  `run()` function. Deferring the post-BootInfo frame is a hypothesis to reduce
+  early-frame reservation; only exact-commit QEMU telemetry can confirm it.
+- Local validation: 76 Python tests passed. Rustfmt, Clippy, Kernel/ELF/ISO and
+  all five QEMU profiles remain pending exact-commit CI #190. No Stack
+  reduction is claimed before that evidence.
+
 ## Unreleased — CI #188 Rustfmt recovery candidate for K-02A.7
 
 ### Fixed
