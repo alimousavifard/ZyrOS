@@ -89,6 +89,11 @@ class BuddyCapacityFallbackTests(unittest.TestCase):
         self.assertIn("Corruption, invalid plans/layout, ownership failures, and", source[fail_closed:])
         self.assertIn("ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED", source[fail_closed:])
 
+    def test_metadata_guard_accepts_rustfmt_generic_trailing_comma(self) -> None:
+        metadata = (ROOT / "scripts/check-project-metadata.py").read_text(encoding="utf-8")
+        self.assertIn("stress_workspace_matches = re.search(", metadata)
+        self.assertIn("ClaimedBuddyZoneAllocation<'_,'_,'_,'_,_>,?>;4", metadata)
+
     def test_memory_core_capacity_failures_release_claims_and_restore_allocator(self) -> None:
         source = (ROOT / "crates/zyros-memory-core/src/integration_tests.rs").read_text(
             encoding="utf-8"

@@ -51,9 +51,19 @@ The candidate adds a separately reserved and RW/NX-audited BSS PMM workspace,
 reconstructs PMM from the original untransferred physical domain and exact
 reservation source, then verifies inventory and a real allocate/free probe. Four
 feature-gated QEMU profiles inject shortages in free-block, bitmap,
-prepared-descriptor and committed-descriptor storage. The candidate is **not
-accepted** until Rustfmt, Clippy, host/freestanding/platform checks, Kernel/ELF/
-ISO and all nine QEMU profiles pass on the exact commit.
+prepared-descriptor and committed-descriptor storage.
+
+CI #195 on `f157f58` passed the 89 Python regression tests and project metadata
+check, then stopped at the strict Rustfmt gate. No Cargo host/freestanding
+tests, Clippy, Kernel build, ISO or QEMU profile ran. The log identified
+formatting-only differences in `integration_tests.rs` and
+`orchestrator/mod.rs`. The follow-up candidate applies those exact Rustfmt
+changes and also makes the metadata guard accept Rustfmt's canonical trailing
+comma in the nested generic type; this prevents the next metadata step from
+failing after formatting. Local validation now passes 90 Python tests and the
+metadata check. Rustfmt itself, Cargo, Clippy, Kernel/ELF/ISO and all nine QEMU
+profiles still require exact-commit CI. K-03 remains **not accepted** until
+those gates pass.
 
 ## 4. Project completion boundary
 

@@ -1,3 +1,14 @@
+## Unreleased — CI #195 formatting and metadata-guard recovery
+
+- Apply the exact Rustfmt line wrapping reported by CI #195 in the memory-core
+  integration tests and Kernel Buddy runtime/fallback diagnostics.
+- Make the project metadata guard accept both the unformatted nested generic
+  form and Rustfmt's canonical trailing-comma form.
+- Add a regression test for the formatter/metadata interaction.
+- Record that CI #195 passed 89 Python tests and metadata validation, then
+  stopped at Rustfmt before Cargo, Clippy, Kernel build or QEMU. K-03 remains
+  unaccepted until exact-commit CI validates all nine QEMU profiles.
+
 ## Unreleased — K-02B.2 Orchestrator phase-frame split candidate
 
 ## Unreleased — K-03 Buddy workspace capacity fallback candidate

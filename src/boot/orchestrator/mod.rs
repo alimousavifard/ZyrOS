@@ -6464,7 +6464,9 @@ fn run_after_boot_info(
                     debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
                     arch::x86_64::halt_forever();
                 }
-                arch::x86_64::serial::write_str("[BUDDY-RUNTIME-SELFTEST] allocated=1 freed=1 frame=");
+                arch::x86_64::serial::write_str(
+                    "[BUDDY-RUNTIME-SELFTEST] allocated=1 freed=1 frame=",
+                );
                 arch::x86_64::serial::write_hex_u64(buddy_probe_address);
                 arch::x86_64::serial::write_str(" free_frames=");
                 arch::x86_64::serial::write_dec_u64(post_probe_accounting.free_frames());
@@ -6475,8 +6477,9 @@ fn run_after_boot_info(
                 // Tokens remain live simultaneously so overlap, alignment and aggregate
                 // accounting are checked before reverse-order release and coalescing.
                 let stress_orders = [0u8, 1, 2, 3];
-                let mut stress_allocations: [Option<memory::ClaimedBuddyZoneAllocation<'_, '_, '_, '_, _>>;
-                    4] = [None, None, None, None];
+                let mut stress_allocations: [Option<
+                    memory::ClaimedBuddyZoneAllocation<'_, '_, '_, '_, _>,
+                >; 4] = [None, None, None, None];
                 let stress_frame_size = boot_buddy_manager.frame_size().bytes();
                 let mut stress_allocated_frames = 0u64;
                 for (index, order) in stress_orders.iter().copied().enumerate() {
@@ -6492,7 +6495,9 @@ fn run_after_boot_info(
                             arch::x86_64::halt_forever();
                         }
                         Err(error) => {
-                            arch::x86_64::serial::write_str("[FAIL] Buddy stress allocation failed: ");
+                            arch::x86_64::serial::write_str(
+                                "[FAIL] Buddy stress allocation failed: ",
+                            );
                             arch::x86_64::serial::write_str(error.as_str());
                             arch::x86_64::serial::write_str("\r\n");
                             debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
@@ -6568,16 +6573,17 @@ fn run_after_boot_info(
                             arch::x86_64::halt_forever();
                         }
                     }
-                    stress_allocated_frames = match stress_allocated_frames.checked_add(expected_frames) {
-                        Some(total) => total,
-                        None => {
-                            arch::x86_64::serial::write_str(
-                                "[FAIL] Buddy stress frame total overflowed.\r\n",
-                            );
-                            debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
-                            arch::x86_64::halt_forever();
-                        }
-                    };
+                    stress_allocated_frames =
+                        match stress_allocated_frames.checked_add(expected_frames) {
+                            Some(total) => total,
+                            None => {
+                                arch::x86_64::serial::write_str(
+                                    "[FAIL] Buddy stress frame total overflowed.\r\n",
+                                );
+                                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                                arch::x86_64::halt_forever();
+                            }
+                        };
                     stress_allocations[index] = Some(allocation);
                 }
 
@@ -6627,7 +6633,9 @@ fn run_after_boot_info(
                 let stress_final_accounting = match boot_buddy_manager.audit() {
                     Ok(accounting) => accounting,
                     Err(_) => {
-                        arch::x86_64::serial::write_str("[FAIL] Final Buddy stress audit failed.\r\n");
+                        arch::x86_64::serial::write_str(
+                            "[FAIL] Final Buddy stress audit failed.\r\n",
+                        );
                         debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
                         arch::x86_64::halt_forever();
                     }
@@ -6718,9 +6726,10 @@ fn run_after_boot_info(
                     arch::x86_64::halt_forever();
                 }
                 drop(final_claim_set);
-                if handoff_claim_words.iter().any(|word| {
-                    word.load(core::sync::atomic::Ordering::Acquire) != 0
-                }) {
+                if handoff_claim_words
+                    .iter()
+                    .any(|word| word.load(core::sync::atomic::Ordering::Acquire) != 0)
+                {
                     arch::x86_64::serial::write_str(
                         "[FAIL] Buddy capacity fallback found nonzero claim words after claim-set drop.\r\n",
                     );
@@ -6865,9 +6874,7 @@ fn run_after_boot_info(
                 arch::x86_64::serial::write_dec_u64(restored_pmm.total_frames());
                 arch::x86_64::serial::write_str(" reservations=");
                 arch::x86_64::serial::write_dec_u64(restored_pmm.reservation_count() as u64);
-                arch::x86_64::serial::write_str(
-                    " pmm_probe=1 committed=0 restored=1\r\n",
-                );
+                arch::x86_64::serial::write_str(" pmm_probe=1 committed=0 restored=1\r\n");
                 debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_PASSED\r\n");
                 boot_pmm_fallback = Some(restored_pmm);
                 report_bootstrap_stack_checkpoint(

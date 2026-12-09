@@ -610,7 +610,11 @@ require("begin_backend_destruction(&mut frame_allocator)" in main,
         "QEMU registered-address-space destruction test does not exercise the generic backend path")
 
 main_compact = re.sub(r"\s+", "", main)
-require("[Option<memory::ClaimedBuddyZoneAllocation<'_,'_,'_,'_,_>>;4]" in main_compact
+stress_workspace_matches = re.search(
+    r"letmutstress_allocations:\[Option<memory::ClaimedBuddyZoneAllocation<'_,'_,'_,'_,_>,?>;4\]",
+    main_compact,
+) is not None
+require(stress_workspace_matches
         and "let mut stress_allocations:" in main
         and "ClaimedBuddyZoneAllocation" in read("src/memory/mod.rs"),
         "Buddy stress workspace must use the claimed-zone allocation token returned by the boot manager")

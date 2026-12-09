@@ -958,7 +958,9 @@ fn failed_buddy_construction_releases_plan_claim_and_allows_pmm_rollback() {
     assert_eq!(claims.claimed_count(), 0);
 
     // A bitmap-only capacity shortage must also release its reversible claim.
-    let claim = claims.claim(0).expect("claim first zone for bitmap shortage");
+    let claim = claims
+        .claim(0)
+        .expect("claim first zone for bitmap shortage");
     let mut free_blocks = [BuddyFreeBlockSlot::EMPTY; 64];
     assert!(matches!(
         claim.into_buddy_allocator(&mut free_blocks, &mut []),
