@@ -411,9 +411,7 @@ impl HhdmNxCheckpointNamespace {
             (RollbackProbe, Stage::RollbackPtesValidated) => {
                 "buddy_nx_probe_rollback_ptes_validated"
             }
-            (RollbackProbe, Stage::RollbackPtesRestored) => {
-                "buddy_nx_probe_rollback_ptes_restored"
-            }
+            (RollbackProbe, Stage::RollbackPtesRestored) => "buddy_nx_probe_rollback_ptes_restored",
             (RollbackProbe, Stage::RollbackTlbInvalidated) => {
                 "buddy_nx_probe_rollback_tlb_invalidated"
             }
@@ -427,9 +425,7 @@ impl HhdmNxCheckpointNamespace {
                 "buddy_nx_probe_tlb_invalidations_complete"
             }
             (RollbackProbe, Stage::PtesVerified) => "buddy_nx_probe_ptes_verified",
-            (RollbackProbe, Stage::AliasAuditComplete) => {
-                "buddy_nx_probe_alias_audit_complete"
-            }
+            (RollbackProbe, Stage::AliasAuditComplete) => "buddy_nx_probe_alias_audit_complete",
             (RollbackProbe, Stage::Complete) => "buddy_nx_probe_complete",
             (Commit, Stage::Entry) => "buddy_nx_commit_entry",
             (Commit, Stage::SnapshotsCollected) => "buddy_nx_commit_snapshots_collected",
@@ -443,15 +439,9 @@ impl HhdmNxCheckpointNamespace {
             (Commit, Stage::PtesVerified) => "buddy_nx_commit_ptes_verified",
             (Commit, Stage::AliasAuditComplete) => "buddy_nx_commit_alias_audit_complete",
             (Commit, Stage::Complete) => "buddy_nx_commit_complete",
-            (Commit, Stage::RollbackPtesValidated) => {
-                "buddy_nx_commit_rollback_ptes_validated"
-            }
-            (Commit, Stage::RollbackPtesRestored) => {
-                "buddy_nx_commit_rollback_ptes_restored"
-            }
-            (Commit, Stage::RollbackTlbInvalidated) => {
-                "buddy_nx_commit_rollback_tlb_invalidated"
-            }
+            (Commit, Stage::RollbackPtesValidated) => "buddy_nx_commit_rollback_ptes_validated",
+            (Commit, Stage::RollbackPtesRestored) => "buddy_nx_commit_rollback_ptes_restored",
+            (Commit, Stage::RollbackTlbInvalidated) => "buddy_nx_commit_rollback_tlb_invalidated",
             (Commit, Stage::RollbackTranslationsVerified) => {
                 "buddy_nx_commit_rollback_translations_verified"
             }
