@@ -177,6 +177,62 @@ monotonic high-water checks pass; all five QEMU profiles and exact-commit CI
 pass. No stack resize, frame-capacity reduction, allocator behavior or
 ownership transfer change is permitted in this commit.
 
+### K-02A.4 — Buddy experiment internal Stack localization
+
+**Accepted evidence**: implementation commit `56d4c27` plus status commit
+`60a7f86`; exact-commit GitHub Actions CI #181 passed all five QEMU profiles.
+
+**Accepted scope**: add ordered checkpoints inside `buddy_page_table::run`
+after backing/HHDM verification, reservation validation, alias audit, NX
+preflight/transition, Buddy domain and allocator setup, table-frame lifecycle,
+detached mapping lifecycle, workspace release and final accounting. Expose
+selected headroom values in the consolidated QEMU summary.
+
+**Accepted observation**: the normal HHDM NX transaction adds 2,400 bytes of
+high-water usage after preflight. The HHDM NX rollback profile ends with 3,112
+bytes of headroom, 224 bytes less than the normal transaction profiles. This
+narrows the dominant region to `commit_hhdm_nx_transition` but does not yet
+identify a particular stack frame or local variable.
+
+### K-02A.5 — HHDM NX transaction Stack-phase isolation
+
+**Proposed subject**
+
+```text
+test(boot): isolate HHDM NX transaction stack phases
+```
+
+**Suggested body**
+
+```text
+Add ordered stack-watermark checkpoints inside the HHDM NX transaction for
+entry, PTE snapshot collection, TLB-plan construction, pre-write revalidation,
+PTE publication, TLB invalidation, post-write verification, alias audit and
+completion. Add profile-specific checkpoints to the injected rollback probe
+for fault injection, PTE-set validation/restoration, TLB invalidation,
+translation verification and restored alias-audit verification. Extend the
+telemetry parser, QEMU profile records and CI summary with separate commit and
+rollback-probe tables. Preserve all PTE, TLB, rollback, ownership and CR3
+acceptance behavior; do not resize the stack or transaction workspaces.
+```
+
+**Primary files**: `src/arch/x86_64/buddy_page_table.rs`,
+`scripts/check-stack-telemetry.py`, `scripts/test-qemu.sh`,
+`scripts/render-qemu-summary.sh`, `scripts/check-project-metadata.py`,
+`tests/test_stack_telemetry.py`, `tests/test_boot_diagnostics.py`,
+`tests/test_qemu_summary.py`, `docs/STATUS.md`, `docs/ROADMAP.md`,
+`CHANGELOG.md`.
+
+**Acceptance**: the nine normal-commit checkpoints appear exactly once and in
+order in all five QEMU profiles; the complete rollback-probe checkpoint group
+appears exactly once only in the HHDM NX rollback profile; the outer rollback
+marker agrees with the internal probe group; parser rejects missing, duplicate
+and out-of-order phases; QEMU summary renders both groups without shifting
+profile fields; PTE restoration, TLB invalidation, alias audit and all existing
+acceptance gates remain unchanged; stack accounting and the 2 KiB hard minimum
+remain valid; all five QEMU profiles and exact-commit CI pass. This is
+diagnostic-only and does not claim reduced Stack usage.
+
 ### K-02B — Data-driven Bootstrap Stack usage reduction
 
 **Proposed subject**
@@ -188,12 +244,12 @@ fix(boot): reduce measured bootstrap stack usage
 **Suggested body**
 
 ```text
-Use accepted per-phase telemetry and compiler/source analysis to identify the
-largest bootstrap stack consumers. Move only proven large temporaries into
-bounded, ownership-explicit workspaces and preserve their mapping, lifetime and
-audit contracts. Change the stack reservation only when measured evidence and
-linker/runtime audits justify it. Preserve canary and fail-closed overflow
-diagnostics.
+Use accepted K-02A.5 transaction telemetry and compiler/source analysis to
+identify the largest bootstrap stack consumers. Move only proven large
+temporaries into bounded, ownership-explicit workspaces and preserve their
+mapping, lifetime and audit contracts. Change the stack reservation only when
+measured evidence and linker/runtime audits justify it. Preserve canary and
+fail-closed overflow diagnostics.
 ```
 
 **Primary files**: `src/arch/x86_64/entry.rs`,
@@ -201,8 +257,8 @@ diagnostics.
 `src/boot/orchestrator/`, relevant memory-inventory audits, QEMU tests and
 `docs/STATUS.md`.
 
-**Acceptance**: demonstrate a measured reduction against the accepted K-02A.2
-stage-localized baseline; target at least 16 KiB final headroom in every required profile, but
+**Acceptance**: demonstrate a measured reduction against the accepted K-02A.5
+transaction-localized baseline; target at least 16 KiB final headroom in every required profile, but
 do not represent this target as achieved before CI evidence exists. Preserve
 stack bounds, canary, memory inventory, writable/NX mapping and failure-path
 checks. All five QEMU profiles and exact-commit CI must pass. Do not increase

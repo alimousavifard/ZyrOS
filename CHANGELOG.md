@@ -1,4 +1,18 @@
-## Unreleased — Buddy page-table internal Stack isolation candidate (K-02A.4, `56d4c27`)
+## Unreleased — HHDM NX transaction Stack isolation candidate (K-02A.5)
+
+### Changed
+- Add internal Stack checkpoints to `commit_hhdm_nx_transition` for transaction entry, PTE snapshot collection, TLB-plan construction, pre-write revalidation, PTE publication, TLB invalidation, post-write verification, post-alias audit and completion.
+- Add profile-specific checkpoints to the injected HHDM NX rollback probe, including PTE-set validation, PTE restoration, TLB invalidation, translation verification and restored alias-audit verification.
+- Extend the Stack telemetry parser to require the successful commit checkpoint sequence and to require the complete rollback-probe sequence only in the HHDM NX rollback profile.
+- Extend the QEMU profile result record and CI summary with dedicated commit and rollback-probe checkpoint tables; use explicit `—` fields so tab-separated records cannot shift when a profile-specific value is absent.
+- Keep the 64 KiB bootstrap stack, 256-byte canary, 2 KiB hard minimum, 16-frame NX test zone, existing PTE snapshots, TLB plans, ownership rules and production CR3 NO-GO policy unchanged.
+
+### Validation boundary
+- Local validation: targeted Python tests, including parser and summary-renderer regression tests, pass; Bash syntax, metadata, workflow YAML and `git diff --check` remain required before commit.
+- Checkpoints use the same stack-audit/report path; compare deltas within each transaction and treat the reporting frame as a constant measurement cost.
+- Rustfmt, Clippy, Kernel build, ELF/ISO and all five QEMU profiles require exact-commit CI. No Stack reduction is claimed.
+
+## CI #181 accepted — Buddy experiment internal Stack localization (K-02A.4, `60a7f86`)
 
 ### Changed
 - Add named Stack checkpoints inside `buddy_page_table::run` to distinguish the function-entry frame, backing/HHDM validation, reservation validation, physical-alias audit, NX preflight/rollback/transition, Buddy domain and allocator setup, table-frame lifecycle, detached mapping lifecycle, workspace release and final accounting.
@@ -8,10 +22,16 @@
 - Preserve the 64 KiB stack, 256-byte canary, 2 KiB hard minimum, 512-frame candidate page-table workspace, Buddy ownership rules and production CR3 NO-GO policy.
 
 ### Validation boundary
-- Local validation: all 50 Python tests pass; Bash syntax, Python compilation, workflow YAML parsing and `git diff --check` pass.
+- Local validation on the K-02A.4 candidate: all 50 Python tests pass; Bash syntax, Python compilation, workflow YAML parsing and `git diff --check` pass.
 - The internal checkpoints use the same stack-audit/report frame; compare deltas from `buddy_run_entry` and between phases rather than treating reporter overhead as application stack reduction.
 - Rustfmt, Clippy, Kernel build, ELF/ISO and all five QEMU profiles require exact-commit CI; Cargo/Rust/QEMU are not installed in this editing environment.
-- This is an instrumentation-only change; it does not claim reduced Stack usage or a changed memory ownership contract.
+- Commit `60a7f86` passed GitHub Actions #181 in 2m 06s with all five QEMU profiles.
+- Final 64 KiB bootstrap-stack headroom ranged from 3,112 to 6,056 bytes; the 16 KiB engineering target remains unmet.
+- The first internal increase is 432 bytes from Buddy entry to alias-audit completion. The normal HHDM NX transaction adds another 2,400 bytes after preflight; the rollback profile reaches 3,112 bytes of final headroom, 224 bytes below the normal transaction profiles.
+- Four artifacts were produced: ISO, boot diagnostics, full-source snapshot with platform lockfile, and platform lock/license report.
+- K-02A.5 adds finer checkpoints inside the HHDM NX transaction and its injected rollback path. Do not alter array capacities or ownership/storage strategy until the new exact-commit evidence identifies the responsible frame or operation.
+
+This is an instrumentation-only change; it does not claim reduced Stack usage or a changed memory ownership contract.
 
 ## CI #180 accepted — Buddy experiment boundary isolation (K-02A.3)
 

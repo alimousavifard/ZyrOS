@@ -3,72 +3,70 @@
 **Snapshot date:** 2026-12-09
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable release
-**Working-copy note:** GitHub Actions CI #180 accepted commit `9fb59a9`. The current local `main` working tree is based on that exact source and adds K-02A.4 internal checkpoints inside `buddy_page_table::run`, plus QEMU summary columns for the new measurements. This candidate is diagnostic-only and awaits exact-commit CI. No stack reduction is claimed.
+**Working-copy note:** GitHub Actions CI #181 accepted commit `60a7f86`. The current local `main` working tree is based on that exact source and adds K-02A.5 checkpoints inside `commit_hhdm_nx_transition` and its rollback path, plus parser and QEMU summary gates. This candidate is diagnostic-only and awaits exact-commit CI. No stack reduction is claimed.
 
 ## 1. Validation snapshot
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **GitHub Actions #180** · `9fb59a9ff1ea0357983757eab2223ae250e9f08d` | **Passed** · workflow and five QEMU profiles |
-| Total CI duration | CI #180 | 1m 50s |
-| Rust compiler / Cargo | CI #180 | `rustc 1.100.1`; `cargo 1.100.1` |
-| Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #180 | All five profiles passed |
-| Boot diagnostics artifact | CI #180 | Produced; 20 log files across five profiles |
-| Full-source artifact | CI #180 | Produced; 646 KB |
-| Platform lock/license artifact | CI #180 | Produced; 6.66 KB |
-| ISO artifact | CI #180 | Produced; 1.47 MB |
+| Latest exact-commit CI | **GitHub Actions #181** · `60a7f86ae76adc58bdb04076634d1c278cdc2f6f` | **Passed** · workflow and five QEMU profiles |
+| Total CI duration | CI #181 | 2m 06s |
+| Rust compiler / Cargo | CI #181 | `rustc 1.100.1`; `cargo 1.100.1` |
+| Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #181 | All five profiles passed |
+| Boot diagnostics artifact | CI #181 | Produced; 20 log files across five profiles |
+| Full-source artifact | CI #181 | Produced; 648 KB |
+| Platform lock/license artifact | CI #181 | Produced; 6.66 KB |
+| ISO artifact | CI #181 | Produced; 1.47 MB |
 | Production CR3 activation | Current | **NO-GO** |
 
-CI #180 completed in 1m 50s for commit `9fb59a9`. The run produced four
-artifacts: a 1.47 MB bootable ISO, 42.3 KB boot diagnostics archive, 646 KB
+CI #181 completed in 2m 06s for commit `60a7f86`. The run produced four
+artifacts: a 1.47 MB bootable ISO, 43.2 KB boot diagnostics archive, 648 KB
 full-source snapshot with hosted lockfile, and 6.66 KB platform lock/license
 report. The recorded cache state was `non-exact-or-miss` with
 `Exact cache hit=false`; the report lists 57 MB Cargo registry, 21 MB root
 target, and 357 MB `platform/target` after restore. The elapsed time is a
 single-run observation, not a controlled benchmark.
 
-The CI #180 QEMU acceptance matrix reports these 64 KiB bootstrap-stack
+The CI #181 QEMU acceptance matrix reports these 64 KiB bootstrap-stack
 measurements (bytes):
 
 | Profile | Pre-reclaim | Pre-CR3 | Final | Final high-water |
 |---|---:|---:|---:|---:|
-| Normal | 6,168 | 6,168 | 3,352 | 61,928 |
-| Exception | 6,168 | 6,168 | 3,352 | 61,928 |
-| IST1 | 6,168 | 6,168 | 3,352 | 61,928 |
-| CR3 rollback | 8,888 | 8,888 | 6,072 | 59,208 |
-| HHDM NX rollback | 6,168 | 6,168 | 3,128 | 62,152 |
+| Normal | 6,168 | 6,168 | 3,336 | 61,944 |
+| Exception | 6,168 | 6,168 | 3,336 | 61,944 |
+| IST1 | 6,168 | 6,168 | 3,336 | 61,944 |
+| CR3 rollback | 8,888 | 8,888 | 6,056 | 59,224 |
+| HHDM NX rollback | 6,168 | 6,168 | 3,112 | 62,168 |
 
-The lowest final headroom is 3,128 bytes in HHDM NX rollback. All values remain
+The lowest final headroom is 3,112 bytes in HHDM NX rollback. All values remain
 above the existing 2 KiB hard minimum, but none meets the 16 KiB engineering
 target. Relative to CI #179, most headroom values differ by only 16 bytes; this
 is not evidence of a meaningful stack reduction.
 
-The CI #180 serial diagnostics show that `current_rsp` remains unchanged
-across the outer Buddy experiment boundary. High-water increases by 2,816 bytes
-between `pre_buddy_page_table_experiment` and
-`post_buddy_page_table_experiment` in Normal, Exception, IST1 and CR3 rollback.
-HHDM NX rollback increases by 3,040 bytes, 224 bytes more than the other
-profiles. Later Buddy ownership/runtime checkpoints show no further increase.
+The CI #181 serial diagnostics show that `current_rsp` remains unchanged
+across the outer Buddy experiment boundary. High-water increases by 432 bytes
+between `buddy_run_entry` and `buddy_alias_audit_complete`. The normal NX
+transaction then adds 2,400 bytes between `buddy_nx_preflight_complete` and
+`buddy_nx_transition_complete`. In the HHDM NX rollback profile, the injected
+rollback path reaches 3,112 bytes of final headroom, 224 bytes less than the
+normal transaction profiles. Later Buddy ownership/runtime checkpoints show
+no further increase.
 
-Source inspection identifies the bounded region as the call to
-`arch::x86_64::buddy_page_table::run` in
-`src/boot/orchestrator/mod.rs`. The CI #180 evidence does not identify a
-specific inner operation or local variable. `audit_physical_aliases`,
-`commit_hhdm_nx_transition`, and the Buddy-backed detached-table lifecycle are
-candidate areas to measure; none is yet proven to be the cause.
+Source inspection identifies `commit_hhdm_nx_transition` as the dominant
+bounded region. Its local `NxPteSnapshot` and TLB-plan arrays, nested
+revalidation, publication, invalidation and post-write audit calls remain
+candidate contributors; CI #181 does not yet identify the specific stack frame
+or local variable responsible for the 2,400-byte increase.
 
-K-02A.3 is accepted by exact-commit CI #180. K-02A.4 adds internal checkpoints
-inside `buddy_page_table::run` after backing/HHDM verification, reservation
-validation, alias audit, NX preflight/transition, Buddy domain and allocator
-setup, table-frame allocation/zeroing, detached table construction, mapping,
-unmapping, workspace release and final accounting. The QEMU summary exposes
-selected checkpoint headroom values directly. The same audit/report frame is
-present at each internal checkpoint; compare phase-to-phase deltas and use
-`buddy_run_entry` as the instrumentation baseline. This is a measurement-only
-candidate; it must pass Rustfmt, Clippy, Kernel build and all five QEMU profiles
-on its exact commit before acceptance.
+K-02A.4 is accepted by exact-commit CI #181. K-02A.5 adds checkpoints inside
+the NX transaction for entry, snapshot collection, TLB-plan construction,
+pre-write revalidation, PTE publication, TLB invalidation, post-write
+verification, alias audit, and the injected rollback's restoration stages.
+The same audit/report frame is used at each checkpoint; compare phase-to-phase
+deltas rather than treating the reporter's own frame as application stack
+reduction. This is a measurement-only candidate awaiting exact-commit CI.
 
-K-02B remains blocked until K-02A.4 produces exact-commit evidence that
+K-02B remains blocked until K-02A.5 produces exact-commit evidence that
 identifies the first inner operation responsible for the high-water increase.
 Do not change the 64 KiB stack size, 512-frame page-table workspace, array
 capacities, or ownership/storage strategy before that evidence exists.
