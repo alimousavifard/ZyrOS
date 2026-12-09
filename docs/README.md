@@ -39,5 +39,3 @@ Per-run ZIP guides, patches, generated manifests, CI logs, and build outputs are
 
 
 The next interrupt/timer design is documented in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
-
-- [Project completion assessment](PROJECT_COMPLETION.md)

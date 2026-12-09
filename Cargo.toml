@@ -14,6 +14,10 @@ qemu-exception-test = []
 qemu-cr3-rollback-test = []
 qemu-ist-test = []
 qemu-hhdm-nx-rollback-test = []
+qemu-buddy-capacity-free-blocks-test = []
+qemu-buddy-capacity-bitmap-test = []
+qemu-buddy-capacity-prepared-descriptors-test = []
+qemu-buddy-capacity-committed-descriptors-test = []
 
 [profile.dev]
 panic = "abort"

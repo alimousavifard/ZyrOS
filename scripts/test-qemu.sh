@@ -11,6 +11,7 @@ EXPECT_EXCEPTION_TEST="${QEMU_EXPECT_EXCEPTION_TEST:-0}"
 EXPECT_CR3_ROLLBACK_TEST="${QEMU_EXPECT_CR3_ROLLBACK_TEST:-0}"
 EXPECT_IST_TEST="${QEMU_EXPECT_IST_TEST:-0}"
 EXPECT_HHDM_NX_ROLLBACK_TEST="${QEMU_EXPECT_HHDM_NX_ROLLBACK_TEST:-0}"
+EXPECT_BUDDY_CAPACITY_FALLBACK="${QEMU_EXPECT_BUDDY_CAPACITY_FALLBACK:-}"
 EXPECT_ACPI_RSDP="${QEMU_EXPECT_ACPI_RSDP:-0}"
 EXPECT_ACPI_ROOT_TABLE="${QEMU_EXPECT_ACPI_ROOT_TABLE:-0}"
 SERIAL_LOG="build/${LOG_PREFIX}-serial.log"
@@ -22,6 +23,13 @@ QEMU_ELAPSED_SECONDS=0
 QMP_QUIT_SENT=0
 QEMU_STATUS="not-started"
 PROFILE_ACCEPTANCE="INCOMPLETE"
+case "$EXPECT_BUDDY_CAPACITY_FALLBACK" in
+  ""|free-blocks|bitmap|prepared-descriptors|committed-descriptors) ;;
+  *)
+    echo "Unsupported QEMU Buddy capacity fallback expectation: $EXPECT_BUDDY_CAPACITY_FALLBACK" >&2
+    exit 2
+    ;;
+esac
 PROFILE_RESULT_FILE="${QEMU_PROFILE_SUMMARY_FILE:-}"
 STACK_PRE_RECLAIM_HEADROOM_BYTES="—"
 STACK_PRE_CR3_TRANSITION_HEADROOM_BYTES="—"
@@ -737,6 +745,20 @@ else
     echo "BOOT DIAGNOSIS: final PMM accounting, claim cleanup, or interrupt-state report is missing or inconsistent." >&2
     exit 1
   fi
+  if [[ -n "$EXPECT_BUDDY_CAPACITY_FALLBACK" ]]; then
+    if ! grep -Fq '[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+      echo "BOOT DIAGNOSIS: Buddy capacity fallback did not reconstruct and probe PMM." >&2
+      exit 1
+    fi
+    if ! grep -Fq "[BUDDY-CAPACITY-FAULT-INJECTION] workspace=$EXPECT_BUDDY_CAPACITY_FALLBACK" "$SERIAL_LOG" 2>/dev/null; then
+      echo "BOOT DIAGNOSIS: the requested Buddy workspace fault was not injected." >&2
+      exit 1
+    fi
+    if ! grep -Eq "\[BUDDY-CAPACITY-FALLBACK\] workspace=$EXPECT_BUDDY_CAPACITY_FALLBACK frames=[1-9][0-9]* reservations=[1-9][0-9]* pmm_probe=1 committed=0 restored=1" "$SERIAL_LOG" 2>/dev/null; then
+      echo "BOOT DIAGNOSIS: PMM fallback accounting or allocation/release probe is missing." >&2
+      exit 1
+    fi
+  else
   if ! grep -Fq '[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMITTED' "$DEBUGCON_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: final PMM-to-Buddy ownership commit did not complete." >&2
     exit 1
@@ -764,6 +786,7 @@ else
   if ! grep -Fq '[DEBUG] ZYROS_BUDDY_COMMITTED_ZONE_INVENTORY_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: post-stress committed-zone inventory audit did not pass." >&2
     exit 1
+  fi
   fi
 fi
 
@@ -1229,6 +1252,8 @@ STACK_NX_PROBE_ROLLBACK_TRANSLATIONS_HEADROOM_BYTES="${STACK_HEADROOM_BY_PHASE[b
 STACK_NX_PROBE_ROLLBACK_ALIAS_AUDIT_HEADROOM_BYTES="${STACK_HEADROOM_BY_PHASE[buddy_nx_probe_rollback_alias_audit_verified]:-—}"
 if [[ "$EXPECT_CR3_ROLLBACK_TEST" == "1" ]]; then
   EXPECTED_STACK_PROFILE_CHECKPOINT="post_cr3_rollback"
+elif [[ -n "$EXPECT_BUDDY_CAPACITY_FALLBACK" ]]; then
+  EXPECTED_STACK_PROFILE_CHECKPOINT="post_pmm_capacity_fallback"
 else
   EXPECTED_STACK_PROFILE_CHECKPOINT="post_buddy_runtime"
 fi

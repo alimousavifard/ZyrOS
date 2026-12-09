@@ -185,6 +185,8 @@ jobs:
           nm -n "$ELF" | grep -E "BOOT_MEMORY_REGION_STORAGE|BOOT_INFO_CAPTURED|ZYROS_MEMORY_RESERVATION_STORAGE" || true
           echo "===== Critical page-table token workspace symbols ====="
           nm -S -n "$ELF" | grep -E "ZYROS_CRITICAL_TABLE_FRAME_TOKEN_STORAGE|ZYROS_CRITICAL_TABLE_FRAME_ACTIVE_STORAGE"
+          echo "===== PMM Buddy-fallback workspace symbol ====="
+          nm -S -n "$ELF" | grep -F "ZYROS_PMM_BUDDY_FALLBACK_STORAGE"
           echo "===== Kernel descriptor-table storage symbols ====="
           nm -n "$ELF" | grep -E "ZYROS_GDT|ZYROS_TSS|DOUBLE_FAULT_IST_STACK" || true
           echo "===== Relevant symbols ====="
@@ -284,6 +286,86 @@ jobs:
           QEMU_TEST_ISO: build/zyros-hhdm-nx-rollback-test.iso
           QEMU_TEST_LOG_PREFIX: qemu-hhdm-nx-rollback
           QEMU_EXPECT_HHDM_NX_ROLLBACK_TEST: "1"
+        run: bash ./scripts/test-qemu.sh
+
+      - name: Build Buddy free-block capacity fallback kernel
+        shell: bash
+        run: cargo build --locked --release --features qemu-buddy-capacity-free-blocks-test
+
+      - name: Build Buddy free-block capacity fallback ISO
+        shell: bash
+        env:
+          KERNEL_PATH: target/x86_64-unknown-none/release/zyros-kernel
+          ISO_ROOT: build/iso-root-buddy-capacity-free-blocks
+          ISO_OUTPUT: build/zyros-buddy-capacity-free-blocks.iso
+        run: bash ./scripts/make-iso.sh
+
+      - name: Test Buddy free-block capacity fallback in QEMU
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-buddy-capacity-free-blocks.iso
+          QEMU_TEST_LOG_PREFIX: qemu-buddy-capacity-free-blocks
+          QEMU_EXPECT_BUDDY_CAPACITY_FALLBACK: free-blocks
+        run: bash ./scripts/test-qemu.sh
+
+      - name: Build Buddy bitmap capacity fallback kernel
+        shell: bash
+        run: cargo build --locked --release --features qemu-buddy-capacity-bitmap-test
+
+      - name: Build Buddy bitmap capacity fallback ISO
+        shell: bash
+        env:
+          KERNEL_PATH: target/x86_64-unknown-none/release/zyros-kernel
+          ISO_ROOT: build/iso-root-buddy-capacity-bitmap
+          ISO_OUTPUT: build/zyros-buddy-capacity-bitmap.iso
+        run: bash ./scripts/make-iso.sh
+
+      - name: Test Buddy bitmap capacity fallback in QEMU
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-buddy-capacity-bitmap.iso
+          QEMU_TEST_LOG_PREFIX: qemu-buddy-capacity-bitmap
+          QEMU_EXPECT_BUDDY_CAPACITY_FALLBACK: bitmap
+        run: bash ./scripts/test-qemu.sh
+
+      - name: Build Buddy prepared-descriptor capacity fallback kernel
+        shell: bash
+        run: cargo build --locked --release --features qemu-buddy-capacity-prepared-descriptors-test
+
+      - name: Build Buddy prepared-descriptor capacity fallback ISO
+        shell: bash
+        env:
+          KERNEL_PATH: target/x86_64-unknown-none/release/zyros-kernel
+          ISO_ROOT: build/iso-root-buddy-capacity-prepared-descriptors
+          ISO_OUTPUT: build/zyros-buddy-capacity-prepared-descriptors.iso
+        run: bash ./scripts/make-iso.sh
+
+      - name: Test Buddy prepared-descriptor capacity fallback in QEMU
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-buddy-capacity-prepared-descriptors.iso
+          QEMU_TEST_LOG_PREFIX: qemu-buddy-capacity-prepared-descriptors
+          QEMU_EXPECT_BUDDY_CAPACITY_FALLBACK: prepared-descriptors
+        run: bash ./scripts/test-qemu.sh
+
+      - name: Build Buddy committed-descriptor capacity fallback kernel
+        shell: bash
+        run: cargo build --locked --release --features qemu-buddy-capacity-committed-descriptors-test
+
+      - name: Build Buddy committed-descriptor capacity fallback ISO
+        shell: bash
+        env:
+          KERNEL_PATH: target/x86_64-unknown-none/release/zyros-kernel
+          ISO_ROOT: build/iso-root-buddy-capacity-committed-descriptors
+          ISO_OUTPUT: build/zyros-buddy-capacity-committed-descriptors.iso
+        run: bash ./scripts/make-iso.sh
+
+      - name: Test Buddy committed-descriptor capacity fallback in QEMU
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-buddy-capacity-committed-descriptors.iso
+          QEMU_TEST_LOG_PREFIX: qemu-buddy-capacity-committed-descriptors
+          QEMU_EXPECT_BUDDY_CAPACITY_FALLBACK: committed-descriptors
         run: bash ./scripts/test-qemu.sh
 
       - name: Package full source with generated platform lockfile

@@ -108,6 +108,7 @@ BUDDY = (
 )
 ALLOCATOR = ("post_allocator_pre_transition", 3180, "STACK-CHECKPOINT")
 CR3 = ("post_cr3_rollback", 3180, "STACK-CHECKPOINT")
+PMM_FALLBACK = ("post_pmm_capacity_fallback", 3180, "STACK-CHECKPOINT")
 FINAL = ("final_runtime_ready", 3144, "STACK")
 
 
@@ -139,7 +140,7 @@ def make_record(phase: str, headroom: int, kind: str) -> str:
 
 
 def build_log(profile: str = "normal") -> str:
-    if profile not in ("normal", "cr3", "hhdm"):
+    if profile not in ("normal", "cr3", "hhdm", "fallback"):
         raise ValueError(profile)
     records = list(COMMON)
     records.extend(BUDDY_EXPERIMENT[:5])
@@ -153,6 +154,10 @@ def build_log(profile: str = "normal") -> str:
     if profile == "cr3":
         records.append(ALLOCATOR)
         records.append(CR3)
+    elif profile == "fallback":
+        records.append(BUDDY[0])
+        records.append(PMM_FALLBACK)
+        records.append(ALLOCATOR)
     else:
         records.extend(BUDDY)
         records.append(ALLOCATOR)
@@ -286,6 +291,13 @@ class StackTelemetryTests(unittest.TestCase):
         result = self.run_parser(text)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("missing stack telemetry phase", result.stderr)
+
+    def test_accepts_pmm_capacity_fallback_profile_without_buddy_commit(self) -> None:
+        result = self.run_parser(build_log("fallback"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("post_pmm_capacity_fallback\t65536", result.stdout)
+        self.assertNotIn("post_buddy_ownership_commit", result.stdout)
+        self.assertNotIn("post_buddy_runtime", result.stdout)
 
     def test_accepts_cr3_profile_with_profile_specific_checkpoint(self) -> None:
         result = self.run_parser(build_log("cr3"))

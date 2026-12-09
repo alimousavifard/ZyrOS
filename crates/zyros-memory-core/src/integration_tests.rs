@@ -957,6 +957,15 @@ fn failed_buddy_construction_releases_plan_claim_and_allows_pmm_rollback() {
     ));
     assert_eq!(claims.claimed_count(), 0);
 
+    // A bitmap-only capacity shortage must also release its reversible claim.
+    let claim = claims.claim(0).expect("claim first zone for bitmap shortage");
+    let mut free_blocks = [BuddyFreeBlockSlot::EMPTY; 64];
+    assert!(matches!(
+        claim.into_buddy_allocator(&mut free_blocks, &mut []),
+        Err(BuddyAllocatorError::BitmapTooSmall)
+    ));
+    assert_eq!(claims.claimed_count(), 0);
+
     // A failed constructor releases its uncommitted bit, so retry is possible.
     let retry = claims
         .claim(0)
@@ -972,9 +981,22 @@ fn failed_buddy_construction_releases_plan_claim_and_allows_pmm_rollback() {
     assert_eq!(restored_frame_size, frame_size);
     assert!(accounting.is_quiescent());
     let mut restored_reuse = [0u64; 16];
-    let restored = PhysicalFrameAllocator::new(domain, frame_size, &mut restored_reuse)
+    let mut restored = PhysicalFrameAllocator::new(domain, frame_size, &mut restored_reuse)
         .expect("reconstruct PMM after failed Buddy construction");
     assert_eq!(restored.total_frames(), accounting.total_frames());
+    let before_probe = restored.accounting_snapshot();
+    assert!(before_probe.is_consistent());
+    let probe = restored
+        .allocate_frame()
+        .expect("allocate from restored PMM")
+        .expect("restored PMM has a free frame");
+    assert_eq!(probe.start_address() % frame_size.bytes(), 0);
+    restored.free_frame(probe).expect("release PMM probe frame");
+    let after_probe = restored.accounting_snapshot();
+    assert!(after_probe.is_consistent());
+    assert!(after_probe.is_quiescent());
+    assert_eq!(after_probe.issued_frames(), 1);
+    assert_eq!(after_probe.reusable_frames(), 1);
 }
 
 #[test]

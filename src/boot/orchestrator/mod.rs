@@ -25,6 +25,50 @@ use crate::{arch, boot, memory};
 static ZYROS_PHYSICAL_MEMORY_DOMAIN_OWNER: memory::PhysicalMemoryDomainOwner =
     memory::PhysicalMemoryDomainOwner::new();
 
+#[cfg(any(
+    all(
+        feature = "qemu-buddy-capacity-free-blocks-test",
+        feature = "qemu-buddy-capacity-bitmap-test",
+    ),
+    all(
+        feature = "qemu-buddy-capacity-free-blocks-test",
+        feature = "qemu-buddy-capacity-prepared-descriptors-test",
+    ),
+    all(
+        feature = "qemu-buddy-capacity-free-blocks-test",
+        feature = "qemu-buddy-capacity-committed-descriptors-test",
+    ),
+    all(
+        feature = "qemu-buddy-capacity-bitmap-test",
+        feature = "qemu-buddy-capacity-prepared-descriptors-test",
+    ),
+    all(
+        feature = "qemu-buddy-capacity-bitmap-test",
+        feature = "qemu-buddy-capacity-committed-descriptors-test",
+    ),
+    all(
+        feature = "qemu-buddy-capacity-prepared-descriptors-test",
+        feature = "qemu-buddy-capacity-committed-descriptors-test",
+    ),
+))]
+compile_error!("select at most one Buddy capacity fault-injection feature");
+
+#[cfg(feature = "qemu-buddy-capacity-free-blocks-test")]
+const BUDDY_CAPACITY_FAULT_WORKSPACE: Option<&str> = Some("free-blocks");
+#[cfg(feature = "qemu-buddy-capacity-bitmap-test")]
+const BUDDY_CAPACITY_FAULT_WORKSPACE: Option<&str> = Some("bitmap");
+#[cfg(feature = "qemu-buddy-capacity-prepared-descriptors-test")]
+const BUDDY_CAPACITY_FAULT_WORKSPACE: Option<&str> = Some("prepared-descriptors");
+#[cfg(feature = "qemu-buddy-capacity-committed-descriptors-test")]
+const BUDDY_CAPACITY_FAULT_WORKSPACE: Option<&str> = Some("committed-descriptors");
+#[cfg(not(any(
+    feature = "qemu-buddy-capacity-free-blocks-test",
+    feature = "qemu-buddy-capacity-bitmap-test",
+    feature = "qemu-buddy-capacity-prepared-descriptors-test",
+    feature = "qemu-buddy-capacity-committed-descriptors-test",
+)))]
+const BUDDY_CAPACITY_FAULT_WORKSPACE: Option<&str> = None;
+
 /// Run the complete single-BSP kernel bootstrap sequence.
 ///
 /// This remains a non-returning, fail-closed orchestration boundary. The real-PMM
@@ -89,6 +133,7 @@ fn run_after_boot_info(
         reservation_slots,
         pmm_free_storage: free_storage,
         pmm_restored_free_storage: restored_free_storage,
+        pmm_buddy_fallback_storage: mut pmm_buddy_fallback_storage,
         active_page_table_frames: mut active_page_table_frames,
         critical_table_frame_storage,
         critical_table_frame_active: mut critical_table_frame_active,
@@ -154,6 +199,10 @@ fn run_after_boot_info(
     let free_storage_byte_length = core::mem::size_of_val(free_storage) as u64;
     let restored_free_storage_virtual_start = restored_free_storage.as_ptr() as usize as u64;
     let restored_free_storage_byte_length = core::mem::size_of_val(restored_free_storage) as u64;
+    let buddy_fallback_free_storage_virtual_start =
+        pmm_buddy_fallback_storage.as_ptr() as usize as u64;
+    let buddy_fallback_free_storage_byte_length =
+        core::mem::size_of_val(pmm_buddy_fallback_storage) as u64;
 
     let page_table_inspector =
         match unsafe { arch::x86_64::paging_inspect::PageTableInspector::current(&direct_map) } {
@@ -685,6 +734,27 @@ fn run_after_boot_info(
         }
     };
 
+    let buddy_fallback_allocator_metadata_reserved_pages = match reserve_virtual_range(
+        &page_table_inspector,
+        &mut reservation_registry,
+        buddy_fallback_free_storage_virtual_start,
+        buddy_fallback_free_storage_byte_length,
+        memory::MemoryReservationKind::AllocatorMetadata,
+        memory::MemoryReservationOwner::Kernel,
+        memory::ReservationLifetime::Permanent,
+    ) {
+        Ok(count) => count,
+        Err(error) => {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Buddy-fallback allocator metadata physical reservation: ",
+            );
+            arch::x86_64::serial::write_str(error);
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+
     report_bootstrap_stack_checkpoint(
         "post_allocator_metadata_reservations",
         early_stack_start,
@@ -737,6 +807,8 @@ fn run_after_boot_info(
     arch::x86_64::serial::write_dec_u64(allocator_metadata_reserved_pages);
     arch::x86_64::serial::write_str(" restored_allocator_metadata_pages=");
     arch::x86_64::serial::write_dec_u64(restored_allocator_metadata_reserved_pages);
+    arch::x86_64::serial::write_str(" buddy_fallback_allocator_metadata_pages=");
+    arch::x86_64::serial::write_dec_u64(buddy_fallback_allocator_metadata_reserved_pages);
     arch::x86_64::serial::write_str(" idt_pages=");
     arch::x86_64::serial::write_dec_u64(idt_reserved_pages);
     arch::x86_64::serial::write_str(" gdt_pages=");
@@ -1578,6 +1650,24 @@ fn run_after_boot_info(
                 arch::x86_64::halt_forever();
             }
         };
+    let buddy_fallback_free_workspace_audit =
+        match arch::x86_64::memory_inventory::audit_writable_kernel_image_object(
+            &page_table_inspector,
+            writable_data_segment,
+            buddy_fallback_free_storage_virtual_start,
+            buddy_fallback_free_storage_byte_length,
+        ) {
+            Ok(report) => report,
+            Err(error) => {
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Buddy-fallback allocator metadata workspace inventory: ",
+                );
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
 
     arch::x86_64::serial::write_str("[MEMORY] active_page_table_frames=");
     arch::x86_64::serial::write_dec_u64(page_table_ownership.total_frames());
@@ -1599,6 +1689,8 @@ fn run_after_boot_info(
     arch::x86_64::serial::write_dec_u64(free_workspace_audit.page_count());
     arch::x86_64::serial::write_str(" restored_free_workspace_bss_pages=");
     arch::x86_64::serial::write_dec_u64(restored_free_workspace_audit.page_count());
+    arch::x86_64::serial::write_str(" buddy_fallback_workspace_bss_pages=");
+    arch::x86_64::serial::write_dec_u64(buddy_fallback_free_workspace_audit.page_count());
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("[ OK ] Active page-table frames, allocator metadata, and required HHDM ranges inventoried\r\n");
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_PASSED\r\n");
@@ -4722,6 +4814,14 @@ fn run_after_boot_info(
         restored_free_storage_byte_length,
         "restored allocator metadata workspace dependency range",
     );
+    append_critical_range_or_halt(
+        critical_mapping_workspace,
+        &mut critical_mapping_count,
+        arch::x86_64::activation::CriticalMappingRole::KernelStack,
+        buddy_fallback_free_storage_virtual_start,
+        buddy_fallback_free_storage_byte_length,
+        "Buddy-fallback allocator metadata workspace dependency range",
+    );
 
     let critical_mappings = &critical_mapping_workspace[..critical_mapping_count];
 
@@ -5975,6 +6075,9 @@ fn run_after_boot_info(
     let candidate_root_physical_address = critical_page_table.root_physical_address();
 
     #[cfg(not(feature = "qemu-cr3-rollback-test"))]
+    let mut boot_pmm_fallback = None;
+
+    #[cfg(not(feature = "qemu-cr3-rollback-test"))]
     {
         let current_paging_state = unsafe { arch::x86_64::activation::PagingCpuState::capture() };
         if (current_paging_state.raw_cr3() & !(1u64 << 63))
@@ -6216,374 +6319,578 @@ fn run_after_boot_info(
             arch::x86_64::halt_forever();
         }
 
-        let (final_prepared_manager, final_report) = match prepare_buddy_batch_preflight(
+        // Each QEMU fault-injection feature removes exactly one final-path
+        // workspace from the call. The early reversible rehearsal remains
+        // untouched, so these profiles exercise the actual ownership boundary.
+        #[cfg(feature = "qemu-buddy-capacity-free-blocks-test")]
+        let final_free_blocks_storage = &mut free_blocks_storage[..0];
+        #[cfg(not(feature = "qemu-buddy-capacity-free-blocks-test"))]
+        let final_free_blocks_storage = &mut free_blocks_storage[..];
+        #[cfg(feature = "qemu-buddy-capacity-bitmap-test")]
+        let final_bitmap_storage = &mut bitmap_storage[..0];
+        #[cfg(not(feature = "qemu-buddy-capacity-bitmap-test"))]
+        let final_bitmap_storage = &mut bitmap_storage[..];
+        #[cfg(feature = "qemu-buddy-capacity-prepared-descriptors-test")]
+        let final_prepared_descriptor_storage = &mut prepared_descriptor_storage[..0];
+        #[cfg(not(feature = "qemu-buddy-capacity-prepared-descriptors-test"))]
+        let final_prepared_descriptor_storage = &mut prepared_descriptor_storage[..];
+        #[cfg(feature = "qemu-buddy-capacity-committed-descriptors-test")]
+        let final_committed_descriptor_storage = &mut committed_descriptor_storage[..0];
+        #[cfg(not(feature = "qemu-buddy-capacity-committed-descriptors-test"))]
+        let final_committed_descriptor_storage = &mut committed_descriptor_storage[..];
+
+        if let Some(workspace) = BUDDY_CAPACITY_FAULT_WORKSPACE {
+            arch::x86_64::serial::write_str("[BUDDY-CAPACITY-FAULT-INJECTION] workspace=");
+            arch::x86_64::serial::write_str(workspace);
+            arch::x86_64::serial::write_str("\r\n");
+        }
+
+        let final_preparation_result = prepare_buddy_batch_preflight(
             &final_claim_set,
-            &mut free_blocks_storage[..],
-            &mut bitmap_storage[..],
-            &mut prepared_descriptor_storage[..],
-            &mut committed_descriptor_storage[..],
+            final_free_blocks_storage,
+            final_bitmap_storage,
+            final_prepared_descriptor_storage,
+            final_committed_descriptor_storage,
             true,
-        ) {
-            Ok((Some(prepared), report)) => (prepared, report),
+        );
+        match final_preparation_result {
+            Ok((Some(final_prepared_manager), final_report)) => {
+                if final_report.zone_count != handoff_plan_count
+                    || final_report.total_frames != late_expected_frames
+                    || final_claim_set.claimed_count() != handoff_plan_count
+                {
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Final prepared Buddy batch differs from the audited inventory.\r\n",
+                    );
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+
+                // This is the one-way boundary. `commit()` is infallible: it moves all
+                // already-audited zone allocators into the reserved output prefix and
+                // publishes the domain's transferred bit once, after the full prefix
+                // has been initialized. No PMM restoration is permitted beyond here.
+                let mut boot_buddy_manager = final_prepared_manager.commit();
+                arch::x86_64::serial::write_str("[BUDDY-OWNERSHIP-COMMIT] zones=");
+                arch::x86_64::serial::write_dec_u64(boot_buddy_manager.zone_count() as u64);
+                arch::x86_64::serial::write_str(" frames=");
+                arch::x86_64::serial::write_dec_u64(boot_buddy_manager.total_frames().unwrap_or(0));
+                arch::x86_64::serial::write_str(" claims=");
+                arch::x86_64::serial::write_dec_u64(final_claim_set.claimed_count() as u64);
+                arch::x86_64::serial::write_str(" committed=1 pmm_restoration=forbidden\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMITTED\r\n");
+                report_bootstrap_stack_checkpoint(
+                    "post_buddy_ownership_commit",
+                    bootstrap_stack.start(),
+                    bootstrap_stack.end(),
+                );
+
+                let committed_accounting = match boot_buddy_manager.audit() {
+                    Ok(accounting) => accounting,
+                    Err(_) => {
+                        arch::x86_64::serial::write_str(
+                            "[FAIL] Post-commit Buddy manager audit failed; ownership remains with Buddy.\r\n",
+                        );
+                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_POST_COMMIT_AUDIT_FAILED\r\n");
+                        arch::x86_64::halt_forever();
+                    }
+                };
+                if committed_accounting.zone_count() != handoff_plan_count
+                    || committed_accounting.total_frames() != late_expected_frames
+                    || committed_accounting.free_frames() != late_expected_frames
+                    || committed_accounting.allocated_frames() != 0
+                    || !committed_accounting.is_quiescent()
+                {
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Post-commit Buddy accounting differs from the full free inventory.\r\n",
+                    );
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_POST_COMMIT_AUDIT_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+
+                // Exercise the actual multi-zone runtime allocator once. The returned
+                // token retains the claim-set lifetime and must be returned to the same
+                // manager before the boot-time ownership proof is considered complete.
+                let buddy_probe_frame = match boot_buddy_manager.allocate_frame(None) {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) => {
+                        arch::x86_64::serial::write_str(
+                            "[FAIL] Committed Buddy manager could not allocate a probe frame.\r\n",
+                        );
+                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
+                        arch::x86_64::halt_forever();
+                    }
+                    Err(error) => {
+                        arch::x86_64::serial::write_str("[FAIL] Committed Buddy allocation: ");
+                        arch::x86_64::serial::write_str(error.as_str());
+                        arch::x86_64::serial::write_str("\r\n");
+                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
+                        arch::x86_64::halt_forever();
+                    }
+                };
+                let buddy_probe_address = buddy_probe_frame.start_address();
+                if buddy_probe_address % frame_size.bytes() != 0 {
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Committed Buddy probe frame is not aligned to the domain frame size.\r\n",
+                    );
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+                if let Err(failure) = boot_buddy_manager.free_frame(buddy_probe_frame) {
+                    arch::x86_64::serial::write_str("[FAIL] Committed Buddy probe release: ");
+                    arch::x86_64::serial::write_str(failure.reason().as_str());
+                    arch::x86_64::serial::write_str("\r\n");
+                    let _retained_probe = failure.into_frame();
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+                let post_probe_accounting = match boot_buddy_manager.audit() {
+                    Ok(accounting) => accounting,
+                    Err(_) => {
+                        arch::x86_64::serial::write_str(
+                            "[FAIL] Buddy manager audit failed after probe-frame return.\r\n",
+                        );
+                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
+                        arch::x86_64::halt_forever();
+                    }
+                };
+                if post_probe_accounting.total_frames() != late_expected_frames
+                    || post_probe_accounting.free_frames() != late_expected_frames
+                    || post_probe_accounting.allocated_frames() != 0
+                {
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Buddy probe did not restore the complete free-frame inventory.\r\n",
+                    );
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+                arch::x86_64::serial::write_str("[BUDDY-RUNTIME-SELFTEST] allocated=1 freed=1 frame=");
+                arch::x86_64::serial::write_hex_u64(buddy_probe_address);
+                arch::x86_64::serial::write_str(" free_frames=");
+                arch::x86_64::serial::write_dec_u64(post_probe_accounting.free_frames());
+                arch::x86_64::serial::write_str(" committed=1\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_PASSED\r\n");
+
+                // Exercise multi-order allocation across the real 57-zone manager.
+                // Tokens remain live simultaneously so overlap, alignment and aggregate
+                // accounting are checked before reverse-order release and coalescing.
+                let stress_orders = [0u8, 1, 2, 3];
+                let mut stress_allocations: [Option<memory::ClaimedBuddyZoneAllocation<'_, '_, '_, '_, _>>;
+                    4] = [None, None, None, None];
+                let stress_frame_size = boot_buddy_manager.frame_size().bytes();
+                let mut stress_allocated_frames = 0u64;
+                for (index, order) in stress_orders.iter().copied().enumerate() {
+                    let allocation = match boot_buddy_manager.allocate(order, None) {
+                        Ok(Some(allocation)) => allocation,
+                        Ok(None) => {
+                            arch::x86_64::serial::write_str(
+                                "[FAIL] Buddy stress allocation exhausted at order ",
+                            );
+                            arch::x86_64::serial::write_dec_u64(order as u64);
+                            arch::x86_64::serial::write_str(".\r\n");
+                            debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                            arch::x86_64::halt_forever();
+                        }
+                        Err(error) => {
+                            arch::x86_64::serial::write_str("[FAIL] Buddy stress allocation failed: ");
+                            arch::x86_64::serial::write_str(error.as_str());
+                            arch::x86_64::serial::write_str("\r\n");
+                            debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                            arch::x86_64::halt_forever();
+                        }
+                    };
+                    let expected_frames = 1u64 << order;
+                    let alignment = match stress_frame_size.checked_mul(expected_frames) {
+                        Some(alignment) => alignment,
+                        None => {
+                            arch::x86_64::serial::write_str(
+                                "[FAIL] Buddy stress alignment overflowed.\r\n",
+                            );
+                            debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                            arch::x86_64::halt_forever();
+                        }
+                    };
+                    if allocation.order() != order
+                        || allocation.frame_count() != expected_frames
+                        || allocation.frame_size_bytes() != stress_frame_size
+                        || allocation.physical_start() == 0
+                        || allocation.physical_start() % alignment != 0
+                    {
+                        arch::x86_64::serial::write_str(
+                            "[FAIL] Buddy stress allocation has invalid order, size, or alignment.\r\n",
+                        );
+                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                        arch::x86_64::halt_forever();
+                    }
+                    let allocation_end = match allocation
+                        .frame_count()
+                        .checked_mul(stress_frame_size)
+                        .and_then(|bytes| allocation.physical_start().checked_add(bytes))
+                    {
+                        Some(end) => end,
+                        None => {
+                            arch::x86_64::serial::write_str(
+                                "[FAIL] Buddy stress allocation range overflowed.\r\n",
+                            );
+                            debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                            arch::x86_64::halt_forever();
+                        }
+                    };
+                    for previous_index in 0..index {
+                        let Some(previous) = stress_allocations[previous_index].as_ref() else {
+                            arch::x86_64::serial::write_str(
+                                "[FAIL] Earlier Buddy stress allocation token is missing.\r\n",
+                            );
+                            debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                            arch::x86_64::halt_forever();
+                        };
+                        let previous_end = match previous
+                            .frame_count()
+                            .checked_mul(stress_frame_size)
+                            .and_then(|bytes| previous.physical_start().checked_add(bytes))
+                        {
+                            Some(end) => end,
+                            None => {
+                                arch::x86_64::serial::write_str(
+                                    "[FAIL] Existing Buddy stress allocation range overflowed.\r\n",
+                                );
+                                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                                arch::x86_64::halt_forever();
+                            }
+                        };
+                        if allocation.physical_start() < previous_end
+                            && previous.physical_start() < allocation_end
+                        {
+                            arch::x86_64::serial::write_str(
+                                "[FAIL] Buddy stress allocations overlap physically.\r\n",
+                            );
+                            debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                            arch::x86_64::halt_forever();
+                        }
+                    }
+                    stress_allocated_frames = match stress_allocated_frames.checked_add(expected_frames) {
+                        Some(total) => total,
+                        None => {
+                            arch::x86_64::serial::write_str(
+                                "[FAIL] Buddy stress frame total overflowed.\r\n",
+                            );
+                            debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                            arch::x86_64::halt_forever();
+                        }
+                    };
+                    stress_allocations[index] = Some(allocation);
+                }
+
+                let stress_live_accounting = match boot_buddy_manager.audit() {
+                    Ok(accounting) => accounting,
+                    Err(_) => {
+                        arch::x86_64::serial::write_str(
+                            "[FAIL] Buddy audit failed with multi-order allocations live.\r\n",
+                        );
+                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                        arch::x86_64::halt_forever();
+                    }
+                };
+                if stress_live_accounting.total_frames() != late_expected_frames
+                    || stress_live_accounting.allocated_frames() != stress_allocated_frames
+                    || stress_live_accounting.free_frames() + stress_allocated_frames
+                        != late_expected_frames
+                    || stress_allocated_frames != 15
+                {
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Buddy multi-order live-allocation accounting is inconsistent.\r\n",
+                    );
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+
+                let mut stress_freed_allocations = 0u64;
+                for index in (0..stress_allocations.len()).rev() {
+                    let Some(allocation) = stress_allocations[index].take() else {
+                        arch::x86_64::serial::write_str(
+                            "[FAIL] Buddy stress allocation token disappeared before release.\r\n",
+                        );
+                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                        arch::x86_64::halt_forever();
+                    };
+                    if let Err(failure) = boot_buddy_manager.free(allocation) {
+                        arch::x86_64::serial::write_str("[FAIL] Buddy stress allocation release: ");
+                        arch::x86_64::serial::write_str(failure.reason().as_str());
+                        arch::x86_64::serial::write_str("\r\n");
+                        let _retained_allocation = failure.into_allocation();
+                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                        arch::x86_64::halt_forever();
+                    }
+                    stress_freed_allocations += 1;
+                }
+
+                let stress_final_accounting = match boot_buddy_manager.audit() {
+                    Ok(accounting) => accounting,
+                    Err(_) => {
+                        arch::x86_64::serial::write_str("[FAIL] Final Buddy stress audit failed.\r\n");
+                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                        arch::x86_64::halt_forever();
+                    }
+                };
+                if stress_allocations.iter().any(Option::is_some)
+                    || stress_freed_allocations != 4
+                    || stress_final_accounting.total_frames() != late_expected_frames
+                    || stress_final_accounting.free_frames() != late_expected_frames
+                    || stress_final_accounting.allocated_frames() != 0
+                    || !stress_final_accounting.is_quiescent()
+                    || stress_final_accounting.largest_free_order()
+                        != committed_accounting.largest_free_order()
+                {
+                    arch::x86_64::serial::write_str("[FAIL] Buddy stress release did not restore the original fully coalesced inventory.\r\n");
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+                arch::x86_64::serial::write_str("[BUDDY-RUNTIME-STRESS] orders=0,1,2,3 allocations=4 allocated_frames=15 aligned=1 disjoint=1 freed=4 free_frames=");
+                arch::x86_64::serial::write_dec_u64(stress_final_accounting.free_frames());
+                arch::x86_64::serial::write_str(" coalesced=1 committed=1\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_PASSED\r\n");
+
+                // Emit every committed zone's post-stress inventory. The manager audit
+                // above proves non-overlap and accounting; these records make physical
+                // layout and profile differences directly comparable in CI artifacts.
+                for index in 0..boot_buddy_manager.zone_count() {
+                    let base = boot_buddy_manager.zone_base_address(index).unwrap_or(0);
+                    let free = boot_buddy_manager
+                        .zone_free_frames(index)
+                        .unwrap_or(u64::MAX);
+                    let allocated = boot_buddy_manager
+                        .zone_allocated_frames(index)
+                        .unwrap_or(u64::MAX);
+                    let class = boot_buddy_manager
+                        .zone_class(index)
+                        .map(|value| value.value())
+                        .unwrap_or(0) as u64;
+                    if base == 0 || free == u64::MAX || allocated == u64::MAX || allocated != 0 {
+                        arch::x86_64::serial::write_str(
+                            "[FAIL] Committed Buddy zone inventory is incomplete after stress test.\r\n",
+                        );
+                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_ZONE_INVENTORY_FAILED\r\n");
+                        arch::x86_64::halt_forever();
+                    }
+                    arch::x86_64::serial::write_str("[BUDDY-COMMITTED-ZONE] index=");
+                    arch::x86_64::serial::write_dec_u64(index as u64);
+                    arch::x86_64::serial::write_str(" base=");
+                    arch::x86_64::serial::write_hex_u64(base);
+                    arch::x86_64::serial::write_str(" free=");
+                    arch::x86_64::serial::write_dec_u64(free);
+                    arch::x86_64::serial::write_str(" allocated=");
+                    arch::x86_64::serial::write_dec_u64(allocated);
+                    arch::x86_64::serial::write_str(" class=");
+                    arch::x86_64::serial::write_dec_u64(class);
+                    arch::x86_64::serial::write_str("\r\n");
+                }
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_COMMITTED_ZONE_INVENTORY_PASSED\r\n");
+                report_bootstrap_stack_checkpoint(
+                    "post_buddy_runtime",
+                    bootstrap_stack.start(),
+                    bootstrap_stack.end(),
+                );
+
+                // Keep the committed manager, claim set, handoff domain, and all BSS
+                // metadata borrows alive on the non-returning kernel bootstrap stack.
+                // A later phase will publish a synchronized system-wide allocator API;
+                // this phase proves ownership and basic runtime allocation only.
+                core::hint::black_box(&boot_buddy_manager);
+                core::hint::black_box(&final_handoff_domain);
+                core::hint::black_box(&final_claim_set);
+            }
             Ok((None, _)) => {
                 arch::x86_64::serial::write_str(
-                        "[FAIL] Final Buddy preparation unexpectedly discarded its prepared manager.\r\n",
-                    );
+                    "[FAIL] Final Buddy preparation unexpectedly discarded its prepared manager.\r\n",
+                );
                 debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
+            Err(BuddyBatchPreflightError::WorkspaceCapacity) => {
+                // Capacity is the only recoverable final-preparation error.
+                // The helper must have dropped every partially prepared zone;
+                // the claim-set audit below independently proves that fact.
+                if final_claim_set.claimed_count() != 0 {
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Buddy capacity fallback found outstanding zone claims.\r\n",
+                    );
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+                drop(final_claim_set);
+                if handoff_claim_words.iter().any(|word| {
+                    word.load(core::sync::atomic::Ordering::Acquire) != 0
+                }) {
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Buddy capacity fallback found nonzero claim words after claim-set drop.\r\n",
+                    );
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+
+                let (
+                    restored_domain,
+                    restored_reservations,
+                    restored_frame_size,
+                    restored_accounting,
+                ) = match final_handoff_domain.into_domain_parts() {
+                    Ok(parts) => parts,
+                    Err(_) => {
+                        arch::x86_64::serial::write_str(
+                            "[FAIL] Buddy capacity fallback could not recover the untransferred physical domain.\r\n",
+                        );
+                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
+                        arch::x86_64::halt_forever();
+                    }
+                };
+                if restored_accounting != late_pmm_accounting
+                    || !restored_accounting.is_consistent()
+                    || !restored_accounting.is_quiescent()
+                    || restored_accounting.total_frames() != late_expected_frames
+                    || restored_frame_size.bytes() != frame_size.bytes()
+                {
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Recovered Buddy domain differs from the final quiescent PMM snapshot.\r\n",
+                    );
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+                let reservations = match restored_reservations {
+                    Some(reservations) => reservations,
+                    None => {
+                        arch::x86_64::serial::write_str(
+                            "[FAIL] Buddy capacity fallback lost the PMM reservation source.\r\n",
+                        );
+                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
+                        arch::x86_64::halt_forever();
+                    }
+                };
+                if reservations.reservation_count() != handoff_reservation_count {
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Buddy capacity fallback reservation inventory changed.\r\n",
+                    );
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+
+                let mut restored_pmm = match memory::PhysicalFrameAllocator::new_with_reservations(
+                    restored_domain,
+                    restored_frame_size,
+                    &mut pmm_buddy_fallback_storage[..],
+                    reservations,
+                ) {
+                    Ok(allocator) => allocator,
+                    Err(error) => {
+                        arch::x86_64::serial::write_str(
+                            "[FAIL] PMM reconstruction after Buddy capacity shortage: ",
+                        );
+                        arch::x86_64::serial::write_str(error.as_str());
+                        arch::x86_64::serial::write_str("\r\n");
+                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
+                        arch::x86_64::halt_forever();
+                    }
+                };
+                let restored_pmm_accounting = restored_pmm.accounting_snapshot();
+                if !restored_pmm_accounting.is_consistent()
+                    || !restored_pmm_accounting.is_quiescent()
+                    || restored_pmm_accounting.total_frames() != late_expected_frames
+                    || restored_pmm_accounting.allocated_frames() != 0
+                    || restored_pmm_accounting.issued_frames() != 0
+                    || restored_pmm_accounting.reusable_frames() != 0
+                    || restored_pmm_accounting.never_issued_frames() != Some(late_expected_frames)
+                    || restored_pmm.frame_size().bytes() != frame_size.bytes()
+                    || restored_pmm.reservation_count() != handoff_reservation_count
+                {
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Reconstructed PMM does not match the final physical-memory inventory.\r\n",
+                    );
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+
+                let pmm_probe_frame = match restored_pmm.allocate_frame() {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) => {
+                        arch::x86_64::serial::write_str(
+                            "[FAIL] Reconstructed PMM could not allocate a probe frame.\r\n",
+                        );
+                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
+                        arch::x86_64::halt_forever();
+                    }
+                    Err(error) => {
+                        arch::x86_64::serial::write_str(
+                            "[FAIL] Reconstructed PMM probe allocation: ",
+                        );
+                        arch::x86_64::serial::write_str(error.as_str());
+                        arch::x86_64::serial::write_str("\r\n");
+                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
+                        arch::x86_64::halt_forever();
+                    }
+                };
+                if pmm_probe_frame.start_address() % restored_frame_size.bytes() != 0 {
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Reconstructed PMM probe frame is not frame-aligned.\r\n",
+                    );
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+                if let Err(failure) = restored_pmm.free_frame(pmm_probe_frame) {
+                    arch::x86_64::serial::write_str("[FAIL] Reconstructed PMM probe release: ");
+                    arch::x86_64::serial::write_str(failure.reason().as_str());
+                    arch::x86_64::serial::write_str("\r\n");
+                    let _retained_probe = failure.into_frame();
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+                let pmm_probe_accounting = restored_pmm.accounting_snapshot();
+                if !pmm_probe_accounting.is_consistent()
+                    || !pmm_probe_accounting.is_quiescent()
+                    || pmm_probe_accounting.total_frames() != late_expected_frames
+                    || pmm_probe_accounting.allocated_frames() != 0
+                    || pmm_probe_accounting.issued_frames() != 1
+                    || pmm_probe_accounting.reusable_frames() != 1
+                {
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Reconstructed PMM allocation/release probe did not restore its accounting.\r\n",
+                    );
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+
+                let fallback_workspace =
+                    BUDDY_CAPACITY_FAULT_WORKSPACE.unwrap_or("runtime-capacity");
+                arch::x86_64::serial::write_str("[BUDDY-CAPACITY-FALLBACK] workspace=");
+                arch::x86_64::serial::write_str(fallback_workspace);
+                arch::x86_64::serial::write_str(" frames=");
+                arch::x86_64::serial::write_dec_u64(restored_pmm.total_frames());
+                arch::x86_64::serial::write_str(" reservations=");
+                arch::x86_64::serial::write_dec_u64(restored_pmm.reservation_count() as u64);
+                arch::x86_64::serial::write_str(
+                    " pmm_probe=1 committed=0 restored=1\r\n",
+                );
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_PASSED\r\n");
+                boot_pmm_fallback = Some(restored_pmm);
+                report_bootstrap_stack_checkpoint(
+                    "post_pmm_capacity_fallback",
+                    bootstrap_stack.start(),
+                    bootstrap_stack.end(),
+                );
+            }
             Err(error) => {
+                // Corruption, invalid plans/layout, ownership failures, and
+                // arithmetic overflow remain fail-closed; only pure capacity
+                // shortages may restore PMM before the one-way commit.
                 arch::x86_64::serial::write_str("[FAIL] Final simultaneous Buddy preparation: ");
                 arch::x86_64::serial::write_str(error.as_str());
                 arch::x86_64::serial::write_str("\r\n");
                 debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
-        };
-        if final_report.zone_count != handoff_plan_count
-            || final_report.total_frames != late_expected_frames
-            || final_claim_set.claimed_count() != handoff_plan_count
-        {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Final prepared Buddy batch differs from the audited inventory.\r\n",
-            );
-            debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
-            arch::x86_64::halt_forever();
         }
-
-        // This is the one-way boundary. `commit()` is infallible: it moves all
-        // already-audited zone allocators into the reserved output prefix and
-        // publishes the domain's transferred bit once, after the full prefix
-        // has been initialized. No PMM restoration is permitted beyond here.
-        let mut boot_buddy_manager = final_prepared_manager.commit();
-        arch::x86_64::serial::write_str("[BUDDY-OWNERSHIP-COMMIT] zones=");
-        arch::x86_64::serial::write_dec_u64(boot_buddy_manager.zone_count() as u64);
-        arch::x86_64::serial::write_str(" frames=");
-        arch::x86_64::serial::write_dec_u64(boot_buddy_manager.total_frames().unwrap_or(0));
-        arch::x86_64::serial::write_str(" claims=");
-        arch::x86_64::serial::write_dec_u64(final_claim_set.claimed_count() as u64);
-        arch::x86_64::serial::write_str(" committed=1 pmm_restoration=forbidden\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMITTED\r\n");
-        report_bootstrap_stack_checkpoint(
-            "post_buddy_ownership_commit",
-            bootstrap_stack.start(),
-            bootstrap_stack.end(),
-        );
-
-        let committed_accounting = match boot_buddy_manager.audit() {
-            Ok(accounting) => accounting,
-            Err(_) => {
-                arch::x86_64::serial::write_str(
-                    "[FAIL] Post-commit Buddy manager audit failed; ownership remains with Buddy.\r\n",
-                );
-                debugcon_write_str("[DEBUG] ZYROS_BUDDY_POST_COMMIT_AUDIT_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
-        if committed_accounting.zone_count() != handoff_plan_count
-            || committed_accounting.total_frames() != late_expected_frames
-            || committed_accounting.free_frames() != late_expected_frames
-            || committed_accounting.allocated_frames() != 0
-            || !committed_accounting.is_quiescent()
-        {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Post-commit Buddy accounting differs from the full free inventory.\r\n",
-            );
-            debugcon_write_str("[DEBUG] ZYROS_BUDDY_POST_COMMIT_AUDIT_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-
-        // Exercise the actual multi-zone runtime allocator once. The returned
-        // token retains the claim-set lifetime and must be returned to the same
-        // manager before the boot-time ownership proof is considered complete.
-        let buddy_probe_frame = match boot_buddy_manager.allocate_frame(None) {
-            Ok(Some(frame)) => frame,
-            Ok(None) => {
-                arch::x86_64::serial::write_str(
-                    "[FAIL] Committed Buddy manager could not allocate a probe frame.\r\n",
-                );
-                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-            Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] Committed Buddy allocation: ");
-                arch::x86_64::serial::write_str(error.as_str());
-                arch::x86_64::serial::write_str("\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
-        let buddy_probe_address = buddy_probe_frame.start_address();
-        if buddy_probe_address % frame_size.bytes() != 0 {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Committed Buddy probe frame is not aligned to the domain frame size.\r\n",
-            );
-            debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-        if let Err(failure) = boot_buddy_manager.free_frame(buddy_probe_frame) {
-            arch::x86_64::serial::write_str("[FAIL] Committed Buddy probe release: ");
-            arch::x86_64::serial::write_str(failure.reason().as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            let _retained_probe = failure.into_frame();
-            debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-        let post_probe_accounting = match boot_buddy_manager.audit() {
-            Ok(accounting) => accounting,
-            Err(_) => {
-                arch::x86_64::serial::write_str(
-                    "[FAIL] Buddy manager audit failed after probe-frame return.\r\n",
-                );
-                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
-        if post_probe_accounting.total_frames() != late_expected_frames
-            || post_probe_accounting.free_frames() != late_expected_frames
-            || post_probe_accounting.allocated_frames() != 0
-        {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Buddy probe did not restore the complete free-frame inventory.\r\n",
-            );
-            debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-        arch::x86_64::serial::write_str("[BUDDY-RUNTIME-SELFTEST] allocated=1 freed=1 frame=");
-        arch::x86_64::serial::write_hex_u64(buddy_probe_address);
-        arch::x86_64::serial::write_str(" free_frames=");
-        arch::x86_64::serial::write_dec_u64(post_probe_accounting.free_frames());
-        arch::x86_64::serial::write_str(" committed=1\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_PASSED\r\n");
-
-        // Exercise multi-order allocation across the real 57-zone manager.
-        // Tokens remain live simultaneously so overlap, alignment and aggregate
-        // accounting are checked before reverse-order release and coalescing.
-        let stress_orders = [0u8, 1, 2, 3];
-        let mut stress_allocations: [Option<memory::ClaimedBuddyZoneAllocation<'_, '_, '_, '_, _>>;
-            4] = [None, None, None, None];
-        let stress_frame_size = boot_buddy_manager.frame_size().bytes();
-        let mut stress_allocated_frames = 0u64;
-        for (index, order) in stress_orders.iter().copied().enumerate() {
-            let allocation = match boot_buddy_manager.allocate(order, None) {
-                Ok(Some(allocation)) => allocation,
-                Ok(None) => {
-                    arch::x86_64::serial::write_str(
-                        "[FAIL] Buddy stress allocation exhausted at order ",
-                    );
-                    arch::x86_64::serial::write_dec_u64(order as u64);
-                    arch::x86_64::serial::write_str(".\r\n");
-                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-                Err(error) => {
-                    arch::x86_64::serial::write_str("[FAIL] Buddy stress allocation failed: ");
-                    arch::x86_64::serial::write_str(error.as_str());
-                    arch::x86_64::serial::write_str("\r\n");
-                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-            };
-            let expected_frames = 1u64 << order;
-            let alignment = match stress_frame_size.checked_mul(expected_frames) {
-                Some(alignment) => alignment,
-                None => {
-                    arch::x86_64::serial::write_str(
-                        "[FAIL] Buddy stress alignment overflowed.\r\n",
-                    );
-                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-            };
-            if allocation.order() != order
-                || allocation.frame_count() != expected_frames
-                || allocation.frame_size_bytes() != stress_frame_size
-                || allocation.physical_start() == 0
-                || allocation.physical_start() % alignment != 0
-            {
-                arch::x86_64::serial::write_str(
-                    "[FAIL] Buddy stress allocation has invalid order, size, or alignment.\r\n",
-                );
-                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-            let allocation_end = match allocation
-                .frame_count()
-                .checked_mul(stress_frame_size)
-                .and_then(|bytes| allocation.physical_start().checked_add(bytes))
-            {
-                Some(end) => end,
-                None => {
-                    arch::x86_64::serial::write_str(
-                        "[FAIL] Buddy stress allocation range overflowed.\r\n",
-                    );
-                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-            };
-            for previous_index in 0..index {
-                let Some(previous) = stress_allocations[previous_index].as_ref() else {
-                    arch::x86_64::serial::write_str(
-                        "[FAIL] Earlier Buddy stress allocation token is missing.\r\n",
-                    );
-                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                };
-                let previous_end = match previous
-                    .frame_count()
-                    .checked_mul(stress_frame_size)
-                    .and_then(|bytes| previous.physical_start().checked_add(bytes))
-                {
-                    Some(end) => end,
-                    None => {
-                        arch::x86_64::serial::write_str(
-                            "[FAIL] Existing Buddy stress allocation range overflowed.\r\n",
-                        );
-                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
-                        arch::x86_64::halt_forever();
-                    }
-                };
-                if allocation.physical_start() < previous_end
-                    && previous.physical_start() < allocation_end
-                {
-                    arch::x86_64::serial::write_str(
-                        "[FAIL] Buddy stress allocations overlap physically.\r\n",
-                    );
-                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-            }
-            stress_allocated_frames = match stress_allocated_frames.checked_add(expected_frames) {
-                Some(total) => total,
-                None => {
-                    arch::x86_64::serial::write_str(
-                        "[FAIL] Buddy stress frame total overflowed.\r\n",
-                    );
-                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-            };
-            stress_allocations[index] = Some(allocation);
-        }
-
-        let stress_live_accounting = match boot_buddy_manager.audit() {
-            Ok(accounting) => accounting,
-            Err(_) => {
-                arch::x86_64::serial::write_str(
-                    "[FAIL] Buddy audit failed with multi-order allocations live.\r\n",
-                );
-                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
-        if stress_live_accounting.total_frames() != late_expected_frames
-            || stress_live_accounting.allocated_frames() != stress_allocated_frames
-            || stress_live_accounting.free_frames() + stress_allocated_frames
-                != late_expected_frames
-            || stress_allocated_frames != 15
-        {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Buddy multi-order live-allocation accounting is inconsistent.\r\n",
-            );
-            debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-
-        let mut stress_freed_allocations = 0u64;
-        for index in (0..stress_allocations.len()).rev() {
-            let Some(allocation) = stress_allocations[index].take() else {
-                arch::x86_64::serial::write_str(
-                    "[FAIL] Buddy stress allocation token disappeared before release.\r\n",
-                );
-                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            };
-            if let Err(failure) = boot_buddy_manager.free(allocation) {
-                arch::x86_64::serial::write_str("[FAIL] Buddy stress allocation release: ");
-                arch::x86_64::serial::write_str(failure.reason().as_str());
-                arch::x86_64::serial::write_str("\r\n");
-                let _retained_allocation = failure.into_allocation();
-                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-            stress_freed_allocations += 1;
-        }
-
-        let stress_final_accounting = match boot_buddy_manager.audit() {
-            Ok(accounting) => accounting,
-            Err(_) => {
-                arch::x86_64::serial::write_str("[FAIL] Final Buddy stress audit failed.\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
-        if stress_allocations.iter().any(Option::is_some)
-            || stress_freed_allocations != 4
-            || stress_final_accounting.total_frames() != late_expected_frames
-            || stress_final_accounting.free_frames() != late_expected_frames
-            || stress_final_accounting.allocated_frames() != 0
-            || !stress_final_accounting.is_quiescent()
-            || stress_final_accounting.largest_free_order()
-                != committed_accounting.largest_free_order()
-        {
-            arch::x86_64::serial::write_str("[FAIL] Buddy stress release did not restore the original fully coalesced inventory.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-        arch::x86_64::serial::write_str("[BUDDY-RUNTIME-STRESS] orders=0,1,2,3 allocations=4 allocated_frames=15 aligned=1 disjoint=1 freed=4 free_frames=");
-        arch::x86_64::serial::write_dec_u64(stress_final_accounting.free_frames());
-        arch::x86_64::serial::write_str(" coalesced=1 committed=1\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_PASSED\r\n");
-
-        // Emit every committed zone's post-stress inventory. The manager audit
-        // above proves non-overlap and accounting; these records make physical
-        // layout and profile differences directly comparable in CI artifacts.
-        for index in 0..boot_buddy_manager.zone_count() {
-            let base = boot_buddy_manager.zone_base_address(index).unwrap_or(0);
-            let free = boot_buddy_manager
-                .zone_free_frames(index)
-                .unwrap_or(u64::MAX);
-            let allocated = boot_buddy_manager
-                .zone_allocated_frames(index)
-                .unwrap_or(u64::MAX);
-            let class = boot_buddy_manager
-                .zone_class(index)
-                .map(|value| value.value())
-                .unwrap_or(0) as u64;
-            if base == 0 || free == u64::MAX || allocated == u64::MAX || allocated != 0 {
-                arch::x86_64::serial::write_str(
-                    "[FAIL] Committed Buddy zone inventory is incomplete after stress test.\r\n",
-                );
-                debugcon_write_str("[DEBUG] ZYROS_BUDDY_ZONE_INVENTORY_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-            arch::x86_64::serial::write_str("[BUDDY-COMMITTED-ZONE] index=");
-            arch::x86_64::serial::write_dec_u64(index as u64);
-            arch::x86_64::serial::write_str(" base=");
-            arch::x86_64::serial::write_hex_u64(base);
-            arch::x86_64::serial::write_str(" free=");
-            arch::x86_64::serial::write_dec_u64(free);
-            arch::x86_64::serial::write_str(" allocated=");
-            arch::x86_64::serial::write_dec_u64(allocated);
-            arch::x86_64::serial::write_str(" class=");
-            arch::x86_64::serial::write_dec_u64(class);
-            arch::x86_64::serial::write_str("\r\n");
-        }
-        debugcon_write_str("[DEBUG] ZYROS_BUDDY_COMMITTED_ZONE_INVENTORY_PASSED\r\n");
-        report_bootstrap_stack_checkpoint(
-            "post_buddy_runtime",
-            bootstrap_stack.start(),
-            bootstrap_stack.end(),
-        );
-
-        // Keep the committed manager, claim set, handoff domain, and all BSS
-        // metadata borrows alive on the non-returning kernel bootstrap stack.
-        // A later phase will publish a synchronized system-wide allocator API;
-        // this phase proves ownership and basic runtime allocation only.
-        core::hint::black_box(&boot_buddy_manager);
-        core::hint::black_box(&final_handoff_domain);
-        core::hint::black_box(&final_claim_set);
     }
+
+    #[cfg(not(feature = "qemu-cr3-rollback-test"))]
+    core::hint::black_box(&boot_pmm_fallback);
 
     #[cfg(feature = "qemu-cr3-rollback-test")]
     {

@@ -19,6 +19,8 @@ pub(crate) struct BuddyBatchPreflightReport {
 pub(crate) enum BuddyBatchPreflightError {
     InvalidPlanSet,
     WorkspaceCapacity,
+    WorkspaceLayout,
+    ArithmeticOverflow,
     Claim,
     Preparation,
     ManagerValidation,
@@ -29,9 +31,9 @@ impl BuddyBatchPreflightError {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::InvalidPlanSet => "Buddy batch plan set is empty or inconsistent",
-            Self::WorkspaceCapacity => {
-                "Buddy batch metadata or descriptor workspace is too small or misaligned"
-            }
+            Self::WorkspaceCapacity => "Buddy batch metadata or descriptor workspace is too small",
+            Self::WorkspaceLayout => "Buddy batch descriptor workspace has invalid alignment",
+            Self::ArithmeticOverflow => "Buddy batch workspace size arithmetic overflowed",
             Self::Claim => "Buddy batch could not acquire every source-derived zone claim",
             Self::Preparation => "Buddy batch could not prepare every source-derived zone",
             Self::ManagerValidation => {
@@ -95,10 +97,10 @@ where
     >();
     let prepared_required_bytes = prepared_slot_size
         .checked_mul(zone_count)
-        .ok_or(BuddyBatchPreflightError::WorkspaceCapacity)?;
+        .ok_or(BuddyBatchPreflightError::ArithmeticOverflow)?;
     let committed_required_bytes = committed_slot_size
         .checked_mul(zone_count)
-        .ok_or(BuddyBatchPreflightError::WorkspaceCapacity)?;
+        .ok_or(BuddyBatchPreflightError::ArithmeticOverflow)?;
     let prepared_capacity_bytes = core::mem::size_of_val(prepared_descriptor_storage);
     let committed_capacity_bytes = core::mem::size_of_val(committed_descriptor_storage);
 
@@ -110,12 +112,15 @@ where
         core::mem::MaybeUninit<Committed<'claim, 'set, 'workspace, 'source, S>>,
     >();
 
+    if (prepared_base as usize) % prepared_alignment != 0
+        || (committed_base as usize) % committed_alignment != 0
+    {
+        return Err(BuddyBatchPreflightError::WorkspaceLayout);
+    }
     if summary.full_capacity_free_block_slots() > free_blocks_storage.len()
         || summary.required_bitmap_words() > bitmap_storage.len()
         || prepared_required_bytes > prepared_capacity_bytes
         || committed_required_bytes > committed_capacity_bytes
-        || (prepared_base as usize) % prepared_alignment != 0
-        || (committed_base as usize) % committed_alignment != 0
     {
         return Err(BuddyBatchPreflightError::WorkspaceCapacity);
     }
@@ -155,21 +160,26 @@ where
 
             let free_slot_count = plan
                 .full_capacity_free_block_slots()
-                .filter(|count| *count > 0)
-                .ok_or(BuddyBatchPreflightError::WorkspaceCapacity)?;
+                .ok_or(BuddyBatchPreflightError::ArithmeticOverflow)?;
             let bitmap_word_count = plan
                 .required_bitmap_words()
-                .filter(|count| *count > 0)
-                .ok_or(BuddyBatchPreflightError::WorkspaceCapacity)?;
+                .ok_or(BuddyBatchPreflightError::ArithmeticOverflow)?;
+            if free_slot_count == 0 || bitmap_word_count == 0 {
+                return Err(BuddyBatchPreflightError::InvalidPlanSet);
+            }
 
             let free_block_end = free_block_cursor
                 .checked_add(free_slot_count)
-                .filter(|end| *end <= free_blocks_capacity)
-                .ok_or(BuddyBatchPreflightError::WorkspaceCapacity)?;
+                .ok_or(BuddyBatchPreflightError::ArithmeticOverflow)?;
+            if free_block_end > free_blocks_capacity {
+                return Err(BuddyBatchPreflightError::WorkspaceCapacity);
+            }
             let bitmap_end = bitmap_cursor
                 .checked_add(bitmap_word_count)
-                .filter(|end| *end <= bitmap_capacity)
-                .ok_or(BuddyBatchPreflightError::WorkspaceCapacity)?;
+                .ok_or(BuddyBatchPreflightError::ArithmeticOverflow)?;
+            if bitmap_end > bitmap_capacity {
+                return Err(BuddyBatchPreflightError::WorkspaceCapacity);
+            }
 
             // SAFETY: checked monotonic cursors partition the free-block and
             // bitmap arrays into disjoint per-zone slices. Each prepared
@@ -200,7 +210,7 @@ where
         if free_block_cursor != summary.full_capacity_free_block_slots()
             || bitmap_cursor != summary.required_bitmap_words()
         {
-            return Err(BuddyBatchPreflightError::WorkspaceCapacity);
+            return Err(BuddyBatchPreflightError::Preparation);
         }
         Ok(())
     })();

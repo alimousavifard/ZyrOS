@@ -91,6 +91,7 @@ PHASE_ORDER = (
     "post_critical_table_reclaim",
     "post_buddy_ownership_commit",
     "post_buddy_runtime",
+    "post_pmm_capacity_fallback",
     "post_allocator_pre_transition",
     "post_cr3_rollback",
     "final_runtime_ready",
@@ -266,12 +267,17 @@ def parse_records(text: str) -> dict[str, dict[str, int]]:
         "post_buddy_runtime",
     )
     buddy_presence = [phase in records for phase in buddy_phases]
-    if any(buddy_presence) and not all(buddy_presence):
+    fallback_present = "post_pmm_capacity_fallback" in records
+    if not fallback_present and any(buddy_presence) and not all(buddy_presence):
         raise ValueError("incomplete non-CR3 Buddy checkpoint sequence")
+    if fallback_present and (buddy_presence[1] or buddy_presence[2] or "post_cr3_rollback" in records):
+        raise ValueError("PMM capacity fallback cannot coexist with Buddy commit or CR3 rollback checkpoints")
+    if fallback_present and not buddy_presence[0]:
+        raise ValueError("PMM capacity fallback checkpoint requires critical-table reclamation")
     if "post_cr3_rollback" in records and any(buddy_presence):
         raise ValueError("CR3 rollback and non-CR3 Buddy checkpoint groups cannot coexist")
-    if not any(buddy_presence) and "post_cr3_rollback" not in records:
-        raise ValueError("missing profile-specific Buddy or CR3 rollback checkpoints")
+    if not any(buddy_presence) and "post_cr3_rollback" not in records and not fallback_present:
+        raise ValueError("missing profile-specific Buddy, PMM fallback, or CR3 rollback checkpoints")
 
     if "buddy_nx_rollback_verified" in records and (
         "buddy_nx_preflight_complete" not in records

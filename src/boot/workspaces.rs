@@ -35,6 +35,7 @@ impl BootWorkspaceAcquireError {
 const MEMORY_RESERVATION_CAPACITY: usize = 1024;
 const PMM_FREE_STORAGE_CAPACITY: usize = 640;
 const PMM_RESTORED_FREE_STORAGE_CAPACITY: usize = 640;
+pub(crate) const PMM_BUDDY_FALLBACK_STORAGE_CAPACITY: usize = 640;
 const ACTIVE_PAGE_TABLE_FRAME_CAPACITY: usize = 128;
 pub(crate) const CRITICAL_TABLE_FRAME_CAPACITY: usize = 512;
 
@@ -64,6 +65,11 @@ static mut ZYROS_PMM_FREE_STORAGE: [u64; PMM_FREE_STORAGE_CAPACITY] =
 #[link_section = ".bss.zyros_pmm_restored_free_storage"]
 static mut ZYROS_PMM_RESTORED_FREE_STORAGE: [u64; PMM_RESTORED_FREE_STORAGE_CAPACITY] =
     [0; PMM_RESTORED_FREE_STORAGE_CAPACITY];
+
+#[used]
+#[link_section = ".bss.zyros_pmm_buddy_fallback_storage"]
+static mut ZYROS_PMM_BUDDY_FALLBACK_STORAGE: [u64; PMM_BUDDY_FALLBACK_STORAGE_CAPACITY] =
+    [0; PMM_BUDDY_FALLBACK_STORAGE_CAPACITY];
 
 #[used]
 #[link_section = ".bss.zyros_active_page_table_frames"]
@@ -152,6 +158,7 @@ pub(crate) struct BootWorkspaces {
     pub(crate) reservation_slots: &'static mut [MaybeUninit<MemoryReservationSlot>],
     pub(crate) pmm_free_storage: &'static mut [u64],
     pub(crate) pmm_restored_free_storage: &'static mut [u64],
+    pub(crate) pmm_buddy_fallback_storage: &'static mut [u64],
     pub(crate) active_page_table_frames: &'static mut [PageTableFrameRecord],
     pub(crate) critical_table_frame_storage: &'static mut [MaybeUninit<u64>],
     pub(crate) critical_table_frame_active: &'static mut [bool],
@@ -225,6 +232,10 @@ impl BootWorkspaces {
                 pmm_restored_free_storage: exclusive_static_slice(
                     core::ptr::addr_of_mut!(ZYROS_PMM_RESTORED_FREE_STORAGE).cast::<u64>(),
                     PMM_RESTORED_FREE_STORAGE_CAPACITY,
+                ),
+                pmm_buddy_fallback_storage: exclusive_static_slice(
+                    core::ptr::addr_of_mut!(ZYROS_PMM_BUDDY_FALLBACK_STORAGE).cast::<u64>(),
+                    PMM_BUDDY_FALLBACK_STORAGE_CAPACITY,
                 ),
                 active_page_table_frames: exclusive_static_slice(
                     core::ptr::addr_of_mut!(ZYROS_ACTIVE_PAGE_TABLE_FRAME_STORAGE)

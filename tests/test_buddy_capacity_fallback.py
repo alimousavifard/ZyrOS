@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Regression gates for the final Buddy-to-PMM capacity-only fallback."""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class BuddyCapacityFallbackTests(unittest.TestCase):
+    def test_only_explicit_workspace_shortages_are_fallback_classified(self) -> None:
+        source = (ROOT / "src/boot/buddy_handoff.rs").read_text(encoding="utf-8")
+        self.assertIn("WorkspaceCapacity,", source)
+        self.assertIn("WorkspaceLayout,", source)
+        self.assertIn("ArithmeticOverflow,", source)
+        self.assertIn("summary.full_capacity_free_block_slots() > free_blocks_storage.len()", source)
+        self.assertIn("summary.required_bitmap_words() > bitmap_storage.len()", source)
+        self.assertIn("prepared_required_bytes > prepared_capacity_bytes", source)
+        self.assertIn("committed_required_bytes > committed_capacity_bytes", source)
+        self.assertIn("return Err(BuddyBatchPreflightError::WorkspaceLayout)", source)
+        self.assertIn("return Err(BuddyBatchPreflightError::InvalidPlanSet)", source)
+        self.assertIn(".map_err(|_| BuddyBatchPreflightError::Preparation)?", source)
+
+    def test_final_fallback_reconstructs_and_probes_the_same_pmm_domain(self) -> None:
+        source = (ROOT / "src/boot/orchestrator/mod.rs").read_text(encoding="utf-8")
+        self.assertIn("Err(BuddyBatchPreflightError::WorkspaceCapacity) =>", source)
+        self.assertIn("drop(final_claim_set)", source)
+        self.assertIn("final_handoff_domain.into_domain_parts()", source)
+        self.assertIn("restored_accounting != late_pmm_accounting", source)
+        self.assertIn("restored_frame_size.bytes() != frame_size.bytes()", source)
+        self.assertIn("reservations.reservation_count() != handoff_reservation_count", source)
+        self.assertIn("PhysicalFrameAllocator::new_with_reservations(", source)
+        self.assertIn("restored_pmm.allocate_frame()", source)
+        self.assertIn("restored_pmm.free_frame(pmm_probe_frame)", source)
+        self.assertIn("pmm_probe_accounting.issued_frames() != 1", source)
+        self.assertIn("pmm_probe_accounting.reusable_frames() != 1", source)
+        self.assertIn("boot_pmm_fallback = Some(restored_pmm)", source)
+        self.assertIn("core::hint::black_box(&boot_pmm_fallback)", source)
+
+    def test_fallback_workspace_is_reserved_and_audited(self) -> None:
+        workspaces = (ROOT / "src/boot/workspaces.rs").read_text(encoding="utf-8")
+        orchestrator = (ROOT / "src/boot/orchestrator/mod.rs").read_text(encoding="utf-8")
+        self.assertIn("PMM_BUDDY_FALLBACK_STORAGE_CAPACITY: usize = 640", workspaces)
+        self.assertIn("ZYROS_PMM_BUDDY_FALLBACK_STORAGE", workspaces)
+        self.assertIn("pmm_buddy_fallback_storage", workspaces)
+        self.assertIn("buddy_fallback_free_storage_virtual_start", orchestrator)
+        self.assertIn("buddy_fallback_allocator_metadata_reserved_pages", orchestrator)
+        self.assertIn("buddy_fallback_free_workspace_audit", orchestrator)
+        self.assertIn("Buddy-fallback allocator metadata workspace dependency range", orchestrator)
+
+    def test_each_metadata_workspace_has_a_dedicated_qemu_fault_injection(self) -> None:
+        cargo = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+        orchestrator = (ROOT / "src/boot/orchestrator/mod.rs").read_text(encoding="utf-8")
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        qemu = (ROOT / "scripts/test-qemu.sh").read_text(encoding="utf-8")
+        stack = (ROOT / "scripts/check-stack-telemetry.py").read_text(encoding="utf-8")
+        summary = (ROOT / "scripts/render-qemu-summary.sh").read_text(encoding="utf-8")
+        workspaces = (
+            "free-blocks",
+            "bitmap",
+            "prepared-descriptors",
+            "committed-descriptors",
+        )
+        for workspace in workspaces:
+            feature = f"qemu-buddy-capacity-{workspace}-test"
+            self.assertIn(f"{feature} = []", cargo)
+            self.assertIn(f"qemu-buddy-capacity-{workspace}-test", orchestrator)
+            self.assertIn(workspace, ci)
+            self.assertIn(f"buddy-capacity-{workspace}", summary)
+        self.assertIn("QEMU_EXPECT_BUDDY_CAPACITY_FALLBACK", qemu)
+        self.assertIn("ZYROS_BUDDY_CAPACITY_FALLBACK_PASSED", qemu)
+        self.assertIn("post_pmm_capacity_fallback", qemu)
+        self.assertIn("post_pmm_capacity_fallback", stack)
+
+    def test_non_capacity_errors_remain_fail_closed(self) -> None:
+        source = (ROOT / "src/boot/orchestrator/mod.rs").read_text(encoding="utf-8")
+        fallback = source.index("Err(BuddyBatchPreflightError::WorkspaceCapacity) =>")
+        fail_closed = source.index(
+            "Err(error) => {\n                // Corruption, invalid plans/layout, ownership failures, and",
+            fallback,
+        )
+        block = source[fallback:fail_closed]
+        self.assertIn("restored_domain", block)
+        self.assertNotIn("WorkspaceLayout", block)
+        self.assertNotIn("ArithmeticOverflow", block)
+        self.assertIn("Corruption, invalid plans/layout, ownership failures, and", source[fail_closed:])
+        self.assertIn("ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED", source[fail_closed:])
+
+    def test_memory_core_capacity_failures_release_claims_and_restore_allocator(self) -> None:
+        source = (ROOT / "crates/zyros-memory-core/src/integration_tests.rs").read_text(
+            encoding="utf-8"
+        )
+        start = source.index("fn failed_buddy_construction_releases_plan_claim_and_allows_pmm_rollback")
+        end = source.index("#[test]", start)
+        block = source[start:end]
+        self.assertIn("BuddyAllocatorError::FreeListTooSmall", block)
+        self.assertIn("BuddyAllocatorError::BitmapTooSmall", block)
+        self.assertIn(".into_domain_parts()", block)
+        self.assertIn(".allocate_frame()", block)
+        self.assertIn(".free_frame(probe)", block)
+        self.assertIn("after_probe.is_consistent()", block)
+
+
+if __name__ == "__main__":
+    unittest.main()

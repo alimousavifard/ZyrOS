@@ -2,110 +2,71 @@
 
 **Snapshot date:** 2026-12-09
 **Kernel package version:** `0.0.80`
-**Status:** experimental development; no stable release
-**Latest accepted exact-commit CI:** GitHub Actions #193 · `df0333d` · workflow passed in 1m 37s.
-**Current engineering focus:** K-03 Buddy/PMM capacity fallback, followed by typed boot-phase extraction and ACPI MADT/FADT parsing. Production CR3 activation remains **NO-GO**.
+**Status:** experimental development; no stable or generally usable OS release.
 
-## 1. Current validation snapshot
+## 1. Validation snapshot
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **#193** · `df0333d` | **Passed** · all workflow jobs and five QEMU profiles |
+| Latest accepted exact-commit CI | **GitHub Actions #193** · `df0333d` | **Passed** · workflow and all five existing QEMU profiles |
 | Kernel package | CI #193 | `0.0.80` experimental |
 | Rust compiler / Cargo | CI #193 | `rustc 1.100.1` / `cargo 1.100.1` |
 | Host memory-core tests | CI #193 | **88 passed** |
 | Hosted platform tests | CI #193 | **33 passed** across four crates |
-| Kernel Clippy | CI #193 | Passed; warnings remain |
-| Hosted platform Clippy | CI #193 | Passed; warnings remain |
 | Kernel / ELF / W^X / ISO | CI #193 | Passed; bootable ISO produced |
 | Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #193 | **5/5 PASS** |
-| Final Stack headroom | CI #193 | **21,368–24,280 B** across all profiles |
-| 16 KiB Stack engineering target | CI #193 | **Met in all five profiles** |
+| Final Bootstrap Stack headroom | CI #193 | **21,368–24,280 B**; 16 KiB target met in all five profiles |
 | Production CR3 activation | Current | **NO-GO** |
 | Stable OS release | Current | **Not released** |
 
-### CI #193 — accepted K-02B.3 Stack workspace relocation
+## 2. Accepted K-02B.3 — BSS-backed critical page-table token workspace
 
-Commit `df0333d` passed GitHub Actions #193 in 1m 37s. The 512-slot critical
-page-table frame-token workspace and its activity bitmap are backed by the
-reserved kernel BSS workspace rather than the large post-BootInfo stack frame.
-The token view remains tied to the live PMM allocator lifetime; no
-`PhysicalFrame<'static>` ownership token is created.
+GitHub Actions #193 on commit `df0333d` passed all five QEMU profiles. The
+512-slot critical page-table frame-token workspace and activity bitmap use the
+reserved kernel BSS workspace. Typed token views remain tied to the live PMM
+allocator lifetime; no `PhysicalFrame<'static>` ownership token is created.
 
-The five QEMU profiles passed:
+| QEMU profile | Final Stack headroom |
+|---|---:|
+| Normal | 21,640 B |
+| Exception | 21,640 B |
+| IST1 | 21,640 B |
+| CR3 rollback | 24,280 B |
+| HHDM NX rollback | 21,368 B |
 
-| Profile | Pre-reclaim headroom | Pre-CR3 headroom | Final headroom |
-|---|---:|---:|---:|
-| Normal | 23,432 B | 23,432 B | 21,640 B |
-| Exception | 23,432 B | 23,432 B | 21,640 B |
-| IST1 | 23,432 B | 23,432 B | 21,640 B |
-| CR3 rollback | 26,072 B | 26,072 B | 24,280 B |
-| HHDM NX rollback | 23,432 B | 23,432 B | 21,368 B |
+The 16 KiB engineering target is met in all five profiles; the existing 2 KiB
+hard minimum remains unchanged. This acceptance covers the measured bootstrap
+Stack and tested rollback paths only. It does not authorize production CR3
+activation, SMP, user-mode isolation, or a stable release.
 
-The reclaim-contract checkpoints report 26,808 B before the synthetic
-reclaim-contract test and 23,432 B after it in the standard profiles; the CR3
-rollback profile reports 29,448 B and 26,072 B respectively. The 16 KiB
-engineering target is now met in every profile, while the existing 2 KiB hard
-minimum remains unchanged. This is an accepted measured result, not a
-project-wide completion claim.
+## 3. Current implementation candidate — K-03 Buddy capacity fallback
 
-CI #193 also passed 88 host memory-core tests and 33 hosted platform tests
-across four crates. Both Clippy jobs passed, but they still emit warnings:
-the memory core reports unused/deprecated/style warnings, and the Kernel build
-reports approximately 50 warnings, including unused APIs/imports and a linker
-BSS-alignment warning. Warnings are not build failures, but they are technical
-debt to address before enabling warning-denial gates.
+K-03 is being implemented against the CI #193 source baseline. The final
+PMM-to-Buddy path will fall back only for explicit `WorkspaceCapacity` errors
+before the one-way ownership commit. Arithmetic overflow, invalid plans,
+misaligned descriptor workspaces, Buddy preparation errors, manager-validation
+errors, claim leaks and ownership failures remain fail-closed.
 
-## 2. Project completion assessment
+The candidate adds a separately reserved and RW/NX-audited BSS PMM workspace,
+reconstructs PMM from the original untransferred physical domain and exact
+reservation source, then verifies inventory and a real allocate/free probe. Four
+feature-gated QEMU profiles inject shortages in free-block, bitmap,
+prepared-descriptor and committed-descriptor storage. The candidate is **not
+accepted** until Rustfmt, Clippy, host/freestanding/platform checks, Kernel/ELF/
+ISO and all nine QEMU profiles pass on the exact commit.
 
-ZyrOS is an experimental kernel/platform foundation, not yet a usable general
-purpose operating system. Completion must be tracked by independently
-accepted workstreams rather than a single percentage, because the product
-scope includes a native kernel, hosted intelligence, device management,
-system services and an end-user experience.
+## 4. Project completion boundary
 
-| Workstream | Current state | Main remaining gates |
-|---|---|---|
-| Product and architecture | Vision and boundaries documented; Node/Device model proposed | Review and accept P1/P2 contracts |
-| Repository and CI | Reproducible workspaces, license audit and full QEMU CI | Reduce warnings; advisory/release governance and signed artifacts |
-| Boot and CPU foundation | Limine handoff, x86-64 boot, GDT/TSS/IDT, exception and IST tests | Typed boot phases; hardware IRQ separation |
-| Memory management | PMM, Buddy, DMA/shared-frame contracts, page tables, NX transaction and rollback tests | K-03 capacity-only PMM fallback; production address-space activation remains blocked |
-| ACPI and interrupt hardware | RSDP and bounded RSDT/XSDT catalog validated | MADT/FADT parsing, PAT/MMIO, xAPIC/IOAPIC and timer |
-| Kernel execution | Early single-CPU boot and allocator runtime checks | Kernel threads, scheduler, process isolation, User Mode, syscall ABI and IPC |
-| System platform | Four hosted Rust contract crates | Persistent services, storage, filesystem, networking and local System API |
-| Intelligence Core | Hosted model routing, capability and profile/protocol contracts | Provider execution, policy runtime, context/memory, planner, agent broker and verification |
-| Device Fabric | Protocol/envelope/crypto/work-receipt contracts | Device Model, registry, enrollment, trust lifecycle, discovery, transport and persistent replay protection |
-| Experience and product | Vision only | Shell, desktop, applications, voice and usable product workflows |
+ZyrOS is an experimental x86-64 kernel and hosted-platform foundation, not yet
+a general-purpose operating system or usable desktop. The kernel has boot,
+CPU exception/IST, PMM/Buddy, paging, DMA/shared-frame contracts and tested HHDM
+NX rollback foundations. Hardware interrupt controllers/timers, scheduler,
+processes, user mode, syscall/IPC, filesystem, networking, native services,
+Intelligence runtime, Device Fabric runtime, shell, desktop and applications
+remain incomplete. See [PROJECT_COMPLETION.md](PROJECT_COMPLETION.md) for the
+workstream-by-workstream assessment and dependency-aware next milestones.
 
-No defensible single completion percentage is assigned. The native kernel has
-a meaningful early foundation, while the system services, process/runtime,
-networking, Intelligence runtime, Device Fabric runtime and user experience
-remain largely unimplemented.
-
-## 3. Next engineering sequence
-
-1. **K-03 — Buddy workspace capacity fallback.** The early reversible
-   preflight already treats a capacity-only shortfall as a reason to retain
-   PMM. The final ownership path still treats preparation errors as fatal
-   after entering the handoff domain. Complete this milestone by making only
-   capacity insufficiency eligible for PMM reconstruction before commit;
-   corruption, ownership mismatch, invalid plans and claim leaks must remain
-   fail-closed. Add fault injection and QEMU coverage.
-2. **K-04 — Typed Boot Phases.** Extract phase ownership and transitions only
-   after K-03 is accepted; preserve boot order and all safety gates.
-3. **B2.0B.2 — ACPI MADT/FADT.** Parse bounded immutable snapshots from
-   validated child SDTs before PAT/MMIO or APIC access.
-4. **B2.0C/B2.1 — PAT/MMIO and xAPIC/IOAPIC.** Keep interrupts disabled in
-   normal boot and use a test-only candidate address space.
-5. **B2.2/B2.3 — One-shot hardware timer proof.** One bounded tick and EOI,
-   followed by masking, rollback and retention audit.
-6. **K-06/K-07/K-08/K-09 — Heap, threads, scheduler, processes and syscall ABI.**
-7. **S-01/I-01/D-01/D-02/F-01 — System services, Intelligence and Device
-   Fabric hosted runtimes and integration.**
-8. **Experience and release gates — shell/desktop, applications, hardware
-   matrix, security review, recovery, release signing and stable release.**
-
-## 4. Historical CI and implementation notes
+---
 
 ## CI #189 diagnosis — early BootInfo Stack watermark failure
 

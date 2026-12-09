@@ -13,10 +13,10 @@ The kernel is deliberately independent of AI, networking, cloud services, RHELMA
 ## Current engineering status
 
 - **Kernel package version:** `0.0.80` (experimental development version; not a stable release).
-- **Latest passing exact-commit CI:** [GitHub Actions #193](https://github.com/alimousavifard/ZyrOS/actions/runs/48328975442), commit `df0333db9d975c565ded8ccc8dd81be46851e3f0` (workflow passed in 1m 37s; all five QEMU profiles passed).
-- **Latest validated kernel behavior:** CI #193 passed host memory-core tests (88), hosted platform tests (33 across four crates), Clippy, freestanding Kernel/ELF/W^X/ISO checks and all five QEMU profiles. The K-02B.3 BSS-backed critical page-table token workspace is accepted; final Bootstrap Stack headroom is 21,368–24,280 B.
-- **CI performance:** CI #176 completed in 1m 35s, with the kernel/QEMU job in 1m 31s. The workflow now publishes cache and per-profile timing telemetry; keep the single-job topology until those measurements justify a change.
-- **QEMU coverage:** Normal, Exception, IST1, CR3 rollback and HHDM NX rollback remain enabled. No acceptance profile was removed.
+- **Latest passing exact-commit CI:** GitHub Actions #193, commit `df0333d` (`Reborrow critical table frames mutably`); the workflow passed in 1m 37s.
+- **Latest validated kernel behavior:** CI #193 passed 88 host memory-core tests, 33 hosted platform tests, Clippy, Kernel/ELF/W^X/ISO checks and all five existing QEMU acceptance profiles. K-02B.3's BSS-backed critical page-table token workspace is accepted; final Bootstrap Stack headroom was 21,368–24,280 bytes.
+- **Current kernel milestone:** K-03 Buddy workspace capacity fallback to PMM is in implementation. Four additional QEMU fault-injection profiles are being added; this candidate is not yet CI-accepted.
+- **QEMU coverage:** Normal, Exception, IST1, CR3 rollback and HHDM NX rollback are retained. Four additional K-03 capacity-fallback profiles are added by the current candidate.
 - **Dependency governance:** the latest accepted dependency-license audit inspected 86 resolved packages with zero policy failures; CI #176 retained the hosted platform lockfile and `--locked` checks.
 - **Historical repository regression:** run [47821744693](https://github.com/alimousavifard/ZyrOS/actions/runs/47821744693), commit `54d60dedadef0e2914e695bb0d32fccbeb7132ff`, stopped because the metadata checker traversed `.git`; GitHub Actions #147 (`905044332dfa15ea3229cb32557a98ed7707a985`) validated the Git-index inventory correction.
 - **Historical kernel regression:** GitHub Actions #142 (`7dbbc59905425c8023a5eddeacb41aae2714578e`) exposed candidate translation failures with `failure_mask=0x14`; GitHub Actions #143 (`ac547545deb0b1fef24d89cb12c3f9948b89c112`) accepted the hardware-managed Accessed bit policy and passed with a zero failure mask.
@@ -24,7 +24,6 @@ The kernel is deliberately independent of AI, networking, cloud services, RHELMA
 - **Historical governance:** C1.3.14 was accepted by GitHub Actions #152 (`28d1daf118f310ebd8a9751f6d7e1582cdd02d20`) and C1.3.15 by GitHub Actions #153 (`f92488b53e6ae694016f3d5a63d529f8b6240402`); dependency review remains tied to exact lockfile checksums.
 - **CI maintenance:** CI #176 upgrades `actions/cache` to v6 and adds cache/QEMU performance telemetry. A PR-01 candidate now buffers every profile outcome and renders one consolidated table, including failed and skipped profiles; exact-commit CI is pending.
 - **Production address-space activation:** `NO-GO`. The CR3 transition remains a test-only probe; its successful rollback/retention test does not authorize production activation.
-- **Next engineering milestone:** K-03 Buddy workspace capacity fallback; see [Roadmap](docs/ROADMAP.md) and [Project Completion](docs/PROJECT_COMPLETION.md).
 - **Release status:** experimental kernel and hosted contracts; not a generally usable desktop, mobile, or server operating system.
 
 The authoritative current state and validation boundary are in [docs/STATUS.md](docs/STATUS.md).
