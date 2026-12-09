@@ -3,14 +3,15 @@
 **Snapshot date:** 2026-12-09
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable release
-**Working-copy note:** GitHub Actions CI #181 accepted commit `60a7f86`. The current local `main` working tree is based on that exact source and adds K-02A.5 checkpoints inside `commit_hhdm_nx_transition` and its rollback path, plus parser and QEMU summary gates. This candidate is diagnostic-only and awaits exact-commit CI. No stack reduction is claimed.
+**Working-copy note:** CI #181 accepted commit `60a7f86`. CI #182 failed on candidate commit `4934a38` before any QEMU profile ran. The run produced the source and dependency-governance artifacts, but no ISO or boot diagnostics. Static review of `commit_hhdm_nx_transition` found a likely Rust macro-hygiene build defect: `rollback_and_verify!` referenced `snapshots` and `cpu` before those locals were in scope at the macro definition site. The recovery candidate moves the macro below both bindings and adds source-regression tests. This is a likely cause, not a confirmed diagnosis, because the exact compiler log was not supplied. The candidate awaits exact-commit CI; no stack reduction is claimed.
 
 ## 1. Validation snapshot
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **GitHub Actions #181** · `60a7f86ae76adc58bdb04076634d1c278cdc2f6f` | **Passed** · workflow and five QEMU profiles |
-| Total CI duration | CI #181 | 2m 06s |
+| Latest accepted exact-commit CI | **GitHub Actions #181** · `60a7f86ae76adc58bdb04076634d1c278cdc2f6f` | **Passed** · workflow and five QEMU profiles |
+| Latest attempted exact-commit CI | **GitHub Actions #182** · `4934a38a18aee80679d67116619ed6688a24ffd0` | **Failed before QEMU** · exact failing step/compiler message not present in supplied run summary |
+| Total CI duration | CI #181 / #182 | 2m 06s / 1m 07s |
 | Rust compiler / Cargo | CI #181 | `rustc 1.100.1`; `cargo 1.100.1` |
 | Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #181 | All five profiles passed |
 | Boot diagnostics artifact | CI #181 | Produced; 20 log files across five profiles |
@@ -64,10 +65,22 @@ pre-write revalidation, PTE publication, TLB invalidation, post-write
 verification, alias audit, and the injected rollback's restoration stages.
 The same audit/report frame is used at each checkpoint; compare phase-to-phase
 deltas rather than treating the reporter's own frame as application stack
-reduction. This is a measurement-only candidate awaiting exact-commit CI.
+reduction.
 
-K-02B remains blocked until K-02A.5 produces exact-commit evidence that
-identifies the first inner operation responsible for the high-water increase.
+CI #182 failed after dependency-governance artifacts were produced but before
+any QEMU profile ran. Its summary does not identify the first failing step or
+include the compiler diagnostic. Static source review found that the local
+`rollback_and_verify!` macro was defined before the `snapshots` and `cpu` local
+bindings it references. The recovery candidate moves the macro below those
+bindings and adds regression tests that enforce this ordering. Treat this as
+a likely compile fix pending exact-commit CI, not as a confirmed explanation
+of the CI failure.
+
+K-02B remains blocked until K-02A.5 passes exact-commit CI and the inner
+checkpoint evidence identifies the first operation responsible for the
+high-water increase. Do not change the 64 KiB stack, 512-frame page-table
+workspace, array capacities, or ownership/storage strategy before that
+evidence exists.
 Do not change the 64 KiB stack size, 512-frame page-table workspace, array
 capacities, or ownership/storage strategy before that evidence exists.
 Production CR3 activation remains **NO-GO**; the test-only rollback probe is

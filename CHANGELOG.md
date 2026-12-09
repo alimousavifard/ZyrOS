@@ -1,3 +1,16 @@
+## Unreleased — K-02A.5 macro-scope recovery candidate
+
+### Fixed candidate
+- Move the local `rollback_and_verify!` macro below the `snapshots` and `cpu` bindings it references, so its definition-site hygiene can resolve those locals.
+- Add source-regression tests that require the macro definition to follow both local bindings and all invocations to follow the definition.
+- Preserve the HHDM NX commit, rollback, PTE, TLB, ownership and stack-capacity behavior.
+
+### Validation boundary
+- CI #182 for parent commit `4934a38` failed before QEMU; the supplied summary does not identify the exact failing step or compiler diagnostic.
+- Static inspection identifies the macro binding order as a likely Rust build defect, not a confirmed root cause.
+- Local Python regression suite and repository checks must pass; Rustfmt, Clippy, Kernel build, ELF/ISO and all five QEMU profiles require exact-commit CI.
+- No stack reduction is claimed.
+
 ## Unreleased — HHDM NX transaction Stack isolation candidate (K-02A.5)
 
 ### Changed

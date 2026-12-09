@@ -233,6 +233,12 @@ acceptance gates remain unchanged; stack accounting and the 2 KiB hard minimum
 remain valid; all five QEMU profiles and exact-commit CI pass. This is
 diagnostic-only and does not claim reduced Stack usage.
 
+**CI #182 recovery note**: the candidate failed before QEMU, but the supplied
+run summary did not include the failing step or compiler message. Static review
+found the local `rollback_and_verify!` macro before the `snapshots` and `cpu`
+bindings it references. Move the macro below both bindings and add a focused
+source-regression test. Do not mark K-02A.5 accepted until exact-commit CI passes.
+
 ### K-02B — Data-driven Bootstrap Stack usage reduction
 
 **Proposed subject**
