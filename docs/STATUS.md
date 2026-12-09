@@ -8,14 +8,16 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #193** · `df0333d` | **Passed** · workflow and all five existing QEMU profiles |
-| Kernel package | CI #193 | `0.0.80` experimental |
-| Rust compiler / Cargo | CI #193 | `rustc 1.100.1` / `cargo 1.100.1` |
-| Host memory-core tests | CI #193 | **88 passed** |
-| Hosted platform tests | CI #193 | **33 passed** across four crates |
-| Kernel / ELF / W^X / ISO | CI #193 | Passed; bootable ISO produced |
-| Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #193 | **5/5 PASS** |
-| Final Bootstrap Stack headroom | CI #193 | **21,368–24,280 B**; 16 KiB target met in all five profiles |
+| Latest exact-commit CI | **GitHub Actions #197** · `23955c7c8b80f22e8788dea88c7cefc6c9439c36` | **Passed** · full workflow and all nine QEMU profiles |
+| Kernel package | CI #197 | `0.0.80` experimental |
+| Rust compiler / Cargo | CI #197 | `rustc 1.100.1` / `cargo 1.100.1` |
+| Python repository regressions | CI #197 | **92 passed** |
+| Host memory-core tests | CI #197 | **88 passed** |
+| Hosted platform tests | CI #197 | **33 passed** across four crates |
+| Dependency governance | CI #197 | 86 packages · 0 policy failures |
+| Kernel / ELF / W^X / ISO | CI #197 | Passed; bootable ISO produced |
+| Five established + four Buddy capacity-fallback profiles | CI #197 | **9/9 PASS** |
+| Final Bootstrap Stack headroom | CI #197 | **14,328–24,248 B**; 2 KiB minimum met, 16 KiB target missed in 8/9 profiles |
 | Production CR3 activation | Current | **NO-GO** |
 | Stable OS release | Current | **Not released** |
 
@@ -39,54 +41,67 @@ hard minimum remains unchanged. This acceptance covers the measured bootstrap
 Stack and tested rollback paths only. It does not authorize production CR3
 activation, SMP, user-mode isolation, or a stable release.
 
-## 3. Current implementation candidate — K-03 Buddy capacity fallback
-
-K-03 is being implemented against the CI #193 source baseline. The final
-PMM-to-Buddy path will fall back only for explicit `WorkspaceCapacity` errors
-before the one-way ownership commit. Arithmetic overflow, invalid plans,
-misaligned descriptor workspaces, Buddy preparation errors, manager-validation
-errors, claim leaks and ownership failures remain fail-closed.
-
-The candidate adds a separately reserved and RW/NX-audited BSS PMM workspace,
-reconstructs PMM from the original untransferred physical domain and exact
-reservation source, then verifies inventory and a real allocate/free probe. Four
-feature-gated QEMU profiles inject shortages in free-block, bitmap,
-prepared-descriptor and committed-descriptor storage.
+## 3. K-03 functional validation and K-03A Stack follow-up
 
 CI #195 on `f157f58` passed the 89 Python regression tests and project metadata
-check, then stopped at the strict Rustfmt gate. CI #196 on `08d09f9` passed the
-updated Python inventory, metadata, strict Rustfmt, dependency-license audit,
+check, then stopped at strict Rustfmt. CI #196 on `08d09f9` passed the updated
+Python inventory, metadata, strict Rustfmt, dependency-license audit,
 host/freestanding memory-core checks, 33 Hosted Platform tests, both Clippy
-jobs, Kernel build, ELF/W^X checks and ISO generation. The five established
-QEMU profiles all passed.
+jobs, Kernel build, ELF/W^X checks and ISO creation. Its first capacity-fallback
+profile reached the boot-complete marker and passed PMM reconstruction plus a
+real allocation/release probe, but the harness incorrectly required Buddy
+ownership commit in that fallback profile.
 
-The first new `buddy-capacity-free-blocks` QEMU profile reached the terminal
-boot marker and emitted `workspace=free-blocks frames=64763 reservations=647
-pmm_probe=1 committed=0 restored=1`, plus
-`ZYROS_BUDDY_CAPACITY_FALLBACK_PASSED`. Its QEMU harness then failed because a
-later generic audit still required a final Buddy ownership-commit inventory in
-all non-CR3 profiles. That requirement contradicts the intentionally restored
-PMM state in a capacity-fallback profile. The remaining three capacity profiles
-were not run. The current follow-up changes the harness to require Buddy commit
-only when no capacity fallback is requested, and to reject any Buddy ownership
-commit marker in a fallback profile. The metadata guard is updated to enforce
-this distinction. Local validation passes 92 Python tests, the project
-metadata check, Bash syntax checks and Python compilation. Rustfmt, Cargo,
-Clippy, Kernel/ELF/ISO and QEMU still require exact-commit CI #197.
+CI #197 on exact commit
+`23955c7c8b80f22e8788dea88c7cefc6c9439c36` passed the complete workflow in
+1m 50s. It passed 92 Python tests, 88 host memory-core tests, 33 Hosted Platform
+tests, dependency governance (86 packages, zero policy failures), both Clippy
+jobs, Kernel build, ELF/W^X inspection, ISO creation and all nine QEMU profiles.
+All four new capacity-fault profiles—free-block, bitmap, prepared-descriptor
+and committed-descriptor—proved PMM restoration with a real allocation/release
+probe and no Buddy ownership commit. The normal committed-Buddy profiles
+continue to require the complete Buddy commit and per-zone inventory audit.
 
-CI #196 also exposes a separate Stack regression: final headroom is 14,600 B
-in Normal/Exception/IST1, 24,248 B in CR3 rollback and 14,328 B in HHDM NX
-rollback. The 2 KiB hard minimum remains satisfied, but the previously met
-16 KiB engineering target is now missed in four of five established profiles.
-This is not the CI #196 failure cause; it is a material high-water regression.
-Compared with CI #193, the high-water increased by 7,040 B in Normal,
-Exception, IST1 and HHDM NX rollback, and by 32 B in CR3 rollback. The increase
-is already present at `post_boot_info_phase_handoff` (45,104 B versus 38,064 B),
-so it is attributable to the enlarged `run_after_boot_info` frame before later
-Buddy work begins. The new fallback locals are a likely source, but the exact
-stack allocation still needs compiler-backed confirmation. K-03 remains
-**not accepted** until all nine QEMU profiles pass and this regression has a
-reviewed resolution or explicit engineering decision.
+The separate Stack regression remains open. Compared with CI #193, the
+high-water increased by 7,040 B in Normal, Exception, IST1 and HHDM NX rollback,
+and by 32 B in CR3 rollback. It is already present at
+`post_boot_info_phase_handoff` (45,104 B versus 38,064 B), before later Buddy
+work. CI #197 reports final headroom of 14,600 B in Normal/Exception/IST1,
+14,328 B in HHDM NX rollback, 14,600 B in free-block and bitmap fallback, and
+14,616 B in prepared-/committed-descriptor fallback; CR3 rollback retains
+24,248 B. The 2 KiB hard minimum passes in every profile, but the 16 KiB
+engineering target is missed in eight of nine profiles. Do not increase the
+64 KiB Stack, lower the hard minimum, or weaken canary, ownership, NX, TLB,
+rollback or fail-closed checks.
+
+Source inspection identifies a concrete large by-value payload carried by the
+new normal-path PMM fallback type: `BootInfoSnapshot` contains an inline
+`AcpiDiscovery`, whose `AcpiRsdpSnapshot` includes a 256-entry (`2,048`-byte)
+RSDT/XSDT catalog. `PhysicalFrameAllocator` and the reclaim/handoff wrappers
+own their generic memory-map source by value, so that catalog can be copied into
+multiple nested allocator/domain values. This is a source-level contributor
+consistent with the non-CR3-only frame growth; compiler-backed stack reduction
+is not yet claimed.
+
+### K-03A candidate — keep the ACPI catalog in reserved BootInfo BSS
+
+Move the ACPI discovery value into the existing one-shot BootInfo BSS backing
+object alongside the normalized memory-region array. `BootInfoSnapshot` then
+holds a `&'static AcpiDiscovery` instead of the 2 KiB catalog inline, with a
+compile-time 32-byte size guard. Extend `storage_virtual_range()` to cover the
+complete combined backing object so the existing `BootInfoSnapshot` reservation
+covers both the memory map and ACPI catalog. Keep the one-shot publication
+ordering, ACPI validation/checksums, Limine response-pointer clearing and
+immutable access semantics unchanged. Update the ELF symbol inventory from
+`BOOT_MEMORY_REGION_STORAGE` to `BOOT_INFO_STORAGE`.
+
+This is a candidate only. The next exact-commit CI must pass strict Rustfmt,
+all host/freestanding/platform checks, both Clippy jobs, Kernel/ELF/W^X/ISO and
+all nine QEMU profiles, and must demonstrate at least 16,384 bytes of final
+headroom in every required profile while preserving the 2,048-byte hard
+minimum. If headroom remains below target, use compiler-backed frame-size
+evidence and additional phase extraction; do not treat the BSS move as proof
+until QEMU measurements confirm it.
 
 ## 4. Project completion boundary
 

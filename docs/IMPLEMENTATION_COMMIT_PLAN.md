@@ -502,12 +502,12 @@ records.
 **Acceptance**: normal Buddy commit path unchanged; only pure capacity
 shortages select PMM; no partial claim or ownership transfer; reconstructed PMM
 preserves total frames and reservations and can allocate/release a frame;
-non-capacity errors remain fail-closed; all existing five QEMU profiles plus
-four injected capacity-fallback profiles pass. Strict Rustfmt, Clippy,
-host/freestanding/platform checks, Kernel/ELF/ISO, repository metadata and
-whitespace checks must pass on the exact commit. The current working copy has
-not yet been compiled or boot-tested because the local environment has no Rust
-or QEMU toolchain; CI acceptance remains pending.
+non-capacity errors remain fail-closed; all five established QEMU profiles plus
+four injected capacity-fallback profiles pass. CI #197 on `23955c7` passes all
+nine profiles and the full workflow. K-03 is not accepted until the separate
+16 KiB Stack engineering target is restored in every required profile; the
+2 KiB hard minimum and all canary/ownership/NX/TLB/rollback checks remain
+mandatory.
 
 ## Hosted architecture and platform
 
@@ -570,6 +570,62 @@ network-loss behavior, signed update and rollback design, audit records, and
 Linux integration tests. Windows support is a later separate stage.
 
 ## Kernel execution milestones
+
+### K-03A — Keep the ACPI catalog out of by-value BootInfo allocator state
+
+**Proposed subject**
+
+```text
+perf(boot): move ACPI snapshot into reserved BootInfo BSS
+```
+
+**Evidence and rationale**
+
+CI #193 final Bootstrap Stack headroom was 21,368–24,280 B. After the K-03
+capacity-fallback implementation, CI #197 still passes the 2 KiB hard minimum
+but final headroom is 14,328–24,248 B; eight of nine profiles miss the 16 KiB
+engineering target. The 7,040 B high-water increase in the non-CR3 profiles is
+already present at `post_boot_info_phase_handoff`, before the later Buddy work.
+
+`BootInfoSnapshot` currently embeds `AcpiDiscovery` by value. Its available
+variant contains an `AcpiRsdpSnapshot` with a 256-entry `u64` root-table
+catalog (2,048 bytes). `PhysicalFrameAllocator` and the reclaim/handoff domain
+wrappers own their generic memory-map source by value, so this large catalog
+can be carried through multiple nested allocator/domain values. This is a
+source-level contributor consistent with the profile split; it is not yet a
+compiler-backed allocation measurement.
+
+**Implementation**
+
+- Replace the inline `AcpiDiscovery` field in `BootInfoSnapshot` with a
+  `&'static AcpiDiscovery` reference.
+- Add the ACPI value to the existing one-shot `BootInfoStorage` BSS object
+  alongside the normalized memory-region array. Preserve one-shot capture,
+  immutable publication and the existing ACPI validation/checksum behavior.
+- Extend `BootInfoSnapshot::storage_virtual_range()` to cover the complete
+  combined backing object. The existing `BootInfoSnapshot` reservation must
+  cover both the memory map and ACPI catalog before PMM initialization.
+- Write the ACPI value into BSS only after the Limine response pointers have
+  been cleared; publish `BOOT_INFO_CAPTURED` only after both storage components
+  are complete.
+- Add a compile-time 32-byte `BootInfoSnapshot` size assertion and a source
+  regression test for the BSS backing/reservation contract.
+- Update the ELF symbol inventory from `BOOT_MEMORY_REGION_STORAGE` to
+  `BOOT_INFO_STORAGE`.
+
+**Primary files**: `src/boot/info.rs`, `.github/workflows/ci.yml`,
+`tests/test_boot_diagnostics.py`, `docs/STATUS.md`, `docs/ROADMAP.md`,
+`docs/PROJECT_COMPLETION.md`, `CHANGELOG.md`, and root `README.md`.
+
+**Acceptance**: strict Rustfmt; Python regressions; project metadata and
+whitespace; dependency governance; host/freestanding memory-core checks;
+hosted platform tests and both Clippy jobs; Kernel build; ELF/W^X and ISO;
+all nine QEMU profiles; exact BootInfo BSS reservation coverage; and at least
+16,384 B final Bootstrap Stack headroom in every required profile while
+retaining the 2,048 B hard minimum. Do not increase the 64 KiB Stack or weaken
+any existing ownership, canary, PMM fallback, NX, TLB, rollback or fail-closed
+contract. If the BSS move does not meet the target, use compiler-backed frame
+size evidence before selecting the next extraction.
 
 ### K-04 — Typed Boot Phases
 

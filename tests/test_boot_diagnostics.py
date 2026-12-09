@@ -87,6 +87,39 @@ class BootDiagnosticTests(unittest.TestCase):
             positions.append(source.index(marker))
         self.assertEqual(positions, sorted(positions))
 
+    def test_acpi_catalog_is_bss_backed_and_boot_snapshot_stays_small(self) -> None:
+        info = BOOT_INFO.read_text(encoding="utf-8")
+        orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
+        self.assertIn("struct BootInfoStorage", info)
+        self.assertIn(
+            "memory_regions: [MaybeUninit<MemoryRegion>; MAX_BOOT_MEMORY_REGIONS]",
+            info,
+        )
+        self.assertIn("acpi: MaybeUninit<AcpiDiscovery>", info)
+        self.assertIn(
+            "static mut BOOT_INFO_STORAGE: MaybeUninit<BootInfoStorage>",
+            info,
+        )
+        self.assertIn("acpi: &'static AcpiDiscovery", info)
+        self.assertIn(
+            "const _: [(); 32] = [(); core::mem::size_of::<BootInfoSnapshot>()];",
+            info,
+        )
+        self.assertIn(
+            "ptr::addr_of_mut!((*storage_ptr).acpi).write(MaybeUninit::new(acpi))",
+            info,
+        )
+        self.assertIn("size_of::<BootInfoStorage>()", info)
+        self.assertIn("BootInfoSnapshot::storage_virtual_range()", orchestrator)
+        self.assertIn("MemoryReservationKind::BootInfoSnapshot", orchestrator)
+        response_clear = info.index("clear_consumed_response_pointers()")
+        acpi_bss_write = info.index(
+            "ptr::addr_of_mut!((*storage_ptr).acpi).write(MaybeUninit::new(acpi))"
+        )
+        snapshot_publish = info.index("BOOT_INFO_CAPTURED).write_volatile(true)")
+        self.assertLess(response_clear, acpi_bss_write)
+        self.assertLess(acpi_bss_write, snapshot_publish)
+
     def test_boot_info_and_acpi_subphase_checkpoints_are_ordered(self) -> None:
         capture = BOOT_CAPTURE.read_text(encoding="utf-8")
         info = BOOT_INFO.read_text(encoding="utf-8")

@@ -182,7 +182,7 @@ jobs:
           echo "===== Bootstrap stack section ====="
           readelf -S "$ELF" | grep -F ".bootstrap_stack"
           echo "===== Boot snapshot storage symbols ====="
-          nm -n "$ELF" | grep -E "BOOT_MEMORY_REGION_STORAGE|BOOT_INFO_CAPTURED|ZYROS_MEMORY_RESERVATION_STORAGE" || true
+          nm -n "$ELF" | grep -E "BOOT_INFO_STORAGE|BOOT_INFO_CAPTURED|ZYROS_MEMORY_RESERVATION_STORAGE" || true
           echo "===== Critical page-table token workspace symbols ====="
           nm -S -n "$ELF" | grep -E "ZYROS_CRITICAL_TABLE_FRAME_TOKEN_STORAGE|ZYROS_CRITICAL_TABLE_FRAME_ACTIVE_STORAGE"
           echo "===== PMM Buddy-fallback workspace symbol ====="

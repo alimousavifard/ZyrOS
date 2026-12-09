@@ -1,3 +1,39 @@
+## Unreleased — K-03A ACPI catalog BSS storage candidate
+
+- Move the bounded ACPI discovery value from the inline `BootInfoSnapshot`
+  field into the already reserved BootInfo BSS backing object. This reduces
+  `BootInfoSnapshot` to references/scalars (compile-time size guard: 32 bytes)
+  and prevents the 2 KiB RSDT/XSDT catalog from being carried by value through
+  generic PMM/reclaim/handoff allocator types.
+- Extend the BootInfo snapshot reservation range to include both normalized
+  memory regions and the ACPI catalog; update the ELF symbol inventory to
+  `BOOT_INFO_STORAGE`.
+- Preserve one-shot capture, ACPI validation/checksums, response-pointer
+  clearing, immutable publication and all PMM/Buddy ownership semantics.
+- Candidate based on CI #197 commit `23955c7`. Local Python/source checks only;
+  Rustfmt, compilation, Clippy, ELF/ISO and all nine QEMU profiles require
+  exact-commit CI. No Stack reduction is claimed until QEMU reports at least
+  16 KiB final headroom in every required profile.
+
+## Accepted functional validation — CI #197 Buddy capacity fallback harness
+
+- CI #197 on exact commit `23955c7c8b80f22e8788dea88c7cefc6c9439c36` passed
+  the complete workflow in 1m 50s: 92 Python tests, 88 host memory-core tests,
+  33 Hosted Platform tests, 86-package dependency governance, both Clippy
+  jobs, Kernel build, ELF/W^X inspection, ISO creation and all nine QEMU
+  profiles.
+- The free-block, bitmap, prepared-descriptor and committed-descriptor
+  fault-injection profiles all proved PMM reconstruction, original frame and
+  reservation accounting, a real allocate/release probe, `committed=0` and
+  `restored=1`. Normal Buddy commit and per-zone inventory audits remain
+  mandatory outside fallback profiles.
+- Final Bootstrap Stack headroom is 14,328–24,248 B. The 2 KiB hard minimum
+  passes in all nine profiles; the 16 KiB engineering target is missed in
+  eight. Compared with CI #193, the 7,040 B non-CR3 high-water increase is
+  already visible at `post_boot_info_phase_handoff`. K-03 is not accepted
+  until the Stack target is restored without enlarging the Stack or weakening
+  any checks.
+
 ## Unreleased — CI #196 Buddy fallback harness correction
 
 - Require the final Buddy ownership-commit inventory only for normal committed
@@ -9,7 +45,8 @@
   build through ISO creation. The first free-block fallback reached the boot
   completion marker and passed the PMM allocation/release probe, but the test
   harness incorrectly required a Buddy commit. The other three capacity
-  profiles were not run; exact-commit CI #197 remains required.
+  profiles were not run in #196; CI #197 subsequently passed all nine profiles
+  after the harness correction.
 - Record the separate Stack regression: 14,328–14,600 B final headroom in four
   non-CR3 profiles, below the 16 KiB engineering target but above the 2 KiB
   hard minimum. This remains an open follow-up, not a reason to relax checks.

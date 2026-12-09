@@ -3,8 +3,9 @@
 //!
 //! The current Limine adapter is deliberately confined to this module. It
 //! validates the memory-map and HHDM responses, captures a pointer-free ACPI
-//! RSDP summary when available, copies normalized memory regions into
-//! kernel-owned static storage, and returns no Limine response pointers.
+//! RSDP summary when available, stores both the normalized memory regions and
+//! ACPI catalog in kernel-owned BSS storage, and returns no Limine response
+//! pointers.
 
 use core::mem::MaybeUninit;
 use core::ptr;
@@ -26,10 +27,16 @@ const EMPTY_MEMORY_REGION: MemoryRegion = MemoryRegion {
 };
 
 // The snapshot is captured once during single-CPU early boot, before any
-// secondary CPU or interrupt-driven consumer exists. After capture, this
-// storage is exposed only through an immutable slice for the rest of boot.
-static mut BOOT_MEMORY_REGION_STORAGE: MaybeUninit<[MemoryRegion; MAX_BOOT_MEMORY_REGIONS]> =
-    MaybeUninit::uninit();
+// secondary CPU or interrupt-driven consumer exists. Keep both the normalized
+// memory map and the bounded ACPI catalog in one BSS backing object so every
+// allocator/domain value that carries BootInfoSnapshot stays small.
+#[repr(C)]
+struct BootInfoStorage {
+    memory_regions: [MaybeUninit<MemoryRegion>; MAX_BOOT_MEMORY_REGIONS],
+    acpi: MaybeUninit<AcpiDiscovery>,
+}
+
+static mut BOOT_INFO_STORAGE: MaybeUninit<BootInfoStorage> = MaybeUninit::uninit();
 static mut BOOT_INFO_CAPTURED: bool = false;
 
 /// Errors while converting bootloader-owned responses into ZyrOS-owned data.
@@ -75,15 +82,20 @@ impl BootInfoCaptureError {
 /// This type intentionally does not implement `Copy` or `Clone`: the physical
 /// audited reclaim-map/allocator pipeline takes ownership of the single
 /// captured snapshot so ordinary safe code cannot use it to initialize
-/// multiple independent PMMs. The
-/// memory-region slice points into `BOOT_MEMORY_REGION_STORAGE`, which is part
-/// of the kernel's own BSS. The HHDM value is copied as a scalar. No Limine
-/// response, entry-array, or entry pointer is retained by this type.
+/// multiple independent PMMs. The memory-region slice and ACPI discovery
+/// reference point into `BOOT_INFO_STORAGE` in the kernel's reserved BSS. The
+/// HHDM value is copied as a scalar. No Limine response, entry-array, or entry
+/// pointer is retained by this type.
 pub struct BootInfoSnapshot {
     memory_regions: &'static [MemoryRegion],
     hhdm_offset: u64,
-    acpi: AcpiDiscovery,
+    acpi: &'static AcpiDiscovery,
 }
+
+// A BootInfoSnapshot must remain a small set of references/scalars. In
+// particular, the bounded ACPI root-table catalog must never become an inline
+// field in PMM/domain values again.
+const _: [(); 32] = [(); core::mem::size_of::<BootInfoSnapshot>()];
 
 impl BootInfoSnapshot {
     /// Validate Limine's current responses and copy their useful data into
@@ -121,13 +133,17 @@ impl BootInfoSnapshot {
         report_bootstrap_stack_checkpoint("boot_info_hhdm_validated", stack_start, stack_end);
 
         let hhdm_offset = hhdm.offset();
-        let storage_ptr =
-            ptr::addr_of_mut!(BOOT_MEMORY_REGION_STORAGE).cast::<MaybeUninit<MemoryRegion>>();
+        let storage_ptr = ptr::addr_of_mut!(BOOT_INFO_STORAGE).cast::<BootInfoStorage>();
+        let memory_region_storage_ptr = unsafe {
+            ptr::addr_of_mut!((*storage_ptr).memory_regions)
+                .cast::<MaybeUninit<MemoryRegion>>()
+        };
         let copied_count = {
             // SAFETY: the one-shot guard above and single-CPU early-boot
-            // contract ensure this is the only mutable access to the storage.
-            let destination =
-                unsafe { slice::from_raw_parts_mut(storage_ptr, MAX_BOOT_MEMORY_REGIONS) };
+            // contract ensure this is the only mutable access to the BSS storage.
+            let destination = unsafe {
+                slice::from_raw_parts_mut(memory_region_storage_ptr, MAX_BOOT_MEMORY_REGIONS)
+            };
             copy_memory_regions(&memory_map, destination)?
         };
         report_bootstrap_stack_checkpoint("boot_info_regions_copied", stack_start, stack_end);
@@ -163,15 +179,25 @@ impl BootInfoSnapshot {
         );
 
         // The pointer-bearing adapter is not stored in the returned snapshot;
-        // its local lifetime ends when this capture function returns.
+        // its local lifetime ends when this capture function returns. Move the
+        // pointer-free ACPI catalog into the same reserved BSS object rather
+        // than carrying its 2 KiB inline value through every PMM/domain type.
+        unsafe {
+            ptr::addr_of_mut!((*storage_ptr).acpi).write(MaybeUninit::new(acpi));
+        }
 
-        // Publish the immutable snapshot only after the complete copy and
-        // response-pointer clearing both succeed.
+        // Publish the immutable snapshot only after the complete copy,
+        // ACPI-storage write and response-pointer clearing all succeed.
         unsafe {
             ptr::addr_of_mut!(BOOT_INFO_CAPTURED).write_volatile(true);
         }
-        let memory_regions =
-            unsafe { slice::from_raw_parts(storage_ptr as *const MemoryRegion, copied_count) };
+        let memory_regions = unsafe {
+            slice::from_raw_parts(
+                memory_region_storage_ptr.cast::<MemoryRegion>(),
+                copied_count,
+            )
+        };
+        let acpi = unsafe { &*ptr::addr_of!((*storage_ptr).acpi).cast::<AcpiDiscovery>() };
 
         let snapshot = Self {
             memory_regions,
@@ -201,16 +227,17 @@ impl BootInfoSnapshot {
     /// Borrow the pointer-free ACPI RSDP discovery result without copying its
     /// bounded table catalog.
     pub const fn acpi_discovery(&self) -> &AcpiDiscovery {
-        &self.acpi
+        self.acpi
     }
 
     /// Return the virtual byte range of the complete kernel-owned snapshot
-    /// backing store, including unused capacity. The caller must translate
-    /// and reserve every touched physical page before enabling allocation.
+    /// backing store, including the normalized memory map, ACPI catalog and
+    /// unused memory-map capacity. The caller must translate and reserve every
+    /// touched physical page before enabling allocation.
     pub(crate) fn storage_virtual_range() -> (u64, u64) {
         (
-            ptr::addr_of!(BOOT_MEMORY_REGION_STORAGE) as u64,
-            core::mem::size_of::<[MemoryRegion; MAX_BOOT_MEMORY_REGIONS]>() as u64,
+            ptr::addr_of!(BOOT_INFO_STORAGE) as u64,
+            core::mem::size_of::<BootInfoStorage>() as u64,
         )
     }
 }

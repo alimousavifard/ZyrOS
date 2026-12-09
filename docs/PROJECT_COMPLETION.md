@@ -1,6 +1,6 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline:** exact-commit CI #193, commit `df0333d`, 2026-12-09.
+**Assessment baseline:** exact-commit CI #197, commit `23955c7c8b80f22e8788dea88c7cefc6c9439c36`, 2026-12-09.
 **Kernel package:** `0.0.80` experimental.
 **Release status:** no stable or generally usable OS release.
 
@@ -24,10 +24,14 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 - BSS-backed 512-slot critical page-table token workspace with allocator-bound
   token lifetimes.
 - ACPI RSDP capture and bounded, checksummed RSDT/XSDT root-table catalog.
-- CI #193 exact-commit acceptance: 82 Python tests, 88 host memory-core tests,
-  33 hosted platform tests, Clippy, Kernel/ELF/W^X/ISO and all five QEMU profiles.
-- Final Bootstrap Stack headroom of 21,368–24,280 bytes; the 16 KiB engineering
-  target is met in all five profiles.
+- CI #197 exact-commit acceptance: 92 Python tests, 88 host memory-core tests,
+  33 hosted platform tests, dependency governance, both Clippy jobs,
+  Kernel/ELF/W^X/ISO and all nine QEMU profiles.
+- All four Buddy capacity-fallback fault injections passed and verified PMM
+  restoration plus a real allocation/release probe; K-03 remains open only
+  because its separate 16 KiB Stack engineering target is not met.
+- Final Bootstrap Stack headroom is 14,328–24,248 bytes; the 2 KiB hard minimum
+  passes in all nine profiles, while the 16 KiB target is missed in eight.
 
 ## Workstream maturity
 
@@ -36,7 +40,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 | Product and architecture | Vision and initial contracts | Final reviewed product requirements and complete canonical Node/Device contract |
 | Repository and CI | Strong experimental foundation | Warning cleanup, security/advisory governance, signed release pipeline |
 | Boot and CPU | Early implementation | Typed boot phases, hardware IRQ entry and interrupt-controller runtime |
-| Memory management | Advanced early implementation | K-03 capacity-only final PMM fallback acceptance; production address-space activation |
+| Memory management | Advanced early implementation | K-03 Stack-target closeout after 9/9 fallback/QEMU pass; production address-space activation |
 | ACPI and hardware | Discovery foundation | MADT/FADT parsing, PAT/MMIO, xAPIC/IOAPIC and hardware timer |
 | Kernel execution | Boot-time execution only | Heap, kernel threads, scheduler, process isolation, user mode, syscall ABI and IPC |
 | System platform | Four hosted contract crates | Native persistent services, storage, filesystem, networking and System API runtime |
@@ -46,23 +50,26 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 
 ## Dependency-aware next sequence
 
-1. K-03: complete and accept the final Buddy workspace capacity-only fallback;
-   preserve PMM as a valid backend and keep all integrity/ownership failures
-   fail-closed.
-2. K-04: extract typed boot phases without changing boot behavior.
-3. B2.0B.2: parse bounded immutable ACPI MADT/FADT snapshots.
-4. B2.0C/B2.1/B2.2/B2.3: PAT/MMIO, xAPIC/IOAPIC and one-shot hardware timer
+1. K-03A: reduce the enlarged `run_after_boot_info` frame by keeping the
+   2 KiB ACPI catalog in the already reserved BootInfo BSS storage; prove the
+   effect with exact-commit QEMU telemetry.
+2. K-03: close the 16 KiB Stack target in all nine profiles while retaining
+   capacity-only PMM fallback, exact inventory restoration and fail-closed
+   integrity/ownership behavior.
+3. K-04: extract typed boot phases without changing boot behavior.
+4. B2.0B.2: parse bounded immutable ACPI MADT/FADT snapshots.
+5. B2.0C/B2.1/B2.2/B2.3: PAT/MMIO, xAPIC/IOAPIC and one-shot hardware timer
    proof.
-5. K-06 through K-09: heap, threads, scheduler, processes, user mode and
+6. K-06 through K-09: heap, threads, scheduler, processes, user mode and
    syscall/IPC.
-6. S-01, I-01, D-01, D-02 and F-01: native services and hosted Intelligence/
+7. S-01, I-01, D-01, D-02 and F-01: native services and hosted Intelligence/
    Device Fabric runtimes with explicit trust and privilege boundaries.
-7. Experience, hardware support matrix, security review, recovery, packaging
+8. Experience, hardware support matrix, security review, recovery, packaging
    and stable-release gates.
 
 ## Release boundary
 
-The five CI #193 QEMU profiles prove the tested boot, exception, IST, test-only
+The nine CI #197 QEMU profiles prove the tested boot, exception, IST, four PMM capacity-fallback paths, test-only
 CR3 rollback and HHDM NX rollback paths. They do not prove production CR3
 activation, SMP, preemption, user-mode isolation, filesystem durability,
 networking, APIC routing, hardware-timer operation or a usable end-user

@@ -157,10 +157,11 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-02A.7 | Split CPU-init, BootInfo/ACPI and pre-reclaim stack measurements | Instrumentation ran in CI #189; Normal QEMU correctly failed closed at `boot_info_memory_map_validated` with 1,576 B headroom, 472 B below the 2 KiB minimum; other profiles not run |
 | Kernel | K-02B.2 | Split `run()` after BootInfo capture into a non-inlined post-BootInfo phase | Accepted by CI #193; ordered phase-handoff telemetry and all five QEMU profiles pass |
 | Kernel | K-02B.3 | BSS-backed critical page-table token pool and activity bitmap | Accepted by CI #193; 16 KiB final-headroom target met in all five profiles |
-| Kernel | K-02B.4 | Further pre-reclaim frame reduction | Deferred; all five profiles meet the 16 KiB engineering target |
+| Kernel | K-02B.4 | Further pre-reclaim frame reduction | Deferred at CI #193; the later K-03 Stack regression is tracked separately by K-03A |
 | Kernel | K-02B | Measured Bootstrap Stack reduction | 16 KiB engineering target accepted by CI #193; preserve telemetry and 2 KiB hard minimum |
 | Platform | D-01 | Hosted `zyros-device-model` types and contract tests | ARCH-00 reviewed; separate workspace; may proceed in parallel |
-| Kernel | K-03 | Correct final Buddy workspace capacity fallback to PMM | Implementation candidate; four fault-injection QEMU profiles added; exact-commit CI pending |
+| Kernel | K-03 | Correct final Buddy workspace capacity fallback to PMM | Four capacity-fallback profiles pass CI #197; pending 16 KiB Stack target closeout |
+| Kernel | K-03A | Reduce the enlarged Orchestrator frame by keeping the ACPI catalog in reserved BootInfo BSS | Candidate; exact-commit QEMU must prove at least 16 KiB final headroom in all nine profiles |
 | Kernel | K-04 | Extract Typed Boot Phases without behavior changes | K-03 accepted |
 | Kernel | K-05 | ACPI, MMIO, interrupt controller and timer sequence | Existing ADR-034 and Kernel acceptance gates |
 | Platform | D-02 | Linux Managed Agent read-only prototype | D-01 plus Agent security/update design |
@@ -295,21 +296,25 @@ prepared-descriptor and committed-descriptor storage. Each must prove that
 claim words are clear, the original reservation inventory is preserved, and a
 real PMM frame can be allocated and returned.
 
-CI #196 (`08d09f9`) passed the five established profiles and all build/test
-gates through ISO creation. The first free-block fallback profile reached the
-terminal boot marker and verified PMM reconstruction plus a real allocate/free
-probe (`pmm_probe=1 committed=0 restored=1`). The workflow then failed in the
-QEMU harness because its generic non-CR3 audit still required a committed Buddy
-manager. That audit is invalid for a fallback profile; the other three new
-profiles were not run. The follow-up makes the commit audit conditional on no
-capacity fallback being requested and rejects any final Buddy commit marker in
-a fallback profile. Local validation passes 92 Python tests, metadata, Bash
-syntax and Python compilation; exact-commit CI #197 must validate the full
-workflow and all nine QEMU profiles.
+CI #197 (`23955c7c8b80f22e8788dea88c7cefc6c9439c36`) passed the full workflow
+in 1m 50s and all nine QEMU profiles. The four capacity-fallback profiles
+(free-block, bitmap, prepared-descriptor and committed-descriptor) each verified
+PMM reconstruction, exact reservation/frame accounting and a real allocate/
+release probe (`pmm_probe=1 committed=0 restored=1`). The normal Buddy profiles
+still require the one-way Buddy ownership commit and per-zone inventory audit.
 
-CI #196 also reports a separate Stack high-water regression: final headroom is
-14,600 B in Normal/Exception/IST1 and 14,328 B in HHDM NX rollback, below the
-16 KiB engineering target (the CR3 rollback profile retains 24,248 B). The
-2 KiB hard minimum remains satisfied. Investigate this regression independently
-before K-03 is accepted; do not increase the Stack size or weaken its checks to
-mask the new frame usage.
+The Stack regression remains separate from the now-passing fallback harness.
+Compared with CI #193, high-water is 7,040 B higher in the four non-CR3
+established profiles and 32 B higher in CR3 rollback; the increase is already
+present at `post_boot_info_phase_handoff`. CI #197 final headroom is
+14,328–24,248 B: the 2 KiB hard minimum passes in all nine profiles, but the
+16 KiB engineering target is missed in eight. Do not enlarge the 64 KiB Stack
+or weaken any checks.
+
+The next K-03A candidate moves the 2,048-byte ACPI root-table catalog from the
+by-value `BootInfoSnapshot` into the already reserved BootInfo BSS backing.
+`BootInfoSnapshot` will retain only a static reference, and its complete backing
+range will remain explicitly reserved. This is a source-level frame-footprint
+reduction hypothesis; only exact-commit QEMU telemetry can prove the result.
+K-03 remains unaccepted until every required profile reaches at least 16 KiB
+final headroom and all ownership/fallback checks remain green.
