@@ -3,86 +3,77 @@
 **Snapshot date:** 2026-12-09
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable release
-**Working-copy note:** CI #181 accepted commit `60a7f86`. CI #182 failed on candidate commit `4934a38` before any QEMU profile ran. The run produced the source and dependency-governance artifacts, but no ISO or boot diagnostics. Static review of `commit_hhdm_nx_transition` found a likely Rust macro-hygiene build defect: `rollback_and_verify!` referenced `snapshots` and `cpu` before those locals were in scope at the macro definition site. The recovery candidate moves the macro below both bindings and adds source-regression tests. This is a likely cause, not a confirmed diagnosis, because the exact compiler log was not supplied. The candidate awaits exact-commit CI; no stack reduction is claimed.
+**Working-copy note:** CI #184 accepted commit `3c00f1a` after the strict Rustfmt failure in CI #183 was corrected. The CI #184 diagnostics isolate a 1,848-byte high-water increase at the post-alias-audit checkpoint inside the HHDM NX commit and rollback paths. The current local `main` candidate `3099af7` removes the 1,024-byte `writable_table_frames` scratch array from `audit_physical_aliases` by reusing the existing alias inventory scan. This is a source-level stack reduction candidate; its measured effect awaits exact-commit CI. The macro-scope recovery change remains in the source but was not established as the cause of CI #182/#183 failures.
 
 ## 1. Validation snapshot
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #181** · `60a7f86ae76adc58bdb04076634d1c278cdc2f6f` | **Passed** · workflow and five QEMU profiles |
-| Latest attempted exact-commit CI | **GitHub Actions #182** · `4934a38a18aee80679d67116619ed6688a24ffd0` | **Failed before QEMU** · exact failing step/compiler message not present in supplied run summary |
-| Total CI duration | CI #181 / #182 | 2m 06s / 1m 07s |
-| Rust compiler / Cargo | CI #181 | `rustc 1.100.1`; `cargo 1.100.1` |
-| Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #181 | All five profiles passed |
-| Boot diagnostics artifact | CI #181 | Produced; 20 log files across five profiles |
-| Full-source artifact | CI #181 | Produced; 648 KB |
-| Platform lock/license artifact | CI #181 | Produced; 6.66 KB |
-| ISO artifact | CI #181 | Produced; 1.47 MB |
+| Latest accepted exact-commit CI | **GitHub Actions #184** · `3c00f1aaa9b16f2aa9292dfdee18ae5cc5d76521` | **Passed** · workflow and five QEMU profiles |
+| Latest failed exact-commit CI | **GitHub Actions #183** · `9e5f31f` | **Failed at strict Rustfmt check** · no QEMU profiles ran |
+| Current local candidate | `3099af7` | Pending exact-commit CI; one 1,024-byte audit scratch array removed |
+| Total CI duration | CI #184 | 2m 07s |
+| Rust compiler / Cargo | CI #184 | `rustc 1.100.1`; `cargo 1.100.1` |
+| Normal / Exception / IST1 / CR3 rollback / HHDM NX rollback | CI #184 | All five profiles passed |
+| Boot diagnostics artifact | CI #184 | Produced; 20 log files across five profiles |
+| Full-source artifact | CI #184 | Produced; 655 KB |
+| Platform lock/license artifact | CI #184 | Produced; 6.66 KB |
+| ISO artifact | CI #184 | Produced; 1.47 MB |
 | Production CR3 activation | Current | **NO-GO** |
 
-CI #181 completed in 2m 06s for commit `60a7f86`. The run produced four
-artifacts: a 1.47 MB bootable ISO, 43.2 KB boot diagnostics archive, 648 KB
-full-source snapshot with hosted lockfile, and 6.66 KB platform lock/license
-report. The recorded cache state was `non-exact-or-miss` with
-`Exact cache hit=false`; the report lists 57 MB Cargo registry, 21 MB root
-target, and 357 MB `platform/target` after restore. The elapsed time is a
-single-run observation, not a controlled benchmark.
+CI #184 completed in 2m 07s for commit `3c00f1a`. It produced a 1.47 MB
+bootable ISO, 43.9 KB boot diagnostics archive, 655 KB full-source snapshot
+with hosted lockfile, and 6.66 KB platform lock/license report. The recorded
+cache state was `non-exact-or-miss` with `Exact cache hit=false`; the report
+lists 57 MB Cargo registry, 21 MB root target, and 357 MB `platform/target`
+after restore. This single run is not a controlled performance benchmark.
 
-The CI #181 QEMU acceptance matrix reports these 64 KiB bootstrap-stack
+The CI #184 QEMU acceptance matrix reports these 64 KiB bootstrap-stack
 measurements (bytes):
 
 | Profile | Pre-reclaim | Pre-CR3 | Final | Final high-water |
 |---|---:|---:|---:|---:|
-| Normal | 6,168 | 6,168 | 3,336 | 61,944 |
-| Exception | 6,168 | 6,168 | 3,336 | 61,944 |
-| IST1 | 6,168 | 6,168 | 3,336 | 61,944 |
-| CR3 rollback | 8,888 | 8,888 | 6,056 | 59,224 |
-| HHDM NX rollback | 6,168 | 6,168 | 3,112 | 62,168 |
+| Normal | 6,168 | 6,168 | 3,320 | 61,960 |
+| Exception | 6,168 | 6,168 | 3,320 | 61,960 |
+| IST1 | 6,168 | 6,168 | 3,320 | 61,960 |
+| CR3 rollback | 8,888 | 8,888 | 6,040 | 59,240 |
+| HHDM NX rollback | 6,168 | 6,168 | 3,048 | 62,232 |
 
-The lowest final headroom is 3,112 bytes in HHDM NX rollback. All values remain
-above the existing 2 KiB hard minimum, but none meets the 16 KiB engineering
-target. Relative to CI #179, most headroom values differ by only 16 bytes; this
-is not evidence of a meaningful stack reduction.
+All five profiles passed and remain above the 2 KiB hard minimum. The 16 KiB
+engineering target remains unmet. The final headroom is 3,048–6,040 bytes.
 
-The CI #181 serial diagnostics show that `current_rsp` remains unchanged
-across the outer Buddy experiment boundary. High-water increases by 432 bytes
-between `buddy_run_entry` and `buddy_alias_audit_complete`. The normal NX
-transaction then adds 2,400 bytes between `buddy_nx_preflight_complete` and
-`buddy_nx_transition_complete`. In the HHDM NX rollback profile, the injected
-rollback path reaches 3,112 bytes of final headroom, 224 bytes less than the
-normal transaction profiles. Later Buddy ownership/runtime checkpoints show
-no further increase.
+The CI #184 internal checkpoints refine the earlier K-02A.4 observation. In
+Normal, Exception and IST1, the high-water rises 432 bytes from
+`buddy_run_entry` to `buddy_alias_audit_complete`, then another 568 bytes from
+`buddy_nx_preflight_complete` to `buddy_nx_commit_entry`. Within the NX commit,
+Snapshot collection, TLB-plan construction, pre-write validation, PTE
+publication, TLB invalidation and PTE verification do not increase the recorded
+high-water. The next increase is 1,848 bytes at
+`buddy_nx_commit_alias_audit_complete`. The CR3 rollback profile shows the
+same 1,848-byte alias-audit increase. The HHDM NX rollback profile adds 272
+bytes at rollback PTE-set validation and then 1,848 bytes at
+`buddy_nx_probe_rollback_alias_audit_verified`.
 
-Source inspection identifies `commit_hhdm_nx_transition` as the dominant
-bounded region. Its local `NxPteSnapshot` and TLB-plan arrays, nested
-revalidation, publication, invalidation and post-write audit calls remain
-candidate contributors; CI #181 does not yet identify the specific stack frame
-or local variable responsible for the 2,400-byte increase.
+Source inspection of `audit_physical_aliases` identifies a local
+`[u64; MAX_PHYSICAL_ALIAS_RECORDS]` array. With 128 records, this reserves
+1,024 bytes on the audit stack. The function already scans the complete alias
+inventory to reject duplicate executable leaf-table slots. The current K-02B.1
+candidate reuses that scan to detect previously validated executable aliases
+that reference the same table frame, removing the second scratch array while
+preserving duplicate-slot rejection, HHDM writability validation, capacity
+bounds and fail-closed behavior. The expected stack benefit is not accepted
+until the exact candidate's CI reports the new headroom.
 
-K-02A.4 is accepted by exact-commit CI #181. K-02A.5 adds checkpoints inside
-the NX transaction for entry, snapshot collection, TLB-plan construction,
-pre-write revalidation, PTE publication, TLB invalidation, post-write
-verification, alias audit, and the injected rollback's restoration stages.
-The same audit/report frame is used at each checkpoint; compare phase-to-phase
-deltas rather than treating the reporter's own frame as application stack
-reduction.
+K-02A.5 is accepted by exact-commit CI #184. K-02B is now active, beginning
+with the narrowly scoped K-02B.1 alias-audit scratch-buffer removal. The 64 KiB
+stack, 512-frame page-table workspace, 128-record alias inventory capacity,
+PTE/TLB transaction semantics, ownership rules and production CR3 NO-GO policy
+remain unchanged. The local candidate `3099af7` has passed 62 Python tests,
+metadata validation, Bash syntax, Python compilation, YAML parsing and Git
+whitespace checks. Rustfmt, Clippy, Cargo builds, ELF/ISO and QEMU remain
+pending exact-commit CI because those toolchains are not installed in this
+editing environment.
 
-CI #182 failed after dependency-governance artifacts were produced but before
-any QEMU profile ran. Its summary does not identify the first failing step or
-include the compiler diagnostic. Static source review found that the local
-`rollback_and_verify!` macro was defined before the `snapshots` and `cpu` local
-bindings it references. The recovery candidate moves the macro below those
-bindings and adds regression tests that enforce this ordering. Treat this as
-a likely compile fix pending exact-commit CI, not as a confirmed explanation
-of the CI failure.
-
-K-02B remains blocked until K-02A.5 passes exact-commit CI and the inner
-checkpoint evidence identifies the first operation responsible for the
-high-water increase. Do not change the 64 KiB stack, 512-frame page-table
-workspace, array capacities, or ownership/storage strategy before that
-evidence exists.
-Do not change the 64 KiB stack size, 512-frame page-table workspace, array
-capacities, or ownership/storage strategy before that evidence exists.
 Production CR3 activation remains **NO-GO**; the test-only rollback probe is
 not production transition-safety proof. Keep the single-job workflow until
 measured stage timings justify a change in job topology.

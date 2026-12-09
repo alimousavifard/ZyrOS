@@ -151,8 +151,9 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-02A.2 | Add stage-local checkpoints to identify first high-water growth | Accepted by CI #179; diagnostic-only |
 | Kernel | K-02A.3 | Isolate owned-table, registered-space and Buddy page-table test boundaries | Accepted by CI #180; growth localized to `buddy_page_table::run`, diagnostic-only |
 | Kernel | K-02A.4 | Add internal Buddy experiment checkpoints and summary columns | Accepted by CI #181; NX transaction identified as dominant region, diagnostic-only |
-| Kernel | K-02A.5 | Isolate HHDM NX commit and rollback stack phases | CI #182 failed before QEMU; macro-scope recovery candidate awaits exact-commit CI; diagnostic-only |
-| Kernel | K-02B | Reduce measured Bootstrap Stack usage using accepted K-02A.5 evidence | Blocked until K-02A.5 identifies the first inner growth point; target 16 KiB final headroom |
+| Kernel | K-02A.5 | Isolate HHDM NX commit and rollback stack phases | Accepted by CI #184; 1,848-byte high-water increase localized to post-alias audit |
+| Kernel | K-02B.1 | Remove redundant 1,024-byte physical-alias audit scratch array | Local candidate `3099af7`; exact-commit CI pending |
+| Kernel | K-02B | Continue measured Bootstrap Stack reduction | Active; target 16 KiB final headroom, preserve stack and ownership contracts |
 | Platform | D-01 | Hosted `zyros-device-model` types and contract tests | ARCH-00 reviewed; separate workspace; may proceed in parallel |
 | Kernel | K-03 | Correct Buddy/PMM fallback and prove ownership invariants | Independent Kernel memory fix; avoid overlapping Boot refactors |
 | Kernel | K-04 | Extract Typed Boot Phases without behavior changes | K-03 accepted |

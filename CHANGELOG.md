@@ -1,15 +1,23 @@
-## Unreleased — K-02A.5 macro-scope recovery candidate
+## Unreleased — K-02B.1 physical-alias audit stack-buffer reduction candidate
 
-### Fixed candidate
-- Move the local `rollback_and_verify!` macro below the `snapshots` and `cpu` bindings it references, so its definition-site hygiene can resolve those locals.
-- Add source-regression tests that require the macro definition to follow both local bindings and all invocations to follow the definition.
-- Preserve the HHDM NX commit, rollback, PTE, TLB, ownership and stack-capacity behavior.
+### Changed
+- Remove the local `[u64; MAX_PHYSICAL_ALIAS_RECORDS]` scratch array from `audit_physical_aliases`; at the current capacity of 128 records it reserved 1,024 bytes on the function's stack.
+- Reuse the existing complete alias-inventory scan to identify previously validated executable aliases that reference the same page-table frame.
+- Preserve duplicate leaf-slot rejection, writable supervisor HHDM translation checks, bounded workspace accounting, alias coverage validation and fail-closed behavior.
+- Keep the 128-record alias inventory, 512-frame page-table workspace, 64 KiB bootstrap stack, PTE/NX transaction, TLB invalidation and rollback semantics unchanged.
 
 ### Validation boundary
-- CI #182 for parent commit `4934a38` failed before QEMU; the supplied summary does not identify the exact failing step or compiler diagnostic.
-- Static inspection identifies the macro binding order as a likely Rust build defect, not a confirmed root cause.
-- Local Python regression suite and repository checks must pass; Rustfmt, Clippy, Kernel build, ELF/ISO and all five QEMU profiles require exact-commit CI.
-- No stack reduction is claimed.
+- CI #184 accepted parent commit `3c00f1a` with all five QEMU profiles. Its internal telemetry shows a 1,848-byte high-water increase at the post-alias-audit checkpoint in both normal commit and rollback audit paths; the preceding NX transaction checkpoints remain flat.
+- The 1,024-byte array is a concrete stack-resident candidate, but the actual headroom improvement is not claimed until exact-commit CI measures the change.
+- Local validation: 62 Python tests, metadata validation, Bash syntax, Python compilation, workflow YAML parsing and `git diff --check` pass. Rustfmt, Clippy, Cargo, Kernel build, ELF/ISO and QEMU require exact-commit CI.
+
+## CI #184 accepted — K-02A.5 HHDM NX transaction Stack-phase isolation
+
+- Commit `3c00f1a` passed the complete workflow in 2m 07s; all five QEMU profiles passed and four artifacts were produced.
+- Internal commit checkpoints remained at 5,168 bytes of headroom through Snapshot collection, TLB-plan construction, pre-write validation, PTE publication, TLB invalidation and PTE verification. Headroom then fell to 3,320 bytes at post-alias audit completion (1,848-byte high-water increase).
+- The HHDM NX rollback profile showed a 272-byte increase at rollback PTE validation and the same 1,848-byte increase at restored alias-audit verification; final headroom was 3,048 bytes.
+- CI #183's supplied log archive identified strict Rustfmt rejection of five match-arm wrapping differences across three diff hunks in `buddy_page_table.rs`; commit `3c00f1a` corrected the formatting. The earlier macro relocation is retained, but is not established as the root cause of CI #182/#183.
+
 
 ## Unreleased — HHDM NX transaction Stack isolation candidate (K-02A.5)
 

@@ -188,13 +188,21 @@ preflight/transition, Buddy domain and allocator setup, table-frame lifecycle,
 detached mapping lifecycle, workspace release and final accounting. Expose
 selected headroom values in the consolidated QEMU summary.
 
-**Accepted observation**: the normal HHDM NX transaction adds 2,400 bytes of
-high-water usage after preflight. The HHDM NX rollback profile ends with 3,112
-bytes of headroom, 224 bytes less than the normal transaction profiles. This
-narrows the dominant region to `commit_hhdm_nx_transition` but does not yet
-identify a particular stack frame or local variable.
+**Accepted observation from CI #184**: the high-water rises 432 bytes during
+the outer alias audit, 568 bytes when entering the NX commit frame, and 1,848
+bytes at the post-write alias audit. The six earlier NX checkpoints remain
+flat. The HHDM NX rollback probe adds 272 bytes at rollback PTE validation and
+then the same 1,848-byte alias-audit increase. This localizes the dominant
+inner operation to `audit_physical_aliases`, not Snapshot collection, TLB-plan
+construction, PTE publication or invalidation.
 
 ### K-02A.5 — HHDM NX transaction Stack-phase isolation
+
+**Accepted by exact-commit CI #184** on `3c00f1a`. The CI #183 failure was
+caused by strict Rustfmt rejection in `buddy_page_table.rs`; commit `3c00f1a`
+corrected the formatting and passed all five QEMU profiles. The earlier macro
+relocation remains in the source, but the supplied evidence does not establish
+it as the cause of CI #182 or #183.
 
 **Proposed subject**
 
@@ -233,11 +241,45 @@ acceptance gates remain unchanged; stack accounting and the 2 KiB hard minimum
 remain valid; all five QEMU profiles and exact-commit CI pass. This is
 diagnostic-only and does not claim reduced Stack usage.
 
-**CI #182 recovery note**: the candidate failed before QEMU, but the supplied
-run summary did not include the failing step or compiler message. Static review
-found the local `rollback_and_verify!` macro before the `snapshots` and `cpu`
-bindings it references. Move the macro below both bindings and add a focused
-source-regression test. Do not mark K-02A.5 accepted until exact-commit CI passes.
+**CI #182/#183 recovery note**: the CI #182 summary did not expose its failing
+step. The CI #183 log archive identified strict Rustfmt failure in five match
+arm formatting locations in `buddy_page_table.rs`; commit `3c00f1a` corrected
+the formatting and exact-commit CI #184 passed. The macro relocation is retained
+as a source correctness improvement, but is not recorded as the confirmed
+root cause of those CI failures.
+
+### K-02B.1 — Remove redundant physical-alias audit Stack scratch buffer
+
+**Proposed subject**
+
+```text
+perf(boot): remove redundant physical-alias audit stack buffer
+```
+
+**Suggested body**
+
+```text
+Remove the 128-entry u64 scratch array from audit_physical_aliases. Reuse the
+already-required complete alias-inventory scan to identify prior validated
+executable aliases that reference the same page-table frame. Preserve duplicate
+leaf-slot rejection, writable supervisor HHDM validation, bounded capacity
+checks, alias coverage accounting and fail-closed behavior. Do not change the
+128-record inventory capacity, PTE/NX transaction, TLB invalidation or rollback.
+```
+
+**Primary files**: `src/arch/x86_64/buddy_page_table.rs`,
+`tests/test_nx_transaction_source.py`, `docs/STATUS.md`, `docs/ROADMAP.md`,
+`CHANGELOG.md`.
+
+**Acceptance**: source regression tests prove the fixed-capacity local u64
+array is absent, unique executable table frames are counted from prior
+validated records, and duplicate leaf-slot rejection remains fail-closed.
+Rustfmt, both Clippy jobs, host/freestanding/platform checks, Kernel/ELF/ISO,
+all five QEMU profiles and exact-commit CI must pass. Compare the new
+`buddy_nx_commit_alias_audit_complete` and rollback alias-audit headroom against
+CI #184; claim a measured reduction only if the exact-commit logs show it.
+Preserve the 64 KiB stack, 256-byte canary, 2 KiB hard minimum, 128-record
+alias capacity, 512-frame page-table workspace and production CR3 NO-GO policy.
 
 ### K-02B — Data-driven Bootstrap Stack usage reduction
 
