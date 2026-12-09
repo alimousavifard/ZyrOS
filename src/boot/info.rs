@@ -114,19 +114,11 @@ impl BootInfoSnapshot {
         // entries. Their pointer-bearing values remain local to this function.
         let memory_map = unsafe { LimineMemoryMap::from_handoff() }
             .map_err(|error| BootInfoCaptureError::MemoryMapResponse(error.as_str()))?;
-        report_bootstrap_stack_checkpoint(
-            "boot_info_memory_map_validated",
-            stack_start,
-            stack_end,
-        );
+        report_bootstrap_stack_checkpoint("boot_info_memory_map_validated", stack_start, stack_end);
         let hhdm = unsafe { LimineHhdm::from_handoff() }
             .map_err(|error| BootInfoCaptureError::HhdmResponse(error.as_str()))?;
 
-        report_bootstrap_stack_checkpoint(
-            "boot_info_hhdm_validated",
-            stack_start,
-            stack_end,
-        );
+        report_bootstrap_stack_checkpoint("boot_info_hhdm_validated", stack_start, stack_end);
 
         let hhdm_offset = hhdm.offset();
         let storage_ptr =
@@ -138,11 +130,7 @@ impl BootInfoSnapshot {
                 unsafe { slice::from_raw_parts_mut(storage_ptr, MAX_BOOT_MEMORY_REGIONS) };
             copy_memory_regions(&memory_map, destination)?
         };
-        report_bootstrap_stack_checkpoint(
-            "boot_info_regions_copied",
-            stack_start,
-            stack_end,
-        );
+        report_bootstrap_stack_checkpoint("boot_info_regions_copied", stack_start, stack_end);
 
         // ACPI is optional for the current boot path. A missing or malformed
         // RSDP is retained as an explicit unavailable state; it never enables
@@ -190,11 +178,7 @@ impl BootInfoSnapshot {
             hhdm_offset,
             acpi,
         };
-        report_bootstrap_stack_checkpoint(
-            "boot_info_snapshot_published",
-            stack_start,
-            stack_end,
-        );
+        report_bootstrap_stack_checkpoint("boot_info_snapshot_published", stack_start, stack_end);
         Ok(snapshot)
     }
 

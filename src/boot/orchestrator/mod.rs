@@ -722,11 +722,7 @@ pub(crate) fn run() -> ! {
     arch::x86_64::serial::write_str("[ OK ] Bootloader reclaim map contract test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_TEST_PASSED\r\n");
 
-    report_bootstrap_stack_checkpoint(
-        "post_reclaim_contract",
-        early_stack_start,
-        early_stack_end,
-    );
+    report_bootstrap_stack_checkpoint("post_reclaim_contract", early_stack_start, early_stack_end);
 
     let bootstrap_stack_for_reclaim = kernel_image_layout.bootstrap_stack();
     let stack_report_before_reclaim = match arch::x86_64::stack::audit_bootstrap_stack(

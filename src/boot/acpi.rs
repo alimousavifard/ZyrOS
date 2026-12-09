@@ -326,11 +326,7 @@ unsafe fn capture_rsdp<S: MemoryRegionSource + ?Sized>(
     // before copying its bounded entry list into the kernel-owned snapshot.
     let root_table =
         unsafe { capture_root_table(root_kind, root_physical_address, hhdm_offset, memory_map)? };
-    report_bootstrap_stack_checkpoint(
-        "boot_info_acpi_root_table_captured",
-        stack_start,
-        stack_end,
-    );
+    report_bootstrap_stack_checkpoint("boot_info_acpi_root_table_captured", stack_start, stack_end);
 
     Ok(AcpiRsdpSnapshot {
         physical_address,
