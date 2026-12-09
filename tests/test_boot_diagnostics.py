@@ -27,6 +27,47 @@ class BootDiagnosticTests(unittest.TestCase):
         marker = "ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_FAILED"
         self.assertEqual(source.count(marker), 1)
 
+    def test_early_orchestrator_stack_checkpoints_are_emitted_in_boot_order(self) -> None:
+        source = ORCHESTRATOR.read_text(encoding="utf-8")
+        phases = (
+            "post_cpu_init",
+            "post_boot_info_capture",
+            "post_page_table_inspector",
+            "post_descriptor_tables_init",
+            "post_kernel_image_audit",
+        )
+        positions = []
+        for phase in phases:
+            marker = f'"{phase}"'
+            self.assertEqual(source.count(marker), 1, phase)
+            positions.append(source.index(marker))
+        self.assertEqual(positions, sorted(positions))
+        anchors = (
+            "boot::cpu_init::initialize()",
+            "bootstrap_stack_bounds()",
+            "boot::capture::capture_and_validate(limine_base_revision)",
+            "PageTableInspector::current(&direct_map)",
+            "exceptions::initialize()",
+            "kernel_image_layout.audit_active(&page_table_inspector)",
+        )
+        anchor_positions = [source.index(anchor) for anchor in anchors]
+        expected_positions = [
+            source.index('"post_cpu_init"'),
+            source.index('"post_cpu_init"'),
+            source.index('"post_boot_info_capture"'),
+            source.index('"post_page_table_inspector"'),
+            source.index('"post_descriptor_tables_init"'),
+            source.index('"post_kernel_image_audit"'),
+        ]
+        self.assertTrue(
+            all(anchor < phase for anchor, phase in zip(anchor_positions, expected_positions))
+        )
+        full_layout_validation = source.index("KernelImageLayout::from_linker_symbols()")
+        self.assertGreater(
+            full_layout_validation,
+            source.index('"post_descriptor_tables_init"'),
+        )
+
     def test_stage_local_stack_checkpoints_are_emitted_in_boot_order(self) -> None:
         source = ORCHESTRATOR.read_text(encoding="utf-8")
         phases = (

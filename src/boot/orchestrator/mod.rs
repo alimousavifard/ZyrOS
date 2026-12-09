@@ -61,11 +61,22 @@ pub(crate) fn run() -> ! {
     let cpu_features = cpu_bootstrap.features;
     let limine_base_revision = cpu_bootstrap.limine_base_revision;
 
+    // SAFETY: the linker script defines both dedicated bootstrap-stack symbols.
+    let (early_stack_start, early_stack_end) = unsafe {
+        arch::x86_64::kernel_image::bootstrap_stack_bounds()
+    };
+    report_bootstrap_stack_checkpoint("post_cpu_init", early_stack_start, early_stack_end);
+
     let boot_info = boot::capture::capture_and_validate(limine_base_revision);
     let hhdm_offset = boot_info.hhdm_offset();
     // This immutable view points into ZyrOS-owned static snapshot storage. It
     // is retained separately because BootInfoSnapshot moves into reclaim/PMM.
     let boot_memory_regions = boot_info.memory_regions();
+    report_bootstrap_stack_checkpoint(
+        "post_boot_info_capture",
+        early_stack_start,
+        early_stack_end,
+    );
 
     arch::x86_64::serial::write_str("[INFO] Initializing physical frame allocator...\r\n");
     let frame_size = match memory::FrameSize::new(arch::x86_64::BASE_PAGE_SIZE) {
@@ -122,6 +133,11 @@ pub(crate) fn run() -> ! {
                 arch::x86_64::halt_forever();
             }
         };
+    report_bootstrap_stack_checkpoint(
+        "post_page_table_inspector",
+        early_stack_start,
+        early_stack_end,
+    );
 
     if let Err(error) =
         arch::x86_64::descriptor_tables::audit_active_mappings(&page_table_inspector)
@@ -140,6 +156,11 @@ pub(crate) fn run() -> ! {
     // The final IDT uses IST1 only after the active stack and descriptor
     // backing pages have been proven supervisor RW/NX in the current root.
     arch::x86_64::exceptions::initialize();
+    report_bootstrap_stack_checkpoint(
+        "post_descriptor_tables_init",
+        early_stack_start,
+        early_stack_end,
+    );
 
     let kernel_image_layout =
         match unsafe { arch::x86_64::kernel_image::KernelImageLayout::from_linker_symbols() } {
@@ -163,6 +184,11 @@ pub(crate) fn run() -> ! {
             arch::x86_64::halt_forever();
         }
     };
+    report_bootstrap_stack_checkpoint(
+        "post_kernel_image_audit",
+        early_stack_start,
+        early_stack_end,
+    );
 
     for index in 0..5usize {
         let segment = match kernel_image_report.segment(index) {

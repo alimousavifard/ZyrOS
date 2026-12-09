@@ -37,6 +37,18 @@ extern "C" {
     static ZYROS_BOOTSTRAP_STACK_END: u8;
 }
 
+/// Return the linker-defined bootstrap-stack bounds for early diagnostics.
+///
+/// This only obtains the symbol addresses; it does not validate or dereference
+/// the range. Callers must use the bootstrap-stack audit before relying on it.
+#[inline(always)]
+pub(crate) unsafe fn bootstrap_stack_bounds() -> (u64, u64) {
+    (
+        core::ptr::addr_of!(ZYROS_BOOTSTRAP_STACK_START) as u64,
+        core::ptr::addr_of!(ZYROS_BOOTSTRAP_STACK_END) as u64,
+    )
+}
+
 /// One loadable region of the kernel image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KernelImageSegmentKind {

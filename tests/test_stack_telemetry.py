@@ -16,6 +16,11 @@ STACK_BYTES = 65536
 CANARY_BYTES = 256
 
 COMMON = (
+    ("post_cpu_init", 6400, "STACK-CHECKPOINT"),
+    ("post_boot_info_capture", 6300, "STACK-CHECKPOINT"),
+    ("post_page_table_inspector", 6250, "STACK-CHECKPOINT"),
+    ("post_descriptor_tables_init", 6200, "STACK-CHECKPOINT"),
+    ("post_kernel_image_audit", 6184, "STACK-CHECKPOINT"),
     ("pre_reclaim", 6184, "STACK"),
     ("pre_cr3_transition", 6184, "STACK"),
     ("post_candidate_table_pool_init", 6000, "STACK-CHECKPOINT"),
@@ -145,6 +150,25 @@ class StackTelemetryTests(unittest.TestCase):
                 capture_output=True,
                 check=False,
             )
+
+    def test_requires_early_orchestrator_stack_checkpoints(self) -> None:
+        text = build_log("normal")
+        text = "".join(
+            line for line in text.splitlines(keepends=True)
+            if "phase=post_boot_info_capture" not in line
+        )
+        result = self.run_parser(text)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing stack telemetry phase(s): post_boot_info_capture", result.stderr)
+
+    def test_rejects_out_of_order_early_orchestrator_checkpoints(self) -> None:
+        lines = build_log("normal").splitlines(keepends=True)
+        first = next(i for i, line in enumerate(lines) if "phase=post_cpu_init" in line)
+        second = next(i for i, line in enumerate(lines) if "phase=post_boot_info_capture" in line)
+        lines[first], lines[second] = lines[second], lines[first]
+        result = self.run_parser("".join(lines))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("out of order", result.stderr)
 
     def test_accepts_normal_profile_with_buddy_checkpoints(self) -> None:
         result = self.run_parser(build_log("normal"))

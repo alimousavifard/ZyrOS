@@ -12,6 +12,11 @@ from pathlib import Path
 STACK_PREFIX = re.compile(r"^\[(STACK|STACK-CHECKPOINT)\]\s+")
 KEY_VALUE = re.compile(r"([a-z_]+)=([^\s]+)")
 PHASE_ORDER = (
+    "post_cpu_init",
+    "post_boot_info_capture",
+    "post_page_table_inspector",
+    "post_descriptor_tables_init",
+    "post_kernel_image_audit",
     "pre_reclaim",
     "pre_cr3_transition",
     "post_candidate_table_pool_init",
@@ -69,6 +74,11 @@ PHASE_ORDER = (
     "final_runtime_ready",
 )
 REQUIRED_PHASES = (
+    "post_cpu_init",
+    "post_boot_info_capture",
+    "post_page_table_inspector",
+    "post_descriptor_tables_init",
+    "post_kernel_image_audit",
     "pre_reclaim",
     "pre_cr3_transition",
     "post_candidate_table_pool_init",
