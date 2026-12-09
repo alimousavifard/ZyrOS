@@ -71,10 +71,12 @@ pub(crate) fn run() -> ! {
 /// Continue boot only after the bounded Limine handoff snapshot is captured.
 ///
 /// Keeping the post-BootInfo orchestration in a separate, non-inlined frame
-/// prevents its later-phase workspaces from being reserved in the early
-/// `run` frame while Limine responses are still being validated. The helper
-/// retains the same ownership bundle and fail-closed sequence; it only moves
-/// the lifetime of the large post-capture frame to the phase that needs it.
+/// prevents its later-phase locals from being reserved in the early `run` frame
+/// while Limine responses are still being validated. This phase boundary alone
+/// does not reduce the later frame's peak; large long-lived buffers belong in
+/// the one-shot BSS workspace inventory. The helper retains the same ownership
+/// bundle and fail-closed sequence while moving this frame to the phase that
+/// needs it.
 #[inline(never)]
 fn run_after_boot_info(
     boot_workspaces: BootWorkspaces,
@@ -88,6 +90,8 @@ fn run_after_boot_info(
         pmm_free_storage: free_storage,
         pmm_restored_free_storage: restored_free_storage,
         active_page_table_frames: mut active_page_table_frames,
+        critical_table_frame_storage,
+        critical_table_frame_active: mut critical_table_frame_active,
         buddy_zone_plans: mut handoff_plans_storage,
         buddy_zone_claim_words: mut handoff_claim_words,
         buddy_free_blocks: mut free_blocks_storage,
@@ -743,6 +747,11 @@ fn run_after_boot_info(
     arch::x86_64::serial::write_str("[ OK ] Kernel image, bootstrap stack, boot snapshot, active page tables, IDT/GDT/TSS, IST stack, and allocator metadata reserved\r\n");
     debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_PASSED\r\n");
 
+    report_bootstrap_stack_checkpoint(
+        "pre_reclaim_contract_test",
+        early_stack_start,
+        early_stack_end,
+    );
     if !memory::reclaim::test_bootloader_reclaim_contract() {
         arch::x86_64::serial::write_str("[FAIL] Bootloader reclaim map contract test failed.\r\n");
         debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_TEST_FAILED\r\n");
@@ -4480,11 +4489,11 @@ fn run_after_boot_info(
     // A 2 MiB HHDM leaf requires one Page Directory table per 1 GiB of
     // physical span. A 512-frame bounded workspace supports a broad early
     // hardware range while keeping exhaustion explicit and fail-closed.
-    const CRITICAL_TABLE_FRAME_CAPACITY: usize = 512;
-
-    let mut critical_table_frames: [Option<memory::PhysicalFrame<'_>>;
-        CRITICAL_TABLE_FRAME_CAPACITY] = core::array::from_fn(|_| None);
-    let mut critical_table_frame_active = [false; CRITICAL_TABLE_FRAME_CAPACITY];
+    let critical_table_frames = BootWorkspaces::initialize_critical_table_frame_storage(
+        critical_table_frame_storage,
+        &frame_allocator,
+    );
+    critical_table_frame_active.fill(false);
 
     for slot in critical_table_frames.iter_mut() {
         *slot = Some(allocate_frame_or_halt(

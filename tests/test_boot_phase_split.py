@@ -29,9 +29,9 @@ class BootPhaseSplitTests(unittest.TestCase):
     def test_post_boot_info_helper_is_a_non_inlined_frame(self) -> None:
         self.assertGreater(self.helper_start, self.handoff_call)
         helper_body = self.source[self.helper_start :]
-        self.assertIn("let mut critical_table_frames", helper_body)
-        self.assertIn("let mut critical_table_frame_active", helper_body)
-        self.assertIn("CRITICAL_TABLE_FRAME_CAPACITY: usize = 512", helper_body)
+        self.assertIn("BootWorkspaces::initialize_critical_table_frame_storage(", helper_body)
+        self.assertIn("critical_table_frame_active.fill(false)", helper_body)
+        self.assertNotIn("let mut critical_table_frames: [Option<memory::PhysicalFrame", helper_body)
 
     def test_phase_handoff_occurs_after_boot_info_capture(self) -> None:
         early_body = self.source[self.run_start : self.handoff_call]

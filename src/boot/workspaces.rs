@@ -12,7 +12,10 @@ use crate::arch::x86_64::{
     activation::{CriticalMapping, CriticalMappingRole},
     paging_inspect::PageTableFrameRecord,
 };
-use crate::memory::{BuddyFreeBlockSlot, MemoryReservationSlot, MemoryZonePlan, VirtualAddress};
+use crate::memory::{
+    BuddyFreeBlockSlot, MemoryReservationSlot, MemoryRegionSource, MemoryZonePlan,
+    PhysicalFrame, PhysicalFrameAllocator, VirtualAddress,
+};
 
 static BOOT_WORKSPACES_ACQUIRED: AtomicBool = AtomicBool::new(false);
 
@@ -33,6 +36,7 @@ const MEMORY_RESERVATION_CAPACITY: usize = 1024;
 const PMM_FREE_STORAGE_CAPACITY: usize = 640;
 const PMM_RESTORED_FREE_STORAGE_CAPACITY: usize = 640;
 const ACTIVE_PAGE_TABLE_FRAME_CAPACITY: usize = 128;
+pub(crate) const CRITICAL_TABLE_FRAME_CAPACITY: usize = 512;
 
 const BUDDY_FREE_BLOCK_STORAGE_CAPACITY: usize = 65_536;
 const BUDDY_BITMAP_STORAGE_CAPACITY: usize = 2_048;
@@ -66,6 +70,31 @@ static mut ZYROS_PMM_RESTORED_FREE_STORAGE: [u64; PMM_RESTORED_FREE_STORAGE_CAPA
 static mut ZYROS_ACTIVE_PAGE_TABLE_FRAME_STORAGE: [PageTableFrameRecord;
     ACTIVE_PAGE_TABLE_FRAME_CAPACITY] =
     [PageTableFrameRecord::EMPTY; ACTIVE_PAGE_TABLE_FRAME_CAPACITY];
+
+const CRITICAL_TABLE_FRAME_TOKEN_STORAGE_BYTES: usize =
+    core::mem::size_of::<Option<PhysicalFrame<'static>>>() * CRITICAL_TABLE_FRAME_CAPACITY;
+const CRITICAL_TABLE_FRAME_TOKEN_STORAGE_WORDS: usize =
+    (CRITICAL_TABLE_FRAME_TOKEN_STORAGE_BYTES + core::mem::size_of::<u64>() - 1)
+        / core::mem::size_of::<u64>();
+
+// Raw, aligned BSS backing for allocator-issued frame tokens. The lifetime-
+// parameterized Option<PhysicalFrame<'allocator>> view is created only after
+// the PMM exists, so no token lifetime is widened to 'static.
+#[used]
+#[link_section = ".bss.zyros_critical_table_frame_tokens"]
+static mut ZYROS_CRITICAL_TABLE_FRAME_TOKEN_STORAGE:
+    [MaybeUninit<u64>; CRITICAL_TABLE_FRAME_TOKEN_STORAGE_WORDS] =
+    [const { MaybeUninit::uninit() }; CRITICAL_TABLE_FRAME_TOKEN_STORAGE_WORDS];
+
+#[used]
+#[link_section = ".bss.zyros_critical_table_frame_active"]
+static mut ZYROS_CRITICAL_TABLE_FRAME_ACTIVE_STORAGE: [bool; CRITICAL_TABLE_FRAME_CAPACITY] =
+    [false; CRITICAL_TABLE_FRAME_CAPACITY];
+
+const _: () = assert!(
+    CRITICAL_TABLE_FRAME_TOKEN_STORAGE_WORDS * core::mem::size_of::<u64>()
+        >= CRITICAL_TABLE_FRAME_TOKEN_STORAGE_BYTES
+);
 
 // The 256 MiB QEMU profile fits these bounded Buddy capacities. Larger maps
 // retain PMM as the active allocator until a dynamic metadata arena exists.
@@ -124,6 +153,8 @@ pub(crate) struct BootWorkspaces {
     pub(crate) pmm_free_storage: &'static mut [u64],
     pub(crate) pmm_restored_free_storage: &'static mut [u64],
     pub(crate) active_page_table_frames: &'static mut [PageTableFrameRecord],
+    pub(crate) critical_table_frame_storage: &'static mut [MaybeUninit<u64>],
+    pub(crate) critical_table_frame_active: &'static mut [bool],
     pub(crate) buddy_zone_plans: &'static mut [MemoryZonePlan],
     pub(crate) buddy_zone_claim_words: &'static mut [AtomicUsize],
     pub(crate) buddy_free_blocks: &'static mut [BuddyFreeBlockSlot],
@@ -135,6 +166,36 @@ pub(crate) struct BootWorkspaces {
 }
 
 impl BootWorkspaces {
+    /// Initialize the raw BSS buffer as allocator-issued frame-token slots.
+    ///
+    /// The allocator parameter binds the token lifetime to the active PMM. The
+    /// returned slice borrows only the fixed static backing storage; it does not
+    /// extend the lifetime of any token or retain a reference to the allocator.
+    pub(crate) fn initialize_critical_table_frame_storage<'slots, 'allocator, S>(
+        storage: &'slots mut [MaybeUninit<u64>],
+        _allocator: &PhysicalFrameAllocator<'allocator, S>,
+    ) -> &'slots mut [Option<PhysicalFrame<'allocator>>]
+    where
+        S: MemoryRegionSource,
+        'allocator: 'slots,
+    {
+        let pointer = storage
+            .as_mut_ptr()
+            .cast::<Option<PhysicalFrame<'allocator>>>();
+
+        for index in 0..CRITICAL_TABLE_FRAME_CAPACITY {
+            // SAFETY: the BSS storage is aligned to u64, its compile-time size
+            // covers this exact number of Option<PhysicalFrame> slots, and each
+            // slot is initialized before it is exposed through the returned slice.
+            unsafe { pointer.add(index).write(None) };
+        }
+
+        // SAFETY: all elements are initialized above; the storage is exclusively
+        // borrowed from the one-shot BootWorkspaces lease and is sufficiently
+        // large and aligned for CRITICAL_TABLE_FRAME_CAPACITY token slots.
+        unsafe { core::slice::from_raw_parts_mut(pointer, CRITICAL_TABLE_FRAME_CAPACITY) }
+    }
+
     /// Acquire every workspace as one exclusive ownership bundle.
     ///
     /// An atomic one-shot gate makes duplicate or concurrent acquisition fail
@@ -169,6 +230,16 @@ impl BootWorkspaces {
                     core::ptr::addr_of_mut!(ZYROS_ACTIVE_PAGE_TABLE_FRAME_STORAGE)
                         .cast::<PageTableFrameRecord>(),
                     ACTIVE_PAGE_TABLE_FRAME_CAPACITY,
+                ),
+                critical_table_frame_storage: exclusive_static_slice(
+                    core::ptr::addr_of_mut!(ZYROS_CRITICAL_TABLE_FRAME_TOKEN_STORAGE)
+                        .cast::<MaybeUninit<u64>>(),
+                    CRITICAL_TABLE_FRAME_TOKEN_STORAGE_WORDS,
+                ),
+                critical_table_frame_active: exclusive_static_slice(
+                    core::ptr::addr_of_mut!(ZYROS_CRITICAL_TABLE_FRAME_ACTIVE_STORAGE)
+                        .cast::<bool>(),
+                    CRITICAL_TABLE_FRAME_CAPACITY,
                 ),
                 buddy_zone_plans: exclusive_static_slice(
                     core::ptr::addr_of_mut!(ZYROS_BUDDY_ZONE_PLAN_STORAGE).cast::<MemoryZonePlan>(),

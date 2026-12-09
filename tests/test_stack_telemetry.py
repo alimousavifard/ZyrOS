@@ -41,6 +41,7 @@ COMMON = (
     ("post_runtime_object_reservations", 6184, "STACK-CHECKPOINT"),
     ("post_allocator_metadata_reservations", 6184, "STACK-CHECKPOINT"),
     ("post_reservation_coverage_audit", 6184, "STACK-CHECKPOINT"),
+    ("pre_reclaim_contract_test", 6184, "STACK-CHECKPOINT"),
     ("post_reclaim_contract", 6184, "STACK-CHECKPOINT"),
     ("pre_reclaim", 6184, "STACK"),
     ("pre_cr3_transition", 6184, "STACK"),
@@ -218,6 +219,19 @@ class StackTelemetryTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(
             "missing stack telemetry phase(s): boot_info_acpi_root_table_captured",
+            result.stderr,
+        )
+
+    def test_requires_pre_reclaim_contract_test_checkpoint(self) -> None:
+        text = build_log("normal")
+        text = "".join(
+            line for line in text.splitlines(keepends=True)
+            if "phase=pre_reclaim_contract_test" not in line
+        )
+        result = self.run_parser(text)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "missing stack telemetry phase(s): pre_reclaim_contract_test",
             result.stderr,
         )
 
