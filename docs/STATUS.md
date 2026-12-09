@@ -8,17 +8,17 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #197** · `23955c7c8b80f22e8788dea88c7cefc6c9439c36` | **Passed** · full workflow and all nine QEMU profiles |
-| Latest attempted CI | **GitHub Actions #198** · `814f5da17da0d60d2b7467f7efeb113461e37bf7` | Failed at strict Rustfmt: one line-wrap difference in `src/boot/info.rs`; Cargo, Clippy, Kernel/ELF/ISO and QEMU did not run |
-| Kernel package | CI #197 | `0.0.80` experimental |
-| Rust compiler / Cargo | CI #197 | `rustc 1.100.1` / `cargo 1.100.1` |
-| Python repository regressions | CI #197 | **92 passed** |
-| Host memory-core tests | CI #197 | **88 passed** |
-| Hosted platform tests | CI #197 | **33 passed** across four crates |
-| Dependency governance | CI #197 | 86 packages · 0 policy failures |
-| Kernel / ELF / W^X / ISO | CI #197 | Passed; bootable ISO produced |
-| Five established + four Buddy capacity-fallback profiles | CI #197 | **9/9 PASS** |
-| Final Bootstrap Stack headroom | CI #197 | **14,328–24,248 B**; 2 KiB minimum met, 16 KiB target missed in 8/9 profiles |
+| Latest accepted exact-commit CI | **GitHub Actions #199** · `e3b12554bb9ddf8ec9f8f33c99471c391bc8048c` | **Passed** · full workflow and all nine QEMU profiles |
+| Kernel package | CI #199 | `0.0.80` experimental |
+| Rust compiler / Cargo | CI #199 | `rustc 1.100.1` / `cargo 1.100.1` |
+| Python repository regressions | CI #199 | **93 passed** |
+| Host memory-core tests | CI #199 | **88 passed**; one compile-fail documentation test passed |
+| Hosted platform tests | CI #199 | **33 passed** across four crates |
+| Dependency governance | CI #199 | 86 packages · 0 policy failures |
+| Clippy | CI #199 | Both memory-core and hosted-platform checks completed; warnings remain |
+| Kernel / ELF / W^X / ISO | CI #199 | Passed; four PT_LOAD segments checked, no W+X segment; ISO produced |
+| Established + Buddy capacity-fallback profiles | CI #199 | **9/9 PASS** |
+| Final Bootstrap Stack headroom | CI #199 | **47,944–49,224 B**; 16 KiB target met in all nine profiles |
 | Production CR3 activation | Current | **NO-GO** |
 | Stable OS release | Current | **Not released** |
 
@@ -29,105 +29,88 @@ GitHub Actions #193 on commit `df0333d` passed all five QEMU profiles. The
 reserved kernel BSS workspace. Typed token views remain tied to the live PMM
 allocator lifetime; no `PhysicalFrame<'static>` ownership token is created.
 
+The 16 KiB engineering target was met in all five profiles; the existing 2 KiB
+hard minimum remained unchanged. This acceptance covers measured bootstrap
+Stack and tested rollback paths only. It does not authorize production CR3
+activation, SMP, user-mode isolation or a stable release.
+
+## 3. Accepted K-03 and K-03A — PMM fallback and ACPI BSS storage
+
+CI #197 on exact commit `23955c7c8b80f22e8788dea88c7cefc6c9439c36`
+passed all nine QEMU profiles and proved the four Buddy capacity-only fallback
+paths. Each fallback reconstructed PMM, preserved frame/reservation accounting,
+performed a real allocation/release probe and reported
+`pmm_probe=1 committed=0 restored=1`. Non-capacity errors remain fail-closed;
+normal Buddy profiles still require the one-way ownership commit and per-zone
+inventory audit.
+
+CI #199 on exact commit
+`e3b12554bb9ddf8ec9f8f33c99471c391bc8048c` accepted K-03A. The bounded ACPI
+root-table catalog is stored in the one-shot `BootInfoStorage` BSS object
+alongside normalized memory regions. `BootInfoSnapshot` now holds only
+references/scalars and has a compile-time 32-byte size guard. The snapshot
+reservation covers the complete combined backing range; one-shot publication,
+ACPI validation/checksums, Limine response-pointer clearing and immutable
+access semantics remain in place.
+
+CI #199 passed 93 Python repository regressions, 88 host memory-core tests,
+one compile-fail documentation test, 33 hosted-platform tests, dependency
+governance (86 packages, zero policy failures), both Clippy jobs, Kernel build,
+ELF/W^X checks, ISO creation and all nine QEMU profiles. All four Buddy
+capacity-fault profiles again proved PMM restoration with a real
+allocation/release probe. QEMU diagnostics also report an available ACPI RSDP
+and a valid-checksum RSDT catalog with five entries.
+
 | QEMU profile | Final Stack headroom |
 |---|---:|
-| Normal | 21,640 B |
-| Exception | 21,640 B |
-| IST1 | 21,640 B |
-| CR3 rollback | 24,280 B |
-| HHDM NX rollback | 21,368 B |
+| Normal | 48,216 B |
+| Exception | 48,216 B |
+| IST1 | 48,216 B |
+| CR3 rollback | 49,224 B |
+| HHDM NX rollback | 47,944 B |
+| Buddy free-block fallback | 48,232 B |
+| Buddy bitmap fallback | 48,232 B |
+| Buddy prepared-descriptor fallback | 48,232 B |
+| Buddy committed-descriptor fallback | 48,232 B |
 
-The 16 KiB engineering target is met in all five profiles; the existing 2 KiB
-hard minimum remains unchanged. This acceptance covers the measured bootstrap
-Stack and tested rollback paths only. It does not authorize production CR3
-activation, SMP, user-mode isolation, or a stable release.
+All nine profiles retain the 256-byte canary, 2 KiB hard minimum and at least
+47,944 bytes final headroom. The 16 KiB engineering target is met in every
+profile without enlarging the 64 KiB bootstrap Stack or weakening checks.
+K-03 and K-03A are accepted.
 
-## 3. K-03 functional validation and K-03A Stack follow-up
+## 4. K-03B follow-up — linker BSS output alignment
 
-CI #195 on `f157f58` passed the 89 Python regression tests and project metadata
-check, then stopped at strict Rustfmt. CI #196 on `08d09f9` passed the updated
-Python inventory, metadata, strict Rustfmt, dependency-license audit,
-host/freestanding memory-core checks, 33 Hosted Platform tests, both Clippy
-jobs, Kernel build, ELF/W^X checks and ISO creation. Its first capacity-fallback
-profile reached the boot-complete marker and passed PMM reconstruction plus a
-real allocation/release probe, but the harness incorrectly required Buddy
-ownership commit in that fallback profile.
+CI #199 exposed a linker warning:
 
-CI #197 on exact commit
-`23955c7c8b80f22e8788dea88c7cefc6c9439c36` passed the complete workflow in
-1m 50s. It passed 92 Python tests, 88 host memory-core tests, 33 Hosted Platform
-tests, dependency governance (86 packages, zero policy failures), both Clippy
-jobs, Kernel build, ELF/W^X inspection, ISO creation and all nine QEMU profiles.
-All four new capacity-fault profiles—free-block, bitmap, prepared-descriptor
-and committed-descriptor—proved PMM restoration with a real allocation/release
-probe and no Buddy ownership commit. The normal committed-Buddy profiles
-continue to require the complete Buddy commit and per-zone inventory audit.
+`rust-lld: address (0xffffffff8005e000) of section .bss is not a multiple of alignment (65536)`
 
-The separate Stack regression remains open. Compared with CI #193, the
-high-water increased by 7,040 B in Normal, Exception, IST1 and HHDM NX rollback,
-and by 32 B in CR3 rollback. It is already present at
-`post_boot_info_phase_handoff` (45,104 B versus 38,064 B), before later Buddy
-work. CI #197 reports final headroom of 14,600 B in Normal/Exception/IST1,
-14,328 B in HHDM NX rollback, 14,600 B in free-block and bitmap fallback, and
-14,616 B in prepared-/committed-descriptor fallback; CR3 rollback retains
-24,248 B. The 2 KiB hard minimum passes in every profile, but the 16 KiB
-engineering target is missed in eight of nine profiles. Do not increase the
-64 KiB Stack, lower the hard minimum, or weaken canary, ownership, NX, TLB,
-rollback or fail-closed checks.
+The source contains `BuddyPageTableTestMemory` with `#[repr(C, align(65536))]`
+inside `.bss.zyros_buddy_page_table_test`, while `linker.ld` aligned the output
+`.bss` section to only 4 KiB. The next bounded maintenance change aligns the
+output `.bss` section to 64 KiB, adds a linker assertion and verifies the
+linked `BUDDY_PAGE_TABLE_TEST_MEMORY` symbol address in the ELF audit. This is
+a linker/ELF correctness cleanup; it must preserve the 64 KiB bootstrap Stack,
+all BSS reservations, W^X and all nine QEMU behaviors.
 
-Source inspection identifies a concrete large by-value payload carried by the
-new normal-path PMM fallback type: `BootInfoSnapshot` contains an inline
-`AcpiDiscovery`, whose `AcpiRsdpSnapshot` includes a 256-entry (`2,048`-byte)
-RSDT/XSDT catalog. `PhysicalFrameAllocator` and the reclaim/handoff wrappers
-own their generic memory-map source by value, so that catalog can be copied into
-multiple nested allocator/domain values. This is a source-level contributor
-consistent with the non-CR3-only frame growth; compiler-backed stack reduction
-is not yet claimed.
+CI #199 also completed Clippy with warnings (58 memory-core warnings and 52
+Kernel warnings in the reported jobs, plus hosted-platform warnings). These are
+tracked as engineering debt; do not apply broad `cargo clippy --fix` changes
+without reviewing semantics and exact diffs.
 
-### K-03A candidate — keep the ACPI catalog in reserved BootInfo BSS
+After K-03B is accepted, the next architectural milestone is K-04 Typed Boot
+Phases. Production CR3 activation remains **NO-GO**.
 
-Move the ACPI discovery value into the existing one-shot BootInfo BSS backing
-object alongside the normalized memory-region array. `BootInfoSnapshot` then
-holds a `&'static AcpiDiscovery` instead of the 2 KiB catalog inline, with a
-compile-time 32-byte size guard. Extend `storage_virtual_range()` to cover the
-complete combined backing object so the existing `BootInfoSnapshot` reservation
-covers both the memory map and ACPI catalog. Keep the one-shot publication
-ordering, ACPI validation/checksums, Limine response-pointer clearing and
-immutable access semantics unchanged. Update the ELF symbol inventory from
-`BOOT_MEMORY_REGION_STORAGE` to `BOOT_INFO_STORAGE`.
-
-This is a candidate only. The next exact-commit CI must pass strict Rustfmt,
-all host/freestanding/platform checks, both Clippy jobs, Kernel/ELF/W^X/ISO and
-all nine QEMU profiles, and must demonstrate at least 16,384 bytes of final
-headroom in every required profile while preserving the 2,048-byte hard
-minimum. If headroom remains below target, use compiler-backed frame-size
-evidence and additional phase extraction; do not treat the BSS move as proof
-until QEMU measurements confirm it.
-
-### CI #198 — Rustfmt-only rejection and correction candidate
-
-Exact-commit CI #198 on `814f5da17da0d60d2b7467f7efeb113461e37bf7` passed
-the 93 Python repository regressions and project metadata/committed-whitespace
-checks. It then failed strict Rustfmt on one canonical line-wrap difference
-in `src/boot/info.rs` at the `memory_region_storage_ptr` cast. The correction
-matches the formatter output reported by CI.
-
-No Cargo compilation, Clippy, Kernel/ELF/ISO build or QEMU profile ran in
-#198. Therefore this is a formatting-only recovery candidate; the K-03A BSS
-change and its Stack effect remain unvalidated. CI #197 remains the latest
-accepted exact-commit baseline. Rustfmt and every later gate must pass on the
-next exact commit before any runtime or Stack-reduction claim is made.
-
-## 4. Project completion boundary
+## 5. Project completion boundary
 
 ZyrOS is an experimental x86-64 kernel and hosted-platform foundation, not yet
 a general-purpose operating system or usable desktop. The kernel has boot,
-CPU exception/IST, PMM/Buddy, paging, DMA/shared-frame contracts and tested HHDM
-NX rollback foundations. Hardware interrupt controllers/timers, scheduler,
-processes, user mode, syscall/IPC, filesystem, networking, native services,
-Intelligence runtime, Device Fabric runtime, shell, desktop and applications
-remain incomplete. See [PROJECT_COMPLETION.md](PROJECT_COMPLETION.md) for the
-workstream-by-workstream assessment and dependency-aware next milestones.
+CPU exception/IST, PMM/Buddy, paging, DMA/shared-frame contracts, tested HHDM
+NX rollback, ACPI RSDP/root-table discovery and PMM capacity fallback.
+Hardware interrupt controllers/timers, scheduler, processes, user mode,
+syscall/IPC, filesystem, networking, native services, Intelligence runtime,
+Device Fabric runtime, shell, desktop and applications remain incomplete. See
+[PROJECT_COMPLETION.md](PROJECT_COMPLETION.md) for the workstream-by-workstream
+assessment and dependency-aware next milestones.
 
 ---
 

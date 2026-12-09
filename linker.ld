@@ -50,13 +50,24 @@ SECTIONS
         *(.got .got.*)
     } :data
 
-    .bss ALIGN(4K) (NOLOAD) :
+    /*
+     * BUDDY_PAGE_TABLE_TEST_MEMORY is a 64 KiB-aligned object in .bss.
+     * Align the output section itself to the maximum required input alignment;
+     * a 4 KiB-only section start causes rust-lld to emit a misalignment warning
+     * even when the individual input object is padded inside the section.
+     */
+    .bss ALIGN(64K) (NOLOAD) :
     {
+        __zyros_bss_start = .;
         *(COMMON)
         *(.bss .bss.*)
         . = ALIGN(4K);
         __zyros_rw_end = .;
+        __zyros_bss_end = .;
     } :data
+
+    ASSERT((ADDR(.bss) & 0xffff) == 0,
+           "ZyrOS BSS output section must be 64 KiB aligned")
 
     /*
      * A kernel-owned stack replaces Limine's temporary handoff stack before

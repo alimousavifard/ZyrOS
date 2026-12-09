@@ -13,22 +13,26 @@ The kernel is deliberately independent of AI, networking, cloud services, RHELMA
 ## Current engineering status
 
 - **Kernel package version:** `0.0.80` (experimental development version; not a stable release).
-- **Latest passing exact-commit CI:** GitHub Actions #197, commit `23955c7c8b80f22e8788dea88c7cefc6c9439c36` (`Correct Buddy capacity fallback harness audit`); the complete workflow passed in 1m 50s.
-- **Latest attempted CI:** GitHub Actions #198, commit `814f5da17da0d60d2b7467f7efeb113461e37bf7`, stopped at strict Rustfmt on one line-wrap difference in `src/boot/info.rs`; no Rust build or QEMU profile ran. A formatting-only recovery candidate is prepared; CI #197 remains the latest accepted baseline.
-- **Latest validated kernel behavior:** CI #197 passed 92 Python regressions, 88 host memory-core tests, 33 hosted platform tests, both Clippy jobs, Kernel/ELF/W^X/ISO checks and all nine QEMU profiles. All four Buddy capacity-fallback injections now prove PMM restoration and a real allocate/release probe.
-- **Bootstrap Stack boundary:** CI #197 retains the 2 KiB hard minimum in all nine profiles, but final headroom is 14,328–24,248 bytes; the 16 KiB engineering target is missed in eight profiles. K-03 is not accepted until this regression is resolved without enlarging the Stack or weakening its checks.
-- **Current kernel follow-up:** K-03A moves the bounded ACPI catalog into the already reserved BootInfo BSS backing so `BootInfoSnapshot` and allocator/domain values no longer carry the 2 KiB catalog inline. This is a measured Stack-reduction candidate, not yet accepted; exact-commit CI must confirm at least 16 KiB headroom in every required profile.
-- **QEMU coverage:** Normal, Exception, IST1, CR3 rollback, HHDM NX rollback, and four Buddy capacity-fallback profiles all pass in CI #197.
-- **Dependency governance:** CI #197's dependency-license audit inspected 86 resolved packages with zero policy failures; the hosted platform lockfile and `--locked` checks remain enforced.
-- **Historical repository regression:** run [47821744693](https://github.com/alimousavifard/ZyrOS/actions/runs/47821744693), commit `54d60dedadef0e2914e695bb0d32fccbeb7132ff`, stopped because the metadata checker traversed `.git`; GitHub Actions #147 (`905044332dfa15ea3229cb32557a98ed7707a985`) validated the Git-index inventory correction.
-- **Historical kernel regression:** GitHub Actions #142 (`7dbbc59905425c8023a5eddeacb41aae2714578e`) exposed candidate translation failures with `failure_mask=0x14`; GitHub Actions #143 (`ac547545deb0b1fef24d89cb12c3f9948b89c112`) accepted the hardware-managed Accessed bit policy and passed with a zero failure mask.
-- **HHDM alias W^X:** remediation remains deferred until active aliases, page sizes, ownership, TLB invalidation and rollback are fully covered by an accepted mutation design; see ADR-022.
-- **Historical governance:** C1.3.14 was accepted by GitHub Actions #152 (`28d1daf118f310ebd8a9751f6d7e1582cdd02d20`) and C1.3.15 by GitHub Actions #153 (`f92488b53e6ae694016f3d5a63d529f8b6240402`); dependency review remains tied to exact lockfile checksums.
-- **CI maintenance:** CI #176 upgrades `actions/cache` to v6 and adds cache/QEMU performance telemetry. A PR-01 candidate now buffers every profile outcome and renders one consolidated table, including failed and skipped profiles; exact-commit CI is pending.
+- **Latest passing exact-commit CI:** [GitHub Actions #199](https://github.com/alimousavifard/ZyrOS/actions), commit `e3b12554bb9ddf8ec9f8f33c99471c391bc8048c` (`Fix Rustfmt line wrap in boot info`); the complete workflow passed in 2m 34s.
+- **Latest validated kernel behavior:** CI #199 passed 93 Python regressions, 88 host memory-core tests plus one compile-fail documentation test, 33 hosted platform tests, 86-package dependency governance, both Clippy jobs, Kernel build, ELF/W^X checks, ISO creation and all nine QEMU profiles.
+- **K-03 / K-03A:** accepted by CI #199. All four Buddy capacity-only fault injections prove PMM restoration and a real allocation/release probe. The bounded ACPI root-table catalog is stored in the reserved BootInfo BSS object; `BootInfoSnapshot` has a compile-time 32-byte size guard.
+- **Bootstrap Stack boundary:** CI #199 reports 47,944–49,224 bytes final headroom across all nine profiles. The 16 KiB engineering target and 2 KiB hard minimum are met in every profile; the 64 KiB Stack and 256-byte canary are unchanged.
+- **Current linker follow-up:** CI #199 emitted a rust-lld warning because `.bss` starts at `0xffffffff8005e000` although a contained `BuddyPageTableTestMemory` object requires 64 KiB alignment. K-03B aligns the output section and adds linker/ELF assertions before K-04.
+- **Clippy debt:** both Clippy jobs pass, but warnings remain (58 memory-core and 52 Kernel warnings in CI #199, plus hosted-platform warnings). Review them incrementally; do not blindly apply automated fixes.
+- **Dependency governance:** CI #199 inspected 86 resolved packages with zero policy failures; the hosted platform lockfile and `--locked` checks remain enforced.
 - **Production address-space activation:** `NO-GO`. The CR3 transition remains a test-only probe; its successful rollback/retention test does not authorize production activation.
 - **Release status:** experimental kernel and hosted contracts; not a generally usable desktop, mobile, or server operating system.
 
 The authoritative current state and validation boundary are in [docs/STATUS.md](docs/STATUS.md).
+
+### Historical validation
+
+- **Historical repository regression:** run [47821744693](https://github.com/alimousavifard/ZyrOS/actions/runs/47821744693), commit `54d60dedadef0e2914e695bb0d32fccbeb7132ff`, stopped because the metadata checker traversed `.git`; GitHub Actions #147 (`905044332dfa15ea3229cb32557a98ed7707a985`) validated the Git-index inventory correction.
+- **Historical kernel regression:** GitHub Actions #142 (`7dbbc59905425c8023a5eddeacb41aae2714578e`) exposed candidate translation failures with `failure_mask=0x14`; GitHub Actions #143 (`ac547545deb0b1fef24d89cb12c3f9948b89c112`) accepted the hardware-managed Accessed bit policy and passed with a zero failure mask.
+- **Historical governance:** C1.3.14 was accepted by GitHub Actions #152 (`28d1daf118f310ebd8a9751f6d7e1582cdd02d20`) and C1.3.15 by GitHub Actions #153 (`f92488b53e6ae694016f3d5a63d529f8b6240402`); dependency review remains tied to exact lockfile checksums.
+- **CI maintenance:** CI #176 upgrades `actions/cache` to v6 and adds cache/QEMU performance telemetry.
+- **C1.3.14:** accepted by CI #152; the physical-frame allocator Clippy failure is fixed, both Clippy jobs pass, all five QEMU profiles pass, and the CR3 post-resume retention audit has a zero failure mask.
+- **C1.3.15:** documentation and IRQ architecture plan accepted by CI #153.
 
 ## Architecture at a glance
 

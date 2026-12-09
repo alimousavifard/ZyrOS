@@ -50,13 +50,10 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 
 ## Dependency-aware next sequence
 
-1. K-03A: reduce the enlarged `run_after_boot_info` frame by keeping the
-   2 KiB ACPI catalog in the already reserved BootInfo BSS storage; prove the
-   effect with exact-commit QEMU telemetry.
-2. K-03: close the 16 KiB Stack target in all nine profiles while retaining
-   capacity-only PMM fallback, exact inventory restoration and fail-closed
-   integrity/ownership behavior.
-3. K-04: extract typed boot phases without changing boot behavior.
+1. K-03B: align the linker `.bss` output section to the 64 KiB input-section
+   alignment required by `BuddyPageTableTestMemory`; add linker and ELF symbol
+   assertions and preserve all nine QEMU behaviors.
+2. K-04: extract typed boot phases without changing boot behavior.
 4. B2.0B.2: parse bounded immutable ACPI MADT/FADT snapshots.
 5. B2.0C/B2.1/B2.2/B2.3: PAT/MMIO, xAPIC/IOAPIC and one-shot hardware timer
    proof.

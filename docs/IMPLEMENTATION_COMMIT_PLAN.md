@@ -467,7 +467,7 @@ localizes the remaining high-water increase. Extract or reduce only the
 specific frame/workspace shown by telemetry; preserve reservation coverage,
 allocator metadata ownership, PMM/Buddy fallback and fail-closed behavior.
 
-### K-03 — Buddy workspace capacity fallback to PMM (Implementation candidate)
+### K-03 — Buddy workspace capacity fallback to PMM (Accepted by CI #199)
 
 **Commit subject**
 
@@ -499,15 +499,14 @@ fix(memory): preserve PMM on Buddy capacity fallback
 `.github/workflows/ci.yml`, QEMU scripts, `tests/`, and the current status/ADR
 records.
 
-**Acceptance**: normal Buddy commit path unchanged; only pure capacity
-shortages select PMM; no partial claim or ownership transfer; reconstructed PMM
-preserves total frames and reservations and can allocate/release a frame;
-non-capacity errors remain fail-closed; all five established QEMU profiles plus
-four injected capacity-fallback profiles pass. CI #197 on `23955c7` passes all
-nine profiles and the full workflow. K-03 is not accepted until the separate
-16 KiB Stack engineering target is restored in every required profile; the
-2 KiB hard minimum and all canary/ownership/NX/TLB/rollback checks remain
-mandatory.
+**Accepted by exact-commit CI #199** (`e3b12554bb9ddf8ec9f8f33c99471c391bc8048c`):
+all nine profiles pass. The four injected capacity-fallback profiles preserve
+frame/reservation accounting, reconstruct PMM, prove a real allocation/release
+probe and report `pmm_probe=1 committed=0 restored=1`. Normal Buddy commit and
+per-zone inventory remain mandatory; non-capacity errors remain fail-closed.
+Final Stack headroom is 47,944–49,224 B in all nine profiles, exceeding both the
+16 KiB engineering target and the 2 KiB hard minimum. The 64 KiB Stack,
+256-byte canary and all ownership/NX/TLB/rollback checks remain unchanged.
 
 ## Hosted architecture and platform
 
@@ -571,7 +570,7 @@ Linux integration tests. Windows support is a later separate stage.
 
 ## Kernel execution milestones
 
-### K-03A — Keep the ACPI catalog out of by-value BootInfo allocator state
+### K-03A — Keep the ACPI catalog out of by-value BootInfo allocator state (Accepted by CI #199)
 
 **Proposed subject**
 
@@ -579,21 +578,20 @@ Linux integration tests. Windows support is a later separate stage.
 perf(boot): move ACPI snapshot into reserved BootInfo BSS
 ```
 
-**Evidence and rationale**
+**Accepted evidence**
 
-CI #193 final Bootstrap Stack headroom was 21,368–24,280 B. After the K-03
-capacity-fallback implementation, CI #197 still passes the 2 KiB hard minimum
-but final headroom is 14,328–24,248 B; eight of nine profiles miss the 16 KiB
-engineering target. The 7,040 B high-water increase in the non-CR3 profiles is
-already present at `post_boot_info_phase_handoff`, before the later Buddy work.
+CI #193 final Bootstrap Stack headroom was 21,368–24,280 B. After K-03,
+CI #197 final headroom fell to 14,328–24,248 B, missing the 16 KiB engineering
+target in eight of nine profiles. The increase was present at
+`post_boot_info_phase_handoff`.
 
-`BootInfoSnapshot` currently embeds `AcpiDiscovery` by value. Its available
+`BootInfoSnapshot` had embedded `AcpiDiscovery` by value. Its available
 variant contains an `AcpiRsdpSnapshot` with a 256-entry `u64` root-table
-catalog (2,048 bytes). `PhysicalFrameAllocator` and the reclaim/handoff domain
-wrappers own their generic memory-map source by value, so this large catalog
-can be carried through multiple nested allocator/domain values. This is a
-source-level contributor consistent with the profile split; it is not yet a
-compiler-backed allocation measurement.
+catalog (2,048 bytes). Since allocator/domain wrappers own their generic
+memory-map source by value, the catalog could be carried through nested
+allocator/domain values. CI #199 accepted the BSS move: final headroom is now
+47,944–49,224 B in all nine profiles, and QEMU diagnostics report a valid
+ACPI RSDT checksum and five entries.
 
 **Implementation**
 
@@ -617,23 +615,58 @@ compiler-backed allocation measurement.
 `tests/test_boot_diagnostics.py`, `docs/STATUS.md`, `docs/ROADMAP.md`,
 `docs/PROJECT_COMPLETION.md`, `CHANGELOG.md`, and root `README.md`.
 
+**Accepted by exact-commit CI #199** (`e3b12554bb9ddf8ec9f8f33c99471c391bc8048c`):
+strict Rustfmt; 93 Python regressions; project metadata and committed
+whitespace; 86-package dependency governance; 88 host memory-core tests and
+one compile-fail documentation test; 33 hosted platform tests; both Clippy
+jobs; Kernel build; ELF/W^X and ISO; all nine QEMU profiles; BootInfo BSS
+reservation coverage; and at least 16,384 B final Stack headroom in every
+profile. Final headroom is 47,944–49,224 B. The 64 KiB Stack, 256-byte canary,
+2 KiB hard minimum and all ownership, PMM fallback, NX, TLB, rollback and
+fail-closed contracts remain intact.
+
+**CI #198 history**: exact commit `814f5da17da0d60d2b7467f7efeb113461e37bf7`
+passed 93 Python regressions and metadata/committed-whitespace checks, then
+failed strict Rustfmt on one line-wrap difference in `src/boot/info.rs`.
+The formatter correction was pushed in CI #199 and the complete candidate was
+accepted; #198 itself did not run Cargo, Clippy, Kernel/ELF/ISO or QEMU.
+
+### K-03B — Align the linker BSS output section to 64 KiB
+
+**Proposed subject**
+
+```text
+fix(linker): align kernel BSS for 64 KiB workspace
+```
+
+**Evidence and rationale**
+
+CI #199 completes the full workflow but rust-lld reports that output section
+`.bss` begins at `0xffffffff8005e000`, which is not a multiple of 65,536.
+`src/arch/x86_64/buddy_page_table.rs` declares
+`BuddyPageTableTestMemory` with `#[repr(C, align(65536))]` in a BSS input
+section, while `linker.ld` explicitly aligns the output `.bss` section to only
+4 KiB. The ELF currently has a writable PT_LOAD with 64 KiB `p_align`; the
+linker warning should be resolved and the actual symbol address audited rather
+than ignored.
+
+**Implementation**
+
+- Align the output `.bss` section to 64 KiB and add a linker `ASSERT` for
+  `ADDR(.bss)`.
+- Add an ELF audit for the linked `BUDDY_PAGE_TABLE_TEST_MEMORY` symbol's
+  64 KiB address alignment.
+- Add source-level regression tests for the linker assertion, static alignment
+  declaration and ELF audit.
+- Preserve the KernelImage/BSS reservation, writable-image and HHDM audits,
+  W^X policy, bootstrap Stack size and all memory ownership contracts.
+
 **Acceptance**: strict Rustfmt; Python regressions; project metadata and
 whitespace; dependency governance; host/freestanding memory-core checks;
-hosted platform tests and both Clippy jobs; Kernel build; ELF/W^X and ISO;
-all nine QEMU profiles; exact BootInfo BSS reservation coverage; and at least
-16,384 B final Bootstrap Stack headroom in every required profile while
-retaining the 2,048 B hard minimum. Do not increase the 64 KiB Stack or weaken
-any existing ownership, canary, PMM fallback, NX, TLB, rollback or fail-closed
-contract. If the BSS move does not meet the target, use compiler-backed frame
-size evidence before selecting the next extraction.
-
-**CI #198 recovery**: exact commit `814f5da17da0d60d2b7467f7efeb113461e37bf7`
-passed the 93 Python regressions and metadata/committed-whitespace checks, then
-failed strict Rustfmt on one line-wrap difference in
-`src/boot/info.rs` (`memory_region_storage_ptr`). The formatter-requested
-single-line cast is applied in the recovery candidate. Cargo, Clippy,
-Kernel/ELF/ISO and all nine QEMU profiles did not run in #198; no runtime or
-Stack-reduction conclusion is supported by that run.
+hosted platform tests and both Clippy jobs; Kernel build without the BSS
+alignment warning; ELF audit proves the Buddy pool symbol is 64 KiB aligned and
+no PT_LOAD is W+X; ISO and all nine QEMU profiles pass with existing stack,
+PMM/Buddy, NX, TLB and rollback telemetry unchanged in meaning.
 
 ### K-04 — Typed Boot Phases
 
@@ -861,16 +894,18 @@ Native ZyrOS integration waits for the local System API and networking runtime.
 4. K-02A.2 (stage-localize the high-water increase before optimizing)
 5. D-01 (hosted Device Model contracts may proceed independently after ARCH-00)
 6. K-02B (after K-02A.2 evidence is accepted)
-7. K-03 (independent Kernel memory fix; coordinate with K-02B only if files overlap)
-8. K-04
-9. K-05
-10. K-06
-11. K-07
-12. K-08
-13. K-09
-14. S-01
-15. D-02 and I-01 (hosted tracks; may proceed independently after their contracts)
-16. F-01 (requires D-01, D-02 and accepted transport/security contracts)
+7. K-03 (accepted by CI #199)
+8. K-03A (accepted by CI #199)
+9. K-03B (linker BSS alignment follow-up; next validation gate)
+10. K-04 (Typed Boot Phases, after K-03B)
+11. K-05
+12. K-06
+13. K-07
+14. K-08
+15. K-09
+16. S-01
+17. D-02 and I-01 (hosted tracks; may proceed independently after their contracts)
+18. F-01 (requires D-01, D-02 and accepted transport/security contracts)
 
 The order is a dependency-aware default, not a rule that independent hosted
 work must wait for all Kernel milestones. Each PR must remain independently

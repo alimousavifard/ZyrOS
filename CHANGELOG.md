@@ -1,3 +1,25 @@
+## Accepted — CI #199 K-03 / K-03A; K-03B linker alignment follow-up
+
+- Exact-commit CI #199 (`e3b12554bb9ddf8ec9f8f33c99471c391bc8048c`) passed the
+  full workflow: 93 Python regressions, 88 host memory-core tests, one
+  compile-fail documentation test, 33 hosted-platform tests, 86-package
+  dependency governance, both Clippy jobs, Kernel build, ELF/W^X checks, ISO
+  creation and all nine QEMU profiles.
+- Accept K-03: all four Buddy capacity-only fault-injection profiles prove
+  PMM reconstruction, exact frame/reservation accounting and a real
+  allocation/release probe; no Buddy ownership commit occurs in fallback.
+- Accept K-03A: move the bounded ACPI root-table catalog into the reserved
+  one-shot BootInfo BSS object. `BootInfoSnapshot` is constrained to 32 bytes;
+  QEMU reports valid ACPI RSDP/RSDT discovery.
+- Final Bootstrap Stack headroom is 47,944–49,224 bytes in all nine profiles.
+  The 16 KiB engineering target and 2 KiB hard minimum pass without changing
+  the 64 KiB Stack or 256-byte canary.
+- Record a linker warning for the `.bss` output section: its address is not
+  64 KiB aligned although it contains a 64 KiB-aligned Buddy test pool.
+  K-03B will align `.bss`, add a linker assertion and check the linked symbol.
+- Clippy passes but reports existing warnings; track and review them
+  incrementally rather than applying broad automated rewrites.
+
 ## Unreleased — CI #198 Rustfmt recovery candidate
 
 - Apply the exact single-line cast formatting reported by strict Rustfmt in

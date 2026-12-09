@@ -160,9 +160,10 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-02B.4 | Further pre-reclaim frame reduction | Deferred at CI #193; the later K-03 Stack regression is tracked separately by K-03A |
 | Kernel | K-02B | Measured Bootstrap Stack reduction | 16 KiB engineering target accepted by CI #193; preserve telemetry and 2 KiB hard minimum |
 | Platform | D-01 | Hosted `zyros-device-model` types and contract tests | ARCH-00 reviewed; separate workspace; may proceed in parallel |
-| Kernel | K-03 | Correct final Buddy workspace capacity fallback to PMM | Four capacity-fallback profiles pass CI #197; pending 16 KiB Stack target closeout |
-| Kernel | K-03A | Reduce the enlarged Orchestrator frame by keeping the ACPI catalog in reserved BootInfo BSS | Candidate; exact-commit QEMU must prove at least 16 KiB final headroom in all nine profiles |
-| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | K-03 accepted |
+| Kernel | K-03 | Correct final Buddy workspace capacity fallback to PMM | **Accepted — CI #199**; four capacity-fallback profiles prove PMM restoration and allocation/release |
+| Kernel | K-03A | Keep the ACPI catalog in reserved BootInfo BSS | **Accepted — CI #199**; 32-byte snapshot and 16 KiB+ headroom in all nine profiles |
+| Kernel | K-03B | Align linker `.bss` output for 64 KiB-aligned static storage | Candidate; linker assertion and ELF symbol audit require exact-commit CI |
+| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | K-03B accepted |
 | Kernel | K-05 | ACPI, MMIO, interrupt controller and timer sequence | Existing ADR-034 and Kernel acceptance gates |
 | Platform | D-02 | Linux Managed Agent read-only prototype | D-01 plus Agent security/update design |
 | Platform | I-01 | Intelligence runtime and policy-bounded diagnostics | Existing hosted contracts; no Kernel privilege |
@@ -282,46 +283,59 @@ unchanged.
 K-02B.4 is deferred. Do not spend additional Stack optimization effort unless
 new telemetry identifies a material regression or a new high-water source.
 
-## K-03 — Buddy workspace capacity fallback to PMM
+## K-03 — Buddy workspace capacity fallback to PMM (Accepted)
 
-The current candidate separates pure workspace-capacity shortages from
-arithmetic overflow, descriptor layout errors, invalid plans, preparation
-failures, manager-validation errors and claim leaks. Only `WorkspaceCapacity`
-before the one-way Buddy commit may restore the exact untransferred domain to
-PMM. The fallback PMM uses its own permanent BSS reservation, which is included
-in writable-image, HHDM alias and critical-mapping audits.
+The final Buddy preparation path distinguishes pure workspace-capacity
+shortages from arithmetic overflow, descriptor-layout errors, invalid plans,
+preparation failures, manager-validation failures and claim leaks. Only
+`WorkspaceCapacity` before the one-way Buddy commit may restore the exact
+untransferred domain to PMM. The fallback PMM uses its own permanent BSS
+reservation, included in writable-image, HHDM alias and critical-mapping audits.
 
-Four new QEMU feature profiles inject a shortage into free-block, bitmap,
-prepared-descriptor and committed-descriptor storage. Each must prove that
-claim words are clear, the original reservation inventory is preserved, and a
-real PMM frame can be allocated and returned.
+CI #197 first passed all nine QEMU profiles. CI #199 on exact commit
+`e3b12554bb9ddf8ec9f8f33c99471c391bc8048c` repeated all nine profiles after
+the ACPI BSS move. All four capacity-fallback profiles (free-block, bitmap,
+prepared-descriptor and committed-descriptor) reported
+`pmm_probe=1 committed=0 restored=1`, preserving frame/reservation accounting
+and proving a real PMM allocation/release. Normal Buddy profiles still require
+the one-way ownership commit and per-zone inventory audit. Non-capacity errors
+remain fail-closed.
 
-CI #197 (`23955c7c8b80f22e8788dea88c7cefc6c9439c36`) passed the full workflow
-in 1m 50s and all nine QEMU profiles. The four capacity-fallback profiles
-(free-block, bitmap, prepared-descriptor and committed-descriptor) each verified
-PMM reconstruction, exact reservation/frame accounting and a real allocate/
-release probe (`pmm_probe=1 committed=0 restored=1`). The normal Buddy profiles
-still require the one-way Buddy ownership commit and per-zone inventory audit.
+## K-03A — Keep the ACPI catalog out of by-value BootInfo allocator state (Accepted)
 
-The Stack regression remains separate from the now-passing fallback harness.
-Compared with CI #193, high-water is 7,040 B higher in the four non-CR3
-established profiles and 32 B higher in CR3 rollback; the increase is already
-present at `post_boot_info_phase_handoff`. CI #197 final headroom is
-14,328–24,248 B: the 2 KiB hard minimum passes in all nine profiles, but the
-16 KiB engineering target is missed in eight. Do not enlarge the 64 KiB Stack
-or weaken any checks.
+CI #199 accepts the bounded ACPI root-table catalog in the one-shot
+`BootInfoStorage` BSS object alongside normalized memory regions.
+`BootInfoSnapshot` now contains only references/scalars and has a compile-time
+32-byte size guard. `storage_virtual_range()` covers the complete combined
+backing object so the existing BootInfo reservation covers both components.
+One-shot publication, ACPI validation/checksums, Limine response-pointer
+clearing and immutable access semantics are preserved.
 
-The next K-03A candidate moves the 2,048-byte ACPI root-table catalog from the
-by-value `BootInfoSnapshot` into the already reserved BootInfo BSS backing.
-`BootInfoSnapshot` will retain only a static reference, and its complete backing
-range will remain explicitly reserved. This is a source-level frame-footprint
-reduction hypothesis; only exact-commit QEMU telemetry can prove the result.
-K-03 remains unaccepted until every required profile reaches at least 16 KiB
-final headroom and all ownership/fallback checks remain green.
+QEMU diagnostics report an available ACPI RSDP and a valid-checksum RSDT
+catalog with five entries. Final Bootstrap Stack headroom is:
 
-CI #198 (`814f5da`) rejected the candidate at strict Rustfmt on one line-wrap
-difference in `src/boot/info.rs`; the Python regression and metadata gates had
-passed, but no Rust build or QEMU profile ran. The formatting correction is
-prepared, not yet accepted. CI #197 remains the latest complete passing
-baseline; K-03A and K-03 remain open pending exact-commit validation and the
-16 KiB final-headroom target in all nine profiles.
+| Profile | Final headroom |
+|---|---:|
+| Normal / Exception / IST1 | 48,216 B |
+| CR3 rollback | 49,224 B |
+| HHDM NX rollback | 47,944 B |
+| Four Buddy capacity fallbacks | 48,232 B |
+
+All nine profiles retain the 256-byte canary and 2 KiB hard minimum, and all
+exceed the 16 KiB engineering target. The 64 KiB Stack was not enlarged.
+K-03 and K-03A are accepted; production CR3 activation remains NO-GO.
+
+## K-03B — Linker BSS output alignment (Candidate)
+
+CI #199 passed all functional gates but emitted:
+
+`rust-lld: address (0xffffffff8005e000) of section .bss is not a multiple of alignment (65536)`
+
+The source declares `BuddyPageTableTestMemory` with
+`#[repr(C, align(65536))]` in `.bss.zyros_buddy_page_table_test`, while the
+linker script aligned the output `.bss` section to 4 KiB. This follow-up aligns
+the output section to 64 KiB, adds a linker `ASSERT`, and makes the ELF audit
+verify that the linked `BUDDY_PAGE_TABLE_TEST_MEMORY` symbol address is 64 KiB
+aligned. The change must preserve the 64 KiB bootstrap Stack, all BSS
+reservations, W^X, and all nine QEMU behaviors. K-04 follows after K-03B is
+accepted.
