@@ -339,9 +339,6 @@ pub(super) fn build<'slots, 'phase, 'direct_map>(
             gdt_reserved_pages,
             task_state_segment_reserved_pages,
         },
-        snapshot_dependency_range: VirtualRange::new(
-            snapshot_virtual_start,
-            snapshot_byte_length,
-        ),
+        snapshot_dependency_range: VirtualRange::new(snapshot_virtual_start, snapshot_byte_length),
     })
 }
