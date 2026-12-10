@@ -22,7 +22,7 @@ class ReservationStatePhaseTests(unittest.TestCase):
     def test_phase_is_registered_after_existing_typed_inventory_modules(self) -> None:
         self.assertIn(
             "mod descriptor_state;\nmod frame_smoke_test;\n"
-            "mod machine_inventory;\nmod reservation_state;",
+            "mod machine_inventory;\nmod reservation_build;\nmod reservation_state;",
             self.orchestrator,
         )
 
@@ -105,7 +105,6 @@ class ReservationStatePhaseTests(unittest.TestCase):
 
     def test_stack_checkpoints_and_fail_closed_markers_remain_in_orchestrator(self) -> None:
         for marker in (
-            '"post_allocator_metadata_reservations"',
             '"post_reservation_coverage_audit"',
             '"pre_reclaim_contract_test"',
             '"post_reclaim_contract"',

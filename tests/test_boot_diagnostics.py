@@ -98,6 +98,9 @@ class BootDiagnosticTests(unittest.TestCase):
     def test_acpi_catalog_is_bss_backed_and_boot_snapshot_stays_small(self) -> None:
         info = BOOT_INFO.read_text(encoding="utf-8")
         orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
+        reservation_build = (
+            ROOT / "src" / "boot" / "orchestrator" / "reservation_build.rs"
+        ).read_text(encoding="utf-8")
         self.assertIn("struct BootInfoStorage", info)
         self.assertIn(
             "memory_regions: [MaybeUninit<MemoryRegion>; MAX_BOOT_MEMORY_REGIONS]",
@@ -118,8 +121,8 @@ class BootDiagnosticTests(unittest.TestCase):
             info,
         )
         self.assertIn("size_of::<BootInfoStorage>()", info)
-        self.assertIn("BootInfoSnapshot::storage_virtual_range()", orchestrator)
-        self.assertIn("MemoryReservationKind::BootInfoSnapshot", orchestrator)
+        self.assertIn("BootInfoSnapshot::storage_virtual_range()", reservation_build)
+        self.assertIn("MemoryReservationKind::BootInfoSnapshot", reservation_build)
         response_clear = info.index("clear_consumed_response_pointers()")
         acpi_bss_write = info.index(
             "ptr::addr_of_mut!((*storage_ptr).acpi).write(MaybeUninit::new(acpi))"
@@ -151,24 +154,41 @@ class BootDiagnosticTests(unittest.TestCase):
 
     def test_pre_reclaim_subphase_checkpoints_are_ordered(self) -> None:
         source = ORCHESTRATOR.read_text(encoding="utf-8")
-        phases = (
+        reservation_build = (
+            ROOT / "src" / "boot" / "orchestrator" / "reservation_build.rs"
+        ).read_text(encoding="utf-8")
+        orchestrator_phases = (
             "post_active_page_table_inventory",
             "post_page_table_ownership_and_hhdm_audit",
             "post_descriptor_state_capture",
-            "post_kernel_reservation_set",
-            "post_runtime_object_reservations",
-            "post_allocator_metadata_reservations",
-            "post_reservation_coverage_audit",
-            "post_reclaim_contract",
         )
         positions = []
-        for phase in phases:
+        for phase in orchestrator_phases:
             marker = f'"{phase}"'
             self.assertEqual(source.count(marker), 1, phase)
             positions.append(source.index(marker))
         self.assertEqual(positions, sorted(positions))
+        build_phases = (
+            "post_kernel_reservation_set",
+            "post_runtime_object_reservations",
+            "post_allocator_metadata_reservations",
+        )
+        build_positions = []
+        for phase in build_phases:
+            marker = f'"{phase}"'
+            self.assertEqual(reservation_build.count(marker), 1, phase)
+            build_positions.append(reservation_build.index(marker))
+        self.assertEqual(build_positions, sorted(build_positions))
+        build_call = source.index("reservation_build::build(")
+        coverage = source.index("reservation_state::audit_coverage(")
+        self.assertLess(positions[-1], build_call)
+        self.assertLess(build_call, coverage)
         self.assertLess(
-            positions[-1],
+            source.index('"post_reservation_coverage_audit"'),
+            source.index('"pre_reclaim_contract_test"'),
+        )
+        self.assertLess(
+            source.index('"post_reclaim_contract"'),
             source.index('phase=pre_reclaim'),
         )
 

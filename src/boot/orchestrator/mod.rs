@@ -8,6 +8,7 @@
 mod descriptor_state;
 mod frame_smoke_test;
 mod machine_inventory;
+mod reservation_build;
 mod reservation_state;
 
 use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
@@ -20,7 +21,6 @@ use crate::boot::buddy_handoff::{prepare_buddy_batch_preflight, BuddyBatchPrefli
 use crate::boot::diagnostics::{
     report_bootstrap_stack_audit_failure, report_bootstrap_stack_checkpoint,
 };
-use crate::boot::reservations::{reserve_runtime_object_range, reserve_virtual_range};
 use crate::boot::workspaces::{BootWorkspaces, BUDDY_DESCRIPTOR_STORAGE_WORDS};
 use crate::{arch, boot, memory};
 
@@ -320,263 +320,66 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         early_stack_end,
     );
 
-    // Build the physical ownership ledger before the PMM is allowed to issue
-    // frames. The registry storage itself is in the writable kernel image and
-    // is therefore covered by the image-page reservations below.
-    let mut reservation_registry = memory::MemoryReservationRegistry::new_uninit(reservation_slots);
-
-    let mut kernel_image_reserved_pages = 0u64;
-    let mut bootstrap_stack_reserved_pages = 0u64;
-    for page in kernel_image_layout.pages() {
-        let is_bootstrap_stack =
-            page.kind() == arch::x86_64::kernel_image::KernelImageSegmentKind::BootstrapStack;
-        let kind = if is_bootstrap_stack {
-            memory::MemoryReservationKind::BootstrapStack
-        } else {
-            memory::MemoryReservationKind::KernelImage
-        };
-        let reserved = match reserve_virtual_range(
-            &page_table_inspector,
-            &mut reservation_registry,
-            page.virtual_address().value(),
-            4096,
-            kind,
-            memory::MemoryReservationOwner::Kernel,
-            memory::ReservationLifetime::Permanent,
-        ) {
-            Ok(count) => count,
-            Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] Kernel image physical reservation: ");
-                arch::x86_64::serial::write_str(error);
-                arch::x86_64::serial::write_str("\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
-        let counter = if is_bootstrap_stack {
-            &mut bootstrap_stack_reserved_pages
-        } else {
-            &mut kernel_image_reserved_pages
-        };
-        *counter = match (*counter).checked_add(reserved) {
-            Some(count) => count,
-            None => {
-                arch::x86_64::serial::write_str(
-                    "[FAIL] Kernel image reservation counter overflow.\r\n",
-                );
-                debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
-    }
-
-    let (snapshot_virtual_start, snapshot_byte_length) =
-        boot::BootInfoSnapshot::storage_virtual_range();
-    let snapshot_reserved_pages = match reserve_virtual_range(
-        &page_table_inspector,
-        &mut reservation_registry,
-        snapshot_virtual_start,
-        snapshot_byte_length,
-        memory::MemoryReservationKind::BootInfoSnapshot,
-        memory::MemoryReservationOwner::Kernel,
-        memory::ReservationLifetime::Permanent,
-    ) {
-        Ok(count) => count,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Boot snapshot physical reservation: ");
-            arch::x86_64::serial::write_str(error);
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-
-    let mut active_page_table_reserved_frames = 0u64;
-    for record in active_page_table_records {
-        let physical_page = record.physical_address();
-        let owner = match reservation_registry
-            .owner_for_overlapping_range(physical_page, arch::x86_64::BASE_PAGE_SIZE)
-        {
-            Some(owner) => owner,
-            None => match arch::x86_64::memory_inventory::owner_for_physical_range(
-                &boot_info,
-                physical_page,
-                arch::x86_64::BASE_PAGE_SIZE,
-            ) {
-                Ok(owner) => owner,
-                Err(error) => {
-                    arch::x86_64::serial::write_str(
-                        "[FAIL] Active page-table owner classification: ",
-                    );
-                    arch::x86_64::serial::write_str(error.as_str());
-                    arch::x86_64::serial::write_str("\r\n");
-                    debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
+    let reservation_build = match reservation_build::build(
+        reservation_build::ReservationBuildInputs {
+            slots: reservation_slots,
+            inspector: &page_table_inspector,
+            boot_info: &boot_info,
+            kernel_image_layout: &kernel_image_layout,
+            active_page_table_records,
+            runtime_objects: reservation_build::RuntimeObjectRanges {
+                idt: reservation_build::VirtualRange::new(idtr.base(), idtr.limit() as u64 + 1),
+                gdt: reservation_build::VirtualRange::new(gdtr.base(), gdtr.limit() as u64 + 1),
+                task_state_segment: task_state_segment_range
+                    .map(|(start, length)| reservation_build::VirtualRange::new(start, length)),
             },
-        };
-        if let Err(error) = reservation_registry.reserve(
-            physical_page,
-            arch::x86_64::BASE_PAGE_SIZE,
-            memory::MemoryReservationKind::ActivePageTable,
-            owner,
-            memory::ReservationLifetime::UntilActiveAddressSpaceRetired,
-        ) {
-            arch::x86_64::serial::write_str("[FAIL] Active page-table reservation: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-        active_page_table_reserved_frames = match active_page_table_reserved_frames.checked_add(1) {
-            Some(count) => count,
-            None => {
-                arch::x86_64::serial::write_str(
-                    "[FAIL] Active page-table reservation counter overflow.\r\n",
-                );
-                debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
-    }
-
-    report_bootstrap_stack_checkpoint(
-        "post_kernel_reservation_set",
-        early_stack_start,
-        early_stack_end,
-    );
-
-    let idt_reserved_pages = match reserve_runtime_object_range(
-        &page_table_inspector,
-        &mut reservation_registry,
-        &boot_info,
-        idtr.base(),
-        idtr.limit() as u64 + 1,
-        memory::MemoryReservationKind::DescriptorTable,
-        memory::ReservationLifetime::Permanent,
-    ) {
-        Ok(count) => count,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] IDT reservation: ");
-            arch::x86_64::serial::write_str(error);
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-    let gdt_reserved_pages = match reserve_runtime_object_range(
-        &page_table_inspector,
-        &mut reservation_registry,
-        &boot_info,
-        gdtr.base(),
-        gdtr.limit() as u64 + 1,
-        memory::MemoryReservationKind::DescriptorTable,
-        memory::ReservationLifetime::UntilReplaced,
-    ) {
-        Ok(count) => count,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] GDT reservation: ");
-            arch::x86_64::serial::write_str(error);
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-
-    let task_state_segment_reserved_pages = match current_tss {
-        Some(tss) => match reserve_runtime_object_range(
-            &page_table_inspector,
-            &mut reservation_registry,
-            &boot_info,
-            tss.base(),
-            tss.length(),
-            memory::MemoryReservationKind::TaskStateSegment,
-            memory::ReservationLifetime::UntilReplaced,
-        ) {
-            Ok(count) => count,
-            Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] Active TSS reservation: ");
-                arch::x86_64::serial::write_str(error);
-                arch::x86_64::serial::write_str("\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
+            allocator_metadata: reservation_build::AllocatorMetadataRanges {
+                primary: reservation_build::VirtualRange::new(
+                    free_storage_virtual_start,
+                    free_storage_byte_length,
+                ),
+                restored: reservation_build::VirtualRange::new(
+                    restored_free_storage_virtual_start,
+                    restored_free_storage_byte_length,
+                ),
+                buddy_fallback: reservation_build::VirtualRange::new(
+                    buddy_fallback_free_storage_virtual_start,
+                    buddy_fallback_free_storage_byte_length,
+                ),
+            },
+            early_stack_start,
+            early_stack_end,
         },
-        None => 0,
-    };
-
-    report_bootstrap_stack_checkpoint(
-        "post_runtime_object_reservations",
-        early_stack_start,
-        early_stack_end,
-    );
-
-    let allocator_metadata_reserved_pages = match reserve_virtual_range(
-        &page_table_inspector,
-        &mut reservation_registry,
-        free_storage_virtual_start,
-        free_storage_byte_length,
-        memory::MemoryReservationKind::AllocatorMetadata,
-        memory::MemoryReservationOwner::Kernel,
-        memory::ReservationLifetime::Permanent,
     ) {
-        Ok(count) => count,
+        Ok(evidence) => evidence,
         Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Allocator metadata physical reservation: ");
-            arch::x86_64::serial::write_str(error);
+            arch::x86_64::serial::write_str("[FAIL] ");
+            arch::x86_64::serial::write_str(error.context());
+            if let Some(detail) = error.detail() {
+                arch::x86_64::serial::write_str(": ");
+                arch::x86_64::serial::write_str(detail);
+            }
             arch::x86_64::serial::write_str("\r\n");
             debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
     };
-
-    let restored_allocator_metadata_reserved_pages = match reserve_virtual_range(
-        &page_table_inspector,
-        &mut reservation_registry,
-        restored_free_storage_virtual_start,
-        restored_free_storage_byte_length,
-        memory::MemoryReservationKind::AllocatorMetadata,
-        memory::MemoryReservationOwner::Kernel,
-        memory::ReservationLifetime::Permanent,
-    ) {
-        Ok(count) => count,
-        Err(error) => {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Restored allocator metadata physical reservation: ",
-            );
-            arch::x86_64::serial::write_str(error);
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-
-    let buddy_fallback_allocator_metadata_reserved_pages = match reserve_virtual_range(
-        &page_table_inspector,
-        &mut reservation_registry,
-        buddy_fallback_free_storage_virtual_start,
-        buddy_fallback_free_storage_byte_length,
-        memory::MemoryReservationKind::AllocatorMetadata,
-        memory::MemoryReservationOwner::Kernel,
-        memory::ReservationLifetime::Permanent,
-    ) {
-        Ok(count) => count,
-        Err(error) => {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Buddy-fallback allocator metadata physical reservation: ",
-            );
-            arch::x86_64::serial::write_str(error);
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-
-    report_bootstrap_stack_checkpoint(
-        "post_allocator_metadata_reservations",
-        early_stack_start,
-        early_stack_end,
-    );
+    let reservation_build::ReservationBuildEvidence {
+        registry: reservation_registry,
+        report: reservation_report,
+    } = reservation_build;
+    let kernel_image_reserved_pages = reservation_report.kernel_image_reserved_pages;
+    let bootstrap_stack_reserved_pages = reservation_report.bootstrap_stack_reserved_pages;
+    let snapshot_reserved_pages = reservation_report.snapshot_reserved_pages;
+    let active_page_table_reserved_frames = reservation_report.active_page_table_reserved_frames;
+    let allocator_metadata_reserved_pages = reservation_report.allocator_metadata_reserved_pages;
+    let restored_allocator_metadata_reserved_pages =
+        reservation_report.restored_allocator_metadata_reserved_pages;
+    let buddy_fallback_allocator_metadata_reserved_pages =
+        reservation_report.buddy_fallback_allocator_metadata_reserved_pages;
+    let idt_reserved_pages = reservation_report.idt_reserved_pages;
+    let gdt_reserved_pages = reservation_report.gdt_reserved_pages;
+    let task_state_segment_reserved_pages = reservation_report.task_state_segment_reserved_pages;
 
     let reservation_evidence =
         match reservation_state::audit_coverage(&boot_info, &reservation_registry) {

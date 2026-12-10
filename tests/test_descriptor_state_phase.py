@@ -27,7 +27,7 @@ class DescriptorStatePhaseTests(unittest.TestCase):
         )
         checkpoint = self.orchestrator.index('"post_descriptor_state_capture"')
         reservation_setup = self.orchestrator.index(
-            "MemoryReservationRegistry::new_uninit("
+            "reservation_build::build("
         )
         self.assertLess(inventory, capture)
         self.assertLess(capture, checkpoint)
