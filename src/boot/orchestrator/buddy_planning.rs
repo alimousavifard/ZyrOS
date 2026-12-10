@@ -7,9 +7,8 @@
 //! issuing claims, or mutating the PMM.
 
 use crate::memory::{
-    BuddyZoneClass, FrameSize, MemoryMapZonePlanner, MemoryRegionSource,
-    MemoryReservationRegistry, MemoryZoneClassPolicy, MemoryZonePlanError,
-    MemoryZonePlanSummary, PhysicalFrameAllocator,
+    BuddyZoneClass, FrameSize, MemoryMapZonePlanner, MemoryRegionSource, MemoryReservationRegistry,
+    MemoryZoneClassPolicy, MemoryZonePlanError, MemoryZonePlanSummary, PhysicalFrameAllocator,
 };
 
 /// Validated PMM/zone parity and complete fixed-workspace metadata requirements.

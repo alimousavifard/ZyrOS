@@ -16,7 +16,7 @@ use crate::boot::buddy_handoff::{
     prepare_buddy_batch_preflight, BuddyBatchPreflightError, BuddyBatchPreflightReport,
 };
 use crate::memory::{
-    BuddyFreeBlockSlot, BuddyZoneClass, BuddyZoneClaimError, FrameAllocatorError, FrameSize,
+    BuddyFreeBlockSlot, BuddyZoneClaimError, BuddyZoneClass, FrameAllocatorError, FrameSize,
     MemoryRegionSource, MemoryZoneClassPolicy, MemoryZonePlan, MemoryZonePlanError,
     MemoryZonePlanSummary, PhysicalFrameAllocator, PhysicalFrameHandoffError,
 };
@@ -124,9 +124,7 @@ impl BuddyRehearsalError {
 
     pub(super) const fn debug_marker(self) -> &'static str {
         match self {
-            Self::RuntimeStressUnavailable => {
-                "[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_UNAVAILABLE\r\n"
-            }
+            Self::RuntimeStressUnavailable => "[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_UNAVAILABLE\r\n",
             Self::BatchPreflight(_) => "[DEBUG] ZYROS_BUDDY_BATCH_PREFLIGHT_FAILED\r\n",
             _ => "[DEBUG] ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_FAILED\r\n",
         }

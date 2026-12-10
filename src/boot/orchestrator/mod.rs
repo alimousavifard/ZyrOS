@@ -14,6 +14,7 @@ mod pmm_preparation;
 mod reservation_build;
 mod reservation_state;
 
+use self::buddy_rehearsal::{BuddyBatchOutcome, BuddyRehearsalError};
 use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
 use crate::arch::x86_64::entry::BOOTSTRAP_STACK_BYTES;
 use crate::boot::activation::{
@@ -21,7 +22,6 @@ use crate::boot::activation::{
 };
 use crate::boot::allocator::allocate_frame_or_halt;
 use crate::boot::buddy_handoff::{prepare_buddy_batch_preflight, BuddyBatchPreflightError};
-use self::buddy_rehearsal::{BuddyBatchOutcome, BuddyRehearsalError};
 use crate::boot::diagnostics::{
     report_bootstrap_stack_audit_failure, report_bootstrap_stack_checkpoint,
 };
@@ -604,56 +604,59 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     arch::x86_64::serial::write_dec_u64(pmm_report.reservation_records);
     arch::x86_64::serial::write_str("\r\n");
 
-    let buddy_planning =
-        match buddy_planning::prepare(&frame_allocator, &reservation_registry, frame_size) {
-            Ok(evidence) => evidence,
-            Err(buddy_planning::BuddyPlanningError::ZonePlanning(error)) => {
-                arch::x86_64::serial::write_str("[FAIL] Buddy zone planning audit: ");
-                arch::x86_64::serial::write_str(error.as_str());
-                arch::x86_64::serial::write_str("\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_BUDDY_ZONE_PLAN_AUDIT_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-            Err(buddy_planning::BuddyPlanningError::InventoryMismatch {
-                planned_frames,
-                pmm_frames,
-                zones,
-            }) => {
-                arch::x86_64::serial::write_str(
-                    "[FAIL] Buddy zone plan does not match the active PMM frame inventory.\r\n",
-                );
-                arch::x86_64::serial::write_str("[BUDDY-PLAN] planned_frames=");
-                arch::x86_64::serial::write_dec_u64(planned_frames);
-                arch::x86_64::serial::write_str(" pmm_frames=");
-                arch::x86_64::serial::write_dec_u64(pmm_frames);
-                arch::x86_64::serial::write_str(" zones=");
-                arch::x86_64::serial::write_dec_u64(zones as u64);
-                arch::x86_64::serial::write_str("\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_BUDDY_ZONE_PLAN_PARITY_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-            Err(buddy_planning::BuddyPlanningError::InvalidClaimWorkspaceRequirement) => {
-                arch::x86_64::serial::write_str(
-                    "[FAIL] Buddy zone claim-workspace requirement is invalid.\r\n",
-                );
-                debugcon_write_str("[DEBUG] ZYROS_BUDDY_METADATA_PREFLIGHT_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-            Err(buddy_planning::BuddyPlanningError::InvalidMetadataWorkspaceSize) => {
-                arch::x86_64::serial::write_str(
-                    "[FAIL] Buddy metadata workspace size overflowed or is empty.\r\n",
-                );
-                debugcon_write_str("[DEBUG] ZYROS_BUDDY_METADATA_PREFLIGHT_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-            Err(buddy_planning::BuddyPlanningError::IncompleteMetadataCoverage) => {
-                arch::x86_64::serial::write_str(
-                    "[FAIL] Buddy metadata workspace does not cover the complete planned inventory.\r\n",
-                );
-                debugcon_write_str("[DEBUG] ZYROS_BUDDY_METADATA_PREFLIGHT_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
+    let buddy_planning = match buddy_planning::prepare(
+    &frame_allocator,
+    &reservation_registry,
+    frame_size,
+) {
+        Ok(evidence) => evidence,
+        Err(buddy_planning::BuddyPlanningError::ZonePlanning(error)) => {
+            arch::x86_64::serial::write_str("[FAIL] Buddy zone planning audit: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_ZONE_PLAN_AUDIT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        Err(buddy_planning::BuddyPlanningError::InventoryMismatch {
+            planned_frames,
+            pmm_frames,
+            zones,
+        }) => {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Buddy zone plan does not match the active PMM frame inventory.\r\n",
+            );
+            arch::x86_64::serial::write_str("[BUDDY-PLAN] planned_frames=");
+            arch::x86_64::serial::write_dec_u64(planned_frames);
+            arch::x86_64::serial::write_str(" pmm_frames=");
+            arch::x86_64::serial::write_dec_u64(pmm_frames);
+            arch::x86_64::serial::write_str(" zones=");
+            arch::x86_64::serial::write_dec_u64(zones as u64);
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_ZONE_PLAN_PARITY_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        Err(buddy_planning::BuddyPlanningError::InvalidClaimWorkspaceRequirement) => {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Buddy zone claim-workspace requirement is invalid.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_METADATA_PREFLIGHT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        Err(buddy_planning::BuddyPlanningError::InvalidMetadataWorkspaceSize) => {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Buddy metadata workspace size overflowed or is empty.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_METADATA_PREFLIGHT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        Err(buddy_planning::BuddyPlanningError::IncompleteMetadataCoverage) => {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Buddy metadata workspace does not cover the complete planned inventory.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_METADATA_PREFLIGHT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
     let buddy_planning::BuddyPlanningEvidence {
         summary: buddy_zone_summary,
         required_claim_words: buddy_claim_words,

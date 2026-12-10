@@ -19,9 +19,10 @@ class BuddyPlanningPhaseTests(unittest.TestCase):
 
     def test_phase_is_registered_and_owns_summary_and_metadata_preflight(self) -> None:
         self.assertIn("mod buddy_planning;", self.orchestrator)
+        normalized_orchestrator = "".join(self.orchestrator.split())
         self.assertIn(
-            "buddy_planning::prepare(&frame_allocator, &reservation_registry, frame_size)",
-            self.orchestrator,
+            "buddy_planning::prepare(&frame_allocator,&reservation_registry,frame_size,)",
+            normalized_orchestrator,
         )
         self.assertIn("MemoryMapZonePlanner::summarize(", self.phase)
         self.assertIn("ZonePlanning(MemoryZonePlanError)", self.phase)
