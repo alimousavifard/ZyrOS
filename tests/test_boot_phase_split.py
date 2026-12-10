@@ -10,12 +10,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
+CANDIDATE_PAGE_TABLE = ROOT / "src" / "boot" / "orchestrator" / "candidate_page_table.rs"
 
 
 class BootPhaseSplitTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.source = ORCHESTRATOR.read_text(encoding="utf-8")
+        cls.candidate_phase = CANDIDATE_PAGE_TABLE.read_text(encoding="utf-8")
         cls.run_start = cls.source.index("pub(crate) fn run() -> ! {")
         handoff = re.search(
             r"(?m)^[ \t]*run_after_boot_info\(\s*captured_boot_state\s*\)[ \t]*$",
@@ -36,8 +38,15 @@ class BootPhaseSplitTests(unittest.TestCase):
     def test_post_boot_info_helper_is_a_non_inlined_frame(self) -> None:
         self.assertGreater(self.helper_start, self.handoff_call)
         helper_body = self.source[self.helper_start :]
-        self.assertIn("BootWorkspaces::initialize_critical_table_frame_storage(", helper_body)
-        self.assertIn("critical_table_frame_active.fill(false)", helper_body)
+        # The post-BootInfo frame delegates the bounded table-pool work to its
+        # own non-inlined typed phase; the implementation now lives there.
+        candidate_call = helper_body.index("candidate_page_table::initialize(")
+        self.assertNotIn("BootWorkspaces::initialize_critical_table_frame_storage(", helper_body)
+        # The later reset belongs to the independent table-frame reclamation path.
+        self.assertNotIn("critical_table_frame_active.fill(false)", helper_body[:candidate_call])
+        self.assertIn("#[inline(never)]", self.candidate_phase)
+        self.assertIn("BootWorkspaces::initialize_critical_table_frame_storage(", self.candidate_phase)
+        self.assertIn("table_frame_active.fill(false)", self.candidate_phase)
         self.assertNotIn("let mut critical_table_frames: [Option<memory::PhysicalFrame", helper_body)
 
     def test_phase_handoff_occurs_after_boot_info_capture(self) -> None:

@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 WORKSPACES = (ROOT / "src/boot/workspaces.rs").read_text(encoding="utf-8")
 ORCHESTRATOR = (ROOT / "src/boot/orchestrator/mod.rs").read_text(encoding="utf-8")
+CANDIDATE_PAGE_TABLE = (ROOT / "src/boot/orchestrator/candidate_page_table.rs").read_text(encoding="utf-8")
 WORKFLOW = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
 
@@ -34,9 +35,16 @@ class CriticalTableWorkspaceTests(unittest.TestCase):
         self.assertIn("pointer.add(index).write(None)", WORKSPACES)
 
     def test_orchestrator_uses_workspace_instead_of_local_512_token_array(self) -> None:
+        # The orchestrator passes the paired BSS slices into the extracted
+        # phase; that phase owns initialization and token-view construction.
         self.assertIn("critical_table_frame_storage,", ORCHESTRATOR)
-        self.assertIn("BootWorkspaces::initialize_critical_table_frame_storage(", ORCHESTRATOR)
-        self.assertIn("critical_table_frame_active.fill(false)", ORCHESTRATOR)
+        self.assertIn("critical_table_frame_active,", ORCHESTRATOR)
+        candidate_call = ORCHESTRATOR.index("candidate_page_table::initialize(")
+        self.assertNotIn("BootWorkspaces::initialize_critical_table_frame_storage(", ORCHESTRATOR)
+        # A later bitmap reset is intentionally retained by the table-frame reclaim path.
+        self.assertNotIn("critical_table_frame_active.fill(false)", ORCHESTRATOR[:candidate_call])
+        self.assertIn("BootWorkspaces::initialize_critical_table_frame_storage(", CANDIDATE_PAGE_TABLE)
+        self.assertIn("table_frame_active.fill(false)", CANDIDATE_PAGE_TABLE)
         self.assertNotIn(
             "let mut critical_table_frames: [Option<memory::PhysicalFrame<'_>>;",
             ORCHESTRATOR,

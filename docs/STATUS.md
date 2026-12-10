@@ -8,17 +8,18 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #218** · `12202945f9c0137e50004c5bcc29356114d3bcf0` | **Passed** · full workflow and all nine QEMU profiles |
-| Kernel package | CI #218 | `0.0.80` experimental |
-| Rust compiler / Cargo | CI #218 | `rustc 1.100.1` / `cargo 1.100.1` |
-| Python repository regressions | CI #218 | **139 passed** |
-| Host memory-core tests | CI #218 | **88 passed**; one compile-fail documentation test passed |
-| Hosted platform tests | CI #218 | **33 passed** across four crates |
-| Dependency governance | CI #218 | 86 packages · 0 policy failures |
-| Clippy / Kernel warnings | CI #218 | Both Clippy jobs and Kernel build completed; warnings remain (53 Kernel build warnings, 31 memory-core library warnings, 58 memory-core test warnings, plus hosted-platform warnings) |
-| Kernel / ELF / W^X / ISO | CI #218 | Passed; ISO produced |
-| Established + Buddy capacity-fallback profiles | CI #218 | **9/9 PASS** |
-| Final Bootstrap Stack headroom | CI #218 | **48,184–49,448 B**; 16 KiB target met in all nine profiles |
+| Latest accepted exact-commit CI | **GitHub Actions #223** · `98d3ece8698d10ffd1974ca984f4a0846a5a701c` | **Passed** · full workflow and all nine QEMU profiles |
+| Latest attempted CI | **GitHub Actions #224** · `83786407629f53478ee620c4f6d194294f69c102` | **Failed in initial Python regressions** · 164/166 passed; Rust setup, build and QEMU were not reached |
+| Kernel package | CI #223 | `0.0.80` experimental |
+| Rust compiler / Cargo | CI #223 | `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)` |
+| Python repository regressions | CI #223 | **158 passed** |
+| Host memory-core tests | CI #223 | **88 passed**; one compile-fail documentation test passed |
+| Hosted platform tests | CI #223 | **33 passed** across four crates |
+| Dependency governance | CI #223 | 86 packages · 0 policy failures |
+| Clippy / Kernel warnings | CI #223 | Both Clippy jobs and Kernel build completed; warnings remain (53 Kernel, 4 memory-core library, 58 memory-core test-target, and 2 each in hosted capabilities and device-protocol crates) |
+| Kernel / ELF / W^X / ISO | CI #223 | Passed; ISO produced |
+| Established + Buddy capacity-fallback profiles | CI #223 | **9/9 PASS** |
+| Final Bootstrap Stack headroom | CI #223 | **48,616–49,784 B**; 16 KiB target met in all nine profiles |
 | Production CR3 activation | Current | **NO-GO** |
 | Stable OS release | Current | **Not released** |
 
@@ -338,6 +339,23 @@ modify CR3, perform TLB operations, reclaim page-table frames or alter the
 final Buddy handoff. Those responsibilities remain for later K-04D substeps.
 Exact-commit Rustfmt, compilation, Clippy, Kernel/ELF/ISO and all nine QEMU
 profiles are required before K-04D1 acceptance.
+
+### CI #224 diagnostic — stale source-level regression contracts
+
+Exact commit `83786407629f53478ee620c4f6d194294f69c102` stopped in the initial
+repository Python regression step. Of 166 tests, 164 passed and two legacy
+assertions failed because they still required
+`BootWorkspaces::initialize_critical_table_frame_storage` and the activity
+bitmap reset to remain textually inside `run_after_boot_info` / `mod.rs`.
+K-04D1 intentionally moved those operations into the non-inlined
+`candidate_page_table::initialize` phase.
+
+The failure is a test-contract mismatch, not evidence of a runtime paging or
+allocator failure. Rust toolchain setup, Rustfmt, Cargo, Clippy, Kernel/ELF/ISO
+and all nine QEMU profiles were not reached. The current corrective candidate
+updates both legacy regressions to verify the new phase ownership and the
+orchestrator's forwarding of the paired BSS workspaces. K-04D1 remains
+unaccepted until the complete exact-commit CI passes.
 
 ### Remaining K-04D sequence
 

@@ -944,8 +944,10 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
    **Primary files**: `src/boot/orchestrator/mod.rs`,
    `src/boot/orchestrator/candidate_page_table.rs`,
    `tests/test_candidate_page_table_phase.py`,
-   `tests/test_reservation_state_phase.py`, `README.md`,
-   `docs/STATUS.md`, `docs/ROADMAP.md`, `docs/PROJECT_COMPLETION.md`,
+   `tests/test_reservation_state_phase.py`,
+   `tests/test_boot_phase_split.py`, `tests/test_critical_table_workspace.py`,
+   `README.md`, `docs/STATUS.md`, `docs/ROADMAP.md`,
+   `docs/PROJECT_COMPLETION.md`,
    `CHANGELOG.md`.
 
    **Acceptance**: all Python regressions and project metadata/inventory checks;
@@ -954,6 +956,16 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
    all nine QEMU profiles. Preserve original failure/debug diagnostics, Stack
    checkpoint order, HHDM safety contract and at least 16,384 bytes final Stack
    headroom in every profile.
+
+   **CI #224 result and corrective regression update**
+
+   Exact commit `83786407629f53478ee620c4f6d194294f69c102` ran 166 Python
+   regressions; 164 passed and two legacy source assertions failed because
+   workspace initialization had moved into `candidate_page_table.rs`.
+   Update `test_boot_phase_split.py` and `test_critical_table_workspace.py`
+   to assert the extracted phase owns initialization and `mod.rs` forwards
+   the paired BSS buffers. CI stopped before Rust toolchain setup, so Rustfmt,
+   Cargo, Clippy, Kernel/ELF/ISO and all nine QEMU profiles remain pending.
 
 10. **K-04D2–K-04D5 — Remaining detached paging validation (planned)**
 

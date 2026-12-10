@@ -1,6 +1,6 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline:** exact-commit CI #216, commit `c81ba6ba9e6ca07848ee17c5d63ceb49cd5e2be0`, 2026-12-10.
+**Assessment baseline:** latest accepted exact-commit CI #223, commit `98d3ece8698d10ffd1974ca984f4a0846a5a701c`, 2026-12-10.
 **Kernel package:** `0.0.80` experimental.
 **Release status:** no stable or generally usable OS release.
 
@@ -134,6 +134,14 @@ BSS-backed 512-frame candidate page-table token pool, activity-bitmap reset
 and detached-root constructor while preserving the explicit active-HHDM and
 exclusive-frame safety contract. Mapping construction, permission/alias
 audits, lifecycle experiments and NX transactions remain later K-04D work.
+
+CI #224 at commit `83786407629f53478ee620c4f6d194294f69c102` ran 166 Python
+regressions and failed two legacy source assertions that still expected the
+candidate table workspace initializer in `mod.rs` and `run_after_boot_info`.
+The operations now belong to `candidate_page_table::initialize`. The failure
+occurred before Rust toolchain setup; no Rust build or QEMU profile ran. The
+current follow-up updates those regression contracts, and K-04D1 remains
+unaccepted pending the complete CI workflow.
 
 ## Historical K-04A test-matcher failure — CI #202
 

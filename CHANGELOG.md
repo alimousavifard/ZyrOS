@@ -1,3 +1,21 @@
+## Candidate follow-up — K-04D1 regression contracts after CI #224
+
+- Exact failed commit: `83786407629f53478ee620c4f6d194294f69c102`
+  (`refactor(boot): extract detached candidate page-table initialization`).
+- The initial repository regression suite ran 166 tests: 164 passed and two
+  legacy source-level assertions failed.
+- `test_boot_phase_split.py` still expected the BSS token-pool initializer and
+  activity-bitmap reset inside `run_after_boot_info`.
+- `test_critical_table_workspace.py` still expected those operations inside
+  `src/boot/orchestrator/mod.rs`.
+- K-04D1 intentionally moved both operations into the non-inlined
+  `candidate_page_table::initialize` phase. The corrective candidate updates
+  the regressions to verify that ownership and the orchestrator's forwarding
+  of the paired BSS workspaces.
+- Rust toolchain setup, Rustfmt, Cargo, Clippy, Kernel/ELF/ISO and all nine
+  QEMU profiles were not reached. K-04D1 remains a candidate until the full
+  exact-commit workflow passes.
+
 ## Candidate — K-04D1 detached candidate page-table workspace initialization
 
 - Add `src/boot/orchestrator/candidate_page_table.rs` with a non-inlined,
