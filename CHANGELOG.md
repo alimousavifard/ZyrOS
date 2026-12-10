@@ -1,28 +1,73 @@
-## Unreleased — K-04C1 typed reclaim-map and PMM preparation candidate
+## Unreleased — K-04C2 and dependent K-04C3 Buddy-phase candidates
 
-- Add `src/boot/orchestrator/pmm_preparation.rs` with non-inlined typed
-  `prepare_reclaim_map` and `initialize_allocator` operations.
-- Move bootloader-reclaim map preparation, exclusive physical-domain claim and
-  initial reservation-aware PMM construction out of the top-level orchestrator.
-- Return the reclaim map and original report as `ReclaimMapEvidence`; return
-  the live initial PMM and frame/reservation counters as
-  `PmmPreparationEvidence`.
-- Preserve the one-shot `BootInfoSnapshot`, existing
-  `PhysicalMemoryDomainOwner`, immutable reservation-registry borrow and
-  BSS-backed free-storage workspace.
-- Preserve `[RECLAIM]` diagnostics before domain claim, `[PMM]` diagnostics
-  after successful PMM construction, and the original fail-closed contexts and
-  debug markers.
-- Keep Buddy zone planning, metadata preflight, reversible handoff, PMM
-  restoration, final ownership commit, page-table behavior, Workspace
-  capacities and Bootstrap Stack size outside this substep.
-- Seven focused K-04C1 source regressions and the existing reservation-state,
-  reservation-build and BootPhaseSplit tests pass locally (30/30). Project
-  metadata validation passes; 106 tests across the other 18 Python modules
-  pass, while full discovery timed out in the subprocess-driven Stack
-  telemetry module in this runtime. Rustfmt, Rust/Clippy, Kernel/ELF/ISO and
-  all nine QEMU profiles remain pending exact-commit CI; K-04C1 is a candidate,
-  not accepted.
+- Add `src/boot/orchestrator/buddy_planning.rs` with a non-inlined, read-only
+  PMM-derived Buddy zone summary and metadata-capacity preflight.
+- Return `BuddyPlanningEvidence` with the validated zone summary, required
+  claim-word count and raw metadata byte budget.
+- Preserve PMM/zone frame-count and frame-size parity checks, maximum Buddy
+  order 18, zone classes 1 and 2, complete bitmap/free-block coverage and
+  checked metadata sizing.
+- Keep `[BUDDY-PLAN]` and `[BUDDY-METADATA]` diagnostics, their order, failure
+  messages and debug markers in the orchestrator.
+- Do not construct Buddy allocators, issue claims, detach the physical domain,
+  change BSS Workspace capacities, alter PMM accounting or move the ownership
+  commit/fallback boundary.
+- Add seven focused K-04C2 source regressions and update the reservation-state
+  module-order regression. Seven focused tests and 113 tests across 19 Python
+  modules (excluding the subprocess-driven Stack telemetry module) passed
+  locally; project metadata validation passed. Stack telemetry timed out in
+  this runtime. Rustfmt, Rust compilation, Clippy, Kernel/ELF/ISO and all nine
+  QEMU profiles remain pending exact-commit CI; K-04C2 is a candidate, not
+  accepted.
+
+## Dependent candidate — K-04C3 reversible Buddy rehearsal
+
+- Add `src/boot/orchestrator/buddy_rehearsal.rs` with a non-inlined typed phase
+  that owns the temporary PMM-domain handoff, source-derived zone-plan
+  regeneration/validation, exclusive plan claims, duplicate-claim probe,
+  prepared-batch validation, claim cleanup and exact PMM reconstruction.
+- Return the restored PMM, validated handoff summary, plan/reservation counts
+  and a typed batch outcome to the orchestrator.
+- Preserve the existing `prepare_buddy_batch_preflight(..., false)` rehearsal,
+  the distinct restored-PMM BSS workspace, exact accounting equality and the
+  capacity-only skip versus fail-closed error distinction. Do not commit Buddy
+  ownership or change the later final ownership-commit path.
+- Keep the `[BUDDY-ZONE-INVENTORY]` and `[BUDDY-ZONE-PLAN]` reports in their
+  original position; keep batch-preflight and PMM-handoff reports after PMM
+  restoration.
+- Add twelve focused K-04C3 source regressions and update PMM/reservation
+  phase regressions plus the project metadata checker for the new module.
+  Twelve focused tests and 125 tests across 20 Python modules (excluding the
+  subprocess-driven Stack telemetry module) pass locally; project metadata
+  validation passes. Stack telemetry is excluded from this local run. Rustfmt,
+  Rust compilation, Clippy, Kernel/ELF/ISO and all nine QEMU profiles remain
+  pending exact-commit CI.
+- K-04C3 is a dependent candidate built on the unaccepted K-04C2 candidate.
+  Do not apply or push it until the exact K-04C2 commit passes CI.
+
+## Accepted — CI #218 K-04C1 typed reclaim-map and PMM preparation
+
+- Exact accepted source commit:
+  `12202945f9c0137e50004c5bcc29356114d3bcf0`
+  (`Format PMM preparation conditions`).
+- `pmm_preparation.rs` owns non-inlined `prepare_reclaim_map` and
+  `initialize_allocator` operations. The first consumes the one-shot
+  `BootInfoSnapshot` and verified reclaim evidence while borrowing the existing
+  reservation registry; the second claims the existing one-shot domain owner
+  and constructs the initial reservation-aware PMM over the existing BSS
+  free-storage workspace.
+- Preserve `[RECLAIM]` before exclusive-domain claim and `[PMM]` after
+  successful PMM construction, original failure contexts/debug markers,
+  restored-PMM construction paths, frame/reservation accounting and all
+  ownership invariants.
+- CI #218 passed 139 Python repository regressions, 88 host memory-core tests
+  plus one compile-fail documentation test, 33 hosted-platform tests, 86
+  dependency packages with zero license-policy failures, strict Rustfmt,
+  freestanding memory-core checks, both Clippy jobs, Kernel build, ELF/W^X and
+  Buddy BSS alignment audits, ISO generation and all nine QEMU profiles.
+- Final Stack headroom ranged from 48,184 to 49,448 bytes in the nine profiles;
+  all exceeded the 16 KiB engineering target. The 64 KiB Bootstrap Stack and
+  256-byte canary were unchanged. K-04C1 is accepted.
 
 ## Accepted — CI #216 K-04B2B2 reservation construction extraction
 

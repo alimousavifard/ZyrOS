@@ -9,15 +9,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
-PMM_PREPARATION = (
-    ROOT / "src" / "boot" / "orchestrator" / "pmm_preparation.rs"
-)
+PMM_PREPARATION = ROOT / "src" / "boot" / "orchestrator" / "pmm_preparation.rs"
+BUDDY_REHEARSAL = ROOT / "src" / "boot" / "orchestrator" / "buddy_rehearsal.rs"
 
 
 class PmmPreparationPhaseTests(unittest.TestCase):
     def setUp(self) -> None:
         self.orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
         self.phase = PMM_PREPARATION.read_text(encoding="utf-8")
+        self.rehearsal = BUDDY_REHEARSAL.read_text(encoding="utf-8")
 
     def test_phase_is_registered_and_owns_reclaim_and_initial_pmm_construction(self) -> None:
         self.assertIn("mod pmm_preparation;", self.orchestrator)
@@ -28,20 +28,21 @@ class PmmPreparationPhaseTests(unittest.TestCase):
         self.assertIn("PhysicalFrameAllocator::new_with_reservations(", self.phase)
         self.assertNotIn("BootloaderReclaimMap::prepare(", self.orchestrator)
         self.assertNotIn("PhysicalMemoryDomain::claim_exclusive(", self.orchestrator)
+        self.assertIn("PhysicalFrameAllocator::new_with_reservations(", self.rehearsal)
         allocator_calls = [
             index
             for index in range(len(self.orchestrator))
             if self.orchestrator.startswith(
-                "PhysicalFrameAllocator::new_with_reservations(", index
+                "memory::PhysicalFrameAllocator::new_with_reservations(", index
             )
         ]
-        self.assertEqual(len(allocator_calls), 2)
-        self.assertTrue(
-            all(
-                index > self.orchestrator.index("let (restored_domain")
-                for index in allocator_calls
-            )
+        self.assertEqual(len(allocator_calls), 1)
+        self.assertGreater(
+            allocator_calls[0],
+            self.orchestrator.index("let final_handoff_domain"),
         )
+        self.assertIn("PhysicalFrameAllocator::new_with_reservations(", self.rehearsal)
+        self.assertIn("handoff_domain.into_domain_parts()", self.rehearsal)
 
     def test_reclaim_report_is_emitted_before_domain_claim_and_pmm_report(self) -> None:
         reclaim_prepare = self.orchestrator.index(

@@ -21,9 +21,9 @@ class ReservationStatePhaseTests(unittest.TestCase):
 
     def test_phase_is_registered_after_existing_typed_inventory_modules(self) -> None:
         self.assertIn(
-            "mod descriptor_state;\nmod frame_smoke_test;\n"
-            "mod machine_inventory;\nmod pmm_preparation;\n"
-            "mod reservation_build;\nmod reservation_state;",
+            "mod buddy_planning;\nmod buddy_rehearsal;\n"
+            "mod descriptor_state;\nmod frame_smoke_test;\nmod machine_inventory;\n"
+            "mod pmm_preparation;\nmod reservation_build;\nmod reservation_state;",
             self.orchestrator,
         )
 

@@ -732,9 +732,21 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
 
 **Current candidate — K-04C**
 
-6. **K-04C1 — Reclaim-map and initial PMM preparation (candidate)**
+6. **K-04C1 — Reclaim-map and initial PMM preparation (accepted — CI #218)**
 
-   **Proposed subject**
+   **Accepted exact commit**
+
+   `12202945f9c0137e50004c5bcc29356114d3bcf0`
+   (`Format PMM preparation conditions`), accepted by CI #218.
+
+   CI #218 passed 139 Python repository regressions, 88 host memory-core tests
+   plus one compile-fail documentation test, 33 hosted-platform tests, the
+   86-package dependency license audit, strict Rustfmt, freestanding
+   memory-core checks, both Clippy jobs, Kernel build, ELF/W^X and Buddy BSS
+   alignment audits, ISO generation and all nine QEMU profiles. Final Stack
+   headroom ranged from 48,184 to 49,448 bytes.
+
+   **Original proposed subject**
 
    ```text
    refactor(boot): extract typed PMM preparation phase
@@ -776,31 +788,116 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
    `scripts/check-project-metadata.py`, `docs/STATUS.md`, `docs/ROADMAP.md`,
    `CHANGELOG.md`.
 
+   **Acceptance**: accepted by exact-commit CI #218 as recorded above. Preserve
+   the ordered reclaim/PMM serial output, all original debug markers, the later
+   restored-PMM constructions, frame/reservation accounting, all ownership
+   invariants and at least 16,384 bytes final Stack headroom in every profile.
+
+7. **K-04C2 — Buddy zone planning and metadata preflight (current candidate)**
+
+   **Proposed subject**
+
+   ```text
+   refactor(boot): extract typed Buddy planning phase
+   ```
+
+   **Scope**
+
+   - Add `src/boot/orchestrator/buddy_planning.rs`.
+   - Extract PMM-derived `MemoryMapZonePlanner::summarize`, exact PMM/zone
+     frame-count and frame-size parity checks, required claim-word calculation
+     and complete fixed-workspace metadata-capacity validation.
+   - Return `BuddyPlanningEvidence` with the validated summary, required claim
+     words and raw metadata byte budget.
+   - Borrow the live PMM and existing reservation registry read-only.
+   - Keep `[BUDDY-PLAN]` and `[BUDDY-METADATA]` serial diagnostics, original
+     ordering, failure messages and debug markers in the orchestrator.
+   - Keep the later reversible handoff and PMM restoration in the orchestrator
+     for K-04C3.
+
+   **Explicit non-goals**
+
+   - Do not construct Buddy allocators, issue zone claims or detach the
+     physical-memory domain.
+   - Do not change maximum Buddy order (18), zone classes (1 and 2), PMM
+     accounting, BSS Workspace capacities, page tables, Stack size, final
+     ownership commit or capacity fallback.
+   - Do not introduce heap allocation, global mutable state or generic phase
+     abstractions.
+
+   **Primary files**: `src/boot/orchestrator/mod.rs`,
+   `src/boot/orchestrator/buddy_planning.rs`,
+   `tests/test_buddy_planning_phase.py`,
+   `tests/test_reservation_state_phase.py`, `docs/STATUS.md`,
+   `docs/ROADMAP.md`, `CHANGELOG.md`, `README.md`.
+
    **Acceptance**: all existing and new Python regressions; project metadata,
    repository inventory and whitespace checks; strict Rustfmt; host and
    freestanding memory-core checks; hosted platform tests; both Clippy jobs;
    Kernel build; ELF/W^X and Buddy BSS alignment audit; ISO; all nine QEMU
-   profiles. Preserve the ordered reclaim/PMM serial output, all original
-   debug markers, the later restored-PMM constructions, frame/reservation
-   accounting, all ownership invariants and at least 16,384 bytes final Stack
-   headroom in every profile. K-04C1 remains a candidate until exact-commit CI
-   passes every required gate.
+   profiles. Preserve the PMM-derived zone summary, complete metadata budget,
+   exact diagnostic ordering and all existing ownership/Stack invariants.
+   Require at least 16,384 bytes final Stack headroom in every profile.
 
-7. **K-04C2 — Buddy zone planning and metadata preflight (planned)**
+8. **K-04C3 — Reversible Buddy rehearsal (dependent candidate prepared)**
 
-   Extract PMM-derived `MemoryMapZonePlanner::summarize`, PMM/zone parity checks,
-   required claim-word calculation and complete fixed-workspace capacity
-   validation. Return typed `BuddyPlanningEvidence`. Do not construct Buddy,
-   issue claims, move the physical domain or change Workspace capacities.
+   **Proposed subject**
 
-8. **K-04C3 — Reversible Buddy rehearsal (planned)**
+   ```text
+   refactor(boot): extract reversible Buddy rehearsal phase
+   ```
 
-   Extract the quiescent-PMM check, temporary domain handoff, source-derived
-   plan validation, exclusive claims, duplicate-claim probe, prepared-batch
-   validation, claim cleanup, domain restoration and exact PMM reconstruction.
-   Preserve `prepare_buddy_batch_preflight(..., false)`, zeroed claim workspace,
-   accounting equality and the distinction between capacity-only fallback and
-   all fail-closed errors. Do not commit Buddy ownership.
+   **Dependency and merge order**
+
+   This candidate is built on the current K-04C2 candidate source. Do not apply
+   or push K-04C3 until the exact K-04C2 commit passes its complete CI workflow.
+   After K-04C2 is accepted, apply this change as a separate commit and require
+   a new exact-commit CI run.
+
+   **Scope**
+
+   - Add `src/boot/orchestrator/buddy_rehearsal.rs`.
+   - Extract the interrupts-disabled/quiescent-PMM precondition, temporary
+     `into_handoff_domain` operation, handoff accounting checks, source-derived
+     `plan_zones`/`validate_zone_plans`, exact summary parity and runtime
+     order-3 availability check.
+   - Extract per-zone inventory diagnostics, exclusive claim-set construction,
+     duplicate-claim rejection, claim release and zeroed claim-workspace audit.
+   - Extract `prepare_buddy_batch_preflight(..., false)`, prepared-manager
+     cleanup, reversible claim cleanup, `into_domain_parts`, restored-PMM
+     construction over the distinct restored-PMM workspace and exact
+     accounting/reservation/frame-size validation.
+   - Return `BuddyRehearsalEvidence` containing the restored allocator,
+     handoff summary, plan count, reservation count and typed batch outcome.
+   - Preserve the capacity-only `WorkspaceCapacity` outcome; all other
+     preflight failures remain fail-closed after PMM reconstruction.
+   - Preserve `[BUDDY-ZONE-INVENTORY]`, `[BUDDY-ZONE-PLAN]`,
+     `[BUDDY-BATCH-PREFLIGHT]` and `[PMM-BUDDY-HANDOFF]` diagnostic order and
+     all existing debug markers.
+   - Keep the later final handoff, final `prepare_buddy_batch_preflight(...,
+     true)`, ownership commit and capacity fallback in the orchestrator.
+
+   **Explicit non-goals**
+
+   - Do not commit Buddy ownership or change the one-way final commit point.
+   - Do not change maximum Buddy order (18), zone classes (1 and 2), BSS
+     Workspace capacities, PMM algorithm/accounting, page tables, Stack size
+     or QEMU profile behavior.
+   - Do not introduce heap allocation, generic phase frameworks, global
+     mutable state or new unsafe contracts.
+
+   **Primary files**: `src/boot/orchestrator/mod.rs`,
+   `src/boot/orchestrator/buddy_rehearsal.rs`,
+   `tests/test_buddy_rehearsal_phase.py`,
+   `tests/test_pmm_preparation_phase.py`,
+   `tests/test_reservation_state_phase.py`,
+   `scripts/check-project-metadata.py`, `docs/STATUS.md`, `docs/ROADMAP.md`,
+   `CHANGELOG.md`, `README.md`.
+
+   **Local evidence**: twelve focused K-04C3 tests and 125 tests across 20
+   Python modules passed (excluding the subprocess-driven Stack telemetry
+   module); project metadata validation passed. Rustfmt, compilation, Clippy,
+   Kernel/ELF/ISO and all nine QEMU profiles remain pending exact-commit CI.
 
 9. **K-04D — Detached paging validation (planned)**
 
@@ -1043,7 +1140,7 @@ Native ZyrOS integration waits for the local System API and networking runtime.
 7. K-03 (accepted by CI #199)
 8. K-03A (accepted by CI #199)
 9. K-03B (accepted by CI #201)
-10. K-04A–K-04F (Typed Boot Phases, incremental; K-04C1 is the current candidate)
+10. K-04A–K-04F (Typed Boot Phases, incremental; K-04C1 accepted, K-04C2 candidate, dependent K-04C3 candidate prepared)
 11. K-05
 12. K-06
 13. K-07

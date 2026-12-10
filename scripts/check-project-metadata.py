@@ -346,6 +346,7 @@ boot_mod = read("src/boot/mod.rs")
 diagnostics = read("src/boot/diagnostics.rs")
 workspaces = read("src/boot/workspaces.rs")
 buddy_handoff = read("src/boot/buddy_handoff.rs")
+buddy_rehearsal = read("src/boot/orchestrator/buddy_rehearsal.rs")
 reservations = read("src/boot/reservations.rs")
 activation_helpers = read("src/boot/activation.rs")
 cpu_init = read("src/boot/cpu_init.rs")
@@ -551,7 +552,7 @@ require("ZYROS_BUDDY_OWNERSHIP_COMMITTED" in qemu_test
 require("stress_orders = [0u8, 1, 2, 3]" in main
         and "ZYROS_BUDDY_RUNTIME_STRESS_PASSED" in main
         and "stress_final_accounting.largest_free_order()" in main
-        and "handoff_summary.max_order().map_or(true, |order| order < 3)" in main
+        and "handoff_summary.max_order().map_or(true, |order| order < 3)" in buddy_rehearsal
         and "ZYROS_BUDDY_COMMITTED_ZONE_INVENTORY_PASSED" in main,
         "committed Buddy runtime is missing multi-order alignment, overlap, coalescing, or zone-inventory stress validation")
 require("writable_executable_pages" in read("src/arch/x86_64/buddy_page_table.rs")
@@ -560,9 +561,9 @@ require("writable_executable_pages" in read("src/arch/x86_64/buddy_page_table.rs
         and "ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED" in main
         and "ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED" in qemu_test,
         "active inherited HHDM W+X permissions are not counted and labeled separately from candidate NX policy")
-require("BUDDY-ZONE-INVENTORY" in main
-        and "BUDDY-ZONE-PLAN" in main
-        and "ZYROS_BUDDY_ZONE_INVENTORY_REPORTED" in main
+require("BUDDY-ZONE-INVENTORY" in buddy_rehearsal
+        and "BUDDY-ZONE-PLAN" in buddy_rehearsal
+        and "ZYROS_BUDDY_ZONE_INVENTORY_REPORTED" in buddy_rehearsal
         and "ZONE_PLAN_COUNT" in qemu_test
         and "ZONE_PLAN_FRAMES" in qemu_test
         and "COMMITTED_ZONE_COUNT" in qemu_test
