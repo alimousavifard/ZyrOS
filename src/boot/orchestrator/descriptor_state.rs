@@ -24,9 +24,7 @@ pub(super) struct DescriptorStateEvidence {
 /// It does not mutate descriptor tables, page tables, reservations or allocator
 /// ownership.
 #[inline(never)]
-pub(super) fn capture(
-    page_table_inspector: &PageTableInspector<'_>,
-) -> DescriptorStateEvidence {
+pub(super) fn capture(page_table_inspector: &PageTableInspector<'_>) -> DescriptorStateEvidence {
     if !arch::x86_64::activation::test_task_state_segment_descriptor_contract() {
         arch::x86_64::serial::write_str(
             "[FAIL] Task State Segment descriptor contract test failed.\r\n",
@@ -61,9 +59,7 @@ pub(super) fn capture(
         arch::x86_64::serial::write_str(
             "[FAIL] Active LDT is not inventoried; bootloader memory reclaim is unsafe.\r\n",
         );
-        arch::x86_64::debugcon::write_str(
-            "[DEBUG] ZYROS_BOOTLOADER_RECLAIM_READINESS_FAILED\r\n",
-        );
+        arch::x86_64::debugcon::write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_READINESS_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
 

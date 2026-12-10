@@ -5,9 +5,9 @@
 //! panic handling stay in the crate root; staged boot mechanisms remain in
 //! their dedicated sibling modules.
 
+mod descriptor_state;
 mod frame_smoke_test;
 mod machine_inventory;
-mod descriptor_state;
 
 use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
 use crate::arch::x86_64::entry::BOOTSTRAP_STACK_BYTES;
