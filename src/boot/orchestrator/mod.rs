@@ -7,6 +7,7 @@
 
 mod buddy_planning;
 mod buddy_rehearsal;
+mod candidate_page_table;
 mod descriptor_state;
 mod frame_smoke_test;
 mod machine_inventory;
@@ -156,7 +157,7 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         pmm_buddy_fallback_storage: mut pmm_buddy_fallback_storage,
         active_page_table_frames: mut active_page_table_frames,
         critical_table_frame_storage,
-        critical_table_frame_active: mut critical_table_frame_active,
+        critical_table_frame_active,
         buddy_zone_plans: mut handoff_plans_storage,
         buddy_zone_claim_words: mut handoff_claim_words,
         buddy_free_blocks: mut free_blocks_storage,
@@ -3931,28 +3932,15 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     let kernel_entry_address = arch::x86_64::entry::kernel_entry_address();
     let exception_dispatch_address =
         arch::x86_64::exceptions::zyros_exception_dispatch as *const () as usize as u64;
-    // A 2 MiB HHDM leaf requires one Page Directory table per 1 GiB of
-    // physical span. A 512-frame bounded workspace supports a broad early
-    // hardware range while keeping exhaustion explicit and fail-closed.
-    let critical_table_frames = BootWorkspaces::initialize_critical_table_frame_storage(
-        critical_table_frame_storage,
-        &frame_allocator,
-    );
-    critical_table_frame_active.fill(false);
-
-    for slot in critical_table_frames.iter_mut() {
-        *slot = Some(allocate_frame_or_halt(
-            &mut frame_allocator,
-            "Complete kernel address-space page-table frame allocation",
-            "[DEBUG] ZYROS_COMPLETE_KERNEL_ADDRESS_SPACE_FAILED\r\n",
-        ));
-    }
-
+    // SAFETY: `direct_map` is the still-active HHDM established from the
+    // validated boot handoff; the PMM issues exclusive 4 KiB frames from the
+    // audited allocatable domain, and the hierarchy remains detached.
     let mut critical_page_table = match unsafe {
-        arch::x86_64::paging_build::DetachedPageTable::new(
+        candidate_page_table::initialize(
             &direct_map,
-            &mut *critical_table_frames,
-            &mut critical_table_frame_active,
+            &mut frame_allocator,
+            critical_table_frame_storage,
+            critical_table_frame_active,
             page_table_levels,
             page_table_inspector.physical_address_bits(),
         )

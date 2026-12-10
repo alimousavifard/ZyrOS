@@ -1,49 +1,43 @@
-## Unreleased — K-04C2 and dependent K-04C3 Buddy-phase candidates
+## Candidate — K-04D1 detached candidate page-table workspace initialization
 
-- Add `src/boot/orchestrator/buddy_planning.rs` with a non-inlined, read-only
-  PMM-derived Buddy zone summary and metadata-capacity preflight.
-- Return `BuddyPlanningEvidence` with the validated zone summary, required
-  claim-word count and raw metadata byte budget.
-- Preserve PMM/zone frame-count and frame-size parity checks, maximum Buddy
-  order 18, zone classes 1 and 2, complete bitmap/free-block coverage and
-  checked metadata sizing.
-- Keep `[BUDDY-PLAN]` and `[BUDDY-METADATA]` diagnostics, their order, failure
-  messages and debug markers in the orchestrator.
-- Do not construct Buddy allocators, issue claims, detach the physical domain,
-  change BSS Workspace capacities, alter PMM accounting or move the ownership
-  commit/fallback boundary.
-- Add seven focused K-04C2 source regressions and update the reservation-state
-  module-order regression. Seven focused tests and 113 tests across 19 Python
-  modules (excluding the subprocess-driven Stack telemetry module) passed
-  locally; project metadata validation passed. Stack telemetry timed out in
-  this runtime. Rustfmt, Rust compilation, Clippy, Kernel/ELF/ISO and all nine
-  QEMU profiles remain pending exact-commit CI; K-04C2 is a candidate, not
-  accepted.
+- Add `src/boot/orchestrator/candidate_page_table.rs` with a non-inlined,
+  explicitly unsafe helper for the existing BSS-backed candidate page-table
+  token pool and detached-root constructor.
+- Preserve the 512-frame workspace, original PMM-issued frame tokens,
+  allocator-bound lifetime, active-HHDM preconditions, constructor error path,
+  allocation failure diagnostics and original Stack checkpoint.
+- Do not build mappings, change permissions, audit aliases, activate CR3,
+  invalidate TLBs, reclaim table frames or change Buddy ownership in K-04D1.
+- Exact-commit Rustfmt, Rust build, Clippy and all nine QEMU profiles remain
+  required before acceptance.
 
-## Dependent candidate — K-04C3 reversible Buddy rehearsal
+## Accepted — CI #223 K-04C2 Buddy planning and K-04C3 reversible rehearsal
 
-- Add `src/boot/orchestrator/buddy_rehearsal.rs` with a non-inlined typed phase
-  that owns the temporary PMM-domain handoff, source-derived zone-plan
-  regeneration/validation, exclusive plan claims, duplicate-claim probe,
-  prepared-batch validation, claim cleanup and exact PMM reconstruction.
-- Return the restored PMM, validated handoff summary, plan/reservation counts
-  and a typed batch outcome to the orchestrator.
-- Preserve the existing `prepare_buddy_batch_preflight(..., false)` rehearsal,
-  the distinct restored-PMM BSS workspace, exact accounting equality and the
-  capacity-only skip versus fail-closed error distinction. Do not commit Buddy
-  ownership or change the later final ownership-commit path.
-- Keep the `[BUDDY-ZONE-INVENTORY]` and `[BUDDY-ZONE-PLAN]` reports in their
-  original position; keep batch-preflight and PMM-handoff reports after PMM
-  restoration.
-- Add twelve focused K-04C3 source regressions and update PMM/reservation
-  phase regressions plus the project metadata checker for the new module.
-  Twelve focused tests and 125 tests across 20 Python modules (excluding the
-  subprocess-driven Stack telemetry module) pass locally; project metadata
-  validation passes. Stack telemetry is excluded from this local run. Rustfmt,
-  Rust compilation, Clippy, Kernel/ELF/ISO and all nine QEMU profiles remain
-  pending exact-commit CI.
-- K-04C3 is a dependent candidate built on the unaccepted K-04C2 candidate.
-  Do not apply or push it until the exact K-04C2 commit passes CI.
+- Exact accepted cumulative source commit:
+  `98d3ece8698d10ffd1974ca984f4a0846a5a701c`
+  (`style(boot): format Buddy handoff preflight imports`).
+- Accept K-04C2 `buddy_planning.rs`: read-only PMM-derived zone summary,
+  inventory parity, claim-word calculation and complete metadata-capacity
+  preflight.
+- Accept K-04C3 `buddy_rehearsal.rs`: temporary PMM-domain handoff,
+  source-derived plan validation, exclusive claims, duplicate-claim rejection,
+  all-zone prepared-batch preflight, claim cleanup and exact PMM restoration.
+- Preserve `WorkspaceCapacity` as the only supported rehearsal skip; all other
+  failures remain fail-closed after PMM restoration. The final one-way Buddy
+  ownership commit and final capacity fallback remain in the orchestrator.
+- CI #223 passed 158 Python regressions, 88 host memory-core tests plus one
+  compile-fail Doc Test, 33 hosted-platform tests, 86 dependency packages with
+  zero license-policy failures, strict Rustfmt, freestanding checks, both
+  Clippy jobs, Kernel build, ELF/W^X and Buddy BSS alignment audits, ISO and
+  all nine QEMU profiles.
+- All nine QEMU profiles passed. Debugcon confirms batch preflight,
+  construction rehearsal and PMM handoff rehearsal; normal profiles pass final
+  Buddy ownership/runtime probes, and all four capacity-fallback profiles pass
+  PMM restoration/late-quiescence checks. Final Stack headroom was
+  48,616–49,784 bytes.
+- Non-blocking warning debt remains: 53 Kernel warnings, 4 memory-core library
+  warnings, 58 memory-core test-target warnings and 2 warnings each in hosted
+  capabilities/device-protocol crates.
 
 ## Accepted — CI #218 K-04C1 typed reclaim-map and PMM preparation
 

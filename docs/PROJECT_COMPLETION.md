@@ -50,7 +50,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 |---|---|---|
 | Product and architecture | Vision and initial contracts | Final reviewed product requirements and complete canonical Node/Device contract |
 | Repository and CI | Strong experimental foundation | Warning cleanup, security/advisory governance, signed release pipeline |
-| Boot and CPU | Early implementation; K-04A through K-04C1 accepted | K-04C2 candidate and dependent K-04C3 candidate pending exact-commit CI; hardware IRQ entry and interrupt-controller runtime |
+| Boot and CPU | Early implementation; K-04A through K-04C3 accepted by CI #223 | K-04D1 candidate; hardware IRQ entry and interrupt-controller runtime |
 | Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service |
 | ACPI and hardware | Discovery foundation | MADT/FADT parsing, PAT/MMIO, xAPIC/IOAPIC and hardware timer |
 | Kernel execution | Boot-time execution only | Heap, kernel threads, scheduler, process isolation, user mode, syscall ABI and IPC |
@@ -61,8 +61,8 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 
 ## Dependency-aware next sequence
 
-1. K-04C2–K-04C3: complete typed Buddy planning and reversible rehearsal;
-   then finish K-04D–K-04F while preserving all nine QEMU behaviors.
+1. K-04D1–K-04D5: extract detached paging in small typed phases; then finish
+   K-04E–K-04F while preserving all nine QEMU behaviors.
 2. B2.0B.2: parse bounded immutable ACPI MADT/FADT snapshots.
 3. B2.0C/B2.1/B2.2/B2.3: PAT/MMIO, xAPIC/IOAPIC and one-shot hardware timer
    proof.
@@ -81,7 +81,7 @@ activation, SMP, preemption, user-mode isolation, filesystem durability,
 networking, APIC routing, hardware-timer operation or a usable end-user
 environment. Production CR3 activation remains **NO-GO**.
 
-## Latest accepted change — K-04C1; K-04C2 candidate; dependent K-04C3 candidate prepared
+## Latest accepted change — K-04C2/K-04C3 (CI #223); K-04D1 candidate
 
 Exact-commit CI #218 accepted source commit
 `12202945f9c0137e50004c5bcc29356114d3bcf0`
@@ -104,38 +104,36 @@ remains before domain claim, and the `[PMM]` report remains after successful
 allocator construction. Original failure contexts and debug markers remain
 fail-closed.
 
-The current K-04C2 candidate adds
-`src/boot/orchestrator/buddy_planning.rs`. It extracts the PMM-derived zone
-summary, frame-count/frame-size parity checks, required claim-word calculation
-and complete fixed-workspace metadata preflight into a read-only typed phase.
-`BuddyPlanningEvidence` carries the summary, required claim words and raw
-metadata byte budget. The phase borrows the active PMM and reservation registry;
-it does not construct Buddy, issue claims or detach the physical domain. The
-orchestrator retains the existing serial diagnostics and their ordering.
+The accepted K-04C2 source adds
+`src/boot/orchestrator/buddy_planning.rs`. It extracts the read-only PMM-derived
+zone summary, frame-count/frame-size parity checks, required claim-word
+calculation and complete fixed-workspace metadata preflight into a typed phase.
+It returns `BuddyPlanningEvidence` and does not allocate, issue claims or detach
+the physical-memory domain.
 
-Seven focused K-04C2 source regressions are added, and the reservation-state
-module-order regression is updated. Seven focused tests and 113 tests across
-19 Python modules (excluding the subprocess-driven Stack telemetry module)
-passed locally; project metadata validation passed. Stack telemetry timed out
-in this runtime. Rustfmt, Rust compilation, Clippy, Kernel/ELF/ISO and all nine
-QEMU profiles remain pending exact-commit CI. K-04C2 is a candidate, not
-accepted. Reversible domain handoff, prepared-batch validation, claim cleanup
-and exact PMM reconstruction remain K-04C3.
-
-The dependent K-04C3 candidate adds
+The accepted K-04C3 source adds
 `src/boot/orchestrator/buddy_rehearsal.rs`. It extracts the temporary PMM-domain
 handoff, source-derived plan validation, exclusive claims, duplicate-claim
 probe, reversible prepared-batch validation, claim cleanup, domain restoration
 and exact PMM reconstruction. The returned evidence retains the restored PMM,
-handoff summary, plan/reservation counts and typed batch outcome for subsequent
-boot phases. The later final ownership commit remains in the orchestrator.
+handoff summary, plan/reservation counts and typed batch outcome. The final
+one-way Buddy ownership commit remains in the orchestrator.
 
-Twelve focused K-04C3 regressions and 125 tests across 20 Python modules passed
-locally, excluding the subprocess-driven Stack telemetry module. The project
-metadata checker passed. Rustfmt, Rust compilation, Clippy, Kernel/ELF/ISO and
-all nine QEMU profiles remain pending. K-04C3 is a dependent candidate built
-on the unaccepted K-04C2 candidate; do not apply it until K-04C2 passes
-exact-commit CI.
+Exact-commit CI #223 accepted the cumulative source at
+`98d3ece8698d10ffd1974ca984f4a0846a5a701c`. It passed 158 Python regressions,
+88 host memory-core tests plus one compile-fail Doc Test, 33 hosted-platform
+tests, 86 dependency packages with zero policy failures, strict Rustfmt,
+freestanding checks, both Clippy jobs, Kernel build, ELF/W^X, ISO and all nine
+QEMU profiles. Final Stack headroom ranged from 48,616 to 49,784 bytes. Normal
+profiles passed final Buddy ownership/runtime checks; all four capacity
+fallback profiles passed PMM restoration and late-quiescence checks.
+
+The current K-04D1 candidate adds
+`src/boot/orchestrator/candidate_page_table.rs`. It isolates the existing
+BSS-backed 512-frame candidate page-table token pool, activity-bitmap reset
+and detached-root constructor while preserving the explicit active-HHDM and
+exclusive-frame safety contract. Mapping construction, permission/alias
+audits, lifecycle experiments and NX transactions remain later K-04D work.
 
 ## Historical K-04A test-matcher failure — CI #202
 

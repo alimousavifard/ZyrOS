@@ -730,7 +730,7 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
    range as typed evidence. CI #216 passed the complete workflow and all nine
    QEMU profiles.
 
-**Current candidate — K-04C**
+**Accepted K-04C; current candidate — K-04D1**
 
 6. **K-04C1 — Reclaim-map and initial PMM preparation (accepted — CI #218)**
 
@@ -793,7 +793,17 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
    restored-PMM constructions, frame/reservation accounting, all ownership
    invariants and at least 16,384 bytes final Stack headroom in every profile.
 
-7. **K-04C2 — Buddy zone planning and metadata preflight (current candidate)**
+7. **K-04C2 — Buddy zone planning and metadata preflight (accepted — CI #223)**
+
+   **Accepted cumulative source**
+
+   `98d3ece8698d10ffd1974ca984f4a0846a5a701c` (GitHub Actions #223).
+   The complete integrated workflow passed, including 158 Python regressions,
+   88 host memory-core tests plus one compile-fail Doc Test, 33 hosted-platform
+   tests, 86 dependency packages with zero policy failures, strict Rustfmt,
+   freestanding checks, both Clippy jobs, Kernel/ELF/W^X/ISO and all nine QEMU
+   profiles. Final Stack headroom was 48,616–49,784 bytes.
+
 
    **Proposed subject**
 
@@ -839,7 +849,7 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
    exact diagnostic ordering and all existing ownership/Stack invariants.
    Require at least 16,384 bytes final Stack headroom in every profile.
 
-8. **K-04C3 — Reversible Buddy rehearsal (dependent candidate prepared)**
+8. **K-04C3 — Reversible Buddy rehearsal (accepted — CI #223)**
 
    **Proposed subject**
 
@@ -847,12 +857,12 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
    refactor(boot): extract reversible Buddy rehearsal phase
    ```
 
-   **Dependency and merge order**
+   **Accepted cumulative source**
 
-   This candidate is built on the current K-04C2 candidate source. Do not apply
-   or push K-04C3 until the exact K-04C2 commit passes its complete CI workflow.
-   After K-04C2 is accepted, apply this change as a separate commit and require
-   a new exact-commit CI run.
+   `98d3ece8698d10ffd1974ca984f4a0846a5a701c` (GitHub Actions #223).
+   K-04C3 is accepted together with K-04C2 in the integrated source; all nine
+   QEMU profiles passed, including reversible rehearsal markers, normal-profile
+   Buddy commit/runtime checks and four capacity-fallback PMM-restoration checks.
 
    **Scope**
 
@@ -894,18 +904,64 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
    `scripts/check-project-metadata.py`, `docs/STATUS.md`, `docs/ROADMAP.md`,
    `CHANGELOG.md`, `README.md`.
 
-   **Local evidence**: twelve focused K-04C3 tests and 125 tests across 20
-   Python modules passed (excluding the subprocess-driven Stack telemetry
-   module); project metadata validation passed. Rustfmt, compilation, Clippy,
-   Kernel/ELF/ISO and all nine QEMU profiles remain pending exact-commit CI.
+   **Acceptance**: accepted in the integrated exact-commit CI #223 source
+   above. Preserve reversible claim cleanup, exact PMM accounting,
+   capacity-only skip distinction and the final one-way ownership boundary.
 
-9. **K-04D — Detached paging validation (planned)**
+9. **K-04D1 — Candidate page-table workspace initialization (current candidate)**
 
-   Extract candidate page-table construction, kernel/HHDM mapping,
-   permission/alias audits, detached address-space lifecycle, page-table
-   reclamation, Buddy page-table experiment and HHDM NX transaction/rollback.
-   Preserve allocator-bound token lifetimes and every translation/ownership
-   audit.
+   **Proposed subject**
+
+   ```text
+   refactor(boot): extract detached candidate page-table initialization
+   ```
+
+   **Scope**
+
+   - Add `src/boot/orchestrator/candidate_page_table.rs`.
+   - Extract the existing `BootWorkspaces::initialize_critical_table_frame_storage`
+     call, activity-bitmap reset, bounded PMM frame-token allocation loop and
+     `DetachedPageTable::new` invocation into one non-inlined helper.
+   - Keep the 512-frame BSS workspace, original PMM, active `DirectMapView`,
+     paging-level count and physical-address-width inputs unchanged.
+   - Return the same `DetachedPageTable` type with the same allocator-bound
+     token lifetime; preserve the explicit unsafe HHDM/domain and paired BSS
+     workspace size/alignment preconditions.
+   - Preserve allocation failure context/debug marker, constructor error
+     context/debug marker and the `post_candidate_table_pool_init` Stack
+     checkpoint at the original caller boundary.
+
+   **Explicit non-goals**
+
+   - Do not build kernel-image or HHDM mappings, change permissions, audit
+     aliases, run detached address-space lifecycle tests or perform NX
+     transactions in this substep.
+   - Do not write CR3, invalidate TLBs, reclaim table frames or alter the final
+     PMM/Buddy ownership boundary.
+   - Do not change frame-pool capacity, page-table algorithm, Stack size,
+     allocator accounting, add heap allocation or introduce new global state.
+
+   **Primary files**: `src/boot/orchestrator/mod.rs`,
+   `src/boot/orchestrator/candidate_page_table.rs`,
+   `tests/test_candidate_page_table_phase.py`,
+   `tests/test_reservation_state_phase.py`, `README.md`,
+   `docs/STATUS.md`, `docs/ROADMAP.md`, `docs/PROJECT_COMPLETION.md`,
+   `CHANGELOG.md`.
+
+   **Acceptance**: all Python regressions and project metadata/inventory checks;
+   strict Rustfmt; host/freestanding memory-core checks; hosted platform tests;
+   both Clippy jobs; Kernel build; ELF/W^X and Buddy BSS alignment audit; ISO;
+   all nine QEMU profiles. Preserve original failure/debug diagnostics, Stack
+   checkpoint order, HHDM safety contract and at least 16,384 bytes final Stack
+   headroom in every profile.
+
+10. **K-04D2–K-04D5 — Remaining detached paging validation (planned)**
+
+    Extract the critical mapping inventory, candidate HHDM population/admission,
+    read-only activation readiness, detached address-space lifecycle, Buddy
+    page-table experiment and HHDM NX transaction/rollback as separate
+    behavior-preserving substeps. Preserve every mapping/permission/alias
+    audit, allocator-bound token lifetime, rollback and TLB contract.
 
 10. **K-04E — Final allocator handoff (planned)**
 
@@ -1140,7 +1196,7 @@ Native ZyrOS integration waits for the local System API and networking runtime.
 7. K-03 (accepted by CI #199)
 8. K-03A (accepted by CI #199)
 9. K-03B (accepted by CI #201)
-10. K-04A–K-04F (Typed Boot Phases, incremental; K-04C1 accepted, K-04C2 candidate, dependent K-04C3 candidate prepared)
+10. K-04A–K-04F (Typed Boot Phases, incremental; K-04A through K-04C3 accepted by CI #223; K-04D1 candidate)
 11. K-05
 12. K-06
 13. K-07
