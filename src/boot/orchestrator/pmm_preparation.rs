@@ -83,9 +83,7 @@ impl PmmPreparationError {
 
     pub(super) const fn detail(self) -> Option<&'static str> {
         match self {
-            Self::DomainClaim(error) | Self::AllocatorInitialization(error) => {
-                Some(error.as_str())
-            }
+            Self::DomainClaim(error) | Self::AllocatorInitialization(error) => Some(error.as_str()),
             Self::ReclaimInvariant => None,
         }
     }
@@ -133,9 +131,7 @@ pub(super) fn initialize_allocator<'allocator, 'slots>(
     )
     .map_err(PmmPreparationError::AllocatorInitialization)?;
 
-    if allocator.reclaimed_bootloader_frames() == 0
-        || allocator.bootloader_reserved_frames() == 0
-    {
+    if allocator.reclaimed_bootloader_frames() == 0 || allocator.bootloader_reserved_frames() == 0 {
         return Err(PmmPreparationError::ReclaimInvariant);
     }
 
