@@ -33,6 +33,14 @@ impl VirtualRange {
     pub(super) const fn new(start: u64, byte_length: u64) -> Self {
         Self { start, byte_length }
     }
+
+    pub(super) const fn start(self) -> u64 {
+        self.start
+    }
+
+    pub(super) const fn byte_length(self) -> u64 {
+        self.byte_length
+    }
 }
 
 /// Runtime descriptor objects whose backing pages must remain reserved.
@@ -64,6 +72,8 @@ pub(super) struct ReservationBuildInputs<'slots, 'phase, 'direct_map> {
 
 /// Stable counters emitted by the orchestrator after construction succeeds.
 pub(super) struct ReservationBuildReport {
+    pub(super) snapshot_virtual_start: u64,
+    pub(super) snapshot_byte_length: u64,
     pub(super) kernel_image_reserved_pages: u64,
     pub(super) bootstrap_stack_reserved_pages: u64,
     pub(super) snapshot_reserved_pages: u64,
@@ -80,6 +90,7 @@ pub(super) struct ReservationBuildReport {
 pub(super) struct ReservationBuildEvidence<'slots> {
     pub(super) registry: MemoryReservationRegistry<'slots>,
     pub(super) report: ReservationBuildReport,
+    pub(super) snapshot_dependency_range: VirtualRange,
 }
 
 /// A fail-closed reservation-construction error with stable diagnostic context.
@@ -328,5 +339,9 @@ pub(super) fn build<'slots, 'phase, 'direct_map>(
             gdt_reserved_pages,
             task_state_segment_reserved_pages,
         },
+        snapshot_dependency_range: VirtualRange::new(
+            snapshot_virtual_start,
+            snapshot_byte_length,
+        ),
     })
 }

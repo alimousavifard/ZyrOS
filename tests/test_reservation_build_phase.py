@@ -127,6 +127,22 @@ class ReservationBuildPhaseTests(unittest.TestCase):
             self.assertIn(counter, self.phase)
             self.assertIn(f"reservation_report.{counter}", self.orchestrator)
 
+    def test_snapshot_dependency_range_is_returned_for_critical_mapping(self) -> None:
+        self.assertIn("pub(super) snapshot_dependency_range: VirtualRange", self.phase)
+        self.assertIn("snapshot_dependency_range: VirtualRange::new(", self.phase)
+        self.assertIn(
+            "let snapshot_virtual_start = snapshot_dependency_range.start();",
+            self.orchestrator,
+        )
+        self.assertIn(
+            "let snapshot_byte_length = snapshot_dependency_range.byte_length();",
+            self.orchestrator,
+        )
+        self.assertLess(
+            self.orchestrator.index("let snapshot_virtual_start = snapshot_dependency_range."),
+            self.orchestrator.index('"boot snapshot dependency range"'),
+        )
+
     def test_fail_closed_error_context_and_stack_checkpoints_are_preserved(self) -> None:
         self.assertIn("ZYROS_MEMORY_RESERVATIONS_FAILED", self.orchestrator)
         for checkpoint in (

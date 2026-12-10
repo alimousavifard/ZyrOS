@@ -366,7 +366,10 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     let reservation_build::ReservationBuildEvidence {
         registry: reservation_registry,
         report: reservation_report,
+        snapshot_dependency_range,
     } = reservation_build;
+    let snapshot_virtual_start = snapshot_dependency_range.start();
+    let snapshot_byte_length = snapshot_dependency_range.byte_length();
     let kernel_image_reserved_pages = reservation_report.kernel_image_reserved_pages;
     let bootstrap_stack_reserved_pages = reservation_report.bootstrap_stack_reserved_pages;
     let snapshot_reserved_pages = reservation_report.snapshot_reserved_pages;
