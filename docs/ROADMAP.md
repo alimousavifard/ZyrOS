@@ -163,7 +163,7 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-03 | Correct final Buddy workspace capacity fallback to PMM | **Accepted — CI #199**; four capacity-fallback profiles prove PMM restoration and allocation/release |
 | Kernel | K-03A | Keep the ACPI catalog in reserved BootInfo BSS | **Accepted — CI #199**; 32-byte snapshot and 16 KiB+ headroom in all nine profiles |
 | Kernel | K-03B | Align linker `.bss` output for 64 KiB-aligned static storage | **Accepted — CI #201**; symbol `0xffffffff80230000`, W^X, ISO and 9/9 QEMU pass |
-| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04A candidate prepared**; exact-commit CI pending |
+| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04A recovery candidate**; CI #202 blocked by stale source matcher, focused tests now pass |
 | Kernel | K-05 | ACPI, MMIO, interrupt controller and timer sequence | Existing ADR-034 and Kernel acceptance gates |
 | Platform | D-02 | Linux Managed Agent read-only prototype | D-01 plus Agent security/update design |
 | Platform | I-01 | Intelligence runtime and policy-bounded diagnostics | Existing hosted contracts; no Kernel privilege |
@@ -344,7 +344,7 @@ the 16 KiB target and 2 KiB hard minimum passed in every profile. K-03B is
 accepted. Preserve the 64 KiB bootstrap Stack, BSS reservations, W^X,
 ownership contracts and rollback behavior in future changes.
 
-## K-04 — Typed Boot Phases (In progress; K-04A candidate pending CI)
+## K-04 — Typed Boot Phases (In progress; K-04A recovery pending exact-commit CI)
 
 The current `src/boot/orchestrator/mod.rs` is a 7,661-line single-BSP
 orchestrator. Its public execution path is concentrated in `run()` and
@@ -365,6 +365,16 @@ borrowed view over reserved BSS backing; the first PMM-to-Buddy handoff is
 reversible and must reconstruct/audit PMM; the final handoff is one-way only
 after token quiescence and full preflight; only pure capacity failures may
 restore PMM before commit; production CR3 activation remains **NO-GO**.
+
+CI #202 (`4096592`) failed before Rust/Cargo or QEMU validation. The
+repository regression suite stopped in `tests/test_boot_phase_split.py` because
+its old literal matcher expected the former multiline five-argument call; the
+new typed call is `run_after_boot_info(captured_boot_state)`. The three new
+typed-handoff tests passed, while the four legacy split tests were blocked at
+class setup. A narrow regex matcher recovery now passes those four tests and
+the adjacent typed-handoff/BootDiagnostics tests locally. K-04A remains
+unaccepted until exact-commit CI passes every existing gate, including all
+nine QEMU profiles. K-04B is blocked.
 
 Suggested extraction order:
 1. **K-04A — Captured boot state:** replace the five-argument post-capture

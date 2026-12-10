@@ -1,3 +1,21 @@
+## Unreleased — CI #202 K-04A regression-matcher recovery
+
+- Exact commit `4096592` failed the repository regression step because
+  `tests/test_boot_phase_split.py` searched for the former multiline
+  `run_after_boot_info(` call, while K-04A now passes one
+  `CapturedBootState` argument.
+- The three new typed-handoff tests passed in CI #202. The four legacy
+  `BootPhaseSplitTests` did not run because their class setup failed before
+  test execution. No Rustfmt, Cargo, Clippy, Kernel build, ELF, ISO or QEMU
+  profile ran.
+- Replace the brittle literal matcher with a whitespace-tolerant regex that
+  requires `run_after_boot_info(captured_boot_state)`. Preserve all existing
+  checks for early/late frame boundaries, capture/checkpoint order, workspace
+  ownership and the non-inlined helper.
+- Local focused validation: four BootPhaseSplit tests, three typed-handoff
+  tests and 11 BootDiagnostics tests pass. K-04A remains pending exact-commit
+  CI; K-04B must not begin until acceptance.
+
 ## Unreleased — K-04A typed captured-boot handoff candidate
 
 - Introduce a private `CapturedBootState` carrying `BootWorkspaces`,

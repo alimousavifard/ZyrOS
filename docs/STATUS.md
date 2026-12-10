@@ -122,11 +122,28 @@ both `post_boot_info_capture` / `post_boot_info_phase_handoff` Stack
 checkpoints are preserved; no PMM, paging, allocator or rollback logic moved.
 
 Three new Python regression tests verify the state fields, typed/non-inlined
-handoff and capture/checkpoint ordering. Those three tests pass locally.
-K-04A is a candidate only: this environment has no Rust toolchain or QEMU, so
-the Rust build, strict Rustfmt, Kernel/ELF/ISO and all nine QEMU profiles must
-be confirmed by exact-commit CI before acceptance. The next stage, K-04B,
-must wait until K-04A is accepted.
+handoff and capture/checkpoint ordering. Those three tests passed in CI #202.
+
+**CI #202 failure**: exact commit `4096592` stopped in the repository
+regression step after 97 tests were discovered. `tests/test_boot_phase_split.py`
+still searched for the old five-argument call layout
+`run_after_boot_info(\n`, while the refactor now calls
+`run_after_boot_info(captured_boot_state)`. Its `setUpClass` raised
+`ValueError: substring not found`; the four legacy split tests therefore did
+not execute. The three new `test_typed_boot_phases.py` tests passed. Rustfmt,
+Cargo, Clippy, Kernel build, ELF, ISO and QEMU were not reached; all nine QEMU
+profiles are `NOT RUN`. The dependency-license diagnostic saying Cargo
+metadata was unavailable was emitted by the existing negative-path test
+`test_main_writes_report_when_metadata_fails`; it is not a second root cause.
+
+The recovery changes only the source-level test matcher: use a whitespace-
+tolerant regular expression to locate the typed
+`run_after_boot_info(captured_boot_state)` handoff, then keep the existing
+early/late frame, capture ordering, workspace ownership and non-inlined helper
+assertions. All four `BootPhaseSplitTests`, all three typed-handoff tests and
+11 BootDiagnostics tests pass locally. K-04A remains a candidate until an
+exact-commit CI run completes strict Rustfmt, all repository/host/platform
+checks, Kernel/ELF/W^X/ISO and all nine QEMU profiles. K-04B remains blocked.
 
 ## 6. Project completion boundary
 

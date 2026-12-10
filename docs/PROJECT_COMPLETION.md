@@ -89,3 +89,16 @@ all nine QEMU gates remain pending. K-04B must wait until K-04A is accepted.
 The larger refactor then proceeds through machine inventory/reservations,
 PMM preparation, detached paging validation, final Buddy ownership commit and
 finalization. Production CR3 activation remains **NO-GO**.
+
+## K-04A validation boundary — CI #202
+
+CI #202 (`4096592`) failed in the repository regression step because
+`tests/test_boot_phase_split.py` still matched the former multiline
+five-argument handoff. The new code calls
+`run_after_boot_info(captured_boot_state)`. The three new typed-handoff tests
+passed; four legacy split tests were blocked by their class setup error.
+Rustfmt, Cargo, Clippy, Kernel/ELF/ISO and all nine QEMU profiles did not run.
+A recovery candidate updates only the source matcher; its four split tests,
+three typed-handoff tests and 11 BootDiagnostics tests pass locally. K-04A is
+not accepted until exact-commit CI passes the full workflow. K-04B remains
+blocked.

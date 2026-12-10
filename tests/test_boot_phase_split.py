@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 import unittest
 from pathlib import Path
 
@@ -16,7 +17,13 @@ class BootPhaseSplitTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.source = ORCHESTRATOR.read_text(encoding="utf-8")
         cls.run_start = cls.source.index("pub(crate) fn run() -> ! {")
-        cls.handoff_call = cls.source.index("    run_after_boot_info(\n", cls.run_start)
+        handoff = re.search(
+            r"(?m)^[ \t]*run_after_boot_info\(\s*captured_boot_state\s*\)[ \t]*$",
+            cls.source[cls.run_start :],
+        )
+        if handoff is None:
+            raise AssertionError("typed CapturedBootState handoff call was not found")
+        cls.handoff_call = cls.run_start + handoff.start()
         cls.helper_marker = "#[inline(never)]\nfn run_after_boot_info("
         cls.helper_start = cls.source.index(cls.helper_marker)
 

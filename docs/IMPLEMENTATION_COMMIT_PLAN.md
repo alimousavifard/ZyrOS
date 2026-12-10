@@ -726,11 +726,18 @@ commit, rerunning exact-commit CI after each one.
    step.
 
    Three Python regression tests cover the state fields, typed/non-inlined
-   function boundary and capture/checkpoint ordering; they pass locally.
-   The environment used to prepare this candidate has no Rust/Cargo/rustfmt or
-   QEMU, so exact-commit CI must still prove strict formatting, Kernel build,
-   ELF/W^X, ISO and all nine QEMU profiles. Do not start K-04B until K-04A is
-   accepted by that CI run.
+   function boundary and capture/checkpoint ordering; all three passed in CI
+   #202. However, CI #202 (`4096592`) failed in the repository regression
+   step because `tests/test_boot_phase_split.py` still searched for the old
+   multiline five-argument `run_after_boot_info(` call. The new typed handoff
+   is `run_after_boot_info(captured_boot_state)`, so the test class setup
+   raised `ValueError: substring not found` and four legacy split tests did
+   not run. No Rustfmt, Cargo, Clippy, Kernel build, ELF, ISO or QEMU checks
+   were reached. A whitespace-tolerant regex recovery now passes all four
+   legacy split tests, the three typed-handoff tests and 11 BootDiagnostics
+   tests locally. K-04A remains unaccepted until exact-commit CI passes every
+   gate, including all nine QEMU profiles. Do not start K-04B before K-04A is
+   accepted.
 
 2. **K-04B — Machine inventory and reservation evidence**
 
