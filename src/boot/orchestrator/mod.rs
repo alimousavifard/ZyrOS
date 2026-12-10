@@ -605,10 +605,10 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     arch::x86_64::serial::write_str("\r\n");
 
     let buddy_planning = match buddy_planning::prepare(
-    &frame_allocator,
-    &reservation_registry,
-    frame_size,
-) {
+        &frame_allocator,
+        &reservation_registry,
+        frame_size,
+    ) {
         Ok(evidence) => evidence,
         Err(buddy_planning::BuddyPlanningError::ZonePlanning(error)) => {
             arch::x86_64::serial::write_str("[FAIL] Buddy zone planning audit: ");
