@@ -1,3 +1,38 @@
+## Candidate — K-04D2 typed critical mapping inventory
+
+- Add `src/boot/orchestrator/critical_mapping_inventory.rs` and move only the
+  fixed-workspace construction of the existing critical mapping inventory
+  into a non-inlined typed phase.
+- Preserve linker-image role classification, page-deduplicated runtime
+  sentinels, non-allocatable active-page-table HHDM dependencies, IDT/GDT/TSS,
+  BootInfo snapshot, allocator object and all three allocator metadata ranges.
+- Preserve mapping order, range rounding, workspace-capacity checks,
+  fail-closed serial diagnostics and Debugcon markers.
+- Return borrowed `CriticalMapping` evidence and the planned kernel-image page
+  count. Candidate mapping population, HHDM alias audits, permissions, CR3/TLB,
+  frame reclamation and allocator ownership remain outside this phase.
+- Local validation: 178/178 Python repository regressions pass; metadata and
+  source-manifest integrity checks pass. Rustfmt, Cargo, Clippy, Kernel/ELF/ISO
+  and all nine QEMU profiles await exact-commit CI.
+
+## Accepted — CI #226 K-04D1 detached page-table workspace return
+
+- Exact accepted commit: `f410b55fcdec99f65f7db90e61b1a5573fcea563`
+  (`fix(boot): return detached page-table workspaces for reclamation`).
+- CI #226 passed 168 Python regressions, 88 host memory-core tests plus one
+  compile-fail documentation test, 33 hosted-platform tests, 86 dependency
+  packages with zero policy failures, strict Rustfmt, freestanding checks,
+  both Clippy jobs, Kernel build, ELF/W^X, Buddy BSS alignment, ISO and all
+  nine QEMU profiles.
+- All nine QEMU profiles exited 0. Non-rollback paths zeroed and returned all
+  512 candidate page-table tokens, reset the activity bitmap and preserved PMM
+  accounting. Test-only CR3 rollback retained candidate frames while active
+  and passed the post-resume retention audit. HHDM NX rollback and four Buddy
+  capacity-fallback paths passed.
+- Final Bootstrap Stack headroom: 48,616–49,784 bytes across all profiles.
+- K-04D1 keeps frame zeroing, PMM release, bitmap reset and accounting in the
+  orchestrator; the unsafe transfer API only returns the paired workspaces.
+
 ## Candidate follow-up — K-04D1 detached workspace return after CI #225
 
 - Exact failed commit: `93155beb08638bf51fa01b8d24674abd2f45538a`
@@ -42,10 +77,10 @@
   the regressions to verify that ownership and the orchestrator's forwarding
   of the paired BSS workspaces.
 - Rust toolchain setup, Rustfmt, Cargo, Clippy, Kernel/ELF/ISO and all nine
-  QEMU profiles were not reached. K-04D1 remains a candidate until the full
-  exact-commit workflow passes.
+  QEMU profiles were not reached at this historical point. CI #226 later
+  accepted the completed K-04D1 integration.
 
-## Candidate — K-04D1 detached candidate page-table workspace initialization
+## Historical candidate — K-04D1 detached candidate page-table workspace initialization (superseded by CI #226)
 
 - Add `src/boot/orchestrator/candidate_page_table.rs` with a non-inlined,
   explicitly unsafe helper for the existing BSS-backed candidate page-table

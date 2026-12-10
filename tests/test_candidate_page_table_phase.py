@@ -24,7 +24,7 @@ class CandidatePageTablePhaseTests(unittest.TestCase):
     def test_phase_is_registered_in_canonical_module_order(self) -> None:
         expected = (
             "mod buddy_planning;\nmod buddy_rehearsal;\nmod candidate_page_table;\n"
-            "mod descriptor_state;\nmod frame_smoke_test;\nmod machine_inventory;\n"
+            "mod critical_mapping_inventory;\nmod descriptor_state;\nmod frame_smoke_test;\nmod machine_inventory;\n"
             "mod pmm_preparation;\nmod reservation_build;\nmod reservation_state;"
         )
         self.assertIn(expected, self.orchestrator)
@@ -35,7 +35,7 @@ class CandidatePageTablePhaseTests(unittest.TestCase):
             '"[FAIL] Complete kernel-image detached page-table initialization: "'
         )
         checkpoint = self.orchestrator.index('"post_candidate_table_pool_init"')
-        mapping_inventory = self.orchestrator.index("let empty_mapping")
+        mapping_inventory = self.orchestrator.index("critical_mapping_inventory::build(")
         self.assertLess(call, error_report)
         self.assertLess(error_report, checkpoint)
         self.assertLess(checkpoint, mapping_inventory)

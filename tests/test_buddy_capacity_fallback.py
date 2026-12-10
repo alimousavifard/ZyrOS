@@ -43,13 +43,19 @@ class BuddyCapacityFallbackTests(unittest.TestCase):
     def test_fallback_workspace_is_reserved_and_audited(self) -> None:
         workspaces = (ROOT / "src/boot/workspaces.rs").read_text(encoding="utf-8")
         orchestrator = (ROOT / "src/boot/orchestrator/mod.rs").read_text(encoding="utf-8")
+        mapping_inventory = (
+            ROOT / "src/boot/orchestrator/critical_mapping_inventory.rs"
+        ).read_text(encoding="utf-8")
         self.assertIn("PMM_BUDDY_FALLBACK_STORAGE_CAPACITY: usize = 640", workspaces)
         self.assertIn("ZYROS_PMM_BUDDY_FALLBACK_STORAGE", workspaces)
         self.assertIn("pmm_buddy_fallback_storage", workspaces)
         self.assertIn("buddy_fallback_free_storage_virtual_start", orchestrator)
         self.assertIn("buddy_fallback_allocator_metadata_reserved_pages", orchestrator)
         self.assertIn("buddy_fallback_free_workspace_audit", orchestrator)
-        self.assertIn("Buddy-fallback allocator metadata workspace dependency range", orchestrator)
+        self.assertIn(
+            "Buddy-fallback allocator metadata workspace dependency range",
+            mapping_inventory,
+        )
 
     def test_each_metadata_workspace_has_a_dedicated_qemu_fault_injection(self) -> None:
         cargo = (ROOT / "Cargo.toml").read_text(encoding="utf-8")

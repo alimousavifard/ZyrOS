@@ -8,6 +8,7 @@
 mod buddy_planning;
 mod buddy_rehearsal;
 mod candidate_page_table;
+mod critical_mapping_inventory;
 mod descriptor_state;
 mod frame_smoke_test;
 mod machine_inventory;
@@ -18,9 +19,7 @@ mod reservation_state;
 use self::buddy_rehearsal::BuddyBatchOutcome;
 use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
 use crate::arch::x86_64::entry::BOOTSTRAP_STACK_BYTES;
-use crate::boot::activation::{
-    append_critical_range_or_halt, candidate_hhdm_frame_is_safe, candidate_range_matches_active,
-};
+use crate::boot::activation::{candidate_hhdm_frame_is_safe, candidate_range_matches_active};
 use crate::boot::allocator::allocate_frame_or_halt;
 use crate::boot::buddy_handoff::{prepare_buddy_batch_preflight, BuddyBatchPreflightError};
 use crate::boot::diagnostics::{
@@ -3962,209 +3961,56 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         bootstrap_stack.end(),
     );
 
-    let empty_mapping = arch::x86_64::activation::CriticalMapping::new(
-        arch::x86_64::activation::CriticalMappingRole::KernelCode,
-        memory::VirtualAddress::new(0),
+    let critical_mapping_inventory = critical_mapping_inventory::build(
+        critical_mapping_inventory::CriticalMappingInventoryInputs {
+            workspace: critical_mapping_workspace,
+            kernel_image_layout: &kernel_image_layout,
+            kernel_image_total_pages: kernel_image_report.total_pages(),
+            kernel_entry_address,
+            exception_dispatch_address,
+            previous_stack_byte,
+            active_page_table_records,
+            boot_memory_regions,
+            hhdm_offset,
+            runtime_objects: reservation_build::RuntimeObjectRanges {
+                idt: reservation_build::VirtualRange::new(
+                    idtr.base(),
+                    idtr.limit() as u64 + 1,
+                ),
+                gdt: reservation_build::VirtualRange::new(
+                    gdtr.base(),
+                    gdtr.limit() as u64 + 1,
+                ),
+                task_state_segment: task_state_segment_range.map(|(start, length)| {
+                    reservation_build::VirtualRange::new(start, length as u64)
+                }),
+            },
+            boot_snapshot: reservation_build::VirtualRange::new(
+                snapshot_virtual_start,
+                snapshot_byte_length,
+            ),
+            allocator_object: reservation_build::VirtualRange::new(
+                allocator_object_virtual_start,
+                allocator_object_byte_length,
+            ),
+            allocator_metadata: reservation_build::AllocatorMetadataRanges {
+                primary: reservation_build::VirtualRange::new(
+                    free_storage_virtual_start,
+                    free_storage_byte_length,
+                ),
+                restored: reservation_build::VirtualRange::new(
+                    restored_free_storage_virtual_start,
+                    restored_free_storage_byte_length,
+                ),
+                buddy_fallback: reservation_build::VirtualRange::new(
+                    buddy_fallback_free_storage_virtual_start,
+                    buddy_fallback_free_storage_byte_length,
+                ),
+            },
+        },
     );
-    critical_mapping_workspace.fill(empty_mapping);
-    let mut critical_mapping_count = 0usize;
-
-    // Expand the validated linker layout into one descriptor per image page.
-    // This is bounded, allocation-free, and preserves each segment's role.
-    for image_page in kernel_image_layout.pages() {
-        let role = match image_page.kind() {
-            arch::x86_64::kernel_image::KernelImageSegmentKind::Text => {
-                arch::x86_64::activation::CriticalMappingRole::KernelCode
-            }
-            arch::x86_64::kernel_image::KernelImageSegmentKind::BootRequests => {
-                arch::x86_64::activation::CriticalMappingRole::KernelBootRequests
-            }
-            arch::x86_64::kernel_image::KernelImageSegmentKind::ReadOnlyData => {
-                arch::x86_64::activation::CriticalMappingRole::KernelReadOnlyData
-            }
-            arch::x86_64::kernel_image::KernelImageSegmentKind::WritableData => {
-                arch::x86_64::activation::CriticalMappingRole::KernelWritableData
-            }
-            arch::x86_64::kernel_image::KernelImageSegmentKind::BootstrapStack => {
-                arch::x86_64::activation::CriticalMappingRole::KernelStack
-            }
-        };
-
-        if critical_mapping_count >= critical_mapping_workspace.len() {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Complete kernel-image mapping workspace is too small.\r\n",
-            );
-            debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_MAPPING_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-
-        critical_mapping_workspace[critical_mapping_count] =
-            arch::x86_64::activation::CriticalMapping::new(role, image_page.virtual_address());
-        critical_mapping_count += 1;
-    }
-
-    let kernel_image_pages_planned = critical_mapping_count as u64;
-    if kernel_image_pages_planned != kernel_image_report.total_pages() {
-        arch::x86_64::serial::write_str(
-            "[FAIL] Kernel-image page iterator disagrees with active audit count.\r\n",
-        );
-        debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_MAPPING_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
-
-    // Add non-image runtime sentinels only when their page is not already
-    // represented by a linker-defined image page. The complete bootstrap stack
-    // is now a dedicated linker segment with its own KernelStack role.
-    let additional_critical_mappings = [
-        arch::x86_64::activation::CriticalMapping::new(
-            arch::x86_64::activation::CriticalMappingRole::KernelCode,
-            memory::VirtualAddress::new(kernel_entry_address),
-        ),
-        arch::x86_64::activation::CriticalMapping::new(
-            arch::x86_64::activation::CriticalMappingRole::KernelCode,
-            memory::VirtualAddress::new(exception_dispatch_address),
-        ),
-        arch::x86_64::activation::CriticalMapping::new(
-            arch::x86_64::activation::CriticalMappingRole::KernelStack,
-            memory::VirtualAddress::new(previous_stack_byte),
-        ),
-    ];
-
-    for additional in additional_critical_mappings {
-        let page = additional.virtual_address().value() & !0xfff;
-        let mut already_covered = false;
-        for existing in &critical_mapping_workspace[..critical_mapping_count] {
-            if existing.virtual_address().value() & !0xfff == page {
-                already_covered = true;
-                break;
-            }
-        }
-        if !already_covered {
-            if critical_mapping_count >= critical_mapping_workspace.len() {
-                arch::x86_64::serial::write_str(
-                    "[FAIL] Complete critical mapping workspace is too small.\r\n",
-                );
-                debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_IMAGE_MAPPING_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-            critical_mapping_workspace[critical_mapping_count] = additional;
-            critical_mapping_count += 1;
-        }
-    }
-
-    // The complete active page-table hierarchy may contain frames outside
-    // Usable/BootloaderReclaimable RAM. Add every table frame explicitly via
-    // its HHDM address; allocatable ranges are also covered by the bulk HHDM
-    // builder below, while these entries cover reserved/mapped exceptions.
-    for record in active_page_table_records {
-        let physical = record.physical_address();
-        let covered_by_allocatable_hhdm = boot_memory_regions.iter().any(|region| {
-            matches!(
-                region.kind,
-                memory::MemoryRegionKind::Usable
-                    | memory::MemoryRegionKind::BootloaderReclaimable
-                    | memory::MemoryRegionKind::ReclaimedBootloader
-            ) && region
-                .base
-                .checked_add(region.length)
-                .map(|end| physical >= region.base && physical < end)
-                .unwrap_or(false)
-        });
-        if covered_by_allocatable_hhdm {
-            continue;
-        }
-        let table_hhdm_address = match hhdm_offset.checked_add(physical) {
-            Some(address) => address,
-            None => {
-                arch::x86_64::serial::write_str(
-                    "[FAIL] Active page-table HHDM dependency address overflowed.\r\n",
-                );
-                debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_ADDRESS_SPACE_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
-        append_critical_range_or_halt(
-            critical_mapping_workspace,
-            &mut critical_mapping_count,
-            arch::x86_64::activation::CriticalMappingRole::ActivePageTable,
-            table_hhdm_address,
-            4096,
-            "active page-table frame HHDM dependency",
-        );
-    }
-
-    // Include every page touched by descriptor tables and runtime-owned
-    // objects. This is intentionally range-based rather than checking only
-    // first/last bytes: a future larger IDT, GDT, TSS, or metadata object must
-    // not leave an unmapped middle page.
-    append_critical_range_or_halt(
-        critical_mapping_workspace,
-        &mut critical_mapping_count,
-        arch::x86_64::activation::CriticalMappingRole::InterruptDescriptorTable,
-        idtr.base(),
-        idtr.limit() as u64 + 1,
-        "IDT dependency range",
-    );
-    append_critical_range_or_halt(
-        critical_mapping_workspace,
-        &mut critical_mapping_count,
-        arch::x86_64::activation::CriticalMappingRole::GlobalDescriptorTable,
-        gdtr.base(),
-        gdtr.limit() as u64 + 1,
-        "GDT dependency range",
-    );
-    if let Some((tss_base, tss_length)) = task_state_segment_range {
-        append_critical_range_or_halt(
-            critical_mapping_workspace,
-            &mut critical_mapping_count,
-            arch::x86_64::activation::CriticalMappingRole::TaskStateSegment,
-            tss_base,
-            tss_length as u64,
-            "TSS dependency range",
-        );
-    }
-    append_critical_range_or_halt(
-        critical_mapping_workspace,
-        &mut critical_mapping_count,
-        arch::x86_64::activation::CriticalMappingRole::KernelWritableData,
-        snapshot_virtual_start,
-        snapshot_byte_length,
-        "boot snapshot dependency range",
-    );
-    append_critical_range_or_halt(
-        critical_mapping_workspace,
-        &mut critical_mapping_count,
-        arch::x86_64::activation::CriticalMappingRole::KernelStack,
-        allocator_object_virtual_start,
-        allocator_object_byte_length,
-        "physical allocator object dependency range",
-    );
-    append_critical_range_or_halt(
-        critical_mapping_workspace,
-        &mut critical_mapping_count,
-        arch::x86_64::activation::CriticalMappingRole::KernelStack,
-        free_storage_virtual_start,
-        free_storage_byte_length,
-        "allocator metadata workspace dependency range",
-    );
-    append_critical_range_or_halt(
-        critical_mapping_workspace,
-        &mut critical_mapping_count,
-        arch::x86_64::activation::CriticalMappingRole::KernelStack,
-        restored_free_storage_virtual_start,
-        restored_free_storage_byte_length,
-        "restored allocator metadata workspace dependency range",
-    );
-    append_critical_range_or_halt(
-        critical_mapping_workspace,
-        &mut critical_mapping_count,
-        arch::x86_64::activation::CriticalMappingRole::KernelStack,
-        buddy_fallback_free_storage_virtual_start,
-        buddy_fallback_free_storage_byte_length,
-        "Buddy-fallback allocator metadata workspace dependency range",
-    );
-
-    let critical_mappings = &critical_mapping_workspace[..critical_mapping_count];
+    let kernel_image_pages_planned = critical_mapping_inventory.kernel_image_pages_planned;
+    let critical_mappings = critical_mapping_inventory.mappings;
 
     let hhdm_alias_policy_pages = match arch::x86_64::kernel_address_space::audit_hhdm_alias_policy(
         &page_table_inspector,

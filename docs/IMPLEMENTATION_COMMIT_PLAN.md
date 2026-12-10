@@ -730,7 +730,7 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
    range as typed evidence. CI #216 passed the complete workflow and all nine
    QEMU profiles.
 
-**Accepted K-04C; current candidate — K-04D1**
+**Accepted through K-04D1; current candidate — K-04D2**
 
 6. **K-04C1 — Reclaim-map and initial PMM preparation (accepted — CI #218)**
 
@@ -908,101 +908,108 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
    above. Preserve reversible claim cleanup, exact PMM accounting,
    capacity-only skip distinction and the final one-way ownership boundary.
 
-9. **K-04D1 — Candidate page-table workspace initialization (current candidate)**
+9. **K-04D1 — Candidate page-table workspace initialization (accepted — CI #226)**
+
+   **Accepted subject**
+
+   ```text
+   fix(boot): return detached page-table workspaces for reclamation
+   ```
+
+   **Accepted source**: `f410b55fcdec99f65f7db90e61b1a5573fcea563` (CI #226).
+
+   - `candidate_page_table.rs` owns the non-inlined BSS token-pool
+     initialization, 512-frame PMM allocation loop, activity-bitmap reset and
+     detached-root constructor.
+   - `DetachedPageTable::into_detached_frame_workspaces` consumes the detached
+     hierarchy and returns both backing workspaces. Its unsafe contract
+     requires the root never to have been activated and no CPU/external code to
+     retain or use the hierarchy.
+   - The orchestrator retains frame zeroing, PMM release, bitmap reset and
+     accounting; the API does not free frames or require the mapping set to be
+     empty.
+   - CI #226 passed 168 Python regressions, 88 host memory-core tests plus one
+     compile-fail Doc Test, 33 hosted-platform tests, 86 dependency packages
+     with zero policy failures, strict Rustfmt, freestanding checks, both
+     Clippy jobs, Kernel build, ELF/W^X, ISO and all nine QEMU profiles.
+   - All nine QEMU profiles exited 0. Final Stack headroom was 48,616–49,784
+     bytes. Non-rollback profiles zeroed and returned all 512 table frames;
+     CR3 rollback retained the candidate frames while active and passed the
+     post-resume retention audit.
+
+10. **K-04D2 — Typed critical mapping inventory (current candidate)**
 
    **Proposed subject**
 
    ```text
-   refactor(boot): extract detached candidate page-table initialization
+   refactor(boot): extract typed critical mapping inventory
    ```
 
    **Scope**
 
-   - Add `src/boot/orchestrator/candidate_page_table.rs`.
-   - Extract the existing `BootWorkspaces::initialize_critical_table_frame_storage`
-     call, activity-bitmap reset, bounded PMM frame-token allocation loop and
-     `DetachedPageTable::new` invocation into one non-inlined helper.
-   - Keep the 512-frame BSS workspace, original PMM, active `DirectMapView`,
-     paging-level count and physical-address-width inputs unchanged.
-   - Return the same `DetachedPageTable` type with the same allocator-bound
-     token lifetime; preserve the explicit unsafe HHDM/domain and paired BSS
-     workspace size/alignment preconditions.
-   - Provide an explicit unsafe consuming transfer of both backing
-     workspaces for the existing non-rollback reclamation path. Do not move
-     frame zeroing, PMM release or accounting out of the orchestrator.
-   - Preserve allocation failure context/debug marker, constructor error
-     context/debug marker and the `post_candidate_table_pool_init` Stack
-     checkpoint at the original caller boundary.
+   - Add `src/boot/orchestrator/critical_mapping_inventory.rs`.
+   - Move only the fixed-workspace construction of `CriticalMapping` entries
+     from `run_after_boot_info` into a non-inlined typed `build` phase.
+   - Borrow the existing mapping workspace, validated `KernelImageLayout`,
+     kernel-image audited page count, active page-table records and immutable
+     BootInfo memory-region snapshot.
+   - Preserve the five linker-image role mappings, kernel-entry/exception/
+     previous-stack page sentinels and their page-level deduplication.
+   - Preserve explicit HHDM dependencies for active page-table frames outside
+     the existing allocatable memory-region kinds, including checked address
+     addition and the same failure marker.
+   - Preserve IDT, GDT, optional TSS, BootInfo snapshot, allocator object and
+     all three allocator metadata range additions, in the exact existing order
+     and with their original mapping roles and diagnostic contexts.
+   - Return borrowed mapping evidence plus the planned kernel-image page count;
+     do not copy the inventory or allocate a dynamic collection.
 
    **Explicit non-goals**
 
-   - Do not build kernel-image or HHDM mappings, change permissions, audit
-     aliases, run detached address-space lifecycle tests or perform NX
-     transactions in this substep.
-   - Do not write CR3, invalidate TLBs, reclaim table frames or alter the final
-     PMM/Buddy ownership boundary.
-   - Do not change frame-pool capacity, page-table algorithm, Stack size,
-     allocator accounting, add heap allocation or introduce new global state.
+   - Do not populate the detached candidate page table or call
+     `populate_critical_mappings` from the new phase.
+   - Do not run HHDM alias-policy audit, HHDM population/admission, change
+     permissions, mutate page tables, write CR3, invalidate TLBs or reclaim
+     frames.
+   - Do not change mapping roles, range rounding, duplicate handling,
+     workspace capacity, serial diagnostics, Debugcon markers or Stack
+     checkpoint order.
+   - Do not alter PMM/Buddy ownership, add heap allocation or introduce global
+     mutable state.
 
    **Primary files**: `src/boot/orchestrator/mod.rs`,
-   `src/boot/orchestrator/candidate_page_table.rs`,
-   `src/arch/x86_64/paging_build.rs`, `scripts/check-project-metadata.py`,
+   `src/boot/orchestrator/critical_mapping_inventory.rs`,
+   `tests/test_critical_mapping_inventory_phase.py`,
    `tests/test_candidate_page_table_phase.py`,
+   `tests/test_reservation_build_phase.py`,
    `tests/test_reservation_state_phase.py`,
-   `tests/test_boot_phase_split.py`, `tests/test_critical_table_workspace.py`,
-   `README.md`, `docs/STATUS.md`, `docs/ROADMAP.md`,
-   `docs/PROJECT_COMPLETION.md`,
-   `CHANGELOG.md`.
+   `tests/test_buddy_capacity_fallback.py`, `README.md`, `CHANGELOG.md`,
+   `docs/STATUS.md`, `docs/ROADMAP.md`, `docs/PROJECT_COMPLETION.md`,
+   `docs/IMPLEMENTATION_COMMIT_PLAN.md`.
 
-   **Acceptance**: all Python regressions and project metadata/inventory checks;
-   strict Rustfmt; host/freestanding memory-core checks; hosted platform tests;
-   both Clippy jobs; Kernel build; ELF/W^X and Buddy BSS alignment audit; ISO;
-   all nine QEMU profiles. Preserve original failure/debug diagnostics, Stack
-   checkpoint order, HHDM safety contract and at least 16,384 bytes final Stack
-   headroom in every profile.
+   **Local acceptance evidence**: all 178 repository Python regressions pass;
+   project metadata, module ordering, the exact patch application and manifest
+   integrity are checked. This environment has no Rust toolchain, so Rustfmt,
+   Cargo build, Clippy, Kernel/ELF/ISO and nine-profile QEMU remain unverified.
+   K-04D2 remains a candidate until exact-commit CI passes and every profile
+   retains at least 16,384 bytes final Bootstrap Stack headroom.
 
-   **CI #224 result and corrective regression update**
+11. **K-04D3–K-04D5 — Remaining detached paging validation (planned)**
 
-   Exact commit `83786407629f53478ee620c4f6d194294f69c102` ran 166 Python
-   regressions; 164 passed and two legacy source assertions failed because
-   workspace initialization had moved into `candidate_page_table.rs`.
-   Update `test_boot_phase_split.py` and `test_critical_table_workspace.py`
-   to assert the extracted phase owns initialization and `mod.rs` forwards
-   the paired BSS buffers. CI stopped before Rust toolchain setup, so Rustfmt,
-   Cargo, Clippy, Kernel/ELF/ISO and all nine QEMU profiles remain pending.
+   Extract HHDM population/admission, read-only activation readiness, detached
+   address-space lifecycle, Buddy page-table experiment and HHDM NX
+   transaction/rollback as separate behavior-preserving substeps. Preserve
+   every mapping/permission/alias audit, allocator-bound token lifetime,
+   rollback and TLB contract.
 
-**CI #225 result and ownership-integration correction**
-
-   Exact commit `93155beb08638bf51fa01b8d24674abd2f45538a` passed all 166
-   Python regressions, metadata/whitespace checks, Rustfmt, 86-package
-   dependency governance, 88 host memory-core tests plus one compile-fail
-   Doc Test, freestanding checks, 33 hosted-platform tests and both Clippy
-   jobs. Kernel compilation exposed two stale references to the extracted
-   `critical_table_frames` workspace in the non-rollback reclamation path.
-   The current candidate adds `DetachedPageTable::into_detached_frame_workspaces`
-   and consumes it only after the existing inactive-root CPU-state check.
-   The orchestrator retains the original zeroing, PMM release, activity reset
-   and accounting sequence. The full Python suite passes (168/168), and
-   project metadata plus committed-whitespace checks pass. Rustfmt, Cargo,
-   Clippy, Kernel/ELF/ISO and nine-profile QEMU acceptance remain pending
-   exact-commit CI.
-
-10. **K-04D2–K-04D5 — Remaining detached paging validation (planned)**
-
-    Extract the critical mapping inventory, candidate HHDM population/admission,
-    read-only activation readiness, detached address-space lifecycle, Buddy
-    page-table experiment and HHDM NX transaction/rollback as separate
-    behavior-preserving substeps. Preserve every mapping/permission/alias
-    audit, allocator-bound token lifetime, rollback and TLB contract.
-
-10. **K-04E — Final allocator handoff (planned)**
+12. **K-04E — Final allocator handoff (planned)**
 
     Extract critical-table reclamation, final PMM token-quiescence audit, final
     source-plan validation, one-way Buddy commit, post-commit audit/runtime
     probes and capacity-only PMM restoration. Keep the commit point explicit
     and impossible to cross on failed preflight.
 
-11. **K-04F — Finalization (planned)**
+13. **K-04F — Finalization (planned)**
 
     Extract test-only CR3 rollback, post-resume retention diagnostics/audit,
     final Bootstrap Stack watermark, IST test and terminal halt/reporting.
@@ -1228,7 +1235,7 @@ Native ZyrOS integration waits for the local System API and networking runtime.
 7. K-03 (accepted by CI #199)
 8. K-03A (accepted by CI #199)
 9. K-03B (accepted by CI #201)
-10. K-04A–K-04F (Typed Boot Phases, incremental; K-04A through K-04C3 accepted by CI #223; K-04D1 candidate)
+10. K-04A–K-04F (Typed Boot Phases, incremental; K-04A through K-04D1 accepted by CI #226; K-04D2 candidate)
 11. K-05
 12. K-06
 13. K-07

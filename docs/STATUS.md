@@ -1,6 +1,6 @@
 # ZyrOS engineering status
 
-**Snapshot date:** 2026-12-10
+**Snapshot date:** 2026-12-11
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable or generally usable OS release.
 
@@ -8,18 +8,18 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #223** · `98d3ece8698d10ffd1974ca984f4a0846a5a701c` | **Passed** · full workflow and all nine QEMU profiles |
-| Latest attempted CI | **GitHub Actions #224** · `83786407629f53478ee620c4f6d194294f69c102` | **Failed in initial Python regressions** · 164/166 passed; Rust setup, build and QEMU were not reached |
-| Kernel package | CI #223 | `0.0.80` experimental |
-| Rust compiler / Cargo | CI #223 | `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)` |
-| Python repository regressions | CI #223 | **158 passed** |
-| Host memory-core tests | CI #223 | **88 passed**; one compile-fail documentation test passed |
-| Hosted platform tests | CI #223 | **33 passed** across four crates |
-| Dependency governance | CI #223 | 86 packages · 0 policy failures |
-| Clippy / Kernel warnings | CI #223 | Both Clippy jobs and Kernel build completed; warnings remain (53 Kernel, 4 memory-core library, 58 memory-core test-target, and 2 each in hosted capabilities and device-protocol crates) |
-| Kernel / ELF / W^X / ISO | CI #223 | Passed; ISO produced |
-| Established + Buddy capacity-fallback profiles | CI #223 | **9/9 PASS** |
-| Final Bootstrap Stack headroom | CI #223 | **48,616–49,784 B**; 16 KiB target met in all nine profiles |
+| Latest accepted exact-commit CI | **GitHub Actions #226** · `f410b55fcdec99f65f7db90e61b1a5573fcea563` | **Passed** · full workflow and all nine QEMU profiles |
+| Latest failed CI before acceptance | **GitHub Actions #225** · `93155beb08638bf51fa01b8d24674abd2f45538a` | **Failed at Kernel compile** · two stale `critical_table_frames` references; corrected and accepted by #226 |
+| Kernel package | CI #226 | `0.0.80` experimental |
+| Rust compiler / Cargo | CI #226 | `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)` |
+| Python repository regressions | CI #226 | **168 passed** |
+| Host memory-core tests | CI #226 | **88 passed**; one compile-fail documentation test passed |
+| Hosted platform tests | CI #226 | **33 passed** across four crates |
+| Dependency governance | CI #226 | 86 packages · 0 policy failures |
+| Clippy / Kernel warnings | CI #226 | Both Clippy jobs and Kernel build completed; warnings remain (53 Kernel, 31 memory-core library Clippy, 58 memory-core test-target Clippy, and 2 each in hosted capabilities and device-protocol crates) |
+| Kernel / ELF / W^X / ISO | CI #226 | Passed; ISO produced |
+| Established + Buddy capacity-fallback profiles | CI #226 | **9/9 PASS** |
+| Final Bootstrap Stack headroom | CI #226 | **48,616–49,784 B**; 16 KiB target met in all nine profiles |
 | Production CR3 activation | Current | **NO-GO** |
 | Stable OS release | Current | **Not released** |
 
@@ -112,7 +112,7 @@ broad `cargo clippy --fix` changes without reviewing semantics and exact diffs.
 The next architectural milestone is **K-04 Typed Boot Phases**. Production
 CR3 activation remains **NO-GO**.
 
-## 5. Accepted K-04A through K-04C3; K-04D1 candidate
+## 5. Accepted K-04A through K-04D1; K-04D2 candidate
 
 ### K-04A — Typed captured-boot-state handoff (Accepted — CI #203)
 
@@ -316,85 +316,72 @@ warnings, 4 memory-core library warnings, 58 memory-core test-target warnings,
 and 2 warnings each in the hosted capabilities and device-protocol crates.
 Do not combine broad warning cleanup with the next paging refactor.
 
-### K-04D1 candidate — detached candidate page-table workspace initialization
+### Accepted K-04D1 — detached candidate page-table workspace initialization (CI #226)
 
-The candidate adds `src/boot/orchestrator/candidate_page_table.rs` with a
-non-inlined, explicitly unsafe `initialize` operation. It owns only the
-existing one-shot BSS token-slot initialization, the 512-frame candidate
-page-table pool allocation, activity-bitmap reset and `DetachedPageTable::new`
-call.
+`src/boot/orchestrator/candidate_page_table.rs` owns the non-inlined,
+explicitly unsafe initialization of the existing BSS-backed 512-frame candidate
+table pool, activity bitmap and detached root. The paired workspace size,
+alignment, active-HHDM and exclusive-frame preconditions remain explicit.
 
-The helper borrows the existing PMM and active `DirectMapView`, returns the
-same detached table type and preserves the allocator-bound frame-token
-lifetime. Its safety contract requires the active HHDM to remain valid,
-every PMM-issued 4 KiB frame to remain exclusively owned and HHDM-reachable,
-and the paired one-shot BSS token/activity workspaces to have their audited
-capacity and alignment.
-The original allocation failure context/debug marker, constructor error
-context/debug marker and `post_candidate_table_pool_init` Stack checkpoint
-remain at their existing boundaries.
+The accepted integration adds `DetachedPageTable::into_detached_frame_workspaces`,
+which consumes the detached hierarchy and returns both its frame-token slice
+and activity bitmap. The API is unsafe because the caller must establish that
+the root has never been activated and no CPU or external code retains or uses
+the hierarchy. It does not require an empty mapping set and does not free
+frames. The orchestrator retains frame zeroing, PMM release, bitmap reset and
+accounting in the original non-rollback reclamation path.
 
-K-04D1 does not build mappings, change page permissions, inspect aliases,
-modify CR3, perform TLB operations, reclaim page-table frames or alter the
-final Buddy handoff. Those responsibilities remain for later K-04D substeps.
-Exact-commit Rustfmt, compilation, Clippy, Kernel/ELF/ISO and all nine QEMU
-profiles are required before K-04D1 acceptance.
+Exact-commit CI #226 accepted commit
+`f410b55fcdec99f65f7db90e61b1a5573fcea563` in 2m 18s. It passed 168 Python
+repository regressions, 88 host memory-core tests plus one compile-fail
+documentation test, 33 hosted-platform tests, 86 dependency packages with zero
+policy failures, strict Rustfmt, freestanding memory-core checks, both Clippy
+jobs, Kernel build, ELF/W^X and Buddy BSS alignment audits, ISO creation and
+all nine QEMU profiles. Every QEMU profile exited 0. The normal, exception,
+IST and four Buddy capacity-fallback profiles completed their expected paths;
+CR3 rollback passed its post-resume retention audit; HHDM NX rollback passed
+its fault-injected transaction rollback. Final Stack headroom ranged from
+48,616 to 49,784 bytes, above the 16,384-byte target in every profile.
 
-### CI #224 diagnostic — stale source-level regression contracts
+The CI Debugcon evidence confirms that the detached table workspace is
+reclaimed safely: the non-rollback profiles zeroed and returned all 512 frame
+tokens, reset the activity bitmap and preserved PMM accounting. The CR3
+rollback profile intentionally retained its candidate frames while the test
+root was active, then passed the post-resume retention audit.
 
-Exact commit `83786407629f53478ee620c4f6d194294f69c102` stopped in the initial
-repository Python regression step. Of 166 tests, 164 passed and two legacy
-assertions failed because they still required
-`BootWorkspaces::initialize_critical_table_frame_storage` and the activity
-bitmap reset to remain textually inside `run_after_boot_info` / `mod.rs`.
-K-04D1 intentionally moved those operations into the non-inlined
-`candidate_page_table::initialize` phase.
+CI #224's two stale source-level assertions and CI #225's two stale
+`critical_table_frames` references are resolved by the accepted #226 source.
+They are historical failures, not open blockers.
 
-The failure is a test-contract mismatch, not evidence of a runtime paging or
-allocator failure. Rust toolchain setup, Rustfmt, Cargo, Clippy, Kernel/ELF/ISO
-and all nine QEMU profiles were not reached. The current corrective candidate
-updates both legacy regressions to verify the new phase ownership and the
-orchestrator's forwarding of the paired BSS workspaces. K-04D1 remains
-unaccepted until the complete exact-commit CI passes.
+### K-04D2 candidate — typed critical mapping inventory
 
-### CI #225 diagnostic — detached workspace return missing after extraction
+The candidate adds `src/boot/orchestrator/critical_mapping_inventory.rs` and
+moves only the bounded construction of the existing critical-mapping slice
+out of `run_after_boot_info`. Its typed inputs borrow the existing fixed
+workspace, validated `KernelImageLayout`, active page-table records and
+BootInfo memory-region snapshot; the remaining scalar/range evidence is grouped
+using the existing reservation-build range types.
 
-Exact commit `93155beb08638bf51fa01b8d24674abd2f45538a` passed the complete
-repository regression gate (166/166), metadata/whitespace validation,
-Rust formatting, 86-package dependency governance with zero policy failures,
-88 host memory-core tests plus one compile-fail documentation test,
-freestanding memory-core checks, 33 hosted-platform tests and both Clippy jobs.
+The phase preserves the original order and policies: linker image page roles,
+page-deduplicated kernel-entry/exception/previous-stack sentinels,
+non-allocatable active page-table HHDM dependencies, IDT/GDT/TSS ranges,
+BootInfo snapshot, allocator object and all three allocator metadata
+workspaces. It returns borrowed `CriticalMapping` evidence and the planned
+kernel-image page count. Existing fail-closed messages and debug markers remain
+inside the inventory builder.
 
-Kernel compilation then failed with two `E0425` errors in
-`src/boot/orchestrator/mod.rs`: the existing non-rollback reclamation loop and
-its post-release slot audit still referenced `critical_table_frames`, which
-was no longer a local binding after K-04D1 moved the token slice into
-`DetachedPageTable`. QEMU was not reached. This was an ownership-integration
-gap between initialization and the pre-existing reclamation path, not a
-runtime paging failure.
-
-The corrective candidate adds
-`DetachedPageTable::into_detached_frame_workspaces`, an explicitly unsafe
-consuming API that returns both the token slice and activity bitmap without
-requiring the detached hierarchy to be empty. The existing orchestrator
-continues to own the zero-and-release loop, activity reset, PMM accounting
-and failure diagnostics. The call remains after the existing CPU-state check
-that confirms the candidate root is not active in the non-rollback path.
-No CR3, TLB, mapping, permission, NX or Buddy ownership behavior is changed.
-
-The full repository Python suite passes (168/168); the project metadata
-checker and committed-whitespace check also pass on the candidate source.
-Rustfmt, Cargo build, Clippy, Kernel/ELF/ISO and all nine exact-commit QEMU
-profiles remain unverified because no Rust toolchain is available in the local
-validation environment. K-04D1 is still unaccepted.
+K-04D2 does not populate mappings, audit HHDM aliases, alter permissions,
+inspect or mutate page tables, allocate memory, touch CR3/TLB state, or change
+allocator ownership. The alias-policy audit and candidate population remain
+at their original caller boundary. Exact-commit Rustfmt, compilation, Clippy,
+Kernel/ELF/ISO and all nine QEMU profiles are required before acceptance.
 
 ### Remaining K-04D sequence
 
-1. **K-04D1 — Candidate table-pool initialization:** current candidate; isolate
-   the existing BSS-backed token pool and detached-root constructor.
-2. **K-04D2 — Critical mapping inventory:** extract the linker-image and
-   runtime-dependency mapping inventory while preserving role classification,
-   range coverage and workspace bounds.
+1. **K-04D1 — Candidate table-pool initialization:** accepted by CI #226.
+2. **K-04D2 — Critical mapping inventory:** current candidate; extract the
+   linker-image and runtime-dependency inventory while preserving role
+   classification, range coverage and workspace bounds.
 3. **K-04D3 — HHDM population and admission:** extract candidate HHDM mapping,
    2 MiB lifecycle, Buddy HHDM admission and candidate-table reachability audits.
 4. **K-04D4 — Activation readiness:** extract read-only candidate mapping,

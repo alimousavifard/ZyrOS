@@ -19,6 +19,9 @@ class ReservationBuildPhaseTests(unittest.TestCase):
     def setUp(self) -> None:
         self.orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
         self.phase = RESERVATION_BUILD.read_text(encoding="utf-8")
+        self.inventory = (
+            ROOT / "src" / "boot" / "orchestrator" / "critical_mapping_inventory.rs"
+        ).read_text(encoding="utf-8")
         self.workspaces = WORKSPACES.read_text(encoding="utf-8")
 
     def test_builder_is_registered_and_called_after_machine_and_descriptor_capture(self) -> None:
@@ -138,9 +141,11 @@ class ReservationBuildPhaseTests(unittest.TestCase):
             "let snapshot_byte_length = snapshot_dependency_range.byte_length();",
             self.orchestrator,
         )
+        self.assertIn('"boot snapshot dependency range"', self.inventory)
+        self.assertIn("boot_snapshot: reservation_build::VirtualRange::new(", self.orchestrator)
         self.assertLess(
             self.orchestrator.index("let snapshot_virtual_start = snapshot_dependency_range."),
-            self.orchestrator.index('"boot snapshot dependency range"'),
+            self.orchestrator.index("critical_mapping_inventory::build("),
         )
 
     def test_fail_closed_error_context_and_stack_checkpoints_are_preserved(self) -> None:
