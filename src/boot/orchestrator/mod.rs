@@ -578,19 +578,17 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         early_stack_end,
     );
 
-    let reservation_evidence = match reservation_state::audit_coverage(
-        &boot_info,
-        &reservation_registry,
-    ) {
-        Ok(evidence) => evidence,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Physical reservation audit: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
+    let reservation_evidence =
+        match reservation_state::audit_coverage(&boot_info, &reservation_registry) {
+            Ok(evidence) => evidence,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Physical reservation audit: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
 
     report_bootstrap_stack_checkpoint(
         "post_reservation_coverage_audit",
@@ -697,19 +695,17 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         bootstrap_stack: bootstrap_stack_for_reclaim,
         current_rsp: current_rsp_before_reclaim,
     };
-    let reclaim_evidence = match reservation_state::audit_reclaim_readiness(
-        boot_info,
-        reclaim_inputs,
-    ) {
-        Ok(evidence) => evidence,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Bootloader reclaim readiness audit: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_READINESS_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
+    let reclaim_evidence =
+        match reservation_state::audit_reclaim_readiness(boot_info, reclaim_inputs) {
+            Ok(evidence) => evidence,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] Bootloader reclaim readiness audit: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_READINESS_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
     let reservation_state::ReclaimReadinessEvidence {
         boot_info,
         reclaim: reclaim_evidence,
