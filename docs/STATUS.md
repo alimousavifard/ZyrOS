@@ -8,17 +8,17 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #205** · `f01a46ffa9e1395175d84aa5aec4e25e6e5b1346` | **Passed** · full workflow and all nine QEMU profiles |
-| Kernel package | CI #205 | `0.0.80` experimental |
-| Rust compiler / Cargo | CI #205 | `rustc 1.100.1` / `cargo 1.100.1` |
-| Python repository regressions | CI #205 | **107 passed** |
-| Host memory-core tests | CI #205 | **88 passed**; one compile-fail documentation test passed |
-| Hosted platform tests | CI #205 | **33 passed** across four crates |
-| Dependency governance | CI #205 | 86 packages · 0 policy failures |
-| Clippy / Kernel warnings | CI #205 | Both Clippy jobs and Kernel build completed; warnings remain (58 memory-core Clippy warnings, 52 Kernel build warnings, plus hosted-platform warnings) |
-| Kernel / ELF / W^X / ISO | CI #205 | Passed; Buddy pool at `0xffffffff80230000` is 64 KiB aligned; four PT_LOAD segments checked, no W+X segment; ISO produced |
-| Established + Buddy capacity-fallback profiles | CI #205 | **9/9 PASS** |
-| Final Bootstrap Stack headroom | CI #205 | **48,168–49,448 B**; 16 KiB target met in all nine profiles |
+| Latest accepted exact-commit CI | **GitHub Actions #207** · `a5492129345e744306ae38284d9e279e3b33a84f` | **Passed** · full workflow and all nine QEMU profiles |
+| Kernel package | CI #207 | `0.0.80` experimental |
+| Rust compiler / Cargo | CI #207 | `rustc 1.100.1` / `cargo 1.100.1` |
+| Python repository regressions | CI #207 | **113 passed** |
+| Host memory-core tests | CI #207 | **88 passed**; one compile-fail documentation test passed |
+| Hosted platform tests | CI #207 | **33 passed** across four crates |
+| Dependency governance | CI #207 | 86 packages · 0 policy failures |
+| Clippy / Kernel warnings | CI #207 | Both Clippy jobs and Kernel build completed; warnings remain (58 memory-core Clippy warnings, 52 Kernel build warnings, plus hosted-platform warnings) |
+| Kernel / ELF / W^X / ISO | CI #207 | Passed; Buddy pool at `0xffffffff80230000` is 64 KiB aligned; four PT_LOAD segments checked, no W+X segment; ISO produced |
+| Established + Buddy capacity-fallback profiles | CI #207 | **9/9 PASS** |
+| Final Bootstrap Stack headroom | CI #207 | **48,072–49,352 B**; 16 KiB target met in all nine profiles |
 | Production CR3 activation | Current | **NO-GO** |
 | Stable OS release | Current | **Not released** |
 
@@ -174,33 +174,58 @@ bytes. Each profile passed the 16 KiB engineering target, 2 KiB hard minimum,
 the final Stack watermark PASS marker and no `[FAIL]` marker. K-04B1 is
 accepted.
 
-### K-04B2A — Typed descriptor-state capture (candidate; CI pending)
+### K-04B2A — Typed descriptor-state capture (Accepted — CI #207)
 
-The next narrow extraction moves the existing descriptor-state capture into
-`src/boot/orchestrator/descriptor_state.rs`. A compact
-`DescriptorStateEvidence` carries IDTR/GDTR, CS/SS/TR/LDTR selectors and the
-inspected active TSS. The capture remains read-only and fail-closed for an
-active LDT, invalid TSS or missing kernel-owned TSS backing range.
+CI #207 accepted exact commit
+`a5492129345e744306ae38284d9e279e3b33a84f`
+(`Format orchestrator module declarations`). The descriptor contract test,
+IDTR/GDTR capture, CS/SS/TR/LDTR selector reads and active TSS inspection now
+live in `src/boot/orchestrator/descriptor_state.rs`. `DescriptorStateEvidence`
+retains all values used by later descriptor-preservation and reclaim audits.
 
-The `post_descriptor_state_capture` Stack checkpoint remains in the
-orchestrator immediately after the typed handoff. The evidence retains all
-values later used by descriptor-preservation and reclaim audits. This step
-does not move reservation construction, reclaim readiness, PMM or Buddy
-ownership transitions.
+The helper remains read-only, non-inlined and fail-closed for active LDT,
+invalid TSS and missing kernel-owned TSS backing. The
+`post_descriptor_state_capture` Stack checkpoint remains immediately after
+the typed handoff. CI #207 passed 113 Python regressions, 88 host memory-core
+tests plus one compile-fail documentation test, 33 hosted-platform tests,
+86 dependency packages with zero policy failures, strict Rustfmt, freestanding
+memory-core checks, both Clippy jobs, Kernel build, ELF/W^X, ISO and all nine
+QEMU profiles. Final Stack headroom was 48,072–49,352 bytes; all nine profiles
+passed the 16 KiB engineering target. All nine debug-console logs contain the
+final Stack watermark PASS marker and no `[FAIL]` marker.
 
-Six focused descriptor-state regressions, six machine-inventory regressions
-and four BootPhaseSplit regressions pass locally. Project metadata validation
-and Python compileall pass. Rustfmt, Rust compilation, Clippy, Kernel/ELF/ISO
-and QEMU remain pending exact-commit CI; K-04B2A is not accepted yet.
+### K-04B2B1 — Typed reservation and reclaim audit evidence (candidate)
 
-### K-04B2B — Reservation and reclaim evidence (next)
+The current candidate adds `src/boot/orchestrator/reservation_state.rs`.
+It wraps the existing read-only reservation coverage audit in
+`ReservationCoverageEvidence` and groups the complete reclaim-readiness
+inputs in `ReclaimReadinessInputs`, returning the consumed
+`BootInfoSnapshot` together with `BootloaderReclaimEvidence`.
 
-After K-04B2A acceptance, extract writable Kernel/BSS/workspace reservation
-construction, reservation-coverage audit and bootloader-reclaim readiness
-into bounded evidence helpers. Preserve all reservation kinds and lifetimes,
-same-owner overlap semantics, active page-table ownership classification,
-IDT/GDT/TSS ranges, current RSP/Stack proof and the exact pre-reclaim
-checkpoint. Do not move PMM construction or Buddy ownership transitions.
+Reservation construction and all existing `reserve_virtual_range` /
+`reserve_runtime_object_range` operations deliberately remain in the
+orchestrator for this first substep. The reservation registry remains
+immutably borrowed by both audits. The reservation-coverage, pre-reclaim,
+and post-reclaim Stack checkpoints remain in their original locations.
+PMM construction, reclaim-map preparation, Buddy and page-table ownership
+transitions are not moved.
+
+Eight new focused reservation-state regressions and the existing descriptor,
+machine-inventory and BootPhaseSplit regressions pass locally (24/24).
+Project metadata validation passes. The full repository suite could not be
+completed in this local runtime because subprocess-based tests stalled during
+the environment's Python startup hook; CI #207's 113-test suite is accepted,
+but exact-commit CI is still required for this candidate. Rustfmt, Rust/Cargo,
+Clippy, Kernel/ELF/ISO and all nine QEMU profiles remain pending.
+
+### K-04B2B2 — Reservation construction extraction (next)
+
+After K-04B2B1 acceptance, move writable Kernel image, bootstrap stack,
+BootInfo snapshot, active page-table, descriptor/TSS and allocator-workspace
+reservation construction into a bounded typed builder. Preserve every
+reservation kind, owner, lifetime, nested same-owner overlap and page-count
+accounting. Keep the registry backed by the existing BSS slots and do not
+change its lifetime or capacity.
 
 ## 6. Project completion boundary
 

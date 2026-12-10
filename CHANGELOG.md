@@ -1,4 +1,38 @@
-## Unreleased — K-04B2A typed descriptor-state capture candidate
+## Unreleased — K-04B2B1 typed reservation/reclaim audit candidate
+
+- Add `src/boot/orchestrator/reservation_state.rs`.
+- Wrap reservation coverage validation in `ReservationCoverageEvidence`.
+- Group the one-shot bootloader-reclaim readiness audit arguments in
+  `ReclaimReadinessInputs`; return the consumed `BootInfoSnapshot` together
+  with `BootloaderReclaimEvidence`.
+- Keep the reservation registry immutable during both audits. Reservation
+  construction, reservation kinds/owners/lifetimes and BSS backing remain in
+  the orchestrator and existing workspace.
+- Preserve all existing Stack checkpoints, serial/debug markers, fail-closed
+  handling and the later `BootloaderReclaimMap::prepare` ordering.
+- Eight new focused reservation-state tests plus six descriptor-state, six
+  machine-inventory and four BootPhaseSplit tests pass locally (24/24).
+  Metadata validation passes. Full repository tests and exact-commit
+  Rustfmt/Cargo/Clippy/QEMU acceptance remain pending.
+
+## Accepted — CI #207 K-04B2A typed descriptor-state capture
+
+- Exact pushed commit `a5492129345e744306ae38284d9e279e3b33a84f`
+  (`Format orchestrator module declarations`) passed the full workflow in
+  2m 9s.
+- CI #206 had stopped only at strict Rustfmt with three formatting-only
+  differences; CI #207 accepted the corrected module order and formatting.
+- 113 Python repository regressions, 88 host memory-core tests plus one
+  compile-fail documentation test, 33 hosted-platform tests and 86 dependency
+  packages with zero policy failures passed.
+- Strict Rustfmt, freestanding memory-core checks, both Clippy jobs, Kernel
+  build, ELF/W^X, ISO and all nine QEMU profiles passed.
+- Final Stack headroom was 48,072–49,352 bytes; all nine profiles passed the
+  16 KiB engineering target. All nine debug-console logs contain the final
+  Stack watermark PASS marker and no `[FAIL]` marker.
+- K-04B2A is accepted. K-04B2B1 is the next candidate.
+
+## Resolved history — K-04B2A descriptor-state capture candidate
 
 - Extract descriptor-contract validation, IDTR/GDTR capture, CS/SS/TR/LDTR
   selector reads and active TSS inspection into
@@ -11,8 +45,9 @@
 - Six new focused descriptor-state regressions and the related six
   machine-inventory plus four BootPhaseSplit regressions pass locally.
   Metadata validation and Python compileall pass.
-- Rustfmt, Rust/Cargo, Clippy, Kernel/ELF/W^X/ISO and all nine QEMU profiles
-  remain pending exact-commit CI. K-04B2A is a candidate, not accepted.
+- CI #206 initially stopped at three Rustfmt-only differences. CI #207
+  accepted the corrected module formatting and passed the complete workflow;
+  K-04B2A is now accepted.
 
 ## Accepted — CI #205 K-04B1 read-only machine inventory
 

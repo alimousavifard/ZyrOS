@@ -1,6 +1,6 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline:** exact-commit CI #205, commit `f01a46ffa9e1395175d84aa5aec4e25e6e5b1346`, 2026-12-10.
+**Assessment baseline:** exact-commit CI #207, commit `a5492129345e744306ae38284d9e279e3b33a84f`, 2026-12-10.
 **Kernel package:** `0.0.80` experimental.
 **Release status:** no stable or generally usable OS release.
 
@@ -24,7 +24,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 - BSS-backed 512-slot critical page-table token workspace with allocator-bound
   token lifetimes.
 - ACPI RSDP capture and bounded, checksummed RSDT/XSDT root-table catalog.
-- CI #205 exact-commit acceptance: 107 Python regressions, 88 host memory-core
+- CI #207 exact-commit acceptance: 113 Python regressions, 88 host memory-core
   tests plus one compile-fail documentation test, 33 hosted platform tests,
   86-package dependency governance with zero policy failures, strict Rustfmt,
   freestanding memory-core checks, both Clippy jobs, Kernel/ELF/W^X/ISO and
@@ -36,10 +36,10 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
   non-inlined post-BootInfo boundary and Stack checkpoints remain unchanged.
 - The ELF audit verified the 64 KiB-aligned Buddy pool at
   `0xffffffff80230000`; all four PT_LOAD segments passed W^X validation.
-- Final Bootstrap Stack headroom is 48,168–49,448 bytes; both the 2 KiB hard
+- Final Bootstrap Stack headroom is 48,072–49,352 bytes; both the 2 KiB hard
   minimum and 16 KiB engineering target pass in all nine profiles.
 - K-04B1 read-only machine inventory extraction is accepted by exact-commit
-  CI #205; both page-table inventory Stack checkpoints and borrowed BSS storage
+  CI #205; K-04B2A typed descriptor-state capture is accepted by CI #207; both page-table inventory Stack checkpoints and borrowed BSS storage
   remain unchanged.
 
 ## Workstream maturity
@@ -48,7 +48,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 |---|---|---|
 | Product and architecture | Vision and initial contracts | Final reviewed product requirements and complete canonical Node/Device contract |
 | Repository and CI | Strong experimental foundation | Warning cleanup, security/advisory governance, signed release pipeline |
-| Boot and CPU | Early implementation; K-04A and K-04B1 accepted | Remaining machine-inventory/reservation phase extraction, hardware IRQ entry and interrupt-controller runtime |
+| Boot and CPU | Early implementation; K-04A, K-04B1 and K-04B2A accepted | Reservation/reclaim phase extraction, hardware IRQ entry and interrupt-controller runtime |
 | Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service |
 | ACPI and hardware | Discovery foundation | MADT/FADT parsing, PAT/MMIO, xAPIC/IOAPIC and hardware timer |
 | Kernel execution | Boot-time execution only | Heap, kernel threads, scheduler, process isolation, user mode, syscall ABI and IPC |
@@ -79,38 +79,44 @@ activation, SMP, preemption, user-mode isolation, filesystem durability,
 networking, APIC routing, hardware-timer operation or a usable end-user
 environment. Production CR3 activation remains **NO-GO**.
 
-## Latest accepted change — K-04B1; current candidate K-04B2A
+## Latest accepted change — K-04B2A; current candidate K-04B2B1
 
-CI #205 (`f01a46ffa9e1395175d84aa5aec4e25e6e5b1346`) accepted the read-only
-machine-inventory extraction. The new private module handles direct-map
-initialization/configuration validation, active descriptor mapping audit,
-Kernel image layout/mapping audit, active page-table inventory/validation,
-ownership classification and HHDM coverage. `KernelImageEvidence` and
-`PageTableMappingEvidence` carry compact results; page-table records remain
-borrowed from the existing BSS workspace. Both page-table Stack checkpoints,
-serial/debug markers and fail-closed behavior remain unchanged.
+CI #207 (`a5492129345e744306ae38284d9e279e3b33a84f`) accepted K-04B2A,
+the typed descriptor-state capture extraction. `descriptor_state.rs` validates
+the descriptor contract, captures IDTR/GDTR and CS/SS/TR/LDTR selectors, and
+inspects the active TSS. Its `DescriptorStateEvidence` retains all values
+required by later descriptor-preservation and reclaim audits. The phase is
+read-only, non-inlined and fail-closed; the original
+`post_descriptor_state_capture` Stack checkpoint remains in the orchestrator.
 
-The complete CI passed 107 Python regressions, 88 host memory-core tests plus
-one compile-fail documentation test, 33 hosted-platform tests, 86 dependency
+CI #207 passed 113 Python regressions, 88 host memory-core tests plus one
+compile-fail documentation test, 33 hosted-platform tests, 86 dependency
 packages with zero policy failures, strict Rustfmt, freestanding memory-core
 checks, both Clippy jobs, Kernel build, ELF/W^X, ISO and all nine QEMU profiles.
-Final Stack headroom was 48,168–49,448 bytes; all nine profiles passed the
-16 KiB engineering target. The nine debug-console logs contain the final
-Stack watermark PASS marker and no `[FAIL]` marker.
+Final Stack headroom was 48,072–49,352 bytes; all nine profiles passed the
+16 KiB engineering target and 2 KiB hard minimum. The nine debug-console logs
+contain the final Stack watermark PASS marker and no `[FAIL]` marker.
 
-The current K-04B2A candidate moves only descriptor-state capture into
-`src/boot/orchestrator/descriptor_state.rs`. Its typed
-`DescriptorStateEvidence` retains IDTR/GDTR, CS/SS/TR/LDTR selectors and active
-TSS state. The helper remains read-only, non-inlined and fail-closed; the
-`post_descriptor_state_capture` checkpoint remains in the orchestrator.
-Six focused descriptor-state regressions and the related machine-inventory
-and BootPhaseSplit tests pass locally; metadata validation and Python
-compileall pass. Rustfmt, Rust compilation, Clippy, Kernel/ELF/ISO and all
-nine QEMU profiles remain pending exact-commit CI. K-04B2A is not accepted.
+The current K-04B2B1 candidate adds
+`src/boot/orchestrator/reservation_state.rs`. It wraps reservation-coverage
+validation in `ReservationCoverageEvidence` and packages the complete
+bootloader-reclaim readiness inputs into `ReclaimReadinessInputs`. The
+one-shot `BootInfoSnapshot` is consumed by the audit and returned together
+with `BootloaderReclaimEvidence`. Reservation construction remains in the
+orchestrator, the existing BSS registry is only immutably borrowed by the
+audit helpers, and all Stack checkpoints and failure markers remain at their
+original orchestration boundaries.
 
-After K-04B2A acceptance, K-04B2B will extract reservation construction,
-coverage audit and bootloader-reclaim readiness. PMM construction and Buddy
-ownership transitions remain later, separate stages.
+Eight new focused reservation-state regressions and the existing 16
+descriptor/machine/phase regressions pass locally (24/24); metadata validation
+passes. The full repository suite (121 tests) could not be completed in this local runtime
+because subprocess-based tests stalled during the environment's Python startup
+hook. Rustfmt, Rust compilation, Clippy, Kernel/ELF/ISO and all nine QEMU
+profiles remain pending exact-commit CI. K-04B2B1 is a candidate, not accepted.
+
+After K-04B2B1 acceptance, K-04B2B2 will extract reservation construction
+itself. PMM construction, reclaim-map preparation and Buddy ownership
+transitions remain later, separate stages.
 
 ## Historical K-04A test-matcher failure — CI #202
 

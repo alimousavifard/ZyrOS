@@ -8,6 +8,7 @@
 mod descriptor_state;
 mod frame_smoke_test;
 mod machine_inventory;
+mod reservation_state;
 
 use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
 use crate::arch::x86_64::entry::BOOTSTRAP_STACK_BYTES;
@@ -577,11 +578,11 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         early_stack_end,
     );
 
-    let reservation_audit = match arch::x86_64::memory_inventory::audit_reservation_coverage(
+    let reservation_evidence = match reservation_state::audit_coverage(
         &boot_info,
         &reservation_registry,
     ) {
-        Ok(report) => report,
+        Ok(evidence) => evidence,
         Err(error) => {
             arch::x86_64::serial::write_str("[FAIL] Physical reservation audit: ");
             arch::x86_64::serial::write_str(error.as_str());
@@ -597,6 +598,7 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         early_stack_end,
     );
 
+    let reservation_audit = reservation_evidence.report();
     arch::x86_64::serial::write_str("[RESERVATION] records=");
     arch::x86_64::serial::write_dec_u64(reservation_audit.record_count());
     arch::x86_64::serial::write_str(" claim_bytes=");
@@ -678,34 +680,40 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_READINESS_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    let (boot_info, reclaim_evidence) =
-        match arch::x86_64::memory_inventory::audit_bootloader_reclaim_readiness(
-            &page_table_inspector,
-            boot_info,
-            active_page_table_records,
-            page_table_ownership,
-            direct_map_report,
-            &reservation_registry,
-            hhdm_offset,
-            idtr.base(),
-            idtr.limit(),
-            gdtr.base(),
-            gdtr.limit(),
-            task_state_segment_range,
-            ldtr_selector,
-            arch::x86_64::activation::interrupts_enabled(),
-            bootstrap_stack_for_reclaim,
-            current_rsp_before_reclaim,
-        ) {
-            Ok(evidence) => evidence,
-            Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] Bootloader reclaim readiness audit: ");
-                arch::x86_64::serial::write_str(error.as_str());
-                arch::x86_64::serial::write_str("\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_READINESS_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
+    let reclaim_inputs = reservation_state::ReclaimReadinessInputs {
+        inspector: &page_table_inspector,
+        page_table_frames: active_page_table_records,
+        page_table_report: page_table_ownership,
+        direct_map_report,
+        reservations: &reservation_registry,
+        hhdm_offset,
+        idtr_base: idtr.base(),
+        idtr_limit: idtr.limit(),
+        gdtr_base: gdtr.base(),
+        gdtr_limit: gdtr.limit(),
+        task_state_segment: task_state_segment_range,
+        ldtr_selector,
+        interrupts_enabled: arch::x86_64::activation::interrupts_enabled(),
+        bootstrap_stack: bootstrap_stack_for_reclaim,
+        current_rsp: current_rsp_before_reclaim,
+    };
+    let reclaim_evidence = match reservation_state::audit_reclaim_readiness(
+        boot_info,
+        reclaim_inputs,
+    ) {
+        Ok(evidence) => evidence,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] Bootloader reclaim readiness audit: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_READINESS_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let reservation_state::ReclaimReadinessEvidence {
+        boot_info,
+        reclaim: reclaim_evidence,
+    } = reclaim_evidence;
     arch::x86_64::serial::write_str(
         "[ OK ] Active bootstrap stack and bootloader memory lifecycle readiness audit passed\r\n",
     );
