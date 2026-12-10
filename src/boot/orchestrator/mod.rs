@@ -14,7 +14,7 @@ mod pmm_preparation;
 mod reservation_build;
 mod reservation_state;
 
-use self::buddy_rehearsal::{BuddyBatchOutcome, BuddyRehearsalError};
+use self::buddy_rehearsal::BuddyBatchOutcome;
 use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
 use crate::arch::x86_64::entry::BOOTSTRAP_STACK_BYTES;
 use crate::boot::activation::{
@@ -732,6 +732,7 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     let handoff_summary = rehearsal.summary;
     let handoff_plan_count = rehearsal.plan_count;
     let handoff_reservation_count = rehearsal.reservation_count;
+    let handoff_plans = &handoff_plans_storage[..handoff_plan_count];
 
     // Report batch validation only after all prepared claims were dropped and
     // the original PMM inventory was reconstructed and audited.

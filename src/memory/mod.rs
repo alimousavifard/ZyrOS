@@ -24,7 +24,8 @@ pub use buddy::{
     BuddyZone, BuddyZoneClass, BuddyZoneManager, BuddyZoneManagerError,
 };
 pub use frame::{
-    FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame, PhysicalFrameAccounting,
+    BuddyZoneClaimError, FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,
+    PhysicalFrameAccounting,
     PhysicalFrameAllocator, PhysicalFrameHandoffError, PhysicalFrameHandoffFailure,
     PhysicalMemoryDomain, PhysicalMemoryDomainOwner, PhysicalMemoryHandoffDomain,
     PreparedClaimedBuddyAllocator, PreparedClaimedBuddyZoneManager,

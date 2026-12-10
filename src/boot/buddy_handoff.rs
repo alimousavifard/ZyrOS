@@ -15,7 +15,7 @@ pub(crate) struct BuddyBatchPreflightReport {
     pub(crate) committed_storage_bytes: usize,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BuddyBatchPreflightError {
     InvalidPlanSet,
     WorkspaceCapacity,
