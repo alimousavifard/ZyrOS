@@ -8,17 +8,17 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #207** · `a5492129345e744306ae38284d9e279e3b33a84f` | **Passed** · full workflow and all nine QEMU profiles |
-| Kernel package | CI #207 | `0.0.80` experimental |
-| Rust compiler / Cargo | CI #207 | `rustc 1.100.1` / `cargo 1.100.1` |
+| Latest accepted exact-commit CI | **GitHub Actions #216** · `c81ba6ba9e6ca07848ee17c5d63ceb49cd5e2be0` | **Passed** · full workflow and all nine QEMU profiles |
+| Kernel package | CI #216 | `0.0.80` experimental |
+| Rust compiler / Cargo | Last explicitly quantified by CI #207 | `rustc 1.100.1` / `cargo 1.100.1` |
 | Python repository regressions | CI #207 | **113 passed** |
 | Host memory-core tests | CI #207 | **88 passed**; one compile-fail documentation test passed |
 | Hosted platform tests | CI #207 | **33 passed** across four crates |
 | Dependency governance | CI #207 | 86 packages · 0 policy failures |
 | Clippy / Kernel warnings | CI #207 | Both Clippy jobs and Kernel build completed; warnings remain (58 memory-core Clippy warnings, 52 Kernel build warnings, plus hosted-platform warnings) |
-| Kernel / ELF / W^X / ISO | CI #207 | Passed; Buddy pool at `0xffffffff80230000` is 64 KiB aligned; four PT_LOAD segments checked, no W+X segment; ISO produced |
-| Established + Buddy capacity-fallback profiles | CI #207 | **9/9 PASS** |
-| Final Bootstrap Stack headroom | CI #207 | **48,072–49,352 B**; 16 KiB target met in all nine profiles |
+| Kernel / ELF / W^X / ISO | CI #216 | Passed; ISO produced |
+| Established + Buddy capacity-fallback profiles | CI #216 | **9/9 PASS** |
+| Final Bootstrap Stack headroom | CI #207 quantified baseline | **48,072–49,352 B**; 16 KiB target met in all nine profiles |
 | Production CR3 activation | Current | **NO-GO** |
 | Stable OS release | Current | **Not released** |
 
@@ -111,7 +111,7 @@ broad `cargo clippy --fix` changes without reviewing semantics and exact diffs.
 The next architectural milestone is **K-04 Typed Boot Phases**. Production
 CR3 activation remains **NO-GO**.
 
-## 5. Accepted K-04A and current K-04B1 candidate
+## 5. Accepted K-04A through K-04B2B2; current K-04C1 candidate
 
 ### K-04A — Typed captured-boot-state handoff (Accepted — CI #203)
 
@@ -194,38 +194,72 @@ QEMU profiles. Final Stack headroom was 48,072–49,352 bytes; all nine profiles
 passed the 16 KiB engineering target. All nine debug-console logs contain the
 final Stack watermark PASS marker and no `[FAIL]` marker.
 
-### K-04B2B1 — Typed reservation and reclaim audit evidence (candidate)
+### K-04B2B1 — Typed reservation and reclaim audit evidence (accepted)
 
-The current candidate adds `src/boot/orchestrator/reservation_state.rs`.
-It wraps the existing read-only reservation coverage audit in
-`ReservationCoverageEvidence` and groups the complete reclaim-readiness
-inputs in `ReclaimReadinessInputs`, returning the consumed
-`BootInfoSnapshot` together with `BootloaderReclaimEvidence`.
+`src/boot/orchestrator/reservation_state.rs` wraps the read-only reservation
+coverage audit in `ReservationCoverageEvidence` and groups the complete
+bootloader-reclaim readiness inputs in `ReclaimReadinessInputs`. The one-shot
+`BootInfoSnapshot` is consumed by the readiness audit and returned together
+with the verified `BootloaderReclaimEvidence`. Reservation construction remains
+separate in `reservation_build.rs`; the existing BSS registry is borrowed, not
+copied or recreated. The reservation-coverage, pre-reclaim and post-reclaim
+Stack checkpoints remain at their original boundaries.
 
-Reservation construction and all existing `reserve_virtual_range` /
-`reserve_runtime_object_range` operations deliberately remain in the
-orchestrator for this first substep. The reservation registry remains
-immutably borrowed by both audits. The reservation-coverage, pre-reclaim,
-and post-reclaim Stack checkpoints remain in their original locations.
-PMM construction, reclaim-map preparation, Buddy and page-table ownership
-transitions are not moved.
+### K-04B2B2 — Reservation construction extraction (Accepted — CI #216)
 
-Eight new focused reservation-state regressions and the existing descriptor,
-machine-inventory and BootPhaseSplit regressions pass locally (24/24).
-Project metadata validation passes. The full repository suite could not be
-completed in this local runtime because subprocess-based tests stalled during
-the environment's Python startup hook; CI #207's 113-test suite is accepted,
-but exact-commit CI is still required for this candidate. Rustfmt, Rust/Cargo,
-Clippy, Kernel/ELF/ISO and all nine QEMU profiles remain pending.
+The writable Kernel image, bootstrap Stack, BootInfo snapshot, active
+page-table, descriptor/TSS and allocator-workspace reservation construction
+now lives in `src/boot/orchestrator/reservation_build.rs`. The builder consumes
+the existing one-shot BSS slot workspace and returns the constructed registry,
+reporting counters and snapshot dependency range as typed evidence. Reservation
+kinds, owners, lifetimes, insertion order, nested same-owner overlap behavior,
+registry capacity and all existing audit boundaries remain unchanged.
 
-### K-04B2B2 — Reservation construction extraction (next)
+Exact-commit CI #216 accepted the cumulative source at
+`c81ba6ba9e6ca07848ee17c5d63ceb49cd5e2be0`. The full workflow passed, including
+Kernel build, ELF/W^X inspection, ISO generation and all nine QEMU profiles.
+The follow-up snapshot-range correction keeps that dependency range only in
+the typed reservation evidence. K-04B2B1 and K-04B2B2 are accepted in this
+validated source baseline.
 
-After K-04B2B1 acceptance, move writable Kernel image, bootstrap stack,
-BootInfo snapshot, active page-table, descriptor/TSS and allocator-workspace
-reservation construction into a bounded typed builder. Preserve every
-reservation kind, owner, lifetime, nested same-owner overlap and page-count
-accounting. Keep the registry backed by the existing BSS slots and do not
-change its lifetime or capacity.
+### K-04C1 — Typed reclaim-map and initial PMM preparation (candidate)
+
+The current candidate adds `src/boot/orchestrator/pmm_preparation.rs` with two
+non-inlined operations:
+
+- `prepare_reclaim_map` consumes the unique `BootInfoSnapshot` and verified
+  `BootloaderReclaimEvidence`, borrows the existing reservation registry, and
+  returns the reclaim map together with its original report.
+- `initialize_allocator` consumes that evidence, claims the existing
+  one-shot `PhysicalMemoryDomainOwner`, and constructs the initial
+  reservation-aware `PhysicalFrameAllocator` over the existing BSS free-storage
+  workspace. It returns the live allocator and a typed PMM report.
+
+The orchestrator retains diagnostic ordering: the `[RECLAIM]` report is emitted
+before the exclusive domain claim, and the `[PMM]` report follows successful
+allocator construction. Original error contexts and debug markers remain
+fail-closed. The restored-PMM construction used by later Buddy rehearsal and
+final capacity fallback remains in the orchestrator. No Buddy planning,
+exclusive zone claims, prepared-batch construction, ownership commit, page-table
+mutation, Workspace capacity or Stack size changes are part of K-04C1.
+
+Seven focused K-04C1 source regressions and the existing reservation-state,
+reservation-build and BootPhaseSplit tests pass locally (30/30). Project
+metadata validation passes. A separate run passed 106 tests across the other
+18 Python test modules; full discovery timed out in the subprocess-driven
+Stack telemetry module in this runtime. Rustfmt, Rust compilation, both Clippy
+jobs, Kernel/ELF/ISO and all nine QEMU profiles remain pending exact-commit CI.
+K-04C1 is a candidate, not accepted.
+
+### Remaining K-04C sequence
+
+- **K-04C2 — Buddy zone planning:** extract the PMM-derived zone summary and
+  complete metadata-capacity preflight without transferring physical-memory
+  ownership or changing fixed Workspace capacities.
+- **K-04C3 — Reversible Buddy rehearsal:** extract the temporary domain handoff,
+  source-derived plan validation, exclusive claims, prepared-batch validation,
+  claim cleanup and exact PMM reconstruction. Preserve capacity-only versus
+  fail-closed error distinctions and exact accounting.
 
 ## 6. Project completion boundary
 

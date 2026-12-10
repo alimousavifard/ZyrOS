@@ -1,19 +1,42 @@
-## Unreleased — K-04B2B1 typed reservation/reclaim audit candidate
+## Unreleased — K-04C1 typed reclaim-map and PMM preparation candidate
 
-- Add `src/boot/orchestrator/reservation_state.rs`.
-- Wrap reservation coverage validation in `ReservationCoverageEvidence`.
-- Group the one-shot bootloader-reclaim readiness audit arguments in
-  `ReclaimReadinessInputs`; return the consumed `BootInfoSnapshot` together
-  with `BootloaderReclaimEvidence`.
-- Keep the reservation registry immutable during both audits. Reservation
-  construction, reservation kinds/owners/lifetimes and BSS backing remain in
-  the orchestrator and existing workspace.
-- Preserve all existing Stack checkpoints, serial/debug markers, fail-closed
-  handling and the later `BootloaderReclaimMap::prepare` ordering.
-- Eight new focused reservation-state tests plus six descriptor-state, six
-  machine-inventory and four BootPhaseSplit tests pass locally (24/24).
-  Metadata validation passes. Full repository tests and exact-commit
-  Rustfmt/Cargo/Clippy/QEMU acceptance remain pending.
+- Add `src/boot/orchestrator/pmm_preparation.rs` with non-inlined typed
+  `prepare_reclaim_map` and `initialize_allocator` operations.
+- Move bootloader-reclaim map preparation, exclusive physical-domain claim and
+  initial reservation-aware PMM construction out of the top-level orchestrator.
+- Return the reclaim map and original report as `ReclaimMapEvidence`; return
+  the live initial PMM and frame/reservation counters as
+  `PmmPreparationEvidence`.
+- Preserve the one-shot `BootInfoSnapshot`, existing
+  `PhysicalMemoryDomainOwner`, immutable reservation-registry borrow and
+  BSS-backed free-storage workspace.
+- Preserve `[RECLAIM]` diagnostics before domain claim, `[PMM]` diagnostics
+  after successful PMM construction, and the original fail-closed contexts and
+  debug markers.
+- Keep Buddy zone planning, metadata preflight, reversible handoff, PMM
+  restoration, final ownership commit, page-table behavior, Workspace
+  capacities and Bootstrap Stack size outside this substep.
+- Seven focused K-04C1 source regressions and the existing reservation-state,
+  reservation-build and BootPhaseSplit tests pass locally (30/30). Project
+  metadata validation passes; 106 tests across the other 18 Python modules
+  pass, while full discovery timed out in the subprocess-driven Stack
+  telemetry module in this runtime. Rustfmt, Rust/Clippy, Kernel/ELF/ISO and
+  all nine QEMU profiles remain pending exact-commit CI; K-04C1 is a candidate,
+  not accepted.
+
+## Accepted — CI #216 K-04B2B2 reservation construction extraction
+
+- Exact accepted source commit:
+  `c81ba6ba9e6ca07848ee17c5d63ceb49cd5e2be0`
+  (`fix(boot): keep snapshot range only in typed reservation evidence`).
+- The cumulative source includes K-04B2B1 typed reservation/reclaim audit
+  evidence and K-04B2B2 extraction of the writable reservation builder into
+  `src/boot/orchestrator/reservation_build.rs`.
+- Preserve the existing BSS-backed registry, reservation kinds, owners,
+  lifetimes, insertion order, nested same-owner overlap behavior, reporting
+  counters and snapshot dependency evidence.
+- CI #216 passed the complete workflow, including Kernel build, ELF/W^X,
+  ISO generation and all nine QEMU profiles. K-04B2B2 is accepted.
 
 ## Accepted — CI #207 K-04B2A typed descriptor-state capture
 
@@ -30,7 +53,7 @@
 - Final Stack headroom was 48,072–49,352 bytes; all nine profiles passed the
   16 KiB engineering target. All nine debug-console logs contain the final
   Stack watermark PASS marker and no `[FAIL]` marker.
-- K-04B2A is accepted. K-04B2B1 is the next candidate.
+- K-04B2A is accepted. K-04B2B1/B2 were subsequently accepted in the cumulative CI #216 baseline.
 
 ## Resolved history — K-04B2A descriptor-state capture candidate
 

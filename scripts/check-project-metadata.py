@@ -340,6 +340,7 @@ for relative in ("README.md", "CONTRIBUTING.md", "docs/STATUS.md", "docs/ARCHITE
 contract_tests = read("src/boot/contract_tests.rs")
 main = read("src/boot/orchestrator/mod.rs")
 frame_smoke_test = read("src/boot/orchestrator/frame_smoke_test.rs")
+pmm_preparation = read("src/boot/orchestrator/pmm_preparation.rs")
 kernel_entry = read("src/main.rs")
 boot_mod = read("src/boot/mod.rs")
 diagnostics = read("src/boot/diagnostics.rs")
@@ -400,6 +401,14 @@ require("pub(crate) mod workspaces;" in boot_mod
         and "pub mod entry;" in read("src/arch/x86_64/mod.rs")
         and "pub mod debugcon;" in read("src/arch/x86_64/mod.rs"),
         "crate-root entry and boot-orchestrator module boundaries are missing")
+require("mod pmm_preparation;" in main
+        and "pmm_preparation::prepare_reclaim_map(" in main
+        and "pmm_preparation::initialize_allocator(" in main
+        and "BootloaderReclaimMap::prepare(" in pmm_preparation
+        and "PhysicalMemoryDomain::claim_exclusive(" in pmm_preparation
+        and "PhysicalFrameAllocator::new_with_reservations(" in pmm_preparation
+        and "ZYROS_BOOTLOADER_RECLAIM_PMM_FAILED" in pmm_preparation,
+        "typed PMM preparation must own reclaim-map and initial allocator construction")
 require("mod frame_smoke_test;" in main
         and "frame_smoke_test::run(&direct_map, &mut frame_allocator)" in main
         and "pub(super) fn run<'allocator, S: memory::MemoryRegionSource>" in frame_smoke_test

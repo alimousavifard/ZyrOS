@@ -22,7 +22,8 @@ class ReservationStatePhaseTests(unittest.TestCase):
     def test_phase_is_registered_after_existing_typed_inventory_modules(self) -> None:
         self.assertIn(
             "mod descriptor_state;\nmod frame_smoke_test;\n"
-            "mod machine_inventory;\nmod reservation_build;\nmod reservation_state;",
+            "mod machine_inventory;\nmod pmm_preparation;\n"
+            "mod reservation_build;\nmod reservation_state;",
             self.orchestrator,
         )
 
@@ -122,7 +123,7 @@ class ReservationStatePhaseTests(unittest.TestCase):
         )
         self.assertLess(
             self.orchestrator.index("reservation_state::audit_reclaim_readiness("),
-            self.orchestrator.index("BootloaderReclaimMap::prepare("),
+            self.orchestrator.index("pmm_preparation::prepare_reclaim_map("),
         )
 
     def test_phase_does_not_construct_reservations_or_mutate_memory(self) -> None:

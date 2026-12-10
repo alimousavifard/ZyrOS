@@ -8,6 +8,7 @@
 mod descriptor_state;
 mod frame_smoke_test;
 mod machine_inventory;
+mod pmm_preparation;
 mod reservation_build;
 mod reservation_state;
 
@@ -192,7 +193,6 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     // equally sized because it reconstructs the allocator after a failed
     // pre-commit ownership rehearsal. Both BSS workspaces are separately
     // reserved and audited inside the writable kernel-image segment below.
-    let free_storage_capacity = free_storage.len() as u64;
     let free_storage_virtual_start = free_storage.as_ptr() as usize as u64;
     let free_storage_byte_length = core::mem::size_of_val(free_storage) as u64;
     let restored_free_storage_virtual_start = restored_free_storage.as_ptr() as usize as u64;
@@ -520,12 +520,12 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     );
     debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_READINESS_PASSED\r\n");
 
-    let reclaimed_memory_map = match memory::BootloaderReclaimMap::prepare(
+    let reclaim_map = match pmm_preparation::prepare_reclaim_map(
         boot_info,
         &reservation_registry,
         reclaim_evidence,
     ) {
-        Ok(memory_map) => memory_map,
+        Ok(evidence) => evidence,
         Err(error) => {
             arch::x86_64::serial::write_str("[FAIL] Bootloader reclaim map preparation: ");
             arch::x86_64::serial::write_str(error.as_str());
@@ -534,7 +534,7 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
             arch::x86_64::halt_forever();
         }
     };
-    let reclaim_report = reclaimed_memory_map.report();
+    let reclaim_report = reclaim_map.report();
     arch::x86_64::serial::write_str("[RECLAIM] regions=");
     arch::x86_64::serial::write_dec_u64(reclaim_report.region_count());
     arch::x86_64::serial::write_str(" raw_bytes=");
@@ -553,49 +553,30 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     arch::x86_64::serial::write_dec_u64(reclaim_report.reservation_records());
     arch::x86_64::serial::write_str("\r\n");
 
-    // SAFETY: the verified Limine snapshot and reclaim audit establish the one
-    // physical-memory domain owned by this boot-time PMM. No other live PMM is
-    // created for these allocatable ranges. The domain token is consumed below.
-    let physical_memory_domain = match unsafe {
-        memory::PhysicalMemoryDomain::claim_exclusive(
-            &ZYROS_PHYSICAL_MEMORY_DOMAIN_OWNER,
-            reclaimed_memory_map,
-        )
-    } {
-        Ok(domain) => domain,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Physical-memory domain claim: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_PHYSICAL_MEMORY_DOMAIN_CLAIM_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-    let frame_allocator = match memory::PhysicalFrameAllocator::new_with_reservations(
-        physical_memory_domain,
+    let pmm_preparation = match pmm_preparation::initialize_allocator(
+        reclaim_map,
+        &ZYROS_PHYSICAL_MEMORY_DOMAIN_OWNER,
         frame_size,
         free_storage,
         &reservation_registry,
     ) {
-        Ok(allocator) => allocator,
+        Ok(evidence) => evidence,
         Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Physical frame allocator: ");
-            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("[FAIL] ");
+            arch::x86_64::serial::write_str(error.context());
+            if let Some(detail) = error.detail() {
+                arch::x86_64::serial::write_str(": ");
+                arch::x86_64::serial::write_str(detail);
+            }
             arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_FRAME_ALLOCATOR_INIT_FAILED\r\n");
+            debugcon_write_str(error.debug_marker());
             arch::x86_64::halt_forever();
         }
     };
-
-    if frame_allocator.reclaimed_bootloader_frames() == 0
-        || frame_allocator.bootloader_reserved_frames() == 0
-    {
-        arch::x86_64::serial::write_str(
-            "[FAIL] Bootloader reclaim did not preserve dependencies and admit free frames.\r\n",
-        );
-        debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_PMM_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
+    let pmm_preparation::PmmPreparationEvidence {
+        allocator: mut frame_allocator,
+        report: pmm_report,
+    } = pmm_preparation;
 
     arch::x86_64::serial::write_str(
         "[ OK ] Bootloader-reclaimable memory admitted to PMM after reservation exclusions\r\n",
@@ -603,21 +584,21 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     debugcon_write_str("[DEBUG] ZYROS_BOOTLOADER_RECLAIM_PMM_PASSED\r\n");
     arch::x86_64::serial::write_str("[ OK ] Physical frame allocator initialized\r\n");
     arch::x86_64::serial::write_str("[PMM] frame_size=");
-    arch::x86_64::serial::write_hex_u64(frame_allocator.frame_size().bytes());
+    arch::x86_64::serial::write_hex_u64(pmm_report.frame_size_bytes);
     arch::x86_64::serial::write_str(" total_frames=");
-    arch::x86_64::serial::write_dec_u64(frame_allocator.total_frames());
+    arch::x86_64::serial::write_dec_u64(pmm_report.total_frames);
     arch::x86_64::serial::write_str(" usable_frames=");
-    arch::x86_64::serial::write_dec_u64(frame_allocator.usable_frames());
+    arch::x86_64::serial::write_dec_u64(pmm_report.usable_frames);
     arch::x86_64::serial::write_str(" reclaimed_bootloader_frames=");
-    arch::x86_64::serial::write_dec_u64(frame_allocator.reclaimed_bootloader_frames());
+    arch::x86_64::serial::write_dec_u64(pmm_report.reclaimed_bootloader_frames);
     arch::x86_64::serial::write_str(" bootloader_reserved_frames=");
-    arch::x86_64::serial::write_dec_u64(frame_allocator.bootloader_reserved_frames());
+    arch::x86_64::serial::write_dec_u64(pmm_report.bootloader_reserved_frames);
     arch::x86_64::serial::write_str(" free_storage_capacity=");
-    arch::x86_64::serial::write_dec_u64(free_storage_capacity);
+    arch::x86_64::serial::write_dec_u64(pmm_report.free_storage_capacity);
     arch::x86_64::serial::write_str(" reserved_frames=");
-    arch::x86_64::serial::write_dec_u64(frame_allocator.reserved_frames());
+    arch::x86_64::serial::write_dec_u64(pmm_report.reserved_frames);
     arch::x86_64::serial::write_str(" reservation_records=");
-    arch::x86_64::serial::write_dec_u64(frame_allocator.reservation_count() as u64);
+    arch::x86_64::serial::write_dec_u64(pmm_report.reservation_records);
     arch::x86_64::serial::write_str("\r\n");
 
     // Run the portable Buddy zone planner against the exact normalized map and
