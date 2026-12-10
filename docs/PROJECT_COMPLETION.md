@@ -143,6 +143,19 @@ occurred before Rust toolchain setup; no Rust build or QEMU profile ran. The
 current follow-up updates those regression contracts, and K-04D1 remains
 unaccepted pending the complete CI workflow.
 
+### CI #225 — detached workspace return integration
+
+Exact commit `93155beb08638bf51fa01b8d24674abd2f45538a` passed 166 Python
+regressions, metadata/whitespace checks, Rustfmt, dependency governance,
+host/freestanding memory-core checks, hosted-platform tests and both Clippy
+jobs. Kernel compilation found two stale `critical_table_frames` references
+in the non-rollback reclamation path after K-04D1 moved token storage into
+`DetachedPageTable`. The current candidate adds an explicitly unsafe
+`into_detached_frame_workspaces` transfer and leaves zeroing, PMM release,
+bitmap reset and accounting in the orchestrator. The full Python suite
+passes (168/168), and project metadata plus committed-whitespace checks pass.
+The full Rust build and nine QEMU profiles remain pending.
+
 ## Historical K-04A test-matcher failure — CI #202
 
 CI #202 (`4096592`) stopped in the repository regression step because the

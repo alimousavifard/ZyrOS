@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
 PHASE = ROOT / "src" / "boot" / "orchestrator" / "candidate_page_table.rs"
 WORKSPACES = ROOT / "src" / "boot" / "workspaces.rs"
+PAGING_BUILD = ROOT / "src" / "arch" / "x86_64" / "paging_build.rs"
 
 
 class CandidatePageTablePhaseTests(unittest.TestCase):
@@ -18,6 +19,7 @@ class CandidatePageTablePhaseTests(unittest.TestCase):
         self.orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
         self.phase = PHASE.read_text(encoding="utf-8")
         self.workspaces = WORKSPACES.read_text(encoding="utf-8")
+        self.paging_build = PAGING_BUILD.read_text(encoding="utf-8")
 
     def test_phase_is_registered_in_canonical_module_order(self) -> None:
         expected = (
@@ -111,6 +113,58 @@ class CandidatePageTablePhaseTests(unittest.TestCase):
         self.assertIn("ZYROS_BUDDY_OWNERSHIP_COMMITTED", self.orchestrator)
         self.assertIn("populate_allocatable_hhdm(", self.orchestrator)
         self.assertIn("audit_buddy_hhdm_admission(", self.orchestrator)
+
+
+    def test_nonempty_detached_workspace_transfer_is_explicitly_unsafe(self) -> None:
+        start = self.paging_build.index("pub unsafe fn into_detached_frame_workspaces(")
+        doc_start = self.paging_build.rfind(
+            "    /// Consume a detached hierarchy", 0, start
+        )
+        end = self.paging_build.index(
+            "/// Consume an empty detached hierarchy", start
+        )
+        method = self.paging_build[doc_start:end]
+        self.assertIn("Unlike `into_empty_frame_workspace`", method)
+        self.assertIn("does not require", method)
+        self.assertIn("never been loaded into CR3", method)
+        self.assertIn("no CPU or external code retains or uses", method)
+        self.assertIn("(self.table_frames, self.table_frame_active)", method)
+        self.assertNotIn("validate_empty_workspace", method)
+        self.assertNotIn("free_frame(", method)
+
+    def test_nonrollback_reclaim_recovers_the_owned_workspaces_before_release(self) -> None:
+        state_capture = self.orchestrator.index(
+            "let current_paging_state = unsafe { arch::x86_64::activation::PagingCpuState::capture() }"
+        )
+        root_guard = self.orchestrator.index(
+            "== candidate_root_physical_address", state_capture
+        )
+        transfer = self.orchestrator.index(
+            "critical_page_table.into_detached_frame_workspaces()", root_guard
+        )
+        frame_loop = self.orchestrator.index(
+            "for slot in critical_table_frames.iter_mut()", transfer
+        )
+        zero = self.orchestrator.index("window.zero_fill();", frame_loop)
+        release = self.orchestrator.index("frame_allocator.free_frame(frame)", zero)
+        bitmap_reset = self.orchestrator.index(
+            "critical_table_frame_active.fill(false);", release
+        )
+        accounting = self.orchestrator.index(
+            "critical_table_frames.iter().any(Option::is_some)", bitmap_reset
+        )
+        self.assertLess(state_capture, root_guard)
+        self.assertLess(root_guard, transfer)
+        self.assertLess(transfer, frame_loop)
+        self.assertLess(frame_loop, zero)
+        self.assertLess(zero, release)
+        self.assertLess(release, bitmap_reset)
+        self.assertLess(bitmap_reset, accounting)
+        self.assertNotIn("drop(critical_page_table);", self.orchestrator[transfer:frame_loop])
+        self.assertIn(
+            "let (mut critical_table_frames, critical_table_frame_active)",
+            self.orchestrator[transfer - 200:transfer + 200],
+        )
 
 
 if __name__ == "__main__":

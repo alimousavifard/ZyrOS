@@ -5436,9 +5436,15 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         }
 
         let critical_table_allocated_before_release = frame_allocator.allocated_frames();
-        drop(critical_page_table);
 
-        // The detached root was never active in these profiles. Zero every
+        // SAFETY: this non-rollback path has never loaded the candidate root
+        // into CR3; the CPU-state comparison above confirms the original root
+        // remains active. The single-BSP boot path has not shared these frame
+        // addresses with another CPU or external page-table consumer.
+        let (mut critical_table_frames, critical_table_frame_active) =
+            unsafe { critical_page_table.into_detached_frame_workspaces() };
+
+        // The detached root may still contain candidate mappings. Zero every
         // page-table page before returning its token, including inactive pool
         // slots, so stale hierarchy contents cannot leak into later users.
         let mut critical_table_frames_returned = 0usize;

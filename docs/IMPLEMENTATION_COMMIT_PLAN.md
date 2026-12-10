@@ -927,6 +927,9 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
    - Return the same `DetachedPageTable` type with the same allocator-bound
      token lifetime; preserve the explicit unsafe HHDM/domain and paired BSS
      workspace size/alignment preconditions.
+   - Provide an explicit unsafe consuming transfer of both backing
+     workspaces for the existing non-rollback reclamation path. Do not move
+     frame zeroing, PMM release or accounting out of the orchestrator.
    - Preserve allocation failure context/debug marker, constructor error
      context/debug marker and the `post_candidate_table_pool_init` Stack
      checkpoint at the original caller boundary.
@@ -943,6 +946,7 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
 
    **Primary files**: `src/boot/orchestrator/mod.rs`,
    `src/boot/orchestrator/candidate_page_table.rs`,
+   `src/arch/x86_64/paging_build.rs`, `scripts/check-project-metadata.py`,
    `tests/test_candidate_page_table_phase.py`,
    `tests/test_reservation_state_phase.py`,
    `tests/test_boot_phase_split.py`, `tests/test_critical_table_workspace.py`,
@@ -966,6 +970,22 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
    to assert the extracted phase owns initialization and `mod.rs` forwards
    the paired BSS buffers. CI stopped before Rust toolchain setup, so Rustfmt,
    Cargo, Clippy, Kernel/ELF/ISO and all nine QEMU profiles remain pending.
+
+**CI #225 result and ownership-integration correction**
+
+   Exact commit `93155beb08638bf51fa01b8d24674abd2f45538a` passed all 166
+   Python regressions, metadata/whitespace checks, Rustfmt, 86-package
+   dependency governance, 88 host memory-core tests plus one compile-fail
+   Doc Test, freestanding checks, 33 hosted-platform tests and both Clippy
+   jobs. Kernel compilation exposed two stale references to the extracted
+   `critical_table_frames` workspace in the non-rollback reclamation path.
+   The current candidate adds `DetachedPageTable::into_detached_frame_workspaces`
+   and consumes it only after the existing inactive-root CPU-state check.
+   The orchestrator retains the original zeroing, PMM release, activity reset
+   and accounting sequence. The full Python suite passes (168/168), and
+   project metadata plus committed-whitespace checks pass. Rustfmt, Cargo,
+   Clippy, Kernel/ELF/ISO and nine-profile QEMU acceptance remain pending
+   exact-commit CI.
 
 10. **K-04D2–K-04D5 — Remaining detached paging validation (planned)**
 

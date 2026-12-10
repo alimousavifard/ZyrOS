@@ -416,11 +416,14 @@ one-shot BSS token-slot initialization, 512-frame candidate table-pool
 allocation, activity-bitmap reset and unsafe `DetachedPageTable::new` call into
 a non-inlined typed helper. Preserve the active-HHDM and exclusive-frame safety
 preconditions, allocator-bound token lifetime, original failure diagnostics
-and `post_candidate_table_pool_init` Stack checkpoint.
+and `post_candidate_table_pool_init` Stack checkpoint. The CI #225 follow-up
+also adds an explicitly unsafe consuming transfer of the detached token and
+activity workspaces back to the existing orchestrator reclamation path; frame
+zeroing, PMM release and accounting are not moved into this phase.
 
 K-04D1 must not build mappings, change permissions, audit aliases, activate
-CR3, invalidate TLBs, reclaim page-table frames or alter Buddy ownership. These
-remain separate later phases.
+CR3, invalidate TLBs, or alter Buddy ownership. The existing non-rollback
+reclamation algorithm remains in the orchestrator and is not redesigned here.
 
 ### Remaining K-04D substeps
 

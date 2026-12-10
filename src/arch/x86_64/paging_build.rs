@@ -1548,6 +1548,29 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         Ok(())
     }
 
+    /// Consume a detached hierarchy and transfer both backing workspaces.
+    ///
+    /// Unlike `into_empty_frame_workspace`, this operation does not require
+    /// mappings, guards, or intermediate tables to have been removed. It
+    /// transfers every still-owned frame token and the activity bitmap to the
+    /// caller, which can then retire the entire never-activated hierarchy,
+    /// clear each page-table frame, and return every token to its issuing
+    /// backend.
+    ///
+    /// # Safety
+    /// The caller must guarantee that this root has never been loaded into CR3
+    /// on any CPU and that no CPU or external code retains or uses any of its
+    /// page-table frame addresses. Every token must remain exclusively owned
+    /// and must be returned only to the exact backend instance that issued it.
+    /// The caller is responsible for clearing or otherwise safely retiring all
+    /// table pages before releasing their tokens. This method does not validate
+    /// the hierarchy, clear page contents, or release tokens.
+    pub unsafe fn into_detached_frame_workspaces(
+        self,
+    ) -> (&'slots mut [Option<T>], &'slots mut [bool]) {
+        (self.table_frames, self.table_frame_active)
+    }
+
     /// Consume an empty detached hierarchy and return its still-owned frame
     /// tokens to the caller for release through the backend that issued them.
     ///

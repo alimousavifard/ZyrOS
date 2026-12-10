@@ -477,7 +477,8 @@ require("ZYROS_PMM_TEST_FIXTURE_FRAMES_RECLAIMED" in main
         and "allocated_after=0" in main
         and "remaining_test_fixture_tokens != 0" in main
         and "ZYROS_CRITICAL_TABLE_FRAMES_RECLAIMED" in main
-        and "drop(critical_page_table)" in main
+        and "critical_page_table.into_detached_frame_workspaces()" in main
+        and "let (mut critical_table_frames, critical_table_frame_active)" in main
         and "critical_table_frames_returned != candidate_table_capacity" in main
         and "window.zero_fill()" in main
         and "into_reclaimable_frames(&mut frame_allocator)" in main,

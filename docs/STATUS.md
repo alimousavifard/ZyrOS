@@ -357,6 +357,37 @@ updates both legacy regressions to verify the new phase ownership and the
 orchestrator's forwarding of the paired BSS workspaces. K-04D1 remains
 unaccepted until the complete exact-commit CI passes.
 
+### CI #225 diagnostic — detached workspace return missing after extraction
+
+Exact commit `93155beb08638bf51fa01b8d24674abd2f45538a` passed the complete
+repository regression gate (166/166), metadata/whitespace validation,
+Rust formatting, 86-package dependency governance with zero policy failures,
+88 host memory-core tests plus one compile-fail documentation test,
+freestanding memory-core checks, 33 hosted-platform tests and both Clippy jobs.
+
+Kernel compilation then failed with two `E0425` errors in
+`src/boot/orchestrator/mod.rs`: the existing non-rollback reclamation loop and
+its post-release slot audit still referenced `critical_table_frames`, which
+was no longer a local binding after K-04D1 moved the token slice into
+`DetachedPageTable`. QEMU was not reached. This was an ownership-integration
+gap between initialization and the pre-existing reclamation path, not a
+runtime paging failure.
+
+The corrective candidate adds
+`DetachedPageTable::into_detached_frame_workspaces`, an explicitly unsafe
+consuming API that returns both the token slice and activity bitmap without
+requiring the detached hierarchy to be empty. The existing orchestrator
+continues to own the zero-and-release loop, activity reset, PMM accounting
+and failure diagnostics. The call remains after the existing CPU-state check
+that confirms the candidate root is not active in the non-rollback path.
+No CR3, TLB, mapping, permission, NX or Buddy ownership behavior is changed.
+
+The full repository Python suite passes (168/168); the project metadata
+checker and committed-whitespace check also pass on the candidate source.
+Rustfmt, Cargo build, Clippy, Kernel/ELF/ISO and all nine exact-commit QEMU
+profiles remain unverified because no Rust toolchain is available in the local
+validation environment. K-04D1 is still unaccepted.
+
 ### Remaining K-04D sequence
 
 1. **K-04D1 — Candidate table-pool initialization:** current candidate; isolate

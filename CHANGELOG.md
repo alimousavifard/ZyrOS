@@ -1,3 +1,32 @@
+## Candidate follow-up — K-04D1 detached workspace return after CI #225
+
+- Exact failed commit: `93155beb08638bf51fa01b8d24674abd2f45538a`
+  (`test(boot): align regressions with candidate page-table phase`).
+- CI #225 passed all 166 repository Python regressions, project metadata and
+  committed-whitespace checks, Rust formatting, dependency governance
+  (86 packages; zero policy failures), 88 host memory-core tests plus one
+  compile-fail documentation test, freestanding memory-core checks, 33 hosted
+  platform tests, and both Clippy jobs.
+- Kernel compilation then stopped on two `E0425` errors in
+  `src/boot/orchestrator/mod.rs`: the non-rollback reclamation path still
+  referenced `critical_table_frames` at the token-return loop and the
+  post-reclamation empty-slot audit. The phase extraction had moved the
+  mutable token workspace inside `DetachedPageTable`, while the old caller
+  still expected a separate local slice.
+- The correction adds the explicitly unsafe
+  `DetachedPageTable::into_detached_frame_workspaces` transfer API. It returns
+  both the token workspace and activity bitmap without requiring the detached
+  hierarchy to be empty; the existing orchestrator still owns frame zeroing,
+  PMM release, bitmap reset and accounting checks.
+- The transfer is guarded by the existing non-rollback CPU paging-state check.
+  It does not activate CR3, change mappings, alter NX/TLB state, or move the
+  reclamation algorithm into K-04D1.
+- The full repository Python suite passes (168/168); project metadata and
+  committed-whitespace checks also pass on the candidate source. Rustfmt,
+  Cargo/Clippy, Kernel/ELF/ISO and all nine exact-commit QEMU profiles remain
+  unverified because the local environment has no Rust toolchain. K-04D1
+  remains a candidate.
+
 ## Candidate follow-up — K-04D1 regression contracts after CI #224
 
 - Exact failed commit: `83786407629f53478ee620c4f6d194294f69c102`
