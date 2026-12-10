@@ -320,8 +320,8 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         early_stack_end,
     );
 
-    let reservation_build = match reservation_build::build(
-        reservation_build::ReservationBuildInputs {
+    let reservation_build =
+        match reservation_build::build(reservation_build::ReservationBuildInputs {
             slots: reservation_slots,
             inspector: &page_table_inspector,
             boot_info: &boot_info,
@@ -349,21 +349,20 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
             },
             early_stack_start,
             early_stack_end,
-        },
-    ) {
-        Ok(evidence) => evidence,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] ");
-            arch::x86_64::serial::write_str(error.context());
-            if let Some(detail) = error.detail() {
-                arch::x86_64::serial::write_str(": ");
-                arch::x86_64::serial::write_str(detail);
+        }) {
+            Ok(evidence) => evidence,
+            Err(error) => {
+                arch::x86_64::serial::write_str("[FAIL] ");
+                arch::x86_64::serial::write_str(error.context());
+                if let Some(detail) = error.detail() {
+                    arch::x86_64::serial::write_str(": ");
+                    arch::x86_64::serial::write_str(detail);
+                }
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
+                arch::x86_64::halt_forever();
             }
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_MEMORY_RESERVATIONS_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
+        };
     let reservation_build::ReservationBuildEvidence {
         registry: reservation_registry,
         report: reservation_report,

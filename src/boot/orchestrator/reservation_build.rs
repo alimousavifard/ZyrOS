@@ -13,9 +13,9 @@ use crate::arch::x86_64::{
     paging_inspect::{PageTableFrameRecord, PageTableInspector},
 };
 use crate::boot::{
-    BootInfoSnapshot,
     diagnostics::report_bootstrap_stack_checkpoint,
     reservations::{reserve_runtime_object_range, reserve_virtual_range},
+    BootInfoSnapshot,
 };
 use crate::memory::{
     MemoryReservationKind, MemoryReservationOwner, MemoryReservationRegistry,
@@ -163,8 +163,7 @@ pub(super) fn build<'slots, 'phase, 'direct_map>(
             ))?;
     }
 
-    let (snapshot_virtual_start, snapshot_byte_length) =
-        BootInfoSnapshot::storage_virtual_range();
+    let (snapshot_virtual_start, snapshot_byte_length) = BootInfoSnapshot::storage_virtual_range();
     let snapshot_reserved_pages = reserve_virtual_range(
         inspector,
         &mut registry,
@@ -206,10 +205,7 @@ pub(super) fn build<'slots, 'phase, 'direct_map>(
                 ReservationLifetime::UntilActiveAddressSpaceRetired,
             )
             .map_err(|error| {
-                ReservationBuildError::new(
-                    "Active page-table reservation",
-                    Some(error.as_str()),
-                )
+                ReservationBuildError::new("Active page-table reservation", Some(error.as_str()))
             })?;
         active_page_table_reserved_frames = active_page_table_reserved_frames
             .checked_add(1)
