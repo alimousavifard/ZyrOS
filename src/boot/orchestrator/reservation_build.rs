@@ -72,8 +72,6 @@ pub(super) struct ReservationBuildInputs<'slots, 'phase, 'direct_map> {
 
 /// Stable counters emitted by the orchestrator after construction succeeds.
 pub(super) struct ReservationBuildReport {
-    pub(super) snapshot_virtual_start: u64,
-    pub(super) snapshot_byte_length: u64,
     pub(super) kernel_image_reserved_pages: u64,
     pub(super) bootstrap_stack_reserved_pages: u64,
     pub(super) snapshot_reserved_pages: u64,
