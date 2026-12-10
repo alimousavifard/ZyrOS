@@ -1,6 +1,6 @@
 # ZyrOS engineering status
 
-**Snapshot date:** 2026-12-09
+**Snapshot date:** 2026-12-10
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable or generally usable OS release.
 
@@ -8,17 +8,17 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **[GitHub Actions #201](https://github.com/alimousavifard/ZyrOS/actions/runs/48388511565)** · `9d5a441ebb37ab4acf49f706346c121d2136e613` | **Passed** · full workflow and all nine QEMU profiles |
-| Kernel package | CI #201 | `0.0.80` experimental |
-| Rust compiler / Cargo | CI #201 | `rustc 1.100.1` / `cargo 1.100.1` |
-| Python repository regressions | CI #201 | **98 passed** |
-| Host memory-core tests | CI #201 | **88 passed**; one compile-fail documentation test passed |
-| Hosted platform tests | CI #201 | **33 passed** across four crates |
-| Dependency governance | CI #201 | 86 packages · 0 policy failures |
-| Clippy / Kernel warnings | CI #201 | Both Clippy jobs and Kernel build completed; warnings remain (58 memory-core Clippy warnings, 51 Kernel build warnings, plus hosted-platform warnings) |
-| Kernel / ELF / W^X / ISO | CI #201 | Passed; Buddy pool at `0xffffffff80230000` is 64 KiB aligned; four PT_LOAD segments checked, no W+X segment; ISO produced |
-| Established + Buddy capacity-fallback profiles | CI #201 | **9/9 PASS** |
-| Final Bootstrap Stack headroom | CI #201 | **47,944–49,224 B**; 16 KiB target met in all nine profiles |
+| Latest accepted exact-commit CI | **GitHub Actions #203** · `e21edca260b7d8b99a8ed0afa0d119cf8daa1f45` | **Passed** · full workflow and all nine QEMU profiles |
+| Kernel package | CI #203 | `0.0.80` experimental |
+| Rust compiler / Cargo | CI #203 | `rustc 1.100.1` / `cargo 1.100.1` |
+| Python repository regressions | CI #203 | **101 passed** |
+| Host memory-core tests | CI #203 | **88 passed**; one compile-fail documentation test passed |
+| Hosted platform tests | CI #203 | **33 passed** across four crates |
+| Dependency governance | CI #203 | 86 packages · 0 policy failures |
+| Clippy / Kernel warnings | CI #203 | Both Clippy jobs and Kernel build completed; warnings remain (58 memory-core Clippy warnings, 51 Kernel build warnings, plus hosted-platform warnings) |
+| Kernel / ELF / W^X / ISO | CI #203 | Passed; Buddy pool at `0xffffffff80230000` is 64 KiB aligned; four PT_LOAD segments checked, no W+X segment; ISO produced |
+| Established + Buddy capacity-fallback profiles | CI #203 | **9/9 PASS** |
+| Final Bootstrap Stack headroom | CI #203 | **48,168–49,448 B**; 16 KiB target met in all nine profiles |
 | Production CR3 activation | Current | **NO-GO** |
 | Stable OS release | Current | **Not released** |
 
@@ -111,39 +111,66 @@ broad `cargo clippy --fix` changes without reviewing semantics and exact diffs.
 The next architectural milestone is **K-04 Typed Boot Phases**. Production
 CR3 activation remains **NO-GO**.
 
-## 5. K-04A candidate — captured boot-state handoff (CI pending)
+## 5. Accepted K-04A and current K-04B1 candidate
 
-The next behavior-preserving refactor starts by making the already validated
-post-BootInfo handoff explicit. A private `CapturedBootState` now groups
-`BootWorkspaces`, `BootInfoSnapshot`, the early Bootstrap Stack bounds and
-Limine base revision. `run_after_boot_info()` accepts that single typed value
-and destructures it at entry. The existing `#[inline(never)]` boundary and
-both `post_boot_info_capture` / `post_boot_info_phase_handoff` Stack
-checkpoints are preserved; no PMM, paging, allocator or rollback logic moved.
+### K-04A — Typed captured-boot-state handoff (Accepted — CI #203)
 
-Three new Python regression tests verify the state fields, typed/non-inlined
-handoff and capture/checkpoint ordering. Those three tests passed in CI #202.
+The private `CapturedBootState` groups `BootWorkspaces`, the validated
+`BootInfoSnapshot`, early Bootstrap Stack bounds and Limine base revision.
+`run_after_boot_info()` accepts this single typed value and destructures it at
+entry. The existing `#[inline(never)]` boundary and both
+`post_boot_info_capture` / `post_boot_info_phase_handoff` Stack checkpoints
+remain unchanged. No PMM, paging, allocator or rollback logic moved.
 
-**CI #202 failure**: exact commit `4096592` stopped in the repository
-regression step after 97 tests were discovered. `tests/test_boot_phase_split.py`
-still searched for the old five-argument call layout
-`run_after_boot_info(\n`, while the refactor now calls
-`run_after_boot_info(captured_boot_state)`. Its `setUpClass` raised
-`ValueError: substring not found`; the four legacy split tests therefore did
-not execute. The three new `test_typed_boot_phases.py` tests passed. Rustfmt,
-Cargo, Clippy, Kernel build, ELF, ISO and QEMU were not reached; all nine QEMU
-profiles are `NOT RUN`. The dependency-license diagnostic saying Cargo
-metadata was unavailable was emitted by the existing negative-path test
-`test_main_writes_report_when_metadata_fails`; it is not a second root cause.
+CI #202 (`4096592`) exposed a stale source-level matcher in
+`tests/test_boot_phase_split.py`; it still searched for the old multiline
+five-argument call. CI #203 (`e21edca260b7d8b99a8ed0afa0d119cf8daa1f45`)
+fixed the matcher and passed the full exact-commit workflow:
+101 Python repository regressions; 88 host memory-core tests plus one
+compile-fail documentation test; 33 hosted-platform tests; 86 dependency
+packages with zero policy failures; strict Rustfmt; both Clippy jobs; Kernel
+build; ELF/W^X; ISO; and all nine QEMU profiles.
 
-The recovery changes only the source-level test matcher: use a whitespace-
-tolerant regular expression to locate the typed
-`run_after_boot_info(captured_boot_state)` handoff, then keep the existing
-early/late frame, capture ordering, workspace ownership and non-inlined helper
-assertions. All four `BootPhaseSplitTests`, all three typed-handoff tests and
-11 BootDiagnostics tests pass locally. K-04A remains a candidate until an
-exact-commit CI run completes strict Rustfmt, all repository/host/platform
-checks, Kernel/ELF/W^X/ISO and all nine QEMU profiles. K-04B remains blocked.
+Final Bootstrap Stack headroom was 48,168–49,448 bytes across all nine
+profiles. The 16 KiB engineering target and 2 KiB hard minimum passed in every
+profile; the 64 KiB Stack and 256-byte canary are unchanged. K-04A is accepted.
+
+### K-04B1 — Read-only machine inventory extraction (candidate; exact-commit CI pending)
+
+The first bounded K-04B extraction moves existing read-only machine inventory
+operations into `src/boot/orchestrator/machine_inventory.rs`:
+
+- Direct-map view creation and HHDM/frame-size configuration validation.
+- Active IDT/GDT/TSS/IST1 mapping audit.
+- Linker-defined Kernel image layout and active mapping audit.
+- Active page-table frame enumeration, zero-capacity rejection, root identity,
+  record validity and duplicate-frame checks.
+- Active page-table memory-ownership classification, per-frame HHDM audit and
+  full boot direct-map coverage audit.
+
+The new helpers return compact typed `KernelImageEvidence` and
+`PageTableMappingEvidence` values, while the active page-table records remain
+borrowed from the existing caller-owned BSS workspace. The intermediate
+`post_active_page_table_inventory` and
+`post_page_table_ownership_and_hhdm_audit` Stack checkpoints remain at their
+original boundaries. Existing serial/debug failure markers and fail-closed
+behavior are retained. No reservation records, reclaim evidence, PMM state,
+page-table mappings or allocator ownership are changed in K-04B1.
+
+Focused source regressions cover helper registration/order, bounded borrowed
+storage, root/duplicate/capacity checks, W^X-related image audit boundaries,
+and Stack-checkpoint placement. Rust/Cargo/Clippy, Kernel/ELF/ISO and all nine
+QEMU profiles remain pending exact-commit CI. K-04B1 is not accepted yet.
+
+### Next K-04B2 — Descriptor state, reservations and reclaim evidence
+
+After K-04B1 is accepted, extract active descriptor-state capture, kernel and
+workspace reservation construction, reservation-coverage audit and
+bootloader-reclaim readiness into bounded evidence helpers. Preserve all
+existing reservation kinds/lifetimes, overlap semantics, active page-table
+ownership classification, TSS/IDT/GDT ranges and the exact pre-reclaim
+checkpoint. Do not move PMM construction or Buddy ownership transitions into
+this stage.
 
 ## 6. Project completion boundary
 

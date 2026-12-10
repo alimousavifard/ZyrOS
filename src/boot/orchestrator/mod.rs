@@ -6,6 +6,7 @@
 //! their dedicated sibling modules.
 
 mod frame_smoke_test;
+mod machine_inventory;
 
 use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
 use crate::arch::x86_64::entry::BOOTSTRAP_STACK_BYTES;
@@ -180,25 +181,7 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         }
     };
 
-    // This view consumes the HHDM mapping supplied by the bootloader. It
-    // does not create or modify page tables and is isolated in x86-64 code.
-    let direct_map =
-        match unsafe { arch::x86_64::direct_map::DirectMapView::new(hhdm_offset, frame_size) } {
-            Ok(view) => view,
-            Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] x86-64 direct-map view: ");
-                arch::x86_64::serial::write_str(error.as_str());
-                arch::x86_64::serial::write_str("\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_DIRECT_MAP_INIT_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
-    arch::x86_64::serial::write_str("[ OK ] x86-64 boot direct-map view initialized\r\n");
-    if direct_map.offset() != hhdm_offset || direct_map.frame_size().bytes() != frame_size.bytes() {
-        arch::x86_64::serial::write_str("[FAIL] Direct-map view configuration mismatch.\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_DIRECT_MAP_CONFIG_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
+    let direct_map = machine_inventory::initialize_direct_map_view(hhdm_offset, frame_size);
 
     // PMM reuse metadata is caller-owned and remains borrowed for the original
     // allocator lifetime. Its capacity must cover the largest bounded release
@@ -234,19 +217,7 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         early_stack_end,
     );
 
-    if let Err(error) =
-        arch::x86_64::descriptor_tables::audit_active_mappings(&page_table_inspector)
-    {
-        arch::x86_64::serial::write_str("[FAIL] Active IDT/GDT/TSS/IST1 mapping audit: ");
-        arch::x86_64::serial::write_str(error);
-        arch::x86_64::serial::write_str("\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_ACTIVE_IST_MAPPING_AUDIT_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
-    arch::x86_64::serial::write_str(
-        "[ OK ] Active IDT/GDT/TSS/IST1 backing mappings verified RW/NX\r\n",
-    );
-    debugcon_write_str("[DEBUG] ZYROS_ACTIVE_IST_MAPPING_AUDIT_PASSED\r\n");
+    machine_inventory::audit_active_descriptor_mappings(&page_table_inspector);
 
     // The final IDT uses IST1 only after the active stack and descriptor
     // backing pages have been proven supervisor RW/NX in the current root.
@@ -257,28 +228,10 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         early_stack_end,
     );
 
-    let kernel_image_layout =
-        match unsafe { arch::x86_64::kernel_image::KernelImageLayout::from_linker_symbols() } {
-            Ok(layout) => layout,
-            Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] Kernel image linker layout: ");
-                arch::x86_64::serial::write_str(error.as_str());
-                arch::x86_64::serial::write_str("\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
-
-    let kernel_image_report = match kernel_image_layout.audit_active(&page_table_inspector) {
-        Ok(report) => report,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Kernel image active mapping audit: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
+    let machine_inventory::KernelImageEvidence {
+        layout: kernel_image_layout,
+        report: kernel_image_report,
+    } = machine_inventory::audit_kernel_image_layout(&page_table_inspector);
     report_bootstrap_stack_checkpoint(
         "post_kernel_image_audit",
         early_stack_start,
@@ -320,72 +273,10 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     );
     debugcon_write_str("[DEBUG] ZYROS_KERNEL_IMAGE_AUDIT_PASSED\r\n");
 
-    // Inventory the active CR3 hierarchy before considering any future
-    // address-space transition. The inventory is read-only and bounded.
-    let mut empty_page_table_storage: [arch::x86_64::paging_inspect::PageTableFrameRecord; 0] = [];
-    if page_table_inspector.inventory_table_frames(&mut empty_page_table_storage)
-        != Err(arch::x86_64::paging_inspect::PageTableInspectError::TableInventoryStorageFull)
-    {
-        arch::x86_64::serial::write_str(
-            "[FAIL] Empty page-table inventory workspace was not rejected.\r\n",
-        );
-        debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
-
-    let active_page_table_frame_count = match page_table_inspector
-        .inventory_table_frames(active_page_table_frames.as_mut())
-    {
-        Ok(count) if count > 0 => count,
-        Ok(_) => {
-            arch::x86_64::serial::write_str("[FAIL] Active page-table inventory was empty.\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Active page-table inventory: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-    let active_page_table_records = &active_page_table_frames[..active_page_table_frame_count];
-
-    if active_page_table_records[0].physical_address()
-        != page_table_inspector.root_physical_address()
-        || active_page_table_records[0].level() != page_table_inspector.levels()
-    {
-        arch::x86_64::serial::write_str(
-            "[FAIL] Active page-table inventory root record is inconsistent.\r\n",
-        );
-        debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
-
-    for (index, record) in active_page_table_records.iter().enumerate() {
-        if record.physical_address() == 0
-            || record.physical_address() % arch::x86_64::BASE_PAGE_SIZE != 0
-            || record.level() == 0
-            || record.level() > page_table_inspector.levels()
-        {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Active page-table inventory contains an invalid record.\r\n",
-            );
-            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-        if active_page_table_records[..index]
-            .iter()
-            .any(|previous| previous.physical_address() == record.physical_address())
-        {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Active page-table inventory contains a duplicate frame.\r\n",
-            );
-            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    }
+    let active_page_table_records = machine_inventory::inventory_active_page_tables(
+        &page_table_inspector,
+        active_page_table_frames.as_mut(),
+    );
 
     report_bootstrap_stack_checkpoint(
         "post_active_page_table_inventory",
@@ -393,47 +284,15 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         early_stack_end,
     );
 
-    let page_table_ownership =
-        match arch::x86_64::memory_inventory::audit_page_table_frame_ownership(
-            &boot_info,
-            active_page_table_records,
-        ) {
-            Ok(report) => report,
-            Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] Active page-table memory ownership: ");
-                arch::x86_64::serial::write_str(error.as_str());
-                arch::x86_64::serial::write_str("\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
-
-    if let Err(error) = arch::x86_64::memory_inventory::audit_page_table_frame_hhdm(
-        &page_table_inspector,
-        active_page_table_records,
-        hhdm_offset,
-    ) {
-        arch::x86_64::serial::write_str("[FAIL] Active page-table HHDM audit: ");
-        arch::x86_64::serial::write_str(error.as_str());
-        arch::x86_64::serial::write_str("\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
-
-    let direct_map_report = match arch::x86_64::memory_inventory::audit_boot_direct_map(
+    let machine_inventory::PageTableMappingEvidence {
+        ownership: page_table_ownership,
+        direct_map: direct_map_report,
+    } = machine_inventory::audit_active_page_table_ownership_and_hhdm(
         &page_table_inspector,
         &boot_info,
+        active_page_table_records,
         hhdm_offset,
-    ) {
-        Ok(report) => report,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Required HHDM range audit: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_RUNTIME_MEMORY_INVENTORY_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
+    );
 
     report_bootstrap_stack_checkpoint(
         "post_page_table_ownership_and_hhdm_audit",

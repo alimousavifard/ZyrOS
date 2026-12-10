@@ -710,41 +710,64 @@ already have sibling modules (`cpu_init`, `capture`, `workspaces`, `allocator`,
 K-04 is not one large rewrite. Land each stage as a separate, reviewable
 commit, rerunning exact-commit CI after each one.
 
-1. **K-04A — Captured boot-state handoff (candidate prepared; CI pending)**
+1. **K-04A — Captured boot-state handoff (Accepted — CI #203)**
+
+   Accepted exact-commit CI: `e21edca260b7d8b99a8ed0afa0d119cf8daa1f45`
+   (`test(boot): match captured-state handoff in phase split tests`).
+
+   The private `CapturedBootState` contains the acquired `BootWorkspaces`,
+   validated `BootInfoSnapshot`, bootstrap Stack bounds and Limine base
+   revision. It changes only the handoff between `run()` and
+   `run_after_boot_info()`. The `#[inline(never)]` boundary and existing
+   pre/post-capture Stack checkpoints remain unchanged; no PMM or paging
+   locals moved.
+
+   CI #202 exposed a stale literal matcher in `tests/test_boot_phase_split.py`.
+   CI #203 fixed it and passed 101 Python repository regressions, 88 host
+   memory-core tests plus one compile-fail documentation test, 33 hosted
+   platform tests, dependency governance (86 packages, zero policy failures),
+   strict Rustfmt, both Clippy jobs, Kernel build, ELF/W^X, ISO and all nine
+   QEMU profiles. Final Bootstrap Stack headroom was 48,168–49,448 bytes;
+   the 16 KiB target passed in every profile. K-04A is accepted.
+
+2. **K-04B1 — Read-only machine inventory extraction (candidate; CI pending)**
 
    Proposed subject:
    ```text
-   refactor(boot): introduce captured boot state handoff
+   refactor(boot): extract read-only machine inventory phase
    ```
 
-   The current candidate introduces one private `CapturedBootState` value
-   containing the already acquired `BootWorkspaces`, validated
-   `BootInfoSnapshot`, bootstrap Stack bounds and Limine base revision. It
-   changes only the handoff between `run()` and `run_after_boot_info()`.
-   The `#[inline(never)]` boundary and existing pre/post-capture Stack
-   checkpoints remain unchanged. No PMM or paging locals move in this first
-   step.
+   Move only the read-only machine-inventory operations into
+   `src/boot/orchestrator/machine_inventory.rs`: direct-map view creation and
+   configuration validation; active IDT/GDT/TSS/IST1 mapping audit; linker
+   Kernel image layout and active mapping audit; active page-table frame
+   enumeration and record validation; ownership classification; per-frame
+   HHDM and full boot direct-map coverage audits.
 
-   Three Python regression tests cover the state fields, typed/non-inlined
-   function boundary and capture/checkpoint ordering; all three passed in CI
-   #202. However, CI #202 (`4096592`) failed in the repository regression
-   step because `tests/test_boot_phase_split.py` still searched for the old
-   multiline five-argument `run_after_boot_info(` call. The new typed handoff
-   is `run_after_boot_info(captured_boot_state)`, so the test class setup
-   raised `ValueError: substring not found` and four legacy split tests did
-   not run. No Rustfmt, Cargo, Clippy, Kernel build, ELF, ISO or QEMU checks
-   were reached. A whitespace-tolerant regex recovery now passes all four
-   legacy split tests, the three typed-handoff tests and 11 BootDiagnostics
-   tests locally. K-04A remains unaccepted until exact-commit CI passes every
-   gate, including all nine QEMU profiles. Do not start K-04B before K-04A is
-   accepted.
+   Return compact `KernelImageEvidence` and `PageTableMappingEvidence`
+   structures. The page-table records remain a borrow of the existing
+   caller-owned BSS workspace. Keep the
+   `post_active_page_table_inventory` and
+   `post_page_table_ownership_and_hhdm_audit` checkpoints at their exact
+   original boundaries. Preserve serial/debug markers and fail-closed
+   behavior. Do not move descriptor-state capture, reservation construction,
+   reclaim readiness, PMM or Buddy ownership transitions.
 
-2. **K-04B — Machine inventory and reservation evidence**
+   Add source regressions for call order, bounded borrowed storage, empty
+   workspace rejection, root identity, invalid/duplicate records, ownership
+   and HHDM audits, and checkpoint placement. Exact-commit Rustfmt, Python,
+   host/freestanding/platform, Clippy, Kernel/ELF/W^X/ISO and all nine QEMU
+   profiles are required before acceptance.
 
-   Extract direct-map validation, descriptor-table audit, kernel-image and
-   active page-table inventory, writable BSS/workspace audits, reservation
-   coverage and bootloader-reclaim evidence into small private helpers.
-   Return compact reports/handles rather than a bag of raw pointers.
+3. **K-04B2 — Descriptor state, reservations and reclaim evidence (next)**
+
+   Extract active descriptor-state capture, writable Kernel/BSS/workspace
+   reservation construction, reservation coverage audit and bootloader-reclaim
+   readiness into bounded evidence helpers. Preserve every reservation kind
+   and lifetime, overlap semantics, active page-table ownership classification,
+   IDT/GDT/TSS/IST ranges, current RSP/Stack proof and exact pre-reclaim
+   checkpoint. Do not move PMM construction or Buddy ownership transitions
+   into this stage.
 
 3. **K-04C — PMM preparation and reversible Buddy rehearsal**
 
@@ -783,7 +806,7 @@ commit, rerunning exact-commit CI after each one.
   HHDM NX rollback and all four Buddy capacity-fallback profiles).
 - Ordered serial/debug markers and Stack checkpoints remain compatible.
 - Final Bootstrap Stack headroom remains at least 16,384 bytes in every
-  profile; current accepted baseline is 47,944–49,224 bytes.
+  profile; current accepted CI #203 baseline is 48,168–49,448 bytes.
 - PMM accounting, Buddy ownership, rollback, TLB and alias audits retain
   their current meanings and pass.
 

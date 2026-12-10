@@ -15,6 +15,7 @@ BOOT_CAPTURE = ROOT / "src" / "boot" / "capture.rs"
 BOOT_INFO = ROOT / "src" / "boot" / "info.rs"
 BOOT_ACPI = ROOT / "src" / "boot" / "acpi.rs"
 QEMU_TEST_SCRIPT = ROOT / "scripts" / "test-qemu.sh"
+MACHINE_INVENTORY = ROOT / "src" / "boot" / "orchestrator" / "machine_inventory.rs"
 
 
 class BootDiagnosticTests(unittest.TestCase):
@@ -50,9 +51,11 @@ class BootDiagnosticTests(unittest.TestCase):
             "bootstrap_stack_bounds()",
             "boot::cpu_init::initialize(early_stack_start, early_stack_end)",
             "boot::capture::capture_and_validate(",
+            "machine_inventory::initialize_direct_map_view(",
             "PageTableInspector::current(&direct_map)",
+            "machine_inventory::audit_active_descriptor_mappings(&page_table_inspector)",
             "exceptions::initialize()",
-            "kernel_image_layout.audit_active(&page_table_inspector)",
+            "machine_inventory::audit_kernel_image_layout(&page_table_inspector)",
         )
         anchor_positions = [source.index(anchor) for anchor in anchors]
         expected_positions = [
@@ -60,17 +63,22 @@ class BootDiagnosticTests(unittest.TestCase):
             source.index('"post_cpu_init"'),
             source.index('"post_boot_info_capture"'),
             source.index('"post_page_table_inspector"'),
+            source.index('"post_page_table_inspector"'),
+            source.index('"post_descriptor_tables_init"'),
             source.index('"post_descriptor_tables_init"'),
             source.index('"post_kernel_image_audit"'),
         ]
         self.assertTrue(
             all(anchor < phase for anchor, phase in zip(anchor_positions, expected_positions))
         )
-        full_layout_validation = source.index("KernelImageLayout::from_linker_symbols()")
-        self.assertGreater(
-            full_layout_validation,
-            source.index('"post_descriptor_tables_init"'),
+        machine_inventory = MACHINE_INVENTORY.read_text(encoding="utf-8")
+        full_layout_validation = machine_inventory.index(
+            "KernelImageLayout::from_linker_symbols()"
         )
+        descriptor_audit = machine_inventory.index(
+            "pub(super) fn audit_active_descriptor_mappings("
+        )
+        self.assertGreater(full_layout_validation, descriptor_audit)
 
     def test_cpu_initialization_subphase_checkpoints_are_ordered(self) -> None:
         source = CPU_INIT.read_text(encoding="utf-8")

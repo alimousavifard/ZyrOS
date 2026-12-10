@@ -1,4 +1,37 @@
-## Unreleased — CI #202 K-04A regression-matcher recovery
+## Unreleased — K-04B1 read-only machine inventory extraction candidate
+
+- Start the next bounded Typed Boot Phases step after K-04A acceptance.
+- Extract direct-map setup/configuration validation, active descriptor mapping
+  audit, Kernel image layout/mapping audit, active page-table enumeration and
+  validation, page-table ownership classification, HHDM coverage and full
+  direct-map audit into `src/boot/orchestrator/machine_inventory.rs`.
+- Return compact typed evidence (`KernelImageEvidence` and
+  `PageTableMappingEvidence`) and retain the active page-table records as a
+  borrow of existing BSS workspace.
+- Preserve both intermediate page-table Stack checkpoints, serial/debug
+  markers, failure semantics, PMM/Buddy ownership and all page-table mappings.
+- Six focused source regressions pass. Rust/Cargo/Clippy, Kernel/ELF/W^X/ISO
+  and all nine QEMU profiles remain pending exact-commit CI; K-04B1 is not
+  accepted.
+
+## Accepted — CI #203 K-04A typed captured-boot-state handoff
+
+- Exact pushed commit `e21edca260b7d8b99a8ed0afa0d119cf8daa1f45`
+  (`test(boot): match captured-state handoff in phase split tests`) passed the
+  complete workflow in 2m 41s.
+- The corrected source matcher recognizes the typed
+  `run_after_boot_info(captured_boot_state)` handoff. The private
+  `CapturedBootState` groups `BootWorkspaces`, `BootInfoSnapshot`, early Stack
+  bounds and Limine base revision. The non-inlined boundary and both BootInfo
+  Stack checkpoints remain unchanged.
+- 101 Python repository regressions, 88 host memory-core tests plus one
+  compile-fail documentation test, 33 hosted-platform tests, 86 dependency
+  packages with zero policy failures, strict Rustfmt, both Clippy jobs,
+  Kernel build, ELF/W^X, ISO and all nine QEMU profiles passed.
+- Final Stack headroom: 48,168–49,448 bytes; the 16 KiB engineering target
+  passed in all nine profiles. K-04A is accepted; K-04B1 is the next candidate.
+
+## Resolved history — CI #202 K-04A regression-matcher recovery
 
 - Exact commit `4096592` failed the repository regression step because
   `tests/test_boot_phase_split.py` searched for the former multiline
@@ -12,11 +45,12 @@
   requires `run_after_boot_info(captured_boot_state)`. Preserve all existing
   checks for early/late frame boundaries, capture/checkpoint order, workspace
   ownership and the non-inlined helper.
-- Local focused validation: four BootPhaseSplit tests, three typed-handoff
-  tests and 11 BootDiagnostics tests pass. K-04A remains pending exact-commit
-  CI; K-04B must not begin until acceptance.
+- Local focused validation passed for four BootPhaseSplit tests, three
+  typed-handoff tests and 11 BootDiagnostics tests. This blocker was resolved
+  by exact-commit CI #203, which accepted K-04A; K-04B1 is now the active
+  candidate.
 
-## Unreleased — K-04A typed captured-boot handoff candidate
+## Accepted history — K-04A typed captured-boot handoff candidate (CI #203)
 
 - Introduce a private `CapturedBootState` carrying `BootWorkspaces`,
   `BootInfoSnapshot`, Bootstrap Stack bounds and Limine base revision.
@@ -24,9 +58,9 @@
   argument; destructure at function entry.
 - Preserve `#[inline(never)]`, capture ordering and both existing Stack
   checkpoints. No PMM, paging, allocator or rollback logic is moved.
-- Three new Python regression tests pass locally. Rustfmt, Rust compilation,
-  ELF/W^X, ISO and all nine QEMU profiles remain pending exact-commit CI.
-- K-04A is not accepted until that CI run passes; K-04B remains blocked.
+- Three new Python regression tests passed locally. Exact-commit CI #203 then
+  passed strict Rustfmt, Rust/Kernel build, ELF/W^X, ISO and all nine QEMU
+  profiles. K-04A is accepted; K-04B1 is the next candidate.
 
 ## Accepted — CI #201 K-03B linker BSS alignment
 

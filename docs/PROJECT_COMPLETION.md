@@ -1,6 +1,6 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline:** exact-commit CI #201, commit `9d5a441ebb37ab4acf49f706346c121d2136e613`, run [48388511565](https://github.com/alimousavifard/ZyrOS/actions/runs/48388511565), 2026-12-09.
+**Assessment baseline:** exact-commit CI #203, commit `e21edca260b7d8b99a8ed0afa0d119cf8daa1f45`, 2026-12-10.
 **Kernel package:** `0.0.80` experimental.
 **Release status:** no stable or generally usable OS release.
 
@@ -24,16 +24,18 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 - BSS-backed 512-slot critical page-table token workspace with allocator-bound
   token lifetimes.
 - ACPI RSDP capture and bounded, checksummed RSDT/XSDT root-table catalog.
-- CI #201 exact-commit acceptance: 98 Python regressions, 88 host memory-core
+- CI #203 exact-commit acceptance: 101 Python regressions, 88 host memory-core
   tests plus one compile-fail documentation test, 33 hosted platform tests,
-  86-package dependency governance with zero policy failures, both Clippy jobs,
-  Kernel/ELF/W^X/ISO and all nine QEMU profiles.
+  86-package dependency governance with zero policy failures, strict Rustfmt,
+  both Clippy jobs, Kernel/ELF/W^X/ISO and all nine QEMU profiles.
 - All four Buddy capacity-fallback fault injections passed and verified PMM
-  restoration plus a real allocation/release probe; K-03, K-03A and K-03B are
-  accepted.
+  restoration plus a real allocation/release probe; K-03, K-03A, K-03B and
+  K-04A are accepted.
+- K-04A typed `CapturedBootState` handoff passed exact-commit CI #203; the
+  non-inlined post-BootInfo boundary and Stack checkpoints remain unchanged.
 - The ELF audit verified the 64 KiB-aligned Buddy pool at
   `0xffffffff80230000`; all four PT_LOAD segments passed W^X validation.
-- Final Bootstrap Stack headroom is 47,944–49,224 bytes; both the 2 KiB hard
+- Final Bootstrap Stack headroom is 48,168–49,448 bytes; both the 2 KiB hard
   minimum and 16 KiB engineering target pass in all nine profiles.
 
 ## Workstream maturity
@@ -42,7 +44,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 |---|---|---|
 | Product and architecture | Vision and initial contracts | Final reviewed product requirements and complete canonical Node/Device contract |
 | Repository and CI | Strong experimental foundation | Warning cleanup, security/advisory governance, signed release pipeline |
-| Boot and CPU | Early implementation | Typed boot phases, hardware IRQ entry and interrupt-controller runtime |
+| Boot and CPU | Early implementation; K-04A typed handoff accepted | Remaining machine-inventory/reservation phase extraction, hardware IRQ entry and interrupt-controller runtime |
 | Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service |
 | ACPI and hardware | Discovery foundation | MADT/FADT parsing, PAT/MMIO, xAPIC/IOAPIC and hardware timer |
 | Kernel execution | Boot-time execution only | Heap, kernel threads, scheduler, process isolation, user mode, syscall ABI and IPC |
@@ -73,32 +75,34 @@ activation, SMP, preemption, user-mode isolation, filesystem durability,
 networking, APIC routing, hardware-timer operation or a usable end-user
 environment. Production CR3 activation remains **NO-GO**.
 
-## Latest accepted change — K-03B; current candidate K-04A
+## Latest accepted change — K-04A; current candidate K-04B1
 
-CI #201 (`9d5a441ebb37ab4acf49f706346c121d2136e613`, run [48388511565](https://github.com/alimousavifard/ZyrOS/actions/runs/48388511565)) accepted K-03B. The
-64 KiB `.bss` output alignment assertion passed; the ELF audit found the Buddy
-pool at `0xffffffff80230000` and rejected no valid image segments for W+X.
-The complete workflow produced the `0.0.80` ISO and passed all nine QEMU
-profiles with 47,944–49,224 bytes final Bootstrap Stack headroom.
+CI #203 (`e21edca260b7d8b99a8ed0afa0d119cf8daa1f45`) accepted the typed
+`CapturedBootState` handoff. The post-BootInfo helper remains non-inlined, and
+both capture/handoff Stack checkpoints remain at their original positions.
+The full CI passed 101 Python regressions, 88 host memory-core tests plus one
+compile-fail documentation test, 33 hosted-platform tests, 86 dependency
+packages with zero policy failures, strict Rustfmt, both Clippy jobs,
+Kernel/ELF/W^X/ISO and all nine QEMU profiles. Final Stack headroom was
+48,168–49,448 bytes; the 16 KiB target passed in every profile.
 
-The next Kernel milestone is K-04 Typed Boot Phases. The first K-04A candidate
-introduces a private `CapturedBootState` for the post-BootInfo handoff and
-preserves the non-inlined function boundary and existing Stack checkpoints.
-Three new Python regression tests pass locally; exact-commit Rust/ELF/ISO and
-all nine QEMU gates remain pending. K-04B must wait until K-04A is accepted.
-The larger refactor then proceeds through machine inventory/reservations,
-PMM preparation, detached paging validation, final Buddy ownership commit and
-finalization. Production CR3 activation remains **NO-GO**.
+The current K-04B1 candidate extracts read-only direct-map setup, descriptor
+mapping validation, Kernel image audit, active page-table inventory, ownership
+classification and HHDM coverage into a private machine-inventory module.
+It preserves the two page-table inventory Stack checkpoints and returns
+compact evidence while borrowing existing BSS storage. No reservation/reclaim,
+PMM, Buddy or page-table mutation behavior is changed. Focused source tests
+pass, but K-04B1 is not accepted until exact-commit CI validates Rustfmt,
+Kernel/ELF/W^X/ISO and all nine QEMU profiles.
 
-## K-04A validation boundary — CI #202
+The next bounded stage is K-04B2: descriptor-state capture, writable
+workspace/kernel reservations, reservation-coverage audit and bootloader-
+reclaim readiness. PMM preparation and Buddy ownership remain later stages.
 
-CI #202 (`4096592`) failed in the repository regression step because
-`tests/test_boot_phase_split.py` still matched the former multiline
-five-argument handoff. The new code calls
-`run_after_boot_info(captured_boot_state)`. The three new typed-handoff tests
-passed; four legacy split tests were blocked by their class setup error.
-Rustfmt, Cargo, Clippy, Kernel/ELF/ISO and all nine QEMU profiles did not run.
-A recovery candidate updates only the source matcher; its four split tests,
-three typed-handoff tests and 11 BootDiagnostics tests pass locally. K-04A is
-not accepted until exact-commit CI passes the full workflow. K-04B remains
-blocked.
+## Historical K-04A test-matcher failure — CI #202
+
+CI #202 (`4096592`) stopped in the repository regression step because the
+legacy `test_boot_phase_split.py` matcher still expected the former multiline
+five-argument call. CI #203 corrected the matcher and accepted K-04A after
+the complete Rust/Kernel/ELF/ISO/nine-profile QEMU workflow. This is resolved
+history, not an open blocker.
