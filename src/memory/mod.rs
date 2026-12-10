@@ -25,10 +25,9 @@ pub use buddy::{
 };
 pub use frame::{
     BuddyZoneClaimError, FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,
-    PhysicalFrameAccounting,
-    PhysicalFrameAllocator, PhysicalFrameHandoffError, PhysicalFrameHandoffFailure,
-    PhysicalMemoryDomain, PhysicalMemoryDomainOwner, PhysicalMemoryHandoffDomain,
-    PreparedClaimedBuddyAllocator, PreparedClaimedBuddyZoneManager,
+    PhysicalFrameAccounting, PhysicalFrameAllocator, PhysicalFrameHandoffError,
+    PhysicalFrameHandoffFailure, PhysicalMemoryDomain, PhysicalMemoryDomainOwner,
+    PhysicalMemoryHandoffDomain, PreparedClaimedBuddyAllocator, PreparedClaimedBuddyZoneManager,
     PreparedClaimedBuddyZoneManagerError,
 };
 pub use map::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};

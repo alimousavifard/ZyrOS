@@ -16,9 +16,9 @@ use crate::boot::buddy_handoff::{
     prepare_buddy_batch_preflight, BuddyBatchPreflightError, BuddyBatchPreflightReport,
 };
 use crate::memory::{
-    BuddyFreeBlockSlot, BuddyZoneClaimError, FrameAllocatorError, FrameSize,
-    MemoryRegionSource, MemoryZoneClassPolicy, MemoryZonePlan, MemoryZonePlanError,
-    MemoryZonePlanSummary, PhysicalFrameAllocator, PhysicalFrameHandoffError,
+    BuddyFreeBlockSlot, BuddyZoneClaimError, FrameAllocatorError, FrameSize, MemoryRegionSource,
+    MemoryZoneClassPolicy, MemoryZonePlan, MemoryZonePlanError, MemoryZonePlanSummary,
+    PhysicalFrameAllocator, PhysicalFrameHandoffError,
 };
 
 /// Result of the reversible all-zone preparation attempt.
