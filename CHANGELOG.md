@@ -1,4 +1,35 @@
-## Unreleased — CI #204 Rustfmt recovery for K-04B1
+## Unreleased — K-04B2A typed descriptor-state capture candidate
+
+- Extract descriptor-contract validation, IDTR/GDTR capture, CS/SS/TR/LDTR
+  selector reads and active TSS inspection into
+  `src/boot/orchestrator/descriptor_state.rs`.
+- Return typed `DescriptorStateEvidence` retaining all descriptor values used
+  by later preservation, reservation and reclaim audits.
+- Preserve read-only behavior, fail-closed LDT/TSS checks, serial/debug markers,
+  non-inlined helper boundary and the exact
+  `post_descriptor_state_capture` Stack checkpoint.
+- Six new focused descriptor-state regressions and the related six
+  machine-inventory plus four BootPhaseSplit regressions pass locally.
+  Metadata validation and Python compileall pass.
+- Rustfmt, Rust/Cargo, Clippy, Kernel/ELF/W^X/ISO and all nine QEMU profiles
+  remain pending exact-commit CI. K-04B2A is a candidate, not accepted.
+
+## Accepted — CI #205 K-04B1 read-only machine inventory
+
+- Exact pushed commit `f01a46ffa9e1395175d84aa5aec4e25e6e5b1346`
+  (`style(boot): format read-only machine inventory phase`) passed the full
+  workflow in 1m 51s.
+- 107 Python repository regressions, 88 host memory-core tests plus one
+  compile-fail documentation test, 33 hosted-platform tests and 86 dependency
+  packages with zero policy failures passed.
+- Strict Rustfmt passed with no changed Rust files; freestanding memory-core
+  checks and both Clippy jobs completed.
+- Kernel build, ELF/W^X, ISO and all nine QEMU profiles passed. Final Stack
+  headroom was 48,168–49,448 bytes; the 16 KiB target passed in every profile.
+- All nine debug-console logs contain the final Stack watermark PASS marker
+  and no `[FAIL]` marker. K-04B1 is accepted; K-04B2A is the next candidate.
+
+## Resolved history — CI #204 Rustfmt recovery for K-04B1
 
 - Exact pushed commit `658a2c0` (`refactor(boot): extract read-only machine
   inventory phase`) passed all 107 Python repository regressions and

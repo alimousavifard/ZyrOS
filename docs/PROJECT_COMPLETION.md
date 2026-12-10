@@ -1,6 +1,6 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline:** exact-commit CI #203, commit `e21edca260b7d8b99a8ed0afa0d119cf8daa1f45`, 2026-12-10.
+**Assessment baseline:** exact-commit CI #205, commit `f01a46ffa9e1395175d84aa5aec4e25e6e5b1346`, 2026-12-10.
 **Kernel package:** `0.0.80` experimental.
 **Release status:** no stable or generally usable OS release.
 
@@ -24,10 +24,11 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 - BSS-backed 512-slot critical page-table token workspace with allocator-bound
   token lifetimes.
 - ACPI RSDP capture and bounded, checksummed RSDT/XSDT root-table catalog.
-- CI #203 exact-commit acceptance: 101 Python regressions, 88 host memory-core
+- CI #205 exact-commit acceptance: 107 Python regressions, 88 host memory-core
   tests plus one compile-fail documentation test, 33 hosted platform tests,
   86-package dependency governance with zero policy failures, strict Rustfmt,
-  both Clippy jobs, Kernel/ELF/W^X/ISO and all nine QEMU profiles.
+  freestanding memory-core checks, both Clippy jobs, Kernel/ELF/W^X/ISO and
+  all nine QEMU profiles.
 - All four Buddy capacity-fallback fault injections passed and verified PMM
   restoration plus a real allocation/release probe; K-03, K-03A, K-03B and
   K-04A are accepted.
@@ -37,6 +38,9 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
   `0xffffffff80230000`; all four PT_LOAD segments passed W^X validation.
 - Final Bootstrap Stack headroom is 48,168–49,448 bytes; both the 2 KiB hard
   minimum and 16 KiB engineering target pass in all nine profiles.
+- K-04B1 read-only machine inventory extraction is accepted by exact-commit
+  CI #205; both page-table inventory Stack checkpoints and borrowed BSS storage
+  remain unchanged.
 
 ## Workstream maturity
 
@@ -44,7 +48,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 |---|---|---|
 | Product and architecture | Vision and initial contracts | Final reviewed product requirements and complete canonical Node/Device contract |
 | Repository and CI | Strong experimental foundation | Warning cleanup, security/advisory governance, signed release pipeline |
-| Boot and CPU | Early implementation; K-04A typed handoff accepted | Remaining machine-inventory/reservation phase extraction, hardware IRQ entry and interrupt-controller runtime |
+| Boot and CPU | Early implementation; K-04A and K-04B1 accepted | Remaining machine-inventory/reservation phase extraction, hardware IRQ entry and interrupt-controller runtime |
 | Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service |
 | ACPI and hardware | Discovery foundation | MADT/FADT parsing, PAT/MMIO, xAPIC/IOAPIC and hardware timer |
 | Kernel execution | Boot-time execution only | Heap, kernel threads, scheduler, process isolation, user mode, syscall ABI and IPC |
@@ -75,31 +79,38 @@ activation, SMP, preemption, user-mode isolation, filesystem durability,
 networking, APIC routing, hardware-timer operation or a usable end-user
 environment. Production CR3 activation remains **NO-GO**.
 
-## Latest accepted change — K-04A; current candidate K-04B1
+## Latest accepted change — K-04B1; current candidate K-04B2A
 
-CI #203 (`e21edca260b7d8b99a8ed0afa0d119cf8daa1f45`) accepted the typed
-`CapturedBootState` handoff. The post-BootInfo helper remains non-inlined, and
-both capture/handoff Stack checkpoints remain at their original positions.
-The full CI passed 101 Python regressions, 88 host memory-core tests plus one
-compile-fail documentation test, 33 hosted-platform tests, 86 dependency
-packages with zero policy failures, strict Rustfmt, both Clippy jobs,
-Kernel/ELF/W^X/ISO and all nine QEMU profiles. Final Stack headroom was
-48,168–49,448 bytes; the 16 KiB target passed in every profile.
+CI #205 (`f01a46ffa9e1395175d84aa5aec4e25e6e5b1346`) accepted the read-only
+machine-inventory extraction. The new private module handles direct-map
+initialization/configuration validation, active descriptor mapping audit,
+Kernel image layout/mapping audit, active page-table inventory/validation,
+ownership classification and HHDM coverage. `KernelImageEvidence` and
+`PageTableMappingEvidence` carry compact results; page-table records remain
+borrowed from the existing BSS workspace. Both page-table Stack checkpoints,
+serial/debug markers and fail-closed behavior remain unchanged.
 
-The current K-04B1 candidate extracts read-only direct-map setup, descriptor
-mapping validation, Kernel image audit, active page-table inventory, ownership
-classification and HHDM coverage into a private machine-inventory module.
-It preserves the two page-table inventory Stack checkpoints and returns
-compact evidence while borrowing existing BSS storage. No reservation/reclaim,
-PMM, Buddy or page-table mutation behavior is changed. CI #204 passed all 107
-Python regressions and project metadata checks but stopped at strict Rustfmt
-on formatting-only differences in the new module. A whitespace-only recovery
-is prepared; Rust/Clippy, Kernel/ELF/W^X/ISO and all nine QEMU profiles remain
-unvalidated. K-04B1 is not accepted until the complete exact-commit CI passes.
+The complete CI passed 107 Python regressions, 88 host memory-core tests plus
+one compile-fail documentation test, 33 hosted-platform tests, 86 dependency
+packages with zero policy failures, strict Rustfmt, freestanding memory-core
+checks, both Clippy jobs, Kernel build, ELF/W^X, ISO and all nine QEMU profiles.
+Final Stack headroom was 48,168–49,448 bytes; all nine profiles passed the
+16 KiB engineering target. The nine debug-console logs contain the final
+Stack watermark PASS marker and no `[FAIL]` marker.
 
-The next bounded stage is K-04B2: descriptor-state capture, writable
-workspace/kernel reservations, reservation-coverage audit and bootloader-
-reclaim readiness. PMM preparation and Buddy ownership remain later stages.
+The current K-04B2A candidate moves only descriptor-state capture into
+`src/boot/orchestrator/descriptor_state.rs`. Its typed
+`DescriptorStateEvidence` retains IDTR/GDTR, CS/SS/TR/LDTR selectors and active
+TSS state. The helper remains read-only, non-inlined and fail-closed; the
+`post_descriptor_state_capture` checkpoint remains in the orchestrator.
+Six focused descriptor-state regressions and the related machine-inventory
+and BootPhaseSplit tests pass locally; metadata validation and Python
+compileall pass. Rustfmt, Rust compilation, Clippy, Kernel/ELF/ISO and all
+nine QEMU profiles remain pending exact-commit CI. K-04B2A is not accepted.
+
+After K-04B2A acceptance, K-04B2B will extract reservation construction,
+coverage audit and bootloader-reclaim readiness. PMM construction and Buddy
+ownership transitions remain later, separate stages.
 
 ## Historical K-04A test-matcher failure — CI #202
 

@@ -730,51 +730,64 @@ commit, rerunning exact-commit CI after each one.
    QEMU profiles. Final Bootstrap Stack headroom was 48,168–49,448 bytes;
    the 16 KiB target passed in every profile. K-04A is accepted.
 
-2. **K-04B1 — Read-only machine inventory extraction (candidate; CI pending)**
+2. **K-04B1 — Read-only machine inventory extraction (Accepted — CI #205)**
+
+   Accepted exact-commit CI: `f01a46ffa9e1395175d84aa5aec4e25e6e5b1346`
+   (`style(boot): format read-only machine inventory phase`).
+
+   Extracted direct-map initialization/configuration validation, active
+   IDT/GDT/TSS/IST1 mapping audit, Kernel image layout/mapping audit, active
+   page-table inventory and record validation, ownership classification,
+   per-frame HHDM validation and full boot direct-map coverage into
+   `src/boot/orchestrator/machine_inventory.rs`.
+
+   `KernelImageEvidence` and `PageTableMappingEvidence` carry compact results;
+   active page-table records remain borrowed from the caller-owned BSS
+   workspace. Both intermediate page-table Stack checkpoints, serial/debug
+   markers and fail-closed behavior remain unchanged. No reservations, reclaim,
+   PMM, page-table mutation or allocator ownership transitions moved.
+
+   CI #204 exposed 11 Rustfmt-only differences. CI #205 accepted the formatter
+   recovery and passed 107 Python regressions, 88 host memory-core tests plus
+   one compile-fail documentation test, 33 hosted-platform tests, 86-package
+   dependency governance with zero policy failures, strict Rustfmt,
+   freestanding memory-core checks, both Clippy jobs, Kernel build, ELF/W^X,
+   ISO and all nine QEMU profiles. Final Stack headroom was 48,168–49,448
+   bytes; the 16 KiB target passed in every profile. K-04B1 is accepted.
+
+3. **K-04B2A — Typed descriptor-state capture (candidate; CI pending)**
 
    Proposed subject:
    ```text
-   refactor(boot): extract read-only machine inventory phase
+   refactor(boot): extract typed descriptor state capture
    ```
 
-   Move only the read-only machine-inventory operations into
-   `src/boot/orchestrator/machine_inventory.rs`: direct-map view creation and
-   configuration validation; active IDT/GDT/TSS/IST1 mapping audit; linker
-   Kernel image layout and active mapping audit; active page-table frame
-   enumeration and record validation; ownership classification; per-frame
-   HHDM and full boot direct-map coverage audits.
+   Move the descriptor contract test, IDTR/GDTR capture, CS/SS/TR/LDTR
+   selector reads and active TSS inspection into
+   `src/boot/orchestrator/descriptor_state.rs`. Return a compact
+   `DescriptorStateEvidence` retaining every value used by later descriptor
+   preservation, reservation and reclaim audits.
 
-   Return compact `KernelImageEvidence` and `PageTableMappingEvidence`
-   structures. The page-table records remain a borrow of the existing
-   caller-owned BSS workspace. Keep the
-   `post_active_page_table_inventory` and
-   `post_page_table_ownership_and_hhdm_audit` checkpoints at their exact
-   original boundaries. Preserve serial/debug markers and fail-closed
-   behavior. Do not move descriptor-state capture, reservation construction,
-   reclaim readiness, PMM or Buddy ownership transitions.
+   Preserve the exact order of descriptor-contract validation, register reads,
+   LDT rejection, TSS inspection and serial/debug markers. Keep the
+   `post_descriptor_state_capture` Stack checkpoint in the orchestrator
+   immediately after the typed evidence is received. Use a non-inlined,
+   allocation-free read-only helper. Do not move reservation construction,
+   reclaim readiness, PMM or Buddy transitions.
 
-   Add source regressions for call order, bounded borrowed storage, empty
-   workspace rejection, root identity, invalid/duplicate records, ownership
-   and HHDM audits, and checkpoint placement. Exact-commit Rustfmt, Python,
-   host/freestanding/platform, Clippy, Kernel/ELF/W^X/ISO and all nine QEMU
-   profiles are required before acceptance.
+   Six focused descriptor-state source regressions pass locally, along with
+   the machine-inventory and BootPhaseSplit tests. Metadata validation and
+   Python compileall pass. Exact-commit Rustfmt, Rust/Cargo, Clippy,
+   Kernel/ELF/W^X/ISO and all nine QEMU profiles remain required before
+   acceptance.
 
-   CI #204 (`658a2c0`) passed all 107 Python regressions and project metadata
-   validation, then failed only at strict Rustfmt due to 11 formatting-only
-   differences in `machine_inventory.rs`. The apparent `cargo metadata
-   unavailable` message in the Python log is expected output from the passing
-   license-audit diagnostics unit test, not a failed workflow license audit.
-   A formatting-only recovery is prepared; exact-commit CI must still run the
-   real license audit, Rust/Clippy builds, Kernel/ELF/ISO and all nine QEMU
-   profiles before K-04B1 can be accepted.
+4. **K-04B2B — Reservation and reclaim evidence (next)**
 
-3. **K-04B2 — Descriptor state, reservations and reclaim evidence (next)**
-
-   Extract active descriptor-state capture, writable Kernel/BSS/workspace
-   reservation construction, reservation coverage audit and bootloader-reclaim
-   readiness into bounded evidence helpers. Preserve every reservation kind
-   and lifetime, overlap semantics, active page-table ownership classification,
-   IDT/GDT/TSS/IST ranges, current RSP/Stack proof and exact pre-reclaim
+   After K-04B2A acceptance, extract writable Kernel/BSS/workspace reservation
+   construction, reservation-coverage audit and bootloader-reclaim readiness
+   into bounded evidence helpers. Preserve every reservation kind/lifetime,
+   same-owner overlap semantics, active page-table ownership classification,
+   IDT/GDT/TSS ranges, current RSP/Stack proof and the exact pre-reclaim
    checkpoint. Do not move PMM construction or Buddy ownership transitions
    into this stage.
 
@@ -1026,7 +1039,7 @@ Native ZyrOS integration waits for the local System API and networking runtime.
 7. K-03 (accepted by CI #199)
 8. K-03A (accepted by CI #199)
 9. K-03B (accepted by CI #201)
-10. K-04A–K-04F (Typed Boot Phases, incremental; K-04A is next)
+10. K-04A–K-04F (Typed Boot Phases, incremental; K-04B2A is next)
 11. K-05
 12. K-06
 13. K-07

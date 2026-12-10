@@ -13,14 +13,16 @@ The kernel is deliberately independent of AI, networking, cloud services, RHELMA
 ## Current engineering status
 
 - **Kernel package version:** `0.0.80` (experimental development version; not a stable release).
-- **Latest accepted exact-commit CI:** GitHub Actions #203, commit `e21edca260b7d8b99a8ed0afa0d119cf8daa1f45` (`test(boot): match captured-state handoff in phase split tests`); the complete workflow passed in 2m 41s.
-- **Latest validated kernel behavior:** CI #203 passed 101 Python regressions, 88 host memory-core tests plus one compile-fail documentation test, 33 hosted platform tests, 86-package dependency governance, strict Rustfmt, both Clippy jobs, Kernel build, ELF/W^X checks, ISO creation and all nine QEMU profiles.
+- **Latest accepted exact-commit CI:** GitHub Actions #205, commit `f01a46ffa9e1395175d84aa5aec4e25e6e5b1346` (`style(boot): format read-only machine inventory phase`); the complete workflow passed in 1m 51s.
+- **Latest validated kernel behavior:** CI #205 passed 107 Python regressions, 88 host memory-core tests plus one compile-fail documentation test, 33 hosted platform tests, 86-package dependency governance, strict Rustfmt, freestanding memory-core checks, both Clippy jobs, Kernel build, ELF/W^X checks, ISO creation and all nine QEMU profiles.
 - **K-03 / K-03A:** accepted by CI #199 and retained by #203. All four Buddy capacity-only fault injections prove PMM restoration and a real allocation/release probe. The bounded ACPI root-table catalog is stored in the reserved BootInfo BSS object; `BootInfoSnapshot` has a compile-time 32-byte size guard.
 - **K-03B:** accepted by CI #201 and retained by #203. The output `.bss` is 64 KiB aligned; ELF audit found `BUDDY_PAGE_TABLE_TEST_MEMORY` at `0xffffffff80230000`; all four PT_LOAD segments passed W^X validation.
 - **Bootstrap Stack boundary:** CI #203 reports 48,168–49,448 bytes final headroom across all nine profiles. The 16 KiB engineering target and 2 KiB hard minimum are met in every profile; the 64 KiB Stack and 256-byte canary are unchanged.
 - **K-04A:** accepted by exact-commit CI #203. The typed `CapturedBootState` handoff is in place; the non-inlined boundary and both BootInfo Stack checkpoints remain unchanged.
+- **K-04B1:** accepted by exact-commit CI #205. Read-only machine inventory now returns compact typed evidence and borrows the existing BSS page-table workspace; both intermediate Stack checkpoints are unchanged.
+- **Current K-04B2A candidate:** typed descriptor-state capture is extracted into `descriptor_state.rs`; six focused tests plus related phase tests pass locally. Exact-commit Rustfmt, Rust/Clippy and QEMU validation remain pending.
 - **Current K-04B1 candidate:** read-only machine-inventory extraction is prepared. CI #204 (`658a2c0`) passed 107 Python regressions but stopped at strict Rustfmt because of formatting-only differences in the new module. A whitespace-only recovery is prepared; exact-commit CI remains pending. Reservation/reclaim extraction remains a later K-04B2 stage.
-- **Clippy debt:** both Clippy jobs pass, but warnings remain (58 memory-core Clippy warnings, 51 Kernel build warnings, plus hosted-platform warnings). Review them incrementally; do not blindly apply automated fixes.
+- **Clippy debt:** both Clippy jobs pass, but warnings remain (58 memory-core Clippy warnings, 52 Kernel build warnings, plus hosted-platform warnings). Review them incrementally; do not blindly apply automated fixes.
 - **Dependency governance:** CI #203 inspected 86 resolved packages with zero policy failures; the hosted platform lockfile and `--locked` checks remain enforced.
 - **Production address-space activation:** `NO-GO`. The CR3 transition remains a test-only probe; its successful rollback/retention test does not authorize production activation.
 - **Release status:** experimental kernel and hosted contracts; not a generally usable desktop, mobile, or server operating system.

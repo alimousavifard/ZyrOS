@@ -163,7 +163,7 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-03 | Correct final Buddy workspace capacity fallback to PMM | **Accepted — CI #199**; four capacity-fallback profiles prove PMM restoration and allocation/release |
 | Kernel | K-03A | Keep the ACPI catalog in reserved BootInfo BSS | **Accepted — CI #199**; 32-byte snapshot and 16 KiB+ headroom in all nine profiles |
 | Kernel | K-03B | Align linker `.bss` output for 64 KiB-aligned static storage | **Accepted — CI #201**; symbol `0xffffffff80230000`, W^X, ISO and 9/9 QEMU pass |
-| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04A accepted by CI #203; K-04B1 candidate prepared**; read-only machine inventory extraction awaits exact-commit CI |
+| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04A and K-04B1 accepted (CI #203/#205); K-04B2A candidate prepared** |
 | Kernel | K-05 | ACPI, MMIO, interrupt controller and timer sequence | Existing ADR-034 and Kernel acceptance gates |
 | Platform | D-02 | Linux Managed Agent read-only prototype | D-01 plus Agent security/update design |
 | Platform | I-01 | Intelligence runtime and policy-bounded diagnostics | Existing hosted contracts; no Kernel privilege |
@@ -344,7 +344,7 @@ the 16 KiB target and 2 KiB hard minimum passed in every profile. K-03B is
 accepted. Preserve the 64 KiB bootstrap Stack, BSS reservations, W^X,
 ownership contracts and rollback behavior in future changes.
 
-## K-04 — Typed Boot Phases (In progress; K-04A accepted, K-04B1 pending CI)
+## K-04 — Typed Boot Phases (In progress; K-04A and K-04B1 accepted)
 
 The current `src/boot/orchestrator/mod.rs` is a 7,661-line single-BSP
 orchestrator. Its post-BootInfo flow includes machine inventory, reservation
@@ -361,50 +361,52 @@ self-referential context object.
 K-04A is accepted by exact-commit CI #203
 (`e21edca260b7d8b99a8ed0afa0d119cf8daa1f45`). The typed `CapturedBootState`
 handoff preserves the `#[inline(never)]` boundary and both BootInfo Stack
-checkpoints. CI #203 passed 101 Python regressions, 88 host memory-core tests
-plus one compile-fail documentation test, 33 hosted-platform tests,
-86-package dependency governance, strict Rustfmt, both Clippy jobs,
-Kernel/ELF/W^X/ISO and all nine QEMU profiles. Final Stack headroom was
-48,168–49,448 bytes in all profiles.
+checkpoints.
 
-K-04B1 is the next bounded candidate. It extracts direct-map setup, active
-descriptor mapping audit, Kernel image layout/mapping audit, active page-table
-enumeration/validation and ownership/HHDM coverage audits into
-`src/boot/orchestrator/machine_inventory.rs`. The intermediate active-page-
-table and ownership/HHDM Stack checkpoints remain at their original boundaries.
-The new helpers return compact evidence structures and borrow the existing
-BSS page-table workspace. No reservation/reclaim, PMM, page-table mutation or
-allocator ownership behavior is moved.
+K-04B1 is accepted by exact-commit CI #205
+(`f01a46ffa9e1395175d84aa5aec4e25e6e5b1346`). It extracts direct-map setup,
+active descriptor mapping audit, Kernel image layout/mapping audit, active
+page-table enumeration/validation and ownership/HHDM coverage audits into
+`machine_inventory.rs`. The two page-table Stack checkpoints remain at their
+original boundaries, records remain borrowed from existing BSS workspace,
+and no reservation/reclaim or allocator ownership behavior moved.
 
-CI #204 (`658a2c0`) passed 107 Python regressions and project metadata checks,
-then stopped at strict Rustfmt on formatting-only differences in the new
-module. The recovery candidate applies the formatter's exact reported
-line-wrapping and indentation changes; no code tokens change. Rust/Cargo,
-Clippy, Kernel/ELF/ISO and all nine QEMU profiles remain unvalidated for
-K-04B1. It is not accepted until the complete exact-commit workflow passes.
+CI #205 passed 107 Python regressions, 88 host memory-core tests plus one
+compile-fail documentation test, 33 hosted-platform tests, 86 dependency
+packages with zero policy failures, strict Rustfmt, freestanding memory-core
+checks, both Clippy jobs, Kernel/ELF/W^X/ISO and all nine QEMU profiles.
+Final Stack headroom was 48,168–49,448 bytes in every profile. The 16 KiB
+engineering target and 2 KiB hard minimum passed throughout.
+
+K-04B2A is the current candidate. It extracts only descriptor-state capture
+into `descriptor_state.rs`, returning a compact `DescriptorStateEvidence`
+for IDTR/GDTR, CS/SS/TR/LDTR selectors and active TSS state. The helper is
+read-only, non-inlined and fail-closed. The existing
+`post_descriptor_state_capture` Stack checkpoint stays in the orchestrator.
+Six focused descriptor-state tests and the related machine-inventory and
+BootPhaseSplit tests pass locally; metadata and Python compileall pass.
+Exact-commit Rustfmt, Rust/Clippy, Kernel/ELF/ISO and all nine QEMU profiles
+remain pending, so K-04B2A is not accepted.
 
 Suggested extraction order:
-1. **K-04A — Captured boot state:** accepted by CI #203. The private
-   `CapturedBootState` carries `BootWorkspaces`, `BootInfoSnapshot`, stack
-   bounds and Limine revision through one typed post-capture handoff.
-2. **K-04B1 — Read-only machine inventory:** current candidate; isolate
-   direct-map setup, descriptor mapping audit, Kernel image audit, active
-   page-table inventory, ownership classification and HHDM coverage.
-3. **K-04B2 — Reservation and reclaim evidence:** next; isolate descriptor
-   state capture, writable BSS/workspace reservations, reservation coverage
-   and bootloader-reclaim readiness. Preserve all reservation lifetimes and
-   pre-reclaim evidence.
-4. **K-04C — PMM preparation and reversible Buddy rehearsal:** isolate
+1. **K-04A — Captured boot state:** accepted by CI #203.
+2. **K-04B1 — Read-only machine inventory:** accepted by CI #205.
+3. **K-04B2A — Typed descriptor-state capture:** current candidate.
+4. **K-04B2B — Reservation and reclaim evidence:** next; isolate writable
+   Kernel/BSS/workspace reservations, reservation coverage and bootloader
+   reclaim readiness. Preserve all reservation lifetimes, overlap semantics
+   and pre-reclaim evidence.
+5. **K-04C — PMM preparation and reversible Buddy rehearsal:** isolate
    reclaim-map creation, PMM construction, zone planning, exclusive-claim
    preflight and exact PMM reconstruction. Keep capacity/error distinctions.
-5. **K-04D — Detached paging validation:** extract candidate page-table
+6. **K-04D — Detached paging validation:** extract candidate page-table
    construction, mapping/permission lifecycle, address-space destruction,
    HHDM admission and NX transaction/rollback while preserving frame-token
    lifetimes and all audit markers.
-6. **K-04E — Final allocator handoff:** isolate critical-table reclamation,
+7. **K-04E — Final allocator handoff:** isolate critical-table reclamation,
    PMM token quiescence, one-way Buddy commit, post-commit audit/runtime
    probes and capacity-only PMM fallback.
-7. **K-04F — Finalization:** isolate test-only CR3 rollback, post-resume
+8. **K-04F — Finalization:** isolate test-only CR3 rollback, post-resume
    retention audit, final Stack watermark and IST/terminal checks.
 
 Each substep is a separate, reviewable change with no intended behavior
@@ -413,5 +415,4 @@ host/platform tests, freestanding memory-core checks, both Clippy jobs,
 Kernel/ELF/W^X/ISO, all **nine** QEMU profiles, unchanged ordered serial/debug
 markers, all ownership/rollback invariants and at least 16,384 bytes final
 Stack headroom in every profile. Do not combine this refactor with production
-CR3 activation, interrupt enablement, SMP, broad Clippy cleanup or new
-allocator behavior.
+CR3 activation, APIC/IRQ enablement, SMP or runtime heap behavior.
