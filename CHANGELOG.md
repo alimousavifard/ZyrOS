@@ -1,3 +1,22 @@
+## Unreleased — CI #204 Rustfmt recovery for K-04B1
+
+- Exact pushed commit `658a2c0` (`refactor(boot): extract read-only machine
+  inventory phase`) passed all 107 Python repository regressions and
+  project-metadata validation.
+- The only failing workflow step was strict Rustfmt, which reported 11
+  formatting-only differences in `src/boot/orchestrator/machine_inventory.rs`.
+- The `cargo metadata unavailable` text printed during the Python step was
+  emitted by the passing `test_main_writes_report_when_metadata_fails` unit
+  test. It was not the real dependency-license audit; that gate had not yet
+  run.
+- The recovery candidate applies the exact line wrapping and match-arm
+  indentation reported by CI #204. Whitespace-stripped before/after module
+  contents are identical.
+- Twenty-four focused Python regressions pass locally. Rustfmt is unavailable
+  in the local environment; the next exact-commit CI must confirm formatting,
+  then execute the real license audit, Rust/Clippy, Kernel/ELF/ISO and all
+  nine QEMU profiles. K-04B1 remains unaccepted.
+
 ## Unreleased — K-04B1 read-only machine inventory extraction candidate
 
 - Start the next bounded Typed Boot Phases step after K-04A acceptance.

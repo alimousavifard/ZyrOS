@@ -374,9 +374,14 @@ enumeration/validation and ownership/HHDM coverage audits into
 table and ownership/HHDM Stack checkpoints remain at their original boundaries.
 The new helpers return compact evidence structures and borrow the existing
 BSS page-table workspace. No reservation/reclaim, PMM, page-table mutation or
-allocator ownership behavior is moved. Focused source-level regressions pass;
-exact-commit Rust/Cargo, Kernel/ELF/ISO and nine-profile QEMU validation remain
-pending. K-04B1 is not accepted until those gates pass.
+allocator ownership behavior is moved.
+
+CI #204 (`658a2c0`) passed 107 Python regressions and project metadata checks,
+then stopped at strict Rustfmt on formatting-only differences in the new
+module. The recovery candidate applies the formatter's exact reported
+line-wrapping and indentation changes; no code tokens change. Rust/Cargo,
+Clippy, Kernel/ELF/ISO and all nine QEMU profiles remain unvalidated for
+K-04B1. It is not accepted until the complete exact-commit workflow passes.
 
 Suggested extraction order:
 1. **K-04A — Captured boot state:** accepted by CI #203. The private

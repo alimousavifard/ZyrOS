@@ -159,8 +159,26 @@ page-table mappings or allocator ownership are changed in K-04B1.
 
 Focused source regressions cover helper registration/order, bounded borrowed
 storage, root/duplicate/capacity checks, W^X-related image audit boundaries,
-and Stack-checkpoint placement. Rust/Cargo/Clippy, Kernel/ELF/ISO and all nine
-QEMU profiles remain pending exact-commit CI. K-04B1 is not accepted yet.
+and Stack-checkpoint placement.
+
+CI #204 (`658a2c0`) ran all 107 Python repository tests successfully and
+passed project-metadata validation. Hosted-platform lockfile validation also
+completed before the formatting gate. The only recorded failing workflow step
+was strict Rustfmt: its diff contained 11 formatting-only hunks in
+`machine_inventory.rs` (line wrapping and match-arm indentation). The
+`cargo metadata unavailable` text printed during the Python step came from
+the passing `test_main_writes_report_when_metadata_fails` test fixture; it was
+not the actual dependency-license audit step. The real dependency-license
+audit, Rust compilation, Clippy, Kernel/ELF/ISO and all nine QEMU profiles were
+not reached after Rustfmt stopped the workflow.
+
+The current recovery candidate applies the exact formatting changes reported
+by CI #204. Removing whitespace from the before/after module produces
+identical source text, so this correction changes no code tokens or behavior.
+The directly relevant 24 Python regressions pass locally. Rustfmt is not
+installed in this local environment, so strict formatting must be confirmed
+by the next exact-commit CI. K-04B1 remains unaccepted until all required
+gates, including all nine QEMU profiles, pass.
 
 ### Next K-04B2 — Descriptor state, reservations and reclaim evidence
 

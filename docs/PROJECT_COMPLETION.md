@@ -91,9 +91,11 @@ mapping validation, Kernel image audit, active page-table inventory, ownership
 classification and HHDM coverage into a private machine-inventory module.
 It preserves the two page-table inventory Stack checkpoints and returns
 compact evidence while borrowing existing BSS storage. No reservation/reclaim,
-PMM, Buddy or page-table mutation behavior is changed. Focused source tests
-pass, but K-04B1 is not accepted until exact-commit CI validates Rustfmt,
-Kernel/ELF/W^X/ISO and all nine QEMU profiles.
+PMM, Buddy or page-table mutation behavior is changed. CI #204 passed all 107
+Python regressions and project metadata checks but stopped at strict Rustfmt
+on formatting-only differences in the new module. A whitespace-only recovery
+is prepared; Rust/Clippy, Kernel/ELF/W^X/ISO and all nine QEMU profiles remain
+unvalidated. K-04B1 is not accepted until the complete exact-commit CI passes.
 
 The next bounded stage is K-04B2: descriptor-state capture, writable
 workspace/kernel reservations, reservation-coverage audit and bootloader-

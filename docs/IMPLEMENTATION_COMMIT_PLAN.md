@@ -759,6 +759,15 @@ commit, rerunning exact-commit CI after each one.
    host/freestanding/platform, Clippy, Kernel/ELF/W^X/ISO and all nine QEMU
    profiles are required before acceptance.
 
+   CI #204 (`658a2c0`) passed all 107 Python regressions and project metadata
+   validation, then failed only at strict Rustfmt due to 11 formatting-only
+   differences in `machine_inventory.rs`. The apparent `cargo metadata
+   unavailable` message in the Python log is expected output from the passing
+   license-audit diagnostics unit test, not a failed workflow license audit.
+   A formatting-only recovery is prepared; exact-commit CI must still run the
+   real license audit, Rust/Clippy builds, Kernel/ELF/ISO and all nine QEMU
+   profiles before K-04B1 can be accepted.
+
 3. **K-04B2 — Descriptor state, reservations and reclaim evidence (next)**
 
    Extract active descriptor-state capture, writable Kernel/BSS/workspace
