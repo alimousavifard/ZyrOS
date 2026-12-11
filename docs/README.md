@@ -13,6 +13,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [STATUS.md](STATUS.md) | Exact current implementation and validation status |
 | [PROJECT_COMPLETION.md](PROJECT_COMPLETION.md) | Workstream-based completion assessment and remaining release gates |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Product planes, subsystem boundaries, RHELMA relationship |
+| [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) | Cross-cutting resource budgets, measurement rules, adaptive behavior and security guardrails |
 | [ROADMAP.md](ROADMAP.md) | Milestones, dependencies and acceptance gates |
 | [IMPLEMENTATION_COMMIT_PLAN.md](IMPLEMENTATION_COMMIT_PLAN.md) | Proposed commit subjects, scopes, dependencies and acceptance evidence |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Toolchain, build, test, CI and contribution workflow |
@@ -20,7 +21,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [LICENSING.md](LICENSING.md) | License expression, scope, provenance and third-party rules |
 | [DEPENDENCY_LICENSE_REVIEW.md](DEPENDENCY_LICENSE_REVIEW.md) | Exact-version evidence and checksum-bound legacy Cargo license reviews |
 | [COMMERCIAL_USE.md](COMMERCIAL_USE.md) | Commercial-use permissions, non-exclusivity, trademark and future relicensing boundaries |
-| [decisions/](decisions/README.md) | Architecture Decision Records |
+| [decisions/](decisions/README.md) | Architecture Decision Records, including proposed ADR-038 resource-efficiency policy |
 | [REFERENCE/PROJECT_HISTORY.md](REFERENCE/PROJECT_HISTORY.md) | Historical implementation and release notes |
 | [REFERENCE/BUDDY_RUNTIME_HISTORY.md](REFERENCE/BUDDY_RUNTIME_HISTORY.md) | Detailed history of the global Buddy runtime work |
 
@@ -28,6 +29,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 
 - `PRODUCT_VISION.md` is the source of truth for product intent, scope and non-goals.
 - `ARCHITECTURE.md` is the source of truth for technical planes, subsystem boundaries and dependency rules.
+- `RESOURCE_EFFICIENCY.md` is the source of truth for cross-cutting resource budgets, measurement rules and optimization guardrails; proposed policy does not imply implementation.
 - `DEVICE_MODEL.md` defines the proposed Node/Device vocabulary; it does not claim implementation.
 - `STATUS.md` is the source of truth for current implementation and validation.
 - `ROADMAP.md` is a plan, not a claim that planned capabilities exist.

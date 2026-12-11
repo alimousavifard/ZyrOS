@@ -228,6 +228,8 @@ architecture = read("docs/ARCHITECTURE.md")
 development = read("docs/DEVELOPMENT.md")
 roadmap = read("docs/ROADMAP.md")
 security_model = read("docs/SECURITY_MODEL.md")
+resource_policy = read("docs/RESOURCE_EFFICIENCY.md")
+resource_adr = read("docs/decisions/ADR-038-resource-efficiency-and-adaptive-budgets.md")
 history = read("docs/REFERENCE/PROJECT_HISTORY.md")
 require(f"**Kernel package version:** `{version}`" in readme,
         "README.md does not identify the Cargo kernel version")
@@ -262,6 +264,14 @@ require("## Release gates" in roadmap,
         "ROADMAP.md is missing explicit acceptance gates")
 require("test-only CR3 rollback probe" in security_model,
         "SECURITY_MODEL.md is missing the test-only CR3 safety boundary")
+require("RESOURCE_EFFICIENCY.md" in readme
+        and "RESOURCE_EFFICIENCY.md" in read("docs/README.md")
+        and "resource efficiency" in architecture.lower()
+        and "ADR-038" in read("docs/decisions/README.md")
+        and "measurement" in resource_policy.lower()
+        and "zero-before-exposure" in resource_policy
+        and "minimum-RAM" in resource_adr,
+        "cross-cutting resource-efficiency policy or its security guardrails are missing")
 
 # Preserve historical milestone evidence without treating it as current status.
 require("0.0.80 accepted — atomic multi-zone Buddy manager contract" in history,
@@ -302,8 +312,11 @@ require("pub mod buddy_page_table;" in read("src/arch/x86_64/mod.rs"),
 # Canonical documentation is consolidated under docs/. Per-run and generated
 # repair material must never be committed into the source repository.
 for relative in ("docs/STATUS.md", "docs/ARCHITECTURE.md", "docs/ROADMAP.md",
-                 "docs/DEVELOPMENT.md", "docs/SECURITY_MODEL.md", "docs/LICENSING.md",
-                 "docs/decisions/README.md", "docs/REFERENCE/PROJECT_HISTORY.md"):
+                 "docs/DEVELOPMENT.md", "docs/SECURITY_MODEL.md",
+                 "docs/RESOURCE_EFFICIENCY.md", "docs/LICENSING.md",
+                 "docs/decisions/README.md",
+                 "docs/decisions/ADR-038-resource-efficiency-and-adaptive-budgets.md",
+                 "docs/REFERENCE/PROJECT_HISTORY.md"):
     require((ROOT / relative).is_file(), f"canonical documentation is missing: {relative}")
 obsolete_docs = (
     "docs/PROJECT_MANUAL.md",
@@ -329,8 +342,9 @@ require(not list(ROOT.glob("ZyrOS_*_README.txt")),
 for obsolete in ("PACKAGE-INFO.txt", "PATCH-README.md", "README-WINDOWS.txt", "COMPILE-FIX-0.0.32.md"):
     require(not (ROOT / obsolete).exists(), f"obsolete root documentation remains: {obsolete}")
 
-for relative in ("README.md", "CONTRIBUTING.md", "docs/STATUS.md", "docs/ARCHITECTURE.md",
-                 "docs/ROADMAP.md", "docs/DEVELOPMENT.md", "docs/SECURITY_MODEL.md",
+for relative in ("README.md", "CONTRIBUTING.md", "docs/STATUS.md",
+                 "docs/ARCHITECTURE.md", "docs/ROADMAP.md", "docs/DEVELOPMENT.md",
+                 "docs/SECURITY_MODEL.md", "docs/RESOURCE_EFFICIENCY.md",
                  "docs/LICENSING.md", "NOTICE"):
     for line_number, line in enumerate(read(relative).splitlines(), start=1):
         require(line == line.rstrip(" \t"),

@@ -1,6 +1,6 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline:** latest accepted exact-commit CI #228, commit `ddf774b8d63179c9e7e84a96d9330f2d8c2bbd03`, 2026-12-11.
+**Assessment baseline:** latest accepted exact-commit CI #231, commit `ff6d7d103142d3b46db93bd5d4e63832c03eb2c7`, 2026-12-11.
 **Kernel package:** `0.0.80` experimental.
 **Release status:** no stable or generally usable OS release.
 
@@ -36,7 +36,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
   non-inlined post-BootInfo boundary and Stack checkpoints remain unchanged.
 - The ELF audit verified the 64 KiB-aligned Buddy pool at
   `0xffffffff80230000`; all four PT_LOAD segments passed W^X validation.
-- Latest accepted CI #228 final Bootstrap Stack headroom is 48,616–49,784
+- Latest accepted CI #231 final Bootstrap Stack headroom is 48,600–49,784
   bytes; both the 2 KiB hard minimum and 16 KiB engineering target pass in all
   nine profiles.
 - K-04B1 read-only machine inventory extraction is accepted by exact-commit
@@ -49,10 +49,11 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 
 | Workstream | Maturity | Not yet delivered |
 |---|---|---|
-| Product and architecture | Vision and initial contracts | Final reviewed product requirements and complete canonical Node/Device contract |
+| Product and architecture | Vision and initial contracts; proposed ADR-038 resource-efficiency policy | Final reviewed product requirements, complete canonical Node/Device contract and measured resource budgets |
 | Repository and CI | Strong experimental foundation | Warning cleanup, security/advisory governance, signed release pipeline |
-| Boot and CPU | Early implementation; K-04A through K-04D2 accepted by CI #228 | K-04D3 candidate; hardware IRQ entry and interrupt-controller runtime |
-| Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service |
+| Resource efficiency | Policy proposed in ADR-038 | R-01 measured baseline, constrained-RAM validation, subsystem budgets and cross-device benchmarks |
+| Boot and CPU | Early implementation; K-04A through K-04D3 accepted by CI #231 | K-04D4 activation readiness; hardware IRQ entry and interrupt-controller runtime |
+| Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service; resource baseline and constrained-RAM matrix |
 | ACPI and hardware | Discovery foundation | MADT/FADT parsing, PAT/MMIO, xAPIC/IOAPIC and hardware timer |
 | Kernel execution | Boot-time execution only | Heap, kernel threads, scheduler, process isolation, user mode, syscall ABI and IPC |
 | System platform | Four hosted contract crates | Native persistent services, storage, filesystem, networking and System API runtime |
@@ -62,51 +63,52 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 
 ## Dependency-aware next sequence
 
-1. K-04D3–K-04D5: extract detached HHDM admission, activation readiness and
-   detached lifecycle/NX phases; then finish K-04E–K-04F while preserving all
-   nine QEMU behaviors.
-2. B2.0B.2: parse bounded immutable ACPI MADT/FADT snapshots.
-3. B2.0C/B2.1/B2.2/B2.3: PAT/MMIO, xAPIC/IOAPIC and one-shot hardware timer
+1. K-04D4–K-04D5: complete activation-readiness and detached lifecycle/NX
+   phases; then finish K-04E–K-04F while preserving all nine QEMU behaviors.
+2. R-01: establish the resource-footprint baseline without changing allocator,
+   Stack or paging behavior; proceed to constrained-memory validation only after
+   the baseline is trustworthy.
+3. B2.0B.2: parse bounded immutable ACPI MADT/FADT snapshots.
+4. B2.0C/B2.1/B2.2/B2.3: PAT/MMIO, xAPIC/IOAPIC and one-shot hardware timer
    proof.
-4. K-06 through K-09: heap, threads, scheduler, processes, user mode and
+5. K-06 through K-09: heap, threads, scheduler, processes, user mode and
    syscall/IPC.
-5. S-01, I-01, D-01, D-02 and F-01: native services and hosted Intelligence/
+6. S-01, I-01, D-01, D-02 and F-01: native services and hosted Intelligence/
    Device Fabric runtimes with explicit trust and privilege boundaries.
-6. Experience, hardware support matrix, security review, recovery, packaging
+7. Experience, hardware support matrix, security review, recovery, packaging
    and stable-release gates.
 
 ## Release boundary
 
-The nine QEMU profiles validated by CI #228 prove the tested boot, exception, IST, four PMM capacity-fallback paths, test-only
+The nine QEMU profiles validated by CI #231 prove the tested boot, exception, IST, four PMM capacity-fallback paths, test-only
 CR3 rollback and HHDM NX rollback paths. They do not prove production CR3
 activation, SMP, preemption, user-mode isolation, filesystem durability,
 networking, APIC routing, hardware-timer operation or a usable end-user
 environment. Production CR3 activation remains **NO-GO**.
 
-## Latest accepted change — K-04D2 (CI #228); K-04D3 candidate
+## Latest accepted change — K-04D3 (CI #231)
 
-Exact-commit CI #228 accepted source commit
-`ddf774b8d63179c9e7e84a96d9330f2d8c2bbd03`
-(`style(boot): format critical mapping inventory inputs`). The complete
-workflow passed: 178 Python repository regressions, 88 host memory-core tests
+Exact-commit CI #231 accepted source commit
+`ff6d7d103142d3b46db93bd5d4e63832c03eb2c7`
+(`style(boot): format candidate HHDM audit diagnostic`). The complete
+workflow passed: 189 Python repository regressions, 88 host memory-core tests
 plus one compile-fail documentation test, 33 hosted-platform tests, 86
 dependency packages with zero policy failures, strict Rustfmt, freestanding
-memory-core checks, both Clippy jobs, Kernel build, ELF/W^X and Buddy BSS
-alignment audits, ISO generation and all nine QEMU profiles. Final Bootstrap
-Stack headroom ranged from 48,616 to 49,784 bytes.
+memory-core checks, both Clippy jobs, Kernel build, ELF/W^X, ISO generation and
+all nine QEMU profiles. Final Bootstrap Stack headroom ranged from 48,600 to
+49,784 bytes.
 
-K-04D2's `critical_mapping_inventory.rs` phase constructs the bounded critical
-mapping inventory from validated linker-image, active-page-table, descriptor,
-BootInfo and allocator-workspace evidence. It preserves the original mapping
-roles/order, page-level sentinel deduplication, non-allocatable active
-page-table HHDM dependencies, range coverage, capacity checks and diagnostics.
-It does not populate mappings or mutate paging/allocator state.
+K-04D3's `candidate_hhdm.rs` phase extracts detached allocatable-HHDM
+population, the 2 MiB unmap/remap lifecycle probe, Buddy HHDM admission and
+candidate-table reachability auditing. CI #231's nine profiles reported
+successful HHDM population, lifecycle, audit and admission markers. The phase
+does not activate the candidate root or change the active page table.
+Production CR3 activation remains **NO-GO**.
 
-The current K-04D3 candidate extracts detached HHDM population, the 2 MiB
-unmap/remap lifecycle probe, Buddy HHDM admission and candidate-table
-reachability into `candidate_hhdm.rs`. Production CR3 activation remains
-**NO-GO**. The candidate still requires exact-commit CI and all nine QEMU
-profiles before acceptance.
+Resource efficiency is now documented as a cross-cutting proposed policy in
+ADR-038 and `RESOURCE_EFFICIENCY.md`. The first resource-footprint baseline
+(R-01) remains open; CI #231 uses a 256 MiB QEMU guest and does not establish a
+minimum-RAM support claim.
 
 ## Historical K-04A test-matcher failure — CI #202
 

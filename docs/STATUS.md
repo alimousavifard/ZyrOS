@@ -8,20 +8,36 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #228** · `ddf774b8d63179c9e7e84a96d9330f2d8c2bbd03` | **Passed** · full workflow and all nine QEMU profiles |
-| Latest failed CI before acceptance | **GitHub Actions #227** · `6338702` | **Failed at strict Rustfmt** · formatting-only correction accepted by #228 |
-| Kernel package | CI #228 | `0.0.80` experimental |
-| Rust compiler / Cargo | CI #228 | `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)` |
-| Python repository regressions | CI #228 | **178 passed** |
-| Host memory-core tests | CI #228 | **88 passed**; one compile-fail documentation test passed |
-| Hosted platform tests | CI #228 | **33 passed** across four crates |
-| Dependency governance | CI #228 | 86 packages · 0 policy failures |
-| Clippy / Kernel warnings | CI #228 | Both Clippy jobs and Kernel build completed; warnings remain (53 Kernel, 31 memory-core library Clippy, 58 memory-core test-target Clippy, and 2 each in hosted capabilities and device-protocol crates) |
-| Kernel / ELF / W^X / ISO | CI #228 | Passed; ISO produced |
-| Established + Buddy capacity-fallback profiles | CI #228 | **9/9 PASS** |
-| Final Bootstrap Stack headroom | CI #228 | **48,616–49,784 B**; 16 KiB target met in all nine profiles |
+| Latest accepted exact-commit CI | **GitHub Actions #231** · `ff6d7d103142d3b46db93bd5d4e63832c03eb2c7` | **Passed** · full workflow and all nine QEMU profiles |
+| Latest failed CI before acceptance | **GitHub Actions #230** · `8e96b94` | **Failed at strict Rustfmt** · one formatting-only discrepancy corrected by #231 |
+| Kernel package | CI #231 | `0.0.80` experimental |
+| Rust compiler / Cargo | CI #231 | `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)` |
+| Python repository regressions | CI #231 | **189 passed** |
+| Host memory-core tests | CI #231 | **88 passed**; one compile-fail documentation test passed |
+| Hosted platform tests | CI #231 | **33 passed** across four crates |
+| Dependency governance | CI #231 | 86 packages · 0 policy failures |
+| Clippy / Kernel warnings | CI #231 | Both Clippy jobs and Kernel build completed; warnings remain (53 normal Kernel build, 55 CR3 test build, 31 memory-core library Clippy, 58 memory-core test-target Clippy, and 2 each in hosted capabilities and device-protocol crates) |
+| Kernel / ELF / W^X / ISO | CI #231 | Passed; ISO produced |
+| Established + Buddy capacity-fallback profiles | CI #231 | **9/9 PASS** |
+| Final Bootstrap Stack headroom | CI #231 | **48,600–49,784 B**; 16 KiB target met in all nine profiles |
 | Production CR3 activation | Current | **NO-GO** |
 | Stable OS release | Current | **Not released** |
+
+### 1.1 Cross-cutting resource-efficiency policy
+
+ADR-038 and [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) define the
+proposed RAM-first, resource-aware policy across Kernel, services, workloads,
+Intelligence, Device Fabric and the build pipeline. The policy requires
+measurement-led optimization and adaptive budgets while preserving security,
+correctness and recovery invariants. R-01 baseline measurement is not yet
+complete.
+
+The current `scripts/test-qemu.sh` configuration boots a 256 MiB guest. CI #231
+therefore does **not** establish a minimum-RAM support target. Its ELF report
+shows four `PT_LOAD` segments; the final RW segment combines `.data`, `.bss`
+and `.bootstrap_stack` (`FileSiz=0xa0`, `MemSiz=0x20b000`). A section- and
+symbol-level breakdown is required before attributing that range to individual
+workspaces or claiming a memory reduction.
 
 ## 2. Accepted K-02B.3 — BSS-backed critical page-table token workspace
 
@@ -112,7 +128,7 @@ broad `cargo clippy --fix` changes without reviewing semantics and exact diffs.
 The next architectural milestone is **K-04 Typed Boot Phases**. Production
 CR3 activation remains **NO-GO**.
 
-## 5. Accepted K-04A through K-04D2; K-04D3 candidate
+## 5. Accepted K-04A through K-04D3
 
 ### K-04A — Typed captured-boot-state handoff (Accepted — CI #203)
 
@@ -382,10 +398,10 @@ reachability, HHDM NX commit/rollback, PMM reclamation, four capacity-fallback
 paths and test-only CR3 rollback/retention audit. Production CR3 activation
 remains NO-GO.
 
-### K-04D3 candidate — detached HHDM population and admission
+### Accepted K-04D3 — detached HHDM population and admission (CI #231)
 
-The candidate adds `src/boot/orchestrator/candidate_hhdm.rs` and moves the
-existing detached-HHDM sequence into one non-inlined typed phase:
+`src/boot/orchestrator/candidate_hhdm.rs` owns the existing detached-HHDM
+sequence as one non-inlined typed phase:
 
 - Populate allocatable HHDM ranges in the detached candidate root, retaining
   the existing 2 MiB and 4 KiB mapping policy and reused-page accounting.
@@ -401,18 +417,27 @@ memory-region snapshot, original Buddy memory-map/reservation sources, frame
 size, zone summary and HHDM offset. It returns the HHDM audit and candidate
 table reachability reports as typed evidence.
 
-K-04D3 must preserve the original serial/Debugcon diagnostics and the
-`post_candidate_mapping_build` / `post_hhdm_admission` Stack checkpoints.
-It must not activate the candidate root, write CR3, invalidate TLBs, change
+Exact-commit CI #231 accepted commit
+`ff6d7d103142d3b46db93bd5d4e63832c03eb2c7`. The complete workflow passed 189
+Python regressions, 88 host memory-core tests plus one compile-fail
+documentation test, 33 hosted-platform tests, 86 dependency packages with zero
+policy failures, strict Rustfmt, freestanding checks, both Clippy jobs, Kernel
+build, ELF/W^X, ISO and all nine QEMU profiles. Final Stack headroom was
+48,600–49,784 bytes. All nine profiles reported successful HHDM population,
+2 MiB lifecycle, complete HHDM audit, Buddy HHDM admission and candidate-table
+HHDM audit.
+
+K-04D3 does not activate the candidate root, write CR3, invalidate TLBs, change
 the active page table, claim Buddy zones, commit allocator ownership, reclaim
 frames or introduce heap allocation. The HHDM alias-policy audit remains
-before this phase; activation readiness remains in K-04D4.
+before this phase; read-only activation readiness remains K-04D4. Production
+CR3 activation remains NO-GO.
 
 ### Remaining K-04D sequence
 
 1. **K-04D1 — Candidate table-pool initialization:** accepted by CI #226.
 2. **K-04D2 — Critical mapping inventory:** accepted by CI #228.
-3. **K-04D3 — HHDM population and admission:** current candidate.
+3. **K-04D3 — HHDM population and admission:** accepted by CI #231.
 4. **K-04D4 — Activation readiness:** read-only candidate mapping,
    descriptor, exception/IST, stack, CPU-state and expected NO-GO evaluation.
 5. **K-04D5 — Detached lifecycle and NX transaction:** address-space lifecycle,

@@ -24,6 +24,29 @@ A PR number is not a dependency declaration. Kernel and hosted-platform PRs
 may be reviewed in parallel when their interfaces are stable and neither
 introduces a dependency from `platform/` into the freestanding Kernel.
 
+## Track R — Resource efficiency and scalability (cross-cutting)
+
+Resource efficiency is a requirement across all tracks, not a separate
+late-stage cleanup. It covers RAM, CPU, storage I/O, network, power/thermal
+behavior and latency where relevant. The objective is a measured balance for
+each device class and workload while preserving security, correctness and
+recovery. See [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) and proposed
+[ADR-038](decisions/ADR-038-resource-efficiency-and-adaptive-budgets.md).
+
+| Milestone | Goal | Status | Acceptance gate |
+|---|---|---|---|
+| R-00 | Define cross-cutting resource-efficiency principles and security guardrails | **Documented; ADR-038 proposed** | Architecture/product/development docs aligned; no unsupported minimum-RAM claim |
+| R-01 | Establish ELF, static workspace and runtime memory baseline | Planned | Section/symbol-level image report; BSS/workspace occupancy; boot peak, steady-state, allocator metadata, page tables and Stack measurements |
+| R-02 | Validate constrained-memory boot and failure behavior | Planned | QEMU RAM-size matrix, memory-pressure/fallback cases, explicit supported minimum only after full acceptance |
+| R-03 | Reduce Kernel metadata and paging overhead where measurements justify it | Planned | Before/after evidence; preserve ownership, zeroing, W^X, TLB, rollback and PMM/Buddy accounting |
+| R-04 | Add bounded resource policies to services and workloads | Planned | Per-service memory/CPU/I/O/concurrency budgets, back-pressure, reclamation and recoverable exhaustion |
+| R-05 | Make Intelligence resource-aware | Planned | Bounded model/context/Agent residency and policy-aware local/remote/hybrid placement |
+| R-06 | Benchmark across declared device classes | Planned | Repeatable RAM, CPU, storage, network, power and latency evidence; supported hardware matrix |
+
+R-01 is measurement-only: do not change allocator capacities, Stack sizes,
+page-size policy or security checks before the baseline is established. Exact
+device RAM thresholds remain undecided until R-02 evidence exists.
+
 ## Track P — Product and architecture contracts
 
 | Milestone | Goal | Status | Acceptance gate |
@@ -163,7 +186,7 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-03 | Correct final Buddy workspace capacity fallback to PMM | **Accepted — CI #199**; four capacity-fallback profiles prove PMM restoration and allocation/release |
 | Kernel | K-03A | Keep the ACPI catalog in reserved BootInfo BSS | **Accepted — CI #199**; 32-byte snapshot and 16 KiB+ headroom in all nine profiles |
 | Kernel | K-03B | Align linker `.bss` output for 64 KiB-aligned static storage | **Accepted — CI #201**; symbol `0xffffffff80230000`, W^X, ISO and 9/9 QEMU pass |
-| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04A through K-04D2 accepted by CI #228; K-04D3 candidate prepared** |
+| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04A through K-04D3 accepted by CI #231; K-04D4 next** |
 | Kernel | K-05 | ACPI, MMIO, interrupt controller and timer sequence | Existing ADR-034 and Kernel acceptance gates |
 | Platform | D-02 | Linux Managed Agent read-only prototype | D-01 plus Agent security/update design |
 | Platform | I-01 | Intelligence runtime and policy-bounded diagnostics | Existing hosted contracts; no Kernel privilege |
@@ -344,7 +367,7 @@ the 16 KiB target and 2 KiB hard minimum passed in every profile. K-03B is
 accepted. Preserve the 64 KiB bootstrap Stack, BSS reservations, W^X,
 ownership contracts and rollback behavior in future changes.
 
-## K-04 — Typed Boot Phases (in progress; through K-04D2 accepted by CI #228; K-04D3 candidate)
+## K-04 — Typed Boot Phases (in progress; through K-04D3 accepted by CI #231; K-04D4 next)
 
 The current `src/boot/orchestrator/mod.rs` is a 7,267-line single-BSP
 orchestrator. Its post-BootInfo flow still includes Buddy zone planning and
@@ -446,33 +469,42 @@ Rustfmt, freestanding checks, both Clippy jobs, Kernel build, ELF/W^X, Buddy
 64 KiB alignment, ISO and all nine QEMU profiles. Final Stack headroom was
 48,616–49,784 bytes.
 
-### Current candidate — K-04D3 detached HHDM population and admission
+### Accepted K-04D3 — detached HHDM population and admission (CI #231)
 
-Add `src/boot/orchestrator/candidate_hhdm.rs` and extract the existing detached
-HHDM sequence into a non-inlined typed phase: allocatable HHDM population,
-2 MiB unmap/remap lifecycle verification, Buddy HHDM admission against the
-original PMM-derived zone summary and reservation source, and reachability/
-permission auditing of every candidate page-table workspace frame.
+`candidate_hhdm.rs` extracts the existing detached HHDM sequence into a
+non-inlined typed phase: allocatable HHDM population, 2 MiB unmap/remap
+lifecycle verification, Buddy HHDM admission against the original PMM-derived
+zone summary and reservation source, and reachability/permission auditing of
+every candidate page-table workspace frame.
 
-Preserve the active-root stability precondition, detached-root ownership,
-2 MiB/4 KiB mapping policy, exact Buddy plan parity, RW/NX/supervisor checks,
-all serial/Debugcon diagnostics and the `post_candidate_mapping_build` /
-`post_hhdm_admission` Stack checkpoints. Return typed HHDM and candidate-table
-audit evidence.
+The phase preserves the active-root stability precondition, detached-root
+ownership, 2 MiB/4 KiB mapping policy, exact Buddy plan parity, RW/NX/supervisor
+checks, serial/Debugcon diagnostics and the
+`post_candidate_mapping_build` / `post_hhdm_admission` Stack checkpoints. It
+returns typed HHDM and candidate-table audit evidence.
 
-The phase must not activate the candidate root, write CR3, invalidate TLBs,
+Exact-commit CI #231 accepted
+`ff6d7d103142d3b46db93bd5d4e63832c03eb2c7`. The complete workflow passed 189
+Python regressions, 88 host memory-core tests plus one compile-fail
+documentation test, 33 hosted-platform tests, 86 dependency packages with zero
+policy failures, strict Rustfmt, freestanding checks, both Clippy jobs, Kernel
+build, ELF/W^X, ISO and all nine QEMU profiles. Final Stack headroom ranged
+from 48,600 to 49,784 bytes. QEMU diagnostics confirmed detached HHDM
+population, 2 MiB lifecycle, full HHDM audit, Buddy admission and candidate
+table reachability in all nine profiles.
+
+The phase does not activate the candidate root, write CR3, invalidate TLBs,
 change the active page table, claim Buddy zones, commit allocator ownership,
 reclaim frames or allocate from the heap. The preceding HHDM alias-policy
 audit remains at its caller boundary; read-only activation readiness remains
-K-04D4. Exact-commit Rustfmt, build, Clippy, ELF/W^X, ISO and all nine QEMU
-profiles are required before acceptance.
+K-04D4. Production CR3 activation remains NO-GO.
 
 ### Remaining K-04D substeps
 
 1. **K-04D1 — Candidate table-pool initialization:** accepted by CI #226.
 2. **K-04D2 — Critical mapping inventory:** accepted by CI #228.
-3. **K-04D3 — HHDM population and admission:** current candidate; detached HHDM
-   mapping, 2 MiB lifecycle, Buddy admission and candidate-table reachability.
+3. **K-04D3 — HHDM population and admission:** accepted by CI #231; detached
+   HHDM mapping, 2 MiB lifecycle, Buddy admission and candidate-table reachability.
 4. **K-04D4 — Activation readiness:** read-only mapping, descriptor,
    exception/IST, stack, CPU-state and expected NO-GO evaluation.
 5. **K-04D5 — Detached lifecycle and NX transaction:** address-space lifecycle,

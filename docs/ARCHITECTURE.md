@@ -20,6 +20,25 @@ ZyrOS does not adopt UNIX or POSIX as a required architectural foundation.
 8. Require explicit capabilities, policy checks, audit and recovery for side effects.
 9. Treat every device as an independently secured Node.
 10. Do not claim a capability until its implementation and tests exist.
+11. Optimize resource use across every plane using measured, adaptive budgets;
+    never trade away security, correctness or required recovery behavior.
+
+### 2.1 Resource efficiency is cross-cutting
+
+Resource efficiency applies to the Kernel, memory core, system platform,
+services, workloads, Intelligence Core, Device Fabric and build pipeline. It
+covers RAM, CPU, storage I/O, network, power/thermal behavior and latency as
+relevant to each workload. The objective is the best measured balance for a
+declared device class, not minimum RAM at any cost. Components should use
+bounded, observable and reclaimable resources, activate optional capabilities
+on demand, and adapt to explicit budgets. Measurement requirements, security
+guardrails and the staged resource roadmap are defined in
+[RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) and [ADR-038](decisions/ADR-038-resource-efficiency-and-adaptive-budgets.md).
+
+Resource optimization must preserve deterministic Kernel behavior, ownership,
+zero-before-exposure, W^X, isolation, checked arithmetic, TLB correctness,
+rollback, authorization and audit. No minimum-RAM or hardware-support claim is
+valid until a measured support matrix proves it.
 
 ## 3. System planes
 

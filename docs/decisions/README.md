@@ -32,3 +32,4 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [035](ADR-035-ci-performance-and-qemu-shutdown.md) | Deterministic QEMU shutdown and CI Cargo cache policy | Accepted after exact-commit CI #176; QEMU summary-table layout follow-up pending |
 | [036](ADR-036-device-and-node-resource-model.md) | Separate Node identity from Device resource identity and deployment dimensions | Proposed for review |
 | [037](ADR-037-buddy-capacity-fallback.md) | Distinguish Buddy workspace-capacity fallback from fail-closed handoff errors | Proposed; implementation candidate pending exact-commit CI |
+| [038](ADR-038-resource-efficiency-and-adaptive-budgets.md) | Make measured, adaptive resource efficiency a cross-cutting requirement without weakening security | Proposed for review |

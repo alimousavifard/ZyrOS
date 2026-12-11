@@ -142,7 +142,43 @@ warning baseline; warnings are not yet promoted to `-D warnings`. Do not hide
 or suppress a warning without understanding its cause. A later ADR will set
 the deny-level policy after the current baseline has been reviewed.
 
-## 6. Change workflow
+## 6. Resource-efficiency workflow
+
+Resource optimization is cross-cutting and measurement-led. Before changing a
+memory allocator, static workspace, cache, page size, service lifecycle, model
+placement or I/O path:
+
+1. Read [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) and the relevant ADR.
+2. Record the exact base commit, toolchain, build profile, QEMU/hardware
+   configuration and workload.
+3. Capture a baseline and a candidate measurement under the same conditions.
+4. Separate file size, loaded memory, BSS, fixed reservations, allocator
+   metadata, boot peak, steady-state use and reclaimable memory.
+5. Record CPU/latency, I/O, network or energy effects when the change can move
+   cost into those dimensions.
+6. Run correctness, pressure, fallback, rollback and security tests. A lower
+   resource number does not waive any existing acceptance gate.
+
+Useful current inspection commands include:
+
+```bash
+readelf -lW target/x86_64-unknown-none/release/zyros-kernel
+size -A target/x86_64-unknown-none/release/zyros-kernel
+nm -S --size-sort target/x86_64-unknown-none/release/zyros-kernel
+```
+
+These inspect ELF segments, sections and symbols; they do not by themselves
+measure total runtime RAM. The current QEMU runner uses a 256 MiB guest. It does
+not yet establish a minimum-RAM target or a constrained-memory support matrix.
+R-01 on the roadmap will establish the baseline before allocator capacities,
+Stack sizes or paging policy are changed.
+
+Do not use a single CI duration, cache-directory size, ISO size, HHDM mapped
+range or Stack headroom value as a substitute for a complete resource
+measurement. Preserve security and recovery invariants even when they cost
+memory or execution time.
+
+## 7. Change workflow
 
 1. Start from the exact latest accepted or explicitly selected baseline commit.
 2. Create a dedicated branch for one coherent change.

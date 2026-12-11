@@ -34,6 +34,7 @@ A signed message is not automatically trusted. Node identity is the authenticate
 - The Accessed bit is hardware-maintained and may change when a page-table hierarchy is used. Only this architecturally mutable bit is ignored when validating intermediate entries; unrelated flags remain rejected.
 - Candidate Address Spaces remain detached unless a separately reviewed transition protocol explicitly activates them.
 - A test-only CR3 rollback probe is not evidence of production activation.
+- Resource optimization must preserve memory ownership, zero-before-exposure, W^X, isolation, TLB correctness, rollback, authorization and audit; see [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md).
 - Local TLB invalidation does not provide an SMP shootdown protocol.
 
 ## 4. W^X and NX

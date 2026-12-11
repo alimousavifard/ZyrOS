@@ -1,3 +1,30 @@
+## Accepted — K-04D3 detached HHDM population and admission (CI #231)
+
+- Exact accepted commit: `ff6d7d103142d3b46db93bd5d4e63832c03eb2c7`
+  (`style(boot): format candidate HHDM audit diagnostic`).
+- CI #231 passed 189 Python repository regressions, 88 host memory-core tests
+  plus one compile-fail documentation test, 33 hosted-platform tests, 86
+  dependency packages with zero policy failures, strict Rustfmt, freestanding
+  checks, both Clippy jobs, Kernel build, ELF/W^X, ISO and all nine QEMU
+  profiles.
+- Final Bootstrap Stack headroom ranged from 48,600 to 49,784 bytes. All nine
+  profiles passed detached HHDM population, 2 MiB lifecycle, complete HHDM
+  audit, Buddy HHDM admission and candidate-table HHDM reachability.
+- Production CR3 activation remains NO-GO.
+
+## Proposed — ADR-038 resource efficiency and adaptive budgets
+
+- Define measured, adaptive resource efficiency as a cross-cutting requirement
+  for Kernel, memory management, system services, workloads, Intelligence,
+  Device Fabric and build/release engineering.
+- Require explicit RAM/CPU/storage/network/power/latency budgets and before/after
+  evidence while preserving ownership, zeroing, W^X, isolation, TLB, rollback,
+  authorization and audit invariants.
+- Add `docs/RESOURCE_EFFICIENCY.md` and align product, architecture, security,
+  development, roadmap and completion documentation.
+- No minimum-RAM support claim or runtime optimization is introduced by this
+  documentation-only proposal. R-01 must establish the measured baseline.
+
 ## Accepted — K-04D2 typed critical mapping inventory (CI #228)
 
 - Exact accepted commit: `ddf774b8d63179c9e7e84a96d9330f2d8c2bbd03`

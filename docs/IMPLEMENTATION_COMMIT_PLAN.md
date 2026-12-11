@@ -49,6 +49,73 @@ and all existing hosted crates, explicit Proposed status for ADR-036, and exact-
 commit CI. The documentation must not claim a Device Registry, Managed Agent,
 remote management or production Fabric exists.
 
+## Cross-cutting resource efficiency
+
+### R-00 — Resource-efficiency principles and security guardrails
+
+**Proposed subject**
+
+```text
+docs(architecture): define resource efficiency principles and budgets
+```
+
+**Suggested body**
+
+```text
+Define resource efficiency as a cross-cutting requirement for the Kernel,
+system platform, services, workloads, Intelligence Core and Device Fabric.
+Specify measurement-led optimization, adaptive per-device budgets, bounded and
+reclaimable resources, resource-aware model placement, and explicit security
+and recovery invariants. Add RESOURCE_EFFICIENCY.md and ADR-038; align product,
+architecture, development, security, roadmap, status and completion documents.
+Do not claim a minimum-RAM target or implement runtime optimizations in this
+documentation-only change.
+```
+
+**Primary files**: `README.md`, `CHANGELOG.md`, `docs/RESOURCE_EFFICIENCY.md`,
+`docs/ARCHITECTURE.md`, `docs/PRODUCT_VISION.md`, `docs/DEVELOPMENT.md`,
+`docs/SECURITY_MODEL.md`, `docs/ROADMAP.md`, `docs/STATUS.md`,
+`docs/PROJECT_COMPLETION.md`, `docs/IMPLEMENTATION_COMMIT_PLAN.md`,
+`docs/decisions/ADR-038-resource-efficiency-and-adaptive-budgets.md`,
+`docs/decisions/README.md`.
+
+**Acceptance**: consistent terminology and cross-links; exact CI #231 evidence
+recorded without overstating low-memory support; security invariants explicit;
+Python regressions, metadata, whitespace and exact-commit CI pass.
+
+### R-01 — Establish the resource-footprint baseline (planned)
+
+**Proposed subject**
+
+```text
+test(perf): measure kernel and boot resource footprint
+```
+
+**Scope**
+
+- Record ELF file size, `PT_LOAD` file/memory sizes and section-level
+  `.text`, `.rodata`, `.data`, `.bss` and dedicated-stack sizes.
+- Attribute large static objects and fixed workspaces by symbol, capacity,
+  occupancy and lifetime.
+- Report reserved, usable, allocated, free and reclaimable physical memory;
+  allocator metadata, page-table frames and Stack high-water separately.
+- Establish boot-peak and post-boot memory measurements before changing
+  workspace capacities, Stack sizes, allocator layout or page-size policy.
+- Keep the current 256 MiB QEMU baseline and add lower-memory profiles only
+  after their required reservations and fallback behavior are specified.
+
+**Explicit non-goals**
+
+- Do not change allocator algorithms or capacities.
+- Do not resize the Bootstrap or IST stacks.
+- Do not change PMM/Buddy ownership, page permissions, HHDM or CR3 behavior.
+- Do not claim a minimum-RAM target from the baseline report alone.
+
+**Acceptance**: measurements have explicit units and provenance; ELF file size
+is not conflated with loaded memory; BSS is not conflated with all writable
+segments; runtime peak is not inferred from QEMU guest capacity; all existing
+security and functional gates remain unchanged.
+
 ## Kernel foundation
 
 ### K-01 — CI telemetry and accepted baseline reconciliation
@@ -730,7 +797,7 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
    range as typed evidence. CI #216 passed the complete workflow and all nine
    QEMU profiles.
 
-**Accepted through K-04D2; current candidate — K-04D3**
+**Accepted through K-04D3 (CI #231); next — K-04D4**
 
 6. **K-04C1 — Reclaim-map and initial PMM preparation (accepted — CI #218)**
 
@@ -959,16 +1026,17 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
     fail-closed diagnostics and borrowed output. It does not populate mappings
     or mutate paging/allocator state.
 
-11. **K-04D3 — Detached HHDM population and admission (current candidate)**
+11. **K-04D3 — Detached HHDM population and admission (accepted — CI #231)**
 
-    **Candidate base exact commit**
+    **Accepted exact commit**
 
-    `ddf774b8d63179c9e7e84a96d9330f2d8c2bbd03` (accepted by CI #228).
+    `ff6d7d103142d3b46db93bd5d4e63832c03eb2c7`
+    (`style(boot): format candidate HHDM audit diagnostic`).
 
-    **Proposed subject**
+    **Accepted subject**
 
     ```text
-    refactor(boot): extract typed candidate HHDM admission phase
+    style(boot): format candidate HHDM audit diagnostic
     ```
 
     **Scope**
@@ -1014,20 +1082,30 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
     `docs/STATUS.md`, `docs/ROADMAP.md`, `docs/PROJECT_COMPLETION.md`,
     `docs/IMPLEMENTATION_COMMIT_PLAN.md`.
 
-    **Local acceptance evidence**: repository Python regressions, project
-    metadata, whitespace, module ordering, patch application and manifest
-    integrity must pass. Exact-commit Rustfmt, Cargo, Clippy, Kernel/ELF/ISO and
-    all nine QEMU profiles remain mandatory. Preserve at least 16,384 bytes
-    final Bootstrap Stack headroom in every profile.
+    **Accepted evidence**: CI #231 passed 189 Python repository regressions,
+    88 host memory-core tests plus one compile-fail documentation test, 33
+    hosted-platform tests, 86 dependency packages with zero policy failures,
+    strict Rustfmt, freestanding checks, both Clippy jobs, Kernel build,
+    ELF/W^X, ISO and all nine QEMU profiles. Final Stack headroom ranged from
+    48,600 to 49,784 bytes. All nine profiles reported successful detached
+    HHDM population, 2 MiB lifecycle, complete HHDM audit, Buddy admission and
+    candidate-table HHDM audit.
 
-12. **K-04E — Final allocator handoff (planned)**
+12. **K-04D4 — Activation readiness (planned)**
+
+    Extract the read-only activation-readiness evaluation for candidate
+    mappings, descriptors, exception/IST state, Stack, CPU state and explicit
+    expected NO-GO blockers. Do not write CR3, invalidate TLBs, activate the
+    candidate root or weaken the current production activation NO-GO boundary.
+
+13. **K-04E — Final allocator handoff (planned)**
 
     Extract critical-table reclamation, final PMM token-quiescence audit, final
     source-plan validation, one-way Buddy commit, post-commit audit/runtime
     probes and capacity-only PMM restoration. Keep the commit point explicit
     and impossible to cross on failed preflight.
 
-13. **K-04F — Finalization (planned)**
+14. **K-04F — Finalization (planned)**
 
     Extract test-only CR3 rollback, post-resume retention diagnostics/audit,
     final Bootstrap Stack watermark, IST test and terminal halt/reporting.
@@ -1245,23 +1323,25 @@ Native ZyrOS integration waits for the local System API and networking runtime.
 ## Suggested commit order
 
 1. ARCH-00
-2. K-01
-3. K-02A
-4. K-02A.2 (stage-localize the high-water increase before optimizing)
-5. D-01 (hosted Device Model contracts may proceed independently after ARCH-00)
-6. K-02B (after K-02A.2 evidence is accepted)
-7. K-03 (accepted by CI #199)
-8. K-03A (accepted by CI #199)
-9. K-03B (accepted by CI #201)
-10. K-04A–K-04F (Typed Boot Phases, incremental; K-04A through K-04D2 accepted by CI #228; K-04D3 candidate)
-11. K-05
-12. K-06
-13. K-07
-14. K-08
-15. K-09
-16. S-01
-17. D-02 and I-01 (hosted tracks; may proceed independently after their contracts)
-18. F-01 (requires D-01, D-02 and accepted transport/security contracts)
+2. R-00 (resource-efficiency policy and security guardrails)
+3. K-01
+4. K-02A
+5. K-02A.2 (stage-localize the high-water increase before optimizing)
+6. D-01 (hosted Device Model contracts may proceed independently after ARCH-00)
+7. K-02B (after K-02A.2 evidence is accepted)
+8. K-03 (accepted by CI #199)
+9. K-03A (accepted by CI #199)
+10. K-03B (accepted by CI #201)
+11. R-01 (measurement-only resource baseline; may run alongside K-04D4)
+12. K-04A–K-04F (Typed Boot Phases, incremental; K-04A through K-04D3 accepted by CI #231; K-04D4 next)
+13. K-05
+14. K-06
+15. K-07
+16. K-08
+17. K-09
+18. S-01
+19. D-02 and I-01 (hosted tracks; may proceed independently after their contracts)
+20. F-01 (requires D-01, D-02 and accepted transport/security contracts)
 
 The order is a dependency-aware default, not a rule that independent hosted
 work must wait for all Kernel milestones. Each PR must remain independently

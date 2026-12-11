@@ -45,6 +45,14 @@ The user-facing interaction surface: shell, dashboard, desktop, APIs, notificati
 8. The product must manage supported non-ZyrOS hosts through a constrained Managed Agent path.
 9. Native, Managed and Virtual deployments share concepts and policy vocabulary without receiving identical privileges.
 10. A capability is not claimed as implemented until code, tests and exact-commit validation demonstrate it.
+11. Resource efficiency is a cross-cutting product requirement: every plane
+    should adapt RAM, CPU, storage, network and energy use to the device and
+    workload while preserving security, reliability and useful performance.
+
+The product must scale across constrained and high-performance devices without
+requiring optional services, desktop components, network access or local AI
+models to be resident on every system. Resource budgets and support thresholds
+must be measured rather than guessed; see [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md).
 
 ## 4. Node deployment dimensions
 
