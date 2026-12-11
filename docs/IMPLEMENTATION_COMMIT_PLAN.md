@@ -983,7 +983,7 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
    range as typed evidence. CI #216 passed the complete workflow and all nine
    QEMU profiles.
 
-**Accepted through K-04D3 (CI #231); next — K-04D4**
+**Accepted through K-04D3 (CI #231); K-04D4 implementation candidate pending exact-commit CI**
 
 6. **K-04C1 — Reclaim-map and initial PMM preparation (accepted — CI #218)**
 
@@ -1277,12 +1277,44 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
     HHDM population, 2 MiB lifecycle, complete HHDM audit, Buddy admission and
     candidate-table HHDM audit.
 
-12. **K-04D4 — Activation readiness (planned)**
+12. **K-04D4 — Activation readiness (implementation candidate; CI pending)**
 
-    Extract the read-only activation-readiness evaluation for candidate
-    mappings, descriptors, exception/IST state, Stack, CPU state and explicit
-    expected NO-GO blockers. Do not write CR3, invalidate TLBs, activate the
-    candidate root or weaken the current production activation NO-GO boundary.
+    Add `src/boot/orchestrator/activation_readiness.rs` and extract the
+    read-only activation-readiness evaluation into a non-inlined typed phase.
+    Borrow the active page-table inspector, detached candidate root, critical
+    mapping inventory and active page-table records; pass previously validated
+    CPU, descriptor, TSS, HHDM and candidate-table evidence explicitly.
+
+    Re-capture CPU/descriptor state; verify bootstrap Stack range and
+    transition headroom; audit candidate preservation of Stack/IDT/GDT,
+    active ring-0 long-mode code descriptor, exception/IST path, candidate and
+    rollback-root HHDM reachability, and allocator mapping dependencies.
+    Return typed readiness evidence to the orchestrator. Preserve the exact
+    expected NO-GO rule: exactly one `RollbackMechanismNotVerified` blocker
+    during normal boot.
+
+    Keep original serial/debug diagnostics and the
+    `post_activation_readiness` Stack checkpoint in the orchestrator.
+    Do not write CR3, invalidate TLBs, activate the candidate root, change
+    active mappings/permissions, commit Buddy ownership, reclaim frames or
+    weaken the production activation NO-GO boundary.
+
+    **Primary files**: `src/boot/orchestrator/mod.rs`,
+    `src/boot/orchestrator/activation_readiness.rs`,
+    `tests/test_activation_readiness_phase.py`,
+    `tests/test_candidate_hhdm_phase.py`,
+    `tests/test_candidate_page_table_phase.py`,
+    `tests/test_critical_mapping_inventory_phase.py`,
+    `tests/test_reservation_state_phase.py`,
+    `scripts/check-project-metadata.py`, `README.md`, `CHANGELOG.md`,
+    `docs/STATUS.md`, `docs/ROADMAP.md`, `docs/PROJECT_COMPLETION.md`,
+    `docs/IMPLEMENTATION_COMMIT_PLAN.md`.
+
+    **Current local validation**: 255 Python repository regressions, the
+    project metadata checker and changed-file whitespace checks pass against
+    the exact CI #238 baseline. Rustfmt, freestanding checks, Clippy,
+    Kernel/ELF/W^X/ISO and all nine QEMU profiles remain exact-commit CI
+    acceptance gates; Rust/Cargo and QEMU are unavailable locally.
 
 13. **K-04E — Final allocator handoff (planned)**
 

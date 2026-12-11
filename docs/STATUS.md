@@ -8,14 +8,14 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #237** · `ef431d0d01b49abd6bec2fcc55f1f6e35b6f60f2` | **Passed** · R-01D1 Stack high-water; five artifacts produced |
+| Latest accepted exact-commit CI | **GitHub Actions #238** · `43eb48197af3a980752e6eb17d83742efa77b4e3` | **Passed** · R-01D2A cross-profile workspace observations; five artifacts produced |
 | Latest failed CI before acceptance | **GitHub Actions #230** · `8e96b94` | **Failed at strict Rustfmt** · one formatting-only discrepancy corrected by #231 |
-| Kernel package | CI #237 | `0.0.80` experimental |
-| Python repository regressions | CI #237 | **228 passed** |
-| Host / hosted platform / dependency gates | CI #237 | **88 memory-core tests; 33 hosted-platform tests; 0 dependency policy failures** |
-| Clippy / Kernel warnings | CI #237 | Both Clippy jobs and Kernel build completed; warning debt remains and is not yet promoted to errors |
-| Kernel / ELF / W^X / ISO | CI #237 | Passed; 1.48 MB ISO and five artifacts produced |
-| Established + Buddy capacity-fallback profiles | CI #237 | **9/9 PASS** by successful full-workflow completion |
+| Kernel package | CI #238 | `0.0.80` experimental |
+| Python repository regressions | CI #238 | **245 passed** |
+| Host / hosted platform / dependency gates | CI #238 | **88 memory-core tests + 1 compile-fail Doc Test; 33 hosted-platform tests; 0 dependency policy failures** |
+| Clippy / Kernel warnings | CI #238 | Both Clippy jobs and Kernel build completed; warning debt remains and is not yet promoted to errors |
+| Kernel / ELF / W^X / ISO | CI #238 | Passed; 1.48 MB ISO and five artifacts produced |
+| Established + Buddy capacity-fallback profiles | CI #238 | **9/9 PASS** by successful full-workflow completion |
 | Bootstrap Stack high-water | CI #237 | **16.29 KiB maximum observed; 47.46 KiB minimum headroom** across nine profiles |
 | Production CR3 activation | Current | **NO-GO** |
 | Stable OS release | Current | **Not released** |
@@ -54,12 +54,16 @@ runtime instrumentation. See
 R-01D1 was accepted by exact-commit CI #237. Its report aggregates 627
 Bootstrap Stack phase observations across all nine QEMU profiles. The maximum
 observed high-water is 16.29 KiB and the minimum headroom is 47.46 KiB.
-R-01D2A is the next candidate: a read-only cross-profile workspace matrix
-covering reservations, PMM, Buddy requirements, candidate tokens, alias audits
-and critical mappings. Its host-side collector, CI integration and regression
-suite are implemented locally and replay successfully against all nine CI
-#237 diagnostic logs; exact-commit CI acceptance is pending. It does not add
-Kernel counters. Allocator
+
+R-01D2A was accepted by exact-commit CI #238 on
+`43eb48197af3a980752e6eb17d83742efa77b4e3`. Its read-only cross-profile
+workspace matrix covers reservations, PMM, Buddy requirements, candidate
+tokens, alias audits and critical mappings. Across the nine QEMU profiles, the
+largest observed reservation ledger was 663 records, the Buddy zone plan
+required up to 59 zones, the source-derived free-block requirement was 64,770
+slots, and the largest critical-mapping inventory was 653 records. These are
+profile observations and source-derived requirements, not allocator peak
+occupancy. No Kernel counters or allocator policy changed. Allocator
 peak-concurrent occupancy remains unavailable; cumulative issued-frame counts
 are not peak measurements. See [RESOURCE_STACK_HIGH_WATER.md](RESOURCE_STACK_HIGH_WATER.md)
 and [RESOURCE_CROSS_PROFILE_WORKSPACES.md](RESOURCE_CROSS_PROFILE_WORKSPACES.md).
@@ -455,8 +459,31 @@ HHDM audit.
 K-04D3 does not activate the candidate root, write CR3, invalidate TLBs, change
 the active page table, claim Buddy zones, commit allocator ownership, reclaim
 frames or introduce heap allocation. The HHDM alias-policy audit remains
-before this phase; read-only activation readiness remains K-04D4. Production
-CR3 activation remains NO-GO.
+before this phase. Production CR3 activation remains NO-GO.
+
+### K-04D4 — read-only activation readiness (implementation candidate; CI pending)
+
+The local K-04D4 candidate extracts the existing activation-readiness audit
+into `src/boot/orchestrator/activation_readiness.rs`. Its typed inputs borrow
+the active page-table inspector, detached candidate root, critical mapping
+inventory and active page-table records, while carrying the previously
+validated CPU, descriptor, TSS, HHDM and candidate-table evidence.
+
+The non-inlined phase re-captures CPU and descriptor state, validates the
+bootstrap Stack range and transition headroom, checks candidate preservation of
+the Stack/IDT/GDT, audits the active ring-0 long-mode code descriptor and
+exception/IST path, verifies candidate and rollback-root HHDM reachability, and
+checks the allocator mapping dependencies. It returns typed readiness evidence
+and retains the explicit expected NO-GO rule: exactly one blocker,
+`RollbackMechanismNotVerified`.
+
+The orchestrator retains the original serial/debug diagnostics and
+`post_activation_readiness` Stack checkpoint. This is a source-level
+implementation candidate only; Rust formatting, Kernel compilation and
+nine-profile QEMU acceptance are pending exact-commit CI. It does not write
+CR3, invalidate TLBs, activate the candidate root, change page permissions,
+commit Buddy ownership or reclaim frames. Production CR3 activation remains
+NO-GO.
 
 ### Remaining K-04D sequence
 

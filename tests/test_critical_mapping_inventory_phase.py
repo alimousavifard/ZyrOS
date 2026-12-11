@@ -19,7 +19,7 @@ class CriticalMappingInventoryPhaseTests(unittest.TestCase):
 
     def test_phase_is_registered_in_canonical_module_order(self) -> None:
         expected = (
-            "mod buddy_planning;\nmod buddy_rehearsal;\nmod candidate_hhdm;\n"
+            "mod activation_readiness;\nmod buddy_planning;\nmod buddy_rehearsal;\nmod candidate_hhdm;\n"
             "mod candidate_page_table;\nmod critical_mapping_inventory;\n"
             "mod descriptor_state;\n"
             "mod frame_smoke_test;\nmod machine_inventory;\n"

@@ -1,23 +1,44 @@
-## Candidate — R-01D2A cross-profile runtime workspace observations (pending exact-commit CI)
+## Candidate — K-04D4 read-only activation-readiness extraction (pending exact-commit CI)
 
-- Aggregate existing reservation, PMM, Buddy-plan, descriptor-preflight,
-  page-table-token, physical-alias and critical-mapping diagnostics from all
-  nine QEMU profiles.
-- Compare per-profile observations and source-derived requirements with the
-  static workspace registry, preserving distinct lifecycle semantics for
-  committed Buddy, capacity-fallback and CR3-retention profiles.
-- Emit `runtime-workspace-observations.json` and
-  `runtime-workspace-observations.md` into the existing resource-footprint
-  artifact and CI job summary.
-- Add no Kernel counters, allocation, logging, allocator-policy change,
-  capacity reduction, ownership transition or production CR3 activation.
-- Regression coverage includes missing/unknown/duplicate profiles, PMM
-  restoration, Buddy commit/fallback boundaries, retained CR3 candidates,
-  alias verification, page-table token parity, descriptor capacity parity,
-  committed-zone range overlap, metadata arithmetic and capacity bounds.
-- Local replay against the exact CI #237 diagnostics passes all nine profiles;
-  17 focused regressions and the full repository suite pass locally. Exact-
-  commit CI acceptance remains pending.
+- Extract the existing candidate-root readiness audit into the non-inlined
+  `src/boot/orchestrator/activation_readiness.rs` phase with typed borrowed
+  inputs and returned readiness evidence.
+- Preserve CPU/CR3 snapshot comparisons, bootstrap Stack range/headroom,
+  IDT/GDT mappings and selector state, ring-0 code descriptor validation,
+  exception/IST policy, HHDM reachability and allocator mapping dependencies.
+- Preserve the explicit expected NO-GO result: exactly one
+  `RollbackMechanismNotVerified` blocker on normal boot.
+- Keep the original serial/debug diagnostics and `post_activation_readiness`
+  Stack checkpoint at the orchestrator boundary.
+- No CR3 write, TLB invalidation, candidate activation, Buddy ownership commit,
+  frame reclamation, heap allocation or page-permission change.
+- Local validation passes 255 Python repository regressions and the project
+  metadata checker. Rustfmt, Kernel build and all nine exact-commit QEMU
+  profiles remain CI gates because the local environment has no Rust toolchain
+  or QEMU.
+
+## Accepted — R-01D2A cross-profile runtime workspace observations (CI #238)
+
+- Exact accepted source commit:
+  `43eb48197af3a980752e6eb17d83742efa77b4e3`.
+- GitHub Actions run `48800679320` / CI #238 succeeded on 2026-12-11 in
+  2m 37s and passed all nine QEMU profiles.
+- The host-side report aggregates existing reservation, PMM, Buddy-plan,
+  descriptor-preflight, page-table-token, physical-alias and critical-mapping
+  diagnostics across all nine profiles.
+- Cross-profile maxima include 663 reservation records, 59 Buddy zones,
+  64,770 source-derived free-block slots, 1,051 bitmap words, 9,440 descriptor
+  bytes and 653 critical-mapping records. These are profile observations and
+  source-derived requirements, not allocator peak occupancy.
+- Published `runtime-workspace-observations.json` and
+  `runtime-workspace-observations.md` in the resource-footprint artifact and
+  CI summary. No Kernel counter, allocator capacity, ownership transition or
+  production CR3 activation changed.
+- CI #238 passed 245 Python repository regressions, 88 host memory-core tests
+  plus one compile-fail documentation test, 33 hosted-platform tests, 86
+  dependency packages with zero policy failures, strict Rustfmt, freestanding
+  checks, both Clippy jobs, Kernel build, ELF/W^X, ISO and all nine QEMU
+  profiles.
 
 ## Accepted — R-01D1 Bootstrap Stack high-water report (CI #237)
 

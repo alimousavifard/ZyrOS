@@ -1,6 +1,6 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline:** latest accepted exact-commit CI #236, commit `297a3e3f889b83a161424bd1faffdfccacef230e`, 2026-12-11.
+**Assessment baseline:** latest accepted exact-commit CI #238, commit `43eb48197af3a980752e6eb17d83742efa77b4e3`, 2026-12-11.
 **Kernel package:** `0.0.80` experimental.
 **Release status:** no stable or generally usable OS release.
 
@@ -52,8 +52,8 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 |---|---|---|
 | Product and architecture | Vision and initial contracts; proposed ADR-038 resource-efficiency policy | Final reviewed product requirements, complete canonical Node/Device contract and measured resource budgets |
 | Repository and CI | Strong experimental foundation | Warning cleanup, security/advisory governance, signed release pipeline |
-| Resource efficiency | Expanded policy proposed in ADR-038; R-01A/B/C accepted by CI #234/#235/#236; R-01D1 candidate | R-01D2 allocator peak counters, R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
-| Boot and CPU | Early implementation; K-04A through K-04D3 accepted by CI #231 | K-04D4 activation readiness; hardware IRQ entry and interrupt-controller runtime |
+| Resource efficiency | Expanded policy proposed in ADR-038; R-01A/B/C/D1/D2A accepted by CI #234–#238 | R-01D allocator peak counters, R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
+| Boot and CPU | Early implementation; K-04A through K-04D3 accepted by CI #231; K-04D4 local candidate | Exact-commit acceptance of K-04D4; hardware IRQ entry and interrupt-controller runtime |
 | Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service; resource baseline and constrained-RAM matrix |
 | ACPI and hardware | Discovery foundation | MADT/FADT parsing, PAT/MMIO, xAPIC/IOAPIC and hardware timer |
 | Kernel execution | Boot-time execution only | Heap, kernel threads, scheduler, process isolation, user mode, syscall ABI and IPC |
@@ -64,12 +64,13 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 
 ## Dependency-aware next sequence
 
-1. K-04D4–K-04D5: complete activation-readiness and detached lifecycle/NX
-   phases; then finish K-04E–K-04F while preserving all nine QEMU behaviors.
-2. In parallel, R-01D1 can complete cross-profile Bootstrap Stack high-water
-   reporting without changing Stack or paging behavior; consider allocator
-   peak counters only as the separately reviewed R-01D2. Proceed to R-02
-   constrained-memory validation only after the baseline is trustworthy.
+1. Complete and accept the local K-04D4 activation-readiness extraction; then
+   proceed through K-04D5 and K-04E–K-04F while preserving all nine QEMU
+   behaviors and the production CR3 NO-GO boundary.
+2. R-01A/B/C/D1/D2A are accepted measurement baselines. Consider allocator
+   peak-concurrent counters only as a separately reviewed R-01D follow-up;
+   proceed to R-02 constrained-memory validation only after that baseline is
+   trustworthy.
 3. B2.0B.2: parse bounded immutable ACPI MADT/FADT snapshots.
 4. B2.0C/B2.1/B2.2/B2.3: PAT/MMIO, xAPIC/IOAPIC and one-shot hardware timer
    proof.

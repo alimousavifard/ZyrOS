@@ -437,6 +437,7 @@ workspaces = read("src/boot/workspaces.rs")
 buddy_handoff = read("src/boot/buddy_handoff.rs")
 buddy_rehearsal = read("src/boot/orchestrator/buddy_rehearsal.rs")
 candidate_hhdm = read("src/boot/orchestrator/candidate_hhdm.rs")
+activation_readiness = read("src/boot/orchestrator/activation_readiness.rs")
 reservations = read("src/boot/reservations.rs")
 activation_helpers = read("src/boot/activation.rs")
 cpu_init = read("src/boot/cpu_init.rs")
@@ -446,6 +447,16 @@ require("candidate_hhdm::prepare(" in main
         and "audit_buddy_hhdm_admission(" in candidate_hhdm
         and "ZYROS_BUDDY_HHDM_ADMISSION_PASSED" in candidate_hhdm,
         "normal QEMU boot path does not exercise the Buddy HHDM admission audit")
+require("activation_readiness::prepare(" in main
+        and "audit_candidate_exception_path(" in activation_readiness
+        and "candidate_hhdm_frame_is_safe(" in activation_readiness
+        and "RollbackMechanismNotVerified" in activation_readiness
+        and "pub(super) const fn expected_no_go" in activation_readiness
+        and not any(token in activation_readiness.lower() for token in (
+            "write_cr3", "invlpg", "tlb::", "free_frame(", "commit_buddy",
+            "vec<", "box<", "alloc::", "std::", "asm!(",
+        )),
+        "read-only activation readiness must be a typed phase with an explicit NO-GO boundary")
 require("buddy_page_table::run(" in main and "ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED" in main,
         "normal QEMU boot path does not run the Buddy-backed detached page-table experiment")
 qemu_test = read("scripts/test-qemu.sh")

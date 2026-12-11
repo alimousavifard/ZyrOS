@@ -36,7 +36,7 @@ recovery. See [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) and proposed
 | Milestone | Goal | Status | Acceptance gate |
 |---|---|---|---|
 | R-00 | Define cross-cutting resource-efficiency principles and security guardrails | **Documented; ADR-038 expanded and proposed for review** | Architecture/product/development docs aligned; budget, pressure, fairness and AI-authority rules specified; no unsupported minimum-RAM claim |
-| R-01 | Establish ELF, static workspace and runtime memory baseline | **R-01A accepted #234; R-01B accepted #235; R-01C accepted #236; R-01D1 accepted #237; R-01D2A candidate** | Exact-commit reports for ELF/static storage, physical memory and cross-profile Stack; cross-profile workspace matrix is next; allocator peak and boot-peak evidence remain open |
+| R-01 | Establish ELF, static workspace and runtime memory baseline | **R-01A accepted #234; R-01B accepted #235; R-01C accepted #236; R-01D1 accepted #237; R-01D2A accepted #238** | Exact-commit reports for ELF/static storage, physical memory, Stack and cross-profile workspaces; allocator peak and boot-peak evidence remain open |
 | R-02 | Validate constrained-memory boot and failure behavior | Planned | QEMU RAM-size matrix, admission/fallback and exhaustion cases; explicit supported minimum only after full acceptance |
 | R-03 | Reduce Kernel metadata and paging overhead where measurements justify it | Planned | Before/after evidence; preserve ownership, zeroing, W^X, TLB, rollback and PMM/Buddy accounting |
 | R-04 | Add hierarchical resource budgets, pressure handling and fairness to services/workloads | Planned | Per-service/workload memory, CPU, I/O and concurrency contracts; admission, quotas, back-pressure, non-starvation, ordered reclamation and recovery |
@@ -47,14 +47,14 @@ recovery. See [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) and proposed
 R-01 is measurement-only: do not change allocator capacities, Stack sizes,
 page-size policy or security checks before the baseline is established. R-01C
 is accepted as a host-side physical-memory collector over existing diagnostics;
-R-01D1 is accepted as cross-profile Stack high-water aggregation. R-01D2A
-adds a read-only cross-profile workspace matrix using existing serial records;
-it does not introduce allocator peak counters. R-01D2 bounded allocator
-high-water counters remain a separately reviewed future change. R-02 then
-validates constrained-memory boot and failure behavior. Exact device RAM
-thresholds remain undecided until complete R-02 evidence exists. Runtime budget
-enforcement must wait for the owning service/process boundaries and must not be
-simulated by documentation-only claims.
+R-01D1 is accepted as cross-profile Stack high-water aggregation; R-01D2A is
+accepted as a read-only cross-profile workspace matrix using existing serial
+records. It does not introduce allocator peak counters. R-01D bounded
+allocator high-water counters remain a separately reviewed future change.
+R-02 then validates constrained-memory boot and failure behavior. Exact device
+RAM thresholds remain undecided until complete R-02 evidence exists. Runtime
+budget enforcement must wait for the owning service/process boundaries and
+must not be simulated by documentation-only claims.
 
 ## Track P — Product and architecture contracts
 
@@ -195,7 +195,7 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-03 | Correct final Buddy workspace capacity fallback to PMM | **Accepted — CI #199**; four capacity-fallback profiles prove PMM restoration and allocation/release |
 | Kernel | K-03A | Keep the ACPI catalog in reserved BootInfo BSS | **Accepted — CI #199**; 32-byte snapshot and 16 KiB+ headroom in all nine profiles |
 | Kernel | K-03B | Align linker `.bss` output for 64 KiB-aligned static storage | **Accepted — CI #201**; symbol `0xffffffff80230000`, W^X, ISO and 9/9 QEMU pass |
-| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04A through K-04D3 accepted by CI #231; K-04D4 next** |
+| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04A through K-04D3 accepted; K-04D4 implementation candidate pending CI** |
 | Kernel | K-05 | ACPI, MMIO, interrupt controller and timer sequence | Existing ADR-034 and Kernel acceptance gates |
 | Platform | D-02 | Linux Managed Agent read-only prototype | D-01 plus Agent security/update design |
 | Platform | I-01 | Intelligence runtime and policy-bounded diagnostics | Existing hosted contracts; no Kernel privilege |

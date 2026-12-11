@@ -5,6 +5,7 @@
 //! panic handling stay in the crate root; staged boot mechanisms remain in
 //! their dedicated sibling modules.
 
+mod activation_readiness;
 mod buddy_planning;
 mod buddy_rehearsal;
 mod candidate_hhdm;
@@ -20,7 +21,6 @@ mod reservation_state;
 use self::buddy_rehearsal::BuddyBatchOutcome;
 use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
 use crate::arch::x86_64::entry::BOOTSTRAP_STACK_BYTES;
-use crate::boot::activation::{candidate_hhdm_frame_is_safe, candidate_range_matches_active};
 use crate::boot::allocator::allocate_frame_or_halt;
 use crate::boot::buddy_handoff::{prepare_buddy_batch_preflight, BuddyBatchPreflightError};
 use crate::boot::diagnostics::{
@@ -4137,247 +4137,81 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         arch::x86_64::halt_forever();
     }
 
-    // Rehearse the proposed transition without executing MOV CR3. Capture all
-    // architectural state again after the audits and prove that the rehearsal
-    // itself left the current CPU and descriptor state unchanged.
-    let rehearsal_cpu_after = unsafe { arch::x86_64::activation::PagingCpuState::capture() };
-    let rehearsal_rsp_after = unsafe { arch::x86_64::activation::read_current_stack_pointer() };
-    let idtr_after = unsafe { arch::x86_64::activation::read_current_idtr() };
-    let gdtr_after = unsafe { arch::x86_64::activation::read_current_gdtr() };
-    let cs_after = unsafe { arch::x86_64::activation::read_current_cs_selector() };
-    let ss_after = unsafe { arch::x86_64::activation::read_current_ss_selector() };
-    let tr_after = unsafe { arch::x86_64::activation::read_current_tr_selector() };
-    let ldtr_after = unsafe { arch::x86_64::activation::read_current_ldtr_selector() };
-
-    let stack_range = kernel_image_layout.bootstrap_stack();
-    let stack_in_range = current_rsp_before_reclaim >= stack_range.start()
-        && current_rsp_before_reclaim < stack_range.end()
-        && rehearsal_rsp_after >= stack_range.start()
-        && rehearsal_rsp_after < stack_range.end();
-    const TRANSITION_STACK_HEADROOM: u64 = 2048;
-    let stack_headroom = current_rsp_before_reclaim
-        .checked_sub(stack_range.start())
-        .map(|value| value >= TRANSITION_STACK_HEADROOM)
-        .unwrap_or(false)
-        && rehearsal_rsp_after
-            .checked_sub(stack_range.start())
-            .map(|value| value >= TRANSITION_STACK_HEADROOM)
-            .unwrap_or(false);
-
-    let transition_stack_mapped = candidate_range_matches_active(
-        &page_table_inspector,
-        &mut critical_page_table,
-        stack_range.start(),
-        stack_range.end() - stack_range.start(),
-    ) && candidate_range_matches_active(
-        &page_table_inspector,
-        &mut critical_page_table,
-        rehearsal_rsp_after.saturating_sub(TRANSITION_STACK_HEADROOM),
-        TRANSITION_STACK_HEADROOM,
-    );
-
-    let idt_range_preserved = candidate_range_matches_active(
-        &page_table_inspector,
-        &mut critical_page_table,
-        idtr.base(),
-        idtr.limit() as u64 + 1,
-    );
-    let gdt_range_preserved = candidate_range_matches_active(
-        &page_table_inspector,
-        &mut critical_page_table,
-        gdtr.base(),
-        gdtr.limit() as u64 + 1,
-    );
-    let descriptor_tables_preserved = idtr_after == idtr
-        && gdtr_after == gdtr
-        && cs_after == cs_selector
-        && ss_after == ss_selector
-        && tr_after == tr_selector
-        && idt_range_preserved
-        && gdt_range_preserved;
-
-    let code_segment_audit = unsafe {
-        arch::x86_64::activation::audit_kernel_code_segment_descriptor(
-            &page_table_inspector,
+    let readiness = activation_readiness::prepare(
+        activation_readiness::ActivationReadinessInputs {
+            cpu_paging_state,
+            active_page_table: &page_table_inspector,
+            candidate_page_table: &mut critical_page_table,
+            preflight_verified_mappings: preflight_report.critical_mappings_verified(),
+            critical_mappings,
+            current_rsp_before_reclaim,
+            bootstrap_stack_start: bootstrap_stack.start(),
+            bootstrap_stack_end: bootstrap_stack.end(),
+            idtr,
             gdtr,
             cs_selector,
-        )
-    };
-    let kernel_code_descriptor_valid = code_segment_audit.is_ok();
-    if let Err(error) = code_segment_audit {
-        arch::x86_64::serial::write_str("[READINESS] GDT code descriptor audit: ");
-        arch::x86_64::serial::write_str(error.as_str());
-        arch::x86_64::serial::write_str("\r\n");
-    }
-
-    let exception_path_report = match arch::x86_64::exceptions::audit_candidate_exception_path(
-        &mut critical_page_table,
-        idtr.base(),
-        idtr.limit(),
-        cs_selector,
-        kernel_image_layout.segments()[0].start(),
-        kernel_image_layout.segments()[0].end(),
-    ) {
-        Ok(report) => Some(report),
-        Err(error) => {
-            arch::x86_64::serial::write_str("[READINESS] exception path audit: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            None
-        }
-    };
-    let exception_path_complete = exception_path_report.is_some();
-    let exception_gate_count = exception_path_report
-        .map(|report| report.gate_count())
-        .unwrap_or(0);
-    let exception_handler_pages = exception_path_report
-        .map(|report| report.distinct_handler_pages())
-        .unwrap_or(0);
-    let ist_gate_count = exception_path_report
-        .map(|report| report.ist_gate_count())
-        .unwrap_or(u64::MAX);
-
-    let expected_ist_gate_count = if cfg!(feature = "qemu-ist-test") {
-        2
-    } else {
-        1
-    };
-    let tss_ist_policy_supported = limine_base_revision >= boot::MINIMUM_LIMINE_BASE_REVISION
-        && task_state_segment_range.is_some()
-        && ist_gate_count == expected_ist_gate_count
-        && arch::x86_64::descriptor_tables::active_contract_valid();
-    let ldt_inactive = ldtr_selector == 0 && ldtr_after == 0;
-
-    let hhdm_complete = direct_map_audit_report.pages_checked() > 0
-        && direct_map_audit_report
-            .pages_checked()
-            .checked_mul(arch::x86_64::BASE_PAGE_SIZE)
-            == Some(direct_map_audit_report.bytes_checked());
-    let candidate_table_frames_reachable = candidate_table_audit.workspace_frames()
-        == critical_page_table.table_frame_capacity() as u64
-        && candidate_table_audit.active_frames() == critical_page_table.used_table_frames() as u64;
-
-    let candidate_root_physical = critical_page_table.root_physical_address();
-    let active_root_physical = cpu_paging_state.active_root_physical_address();
-    let candidate_root_reachable = candidate_hhdm_frame_is_safe(
-        &mut critical_page_table,
-        hhdm_offset,
-        candidate_root_physical,
+            ss_selector,
+            tr_selector,
+            ldtr_selector,
+            task_state_segment_range,
+            limine_base_revision,
+            direct_map_audit_report,
+            candidate_table_audit,
+            active_page_table_records,
+            hhdm_offset,
+            kernel_code_start: kernel_image_layout.segments()[0].start(),
+            kernel_code_end: kernel_image_layout.segments()[0].end(),
+        },
     );
-    let mut active_page_table_hhdm_reachable = true;
-    for record in active_page_table_records {
-        if !candidate_hhdm_frame_is_safe(
-            &mut critical_page_table,
-            hhdm_offset,
-            record.physical_address(),
-        ) {
-            active_page_table_hhdm_reachable = false;
-            break;
-        }
-    }
-    let rollback_root_reachable = active_page_table_hhdm_reachable
-        && candidate_hhdm_frame_is_safe(
-            &mut critical_page_table,
-            hhdm_offset,
-            active_root_physical,
-        );
-
-    let has_role = |role: arch::x86_64::activation::CriticalMappingRole| {
-        critical_mappings
-            .iter()
-            .any(|mapping| mapping.role() == role)
-    };
-    let allocator_dependencies_preserved =
-        has_role(arch::x86_64::activation::CriticalMappingRole::KernelWritableData)
-            && has_role(arch::x86_64::activation::CriticalMappingRole::KernelStack)
-            && preflight_report.critical_mappings_verified() == critical_mappings.len();
-
-    // No AP startup, scheduler, or cross-CPU TLB protocol exists in this
-    // milestone. The current QEMU boot is therefore a single-BSP environment.
-    let evidence = arch::x86_64::activation_readiness::ActivationReadinessEvidence {
-        cpu_state_unchanged: rehearsal_cpu_after == cpu_paging_state,
-        interrupts_disabled: !arch::x86_64::activation::interrupts_enabled(),
-        stack_in_bootstrap_range: stack_in_range,
-        stack_headroom_sufficient: stack_headroom,
-        transition_stack_mapped,
-        descriptor_tables_preserved,
-        kernel_code_descriptor_valid,
-        exception_path_complete,
-        tss_ist_policy_supported,
-        ldt_inactive,
-        allocatable_hhdm_complete: hhdm_complete,
-        candidate_table_frames_reachable,
-        candidate_root_reachable,
-        rollback_root_reachable,
-        allocator_dependencies_preserved,
-        single_processor: true,
-        // Deliberately false in the read-only boot path. The dedicated QEMU
-        // transition test exercises the rollback path after this report.
-        rollback_mechanism_verified: false,
-    };
-    let readiness_context = arch::x86_64::activation_readiness::ActivationReadinessContext {
-        active_root: active_root_physical,
-        candidate_root: candidate_root_physical,
-        raw_cr3: cpu_paging_state.raw_cr3(),
-        physical_address_bits: cpu_paging_state.physical_address_bits(),
-        active_paging_levels: cpu_paging_state.paging_levels(),
-        candidate_paging_levels: critical_page_table.levels(),
-        pcid_enabled: cpu_paging_state.pcid_enabled(),
-        pcid_supported: arch::x86_64::activation::pcid_supported(),
-        invpcid_supported: arch::x86_64::activation::invpcid_supported(),
-        global_pages_enabled: cpu_paging_state.global_pages_enabled(),
-    };
-    let readiness_report =
-        arch::x86_64::activation_readiness::evaluate(readiness_context, evidence);
 
     arch::x86_64::serial::write_str("[READINESS] exception_gates=");
-    arch::x86_64::serial::write_dec_u64(exception_gate_count);
+    arch::x86_64::serial::write_dec_u64(readiness.exception_gate_count);
     arch::x86_64::serial::write_str(" handler_pages=");
-    arch::x86_64::serial::write_dec_u64(exception_handler_pages);
+    arch::x86_64::serial::write_dec_u64(readiness.exception_handler_pages);
     arch::x86_64::serial::write_str(" ist_gates=");
-    arch::x86_64::serial::write_dec_u64(ist_gate_count);
+    arch::x86_64::serial::write_dec_u64(readiness.ist_gate_count);
     arch::x86_64::serial::write_str(" stack_rsp=");
-    arch::x86_64::serial::write_hex_u64(rehearsal_rsp_after);
+    arch::x86_64::serial::write_hex_u64(readiness.rehearsal_rsp_after);
     arch::x86_64::serial::write_str(" stack_headroom=");
-    arch::x86_64::serial::write_dec_u64(rehearsal_rsp_after.saturating_sub(stack_range.start()));
+    arch::x86_64::serial::write_dec_u64(readiness.stack_headroom_bytes);
     arch::x86_64::serial::write_str("\r\n");
 
     arch::x86_64::serial::write_str("[READINESS-CHECKS] cpu_stable=");
-    arch::x86_64::serial::write_dec_u64(evidence.cpu_state_unchanged as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.evidence.cpu_state_unchanged as u64);
     arch::x86_64::serial::write_str(" interrupts_disabled=");
-    arch::x86_64::serial::write_dec_u64(evidence.interrupts_disabled as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.evidence.interrupts_disabled as u64);
     arch::x86_64::serial::write_str(" stack_in_range=");
-    arch::x86_64::serial::write_dec_u64(evidence.stack_in_bootstrap_range as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.evidence.stack_in_bootstrap_range as u64);
     arch::x86_64::serial::write_str(" stack_headroom=");
-    arch::x86_64::serial::write_dec_u64(evidence.stack_headroom_sufficient as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.evidence.stack_headroom_sufficient as u64);
     arch::x86_64::serial::write_str(" stack_mapped=");
-    arch::x86_64::serial::write_dec_u64(evidence.transition_stack_mapped as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.evidence.transition_stack_mapped as u64);
     arch::x86_64::serial::write_str(" descriptors=");
-    arch::x86_64::serial::write_dec_u64(evidence.descriptor_tables_preserved as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.evidence.descriptor_tables_preserved as u64);
     arch::x86_64::serial::write_str(" code_segment=");
-    arch::x86_64::serial::write_dec_u64(evidence.kernel_code_descriptor_valid as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.evidence.kernel_code_descriptor_valid as u64);
     arch::x86_64::serial::write_str(" exception_path=");
-    arch::x86_64::serial::write_dec_u64(evidence.exception_path_complete as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.evidence.exception_path_complete as u64);
     arch::x86_64::serial::write_str(" tss_ist=");
-    arch::x86_64::serial::write_dec_u64(evidence.tss_ist_policy_supported as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.evidence.tss_ist_policy_supported as u64);
     arch::x86_64::serial::write_str(" ldt_inactive=");
-    arch::x86_64::serial::write_dec_u64(evidence.ldt_inactive as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.evidence.ldt_inactive as u64);
     arch::x86_64::serial::write_str(" hhdm=");
-    arch::x86_64::serial::write_dec_u64(evidence.allocatable_hhdm_complete as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.evidence.allocatable_hhdm_complete as u64);
     arch::x86_64::serial::write_str(" candidate_tables=");
-    arch::x86_64::serial::write_dec_u64(evidence.candidate_table_frames_reachable as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.evidence.candidate_table_frames_reachable as u64);
     arch::x86_64::serial::write_str(" candidate_root=");
-    arch::x86_64::serial::write_dec_u64(evidence.candidate_root_reachable as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.evidence.candidate_root_reachable as u64);
     arch::x86_64::serial::write_str(" rollback_root=");
-    arch::x86_64::serial::write_dec_u64(evidence.rollback_root_reachable as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.evidence.rollback_root_reachable as u64);
     arch::x86_64::serial::write_str(" allocator=");
-    arch::x86_64::serial::write_dec_u64(evidence.allocator_dependencies_preserved as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.evidence.allocator_dependencies_preserved as u64);
     arch::x86_64::serial::write_str(" single_bsp=");
-    arch::x86_64::serial::write_dec_u64(evidence.single_processor as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.evidence.single_processor as u64);
     arch::x86_64::serial::write_str("\r\n");
 
     arch::x86_64::serial::write_str("[ACTIVATION-READINESS] decision=");
-    match readiness_report.decision() {
+    match readiness.report.decision() {
         arch::x86_64::activation_readiness::ActivationDecision::Go => {
             arch::x86_64::serial::write_str("GO");
         }
@@ -4386,44 +4220,38 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         }
     }
     arch::x86_64::serial::write_str(" blockers=");
-    arch::x86_64::serial::write_dec_u64(readiness_report.blocker_count() as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.report.blocker_count() as u64);
     arch::x86_64::serial::write_str(" passed_checks=");
-    arch::x86_64::serial::write_dec_u64(readiness_report.passed_checks() as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.report.passed_checks() as u64);
     arch::x86_64::serial::write_str(" active_root=");
-    arch::x86_64::serial::write_hex_u64(readiness_report.active_root());
+    arch::x86_64::serial::write_hex_u64(readiness.report.active_root());
     arch::x86_64::serial::write_str(" candidate_root=");
-    arch::x86_64::serial::write_hex_u64(readiness_report.candidate_root());
+    arch::x86_64::serial::write_hex_u64(readiness.report.candidate_root());
     arch::x86_64::serial::write_str(" candidate_cr3_proposal=");
-    arch::x86_64::serial::write_hex_u64(readiness_report.candidate_cr3_value());
+    arch::x86_64::serial::write_hex_u64(readiness.report.candidate_cr3_value());
     arch::x86_64::serial::write_str(" paging_levels=");
-    arch::x86_64::serial::write_dec_u64(readiness_report.paging_levels() as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.report.paging_levels() as u64);
     arch::x86_64::serial::write_str(" pcid_enabled=");
-    arch::x86_64::serial::write_dec_u64(readiness_report.pcid_enabled() as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.report.pcid_enabled() as u64);
     arch::x86_64::serial::write_str(" pcid=");
-    arch::x86_64::serial::write_dec_u64(readiness_report.pcid_value() as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.report.pcid_value() as u64);
     arch::x86_64::serial::write_str(" invpcid_supported=");
-    arch::x86_64::serial::write_dec_u64(readiness_report.invpcid_supported() as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.report.invpcid_supported() as u64);
     arch::x86_64::serial::write_str(" pge=");
-    arch::x86_64::serial::write_dec_u64(readiness_report.global_pages_enabled() as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.report.global_pages_enabled() as u64);
     arch::x86_64::serial::write_str(" rollback_mechanism_verified=");
-    arch::x86_64::serial::write_dec_u64(readiness_report.rollback_mechanism_verified() as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.report.rollback_mechanism_verified() as u64);
     arch::x86_64::serial::write_str("\r\n");
 
     for blocker in arch::x86_64::activation_readiness::ActivationBlocker::ALL {
-        if readiness_report.has_blocker(blocker) {
+        if readiness.report.has_blocker(blocker) {
             arch::x86_64::serial::write_str("[BLOCKER] ");
             arch::x86_64::serial::write_str(blocker.as_str());
             arch::x86_64::serial::write_str("\r\n");
         }
     }
 
-    let expected_no_go = readiness_report.decision()
-        == arch::x86_64::activation_readiness::ActivationDecision::NoGo
-        && readiness_report.blocker_count() == 1
-        && readiness_report.has_blocker(
-            arch::x86_64::activation_readiness::ActivationBlocker::RollbackMechanismNotVerified,
-        );
-    if !expected_no_go {
+    if !readiness.expected_no_go() {
         arch::x86_64::serial::write_str(
             "[FAIL] Activation readiness has unexpected blockers or an invalid decision.\r\n",
         );
@@ -4435,13 +4263,13 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         "[ OK ] Read-only activation rehearsal passed; CR3 and CPU paging state unchanged\r\n",
     );
     arch::x86_64::serial::write_str("[TLB-PLAN] non_global=");
-    if readiness_report.pcid_enabled() {
+    if readiness.report.pcid_enabled() {
         arch::x86_64::serial::write_str("CR3-reload-preserve-PCID-no-flush-clear");
     } else {
         arch::x86_64::serial::write_str("CR3-reload-flush-non-global");
     }
     arch::x86_64::serial::write_str(" global=");
-    match readiness_report.global_flush_strategy() {
+    match readiness.report.global_flush_strategy() {
         arch::x86_64::activation_readiness::GlobalFlushStrategy::NotRequired => {
             arch::x86_64::serial::write_str("not-required");
         }
@@ -4453,7 +4281,7 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         }
     }
     arch::x86_64::serial::write_str(" invpcid_available=");
-    arch::x86_64::serial::write_dec_u64(readiness_report.invpcid_supported() as u64);
+    arch::x86_64::serial::write_dec_u64(readiness.report.invpcid_supported() as u64);
     arch::x86_64::serial::write_str("\r\n");
     arch::x86_64::serial::write_str("[NO-GO] Normal boot keeps address-space activation disabled; the rollback probe is test-only and does not prove production switching safety.\r\n");
     debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_REHEARSAL_PASSED\r\n");
