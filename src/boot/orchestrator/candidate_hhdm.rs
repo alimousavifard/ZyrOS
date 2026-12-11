@@ -183,7 +183,9 @@ pub(super) fn prepare(inputs: CandidateHhdmInputs<'_, '_, '_, '_, '_>) -> Candid
                 crate::arch::x86_64::halt_forever();
             }
         };
-    serial::write_str("[ OK ] Candidate page-table workspace is reachable through candidate HHDM\r\n");
+    serial::write_str(
+        "[ OK ] Candidate page-table workspace is reachable through candidate HHDM\r\n",
+    );
     serial::write_str("[TABLE-HHDM] workspace_frames=");
     serial::write_dec_u64(candidate_table_audit.workspace_frames());
     serial::write_str(" active_frames=");
