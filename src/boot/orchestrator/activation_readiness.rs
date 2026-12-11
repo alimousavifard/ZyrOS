@@ -63,7 +63,7 @@ pub(super) struct ActivationReadinessPhaseEvidence {
 impl ActivationReadinessPhaseEvidence {
     /// The current normal boot is expected to have exactly one blocker:
     /// the test-only rollback mechanism is not a production proof.
-    pub(super) const fn expected_no_go(self) -> bool {
+    pub(super) fn expected_no_go(self) -> bool {
         self.report.decision() == readiness::ActivationDecision::NoGo
             && self.report.blocker_count() == 1
             && self

@@ -451,7 +451,7 @@ require("activation_readiness::prepare(" in main
         and "audit_candidate_exception_path(" in activation_readiness
         and "candidate_hhdm_frame_is_safe(" in activation_readiness
         and "RollbackMechanismNotVerified" in activation_readiness
-        and "pub(super) const fn expected_no_go" in activation_readiness
+        and "pub(super) fn expected_no_go" in activation_readiness
         and not any(token in activation_readiness.lower() for token in (
             "write_cr3", "invlpg", "tlb::", "free_frame(", "commit_buddy",
             "vec<", "box<", "alloc::", "std::", "asm!(",

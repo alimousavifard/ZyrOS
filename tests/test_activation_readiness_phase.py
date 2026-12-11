@@ -71,8 +71,10 @@ class ActivationReadinessPhaseTests(unittest.TestCase):
             self.assertIn(audit, self.phase)
 
     def test_expected_no_go_is_exactly_the_unverified_rollback_blocker(self) -> None:
-        check = self.phase.index("pub(super) const fn expected_no_go")
+        check = self.phase.index("pub(super) fn expected_no_go")
         body = self.phase[check:check + 650]
+        self.assertNotIn("pub(super) const fn expected_no_go", self.phase)
+        self.assertIn("self.report.decision() == readiness::ActivationDecision::NoGo", body)
         self.assertIn("ActivationDecision::NoGo", body)
         self.assertIn("blocker_count() == 1", body)
         self.assertIn("ActivationBlocker::RollbackMechanismNotVerified", body)
@@ -140,6 +142,7 @@ class ActivationReadinessPhaseTests(unittest.TestCase):
         self.assertIn('"activation_readiness::prepare(" in main', checker)
         self.assertIn('"audit_candidate_exception_path(" in activation_readiness', checker)
         self.assertIn('"RollbackMechanismNotVerified" in activation_readiness', checker)
+        self.assertIn('"pub(super) fn expected_no_go" in activation_readiness', checker)
 
 
 if __name__ == "__main__":
