@@ -1,3 +1,41 @@
+## Candidate — R-01C physical-memory accounting (pending exact-commit CI)
+
+- Add a host-side collector that reads the existing normal-QEMU serial log,
+  ELF footprint JSON and static workspace registry.
+- Reconcile normalized memory-map categories, reservation record parity,
+  aligned PMM frame totals, bootloader reclaim, active page-table ownership,
+  HHDM coverage, Buddy metadata element sizes, late PMM quiescence and committed
+  Buddy-zone totals.
+- Compare observed runtime counts and preflight requirements with static
+  workspace capacities, preserving the distinction between requirements,
+  current counts, peak occupancy and fixed capacity.
+- Publish `physical-memory-accounting.json` and
+  `physical-memory-accounting.md` inside the existing resource-footprint CI
+  artifact and job summary. No Kernel runtime instrumentation or memory
+  ownership behavior is changed.
+- Local validation: 13 new parser regressions pass; the collector also parses
+  the exact CI #235 normal-boot log and reconciles 64,770 PMM frames, 55 Buddy
+  zones and 15 workspace observations. Rustfmt/Cargo/Clippy/Kernel/QEMU for the
+  candidate require exact-commit CI.
+
+## Accepted — R-01B static workspace inventory (CI #235)
+
+- Exact accepted commit: `47a99f74d80e5cbf7d418b902d67923e8789158e`
+  (`test(perf): inventory static kernel workspaces and tighten CI accounting`).
+- CI #235 passed 208 Python repository regressions, 88 host memory-core tests
+  plus one compile-fail documentation test, 33 hosted-platform tests, dependency
+  governance for 86 packages with zero policy failures, strict Rustfmt,
+  freestanding checks, both Clippy jobs, Kernel build, ELF/W^X, ISO and all nine
+  QEMU profiles.
+- Added a curated registry for 23 significant static objects and a CI check for
+  exact symbol matching, declared capacity, alignment, overlap and unregistered
+  large BSS/data objects.
+- The 23 registered objects total 2,080,424 symbol bytes. The Buddy free-block
+  workspace is 1.5 MiB; the two one-shot Buddy page-table validation objects
+  total 136 KiB. These are static capacities, not live occupancy.
+- No allocator capacity, page-table behavior, stack size or production boot
+  behavior changed.
+
 ## Accepted — Add kernel footprint inventory and dev checks (CI #234)
 
 - Exact accepted commit: `00279fc9d85cd194a615dd07106138a75169aa60`
@@ -14,22 +52,6 @@
   no minimum-RAM support claim is made.
 - Added `scripts/dev-check.sh` fast/host/kernel feedback loops. No Kernel runtime
   behavior or memory capacity changed.
-
-## Candidate — R-01B static workspace inventory (pending exact-commit CI)
-
-- Add a curated registry for 23 significant static objects, matching exact
-  symbols from the full `nm` output.
-- Validate capacity × element size, symbol uniqueness, non-overlapping address
-  ranges and registration of all static BSS/data symbols at or above 4 KiB.
-- Publish JSON/Markdown static-workspace reports beside the ELF footprint.
-- Current CI #234 analysis identifies a 1.5 MiB Buddy free-block workspace and
-  136 KiB of Buddy page-table validation storage. These are reserved capacities,
-  not live occupancy. No capacity reduction or reclamation is included.
-- Add the R-01B inventory and CI #234 development-efficiency baseline docs.
-- Local validation: 208 Python regressions, metadata checker, shell syntax,
-  Python byte-compilation and the inventory against the CI #234 symbol artifact
-  passed. Rustfmt, Cargo/Clippy, Kernel build, ISO and QEMU were not run.
-  Exact-commit CI validation is still required before acceptance.
 
 ## Accepted — K-04D3 detached HHDM population and admission (CI #231)
 

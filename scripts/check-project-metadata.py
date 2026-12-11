@@ -69,6 +69,15 @@ require((ROOT / "scripts/dev-check.sh").is_file()
         and "bash scripts/dev-check.sh kernel" in read("docs/DEVELOPMENT.md"),
         "focused local development checks are missing or undocumented")
 
+require((ROOT / "scripts/physical_memory_accounting.py").is_file()
+        and (ROOT / "tests/test_physical_memory_accounting.py").is_file()
+        and (ROOT / "docs/RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md").is_file()
+        and "Account physical memory from normal QEMU diagnostics" in workflow
+        and "physical-memory-accounting.json" in read("scripts/physical_memory_accounting.py")
+        and "PMM-LATE-QUIESCENCE" in read("scripts/physical_memory_accounting.py")
+        and "BUDDY-COMMITTED-ZONE" in read("scripts/physical_memory_accounting.py"),
+        "R-01C physical-memory accounting collector, regression tests or CI artifact integration is incomplete")
+
 # CI performance optimizations must preserve the existing acceptance gates.
 require("actions/cache@v6" in workflow
         and "id: cargo_cache" in workflow

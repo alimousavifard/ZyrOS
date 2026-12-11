@@ -401,15 +401,12 @@ and memory size is `0x20b000` bytes. This combined segment must be split into
 section- and symbol-level contributors before attributing its memory to BSS
 workspaces or claiming a reduction.
 
-R-01 is therefore the next measurement task. Its first candidate phase,
-**R-01A**, adds a read-only ELF inventory for the linked kernel: file identity,
-`PT_LOAD` file/memory ranges, allocated sections, major symbols and the linker
-map. The CI artifact is `zyros-resource-footprint-baseline`. This is only the
-linked-image baseline; it does not measure physical-frame occupancy, runtime
-BSS writes, allocator metadata, fixed-workspace occupancy or boot peak, and it
-must not be presented as total runtime RAM. R-01A remains pending exact-commit
-CI acceptance until the map and report are produced alongside all existing
-Kernel/ELF/ISO/QEMU gates.
+R-01 is now an active measurement workstream. R-01A ELF/load-image inventory
+was accepted by exact-commit CI #234, and R-01B static-workspace inventory by
+CI #235. R-01C physical-memory accounting is being added as a host-side
+collector over existing normal-QEMU diagnostics; its exact-commit CI acceptance
+is still pending. None of these reports alone establishes total runtime RAM,
+peak allocator occupancy or a minimum-RAM support target.
 
 R-01 must then extend the baseline without changing allocator capacities,
 Stack sizes, paging policy or security checks. R-02 validates constrained-memory
@@ -439,50 +436,60 @@ toolchain and complete raw `nm` output. The accepted run measured:
 The full machine-readable and human-readable baseline is published as the
 `zyros-resource-footprint-baseline` CI artifact.
 
-### R-01B — Static workspace inventory (instrumentation candidate)
+### R-01B — Static workspace inventory (accepted by CI #235)
 
-See [RESOURCE_WORKSPACE_INVENTORY.md](RESOURCE_WORKSPACE_INVENTORY.md) for the
-curated 23-object registry, initial CI #234 analysis and review candidates.
+Exact-commit CI #235 (`47a99f74d80e5cbf7d418b902d67923e8789158e`)
+accepted the curated 23-object registry and CI symbol-accounting check.
+The 23 objects total 2,080,424 symbol bytes. The largest is the Buddy
+free-block storage: 65,536 slots × 24 bytes = 1.5 MiB. The two one-shot Buddy
+page-table experiment objects account for another 136 KiB.
 
-`docs/resource-workspaces.json` is the curated registry for significant static
-BSS/data objects. `scripts/resource_workspace_inventory.py` matches each entry
-against the complete raw `nm` symbol output, validates exact symbol size against
-declared capacity and element size, rejects overlapping registered objects,
-and fails when an unregistered static symbol at or above 4 KiB appears.
+The registry matches the complete `nm` output, checks capacity × element size,
+symbol uniqueness, alignment and non-overlapping ranges, and rejects an
+unregistered static BSS/data symbol at or above 4 KiB. These figures describe
+linked static capacity, not live occupancy. No Kernel runtime behavior or
+workspace capacity changed.
 
-The initial analysis of CI #234 identifies 23 distinct objects totaling
-2,080,424 symbol bytes. The largest is the Buddy free-block storage:
-65,536 slots × 24 bytes = 1.5 MiB. The two one-shot Buddy page-table experiment
-objects account for another 136 KiB. These figures describe linked static
-capacity, not live occupancy.
+See [RESOURCE_WORKSPACE_INVENTORY.md](RESOURCE_WORKSPACE_INVENTORY.md).
 
-The baseline also reports 2,080,326 bytes of named BSS symbols against
-2,134,016 bytes of allocated NOBITS. The remaining 53,690 bytes are not
-attributed to the named symbols in this registry; they may include linker
-alignment, padding or unlabelled storage and are not assumed reclaimable.
+### R-01C — Physical-memory accounting (candidate instrumentation)
 
-R-01B does **not** yet measure the number of occupied slots or peak use. Runtime
-high-water instrumentation is a separate task. Do not reduce any capacity,
-reclaim any workspace, resize any stack or change allocator behavior based on
-the static inventory alone.
+See [RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md](RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md)
+for the CI #235 baseline and accounting rules.
 
-### R-01B review order
+`scripts/physical_memory_accounting.py` reads existing normal-QEMU serial
+diagnostics, the ELF footprint JSON and the static workspace registry. It
+reconciles normalized memory-map ranges, reservation-record counts, aligned
+PMM frame totals, bootloader reclaim, active page-table ownership, HHDM
+coverage, Buddy metadata element sizes, late PMM quiescence and committed
+Buddy-zone totals. It also compares available runtime counts and preflight
+requirements with registered workspace capacities.
 
-1. Determine whether the one-shot Buddy page-table experiment and its alias
-   inventory should be isolated behind an explicit validation build while
-   preserving all QEMU coverage.
-2. Measure Buddy free-block slot high-water and worst-case fragmentation before
-   considering a packed slot representation or profile-derived capacity.
-3. Measure prepared/committed descriptor high-water and prove their exact
-   ownership/reclamation boundary.
-4. Measure reservation, critical mapping, page-table frame and PMM workspace
-   occupancy under every current QEMU profile.
-5. Keep Bootstrap and IST stack capacities unchanged until worst-case nested
-   exception, rollback and interrupt paths are measured with an explicit reserve.
+The collector is host-side: it adds no Kernel allocation, serial logging,
+runtime counter or ownership transition. It emits JSON and Markdown into the
+existing `zyros-resource-footprint-baseline` artifact and the CI job summary.
+The report keeps map-address bytes, reservation claim sums, PMM frames, HHDM
+coverage and static ELF/workspace sizes separate. In particular, reservation
+claim bytes may overlap, `RESERVED` map bytes may include MMIO, and HHDM
+coverage is not consumed RAM.
+
+R-01C is not accepted until the exact candidate commit passes the complete CI.
+It does not change allocator capacities, page-table behavior, Stack sizes,
+reclamation, security checks or production boot behavior.
+
+### R-01D — Stack and boot-phase high-water accounting (planned)
+
+Reuse existing per-profile Stack watermarks and boot checkpoints to report
+comparable boot-phase and stack high-water data. Add allocator high-water
+counters only where they can be bounded and safely observed. Do not infer
+peak concurrent allocation from cumulative issued-frame counts or from a
+quiescent snapshot. Do not resize stacks or infer steady-state workloads.
 
 ### No optimization has been accepted yet
 
-R-01A and R-01B are measurement and accounting work. They do not establish
-minimum-RAM support, steady-state memory usage, a new Buddy capacity, or any
-production reclamation boundary. The next phase must add safe occupancy
-measurements before changing the size or lifetime of any static object.
+R-01A and R-01B are accepted measurement baselines; R-01C remains a candidate.
+They do not establish minimum-RAM support, steady-state memory usage, a new Buddy capacity,
+or a production reclamation boundary. Do not reduce any capacity, reclaim any
+workspace, resize any stack or change allocator behavior until worst-case
+occupancy, memory-map diversity, failure fallback and ownership lifetimes are
+measured and tested.

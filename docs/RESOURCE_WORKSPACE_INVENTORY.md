@@ -1,7 +1,7 @@
 # ZyrOS static resource workspace inventory
 
-- **Status:** candidate instrumentation; exact-commit CI acceptance is pending.
-- **Baseline:** CI #234 (`00279fc9d85cd194a615dd07106138a75169aa60`).
+- **Status:** accepted static inventory; partial runtime observations added by the R-01C candidate.
+- **Baseline:** CI #235 (`47a99f74d80e5cbf7d418b902d67923e8789158e`).
 
 ## Scope
 
@@ -13,10 +13,10 @@ generated from the exact release ELF symbol table and the curated registry in
 The report is intentionally read-only. It does not change Kernel behavior,
 allocator capacity, page-table ownership, stack size or reclamation policy.
 
-## Baseline: CI #234
+## Baseline: CI #235
 
 The exact source commit was
-`00279fc9d85cd194a615dd07106138a75169aa60`.
+`47a99f74d80e5cbf7d418b902d67923e8789158e`.
 
 | Metric | Value |
 |---|---:|
@@ -57,20 +57,24 @@ totals.
    until nested exception, rollback and worst-case boot paths have dedicated
    high-water evidence.
 
-## Runtime occupancy still unknown
+## Runtime observations remain partial
 
 The symbol table reports reserved static capacity, not how many entries are
-occupied. R-01C/R-01D must add bounded high-water observations for:
+occupied. The R-01C candidate adds read-only observations where the existing
+normal-boot diagnostics already expose counts or preflight requirements. It
+still does not provide a complete peak-occupancy profile. R-01D must add
+bounded high-water observations for:
 
-- Buddy free-block slots, bitmap bits and prepared/committed descriptors;
-- PMM free, restored and fallback slots;
-- memory reservations and critical mapping/page workspaces;
-- BootInfo memory-map entries and ACPI root-table entries;
-- active page-table frame records and GDT copied entries;
-- each stack's peak use under all accepted and failure-injection profiles.
+- Buddy free-block metadata occupancy and peak fragmentation beyond the current source-derived slot requirement;
+- PMM free, restored and fallback workspace high-water across normal and capacity-fallback profiles;
+- reservation, critical mapping/page and page-table token high-water across all profiles;
+- stack high-water under nested exception, interrupt and rollback paths beyond the current nine QEMU profiles;
+- unique reservation-byte union where a safe, allocation-free audit can be added.
 
 Counters must not allocate, introduce unbounded logging, or change ownership
 semantics. Where occupancy cannot be observed safely, it remains `unknown`.
+
+See [RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md](RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md) for the R-01C physical-memory baseline, reconciliation equations and current workspace observations.
 
 ## CI enforcement
 

@@ -114,20 +114,23 @@ test(perf): measure kernel and boot resource footprint
 - **R-01A — ELF/load-image inventory (accepted by CI #234):** capture exact ELF
   identity, program headers, section sizes, linker map and sorted symbol sizes.
   Reconcile section totals with PT_LOAD file/memory sizes without double-counting.
-- **R-01B — Static workspace inventory (candidate instrumentation):** a curated
-  23-object registry and CI symbol-accounting check are prepared. The current
-  report measures static capacity, not occupancy. Runtime occupancy remains
-  `unknown` until safe high-water instrumentation is added; never infer it from
-  capacity.
-- **R-01C — Physical-memory accounting:** report firmware/bootloader map
-  categories, reservations, PMM usable/allocated/free/reclaimable frames,
-  allocator metadata and page-table frames with explicit overlap rules.
-- **R-01D — Stack and boot-phase accounting:** reuse existing per-profile
-  Stack watermarks and checkpoints; report boot peak and boot-complete
-  snapshot. Do not resize stacks or infer steady-state workloads.
-- **R-01E — CI resource report:** publish one machine-readable record and a
-  human-readable summary with exact commit, toolchain, build mode, guest RAM,
-  profile, units, collection method and known limitations.
+- **R-01B — Static workspace inventory (accepted by CI #235):** the curated
+  23-object registry and CI symbol-accounting check validate exact symbols,
+  capacity, alignment and non-overlap. Static capacity remains distinct from
+  live occupancy.
+- **R-01C — Physical-memory accounting (candidate instrumentation):** consume
+  existing normal-QEMU diagnostics and reconcile firmware/bootloader map
+  categories, reservation records, PMM frame totals, HHDM coverage, active
+  page-table frames, Buddy metadata and committed-zone accounting. Compare
+  available runtime requirements with the static workspace registry. Keep the
+  collector host-side to avoid Kernel runtime overhead.
+- **R-01D — Stack and allocator high-water accounting (planned):** reuse
+  per-profile Stack watermarks and add bounded allocator/workspace high-water
+  counters only where safe. Report boot checkpoints and quiescent snapshots;
+  do not infer peak concurrent allocation from cumulative issued frames.
+- **R-01E — CI resource report (planned):** publish machine-readable and
+  human-readable reports with exact commit, toolchain, build mode, guest RAM,
+  profile, units, collection method, cross-checks and known limitations.
 
 **Explicit non-goals**
 

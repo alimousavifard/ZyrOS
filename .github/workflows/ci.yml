@@ -399,6 +399,16 @@ jobs:
           QEMU_EXPECT_BUDDY_CAPACITY_FALLBACK: committed-descriptors
         run: bash ./scripts/test-qemu.sh
 
+      - name: Account physical memory from normal QEMU diagnostics
+        shell: bash
+        run: |
+          python3 scripts/physical_memory_accounting.py \
+            --serial-log build/qemu-normal-serial.log \
+            --footprint-json build/resource-footprint/resource-footprint.json \
+            --workspace-registry docs/resource-workspaces.json \
+            --output-dir build/resource-footprint
+          cat build/resource-footprint/physical-memory-accounting.md >> "$GITHUB_STEP_SUMMARY"
+
       - name: Package full source with generated platform lockfile
         if: always() && hashFiles('platform/Cargo.lock') != ''
         shell: bash

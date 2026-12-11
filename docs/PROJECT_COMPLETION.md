@@ -51,7 +51,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 |---|---|---|
 | Product and architecture | Vision and initial contracts; proposed ADR-038 resource-efficiency policy | Final reviewed product requirements, complete canonical Node/Device contract and measured resource budgets |
 | Repository and CI | Strong experimental foundation | Warning cleanup, security/advisory governance, signed release pipeline |
-| Resource efficiency | Expanded policy proposed in ADR-038 | R-01 measured baseline, R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
+| Resource efficiency | Expanded policy proposed in ADR-038; R-01A/B accepted by CI #234/#235; R-01C candidate | R-01C/D complete physical-memory and high-water baseline, R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
 | Boot and CPU | Early implementation; K-04A through K-04D3 accepted by CI #231 | K-04D4 activation readiness; hardware IRQ entry and interrupt-controller runtime |
 | Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service; resource baseline and constrained-RAM matrix |
 | ACPI and hardware | Discovery foundation | MADT/FADT parsing, PAT/MMIO, xAPIC/IOAPIC and hardware timer |
@@ -65,9 +65,9 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 
 1. K-04D4–K-04D5: complete activation-readiness and detached lifecycle/NX
    phases; then finish K-04E–K-04F while preserving all nine QEMU behaviors.
-2. R-01: establish the resource-footprint baseline without changing allocator,
-   Stack or paging behavior; proceed to constrained-memory validation only after
-   the baseline is trustworthy.
+2. R-01C/D: complete physical-memory and allocator/Stack high-water accounting
+   without changing allocator, Stack or paging behavior; proceed to constrained-
+   memory validation only after the baseline is trustworthy.
 3. B2.0B.2: parse bounded immutable ACPI MADT/FADT snapshots.
 4. B2.0C/B2.1/B2.2/B2.3: PAT/MMIO, xAPIC/IOAPIC and one-shot hardware timer
    proof.
@@ -86,7 +86,25 @@ activation, SMP, preemption, user-mode isolation, filesystem durability,
 networking, APIC routing, hardware-timer operation or a usable end-user
 environment. Production CR3 activation remains **NO-GO**.
 
-## Latest accepted change — K-04D3 (CI #231)
+## Latest accepted resource-efficiency baseline — R-01B (CI #235)
+
+Exact-commit CI #235 accepted source commit
+`47a99f74d80e5cbf7d418b902d67923e8789158e`. The complete workflow passed 208
+Python repository regressions, 88 host memory-core tests plus one compile-fail
+documentation test, 33 hosted-platform tests, dependency governance for 86
+packages with zero policy failures, strict Rustfmt, freestanding checks, both
+Clippy jobs, Kernel build, ELF/W^X, ISO and all nine QEMU profiles.
+
+R-01B registers 23 significant static Kernel objects and checks symbol size,
+capacity, alignment, non-overlap and unregistered large BSS/data objects. The
+registered static capacity totals 2,080,424 bytes. This is not live occupancy;
+no allocator capacity, Stack size or Kernel runtime behavior changed.
+
+R-01C adds a host-side physical-memory report candidate over existing QEMU
+diagnostics. It is not accepted until the exact candidate commit passes CI.
+Production CR3 activation remains **NO-GO**.
+
+## Prior accepted change — K-04D3 (CI #231)
 
 Exact-commit CI #231 accepted source commit
 `ff6d7d103142d3b46db93bd5d4e63832c03eb2c7`
@@ -105,10 +123,11 @@ successful HHDM population, lifecycle, audit and admission markers. The phase
 does not activate the candidate root or change the active page table.
 Production CR3 activation remains **NO-GO**.
 
-Resource efficiency is now documented as a cross-cutting proposed policy in
-ADR-038 and `RESOURCE_EFFICIENCY.md`. The first resource-footprint baseline
-(R-01) remains open; CI #231 uses a 256 MiB QEMU guest and does not establish a
-minimum-RAM support claim.
+Resource efficiency is documented as a cross-cutting proposed policy in
+ADR-038 and `RESOURCE_EFFICIENCY.md`. R-01A ELF/load-image accounting was
+accepted by CI #234 and R-01B static-workspace accounting by CI #235. R-01C
+physical-memory accounting is a host-side candidate. CI #235 uses a 256 MiB
+QEMU guest and does not establish a minimum-RAM support claim.
 
 ## Historical K-04A test-matcher failure — CI #202
 

@@ -8,18 +8,18 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #234** · `00279fc9d85cd194a615dd07106138a75169aa60` | **Passed** · R-01A ELF footprint instrumentation and development checks; five artifacts produced |
+| Latest accepted exact-commit CI | **GitHub Actions #235** · `47a99f74d80e5cbf7d418b902d67923e8789158e` | **Passed** · R-01B static workspace inventory and CI accounting; five artifacts produced |
 | Latest failed CI before acceptance | **GitHub Actions #230** · `8e96b94` | **Failed at strict Rustfmt** · one formatting-only discrepancy corrected by #231 |
-| Kernel package | CI #231 | `0.0.80` experimental |
-| Rust compiler / Cargo | CI #231 | `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)` |
-| Python repository regressions | CI #234 | **199 passed** |
-| Host memory-core tests | CI #234 | **88 passed**; one compile-fail documentation test passed |
-| Hosted platform tests | CI #234 | **33 passed** across four crates |
-| Dependency governance | CI #234 | 86 packages · 0 policy failures |
-| Clippy / Kernel warnings | CI #234 | Both Clippy jobs and Kernel build completed; warnings remain (53 normal Kernel build, 31 memory-core library Clippy, 58 memory-core test-target Clippy, and 2 each in hosted capabilities and device-protocol crates) |
-| Kernel / ELF / W^X / ISO | CI #234 | Passed; ISO and resource-footprint artifact produced |
-| Established + Buddy capacity-fallback profiles | CI #234 | **9/9 PASS** |
-| Final Bootstrap Stack headroom | CI #234 | **48,600–49,784 B**; 16 KiB target met in all nine profiles |
+| Kernel package | CI #235 | `0.0.80` experimental |
+| Rust compiler / Cargo | CI #235 | `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)` |
+| Python repository regressions | CI #235 | **208 passed** |
+| Host memory-core tests | CI #235 | **88 passed**; one compile-fail documentation test passed |
+| Hosted platform tests | CI #235 | **33 passed** across four crates |
+| Dependency governance | CI #235 | 86 packages · 0 policy failures |
+| Clippy / Kernel warnings | CI #235 | Both Clippy jobs and Kernel build completed; warning debt remains and is not yet promoted to errors |
+| Kernel / ELF / W^X / ISO | CI #235 | Passed; ISO, ELF footprint and static-workspace artifacts produced |
+| Established + Buddy capacity-fallback profiles | CI #235 | **9/9 PASS** |
+| Final Bootstrap Stack headroom | CI #235 | **48,600–49,784 B**; 16 KiB target met in all nine profiles |
 | Production CR3 activation | Current | **NO-GO** |
 | Stable OS release | Current | **Not released** |
 
@@ -40,15 +40,19 @@ union, 2,068,480 bytes of `.bss`, and a separate 65,536-byte bootstrap stack.
 The QEMU guest is configured with 256 MiB; this does **not** establish a
 minimum-RAM support target.
 
-The R-01B static-workspace registry and CI check are now prepared as a
-candidate change. Analysis of the #234 symbol table identifies 23 significant
-objects totaling 2,080,424 symbol bytes, including a 1.5 MiB Buddy free-block
-workspace and 136 KiB of one-shot Buddy page-table validation storage. These
-are static capacities, not observed occupancy. The candidate adds a 4 KiB
-unregistered-static-symbol guard and a 23-object capacity/alignment registry.
-Local validation passes 208 Python regressions and the metadata check; exact
-CI validation is pending. No allocator capacity, stack size, workspace lifetime
-or production boot behavior has been changed.
+R-01B static-workspace inventory was accepted by exact-commit CI #235. The
+23-object registry accounts for 2,080,424 symbol bytes, including the 1.5 MiB
+Buddy free-block workspace and 136 KiB of one-shot Buddy page-table validation
+storage. The inventory validates exact symbols, capacities, alignment,
+non-overlap and unregistered large static objects. It does not claim live
+occupancy and did not change Kernel runtime behavior.
+
+R-01C physical-memory accounting is the next candidate. It consumes existing
+normal-QEMU serial diagnostics on the host and reconciles memory-map ranges,
+reservation records, PMM frames, page-table ownership, HHDM coverage, Buddy
+metadata and committed zones. It adds no Kernel runtime instrumentation and is
+not accepted until its exact-commit CI passes. See
+[RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md](RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md).
 
 ## 2. Accepted K-02B.3 — BSS-backed critical page-table token workspace
 

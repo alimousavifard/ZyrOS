@@ -56,13 +56,33 @@ Do not hide warnings with broad `allow` attributes. Reduce warnings by crate and
 category, then introduce a warning ratchet: no new warning IDs in a changed
 crate, followed by `-D warnings` once that crate's baseline is clean.
 
-## Candidate R-01B local validation
+## CI #235 follow-up
 
-The candidate workspace-inventory change adds nine Python regression tests.
-The complete local Python suite now reports **208 passed**; the project metadata
-checker, shell syntax check, Python byte-compilation and the inventory against
-the CI #234 raw symbol artifact also pass. Rustfmt, Cargo/Clippy, Kernel build,
-ISO and QEMU were not run in this environment; exact-commit CI remains required.
+CI #235 accepted the static-workspace inventory on
+`47a99f74d80e5cbf7d418b902d67923e8789158e`.
+
+| Measurement | Observed |
+|---|---:|
+| Total workflow duration | 1 min 39 sec |
+| Elapsed after checkout | 86 sec |
+| Python repository regression suite | 208 tests in 1.107 sec |
+| Kernel `target` at job end | 34 MiB |
+| Hosted `platform/target` at job end | 357 MiB |
+
+This is a second observation, not a stable timing guarantee. The Cargo cache
+remained a non-exact restore. The R-01C host-side physical-memory report is
+intended to add a small deterministic CI step after the normal QEMU profile;
+it does not add work to the Kernel boot path or to the local `kernel` check.
+
+## Candidate R-01C local validation
+
+The candidate adds 13 parser regressions. The complete Python suite is expected
+to increase from the accepted 208 tests to 221. The collector was run against
+the exact CI #235 `qemu-normal-serial.log`, `resource-footprint.json` and
+`resource-workspaces.json`; it reconciled the memory map, 64,770 PMM frames,
+55 Buddy zones and 15 runtime workspace observations. This environment does
+not provide Rust, Cargo, Rustfmt, Clippy or QEMU, so exact-commit CI remains the
+acceptance gate.
 
 ## Development feedback loops
 
@@ -77,7 +97,8 @@ bash scripts/dev-check.sh kernel
 - `fast` validates Python regressions, metadata, Rust formatting and whitespace.
 - `host` adds the memory-core and hosted-platform test/check/Clippy loops.
 - `kernel` adds the release Kernel build, ELF/W^X audit, ELF footprint and
-  static-workspace inventory.
+  static-workspace inventory. The physical-memory report is generated in CI
+  after the normal QEMU boot because the local `kernel` loop does not boot QEMU.
 
 The fast loop currently completes the 199 Python regressions in about one
 second on the CI runner. Keep it cheap and deterministic; do not make it build
