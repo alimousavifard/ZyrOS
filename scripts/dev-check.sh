@@ -64,6 +64,11 @@ case "$MODE" in
       --target-triple x86_64-unknown-none \
       --build-profile release \
       --qemu-guest-ram-mib 256
+    run python3 scripts/resource_workspace_inventory.py \
+      --footprint-json build/resource-footprint/resource-footprint.json \
+      --symbols-file build/resource-footprint/symbols.txt \
+      --manifest docs/resource-workspaces.json \
+      --output-dir build/resource-footprint
     ;;
   -h|--help|help)
     usage

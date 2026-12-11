@@ -109,13 +109,19 @@ Use the narrowest local validation mode relevant to the change:
 ```bash
 bash scripts/dev-check.sh fast    # Python regressions, metadata, Rustfmt, whitespace
 bash scripts/dev-check.sh host    # fast + host/freestanding/platform tests and Clippy
-bash scripts/dev-check.sh kernel  # fast + release build, ELF/W^X and footprint report
+bash scripts/dev-check.sh kernel  # fast + release build, ELF/W^X, ELF footprint and static-workspace reports
 ```
 
 These modes shorten iteration by avoiding unrelated build/test groups. They
 are not substitutes for the full CI workflow, ISO generation, all nine QEMU
 profiles, dependency governance or exact-commit acceptance. Keep all mandatory
 security and correctness gates in CI.
+
+The `kernel` mode also runs `scripts/resource_workspace_inventory.py` against
+the complete `nm` symbol output and `docs/resource-workspaces.json`. The
+inventory checks registered capacities and rejects unregistered BSS/data
+symbols at or above the configured 4 KiB review threshold. It measures static
+symbol capacity only; it does not measure live occupancy.
 
 #### Deterministic QEMU test shutdown
 

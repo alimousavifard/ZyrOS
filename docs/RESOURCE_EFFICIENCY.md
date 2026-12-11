@@ -418,3 +418,71 @@ changes be considered. Runtime budget enforcement, fairness and AI-assisted
 adaptation must be introduced only alongside their owning service/runtime
 boundaries. Subsequent optimizations must be small, measured, reviewable and
 independently reversible.
+
+
+## 12. R-01 measurement progress
+
+### R-01A — ELF/load-image inventory (accepted by CI #234)
+
+The exact-commit CI #234 baseline (`00279fc9d85cd194a615dd07106138a75169aa60`)
+records the ELF identity, PT_LOAD ranges, allocated sections, linker map,
+toolchain and complete raw `nm` output. The accepted run measured:
+
+- ELF file: 549,104 bytes; this is an on-disk metric, not runtime RAM.
+- PT_LOAD memory union: 2,522,135 bytes (2.405 MiB).
+- Allocated `.bss`: 2,068,480 bytes (1.973 MiB).
+- Dedicated `.bootstrap_stack`: 65,536 bytes (64 KiB).
+- Allocated NOBITS (`.bss` plus dedicated stack): 2,134,016 bytes.
+- QEMU guest memory: 256 MiB; this is test configuration, not a minimum-RAM
+  support claim.
+
+The full machine-readable and human-readable baseline is published as the
+`zyros-resource-footprint-baseline` CI artifact.
+
+### R-01B — Static workspace inventory (instrumentation candidate)
+
+See [RESOURCE_WORKSPACE_INVENTORY.md](RESOURCE_WORKSPACE_INVENTORY.md) for the
+curated 23-object registry, initial CI #234 analysis and review candidates.
+
+`docs/resource-workspaces.json` is the curated registry for significant static
+BSS/data objects. `scripts/resource_workspace_inventory.py` matches each entry
+against the complete raw `nm` symbol output, validates exact symbol size against
+declared capacity and element size, rejects overlapping registered objects,
+and fails when an unregistered static symbol at or above 4 KiB appears.
+
+The initial analysis of CI #234 identifies 23 distinct objects totaling
+2,080,424 symbol bytes. The largest is the Buddy free-block storage:
+65,536 slots × 24 bytes = 1.5 MiB. The two one-shot Buddy page-table experiment
+objects account for another 136 KiB. These figures describe linked static
+capacity, not live occupancy.
+
+The baseline also reports 2,080,326 bytes of named BSS symbols against
+2,134,016 bytes of allocated NOBITS. The remaining 53,690 bytes are not
+attributed to the named symbols in this registry; they may include linker
+alignment, padding or unlabelled storage and are not assumed reclaimable.
+
+R-01B does **not** yet measure the number of occupied slots or peak use. Runtime
+high-water instrumentation is a separate task. Do not reduce any capacity,
+reclaim any workspace, resize any stack or change allocator behavior based on
+the static inventory alone.
+
+### R-01B review order
+
+1. Determine whether the one-shot Buddy page-table experiment and its alias
+   inventory should be isolated behind an explicit validation build while
+   preserving all QEMU coverage.
+2. Measure Buddy free-block slot high-water and worst-case fragmentation before
+   considering a packed slot representation or profile-derived capacity.
+3. Measure prepared/committed descriptor high-water and prove their exact
+   ownership/reclamation boundary.
+4. Measure reservation, critical mapping, page-table frame and PMM workspace
+   occupancy under every current QEMU profile.
+5. Keep Bootstrap and IST stack capacities unchanged until worst-case nested
+   exception, rollback and interrupt paths are measured with an explicit reserve.
+
+### No optimization has been accepted yet
+
+R-01A and R-01B are measurement and accounting work. They do not establish
+minimum-RAM support, steady-state memory usage, a new Buddy capacity, or any
+production reclamation boundary. The next phase must add safe occupancy
+measurements before changing the size or lifetime of any static object.

@@ -1,0 +1,470 @@
+{
+  "schema_version": 1,
+  "project": "ZyrOS",
+  "purpose": "Curated registry of significant static kernel workspaces and architecture-owned backing objects.",
+  "source_baseline_commit": "00279fc9d85cd194a615dd07106138a75169aa60",
+  "unclassified_symbol_threshold_bytes": 4096,
+  "entries": [
+    {
+      "id": "buddy-free-blocks",
+      "symbol_suffix": "::ZYROS_BUDDY_FREE_BLOCK_STORAGE",
+      "category": "allocator_metadata",
+      "purpose": "Free-block metadata slots for the Buddy allocator.",
+      "lifecycle": "Buddy allocator lifetime; retained while allocator state is active.",
+      "criticality": "allocator-critical",
+      "review_priority": "P0",
+      "capacity": 65536,
+      "element_size_bytes": 24,
+      "optimization_hypothesis": "Evaluate a compact slot representation and a device-profile-derived metadata budget. Preserve a proven worst-case bound or a deterministic PMM fallback.",
+      "safety_constraints": [
+        "No silent capacity truncation.",
+        "Metadata exhaustion must preserve allocator invariants and the existing fallback path.",
+        "Do not weaken allocation ownership, merge/split validation or corruption detection."
+      ],
+      "notes": "Largest named static object in the current baseline. BuddyFreeBlockSlot contains Option<FreeBlock>; the observed 24-byte element size is confirmed by the ELF symbol.",
+      "owner": "zyros_memory_core::BuddyAllocator / boot::workspaces",
+      "alignment_bytes": 8,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "buddy-test-memory",
+      "symbol_suffix": "::BUDDY_PAGE_TABLE_TEST_MEMORY",
+      "category": "boot_validation",
+      "purpose": "Dedicated physical backing pool for the one-shot detached Buddy page-table integration experiment.",
+      "lifecycle": "One-shot boot validation; currently included in the normal kernel image and reserved from PMM.",
+      "criticality": "validation-only",
+      "review_priority": "P0",
+      "capacity_bytes": 131072,
+      "optimization_hypothesis": "Separate the integration experiment from production boot through an explicit validation build/profile, or reclaim its backing only after a proven completion and ownership-transfer protocol.",
+      "safety_constraints": [
+        "Keep the complete experiment in CI/QEMU.",
+        "Never return pages to PMM before all aliases, mappings and allocator tokens are verified released.",
+        "Do not change normal boot behavior until the validation and production profiles are independently tested."
+      ],
+      "notes": "The module describes this as an integration experiment, but the orchestrator currently invokes it in the ordinary boot path. This is a high-value architectural candidate, not an approved removal.",
+      "owner": "arch::x86_64::buddy_page_table",
+      "alignment_bytes": 65536,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "bootstrap-stack",
+      "symbol_suffix": "::ZYROS_BOOTSTRAP_STACK",
+      "category": "architecture_core",
+      "purpose": "Kernel-owned bootstrap stack used before normal runtime facilities are available.",
+      "lifecycle": "Early boot; stack remains the active bootstrap stack through current boot orchestration.",
+      "criticality": "safety-critical",
+      "review_priority": "P2",
+      "capacity_bytes": 65536,
+      "optimization_hypothesis": "Use per-profile high-water measurements and call-path analysis before considering a smaller stack.",
+      "safety_constraints": [
+        "Preserve exception and interrupt safety margins.",
+        "Include all nested call paths and worst-case rollback paths.",
+        "Do not shrink based only on the current nine QEMU profiles."
+      ],
+      "notes": "The smallest observed headroom in CI #234 was 48,600 bytes, implying 16,936 bytes maximum observed use in those profiles. A 32 KiB stack would leave 15,832 bytes, below a 16 KiB reserve.",
+      "owner": "arch::x86_64::entry",
+      "alignment_bytes": 4096,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "buddy-prepared-descriptors",
+      "symbol_suffix": "::ZYROS_BUDDY_PREPARED_DESCRIPTOR_STORAGE",
+      "category": "allocator_metadata",
+      "purpose": "Fixed backing for prepared Buddy descriptors during allocator handoff.",
+      "lifecycle": "Buddy preparation/handoff; exact last-use boundary requires runtime occupancy and lifetime evidence.",
+      "criticality": "allocator-critical",
+      "review_priority": "P1",
+      "capacity": 8192,
+      "element_size_bytes": 8,
+      "optimization_hypothesis": "Measure peak prepared descriptor count and determine whether the prepared buffer can be released or reused after a successful commit.",
+      "safety_constraints": [
+        "Do not reclaim before commit validation succeeds.",
+        "Failed handoff must retain the ability to recover the original PMM state.",
+        "Keep descriptor-count overflow fail-closed."
+      ],
+      "owner": "boot::workspaces / Buddy handoff",
+      "alignment_bytes": 4096,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "buddy-committed-descriptors",
+      "symbol_suffix": "::ZYROS_BUDDY_COMMITTED_DESCRIPTOR_STORAGE",
+      "category": "allocator_metadata",
+      "purpose": "Fixed backing for committed Buddy descriptor state.",
+      "lifecycle": "Buddy allocator lifetime unless a later ownership model proves otherwise.",
+      "criticality": "allocator-critical",
+      "review_priority": "P1",
+      "capacity": 8192,
+      "element_size_bytes": 8,
+      "optimization_hypothesis": "Measure peak descriptor count and compare per-zone capacity with actual discovered memory topology.",
+      "safety_constraints": [
+        "Do not reduce capacity without a worst-case proof and tested PMM fallback.",
+        "Preserve exact zone ownership and descriptor validation."
+      ],
+      "owner": "boot::workspaces / Buddy allocator",
+      "alignment_bytes": 4096,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "boot-info-storage",
+      "symbol_suffix": "::BOOT_INFO_STORAGE",
+      "category": "boot_metadata",
+      "purpose": "Kernel-owned normalized memory-map snapshot plus bounded ACPI discovery snapshot.",
+      "lifecycle": "Boot snapshot lifetime; retained because allocator/domain objects borrow the stable snapshot.",
+      "criticality": "boot-critical",
+      "review_priority": "P1",
+      "expected_size_bytes": 34856,
+      "optimization_hypothesis": "Measure actual memory-map entry count and ACPI root-table entry count; consider compact representations only if snapshot stability and post-handoff ownership remain unchanged.",
+      "safety_constraints": [
+        "Do not retain Limine response pointers.",
+        "Do not lose firmware memory classifications or ACPI addresses required later.",
+        "Preserve stable borrowed snapshot lifetime."
+      ],
+      "notes": "Breakdown at current constants: 1,024 MemoryRegion entries × 32 bytes plus a 2,088-byte AcpiDiscovery object = 34,856 bytes.",
+      "owner": "boot::info::BootInfoSnapshot",
+      "alignment_bytes": 8,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "memory-reservations",
+      "symbol_suffix": "::ZYROS_MEMORY_RESERVATION_STORAGE",
+      "category": "boot_metadata",
+      "purpose": "Fixed-capacity registry of physical-memory reservations.",
+      "lifecycle": "Reservation registry lifetime; ownership and overlap evidence may be consumed by PMM/Buddy handoff.",
+      "criticality": "boot-critical",
+      "review_priority": "P1",
+      "capacity": 1024,
+      "element_size_bytes": 32,
+      "optimization_hypothesis": "Measure peak occupied reservation slots by boot profile and identify duplicate or short-lived reservation classes before changing capacity.",
+      "safety_constraints": [
+        "Never omit a live reservation to fit capacity.",
+        "Preserve owner-conflict detection and sorted-range invariants.",
+        "Capacity exhaustion must fail closed."
+      ],
+      "owner": "boot::workspaces / MemoryReservationRegistry",
+      "alignment_bytes": 8,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "double-fault-ist-stack",
+      "symbol_suffix": "::DOUBLE_FAULT_IST_STACK",
+      "category": "architecture_core",
+      "purpose": "Dedicated emergency stack for the Double Fault IST1 path.",
+      "lifecycle": "CPU descriptor-table lifetime.",
+      "criticality": "safety-critical",
+      "review_priority": "P3",
+      "capacity_bytes": 16384,
+      "optimization_hypothesis": "No reduction proposed until dedicated IST high-water and worst-case exception-frame evidence exists.",
+      "safety_constraints": [
+        "Preserve IST alignment and independent emergency stack semantics.",
+        "Never share with the bootstrap stack or ordinary execution."
+      ],
+      "owner": "arch::x86_64::descriptor_tables",
+      "alignment_bytes": 16,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "critical-mapping-workspace",
+      "symbol_suffix": "::ZYROS_CRITICAL_MAPPING_WORKSPACE",
+      "category": "boot_metadata",
+      "purpose": "Bounded inventory of critical virtual mappings required for address-space reproduction and audits.",
+      "lifecycle": "Boot address-space preparation and activation.",
+      "criticality": "boot-critical",
+      "review_priority": "P1",
+      "capacity": 1024,
+      "element_size_bytes": 16,
+      "optimization_hypothesis": "Record actual mapping high-water and identify whether capacity is dominated by duplicate role entries or true unique pages.",
+      "safety_constraints": [
+        "Preserve role-policy conflict detection.",
+        "Do not drop required mappings or weaken address-space parity audits."
+      ],
+      "owner": "boot::workspaces / address-space activation",
+      "alignment_bytes": 8,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "buddy-bitmap",
+      "symbol_suffix": "::ZYROS_BUDDY_BITMAP_STORAGE",
+      "category": "allocator_metadata",
+      "purpose": "Buddy allocation-state bitmap backing.",
+      "lifecycle": "Buddy allocator lifetime.",
+      "criticality": "allocator-critical",
+      "review_priority": "P1",
+      "capacity": 2048,
+      "element_size_bytes": 8,
+      "optimization_hypothesis": "Derive the number of tracked bits from the admitted zone/frame count and validate whether the current capacity is intentionally two bits per frame.",
+      "safety_constraints": [
+        "Keep one-to-one coverage of all managed frames and state consistency checks.",
+        "Do not change bit encoding without exhaustive allocator tests."
+      ],
+      "owner": "boot::workspaces / zyros_memory_core::BuddyAllocator",
+      "alignment_bytes": 8,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "critical-table-frame-tokens",
+      "symbol_suffix": "::ZYROS_CRITICAL_TABLE_FRAME_TOKEN_STORAGE",
+      "category": "allocator_metadata",
+      "purpose": "Raw BSS backing for allocator-issued physical-frame tokens used by critical page-table ownership.",
+      "lifecycle": "Critical page-table frame ownership lifetime.",
+      "criticality": "allocator-critical",
+      "review_priority": "P1",
+      "capacity": 512,
+      "element_size_bytes": 24,
+      "optimization_hypothesis": "Measure peak live token count and reclaim token storage only after every frame token is returned and the owner lifetime ends.",
+      "safety_constraints": [
+        "Never widen token lifetimes or forge static ownership.",
+        "Preserve exactly-once release and frame-owner borrowing."
+      ],
+      "owner": "boot::workspaces / critical page-table owner",
+      "alignment_bytes": 8,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "kernel-gdt",
+      "symbol_suffix": "::ZYROS_GDT",
+      "category": "architecture_core",
+      "purpose": "Kernel-owned copy of the active bootloader GDT plus appended TSS descriptor.",
+      "lifecycle": "CPU descriptor-table lifetime.",
+      "criticality": "safety-critical",
+      "review_priority": "P2",
+      "capacity": 1024,
+      "element_size_bytes": 8,
+      "optimization_hypothesis": "Measure actual copied GDT entries on supported bootloaders; consider a smaller bounded maximum only with explicit compatibility tests.",
+      "safety_constraints": [
+        "Preserve active selector indices and all descriptors needed by current CS/SS/TR state.",
+        "Keep capacity validation and canonical-address checks."
+      ],
+      "owner": "arch::x86_64::descriptor_tables",
+      "alignment_bytes": 16,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "buddy-alias-inventory",
+      "symbol_suffix": "::BUDDY_PHYSICAL_ALIAS_STORAGE",
+      "category": "boot_validation",
+      "purpose": "Bounded physical-alias leaf inventory used by the one-shot Buddy/HHDM audit.",
+      "lifecycle": "One-shot boot validation.",
+      "criticality": "validation-only",
+      "review_priority": "P0",
+      "capacity": 128,
+      "element_size_bytes": 64,
+      "optimization_hypothesis": "Evaluate moving this 8 KiB audit workspace behind the same explicit validation profile as the Buddy page-table experiment.",
+      "safety_constraints": [
+        "Do not remove physical-alias audits from CI.",
+        "Preserve capacity-overflow failure and full alias verification."
+      ],
+      "owner": "arch::x86_64::buddy_page_table",
+      "alignment_bytes": 4096,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "critical-page-workspace",
+      "symbol_suffix": "::ZYROS_CRITICAL_PAGE_WORKSPACE",
+      "category": "boot_metadata",
+      "purpose": "Scratch storage for page-aligned critical mapping addresses.",
+      "lifecycle": "Boot address-space preparation and activation.",
+      "criticality": "boot-critical",
+      "review_priority": "P1",
+      "capacity": 1024,
+      "element_size_bytes": 8,
+      "optimization_hypothesis": "Measure peak page count and determine whether this workspace can share a proven non-overlapping lifetime with another boot scratch buffer.",
+      "safety_constraints": [
+        "No workspace aliasing while either borrow is live.",
+        "Preserve complete critical-page coverage."
+      ],
+      "owner": "boot::workspaces / address-space activation",
+      "alignment_bytes": 8,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "pmm-buddy-fallback",
+      "symbol_suffix": "::ZYROS_PMM_BUDDY_FALLBACK_STORAGE",
+      "category": "allocator_metadata",
+      "purpose": "Fallback PMM free-frame storage retained for Buddy capacity/admission failure paths.",
+      "lifecycle": "PMM fallback/recovery lifetime.",
+      "criticality": "recovery-critical",
+      "review_priority": "P1",
+      "capacity": 640,
+      "element_size_bytes": 8,
+      "optimization_hypothesis": "Measure fallback occupancy and keep a recovery reserve sized from actual worst-case free-frame fragmentation.",
+      "safety_constraints": [
+        "Do not consume fallback storage for ordinary Buddy metadata.",
+        "Keep tested capacity-failure recovery behavior."
+      ],
+      "owner": "boot::workspaces / PMM recovery path",
+      "alignment_bytes": 8,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "pmm-restored-free",
+      "symbol_suffix": "::ZYROS_PMM_RESTORED_FREE_STORAGE",
+      "category": "allocator_metadata",
+      "purpose": "Free-frame storage used when restoring or recovering PMM ownership after failed handoff.",
+      "lifecycle": "PMM restoration/recovery path.",
+      "criticality": "recovery-critical",
+      "review_priority": "P1",
+      "capacity": 640,
+      "element_size_bytes": 8,
+      "optimization_hypothesis": "Measure whether restored storage can reuse a disjoint lifetime window without weakening rollback guarantees.",
+      "safety_constraints": [
+        "Preserve original PMM on failed handoff.",
+        "Do not alias with active PMM or Buddy buffers."
+      ],
+      "owner": "boot::workspaces / PMM restoration path",
+      "alignment_bytes": 8,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "pmm-free",
+      "symbol_suffix": "::ZYROS_PMM_FREE_STORAGE",
+      "category": "allocator_metadata",
+      "purpose": "Primary fixed free-frame metadata storage for PMM.",
+      "lifecycle": "PMM allocator lifetime or until a proven ownership handoff.",
+      "criticality": "allocator-critical",
+      "review_priority": "P1",
+      "capacity": 640,
+      "element_size_bytes": 8,
+      "optimization_hypothesis": "Measure occupancy and free-list behavior across memory-map shapes; consider compact representation only with fragmentation tests.",
+      "safety_constraints": [
+        "Preserve free-frame uniqueness and reservation exclusion.",
+        "Capacity failure must be explicit."
+      ],
+      "owner": "boot::workspaces / PhysicalFrameAllocator",
+      "alignment_bytes": 8,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "kernel-idt",
+      "symbol_suffix": "::IDT",
+      "category": "architecture_core",
+      "purpose": "256-entry x86-64 interrupt descriptor table.",
+      "lifecycle": "CPU exception/interrupt handling lifetime.",
+      "criticality": "safety-critical",
+      "review_priority": "P3",
+      "capacity": 256,
+      "element_size_bytes": 16,
+      "optimization_hypothesis": "No size reduction proposed; all architectural vector slots must remain addressable.",
+      "safety_constraints": [
+        "Preserve all vector entries, gate attributes and IST assignments."
+      ],
+      "owner": "arch::x86_64::exceptions",
+      "alignment_bytes": 16,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "buddy-zone-plans",
+      "symbol_suffix": "::ZYROS_BUDDY_ZONE_PLAN_STORAGE",
+      "category": "allocator_metadata",
+      "purpose": "Bounded plan storage for physical Buddy zones.",
+      "lifecycle": "Buddy admission and allocator handoff.",
+      "criticality": "allocator-critical",
+      "review_priority": "P1",
+      "capacity": 128,
+      "element_size_bytes": 32,
+      "optimization_hypothesis": "Measure actual zone count for each memory map and compare against supported device-class limits.",
+      "safety_constraints": [
+        "Preserve complete allocatable-range decomposition and ordering.",
+        "Reject truncated or incomplete zone plans."
+      ],
+      "owner": "boot::workspaces / Buddy zone planner",
+      "alignment_bytes": 8,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "active-page-table-frames",
+      "symbol_suffix": "::ZYROS_ACTIVE_PAGE_TABLE_FRAME_STORAGE",
+      "category": "boot_metadata",
+      "purpose": "Inventory of page-table frames in the active hierarchy.",
+      "lifecycle": "Boot address-space inventory and ownership transfer.",
+      "criticality": "boot-critical",
+      "review_priority": "P1",
+      "capacity": 128,
+      "element_size_bytes": 16,
+      "optimization_hypothesis": "Measure actual active table-frame count across 4-level and 5-level paging configurations.",
+      "safety_constraints": [
+        "Do not omit active page-table frames from ownership/reclamation audits.",
+        "Preserve 4-level/5-level coverage."
+      ],
+      "owner": "boot::workspaces / active page-table inventory",
+      "alignment_bytes": 8,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "critical-table-frame-active",
+      "symbol_suffix": "::ZYROS_CRITICAL_TABLE_FRAME_ACTIVE_STORAGE",
+      "category": "allocator_metadata",
+      "purpose": "Active-state bitmap for critical page-table frame tokens.",
+      "lifecycle": "Critical page-table frame ownership lifetime.",
+      "criticality": "allocator-critical",
+      "review_priority": "P2",
+      "capacity": 512,
+      "element_size_bytes": 1,
+      "optimization_hypothesis": "Consider packing state bits only if access cost and atomicity requirements are explicitly evaluated.",
+      "safety_constraints": [
+        "Preserve token-slot identity and concurrency assumptions."
+      ],
+      "owner": "boot::workspaces / critical page-table owner",
+      "alignment_bytes": 1,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "buddy-zone-claims",
+      "symbol_suffix": "::ZYROS_BUDDY_ZONE_CLAIM_STORAGE",
+      "category": "allocator_metadata",
+      "purpose": "Atomic claim bitmap for Buddy zone ownership.",
+      "lifecycle": "Buddy zone manager lifetime.",
+      "criticality": "allocator-critical",
+      "review_priority": "P3",
+      "capacity": 2,
+      "element_size_bytes": 8,
+      "optimization_hypothesis": "No meaningful memory win expected at current capacity; retain as-is unless zone capacity changes.",
+      "safety_constraints": [
+        "Preserve atomic claim semantics."
+      ],
+      "owner": "boot::workspaces / Buddy zone manager",
+      "alignment_bytes": 8,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    },
+    {
+      "id": "tss-storage",
+      "symbol_suffix": "::ZYROS_TSS",
+      "category": "architecture_core",
+      "purpose": "Kernel-owned x86-64 Task State Segment backing.",
+      "lifecycle": "CPU descriptor-table lifetime.",
+      "criticality": "safety-critical",
+      "review_priority": "P3",
+      "expected_size_bytes": 112,
+      "optimization_hypothesis": "No reduction proposed; 104-byte architectural payload is rounded by the 16-byte aligned storage wrapper.",
+      "safety_constraints": [
+        "Preserve the full architectural TSS and I/O-map boundary."
+      ],
+      "owner": "arch::x86_64::descriptor_tables",
+      "alignment_bytes": 16,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+    }
+  ]
+}

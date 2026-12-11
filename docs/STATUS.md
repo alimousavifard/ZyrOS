@@ -8,18 +8,18 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #233** · `d9bfa9da6ad257e7d40e7ff507aca9e5d78368bc` | **Passed** · resource-efficiency policy documentation; four artifacts produced |
+| Latest accepted exact-commit CI | **GitHub Actions #234** · `00279fc9d85cd194a615dd07106138a75169aa60` | **Passed** · R-01A ELF footprint instrumentation and development checks; five artifacts produced |
 | Latest failed CI before acceptance | **GitHub Actions #230** · `8e96b94` | **Failed at strict Rustfmt** · one formatting-only discrepancy corrected by #231 |
 | Kernel package | CI #231 | `0.0.80` experimental |
 | Rust compiler / Cargo | CI #231 | `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)` |
-| Python repository regressions | CI #231 | **189 passed** |
-| Host memory-core tests | CI #231 | **88 passed**; one compile-fail documentation test passed |
-| Hosted platform tests | CI #231 | **33 passed** across four crates |
-| Dependency governance | CI #231 | 86 packages · 0 policy failures |
-| Clippy / Kernel warnings | CI #231 | Both Clippy jobs and Kernel build completed; warnings remain (53 normal Kernel build, 55 CR3 test build, 31 memory-core library Clippy, 58 memory-core test-target Clippy, and 2 each in hosted capabilities and device-protocol crates) |
-| Kernel / ELF / W^X / ISO | CI #231 | Passed; ISO produced |
-| Established + Buddy capacity-fallback profiles | CI #231 | **9/9 PASS** |
-| Final Bootstrap Stack headroom | CI #231 | **48,600–49,784 B**; 16 KiB target met in all nine profiles |
+| Python repository regressions | CI #234 | **199 passed** |
+| Host memory-core tests | CI #234 | **88 passed**; one compile-fail documentation test passed |
+| Hosted platform tests | CI #234 | **33 passed** across four crates |
+| Dependency governance | CI #234 | 86 packages · 0 policy failures |
+| Clippy / Kernel warnings | CI #234 | Both Clippy jobs and Kernel build completed; warnings remain (53 normal Kernel build, 31 memory-core library Clippy, 58 memory-core test-target Clippy, and 2 each in hosted capabilities and device-protocol crates) |
+| Kernel / ELF / W^X / ISO | CI #234 | Passed; ISO and resource-footprint artifact produced |
+| Established + Buddy capacity-fallback profiles | CI #234 | **9/9 PASS** |
+| Final Bootstrap Stack headroom | CI #234 | **48,600–49,784 B**; 16 KiB target met in all nine profiles |
 | Production CR3 activation | Current | **NO-GO** |
 | Stable OS release | Current | **Not released** |
 
@@ -32,14 +32,23 @@ specifies hierarchical Resource Budget Contracts, per-dimension pressure
 handling, fairness/anti-starvation, deterministic enforcement, an advisory-only
 AI boundary, adaptive-control stability and privacy-bounded telemetry. ADR-038
 remains Proposed for review; none of these future runtime controls is claimed
-as implemented. R-01 baseline measurement is not yet complete. R-01A ELF-footprint instrumentation is prepared as a candidate on top of this snapshot; it remains unaccepted until exact-commit CI validates linker-map generation, report generation and the existing boot gates.
+as implemented.
 
-The current `scripts/test-qemu.sh` configuration boots a 256 MiB guest. CI #231
-therefore does **not** establish a minimum-RAM support target. Its ELF report
-shows four `PT_LOAD` segments; the final RW segment combines `.data`, `.bss`
-and `.bootstrap_stack` (`FileSiz=0xa0`, `MemSiz=0x20b000`). A section- and
-symbol-level breakdown is required before attributing that range to individual
-workspaces or claiming a memory reduction.
+R-01A ELF/load-image inventory was accepted by exact-commit CI #234. The
+measured image has a 549,104-byte ELF file, a 2,522,135-byte PT_LOAD memory
+union, 2,068,480 bytes of `.bss`, and a separate 65,536-byte bootstrap stack.
+The QEMU guest is configured with 256 MiB; this does **not** establish a
+minimum-RAM support target.
+
+The R-01B static-workspace registry and CI check are now prepared as a
+candidate change. Analysis of the #234 symbol table identifies 23 significant
+objects totaling 2,080,424 symbol bytes, including a 1.5 MiB Buddy free-block
+workspace and 136 KiB of one-shot Buddy page-table validation storage. These
+are static capacities, not observed occupancy. The candidate adds a 4 KiB
+unregistered-static-symbol guard and a 23-object capacity/alignment registry.
+Local validation passes 208 Python regressions and the metadata check; exact
+CI validation is pending. No allocator capacity, stack size, workspace lifetime
+or production boot behavior has been changed.
 
 ## 2. Accepted K-02B.3 — BSS-backed critical page-table token workspace
 

@@ -1,3 +1,36 @@
+## Accepted — Add kernel footprint inventory and dev checks (CI #234)
+
+- Exact accepted commit: `00279fc9d85cd194a615dd07106138a75169aa60`
+  (`Add kernel footprint inventory and dev checks`).
+- CI #234 passed 199 Python repository regressions, 88 host memory-core tests
+  plus one compile-fail documentation test, 33 hosted-platform tests, dependency
+  governance for 86 packages with zero policy failures, strict Rustfmt,
+  freestanding checks, both Clippy jobs, Kernel build, ELF/W^X, ISO and all nine
+  QEMU profiles.
+- Added a read-only ELF/load-image inventory with exact ELF identity, PT_LOAD
+  file/memory ranges, allocated sections, largest symbols and linker-map hash.
+- Baseline: ELF 549,104 bytes; PT_LOAD memory union 2,522,135 bytes; `.bss`
+  2,068,480 bytes; bootstrap stack 65,536 bytes. The QEMU guest remains 256 MiB;
+  no minimum-RAM support claim is made.
+- Added `scripts/dev-check.sh` fast/host/kernel feedback loops. No Kernel runtime
+  behavior or memory capacity changed.
+
+## Candidate — R-01B static workspace inventory (pending exact-commit CI)
+
+- Add a curated registry for 23 significant static objects, matching exact
+  symbols from the full `nm` output.
+- Validate capacity × element size, symbol uniqueness, non-overlapping address
+  ranges and registration of all static BSS/data symbols at or above 4 KiB.
+- Publish JSON/Markdown static-workspace reports beside the ELF footprint.
+- Current CI #234 analysis identifies a 1.5 MiB Buddy free-block workspace and
+  136 KiB of Buddy page-table validation storage. These are reserved capacities,
+  not live occupancy. No capacity reduction or reclamation is included.
+- Add the R-01B inventory and CI #234 development-efficiency baseline docs.
+- Local validation: 208 Python regressions, metadata checker, shell syntax,
+  Python byte-compilation and the inventory against the CI #234 symbol artifact
+  passed. Rustfmt, Cargo/Clippy, Kernel build, ISO and QEMU were not run.
+  Exact-commit CI validation is still required before acceptance.
+
 ## Accepted — K-04D3 detached HHDM population and admission (CI #231)
 
 - Exact accepted commit: `ff6d7d103142d3b46db93bd5d4e63832c03eb2c7`

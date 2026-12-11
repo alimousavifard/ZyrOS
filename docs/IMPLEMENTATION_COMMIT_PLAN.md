@@ -86,7 +86,7 @@ pressure/recovery, fairness, deterministic AI authority boundaries, adaptive
 stability and platform-capability distinctions are explicit; Python regressions,
 metadata, whitespace and exact-commit CI pass.
 
-### R-01 — Establish the resource-footprint baseline (planned)
+### R-01 — Establish the resource-footprint baseline (in progress)
 
 **Proposed subject**
 
@@ -111,13 +111,14 @@ test(perf): measure kernel and boot resource footprint
 
 **Sub-phases**
 
-- **R-01A — ELF/load-image inventory:** capture exact ELF identity, program
-  headers, section sizes, linker map and sorted symbol sizes. Reconcile section
-  totals with PT_LOAD file/memory sizes without double-counting.
-- **R-01B — Static workspace inventory:** enumerate large BSS/static objects,
-  capacity, element size, alignment, owner, lifetime and observed occupancy.
-  Mark occupancy `unknown` where no safe measurement exists; do not infer it
-  from capacity.
+- **R-01A — ELF/load-image inventory (accepted by CI #234):** capture exact ELF
+  identity, program headers, section sizes, linker map and sorted symbol sizes.
+  Reconcile section totals with PT_LOAD file/memory sizes without double-counting.
+- **R-01B — Static workspace inventory (candidate instrumentation):** a curated
+  23-object registry and CI symbol-accounting check are prepared. The current
+  report measures static capacity, not occupancy. Runtime occupancy remains
+  `unknown` until safe high-water instrumentation is added; never infer it from
+  capacity.
 - **R-01C — Physical-memory accounting:** report firmware/bootloader map
   categories, reservations, PMM usable/allocated/free/reclaimable frames,
   allocator metadata and page-table frames with explicit overlap rules.

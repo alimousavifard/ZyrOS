@@ -191,6 +191,16 @@ jobs:
             --qemu-guest-ram-mib 256
           cat build/resource-footprint/resource-footprint.md >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Inventory static kernel workspaces
+        shell: bash
+        run: |
+          python3 scripts/resource_workspace_inventory.py \
+            --footprint-json build/resource-footprint/resource-footprint.json \
+            --symbols-file build/resource-footprint/symbols.txt \
+            --manifest docs/resource-workspaces.json \
+            --output-dir build/resource-footprint
+          cat build/resource-footprint/resource-workspaces.md >> "$GITHUB_STEP_SUMMARY"
+
       - name: Inspect kernel ELF
         shell: bash
         run: |

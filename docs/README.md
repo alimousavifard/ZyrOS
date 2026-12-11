@@ -14,6 +14,8 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [PROJECT_COMPLETION.md](PROJECT_COMPLETION.md) | Workstream-based completion assessment and remaining release gates |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Product planes, subsystem boundaries, RHELMA relationship |
 | [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) | Cross-cutting resource-budget contracts, pressure/recovery, fairness, adaptive control, measurement and security guardrails |
+| [RESOURCE_WORKSPACE_INVENTORY.md](RESOURCE_WORKSPACE_INVENTORY.md) | Static Kernel workspace inventory, capacity accounting and optimization review candidates |
+| [DEVELOPMENT_EFFICIENCY.md](DEVELOPMENT_EFFICIENCY.md) | CI timing baseline, warning debt and developer-feedback improvement backlog |
 | [RESOURCE_BUDGET_CONTRACT_TEMPLATE.md](RESOURCE_BUDGET_CONTRACT_TEMPLATE.md) | Review template for subsystem/workload budgets; not runtime configuration |
 | [ROADMAP.md](ROADMAP.md) | Milestones, dependencies and acceptance gates |
 | [IMPLEMENTATION_COMMIT_PLAN.md](IMPLEMENTATION_COMMIT_PLAN.md) | Proposed commit subjects, scopes, dependencies and acceptance evidence |
@@ -31,6 +33,8 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 - `PRODUCT_VISION.md` is the source of truth for product intent, scope and non-goals.
 - `ARCHITECTURE.md` is the source of truth for technical planes, subsystem boundaries and dependency rules.
 - `RESOURCE_EFFICIENCY.md` is the source of truth for resource-budget contracts, pressure/recovery, fairness, adaptive-control and measurement guardrails; proposed policy does not imply implementation.
+- `RESOURCE_WORKSPACE_INVENTORY.md` documents static Kernel storage accounting; static capacity does not imply live occupancy.
+- `DEVELOPMENT_EFFICIENCY.md` records measured CI timings and the backlog for improving developer feedback without removing acceptance gates.
 - `DEVICE_MODEL.md` defines the proposed Node/Device vocabulary; it does not claim implementation.
 - `STATUS.md` is the source of truth for current implementation and validation.
 - `ROADMAP.md` is a plan, not a claim that planned capabilities exist.
