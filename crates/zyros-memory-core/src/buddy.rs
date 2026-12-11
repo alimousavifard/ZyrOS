@@ -36,16 +36,55 @@ struct FreeBlock {
 
 /// Caller-owned slot used by [`BuddyAllocator`] for free-block metadata.
 ///
-/// Initialize every unused slot with [`BuddyFreeBlockSlot::EMPTY`]. The block
-/// representation is private so callers cannot forge or mutate allocator state.
+/// Initialize every unused slot with [`BuddyFreeBlockSlot::EMPTY`]. The
+/// explicit occupancy flag avoids the larger `Option<FreeBlock>` layout while
+/// keeping the start frame and order fields private to the allocator.
+#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuddyFreeBlockSlot {
-    block: Option<FreeBlock>,
+    start_frame: u64,
+    order: u8,
+    occupied: bool,
 }
 
 impl BuddyFreeBlockSlot {
-    pub const EMPTY: Self = Self { block: None };
+    pub const EMPTY: Self = Self {
+        start_frame: 0,
+        order: 0,
+        occupied: false,
+    };
+
+    fn block(&self) -> Option<FreeBlock> {
+        if !self.occupied {
+            return None;
+        }
+        Some(FreeBlock {
+            start_frame: self.start_frame,
+            order: self.order,
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.occupied
+    }
+
+    fn set_block(&mut self, block: Option<FreeBlock>) {
+        match block {
+            Some(block) => {
+                self.start_frame = block.start_frame;
+                self.order = block.order;
+                self.occupied = true;
+            }
+            None => {
+                self.start_frame = 0;
+                self.order = 0;
+                self.occupied = false;
+            }
+        }
+    }
 }
+
+const _: () = assert!(core::mem::size_of::<BuddyFreeBlockSlot>() == 16);
 
 /// Errors detected while constructing or using a buddy allocator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -497,13 +536,13 @@ impl<'a> BuddyAllocator<'a> {
 
         let allocator_id = next_allocator_id().ok_or(BuddyAllocatorError::AllocatorIdExhausted)?;
         for slot in free_blocks.iter_mut() {
-            slot.block = None;
+            slot.set_block(None);
         }
         allocation_bitmap.fill(0);
-        free_blocks[0].block = Some(FreeBlock {
+        free_blocks[0].set_block(Some(FreeBlock {
             start_frame: 0,
             order: frame_count.trailing_zeros() as u8,
-        });
+        }));
 
         Ok(Self {
             base_address,
@@ -574,7 +613,7 @@ impl<'a> BuddyAllocator<'a> {
         let occupied = self
             .free_blocks
             .iter()
-            .filter(|slot| slot.block.is_some())
+            .filter(|slot| !slot.is_empty())
             .count();
         let split_count = (selected_order - order) as usize;
         let empty_slots = self.free_blocks.len() - occupied;
@@ -624,7 +663,7 @@ impl<'a> BuddyAllocator<'a> {
             split_slots[0] = selected_index;
             let mut next_slot = 1usize;
             for (index, slot) in self.free_blocks.iter().enumerate() {
-                if slot.block.is_none() && next_slot < split_count {
+                if slot.is_empty() && next_slot < split_count {
                     split_slots[next_slot] = index;
                     next_slot += 1;
                 }
@@ -643,12 +682,12 @@ impl<'a> BuddyAllocator<'a> {
             }
         }
 
-        self.free_blocks[selected_index].block = None;
+        self.free_blocks[selected_index].set_block(None);
         for split_index in 0..split_count {
-            self.free_blocks[split_slots[split_index]].block = Some(FreeBlock {
+            self.free_blocks[split_slots[split_index]].set_block(Some(FreeBlock {
                 start_frame: split_starts[split_index],
                 order: selected_order - (split_index as u8) - 1,
-            });
+            }));
         }
 
         self.set_bitmap_range(selected.start_frame, allocated_frame_count, true);
@@ -775,7 +814,7 @@ impl<'a> BuddyAllocator<'a> {
         let insertion_index = self
             .free_blocks
             .iter()
-            .position(|slot| slot.block.is_none())
+            .position(|slot| slot.is_empty())
             .or_else(|| (merge_count > 0).then_some(merge_indices[0]));
         let Some(insertion_index) = insertion_index else {
             return Err(buddy_free_error(
@@ -787,16 +826,16 @@ impl<'a> BuddyAllocator<'a> {
         // All indices were discovered before mutation, so no fallible search
         // or early return remains in the commit portion of the operation.
         for index in merge_indices.iter().take(merge_count) {
-            self.free_blocks[*index].block = None;
+            self.free_blocks[*index].set_block(None);
         }
 
         self.set_bitmap_range(allocation.start_frame, block_frames, false);
         self.allocated_frames = next_allocated_frames;
         self.allocated_blocks = next_allocated_blocks;
-        self.free_blocks[insertion_index].block = Some(FreeBlock {
+        self.free_blocks[insertion_index].set_block(Some(FreeBlock {
             start_frame: merged_start,
             order: merged_order,
-        });
+        }));
 
         Ok(())
     }
@@ -832,21 +871,21 @@ impl<'a> BuddyAllocator<'a> {
     pub fn free_block_count(&self) -> usize {
         self.free_blocks
             .iter()
-            .filter(|slot| slot.block.is_some())
+            .filter(|slot| !slot.is_empty())
             .count()
     }
 
     pub fn free_metadata_slots(&self) -> usize {
         self.free_blocks
             .iter()
-            .filter(|slot| slot.block.is_none())
+            .filter(|slot| slot.is_empty())
             .count()
     }
 
     pub fn largest_free_order(&self) -> Option<u8> {
         self.free_blocks
             .iter()
-            .filter_map(|slot| slot.block.map(|block| block.order))
+            .filter_map(|slot| slot.block().map(|block| block.order))
             .max()
     }
 
@@ -932,7 +971,7 @@ impl<'a> BuddyAllocator<'a> {
         let mut largest_free_order = None;
 
         for (index, slot) in self.free_blocks.iter().enumerate() {
-            let Some(block) = slot.block else {
+            let Some(block) = slot.block() else {
                 continue;
             };
             if block.order > self.max_order {
@@ -956,7 +995,7 @@ impl<'a> BuddyAllocator<'a> {
             }
 
             for (previous_index, previous_slot) in self.free_blocks.iter().take(index).enumerate() {
-                let Some(previous) = previous_slot.block else {
+                let Some(previous) = previous_slot.block() else {
                     continue;
                 };
                 let previous_frames = 1u64
@@ -1012,7 +1051,7 @@ impl<'a> BuddyAllocator<'a> {
 
     fn find_free_block(&self, start_frame: u64, order: u8) -> Option<usize> {
         self.free_blocks.iter().position(|slot| {
-            slot.block
+            slot.block()
                 .map(|block| block.start_frame == start_frame && block.order == order)
                 .unwrap_or(false)
         })
@@ -1107,14 +1146,14 @@ impl BuddyAllocator<'_> {
         let occupied_slots = self
             .free_blocks
             .iter()
-            .filter(|slot| slot.block.is_some())
+            .filter(|slot| !slot.is_empty())
             .count();
         let empty_slots = self.free_blocks.len() - occupied_slots;
         let mut selected: Option<(usize, FreeBlock)> = None;
         let mut metadata_full = false;
 
         for (index, slot) in self.free_blocks.iter().enumerate() {
-            let Some(block) = slot.block else {
+            let Some(block) = slot.block() else {
                 continue;
             };
             if block.order > self.max_order {
@@ -1217,7 +1256,7 @@ impl BuddyAllocator<'_> {
         let mut best_block: Option<FreeBlock> = None;
         let mut occupied_slots = 0usize;
         for slot in self.free_blocks.iter() {
-            if let Some(block) = slot.block {
+            if let Some(block) = slot.block() {
                 occupied_slots += 1;
                 if block.order > self.max_order {
                     return Err(BuddyAllocatorError::CorruptMetadata);
@@ -1673,6 +1712,33 @@ mod tests {
     }
 
     #[test]
+    fn free_block_slot_uses_compact_explicit_occupancy_layout() {
+        assert_eq!(core::mem::size_of::<BuddyFreeBlockSlot>(), 16);
+        assert_eq!(core::mem::align_of::<BuddyFreeBlockSlot>(), 8);
+        assert!(BuddyFreeBlockSlot::EMPTY.is_empty());
+        assert_eq!(BuddyFreeBlockSlot::EMPTY.block(), None);
+
+        // Every order value remains distinguishable from the empty state.
+        // BuddyAllocator validates the order against its zone geometry before
+        // using a stored block, so the slot representation needs no sentinel.
+        for order in 0..=u8::MAX {
+            let block = FreeBlock {
+                start_frame: u64::MAX - u64::from(order),
+                order,
+            };
+            let mut slot = BuddyFreeBlockSlot::EMPTY;
+            slot.set_block(Some(block));
+
+            assert!(!slot.is_empty());
+            assert_eq!(slot.block(), Some(block));
+
+            slot.set_block(None);
+            assert!(slot.is_empty());
+            assert_eq!(slot, BuddyFreeBlockSlot::EMPTY);
+        }
+    }
+
+    #[test]
     fn allocator_audit_tracks_split_and_merge_accounting() {
         let mut slots = [BuddyFreeBlockSlot::EMPTY; 8];
         let mut bitmap = [0u64; 1];
@@ -1744,10 +1810,10 @@ mod tests {
         let mut slots = [BuddyFreeBlockSlot::EMPTY; 4];
         let mut bitmap = [0u64; 1];
         let mut buddy = allocator(0x8000, 8, &mut slots, &mut bitmap);
-        buddy.free_blocks[1].block = Some(FreeBlock {
+        buddy.free_blocks[1].set_block(Some(FreeBlock {
             start_frame: 0,
             order: 3,
-        });
+        }));
         assert_eq!(
             buddy.audit(),
             Err(BuddyAuditError::FreeBlocksOverlap {

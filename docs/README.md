@@ -26,7 +26,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [LICENSING.md](LICENSING.md) | License expression, scope, provenance and third-party rules |
 | [DEPENDENCY_LICENSE_REVIEW.md](DEPENDENCY_LICENSE_REVIEW.md) | Exact-version evidence and checksum-bound legacy Cargo license reviews |
 | [COMMERCIAL_USE.md](COMMERCIAL_USE.md) | Commercial-use permissions, non-exclusivity, trademark and future relicensing boundaries |
-| [decisions/](decisions/README.md) | Architecture Decision Records, including proposed ADR-038 resource-efficiency policy |
+| [decisions/](decisions/README.md) | Architecture Decision Records, including ADR-038 resource efficiency and proposed ADR-039 compact Buddy free-block slots |
 | [REFERENCE/PROJECT_HISTORY.md](REFERENCE/PROJECT_HISTORY.md) | Historical implementation and release notes |
 | [REFERENCE/BUDDY_RUNTIME_HISTORY.md](REFERENCE/BUDDY_RUNTIME_HISTORY.md) | Detailed history of the global Buddy runtime work |
 

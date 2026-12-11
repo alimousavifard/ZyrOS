@@ -1,21 +1,57 @@
-## Candidate — K-04D4 read-only activation-readiness extraction (pending exact-commit CI)
+## Candidate — R-01D3 compact Buddy free-block slots (ADR-039; pending exact-commit CI)
 
-- Extract the existing candidate-root readiness audit into the non-inlined
+- Baseline: exact accepted CI #242, source
+  `eb7ec8ed4101945cfc195fbbf256cf6baf51a504`.
+- Replace the 24-byte `Option<FreeBlock>` slot with a 16-byte `repr(C)` record
+  containing `start_frame: u64`, `order: u8` and `occupied: bool`.
+- Reduce the 65,536-slot static array from 1,572,864 bytes to 1,048,576 bytes,
+  saving 524,288 bytes (512 KiB).
+- Keep the slot capacity, source-derived required count, allocation algorithm,
+  split/merge preflight, corruption checks, PMM fallback and ownership semantics
+  unchanged. Slot-count utilization remains 98.83%.
+- Add a compile-time size assertion, Rust slot-layout regression and Python
+  source/registry/accounting regressions. Update metadata accounting to 16-byte
+  elements.
+- Local Python/metadata validation is required; Rustfmt, host/freestanding
+  memory-core checks, Clippy, Kernel/ELF inventory and all nine QEMU profiles
+  remain exact-commit CI gates.
+
+## Accepted — K-04D4 read-only activation-readiness extraction (CI #242)
+
+- Exact accepted source commit:
+  `eb7ec8ed4101945cfc195fbbf256cf6baf51a504`.
+- GitHub Actions run `48826805732` / CI #242 succeeded on 2026-12-11 in
+  2m 33s and passed all nine QEMU profiles.
+- Extracted the existing candidate-root readiness audit into the non-inlined
   `src/boot/orchestrator/activation_readiness.rs` phase with typed borrowed
   inputs and returned readiness evidence.
-- Preserve CPU/CR3 snapshot comparisons, bootstrap Stack range/headroom,
+- Preserved CPU/CR3 snapshot comparisons, bootstrap Stack range/headroom,
   IDT/GDT mappings and selector state, ring-0 code descriptor validation,
   exception/IST policy, HHDM reachability and allocator mapping dependencies.
-- Preserve the explicit expected NO-GO result: exactly one
-  `RollbackMechanismNotVerified` blocker on normal boot.
-- Keep the original serial/debug diagnostics and `post_activation_readiness`
-  Stack checkpoint at the orchestrator boundary.
-- No CR3 write, TLB invalidation, candidate activation, Buddy ownership commit,
-  frame reclamation, heap allocation or page-permission change.
-- Local validation passes 255 Python repository regressions and the project
-  metadata checker. Rustfmt, Kernel build and all nine exact-commit QEMU
-  profiles remain CI gates because the local environment has no Rust toolchain
-  or QEMU.
+- Preserved the expected normal-boot `NO-GO` decision with exactly one
+  `RollbackMechanismNotVerified` blocker. The CR3 rollback test is a test-only
+  post-switch rollback probe; production CR3 activation remains NO-GO.
+- CI #242 passed 256 Python repository regressions, 88 host memory-core tests
+  plus one compile-fail Doc Test, 33 hosted-platform tests, dependency
+  governance for 86 packages with zero policy failures, strict Rustfmt,
+  freestanding checks, both Clippy jobs, Kernel build, ELF/W^X, ISO and all
+  nine QEMU profiles.
+
+## Accepted — R-01D2A cross-profile runtime workspace report revalidated (CI #242)
+
+- Exact accepted source commit:
+  `eb7ec8ed4101945cfc195fbbf256cf6baf51a504`.
+- GitHub Actions run `48826805732` / CI #242 succeeded in 2m 33s.
+- Cross-profile maxima include 663 reservation records, 60 Buddy zones,
+  64,769 source-derived free-block slots, 1,052 bitmap words, 9,600 prepared
+  and committed descriptor bytes, 10 candidate table-frame tokens, 32 alias
+  audit records, 653 critical mappings and 633 critical pages.
+- The report distinguishes snapshots and source-derived requirements from
+  temporal allocator high-water measurements. Peak-concurrent PMM/Buddy
+  occupancy remains unavailable.
+- Bootstrap Stack report: 16.37 KiB highest observed high-water and 47.38 KiB
+  lowest headroom across the nine profiles. No stack resize or allocator
+  capacity change was made by this reporting update.
 
 ## Accepted — R-01D2A cross-profile runtime workspace observations (CI #238)
 

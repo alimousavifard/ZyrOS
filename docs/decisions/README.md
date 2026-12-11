@@ -33,3 +33,4 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [036](ADR-036-device-and-node-resource-model.md) | Separate Node identity from Device resource identity and deployment dimensions | Proposed for review |
 | [037](ADR-037-buddy-capacity-fallback.md) | Distinguish Buddy workspace-capacity fallback from fail-closed handoff errors | Proposed; implementation candidate pending exact-commit CI |
 | [038](ADR-038-resource-efficiency-and-adaptive-budgets.md) | Make measured, adaptive resource efficiency a cross-cutting requirement without weakening security | Expanded proposal; Proposed for review |
+| [039](ADR-039-compact-buddy-free-block-slots.md) | Compact Buddy free-block slots with explicit occupancy while preserving allocator invariants | Proposed; exact-commit CI pending |

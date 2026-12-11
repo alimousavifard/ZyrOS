@@ -40,7 +40,7 @@ def make_serial(profile: str) -> str:
     total_frames = 1024 if profile == "cr3-rollback" else 19
     usable_frames = total_frames - 3
     bitmap_words = 16 if profile == "cr3-rollback" else 1
-    metadata_bytes = total_frames * 24 + bitmap_words * 8 + 2 * 32 + 8
+    metadata_bytes = total_frames * 16 + bitmap_words * 8 + 2 * 32 + 8
     max_order = 10 if profile == "cr3-rollback" else 4
     largest_zone_frames = 1024 if profile == "cr3-rollback" else 16
     lines = [
@@ -174,7 +174,7 @@ class RuntimeWorkspaceObservationTests(unittest.TestCase):
 
     def test_buddy_raw_metadata_bytes_must_reconcile(self) -> None:
         broken = dict(self.profiles)
-        broken["normal"] = broken["normal"].replace("claim_words=1 raw_bytes=536", "claim_words=1 raw_bytes=537")
+        broken["normal"] = broken["normal"].replace("claim_words=1 raw_bytes=384", "claim_words=1 raw_bytes=385")
         with self.assertRaisesRegex(RuntimeError, "raw metadata bytes"):
             self.collect(broken)
 

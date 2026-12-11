@@ -153,3 +153,32 @@ Do not remove any of the nine QEMU profiles, memory-capacity fallback tests,
 W^X checks, stack telemetry, dependency-license audit or exact-commit artifacts
 for a timing improvement. Parallelize only after measuring runner contention,
 cache duplication, artifact provenance and total cost.
+
+
+## CI #242 acceptance observation
+
+GitHub Actions #242 accepted exact source commit
+`eb7ec8ed4101945cfc195fbbf256cf6baf51a504` in **2m 33s**; elapsed time after
+checkout was **135 seconds**. The workflow restored approximately **99 MiB**
+from the previous commit's Cargo cache using a restore-key match; the exact
+commit cache key was not present. The restored archive transferred at about
+159 MiB/s. End-of-job directories were 57 MiB for the Cargo registry, 34 MiB
+for the Kernel `target` and 357 MiB for `platform/target`.
+
+The run passed 256 Python repository regressions, 88 host memory-core tests plus
+one compile-fail Doc Test, 33 hosted-platform tests, dependency governance for
+86 packages with zero policy failures, strict Rustfmt, freestanding checks,
+both Clippy jobs, Kernel/ELF/W^X/ISO checks and all nine QEMU profiles.
+
+Quality debt remains visible rather than suppressed: Kernel builds emitted
+53 warnings in the baseline profiles and 55 in the Buddy free-block capacity
+fallback profile; memory-core Clippy and hosted-platform Clippy also retain
+existing warning sets. Do not add broad `allow` attributes or remove validation profiles
+to shorten the workflow. The immediate feedback-loop improvement is to keep
+feature-specific compile errors covered by the nine explicit profile builds and
+to add a warning ratchet for changed crates before promoting their clean
+baseline to `-D warnings`.
+
+The 135-second post-checkout duration is a single-run observation, not a
+performance guarantee. The cache restore was a previous-commit cache hit, not
+a cold build.

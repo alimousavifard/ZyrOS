@@ -983,7 +983,7 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
    range as typed evidence. CI #216 passed the complete workflow and all nine
    QEMU profiles.
 
-**Accepted through K-04D3 (CI #231); K-04D4 implementation candidate pending exact-commit CI**
+**Accepted through K-04D4 (CI #242); K-04D5 is next**
 
 6. **K-04C1 — Reclaim-map and initial PMM preparation (accepted — CI #218)**
 
@@ -1277,7 +1277,7 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
     HHDM population, 2 MiB lifecycle, complete HHDM audit, Buddy admission and
     candidate-table HHDM audit.
 
-12. **K-04D4 — Activation readiness (implementation candidate; CI pending)**
+12. **K-04D4 — Activation readiness (accepted — CI #242)**
 
     Add `src/boot/orchestrator/activation_readiness.rs` and extract the
     read-only activation-readiness evaluation into a non-inlined typed phase.
@@ -1310,11 +1310,14 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
     `docs/STATUS.md`, `docs/ROADMAP.md`, `docs/PROJECT_COMPLETION.md`,
     `docs/IMPLEMENTATION_COMMIT_PLAN.md`.
 
-    **Current local validation**: 255 Python repository regressions, the
-    project metadata checker and changed-file whitespace checks pass against
-    the exact CI #238 baseline. Rustfmt, freestanding checks, Clippy,
-    Kernel/ELF/W^X/ISO and all nine QEMU profiles remain exact-commit CI
-    acceptance gates; Rust/Cargo and QEMU are unavailable locally.
+    **Accepted evidence**: exact-commit CI #242 accepted source
+    `eb7ec8ed4101945cfc195fbbf256cf6baf51a504` (run `48826805732`). It passed
+    256 Python repository regressions, 88 host memory-core tests plus one
+    compile-fail Doc Test, 33 hosted-platform tests, 86 dependency packages
+    with zero policy failures, strict Rustfmt, freestanding checks, both Clippy
+    jobs, Kernel build, ELF/W^X, ISO and all nine QEMU profiles. The expected
+    normal-boot NO-GO blocker remains exactly
+    `RollbackMechanismNotVerified`; production CR3 activation is still NO-GO.
 
 13. **K-04E — Final allocator handoff (planned)**
 
@@ -1550,8 +1553,8 @@ Native ZyrOS integration waits for the local System API and networking runtime.
 8. K-03 (accepted by CI #199)
 9. K-03A (accepted by CI #199)
 10. K-03B (accepted by CI #201)
-11. R-01 (measurement-only resource baseline; may run alongside K-04D4)
-12. K-04A–K-04F (Typed Boot Phases, incremental; K-04A through K-04D3 accepted by CI #231; K-04D4 next)
+11. R-01D3 (compact Buddy free-block slots; candidate optimization after the accepted R-01A/B/C/D1/D2A measurements)
+12. K-04A–K-04F (Typed Boot Phases, incremental; K-04A through K-04D4 accepted by CI #242; K-04D5 next)
 13. K-05
 14. K-06
 15. K-07

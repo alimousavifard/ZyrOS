@@ -85,3 +85,20 @@ The accepted report records 627 phase observations. Across the nine profiles:
 These remain observed checkpoint values, not a proof for future SMP, nested
 interrupt, thread or user-mode stacks. Allocator peak-concurrent occupancy
 remains unavailable. Production CR3 activation remains NO-GO.
+
+
+## Revalidation — CI #242
+
+The host-side resource artifact produced by exact-commit CI #242
+(`eb7ec8ed4101945cfc195fbbf256cf6baf51a504`, run `48826805732`) revalidated
+all nine QEMU profiles and 627 phase observations.
+
+- Highest observed high-water: **16.37 KiB**, in
+  `hhdm-nx-rollback / buddy_nx_probe_rollback_alias_audit_verified`.
+- Lowest observed headroom: **47.38 KiB**, in the same profile and phase.
+- Largest phase increment: **6.83 KiB**.
+- Stack capacity remains **64 KiB**; the canary remains **256 bytes**.
+- Allocator peak-concurrent occupancy remains unavailable.
+
+These values are observations from the current bootstrap paths, not a static
+worst-case proof for future interrupt, SMP, thread or user-mode execution.

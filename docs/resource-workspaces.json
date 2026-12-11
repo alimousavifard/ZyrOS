@@ -14,18 +14,18 @@
       "criticality": "allocator-critical",
       "review_priority": "P0",
       "capacity": 65536,
-      "element_size_bytes": 24,
-      "optimization_hypothesis": "Evaluate a compact slot representation and a device-profile-derived metadata budget. Preserve a proven worst-case bound or a deterministic PMM fallback.",
+      "element_size_bytes": 16,
+      "optimization_hypothesis": "Validate the 16-byte explicit-occupancy slot representation; consider device-profile-derived metadata budgets only with proven worst-case bounds and the deterministic PMM fallback.",
       "safety_constraints": [
         "No silent capacity truncation.",
         "Metadata exhaustion must preserve allocator invariants and the existing fallback path.",
         "Do not weaken allocation ownership, merge/split validation or corruption detection."
       ],
-      "notes": "Largest named static object in the current baseline. BuddyFreeBlockSlot contains Option<FreeBlock>; the observed 24-byte element size is confirmed by the ELF symbol.",
+      "notes": "Compact repr(C) slot stores start_frame, order and an explicit occupied flag; a compile-time size assertion fixes the element size at 16 bytes.",
       "owner": "zyros_memory_core::BuddyAllocator / boot::workspaces",
       "alignment_bytes": 8,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #242 baseline."
     },
     {
       "id": "buddy-test-memory",

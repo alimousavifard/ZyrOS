@@ -1,6 +1,6 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline:** latest accepted exact-commit CI #238, commit `43eb48197af3a980752e6eb17d83742efa77b4e3`, 2026-12-11.
+**Assessment baseline:** latest accepted exact-commit CI #242, commit `eb7ec8ed4101945cfc195fbbf256cf6baf51a504`, 2026-12-11.
 **Kernel package:** `0.0.80` experimental.
 **Release status:** no stable or generally usable OS release.
 
@@ -36,10 +36,10 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
   non-inlined post-BootInfo boundary and Stack checkpoints remain unchanged.
 - The ELF audit verified the 64 KiB-aligned Buddy pool at
   `0xffffffff80230000`; all four PT_LOAD segments passed W^X validation.
-- The latest documented nine-profile Bootstrap Stack headroom range is
-  48,600–49,784 bytes from CI #231; both the 2 KiB hard minimum and 16 KiB
-  engineering target passed in those profiles. CI #236 retained all nine
-  QEMU profile gates while accepting R-01C physical-memory accounting.
+- CI #242 revalidated all nine Bootstrap Stack profiles with a 16.37 KiB
+  maximum observed high-water and 47.38 KiB minimum headroom across 627 phase
+  observations. The 2 KiB hard minimum and 16 KiB engineering target passed;
+  the 64 KiB Stack and 256-byte canary remain unchanged.
 - K-04B1 read-only machine inventory extraction is accepted by exact-commit
   CI #205; K-04B2A typed descriptor-state capture is accepted by CI #207;
   K-04B2B1/B2 reservation audit and construction extraction are included in
@@ -52,8 +52,8 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 |---|---|---|
 | Product and architecture | Vision and initial contracts; proposed ADR-038 resource-efficiency policy | Final reviewed product requirements, complete canonical Node/Device contract and measured resource budgets |
 | Repository and CI | Strong experimental foundation | Warning cleanup, security/advisory governance, signed release pipeline |
-| Resource efficiency | Expanded policy proposed in ADR-038; R-01A/B/C/D1/D2A accepted by CI #234–#238 | R-01D allocator peak counters, R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
-| Boot and CPU | Early implementation; K-04A through K-04D3 accepted by CI #231; K-04D4 local candidate | Exact-commit acceptance of K-04D4; hardware IRQ entry and interrupt-controller runtime |
+| Resource efficiency | Expanded policy proposed in ADR-038; R-01A/B/C/D1/D2A accepted and revalidated by CI #242; R-01D3 compact Buddy slot candidate prepared | Exact-commit acceptance of R-01D3; allocator peak counters, R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
+| Boot and CPU | Early implementation; K-04A through K-04D4 accepted by CI #242 | K-04D5 through K-04F; hardware IRQ entry and interrupt-controller runtime |
 | Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service; resource baseline and constrained-RAM matrix |
 | ACPI and hardware | Discovery foundation | MADT/FADT parsing, PAT/MMIO, xAPIC/IOAPIC and hardware timer |
 | Kernel execution | Boot-time execution only | Heap, kernel threads, scheduler, process isolation, user mode, syscall ABI and IPC |
@@ -64,13 +64,13 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 
 ## Dependency-aware next sequence
 
-1. Complete and accept the local K-04D4 activation-readiness extraction; then
-   proceed through K-04D5 and K-04E–K-04F while preserving all nine QEMU
-   behaviors and the production CR3 NO-GO boundary.
-2. R-01A/B/C/D1/D2A are accepted measurement baselines. Consider allocator
-   peak-concurrent counters only as a separately reviewed R-01D follow-up;
-   proceed to R-02 constrained-memory validation only after that baseline is
-   trustworthy.
+1. Continue K-04D5 and K-04E–K-04F after the accepted K-04D4 extraction,
+   preserving all nine QEMU behaviors and the production CR3 NO-GO boundary.
+2. Validate the R-01D3 compact Buddy slot candidate on one exact commit. It
+   targets a 512 KiB static-array reduction without reducing capacity or
+   weakening PMM fallback. Then consider allocator peak-concurrent counters as
+   a separately reviewed follow-up and proceed to R-02 constrained-memory
+   validation only after the resource baseline is trustworthy.
 3. B2.0B.2: parse bounded immutable ACPI MADT/FADT snapshots.
 4. B2.0C/B2.1/B2.2/B2.3: PAT/MMIO, xAPIC/IOAPIC and one-shot hardware timer
    proof.

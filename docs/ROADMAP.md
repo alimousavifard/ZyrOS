@@ -36,7 +36,7 @@ recovery. See [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) and proposed
 | Milestone | Goal | Status | Acceptance gate |
 |---|---|---|---|
 | R-00 | Define cross-cutting resource-efficiency principles and security guardrails | **Documented; ADR-038 expanded and proposed for review** | Architecture/product/development docs aligned; budget, pressure, fairness and AI-authority rules specified; no unsupported minimum-RAM claim |
-| R-01 | Establish ELF, static workspace and runtime memory baseline | **R-01A accepted #234; R-01B accepted #235; R-01C accepted #236; R-01D1 accepted #237; R-01D2A accepted #238** | Exact-commit reports for ELF/static storage, physical memory, Stack and cross-profile workspaces; allocator peak and boot-peak evidence remain open |
+| R-01 | Establish ELF, static workspace and runtime memory baseline | **R-01A/B/C/D1/D2A accepted #234–#242; R-01D3 compact-slot candidate pending CI** | Exact-commit reports for ELF/static storage, physical memory, Stack and cross-profile workspaces; allocator peak and boot-peak evidence remain open |
 | R-02 | Validate constrained-memory boot and failure behavior | Planned | QEMU RAM-size matrix, admission/fallback and exhaustion cases; explicit supported minimum only after full acceptance |
 | R-03 | Reduce Kernel metadata and paging overhead where measurements justify it | Planned | Before/after evidence; preserve ownership, zeroing, W^X, TLB, rollback and PMM/Buddy accounting |
 | R-04 | Add hierarchical resource budgets, pressure handling and fairness to services/workloads | Planned | Per-service/workload memory, CPU, I/O and concurrency contracts; admission, quotas, back-pressure, non-starvation, ordered reclamation and recovery |
@@ -44,13 +44,12 @@ recovery. See [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) and proposed
 | R-06 | Make Intelligence resource-aware under deterministic policy | Planned | Bounded model/context/Agent residency and concurrency; AI proposals validated by local policy; no ambient Kernel authority |
 | R-07 | Benchmark across declared device classes and platform capabilities | Planned | Repeatable RAM, CPU, storage, network, power and latency evidence; architecture/capability matrix and support claims |
 
-R-01 is measurement-only: do not change allocator capacities, Stack sizes,
-page-size policy or security checks before the baseline is established. R-01C
-is accepted as a host-side physical-memory collector over existing diagnostics;
-R-01D1 is accepted as cross-profile Stack high-water aggregation; R-01D2A is
-accepted as a read-only cross-profile workspace matrix using existing serial
-records. It does not introduce allocator peak counters. R-01D bounded
-allocator high-water counters remain a separately reviewed future change.
+R-01A/B/C/D1/D2A establish measurement baselines from existing diagnostics;
+they do not introduce allocator peak counters. R-01D2A was revalidated by
+exact-commit CI #242. R-01D3 is a separately gated compact-slot optimization:
+it preserves the 65,536-slot capacity, split/merge behavior and PMM fallback
+while targeting a 512 KiB static-array reduction. It is not yet accepted.
+Allocator peak-concurrent counters remain a separately reviewed future change.
 R-02 then validates constrained-memory boot and failure behavior. Exact device
 RAM thresholds remain undecided until complete R-02 evidence exists. Runtime
 budget enforcement must wait for the owning service/process boundaries and
@@ -195,7 +194,7 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-03 | Correct final Buddy workspace capacity fallback to PMM | **Accepted — CI #199**; four capacity-fallback profiles prove PMM restoration and allocation/release |
 | Kernel | K-03A | Keep the ACPI catalog in reserved BootInfo BSS | **Accepted — CI #199**; 32-byte snapshot and 16 KiB+ headroom in all nine profiles |
 | Kernel | K-03B | Align linker `.bss` output for 64 KiB-aligned static storage | **Accepted — CI #201**; symbol `0xffffffff80230000`, W^X, ISO and 9/9 QEMU pass |
-| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04A through K-04D3 accepted; K-04D4 implementation candidate pending CI** |
+| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04A through K-04D4 accepted by CI #242; K-04D5 next** |
 | Kernel | K-05 | ACPI, MMIO, interrupt controller and timer sequence | Existing ADR-034 and Kernel acceptance gates |
 | Platform | D-02 | Linux Managed Agent read-only prototype | D-01 plus Agent security/update design |
 | Platform | I-01 | Intelligence runtime and policy-bounded diagnostics | Existing hosted contracts; no Kernel privilege |
@@ -376,7 +375,7 @@ the 16 KiB target and 2 KiB hard minimum passed in every profile. K-03B is
 accepted. Preserve the 64 KiB bootstrap Stack, BSS reservations, W^X,
 ownership contracts and rollback behavior in future changes.
 
-## K-04 — Typed Boot Phases (in progress; through K-04D3 accepted by CI #231; K-04D4 next)
+## K-04 — Typed Boot Phases (in progress; through K-04D4 accepted by CI #242; K-04D5 next)
 
 The current `src/boot/orchestrator/mod.rs` is a 7,267-line single-BSP
 orchestrator. Its post-BootInfo flow still includes Buddy zone planning and
@@ -505,8 +504,8 @@ table reachability in all nine profiles.
 The phase does not activate the candidate root, write CR3, invalidate TLBs,
 change the active page table, claim Buddy zones, commit allocator ownership,
 reclaim frames or allocate from the heap. The preceding HHDM alias-policy
-audit remains at its caller boundary; read-only activation readiness remains
-K-04D4. Production CR3 activation remains NO-GO.
+audit remains at its caller boundary. K-04D4 read-only activation readiness is
+accepted by exact-commit CI #242. Production CR3 activation remains NO-GO.
 
 ### Remaining K-04D substeps
 
@@ -514,10 +513,9 @@ K-04D4. Production CR3 activation remains NO-GO.
 2. **K-04D2 — Critical mapping inventory:** accepted by CI #228.
 3. **K-04D3 — HHDM population and admission:** accepted by CI #231; detached
    HHDM mapping, 2 MiB lifecycle, Buddy admission and candidate-table reachability.
-4. **K-04D4 — Activation readiness:** read-only mapping, descriptor,
-   exception/IST, stack, CPU-state and expected NO-GO evaluation.
-5. **K-04D5 — Detached lifecycle and NX transaction:** address-space lifecycle,
-   Buddy page-table experiment and HHDM NX commit/rollback.
+4. **K-04D4 — Activation readiness:** accepted by exact-commit CI #242.
+5. **K-04D5 — Detached lifecycle and NX transaction:** next; address-space
+   lifecycle, Buddy page-table experiment and HHDM NX commit/rollback.
 6. **K-04E — Final allocator handoff:** critical-table reclamation, final PMM
    quiescence, one-way Buddy commit, post-commit probes and capacity fallback.
 7. **K-04F — Finalization:** test-only CR3 rollback, post-resume retention audit,

@@ -38,7 +38,7 @@ SERIAL = """\
 [MEMORY] hhdm_regions=2 mapping_spans=20 bytes_audited=81920
 [HHDM-AUDIT] regions=2 pages=20 bytes=81920
 [BUDDY-PLAN] zones=2 frames=19 max_order=4 largest_zone_frames=16
-[BUDDY-METADATA] zones=2 frames=19 bitmap_words=1 free_block_slots=19 claim_words=1 raw_bytes=536
+[BUDDY-METADATA] zones=2 frames=19 bitmap_words=1 free_block_slots=19 claim_words=1 raw_bytes=384
 [BUDDY-BATCH-PREFLIGHT] zones=2 frames=19 prepared=2 audited=2 free_block_slots=19 bitmap_words=1 prepared_slot_bytes=16 prepared_required_bytes=32 prepared_capacity_bytes=128 committed_slot_bytes=16 committed_required_bytes=32 committed_capacity_bytes=128 manager_preflight=1 committed=0 restored=1
 [PMM-LATE-QUIESCENCE] consistent=1 quiescent=1 allocated=0 frames=19 issued=2 reusable=2 claims_clear=1 interrupts_disabled=1
 [BUDDY-OWNERSHIP-COMMIT] zones=2 frames=19 claims=2 committed=1 pmm_restoration=forbidden
@@ -66,7 +66,7 @@ def workspace_entry(identifier: str, capacity: int, element_size: int) -> dict[s
 WORKSPACES = {
     "schema_version": 1,
     "entries": [
-        workspace_entry("buddy-free-blocks", 32, 24),
+        workspace_entry("buddy-free-blocks", 32, 16),
         workspace_entry("buddy-bitmap", 4, 8),
         workspace_entry("buddy-zone-plans", 4, 32),
         workspace_entry("buddy-zone-claims", 2, 8),
@@ -137,7 +137,7 @@ class PhysicalMemoryAccountingTests(unittest.TestCase):
         unaligned = unaligned.replace("frames=19 issued=2", "frames=18 issued=2")
         unaligned = unaligned.replace("free_block_slots=19", "free_block_slots=18")
         unaligned = unaligned.replace("zones=2 frames=19", "zones=2 frames=18")
-        unaligned = unaligned.replace("raw_bytes=536", "raw_bytes=512")
+        unaligned = unaligned.replace("raw_bytes=384", "raw_bytes=368")
         unaligned = unaligned.replace("bytes_audited=81920", "bytes_audited=81919")
         unaligned = unaligned.replace("bytes=81920", "bytes=81919")
         unaligned = unaligned.replace("free=9 allocated=0", "free=8 allocated=0")
@@ -192,7 +192,7 @@ class PhysicalMemoryAccountingTests(unittest.TestCase):
             self.collect(broken)
 
     def test_buddy_metadata_size_must_match_registered_element_sizes(self) -> None:
-        broken = SERIAL.replace("claim_words=1 raw_bytes=536", "claim_words=1 raw_bytes=537")
+        broken = SERIAL.replace("claim_words=1 raw_bytes=384", "claim_words=1 raw_bytes=385")
         with self.assertRaisesRegex(PhysicalMemoryAccountingError, "raw metadata bytes"):
             self.collect(broken)
 

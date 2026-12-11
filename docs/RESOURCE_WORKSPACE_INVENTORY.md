@@ -1,6 +1,6 @@
 # ZyrOS static resource workspace inventory
 
-- **Status:** accepted static inventory; normal-profile observations are included in R-01C (CI #236), and R-01D2A cross-profile observation reporting is the next candidate.
+- **Status:** accepted static inventory; R-01D2A cross-profile reporting is accepted and revalidated by CI #242; R-01D3 compact Buddy slots is the next candidate.
 - **Baseline:** CI #235 (`47a99f74d80e5cbf7d418b902d67923e8789158e`).
 
 ## Scope
@@ -97,3 +97,32 @@ into temporal high-water claims. Exact-commit CI acceptance is pending.
 
 This is an accounting guardrail, not a minimum-RAM claim or a memory-pressure
 test.
+
+
+## Candidate R-01D3 — compact Buddy free-block slots
+
+The accepted CI #242 report confirms that `BuddyFreeBlockSlot` is 24 bytes in
+the current baseline. The next candidate replaces the `Option<FreeBlock>`
+payload with an explicit occupied flag while preserving the same `u64` frame
+index and `u8` order fields.
+
+- Slot layout: `#[repr(C)] { start_frame: u64, order: u8, occupied: bool }`.
+- Compile-time size guard: exactly 16 bytes; alignment remains 8 bytes.
+- Static capacity remains 65,536 slots; no capacity reduction is proposed.
+- Static array size falls from 1,572,864 bytes (1.5 MiB) to 1,048,576 bytes
+  (1 MiB), saving 524,288 bytes (512 KiB).
+- The CI #242 source-derived requirement is 64,769 slots. At 16 bytes per slot,
+  the required free-block storage is 1,036,304 bytes. Including the current
+  1,052 bitmap words, 60 zone plans and one claim word, the Buddy metadata
+  requirement becomes 1,046,648 bytes (approximately 0.998 MiB).
+- Slot-count utilization remains 98.83%, with 767 spare slots. This is a
+  representation-size optimization, not a proof that the capacity can be
+  reduced.
+
+The explicit occupancy field keeps every `order` value representable, so an
+invalid order remains visible to the allocator's existing range checks instead
+of colliding with an empty sentinel. Split/merge preflight, corruption checks,
+allocator ownership and the deterministic PMM fallback remain unchanged.
+
+**Status:** candidate pending exact-commit CI. The local environment does not
+contain Rust/Cargo/Rustfmt/QEMU; no Rust compilation or QEMU result is claimed.

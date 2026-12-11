@@ -509,3 +509,36 @@ new Buddy capacity or a production reclamation boundary. Do not reduce any
 capacity, reclaim any workspace, resize any stack or change allocator behavior
 until worst-case occupancy, memory-map diversity, failure fallback and
 ownership lifetimes are measured and tested.
+
+
+### Candidate R-01D3 — compact Buddy free-block metadata (pending CI; [ADR-039](decisions/ADR-039-compact-buddy-free-block-slots.md))
+
+CI #242 (`eb7ec8ed4101945cfc195fbbf256cf6baf51a504`) reports 64,769
+source-derived Buddy free-block slots, a 65,536-slot static capacity and a
+24-byte `BuddyFreeBlockSlot`. The static array is 1,572,864 bytes (1.5 MiB);
+the complete Buddy metadata requirement is 1,564,800 bytes.
+
+The candidate changes the slot to an aligned 16-byte `repr(C)` record with
+`start_frame: u64`, `order: u8` and `occupied: bool`. It retains all values of
+the order field, including invalid values that the allocator must reject; no
+sentinel is overloaded to mean empty. A compile-time assertion fixes the slot
+size at 16 bytes.
+
+| Measurement | Accepted CI #242 baseline | Candidate |
+|---|---:|---:|
+| Slot bytes | 24 | 16 |
+| Static slot array | 1,572,864 B | 1,048,576 B |
+| Static array saving | — | 524,288 B (512 KiB) |
+| Source-derived slots | 64,769 | 64,769 |
+| Required Buddy metadata | 1,564,800 B | 1,046,648 B |
+
+The slot count remains at 64,769 of 65,536 (98.83%), with 767 spare slots.
+The candidate does not reduce capacity, alter the split/merge algorithm, weaken
+metadata validation, change ownership, or remove the deterministic PMM fallback.
+The current QEMU guest is still only a 256 MiB test configuration, not a
+minimum-RAM support claim.
+
+Acceptance requires the exact commit to pass Rustfmt, host memory-core tests,
+freestanding checks, both Clippy jobs, Kernel/ELF/W^X audits, all nine QEMU
+profiles, and resource-accounting reconciliation. No Rust compilation or QEMU
+test is claimed before that CI run.

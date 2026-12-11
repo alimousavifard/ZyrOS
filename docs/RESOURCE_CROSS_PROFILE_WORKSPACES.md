@@ -1,8 +1,9 @@
 # ZyrOS cross-profile runtime workspace observations
 
-- **Status:** R-01D2A candidate; exact-commit CI acceptance is pending.
-- **Evidence baseline:** GitHub Actions #237, run `48773439308`, source
-  `ef431d0d01b49abd6bec2fcc55f1f6e35b6f60f2`.
+- **Status:** accepted by exact-commit CI #242.
+- **Accepted source:** `eb7ec8ed4101945cfc195fbbf256cf6baf51a504`.
+- **Acceptance run:** GitHub Actions `48826805732`, completed successfully in
+  2m 33s.
 - **Collection:** host-side aggregation of existing serial diagnostics from all
   nine QEMU acceptance profiles.
 - **Kernel runtime changes:** none. No counters, allocations, logging or
@@ -32,22 +33,23 @@ post-transition W+X aliases, committed-zone physical range ordering, and the
 profile-specific PMM lifecycle markers. Capacity-fallback profiles must carry
 the matching fault-injection and successful PMM restoration evidence.
 
-## Offline replay of CI #237 diagnostics
+## Accepted cross-profile report — CI #242
 
-The following values were reproduced from the attached CI #237 resource and
-boot-diagnostic artifacts. They are a local analysis baseline for the candidate,
-not yet an accepted report from a pushed version of R-01D2A.
+The following values come from the CI #242 resource-footprint and boot-diagnostic
+artifacts for the exact accepted source commit. The report aggregates all nine
+QEMU profiles and preserves the distinction between snapshots, source-derived
+requirements and lifecycle-specific evidence.
 
 | Workspace | Maximum observed / required | Profile | Static capacity | Remaining capacity |
 |---|---:|---|---:|---:|
 | `memory-reservations` | 663 records | `hhdm-nx-rollback` | 1,024 | 361 |
 | `active-page-table-frames` | 11 frames | `normal` | 128 | 117 |
-| `buddy-zone-plans` | 59 zones | `cr3-rollback` | 128 | 69 |
-| `buddy-free-blocks` | 64,770 required slots | `normal` | 65,536 | 766 |
-| `buddy-bitmap` | 1,051 required words | `cr3-rollback` | 2,048 | 997 |
+| `buddy-zone-plans` | 60 zones | `normal` | 128 | 68 |
+| `buddy-free-blocks` | 64,769 required slots | `normal` | 65,536 | 767 |
+| `buddy-bitmap` | 1,052 required words | `normal` | 2,048 | 996 |
 | `buddy-zone-claims` | 1 required word | `normal` | 2 | 1 |
-| `buddy-prepared-descriptors` | 9,440 required bytes | `cr3-rollback` | 65,536 bytes | 56,096 bytes |
-| `buddy-committed-descriptors` | 9,440 required bytes | `cr3-rollback` | 65,536 bytes | 56,096 bytes |
+| `buddy-prepared-descriptors` | 9,600 required bytes | `normal` | 65,536 bytes | 55,936 bytes |
+| `buddy-committed-descriptors` | 9,600 required bytes | `normal` | 65,536 bytes | 55,936 bytes |
 | `critical-table-frame-tokens` | 10 tokens at audit | `normal` | 512 | 502 |
 | `buddy-alias-inventory` | 32 audit records | `normal` | 128 | 96 |
 | `critical-mapping-workspace` | 653 verified records | `hhdm-nx-rollback` | 1,024 | 371 |
@@ -55,7 +57,7 @@ not yet an accepted report from a pushed version of R-01D2A.
 | `pmm-free` | 517 reusable frames in quiescent snapshot | `normal` | 640 | 123 |
 
 The Buddy free-block requirement is the tightest known static capacity margin:
-64,770 of 65,536 slots (98.83%), leaving 766 slots. The current 24-byte slot
+64,769 of 65,536 slots (98.83%), leaving 767 slots. The current 24-byte slot
 representation reserves 1,572,864 bytes for the complete static array. This
 does not authorize reducing capacity. A future compact representation must
 retain a proven worst-case bound, checked overflow, allocator invariants and
@@ -68,15 +70,15 @@ root-table entries. Other measurements vary with the profile:
 
 | Profile | Reservation records | PMM frames | Buddy zones | Critical pages mapped | Critical mappings verified | Lifecycle result |
 |---|---:|---:|---:|---:|---:|---|
-| `normal` | 647 | 64,770 | 55 | 617 | 637 | Buddy ownership committed |
-| `exception` | 647 | 64,770 | 55 | 617 | 637 | Buddy ownership committed |
-| `ist` | 647 | 64,770 | 55 | 617 | 637 | Buddy ownership committed |
+| `normal` | 647 | 64,769 | 60 | 617 | 637 | Buddy ownership committed |
+| `exception` | 647 | 64,769 | 60 | 617 | 637 | Buddy ownership committed |
+| `ist` | 647 | 64,769 | 60 | 617 | 637 | Buddy ownership committed |
 | `cr3-rollback` | 647 | 64,768 | 59 | 617 | 637 | 512 candidate frames retained for post-resume verification |
-| `hhdm-nx-rollback` | 663 | 64,740 | 56 | 633 | 653 | Buddy ownership committed |
-| `buddy-capacity-free-blocks` | 647 | 64,770 | 55 | 617 | 637 | PMM restored after capacity fallback |
-| `buddy-capacity-bitmap` | 647 | 64,770 | 55 | 617 | 637 | PMM restored after capacity fallback |
-| `buddy-capacity-prepared-descriptors` | 647 | 64,770 | 55 | 617 | 637 | PMM restored after capacity fallback |
-| `buddy-capacity-committed-descriptors` | 647 | 64,770 | 55 | 617 | 637 | PMM restored after capacity fallback |
+| `hhdm-nx-rollback` | 663 | 64,739 | 56 | 633 | 653 | Buddy ownership committed |
+| `buddy-capacity-free-blocks` | 647 | 64,769 | 60 | 617 | 637 | PMM restored after capacity fallback |
+| `buddy-capacity-bitmap` | 647 | 64,769 | 60 | 617 | 637 | PMM restored after capacity fallback |
+| `buddy-capacity-prepared-descriptors` | 647 | 64,769 | 60 | 617 | 637 | PMM restored after capacity fallback |
+| `buddy-capacity-committed-descriptors` | 647 | 64,769 | 60 | 617 | 637 | PMM restored after capacity fallback |
 
 The CR3 rollback profile intentionally defers PMM quiescence while 512
 candidate frames remain retained. It is validated by the post-resume root,
@@ -110,8 +112,8 @@ Cumulative issued-frame counts and quiescent snapshots are not substitutes.
 
 ## Safety and non-goals
 
-- No allocator capacity, element representation, Stack size or paging policy is
-  changed.
+- The accepted R-01D2A reporting change did not alter allocator capacity,
+  element representation, Stack size or paging policy.
 - No PMM/Buddy ownership, rollback, zero-before-exposure or fallback behavior
   is changed.
 - No alias audit or capacity-failure test is removed.
@@ -121,5 +123,36 @@ Cumulative issued-frame counts and quiescent snapshots are not substitutes.
 - No steady-state workload memory or physical-device support matrix is
   produced.
 
-R-01D2A is a measurement-only candidate. Capacity reduction and allocator
-high-water instrumentation require separate design and exact-commit evidence.
+R-01D2A is accepted by CI #242. The accepted report does not authorize
+allocator capacity reduction or claim allocator peak-concurrent occupancy.
+Those require separate design and exact-commit evidence.
+
+
+## Candidate R-01D3 — Compact Buddy free-block slot representation
+
+The CI #242 baseline confirms a 24-byte `Option<FreeBlock>` slot and a
+65,536-element static array (1,572,864 bytes). The candidate changes only the
+slot representation to a 16-byte `repr(C)` record containing `start_frame`,
+`order` and an explicit `occupied` flag.
+
+| Metric | CI #242 baseline | Candidate |
+|---|---:|---:|
+| Slot size | 24 bytes | 16 bytes |
+| Static slot capacity | 65,536 | 65,536 |
+| Static array bytes | 1,572,864 (1.5 MiB) | 1,048,576 (1.0 MiB) |
+| Static array saving | — | 524,288 bytes (512 KiB) |
+| Source-derived required slots | 64,769 | 64,769 |
+| Required free-block bytes | 1,554,456 | 1,036,304 |
+| Total Buddy metadata requirement | 1,564,800 | 1,046,648 |
+
+The slot-count utilization remains 98.83%; this change reduces bytes per slot
+but does not reduce the declared capacity or increase the 767-slot headroom.
+No allocator capacity, split/merge algorithm, PMM fallback, ownership token,
+or page-table behavior is changed. The Rust layout has a compile-time 16-byte
+assertion and a regression test covering every `u8` order value, including
+values the allocator later rejects as invalid.
+
+**Status:** candidate only. Rustfmt, host memory-core tests, freestanding
+checks, Clippy, ELF/static-workspace inventory, all nine QEMU profiles and the
+post-build resource-accounting reconciliation must pass on one exact commit
+before this representation is accepted.
