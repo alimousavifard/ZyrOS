@@ -8,18 +8,15 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #235** · `47a99f74d80e5cbf7d418b902d67923e8789158e` | **Passed** · R-01B static workspace inventory and CI accounting; five artifacts produced |
+| Latest accepted exact-commit CI | **GitHub Actions #236** · `297a3e3f889b83a161424bd1faffdfccacef230e` | **Passed** · R-01C physical-memory accounting; five artifacts produced |
 | Latest failed CI before acceptance | **GitHub Actions #230** · `8e96b94` | **Failed at strict Rustfmt** · one formatting-only discrepancy corrected by #231 |
-| Kernel package | CI #235 | `0.0.80` experimental |
-| Rust compiler / Cargo | CI #235 | `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)` |
-| Python repository regressions | CI #235 | **208 passed** |
-| Host memory-core tests | CI #235 | **88 passed**; one compile-fail documentation test passed |
-| Hosted platform tests | CI #235 | **33 passed** across four crates |
-| Dependency governance | CI #235 | 86 packages · 0 policy failures |
-| Clippy / Kernel warnings | CI #235 | Both Clippy jobs and Kernel build completed; warning debt remains and is not yet promoted to errors |
-| Kernel / ELF / W^X / ISO | CI #235 | Passed; ISO, ELF footprint and static-workspace artifacts produced |
-| Established + Buddy capacity-fallback profiles | CI #235 | **9/9 PASS** |
-| Final Bootstrap Stack headroom | CI #235 | **48,600–49,784 B**; 16 KiB target met in all nine profiles |
+| Kernel package | CI #236 | `0.0.80` experimental |
+| Python repository regressions | Exact commit local replay | **221 passed** before R-01D1 changes |
+| Host / hosted platform / dependency gates | CI #236 | Workflow succeeded; exact step counts are not exposed on the public run page |
+| Clippy / Kernel warnings | CI #236 | Both Clippy jobs and Kernel build completed; warning debt remains and is not yet promoted to errors |
+| Kernel / ELF / W^X / ISO | CI #236 | Passed; ISO, ELF footprint, physical-memory and source artifacts produced |
+| Established + Buddy capacity-fallback profiles | CI #236 | **9/9 PASS** by successful full-workflow completion |
+| Final Bootstrap Stack headroom | CI #231 numeric baseline | **48,600–49,784 B**; 16 KiB target met in all nine profiles |
 | Production CR3 activation | Current | **NO-GO** |
 | Stable OS release | Current | **Not released** |
 
@@ -47,12 +44,18 @@ storage. The inventory validates exact symbols, capacities, alignment,
 non-overlap and unregistered large static objects. It does not claim live
 occupancy and did not change Kernel runtime behavior.
 
-R-01C physical-memory accounting is the next candidate. It consumes existing
-normal-QEMU serial diagnostics on the host and reconciles memory-map ranges,
-reservation records, PMM frames, page-table ownership, HHDM coverage, Buddy
-metadata and committed zones. It adds no Kernel runtime instrumentation and is
-not accepted until its exact-commit CI passes. See
+R-01C physical-memory accounting was accepted by exact-commit CI #236 on
+`297a3e3f889b83a161424bd1faffdfccacef230e`. The host-side collector reconciles
+normal-QEMU memory-map ranges, reservation records, PMM frames, page-table
+ownership, HHDM coverage, Buddy metadata and committed zones. It adds no Kernel
+runtime instrumentation. See
 [RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md](RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md).
+
+R-01D1 is the current candidate: aggregate existing Bootstrap Stack telemetry
+across all nine QEMU profiles into a provenance-bound JSON/Markdown report.
+Allocator peak-concurrent occupancy remains explicitly unavailable; cumulative
+issued-frame counts are not peak measurements. See
+[RESOURCE_STACK_HIGH_WATER.md](RESOURCE_STACK_HIGH_WATER.md).
 
 ## 2. Accepted K-02B.3 — BSS-backed critical page-table token workspace
 

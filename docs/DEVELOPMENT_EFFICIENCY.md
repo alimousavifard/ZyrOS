@@ -70,19 +70,34 @@ CI #235 accepted the static-workspace inventory on
 | Hosted `platform/target` at job end | 357 MiB |
 
 This is a second observation, not a stable timing guarantee. The Cargo cache
-remained a non-exact restore. The R-01C host-side physical-memory report is
-intended to add a small deterministic CI step after the normal QEMU profile;
-it does not add work to the Kernel boot path or to the local `kernel` check.
+remained a non-exact restore. CI #236 then accepted the R-01C host-side
+physical-memory report without adding work to the Kernel boot path.
 
-## Candidate R-01C local validation
+## CI #236 acceptance observation
 
-The candidate adds 13 parser regressions. The complete Python suite is expected
-to increase from the accepted 208 tests to 221. The collector was run against
-the exact CI #235 `qemu-normal-serial.log`, `resource-footprint.json` and
-`resource-workspaces.json`; it reconciled the memory map, 64,770 PMM frames,
-55 Buddy zones and 15 runtime workspace observations. This environment does
-not provide Rust, Cargo, Rustfmt, Clippy or QEMU, so exact-commit CI remains the
-acceptance gate.
+GitHub Actions run `48767814294` accepted source commit
+`297a3e3f889b83a161424bd1faffdfccacef230e` in 1 min 40 sec; the single
+Kernel/QEMU job completed in 1 min 36 sec. Five artifacts were produced,
+including the ISO, boot diagnostics, full-source snapshot, dependency/license
+report and resource-footprint report. The public run summary does not expose
+step-level cache restore or per-profile timings, so no new cache-performance
+claim is inferred from this run.
+
+The R-01C collector adds 13 parser regressions and reconciles the exact CI #235
+normal-boot log with 64,770 PMM frames, 55 Buddy zones and 15 runtime workspace
+observations. The full 221-test Python repository suite passed against the
+`297a3e3` source snapshot in the local replay. R-01C is accepted by exact-commit
+CI #236.
+
+## Candidate R-01D1 local validation
+
+The cross-profile Stack report adds seven regression tests and reuses the
+existing Stack telemetry parser/validator instead of duplicating validation
+logic. The complete repository suite now passes **228/228** tests in 30.2 sec
+in this local environment. Project metadata, Python compilation, Bash syntax,
+workflow YAML parsing and `git diff --check` also pass. The current editing
+environment has no Rust, Cargo, Rustfmt, Clippy or QEMU, so the candidate still
+requires the exact-commit GitHub Actions gate before acceptance.
 
 ## Development feedback loops
 
@@ -97,12 +112,14 @@ bash scripts/dev-check.sh kernel
 - `fast` validates Python regressions, metadata, Rust formatting and whitespace.
 - `host` adds the memory-core and hosted-platform test/check/Clippy loops.
 - `kernel` adds the release Kernel build, ELF/W^X audit, ELF footprint and
-  static-workspace inventory. The physical-memory report is generated in CI
-  after the normal QEMU boot because the local `kernel` loop does not boot QEMU.
+  static-workspace inventory. Physical-memory and cross-profile Stack reports
+  are generated in CI after QEMU because the local `kernel` loop does not boot
+  the nine QEMU profiles.
 
-The fast loop currently completes the 199 Python regressions in about one
-second on the CI runner. Keep it cheap and deterministic; do not make it build
-the Kernel or start QEMU.
+The CI #234 reference completed 199 Python regressions in 0.974 sec; the
+current local suite has 228 tests and took 30.2 sec in this editing container.
+These environments are not directly comparable. Keep the fast loop deterministic
+and avoid adding Kernel builds or QEMU boots to it.
 
 ## Improvement backlog
 

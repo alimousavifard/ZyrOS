@@ -452,10 +452,11 @@ workspace capacity changed.
 
 See [RESOURCE_WORKSPACE_INVENTORY.md](RESOURCE_WORKSPACE_INVENTORY.md).
 
-### R-01C — Physical-memory accounting (candidate instrumentation)
+### R-01C — Physical-memory accounting (accepted by CI #236)
 
 See [RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md](RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md)
-for the CI #235 baseline and accounting rules.
+for the numeric CI #235 reference snapshot, CI #236 acceptance and accounting
+rules.
 
 `scripts/physical_memory_accounting.py` reads existing normal-QEMU serial
 diagnostics, the ELF footprint JSON and the static workspace registry. It
@@ -473,23 +474,38 @@ coverage and static ELF/workspace sizes separate. In particular, reservation
 claim bytes may overlap, `RESERVED` map bytes may include MMIO, and HHDM
 coverage is not consumed RAM.
 
-R-01C is not accepted until the exact candidate commit passes the complete CI.
-It does not change allocator capacities, page-table behavior, Stack sizes,
-reclamation, security checks or production boot behavior.
+The exact source commit `297a3e3f889b83a161424bd1faffdfccacef230e` passed
+GitHub Actions run `48767814294` / CI #236 in 1m 40s. The report is generated
+from the normal QEMU diagnostics and published in the resource-footprint
+artifact and job summary. The collector does not change allocator capacities,
+page-table behavior, Stack sizes, reclamation, security checks or production
+boot behavior.
 
-### R-01D — Stack and boot-phase high-water accounting (planned)
+### R-01D1 — Cross-profile Bootstrap Stack high-water report (candidate)
 
-Reuse existing per-profile Stack watermarks and boot checkpoints to report
-comparable boot-phase and stack high-water data. Add allocator high-water
-counters only where they can be bounded and safely observed. Do not infer
-peak concurrent allocation from cumulative issued-frame counts or from a
-quiescent snapshot. Do not resize stacks or infer steady-state workloads.
+See [RESOURCE_STACK_HIGH_WATER.md](RESOURCE_STACK_HIGH_WATER.md). The new
+host-side collector reuses the existing Stack telemetry validator and
+aggregates all nine QEMU profiles. It reports the maximum observed watermark,
+minimum headroom, largest phase increment and complete per-phase records with
+exact build provenance. Missing or inconsistent profiles fail closed.
 
-### No optimization has been accepted yet
+Allocator peak-concurrent occupancy remains unavailable. The report explicitly
+marks it unavailable rather than inferring it from cumulative issued frames or
+quiescent snapshots. No allocator counter, Stack size, allocator policy or
+ownership transition is changed in R-01D1.
 
-R-01A and R-01B are accepted measurement baselines; R-01C remains a candidate.
-They do not establish minimum-RAM support, steady-state memory usage, a new Buddy capacity,
-or a production reclamation boundary. Do not reduce any capacity, reclaim any
-workspace, resize any stack or change allocator behavior until worst-case
-occupancy, memory-map diversity, failure fallback and ownership lifetimes are
-measured and tested.
+### R-01D2 — Bounded allocator high-water counters (planned)
+
+Consider bounded PMM/Buddy high-water counters only after reviewing
+interrupt-safety, overflow behavior, update/rollback semantics and counter
+lifetime/reset boundaries. Counters must distinguish peak concurrent occupancy
+from cumulative issuance and must not change allocator ownership or policy.
+
+### Measurement boundary
+
+R-01A, R-01B and R-01C are accepted measurement baselines; R-01D1 is a
+candidate. None establishes minimum-RAM support, steady-state memory usage, a
+new Buddy capacity or a production reclamation boundary. Do not reduce any
+capacity, reclaim any workspace, resize any stack or change allocator behavior
+until worst-case occupancy, memory-map diversity, failure fallback and
+ownership lifetimes are measured and tested.

@@ -11,6 +11,9 @@ from pathlib import Path
 
 STACK_PREFIX = re.compile(r"^\[(STACK|STACK-CHECKPOINT)\]\s+")
 KEY_VALUE = re.compile(r"([a-z_]+)=([^\s]+)")
+DEFAULT_STACK_BYTES = 65536
+DEFAULT_MINIMUM_HEADROOM_BYTES = 2048
+DEFAULT_CANARY_BYTES = 256
 PHASE_ORDER = (
     "post_cpu_serial_init",
     "post_cpu_discovery",
@@ -371,9 +374,15 @@ def validate_records(
 def main() -> int:
     argument_parser = argparse.ArgumentParser(description=__doc__)
     argument_parser.add_argument("--serial-log", required=True, type=Path)
-    argument_parser.add_argument("--expected-stack-bytes", type=int, default=65536)
-    argument_parser.add_argument("--minimum-headroom-bytes", type=int, default=2048)
-    argument_parser.add_argument("--expected-canary-bytes", type=int, default=256)
+    argument_parser.add_argument(
+        "--expected-stack-bytes", type=int, default=DEFAULT_STACK_BYTES
+    )
+    argument_parser.add_argument(
+        "--minimum-headroom-bytes", type=int, default=DEFAULT_MINIMUM_HEADROOM_BYTES
+    )
+    argument_parser.add_argument(
+        "--expected-canary-bytes", type=int, default=DEFAULT_CANARY_BYTES
+    )
     args = argument_parser.parse_args()
 
     try:

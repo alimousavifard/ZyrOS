@@ -1,0 +1,63 @@
+# ZyrOS Bootstrap Stack high-water accounting
+
+- **Status:** R-01D1 candidate; exact-commit CI acceptance is pending.
+- **Implementation baseline:** R-01C accepted by CI #236, source `297a3e3f889b83a161424bd1faffdfccacef230e`.
+- **Profiles:** all nine required QEMU acceptance profiles, each using the current 256 MiB guest configuration.
+- **Collection:** host-side aggregation of existing `[STACK]` and `[STACK-CHECKPOINT]` serial records.
+- **Kernel runtime changes:** none. The collector adds no allocation, logging, counter or stack-size changes to the Kernel.
+
+## Purpose
+
+R-01D1 turns the existing per-profile Bootstrap Stack watermark validation into a complete cross-profile resource report. The current `check-stack-telemetry.py` remains the authoritative parser and validator. The new collector reuses its parsing and validation functions, then aggregates the validated phase records from every QEMU profile.
+
+The report is intended to answer:
+
+- What is the highest observed Bootstrap Stack high-water value across all nine profiles?
+- Which profile and checkpoint observed that value?
+- What is the lowest remaining headroom, and where did it occur?
+- Which phase produced the largest incremental increase in high-water usage?
+- Did every profile report the same stack capacity and canary size?
+
+## Profile coverage
+
+The report requires exactly these profiles:
+
+1. `normal`
+2. `exception`
+3. `ist`
+4. `cr3-rollback`
+5. `hhdm-nx-rollback`
+6. `buddy-capacity-free-blocks`
+7. `buddy-capacity-bitmap`
+8. `buddy-capacity-prepared-descriptors`
+9. `buddy-capacity-committed-descriptors`
+
+Missing, duplicated, unknown or invalid profile telemetry fails the report. The existing per-profile validator continues to enforce required checkpoints, ordering, stack geometry, canary size, high-water monotonicity and the 2 KiB minimum headroom.
+
+## Output
+
+`scripts/stack_high_water_report.py` consumes the nine `build/qemu-*-serial.log` files and the existing ELF footprint JSON for provenance. It writes:
+
+- `stack-high-water.json` — complete ordered phase observations and machine-readable cross-profile summary;
+- `stack-high-water.md` — concise cross-profile and per-profile summary for the CI job summary.
+
+The JSON includes the exact source commit, CI run ID, Rust toolchain, target triple, build profile and configured guest RAM. Each profile records its peak high-water, peak phase, minimum headroom, final headroom, largest phase increment and all validated phase observations.
+
+## Allocator high-water boundary
+
+Allocator peak-concurrent occupancy remains **unavailable**. The current Kernel exposes cumulative issued-frame counts and selected quiescent snapshots, but not a bounded peak-concurrent PMM/Buddy allocation counter. The report explicitly emits null peak fields and marks cumulative issuance as not being a peak measurement.
+
+Do not add allocator counters in this phase. A later R-01D2 change may introduce bounded counters only after their update/rollback semantics, interrupt-safety, overflow behavior, and reset/lifetime boundaries are reviewed. Such counters must not change allocator ownership or allocation policy.
+
+## Interpretation and limitations
+
+- The report covers the Bootstrap Stack checkpoints emitted by the current Kernel. It is not a proof for future SMP, interrupt, thread, process or user-mode call paths.
+- The existing stack watermark does not automatically measure the separate IST1 stack, per-CPU stacks or future thread/user stacks.
+- A high-water watermark is a historical maximum observed by the current boot instrumentation, not a static worst-case proof for all possible execution paths.
+- The 256 MiB QEMU guest is a test configuration, not a minimum-RAM support claim.
+- Stack capacity, observed high-water, canary, allocator occupancy, PMM frame inventory and static workspace capacity are separate quantities and must not be added together.
+- This collector runs on the host after QEMU profiles complete and does not alter the Kernel runtime path.
+
+## Acceptance boundary
+
+R-01D1 is accepted only when the exact pushed commit passes the full CI workflow, including all nine QEMU profiles, the existing stack telemetry validation, physical-memory accounting, dependency governance, Rust formatting, host/freestanding tests, Clippy, Kernel/ELF/W^X checks and ISO creation. A local Python-only pass is not an exact-commit acceptance.

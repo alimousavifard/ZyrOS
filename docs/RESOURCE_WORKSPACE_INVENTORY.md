@@ -1,6 +1,6 @@
 # ZyrOS static resource workspace inventory
 
-- **Status:** accepted static inventory; partial runtime observations added by the R-01C candidate.
+- **Status:** accepted static inventory; partial runtime observations are included in the R-01C report accepted by CI #236.
 - **Baseline:** CI #235 (`47a99f74d80e5cbf7d418b902d67923e8789158e`).
 
 ## Scope
@@ -60,10 +60,12 @@ totals.
 ## Runtime observations remain partial
 
 The symbol table reports reserved static capacity, not how many entries are
-occupied. The R-01C candidate adds read-only observations where the existing
+occupied. The R-01C accepted report adds read-only observations where the existing
 normal-boot diagnostics already expose counts or preflight requirements. It
-still does not provide a complete peak-occupancy profile. R-01D must add
-bounded high-water observations for:
+still does not provide a complete peak-occupancy profile. R-01D2 may add
+bounded allocator high-water observations only after a separate safety review.
+R-01D1 reports the existing Bootstrap Stack high-water evidence across all
+nine profiles. Remaining measurements include:
 
 - Buddy free-block metadata occupancy and peak fragmentation beyond the current source-derived slot requirement;
 - PMM free, restored and fallback workspace high-water across normal and capacity-fallback profiles;

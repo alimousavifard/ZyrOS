@@ -399,6 +399,23 @@ jobs:
           QEMU_EXPECT_BUDDY_CAPACITY_FALLBACK: committed-descriptors
         run: bash ./scripts/test-qemu.sh
 
+      - name: Report Bootstrap Stack high-water across all QEMU profiles
+        shell: bash
+        run: |
+          python3 scripts/stack_high_water_report.py \
+            --footprint-json build/resource-footprint/resource-footprint.json \
+            --profile normal=build/qemu-normal-serial.log \
+            --profile exception=build/qemu-exception-serial.log \
+            --profile ist=build/qemu-ist-serial.log \
+            --profile cr3-rollback=build/qemu-cr3-rollback-serial.log \
+            --profile hhdm-nx-rollback=build/qemu-hhdm-nx-rollback-serial.log \
+            --profile buddy-capacity-free-blocks=build/qemu-buddy-capacity-free-blocks-serial.log \
+            --profile buddy-capacity-bitmap=build/qemu-buddy-capacity-bitmap-serial.log \
+            --profile buddy-capacity-prepared-descriptors=build/qemu-buddy-capacity-prepared-descriptors-serial.log \
+            --profile buddy-capacity-committed-descriptors=build/qemu-buddy-capacity-committed-descriptors-serial.log \
+            --output-dir build/resource-footprint
+          cat build/resource-footprint/stack-high-water.md >> "$GITHUB_STEP_SUMMARY"
+
       - name: Account physical memory from normal QEMU diagnostics
         shell: bash
         run: |

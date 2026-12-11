@@ -118,16 +118,20 @@ test(perf): measure kernel and boot resource footprint
   23-object registry and CI symbol-accounting check validate exact symbols,
   capacity, alignment and non-overlap. Static capacity remains distinct from
   live occupancy.
-- **R-01C — Physical-memory accounting (candidate instrumentation):** consume
+- **R-01C — Physical-memory accounting (accepted by CI #236):** consume
   existing normal-QEMU diagnostics and reconcile firmware/bootloader map
   categories, reservation records, PMM frame totals, HHDM coverage, active
   page-table frames, Buddy metadata and committed-zone accounting. Compare
-  available runtime requirements with the static workspace registry. Keep the
-  collector host-side to avoid Kernel runtime overhead.
-- **R-01D — Stack and allocator high-water accounting (planned):** reuse
-  per-profile Stack watermarks and add bounded allocator/workspace high-water
-  counters only where safe. Report boot checkpoints and quiescent snapshots;
-  do not infer peak concurrent allocation from cumulative issued frames.
+  available runtime requirements with the static workspace registry. The
+  host-side collector is published in the resource-footprint artifact.
+- **R-01D1 — Cross-profile Bootstrap Stack high-water report (candidate):**
+  reuse the existing validated Stack watermarks from all nine QEMU profiles;
+  report peak high-water, minimum headroom, largest phase increment and
+  per-phase observations with exact provenance. Keep allocator peak occupancy
+  explicitly unavailable; do not infer it from cumulative issued frames.
+- **R-01D2 — Bounded allocator high-water counters (planned):** add counters
+  only after interrupt-safety, overflow, rollback and reset/lifetime semantics
+  are reviewed. Do not change allocator ownership or policy.
 - **R-01E — CI resource report (planned):** publish machine-readable and
   human-readable reports with exact commit, toolchain, build mode, guest RAM,
   profile, units, collection method, cross-checks and known limitations.

@@ -36,7 +36,7 @@ recovery. See [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) and proposed
 | Milestone | Goal | Status | Acceptance gate |
 |---|---|---|---|
 | R-00 | Define cross-cutting resource-efficiency principles and security guardrails | **Documented; ADR-038 expanded and proposed for review** | Architecture/product/development docs aligned; budget, pressure, fairness and AI-authority rules specified; no unsupported minimum-RAM claim |
-| R-01 | Establish ELF, static workspace and runtime memory baseline | **R-01A accepted #234; R-01B accepted #235; R-01C candidate instrumentation** | Exact-commit reports for ELF/static storage and physical memory; R-01D allocator/Stack high-water and boot-peak evidence remain open; steady-state only when a sustained runtime exists |
+| R-01 | Establish ELF, static workspace and runtime memory baseline | **R-01A accepted #234; R-01B accepted #235; R-01C accepted #236; R-01D1 candidate** | Exact-commit reports for ELF/static storage and physical memory; cross-profile Stack high-water candidate; allocator peak and boot-peak evidence remain open; steady-state only when a sustained runtime exists |
 | R-02 | Validate constrained-memory boot and failure behavior | Planned | QEMU RAM-size matrix, admission/fallback and exhaustion cases; explicit supported minimum only after full acceptance |
 | R-03 | Reduce Kernel metadata and paging overhead where measurements justify it | Planned | Before/after evidence; preserve ownership, zeroing, W^X, TLB, rollback and PMM/Buddy accounting |
 | R-04 | Add hierarchical resource budgets, pressure handling and fairness to services/workloads | Planned | Per-service/workload memory, CPU, I/O and concurrency contracts; admission, quotas, back-pressure, non-starvation, ordered reclamation and recovery |
@@ -46,8 +46,10 @@ recovery. See [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) and proposed
 
 R-01 is measurement-only: do not change allocator capacities, Stack sizes,
 page-size policy or security checks before the baseline is established. R-01C
-is a host-side collector over existing diagnostics; it does not add Kernel
-runtime instrumentation. R-02 then validates constrained-memory boot and failure behavior. Exact device RAM
+is accepted as a host-side physical-memory collector over existing diagnostics;
+R-01D1 adds cross-profile Stack high-water aggregation without Kernel runtime
+instrumentation. R-02 then validates constrained-memory boot and failure
+behavior. Exact device RAM
 thresholds remain undecided until complete R-02 evidence exists. Runtime budget
 enforcement must wait for the owning service/process boundaries and must not be
 simulated by documentation-only claims.

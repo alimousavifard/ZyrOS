@@ -1,22 +1,35 @@
-## Candidate — R-01C physical-memory accounting (pending exact-commit CI)
+## Candidate — R-01D1 Bootstrap Stack high-water report (pending exact-commit CI)
 
-- Add a host-side collector that reads the existing normal-QEMU serial log,
-  ELF footprint JSON and static workspace registry.
-- Reconcile normalized memory-map categories, reservation record parity,
-  aligned PMM frame totals, bootloader reclaim, active page-table ownership,
-  HHDM coverage, Buddy metadata element sizes, late PMM quiescence and committed
-  Buddy-zone totals.
-- Compare observed runtime counts and preflight requirements with static
-  workspace capacities, preserving the distinction between requirements,
-  current counts, peak occupancy and fixed capacity.
-- Publish `physical-memory-accounting.json` and
-  `physical-memory-accounting.md` inside the existing resource-footprint CI
-  artifact and job summary. No Kernel runtime instrumentation or memory
-  ownership behavior is changed.
-- Local validation: 13 new parser regressions pass; the collector also parses
-  the exact CI #235 normal-boot log and reconciles 64,770 PMM frames, 55 Buddy
-  zones and 15 workspace observations. Rustfmt/Cargo/Clippy/Kernel/QEMU for the
-  candidate require exact-commit CI.
+- Aggregate the existing validated Stack checkpoints from all nine QEMU
+  profiles into `stack-high-water.json` and `stack-high-water.md`.
+- Report cross-profile peak high-water, minimum headroom, largest phase
+  increment and complete ordered per-phase observations with exact build
+  provenance.
+- Reuse `check-stack-telemetry.py` as the authoritative parser and validator;
+  reject missing, duplicate, unknown or inconsistent profiles.
+- Keep allocator peak-concurrent occupancy explicitly unavailable. Do not
+  reinterpret cumulative issued frames or quiescent snapshots as peak values.
+- Host-side only: no Kernel counters, allocation, stack resizing, allocator
+  policy or ownership transition is changed.
+- Local validation: seven new report regressions pass; full repository and exact-
+  commit CI validation remain required.
+
+## Accepted — R-01C physical-memory accounting (CI #236)
+
+- Exact accepted source commit: `297a3e3f889b83a161424bd1faffdfccacef230e`
+  (`test(perf): add physical memory accounting report`).
+- GitHub Actions run `48767814294` / CI #236 succeeded on 2026-12-11 in 1m 40s;
+  the Kernel/QEMU job completed in 1m 36s.
+- Added a host-side collector that reconciles normalized memory-map
+  categories, reservation records, aligned PMM frame totals, bootloader reclaim,
+  active page-table ownership, HHDM coverage, Buddy metadata and committed-zone
+  accounting against the static workspace registry.
+- Published `physical-memory-accounting.json` and
+  `physical-memory-accounting.md` in the existing resource-footprint artifact
+  and CI job summary. No Kernel runtime instrumentation, allocator capacity,
+  memory ownership or production boot behavior changed.
+- The run produced five artifacts, including the 1.48 MB ISO, boot diagnostics,
+  full source snapshot, dependency/license report and resource-footprint report.
 
 ## Accepted — R-01B static workspace inventory (CI #235)
 

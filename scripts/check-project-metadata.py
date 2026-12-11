@@ -77,6 +77,26 @@ require((ROOT / "scripts/physical_memory_accounting.py").is_file()
         and "PMM-LATE-QUIESCENCE" in read("scripts/physical_memory_accounting.py")
         and "BUDDY-COMMITTED-ZONE" in read("scripts/physical_memory_accounting.py"),
         "R-01C physical-memory accounting collector, regression tests or CI artifact integration is incomplete")
+stack_high_water_profiles = (
+    "normal",
+    "exception",
+    "ist",
+    "cr3-rollback",
+    "hhdm-nx-rollback",
+    "buddy-capacity-free-blocks",
+    "buddy-capacity-bitmap",
+    "buddy-capacity-prepared-descriptors",
+    "buddy-capacity-committed-descriptors",
+)
+require((ROOT / "scripts/stack_high_water_report.py").is_file()
+        and (ROOT / "tests/test_stack_high_water_report.py").is_file()
+        and (ROOT / "docs/RESOURCE_STACK_HIGH_WATER.md").is_file()
+        and "Report Bootstrap Stack high-water across all QEMU profiles" in workflow
+        and all(f"--profile {profile}=build/qemu-{profile}-serial.log" in workflow
+                for profile in stack_high_water_profiles)
+        and "stack-high-water.json" in read("scripts/stack_high_water_report.py")
+        and "check-stack-telemetry.py" in read("scripts/stack_high_water_report.py"),
+        "R-01D1 cross-profile Stack high-water report, regression tests or CI integration is incomplete")
 
 # CI performance optimizations must preserve the existing acceptance gates.
 require("actions/cache@v6" in workflow

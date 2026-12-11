@@ -214,11 +214,13 @@ python3 scripts/resource_footprint.py \
 ```
 
 CI uploads the JSON/Markdown reports, raw `readelf`/`nm` output and linker map
-as `zyros-resource-footprint-baseline`. ELF file size, `PT_LOAD` ranges,
-allocated sections and symbol rankings are separate views; never add them
-together. R-01A measures the linked image only. Physical-frame occupancy,
-allocator metadata, runtime workspace occupancy and boot peak remain later
-measurement phases.
+as `zyros-resource-footprint-baseline`. R-01C adds physical-memory accounting
+from the normal QEMU serial log. R-01D1 adds a cross-profile Bootstrap Stack
+high-water report using all nine serial logs; see
+[RESOURCE_STACK_HIGH_WATER.md](RESOURCE_STACK_HIGH_WATER.md). ELF file size,
+`PT_LOAD` ranges, allocated sections, physical frames and symbol rankings are
+separate views; never add them together. Allocator peak-concurrent occupancy
+remains unavailable until a separately reviewed instrumentation phase.
 
 These inspect ELF segments, sections and symbols; they do not by themselves
 measure total runtime RAM. The current QEMU runner uses a 256 MiB guest. It does

@@ -1,6 +1,6 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline:** latest accepted exact-commit CI #231, commit `ff6d7d103142d3b46db93bd5d4e63832c03eb2c7`, 2026-12-11.
+**Assessment baseline:** latest accepted exact-commit CI #236, commit `297a3e3f889b83a161424bd1faffdfccacef230e`, 2026-12-11.
 **Kernel package:** `0.0.80` experimental.
 **Release status:** no stable or generally usable OS release.
 
@@ -36,9 +36,10 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
   non-inlined post-BootInfo boundary and Stack checkpoints remain unchanged.
 - The ELF audit verified the 64 KiB-aligned Buddy pool at
   `0xffffffff80230000`; all four PT_LOAD segments passed W^X validation.
-- Latest accepted CI #231 final Bootstrap Stack headroom is 48,600–49,784
-  bytes; both the 2 KiB hard minimum and 16 KiB engineering target pass in all
-  nine profiles.
+- The latest documented nine-profile Bootstrap Stack headroom range is
+  48,600–49,784 bytes from CI #231; both the 2 KiB hard minimum and 16 KiB
+  engineering target passed in those profiles. CI #236 retained all nine
+  QEMU profile gates while accepting R-01C physical-memory accounting.
 - K-04B1 read-only machine inventory extraction is accepted by exact-commit
   CI #205; K-04B2A typed descriptor-state capture is accepted by CI #207;
   K-04B2B1/B2 reservation audit and construction extraction are included in
@@ -51,7 +52,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 |---|---|---|
 | Product and architecture | Vision and initial contracts; proposed ADR-038 resource-efficiency policy | Final reviewed product requirements, complete canonical Node/Device contract and measured resource budgets |
 | Repository and CI | Strong experimental foundation | Warning cleanup, security/advisory governance, signed release pipeline |
-| Resource efficiency | Expanded policy proposed in ADR-038; R-01A/B accepted by CI #234/#235; R-01C candidate | R-01C/D complete physical-memory and high-water baseline, R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
+| Resource efficiency | Expanded policy proposed in ADR-038; R-01A/B/C accepted by CI #234/#235/#236; R-01D1 candidate | R-01D2 allocator peak counters, R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
 | Boot and CPU | Early implementation; K-04A through K-04D3 accepted by CI #231 | K-04D4 activation readiness; hardware IRQ entry and interrupt-controller runtime |
 | Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service; resource baseline and constrained-RAM matrix |
 | ACPI and hardware | Discovery foundation | MADT/FADT parsing, PAT/MMIO, xAPIC/IOAPIC and hardware timer |
@@ -65,9 +66,10 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 
 1. K-04D4–K-04D5: complete activation-readiness and detached lifecycle/NX
    phases; then finish K-04E–K-04F while preserving all nine QEMU behaviors.
-2. R-01C/D: complete physical-memory and allocator/Stack high-water accounting
-   without changing allocator, Stack or paging behavior; proceed to constrained-
-   memory validation only after the baseline is trustworthy.
+2. In parallel, R-01D1 can complete cross-profile Bootstrap Stack high-water
+   reporting without changing Stack or paging behavior; consider allocator
+   peak counters only as the separately reviewed R-01D2. Proceed to R-02
+   constrained-memory validation only after the baseline is trustworthy.
 3. B2.0B.2: parse bounded immutable ACPI MADT/FADT snapshots.
 4. B2.0C/B2.1/B2.2/B2.3: PAT/MMIO, xAPIC/IOAPIC and one-shot hardware timer
    proof.
@@ -80,28 +82,34 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 
 ## Release boundary
 
-The nine QEMU profiles validated by CI #231 prove the tested boot, exception, IST, four PMM capacity-fallback paths, test-only
-CR3 rollback and HHDM NX rollback paths. They do not prove production CR3
+The nine QEMU profiles validated by CI #236 prove the tested boot, exception,
+IST, four PMM capacity-fallback paths, test-only CR3 rollback and HHDM NX
+rollback paths. They do not prove production CR3
 activation, SMP, preemption, user-mode isolation, filesystem durability,
 networking, APIC routing, hardware-timer operation or a usable end-user
 environment. Production CR3 activation remains **NO-GO**.
 
-## Latest accepted resource-efficiency baseline — R-01B (CI #235)
+## Latest accepted resource-efficiency baseline — R-01C (CI #236)
 
-Exact-commit CI #235 accepted source commit
-`47a99f74d80e5cbf7d418b902d67923e8789158e`. The complete workflow passed 208
-Python repository regressions, 88 host memory-core tests plus one compile-fail
-documentation test, 33 hosted-platform tests, dependency governance for 86
-packages with zero policy failures, strict Rustfmt, freestanding checks, both
-Clippy jobs, Kernel build, ELF/W^X, ISO and all nine QEMU profiles.
+Exact-commit CI #236 accepted source commit
+`297a3e3f889b83a161424bd1faffdfccacef230e`
+(`test(perf): add physical memory accounting report`). GitHub Actions run
+`48767814294` completed successfully in 1m 40s; the Kernel/QEMU job completed
+in 1m 36s. The workflow retained the full host, freestanding, dependency,
+formatting, Clippy, Kernel, ELF/W^X, ISO and nine-profile QEMU acceptance path.
 
-R-01B registers 23 significant static Kernel objects and checks symbol size,
-capacity, alignment, non-overlap and unregistered large BSS/data objects. The
-registered static capacity totals 2,080,424 bytes. This is not live occupancy;
-no allocator capacity, Stack size or Kernel runtime behavior changed.
+R-01C adds a host-side physical-memory report that reconciles memory-map
+categories, reservation records, PMM frame totals, bootloader reclaim, active
+page-table ownership, HHDM coverage, Buddy metadata and committed-zone totals
+against the static workspace registry. The machine-readable and Markdown
+reports are published in the existing resource-footprint artifact and job
+summary. No Kernel runtime counter, allocator capacity, ownership transition
+or production boot behavior changed.
 
-R-01C adds a host-side physical-memory report candidate over existing QEMU
-diagnostics. It is not accepted until the exact candidate commit passes CI.
+R-01A and R-01B remain accepted by CI #234 and #235. R-01D1 is the next
+candidate: a host-side report of validated Bootstrap Stack high-water records
+across all nine QEMU profiles. Allocator peak-concurrent occupancy remains
+unavailable and must not be inferred from cumulative issued-frame counts.
 Production CR3 activation remains **NO-GO**.
 
 ## Prior accepted change — K-04D3 (CI #231)

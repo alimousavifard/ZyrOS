@@ -1,7 +1,9 @@
 # ZyrOS physical-memory accounting
 
-- **Status:** R-01C instrumentation candidate; exact-commit CI acceptance is pending.
-- **Evidence baseline:** CI #235, source `47a99f74d80e5cbf7d418b902d67923e8789158e`.
+- **Status:** R-01C accepted by exact-commit CI #236.
+- **Accepted source:** `297a3e3f889b83a161424bd1faffdfccacef230e`.
+- **Acceptance run:** GitHub Actions `48767814294`, completed successfully in 1m 40s.
+- **Numeric reference snapshot:** CI #235, source `47a99f74d80e5cbf7d418b902d67923e8789158e`.
 - **QEMU profile:** normal, 256 MiB configured guest RAM.
 - **Collection:** host-side parser over existing serial diagnostics, ELF footprint JSON and the static workspace registry.
 - **Kernel runtime changes:** none. The collector adds no allocation, logging or counter overhead to the Kernel.
@@ -22,7 +24,7 @@ The report keeps these domains separate:
 
 A map's `RESERVED` bytes are not proof of installed RAM. They can include MMIO holes and device apertures. Reservation claim-byte sums can count overlapping same-owner claims more than once. HHDM coverage is mapping coverage, not consumed RAM. PMM frame inventory is not the amount of memory currently allocated to the Kernel.
 
-## CI #235 baseline
+## Numeric reference snapshot from CI #235
 
 ### Memory map
 
@@ -151,6 +153,16 @@ It writes:
 
 The CI workflow runs it after the existing QEMU profiles and publishes both reports inside the existing `zyros-resource-footprint-baseline` artifact and the GitHub Actions job summary. The collector adds no Kernel runtime counters and does not remove or relax any existing security, Clippy, Rustfmt, W^X, rollback, fallback or QEMU gate.
 
+## Exact-commit acceptance — CI #236
+
+The R-01C collector and its CI integration were accepted on exact source commit
+`297a3e3f889b83a161424bd1faffdfccacef230e` by GitHub Actions run
+`48767814294` / CI #236. The run completed successfully in 1m 40s and produced
+the resource-footprint artifact containing the machine-readable and Markdown
+physical-memory reports. The numeric tables above are retained as the CI #235
+reference snapshot; this acceptance records the collector and CI gate, not a
+newly transcribed set of #236 artifact values.
+
 ## Limitations and next phase
 
 - This report is based on the current normal QEMU profile, not a matrix of RAM sizes or physical devices.
@@ -160,4 +172,8 @@ The CI workflow runs it after the existing QEMU profiles and publishes both repo
 - Steady-state workload memory is unavailable because ZyrOS does not yet have a sustained user workload.
 - No allocator capacity, stack size, page-table behavior, ownership rule or security invariant changes in R-01C.
 
-Next: R-01D should add bounded high-water evidence for allocator workspaces and stack phases across every accepted QEMU profile. R-02 should then validate constrained-memory boot and exhaustion/fallback behavior before any capacity is reduced.
+Next: R-01D1 adds a host-side Bootstrap Stack high-water report across all nine
+accepted QEMU profiles; allocator peak-concurrent occupancy remains unavailable
+until a separately reviewed R-01D2 counter design is justified. R-02 should then
+validate constrained-memory boot and exhaustion/fallback behavior before any
+capacity is reduced. See [RESOURCE_STACK_HIGH_WATER.md](RESOURCE_STACK_HIGH_WATER.md).
