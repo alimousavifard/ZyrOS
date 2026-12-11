@@ -101,6 +101,17 @@ class ActivationReadinessPhaseTests(unittest.TestCase):
         ):
             self.assertIn(marker, self.orchestrator)
 
+    def test_cr3_rollback_reads_candidate_from_typed_readiness_phase(self) -> None:
+        marker = "// Bit 63 is the write-only CR3 no-flush control"
+        rollback = self.orchestrator.index(marker)
+        candidate_cr3 = self.orchestrator.index("let candidate_cr3 =", rollback)
+        candidate_line = self.orchestrator[candidate_cr3:].splitlines()[0]
+        self.assertEqual(
+            candidate_line,
+            "let candidate_cr3 = readiness.report.candidate_cr3_value();",
+        )
+        self.assertNotIn("readiness_report", self.orchestrator[rollback:])
+
     def test_audit_failure_diagnostics_are_preserved_in_phase(self) -> None:
         self.assertIn("[READINESS] GDT code descriptor audit: ", self.phase)
         self.assertIn("[READINESS] exception path audit: ", self.phase)

@@ -5857,7 +5857,7 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         // Bit 63 is the write-only CR3 no-flush control when PCID is enabled;
         // keep the saved/logged value in the exact form used by rollback.
         let old_cr3 = cpu_paging_state.raw_cr3() & !(1u64 << 63);
-        let candidate_cr3 = readiness_report.candidate_cr3_value();
+        let candidate_cr3 = readiness.report.candidate_cr3_value();
         if (old_cr3 & !0xfff) != cpu_paging_state.active_root_physical_address()
             || (candidate_cr3 & !0xfff) != candidate_root_physical_address
         {
