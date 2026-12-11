@@ -77,20 +77,14 @@ pub(super) fn prepare(inputs: CandidateHhdmInputs<'_, '_, '_, '_, '_>) -> Candid
     } {
         Ok(report) => report,
         Err(error) => {
-            serial::write_str(
-                "[FAIL] Complete allocatable HHDM construction: ",
-            );
+            serial::write_str("[FAIL] Complete allocatable HHDM construction: ");
             serial::write_str(error.as_str());
             serial::write_str("\r\n");
-            debugcon_write_str(
-                "[DEBUG] ZYROS_COMPLETE_KERNEL_ADDRESS_SPACE_FAILED\r\n",
-            );
+            debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_ADDRESS_SPACE_FAILED\r\n");
             crate::arch::x86_64::halt_forever();
         }
     };
-    serial::write_str(
-        "[ OK ] Complete allocatable HHDM ranges mapped into detached root\r\n",
-    );
+    serial::write_str("[ OK ] Complete allocatable HHDM ranges mapped into detached root\r\n");
     serial::write_str("[HHDM-CANDIDATE] regions=");
     serial::write_dec_u64(direct_map_build_report.allocatable_regions());
     serial::write_str(" bytes=");
@@ -102,9 +96,7 @@ pub(super) fn prepare(inputs: CandidateHhdmInputs<'_, '_, '_, '_, '_>) -> Candid
     serial::write_str(" reused_pages=");
     serial::write_dec_u64(direct_map_build_report.reused_pages());
     serial::write_str("\r\n");
-    debugcon_write_str(
-        "[DEBUG] ZYROS_COMPLETE_HHDM_POPULATION_PASSED\r\n",
-    );
+    debugcon_write_str("[DEBUG] ZYROS_COMPLETE_HHDM_POPULATION_PASSED\r\n");
     report_bootstrap_stack_checkpoint(
         "post_candidate_mapping_build",
         bootstrap_stack_start,
@@ -116,22 +108,14 @@ pub(super) fn prepare(inputs: CandidateHhdmInputs<'_, '_, '_, '_, '_>) -> Candid
         candidate_page_table,
         direct_map_build_report,
     ) {
-        serial::write_str(
-            "[FAIL] Detached 2 MiB page mapping lifecycle: ",
-        );
+        serial::write_str("[FAIL] Detached 2 MiB page mapping lifecycle: ");
         serial::write_str(error.as_str());
         serial::write_str("\r\n");
-        debugcon_write_str(
-            "[DEBUG] ZYROS_2M_PAGE_LIFECYCLE_FAILED\r\n",
-        );
+        debugcon_write_str("[DEBUG] ZYROS_2M_PAGE_LIFECYCLE_FAILED\r\n");
         crate::arch::x86_64::halt_forever();
     }
-    serial::write_str(
-        "[ OK ] Detached 2 MiB page mapping unmap/remap lifecycle passed\r\n",
-    );
-    debugcon_write_str(
-        "[DEBUG] ZYROS_2M_PAGE_LIFECYCLE_PASSED\r\n",
-    );
+    serial::write_str("[ OK ] Detached 2 MiB page mapping unmap/remap lifecycle passed\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_2M_PAGE_LIFECYCLE_PASSED\r\n");
 
     let buddy_hhdm_admission = match kernel_address_space::audit_buddy_hhdm_admission(
         active_page_table,
@@ -149,14 +133,10 @@ pub(super) fn prepare(inputs: CandidateHhdmInputs<'_, '_, '_, '_, '_>) -> Candid
     ) {
         Ok(report) => report,
         Err(error) => {
-            serial::write_str(
-                "[FAIL] Buddy HHDM admission audit: ",
-            );
+            serial::write_str("[FAIL] Buddy HHDM admission audit: ");
             serial::write_str(error.as_str());
             serial::write_str("\r\n");
-            debugcon_write_str(
-                "[DEBUG] ZYROS_BUDDY_HHDM_ADMISSION_FAILED\r\n",
-            );
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_ADMISSION_FAILED\r\n");
             crate::arch::x86_64::halt_forever();
         }
     };
@@ -171,9 +151,7 @@ pub(super) fn prepare(inputs: CandidateHhdmInputs<'_, '_, '_, '_, '_>) -> Candid
     serial::write_str(" bytes=");
     serial::write_dec_u64(direct_map_audit_report.bytes_checked());
     serial::write_str("\r\n");
-    debugcon_write_str(
-        "[DEBUG] ZYROS_COMPLETE_HHDM_AUDIT_PASSED\r\n",
-    );
+    debugcon_write_str("[DEBUG] ZYROS_COMPLETE_HHDM_AUDIT_PASSED\r\n");
     serial::write_str(
         "[ OK ] Buddy zone inventory admitted by complete active/candidate HHDM audit\r\n",
     );
@@ -186,43 +164,32 @@ pub(super) fn prepare(inputs: CandidateHhdmInputs<'_, '_, '_, '_, '_>) -> Candid
     serial::write_str(" mapped_pages=");
     serial::write_dec_u64(direct_map_audit_report.pages_checked());
     serial::write_str("\r\n");
-    debugcon_write_str(
-        "[DEBUG] ZYROS_BUDDY_HHDM_ADMISSION_PASSED\r\n",
-    );
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_ADMISSION_PASSED\r\n");
     report_bootstrap_stack_checkpoint(
         "post_hhdm_admission",
         bootstrap_stack_start,
         bootstrap_stack_end,
     );
 
-    let candidate_table_audit = match kernel_address_space::audit_candidate_table_frames(
-        candidate_page_table,
-        hhdm_offset,
-    ) {
-        Ok(report) => report,
-        Err(error) => {
-            serial::write_str(
-                "[FAIL] Candidate page-table HHDM reachability: ",
-            );
-            serial::write_str(error.as_str());
-            serial::write_str("\r\n");
-            debugcon_write_str(
-                "[DEBUG] ZYROS_CANDIDATE_TABLE_HHDM_AUDIT_FAILED\r\n",
-            );
-            crate::arch::x86_64::halt_forever();
-        }
-    };
-    serial::write_str(
-        "[ OK ] Candidate page-table workspace is reachable through candidate HHDM\r\n",
-    );
+    let candidate_table_audit =
+        match kernel_address_space::audit_candidate_table_frames(candidate_page_table, hhdm_offset)
+        {
+            Ok(report) => report,
+            Err(error) => {
+                serial::write_str("[FAIL] Candidate page-table HHDM reachability: ");
+                serial::write_str(error.as_str());
+                serial::write_str("\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_CANDIDATE_TABLE_HHDM_AUDIT_FAILED\r\n");
+                crate::arch::x86_64::halt_forever();
+            }
+        };
+    serial::write_str("[ OK ] Candidate page-table workspace is reachable through candidate HHDM\r\n");
     serial::write_str("[TABLE-HHDM] workspace_frames=");
     serial::write_dec_u64(candidate_table_audit.workspace_frames());
     serial::write_str(" active_frames=");
     serial::write_dec_u64(candidate_table_audit.active_frames());
     serial::write_str("\r\n");
-    debugcon_write_str(
-        "[DEBUG] ZYROS_CANDIDATE_TABLE_HHDM_AUDIT_PASSED\r\n",
-    );
+    debugcon_write_str("[DEBUG] ZYROS_CANDIDATE_TABLE_HHDM_AUDIT_PASSED\r\n");
 
     CandidateHhdmEvidence {
         direct_map_audit_report,
