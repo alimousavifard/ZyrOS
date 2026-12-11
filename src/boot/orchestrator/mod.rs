@@ -4137,8 +4137,8 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         arch::x86_64::halt_forever();
     }
 
-    let readiness = activation_readiness::prepare(
-        activation_readiness::ActivationReadinessInputs {
+    let readiness =
+        activation_readiness::prepare(activation_readiness::ActivationReadinessInputs {
             cpu_paging_state,
             active_page_table: &page_table_inspector,
             candidate_page_table: &mut critical_page_table,
@@ -4161,8 +4161,7 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
             hhdm_offset,
             kernel_code_start: kernel_image_layout.segments()[0].start(),
             kernel_code_end: kernel_image_layout.segments()[0].end(),
-        },
-    );
+        });
 
     arch::x86_64::serial::write_str("[READINESS] exception_gates=");
     arch::x86_64::serial::write_dec_u64(readiness.exception_gate_count);

@@ -23,17 +23,10 @@ use crate::arch::x86_64::{
 use crate::boot::activation::{candidate_hhdm_frame_is_safe, candidate_range_matches_active};
 
 /// All previously validated inputs required for the read-only readiness audit.
-pub(super) struct ActivationReadinessInputs<
-    'a,
-    'active_view,
-    'candidate_view,
-    'slots,
-    'allocator,
-> {
+pub(super) struct ActivationReadinessInputs<'a, 'active_view, 'candidate_view, 'slots, 'allocator> {
     pub(super) cpu_paging_state: PagingCpuState,
     pub(super) active_page_table: &'a PageTableInspector<'active_view>,
-    pub(super) candidate_page_table:
-        &'a mut DetachedPageTable<'candidate_view, 'slots, 'allocator>,
+    pub(super) candidate_page_table: &'a mut DetachedPageTable<'candidate_view, 'slots, 'allocator>,
     pub(super) preflight_verified_mappings: usize,
     pub(super) critical_mappings: &'a [CriticalMapping],
     pub(super) current_rsp_before_reclaim: u64,
@@ -214,7 +207,8 @@ pub(super) fn prepare(
     } else {
         1
     };
-    let tss_ist_policy_supported = limine_base_revision >= crate::boot::MINIMUM_LIMINE_BASE_REVISION
+    let tss_ist_policy_supported = limine_base_revision
+        >= crate::boot::MINIMUM_LIMINE_BASE_REVISION
         && task_state_segment_range.is_some()
         && ist_gate_count == expected_ist_gate_count
         && crate::arch::x86_64::descriptor_tables::active_contract_valid();
@@ -231,11 +225,8 @@ pub(super) fn prepare(
 
     let candidate_root_physical = candidate_page_table.root_physical_address();
     let active_root_physical = cpu_paging_state.active_root_physical_address();
-    let candidate_root_reachable = candidate_hhdm_frame_is_safe(
-        candidate_page_table,
-        hhdm_offset,
-        candidate_root_physical,
-    );
+    let candidate_root_reachable =
+        candidate_hhdm_frame_is_safe(candidate_page_table, hhdm_offset, candidate_root_physical);
     let mut active_page_table_hhdm_reachable = true;
     for record in active_page_table_records {
         if !candidate_hhdm_frame_is_safe(
@@ -248,11 +239,7 @@ pub(super) fn prepare(
         }
     }
     let rollback_root_reachable = active_page_table_hhdm_reachable
-        && candidate_hhdm_frame_is_safe(
-            candidate_page_table,
-            hhdm_offset,
-            active_root_physical,
-        );
+        && candidate_hhdm_frame_is_safe(candidate_page_table, hhdm_offset, active_root_physical);
 
     let has_role = |role: CriticalMappingRole| {
         critical_mappings
