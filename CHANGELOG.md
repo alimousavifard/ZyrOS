@@ -17,11 +17,17 @@
 - Define measured, adaptive resource efficiency as a cross-cutting requirement
   for Kernel, memory management, system services, workloads, Intelligence,
   Device Fabric and build/release engineering.
-- Require explicit RAM/CPU/storage/network/power/latency budgets and before/after
-  evidence while preserving ownership, zeroing, W^X, isolation, TLB, rollback,
-  authorization and audit invariants.
-- Add `docs/RESOURCE_EFFICIENCY.md` and align product, architecture, security,
-  development, roadmap and completion documentation.
+- Require explicit hierarchical Resource Budget Contracts, per-dimension
+  pressure handling, admission control, fairness/anti-starvation, bounded
+  recovery and privacy-aware telemetry.
+- Keep AI resource recommendations advisory: deterministic local policy
+  validates proposals and Kernel mechanisms independently enforce privileged
+  limits and security invariants.
+- Add adaptive-control stability requirements (validated telemetry,
+  hysteresis, cooldown and rate limits) and separate resource classes from
+  platform capabilities.
+- Add `RESOURCE_BUDGET_CONTRACT_TEMPLATE.md` as a review aid, explicitly not a
+  runtime configuration or enforcement claim.
 - No minimum-RAM support claim or runtime optimization is introduced by this
   documentation-only proposal. R-01 must establish the measured baseline.
 

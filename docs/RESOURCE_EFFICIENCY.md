@@ -21,6 +21,25 @@ ZyrOS should scale up when resources are available and degrade gracefully when
 they are constrained. Optional capabilities must not impose mandatory costs on
 a device that does not use them.
 
+Optimization follows a strict priority order:
+
+1. **Security and safety invariants:** never weakened or traded for a benchmark.
+2. **Functional correctness and required deadlines:** the workload must still
+   produce correct results and meet its declared safety/latency contract.
+3. **Reliability and recovery:** retain required reserves, bounded failure and
+   recoverability.
+4. **Isolation and fairness:** one workload must not degrade unrelated or
+   higher-criticality workloads beyond their declared contracts.
+5. **Resource/performance optimization:** among candidates that satisfy the
+   preceding constraints, select the best measured trade-off for the device and
+   workload.
+
+Do not collapse these dimensions into one universal score. Treat security,
+correctness, hard deadlines and required recovery reserves as constraints;
+compare RAM, CPU, latency, throughput, I/O, energy and storage costs within the
+remaining feasible set. A change that improves one metric but violates a hard
+constraint is rejected, not scored as a trade-off.
+
 ## 2. Resource dimensions
 
 Every subsystem should account for the dimensions that materially affect it:
@@ -63,7 +82,9 @@ The first measurement baseline (R-01) must distinguish at least:
 - `.text`, `.rodata`, `.data`, `.bss` and dedicated stacks;
 - fixed workspaces and their actual occupancy;
 - reserved, usable, allocated, free and reclaimable physical frames;
-- boot-time peak from post-boot steady-state usage;
+- boot-time peak from a boot-complete/quiescent snapshot; report steady-state
+  workload usage only for runtimes that actually execute sustained workloads,
+  and mark it unavailable for the current boot-only Kernel;
 - allocator metadata from payload memory;
 - page-table frames from mapped physical memory.
 
@@ -91,6 +112,51 @@ A resource-aware component may select a smaller cache, defer optional services,
 reduce concurrency, choose a smaller model or use a remote/alternate provider
 when policy permits. It must not silently exceed its budget or convert resource
 pressure into weaker authorization or isolation.
+
+### 4.1 Resource Budget Contract
+
+Every independently managed subsystem or workload must have a documented
+resource-budget contract before it is allowed to consume unbounded or
+system-significant resources. The contract should identify:
+
+| Field | Required meaning |
+|---|---|
+| Owner | The component accountable for enforcing and reporting the budget |
+| Scope | Node, subsystem, service, workload, user, Agent or child workload |
+| Device class/capabilities | The declared resource profile and required platform features |
+| Resource dimensions | RAM, CPU time, storage, I/O, network, accelerator memory and/or energy as applicable |
+| Minimum | The minimum safe working set required for admission; not a universal support guarantee |
+| Target | Expected working set or service level for the declared workload |
+| Maximum | Enforced ceiling, quota or admission limit |
+| Emergency reserve | Resources unavailable to ordinary workloads and retained for defined recovery/critical paths |
+| Enforcement | The deterministic mechanism that applies the limit |
+| Pressure response | Ordered actions when the budget or system-wide resource is under pressure |
+| Recovery | Conditions for returning to normal operation and restoring deferred work |
+| Measurement | Units, source, collection method, freshness, overhead and auditability |
+
+A budget may be **hard** (enforced ceiling or reservation) or **soft** (target
+used for scheduling and adaptation). The contract must say which. A target is
+not a guarantee, and a configured maximum is not proof that the platform can
+safely provide it. Admission must fail or degrade explicitly when the minimum
+safe working set and required reserves cannot be met. Use the
+[Resource Budget Contract Template](RESOURCE_BUDGET_CONTRACT_TEMPLATE.md) when
+specifying a subsystem; the template is documentation, not runtime policy data.
+
+Budgets are hierarchical. Child workloads, Agents and delegated tasks share the
+parent's aggregate limit; creating additional children must not bypass the
+parent quota. System-wide admission must account for Kernel reservations,
+device-pinned memory, fragmentation margin and emergency reserves before
+accepting workload commitments. Per-subsystem limits must not add up to more
+than the resources actually available to that device class.
+
+### 4.2 Adaptive policy stability
+
+Adaptive controllers must avoid oscillation and resource thrashing. They should
+use measured thresholds, hysteresis, minimum dwell/cooldown intervals,
+rate-limited changes and bounded decision frequency. Thresholds must be
+validated against real workloads; this policy does not prescribe arbitrary
+global percentages. Stale, missing or contradictory telemetry must cause a
+safe deterministic fallback, not optimistic admission.
 
 ## 5. Kernel and memory-management rules
 
@@ -180,6 +246,83 @@ mapping or other consumer may still reference it. On exhaustion, privileged
 transitions fail closed; non-critical services may shed optional work and
 recover according to an explicit policy.
 
+### 8.1 Resource pressure and exhaustion
+
+Resource pressure is tracked independently for each constrained dimension.
+Memory pressure must distinguish at least **normal**, **elevated**, **critical**
+and **exhausted** states. Transition thresholds and hysteresis are derived from
+measurements and device requirements, not copied as universal constants.
+
+The memory-recovery order should prefer actions that are safe, reversible and
+least disruptive:
+
+1. Reclaim clean, reconstructible caches and other explicitly reclaimable data.
+2. Shrink optional buffers and queues, applying back-pressure to producers.
+3. Reduce optional concurrency, prefetching, model batch sizes or other
+   workload-controlled reservations.
+4. Suspend or stop explicitly optional workloads using their lifecycle contract.
+5. Reject new non-critical admissions and return a bounded resource error.
+6. Preserve emergency reserves for critical diagnostics, interrupt handling,
+   recovery and safe shutdown.
+
+This order is a policy preference, not permission to reclaim a resource whose
+ownership or lifetime is uncertain. Active page tables, Kernel stacks, pinned
+DMA buffers, in-flight I/O, security state and any memory still reachable by a
+CPU or device must not be reclaimed merely to satisfy a budget. Reclamation
+requires proven quiescence, ownership and the relevant invalidation protocol.
+
+At exhaustion, allocation and privileged transitions must fail safely and
+predictably. The system must not corrupt state, silently overcommit a hard
+limit, reuse live memory or disable security checks. A panic is not a general
+memory-pressure strategy; fatal handling is reserved for violated Kernel
+invariants or unrecoverable states. Recovery must have explicit retry and
+backoff conditions.
+
+### 8.2 Fairness, priority and anti-starvation
+
+Resource control must prevent one service, user, workload or Agent from
+monopolizing shared resources. Use hierarchical quotas and admission control;
+apply fair or weighted scheduling to divisible resources such as CPU and I/O;
+and define priority, reservation and aging rules for critical or waiting work.
+A workload cannot assign itself a trusted priority or enlarge its quota by
+delegating work to child Agents.
+
+Memory is not fully interchangeable with CPU time: memory limits and admission
+must be enforced separately from scheduling weights. Critical reserves and
+deadline-bound workloads require explicit trusted policy and must not be
+displaced by best-effort work. Fairness must not delay interrupt, recovery or
+other safety-critical paths.
+
+### 8.3 Intelligence authority boundary
+
+The Intelligence Core may observe approved resource telemetry and propose
+bounded actions such as reducing concurrency, evicting eligible caches,
+selecting a smaller model or choosing an approved execution location. It must
+not directly mutate Kernel allocator state, page tables, reservations,
+interrupt budgets, emergency reserves or security policy.
+
+Every proposal must pass a deterministic local policy and resource manager
+that checks identity, capability, scope, budget, current state and safety
+invariants. The Kernel enforces privileged limits independently. If AI, the
+network or remote telemetry is unavailable, stale or incorrect, deterministic
+local policy remains sufficient for safe operation. AI recommendations are
+advisory and must never be a prerequisite for critical resource decisions.
+
+Resource telemetry must be minimized, access-controlled and bounded. Do not
+expose process contents, secrets, model prompts or user data merely to improve
+resource prediction. Record only the measurements and audit evidence needed
+for enforcement, diagnosis and user-visible control.
+
+### 8.4 Compute, I/O, power and latency
+
+CPU and I/O policies must account for fairness, priority inversion, starvation,
+interrupt overhead, queueing and tail latency. Deadline-sensitive or
+safety-critical workloads require explicit scheduling contracts; general
+throughput optimization must not violate their deadlines. Storage and network
+limits must include bounded queues, back-pressure, retry limits and recovery
+behavior. Power and thermal adaptation must not silently violate workload
+correctness or device safety constraints.
+
 ## 9. Device classes and support claims
 
 The architecture should support resource profiles such as:
@@ -198,6 +341,15 @@ Do not publish a minimum RAM figure until the complete boot and required
 workload pass at that capacity with reserves, fragmentation and failure paths
 accounted for.
 
+Resource class and platform capability are separate dimensions. The hardware
+matrix must record architecture/ABI, MMU and page-size features, CPU topology,
+NUMA where applicable, IOMMU/DMA constraints, accelerator availability and
+memory, storage/network capabilities, firmware/boot path, power/thermal
+constraints and the tested device configuration. Two devices with equal RAM
+are not interchangeable if their execution or isolation capabilities differ.
+Discovered hardware data must be validated before it influences privileged
+decisions. Unsupported or unknown capabilities use a safe fallback.
+
 ## 10. Resource-efficiency acceptance gates
 
 A resource-affecting change should provide:
@@ -210,17 +362,27 @@ A resource-affecting change should provide:
 6. confirmation that no unrelated device class regresses beyond its approved
    budget;
 7. updated documentation and machine-readable budgets when those are
-   introduced.
+   introduced;
+8. an explicit budget contract, pressure response, fairness rule and recovery
+   path for any subsystem that enforces runtime limits;
+9. evidence that adaptive decisions are stable under noisy/stale telemetry and
+   cannot bypass deterministic authorization or Kernel invariants;
+10. evidence that telemetry collection is bounded, privacy-aware and does not
+    become a new unbounded resource consumer.
 
 The CI roadmap should grow from reporting to enforcement in stages:
 
 - establish a trustworthy ELF/section/BSS/workspace and runtime baseline;
 - add constrained-RAM QEMU profiles and explicit OOM/fallback cases;
 - track static and dynamic memory, allocator metadata and Stack high-water;
-- add repeatable CPU, boot-time, I/O and service working-set benchmarks as
-  those subsystems become runnable;
-- add model/agent resource-budget tests before enabling local Intelligence
-  workloads.
+- introduce hierarchical budget contracts, admission control, pressure
+  transitions, fairness and recovery tests as runtime enforcement exists;
+- add repeatable CPU, boot-time, I/O, network, power and service working-set
+  benchmarks as those subsystems become runnable;
+- add model/Agent residency, concurrency, context and placement budget tests
+  before enabling local Intelligence workloads;
+- validate each resource profile against a separately recorded platform
+  capability matrix.
 
 A benchmark gate must not replace functional, security, licensing, formatting,
 or exact-commit QEMU acceptance gates.
@@ -241,5 +403,9 @@ workspaces or claiming a reduction.
 
 R-01 is therefore the next measurement task. It must first establish the
 current baseline without changing allocator capacities, Stack sizes, paging
-policy or security checks. Subsequent optimizations must be small, measured,
-reviewable and independently reversible.
+policy or security checks. R-02 then validates constrained-memory boot and
+failure behavior; only after those results may metadata or paging changes be
+considered. Runtime budget enforcement, fairness and AI-assisted adaptation
+must be introduced only alongside their owning service/runtime boundaries.
+Subsequent optimizations must be small, measured, reviewable and independently
+reversible.

@@ -51,7 +51,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 |---|---|---|
 | Product and architecture | Vision and initial contracts; proposed ADR-038 resource-efficiency policy | Final reviewed product requirements, complete canonical Node/Device contract and measured resource budgets |
 | Repository and CI | Strong experimental foundation | Warning cleanup, security/advisory governance, signed release pipeline |
-| Resource efficiency | Policy proposed in ADR-038 | R-01 measured baseline, constrained-RAM validation, subsystem budgets and cross-device benchmarks |
+| Resource efficiency | Expanded policy proposed in ADR-038 | R-01 measured baseline, R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
 | Boot and CPU | Early implementation; K-04A through K-04D3 accepted by CI #231 | K-04D4 activation readiness; hardware IRQ entry and interrupt-controller runtime |
 | Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service; resource baseline and constrained-RAM matrix |
 | ACPI and hardware | Discovery foundation | MADT/FADT parsing, PAT/MMIO, xAPIC/IOAPIC and hardware timer |

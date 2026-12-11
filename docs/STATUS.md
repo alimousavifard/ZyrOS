@@ -26,11 +26,13 @@
 ### 1.1 Cross-cutting resource-efficiency policy
 
 ADR-038 and [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) define the
-proposed RAM-first, resource-aware policy across Kernel, services, workloads,
-Intelligence, Device Fabric and the build pipeline. The policy requires
-measurement-led optimization and adaptive budgets while preserving security,
-correctness and recovery invariants. R-01 baseline measurement is not yet
-complete.
+proposed cross-cutting resource policy across Kernel, services, workloads,
+Intelligence, Device Fabric and the build pipeline. The expanded proposal
+specifies hierarchical Resource Budget Contracts, per-dimension pressure
+handling, fairness/anti-starvation, deterministic enforcement, an advisory-only
+AI boundary, adaptive-control stability and privacy-bounded telemetry. ADR-038
+remains Proposed for review; none of these future runtime controls is claimed
+as implemented. R-01 baseline measurement is not yet complete.
 
 The current `scripts/test-qemu.sh` configuration boots a 256 MiB guest. CI #231
 therefore does **not** establish a minimum-RAM support target. Its ELF report

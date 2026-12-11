@@ -3,7 +3,7 @@
 - **Status:** Proposed for review
 - **Date:** 2026-12-11
 - **Decision owners:** ZyrOS project maintainers
-- **Related documents:** [Resource efficiency policy](../RESOURCE_EFFICIENCY.md), [Architecture](../ARCHITECTURE.md), [Security model](../SECURITY_MODEL.md), [Roadmap](../ROADMAP.md)
+- **Related documents:** [Resource efficiency policy](../RESOURCE_EFFICIENCY.md), [Budget contract template](../RESOURCE_BUDGET_CONTRACT_TEMPLATE.md), [Architecture](../ARCHITECTURE.md), [Security model](../SECURITY_MODEL.md), [Roadmap](../ROADMAP.md)
 
 ## Context
 
@@ -34,9 +34,11 @@ The decision has these rules:
 
 1. **Measure before optimizing.** Every material optimization must identify its
    workload/device class and provide reproducible before/after evidence.
-2. **Optimize the system trade-off, not one metric.** Account for RAM, CPU,
-   storage, network, power/thermal behavior, latency and throughput as
-   applicable.
+2. **Optimize within hard constraints, not by one score.** Security, functional
+   correctness, required deadlines, recovery reserves, isolation and fairness
+   are constraints, not negotiable score weights. Among candidates that satisfy
+   them, compare RAM, CPU, storage, network, power/thermal behavior, latency and
+   throughput for the declared device and workload.
 3. **Adapt to device capability.** Optional services, caches, concurrency,
    metadata and AI models must be bounded and selected according to explicit
    resource budgets.
@@ -54,6 +56,35 @@ The decision has these rules:
    recoverable policy.
 8. **Do not invent minimum hardware claims.** Minimum RAM/CPU/storage targets
    require a measured support matrix and complete workload validation.
+9. **Require a Resource Budget Contract.** Every system-significant subsystem,
+   service or workload must identify its owner, scope, device class, resource
+   dimensions, minimum safe working set, target, enforced maximum, emergency
+   reserve, enforcement method, pressure response, recovery and measurement
+   source. Budgets are hierarchical and child workloads cannot bypass parent
+   limits.
+10. **Make pressure handling explicit.** Resource pressure is tracked per
+    dimension. Memory recovery uses ordered, reversible reclamation and
+    admission control; it never reclaims live, pinned or ambiguously owned
+    memory. Hard-limit exhaustion fails safely and predictably.
+11. **Prevent resource monopolization.** Services, users, workloads and Agents
+    are subject to quotas and admission rules. CPU and I/O use fair or weighted
+    scheduling where appropriate; critical reserves and trusted deadlines are
+    protected from best-effort work.
+12. **Keep AI advisory.** Intelligence may propose bounded resource actions,
+    but deterministic local policy and resource managers validate them. AI,
+    remote telemetry and network connectivity are not required for safe
+    resource decisions and cannot change Kernel invariants or emergency
+    reserves.
+13. **Stabilize adaptive control.** Adaptive decisions use validated
+    measurements, hysteresis, cooldowns and rate limits; stale or missing
+    telemetry falls back to deterministic policy.
+14. **Separate resource class from platform capability.** Hardware support
+    claims must record architecture, memory/CPU topology, MMU/IOMMU/DMA,
+    accelerator, firmware and other relevant platform capabilities, not RAM
+    size alone.
+15. **Protect telemetry.** Resource observations are minimized, access
+    controlled and bounded; resource optimization does not justify collecting
+    unrelated user content or secrets.
 
 ## Consequences
 
@@ -73,24 +104,44 @@ The decision has these rules:
 - Some optimizations may be rejected when they reduce one resource while
   materially worsening another or weakening security.
 - A single universal minimum-RAM target is intentionally deferred.
+- More policy and measurement work is required before adaptive resource
+  enforcement can be claimed as implemented.
+- The Kernel remains the final enforcement boundary for privileged memory and
+  device operations; the hosted Resource Policy Manager cannot override it.
+- Resource budgets, pressure handling and telemetry introduce their own
+  overhead, which must be measured and bounded.
 
 ## Initial implementation sequence
 
 1. **R-01 — Resource baseline:** split ELF sections and fixed BSS workspaces;
-   measure boot peak, steady-state memory, allocator metadata, page tables and
-   Stack high-water. No allocator behavior change.
-2. **R-02 — Constrained-memory validation:** add QEMU RAM-size profiles and
-   memory-pressure/fallback tests; establish a support matrix from evidence.
-3. **R-03 — Adaptive Kernel metadata:** evaluate dynamically sized or
-   on-demand metadata only after R-01 measurements, retaining bounded
-   bootstrap behavior and PMM fallback.
-4. **R-04 — Runtime budgets:** add bounded service/workload memory, CPU, I/O and
-   concurrency policies as those runtimes are implemented.
-5. **R-05 — Resource-aware Intelligence:** bound model residency, context,
-   retrieval and Agent concurrency; route local/remote/hybrid work under
-   resource and security policy.
-6. **R-06 — Cross-device benchmarks:** track performance, energy and resource
-   use across declared hardware classes.
+   measure boot peak, boot-complete/quiescent memory, allocator metadata, page
+   tables and Stack high-water. Measure steady-state workload memory only when
+   a sustained runtime exists; mark it unavailable for the current boot-only
+   Kernel. This is measurement-only.
+2. **R-02 — Constrained-memory validation:** add QEMU RAM-size profiles,
+   admission/fallback and explicit exhaustion tests; establish supported
+   minimums only from complete evidence.
+3. **R-03 — Kernel metadata and paging efficiency:** evaluate compact or
+   dynamically sized metadata, workspace sizing and page-table overhead only
+   after R-01/R-02, retaining bounded bootstrap behavior and PMM fallback.
+4. **R-04 — Runtime budget and pressure enforcement:** define hierarchical
+   contracts, admission control, per-service/workload quotas, fairness,
+   back-pressure, ordered reclamation and recoverable exhaustion as the
+   process/service runtime becomes available.
+5. **R-05 — Compute, I/O and power efficiency:** add CPU scheduling budgets,
+   starvation/priority-inversion handling, bounded storage/network queues and
+   energy/thermal-aware policies where the platform exposes reliable controls.
+6. **R-06 — Resource-aware Intelligence:** bound model residency, context,
+   retrieval, tool output and Agent concurrency; route local/remote/hybrid work
+   under deterministic resource and security policy.
+7. **R-07 — Cross-device validation:** maintain a platform-capability matrix
+   and repeatable RAM, CPU, storage, network, power and latency benchmarks
+   across declared device classes.
+
+The sequence is dependency-aware. For example, AI-assisted resource placement
+must wait for trustworthy telemetry, a local policy manager, workload identity,
+resource contracts and recovery semantics. Distributed placement is advisory
+until destination-side admission and authorization are independently enforced.
 
 ## Validation boundary
 

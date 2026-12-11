@@ -76,12 +76,15 @@ documentation-only change.
 `docs/ARCHITECTURE.md`, `docs/PRODUCT_VISION.md`, `docs/DEVELOPMENT.md`,
 `docs/SECURITY_MODEL.md`, `docs/ROADMAP.md`, `docs/STATUS.md`,
 `docs/PROJECT_COMPLETION.md`, `docs/IMPLEMENTATION_COMMIT_PLAN.md`,
+`docs/RESOURCE_BUDGET_CONTRACT_TEMPLATE.md`,
 `docs/decisions/ADR-038-resource-efficiency-and-adaptive-budgets.md`,
 `docs/decisions/README.md`.
 
 **Acceptance**: consistent terminology and cross-links; exact CI #231 evidence
-recorded without overstating low-memory support; security invariants explicit;
-Python regressions, metadata, whitespace and exact-commit CI pass.
+recorded without overstating low-memory support; Resource Budget Contracts,
+pressure/recovery, fairness, deterministic AI authority boundaries, adaptive
+stability and platform-capability distinctions are explicit; Python regressions,
+metadata, whitespace and exact-commit CI pass.
 
 ### R-01 — Establish the resource-footprint baseline (planned)
 
@@ -99,10 +102,31 @@ test(perf): measure kernel and boot resource footprint
   occupancy and lifetime.
 - Report reserved, usable, allocated, free and reclaimable physical memory;
   allocator metadata, page-table frames and Stack high-water separately.
-- Establish boot-peak and post-boot memory measurements before changing
-  workspace capacities, Stack sizes, allocator layout or page-size policy.
+- Establish boot-peak and boot-complete/quiescent memory measurements before
+  changing workspace capacities, Stack sizes, allocator layout or page-size
+  policy. Report steady-state workload memory only where a sustained runtime
+  exists; mark it unavailable for the current boot-only Kernel.
 - Keep the current 256 MiB QEMU baseline and add lower-memory profiles only
   after their required reservations and fallback behavior are specified.
+
+**Sub-phases**
+
+- **R-01A — ELF/load-image inventory:** capture exact ELF identity, program
+  headers, section sizes, linker map and sorted symbol sizes. Reconcile section
+  totals with PT_LOAD file/memory sizes without double-counting.
+- **R-01B — Static workspace inventory:** enumerate large BSS/static objects,
+  capacity, element size, alignment, owner, lifetime and observed occupancy.
+  Mark occupancy `unknown` where no safe measurement exists; do not infer it
+  from capacity.
+- **R-01C — Physical-memory accounting:** report firmware/bootloader map
+  categories, reservations, PMM usable/allocated/free/reclaimable frames,
+  allocator metadata and page-table frames with explicit overlap rules.
+- **R-01D — Stack and boot-phase accounting:** reuse existing per-profile
+  Stack watermarks and checkpoints; report boot peak and boot-complete
+  snapshot. Do not resize stacks or infer steady-state workloads.
+- **R-01E — CI resource report:** publish one machine-readable record and a
+  human-readable summary with exact commit, toolchain, build mode, guest RAM,
+  profile, units, collection method and known limitations.
 
 **Explicit non-goals**
 
@@ -111,10 +135,157 @@ test(perf): measure kernel and boot resource footprint
 - Do not change PMM/Buddy ownership, page permissions, HHDM or CR3 behavior.
 - Do not claim a minimum-RAM target from the baseline report alone.
 
-**Acceptance**: measurements have explicit units and provenance; ELF file size
-is not conflated with loaded memory; BSS is not conflated with all writable
-segments; runtime peak is not inferred from QEMU guest capacity; all existing
+**Acceptance**: R-01A through R-01E produce internally consistent reports
+whose segment/section/symbol and physical-frame accounting rules are explicit;
+ELF file size is not conflated with loaded memory; BSS is not conflated with all
+writable segments; workspace capacity is not presented as actual occupancy;
+runtime peak is not inferred from QEMU guest capacity; steady-state workload
+memory is marked unavailable until a sustained runtime exists; all existing
 security and functional gates remain unchanged.
+
+### R-02 — Validate constrained-memory boot and exhaustion behavior (planned)
+
+**Proposed subject**
+
+```text
+test(memory): validate constrained-RAM boot and recovery profiles
+```
+
+**Scope**
+
+- Add QEMU guest-memory profiles only after the R-01 baseline identifies the
+  fixed reservations, firmware/boot requirements and test infrastructure costs.
+- Exercise PMM/Buddy admission, metadata-capacity fallback, page-table setup,
+  Stack reserves and bounded failure paths at each candidate RAM size.
+- Add explicit allocation exhaustion, fragmentation, reservation-pressure and
+  reclaim/fallback tests where the current Kernel can meaningfully exercise them.
+- Record the smallest fully validated configuration; keep candidate profiles
+  separate from supported-device claims until all required workloads pass.
+
+**Explicit non-goals**
+
+- Do not lower safety reserves to make a smaller profile pass.
+- Do not alter allocator policy in the same commit that introduces the test
+  matrix.
+- Do not infer support from a successful boot alone.
+
+**Acceptance**: every profile has exact RAM configuration and diagnostics;
+required boot/security/fallback tests pass; failure is bounded and fail-closed;
+no minimum-RAM claim is published without complete workload evidence.
+
+### R-03 — Optimize Kernel metadata and paging from measured evidence (planned)
+
+**Proposed subject**
+
+```text
+perf(memory): reduce measured kernel metadata and paging overhead
+```
+
+**Scope**
+
+- Select one measured dominant contributor from R-01/R-02.
+- Compare fixed-capacity, compact and dynamically sized representations where
+  appropriate; include alignment, fragmentation, lookup cost and worst-case
+  behavior.
+- Preserve bounded bootstrap storage, checked arithmetic, explicit ownership,
+  zero-before-exposure, PMM fallback and rollback.
+- Measure both memory saved and CPU/latency costs on constrained and general
+  profiles.
+
+**Explicit non-goals**
+
+- No broad allocator rewrite or multiple simultaneous representation changes.
+- No reduction of Stack, emergency or interrupt reserves without separate
+  worst-case evidence.
+- No weakening of W^X, TLB, alias or reclamation audits.
+
+**Acceptance**: exact before/after measurements; host and freestanding tests;
+fault injection and all relevant QEMU profiles; no regression outside the
+declared device/workload budget.
+
+### R-04 — Define runtime resource budgets, pressure and fairness (planned)
+
+**Proposed subject**
+
+```text
+feat(platform): define hierarchical workload resource budgets
+```
+
+**Scope**
+
+- Define versioned contracts for owner, scope, resource dimensions, minimum
+  safe working set, target, hard/soft maximum, reserve, enforcement and recovery.
+- Add hierarchical quotas and admission control so child workloads and Agents
+  cannot bypass parent limits.
+- Specify pressure states, ordered reclaim, back-pressure, cancellation,
+  suspend/restart and bounded exhaustion errors.
+- Add fairness, anti-starvation and trusted priority/deadline rules.
+
+**Dependency**: process/service lifecycle and a local deterministic policy
+boundary. Do not claim enforcement until the runtime can enforce and test it.
+
+### R-05 — Add compute, I/O and power efficiency contracts (planned)
+
+**Proposed subject**
+
+```text
+feat(platform): add bounded compute and I/O resource policies
+```
+
+**Scope**
+
+- Define CPU budgets, fair/weighted scheduling, priority-inversion handling and
+  deadline contracts for supported workload classes.
+- Bound storage/network queues, retries, buffering and concurrency; specify
+  back-pressure and cancellation.
+- Measure idle/active power, wakeups, thermal behavior and energy per workload
+  where the platform exposes reliable sensors and controls.
+
+**Dependency**: scheduler, storage, network and power-management capabilities.
+Do not substitute generic throughput benchmarks for deadline or tail-latency
+validation.
+
+### R-06 — Make Intelligence workloads resource-aware (planned)
+
+**Proposed subject**
+
+```text
+feat(intelligence): enforce policy-bounded model and agent budgets
+```
+
+**Scope**
+
+- Bound model residency, context, retrieval batches, tool output, intermediate
+  artifacts and Agent concurrency.
+- Let Intelligence propose model/placement/concurrency changes through a
+  typed request API; deterministic local policy validates every proposal.
+- Apply hysteresis, cooldowns and rate limits; use deterministic fallback when
+  telemetry is stale or AI/network services are unavailable.
+- Respect data classification, user policy, local quotas and destination-side
+  admission for remote/hybrid execution.
+
+**Explicit non-goal**: Intelligence receives no direct Kernel allocator,
+page-table, reserve or authorization authority.
+
+### R-07 — Establish cross-device resource validation (planned)
+
+**Proposed subject**
+
+```text
+test(platform): benchmark declared device and resource profiles
+```
+
+**Scope**
+
+- Maintain separate resource-class and platform-capability matrices.
+- Record architecture/ABI, MMU/page-size, CPU topology, IOMMU/DMA, accelerator,
+  firmware/boot, storage/network and power/thermal characteristics as relevant.
+- Run repeatable RAM, CPU, storage, network, energy and latency workloads.
+- Publish only exact device/configuration combinations that pass their
+  functional, security, recovery and resource budgets.
+
+**Acceptance**: reproducible artifacts with units, toolchain, device identity,
+test conditions and variance; no extrapolation from RAM size alone.
 
 ## Kernel foundation
 

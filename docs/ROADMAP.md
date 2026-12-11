@@ -35,17 +35,21 @@ recovery. See [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) and proposed
 
 | Milestone | Goal | Status | Acceptance gate |
 |---|---|---|---|
-| R-00 | Define cross-cutting resource-efficiency principles and security guardrails | **Documented; ADR-038 proposed** | Architecture/product/development docs aligned; no unsupported minimum-RAM claim |
-| R-01 | Establish ELF, static workspace and runtime memory baseline | Planned | Section/symbol-level image report; BSS/workspace occupancy; boot peak, steady-state, allocator metadata, page tables and Stack measurements |
-| R-02 | Validate constrained-memory boot and failure behavior | Planned | QEMU RAM-size matrix, memory-pressure/fallback cases, explicit supported minimum only after full acceptance |
+| R-00 | Define cross-cutting resource-efficiency principles and security guardrails | **Documented; ADR-038 expanded and proposed for review** | Architecture/product/development docs aligned; budget, pressure, fairness and AI-authority rules specified; no unsupported minimum-RAM claim |
+| R-01 | Establish ELF, static workspace and runtime memory baseline | Planned | Section/symbol-level image report; BSS/workspace occupancy; boot peak, boot-complete snapshot, allocator metadata, page tables and Stack measurements; steady-state only when a sustained runtime exists |
+| R-02 | Validate constrained-memory boot and failure behavior | Planned | QEMU RAM-size matrix, admission/fallback and exhaustion cases; explicit supported minimum only after full acceptance |
 | R-03 | Reduce Kernel metadata and paging overhead where measurements justify it | Planned | Before/after evidence; preserve ownership, zeroing, W^X, TLB, rollback and PMM/Buddy accounting |
-| R-04 | Add bounded resource policies to services and workloads | Planned | Per-service memory/CPU/I/O/concurrency budgets, back-pressure, reclamation and recoverable exhaustion |
-| R-05 | Make Intelligence resource-aware | Planned | Bounded model/context/Agent residency and policy-aware local/remote/hybrid placement |
-| R-06 | Benchmark across declared device classes | Planned | Repeatable RAM, CPU, storage, network, power and latency evidence; supported hardware matrix |
+| R-04 | Add hierarchical resource budgets, pressure handling and fairness to services/workloads | Planned | Per-service/workload memory, CPU, I/O and concurrency contracts; admission, quotas, back-pressure, non-starvation, ordered reclamation and recovery |
+| R-05 | Improve compute, storage, network and power efficiency | Planned | CPU scheduling contracts, bounded I/O/network queues, priority-inversion/starvation tests and measured energy/latency trade-offs |
+| R-06 | Make Intelligence resource-aware under deterministic policy | Planned | Bounded model/context/Agent residency and concurrency; AI proposals validated by local policy; no ambient Kernel authority |
+| R-07 | Benchmark across declared device classes and platform capabilities | Planned | Repeatable RAM, CPU, storage, network, power and latency evidence; architecture/capability matrix and support claims |
 
 R-01 is measurement-only: do not change allocator capacities, Stack sizes,
-page-size policy or security checks before the baseline is established. Exact
-device RAM thresholds remain undecided until R-02 evidence exists.
+page-size policy or security checks before the baseline is established. R-02
+then validates constrained-memory boot and failure behavior. Exact device RAM
+thresholds remain undecided until complete R-02 evidence exists. Runtime budget
+enforcement must wait for the owning service/process boundaries and must not be
+simulated by documentation-only claims.
 
 ## Track P — Product and architecture contracts
 

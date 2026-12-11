@@ -40,6 +40,21 @@ zero-before-exposure, W^X, isolation, checked arithmetic, TLB correctness,
 rollback, authorization and audit. No minimum-RAM or hardware-support claim is
 valid until a measured support matrix proves it.
 
+System-significant subsystems and workloads must declare hierarchical Resource
+Budget Contracts: owner, scope, device class, resource dimensions, minimum safe
+working set, target, enforced maximum, emergency reserve, enforcement,
+pressure response, recovery and measurement source. Admission control must
+account for Kernel/device reservations and aggregate child budgets. Services
+and Agents cannot evade parent quotas by spawning or delegating work.
+
+Resource pressure, fairness and recovery are deterministic platform policies.
+The Intelligence Core may propose bounded changes such as reducing concurrency
+or selecting an eligible model, but a local policy manager must validate each
+proposal and the Kernel independently enforces privileged limits. AI, remote
+telemetry and network connectivity are never required for critical resource
+decisions. Adaptive controls must use validated telemetry, hysteresis and
+rate limits, and must fall back safely when observations are stale or absent.
+
 ## 3. System planes
 
 ### 3.1 Experience plane

@@ -37,6 +37,27 @@ A signed message is not automatically trusted. Node identity is the authenticate
 - Resource optimization must preserve memory ownership, zero-before-exposure, W^X, isolation, TLB correctness, rollback, authorization and audit; see [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md).
 - Local TLB invalidation does not provide an SMP shootdown protocol.
 
+### Resource exhaustion and adaptive control
+
+- Resource limits are part of the security boundary: untrusted workloads and
+  Agents must not monopolize RAM, CPU, storage, network or accelerator capacity.
+- Quotas are hierarchical; child processes and delegated Agents cannot bypass
+  an aggregate parent limit by multiplying identities or work items.
+- Admission control and enforcement must be local and deterministic. Remote
+  telemetry, model output and discovered hardware capabilities are advisory
+  until validated.
+- AI may propose bounded resource changes but cannot modify Kernel allocator
+  state, page tables, reservations, emergency reserves, authorization or
+  security policy.
+- Resource-pressure recovery must not reclaim live, pinned, DMA-visible or
+  ambiguously owned memory. Privileged transitions fail closed on exhaustion.
+- Telemetry must be minimized, access-controlled and bounded; resource
+  prediction does not justify collecting secrets, prompts or unrelated user
+  content.
+
+See [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) for budget contracts,
+pressure states, fairness and recovery requirements.
+
 ## 4. W^X and NX
 
 The project has tested a transactional NX update and forced rollback for a reserved 64 KiB test zone. This is scoped evidence only. It does not establish whole-system W^X compliance, complete HHDM alias safety, large-page splitting, global TLB correctness or SMP safety.

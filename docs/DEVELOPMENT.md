@@ -158,6 +158,16 @@ placement or I/O path:
    cost into those dimensions.
 6. Run correctness, pressure, fallback, rollback and security tests. A lower
    resource number does not waive any existing acceptance gate.
+7. For a system-significant subsystem or workload, review its Resource Budget
+   Contract: owner, scope, resource dimensions, minimum safe working set,
+   target, hard/soft maximum, emergency reserve, enforcement, pressure response
+   and recovery.
+8. Check aggregate and hierarchical limits, child-workload/Agent quota bypass,
+   starvation, priority inversion and admission behavior where applicable.
+9. For adaptive or AI-assisted changes, verify deterministic policy approval,
+   stale-telemetry fallback, hysteresis, cooldown and rate limits. AI must not
+   receive direct Kernel resource or security authority.
+10. Bound and review telemetry overhead and data exposure.
 
 Useful current inspection commands include:
 

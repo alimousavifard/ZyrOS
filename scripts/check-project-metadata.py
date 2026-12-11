@@ -272,6 +272,28 @@ require("RESOURCE_EFFICIENCY.md" in readme
         and "zero-before-exposure" in resource_policy
         and "minimum-RAM" in resource_adr,
         "cross-cutting resource-efficiency policy or its security guardrails are missing")
+require("### 4.1 Resource Budget Contract" in resource_policy
+        and "### 4.2 Adaptive policy stability" in resource_policy
+        and "### 8.1 Resource pressure and exhaustion" in resource_policy
+        and "### 8.2 Fairness, priority and anti-starvation" in resource_policy
+        and "### 8.3 Intelligence authority boundary" in resource_policy
+        and "### 8.4 Compute, I/O, power and latency" in resource_policy
+        and "Resource Budget Contract" in resource_adr
+        and "strict priority order" in resource_policy
+        and "not by one score" in resource_adr
+        and "hysteresis" in resource_adr.lower()
+        and "advisory" in resource_adr.lower()
+        and "R-07" in resource_adr
+        and "R-07" in roadmap
+        and "### R-01" in read("docs/IMPLEMENTATION_COMMIT_PLAN.md")
+        and "### R-02" in read("docs/IMPLEMENTATION_COMMIT_PLAN.md")
+        and "### R-07" in read("docs/IMPLEMENTATION_COMMIT_PLAN.md")
+        and all(f"R-01{suffix}" in read("docs/IMPLEMENTATION_COMMIT_PLAN.md")
+                for suffix in ("A", "B", "C", "D", "E"))
+        and "RESOURCE_BUDGET_CONTRACT_TEMPLATE.md" in readme
+        and "RESOURCE_BUDGET_CONTRACT_TEMPLATE.md" in read("docs/README.md")
+        and "not a runtime configuration" in read("docs/RESOURCE_BUDGET_CONTRACT_TEMPLATE.md"),
+        "resource-efficiency budget, pressure, fairness, AI-boundary, device-validation policy/plan or contract template is incomplete")
 
 # Preserve historical milestone evidence without treating it as current status.
 require("0.0.80 accepted — atomic multi-zone Buddy manager contract" in history,

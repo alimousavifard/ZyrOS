@@ -31,7 +31,7 @@ The kernel is deliberately independent of AI, networking, cloud services, RHELMA
 - **CI #224/#225 history:** CI #224 exposed two stale Python source assertions; CI #225 exposed two stale `critical_table_frames` references during Kernel compilation. Both integration gaps were corrected and fully accepted by CI #226; they are no longer open blockers.
 - **Clippy debt:** both Clippy jobs pass, but warnings remain (53 Kernel build warnings, 31 memory-core library Clippy warnings, 58 memory-core test-target Clippy warnings, and 2 warnings each in the hosted capabilities and device-protocol crates). Review them incrementally; do not blindly apply automated fixes.
 - **Dependency governance:** CI #231 inspected 86 resolved packages with zero policy failures; the hosted platform lockfile and `--locked` checks remain enforced.
-- **Resource efficiency:** a cross-cutting RAM-first, resource-aware design requirement is proposed in [Resource Efficiency](docs/RESOURCE_EFFICIENCY.md) and ADR-038. Measurement and low-memory support validation are pending; no minimum-RAM claim is made.
+- **Resource efficiency:** the expanded cross-cutting policy is proposed in [Resource Efficiency](docs/RESOURCE_EFFICIENCY.md) and ADR-038. It specifies hierarchical budget contracts, pressure/recovery, fairness, deterministic enforcement and an advisory-only AI boundary. R-01 measurement and low-memory validation remain pending; no minimum-RAM claim is made.
 - **Production address-space activation:** `NO-GO`. The CR3 transition remains a test-only probe; its successful rollback/retention test does not authorize production activation.
 - **Release status:** experimental kernel and hosted contracts; not a generally usable desktop, mobile, or server operating system.
 
@@ -56,7 +56,7 @@ The authoritative current state and validation boundary are in [docs/STATUS.md](
 | Device Fabric | Node identity, device inventory, capability exchange and controlled cross-device work | Protocol contracts and proposed Device Model; Registry, transport and runtime not yet implemented |
 | Experience | Shell, desktop, voice and application interaction | Design direction; not implemented |
 
-See [Product Vision](docs/PRODUCT_VISION.md) for product scope, [Architecture](docs/ARCHITECTURE.md) for technical boundaries, [Resource Efficiency](docs/RESOURCE_EFFICIENCY.md) for cross-cutting resource policy, and [Device Model](docs/DEVICE_MODEL.md) for the proposed Node/Device contract.
+See [Product Vision](docs/PRODUCT_VISION.md) for product scope, [Architecture](docs/ARCHITECTURE.md) for technical boundaries, [Resource Efficiency](docs/RESOURCE_EFFICIENCY.md) for cross-cutting resource policy, its [Budget Contract Template](docs/RESOURCE_BUDGET_CONTRACT_TEMPLATE.md), and [Device Model](docs/DEVICE_MODEL.md) for the proposed Node/Device contract.
 
 ## Build and test
 
@@ -95,6 +95,7 @@ Full prerequisites, profile-specific QEMU tests, and contribution workflow are d
 - [Product vision and scope](docs/PRODUCT_VISION.md)
 - [System architecture](docs/ARCHITECTURE.md)
 - [Resource efficiency and adaptive budgets](docs/RESOURCE_EFFICIENCY.md)
+- [Resource Budget Contract Template](docs/RESOURCE_BUDGET_CONTRACT_TEMPLATE.md)
 - [Device and Node model](docs/DEVICE_MODEL.md)
 - [Roadmap and acceptance gates](docs/ROADMAP.md)
 - [Implementation and commit plan](docs/IMPLEMENTATION_COMMIT_PLAN.md)
