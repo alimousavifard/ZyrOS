@@ -401,11 +401,20 @@ and memory size is `0x20b000` bytes. This combined segment must be split into
 section- and symbol-level contributors before attributing its memory to BSS
 workspaces or claiming a reduction.
 
-R-01 is therefore the next measurement task. It must first establish the
-current baseline without changing allocator capacities, Stack sizes, paging
-policy or security checks. R-02 then validates constrained-memory boot and
-failure behavior; only after those results may metadata or paging changes be
-considered. Runtime budget enforcement, fairness and AI-assisted adaptation
-must be introduced only alongside their owning service/runtime boundaries.
-Subsequent optimizations must be small, measured, reviewable and independently
-reversible.
+R-01 is therefore the next measurement task. Its first candidate phase,
+**R-01A**, adds a read-only ELF inventory for the linked kernel: file identity,
+`PT_LOAD` file/memory ranges, allocated sections, major symbols and the linker
+map. The CI artifact is `zyros-resource-footprint-baseline`. This is only the
+linked-image baseline; it does not measure physical-frame occupancy, runtime
+BSS writes, allocator metadata, fixed-workspace occupancy or boot peak, and it
+must not be presented as total runtime RAM. R-01A remains pending exact-commit
+CI acceptance until the map and report are produced alongside all existing
+Kernel/ELF/ISO/QEMU gates.
+
+R-01 must then extend the baseline without changing allocator capacities,
+Stack sizes, paging policy or security checks. R-02 validates constrained-memory
+boot and failure behavior; only after those results may metadata or paging
+changes be considered. Runtime budget enforcement, fairness and AI-assisted
+adaptation must be introduced only alongside their owning service/runtime
+boundaries. Subsequent optimizations must be small, measured, reviewable and
+independently reversible.

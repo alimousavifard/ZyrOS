@@ -55,6 +55,19 @@ require("scripts/check_cargo_licenses.py" in workflow
         "CI must audit dependency licenses and publish lock, report and full-source artifacts")
 require("cargo clippy" in workflow,
         "CI must run Clippy baseline checks")
+require((ROOT / "scripts/resource_footprint.py").is_file()
+        and (ROOT / "tests/test_resource_footprint.py").is_file()
+        and "Inventory kernel ELF resource footprint" in workflow
+        and "zyros-resource-footprint-baseline" in workflow
+        and "--Map=target/x86_64-unknown-none/release/zyros-kernel.map" in read(".cargo/config.toml")
+        and "file" in workflow
+        and "file" in read(".devcontainer/Dockerfile"),
+        "R-01A ELF footprint collection, linker map or CI artifact is incomplete")
+require((ROOT / "scripts/dev-check.sh").is_file()
+        and "bash scripts/dev-check.sh fast" in read("docs/DEVELOPMENT.md")
+        and "bash scripts/dev-check.sh host" in read("docs/DEVELOPMENT.md")
+        and "bash scripts/dev-check.sh kernel" in read("docs/DEVELOPMENT.md"),
+        "focused local development checks are missing or undocumented")
 
 # CI performance optimizations must preserve the existing acceptance gates.
 require("actions/cache@v6" in workflow

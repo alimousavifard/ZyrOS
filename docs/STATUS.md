@@ -8,7 +8,7 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #231** · `ff6d7d103142d3b46db93bd5d4e63832c03eb2c7` | **Passed** · full workflow and all nine QEMU profiles |
+| Latest accepted exact-commit CI | **GitHub Actions #233** · `d9bfa9da6ad257e7d40e7ff507aca9e5d78368bc` | **Passed** · resource-efficiency policy documentation; four artifacts produced |
 | Latest failed CI before acceptance | **GitHub Actions #230** · `8e96b94` | **Failed at strict Rustfmt** · one formatting-only discrepancy corrected by #231 |
 | Kernel package | CI #231 | `0.0.80` experimental |
 | Rust compiler / Cargo | CI #231 | `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)` |
@@ -32,7 +32,7 @@ specifies hierarchical Resource Budget Contracts, per-dimension pressure
 handling, fairness/anti-starvation, deterministic enforcement, an advisory-only
 AI boundary, adaptive-control stability and privacy-bounded telemetry. ADR-038
 remains Proposed for review; none of these future runtime controls is claimed
-as implemented. R-01 baseline measurement is not yet complete.
+as implemented. R-01 baseline measurement is not yet complete. R-01A ELF-footprint instrumentation is prepared as a candidate on top of this snapshot; it remains unaccepted until exact-commit CI validates linker-map generation, report generation and the existing boot gates.
 
 The current `scripts/test-qemu.sh` configuration boots a 256 MiB guest. CI #231
 therefore does **not** establish a minimum-RAM support target. Its ELF report

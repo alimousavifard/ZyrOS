@@ -36,7 +36,7 @@ recovery. See [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) and proposed
 | Milestone | Goal | Status | Acceptance gate |
 |---|---|---|---|
 | R-00 | Define cross-cutting resource-efficiency principles and security guardrails | **Documented; ADR-038 expanded and proposed for review** | Architecture/product/development docs aligned; budget, pressure, fairness and AI-authority rules specified; no unsupported minimum-RAM claim |
-| R-01 | Establish ELF, static workspace and runtime memory baseline | Planned | Section/symbol-level image report; BSS/workspace occupancy; boot peak, boot-complete snapshot, allocator metadata, page tables and Stack measurements; steady-state only when a sustained runtime exists |
+| R-01 | Establish ELF, static workspace and runtime memory baseline | **In progress — R-01A instrumentation candidate prepared; exact-commit CI pending** | R-01A: ELF/PT_LOAD/section/symbol/linker-map inventory; later phases: BSS/workspace occupancy, boot peak, boot-complete snapshot, allocator metadata, page tables and Stack measurements; steady-state only when a sustained runtime exists |
 | R-02 | Validate constrained-memory boot and failure behavior | Planned | QEMU RAM-size matrix, admission/fallback and exhaustion cases; explicit supported minimum only after full acceptance |
 | R-03 | Reduce Kernel metadata and paging overhead where measurements justify it | Planned | Before/after evidence; preserve ownership, zeroing, W^X, TLB, rollback and PMM/Buddy accounting |
 | R-04 | Add hierarchical resource budgets, pressure handling and fairness to services/workloads | Planned | Per-service/workload memory, CPU, I/O and concurrency contracts; admission, quotas, back-pressure, non-starvation, ordered reclamation and recovery |

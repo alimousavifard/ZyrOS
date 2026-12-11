@@ -51,6 +51,7 @@ jobs:
             ca-certificates \
             coreutils \
             curl \
+            file \
             make \
             xorriso \
             qemu-system-x86
@@ -169,6 +170,26 @@ jobs:
       - name: Build kernel
         shell: bash
         run: bash ./scripts/build.sh
+
+      - name: Inventory kernel ELF resource footprint
+        shell: bash
+        env:
+          SOURCE_COMMIT: ${{ github.sha }}
+          CI_RUN_ID: ${{ github.run_id }}
+        run: |
+          ELF="target/x86_64-unknown-none/release/zyros-kernel"
+          LINKER_MAP="target/x86_64-unknown-none/release/zyros-kernel.map"
+          python3 scripts/resource_footprint.py \
+            --elf "$ELF" \
+            --linker-map "$LINKER_MAP" \
+            --output-dir build/resource-footprint \
+            --source-commit "$SOURCE_COMMIT" \
+            --ci-run-id "$CI_RUN_ID" \
+            --toolchain "$(rustc --version)" \
+            --target-triple x86_64-unknown-none \
+            --build-profile release \
+            --qemu-guest-ram-mib 256
+          cat build/resource-footprint/resource-footprint.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Inspect kernel ELF
         shell: bash
@@ -396,6 +417,15 @@ jobs:
           path: build/ZyrOS_C1.3.18_Full_Source_With_Platform_Lock.zip
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Upload kernel resource-footprint baseline
+        if: always() && hashFiles('build/resource-footprint/resource-footprint.json') != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: zyros-resource-footprint-baseline
+          path: build/resource-footprint/
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Upload boot diagnostics
         if: always()

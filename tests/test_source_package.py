@@ -43,8 +43,9 @@ class SourcePackageTests(unittest.TestCase):
                 self.assertNotIn("ZyrOS/build/output.iso", names)
                 self.assertNotIn("ZyrOS/platform/Cargo.lock", names)
 
-            # A modified tracked source file must be captured and disclosed.
-            (root / "README.md").write_text("ZyrOS formatted snapshot\n", encoding="utf-8")
+            # A staged tracked source file must be captured and disclosed.
+            (root / "README.md").write_text("ZyrOS staged snapshot\n", encoding="utf-8")
+            subprocess.run(["git", "add", "README.md"], cwd=root, check=True)
             with_lock_zip = root / "with-lock.zip"
             subprocess.run([
                 sys.executable, str(script), "--output", str(with_lock_zip),
@@ -55,7 +56,7 @@ class SourcePackageTests(unittest.TestCase):
                 self.assertIn("ZyrOS/platform/Cargo.lock", names)
                 self.assertEqual(
                     archive.read("ZyrOS/README.md"),
-                    b"ZyrOS formatted snapshot\n",
+                    b"ZyrOS staged snapshot\n",
                 )
                 manifest = json.loads(archive.read("ZyrOS/SOURCE_MANIFEST.json"))
                 self.assertTrue(manifest["includes_generated_platform_lock"])

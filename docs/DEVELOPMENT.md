@@ -9,7 +9,7 @@ Required host tools:
 
 - Rust stable via rustup, including `rustfmt` and `clippy`;
 - `x86_64-unknown-none` and `x86_64-unknown-linux-gnu` Rust targets;
-- `binutils` and `readelf`;
+- `binutils` (`readelf`, `nm`) and `file`;
 - `make`, `curl`, `tar`, `sha256sum`;
 - `xorriso`;
 - `qemu-system-x86_64`;
@@ -102,6 +102,21 @@ CI additionally builds and boots separate Exception, IST1, CR3 rollback and
 HHDM NX rollback profiles. Use only the feature names and environment
 variables defined in `.github/workflows/ci.yml` and `scripts/test-qemu.sh`.
 
+### Focused local feedback loops
+
+Use the narrowest local validation mode relevant to the change:
+
+```bash
+bash scripts/dev-check.sh fast    # Python regressions, metadata, Rustfmt, whitespace
+bash scripts/dev-check.sh host    # fast + host/freestanding/platform tests and Clippy
+bash scripts/dev-check.sh kernel  # fast + release build, ELF/W^X and footprint report
+```
+
+These modes shorten iteration by avoiding unrelated build/test groups. They
+are not substitutes for the full CI workflow, ISO generation, all nine QEMU
+profiles, dependency governance or exact-commit acceptance. Keep all mandatory
+security and correctness gates in CI.
+
 #### Deterministic QEMU test shutdown
 
 The QEMU test runner observes a profile-specific terminal serial/debug-console
@@ -176,6 +191,28 @@ readelf -lW target/x86_64-unknown-none/release/zyros-kernel
 size -A target/x86_64-unknown-none/release/zyros-kernel
 nm -S --size-sort target/x86_64-unknown-none/release/zyros-kernel
 ```
+
+After a release build, generate the same read-only ELF inventory used by CI:
+
+```bash
+python3 scripts/resource_footprint.py \
+  --elf target/x86_64-unknown-none/release/zyros-kernel \
+  --linker-map target/x86_64-unknown-none/release/zyros-kernel.map \
+  --output-dir build/resource-footprint \
+  --source-commit "$(git rev-parse HEAD)" \
+  --ci-run-id local \
+  --toolchain "$(rustc --version)" \
+  --target-triple x86_64-unknown-none \
+  --build-profile release \
+  --qemu-guest-ram-mib 256
+```
+
+CI uploads the JSON/Markdown reports, raw `readelf`/`nm` output and linker map
+as `zyros-resource-footprint-baseline`. ELF file size, `PT_LOAD` ranges,
+allocated sections and symbol rankings are separate views; never add them
+together. R-01A measures the linked image only. Physical-frame occupancy,
+allocator metadata, runtime workspace occupancy and boot peak remain later
+measurement phases.
 
 These inspect ELF segments, sections and symbols; they do not by themselves
 measure total runtime RAM. The current QEMU runner uses a 256 MiB guest. It does

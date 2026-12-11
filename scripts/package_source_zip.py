@@ -66,7 +66,7 @@ def main() -> int:
     output.parent.mkdir(parents=True, exist_ok=True)
     commit = git_output("rev-parse", "HEAD")
     modified_result = subprocess.run(
-        ["git", "diff", "--name-only", "--no-renames"],
+        ["git", "diff", "HEAD", "--name-only", "--no-renames"],
         cwd=ROOT, check=True, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, text=True,
     )

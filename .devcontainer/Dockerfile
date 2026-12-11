@@ -3,10 +3,12 @@ FROM mcr.microsoft.com/devcontainers/base:ubuntu-24.04
 USER root
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
+       binutils \
        build-essential \
        ca-certificates \
        coreutils \
        curl \
+       file \
        git \
        make \
        xorriso \

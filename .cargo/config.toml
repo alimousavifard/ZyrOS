@@ -11,4 +11,7 @@ rustflags = [
     "-C", "code-model=kernel",
     "-C", "no-redzone=yes",
     "-C", "relocation-model=static",
+    # Keep the linker map beside the release ELF; CI snapshots it immediately
+    # after the normal build, before feature-test builds relink the same target.
+    "-C", "link-arg=--Map=target/x86_64-unknown-none/release/zyros-kernel.map",
 ]
