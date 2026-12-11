@@ -3973,14 +3973,8 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
             boot_memory_regions,
             hhdm_offset,
             runtime_objects: reservation_build::RuntimeObjectRanges {
-                idt: reservation_build::VirtualRange::new(
-                    idtr.base(),
-                    idtr.limit() as u64 + 1,
-                ),
-                gdt: reservation_build::VirtualRange::new(
-                    gdtr.base(),
-                    gdtr.limit() as u64 + 1,
-                ),
+                idt: reservation_build::VirtualRange::new(idtr.base(), idtr.limit() as u64 + 1),
+                gdt: reservation_build::VirtualRange::new(gdtr.base(), gdtr.limit() as u64 + 1),
                 task_state_segment: task_state_segment_range.map(|(start, length)| {
                     reservation_build::VirtualRange::new(start, length as u64)
                 }),
