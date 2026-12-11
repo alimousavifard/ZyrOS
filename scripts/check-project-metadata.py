@@ -347,12 +347,15 @@ diagnostics = read("src/boot/diagnostics.rs")
 workspaces = read("src/boot/workspaces.rs")
 buddy_handoff = read("src/boot/buddy_handoff.rs")
 buddy_rehearsal = read("src/boot/orchestrator/buddy_rehearsal.rs")
+candidate_hhdm = read("src/boot/orchestrator/candidate_hhdm.rs")
 reservations = read("src/boot/reservations.rs")
 activation_helpers = read("src/boot/activation.rs")
 cpu_init = read("src/boot/cpu_init.rs")
 boot_capture = read("src/boot/capture.rs")
 limine_adapter = read("src/boot/limine.rs")
-require("audit_buddy_hhdm_admission(" in main and "ZYROS_BUDDY_HHDM_ADMISSION_PASSED" in main,
+require("candidate_hhdm::prepare(" in main
+        and "audit_buddy_hhdm_admission(" in candidate_hhdm
+        and "ZYROS_BUDDY_HHDM_ADMISSION_PASSED" in candidate_hhdm,
         "normal QEMU boot path does not exercise the Buddy HHDM admission audit")
 require("buddy_page_table::run(" in main and "ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED" in main,
         "normal QEMU boot path does not run the Buddy-backed detached page-table experiment")

@@ -194,10 +194,29 @@ class BootDiagnosticTests(unittest.TestCase):
 
     def test_stage_local_stack_checkpoints_are_emitted_in_boot_order(self) -> None:
         source = ORCHESTRATOR.read_text(encoding="utf-8")
-        phases = (
+        candidate_hhdm = (
+            ROOT / "src" / "boot" / "orchestrator" / "candidate_hhdm.rs"
+        ).read_text(encoding="utf-8")
+        orchestrator_before_hhdm = (
             "post_candidate_table_pool_init",
+            "candidate_hhdm::prepare(",
+        )
+        before_positions = [source.index(item) for item in orchestrator_before_hhdm]
+        self.assertEqual(before_positions, sorted(before_positions))
+        self.assertEqual(source.count('"post_candidate_table_pool_init"'), 1)
+
+        hhdm_phases = (
             "post_candidate_mapping_build",
             "post_hhdm_admission",
+        )
+        hhdm_positions = []
+        for phase in hhdm_phases:
+            marker = f'"{phase}"'
+            self.assertEqual(candidate_hhdm.count(marker), 1, phase)
+            hhdm_positions.append(candidate_hhdm.index(marker))
+        self.assertEqual(hhdm_positions, sorted(hhdm_positions))
+
+        after_phases = (
             "post_activation_readiness",
             "post_page_table_experiments",
             "post_hhdm_nx_audit",
@@ -207,12 +226,16 @@ class BootDiagnosticTests(unittest.TestCase):
             "post_allocator_pre_transition",
             "post_cr3_rollback",
         )
-        positions = []
-        for phase in phases:
+        after_positions = []
+        for phase in after_phases:
             marker = f'"{phase}"'
             self.assertEqual(source.count(marker), 1, phase)
-            positions.append(source.index(marker))
-        self.assertEqual(positions, sorted(positions))
+            after_positions.append(source.index(marker))
+        self.assertEqual(after_positions, sorted(after_positions))
+        self.assertLess(
+            source.index("candidate_hhdm::prepare("),
+            source.index('"post_activation_readiness"'),
+        )
 
     def test_buddy_page_table_internal_stack_checkpoints_are_ordered(self) -> None:
         source = BUDDY_PAGE_TABLE.read_text(encoding="utf-8")

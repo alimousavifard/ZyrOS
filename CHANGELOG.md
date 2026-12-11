@@ -1,19 +1,36 @@
-## Candidate — K-04D2 typed critical mapping inventory
+## Accepted — K-04D2 typed critical mapping inventory (CI #228)
 
-- Add `src/boot/orchestrator/critical_mapping_inventory.rs` and move only the
-  fixed-workspace construction of the existing critical mapping inventory
-  into a non-inlined typed phase.
-- Preserve linker-image role classification, page-deduplicated runtime
-  sentinels, non-allocatable active-page-table HHDM dependencies, IDT/GDT/TSS,
-  BootInfo snapshot, allocator object and all three allocator metadata ranges.
-- Preserve mapping order, range rounding, workspace-capacity checks,
-  fail-closed serial diagnostics and Debugcon markers.
-- Return borrowed `CriticalMapping` evidence and the planned kernel-image page
-  count. Candidate mapping population, HHDM alias audits, permissions, CR3/TLB,
-  frame reclamation and allocator ownership remain outside this phase.
-- Local validation: 178/178 Python repository regressions pass; metadata and
-  source-manifest integrity checks pass. Rustfmt, Cargo, Clippy, Kernel/ELF/ISO
-  and all nine QEMU profiles await exact-commit CI.
+- Exact accepted commit: `ddf774b8d63179c9e7e84a96d9330f2d8c2bbd03`
+  (`style(boot): format critical mapping inventory inputs`).
+- CI #228 passed 178 Python repository regressions, 88 host memory-core tests
+  plus one compile-fail documentation test, 33 hosted-platform tests, 86
+  dependency packages with zero policy failures, strict Rustfmt, freestanding
+  checks, both Clippy jobs, Kernel build, ELF/W^X, Buddy 64 KiB alignment,
+  ISO and all nine QEMU profiles.
+- Final Bootstrap Stack headroom was 48,616–49,784 bytes. All nine profiles
+  preserved the HHDM population/audit, 2 MiB lifecycle, Buddy HHDM admission,
+  candidate-table reachability, HHDM NX rollback/commit, PMM reclamation,
+  capacity-only fallbacks and test-only CR3 retention audit.
+- Production CR3 activation remains NO-GO.
+
+## Candidate — K-04D3 detached HHDM population and admission
+
+- Add `src/boot/orchestrator/candidate_hhdm.rs` and move the existing detached
+  HHDM population, 2 MiB lifecycle probe, Buddy HHDM admission audit and
+  candidate page-table workspace reachability audit into a non-inlined typed
+  phase.
+- Preserve the active-root stability precondition, detached-root ownership,
+  allocatable memory-map source, reservation source, frame size, zone-plan
+  summary, HHDM offset and all checked address/permission invariants.
+- Preserve the exact serial/Debugcon diagnostics and the
+  `post_candidate_mapping_build` / `post_hhdm_admission` Stack checkpoints.
+- Return typed HHDM and candidate-table audit evidence. Do not write CR3,
+  invalidate TLBs, mutate the active root, commit Buddy ownership, reclaim
+  frames or allocate from the heap.
+- Local validation: 189 Python repository regressions pass; project metadata,
+  whitespace, patch application and source-manifest checks pass. Rustfmt,
+  Cargo, Clippy, Kernel/ELF/ISO and nine-profile QEMU require exact-commit CI.
+
 
 ## Accepted — CI #226 K-04D1 detached page-table workspace return
 

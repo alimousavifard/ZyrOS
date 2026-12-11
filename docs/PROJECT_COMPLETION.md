@@ -1,6 +1,6 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline:** latest accepted exact-commit CI #226, commit `f410b55fcdec99f65f7db90e61b1a5573fcea563`, 2026-12-11.
+**Assessment baseline:** latest accepted exact-commit CI #228, commit `ddf774b8d63179c9e7e84a96d9330f2d8c2bbd03`, 2026-12-11.
 **Kernel package:** `0.0.80` experimental.
 **Release status:** no stable or generally usable OS release.
 
@@ -36,7 +36,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
   non-inlined post-BootInfo boundary and Stack checkpoints remain unchanged.
 - The ELF audit verified the 64 KiB-aligned Buddy pool at
   `0xffffffff80230000`; all four PT_LOAD segments passed W^X validation.
-- Latest accepted CI #226 final Bootstrap Stack headroom is 48,616–49,784
+- Latest accepted CI #228 final Bootstrap Stack headroom is 48,616–49,784
   bytes; both the 2 KiB hard minimum and 16 KiB engineering target pass in all
   nine profiles.
 - K-04B1 read-only machine inventory extraction is accepted by exact-commit
@@ -51,7 +51,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 |---|---|---|
 | Product and architecture | Vision and initial contracts | Final reviewed product requirements and complete canonical Node/Device contract |
 | Repository and CI | Strong experimental foundation | Warning cleanup, security/advisory governance, signed release pipeline |
-| Boot and CPU | Early implementation; K-04A through K-04D1 accepted by CI #226 | K-04D2 candidate; hardware IRQ entry and interrupt-controller runtime |
+| Boot and CPU | Early implementation; K-04A through K-04D2 accepted by CI #228 | K-04D3 candidate; hardware IRQ entry and interrupt-controller runtime |
 | Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service |
 | ACPI and hardware | Discovery foundation | MADT/FADT parsing, PAT/MMIO, xAPIC/IOAPIC and hardware timer |
 | Kernel execution | Boot-time execution only | Heap, kernel threads, scheduler, process isolation, user mode, syscall ABI and IPC |
@@ -62,8 +62,9 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 
 ## Dependency-aware next sequence
 
-1. K-04D2–K-04D5: extract critical mapping inventory and detached paging in
-   small typed phases; then finish K-04E–K-04F while preserving all nine QEMU behaviors.
+1. K-04D3–K-04D5: extract detached HHDM admission, activation readiness and
+   detached lifecycle/NX phases; then finish K-04E–K-04F while preserving all
+   nine QEMU behaviors.
 2. B2.0B.2: parse bounded immutable ACPI MADT/FADT snapshots.
 3. B2.0C/B2.1/B2.2/B2.3: PAT/MMIO, xAPIC/IOAPIC and one-shot hardware timer
    proof.
@@ -76,62 +77,36 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 
 ## Release boundary
 
-The nine QEMU profiles validated by CI #226 prove the tested boot, exception, IST, four PMM capacity-fallback paths, test-only
+The nine QEMU profiles validated by CI #228 prove the tested boot, exception, IST, four PMM capacity-fallback paths, test-only
 CR3 rollback and HHDM NX rollback paths. They do not prove production CR3
 activation, SMP, preemption, user-mode isolation, filesystem durability,
 networking, APIC routing, hardware-timer operation or a usable end-user
 environment. Production CR3 activation remains **NO-GO**.
 
-## Latest accepted change — K-04D1 (CI #226); K-04D2 candidate
+## Latest accepted change — K-04D2 (CI #228); K-04D3 candidate
 
-Exact-commit CI #226 accepted source commit
-`f410b55fcdec99f65f7db90e61b1a5573fcea563`
-(`fix(boot): return detached page-table workspaces for reclamation`). The
-complete workflow passed in 2m 18s: 168 Python repository regressions, 88
-host memory-core tests plus one compile-fail documentation test, 33
-hosted-platform tests, 86 dependency packages with zero policy failures,
-strict Rustfmt, freestanding memory-core checks, both Clippy jobs, Kernel
-build, ELF/W^X and Buddy BSS alignment audits, ISO generation and all nine
-QEMU profiles. Final Bootstrap Stack headroom ranged from 48,616 to 49,784
-bytes.
+Exact-commit CI #228 accepted source commit
+`ddf774b8d63179c9e7e84a96d9330f2d8c2bbd03`
+(`style(boot): format critical mapping inventory inputs`). The complete
+workflow passed: 178 Python repository regressions, 88 host memory-core tests
+plus one compile-fail documentation test, 33 hosted-platform tests, 86
+dependency packages with zero policy failures, strict Rustfmt, freestanding
+memory-core checks, both Clippy jobs, Kernel build, ELF/W^X and Buddy BSS
+alignment audits, ISO generation and all nine QEMU profiles. Final Bootstrap
+Stack headroom ranged from 48,616 to 49,784 bytes.
 
-All nine QEMU profiles exited successfully. Non-rollback profiles zeroed and
-returned all 512 detached candidate page-table frame tokens, reset the
-activity bitmap and preserved PMM accounting. The test-only CR3 rollback
-profile intentionally retained candidate frames while its root was active and
-passed the post-resume retention audit. HHDM NX transaction rollback and all
-four Buddy capacity-fallback paths passed. Production CR3 activation remains
-**NO-GO**.
+K-04D2's `critical_mapping_inventory.rs` phase constructs the bounded critical
+mapping inventory from validated linker-image, active-page-table, descriptor,
+BootInfo and allocator-workspace evidence. It preserves the original mapping
+roles/order, page-level sentinel deduplication, non-allocatable active
+page-table HHDM dependencies, range coverage, capacity checks and diagnostics.
+It does not populate mappings or mutate paging/allocator state.
 
-The accepted K-04D1 source adds
-`src/boot/orchestrator/candidate_page_table.rs`, which owns the BSS-backed
-candidate table-frame workspace initialization and detached-root constructor.
-`DetachedPageTable::into_detached_frame_workspaces` explicitly transfers the
-paired frame-token and activity workspaces back to the existing reclamation
-path after the inactive-root check. The orchestrator still owns zeroing, PMM
-release, bitmap reset and accounting; no reclamation policy moved into the
-constructor phase.
-
-### Current candidate — K-04D2 typed critical mapping inventory
-
-The candidate adds `src/boot/orchestrator/critical_mapping_inventory.rs` and
-extracts the fixed-workspace construction of the critical mapping inventory.
-It accepts borrowed, already-validated linker-image, active page-table and
-BootInfo memory-region evidence plus descriptor, snapshot, allocator-object
-and allocator-metadata ranges. It preserves the established role mapping,
-sentinel deduplication, non-allocatable active-page-table HHDM dependencies,
-descriptor/TSS ranges, range rounding, capacity checks and failure diagnostics.
-The output is a borrowed mapping slice with the kernel-image page count.
-
-The phase does not populate candidate mappings, audit aliases, change
-permissions, mutate page tables, allocate, touch CR3/TLB state, reclaim frames
-or change allocator ownership. The HHDM alias-policy audit and candidate
-mapping population remain in the orchestrator. The local full Python suite
-passes 178/178, with project metadata and source-manifest checks; Rustfmt,
-Cargo, Clippy, Kernel/ELF/ISO and all nine QEMU profiles remain unverified
-because this environment has no Rust toolchain. K-04D2 remains a candidate
-until exact-commit CI validates the complete workflow and preserves at least
-16,384 bytes final Stack headroom in every profile.
+The current K-04D3 candidate extracts detached HHDM population, the 2 MiB
+unmap/remap lifecycle probe, Buddy HHDM admission and candidate-table
+reachability into `candidate_hhdm.rs`. Production CR3 activation remains
+**NO-GO**. The candidate still requires exact-commit CI and all nine QEMU
+profiles before acceptance.
 
 ## Historical K-04A test-matcher failure — CI #202
 

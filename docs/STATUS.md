@@ -8,18 +8,18 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #226** · `f410b55fcdec99f65f7db90e61b1a5573fcea563` | **Passed** · full workflow and all nine QEMU profiles |
-| Latest failed CI before acceptance | **GitHub Actions #225** · `93155beb08638bf51fa01b8d24674abd2f45538a` | **Failed at Kernel compile** · two stale `critical_table_frames` references; corrected and accepted by #226 |
-| Kernel package | CI #226 | `0.0.80` experimental |
-| Rust compiler / Cargo | CI #226 | `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)` |
-| Python repository regressions | CI #226 | **168 passed** |
-| Host memory-core tests | CI #226 | **88 passed**; one compile-fail documentation test passed |
-| Hosted platform tests | CI #226 | **33 passed** across four crates |
-| Dependency governance | CI #226 | 86 packages · 0 policy failures |
-| Clippy / Kernel warnings | CI #226 | Both Clippy jobs and Kernel build completed; warnings remain (53 Kernel, 31 memory-core library Clippy, 58 memory-core test-target Clippy, and 2 each in hosted capabilities and device-protocol crates) |
-| Kernel / ELF / W^X / ISO | CI #226 | Passed; ISO produced |
-| Established + Buddy capacity-fallback profiles | CI #226 | **9/9 PASS** |
-| Final Bootstrap Stack headroom | CI #226 | **48,616–49,784 B**; 16 KiB target met in all nine profiles |
+| Latest accepted exact-commit CI | **GitHub Actions #228** · `ddf774b8d63179c9e7e84a96d9330f2d8c2bbd03` | **Passed** · full workflow and all nine QEMU profiles |
+| Latest failed CI before acceptance | **GitHub Actions #227** · `6338702` | **Failed at strict Rustfmt** · formatting-only correction accepted by #228 |
+| Kernel package | CI #228 | `0.0.80` experimental |
+| Rust compiler / Cargo | CI #228 | `rustc 1.100.1 (20ddd0171 2026-11-25)` / `cargo 1.100.1 (3acc79c0c 2026-11-05)` |
+| Python repository regressions | CI #228 | **178 passed** |
+| Host memory-core tests | CI #228 | **88 passed**; one compile-fail documentation test passed |
+| Hosted platform tests | CI #228 | **33 passed** across four crates |
+| Dependency governance | CI #228 | 86 packages · 0 policy failures |
+| Clippy / Kernel warnings | CI #228 | Both Clippy jobs and Kernel build completed; warnings remain (53 Kernel, 31 memory-core library Clippy, 58 memory-core test-target Clippy, and 2 each in hosted capabilities and device-protocol crates) |
+| Kernel / ELF / W^X / ISO | CI #228 | Passed; ISO produced |
+| Established + Buddy capacity-fallback profiles | CI #228 | **9/9 PASS** |
+| Final Bootstrap Stack headroom | CI #228 | **48,616–49,784 B**; 16 KiB target met in all nine profiles |
 | Production CR3 activation | Current | **NO-GO** |
 | Stable OS release | Current | **Not released** |
 
@@ -112,7 +112,7 @@ broad `cargo clippy --fix` changes without reviewing semantics and exact diffs.
 The next architectural milestone is **K-04 Typed Boot Phases**. Production
 CR3 activation remains **NO-GO**.
 
-## 5. Accepted K-04A through K-04D1; K-04D2 candidate
+## 5. Accepted K-04A through K-04D2; K-04D3 candidate
 
 ### K-04A — Typed captured-boot-state handoff (Accepted — CI #203)
 
@@ -353,47 +353,76 @@ CI #224's two stale source-level assertions and CI #225's two stale
 `critical_table_frames` references are resolved by the accepted #226 source.
 They are historical failures, not open blockers.
 
-### K-04D2 candidate — typed critical mapping inventory
+### K-04D2 — typed critical mapping inventory (Accepted — CI #228)
 
-The candidate adds `src/boot/orchestrator/critical_mapping_inventory.rs` and
-moves only the bounded construction of the existing critical-mapping slice
-out of `run_after_boot_info`. Its typed inputs borrow the existing fixed
-workspace, validated `KernelImageLayout`, active page-table records and
-BootInfo memory-region snapshot; the remaining scalar/range evidence is grouped
-using the existing reservation-build range types.
+The accepted `src/boot/orchestrator/critical_mapping_inventory.rs` phase builds
+the bounded `CriticalMapping` inventory from the existing fixed workspace,
+validated linker-image layout, active page-table records, BootInfo memory-map
+snapshot, descriptor ranges and allocator-workspace ranges.
 
-The phase preserves the original order and policies: linker image page roles,
-page-deduplicated kernel-entry/exception/previous-stack sentinels,
-non-allocatable active page-table HHDM dependencies, IDT/GDT/TSS ranges,
-BootInfo snapshot, allocator object and all three allocator metadata
-workspaces. It returns borrowed `CriticalMapping` evidence and the planned
-kernel-image page count. Existing fail-closed messages and debug markers remain
-inside the inventory builder.
+It preserves the original ordering and role policy: linker image pages,
+page-deduplicated runtime sentinels, non-allocatable active page-table HHDM
+dependencies, IDT/GDT/TSS, BootInfo snapshot, allocator object and all three
+allocator metadata workspaces. The result is borrowed evidence plus the
+planned kernel-image page count. Mapping population, HHDM alias-policy audit,
+permissions, CR3/TLB, reclamation and allocator ownership remain outside D2.
 
-K-04D2 does not populate mappings, audit HHDM aliases, alter permissions,
-inspect or mutate page tables, allocate memory, touch CR3/TLB state, or change
-allocator ownership. The alias-policy audit and candidate population remain
-at their original caller boundary. Exact-commit Rustfmt, compilation, Clippy,
-Kernel/ELF/ISO and all nine QEMU profiles are required before acceptance.
+CI #228 accepted exact commit
+`ddf774b8d63179c9e7e84a96d9330f2d8c2bbd03` after 178 Python repository
+regressions, 88 host memory-core tests plus one compile-fail documentation test,
+33 hosted-platform tests, 86 dependency packages with zero policy failures,
+strict Rustfmt, freestanding checks, both Clippy jobs, Kernel build, ELF/W^X,
+Buddy 64 KiB alignment, ISO and all nine QEMU profiles. Final Bootstrap Stack
+headroom was 48,616–49,784 bytes. The 64 KiB Stack, 256-byte canary, existing
+2 KiB hard minimum and 16 KiB engineering target remain satisfied.
+
+The nine QEMU profiles preserved the complete HHDM population and audit,
+2 MiB unmap/remap lifecycle, Buddy HHDM admission, candidate-table workspace
+reachability, HHDM NX commit/rollback, PMM reclamation, four capacity-fallback
+paths and test-only CR3 rollback/retention audit. Production CR3 activation
+remains NO-GO.
+
+### K-04D3 candidate — detached HHDM population and admission
+
+The candidate adds `src/boot/orchestrator/candidate_hhdm.rs` and moves the
+existing detached-HHDM sequence into one non-inlined typed phase:
+
+- Populate allocatable HHDM ranges in the detached candidate root, retaining
+  the existing 2 MiB and 4 KiB mapping policy and reused-page accounting.
+- Run the 2 MiB unmap/remap lifecycle probe against the detached root.
+- Recompute Buddy-zone admission from the same memory-map and reservation
+  sources and compare it with the previously accepted PMM-derived summary.
+- Audit every candidate page-table workspace frame through the candidate HHDM,
+  including unused reserve frames, for exact physical translation and RW/NX,
+  supervisor-only permissions.
+
+The phase borrows the active inspector, detached root, immutable allocatable
+memory-region snapshot, original Buddy memory-map/reservation sources, frame
+size, zone summary and HHDM offset. It returns the HHDM audit and candidate
+table reachability reports as typed evidence.
+
+K-04D3 must preserve the original serial/Debugcon diagnostics and the
+`post_candidate_mapping_build` / `post_hhdm_admission` Stack checkpoints.
+It must not activate the candidate root, write CR3, invalidate TLBs, change
+the active page table, claim Buddy zones, commit allocator ownership, reclaim
+frames or introduce heap allocation. The HHDM alias-policy audit remains
+before this phase; activation readiness remains in K-04D4.
 
 ### Remaining K-04D sequence
 
 1. **K-04D1 — Candidate table-pool initialization:** accepted by CI #226.
-2. **K-04D2 — Critical mapping inventory:** current candidate; extract the
-   linker-image and runtime-dependency inventory while preserving role
-   classification, range coverage and workspace bounds.
-3. **K-04D3 — HHDM population and admission:** extract candidate HHDM mapping,
-   2 MiB lifecycle, Buddy HHDM admission and candidate-table reachability audits.
-4. **K-04D4 — Activation readiness:** extract read-only candidate mapping,
+2. **K-04D2 — Critical mapping inventory:** accepted by CI #228.
+3. **K-04D3 — HHDM population and admission:** current candidate.
+4. **K-04D4 — Activation readiness:** read-only candidate mapping,
    descriptor, exception/IST, stack, CPU-state and expected NO-GO evaluation.
-5. **K-04D5 — Detached lifecycle and NX transaction:** extract detached
-   address-space lifecycle, Buddy page-table experiment and HHDM NX
-   commit/rollback audits without activating production CR3.
-6. **K-04E — Final allocator handoff:** isolate critical-table reclamation,
+5. **K-04D5 — Detached lifecycle and NX transaction:** address-space lifecycle,
+   Buddy page-table experiment and HHDM NX commit/rollback without production
+   CR3 activation.
+6. **K-04E — Final allocator handoff:** critical-table reclamation,
    PMM token quiescence, one-way Buddy commit, post-commit probes and
    capacity-only PMM fallback.
-7. **K-04F — Finalization:** isolate test-only CR3 rollback, post-resume
-   retention audit, final Stack watermark and IST/terminal checks.
+7. **K-04F — Finalization:** test-only CR3 rollback, post-resume retention
+   audit, final Stack watermark and IST/terminal checks.
 
 ## 6. Project completion boundary
 

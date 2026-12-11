@@ -7,6 +7,7 @@
 
 mod buddy_planning;
 mod buddy_rehearsal;
+mod candidate_hhdm;
 mod candidate_page_table;
 mod critical_mapping_inventory;
 mod descriptor_state;
@@ -4095,137 +4096,20 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         arch::x86_64::halt_forever();
     }
 
-    let direct_map_build_report = match unsafe {
-        arch::x86_64::kernel_address_space::populate_allocatable_hhdm(
-            &page_table_inspector,
-            &mut critical_page_table,
-            boot_memory_regions,
-            hhdm_offset,
-        )
-    } {
-        Ok(report) => report,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Complete allocatable HHDM construction: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_COMPLETE_KERNEL_ADDRESS_SPACE_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-    arch::x86_64::serial::write_str(
-        "[ OK ] Complete allocatable HHDM ranges mapped into detached root\r\n",
-    );
-    arch::x86_64::serial::write_str("[HHDM-CANDIDATE] regions=");
-    arch::x86_64::serial::write_dec_u64(direct_map_build_report.allocatable_regions());
-    arch::x86_64::serial::write_str(" bytes=");
-    arch::x86_64::serial::write_dec_u64(direct_map_build_report.bytes_mapped());
-    arch::x86_64::serial::write_str(" 2m_mappings=");
-    arch::x86_64::serial::write_dec_u64(direct_map_build_report.two_mib_mappings());
-    arch::x86_64::serial::write_str(" 4k_mappings=");
-    arch::x86_64::serial::write_dec_u64(direct_map_build_report.four_kib_mappings());
-    arch::x86_64::serial::write_str(" reused_pages=");
-    arch::x86_64::serial::write_dec_u64(direct_map_build_report.reused_pages());
-    arch::x86_64::serial::write_str("\r\n");
-    debugcon_write_str("[DEBUG] ZYROS_COMPLETE_HHDM_POPULATION_PASSED\r\n");
-    report_bootstrap_stack_checkpoint(
-        "post_candidate_mapping_build",
-        bootstrap_stack.start(),
-        bootstrap_stack.end(),
-    );
-
-    if let Err(error) = arch::x86_64::kernel_address_space::verify_2m_mapping_lifecycle(
-        &page_table_inspector,
-        &mut critical_page_table,
-        direct_map_build_report,
-    ) {
-        arch::x86_64::serial::write_str("[FAIL] Detached 2 MiB page mapping lifecycle: ");
-        arch::x86_64::serial::write_str(error.as_str());
-        arch::x86_64::serial::write_str("\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_2M_PAGE_LIFECYCLE_FAILED\r\n");
-        arch::x86_64::halt_forever();
-    }
-    arch::x86_64::serial::write_str(
-        "[ OK ] Detached 2 MiB page mapping unmap/remap lifecycle passed\r\n",
-    );
-    debugcon_write_str("[DEBUG] ZYROS_2M_PAGE_LIFECYCLE_PASSED\r\n");
-
-    let buddy_hhdm_admission = match arch::x86_64::kernel_address_space::audit_buddy_hhdm_admission(
-        &page_table_inspector,
-        &mut critical_page_table,
-        frame_allocator.memory_map(),
-        Some(&reservation_registry),
+    let candidate_hhdm = candidate_hhdm::prepare(candidate_hhdm::CandidateHhdmInputs {
+        active_page_table: &page_table_inspector,
+        candidate_page_table: &mut critical_page_table,
+        allocatable_regions: boot_memory_regions,
+        buddy_memory_regions: frame_allocator.memory_map(),
+        reservations: Some(&reservation_registry),
         frame_size,
-        18,
-        memory::MemoryZoneClassPolicy::new(
-            memory::BuddyZoneClass::new(1),
-            memory::BuddyZoneClass::new(2),
-        ),
-        buddy_zone_summary,
+        expected_buddy_summary: buddy_zone_summary,
         hhdm_offset,
-    ) {
-        Ok(report) => report,
-        Err(error) => {
-            arch::x86_64::serial::write_str("[FAIL] Buddy HHDM admission audit: ");
-            arch::x86_64::serial::write_str(error.as_str());
-            arch::x86_64::serial::write_str("\r\n");
-            debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_ADMISSION_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
-    let direct_map_audit_report = buddy_hhdm_admission.hhdm_audit();
-    arch::x86_64::serial::write_str(
-        "[ OK ] Complete allocatable HHDM coverage and RW/NX/supervisor permissions audited\r\n",
-    );
-    arch::x86_64::serial::write_str("[HHDM-AUDIT] regions=");
-    arch::x86_64::serial::write_dec_u64(direct_map_audit_report.allocatable_regions());
-    arch::x86_64::serial::write_str(" pages=");
-    arch::x86_64::serial::write_dec_u64(direct_map_audit_report.pages_checked());
-    arch::x86_64::serial::write_str(" bytes=");
-    arch::x86_64::serial::write_dec_u64(direct_map_audit_report.bytes_checked());
-    arch::x86_64::serial::write_str("\r\n");
-    debugcon_write_str("[DEBUG] ZYROS_COMPLETE_HHDM_AUDIT_PASSED\r\n");
-    arch::x86_64::serial::write_str(
-        "[ OK ] Buddy zone inventory admitted by complete active/candidate HHDM audit\r\n",
-    );
-    arch::x86_64::serial::write_str("[BUDDY-HHDM] zones=");
-    arch::x86_64::serial::write_dec_u64(buddy_hhdm_admission.zone_count() as u64);
-    arch::x86_64::serial::write_str(" planned_frames=");
-    arch::x86_64::serial::write_dec_u64(buddy_hhdm_admission.planned_frames());
-    arch::x86_64::serial::write_str(" frame_size=");
-    arch::x86_64::serial::write_dec_u64(buddy_hhdm_admission.frame_size_bytes());
-    arch::x86_64::serial::write_str(" mapped_pages=");
-    arch::x86_64::serial::write_dec_u64(direct_map_audit_report.pages_checked());
-    arch::x86_64::serial::write_str("\r\n");
-    debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_ADMISSION_PASSED\r\n");
-    report_bootstrap_stack_checkpoint(
-        "post_hhdm_admission",
-        bootstrap_stack.start(),
-        bootstrap_stack.end(),
-    );
-
-    let candidate_table_audit =
-        match arch::x86_64::kernel_address_space::audit_candidate_table_frames(
-            &mut critical_page_table,
-            hhdm_offset,
-        ) {
-            Ok(report) => report,
-            Err(error) => {
-                arch::x86_64::serial::write_str("[FAIL] Candidate page-table HHDM reachability: ");
-                arch::x86_64::serial::write_str(error.as_str());
-                arch::x86_64::serial::write_str("\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_CANDIDATE_TABLE_HHDM_AUDIT_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-        };
-    arch::x86_64::serial::write_str(
-        "[ OK ] Candidate page-table workspace is reachable through candidate HHDM\r\n",
-    );
-    arch::x86_64::serial::write_str("[TABLE-HHDM] workspace_frames=");
-    arch::x86_64::serial::write_dec_u64(candidate_table_audit.workspace_frames());
-    arch::x86_64::serial::write_str(" active_frames=");
-    arch::x86_64::serial::write_dec_u64(candidate_table_audit.active_frames());
-    arch::x86_64::serial::write_str("\r\n");
-    debugcon_write_str("[DEBUG] ZYROS_CANDIDATE_TABLE_HHDM_AUDIT_PASSED\r\n");
+        bootstrap_stack_start: bootstrap_stack.start(),
+        bootstrap_stack_end: bootstrap_stack.end(),
+    });
+    let direct_map_audit_report = candidate_hhdm.direct_map_audit_report;
+    let candidate_table_audit = candidate_hhdm.candidate_table_audit;
 
     let preflight_report = match arch::x86_64::activation::preflight(
         &cpu_paging_state,

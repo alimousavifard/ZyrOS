@@ -23,8 +23,9 @@ class CandidatePageTablePhaseTests(unittest.TestCase):
 
     def test_phase_is_registered_in_canonical_module_order(self) -> None:
         expected = (
-            "mod buddy_planning;\nmod buddy_rehearsal;\nmod candidate_page_table;\n"
-            "mod critical_mapping_inventory;\nmod descriptor_state;\nmod frame_smoke_test;\nmod machine_inventory;\n"
+            "mod buddy_planning;\nmod buddy_rehearsal;\nmod candidate_hhdm;\n"
+            "mod candidate_page_table;\nmod critical_mapping_inventory;\n"
+            "mod descriptor_state;\nmod frame_smoke_test;\nmod machine_inventory;\n"
             "mod pmm_preparation;\nmod reservation_build;\nmod reservation_state;"
         )
         self.assertIn(expected, self.orchestrator)
@@ -107,12 +108,13 @@ class CandidatePageTablePhaseTests(unittest.TestCase):
         ):
             self.assertNotIn(forbidden, self.phase.lower())
 
-    def test_final_buddy_handoff_and_mapping_work_remain_in_orchestrator(self) -> None:
+    def test_final_buddy_handoff_remains_in_orchestrator_and_hhdm_has_its_phase(self) -> None:
         self.assertIn("let final_handoff_domain", self.orchestrator)
         self.assertIn("prepare_buddy_batch_preflight(", self.orchestrator)
         self.assertIn("ZYROS_BUDDY_OWNERSHIP_COMMITTED", self.orchestrator)
-        self.assertIn("populate_allocatable_hhdm(", self.orchestrator)
-        self.assertIn("audit_buddy_hhdm_admission(", self.orchestrator)
+        self.assertIn("candidate_hhdm::prepare(", self.orchestrator)
+        self.assertNotIn("populate_allocatable_hhdm(", self.orchestrator)
+        self.assertNotIn("audit_buddy_hhdm_admission(", self.orchestrator)
 
 
     def test_nonempty_detached_workspace_transfer_is_explicitly_unsafe(self) -> None:

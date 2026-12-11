@@ -730,7 +730,7 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
    range as typed evidence. CI #216 passed the complete workflow and all nine
    QEMU profiles.
 
-**Accepted through K-04D1; current candidate — K-04D2**
+**Accepted through K-04D2; current candidate — K-04D3**
 
 6. **K-04C1 — Reclaim-map and initial PMM preparation (accepted — CI #218)**
 
@@ -937,70 +937,88 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
      CR3 rollback retained the candidate frames while active and passed the
      post-resume retention audit.
 
-10. **K-04D2 — Typed critical mapping inventory (current candidate)**
+10. **K-04D2 — Typed critical mapping inventory (accepted — CI #228)**
 
-   **Proposed subject**
+    **Accepted exact commit**
 
-   ```text
-   refactor(boot): extract typed critical mapping inventory
-   ```
+    `ddf774b8d63179c9e7e84a96d9330f2d8c2bbd03`
+    (`style(boot): format critical mapping inventory inputs`).
 
-   **Scope**
+    CI #228 passed 178 Python repository regressions, 88 host memory-core tests
+    plus one compile-fail documentation test, 33 hosted-platform tests, 86
+    dependency packages with zero policy failures, strict Rustfmt, freestanding
+    checks, both Clippy jobs, Kernel build, ELF/W^X, Buddy 64 KiB alignment,
+    ISO and all nine QEMU profiles. Final Stack headroom was 48,616–49,784
+    bytes.
 
-   - Add `src/boot/orchestrator/critical_mapping_inventory.rs`.
-   - Move only the fixed-workspace construction of `CriticalMapping` entries
-     from `run_after_boot_info` into a non-inlined typed `build` phase.
-   - Borrow the existing mapping workspace, validated `KernelImageLayout`,
-     kernel-image audited page count, active page-table records and immutable
-     BootInfo memory-region snapshot.
-   - Preserve the five linker-image role mappings, kernel-entry/exception/
-     previous-stack page sentinels and their page-level deduplication.
-   - Preserve explicit HHDM dependencies for active page-table frames outside
-     the existing allocatable memory-region kinds, including checked address
-     addition and the same failure marker.
-   - Preserve IDT, GDT, optional TSS, BootInfo snapshot, allocator object and
-     all three allocator metadata range additions, in the exact existing order
-     and with their original mapping roles and diagnostic contexts.
-   - Return borrowed mapping evidence plus the planned kernel-image page count;
-     do not copy the inventory or allocate a dynamic collection.
+    The accepted `critical_mapping_inventory.rs` phase builds the bounded
+    `CriticalMapping` slice from validated linker-image, active-page-table,
+    descriptor, BootInfo and allocator-workspace evidence. It preserves
+    mapping roles/order, page-level sentinel deduplication, non-allocatable
+    active page-table HHDM dependencies, range coverage, capacity checks,
+    fail-closed diagnostics and borrowed output. It does not populate mappings
+    or mutate paging/allocator state.
 
-   **Explicit non-goals**
+11. **K-04D3 — Detached HHDM population and admission (current candidate)**
 
-   - Do not populate the detached candidate page table or call
-     `populate_critical_mappings` from the new phase.
-   - Do not run HHDM alias-policy audit, HHDM population/admission, change
-     permissions, mutate page tables, write CR3, invalidate TLBs or reclaim
-     frames.
-   - Do not change mapping roles, range rounding, duplicate handling,
-     workspace capacity, serial diagnostics, Debugcon markers or Stack
-     checkpoint order.
-   - Do not alter PMM/Buddy ownership, add heap allocation or introduce global
-     mutable state.
+    **Candidate base exact commit**
 
-   **Primary files**: `src/boot/orchestrator/mod.rs`,
-   `src/boot/orchestrator/critical_mapping_inventory.rs`,
-   `tests/test_critical_mapping_inventory_phase.py`,
-   `tests/test_candidate_page_table_phase.py`,
-   `tests/test_reservation_build_phase.py`,
-   `tests/test_reservation_state_phase.py`,
-   `tests/test_buddy_capacity_fallback.py`, `README.md`, `CHANGELOG.md`,
-   `docs/STATUS.md`, `docs/ROADMAP.md`, `docs/PROJECT_COMPLETION.md`,
-   `docs/IMPLEMENTATION_COMMIT_PLAN.md`.
+    `ddf774b8d63179c9e7e84a96d9330f2d8c2bbd03` (accepted by CI #228).
 
-   **Local acceptance evidence**: all 178 repository Python regressions pass;
-   project metadata, module ordering, the exact patch application and manifest
-   integrity are checked. This environment has no Rust toolchain, so Rustfmt,
-   Cargo build, Clippy, Kernel/ELF/ISO and nine-profile QEMU remain unverified.
-   K-04D2 remains a candidate until exact-commit CI passes and every profile
-   retains at least 16,384 bytes final Bootstrap Stack headroom.
+    **Proposed subject**
 
-11. **K-04D3–K-04D5 — Remaining detached paging validation (planned)**
+    ```text
+    refactor(boot): extract typed candidate HHDM admission phase
+    ```
 
-   Extract HHDM population/admission, read-only activation readiness, detached
-   address-space lifecycle, Buddy page-table experiment and HHDM NX
-   transaction/rollback as separate behavior-preserving substeps. Preserve
-   every mapping/permission/alias audit, allocator-bound token lifetime,
-   rollback and TLB contract.
+    **Scope**
+
+    - Add `src/boot/orchestrator/candidate_hhdm.rs`.
+    - Move the existing `populate_allocatable_hhdm` call, detached 2 MiB
+      unmap/remap lifecycle probe, `audit_buddy_hhdm_admission` and
+      `audit_candidate_table_frames` sequence into one non-inlined typed phase.
+    - Borrow the still-active `PageTableInspector`, detached candidate root,
+      immutable allocatable memory-region snapshot, original PMM memory-map
+      and reservation sources, frame size, validated Buddy zone summary and
+      HHDM offset.
+    - Preserve the `populate_allocatable_hhdm` unsafe preconditions: active
+      root and source map remain stable; included ranges are the validated
+      ordinary-RAM HHDM ranges; the candidate root remains distinct and
+      detached.
+    - Preserve the 2 MiB first/middle/last translation lifecycle checks,
+      unsupported 4 KiB protection rejection for a 2 MiB leaf, exact Buddy
+      plan-summary parity, RW/NX/supervisor HHDM audit, and every candidate
+      workspace frame's physical translation and permissions.
+    - Return typed HHDM audit and candidate-table reachability evidence needed
+      by the later read-only activation-readiness phase.
+    - Preserve the exact serial/Debugcon diagnostics and the
+      `post_candidate_mapping_build` / `post_hhdm_admission` Stack checkpoints.
+
+    **Explicit non-goals**
+
+    - Do not move the preceding HHDM alias-policy audit or critical mapping
+      population into this phase.
+    - Do not alter the active page table, write CR3, invalidate TLBs, or
+      enable production address-space activation.
+    - Do not claim Buddy zones, commit allocator ownership, reclaim frames,
+      change PMM accounting, alter page permissions outside the existing
+      detached-root builder, or add heap allocation.
+    - Do not change the fixed 512-frame candidate workspace or mapping policy.
+
+    **Primary files**: `src/boot/orchestrator/mod.rs`,
+    `src/boot/orchestrator/candidate_hhdm.rs`,
+    `tests/test_candidate_hhdm_phase.py`,
+    `tests/test_candidate_page_table_phase.py`,
+    `tests/test_critical_mapping_inventory_phase.py`,
+    `scripts/check-project-metadata.py`, `README.md`, `CHANGELOG.md`,
+    `docs/STATUS.md`, `docs/ROADMAP.md`, `docs/PROJECT_COMPLETION.md`,
+    `docs/IMPLEMENTATION_COMMIT_PLAN.md`.
+
+    **Local acceptance evidence**: repository Python regressions, project
+    metadata, whitespace, module ordering, patch application and manifest
+    integrity must pass. Exact-commit Rustfmt, Cargo, Clippy, Kernel/ELF/ISO and
+    all nine QEMU profiles remain mandatory. Preserve at least 16,384 bytes
+    final Bootstrap Stack headroom in every profile.
 
 12. **K-04E — Final allocator handoff (planned)**
 
@@ -1235,7 +1253,7 @@ Native ZyrOS integration waits for the local System API and networking runtime.
 7. K-03 (accepted by CI #199)
 8. K-03A (accepted by CI #199)
 9. K-03B (accepted by CI #201)
-10. K-04A–K-04F (Typed Boot Phases, incremental; K-04A through K-04D1 accepted by CI #226; K-04D2 candidate)
+10. K-04A–K-04F (Typed Boot Phases, incremental; K-04A through K-04D2 accepted by CI #228; K-04D3 candidate)
 11. K-05
 12. K-06
 13. K-07

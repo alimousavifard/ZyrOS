@@ -19,8 +19,9 @@ class CriticalMappingInventoryPhaseTests(unittest.TestCase):
 
     def test_phase_is_registered_in_canonical_module_order(self) -> None:
         expected = (
-            "mod buddy_planning;\nmod buddy_rehearsal;\nmod candidate_page_table;\n"
-            "mod critical_mapping_inventory;\nmod descriptor_state;\n"
+            "mod buddy_planning;\nmod buddy_rehearsal;\nmod candidate_hhdm;\n"
+            "mod candidate_page_table;\nmod critical_mapping_inventory;\n"
+            "mod descriptor_state;\n"
             "mod frame_smoke_test;\nmod machine_inventory;\n"
             "mod pmm_preparation;\nmod reservation_build;\nmod reservation_state;"
         )
@@ -131,8 +132,9 @@ class CriticalMappingInventoryPhaseTests(unittest.TestCase):
         self.assertLess(call, alias_audit)
         self.assertLess(alias_audit, populate)
         self.assertIn("candidate_page_table::initialize(", self.orchestrator)
-        self.assertIn("populate_allocatable_hhdm(", self.orchestrator)
-        self.assertIn("audit_buddy_hhdm_admission(", self.orchestrator)
+        self.assertIn("candidate_hhdm::prepare(", self.orchestrator)
+        self.assertNotIn("populate_allocatable_hhdm(", self.orchestrator)
+        self.assertNotIn("audit_buddy_hhdm_admission(", self.orchestrator)
 
 
 if __name__ == "__main__":

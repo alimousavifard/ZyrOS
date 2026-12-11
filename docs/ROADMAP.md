@@ -163,7 +163,7 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-03 | Correct final Buddy workspace capacity fallback to PMM | **Accepted — CI #199**; four capacity-fallback profiles prove PMM restoration and allocation/release |
 | Kernel | K-03A | Keep the ACPI catalog in reserved BootInfo BSS | **Accepted — CI #199**; 32-byte snapshot and 16 KiB+ headroom in all nine profiles |
 | Kernel | K-03B | Align linker `.bss` output for 64 KiB-aligned static storage | **Accepted — CI #201**; symbol `0xffffffff80230000`, W^X, ISO and 9/9 QEMU pass |
-| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04A through K-04D1 accepted by CI #226; K-04D2 candidate prepared** |
+| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04A through K-04D2 accepted by CI #228; K-04D3 candidate prepared** |
 | Kernel | K-05 | ACPI, MMIO, interrupt controller and timer sequence | Existing ADR-034 and Kernel acceptance gates |
 | Platform | D-02 | Linux Managed Agent read-only prototype | D-01 plus Agent security/update design |
 | Platform | I-01 | Intelligence runtime and policy-bounded diagnostics | Existing hosted contracts; no Kernel privilege |
@@ -344,7 +344,7 @@ the 16 KiB target and 2 KiB hard minimum passed in every profile. K-03B is
 accepted. Preserve the 64 KiB bootstrap Stack, BSS reservations, W^X,
 ownership contracts and rollback behavior in future changes.
 
-## K-04 — Typed Boot Phases (in progress; through K-04D1 accepted by CI #226; K-04D2 candidate)
+## K-04 — Typed Boot Phases (in progress; through K-04D2 accepted by CI #228; K-04D3 candidate)
 
 The current `src/boot/orchestrator/mod.rs` is a 7,267-line single-BSP
 orchestrator. Its post-BootInfo flow still includes Buddy zone planning and
@@ -428,35 +428,51 @@ profiles returned all 512 candidate table-frame tokens after zeroing; the
 CR3 rollback profile retained frames while its test root was active and passed
 the post-resume retention audit.
 
-### Current candidate — K-04D2 typed critical mapping inventory
+### Accepted K-04D2 — typed critical mapping inventory (CI #228)
 
-Add `src/boot/orchestrator/critical_mapping_inventory.rs` and move the existing
-fixed-workspace inventory construction into a non-inlined typed phase. Inputs
-borrow the validated linker image layout, image page count, active page-table
-records, BootInfo memory-region snapshot and caller-owned critical-mapping
-workspace. Descriptor ranges, snapshot range, allocator object and the three
-allocator metadata ranges use the existing reservation-build range types.
+`critical_mapping_inventory.rs` builds the bounded critical mapping inventory
+from validated linker-image, active-page-table, descriptor, BootInfo and
+allocator-workspace evidence. It preserves the original role/order policy,
+page-level sentinel deduplication, non-allocatable active page-table HHDM
+dependencies, range coverage, fixed-workspace capacity checks and diagnostics.
+The phase returns borrowed mapping evidence and the planned kernel-image page
+count; it does not populate mappings or mutate paging/allocator state.
 
-Preserve the exact inventory order and roles: every linker image page;
-page-deduplicated kernel-entry, exception-dispatch and previous-stack
-sentinels; active page-table frames not already covered by allocatable HHDM;
-IDT/GDT/TSS; BootInfo snapshot; allocator object; primary, restored and
-Buddy-fallback allocator metadata. Preserve checked arithmetic, fixed-workspace
-capacity checks, fail-closed serial diagnostics and Debugcon markers. Return a
-borrowed mapping slice and the validated kernel-image page count.
+Exact-commit CI #228 accepted commit
+`ddf774b8d63179c9e7e84a96d9330f2d8c2bbd03`. It passed 178 Python regressions,
+88 host memory-core tests plus one compile-fail documentation test, 33 hosted
+platform tests, 86 dependency packages with zero policy failures, strict
+Rustfmt, freestanding checks, both Clippy jobs, Kernel build, ELF/W^X, Buddy
+64 KiB alignment, ISO and all nine QEMU profiles. Final Stack headroom was
+48,616–49,784 bytes.
 
-K-04D2 must not populate candidate mappings, run HHDM alias policy audits,
-change permissions, inspect/mutate page tables, allocate, touch CR3/TLB state,
-reclaim frames or alter Buddy ownership. Those stay in later phases or at the
-existing caller boundary. Exact-commit Rustfmt, build, Clippy, ELF/W^X, ISO and
-all nine QEMU profiles are required before acceptance.
+### Current candidate — K-04D3 detached HHDM population and admission
+
+Add `src/boot/orchestrator/candidate_hhdm.rs` and extract the existing detached
+HHDM sequence into a non-inlined typed phase: allocatable HHDM population,
+2 MiB unmap/remap lifecycle verification, Buddy HHDM admission against the
+original PMM-derived zone summary and reservation source, and reachability/
+permission auditing of every candidate page-table workspace frame.
+
+Preserve the active-root stability precondition, detached-root ownership,
+2 MiB/4 KiB mapping policy, exact Buddy plan parity, RW/NX/supervisor checks,
+all serial/Debugcon diagnostics and the `post_candidate_mapping_build` /
+`post_hhdm_admission` Stack checkpoints. Return typed HHDM and candidate-table
+audit evidence.
+
+The phase must not activate the candidate root, write CR3, invalidate TLBs,
+change the active page table, claim Buddy zones, commit allocator ownership,
+reclaim frames or allocate from the heap. The preceding HHDM alias-policy
+audit remains at its caller boundary; read-only activation readiness remains
+K-04D4. Exact-commit Rustfmt, build, Clippy, ELF/W^X, ISO and all nine QEMU
+profiles are required before acceptance.
 
 ### Remaining K-04D substeps
 
 1. **K-04D1 — Candidate table-pool initialization:** accepted by CI #226.
-2. **K-04D2 — Critical mapping inventory:** current candidate.
-3. **K-04D3 — HHDM population and admission:** candidate mappings, 2 MiB
-   lifecycle, Buddy admission and candidate-table reachability.
+2. **K-04D2 — Critical mapping inventory:** accepted by CI #228.
+3. **K-04D3 — HHDM population and admission:** current candidate; detached HHDM
+   mapping, 2 MiB lifecycle, Buddy admission and candidate-table reachability.
 4. **K-04D4 — Activation readiness:** read-only mapping, descriptor,
    exception/IST, stack, CPU-state and expected NO-GO evaluation.
 5. **K-04D5 — Detached lifecycle and NX transaction:** address-space lifecycle,
