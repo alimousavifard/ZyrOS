@@ -124,11 +124,18 @@ test(perf): measure kernel and boot resource footprint
   page-table frames, Buddy metadata and committed-zone accounting. Compare
   available runtime requirements with the static workspace registry. The
   host-side collector is published in the resource-footprint artifact.
-- **R-01D1 — Cross-profile Bootstrap Stack high-water report (candidate):**
+- **R-01D1 — Cross-profile Bootstrap Stack high-water report (accepted by CI #237):**
   reuse the existing validated Stack watermarks from all nine QEMU profiles;
   report peak high-water, minimum headroom, largest phase increment and
   per-phase observations with exact provenance. Keep allocator peak occupancy
   explicitly unavailable; do not infer it from cumulative issued frames.
+- **R-01D2A — Cross-profile runtime workspace observations (candidate):**
+  aggregate existing reservation, PMM, Buddy-plan, descriptor-preflight,
+  page-table-token, alias-audit and critical-mapping diagnostics from all nine
+  QEMU profiles. Compare observations/requirements with the static workspace
+  registry while preserving lifecycle-specific semantics. Add no Kernel
+  counters, allocations or logging. The host collector and CI integration are
+  implemented locally; exact-commit CI acceptance is pending.
 - **R-01D2 — Bounded allocator high-water counters (planned):** add counters
   only after interrupt-safety, overflow, rollback and reset/lifetime semantics
   are reviewed. Do not change allocator ownership or policy.

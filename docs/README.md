@@ -15,6 +15,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Product planes, subsystem boundaries, RHELMA relationship |
 | [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) | Cross-cutting resource-budget contracts, pressure/recovery, fairness, adaptive control, measurement and security guardrails |
 | [RESOURCE_WORKSPACE_INVENTORY.md](RESOURCE_WORKSPACE_INVENTORY.md) | Static Kernel workspace inventory, capacity accounting and optimization review candidates |
+| [RESOURCE_CROSS_PROFILE_WORKSPACES.md](RESOURCE_CROSS_PROFILE_WORKSPACES.md) | Cross-profile runtime workspace observations with explicit snapshot/requirement semantics |
 | [RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md](RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md) | Physical memory-map, reservation, PMM, HHDM, page-table and Buddy accounting baseline |
 | [DEVELOPMENT_EFFICIENCY.md](DEVELOPMENT_EFFICIENCY.md) | CI timing baseline, warning debt and developer-feedback improvement backlog |
 | [RESOURCE_BUDGET_CONTRACT_TEMPLATE.md](RESOURCE_BUDGET_CONTRACT_TEMPLATE.md) | Review template for subsystem/workload budgets; not runtime configuration |
@@ -35,6 +36,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 - `ARCHITECTURE.md` is the source of truth for technical planes, subsystem boundaries and dependency rules.
 - `RESOURCE_EFFICIENCY.md` is the source of truth for resource-budget contracts, pressure/recovery, fairness, adaptive-control and measurement guardrails; proposed policy does not imply implementation.
 - `RESOURCE_WORKSPACE_INVENTORY.md` documents static Kernel storage accounting; static capacity does not imply live occupancy.
+- `RESOURCE_CROSS_PROFILE_WORKSPACES.md` documents the observed nine-profile workspace matrix; maxima across profile checkpoints are not temporal high-water marks.
 - `RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md` documents physical-memory reconciliation and the limits of existing runtime observations.
 - `DEVELOPMENT_EFFICIENCY.md` records measured CI timings and the backlog for improving developer feedback without removing acceptance gates.
 - `DEVICE_MODEL.md` defines the proposed Node/Device vocabulary; it does not claim implementation.

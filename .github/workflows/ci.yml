@@ -426,6 +426,24 @@ jobs:
             --output-dir build/resource-footprint
           cat build/resource-footprint/physical-memory-accounting.md >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Report cross-profile runtime workspace observations
+        shell: bash
+        run: |
+          python3 scripts/runtime_workspace_observations.py \
+            --footprint-json build/resource-footprint/resource-footprint.json \
+            --workspace-registry docs/resource-workspaces.json \
+            --profile normal=build/qemu-normal-serial.log \
+            --profile exception=build/qemu-exception-serial.log \
+            --profile ist=build/qemu-ist-serial.log \
+            --profile cr3-rollback=build/qemu-cr3-rollback-serial.log \
+            --profile hhdm-nx-rollback=build/qemu-hhdm-nx-rollback-serial.log \
+            --profile buddy-capacity-free-blocks=build/qemu-buddy-capacity-free-blocks-serial.log \
+            --profile buddy-capacity-bitmap=build/qemu-buddy-capacity-bitmap-serial.log \
+            --profile buddy-capacity-prepared-descriptors=build/qemu-buddy-capacity-prepared-descriptors-serial.log \
+            --profile buddy-capacity-committed-descriptors=build/qemu-buddy-capacity-committed-descriptors-serial.log \
+            --output-dir build/resource-footprint
+          cat build/resource-footprint/runtime-workspace-observations.md >> "$GITHUB_STEP_SUMMARY"
+
       - name: Package full source with generated platform lockfile
         if: always() && hashFiles('platform/Cargo.lock') != ''
         shell: bash

@@ -1,18 +1,37 @@
-## Candidate — R-01D1 Bootstrap Stack high-water report (pending exact-commit CI)
+## Candidate — R-01D2A cross-profile runtime workspace observations (pending exact-commit CI)
 
-- Aggregate the existing validated Stack checkpoints from all nine QEMU
-  profiles into `stack-high-water.json` and `stack-high-water.md`.
-- Report cross-profile peak high-water, minimum headroom, largest phase
-  increment and complete ordered per-phase observations with exact build
-  provenance.
-- Reuse `check-stack-telemetry.py` as the authoritative parser and validator;
-  reject missing, duplicate, unknown or inconsistent profiles.
-- Keep allocator peak-concurrent occupancy explicitly unavailable. Do not
-  reinterpret cumulative issued frames or quiescent snapshots as peak values.
-- Host-side only: no Kernel counters, allocation, stack resizing, allocator
-  policy or ownership transition is changed.
-- Local validation: seven new report regressions pass; full repository and exact-
-  commit CI validation remain required.
+- Aggregate existing reservation, PMM, Buddy-plan, descriptor-preflight,
+  page-table-token, physical-alias and critical-mapping diagnostics from all
+  nine QEMU profiles.
+- Compare per-profile observations and source-derived requirements with the
+  static workspace registry, preserving distinct lifecycle semantics for
+  committed Buddy, capacity-fallback and CR3-retention profiles.
+- Emit `runtime-workspace-observations.json` and
+  `runtime-workspace-observations.md` into the existing resource-footprint
+  artifact and CI job summary.
+- Add no Kernel counters, allocation, logging, allocator-policy change,
+  capacity reduction, ownership transition or production CR3 activation.
+- Regression coverage includes missing/unknown/duplicate profiles, PMM
+  restoration, Buddy commit/fallback boundaries, retained CR3 candidates,
+  alias verification, page-table token parity, descriptor capacity parity,
+  committed-zone range overlap, metadata arithmetic and capacity bounds.
+- Local replay against the exact CI #237 diagnostics passes all nine profiles;
+  17 focused regressions and the full repository suite pass locally. Exact-
+  commit CI acceptance remains pending.
+
+## Accepted — R-01D1 Bootstrap Stack high-water report (CI #237)
+
+- Exact accepted source commit:
+  `ef431d0d01b49abd6bec2fcc55f1f6e35b6f60f2`.
+- GitHub Actions run `48773439308` / CI #237 succeeded on 2026-12-11 in
+  2m 19s and passed all nine QEMU profiles.
+- The host-side report aggregates 627 validated Bootstrap Stack phase
+  observations. Highest observed high-water was 16.29 KiB; lowest headroom
+  was 47.46 KiB; largest phase increment was 6.83 KiB.
+- `stack-high-water.json` and `stack-high-water.md` are published in the
+  resource-footprint artifact and CI summary.
+- Allocator peak-concurrent occupancy remains unavailable; no Kernel runtime
+  counter, stack resize or allocator behavior changed.
 
 ## Accepted — R-01C physical-memory accounting (CI #236)
 

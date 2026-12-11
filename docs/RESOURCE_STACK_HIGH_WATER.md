@@ -1,6 +1,8 @@
 # ZyrOS Bootstrap Stack high-water accounting
 
-- **Status:** R-01D1 candidate; exact-commit CI acceptance is pending.
+- **Status:** accepted by exact-commit CI #237.
+- **Accepted source:** `ef431d0d01b49abd6bec2fcc55f1f6e35b6f60f2`.
+- **Acceptance run:** GitHub Actions `48773439308`, completed successfully in 2m 19s.
 - **Implementation baseline:** R-01C accepted by CI #236, source `297a3e3f889b83a161424bd1faffdfccacef230e`.
 - **Profiles:** all nine required QEMU acceptance profiles, each using the current 256 MiB guest configuration.
 - **Collection:** host-side aggregation of existing `[STACK]` and `[STACK-CHECKPOINT]` serial records.
@@ -61,3 +63,25 @@ Do not add allocator counters in this phase. A later R-01D2 change may introduce
 ## Acceptance boundary
 
 R-01D1 is accepted only when the exact pushed commit passes the full CI workflow, including all nine QEMU profiles, the existing stack telemetry validation, physical-memory accounting, dependency governance, Rust formatting, host/freestanding tests, Clippy, Kernel/ELF/W^X checks and ISO creation. A local Python-only pass is not an exact-commit acceptance.
+
+
+## Exact-commit acceptance — CI #237
+
+R-01D1 was accepted on exact source commit
+`ef431d0d01b49abd6bec2fcc55f1f6e35b6f60f2` by GitHub Actions run
+`48773439308` / CI #237. The full workflow passed, including all nine QEMU
+profiles, and the resource-footprint artifact contains both
+`stack-high-water.json` and `stack-high-water.md`.
+
+The accepted report records 627 phase observations. Across the nine profiles:
+
+- Highest observed Bootstrap Stack high-water: 16.29 KiB in
+  `hhdm-nx-rollback` at `buddy_nx_probe_rollback_alias_audit_verified`.
+- Lowest observed headroom: 47.46 KiB in the same profile and phase.
+- Largest single phase increment: 6.83 KiB in the Normal profile at
+  `boot_info_memory_map_validated`.
+- Stack capacity: 64 KiB; canary: 256 bytes.
+
+These remain observed checkpoint values, not a proof for future SMP, nested
+interrupt, thread or user-mode stacks. Allocator peak-concurrent occupancy
+remains unavailable. Production CR3 activation remains NO-GO.

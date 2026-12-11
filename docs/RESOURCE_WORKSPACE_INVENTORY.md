@@ -1,6 +1,6 @@
 # ZyrOS static resource workspace inventory
 
-- **Status:** accepted static inventory; partial runtime observations are included in the R-01C report accepted by CI #236.
+- **Status:** accepted static inventory; normal-profile observations are included in R-01C (CI #236), and R-01D2A cross-profile observation reporting is the next candidate.
 - **Baseline:** CI #235 (`47a99f74d80e5cbf7d418b902d67923e8789158e`).
 
 ## Scope
@@ -77,6 +77,13 @@ Counters must not allocate, introduce unbounded logging, or change ownership
 semantics. Where occupancy cannot be observed safely, it remains `unknown`.
 
 See [RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md](RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md) for the R-01C physical-memory baseline, reconciliation equations and current workspace observations.
+
+The next read-only extension is [RESOURCE_CROSS_PROFILE_WORKSPACES.md](RESOURCE_CROSS_PROFILE_WORKSPACES.md).
+It aggregates existing diagnostics from all nine QEMU profiles and keeps
+reservation snapshots, source-derived Buddy requirements, preflight descriptor
+bytes, candidate-token counts and quiescent PMM snapshots semantically
+separate. It does not add Kernel counters and does not turn these observations
+into temporal high-water claims. Exact-commit CI acceptance is pending.
 
 ## CI enforcement
 

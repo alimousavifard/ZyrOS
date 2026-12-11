@@ -8,15 +8,15 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #236** · `297a3e3f889b83a161424bd1faffdfccacef230e` | **Passed** · R-01C physical-memory accounting; five artifacts produced |
+| Latest accepted exact-commit CI | **GitHub Actions #237** · `ef431d0d01b49abd6bec2fcc55f1f6e35b6f60f2` | **Passed** · R-01D1 Stack high-water; five artifacts produced |
 | Latest failed CI before acceptance | **GitHub Actions #230** · `8e96b94` | **Failed at strict Rustfmt** · one formatting-only discrepancy corrected by #231 |
-| Kernel package | CI #236 | `0.0.80` experimental |
-| Python repository regressions | Exact commit local replay | **221 passed** before R-01D1 changes |
-| Host / hosted platform / dependency gates | CI #236 | Workflow succeeded; exact step counts are not exposed on the public run page |
-| Clippy / Kernel warnings | CI #236 | Both Clippy jobs and Kernel build completed; warning debt remains and is not yet promoted to errors |
-| Kernel / ELF / W^X / ISO | CI #236 | Passed; ISO, ELF footprint, physical-memory and source artifacts produced |
-| Established + Buddy capacity-fallback profiles | CI #236 | **9/9 PASS** by successful full-workflow completion |
-| Final Bootstrap Stack headroom | CI #231 numeric baseline | **48,600–49,784 B**; 16 KiB target met in all nine profiles |
+| Kernel package | CI #237 | `0.0.80` experimental |
+| Python repository regressions | CI #237 | **228 passed** |
+| Host / hosted platform / dependency gates | CI #237 | **88 memory-core tests; 33 hosted-platform tests; 0 dependency policy failures** |
+| Clippy / Kernel warnings | CI #237 | Both Clippy jobs and Kernel build completed; warning debt remains and is not yet promoted to errors |
+| Kernel / ELF / W^X / ISO | CI #237 | Passed; 1.48 MB ISO and five artifacts produced |
+| Established + Buddy capacity-fallback profiles | CI #237 | **9/9 PASS** by successful full-workflow completion |
+| Bootstrap Stack high-water | CI #237 | **16.29 KiB maximum observed; 47.46 KiB minimum headroom** across nine profiles |
 | Production CR3 activation | Current | **NO-GO** |
 | Stable OS release | Current | **Not released** |
 
@@ -51,11 +51,18 @@ ownership, HHDM coverage, Buddy metadata and committed zones. It adds no Kernel
 runtime instrumentation. See
 [RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md](RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md).
 
-R-01D1 is the current candidate: aggregate existing Bootstrap Stack telemetry
-across all nine QEMU profiles into a provenance-bound JSON/Markdown report.
-Allocator peak-concurrent occupancy remains explicitly unavailable; cumulative
-issued-frame counts are not peak measurements. See
-[RESOURCE_STACK_HIGH_WATER.md](RESOURCE_STACK_HIGH_WATER.md).
+R-01D1 was accepted by exact-commit CI #237. Its report aggregates 627
+Bootstrap Stack phase observations across all nine QEMU profiles. The maximum
+observed high-water is 16.29 KiB and the minimum headroom is 47.46 KiB.
+R-01D2A is the next candidate: a read-only cross-profile workspace matrix
+covering reservations, PMM, Buddy requirements, candidate tokens, alias audits
+and critical mappings. Its host-side collector, CI integration and regression
+suite are implemented locally and replay successfully against all nine CI
+#237 diagnostic logs; exact-commit CI acceptance is pending. It does not add
+Kernel counters. Allocator
+peak-concurrent occupancy remains unavailable; cumulative issued-frame counts
+are not peak measurements. See [RESOURCE_STACK_HIGH_WATER.md](RESOURCE_STACK_HIGH_WATER.md)
+and [RESOURCE_CROSS_PROFILE_WORKSPACES.md](RESOURCE_CROSS_PROFILE_WORKSPACES.md).
 
 ## 2. Accepted K-02B.3 — BSS-backed critical page-table token workspace
 

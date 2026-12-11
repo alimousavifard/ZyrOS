@@ -98,6 +98,17 @@ require((ROOT / "scripts/stack_high_water_report.py").is_file()
         and "check-stack-telemetry.py" in read("scripts/stack_high_water_report.py"),
         "R-01D1 cross-profile Stack high-water report, regression tests or CI integration is incomplete")
 
+runtime_workspace_profiles = stack_high_water_profiles
+require((ROOT / "scripts/runtime_workspace_observations.py").is_file()
+        and (ROOT / "tests/test_runtime_workspace_observations.py").is_file()
+        and (ROOT / "docs/RESOURCE_CROSS_PROFILE_WORKSPACES.md").is_file()
+        and "Report cross-profile runtime workspace observations" in workflow
+        and all(f"--profile {profile}=build/qemu-{profile}-serial.log" in workflow
+                for profile in runtime_workspace_profiles)
+        and "runtime-workspace-observations.json" in read("scripts/runtime_workspace_observations.py")
+        and "not proven temporal high-water marks" in read("scripts/runtime_workspace_observations.py"),
+        "cross-profile workspace observation report, tests or CI integration is incomplete")
+
 # CI performance optimizations must preserve the existing acceptance gates.
 require("actions/cache@v6" in workflow
         and "id: cargo_cache" in workflow
