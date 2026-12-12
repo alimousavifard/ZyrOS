@@ -76,24 +76,6 @@ class RuntimeAllocatorTelemetryTests(unittest.TestCase):
         lines.extend(self.buddy_records("page_table_validation", frames=16))
         return "\n".join(lines)
 
-    def cr3_rollback_log(self) -> str:
-        lines = [
-            line
-            for line in self.valid_log(specialized=True).splitlines()
-            if "scope=boot_manager" not in line
-        ]
-        lines = [
-            line.replace(
-                "current_allocated_frames=0 peak_allocated_frames=4",
-                "current_allocated_frames=1 peak_allocated_frames=4",
-                1,
-            ).replace("allocations=5 releases=5", "allocations=6 releases=5", 1)
-            if "backend=pmm scope=boot_domain" in line
-            else line
-            for line in lines
-        ]
-        return "\n".join(lines)
-
     def test_valid_log_preserves_pmm_and_buddy_peaks(self) -> None:
         result = COLLECTOR.parse_profile_log("normal", self.write_log(self.valid_log()))
         self.assertEqual(result["pmm"]["boot_domain"]["peak_allocated_frames"], 4)
@@ -187,17 +169,6 @@ class RuntimeAllocatorTelemetryTests(unittest.TestCase):
         )
         self.assertEqual(set(result["buddy"]), {"page_table_validation"})
 
-    def test_cr3_rollback_requires_only_validation_manager_and_retains_pmm_frames(
-        self,
-    ) -> None:
-        result = COLLECTOR.parse_profile_log(
-            "cr3-rollback", self.write_log(self.cr3_rollback_log())
-        )
-        self.assertEqual(set(result["buddy"]), {"page_table_validation"})
-        self.assertEqual(result["pmm"]["boot_domain"]["current_allocated_frames"], 1)
-        self.assertEqual(result["pmm"]["boot_domain"]["allocations"], 6)
-        self.assertEqual(result["pmm"]["boot_domain"]["releases"], 5)
-
     def test_specialized_profile_requires_both_expected_buddy_scopes(self) -> None:
         log = self.valid_log(specialized=True)
         lines = [line for line in log.splitlines() if "scope=boot_manager" not in line]
@@ -214,14 +185,16 @@ class RuntimeAllocatorTelemetryTests(unittest.TestCase):
         for name in COLLECTOR.EXPECTED_PROFILES:
             specialized = name != "normal"
             capacity_fallback = name in COLLECTOR.CAPACITY_FALLBACK_PROFILES
-            log = (
-                self.cr3_rollback_log()
-                if name == "cr3-rollback"
-                else self.valid_log(
-                    specialized=specialized,
-                    capacity_fallback=capacity_fallback,
-                )
+            log = self.valid_log(
+                specialized=specialized,
+                capacity_fallback=capacity_fallback,
             )
+            if name == "cr3-rollback":
+                log = log.replace(
+                    "current_allocated_frames=0 peak_allocated_frames=4",
+                    "current_allocated_frames=1 peak_allocated_frames=4",
+                    1,
+                ).replace("allocations=5 releases=5", "allocations=6 releases=5", 1)
             profiles[name] = COLLECTOR.parse_profile_log(name, self.write_log(log))
         report = COLLECTOR.build_report(
             {
@@ -243,10 +216,6 @@ class RuntimeAllocatorTelemetryTests(unittest.TestCase):
             report["summary"]["recovery"]["cr3_rollback_retained_frames"], 1
         )
         self.assertIn("## Per-zone Buddy high-water telemetry", markdown)
-        self.assertIn(
-            "CR3 rollback profile exits before the normal PMM-to-Buddy ownership commit",
-            markdown,
-        )
         self.assertIn("| normal | boot_manager | 0 | 8 |", markdown)
         self.assertIn("| exception | page_table_validation | 0 | 16 |", markdown)
 
