@@ -234,4 +234,3 @@ pub(crate) fn validate_final_buddy_inventory_or_halt<S: memory::MemoryRegionSour
 
     summary
 }
-
