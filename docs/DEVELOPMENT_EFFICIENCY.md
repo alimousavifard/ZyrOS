@@ -154,6 +154,27 @@ W^X checks, stack telemetry, dependency-license audit or exact-commit artifacts
 for a timing improvement. Parallelize only after measuring runner contention,
 cache duplication, artifact provenance and total cost.
 
+### D-05 — Keep Python CLI regressions fast and source snapshots self-consistent
+
+The Stack telemetry regression suite exercises the parser's real `main()` entry
+point in-process for its input/validation cases. Keep a small number of explicit
+subprocess smoke tests for the executable boundary (`sys.argv`, process exit
+status and stdout/stderr), rather than launching a new Python interpreter for
+every parser case. This is a test-harness optimization only: do not remove
+validation cases or weaken parser assertions.
+
+In the current audit container, the previous 33 subprocess-based Stack cases
+took 33.835 seconds. The updated 35-case suite (the same validation cases plus
+two explicit process-boundary smoke tests) took 2.956 seconds; the complete
+286-test Python repository suite passed in 15.818 seconds. These are single-run
+local observations, not CI performance guarantees.
+
+The source ZIP packager must emit exactly one generated `SOURCE_MANIFEST.json`.
+A stale tracked copy is excluded from the source-entry list because a generated
+manifest cannot meaningfully hash itself. Validate every listed path, byte size
+and SHA-256 against the bytes actually stored in the ZIP. The manifest must
+continue to disclose the exact source commit and working-tree modifications.
+
 
 ## CI #242 acceptance observation
 

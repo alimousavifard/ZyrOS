@@ -395,7 +395,7 @@ ownership contracts and rollback behavior in future changes.
 
 ## K-04 — Typed Boot Phases (in progress; through K-04D4 accepted by CI #242; K-04D5 next)
 
-The current `src/boot/orchestrator/mod.rs` is a 7,267-line single-BSP
+The current `src/boot/orchestrator/mod.rs` remains a large single-BSP
 orchestrator. Its post-BootInfo flow still includes Buddy zone planning and
 rehearsal, detached paging and address-space experiments, final PMM-to-Buddy
 ownership commit, capacity-only fallback and test-only CR3 rollback/finalization.

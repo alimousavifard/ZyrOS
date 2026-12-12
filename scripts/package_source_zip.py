@@ -37,6 +37,11 @@ def tracked_paths() -> list[Path]:
 
 
 def should_include(path: Path) -> bool:
+    # The generated manifest describes the packaged files and cannot hash itself.
+    # Exclude a tracked/stale working-tree copy; the packager writes exactly one
+    # fresh manifest after all source entries have been collected.
+    if path.as_posix() == "SOURCE_MANIFEST.json":
+        return False
     if any(part in EXCLUDED_PARTS for part in path.parts):
         return False
     if path.suffix.lower() in EXCLUDED_SUFFIXES:

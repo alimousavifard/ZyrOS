@@ -4,14 +4,24 @@
 
 from __future__ import annotations
 
+import contextlib
+import importlib.util
+import io
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 PARSER = ROOT / "scripts" / "check-stack-telemetry.py"
+PARSER_SPEC = importlib.util.spec_from_file_location("zyros_stack_telemetry_parser", PARSER)
+if PARSER_SPEC is None or PARSER_SPEC.loader is None:
+    raise RuntimeError(f"cannot load stack telemetry parser: {PARSER}")
+PARSER_MODULE = importlib.util.module_from_spec(PARSER_SPEC)
+PARSER_SPEC.loader.exec_module(PARSER_MODULE)
 STACK_BYTES = 65536
 CANARY_BYTES = 256
 
@@ -168,16 +178,50 @@ def build_log(profile: str = "normal") -> str:
 
 class StackTelemetryTests(unittest.TestCase):
     def run_parser(self, text: str) -> subprocess.CompletedProcess[str]:
+        """Exercise the real CLI entry point without starting a Python process."""
         with tempfile.TemporaryDirectory() as directory:
             serial_log = Path(directory) / "serial.log"
             serial_log.write_text(text, encoding="utf-8")
-            return subprocess.run(
-                ["python3", str(PARSER), "--serial-log", str(serial_log)],
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            arguments = [str(PARSER), "--serial-log", str(serial_log)]
+            with patch.object(sys, "argv", arguments):
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    returncode = PARSER_MODULE.main()
+            return subprocess.CompletedProcess(
+                args=arguments,
+                returncode=returncode,
+                stdout=stdout.getvalue(),
+                stderr=stderr.getvalue(),
+            )
+
+    def test_cli_process_accepts_valid_normal_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            serial_log = Path(directory) / "serial.log"
+            serial_log.write_text(build_log("normal"), encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(PARSER), "--serial-log", str(serial_log)],
                 cwd=ROOT,
                 text=True,
                 capture_output=True,
                 check=False,
             )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("final_runtime_ready", result.stdout)
+
+    def test_cli_process_returns_nonzero_for_invalid_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            serial_log = Path(directory) / "serial.log"
+            serial_log.write_text("[STACK] phase=unknown\n", encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(PARSER), "--serial-log", str(serial_log)],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unknown stack telemetry phase", result.stderr)
 
     def test_requires_early_orchestrator_stack_checkpoints(self) -> None:
         text = build_log("normal")
