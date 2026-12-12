@@ -221,7 +221,10 @@ def parse_profile_log(name: str, path: Path) -> dict[str, Any]:
 
     if name == "normal":
         required_buddy_scopes = {"boot_manager"}
-    elif name in CAPACITY_FALLBACK_PROFILES:
+    elif name in CAPACITY_FALLBACK_PROFILES or name == "cr3-rollback":
+        # CR3 rollback deliberately retains the candidate PMM frames and exits
+        # before the normal PMM-to-Buddy ownership commit. Its only Buddy
+        # manager is the isolated page-table validation experiment.
         required_buddy_scopes = {"page_table_validation"}
     else:
         required_buddy_scopes = {"boot_manager", "page_table_validation"}
@@ -458,6 +461,7 @@ def build_report(provenance: dict[str, Any], profiles: dict[str, dict[str, Any]]
             "Buddy peak allocated frames and blocks are sampled after successful manager allocation/release operations; aggregate manager peaks are tracked directly and are not sums of per-zone peaks.",
             "Buddy free-block slot peaks count occupied free-list metadata entries, not the total workspace capacity or bytes reserved by the workspace.",
             "Capacity-fallback PMM peaks are maxima across the four fallback profiles, not sums; CR3 retained frames are a final snapshot rather than a peak.",
+            "The CR3 rollback profile exits before the normal PMM-to-Buddy ownership commit; it intentionally retains candidate PMM frames and emits only the isolated page-table-validation Buddy scope.",
             "Counters are compiled only in QEMU validation builds and are absent from the default production kernel image.",
             "The report does not measure static workspaces, kernel stacks, page tables, firmware reservations, DMA/device allocations, or total machine RAM consumption.",
             "The current validation is single-BSP boot-path telemetry; it is not a claim about future SMP, interrupt-concurrent, user-mode, or steady-state workload peaks.",
