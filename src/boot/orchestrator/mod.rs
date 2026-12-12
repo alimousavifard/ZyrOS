@@ -15,6 +15,7 @@ mod candidate_page_table;
 mod critical_mapping_inventory;
 mod descriptor_state;
 mod detached_lifecycle;
+mod final_allocator_handoff;
 mod frame_smoke_test;
 mod machine_inventory;
 mod pmm_preparation;
@@ -4501,75 +4502,19 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         // Final PMM token-quiescence checkpoint. This proves allocator-token
         // quiescence only; mappings, aliases, DMA/device users, and CPU clients
         // remain separate unsafe handoff preconditions.
-        let late_pmm_accounting = frame_allocator.accounting_snapshot();
-        let late_consistent = late_pmm_accounting.is_consistent();
-        let late_quiescent = late_pmm_accounting.is_quiescent();
-        let late_allocated_frames = late_pmm_accounting.allocated_frames();
-        let late_total_frames = late_pmm_accounting.total_frames();
-        let late_expected_frames = handoff_summary.frame_count();
-        let late_issued_frames = late_pmm_accounting.issued_frames();
-        let late_reusable_frames = late_pmm_accounting.reusable_frames();
-        let late_buddy_claims_clear = handoff_claim_words
-            .iter()
-            .all(|word| word.load(core::sync::atomic::Ordering::Acquire) == 0);
-        let late_interrupts_disabled = !arch::x86_64::activation::interrupts_enabled();
-
-        let late_failed_mask = (((!late_consistent) as u32) << 0)
-            | (((!late_quiescent) as u32) << 1)
-            | (((late_allocated_frames != 0) as u32) << 2)
-            | (((late_total_frames != late_expected_frames) as u32) << 3)
-            | (((!late_buddy_claims_clear) as u32) << 4)
-            | (((!late_interrupts_disabled) as u32) << 5);
-
-        arch::x86_64::serial::write_str("[PMM-LATE-CHECK] consistent=");
-        arch::x86_64::serial::write_dec_u64(late_consistent as u64);
-        arch::x86_64::serial::write_str(" quiescent=");
-        arch::x86_64::serial::write_dec_u64(late_quiescent as u64);
-        arch::x86_64::serial::write_str(" allocated=");
-        arch::x86_64::serial::write_dec_u64(late_allocated_frames);
-        arch::x86_64::serial::write_str(" total=");
-        arch::x86_64::serial::write_dec_u64(late_total_frames);
-        arch::x86_64::serial::write_str(" expected=");
-        arch::x86_64::serial::write_dec_u64(late_expected_frames);
-        arch::x86_64::serial::write_str(" issued=");
-        arch::x86_64::serial::write_dec_u64(late_issued_frames);
-        arch::x86_64::serial::write_str(" reusable=");
-        arch::x86_64::serial::write_dec_u64(late_reusable_frames as u64);
-        arch::x86_64::serial::write_str(" claims_clear=");
-        arch::x86_64::serial::write_dec_u64(late_buddy_claims_clear as u64);
-        arch::x86_64::serial::write_str(" interrupts_disabled=");
-        arch::x86_64::serial::write_dec_u64(late_interrupts_disabled as u64);
-        arch::x86_64::serial::write_str(" candidate_table_capacity=");
-        arch::x86_64::serial::write_dec_u64(candidate_table_capacity as u64);
-        arch::x86_64::serial::write_str(" candidate_table_used=");
-        arch::x86_64::serial::write_dec_u64(candidate_table_used as u64);
-        arch::x86_64::serial::write_str(" candidate_table_available=");
-        arch::x86_64::serial::write_dec_u64(candidate_table_available as u64);
-        arch::x86_64::serial::write_str(" failed_mask=");
-        arch::x86_64::serial::write_dec_u64(late_failed_mask as u64);
-        arch::x86_64::serial::write_str("\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_LATE_BOOT_PMM_QUIESCENCE_DIAGNOSTIC\r\n");
-
-        if late_failed_mask != 0 {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Late-boot PMM quiescence checkpoint failed; ownership handoff remains disabled.\r\n",
-            );
-            debugcon_write_str("[DEBUG] ZYROS_LATE_BOOT_PMM_QUIESCENCE_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-        arch::x86_64::serial::write_str(
-            "[PMM-LATE-QUIESCENCE] consistent=1 quiescent=1 allocated=0 frames=",
+        let late_pmm_audit = final_allocator_handoff::audit_late_pmm_quiescence(
+            &frame_allocator,
+            handoff_summary.frame_count(),
+            &handoff_claim_words[..],
         );
-        arch::x86_64::serial::write_dec_u64(late_total_frames);
-        arch::x86_64::serial::write_str(" issued=");
-        arch::x86_64::serial::write_dec_u64(late_issued_frames);
-        arch::x86_64::serial::write_str(" reusable=");
-        arch::x86_64::serial::write_dec_u64(late_reusable_frames as u64);
-        arch::x86_64::serial::write_str(" claims_clear=1 interrupts_disabled=1\r\n");
-        arch::x86_64::serial::write_str(
-            "[ OK ] Final PMM token quiescence and Buddy claim cleanup verified after all PMM consumers\r\n",
+        final_allocator_handoff::report_late_pmm_quiescence(
+            late_pmm_audit,
+            candidate_table_capacity,
+            candidate_table_used,
+            candidate_table_available,
         );
-        debugcon_write_str("[DEBUG] ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED\r\n");
+        let late_pmm_accounting = late_pmm_audit.accounting;
+        let late_expected_frames = late_pmm_audit.expected_frames;
         #[cfg(feature = "qemu-runtime-memory-telemetry")]
         crate::boot::diagnostics::report_pmm_runtime_telemetry(
             &ZYROS_PHYSICAL_MEMORY_DOMAIN_OWNER,
@@ -4581,6 +4526,15 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         // secondary CPU, or interrupt handler is allowed to race this boot-time
         // ownership boundary. The prepared manager performs every fallible
         // validation before commit; after commit the old PMM is never rebuilt.
+        //
+        // SAFETY: this is still the single-BSP bootstrap path. The audit above
+        // proves that no PMM-issued frame token or Buddy claim remains and that
+        // interrupts are disabled. No secondary CPU, IRQ handler, DMA/device
+        // client, or external memory consumer is running. The earlier shared-
+        // frame test removed both aliases and released its final registry
+        // reference; the registry is empty. The active HHDM is retained as the
+        // serialized boot-time access path; the detached candidate root has
+        // not been loaded into CR3.
         let final_handoff_domain = match unsafe { frame_allocator.into_handoff_domain() } {
             Ok(domain) => domain,
             Err(failure) => {
@@ -4591,44 +4545,23 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
                 arch::x86_64::halt_forever();
             }
         };
-        if final_handoff_domain.accounting() != late_pmm_accounting
-            || !final_handoff_domain.accounting().is_consistent()
-            || !final_handoff_domain.accounting().is_quiescent()
-            || final_handoff_domain.total_frames() != late_expected_frames
-            || final_handoff_domain.frame_size().bytes() != frame_size.bytes()
-            || final_handoff_domain.reservation_count() != handoff_reservation_count
-        {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Final handoff domain differs from the audited quiescent PMM inventory.\r\n",
-            );
-            debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
+        final_allocator_handoff::require_handoff_domain_matches(
+            &final_handoff_domain,
+            late_pmm_audit,
+            frame_size,
+            handoff_reservation_count,
+        );
 
-        let final_summary =
-            match final_handoff_domain.validate_zone_plans(18, handoff_classes, handoff_plans) {
-                Ok(summary) => summary,
-                Err(error) => {
-                    arch::x86_64::serial::write_str("[FAIL] Final Buddy source-plan validation: ");
-                    arch::x86_64::serial::write_str(error.as_str());
-                    arch::x86_64::serial::write_str("\r\n");
-                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-            };
-        if final_summary != handoff_summary
-            || final_summary.zone_count() != handoff_plan_count
-            || final_summary.frame_count() != late_expected_frames
-            || handoff_claim_words
-                .iter()
-                .any(|word| word.load(core::sync::atomic::Ordering::Acquire) != 0)
-        {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Final Buddy plan, inventory, or claim workspace differs from preflight.\r\n",
-            );
-            debugcon_write_str("[DEBUG] ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
+        let final_summary = final_allocator_handoff::validate_final_buddy_inventory_or_halt(
+            &final_handoff_domain,
+            18,
+            handoff_classes,
+            handoff_plans,
+            handoff_summary,
+            handoff_plan_count,
+            late_expected_frames,
+            &handoff_claim_words[..],
+        );
 
         let final_claim_set = match final_handoff_domain.claim_zone_plans(
             18,

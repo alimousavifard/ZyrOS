@@ -1,4 +1,4 @@
-## Candidate — R-01D5 runtime PMM/Buddy high-water telemetry (pending exact-commit CI)
+## Accepted — R-01D5 runtime PMM/Buddy high-water telemetry (CI Run `49020361480`)
 
 - Baseline: accepted CI #245, source
   `7105d702bce882df36d9ffe6b4a3526e351ce9d2`.
@@ -16,10 +16,43 @@
 - Derive Buddy release-side free-block occupancy from the previous count,
   coalesced-slot count and inserted block, avoiding an extra full metadata scan
   in telemetry builds. Add coalescing and event-reconciliation regressions.
+- Accepted at exact source commit
+  `0bd2b5fae3ba553b0b00ebabc803e905470a07f1`; GitHub Actions Run
+  `49020361480` passed all nine QEMU profiles.
+- The nine-profile report records a 517-frame PMM peak, a 15-frame Buddy peak,
+  59 peak free-list slots, and 48,712–50,592 bytes of final Bootstrap Stack
+  headroom. These are observed test-profile values, not minimum-RAM support
+  claims or future interrupt/SMP/thread-stack guarantees.
 - No allocator algorithm, metadata capacity, ownership, rollback, PMM fallback
-  or production CR3 behavior is changed. Exact-commit CI acceptance is pending.
+  or production CR3 behavior was changed by this telemetry work.
 
-## Candidate — R-01D3 compact Buddy free-block slots (ADR-039; pending exact-commit CI)
+## Accepted — K-04D5 detached lifecycle and NX transaction (CI Run `49020361480`)
+
+- Exact source commit:
+  `0bd2b5fae3ba553b0b00ebabc803e905470a07f1`.
+- Extracted detached page-table ownership/reclaim/reuse and registered
+  address-space destruction into `detached_lifecycle.rs`; isolated the existing
+  Buddy page-table experiment orchestration in `buddy_experiment.rs`.
+- Preserved all lifecycle, HHDM NX, TLB invalidation, injected rollback and
+  Stack checkpoint contracts. All nine QEMU profiles passed.
+- Production CR3 activation remains NO-GO.
+
+## Candidate — K-04E1 typed final allocator handoff preflight (pending exact-commit CI)
+
+- Base: accepted K-04D5 source commit
+  `0bd2b5fae3ba553b0b00ebabc803e905470a07f1`, CI Run `49020361480`.
+- Extract final PMM quiescence evidence and its stable six-bit diagnostic
+  reporting into `final_allocator_handoff.rs`.
+- Extract exact handoff-domain parity checks and source-derived Buddy inventory
+  validation, including fail-closed diagnostics.
+- Keep the unsafe PMM-domain transfer, exclusive zone claims, prepared batch,
+  one-way Buddy commit, post-commit probes and capacity-only fallback at their
+  existing caller boundaries.
+- Python repository regressions and metadata checks pass locally; Rustfmt,
+  freestanding checks, Clippy, Kernel build, ELF/W^X/ISO and all nine QEMU
+  profiles remain exact-commit CI acceptance gates.
+
+## Accepted — R-01D3 compact Buddy free-block slots (ADR-039; CI Run `49020361480`)
 
 - Baseline: exact accepted CI #242, source
   `eb7ec8ed4101945cfc195fbbf256cf6baf51a504`.
@@ -29,13 +62,15 @@
   saving 524,288 bytes (512 KiB).
 - Keep the slot capacity, source-derived required count, allocation algorithm,
   split/merge preflight, corruption checks, PMM fallback and ownership semantics
-  unchanged. Slot-count utilization remains 98.83%.
+  unchanged. Current source-derived requirement is 64,952 of 65,536 slots (99.11%); 584 slots remain.
 - Add a compile-time size assertion, Rust slot-layout regression and Python
   source/registry/accounting regressions. Update metadata accounting to 16-byte
   elements.
-- Local Python/metadata validation is required; Rustfmt, host/freestanding
-  memory-core checks, Clippy, Kernel/ELF inventory and all nine QEMU profiles
-  remain exact-commit CI gates.
+- Accepted at exact source commit
+  `0bd2b5fae3ba553b0b00ebabc803e905470a07f1`; CI Run `49020361480` passed the
+  compact-slot regressions, memory-core checks, strict Rustfmt, Kernel/ELF
+  inventory and all nine QEMU profiles. The resource report confirms 64,952
+  required slots out of 65,536 (99.11%), so capacity reduction is not proposed.
 
 ## Accepted — K-04D4 read-only activation-readiness extraction (CI #242)
 

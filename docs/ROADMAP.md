@@ -212,7 +212,7 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-03 | Correct final Buddy workspace capacity fallback to PMM | **Accepted — CI #199**; four capacity-fallback profiles prove PMM restoration and allocation/release |
 | Kernel | K-03A | Keep the ACPI catalog in reserved BootInfo BSS | **Accepted — CI #199**; 32-byte snapshot and 16 KiB+ headroom in all nine profiles |
 | Kernel | K-03B | Align linker `.bss` output for 64 KiB-aligned static storage | **Accepted — CI #201**; symbol `0xffffffff80230000`, W^X, ISO and 9/9 QEMU pass |
-| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04A through K-04D4 accepted by CI #242; K-04D5 next** |
+| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04D5 accepted at commit `0bd2b5fa`; K-04E1 prepared, pending exact-commit CI** |
 | Kernel | K-05 | ACPI, MMIO, interrupt controller and timer sequence | Existing ADR-034 and Kernel acceptance gates |
 | Platform | D-02 | Linux Managed Agent read-only prototype | D-01 plus Agent security/update design |
 | Platform | I-01 | Intelligence runtime and policy-bounded diagnostics | Existing hosted contracts; no Kernel privilege |
@@ -393,7 +393,7 @@ the 16 KiB target and 2 KiB hard minimum passed in every profile. K-03B is
 accepted. Preserve the 64 KiB bootstrap Stack, BSS reservations, W^X,
 ownership contracts and rollback behavior in future changes.
 
-## K-04 — Typed Boot Phases (in progress; through K-04D4 accepted by CI #242; K-04D5 implementation prepared, pending exact-commit CI)
+## K-04 — Typed Boot Phases (in progress; through K-04D5 accepted at exact commit `0bd2b5fae3ba553b0b00ebabc803e905470a07f1`, CI Run `49020361480`; K-04E1 prepared, pending exact-commit CI)
 
 The current `src/boot/orchestrator/mod.rs` remains a large single-BSP
 orchestrator. Its post-BootInfo flow still includes Buddy zone planning and
@@ -525,7 +525,7 @@ reclaim frames or allocate from the heap. The preceding HHDM alias-policy
 audit remains at its caller boundary. K-04D4 read-only activation readiness is
 accepted by exact-commit CI #242. Production CR3 activation remains NO-GO.
 
-### K-04D5 — Detached lifecycle and NX transaction (implementation prepared; pending exact-commit CI)
+### Accepted K-04D5 — Detached lifecycle and NX transaction (CI Run `49020361480`)
 
 The prepared refactor extracts the existing PMM-backed detached page-table
 ownership/reclaim/reuse check and registered address-space retirement/destruction
@@ -545,25 +545,47 @@ all pre/post Stack checkpoints remain required.
 This is a source-organization change only. It does not activate the candidate
 root, write CR3, enable interrupts, change the production page table, add heap
 allocation, introduce global mutable state, or commit PMM-to-Buddy ownership.
-The exact-commit CI run must pass strict Rustfmt, repository and host/platform
-tests, freestanding checks, both Clippy jobs, Kernel/ELF/W^X/ISO checks and all
-nine QEMU profiles. Every profile must retain at least 16,384 bytes of final
-Bootstrap Stack headroom. Until that run passes, K-04D5 is prepared but not
-accepted; production CR3 activation remains NO-GO.
+The exact source snapshot at commit
+`0bd2b5fae3ba553b0b00ebabc803e905470a07f1` passed CI Run `49020361480`,
+including strict Rustfmt, 295 repository regressions, 89 and 90 memory-core
+test runs, the compile-fail memory-core Doc Test, Hosted Platform tests,
+dependency governance (86 packages, zero policy failures), both Clippy jobs,
+Kernel/ELF/W^X/ISO checks and all nine QEMU profiles. The 598 Stack phase
+observations recorded 48,712–50,592 bytes of final headroom; runtime telemetry
+recorded a 517-frame PMM peak and a 15-frame Buddy peak. Production CR3
+activation remains NO-GO.
 
-### Remaining K-04D substeps
+### K-04E1 — Typed final handoff preflight (implementation prepared; pending exact-commit CI)
+
+`final_allocator_handoff.rs` extracts the read-only late PMM quiescence audit
+and its stable diagnostics, the exact PMM-to-handoff-domain inventory
+comparison, and source-derived Buddy plan validation into typed evidence and
+fail-closed functions. It preserves the six-bit PMM diagnostic mask, Acquire
+loads for Buddy claim-word inspection, frame-size and reservation-count parity,
+existing failure markers, and the caller-owned single-use zone-claim lifetime.
+
+The unsafe `into_handoff_domain` boundary, exclusive zone claim acquisition,
+prepared batch construction, one-way `commit()`, post-commit probes, and
+capacity-only PMM reconstruction remain at the orchestrator boundary. This
+substep does not activate CR3, enable interrupts, create a heap, or change the
+ownership/rollback policy. Exact-commit CI must validate Rustfmt, all source and
+host/platform tests, both Clippy jobs, Kernel/ELF/W^X/ISO and all nine QEMU
+profiles before K-04E1 is accepted.
+
+### Remaining K-04 substeps
 
 1. **K-04D1 — Candidate table-pool initialization:** accepted by CI #226.
 2. **K-04D2 — Critical mapping inventory:** accepted by CI #228.
 3. **K-04D3 — HHDM population and admission:** accepted by CI #231; detached
    HHDM mapping, 2 MiB lifecycle, Buddy admission and candidate-table reachability.
 4. **K-04D4 — Activation readiness:** accepted by exact-commit CI #242.
-5. **K-04D5 — Detached lifecycle and NX transaction:** implementation
-   prepared; pending exact-commit CI for address-space lifecycle, Buddy
-   page-table experiment and HHDM NX commit/rollback orchestration.
-6. **K-04E — Final allocator handoff:** critical-table reclamation, final PMM
-   quiescence, one-way Buddy commit, post-commit probes and capacity fallback.
-7. **K-04F — Finalization:** test-only CR3 rollback, post-resume retention audit,
+5. **K-04D5 — Detached lifecycle and NX transaction:** accepted at exact
+   commit `0bd2b5fae3ba553b0b00ebabc803e905470a07f1`, CI Run `49020361480`.
+6. **K-04E1 — Typed final handoff preflight:** implementation prepared; pending
+   exact-commit CI.
+7. **K-04E2 — One-way Buddy commit and post-commit runtime probes:** pending.
+8. **K-04E3 — Capacity-only PMM reconstruction and fallback:** pending.
+9. **K-04F — Finalization:** test-only CR3 rollback, post-resume retention audit,
    final Stack watermark and terminal checks.
 
 Every substep is a separate, reviewable source-organization change with no

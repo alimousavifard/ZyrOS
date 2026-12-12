@@ -466,6 +466,7 @@ for relative in ("README.md", "CONTRIBUTING.md", "docs/STATUS.md",
 # Preserve the existing boot contract test wiring checks.
 contract_tests = read("src/boot/contract_tests.rs")
 main = read("src/boot/orchestrator/mod.rs")
+final_allocator_handoff = read("src/boot/orchestrator/final_allocator_handoff.rs")
 frame_smoke_test = read("src/boot/orchestrator/frame_smoke_test.rs")
 pmm_preparation = read("src/boot/orchestrator/pmm_preparation.rs")
 kernel_entry = read("src/main.rs")
@@ -638,10 +639,12 @@ require("ZYROS_BUDDY_ZONE_PLAN_STORAGE" in workspaces
         "Buddy plan/claim workspaces are not reserved in KernelImage BSS")
 require("align(4096)" in workspaces and "BuddyDescriptorStorage" in workspaces,
         "Buddy descriptor storage is not explicitly page-aligned")
-require("ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED" in main
-        and "[PMM-LATE-QUIESCENCE]" in main
-        and "late_quiescent = late_pmm_accounting.is_quiescent()" in main,
-        "kernel boot path is missing the final late-boot PMM token-quiescence checkpoint")
+require("ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED" in final_allocator_handoff
+        and "[PMM-LATE-QUIESCENCE]" in final_allocator_handoff
+        and "final_allocator_handoff::audit_late_pmm_quiescence(" in main
+        and "allocator.accounting_snapshot()" in final_allocator_handoff
+        and "accounting.is_quiescent()" in final_allocator_handoff,
+        "kernel boot path is missing the typed final late-boot PMM token-quiescence checkpoint")
 require("ZYROS_PMM_TEST_FIXTURE_FRAMES_RECLAIMED" in main
         and "native_tables=12 native_backing=6 total=21" in main
         and "allocated_after=0" in main
@@ -657,10 +660,10 @@ require("ZYROS_PMM_QUIESCENCE_SKIPPED_CR3_TEST" in main
         and "mode=cr3-rollback-test" in main
         and "candidate_frames=" in main,
         "test-only CR3 rollback profile does not explicitly separate candidate retention from PMM handoff quiescence")
-require("[PMM-LATE-CHECK]" in main
-        and "failed_mask=" in main
-        and "ZYROS_LATE_BOOT_PMM_QUIESCENCE_DIAGNOSTIC" in main
-        and "candidate_table_capacity=" in main,
+require("[PMM-LATE-CHECK]" in final_allocator_handoff
+        and "failed_mask=" in final_allocator_handoff
+        and "ZYROS_LATE_BOOT_PMM_QUIESCENCE_DIAGNOSTIC" in final_allocator_handoff
+        and "candidate_table_capacity=" in final_allocator_handoff,
         "late PMM quiescence gate is missing per-condition diagnostics")
 require("ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED" in qemu_test
         and "PMM-LATE-QUIESCENCE" in qemu_test
