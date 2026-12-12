@@ -1401,12 +1401,9 @@ fn pmm_runtime_telemetry_tracks_peaks_and_survives_domain_restoration() {
     assert!(accounting.is_quiescent());
 
     let mut restored_reuse = [0u64; 16];
-    let mut restored = PhysicalFrameAllocator::new(
-        restored_domain,
-        restored_frame_size,
-        &mut restored_reuse,
-    )
-    .expect("restore PMM with the same domain owner");
+    let mut restored =
+        PhysicalFrameAllocator::new(restored_domain, restored_frame_size, &mut restored_reuse)
+            .expect("restore PMM with the same domain owner");
     let frame = restored
         .allocate_frame()
         .expect("allocate after PMM restoration")

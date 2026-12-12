@@ -6,16 +6,16 @@
 //! does not map, clear, or dereference physical frames.
 
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(feature = "qemu-runtime-memory-telemetry")]
 use core::sync::atomic::AtomicU64;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+#[cfg(feature = "qemu-runtime-memory-telemetry")]
+use super::buddy::BuddyRuntimeTelemetry;
 use super::buddy::{
     BuddyAccounting, BuddyAllocation, BuddyAllocator, BuddyAllocatorError, BuddyAuditError,
     BuddyFreeBlockSlot, BuddyZoneClass, DmaAllocationConstraints,
 };
-#[cfg(feature = "qemu-runtime-memory-telemetry")]
-use super::buddy::BuddyRuntimeTelemetry;
 
 use super::map::MemoryRegionSource;
 use super::reservation::MemoryReservationSource;
@@ -113,12 +113,8 @@ impl PhysicalFrameRuntimeTelemetry {
 fn atomic_max_u64(target: &AtomicU64, candidate: u64) {
     let mut current = target.load(Ordering::Relaxed);
     while candidate > current {
-        match target.compare_exchange_weak(
-            current,
-            candidate,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
+        match target.compare_exchange_weak(current, candidate, Ordering::Relaxed, Ordering::Relaxed)
+        {
             Ok(_) => break,
             Err(observed) => current = observed,
         }
@@ -129,12 +125,8 @@ fn atomic_max_u64(target: &AtomicU64, candidate: u64) {
 fn atomic_max_usize(target: &AtomicUsize, candidate: usize) {
     let mut current = target.load(Ordering::Relaxed);
     while candidate > current {
-        match target.compare_exchange_weak(
-            current,
-            candidate,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
+        match target.compare_exchange_weak(current, candidate, Ordering::Relaxed, Ordering::Relaxed)
+        {
             Ok(_) => break,
             Err(observed) => current = observed,
         }
@@ -346,12 +338,7 @@ impl PhysicalMemoryDomainOwner {
     }
 
     #[cfg(feature = "qemu-runtime-memory-telemetry")]
-    fn record_allocation(
-        &self,
-        allocated_frames: u64,
-        issued_frames: u64,
-        reusable_slots: usize,
-    ) {
+    fn record_allocation(&self, allocated_frames: u64, issued_frames: u64, reusable_slots: usize) {
         self.current_allocated_frames
             .store(allocated_frames, Ordering::Relaxed);
         atomic_max_u64(&self.peak_allocated_frames, allocated_frames);
@@ -2478,8 +2465,7 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
             }
             telemetry.peak_allocated_frames = telemetry.current_allocated_frames;
             telemetry.peak_allocated_blocks = telemetry.current_allocated_blocks;
-            telemetry.peak_free_block_slots_occupied =
-                telemetry.current_free_block_slots_occupied;
+            telemetry.peak_free_block_slots_occupied = telemetry.current_free_block_slots_occupied;
             telemetry
         };
         Self {

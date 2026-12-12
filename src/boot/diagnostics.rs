@@ -123,7 +123,9 @@ pub(crate) fn report_buddy_runtime_telemetry<S: crate::memory::MemoryRegionSourc
         };
         let free_frames = manager.zone_free_frames(index).unwrap_or(u64::MAX);
         let allocated_frames = manager.zone_allocated_frames(index).unwrap_or(u64::MAX);
-        let total_frames = free_frames.checked_add(allocated_frames).unwrap_or(u64::MAX);
+        let total_frames = free_frames
+            .checked_add(allocated_frames)
+            .unwrap_or(u64::MAX);
         let base_address = manager.zone_base_address(index).unwrap_or(0);
 
         serial::write_str("[ALLOCATOR-TELEMETRY] backend=buddy scope=");
