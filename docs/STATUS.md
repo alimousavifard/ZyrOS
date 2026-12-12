@@ -1,6 +1,6 @@
 # ZyrOS engineering status
 
-**Snapshot date:** 2026-12-11
+**Snapshot date:** 2026-12-12
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable or generally usable OS release.
 
@@ -8,15 +8,15 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #242** · `eb7ec8ed4101945cfc195fbbf256cf6baf51a504` | **Passed** · K-04D4 and all nine QEMU profiles; five artifacts produced |
+| Latest accepted exact-commit CI | **GitHub Actions #243** · `2e46d1aff65e8a6ae9b89e308859f51499923207` | **Passed** · R-01D3 compact Buddy slots; all nine QEMU profiles; five artifacts produced |
 | Latest failed CI before acceptance | **GitHub Actions #241** · `edff50c` | **Failed in CR3 rollback feature build** · stale readiness-report reference corrected by #242 |
-| Kernel package | CI #242 | `0.0.80` experimental |
-| Python repository regressions | CI #242 | **256 passed** |
-| Host / hosted platform / dependency gates | CI #242 | **88 memory-core tests + 1 compile-fail Doc Test; 33 hosted-platform tests; 0 dependency policy failures** |
-| Clippy / Kernel warnings | CI #242 | Both Clippy jobs and Kernel build completed; 53–55 Kernel warnings across feature profiles and existing Clippy warning debt remain |
-| Kernel / ELF / W^X / ISO | CI #242 | Passed; 1.48 MB ISO and five artifacts produced |
-| Established + Buddy capacity-fallback profiles | CI #242 | **9/9 PASS**; CR3 and HHDM NX rollback plus all four Buddy capacity fallbacks passed |
-| Bootstrap Stack high-water | CI #242 | **16.37 KiB maximum observed; 47.38 KiB minimum headroom** across nine profiles |
+| Kernel package | CI #243 | `0.0.80` experimental |
+| Python repository regressions | CI #243 | **260 passed** |
+| Host / hosted platform / dependency gates | CI #243 | **89 memory-core tests + 1 compile-fail Doc Test; 33 hosted-platform tests; 0 dependency policy failures** |
+| Clippy / Kernel warnings | CI #243 | Both Clippy jobs and Kernel build completed; 53 Kernel warnings remain across feature profiles |
+| Kernel / ELF / W^X / ISO | CI #243 | Passed; 1.48 MB ISO and five artifacts produced |
+| Established + Buddy capacity-fallback profiles | CI #243 | **9/9 PASS**; CR3 and HHDM NX rollback plus all four Buddy capacity fallbacks passed |
+| Bootstrap Stack high-water | CI #243 | **16.24 KiB maximum observed; 47.51 KiB minimum headroom** across nine profiles |
 | Production CR3 activation | Current | **NO-GO** |
 | Stable OS release | Current | **Not released** |
 
@@ -31,39 +31,42 @@ AI boundary, adaptive-control stability and privacy-bounded telemetry. ADR-038
 remains Proposed for review; none of these future runtime controls is claimed
 as implemented.
 
-R-01A ELF/load-image inventory was accepted by exact-commit CI #234. The
-measured image has a 549,104-byte ELF file, a 2,522,135-byte PT_LOAD memory
-union, 2,068,480 bytes of `.bss`, and a separate 65,536-byte bootstrap stack.
-The QEMU guest is configured with 256 MiB; this does **not** establish a
-minimum-RAM support target.
+R-01A ELF/load-image inventory was accepted by exact-commit CI #234 and
+revalidated by CI #243. The current #243 image has a 548,736-byte ELF file,
+a 1,998,431-byte PT_LOAD memory union, 1,544,192 bytes of `.bss`, 1,609,728
+allocated NOBITS bytes, and a separate 65,536-byte bootstrap stack. The QEMU
+guest is configured with 256 MiB; this does **not** establish a minimum-RAM
+support target.
 
-R-01B static-workspace inventory was accepted by exact-commit CI #235. The
-23-object registry accounts for 2,080,424 symbol bytes, including the 1.5 MiB
-Buddy free-block workspace and 136 KiB of one-shot Buddy page-table validation
-storage. The inventory validates exact symbols, capacities, alignment,
-non-overlap and unregistered large static objects. It does not claim live
-occupancy and did not change Kernel runtime behavior.
+R-01B static-workspace inventory was accepted by exact-commit CI #235 and
+revalidated by CI #243. The 23-object registry now accounts for 1,556,136
+symbol bytes after the Buddy slot reduction. It includes the 1 MiB Buddy
+free-block workspace and 136 KiB of one-shot Buddy page-table validation
+storage, which are still present in the #243 default ELF. The inventory
+validates exact symbols, capacities, alignment, non-overlap and unregistered
+large static objects. It does not claim live occupancy.
 
 R-01C physical-memory accounting was accepted by exact-commit CI #236 on
-`297a3e3f889b83a161424bd1faffdfccacef230e`. The host-side collector reconciles
-normal-QEMU memory-map ranges, reservation records, PMM frames, page-table
-ownership, HHDM coverage, Buddy metadata and committed zones. It adds no Kernel
-runtime instrumentation. See
+`297a3e3f889b83a161424bd1faffdfccacef230e` and revalidated by CI #243. The
+current 256 MiB QEMU inventory contains 64,898 allocatable PMM frames and 60
+Buddy zones. The host-side collector reconciles memory-map ranges, reservation
+records, PMM frames, page-table ownership, HHDM coverage, Buddy metadata and
+committed zones. It adds no Kernel runtime instrumentation. See
 [RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md](RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md).
 
-R-01D1 was accepted by exact-commit CI #237 and revalidated in the CI #242
+R-01D1 was accepted by exact-commit CI #237 and revalidated in the CI #243
 resource artifact. The report aggregates 627 Bootstrap Stack phase observations
 across all nine QEMU profiles. The latest maximum observed high-water is
-16.37 KiB and the minimum headroom is 47.38 KiB. This remains observed
+16.24 KiB and the minimum headroom is 47.51 KiB. This remains observed
 bootstrap-stack telemetry, not a worst-case proof for future SMP, threads or
 user-mode paths.
 
-R-01D2A was accepted by exact-commit CI #238 and revalidated by CI #242 on
-`eb7ec8ed4101945cfc195fbbf256cf6baf51a504`. The latest read-only cross-profile
-workspace matrix records up to 663 reservation records, 60 Buddy zones,
-64,769 source-derived free-block slots, 1,052 bitmap words, 9,600 prepared and
+R-01D2A was accepted by exact-commit CI #238 and revalidated by CI #243 on
+`2e46d1aff65e8a6ae9b89e308859f51499923207`. The latest read-only cross-profile
+workspace matrix records up to 534 reservation records, 60 Buddy zones,
+64,898 source-derived free-block slots, 1,053 bitmap words, 9,600 prepared and
 committed descriptor bytes, 10 candidate table-frame tokens, 32 alias records,
-653 critical mappings and 633 critical pages. These are profile observations
+525 critical mappings and 505 critical pages. These are profile observations
 and source-derived requirements, not allocator peak occupancy. Allocator
 peak-concurrent occupancy remains unavailable; cumulative issued-frame counts
 are not peak measurements.
@@ -75,10 +78,21 @@ post-resume verification, but production CR3 activation remains **NO-GO**.
 See [RESOURCE_STACK_HIGH_WATER.md](RESOURCE_STACK_HIGH_WATER.md) and
 [RESOURCE_CROSS_PROFILE_WORKSPACES.md](RESOURCE_CROSS_PROFILE_WORKSPACES.md).
 
-R-01D3 ([ADR-039](decisions/ADR-039-compact-buddy-free-block-slots.md)) is the next candidate: reduce `BuddyFreeBlockSlot` from 24 to 16 bytes
-with an explicit occupancy flag. The static array would shrink by 512 KiB
-without changing the 65,536-slot capacity, source-derived requirement,
-split/merge behavior or PMM fallback. It remains pending exact-commit CI.
+R-01D3 ([ADR-039](decisions/ADR-039-compact-buddy-free-block-slots.md)) was
+accepted by exact-commit CI #243. `BuddyFreeBlockSlot` is now 16 bytes with an
+explicit occupancy flag. The static array fell from 1.5 MiB to 1 MiB, saving
+512 KiB without changing the 65,536-slot capacity, split/merge behavior or PMM
+fallback. The current 256 MiB QEMU map requires 64,898 slots, leaving 638
+(99.03% utilization). The higher requirement than CI #242 reflects additional
+PMM frames made available by the smaller Kernel Image; it is not live occupancy.
+
+R-01D4 ([ADR-040](decisions/ADR-040-buddy-page-table-validation-build.md)) is
+implemented as a candidate pending exact-commit CI #244. It moves the 128 KiB
+Buddy test pool and 8 KiB alias inventory behind an explicit QEMU validation
+feature. The default build must exclude both objects, while all eight
+specialized QEMU profiles continue to execute the complete experiment. The
+target is to remove 136 KiB of named static test workspaces from the default
+image; the actual ELF/BSS effect must be measured by CI #244 before acceptance.
 
 ## 2. Accepted K-02B.3 — BSS-backed critical page-table token workspace
 

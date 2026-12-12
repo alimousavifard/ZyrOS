@@ -534,7 +534,7 @@ def collect_accounting(
         observations.append(
             workspace_observation(
                 capacities, "buddy-alias-inventory", number(alias, "entries"), "entries",
-                interpretation="physical-alias audit records in the normal boot experiment",
+                interpretation="physical-alias audit records when the QEMU validation feature is enabled",
             )
         )
     observations.extend(

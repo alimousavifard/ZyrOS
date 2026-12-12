@@ -102,8 +102,14 @@ def collect_profile(
     paging = required_fields(lines, "[PAGING] critical_pages_mapped=", field_prefix="[PAGING] ")
     paging_tables = required_fields(lines, "[PAGING] detached_root=", field_prefix="[PAGING] ")
     late = required_fields(lines, "[PMM-LATE-CHECK] ")
-    aliases = required_fields(lines, "[BUDDY-PHYSICAL-ALIASES] ")
-    aliases_post = required_fields(lines, "[BUDDY-PHYSICAL-ALIASES-POST] ")
+    aliases = optional_fields(lines, "[BUDDY-PHYSICAL-ALIASES] ")
+    aliases_post = optional_fields(lines, "[BUDDY-PHYSICAL-ALIASES-POST] ")
+    if (aliases is None) != (aliases_post is None):
+        fail(f"{profile}: physical-alias validation emitted only one side of its audit")
+    if profile == "normal" and aliases is not None:
+        fail("normal production profile unexpectedly includes the Buddy validation experiment")
+    if profile != "normal" and aliases is None:
+        fail(f"{profile}: QEMU validation profile is missing the Buddy physical-alias experiment")
 
     memory_regions = number(boot, "memory_regions")
     mem_entries = required_fields(lines, "[MEM] entries=", field_prefix="[MEM] ")
@@ -212,16 +218,20 @@ def collect_profile(
     if critical_mappings < critical_pages:
         fail(f"{profile}: verified critical mappings are fewer than mapped critical pages")
 
-    alias_entries = number(aliases, "entries")
-    if alias_entries > capacities["buddy-alias-inventory"]["capacity_units"]:
-        fail(f"{profile}: physical-alias inventory capacity exceeded")
-    if alias_entries != number(aliases, "hhdm_pages") + number(aliases, "kernel_image_pages"):
-        fail(f"{profile}: physical-alias entries do not reconcile with HHDM and kernel-image pages")
-    require_value(aliases_post, "entries", alias_entries, f"{profile}: post-mutation alias audit")
-    require_value(aliases_post, "executable_entries", 0, f"{profile}: post-mutation alias audit")
-    require_value(aliases_post, "wx_entries", 0, f"{profile}: post-mutation alias audit")
-    require_value(aliases_post, "writable_table_pages", 0, f"{profile}: post-mutation alias audit")
-    require_flag(aliases_post, "status", "verified", f"{profile}: post-mutation alias audit")
+    alias_entries = None
+    if aliases is not None and aliases_post is not None:
+        if "buddy-alias-inventory" not in capacities:
+            fail(f"{profile}: workspace registry is missing the validation-only alias inventory")
+        alias_entries = number(aliases, "entries")
+        if alias_entries > capacities["buddy-alias-inventory"]["capacity_units"]:
+            fail(f"{profile}: physical-alias inventory capacity exceeded")
+        if alias_entries != number(aliases, "hhdm_pages") + number(aliases, "kernel_image_pages"):
+            fail(f"{profile}: physical-alias entries do not reconcile with HHDM and kernel-image pages")
+        require_value(aliases_post, "entries", alias_entries, f"{profile}: post-mutation alias audit")
+        require_value(aliases_post, "executable_entries", 0, f"{profile}: post-mutation alias audit")
+        require_value(aliases_post, "wx_entries", 0, f"{profile}: post-mutation alias audit")
+        require_value(aliases_post, "writable_table_pages", 0, f"{profile}: post-mutation alias audit")
+        require_flag(aliases_post, "status", "verified", f"{profile}: post-mutation alias audit")
 
     late_mode = late.get("mode")
     candidate_capacity = number(late, "candidate_table_capacity") if "candidate_table_capacity" in late else None
@@ -475,11 +485,6 @@ def collect_profile(
             "unit": "tokens",
             "semantics": "candidate page-table token count at the retained/reclaim audit",
         },
-        "buddy-alias-inventory": {
-            "observed": alias_entries,
-            "unit": "records",
-            "semantics": "physical-alias audit record count",
-        },
         "critical-mapping-workspace": {
             "observed": critical_mappings,
             "unit": "records",
@@ -496,6 +501,13 @@ def collect_profile(
             "semantics": pmm_snapshot_kind + "; not historical peak occupancy",
         },
     }
+    if alias_entries is not None:
+        workspaces["buddy-alias-inventory"] = {
+            "observed": alias_entries,
+            "unit": "records",
+            "semantics": "physical-alias audit record count in the QEMU validation build",
+        }
+
     for workspace_id, item in workspaces.items():
         cap = capacities[workspace_id]
         if item["unit"] == "bytes":
@@ -596,7 +608,6 @@ def collect_report(
         "buddy-prepared-descriptors",
         "buddy-committed-descriptors",
         "critical-table-frame-tokens",
-        "buddy-alias-inventory",
         "critical-mapping-workspace",
         "critical-page-workspace",
         "pmm-free",
@@ -614,13 +625,17 @@ def collect_report(
             fail(f"QEMU profile {profile!r} failed workspace observation validation: {error}")
 
     summary = []
-    for workspace_id in required_workspaces:
+    summary_workspaces = list(required_workspaces)
+    if any("buddy-alias-inventory" in profile["workspaces"] for profile in results):
+        summary_workspaces.append("buddy-alias-inventory")
+    for workspace_id in summary_workspaces:
         candidates = [
             {
                 "profile": profile["profile"],
                 **profile["workspaces"][workspace_id],
             }
             for profile in results
+            if workspace_id in profile["workspaces"]
         ]
         maximum = max(candidates, key=lambda item: item["observed"])
         summary.append(
@@ -649,6 +664,7 @@ def collect_report(
             "PMM reusable-frame values are lifecycle-specific snapshots; cumulative issued frames are not peak concurrent allocation.",
             "The CR3 rollback profile intentionally retains 512 candidate frames and defers PMM quiescence for post-resume verification.",
             "The 256 MiB QEMU guest is a test configuration, not a minimum-RAM support claim.",
+            "The normal production profile excludes the Buddy page-table validation experiment; its dedicated static workspaces are present only in specialized QEMU validation builds.",
             "No steady-state workload memory or device-class support claim is produced.",
         ],
     }

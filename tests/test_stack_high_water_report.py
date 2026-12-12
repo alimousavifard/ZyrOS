@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 REPORT_SCRIPT = ROOT / "scripts" / "stack_high_water_report.py"
 PROFILES = {
     "normal": "normal",
-    "exception": "normal",
-    "ist": "normal",
+    "exception": "validation",
+    "ist": "validation",
     "cr3-rollback": "cr3",
     "hhdm-nx-rollback": "hhdm",
     "buddy-capacity-free-blocks": "fallback",

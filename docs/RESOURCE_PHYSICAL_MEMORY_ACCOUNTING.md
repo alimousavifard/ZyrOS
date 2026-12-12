@@ -172,8 +172,50 @@ newly transcribed set of #236 artifact values.
 - Steady-state workload memory is unavailable because ZyrOS does not yet have a sustained user workload.
 - No allocator capacity, stack size, page-table behavior, ownership rule or security invariant changes in R-01C.
 
-Next: R-01D1 adds a host-side Bootstrap Stack high-water report across all nine
-accepted QEMU profiles; allocator peak-concurrent occupancy remains unavailable
-until a separately reviewed R-01D2 counter design is justified. R-02 should then
-validate constrained-memory boot and exhaustion/fallback behavior before any
-capacity is reduced. See [RESOURCE_STACK_HIGH_WATER.md](RESOURCE_STACK_HIGH_WATER.md).
+R-01D1 and R-01D2A are now accepted measurement extensions; R-01D3 compacted
+the Buddy free-block slot representation in CI #243. Allocator peak-concurrent
+occupancy remains unavailable until a separately reviewed counter design is
+justified. R-02 should validate constrained-memory boot and exhaustion/fallback
+behavior before any capacity is reduced. See
+[RESOURCE_STACK_HIGH_WATER.md](RESOURCE_STACK_HIGH_WATER.md).
+
+
+## Revalidation — CI #243
+
+Exact-commit CI #243 (`2e46d1aff65e8a6ae9b89e308859f51499923207`, run
+`48840697858`) revalidated the physical-memory collector after R-01D3.
+
+The normal QEMU profile reports:
+
+| Metric | CI #243 value |
+|---|---:|
+| Memory-map entries | 20 |
+| ACPI root-table entries | 5 |
+| Reservation records | 518 |
+| PMM allocatable frames | 64,898 |
+| Original usable frames | 64,526 |
+| Reclaimed bootloader frames | 372 |
+| Reserved frames inside allocatable ranges | 10 |
+| Active page-table frames | 10 |
+| Buddy zones | 60 |
+| Buddy free-block slots required | 64,898 |
+| Buddy free-block slot capacity | 65,536 |
+| Buddy bitmap words required | 1,053 |
+| Prepared / committed descriptor requirement | 9,600 / 9,600 bytes |
+| Critical table-frame tokens at audit | 9 |
+| Physical-alias audit records | 32 |
+| Critical mappings / pages | 509 / 489 |
+| PMM reusable frames in quiescent snapshot | 517 |
+
+The 16-byte slot representation reduces the static Buddy free-block array to
+1,048,576 bytes. The current total Buddy metadata requirement is 1,048,720
+bytes. The 64,898 slot requirement leaves 638 slots of capacity; it is a
+source-derived requirement, not live occupancy or a peak-fragmentation value.
+
+The CI #243 default ELF still includes the 128 KiB Buddy page-table test pool
+and 8 KiB alias inventory. R-01D4 ([ADR-040](decisions/ADR-040-buddy-page-table-validation-build.md))
+is a candidate to exclude these validation-only objects from the default build
+while preserving the complete experiment in all eight specialized QEMU
+profiles. CI #244 must confirm that the normal-profile physical-memory report
+handles the absent alias inventory correctly and that all PMM/Buddy accounting
+remains reconciled.

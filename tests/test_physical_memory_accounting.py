@@ -127,6 +127,16 @@ class PhysicalMemoryAccountingTests(unittest.TestCase):
         self.assertEqual(report["buddy"]["committed_snapshot"]["free_frames"], 19)
         self.assertEqual(report["pmm"]["quiescent_snapshot"]["never_issued_frames"], 17)
 
+    def test_production_profile_can_omit_validation_only_alias_inventory(self) -> None:
+        production = "\n".join(
+            line for line in SERIAL.splitlines()
+            if not line.startswith("[BUDDY-PHYSICAL-ALIASES]")
+            and not line.startswith("[BUDDY-PHYSICAL-ALIASES-POST]")
+        )
+        report = self.collect(production)
+        observed = {item["workspace_id"] for item in report["workspace_observations"]}
+        self.assertNotIn("buddy-alias-inventory", observed)
+
     def test_unaligned_map_edges_are_reported_without_fabricating_frames(self) -> None:
         unaligned = SERIAL.replace(
             "base=0x0000000000001000 length=0x0000000000010000",

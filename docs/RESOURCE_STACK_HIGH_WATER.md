@@ -102,3 +102,25 @@ all nine QEMU profiles and 627 phase observations.
 
 These values are observations from the current bootstrap paths, not a static
 worst-case proof for future interrupt, SMP, thread or user-mode execution.
+
+
+## Revalidation — CI #243
+
+The host-side resource artifact produced by exact-commit CI #243
+(`2e46d1aff65e8a6ae9b89e308859f51499923207`, run `48840697858`) revalidated
+all nine QEMU profiles and 627 phase observations.
+
+- Highest observed high-water: **16.24 KiB**, in
+  `hhdm-nx-rollback / buddy_nx_probe_rollback_alias_audit_verified`.
+- Lowest observed headroom: **47.51 KiB**, in the same profile and phase.
+- Largest phase increment: **6.83 KiB**.
+- Stack capacity remains **64 KiB**; the canary remains **256 bytes**.
+- Allocator peak-concurrent occupancy remains unavailable.
+
+R-01D4 makes the Buddy page-table experiment checkpoint sequence conditional
+on the explicit QEMU validation feature. The default normal profile will no
+longer emit those validation-only checkpoints; the eight specialized QEMU
+profiles must continue to emit and validate the complete sequence. The
+cross-profile collector must distinguish an absent production checkpoint
+sequence from a zero-use observation. This behavior is a candidate until
+exact-commit CI #244 passes.

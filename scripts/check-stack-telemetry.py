@@ -135,6 +135,10 @@ REQUIRED_PHASES = (
     "post_activation_readiness",
     "post_owned_page_table_lifecycle",
     "post_registered_address_space_destruction",
+    "post_allocator_pre_transition",
+    "final_runtime_ready",
+)
+BUDDY_EXPERIMENT_REQUIRED_PHASES = (
     "pre_buddy_page_table_experiment",
     "buddy_run_entry",
     "buddy_backing_hhdm_verified",
@@ -164,8 +168,6 @@ REQUIRED_PHASES = (
     "post_buddy_page_table_experiment",
     "post_page_table_experiments",
     "post_hhdm_nx_audit",
-    "post_allocator_pre_transition",
-    "final_runtime_ready",
 )
 LEGACY_PHASES = {"pre_reclaim", "pre_cr3_transition", "final_runtime_ready"}
 NX_PROBE_PHASES = (
@@ -181,6 +183,9 @@ NX_PROBE_PHASES = (
     "buddy_nx_probe_rollback_translations_verified",
     "buddy_nx_probe_rollback_alias_audit_verified",
 )
+BUDDY_EXPERIMENT_MARKERS = set(BUDDY_EXPERIMENT_REQUIRED_PHASES) | set(NX_PROBE_PHASES) | {
+    "buddy_nx_rollback_verified",
+}
 
 
 def _parse_integer(value: str, field: str, phase: str) -> int:
@@ -257,6 +262,17 @@ def parse_records(text: str) -> dict[str, dict[str, int]]:
     missing = [phase for phase in REQUIRED_PHASES if phase not in records]
     if missing:
         raise ValueError(f"missing stack telemetry phase(s): {', '.join(missing)}")
+
+    experiment_present = BUDDY_EXPERIMENT_MARKERS.intersection(records)
+    if experiment_present:
+        missing_experiment = [
+            phase for phase in BUDDY_EXPERIMENT_REQUIRED_PHASES if phase not in records
+        ]
+        if missing_experiment:
+            raise ValueError(
+                "incomplete Buddy page-table validation checkpoint sequence: "
+                + ", ".join(missing_experiment)
+            )
 
     expected_order = [phase for phase in PHASE_ORDER if phase in records]
     if observed_order != expected_order:

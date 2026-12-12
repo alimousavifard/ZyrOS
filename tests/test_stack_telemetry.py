@@ -51,9 +51,9 @@ COMMON = (
     ("post_activation_readiness", 4800, "STACK-CHECKPOINT"),
     ("post_owned_page_table_lifecycle", 4700, "STACK-CHECKPOINT"),
     ("post_registered_address_space_destruction", 4500, "STACK-CHECKPOINT"),
-    ("pre_buddy_page_table_experiment", 4500, "STACK-CHECKPOINT"),
 )
 BUDDY_EXPERIMENT = (
+    ("pre_buddy_page_table_experiment", 4500, "STACK-CHECKPOINT"),
     ("buddy_run_entry", 4400, "STACK-CHECKPOINT"),
     ("buddy_backing_hhdm_verified", 4350, "STACK-CHECKPOINT"),
     ("buddy_reservation_verified", 4350, "STACK-CHECKPOINT"),
@@ -140,17 +140,18 @@ def make_record(phase: str, headroom: int, kind: str) -> str:
 
 
 def build_log(profile: str = "normal") -> str:
-    if profile not in ("normal", "cr3", "hhdm", "fallback"):
+    if profile not in ("normal", "validation", "cr3", "hhdm", "fallback"):
         raise ValueError(profile)
     records = list(COMMON)
-    records.extend(BUDDY_EXPERIMENT[:5])
-    if profile == "hhdm":
-        records.extend(NX_PROBE)
-        records.append(BUDDY_ROLLBACK)
-    records.extend(NX_COMMIT)
-    records.extend(BUDDY_EXPERIMENT[5:])
-    records.append(POST_BUDDY_EXPERIMENT)
-    records.extend(POST_EXPERIMENTS)
+    if profile != "normal":
+        records.extend(BUDDY_EXPERIMENT[:6])
+        if profile == "hhdm":
+            records.extend(NX_PROBE)
+            records.append(BUDDY_ROLLBACK)
+        records.extend(NX_COMMIT)
+        records.extend(BUDDY_EXPERIMENT[6:])
+        records.append(POST_BUDDY_EXPERIMENT)
+        records.extend(POST_EXPERIMENTS)
     if profile == "cr3":
         records.append(ALLOCATOR)
         records.append(CR3)
@@ -262,7 +263,7 @@ class StackTelemetryTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("out of order", result.stderr)
 
-    def test_accepts_normal_profile_with_buddy_checkpoints(self) -> None:
+    def test_accepts_production_normal_profile_without_buddy_experiment(self) -> None:
         result = self.run_parser(build_log("normal"))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("post_candidate_table_pool_init\t65536", result.stdout)
@@ -270,7 +271,7 @@ class StackTelemetryTests(unittest.TestCase):
         self.assertIn("final_runtime_ready\t65536", result.stdout)
 
     def test_reports_page_table_experiment_boundaries(self) -> None:
-        result = self.run_parser(build_log("normal"))
+        result = self.run_parser(build_log("validation"))
         self.assertEqual(result.returncode, 0, result.stderr)
         phases = [
             "post_owned_page_table_lifecycle",
@@ -283,14 +284,14 @@ class StackTelemetryTests(unittest.TestCase):
         self.assertEqual(positions, sorted(positions))
 
     def test_rejects_missing_buddy_experiment_boundary(self) -> None:
-        text = build_log("normal")
+        text = build_log("validation")
         text = "".join(
             line for line in text.splitlines(keepends=True)
             if "phase=post_buddy_page_table_experiment" not in line
         )
         result = self.run_parser(text)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("missing stack telemetry phase", result.stderr)
+        self.assertIn("incomplete Buddy page-table validation checkpoint sequence", result.stderr)
 
     def test_accepts_pmm_capacity_fallback_profile_without_buddy_commit(self) -> None:
         result = self.run_parser(build_log("fallback"))
@@ -349,7 +350,7 @@ class StackTelemetryTests(unittest.TestCase):
         self.assertIn("out of order", result.stderr)
 
     def test_accepts_internal_buddy_experiment_checkpoints(self) -> None:
-        result = self.run_parser(build_log("normal"))
+        result = self.run_parser(build_log("validation"))
         self.assertEqual(result.returncode, 0, result.stderr)
         phases = (
             "buddy_run_entry",
@@ -361,14 +362,14 @@ class StackTelemetryTests(unittest.TestCase):
         self.assertEqual(positions, sorted(positions))
 
     def test_accepts_internal_hhdm_nx_commit_checkpoints(self) -> None:
-        result = self.run_parser(build_log("normal"))
+        result = self.run_parser(build_log("validation"))
         self.assertEqual(result.returncode, 0, result.stderr)
         phases = tuple(phase for phase, _, _ in NX_COMMIT)
         positions = [result.stdout.index(phase) for phase in phases]
         self.assertEqual(positions, sorted(positions))
 
     def test_rejects_missing_hhdm_nx_commit_checkpoint(self) -> None:
-        text = build_log("normal")
+        text = build_log("validation")
         text = "".join(
             line
             for line in text.splitlines(keepends=True)
@@ -377,7 +378,7 @@ class StackTelemetryTests(unittest.TestCase):
         result = self.run_parser(text)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(
-            "missing stack telemetry phase(s): buddy_nx_commit_plans_built",
+            "incomplete Buddy page-table validation checkpoint sequence: buddy_nx_commit_plans_built",
             result.stderr,
         )
 
@@ -412,14 +413,14 @@ class StackTelemetryTests(unittest.TestCase):
         self.assertIn("rollback marker and internal rollback-probe", result.stderr)
 
     def test_rejects_missing_internal_buddy_checkpoint(self) -> None:
-        text = build_log("normal")
+        text = build_log("validation")
         text = "".join(
             line for line in text.splitlines(keepends=True)
             if "phase=buddy_alias_audit_complete" not in line
         )
         result = self.run_parser(text)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("missing stack telemetry phase(s): buddy_alias_audit_complete", result.stderr)
+        self.assertIn("incomplete Buddy page-table validation checkpoint sequence: buddy_alias_audit_complete", result.stderr)
 
     def test_accepts_internal_buddy_checkpoints_in_cr3_profile(self) -> None:
         result = self.run_parser(build_log("cr3"))
@@ -471,7 +472,7 @@ class StackTelemetryTests(unittest.TestCase):
         self.assertIn("cannot coexist", result.stderr)
 
     def test_rejects_insufficient_headroom(self) -> None:
-        lines = build_log("normal").splitlines()
+        lines = build_log("validation").splitlines()
         index = next(i for i, line in enumerate(lines) if "phase=post_hhdm_nx_audit" in line)
         lines[index] = lines[index].replace("high_water_bytes=62186", "high_water_bytes=64000")
         lines[index] = lines[index].replace("headroom_bytes=3350", "headroom_bytes=1280")
@@ -480,7 +481,7 @@ class StackTelemetryTests(unittest.TestCase):
         self.assertIn("below minimum", result.stderr)
 
     def test_rejects_non_monotonic_high_water(self) -> None:
-        lines = build_log("normal").splitlines()
+        lines = build_log("validation").splitlines()
         index = next(i for i, line in enumerate(lines) if "phase=post_hhdm_nx_audit" in line)
         lines[index] = lines[index].replace("high_water_bytes=61930", "high_water_bytes=60000")
         lines[index] = lines[index].replace("headroom_bytes=3350", "headroom_bytes=5280")
@@ -502,7 +503,7 @@ class StackTelemetryTests(unittest.TestCase):
         self.assertIn("high-water regressed", result.stderr)
 
     def test_rejects_inconsistent_stack_accounting(self) -> None:
-        lines = build_log("normal").splitlines()
+        lines = build_log("validation").splitlines()
         index = next(i for i, line in enumerate(lines) if "phase=post_hhdm_nx_audit" in line)
         lines[index] = lines[index].replace("high_water_bytes=61930", "high_water_bytes=61000")
         result = self.run_parser("\n".join(lines) + "\n")

@@ -28,6 +28,10 @@ NM = """\
 0000000000002000 0000000000000008 d zyros_kernel::tables::DATA
 0000000000003000 0000000000000004 t text_symbol
 """
+NM_WITH_VALIDATION = NM + (
+    "0000000000004000 0000000000000020 b "
+    "zyros_kernel::arch::buddy_page_table::BUDDY_TEST_ONLY\n"
+)
 
 REGISTRY = {
     "schema_version": 1,
@@ -73,6 +77,20 @@ REGISTRY = {
             "occupancy_status": "unknown",
             "expected_size_bytes": 8,
         },
+        {
+            "id": "validation-only",
+            "symbol_suffix": "::BUDDY_TEST_ONLY",
+            "category": "boot_validation",
+            "purpose": "test-only workspace",
+            "lifecycle": "QEMU validation build",
+            "criticality": "validation-only",
+            "review_priority": "P0",
+            "owner": "test owner",
+            "alignment_bytes": 16,
+            "occupancy_status": "unknown",
+            "expected_size_bytes": 32,
+            "required_features": ["qemu-buddy-page-table-test"],
+        },
     ],
 }
 
@@ -111,6 +129,40 @@ class ResourceWorkspaceInventoryTests(unittest.TestCase):
         self.assertEqual(summary["nobits_not_covered_by_named_bss_symbols_bytes"], 16)
         self.assertEqual(summary["category_bytes"]["allocator_metadata"], 16)
         self.assertEqual(report["registry"]["unclassified_large_symbol_count"], 0)
+
+    def test_feature_gated_workspace_is_skipped_in_default_inventory(self) -> None:
+        report = collect_inventory(FOOTPRINT, REGISTRY, parse_nm_symbols(NM))
+        self.assertEqual(report["registry"]["entry_count"], 3)
+        self.assertEqual(report["registry"]["enabled_features"], [])
+        self.assertNotIn("validation-only", {item["id"] for item in report["entries"]})
+
+    def test_feature_gated_workspace_is_required_when_feature_is_enabled(self) -> None:
+        footprint = json.loads(json.dumps(FOOTPRINT))
+        footprint["sections"]["summary"]["allocated_nobits_bytes"] = 72
+        report = collect_inventory(
+            footprint,
+            REGISTRY,
+            parse_nm_symbols(NM_WITH_VALIDATION),
+            {"qemu-buddy-page-table-test"},
+        )
+        self.assertEqual(report["registry"]["entry_count"], 4)
+        self.assertIn(
+            "validation-only",
+            {item["id"] for item in report["entries"]},
+        )
+        self.assertEqual(
+            report["registry"]["enabled_features"],
+            ["qemu-buddy-page-table-test"],
+        )
+
+    def test_enabled_validation_feature_requires_its_registered_symbols(self) -> None:
+        with self.assertRaisesRegex(WorkspaceInventoryError, "expected exactly one symbol ending in"):
+            collect_inventory(
+                FOOTPRINT,
+                REGISTRY,
+                parse_nm_symbols(NM),
+                {"qemu-buddy-page-table-test"},
+            )
 
     def test_missing_registered_symbol_fails_closed(self) -> None:
         symbols = parse_nm_symbols(NM)

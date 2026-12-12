@@ -218,8 +218,6 @@ class BootDiagnosticTests(unittest.TestCase):
 
         after_phases = (
             "post_activation_readiness",
-            "post_page_table_experiments",
-            "post_hhdm_nx_audit",
             "post_critical_table_reclaim",
             "post_buddy_ownership_commit",
             "post_buddy_runtime",
@@ -271,6 +269,20 @@ class BootDiagnosticTests(unittest.TestCase):
         self.assertIn("bootstrap_stack.start()", call)
         self.assertIn("bootstrap_stack.end()", call)
         self.assertIn("report_bootstrap_stack_checkpoint", call)
+        gate_start = orchestrator.rfind(
+            '#[cfg(feature = "qemu-buddy-page-table-test")]', 0, call_start
+        )
+        self.assertGreaterEqual(gate_start, 0)
+        self.assertLess(gate_start, call_start)
+
+    def test_buddy_page_table_module_is_validation_only(self) -> None:
+        module = (ROOT / "src" / "arch" / "x86_64" / "mod.rs").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            '#[cfg(feature = "qemu-buddy-page-table-test")]\npub mod buddy_page_table;',
+            module,
+        )
 
     def test_hhdm_nx_transaction_stack_checkpoints_are_ordered(self) -> None:
         source = BUDDY_PAGE_TABLE.read_text(encoding="utf-8")

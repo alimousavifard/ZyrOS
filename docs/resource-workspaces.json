@@ -2,7 +2,7 @@
   "schema_version": 1,
   "project": "ZyrOS",
   "purpose": "Curated registry of significant static kernel workspaces and architecture-owned backing objects.",
-  "source_baseline_commit": "00279fc9d85cd194a615dd07106138a75169aa60",
+  "source_baseline_commit": "2e46d1aff65e8a6ae9b89e308859f51499923207",
   "unclassified_symbol_threshold_bytes": 4096,
   "entries": [
     {
@@ -25,28 +25,31 @@
       "owner": "zyros_memory_core::BuddyAllocator / boot::workspaces",
       "alignment_bytes": 8,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #242 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #243 baseline."
     },
     {
       "id": "buddy-test-memory",
       "symbol_suffix": "::BUDDY_PAGE_TABLE_TEST_MEMORY",
       "category": "boot_validation",
       "purpose": "Dedicated physical backing pool for the one-shot detached Buddy page-table integration experiment.",
-      "lifecycle": "One-shot boot validation; currently included in the normal kernel image and reserved from PMM.",
+      "lifecycle": "QEMU validation build only; omitted from the default production kernel image.",
       "criticality": "validation-only",
       "review_priority": "P0",
       "capacity_bytes": 131072,
-      "optimization_hypothesis": "Separate the integration experiment from production boot through an explicit validation build/profile, or reclaim its backing only after a proven completion and ownership-transfer protocol.",
+      "optimization_hypothesis": "Compile the one-shot detached Buddy page-table integration experiment only into explicit QEMU validation builds, keeping its reserved backing out of the production image.",
       "safety_constraints": [
         "Keep the complete experiment in CI/QEMU.",
         "Never return pages to PMM before all aliases, mappings and allocator tokens are verified released.",
         "Do not change normal boot behavior until the validation and production profiles are independently tested."
       ],
-      "notes": "The module describes this as an integration experiment, but the orchestrator currently invokes it in the ordinary boot path. This is a high-value architectural candidate, not an approved removal.",
+      "notes": "This 128 KiB backing pool is compiled only when qemu-buddy-page-table-test is enabled. The full experiment remains mandatory in specialized CI/QEMU validation profiles.",
       "owner": "arch::x86_64::buddy_page_table",
       "alignment_bytes": 65536,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline.",
+      "required_features": [
+        "qemu-buddy-page-table-test"
+      ]
     },
     {
       "id": "bootstrap-stack",
@@ -256,12 +259,12 @@
       "symbol_suffix": "::BUDDY_PHYSICAL_ALIAS_STORAGE",
       "category": "boot_validation",
       "purpose": "Bounded physical-alias leaf inventory used by the one-shot Buddy/HHDM audit.",
-      "lifecycle": "One-shot boot validation.",
+      "lifecycle": "QEMU validation build only; one-shot physical-alias audit workspace.",
       "criticality": "validation-only",
       "review_priority": "P0",
       "capacity": 128,
       "element_size_bytes": 64,
-      "optimization_hypothesis": "Evaluate moving this 8 KiB audit workspace behind the same explicit validation profile as the Buddy page-table experiment.",
+      "optimization_hypothesis": "Compile the 8 KiB alias-audit workspace only into the explicit QEMU validation feature alongside the Buddy page-table experiment.",
       "safety_constraints": [
         "Do not remove physical-alias audits from CI.",
         "Preserve capacity-overflow failure and full alias verification."
@@ -269,7 +272,11 @@
       "owner": "arch::x86_64::buddy_page_table",
       "alignment_bytes": 4096,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline.",
+      "required_features": [
+        "qemu-buddy-page-table-test"
+      ],
+      "notes": "This workspace is absent from the default production kernel image and is required in all specialized QEMU validation profiles."
     },
     {
       "id": "critical-page-workspace",

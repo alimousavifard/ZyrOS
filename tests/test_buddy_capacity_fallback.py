@@ -72,7 +72,7 @@ class BuddyCapacityFallbackTests(unittest.TestCase):
         )
         for workspace in workspaces:
             feature = f"qemu-buddy-capacity-{workspace}-test"
-            self.assertIn(f"{feature} = []", cargo)
+            self.assertIn(f'{feature} = ["qemu-buddy-page-table-test"]', cargo)
             self.assertIn(f"qemu-buddy-capacity-{workspace}-test", orchestrator)
             self.assertIn(workspace, ci)
             self.assertIn(f"buddy-capacity-{workspace}", summary)

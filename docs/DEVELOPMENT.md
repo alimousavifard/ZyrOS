@@ -98,9 +98,23 @@ bash scripts/make-iso.sh
 bash scripts/test-qemu.sh
 ```
 
-CI additionally builds and boots separate Exception, IST1, CR3 rollback and
-HHDM NX rollback profiles. Use only the feature names and environment
-variables defined in `.github/workflows/ci.yml` and `scripts/test-qemu.sh`.
+The default `scripts/build.sh` build is the non-validation kernel: it does
+not compile the one-shot Buddy page-table experiment or reserve its 136 KiB of
+test workspaces. To build the dedicated validation experiment locally:
+
+```bash
+cargo build --locked --release --features qemu-buddy-page-table-test
+ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 \
+  bash scripts/check-elf-segments.sh target/x86_64-unknown-none/release/zyros-kernel
+```
+
+The specialized CI features (`qemu-exception-test`, `qemu-ist-test`,
+`qemu-cr3-rollback-test`, `qemu-hhdm-nx-rollback-test` and the four Buddy
+capacity-fallback features) include `qemu-buddy-page-table-test` as a feature
+dependency. The normal QEMU profile intentionally runs without it; the eight
+specialized profiles must retain the complete experiment. Use only the feature
+names and environment variables defined in `.github/workflows/ci.yml` and
+`scripts/test-qemu.sh`.
 
 ### Focused local feedback loops
 

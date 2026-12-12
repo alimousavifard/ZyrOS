@@ -5,6 +5,14 @@ set -euo pipefail
 elf_path="${1:?usage: check-elf-segments.sh <kernel-elf>}"
 readelf_bin="${READELF:-readelf}"
 nm_bin="${NM:-nm}"
+expect_buddy_validation="${ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST:-0}"
+case "$expect_buddy_validation" in
+    0|1) ;;
+    *)
+        echo "[FAIL] ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST must be 0 or 1" >&2
+        exit 2
+        ;;
+esac
 
 if [[ ! -f "$elf_path" ]]; then
     echo "ELF file not found: $elf_path" >&2
@@ -19,19 +27,27 @@ if ! command -v "$nm_bin" >/dev/null 2>&1; then
     exit 2
 fi
 
-# The Buddy page-table experiment owns a 128 KiB static pool but deliberately
-# suballocates a single 64 KiB aligned range. Verify the linker kept the symbol
-# aligned; this complements the linker-script assertion on the .bss section.
+# The one-shot Buddy page-table experiment is compiled only into explicit
+# QEMU validation builds. The default production ELF must not reserve its
+# 128 KiB test pool; validation ELFs must retain the exact 64 KiB alignment.
 buddy_pool_address="$("$nm_bin" -C -n "$elf_path" | awk 'index($0, "BUDDY_PAGE_TABLE_TEST_MEMORY") { print $1; exit }')"
-if [[ -z "$buddy_pool_address" ]]; then
-    echo "[FAIL] 64 KiB Buddy page-table test pool symbol is missing from the ELF" >&2
-    exit 1
+if [[ "$expect_buddy_validation" == "1" ]]; then
+    if [[ -z "$buddy_pool_address" ]]; then
+        echo "[FAIL] 64 KiB Buddy page-table validation pool symbol is missing from the validation ELF" >&2
+        exit 1
+    fi
+    if [[ ! "$buddy_pool_address" =~ ^[[:xdigit:]]+$ || "${buddy_pool_address: -4}" != "0000" ]]; then
+        echo "[FAIL] Buddy page-table validation pool is not 64 KiB aligned: 0x$buddy_pool_address" >&2
+        exit 1
+    fi
+    echo "[ OK ] Buddy page-table validation pool is 64 KiB aligned (0x$buddy_pool_address)"
+else
+    if [[ -n "$buddy_pool_address" ]]; then
+        echo "[FAIL] Production ELF unexpectedly contains the QEMU-only Buddy page-table pool (0x$buddy_pool_address)" >&2
+        exit 1
+    fi
+    echo "[ OK ] Production ELF excludes the QEMU-only Buddy page-table test pool"
 fi
-if [[ ! "$buddy_pool_address" =~ ^[[:xdigit:]]+$ || "${buddy_pool_address: -4}" != "0000" ]]; then
-    echo "[FAIL] Buddy page-table test pool is not 64 KiB aligned: 0x$buddy_pool_address" >&2
-    exit 1
-fi
-echo "[ OK ] Buddy page-table test pool is 64 KiB aligned (0x$buddy_pool_address)"
 
 program_headers="$($readelf_bin -lW "$elf_path")"
 

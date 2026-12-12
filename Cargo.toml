@@ -10,14 +10,15 @@ readme = "README.md"
 
 [features]
 default = []
-qemu-exception-test = []
-qemu-cr3-rollback-test = []
-qemu-ist-test = []
-qemu-hhdm-nx-rollback-test = []
-qemu-buddy-capacity-free-blocks-test = []
-qemu-buddy-capacity-bitmap-test = []
-qemu-buddy-capacity-prepared-descriptors-test = []
-qemu-buddy-capacity-committed-descriptors-test = []
+qemu-buddy-page-table-test = []
+qemu-exception-test = ["qemu-buddy-page-table-test"]
+qemu-cr3-rollback-test = ["qemu-buddy-page-table-test"]
+qemu-ist-test = ["qemu-buddy-page-table-test"]
+qemu-hhdm-nx-rollback-test = ["qemu-buddy-page-table-test"]
+qemu-buddy-capacity-free-blocks-test = ["qemu-buddy-page-table-test"]
+qemu-buddy-capacity-bitmap-test = ["qemu-buddy-page-table-test"]
+qemu-buddy-capacity-prepared-descriptors-test = ["qemu-buddy-page-table-test"]
+qemu-buddy-capacity-committed-descriptors-test = ["qemu-buddy-page-table-test"]
 
 [profile.dev]
 panic = "abort"

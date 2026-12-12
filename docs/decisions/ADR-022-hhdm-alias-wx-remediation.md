@@ -70,3 +70,16 @@ A later mutation phase must specify and test:
   leaf-entry count, and valid power-of-two leaf sizes;
 - the original W+X count remains explicitly reported and remediation remains
   deferred until the mutation phase is accepted.
+
+
+## Build-profile boundary — ADR-040
+
+The R-01D4 candidate in ADR-040 treats the reserved test zone and its
+alias/NX experiment as QEMU-validation-only workspaces. In that candidate, the
+default non-validation kernel does not compile `BUDDY_PAGE_TABLE_TEST_MEMORY`
+or the associated alias inventory; the eight specialized QEMU profiles
+continue to compile and test the complete experiment. This separation remains
+pending exact-commit CI #244. It does not remediate HHDM aliases for the rest of
+the Kernel image and does not establish a global production HHDM W^X policy.
+The original W+X observation remains scoped to the reserved test zone and
+remediation remains a separate reviewed transaction.

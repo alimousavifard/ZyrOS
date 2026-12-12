@@ -59,10 +59,18 @@ require((ROOT / "scripts/resource_footprint.py").is_file()
         and (ROOT / "tests/test_resource_footprint.py").is_file()
         and "Inventory kernel ELF resource footprint" in workflow
         and "zyros-resource-footprint-baseline" in workflow
+        and "--feature qemu-buddy-page-table-test" in workflow
+        and "zyros-resource-footprint-validation" in workflow
+        and "--feature" in read("scripts/resource_workspace_inventory.py")
         and "--Map=target/x86_64-unknown-none/release/zyros-kernel.map" in read(".cargo/config.toml")
         and "file" in workflow
         and "file" in read(".devcontainer/Dockerfile"),
         "R-01A ELF footprint collection, linker map or CI artifact is incomplete")
+require("ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST" in read("scripts/check-elf-segments.sh")
+        and "Production ELF excludes the QEMU-only Buddy page-table test pool" in read("scripts/check-elf-segments.sh")
+        and 'ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"' in workflow,
+        "ELF audit must distinguish production and QEMU validation Buddy workspaces")
+
 require((ROOT / "scripts/dev-check.sh").is_file()
         and "bash scripts/dev-check.sh fast" in read("docs/DEVELOPMENT.md")
         and "bash scripts/dev-check.sh host" in read("docs/DEVELOPMENT.md")
@@ -381,8 +389,9 @@ require("BUDDY_PAGE_TABLE_TEST_MEMORY" in buddy_page_table and "verify_kernel_im
         "dedicated, kernel-reserved Buddy page-table test pool is missing")
 require("BuddyPageTableExperimentReport" in buddy_page_table and "into_empty_frame_workspace" in buddy_page_table,
         "Buddy-backed detached page-table lifecycle/reclamation experiment is incomplete")
-require("pub mod buddy_page_table;" in read("src/arch/x86_64/mod.rs"),
-        "Buddy page-table experiment module is not wired into the x86-64 backend")
+require('#[cfg(feature = "qemu-buddy-page-table-test")]\npub mod buddy_page_table;'
+        in read("src/arch/x86_64/mod.rs"),
+        "Buddy page-table experiment module is not isolated behind its QEMU validation feature")
 
 # Canonical documentation is consolidated under docs/. Per-run and generated
 # repair material must never be committed into the source repository.
@@ -457,13 +466,35 @@ require("activation_readiness::prepare(" in main
             "vec<", "box<", "alloc::", "std::", "asm!(",
         )),
         "read-only activation readiness must be a typed phase with an explicit NO-GO boundary")
-require("buddy_page_table::run(" in main and "ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED" in main,
-        "normal QEMU boot path does not run the Buddy-backed detached page-table experiment")
+buddy_experiment_call = main.find("buddy_page_table::run(")
+buddy_experiment_gate = main.rfind(
+    '#[cfg(feature = "qemu-buddy-page-table-test")]', 0, buddy_experiment_call
+)
+require(buddy_experiment_call >= 0 and buddy_experiment_gate >= 0
+        and main.find("{", buddy_experiment_gate) < buddy_experiment_call
+        and "ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED" in main
+        and "qemu-buddy-page-table-test = []" in read("Cargo.toml"),
+        "Buddy-backed page-table experiment must be explicitly gated to QEMU validation builds")
+for feature in (
+    "qemu-exception-test",
+    "qemu-cr3-rollback-test",
+    "qemu-ist-test",
+    "qemu-hhdm-nx-rollback-test",
+    "qemu-buddy-capacity-free-blocks-test",
+    "qemu-buddy-capacity-bitmap-test",
+    "qemu-buddy-capacity-prepared-descriptors-test",
+    "qemu-buddy-capacity-committed-descriptors-test",
+):
+    require(f'{feature} = ["qemu-buddy-page-table-test"]' in read("Cargo.toml"),
+            f"{feature} must include the Buddy validation experiment in its QEMU build")
 qemu_test = read("scripts/test-qemu.sh")
 require("ZYROS_BUDDY_HHDM_ADMISSION_PASSED" in qemu_test and "BUDDY-HHDM" in qemu_test,
         "QEMU test does not require the Buddy HHDM admission result")
-require("ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED" in qemu_test and "BUDDY-PGTABLE" in qemu_test,
-        "QEMU test does not require the Buddy-backed detached page-table result")
+require("ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED" in qemu_test
+        and "BUDDY-PGTABLE" in qemu_test
+        and 'EXPECT_BUDDY_PAGE_TABLE_TEST="${QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST:-0}"' in qemu_test
+        and 'if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]' in qemu_test,
+        "QEMU test must conditionally require the Buddy experiment only in validation profiles")
 require("ZYROS_BUDDY_METADATA_PREFLIGHT_PASSED" in main
         and "[BUDDY-METADATA]" in main and "raw_bytes=" in main,
         "kernel boot path is missing the Buddy metadata preflight diagnostic")
@@ -661,7 +692,8 @@ require("stress_orders = [0u8, 1, 2, 3]" in main
         "committed Buddy runtime is missing multi-order alignment, overlap, coalescing, or zone-inventory stress validation")
 require("writable_executable_pages" in read("src/arch/x86_64/buddy_page_table.rs")
         and "active_hhdm_writable_executable_pages" in main
-        and "source=limine-inherited scope=reserved-test-zone phase=pre-transition remediation=committed" in main
+        and 'write_str(" source=limine-inherited scope=reserved-test-zone ")' in main
+        and 'write_str("phase=pre-transition remediation=committed\\r\\n")' in main
         and "ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED" in main
         and "ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED" in qemu_test,
         "active inherited HHDM W+X permissions are not counted and labeled separately from candidate NX policy")
@@ -805,7 +837,7 @@ require("ADR-025-hhdm-nx-active-transaction.md" in "\n".join(
         and "rollback_hhdm_nx_transaction" in read("src/arch/x86_64/buddy_page_table.rs"),
         "C1.3.3 active HHDM NX transaction decision record or rollback implementation is missing")
 require("default = []" in cargo
-        and "qemu-hhdm-nx-rollback-test = []" in cargo
+        and 'qemu-hhdm-nx-rollback-test = ["qemu-buddy-page-table-test"]' in cargo
         and "HHDM_NX_ROLLBACK_TEST_FAULT_AFTER_INVALIDATIONS: u64 = 5" in buddy_page_table
         and "fault_after_tlb_invalidations == Some(tlb_invalidations)" in buddy_page_table
         and "HHDM_NX_ROLLBACK_TEST_RECOVERED" in buddy_page_table

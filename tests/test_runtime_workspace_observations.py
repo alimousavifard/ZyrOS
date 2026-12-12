@@ -58,6 +58,12 @@ def make_serial(profile: str) -> str:
         "[BUDDY-PHYSICAL-ALIASES] entries=2 hhdm_pages=1 kernel_image_pages=1 executable_entries=1 wx_entries_before=1 writable_table_pages=0 mutation=committed",
         "[BUDDY-PHYSICAL-ALIASES-POST] entries=2 hhdm_pages=1 kernel_image_pages=1 executable_entries=0 wx_entries=0 writable_table_pages=0 status=verified",
     ]
+    if profile == "normal":
+        lines = [
+            line for line in lines
+            if not line.startswith("[BUDDY-PHYSICAL-ALIASES]")
+            and not line.startswith("[BUDDY-PHYSICAL-ALIASES-POST]")
+        ]
     if profile == "cr3-rollback":
         lines.extend(
             [
@@ -121,10 +127,29 @@ class RuntimeWorkspaceObservationTests(unittest.TestCase):
         self.assertEqual(summary["buddy-free-blocks"]["max_observed"], 1024)
         self.assertEqual(summary["buddy-free-blocks"]["capacity"], 65536)
         self.assertEqual(summary["pmm-free"]["max_observed"], 5)
+        self.assertEqual(summary["buddy-alias-inventory"]["max_observed"], 2)
+        self.assertNotIn("buddy-alias-inventory", report["profiles"][0]["workspaces"])
+        self.assertIn("buddy-alias-inventory", report["profiles"][1]["workspaces"])
         self.assertEqual(
             report["profiles"][3]["pmm"]["late_snapshot_kind"],
             "post-resume retained-candidate snapshot",
         )
+
+    def test_normal_production_profile_rejects_validation_alias_records(self) -> None:
+        profiles = dict(self.profiles)
+        profiles["normal"] = make_serial("exception")
+        with self.assertRaisesRegex(RuntimeError, "normal production profile unexpectedly includes"):
+            self.collect(profiles)
+
+    def test_validation_profile_requires_physical_alias_experiment(self) -> None:
+        profiles = dict(self.profiles)
+        profiles["exception"] = "\n".join(
+            line for line in profiles["exception"].splitlines()
+            if not line.startswith("[BUDDY-PHYSICAL-ALIASES]")
+            and not line.startswith("[BUDDY-PHYSICAL-ALIASES-POST]")
+        )
+        with self.assertRaisesRegex(RuntimeError, "missing the Buddy physical-alias experiment"):
+            self.collect(profiles)
 
     def test_missing_profile_is_rejected(self) -> None:
         selected = {key: value for key, value in self.profiles.items() if key != "ist"}
@@ -231,7 +256,7 @@ class RuntimeWorkspaceObservationTests(unittest.TestCase):
 
     def test_post_mutation_alias_audit_must_be_non_executable_and_verified(self) -> None:
         broken = dict(self.profiles)
-        broken["normal"] = broken["normal"].replace("wx_entries=0", "wx_entries=1")
+        broken["exception"] = broken["exception"].replace("wx_entries=0", "wx_entries=1")
         with self.assertRaisesRegex(RuntimeError, "wx_entries"):
             self.collect(broken)
 

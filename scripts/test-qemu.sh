@@ -11,6 +11,14 @@ EXPECT_EXCEPTION_TEST="${QEMU_EXPECT_EXCEPTION_TEST:-0}"
 EXPECT_CR3_ROLLBACK_TEST="${QEMU_EXPECT_CR3_ROLLBACK_TEST:-0}"
 EXPECT_IST_TEST="${QEMU_EXPECT_IST_TEST:-0}"
 EXPECT_HHDM_NX_ROLLBACK_TEST="${QEMU_EXPECT_HHDM_NX_ROLLBACK_TEST:-0}"
+EXPECT_BUDDY_PAGE_TABLE_TEST="${QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST:-0}"
+case "$EXPECT_BUDDY_PAGE_TABLE_TEST" in
+  0|1) ;;
+  *)
+    echo "Unsupported Buddy page-table validation expectation: $EXPECT_BUDDY_PAGE_TABLE_TEST" >&2
+    exit 2
+    ;;
+esac
 EXPECT_BUDDY_CAPACITY_FALLBACK="${QEMU_EXPECT_BUDDY_CAPACITY_FALLBACK:-}"
 EXPECT_ACPI_RSDP="${QEMU_EXPECT_ACPI_RSDP:-0}"
 EXPECT_ACPI_ROOT_TABLE="${QEMU_EXPECT_ACPI_ROOT_TABLE:-0}"
@@ -30,6 +38,10 @@ case "$EXPECT_BUDDY_CAPACITY_FALLBACK" in
     exit 2
     ;;
 esac
+if [[ "$EXPECT_HHDM_NX_ROLLBACK_TEST" == "1" && "$EXPECT_BUDDY_PAGE_TABLE_TEST" != "1" ]]; then
+  echo "HHDM NX rollback validation requires the Buddy page-table validation feature." >&2
+  exit 2
+fi
 PROFILE_RESULT_FILE="${QEMU_PROFILE_SUMMARY_FILE:-}"
 STACK_PRE_RECLAIM_HEADROOM_BYTES="—"
 STACK_PRE_CR3_TRANSITION_HEADROOM_BYTES="—"
@@ -907,70 +919,83 @@ if ! grep -Fq '[DEBUG] ZYROS_BUDDY_ZONE_INVENTORY_REPORTED' "$DEBUGCON_LOG" 2>/d
   exit 1
 fi
 
-if ! grep -Fq '[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: real Buddy-backed detached page-table experiment did not complete." >&2
-  exit 1
-fi
-
-if ! grep -Eq '\[BUDDY-PGTABLE\] zone_base=0x[0-9a-f]+ zone_frames=16 table_frames=[45] backing_frame=0x[0-9a-f]+ mapped_va=0x[0-9a-f]+ released_table_frames=[45] final_free_frames=16' "$SERIAL_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: Buddy-backed page-table accounting report is missing or inconsistent." >&2
-  exit 1
-fi
-
-if ! grep -Eq '\[BUDDY-HHDM-ACTIVE\] pages=16 writable=16 user=0 executable=16 wx=16 source=limine-inherited scope=reserved-test-zone phase=pre-transition remediation=committed' "$SERIAL_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: active Buddy test-zone HHDM permission/provenance report is missing or inconsistent." >&2
-  exit 1
-fi
-
-if ! grep -Eq '\[BUDDY-HHDM-NX-PREFLIGHT\] pages=16 tlb_plans=16 nxe=1 interrupts_disabled=1 status=passed' "$SERIAL_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: NXE, interrupt and per-page TLB preflight evidence is missing." >&2
-  exit 1
-fi
-
-if ! grep -Eq '\[BUDDY-PHYSICAL-ALIASES\] entries=32 hhdm_pages=16 kernel_image_pages=16 executable_entries=16 wx_entries_before=16 writable_table_pages=1 mutation=committed' "$SERIAL_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: complete physical-alias inventory or writable leaf-table preflight is missing or inconsistent." >&2
-  exit 1
-fi
-
-if ! grep -Fq '[DEBUG] ZYROS_BUDDY_PHYSICAL_ALIAS_INVENTORY_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: complete active physical-alias inventory marker was not found." >&2
-  exit 1
-fi
-
-if ! grep -Eq '\[BUDDY-HHDM-NX-COMMIT\] pages=16 ptes_updated=16 tlb_invalidations=16 post_executable_aliases=0 post_wx_aliases=0 rollback=not-needed status=committed' "$SERIAL_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: active HHDM NX transaction did not commit and verify all 16 pages." >&2
-  exit 1
-fi
-
-if ! grep -Eq '\[BUDDY-PHYSICAL-ALIASES-POST\] entries=32 hhdm_pages=16 kernel_image_pages=16 executable_entries=0 wx_entries=0 writable_table_pages=0 status=verified' "$SERIAL_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: post-transition physical-alias audit did not prove complete W^X remediation." >&2
-  exit 1
-fi
-
-if ! grep -Fq '[DEBUG] ZYROS_BUDDY_HHDM_NX_COMMIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: active HHDM NX commit marker was not found." >&2
-  exit 1
-fi
-
-if [[ "$EXPECT_HHDM_NX_ROLLBACK_TEST" == "1" ]]; then
-  if ! grep -Eq '\[BUDDY-HHDM-NX-ROLLBACK-TEST\] published_ptes=16 injected_after_tlb_invalidations=5 restored_ptes=16 rollback_tlb_invalidations=16 alias_audit_restored=1 status=verified' "$SERIAL_LOG" 2>/dev/null; then
-    echo "HHDM NX ROLLBACK TEST FAILED: partial-commit fault injection did not restore all original PTEs, all TLB entries, and the alias audit." >&2
+if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
+  if ! grep -Fq '[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: real Buddy-backed detached page-table experiment did not complete." >&2
     exit 1
   fi
-  if ! grep -Fq '[DEBUG] ZYROS_BUDDY_HHDM_NX_ROLLBACK_TEST_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
-    echo "HHDM NX ROLLBACK TEST FAILED: rollback verification debug marker was not found." >&2
+
+  if ! grep -Eq '\[BUDDY-PGTABLE\] zone_base=0x[0-9a-f]+ zone_frames=16 table_frames=[45] backing_frame=0x[0-9a-f]+ mapped_va=0x[0-9a-f]+ released_table_frames=[45] final_free_frames=16' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: Buddy-backed page-table accounting report is missing or inconsistent." >&2
     exit 1
   fi
-fi
 
-if ! grep -Fq '[DEBUG] ZYROS_BUDDY_PHYSICAL_ALIAS_POST_AUDIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: post-transition physical-alias audit marker was not found." >&2
-  exit 1
-fi
+  if ! grep -Eq '\[BUDDY-HHDM-ACTIVE\] pages=16 writable=16 user=0 executable=16 wx=16 source=limine-inherited scope=reserved-test-zone phase=pre-transition remediation=committed' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: active Buddy test-zone HHDM permission/provenance report is missing or inconsistent." >&2
+    exit 1
+  fi
 
-if ! grep -Fq '[DEBUG] ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED' "$DEBUGCON_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: active Buddy HHDM permission audit marker was not found." >&2
-  exit 1
+  if ! grep -Eq '\[BUDDY-HHDM-NX-PREFLIGHT\] pages=16 tlb_plans=16 nxe=1 interrupts_disabled=1 status=passed' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: NXE, interrupt and per-page TLB preflight evidence is missing." >&2
+    exit 1
+  fi
+
+  if ! grep -Eq '\[BUDDY-PHYSICAL-ALIASES\] entries=32 hhdm_pages=16 kernel_image_pages=16 executable_entries=16 wx_entries_before=16 writable_table_pages=1 mutation=committed' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: complete physical-alias inventory or writable leaf-table preflight is missing or inconsistent." >&2
+    exit 1
+  fi
+
+  if ! grep -Fq '[DEBUG] ZYROS_BUDDY_PHYSICAL_ALIAS_INVENTORY_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: complete active physical-alias inventory marker was not found." >&2
+    exit 1
+  fi
+
+  if ! grep -Eq '\[BUDDY-HHDM-NX-COMMIT\] pages=16 ptes_updated=16 tlb_invalidations=16 post_executable_aliases=0 post_wx_aliases=0 rollback=not-needed status=committed' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: active HHDM NX transaction did not commit and verify all 16 pages." >&2
+    exit 1
+  fi
+
+  if ! grep -Eq '\[BUDDY-PHYSICAL-ALIASES-POST\] entries=32 hhdm_pages=16 kernel_image_pages=16 executable_entries=0 wx_entries=0 writable_table_pages=0 status=verified' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: post-transition physical-alias audit did not prove complete W^X remediation." >&2
+    exit 1
+  fi
+
+  if ! grep -Fq '[DEBUG] ZYROS_BUDDY_HHDM_NX_COMMIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: active HHDM NX commit marker was not found." >&2
+    exit 1
+  fi
+
+  if [[ "$EXPECT_HHDM_NX_ROLLBACK_TEST" == "1" ]]; then
+    if ! grep -Eq '\[BUDDY-HHDM-NX-ROLLBACK-TEST\] published_ptes=16 injected_after_tlb_invalidations=5 restored_ptes=16 rollback_tlb_invalidations=16 alias_audit_restored=1 status=verified' "$SERIAL_LOG" 2>/dev/null; then
+      echo "HHDM NX ROLLBACK TEST FAILED: partial-commit fault injection did not restore all original PTEs, all TLB entries, and the alias audit." >&2
+      exit 1
+    fi
+    if ! grep -Fq '[DEBUG] ZYROS_BUDDY_HHDM_NX_ROLLBACK_TEST_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+      echo "HHDM NX ROLLBACK TEST FAILED: rollback verification debug marker was not found." >&2
+      exit 1
+    fi
+  fi
+
+  if ! grep -Fq '[DEBUG] ZYROS_BUDDY_PHYSICAL_ALIAS_POST_AUDIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: post-transition physical-alias audit marker was not found." >&2
+    exit 1
+  fi
+
+  if ! grep -Fq '[DEBUG] ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: active Buddy HHDM permission audit marker was not found." >&2
+    exit 1
+  fi
+
+else
+  if grep -Fq '[BUDDY-PGTABLE]' "$SERIAL_LOG" 2>/dev/null \
+    || grep -Fq '[BUDDY-HHDM-ACTIVE]' "$SERIAL_LOG" 2>/dev/null \
+    || grep -Fq '[BUDDY-HHDM-NX-PREFLIGHT]' "$SERIAL_LOG" 2>/dev/null \
+    || grep -Fq '[BUDDY-PHYSICAL-ALIASES]' "$SERIAL_LOG" 2>/dev/null \
+    || grep -Fq '[BUDDY-PHYSICAL-ALIASES-POST]' "$SERIAL_LOG" 2>/dev/null \
+    || grep -Fq '[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "Production QEMU profile unexpectedly included the Buddy page-table validation experiment." >&2
+    exit 1
+  fi
 fi
 
 if ! grep -Fq '[DEBUG] ZYROS_CANDIDATE_TABLE_HHDM_AUDIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
@@ -1275,14 +1300,15 @@ if [[ "$STACK_PRE_RECLAIM_HEADROOM_BYTES" == "—" \
   echo "BOOT DIAGNOSIS: phase-specific bootstrap stack telemetry is incomplete." >&2
   exit 1
 fi
-if [[ "$STACK_BUDDY_RUN_ENTRY_HEADROOM_BYTES" == "—" \
-      || "$STACK_BUDDY_ALIAS_AUDIT_HEADROOM_BYTES" == "—" \
-      || "$STACK_BUDDY_NX_TRANSITION_HEADROOM_BYTES" == "—" \
-      || "$STACK_BUDDY_FINAL_AUDIT_HEADROOM_BYTES" == "—" ]]; then
-  echo "BOOT DIAGNOSIS: internal Buddy experiment stack telemetry is incomplete." >&2
-  exit 1
-fi
-if [[ "$STACK_NX_COMMIT_ENTRY_HEADROOM_BYTES" == "—" \
+if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
+  if [[ "$STACK_BUDDY_RUN_ENTRY_HEADROOM_BYTES" == "—" \
+        || "$STACK_BUDDY_ALIAS_AUDIT_HEADROOM_BYTES" == "—" \
+        || "$STACK_BUDDY_NX_TRANSITION_HEADROOM_BYTES" == "—" \
+        || "$STACK_BUDDY_FINAL_AUDIT_HEADROOM_BYTES" == "—" ]]; then
+    echo "BOOT DIAGNOSIS: internal Buddy experiment stack telemetry is incomplete." >&2
+    exit 1
+  fi
+  if [[ "$STACK_NX_COMMIT_ENTRY_HEADROOM_BYTES" == "—" \
       || "$STACK_NX_COMMIT_SNAPSHOTS_HEADROOM_BYTES" == "—" \
       || "$STACK_NX_COMMIT_PLANS_HEADROOM_BYTES" == "—" \
       || "$STACK_NX_COMMIT_PREWRITE_HEADROOM_BYTES" == "—" \
@@ -1291,8 +1317,18 @@ if [[ "$STACK_NX_COMMIT_ENTRY_HEADROOM_BYTES" == "—" \
       || "$STACK_NX_COMMIT_PTES_VERIFIED_HEADROOM_BYTES" == "—" \
       || "$STACK_NX_COMMIT_ALIAS_AUDIT_HEADROOM_BYTES" == "—" \
       || "$STACK_NX_COMMIT_COMPLETE_HEADROOM_BYTES" == "—" ]]; then
-  echo "BOOT DIAGNOSIS: internal HHDM NX commit stack telemetry is incomplete." >&2
-  exit 1
+    echo "BOOT DIAGNOSIS: internal HHDM NX commit stack telemetry is incomplete." >&2
+    exit 1
+  fi
+else
+  if [[ "$STACK_BUDDY_RUN_ENTRY_HEADROOM_BYTES" != "—" \
+        || "$STACK_BUDDY_ALIAS_AUDIT_HEADROOM_BYTES" != "—" \
+        || "$STACK_BUDDY_NX_TRANSITION_HEADROOM_BYTES" != "—" \
+        || "$STACK_BUDDY_FINAL_AUDIT_HEADROOM_BYTES" != "—" \
+        || "$STACK_NX_COMMIT_ENTRY_HEADROOM_BYTES" != "—" ]]; then
+    echo "Production QEMU profile unexpectedly emitted Buddy page-table experiment telemetry." >&2
+    exit 1
+  fi
 fi
 if [[ "$EXPECT_HHDM_NX_ROLLBACK_TEST" == "1" \
       && ( "$STACK_NX_PROBE_ENTRY_HEADROOM_BYTES" == "—" \

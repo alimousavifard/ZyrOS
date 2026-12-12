@@ -423,13 +423,14 @@ independently reversible.
 
 The exact-commit CI #234 baseline (`00279fc9d85cd194a615dd07106138a75169aa60`)
 records the ELF identity, PT_LOAD ranges, allocated sections, linker map,
-toolchain and complete raw `nm` output. The accepted run measured:
+toolchain and complete raw `nm` output. CI #243 revalidated the inventory after
+the Buddy slot compaction. The current run measured:
 
-- ELF file: 549,104 bytes; this is an on-disk metric, not runtime RAM.
-- PT_LOAD memory union: 2,522,135 bytes (2.405 MiB).
-- Allocated `.bss`: 2,068,480 bytes (1.973 MiB).
+- ELF file: 548,736 bytes; this is an on-disk metric, not runtime RAM.
+- PT_LOAD memory union: 1,998,431 bytes (1.906 MiB).
+- Allocated `.bss`: 1,544,192 bytes (1.473 MiB).
 - Dedicated `.bootstrap_stack`: 65,536 bytes (64 KiB).
-- Allocated NOBITS (`.bss` plus dedicated stack): 2,134,016 bytes.
+- Allocated NOBITS: 1,609,728 bytes (1.535 MiB).
 - QEMU guest memory: 256 MiB; this is test configuration, not a minimum-RAM
   support claim.
 
@@ -440,9 +441,10 @@ The full machine-readable and human-readable baseline is published as the
 
 Exact-commit CI #235 (`47a99f74d80e5cbf7d418b902d67923e8789158e`)
 accepted the curated 23-object registry and CI symbol-accounting check.
-The 23 objects total 2,080,424 symbol bytes. The largest is the Buddy
-free-block storage: 65,536 slots × 24 bytes = 1.5 MiB. The two one-shot Buddy
-page-table experiment objects account for another 136 KiB.
+CI #243 revalidated it after R-01D3: the 23 objects now total 1,556,136
+symbol bytes. The Buddy free-block storage is 65,536 slots × 16 bytes = 1 MiB.
+The two one-shot Buddy page-table experiment objects still account for 136 KiB
+in the #243 default ELF; R-01D4 moves them to explicit validation builds.
 
 The registry matches the complete `nm` output, checks capacity × element size,
 symbol uniqueness, alignment and non-overlapping ranges, and rejects an
@@ -475,19 +477,20 @@ claim bytes may overlap, `RESERVED` map bytes may include MMIO, and HHDM
 coverage is not consumed RAM.
 
 The exact source commit `297a3e3f889b83a161424bd1faffdfccacef230e` passed
-GitHub Actions run `48767814294` / CI #236 in 1m 40s. The report is generated
-from the normal QEMU diagnostics and published in the resource-footprint
-artifact and job summary. The collector does not change allocator capacities,
+GitHub Actions run `48767814294` / CI #236 in 1m 40s. CI #243 revalidated the
+collector with 64,898 allocatable PMM frames, 60 Buddy zones and 64,898
+source-derived free-block slots. The current 65,536-slot capacity leaves 638
+slots (99.03% utilization). The collector does not change allocator capacities,
 page-table behavior, Stack sizes, reclamation, security checks or production
 boot behavior.
 
-### R-01D1 — Cross-profile Bootstrap Stack high-water report (candidate)
+### R-01D1 — Cross-profile Bootstrap Stack high-water report (accepted by CI #237)
 
-See [RESOURCE_STACK_HIGH_WATER.md](RESOURCE_STACK_HIGH_WATER.md). The new
-host-side collector reuses the existing Stack telemetry validator and
-aggregates all nine QEMU profiles. It reports the maximum observed watermark,
-minimum headroom, largest phase increment and complete per-phase records with
-exact build provenance. Missing or inconsistent profiles fail closed.
+See [RESOURCE_STACK_HIGH_WATER.md](RESOURCE_STACK_HIGH_WATER.md). The host-side
+collector reuses the existing Stack telemetry validator and aggregates all
+nine QEMU profiles. CI #243 reports a 16.24 KiB maximum observed watermark and
+47.51 KiB minimum headroom, with complete per-phase records and exact build
+provenance. Missing or inconsistent profiles fail closed.
 
 Allocator peak-concurrent occupancy remains unavailable. The report explicitly
 marks it unavailable rather than inferring it from cumulative issued frames or
@@ -503,42 +506,52 @@ from cumulative issuance and must not change allocator ownership or policy.
 
 ### Measurement boundary
 
-R-01A, R-01B and R-01C are accepted measurement baselines; R-01D1 is a
-candidate. None establishes minimum-RAM support, steady-state memory usage, a
-new Buddy capacity or a production reclamation boundary. Do not reduce any
-capacity, reclaim any workspace, resize any stack or change allocator behavior
-until worst-case occupancy, memory-map diversity, failure fallback and
-ownership lifetimes are measured and tested.
+R-01A, R-01B, R-01C and R-01D1 are accepted measurement baselines; R-01D2
+allocator peak-concurrent counters remain planned. None establishes minimum-RAM
+support, steady-state memory usage, a new Buddy capacity or a production
+reclamation boundary. Do not reduce any capacity, reclaim any workspace, resize
+any stack or change allocator behavior until worst-case occupancy, memory-map
+diversity, failure fallback and ownership lifetimes are measured and tested.
 
 
-### Candidate R-01D3 — compact Buddy free-block metadata (pending CI; [ADR-039](decisions/ADR-039-compact-buddy-free-block-slots.md))
+### R-01D3 — Compact Buddy free-block metadata (accepted by CI #243; [ADR-039](decisions/ADR-039-compact-buddy-free-block-slots.md))
 
-CI #242 (`eb7ec8ed4101945cfc195fbbf256cf6baf51a504`) reports 64,769
+CI #242 (`eb7ec8ed4101945cfc195fbbf256cf6baf51a504`) reported 64,769
 source-derived Buddy free-block slots, a 65,536-slot static capacity and a
-24-byte `BuddyFreeBlockSlot`. The static array is 1,572,864 bytes (1.5 MiB);
-the complete Buddy metadata requirement is 1,564,800 bytes.
+24-byte `BuddyFreeBlockSlot`. CI #243 (`2e46d1aff65e8a6ae9b89e308859f51499923207`)
+accepted the 16-byte explicit-occupancy representation.
 
-The candidate changes the slot to an aligned 16-byte `repr(C)` record with
-`start_frame: u64`, `order: u8` and `occupied: bool`. It retains all values of
-the order field, including invalid values that the allocator must reject; no
-sentinel is overloaded to mean empty. A compile-time assertion fixes the slot
-size at 16 bytes.
-
-| Measurement | Accepted CI #242 baseline | Candidate |
+| Measurement | CI #242 baseline | CI #243 accepted |
 |---|---:|---:|
 | Slot bytes | 24 | 16 |
 | Static slot array | 1,572,864 B | 1,048,576 B |
 | Static array saving | — | 524,288 B (512 KiB) |
-| Source-derived slots | 64,769 | 64,769 |
-| Required Buddy metadata | 1,564,800 B | 1,046,648 B |
+| Current source-derived slots | 64,769 | 64,898 |
+| Current slot capacity | 65,536 | 65,536 |
+| Remaining slots | 767 | 638 |
+| Current utilization | 98.83% | 99.03% |
+| Buddy metadata requirement | 1,564,800 B | 1,048,720 B |
 
-The slot count remains at 64,769 of 65,536 (98.83%), with 767 spare slots.
-The candidate does not reduce capacity, alter the split/merge algorithm, weaken
-metadata validation, change ownership, or remove the deterministic PMM fallback.
-The current QEMU guest is still only a 256 MiB test configuration, not a
-minimum-RAM support claim.
+The slot count increased by 129 between runs because the smaller Kernel Image
+made additional physical frames available to PMM. This is a source-derived
+capacity requirement, not live occupancy or a temporal peak. The candidate
+preserves every `u8` order value, split/merge behavior, metadata validation,
+ownership and the deterministic PMM fallback. It does not reduce capacity or
+establish support for larger or different memory maps.
 
-Acceptance requires the exact commit to pass Rustfmt, host memory-core tests,
-freestanding checks, both Clippy jobs, Kernel/ELF/W^X audits, all nine QEMU
-profiles, and resource-accounting reconciliation. No Rust compilation or QEMU
-test is claimed before that CI run.
+### R-01D4 — Isolate Buddy page-table validation storage (candidate; [ADR-040](decisions/ADR-040-buddy-page-table-validation-build.md))
+
+CI #243 still included the one-shot Buddy page-table experiment in the default
+Kernel image. The candidate introduces `qemu-buddy-page-table-test`, gates the
+experiment module and orchestrator call behind it, and makes all eight
+specialized QEMU test features depend on it. The default build must exclude the
+128 KiB test backing pool and 8 KiB alias inventory; the specialized QEMU
+profiles must continue to run the complete experiment and HHDM NX rollback
+validation where applicable.
+
+The target reduction is 136 KiB of named static validation storage in the
+default image, plus the experiment's code. CI #244 must publish separate
+production and validation ELF/workspace inventories, verify the default
+symbols are absent, verify validation symbols and alignment are preserved,
+and pass all nine QEMU profiles. The actual `.bss`, NOBITS, PT_LOAD and ELF
+deltas must be measured; no savings are accepted from the source diff alone.

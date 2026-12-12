@@ -235,6 +235,7 @@ jobs:
         shell: bash
         env:
           QEMU_TEST_LOG_PREFIX: qemu-normal
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "0"
           QEMU_EXPECT_ACPI_RSDP: "1"
           QEMU_EXPECT_ACPI_ROOT_TABLE: "1"
         run: bash ./scripts/test-qemu.sh
@@ -242,6 +243,33 @@ jobs:
       - name: Build exception-test kernel
         shell: bash
         run: cargo build --locked --release --features qemu-exception-test
+
+      - name: Inventory QEMU-only Buddy validation workspaces
+        shell: bash
+        env:
+          SOURCE_COMMIT: ${{ github.sha }}
+          CI_RUN_ID: ${{ github.run_id }}
+        run: |
+          ELF="target/x86_64-unknown-none/release/zyros-kernel"
+          LINKER_MAP="target/x86_64-unknown-none/release/zyros-kernel.map"
+          ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
+          python3 scripts/resource_footprint.py \
+            --elf "$ELF" \
+            --linker-map "$LINKER_MAP" \
+            --output-dir build/resource-footprint-validation \
+            --source-commit "$SOURCE_COMMIT" \
+            --ci-run-id "$CI_RUN_ID" \
+            --toolchain "$(rustc --version)" \
+            --target-triple x86_64-unknown-none \
+            --build-profile release \
+            --qemu-guest-ram-mib 256
+          python3 scripts/resource_workspace_inventory.py \
+            --footprint-json build/resource-footprint-validation/resource-footprint.json \
+            --symbols-file build/resource-footprint-validation/symbols.txt \
+            --manifest docs/resource-workspaces.json \
+            --output-dir build/resource-footprint-validation \
+            --feature qemu-buddy-page-table-test
+          cat build/resource-footprint-validation/resource-workspaces.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build exception-test ISO
         shell: bash
@@ -256,6 +284,7 @@ jobs:
         env:
           QEMU_TEST_ISO: build/zyros-exception-test.iso
           QEMU_TEST_LOG_PREFIX: qemu-exception
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
           QEMU_EXPECT_EXCEPTION_TEST: "1"
         run: bash ./scripts/test-qemu.sh
 
@@ -276,6 +305,7 @@ jobs:
         env:
           QEMU_TEST_ISO: build/zyros-ist-test.iso
           QEMU_TEST_LOG_PREFIX: qemu-ist
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
           QEMU_EXPECT_IST_TEST: "1"
         run: bash ./scripts/test-qemu.sh
 
@@ -296,6 +326,7 @@ jobs:
         env:
           QEMU_TEST_ISO: build/zyros-cr3-rollback-test.iso
           QEMU_TEST_LOG_PREFIX: qemu-cr3-rollback
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
           QEMU_EXPECT_CR3_ROLLBACK_TEST: "1"
         run: bash ./scripts/test-qemu.sh
 
@@ -316,6 +347,7 @@ jobs:
         env:
           QEMU_TEST_ISO: build/zyros-hhdm-nx-rollback-test.iso
           QEMU_TEST_LOG_PREFIX: qemu-hhdm-nx-rollback
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
           QEMU_EXPECT_HHDM_NX_ROLLBACK_TEST: "1"
         run: bash ./scripts/test-qemu.sh
 
@@ -336,6 +368,7 @@ jobs:
         env:
           QEMU_TEST_ISO: build/zyros-buddy-capacity-free-blocks.iso
           QEMU_TEST_LOG_PREFIX: qemu-buddy-capacity-free-blocks
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
           QEMU_EXPECT_BUDDY_CAPACITY_FALLBACK: free-blocks
         run: bash ./scripts/test-qemu.sh
 
@@ -356,6 +389,7 @@ jobs:
         env:
           QEMU_TEST_ISO: build/zyros-buddy-capacity-bitmap.iso
           QEMU_TEST_LOG_PREFIX: qemu-buddy-capacity-bitmap
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
           QEMU_EXPECT_BUDDY_CAPACITY_FALLBACK: bitmap
         run: bash ./scripts/test-qemu.sh
 
@@ -376,6 +410,7 @@ jobs:
         env:
           QEMU_TEST_ISO: build/zyros-buddy-capacity-prepared-descriptors.iso
           QEMU_TEST_LOG_PREFIX: qemu-buddy-capacity-prepared-descriptors
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
           QEMU_EXPECT_BUDDY_CAPACITY_FALLBACK: prepared-descriptors
         run: bash ./scripts/test-qemu.sh
 
@@ -396,6 +431,7 @@ jobs:
         env:
           QEMU_TEST_ISO: build/zyros-buddy-capacity-committed-descriptors.iso
           QEMU_TEST_LOG_PREFIX: qemu-buddy-capacity-committed-descriptors
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
           QEMU_EXPECT_BUDDY_CAPACITY_FALLBACK: committed-descriptors
         run: bash ./scripts/test-qemu.sh
 
@@ -479,6 +515,15 @@ jobs:
         with:
           name: zyros-resource-footprint-baseline
           path: build/resource-footprint/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload QEMU validation resource-footprint inventory
+        if: always() && hashFiles('build/resource-footprint-validation/resource-footprint.json') != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: zyros-resource-footprint-validation
+          path: build/resource-footprint-validation/
           if-no-files-found: ignore
           retention-days: 30
 

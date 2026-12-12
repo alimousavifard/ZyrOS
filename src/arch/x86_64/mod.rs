@@ -3,6 +3,8 @@ pub mod activation;
 pub mod activation_readiness;
 pub mod address_space;
 pub mod borrowed_frame;
+// The one-shot integration experiment and its 136 KiB workspaces are QEMU-only.
+#[cfg(feature = "qemu-buddy-page-table-test")]
 pub mod buddy_page_table;
 pub mod cpu;
 pub mod debugcon;

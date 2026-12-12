@@ -1,6 +1,6 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline:** latest accepted exact-commit CI #242, commit `eb7ec8ed4101945cfc195fbbf256cf6baf51a504`, 2026-12-11.
+**Assessment baseline:** latest accepted exact-commit CI #243, commit `2e46d1aff65e8a6ae9b89e308859f51499923207`, 2026-12-12.
 **Kernel package:** `0.0.80` experimental.
 **Release status:** no stable or generally usable OS release.
 
@@ -36,8 +36,8 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
   non-inlined post-BootInfo boundary and Stack checkpoints remain unchanged.
 - The ELF audit verified the 64 KiB-aligned Buddy pool at
   `0xffffffff80230000`; all four PT_LOAD segments passed W^X validation.
-- CI #242 revalidated all nine Bootstrap Stack profiles with a 16.37 KiB
-  maximum observed high-water and 47.38 KiB minimum headroom across 627 phase
+- CI #243 revalidated all nine Bootstrap Stack profiles with a 16.24 KiB
+  maximum observed high-water and 47.51 KiB minimum headroom across 627 phase
   observations. The 2 KiB hard minimum and 16 KiB engineering target passed;
   the 64 KiB Stack and 256-byte canary remain unchanged.
 - K-04B1 read-only machine inventory extraction is accepted by exact-commit
@@ -52,7 +52,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 |---|---|---|
 | Product and architecture | Vision and initial contracts; proposed ADR-038 resource-efficiency policy | Final reviewed product requirements, complete canonical Node/Device contract and measured resource budgets |
 | Repository and CI | Strong experimental foundation | Warning cleanup, security/advisory governance, signed release pipeline |
-| Resource efficiency | Expanded policy proposed in ADR-038; R-01A/B/C/D1/D2A accepted and revalidated by CI #242; R-01D3 compact Buddy slot candidate prepared | Exact-commit acceptance of R-01D3; allocator peak counters, R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
+| Resource efficiency | Expanded policy proposed in ADR-038; R-01A/B/C/D1/D2A/D3 accepted and revalidated by CI #243; R-01D4 validation-build isolation candidate pending CI #244 | Exact-commit acceptance of R-01D4; allocator peak counters, R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
 | Boot and CPU | Early implementation; K-04A through K-04D4 accepted by CI #242 | K-04D5 through K-04F; hardware IRQ entry and interrupt-controller runtime |
 | Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service; resource baseline and constrained-RAM matrix |
 | ACPI and hardware | Discovery foundation | MADT/FADT parsing, PAT/MMIO, xAPIC/IOAPIC and hardware timer |
@@ -66,10 +66,12 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 
 1. Continue K-04D5 and K-04E–K-04F after the accepted K-04D4 extraction,
    preserving all nine QEMU behaviors and the production CR3 NO-GO boundary.
-2. Validate the R-01D3 compact Buddy slot candidate on one exact commit. It
-   targets a 512 KiB static-array reduction without reducing capacity or
-   weakening PMM fallback. Then consider allocator peak-concurrent counters as
-   a separately reviewed follow-up and proceed to R-02 constrained-memory
+2. R-01D3 compact Buddy slots was accepted by CI #243, saving 512 KiB
+   without reducing capacity or weakening PMM fallback. The immediate resource
+   follow-up is R-01D4: keep the 136 KiB one-shot Buddy page-table validation
+   workspaces out of the default build while retaining them in all specialized
+   QEMU profiles. Then consider allocator peak-concurrent counters as a
+   separately reviewed follow-up and proceed to R-02 constrained-memory
    validation only after the resource baseline is trustworthy.
 3. B2.0B.2: parse bounded immutable ACPI MADT/FADT snapshots.
 4. B2.0C/B2.1/B2.2/B2.3: PAT/MMIO, xAPIC/IOAPIC and one-shot hardware timer
@@ -83,14 +85,14 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 
 ## Release boundary
 
-The nine QEMU profiles validated by CI #236 prove the tested boot, exception,
+The nine QEMU profiles validated by CI #243 prove the tested boot, exception,
 IST, four PMM capacity-fallback paths, test-only CR3 rollback and HHDM NX
 rollback paths. They do not prove production CR3
 activation, SMP, preemption, user-mode isolation, filesystem durability,
 networking, APIC routing, hardware-timer operation or a usable end-user
 environment. Production CR3 activation remains **NO-GO**.
 
-## Latest accepted resource-efficiency baseline — R-01C (CI #236)
+## Latest accepted resource-efficiency baseline — R-01C (accepted CI #236; revalidated CI #243)
 
 Exact-commit CI #236 accepted source commit
 `297a3e3f889b83a161424bd1faffdfccacef230e`
@@ -107,7 +109,7 @@ reports are published in the existing resource-footprint artifact and job
 summary. No Kernel runtime counter, allocator capacity, ownership transition
 or production boot behavior changed.
 
-R-01A and R-01B remain accepted by CI #234 and #235. R-01D1 is the next
+R-01A and R-01B remain accepted by CI #234 and #235. R-01D1 and R-01D2A are accepted measurement baselines; R-01D3 is accepted by CI #243 and R-01D4 is pending CI #244.
 candidate: a host-side report of validated Bootstrap Stack high-water records
 across all nine QEMU profiles. Allocator peak-concurrent occupancy remains
 unavailable and must not be inferred from cumulative issued-frame counts.

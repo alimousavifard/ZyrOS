@@ -108,6 +108,15 @@ def load_registry(path: Path) -> dict[str, Any]:
             raise WorkspaceInventoryError(
                 f"{entry_id}: capacity and element_size_bytes must be supplied together"
             )
+        required_features = entry.get("required_features", [])
+        if (
+            not isinstance(required_features, list)
+            or any(not isinstance(feature, str) or not feature for feature in required_features)
+            or len(required_features) != len(set(required_features))
+        ):
+            raise WorkspaceInventoryError(
+                f"{entry_id}: required_features must be a unique array of non-empty strings"
+            )
     threshold = registry.get("unclassified_symbol_threshold_bytes", 4096)
     if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold < 1:
         raise WorkspaceInventoryError("unclassified_symbol_threshold_bytes must be positive")
@@ -118,11 +127,16 @@ def collect_inventory(
     footprint: dict[str, Any],
     registry: dict[str, Any],
     symbols: list[dict[str, Any]],
+    enabled_features: set[str] | None = None,
 ) -> dict[str, Any]:
+    enabled_features = set() if enabled_features is None else set(enabled_features)
     selected: list[dict[str, Any]] = []
     selected_names: set[str] = set()
 
     for entry in registry["entries"]:
+        required_features = set(entry.get("required_features", []))
+        if not required_features.issubset(enabled_features):
+            continue
         suffix = entry["symbol_suffix"]
         matches = [symbol for symbol in symbols if symbol["name"].endswith(suffix)]
         if len(matches) != 1:
@@ -240,6 +254,7 @@ def collect_inventory(
         "registry": {
             "file": "resource-workspaces.json",
             "entry_count": len(selected),
+            "enabled_features": sorted(enabled_features),
             "unclassified_threshold_bytes": threshold,
             "unclassified_large_symbol_count": len(unclassified),
         },
@@ -281,6 +296,7 @@ def write_report(report: dict[str, Any], output_dir: Path) -> None:
         f"- Build profile: `{report['provenance']['build_profile']}`",
         f"- QEMU guest RAM configured by CI: `{report['provenance']['qemu_guest_ram_mib']} MiB`",
         f"- Registered static objects: **{report['registry']['entry_count']}**",
+        f"- Enabled build features: `{', '.join(report['registry']['enabled_features']) or 'default production'}`",
         "",
         "## Summary",
         "",
@@ -371,6 +387,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--symbols-file", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument(
+        "--feature",
+        action="append",
+        default=[],
+        help="Include workspaces gated by this Cargo feature (repeatable).",
+    )
     return parser
 
 
@@ -380,7 +402,7 @@ def main(argv: list[str] | None = None) -> int:
         footprint = json.loads(args.footprint_json.read_text(encoding="utf-8"))
         registry = load_registry(args.manifest)
         symbols = parse_nm_symbols(args.symbols_file.read_text(encoding="utf-8"))
-        report = collect_inventory(footprint, registry, symbols)
+        report = collect_inventory(footprint, registry, symbols, set(args.feature))
         write_report(report, args.output_dir)
     except (OSError, json.JSONDecodeError, WorkspaceInventoryError) as error:
         print(f"resource workspace inventory: {error}", file=sys.stderr)

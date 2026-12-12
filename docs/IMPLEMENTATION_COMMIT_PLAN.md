@@ -1553,16 +1553,17 @@ Native ZyrOS integration waits for the local System API and networking runtime.
 8. K-03 (accepted by CI #199)
 9. K-03A (accepted by CI #199)
 10. K-03B (accepted by CI #201)
-11. R-01D3 (compact Buddy free-block slots; candidate optimization after the accepted R-01A/B/C/D1/D2A measurements)
-12. K-04A–K-04F (Typed Boot Phases, incremental; K-04A through K-04D4 accepted by CI #242; K-04D5 next)
-13. K-05
-14. K-06
-15. K-07
-16. K-08
-17. K-09
-18. S-01
-19. D-02 and I-01 (hosted tracks; may proceed independently after their contracts)
-20. F-01 (requires D-01, D-02 and accepted transport/security contracts)
+11. R-01D3 (compact Buddy free-block slots; accepted by exact-commit CI #243)
+12. R-01D4 (isolate Buddy page-table validation workspaces; candidate pending CI #244)
+13. K-04A–K-04F (Typed Boot Phases, incremental; K-04A through K-04D4 accepted by CI #242; K-04D5 next)
+14. K-05
+15. K-06
+16. K-07
+17. K-08
+18. K-09
+19. S-01
+20. D-02 and I-01 (hosted tracks; may proceed independently after their contracts)
+21. F-01 (requires D-01, D-02 and accepted transport/security contracts)
 
 The order is a dependency-aware default, not a rule that independent hosted
 work must wait for all Kernel milestones. Each PR must remain independently
