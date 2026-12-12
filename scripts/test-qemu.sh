@@ -12,10 +12,18 @@ EXPECT_CR3_ROLLBACK_TEST="${QEMU_EXPECT_CR3_ROLLBACK_TEST:-0}"
 EXPECT_IST_TEST="${QEMU_EXPECT_IST_TEST:-0}"
 EXPECT_HHDM_NX_ROLLBACK_TEST="${QEMU_EXPECT_HHDM_NX_ROLLBACK_TEST:-0}"
 EXPECT_BUDDY_PAGE_TABLE_TEST="${QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST:-0}"
+EXPECT_RUNTIME_ALLOCATOR_TELEMETRY="${QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY:-0}"
 case "$EXPECT_BUDDY_PAGE_TABLE_TEST" in
   0|1) ;;
   *)
     echo "Unsupported Buddy page-table validation expectation: $EXPECT_BUDDY_PAGE_TABLE_TEST" >&2
+    exit 2
+    ;;
+esac
+case "$EXPECT_RUNTIME_ALLOCATOR_TELEMETRY" in
+  0|1) ;;
+  *)
+    echo "Unsupported runtime allocator telemetry expectation: $EXPECT_RUNTIME_ALLOCATOR_TELEMETRY" >&2
     exit 2
     ;;
 esac
@@ -1515,6 +1523,21 @@ fi
 if [[ "$QEMU_STATUS" -ne 0 ]]; then
   echo "QEMU TEST FAILED: QMP shutdown returned unexpected status $QEMU_STATUS." >&2
   exit 1
+fi
+
+if [[ "$EXPECT_RUNTIME_ALLOCATOR_TELEMETRY" == "1" ]]; then
+  if ! grep -Fq '[ALLOCATOR-TELEMETRY] backend=pmm scope=boot_domain ' "$SERIAL_LOG" 2>/dev/null; then
+    echo "QEMU TEST FAILED: PMM runtime allocator telemetry is missing." >&2
+    exit 1
+  fi
+  if ! grep -Fq '[ALLOCATOR-TELEMETRY] backend=buddy scope=' "$SERIAL_LOG" 2>/dev/null; then
+    echo "QEMU TEST FAILED: Buddy runtime allocator telemetry is missing." >&2
+    exit 1
+  fi
+  if ! grep -Eq '\[ALLOCATOR-TELEMETRY\] backend=buddy scope=.* current_allocated_frames=0 current_allocated_blocks=0 .*valid=1' "$SERIAL_LOG"; then
+    echo "QEMU TEST FAILED: no quiescent, valid Buddy manager telemetry summary was found." >&2
+    exit 1
+  fi
 fi
 
 PROFILE_ACCEPTANCE="PASS"

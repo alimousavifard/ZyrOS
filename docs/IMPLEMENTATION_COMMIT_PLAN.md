@@ -129,16 +129,17 @@ test(perf): measure kernel and boot resource footprint
   report peak high-water, minimum headroom, largest phase increment and
   per-phase observations with exact provenance. Keep allocator peak occupancy
   explicitly unavailable; do not infer it from cumulative issued frames.
-- **R-01D2A — Cross-profile runtime workspace observations (candidate):**
-  aggregate existing reservation, PMM, Buddy-plan, descriptor-preflight,
-  page-table-token, alias-audit and critical-mapping diagnostics from all nine
-  QEMU profiles. Compare observations/requirements with the static workspace
-  registry while preserving lifecycle-specific semantics. Add no Kernel
-  counters, allocations or logging. The host collector and CI integration are
-  implemented locally; exact-commit CI acceptance is pending.
-- **R-01D2 — Bounded allocator high-water counters (planned):** add counters
-  only after interrupt-safety, overflow, rollback and reset/lifetime semantics
-  are reviewed. Do not change allocator ownership or policy.
+- **R-01D2A — Cross-profile runtime workspace observations (accepted by CI #243;
+  revalidated by CI #245):** aggregate existing reservation, PMM, Buddy-plan,
+  descriptor-preflight, page-table-token, alias-audit and critical-mapping
+  diagnostics from all nine QEMU profiles. Preserve lifecycle-specific
+  semantics and do not infer temporal allocator peaks from snapshots.
+- **R-01D5 — QEMU-only runtime allocator high-water telemetry (candidate):**
+  add allocation-free PMM/Buddy counters behind an explicit feature, preserve
+  PMM observations across reversible reconstruction, track per-zone and
+  aggregate Buddy peaks, and validate all nine QEMU profiles with a fail-closed
+  host collector. Default production build must compile out all telemetry.
+  Exact-commit CI acceptance is pending.
 - **R-01E — CI resource report (planned):** publish machine-readable and
   human-readable reports with exact commit, toolchain, build mode, guest RAM,
   profile, units, collection method, cross-checks and known limitations.
@@ -1554,8 +1555,9 @@ Native ZyrOS integration waits for the local System API and networking runtime.
 9. K-03A (accepted by CI #199)
 10. K-03B (accepted by CI #201)
 11. R-01D3 (compact Buddy free-block slots; accepted by exact-commit CI #243)
-12. R-01D4 (isolate Buddy page-table validation workspaces; candidate pending CI #244)
-13. K-04A–K-04F (Typed Boot Phases, incremental; K-04A through K-04D4 accepted by CI #242; K-04D5 next)
+12. R-01D4 (isolate Buddy page-table validation workspaces; accepted by exact-commit CI #245)
+13. R-01D5 (runtime PMM/Buddy high-water telemetry; candidate pending exact-commit CI)
+14. K-04A–K-04F (Typed Boot Phases, incremental; K-04A through K-04D4 accepted by CI #242; K-04D5 next)
 14. K-05
 15. K-06
 16. K-07

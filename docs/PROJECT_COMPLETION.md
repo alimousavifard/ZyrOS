@@ -52,7 +52,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 |---|---|---|
 | Product and architecture | Vision and initial contracts; proposed ADR-038 resource-efficiency policy | Final reviewed product requirements, complete canonical Node/Device contract and measured resource budgets |
 | Repository and CI | Strong experimental foundation | Warning cleanup, security/advisory governance, signed release pipeline |
-| Resource efficiency | Expanded policy proposed in ADR-038; R-01A/B/C/D1/D2A/D3 accepted and revalidated by CI #243; R-01D4 validation-build isolation candidate pending CI #244 | Exact-commit acceptance of R-01D4; allocator peak counters, R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
+| Resource efficiency | Expanded policy proposed in ADR-038; R-01A/B/C/D1/D2A/D3/D4 accepted through CI #245; R-01D5 runtime allocator telemetry candidate | Exact-commit acceptance of R-01D5; R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
 | Boot and CPU | Early implementation; K-04A through K-04D4 accepted by CI #242 | K-04D5 through K-04F; hardware IRQ entry and interrupt-controller runtime |
 | Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service; resource baseline and constrained-RAM matrix |
 | ACPI and hardware | Discovery foundation | MADT/FADT parsing, PAT/MMIO, xAPIC/IOAPIC and hardware timer |
@@ -109,7 +109,10 @@ reports are published in the existing resource-footprint artifact and job
 summary. No Kernel runtime counter, allocator capacity, ownership transition
 or production boot behavior changed.
 
-R-01A and R-01B remain accepted by CI #234 and #235. R-01D1 and R-01D2A are accepted measurement baselines; R-01D3 is accepted by CI #243 and R-01D4 is pending CI #244.
+R-01A and R-01B remain accepted by CI #234 and #235. R-01D1, R-01D2A and
+R-01D3 are accepted measurement baselines; R-01D4 was accepted by exact-commit
+CI #245. R-01D5 is the current candidate for runtime allocator high-water
+telemetry and remains pending exact-commit CI.
 candidate: a host-side report of validated Bootstrap Stack high-water records
 across all nine QEMU profiles. Allocator peak-concurrent occupancy remains
 unavailable and must not be inferred from cumulative issued-frame counts.

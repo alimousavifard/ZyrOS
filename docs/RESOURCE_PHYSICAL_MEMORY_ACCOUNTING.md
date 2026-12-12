@@ -1,8 +1,9 @@
 # ZyrOS physical-memory accounting
 
-- **Status:** R-01C accepted by exact-commit CI #236.
-- **Accepted source:** `297a3e3f889b83a161424bd1faffdfccacef230e`.
-- **Acceptance run:** GitHub Actions `48767814294`, completed successfully in 1m 40s.
+- **Status:** R-01C accepted by exact-commit CI #236; revalidated by CI #245.
+- **Original accepted source:** `297a3e3f889b83a161424bd1faffdfccacef230e`.
+- **Original acceptance run:** GitHub Actions `48767814294`, completed successfully in 1m 40s.
+- **Latest revalidation:** source `7105d702bce882df36d9ffe6b4a3526e351ce9d2`, run `48979417619`.
 - **Numeric reference snapshot:** CI #235, source `47a99f74d80e5cbf7d418b902d67923e8789158e`.
 - **QEMU profile:** normal, 256 MiB configured guest RAM.
 - **Collection:** host-side parser over existing serial diagnostics, ELF footprint JSON and the static workspace registry.
@@ -212,10 +213,38 @@ The 16-byte slot representation reduces the static Buddy free-block array to
 bytes. The 64,898 slot requirement leaves 638 slots of capacity; it is a
 source-derived requirement, not live occupancy or a peak-fragmentation value.
 
-The CI #243 default ELF still includes the 128 KiB Buddy page-table test pool
-and 8 KiB alias inventory. R-01D4 ([ADR-040](decisions/ADR-040-buddy-page-table-validation-build.md))
-is a candidate to exclude these validation-only objects from the default build
-while preserving the complete experiment in all eight specialized QEMU
-profiles. CI #244 must confirm that the normal-profile physical-memory report
-handles the absent alias inventory correctly and that all PMM/Buddy accounting
-remains reconciled.
+R-01D4 ([ADR-040](decisions/ADR-040-buddy-page-table-validation-build.md)) was
+accepted by exact-commit CI #245. The default production ELF excludes the
+128 KiB Buddy page-table test pool and 8 KiB alias inventory, while all eight
+specialized QEMU profiles retain the full experiment. The physical-memory
+collector accepts the absent normal-profile alias inventory and all PMM/Buddy
+accounting remains reconciled. R-01D5 adds a separate QEMU-only runtime
+allocator high-water report; it does not change the accounting semantics in
+this document.
+
+
+## Latest normal-profile revalidation — CI #245
+
+The exact-commit CI #245 physical-memory report uses the default production
+ELF with the Buddy page-table validation-only backing pool and alias inventory
+excluded. The normal profile still reconciles all memory-map, reservation,
+PMM, HHDM and Buddy ownership categories.
+
+| Metric | CI #245 normal profile |
+|---|---:|
+| Memory-map entries | 20 |
+| ACPI root-table entries | 5 |
+| Reservation records | 472 |
+| PMM allocatable frames | 64,952 |
+| PMM allocatable inventory | 253.719 MiB |
+| Reclaimed bootloader source | 347 frames / 1.355 MiB |
+| Active page-table frames | 10 |
+| HHDM coverage audited | 253.758 MiB |
+| Buddy zones | 60 |
+| Buddy metadata requirement | 1,049,600 bytes |
+| PMM reusable frames at quiescent snapshot | 517 |
+| Critical mappings / pages | 463 / 443 |
+
+The QEMU guest remains configured with 256 MiB; this is not a minimum-RAM
+support claim. The PMM snapshot remains quiescent and is not a peak-concurrent
+allocation measurement. R-01D5 is the separate candidate for such telemetry.

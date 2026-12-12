@@ -49,7 +49,11 @@ The JSON includes the exact source commit, CI run ID, Rust toolchain, target tri
 
 Allocator peak-concurrent occupancy remains **unavailable**. The current Kernel exposes cumulative issued-frame counts and selected quiescent snapshots, but not a bounded peak-concurrent PMM/Buddy allocation counter. The report explicitly emits null peak fields and marks cumulative issuance as not being a peak measurement.
 
-Do not add allocator counters in this phase. A later R-01D2 change may introduce bounded counters only after their update/rollback semantics, interrupt-safety, overflow behavior, and reset/lifetime boundaries are reviewed. Such counters must not change allocator ownership or allocation policy.
+The accepted #245 Stack report itself adds no allocator counters. R-01D5
+([ADR-041](decisions/ADR-041-runtime-allocator-high-water-telemetry.md)) is a
+separate QEMU-only candidate for PMM/Buddy high-water counters. Its update,
+rollback, overflow and lifetime semantics must pass exact-commit CI before any
+allocator occupancy value is treated as accepted evidence.
 
 ## Interpretation and limitations
 
@@ -98,7 +102,8 @@ all nine QEMU profiles and 627 phase observations.
 - Lowest observed headroom: **47.38 KiB**, in the same profile and phase.
 - Largest phase increment: **6.83 KiB**.
 - Stack capacity remains **64 KiB**; the canary remains **256 bytes**.
-- Allocator peak-concurrent occupancy remains unavailable.
+- Allocator peak-concurrent occupancy remains unavailable in the accepted
+  baseline; R-01D5 is a separate pending telemetry candidate.
 
 These values are observations from the current bootstrap paths, not a static
 worst-case proof for future interrupt, SMP, thread or user-mode execution.
@@ -115,12 +120,34 @@ all nine QEMU profiles and 627 phase observations.
 - Lowest observed headroom: **47.51 KiB**, in the same profile and phase.
 - Largest phase increment: **6.83 KiB**.
 - Stack capacity remains **64 KiB**; the canary remains **256 bytes**.
-- Allocator peak-concurrent occupancy remains unavailable.
+- Allocator peak-concurrent occupancy remains unavailable in the accepted
+  baseline; R-01D5 is a separate pending telemetry candidate.
 
-R-01D4 makes the Buddy page-table experiment checkpoint sequence conditional
-on the explicit QEMU validation feature. The default normal profile will no
-longer emit those validation-only checkpoints; the eight specialized QEMU
-profiles must continue to emit and validate the complete sequence. The
-cross-profile collector must distinguish an absent production checkpoint
-sequence from a zero-use observation. This behavior is a candidate until
-exact-commit CI #244 passes.
+R-01D4, accepted by exact-commit CI #245, makes the Buddy page-table
+experiment checkpoint sequence conditional on the explicit QEMU validation
+feature. The normal production path omits those validation-only checkpoints;
+the eight specialized QEMU profiles continue to emit and validate the complete
+sequence. The cross-profile collector distinguishes an absent production
+checkpoint sequence from a zero-use observation. R-01D5 adds allocator
+telemetry separately and does not change Stack sizing or checkpoint semantics.
+
+
+## Revalidation — CI #245
+
+The host-side resource artifact from exact-commit CI #245
+(`7105d702bce882df36d9ffe6b4a3526e351ce9d2`, run `48979417619`) revalidated
+all nine QEMU profiles with 598 phase observations. The normal profile no
+longer runs the Buddy page-table experiment and therefore records 40 phases;
+the eight specialized profiles retain their full experiment checkpoints.
+
+- Highest observed high-water: **16.24 KiB**, in
+  `hhdm-nx-rollback / buddy_nx_probe_rollback_alias_audit_verified`.
+- Lowest observed headroom: **47.51 KiB**, in the same profile and phase.
+- Normal-profile peak: **14.29 KiB**, with 49.46 KiB minimum/final headroom.
+- Largest phase increment: **6.83 KiB**.
+- Stack capacity remains **64 KiB**; canary remains **256 bytes**.
+- PMM/Buddy peak-concurrent occupancy remains unavailable in the accepted
+  #245 baseline; R-01D5 is the separate pending telemetry candidate.
+
+These are observed bootstrap checkpoints, not a worst-case proof for future
+interrupt, SMP, thread or user-mode execution.

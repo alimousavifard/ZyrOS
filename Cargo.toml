@@ -10,7 +10,8 @@ readme = "README.md"
 
 [features]
 default = []
-qemu-buddy-page-table-test = []
+qemu-runtime-memory-telemetry = ["zyros-memory-core/qemu-runtime-memory-telemetry"]
+qemu-buddy-page-table-test = ["qemu-runtime-memory-telemetry"]
 qemu-exception-test = ["qemu-buddy-page-table-test"]
 qemu-cr3-rollback-test = ["qemu-buddy-page-table-test"]
 qemu-ist-test = ["qemu-buddy-page-table-test"]

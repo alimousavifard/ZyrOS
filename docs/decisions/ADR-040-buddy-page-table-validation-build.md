@@ -1,9 +1,12 @@
 # ADR-040: Isolate Buddy page-table validation workspaces from the default kernel
 
-- **Status:** Implemented candidate; exact-commit CI #244 pending.
+- **Status:** Accepted — exact-commit CI #245.
 - **Decision date:** 2026-12-12
 - **Baseline:** CI #243, source `2e46d1aff65e8a6ae9b89e308859f51499923207`,
   GitHub Actions run `48840697858`.
+- **Accepted source:** `7105d702bce882df36d9ffe6b4a3526e351ce9d2`.
+- **Acceptance:** GitHub Actions run `48979417619` / CI #245 succeeded in
+  1m 29s and passed all nine QEMU profiles.
 - **Related:** ADR-022, ADR-023, ADR-024, ADR-025, ADR-026, ADR-039.
 
 ## Context
@@ -52,12 +55,11 @@ Introduce the explicit Cargo feature `qemu-buddy-page-table-test`.
 
 ## Expected resource effect
 
-The default build should omit at least the 136 KiB of named static test
-workspaces (128 KiB backing pool plus 8 KiB alias inventory), and it will also
-omit the experiment's linked code. CI #244 must measure the actual `.bss`,
-NOBITS, PT_LOAD and ELF-file deltas rather than assuming they equal the named
-symbol sum. The validation build must retain both objects with their exact
-registered sizes and alignment.
+The default build omits the 136 KiB of named static test workspaces (128 KiB
+backing pool plus 8 KiB alias inventory) and the experiment's linked code. CI
+#245 measured the actual `.bss`, NOBITS, PT_LOAD and ELF-file deltas rather than
+assuming they equal the named symbol sum. The validation build retains both
+objects with their exact registered sizes and alignment.
 
 This decision does not change the 65,536 Buddy free-block slots, Buddy bitmap,
 descriptor capacities, PMM fallback storage, allocator algorithms or physical
@@ -81,7 +83,25 @@ without truncation.
 - No claim of global HHDM W^X remediation, production CR3 activation, SMP
   readiness, or stable OS release.
 
-## Acceptance criteria for CI #244
+## Acceptance evidence — CI #245
+
+The exact accepted commit produced the following separate inventories:
+
+| Metric | Default production ELF | QEMU validation ELF |
+|---|---:|---:|
+| ELF file | 444,920 bytes | 548,736 bytes |
+| PT_LOAD memory union | 1,803,327 bytes | 1,998,431 bytes |
+| Allocated NOBITS | 1,421,312 bytes | 1,609,728 bytes |
+| Registered static objects | 21 | 23 |
+| Tracked static symbol bytes | 1,416,872 bytes | 1,556,136 bytes |
+
+The default image excludes 136 KiB of named validation workspaces. Its NOBITS
+section is 184 KiB smaller than the validation image; the additional 48 KiB
+beyond the named 136 KiB is linker/alignment/unlabelled storage and is not
+claimed as independently reclaimable. The normal profile and all eight
+specialized profiles passed, preserving the full experiment in validation.
+
+## Acceptance criteria for CI #245
 
 1. Default ELF contains neither `BUDDY_PAGE_TABLE_TEST_MEMORY` nor
    `BUDDY_PHYSICAL_ALIAS_STORAGE`; production static inventory excludes both.
@@ -97,7 +117,8 @@ without truncation.
    65,536-slot capacity remain unchanged.
 7. Strict Rustfmt, all Python regressions, both Cargo workspaces, both Clippy
    jobs, dependency/license checks, both ELF inventories, ISO creation and all
-   nine QEMU profiles pass on the exact pushed commit.
+   nine QEMU profiles pass on the exact pushed commit. All seven criteria were
+   satisfied by CI #245.
 
 No production CR3 activation or further workspace-capacity reduction is
 authorized by this ADR.

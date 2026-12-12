@@ -111,10 +111,33 @@ ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 \
 The specialized CI features (`qemu-exception-test`, `qemu-ist-test`,
 `qemu-cr3-rollback-test`, `qemu-hhdm-nx-rollback-test` and the four Buddy
 capacity-fallback features) include `qemu-buddy-page-table-test` as a feature
-dependency. The normal QEMU profile intentionally runs without it; the eight
-specialized profiles must retain the complete experiment. Use only the feature
-names and environment variables defined in `.github/workflows/ci.yml` and
-`scripts/test-qemu.sh`.
+dependency. The normal QEMU profile intentionally runs without that experiment;
+the eight specialized profiles must retain it.
+
+R-01D5 allocator telemetry is enabled only in QEMU validation builds. To test
+the instrumented memory core on the host and check its freestanding build:
+
+```bash
+cargo test --locked -p zyros-memory-core --features qemu-runtime-memory-telemetry --target x86_64-unknown-linux-gnu
+cargo check --locked -p zyros-memory-core --features qemu-runtime-memory-telemetry --target x86_64-unknown-none
+```
+
+To build the normal boot path with telemetry but without the Buddy page-table
+experiment:
+
+```bash
+cargo build --locked --release --features qemu-runtime-memory-telemetry
+```
+
+This is a QEMU validation image, not the default production image. The default
+`bash scripts/build.sh` build leaves the feature disabled. Specialized Buddy
+validation features enable telemetry transitively through
+`qemu-buddy-page-table-test`. Set `QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY=1`
+when running `scripts/test-qemu.sh` to require PMM and Buddy telemetry markers.
+After all nine profile logs are available, collect the report with
+`scripts/runtime_allocator_telemetry.py`; CI publishes JSON and Markdown
+artifacts. See [RESOURCE_RUNTIME_ALLOCATOR_TELEMETRY.md](RESOURCE_RUNTIME_ALLOCATOR_TELEMETRY.md)
+for counter semantics and limitations.
 
 ### Focused local feedback loops
 

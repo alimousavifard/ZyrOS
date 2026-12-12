@@ -117,6 +117,35 @@ require((ROOT / "scripts/runtime_workspace_observations.py").is_file()
         and "not proven temporal high-water marks" in read("scripts/runtime_workspace_observations.py"),
         "cross-profile workspace observation report, tests or CI integration is incomplete")
 
+runtime_allocator_collector = read("scripts/runtime_allocator_telemetry.py")
+runtime_allocator_tests = read("tests/test_runtime_allocator_telemetry.py")
+runtime_allocator_docs = read("docs/RESOURCE_RUNTIME_ALLOCATOR_TELEMETRY.md")
+runtime_allocator_adr = read("docs/decisions/ADR-041-runtime-allocator-high-water-telemetry.md")
+require((ROOT / "scripts/runtime_allocator_telemetry.py").is_file()
+        and (ROOT / "tests/test_runtime_allocator_telemetry.py").is_file()
+        and (ROOT / "docs/RESOURCE_RUNTIME_ALLOCATOR_TELEMETRY.md").is_file()
+        and "Report runtime allocator high-water across QEMU profiles" in workflow
+        and "Verify production ELF excludes runtime allocator telemetry" in workflow
+        and "Build normal QEMU telemetry kernel" in workflow
+        and "Build normal QEMU telemetry ISO" in workflow
+        and all(f"--profile {profile}=build/qemu-{profile}-serial.log" in workflow
+                for profile in runtime_workspace_profiles)
+        and "runtime-allocator-telemetry.json" in runtime_allocator_collector
+        and "aggregate frame peak is below a per-zone peak" in runtime_allocator_collector
+        and "test_valid_log_preserves_pmm_and_buddy_peaks" in runtime_allocator_tests
+        and "test_pmm_high_water_and_event_counts_survive_reconstruction" in runtime_allocator_tests
+        and "pmm_runtime_telemetry_tracks_peaks_and_survives_domain_restoration" in read("crates/zyros-memory-core/src/integration_tests.rs")
+        and "peak_allocated_frames(), 16" in read("crates/zyros-memory-core/src/integration_tests.rs")
+        and "qemu-runtime-memory-telemetry" in read("Cargo.toml")
+        and "qemu-runtime-memory-telemetry" in read("crates/zyros-memory-core/Cargo.toml")
+        and "QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY" in read("scripts/test-qemu.sh")
+        and "scope=boot_domain" in read("scripts/test-qemu.sh")
+        and "buddy_page_table_validation" in runtime_allocator_collector
+        and "buddy_page_table_validation" in read("src/arch/x86_64/buddy_page_table.rs")
+        and "default production build" in runtime_allocator_docs
+        and "default production ELF excludes telemetry symbols/reporters" in runtime_allocator_adr,
+        "R-01D5 runtime allocator telemetry, regression tests or CI isolation gates are incomplete")
+
 # CI performance optimizations must preserve the existing acceptance gates.
 require("actions/cache@v6" in workflow
         and "id: cargo_cache" in workflow
@@ -473,7 +502,8 @@ buddy_experiment_gate = main.rfind(
 require(buddy_experiment_call >= 0 and buddy_experiment_gate >= 0
         and main.find("{", buddy_experiment_gate) < buddy_experiment_call
         and "ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED" in main
-        and "qemu-buddy-page-table-test = []" in read("Cargo.toml"),
+        and "qemu-buddy-page-table-test = [\"qemu-runtime-memory-telemetry\"]" in read("Cargo.toml")
+        and "qemu-runtime-memory-telemetry = [\"zyros-memory-core/qemu-runtime-memory-telemetry\"]" in read("Cargo.toml"),
         "Buddy-backed page-table experiment must be explicitly gated to QEMU validation builds")
 for feature in (
     "qemu-exception-test",

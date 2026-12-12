@@ -688,6 +688,15 @@ fn claimed_buddy_zone_manager_audit_tracks_full_multi_zone_allocation_cycles() {
     assert_eq!(initial.free_frames(), 16);
     assert_eq!(initial.allocated_frames(), 0);
     assert!(initial.is_quiescent());
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    {
+        let telemetry = manager.runtime_telemetry_snapshot();
+        assert!(telemetry.is_valid());
+        assert_eq!(telemetry.current_allocated_frames(), 0);
+        assert_eq!(telemetry.current_allocated_blocks(), 0);
+        assert_eq!(telemetry.current_free_block_slots_occupied(), 2);
+        assert_eq!(telemetry.peak_free_block_slots_occupied(), 2);
+    }
 
     let mut allocations: [Option<_>; 16] = core::array::from_fn(|_| None);
     for index in 0..allocations.len() {
@@ -705,6 +714,24 @@ fn claimed_buddy_zone_manager_audit_tracks_full_multi_zone_allocation_cycles() {
         .allocate(0, None)
         .expect("fully allocated manager")
         .is_none());
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    {
+        let telemetry = manager.runtime_telemetry_snapshot();
+        assert!(telemetry.is_valid());
+        assert_eq!(telemetry.current_allocated_frames(), 16);
+        assert_eq!(telemetry.current_allocated_blocks(), 16);
+        assert_eq!(telemetry.peak_allocated_frames(), 16);
+        assert_eq!(telemetry.peak_allocated_blocks(), 16);
+        assert_eq!(telemetry.successful_allocations(), 16);
+        for index in 0..manager.zone_count() {
+            let zone = manager
+                .zone_runtime_telemetry(index)
+                .expect("per-zone Buddy telemetry");
+            assert!(zone.is_valid());
+            assert_eq!(zone.peak_allocated_frames(), 8);
+            assert_eq!(zone.peak_allocated_blocks(), 8);
+        }
+    }
 
     for index in (0..allocations.len()).rev() {
         let allocation = allocations[index].take().expect("retain allocation token");
@@ -721,6 +748,29 @@ fn claimed_buddy_zone_manager_audit_tracks_full_multi_zone_allocation_cycles() {
     assert_eq!(restored.free_frames(), restored.total_frames());
     assert_eq!(restored.allocated_blocks(), 0);
     assert_eq!(restored.largest_free_order(), Some(3));
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    {
+        let telemetry = manager.runtime_telemetry_snapshot();
+        assert!(telemetry.is_valid());
+        assert_eq!(telemetry.current_allocated_frames(), 0);
+        assert_eq!(telemetry.current_allocated_blocks(), 0);
+        assert_eq!(telemetry.current_free_block_slots_occupied(), 2);
+        assert!(telemetry.peak_free_block_slots_occupied() >= 4);
+        assert_eq!(telemetry.peak_allocated_frames(), 16);
+        assert_eq!(telemetry.peak_allocated_blocks(), 16);
+        assert_eq!(telemetry.successful_allocations(), 16);
+        assert_eq!(telemetry.successful_releases(), 16);
+        for index in 0..manager.zone_count() {
+            let zone = manager
+                .zone_runtime_telemetry(index)
+                .expect("per-zone Buddy telemetry after coalescing");
+            assert!(zone.is_valid());
+            assert_eq!(zone.current_free_block_slots_occupied(), 1);
+            assert!(zone.peak_free_block_slots_occupied() >= 3);
+            assert_eq!(zone.successful_allocations(), 8);
+            assert_eq!(zone.successful_releases(), 8);
+        }
+    }
 
     drop(manager);
     drop(zones);
@@ -1297,4 +1347,79 @@ fn zone_plan_metadata_bounds_cover_bitmap_and_full_return_capacity() {
             Some(plan.frame_count() as usize)
         );
     }
+}
+
+#[cfg(feature = "qemu-runtime-memory-telemetry")]
+#[test]
+fn pmm_runtime_telemetry_tracks_peaks_and_survives_domain_restoration() {
+    let owner = PhysicalMemoryDomainOwner::new();
+    // SAFETY: this synthetic map is stable, exclusively claimed by this test,
+    // and no physical address is dereferenced or shared with another allocator.
+    let domain = unsafe { PhysicalMemoryDomain::claim_exclusive(&owner, SyntheticMap) }
+        .expect("claim synthetic PMM telemetry domain");
+    let mut reuse = [0u64; 16];
+    let mut pmm = PhysicalFrameAllocator::new(domain, frame_size(), &mut reuse)
+        .expect("construct telemetry PMM");
+
+    let mut frames: [Option<PhysicalFrame<'_>>; 5] = core::array::from_fn(|_| None);
+    for slot in frames.iter_mut().take(4) {
+        *slot = Some(
+            pmm.allocate_frame()
+                .expect("allocate PMM telemetry frame")
+                .expect("synthetic frame is available"),
+        );
+    }
+    for index in 0..2 {
+        pmm.free_frame(frames[index].take().expect("retain PMM token"))
+            .expect("release PMM telemetry frame");
+    }
+    frames[4] = Some(
+        pmm.allocate_frame()
+            .expect("reuse PMM telemetry frame")
+            .expect("released frame is reusable"),
+    );
+    for index in 2..5 {
+        pmm.free_frame(frames[index].take().expect("retain PMM token"))
+            .expect("release PMM telemetry frame");
+    }
+
+    let before_handoff = owner.runtime_telemetry_snapshot();
+    assert_eq!(before_handoff.current_allocated_frames(), 0);
+    assert_eq!(before_handoff.peak_allocated_frames(), 4);
+    assert_eq!(before_handoff.peak_reusable_slots(), 4);
+    assert_eq!(before_handoff.peak_issued_frames(), 4);
+    assert_eq!(before_handoff.successful_allocations(), 5);
+    assert_eq!(before_handoff.successful_releases(), 5);
+
+    // SAFETY: every PMM token has been returned and the synthetic range has no
+    // mappings, aliases, DMA references, or device users.
+    let handoff = unsafe { pmm.into_handoff_domain() }.expect("quiescent telemetry handoff");
+    let (restored_domain, reservations, restored_frame_size, accounting) = handoff
+        .into_domain_parts()
+        .expect("uncommitted handoff preserves the original domain");
+    assert!(reservations.is_none());
+    assert!(accounting.is_quiescent());
+
+    let mut restored_reuse = [0u64; 16];
+    let mut restored = PhysicalFrameAllocator::new(
+        restored_domain,
+        restored_frame_size,
+        &mut restored_reuse,
+    )
+    .expect("restore PMM with the same domain owner");
+    let frame = restored
+        .allocate_frame()
+        .expect("allocate after PMM restoration")
+        .expect("restored PMM retains its full inventory");
+    restored
+        .free_frame(frame)
+        .expect("release after PMM restoration");
+
+    let after_restore = owner.runtime_telemetry_snapshot();
+    assert_eq!(after_restore.current_allocated_frames(), 0);
+    assert_eq!(after_restore.peak_allocated_frames(), 4);
+    assert_eq!(after_restore.peak_reusable_slots(), 4);
+    assert_eq!(after_restore.peak_issued_frames(), 4);
+    assert_eq!(after_restore.successful_allocations(), 6);
+    assert_eq!(after_restore.successful_releases(), 6);
 }

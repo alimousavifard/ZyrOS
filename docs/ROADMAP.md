@@ -36,7 +36,7 @@ recovery. See [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) and proposed
 | Milestone | Goal | Status | Acceptance gate |
 |---|---|---|---|
 | R-00 | Define cross-cutting resource-efficiency principles and security guardrails | **Documented; ADR-038 expanded and proposed for review** | Architecture/product/development docs aligned; budget, pressure, fairness and AI-authority rules specified; no unsupported minimum-RAM claim |
-| R-01 | Establish ELF, static workspace and runtime memory baseline | **R-01A/B/C/D1/D2A/D3 accepted #234–#243; R-01D4 validation-build isolation pending CI #244** | Exact-commit reports for ELF/static storage, physical memory, Stack and cross-profile workspaces; allocator peak and boot-peak evidence remain open |
+| R-01 | Establish ELF, static workspace and runtime memory baseline | **R-01A/B/C/D1/D2A/D3/D4 accepted #234–#245; R-01D5 runtime allocator telemetry candidate** | Exact-commit reports for ELF/static storage, physical memory, Stack, cross-profile workspaces and allocator high-water; constrained-memory support claims remain open |
 | R-02 | Validate constrained-memory boot and failure behavior | Planned | QEMU RAM-size matrix, admission/fallback and exhaustion cases; explicit supported minimum only after full acceptance |
 | R-03 | Reduce Kernel metadata and paging overhead where measurements justify it | Planned | Before/after evidence; preserve ownership, zeroing, W^X, TLB, rollback and PMM/Buddy accounting |
 | R-04 | Add hierarchical resource budgets, pressure handling and fairness to services/workloads | Planned | Per-service/workload memory, CPU, I/O and concurrency contracts; admission, quotas, back-pressure, non-starvation, ordered reclamation and recovery |
@@ -49,17 +49,24 @@ they do not introduce allocator peak counters. R-01D2A was revalidated by
 exact-commit CI #243. R-01D3 was accepted by exact-commit CI #243: it compacts
 `BuddyFreeBlockSlot` from 24 to 16 bytes, saves 512 KiB of static slot storage,
 and preserves the 65,536-slot capacity, split/merge behavior and PMM fallback.
-The current 256 MiB QEMU map requires 64,898 slots and leaves 638 slots of
-headroom; this is not proof of capacity for larger or different memory maps.
+The CI #245 normal 256 MiB QEMU profile requires 64,952 slots and leaves 584
+slots of headroom; this is not proof of capacity for larger or different memory
+maps.
 
-R-01D4 ([ADR-040](decisions/ADR-040-buddy-page-table-validation-build.md)) is
-implemented as a candidate pending exact-commit CI #244. It moves the 128 KiB
-Buddy page-table test pool and 8 KiB alias inventory behind an explicit QEMU
-validation feature. The default build excludes them; all eight specialized
-QEMU profiles retain the complete experiment. The expected removal of 136 KiB
-from the default image must be measured by the production and validation ELF
-inventories before acceptance. Allocator peak-concurrent counters remain a
-separately reviewed future change.
+R-01D4 ([ADR-040](decisions/ADR-040-buddy-page-table-validation-build.md)) was
+accepted by exact-commit CI #245. The default production ELF excludes the
+128 KiB Buddy page-table test pool and 8 KiB alias inventory; all eight
+specialized QEMU profiles retain the complete experiment. The default ELF is
+444,920 bytes with 1,421,312 allocated NOBITS bytes, compared with 548,736
+bytes and 1,609,728 NOBITS bytes for the validation ELF. The 136 KiB named
+workspace removal is distinct from the 184 KiB NOBITS delta.
+
+R-01D5 ([ADR-041](decisions/ADR-041-runtime-allocator-high-water-telemetry.md))
+is the next candidate. It adds QEMU-only PMM/Buddy peak-concurrent telemetry,
+with persistent PMM owner counters, per-zone Buddy peaks, aggregate multi-zone
+peaks, and a fail-closed nine-profile report. It must not change allocator
+admission, metadata capacity, ownership, rollback or the default production
+image. It remains pending exact-commit CI acceptance.
 
 R-02 then validates constrained-memory boot and failure behavior. Exact device
 RAM thresholds remain undecided until complete R-02 evidence exists. Runtime

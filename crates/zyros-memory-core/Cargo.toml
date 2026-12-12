@@ -5,5 +5,9 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Platform-neutral, allocation-free memory primitives for ZyrOS"
 
+[features]
+default = []
+qemu-runtime-memory-telemetry = []
+
 [lib]
 path = "src/lib.rs"

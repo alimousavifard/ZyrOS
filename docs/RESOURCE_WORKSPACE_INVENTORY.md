@@ -1,9 +1,9 @@
 # ZyrOS static resource workspace inventory
 
-- **Status:** accepted 23-object static inventory; R-01D2A and R-01D3
-  revalidated by exact-commit CI #243; R-01D4 feature split pending CI #244.
-- **Latest accepted source:** `2e46d1aff65e8a6ae9b89e308859f51499923207`.
-- **Latest accepted run:** GitHub Actions `48840697858`.
+- **Status:** accepted production/validation inventory split; R-01D4 accepted
+  by exact-commit CI #245.
+- **Latest accepted source:** `7105d702bce882df36d9ffe6b4a3526e351ce9d2`.
+- **Latest accepted run:** GitHub Actions `48979417619`.
 - **Original registry baseline:** CI #235
   (`47a99f74d80e5cbf7d418b902d67923e8789158e`).
 
@@ -17,12 +17,13 @@ generated from the exact release ELF symbol table and the curated registry in
 The report is intentionally read-only. It does not change Kernel behavior,
 allocator capacity, page-table ownership, stack size or reclamation policy.
 
-## Accepted static inventory — CI #243
+## Accepted static inventories — CI #245
 
-CI #243 revalidated the curated 23-object registry after R-01D3 compacted
-`BuddyFreeBlockSlot`.
+CI #245 measured separate default production and QEMU validation inventories
+after R-01D4 isolated the Buddy page-table experiment. The validation image
+retains the 23-object registry; the default production image has 21 objects.
 
-| Metric | CI #243 value |
+| Metric | Validation ELF, CI #245 |
 |---|---:|
 | Registered static objects | 23 |
 | Tracked symbol bytes | 1,556,136 |
@@ -40,22 +41,28 @@ CI #243 revalidated the curated 23-object registry after R-01D3 compacted
 These figures are separate views and must not be added to ELF PT_LOAD or
 section totals. Named-symbol capacity is not live occupancy.
 
+The default production inventory contains 21 registered objects and
+1,416,872 tracked symbol bytes, with 1,421,312 allocated NOBITS bytes. The
+validation inventory adds the 128 KiB Buddy test pool and 8 KiB alias inventory
+for 23 objects and 1,556,136 tracked symbol bytes. The actual NOBITS difference
+is 184 KiB; it is not assumed to equal the named 136 KiB workspace sum.
+
 ## Highest-priority review candidates
 
 1. **Buddy free-block slots — 1 MiB.** 65,536 × 16-byte slots now account for
-   1,048,576 bytes. The current 256 MiB QEMU topology requires 64,898 slots,
-   leaving 638 slots (99.03% utilization). The capacity must not be reduced
+   1,048,576 bytes. The CI #245 normal 256 MiB QEMU profile requires 64,952
+   slots, leaving 584 slots (99.11% utilization). The capacity must not be reduced
    without worst-case bounds across different memory maps and a tested
    deterministic PMM fallback.
-2. **Buddy page-table test pool and alias inventory — 136 KiB.** The #243
-   default ELF still includes a 128 KiB one-shot integration backing pool and
-   an 8 KiB alias-audit workspace. R-01D4 ([ADR-040](decisions/ADR-040-buddy-page-table-validation-build.md))
-   moves both behind `qemu-buddy-page-table-test`, retaining them in all eight
-   specialized QEMU validation profiles while excluding them from the default
-   build. This is a candidate until exact-commit CI #244 verifies both ELFs.
-3. **Prepared and committed Buddy descriptors — 128 KiB combined.** CI #243
-   requires 9,600 bytes for each buffer in the normal profile. Measure peak
-   counts and prove any safe post-commit release point before changing them.
+2. **Buddy page-table test pool and alias inventory — 136 KiB.** R-01D4
+   ([ADR-040](decisions/ADR-040-buddy-page-table-validation-build.md)) was
+   accepted by CI #245. Both objects are absent from the default production
+   ELF and retained in all eight specialized QEMU validation profiles.
+3. **Prepared and committed Buddy descriptors — 128 KiB combined.** CI #245
+   measures the current per-profile requirement from the exact allocator type
+   sizes; QEMU-only telemetry increases validation descriptor requirements.
+   Measure peak counts and prove any safe post-commit release point before
+   changing them.
 4. **BootInfo and reservation snapshots — approximately 66 KiB combined.**
    Measure actual memory-map, ACPI and reservation counts before considering
    smaller capacities.
@@ -66,10 +73,11 @@ section totals. Named-symbol capacity is not live occupancy.
 ## Runtime observations remain partial
 
 The symbol table reports reserved static capacity, not how many entries are
-occupied. R-01C and R-01D2A add read-only observations where existing
-diagnostics already expose counts or preflight requirements. They still do not
-provide complete temporal peak occupancy. R-01D1 reports Bootstrap Stack
-high-water evidence across all nine profiles. Remaining measurements include:
+occupied. R-01C and R-01D2A add observations where existing diagnostics expose
+counts or preflight requirements. R-01D5 adds a separate QEMU-only temporal
+PMM/Buddy high-water report; its exact-commit acceptance is pending. R-01D1
+reports Bootstrap Stack high-water evidence across all nine profiles.
+Remaining measurements include:
 
 - Buddy free-block metadata occupancy and peak fragmentation beyond the
   current source-derived slot requirement;

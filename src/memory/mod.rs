@@ -55,3 +55,6 @@ pub use zyros_memory_core::{
     ClaimedBuddyZoneManager, MemoryMapZonePlanner, MemoryZoneClassPolicy, MemoryZonePlan,
     MemoryZonePlanError, MemoryZonePlanSummary,
 };
+
+#[cfg(feature = "qemu-runtime-memory-telemetry")]
+pub use zyros_memory_core::{BuddyRuntimeTelemetry, PhysicalFrameRuntimeTelemetry};

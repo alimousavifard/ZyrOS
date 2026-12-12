@@ -1,3 +1,24 @@
+## Candidate — R-01D5 runtime PMM/Buddy high-water telemetry (pending exact-commit CI)
+
+- Baseline: accepted CI #245, source
+  `7105d702bce882df36d9ffe6b4a3526e351ce9d2`.
+- Add feature-gated PMM high-water counters on the persistent physical-domain
+  owner, preserving observations across reversible PMM reconstruction.
+- Add per-zone Buddy peak counters and directly tracked aggregate multi-zone
+  peaks after successful allocation/release operations.
+- Keep all counters and serial reporters out of the default production build;
+  enable them in normal and specialized QEMU validation builds.
+- Add a nine-profile collector that requires the profile-specific PMM and Buddy
+  scopes, reconciles manager inventories and allocation/release event totals
+  against every zone, rejects duplicate or out-of-range records, and publishes
+  complete per-zone high-water tables plus separate capacity-fallback and
+  CR3-rollback observations.
+- Derive Buddy release-side free-block occupancy from the previous count,
+  coalesced-slot count and inserted block, avoiding an extra full metadata scan
+  in telemetry builds. Add coalescing and event-reconciliation regressions.
+- No allocator algorithm, metadata capacity, ownership, rollback, PMM fallback
+  or production CR3 behavior is changed. Exact-commit CI acceptance is pending.
+
 ## Candidate — R-01D3 compact Buddy free-block slots (ADR-039; pending exact-commit CI)
 
 - Baseline: exact accepted CI #242, source

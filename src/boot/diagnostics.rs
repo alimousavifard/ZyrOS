@@ -51,6 +51,112 @@ pub(crate) fn report_memory_map(source: &impl MemoryRegionSource) -> bool {
     true
 }
 
+/// Emit PMM high-water telemetry retained by the one-shot domain owner.
+///
+/// This reporter and the underlying counters exist only in QEMU validation
+/// builds. Production builds have neither the counters nor this serial path.
+#[cfg(feature = "qemu-runtime-memory-telemetry")]
+pub(crate) fn report_pmm_runtime_telemetry(
+    owner: &crate::memory::PhysicalMemoryDomainOwner,
+    scope: &'static str,
+) {
+    let telemetry = owner.runtime_telemetry_snapshot();
+    serial::write_str("[ALLOCATOR-TELEMETRY] backend=pmm scope=");
+    serial::write_str(scope);
+    serial::write_str(" current_allocated_frames=");
+    serial::write_dec_u64(telemetry.current_allocated_frames());
+    serial::write_str(" peak_allocated_frames=");
+    serial::write_dec_u64(telemetry.peak_allocated_frames());
+    serial::write_str(" peak_reusable_slots=");
+    serial::write_dec_u64(telemetry.peak_reusable_slots() as u64);
+    serial::write_str(" peak_instance_issued_frames=");
+    serial::write_dec_u64(telemetry.peak_issued_frames());
+    serial::write_str(" allocations=");
+    serial::write_dec_u64(telemetry.successful_allocations());
+    serial::write_str(" releases=");
+    serial::write_dec_u64(telemetry.successful_releases());
+    serial::write_str(" valid=1\r\n");
+}
+
+/// Emit aggregate and per-zone Buddy high-water telemetry for a claimed manager.
+#[cfg(feature = "qemu-runtime-memory-telemetry")]
+pub(crate) fn report_buddy_runtime_telemetry<S: crate::memory::MemoryRegionSource>(
+    manager: &crate::memory::ClaimedBuddyZoneManager<'_, '_, '_, '_, '_, S>,
+    scope: &'static str,
+) {
+    let telemetry = manager.runtime_telemetry_snapshot();
+    serial::write_str("[ALLOCATOR-TELEMETRY] backend=buddy scope=");
+    serial::write_str(scope);
+    serial::write_str(" zones=");
+    serial::write_dec_u64(manager.zone_count() as u64);
+    let total_frames = manager.total_frames();
+    serial::write_str(" total_frames=");
+    serial::write_dec_u64(total_frames.unwrap_or(u64::MAX));
+    serial::write_str(" current_allocated_frames=");
+    serial::write_dec_u64(telemetry.current_allocated_frames());
+    serial::write_str(" current_allocated_blocks=");
+    serial::write_dec_u64(telemetry.current_allocated_blocks());
+    serial::write_str(" current_free_block_slots=");
+    serial::write_dec_u64(telemetry.current_free_block_slots_occupied() as u64);
+    serial::write_str(" peak_allocated_frames=");
+    serial::write_dec_u64(telemetry.peak_allocated_frames());
+    serial::write_str(" peak_allocated_blocks=");
+    serial::write_dec_u64(telemetry.peak_allocated_blocks());
+    serial::write_str(" peak_free_block_slots=");
+    serial::write_dec_u64(telemetry.peak_free_block_slots_occupied() as u64);
+    serial::write_str(" allocations=");
+    serial::write_dec_u64(telemetry.successful_allocations());
+    serial::write_str(" releases=");
+    serial::write_dec_u64(telemetry.successful_releases());
+    serial::write_str(" valid=");
+    serial::write_dec_u64((telemetry.is_valid() && total_frames.is_some()) as u64);
+    serial::write_str("\r\n");
+
+    for index in 0..manager.zone_count() {
+        let Some(zone) = manager.zone_runtime_telemetry(index) else {
+            serial::write_str("[ALLOCATOR-TELEMETRY] backend=buddy scope=");
+            serial::write_str(scope);
+            serial::write_str(" zone=");
+            serial::write_dec_u64(index as u64);
+            serial::write_str(" valid=0\r\n");
+            continue;
+        };
+        let free_frames = manager.zone_free_frames(index).unwrap_or(u64::MAX);
+        let allocated_frames = manager.zone_allocated_frames(index).unwrap_or(u64::MAX);
+        let total_frames = free_frames.checked_add(allocated_frames).unwrap_or(u64::MAX);
+        let base_address = manager.zone_base_address(index).unwrap_or(0);
+
+        serial::write_str("[ALLOCATOR-TELEMETRY] backend=buddy scope=");
+        serial::write_str(scope);
+        serial::write_str(" zone=");
+        serial::write_dec_u64(index as u64);
+        serial::write_str(" base=");
+        serial::write_hex_u64(base_address);
+        serial::write_str(" total_frames=");
+        serial::write_dec_u64(total_frames);
+        serial::write_str(" current_allocated_frames=");
+        serial::write_dec_u64(zone.current_allocated_frames());
+        serial::write_str(" current_allocated_blocks=");
+        serial::write_dec_u64(zone.current_allocated_blocks());
+        serial::write_str(" current_free_block_slots=");
+        serial::write_dec_u64(zone.current_free_block_slots_occupied() as u64);
+        serial::write_str(" peak_allocated_frames=");
+        serial::write_dec_u64(zone.peak_allocated_frames());
+        serial::write_str(" peak_allocated_blocks=");
+        serial::write_dec_u64(zone.peak_allocated_blocks());
+        serial::write_str(" peak_free_block_slots=");
+        serial::write_dec_u64(zone.peak_free_block_slots_occupied() as u64);
+        serial::write_str(" allocations=");
+        serial::write_dec_u64(zone.successful_allocations());
+        serial::write_str(" releases=");
+        serial::write_dec_u64(zone.successful_releases());
+        serial::write_str(" valid=");
+        let valid = zone.is_valid() && base_address != 0 && total_frames != u64::MAX;
+        serial::write_dec_u64(valid as u64);
+        serial::write_str("\r\n");
+    }
+}
+
 /// Report a bootstrap-stack audit failure with the exact RSP and linker bounds.
 /// This deliberately fails closed: diagnostics never relax the stack check.
 #[inline(always)]

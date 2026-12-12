@@ -31,6 +31,8 @@ pub use buddy::{
     BuddyFreeBlockSlot, BuddyFreeError, BuddyZone, BuddyZoneClass, BuddyZoneManager,
     BuddyZoneManagerError, DmaAllocationConstraints, DmaConstraintError,
 };
+#[cfg(feature = "qemu-runtime-memory-telemetry")]
+pub use buddy::BuddyRuntimeTelemetry;
 pub use dma::{
     DmaBuffer, DmaBufferBuildError, DmaBufferError, DmaBufferInfo, DmaBusAddress,
     DmaBusConstraintError, DmaBusConstraints, DmaCpuOwned, DmaDeviceBufferView, DmaDeviceId,
@@ -49,6 +51,8 @@ pub use frame::{
     PhysicalMemoryHandoffDomain, PreparedClaimedBuddyAllocator, PreparedClaimedBuddyZoneManager,
     PreparedClaimedBuddyZoneManagerError,
 };
+#[cfg(feature = "qemu-runtime-memory-telemetry")]
+pub use frame::PhysicalFrameRuntimeTelemetry;
 pub use map::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
 pub use reservation::{
     MemoryReservation, MemoryReservationError, MemoryReservationId, MemoryReservationKind,

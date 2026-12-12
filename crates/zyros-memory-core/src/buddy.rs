@@ -372,6 +372,8 @@ pub struct BuddyAllocator<'a> {
     allocation_bitmap: &'a mut [u64],
     allocated_frames: u64,
     allocated_blocks: u64,
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    runtime_telemetry: BuddyRuntimeTelemetry,
 }
 
 /// Read-only result of validating one Buddy allocator's internal accounting.
@@ -554,6 +556,18 @@ impl<'a> BuddyAllocator<'a> {
             allocation_bitmap,
             allocated_frames: 0,
             allocated_blocks: 0,
+            #[cfg(feature = "qemu-runtime-memory-telemetry")]
+            runtime_telemetry: BuddyRuntimeTelemetry {
+                current_allocated_frames: 0,
+                current_allocated_blocks: 0,
+                current_free_block_slots_occupied: 1,
+                peak_allocated_frames: 0,
+                peak_allocated_blocks: 0,
+                peak_free_block_slots_occupied: 1,
+                successful_allocations: 0,
+                successful_releases: 0,
+                valid: true,
+            },
         })
     }
 
@@ -693,6 +707,12 @@ impl<'a> BuddyAllocator<'a> {
         self.set_bitmap_range(selected.start_frame, allocated_frame_count, true);
         self.allocated_frames = next_allocated_frames;
         self.allocated_blocks = next_allocated_blocks;
+        #[cfg(feature = "qemu-runtime-memory-telemetry")]
+        self.runtime_telemetry.record_allocation(
+            self.allocated_frames,
+            self.allocated_blocks,
+            occupied - 1 + split_count,
+        );
 
         Ok(Some(BuddyAllocation {
             physical_start,
@@ -823,6 +843,16 @@ impl<'a> BuddyAllocator<'a> {
             ));
         };
 
+        // A successful release removes every merged buddy slot and inserts
+        // exactly one coalesced block. Reuse the feature-gated current count
+        // rather than scanning the entire free-list workspace on every free.
+        #[cfg(feature = "qemu-runtime-memory-telemetry")]
+        let next_free_block_slots_occupied = self
+            .runtime_telemetry
+            .current_free_block_slots_occupied
+            .checked_sub(merge_count)
+            .and_then(|occupied| occupied.checked_add(1));
+
         // All indices were discovered before mutation, so no fallible search
         // or early return remains in the commit portion of the operation.
         for index in merge_indices.iter().take(merge_count) {
@@ -836,6 +866,15 @@ impl<'a> BuddyAllocator<'a> {
             start_frame: merged_start,
             order: merged_order,
         }));
+        #[cfg(feature = "qemu-runtime-memory-telemetry")]
+        {
+            self.runtime_telemetry.record_release(
+                self.allocated_frames,
+                self.allocated_blocks,
+                next_free_block_slots_occupied.unwrap_or(0),
+            );
+            self.runtime_telemetry.valid &= next_free_block_slots_occupied.is_some();
+        }
 
         Ok(())
     }
@@ -858,6 +897,11 @@ impl<'a> BuddyAllocator<'a> {
 
     pub const fn allocated_blocks(&self) -> u64 {
         self.allocated_blocks
+    }
+
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    pub const fn runtime_telemetry_snapshot(&self) -> BuddyRuntimeTelemetry {
+        self.runtime_telemetry
     }
 
     pub const fn free_frames(&self) -> u64 {
@@ -1322,6 +1366,107 @@ impl BuddyZoneClass {
 
     pub const fn value(self) -> u16 {
         self.0
+    }
+}
+
+#[cfg(feature = "qemu-runtime-memory-telemetry")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuddyRuntimeTelemetry {
+    pub(crate) current_allocated_frames: u64,
+    pub(crate) current_allocated_blocks: u64,
+    pub(crate) current_free_block_slots_occupied: usize,
+    pub(crate) peak_allocated_frames: u64,
+    pub(crate) peak_allocated_blocks: u64,
+    pub(crate) peak_free_block_slots_occupied: usize,
+    pub(crate) successful_allocations: u64,
+    pub(crate) successful_releases: u64,
+    pub(crate) valid: bool,
+}
+
+#[cfg(feature = "qemu-runtime-memory-telemetry")]
+impl BuddyRuntimeTelemetry {
+    pub(crate) const fn empty() -> Self {
+        Self {
+            current_allocated_frames: 0,
+            current_allocated_blocks: 0,
+            current_free_block_slots_occupied: 0,
+            peak_allocated_frames: 0,
+            peak_allocated_blocks: 0,
+            peak_free_block_slots_occupied: 0,
+            successful_allocations: 0,
+            successful_releases: 0,
+            valid: true,
+        }
+    }
+
+    pub const fn current_allocated_frames(self) -> u64 {
+        self.current_allocated_frames
+    }
+
+    pub const fn current_allocated_blocks(self) -> u64 {
+        self.current_allocated_blocks
+    }
+
+    pub const fn current_free_block_slots_occupied(self) -> usize {
+        self.current_free_block_slots_occupied
+    }
+
+    pub const fn peak_allocated_frames(self) -> u64 {
+        self.peak_allocated_frames
+    }
+
+    pub const fn peak_allocated_blocks(self) -> u64 {
+        self.peak_allocated_blocks
+    }
+
+    pub const fn peak_free_block_slots_occupied(self) -> usize {
+        self.peak_free_block_slots_occupied
+    }
+
+    pub const fn successful_allocations(self) -> u64 {
+        self.successful_allocations
+    }
+
+    pub const fn successful_releases(self) -> u64 {
+        self.successful_releases
+    }
+
+    pub const fn is_valid(self) -> bool {
+        self.valid
+    }
+
+    fn record_allocation(
+        &mut self,
+        allocated_frames: u64,
+        allocated_blocks: u64,
+        occupied_free_block_slots: usize,
+    ) {
+        self.current_allocated_frames = allocated_frames;
+        self.current_allocated_blocks = allocated_blocks;
+        self.current_free_block_slots_occupied = occupied_free_block_slots;
+        self.peak_allocated_frames = self.peak_allocated_frames.max(allocated_frames);
+        self.peak_allocated_blocks = self.peak_allocated_blocks.max(allocated_blocks);
+        self.peak_free_block_slots_occupied = self
+            .peak_free_block_slots_occupied
+            .max(occupied_free_block_slots);
+        self.successful_allocations = self.successful_allocations.saturating_add(1);
+    }
+
+    fn record_release(
+        &mut self,
+        allocated_frames: u64,
+        allocated_blocks: u64,
+        occupied_free_block_slots: usize,
+    ) {
+        self.current_allocated_frames = allocated_frames;
+        self.current_allocated_blocks = allocated_blocks;
+        self.current_free_block_slots_occupied = occupied_free_block_slots;
+        self.peak_allocated_frames = self.peak_allocated_frames.max(allocated_frames);
+        self.peak_allocated_blocks = self.peak_allocated_blocks.max(allocated_blocks);
+        self.peak_free_block_slots_occupied = self
+            .peak_free_block_slots_occupied
+            .max(occupied_free_block_slots);
+        self.successful_releases = self.successful_releases.saturating_add(1);
     }
 }
 

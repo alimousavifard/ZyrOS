@@ -5160,6 +5160,11 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
             "[ OK ] Final PMM token quiescence and Buddy claim cleanup verified after all PMM consumers\r\n",
         );
         debugcon_write_str("[DEBUG] ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED\r\n");
+        #[cfg(feature = "qemu-runtime-memory-telemetry")]
+        crate::boot::diagnostics::report_pmm_runtime_telemetry(
+            &ZYROS_PHYSICAL_MEMORY_DOMAIN_OWNER,
+            "boot_domain",
+        );
 
         // Phase C1: consume the now-quiescent PMM and rebuild the exact
         // source-derived Buddy batch one final time. No PMM token, DMA client,
@@ -5615,6 +5620,11 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
                     arch::x86_64::serial::write_str("\r\n");
                 }
                 debugcon_write_str("[DEBUG] ZYROS_BUDDY_COMMITTED_ZONE_INVENTORY_PASSED\r\n");
+                #[cfg(feature = "qemu-runtime-memory-telemetry")]
+                crate::boot::diagnostics::report_buddy_runtime_telemetry(
+                    &boot_buddy_manager,
+                    "boot_manager",
+                );
                 report_bootstrap_stack_checkpoint(
                     "post_buddy_runtime",
                     bootstrap_stack.start(),
@@ -5798,6 +5808,11 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
                 arch::x86_64::serial::write_dec_u64(restored_pmm.reservation_count() as u64);
                 arch::x86_64::serial::write_str(" pmm_probe=1 committed=0 restored=1\r\n");
                 debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_PASSED\r\n");
+                #[cfg(feature = "qemu-runtime-memory-telemetry")]
+                crate::boot::diagnostics::report_pmm_runtime_telemetry(
+                    &ZYROS_PHYSICAL_MEMORY_DOMAIN_OWNER,
+                    "boot_domain",
+                );
                 boot_pmm_fallback = Some(restored_pmm);
                 report_bootstrap_stack_checkpoint(
                     "post_pmm_capacity_fallback",
@@ -6514,6 +6529,11 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
             "interrupts_disabled=1 candidate_frames_retained=1 status=verified\r\n",
         );
         debugcon_write_str("[DEBUG] ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_PASSED\r\n");
+        #[cfg(feature = "qemu-runtime-memory-telemetry")]
+        crate::boot::diagnostics::report_pmm_runtime_telemetry(
+            &ZYROS_PHYSICAL_MEMORY_DOMAIN_OWNER,
+            "boot_domain",
+        );
         report_bootstrap_stack_checkpoint(
             "post_cr3_rollback",
             bootstrap_stack.start(),

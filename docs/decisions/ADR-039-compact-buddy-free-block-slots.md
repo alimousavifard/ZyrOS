@@ -81,3 +81,15 @@ frame inventory.
 
 No allocator capacity reduction, device-profile admission change, production
 CR3 activation or runtime occupancy counter is authorized by this ADR.
+
+
+## Revalidation — CI #245
+
+The exact-commit CI #245 production/validation split revalidated the 16-byte
+slot representation. The normal production profile exposes 64,952 allocatable
+frames and requires 64,952 Buddy free-block slots, leaving 584 of 65,536 slots
+(99.11%). The total Buddy metadata requirement is 1,049,600 bytes. The eight
+specialized QEMU validation profiles continue to report their own
+source-derived topology requirements. This remains a capacity requirement,
+not live occupancy or a temporal peak, and it does not authorize reducing the
+65,536-slot capacity.

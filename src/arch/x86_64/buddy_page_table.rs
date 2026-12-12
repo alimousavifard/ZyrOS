@@ -1809,6 +1809,13 @@ pub fn run(
         return Err("Buddy experiment did not restore the complete 16-frame zone");
     }
     stack_checkpoint("buddy_final_audit_complete", stack_start, stack_end);
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    crate::boot::diagnostics::report_pmm_runtime_telemetry(
+        &BUDDY_PAGE_TABLE_TEST_DOMAIN_OWNER,
+        "buddy_page_table_validation",
+    );
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    crate::boot::diagnostics::report_buddy_runtime_telemetry(&manager, "page_table_validation");
 
     Ok(BuddyPageTableExperimentReport {
         zone_base,

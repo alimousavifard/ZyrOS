@@ -7,11 +7,15 @@
 
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(feature = "qemu-runtime-memory-telemetry")]
+use core::sync::atomic::AtomicU64;
 
 use super::buddy::{
     BuddyAccounting, BuddyAllocation, BuddyAllocator, BuddyAllocatorError, BuddyAuditError,
     BuddyFreeBlockSlot, BuddyZoneClass, DmaAllocationConstraints,
 };
+#[cfg(feature = "qemu-runtime-memory-telemetry")]
+use super::buddy::BuddyRuntimeTelemetry;
 
 use super::map::MemoryRegionSource;
 use super::reservation::MemoryReservationSource;
@@ -65,6 +69,92 @@ pub struct PhysicalFrameAccounting {
     reusable_frames: usize,
     never_issued_frames: Option<u64>,
     consistent: bool,
+}
+
+#[cfg(feature = "qemu-runtime-memory-telemetry")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PhysicalFrameRuntimeTelemetry {
+    current_allocated_frames: u64,
+    peak_allocated_frames: u64,
+    peak_reusable_slots: usize,
+    peak_issued_frames: u64,
+    successful_allocations: u64,
+    successful_releases: u64,
+}
+
+#[cfg(feature = "qemu-runtime-memory-telemetry")]
+impl PhysicalFrameRuntimeTelemetry {
+    pub const fn current_allocated_frames(self) -> u64 {
+        self.current_allocated_frames
+    }
+
+    pub const fn peak_allocated_frames(self) -> u64 {
+        self.peak_allocated_frames
+    }
+
+    pub const fn peak_reusable_slots(self) -> usize {
+        self.peak_reusable_slots
+    }
+
+    pub const fn peak_issued_frames(self) -> u64 {
+        self.peak_issued_frames
+    }
+
+    pub const fn successful_allocations(self) -> u64 {
+        self.successful_allocations
+    }
+
+    pub const fn successful_releases(self) -> u64 {
+        self.successful_releases
+    }
+}
+
+#[cfg(feature = "qemu-runtime-memory-telemetry")]
+fn atomic_max_u64(target: &AtomicU64, candidate: u64) {
+    let mut current = target.load(Ordering::Relaxed);
+    while candidate > current {
+        match target.compare_exchange_weak(
+            current,
+            candidate,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => break,
+            Err(observed) => current = observed,
+        }
+    }
+}
+
+#[cfg(feature = "qemu-runtime-memory-telemetry")]
+fn atomic_max_usize(target: &AtomicUsize, candidate: usize) {
+    let mut current = target.load(Ordering::Relaxed);
+    while candidate > current {
+        match target.compare_exchange_weak(
+            current,
+            candidate,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => break,
+            Err(observed) => current = observed,
+        }
+    }
+}
+
+#[cfg(feature = "qemu-runtime-memory-telemetry")]
+fn atomic_saturating_increment(target: &AtomicU64) {
+    let mut current = target.load(Ordering::Relaxed);
+    while current < u64::MAX {
+        match target.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => break,
+            Err(observed) => current = observed,
+        }
+    }
 }
 
 impl PhysicalFrameAccounting {
@@ -198,6 +288,18 @@ impl<'a> FrameFreeError<'a> {
 #[must_use = "retain the one-shot owner while its allocator or frame tokens exist"]
 pub struct PhysicalMemoryDomainOwner {
     claimed: AtomicBool,
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    peak_allocated_frames: AtomicU64,
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    current_allocated_frames: AtomicU64,
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    peak_reusable_slots: AtomicUsize,
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    peak_issued_frames: AtomicU64,
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    successful_allocations: AtomicU64,
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    successful_releases: AtomicU64,
 }
 
 impl PhysicalMemoryDomainOwner {
@@ -206,12 +308,65 @@ impl PhysicalMemoryDomainOwner {
     pub const fn new() -> Self {
         Self {
             claimed: AtomicBool::new(false),
+            #[cfg(feature = "qemu-runtime-memory-telemetry")]
+            peak_allocated_frames: AtomicU64::new(0),
+            #[cfg(feature = "qemu-runtime-memory-telemetry")]
+            current_allocated_frames: AtomicU64::new(0),
+            #[cfg(feature = "qemu-runtime-memory-telemetry")]
+            peak_reusable_slots: AtomicUsize::new(0),
+            #[cfg(feature = "qemu-runtime-memory-telemetry")]
+            peak_issued_frames: AtomicU64::new(0),
+            #[cfg(feature = "qemu-runtime-memory-telemetry")]
+            successful_allocations: AtomicU64::new(0),
+            #[cfg(feature = "qemu-runtime-memory-telemetry")]
+            successful_releases: AtomicU64::new(0),
         }
     }
 
     /// Whether this owner currently retains its one-shot physical-domain claim.
     pub fn is_claimed(&self) -> bool {
         self.claimed.load(Ordering::Acquire)
+    }
+
+    /// Return cumulative PMM high-water telemetry for this physical domain.
+    ///
+    /// The counters are compiled only into explicit QEMU validation builds.
+    /// They remain attached to the domain owner across reversible PMM
+    /// reconstruction, so a fallback does not erase earlier observations.
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    pub fn runtime_telemetry_snapshot(&self) -> PhysicalFrameRuntimeTelemetry {
+        PhysicalFrameRuntimeTelemetry {
+            current_allocated_frames: self.current_allocated_frames.load(Ordering::Relaxed),
+            peak_allocated_frames: self.peak_allocated_frames.load(Ordering::Relaxed),
+            peak_reusable_slots: self.peak_reusable_slots.load(Ordering::Relaxed),
+            peak_issued_frames: self.peak_issued_frames.load(Ordering::Relaxed),
+            successful_allocations: self.successful_allocations.load(Ordering::Relaxed),
+            successful_releases: self.successful_releases.load(Ordering::Relaxed),
+        }
+    }
+
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    fn record_allocation(
+        &self,
+        allocated_frames: u64,
+        issued_frames: u64,
+        reusable_slots: usize,
+    ) {
+        self.current_allocated_frames
+            .store(allocated_frames, Ordering::Relaxed);
+        atomic_max_u64(&self.peak_allocated_frames, allocated_frames);
+        atomic_max_u64(&self.peak_issued_frames, issued_frames);
+        atomic_max_usize(&self.peak_reusable_slots, reusable_slots);
+        atomic_saturating_increment(&self.successful_allocations);
+    }
+
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    fn record_release(&self, allocated_frames: u64, reusable_slots: usize) {
+        self.current_allocated_frames
+            .store(allocated_frames, Ordering::Relaxed);
+        atomic_max_u64(&self.peak_allocated_frames, allocated_frames);
+        atomic_max_usize(&self.peak_reusable_slots, reusable_slots);
+        atomic_saturating_increment(&self.successful_releases);
     }
 }
 
@@ -457,6 +612,12 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
 
             self.free_count -= 1;
             self.allocated_frames = allocated_frames;
+            #[cfg(feature = "qemu-runtime-memory-telemetry")]
+            self._domain_owner.record_allocation(
+                self.allocated_frames,
+                self.issued_frames,
+                self.free_count,
+            );
 
             return Ok(Some(PhysicalFrame {
                 start_address: address,
@@ -515,6 +676,12 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
                 self.next_address = next_address;
                 self.issued_frames = issued_frames;
                 self.allocated_frames = allocated_frames;
+                #[cfg(feature = "qemu-runtime-memory-telemetry")]
+                self._domain_owner.record_allocation(
+                    self.allocated_frames,
+                    self.issued_frames,
+                    self.free_count,
+                );
 
                 return Ok(Some(PhysicalFrame {
                     start_address: candidate,
@@ -613,6 +780,9 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
         self.free_storage[self.free_count] = address;
         self.free_count += 1;
         self.allocated_frames = allocated_frames;
+        #[cfg(feature = "qemu-runtime-memory-telemetry")]
+        self._domain_owner
+            .record_release(self.allocated_frames, self.free_count);
         Ok(())
     }
 
@@ -1409,6 +1579,11 @@ impl<'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
 
     pub fn free_metadata_slots(&self) -> usize {
         self.allocator.free_metadata_slots()
+    }
+
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    pub const fn runtime_telemetry_snapshot(&self) -> BuddyRuntimeTelemetry {
+        self.allocator.runtime_telemetry_snapshot()
     }
 
     pub fn largest_free_order(&self) -> Option<u8> {
@@ -2213,6 +2388,8 @@ pub struct ClaimedBuddyZoneManager<'zones, 'claim, 'set, 'workspace, 'source, S:
 {
     zones: &'zones mut [ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>],
     frame_size: FrameSize,
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    runtime_telemetry: BuddyRuntimeTelemetry,
 }
 
 impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
@@ -2271,7 +2448,89 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
         zones: &'zones mut [ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>],
         frame_size: FrameSize,
     ) -> Self {
-        Self { zones, frame_size }
+        #[cfg(feature = "qemu-runtime-memory-telemetry")]
+        let runtime_telemetry = {
+            let mut telemetry = BuddyRuntimeTelemetry::empty();
+            for zone in zones.iter() {
+                let zone_telemetry = zone.runtime_telemetry_snapshot();
+                match telemetry
+                    .current_allocated_frames
+                    .checked_add(zone_telemetry.current_allocated_frames)
+                {
+                    Some(value) => telemetry.current_allocated_frames = value,
+                    None => telemetry.valid = false,
+                }
+                match telemetry
+                    .current_allocated_blocks
+                    .checked_add(zone_telemetry.current_allocated_blocks)
+                {
+                    Some(value) => telemetry.current_allocated_blocks = value,
+                    None => telemetry.valid = false,
+                }
+                match telemetry
+                    .current_free_block_slots_occupied
+                    .checked_add(zone_telemetry.current_free_block_slots_occupied)
+                {
+                    Some(value) => telemetry.current_free_block_slots_occupied = value,
+                    None => telemetry.valid = false,
+                }
+                telemetry.valid &= zone_telemetry.valid;
+            }
+            telemetry.peak_allocated_frames = telemetry.current_allocated_frames;
+            telemetry.peak_allocated_blocks = telemetry.current_allocated_blocks;
+            telemetry.peak_free_block_slots_occupied =
+                telemetry.current_free_block_slots_occupied;
+            telemetry
+        };
+        Self {
+            zones,
+            frame_size,
+            #[cfg(feature = "qemu-runtime-memory-telemetry")]
+            runtime_telemetry,
+        }
+    }
+
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    fn refresh_runtime_telemetry(&mut self, allocation: bool) {
+        let mut allocated_frames = 0u64;
+        let mut allocated_blocks = 0u64;
+        let mut occupied_free_block_slots = 0usize;
+        let mut valid = true;
+
+        for zone in self.zones.iter() {
+            let zone_telemetry = zone.runtime_telemetry_snapshot();
+            match allocated_frames.checked_add(zone_telemetry.current_allocated_frames) {
+                Some(value) => allocated_frames = value,
+                None => valid = false,
+            }
+            match allocated_blocks.checked_add(zone_telemetry.current_allocated_blocks) {
+                Some(value) => allocated_blocks = value,
+                None => valid = false,
+            }
+            match occupied_free_block_slots
+                .checked_add(zone_telemetry.current_free_block_slots_occupied)
+            {
+                Some(value) => occupied_free_block_slots = value,
+                None => valid = false,
+            }
+            valid &= zone_telemetry.valid;
+        }
+
+        let telemetry = &mut self.runtime_telemetry;
+        telemetry.current_allocated_frames = allocated_frames;
+        telemetry.current_allocated_blocks = allocated_blocks;
+        telemetry.current_free_block_slots_occupied = occupied_free_block_slots;
+        telemetry.peak_allocated_frames = telemetry.peak_allocated_frames.max(allocated_frames);
+        telemetry.peak_allocated_blocks = telemetry.peak_allocated_blocks.max(allocated_blocks);
+        telemetry.peak_free_block_slots_occupied = telemetry
+            .peak_free_block_slots_occupied
+            .max(occupied_free_block_slots);
+        telemetry.valid &= valid;
+        if allocation {
+            telemetry.successful_allocations = telemetry.successful_allocations.saturating_add(1);
+        } else {
+            telemetry.successful_releases = telemetry.successful_releases.saturating_add(1);
+        }
     }
 
     /// Revalidate every zone's source-derived geometry and internal Buddy
@@ -2445,6 +2704,8 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
             let allocation = self.zones[index]
                 .allocate_with_dma_constraints(order, constraints)?
                 .ok_or(BuddyAllocatorError::CorruptMetadata)?;
+            #[cfg(feature = "qemu-runtime-memory-telemetry")]
+            self.refresh_runtime_telemetry(true);
             return Ok(Some(ClaimedBuddyZoneAllocation { allocation }));
         }
         if metadata_full {
@@ -2539,7 +2800,11 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
         };
 
         match self.zones[index].free(allocation.allocation) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                #[cfg(feature = "qemu-runtime-memory-telemetry")]
+                self.refresh_runtime_telemetry(false);
+                Ok(())
+            }
             Err(error) => Err(claimed_zone_free_error(
                 error.reason(),
                 ClaimedBuddyZoneAllocation {
@@ -2629,6 +2894,18 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
 
     pub fn zone_allocated_frames(&self, index: usize) -> Option<u64> {
         self.zones.get(index).map(|zone| zone.allocated_frames())
+    }
+
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    pub const fn runtime_telemetry_snapshot(&self) -> BuddyRuntimeTelemetry {
+        self.runtime_telemetry
+    }
+
+    #[cfg(feature = "qemu-runtime-memory-telemetry")]
+    pub fn zone_runtime_telemetry(&self, index: usize) -> Option<BuddyRuntimeTelemetry> {
+        self.zones
+            .get(index)
+            .map(|zone| zone.runtime_telemetry_snapshot())
     }
 
     pub fn total_frames(&self) -> Option<u64> {
