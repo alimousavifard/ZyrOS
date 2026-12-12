@@ -4877,11 +4877,11 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         arch::x86_64::serial::write_dec_u64(buddy_page_table_report.nx_preflight_tlb_plans());
         arch::x86_64::serial::write_str(" nxe=");
         arch::x86_64::serial::write_dec_u64(
-            buddy_page_table_report.nx_preflight_nxe_enabled() as u64,
+            buddy_page_table_report.nx_preflight_nxe_enabled() as u64
         );
         arch::x86_64::serial::write_str(" interrupts_disabled=");
         arch::x86_64::serial::write_dec_u64(
-            buddy_page_table_report.nx_preflight_interrupts_disabled() as u64
+            buddy_page_table_report.nx_preflight_interrupts_disabled() as u64,
         );
         arch::x86_64::serial::write_str(" status=passed\r\n");
         if buddy_page_table_report.nx_rollback_test_verified() {
