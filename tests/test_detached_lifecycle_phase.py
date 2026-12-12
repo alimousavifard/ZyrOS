@@ -17,13 +17,15 @@ class DetachedLifecyclePhaseTests(unittest.TestCase):
         self.orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
         self.phase = PHASE.read_text(encoding="utf-8")
 
-    def test_phase_is_registered_after_the_existing_typed_inventory_modules(self) -> None:
-        self.assertIn(
-            "mod reservation_state;\n"
-            '#[cfg(feature = "qemu-buddy-page-table-test")]\n'
-            "mod buddy_experiment;\nmod detached_lifecycle;",
-            self.orchestrator,
-        )
+    def test_phase_modules_follow_rustfmt_canonical_module_order(self) -> None:
+        module_names = [
+            line.removeprefix("mod ").removesuffix(";")
+            for line in self.orchestrator.splitlines()
+            if line.startswith("mod ") and line.endswith(";")
+        ]
+        self.assertEqual(module_names, sorted(module_names))
+        self.assertIn("buddy_experiment", module_names)
+        self.assertIn("detached_lifecycle", module_names)
 
     def test_both_lifecycle_phases_remain_at_the_original_boot_boundaries(self) -> None:
         owned = self.orchestrator.index("detached_lifecycle::run_owned_page_table_lifecycle(")

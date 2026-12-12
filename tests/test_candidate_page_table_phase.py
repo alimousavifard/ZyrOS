@@ -21,14 +21,14 @@ class CandidatePageTablePhaseTests(unittest.TestCase):
         self.workspaces = WORKSPACES.read_text(encoding="utf-8")
         self.paging_build = PAGING_BUILD.read_text(encoding="utf-8")
 
-    def test_phase_is_registered_in_canonical_module_order(self) -> None:
-        expected = (
-            "mod activation_readiness;\nmod buddy_planning;\nmod buddy_rehearsal;\nmod candidate_hhdm;\n"
-            "mod candidate_page_table;\nmod critical_mapping_inventory;\n"
-            "mod descriptor_state;\nmod frame_smoke_test;\nmod machine_inventory;\n"
-            "mod pmm_preparation;\nmod reservation_build;\nmod reservation_state;"
-        )
-        self.assertIn(expected, self.orchestrator)
+    def test_candidate_page_table_module_is_registered_in_canonical_order(self) -> None:
+        module_names = [
+            line.removeprefix("mod ").removesuffix(";")
+            for line in self.orchestrator.splitlines()
+            if line.startswith("mod ") and line.endswith(";")
+        ]
+        self.assertEqual(module_names, sorted(module_names))
+        self.assertIn("candidate_page_table", module_names)
 
     def test_orchestrator_calls_the_phase_at_the_original_stack_checkpoint(self) -> None:
         call = self.orchestrator.index("candidate_page_table::initialize(")

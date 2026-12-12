@@ -17,15 +17,14 @@ class CriticalMappingInventoryPhaseTests(unittest.TestCase):
         self.orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
         self.phase = PHASE.read_text(encoding="utf-8")
 
-    def test_phase_is_registered_in_canonical_module_order(self) -> None:
-        expected = (
-            "mod activation_readiness;\nmod buddy_planning;\nmod buddy_rehearsal;\nmod candidate_hhdm;\n"
-            "mod candidate_page_table;\nmod critical_mapping_inventory;\n"
-            "mod descriptor_state;\n"
-            "mod frame_smoke_test;\nmod machine_inventory;\n"
-            "mod pmm_preparation;\nmod reservation_build;\nmod reservation_state;"
-        )
-        self.assertIn(expected, self.orchestrator)
+    def test_critical_mapping_inventory_module_is_registered_in_canonical_order(self) -> None:
+        module_names = [
+            line.removeprefix("mod ").removesuffix(";")
+            for line in self.orchestrator.splitlines()
+            if line.startswith("mod ") and line.endswith(";")
+        ]
+        self.assertEqual(module_names, sorted(module_names))
+        self.assertIn("critical_mapping_inventory", module_names)
 
     def test_inventory_build_stays_after_candidate_table_checkpoint_and_before_audits(self) -> None:
         checkpoint = self.orchestrator.index('"post_candidate_table_pool_init"')

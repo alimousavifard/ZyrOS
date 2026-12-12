@@ -19,14 +19,14 @@ class ReservationStatePhaseTests(unittest.TestCase):
         self.orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
         self.phase = RESERVATION_STATE.read_text(encoding="utf-8")
 
-    def test_phase_is_registered_after_existing_typed_inventory_modules(self) -> None:
-        self.assertIn(
-            "mod activation_readiness;\nmod buddy_planning;\nmod buddy_rehearsal;\nmod candidate_hhdm;\n"
-            "mod candidate_page_table;\nmod critical_mapping_inventory;\n"
-            "mod descriptor_state;\nmod frame_smoke_test;\nmod machine_inventory;\n"
-            "mod pmm_preparation;\nmod reservation_build;\nmod reservation_state;",
-            self.orchestrator,
-        )
+    def test_reservation_state_module_is_registered_in_canonical_order(self) -> None:
+        module_names = [
+            line.removeprefix("mod ").removesuffix(";")
+            for line in self.orchestrator.splitlines()
+            if line.startswith("mod ") and line.endswith(";")
+        ]
+        self.assertEqual(module_names, sorted(module_names))
+        self.assertIn("reservation_state", module_names)
 
     def test_reservation_coverage_uses_typed_read_only_evidence(self) -> None:
         self.assertIn("reservation_state::audit_coverage(", self.orchestrator)

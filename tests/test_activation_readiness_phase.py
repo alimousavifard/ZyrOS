@@ -18,15 +18,14 @@ class ActivationReadinessPhaseTests(unittest.TestCase):
         self.orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
         self.phase = PHASE.read_text(encoding="utf-8")
 
-    def test_phase_is_registered_in_canonical_module_order(self) -> None:
-        expected = (
-            "mod activation_readiness;\nmod buddy_planning;\nmod buddy_rehearsal;\n"
-            "mod candidate_hhdm;\nmod candidate_page_table;\n"
-            "mod critical_mapping_inventory;\nmod descriptor_state;\n"
-            "mod frame_smoke_test;\nmod machine_inventory;\n"
-            "mod pmm_preparation;\nmod reservation_build;\nmod reservation_state;"
-        )
-        self.assertIn(expected, self.orchestrator)
+    def test_activation_readiness_module_is_registered_in_canonical_order(self) -> None:
+        module_names = [
+            line.removeprefix("mod ").removesuffix(";")
+            for line in self.orchestrator.splitlines()
+            if line.startswith("mod ") and line.endswith(";")
+        ]
+        self.assertEqual(module_names, sorted(module_names))
+        self.assertIn("activation_readiness", module_names)
 
     def test_phase_runs_after_candidate_hhdm_and_populated_preflight(self) -> None:
         candidate_hhdm = self.orchestrator.index("candidate_hhdm::prepare(")

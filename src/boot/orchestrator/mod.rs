@@ -6,20 +6,20 @@
 //! their dedicated sibling modules.
 
 mod activation_readiness;
+#[cfg(feature = "qemu-buddy-page-table-test")]
+mod buddy_experiment;
 mod buddy_planning;
 mod buddy_rehearsal;
 mod candidate_hhdm;
 mod candidate_page_table;
 mod critical_mapping_inventory;
 mod descriptor_state;
+mod detached_lifecycle;
 mod frame_smoke_test;
 mod machine_inventory;
 mod pmm_preparation;
 mod reservation_build;
 mod reservation_state;
-#[cfg(feature = "qemu-buddy-page-table-test")]
-mod buddy_experiment;
-mod detached_lifecycle;
 
 use self::buddy_rehearsal::BuddyBatchOutcome;
 use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;

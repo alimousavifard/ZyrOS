@@ -30,8 +30,22 @@ case "$MODE" in
     fi
     ;;
   --check)
-    cargo fmt --all -- --check
-    cargo fmt --manifest-path platform/Cargo.toml --all -- --check
+    format_status=0
+    if cargo fmt --all -- --check; then
+      echo "[RUSTFMT] Kernel workspace formatting passed"
+    else
+      echo "[RUSTFMT] Kernel workspace formatting failed" >&2
+      format_status=1
+    fi
+    if cargo fmt --manifest-path platform/Cargo.toml --all -- --check; then
+      echo "[RUSTFMT] Hosted Platform workspace formatting passed"
+    else
+      echo "[RUSTFMT] Hosted Platform workspace formatting failed" >&2
+      format_status=1
+    fi
+    if [[ "$format_status" -ne 0 ]]; then
+      exit "$format_status"
+    fi
     : > build/rustfmt-changed-files.txt
     ;;
   *)

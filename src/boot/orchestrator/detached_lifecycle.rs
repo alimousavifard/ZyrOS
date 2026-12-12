@@ -17,8 +17,7 @@ pub(super) fn run_owned_page_table_lifecycle<'allocator, S>(
     frame_allocator: &mut PhysicalFrameAllocator<'allocator, S>,
     page_table_levels: u8,
     physical_address_bits: u8,
-)
-where
+) where
     S: MemoryRegionSource,
 {
     const TABLE_FRAME_WORKSPACE_CAPACITY: usize = 5;
@@ -91,9 +90,7 @@ where
     } {
         Ok(table) => table,
         Err(error) => {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Owned page-table lifecycle initialization: ",
-            );
+            arch::x86_64::serial::write_str("[FAIL] Owned page-table lifecycle initialization: ");
             arch::x86_64::serial::write_str(error.as_str());
             arch::x86_64::serial::write_str("\r\n");
             debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
@@ -136,17 +133,14 @@ where
     let released_table_frames = match reclaimed_table_frames.release_all() {
         Ok(count) => count,
         Err(error) => {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Returning owned page-table frames to PMM: ",
-            );
+            arch::x86_64::serial::write_str("[FAIL] Returning owned page-table frames to PMM: ");
             arch::x86_64::serial::write_str(error.as_str());
             arch::x86_64::serial::write_str("\r\n");
             debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
     };
-    if released_table_frames != table_frame_count
-        || reclaimed_table_frames.remaining_frames() != 0
+    if released_table_frames != table_frame_count || reclaimed_table_frames.remaining_frames() != 0
     {
         arch::x86_64::serial::write_str(
             "[FAIL] Owned page-table frame release count is inconsistent.\r\n",
@@ -208,16 +202,16 @@ where
     }
 
     if let Err(error) = frame_allocator.free_frame(backing_frame) {
-        arch::x86_64::serial::write_str(
-            "[FAIL] Returning page-table lifecycle backing frame: ",
-        );
+        arch::x86_64::serial::write_str("[FAIL] Returning page-table lifecycle backing frame: ");
         arch::x86_64::serial::write_str(error.reason().as_str());
         arch::x86_64::serial::write_str("\r\n");
         debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
 
-    arch::x86_64::serial::write_str("[ OK ] Detached page-table frame ownership, reclamation, and PMM reuse test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Detached page-table frame ownership, reclamation, and PMM reuse test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_OWNED_PAGE_TABLE_FRAME_RECLAIM_PASSED\r\n");
 }
 
@@ -228,8 +222,7 @@ pub(super) fn run_registered_address_space_destruction<'allocator, S>(
     frame_allocator: &mut PhysicalFrameAllocator<'allocator, S>,
     page_table_levels: u8,
     physical_address_bits: u8,
-)
-where
+) where
     S: MemoryRegionSource,
 {
     const DESTROY_TABLE_FRAME_CAPACITY: usize = 5;
@@ -311,9 +304,7 @@ where
     let destroy_page_size = match memory::PageSize::new(4096) {
         Ok(size) => size,
         Err(_) => {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Registered destruction page size invalid.\r\n",
-            );
+            arch::x86_64::serial::write_str("[FAIL] Registered destruction page size invalid.\r\n");
             debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -360,8 +351,7 @@ where
                 memory::AddressSpaceError::MappingsRemain,
             ),
         )
-        || registered_space.info().map(|info| info.state())
-            != Ok(memory::AddressSpaceState::Ready)
+        || registered_space.info().map(|info| info.state()) != Ok(memory::AddressSpaceState::Ready)
         || registered_space.info().map(|info| info.mapping_count()) != Ok(1)
         || registered_space.unmap_4k(destroy_virtual).is_err()
     {
@@ -373,9 +363,7 @@ where
     }
 
     if let Err(error) = frame_allocator.free_frame(backing_frame) {
-        arch::x86_64::serial::write_str(
-            "[FAIL] Returning registered destruction backing frame: ",
-        );
+        arch::x86_64::serial::write_str("[FAIL] Returning registered destruction backing frame: ");
         arch::x86_64::serial::write_str(error.reason().as_str());
         arch::x86_64::serial::write_str("\r\n");
         let _returned_frame = error.into_frame();
@@ -400,9 +388,7 @@ where
     let released_count = match destruction.release_all() {
         Ok(count) => count,
         Err(error) => {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Registered address-space resource release: ",
-            );
+            arch::x86_64::serial::write_str("[FAIL] Registered address-space resource release: ");
             arch::x86_64::serial::write_str(error.as_str());
             arch::x86_64::serial::write_str("\r\n");
             debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_FAILED\r\n");
@@ -438,6 +424,8 @@ where
         arch::x86_64::halt_forever();
     }
 
-    arch::x86_64::serial::write_str("[ OK ] Registered detached address-space destruction and resource audit test passed\r\n");
+    arch::x86_64::serial::write_str(
+        "[ OK ] Registered detached address-space destruction and resource audit test passed\r\n",
+    );
     debugcon_write_str("[DEBUG] ZYROS_REGISTERED_ADDRESS_SPACE_DESTROY_PASSED\r\n");
 }
