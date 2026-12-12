@@ -393,7 +393,7 @@ the 16 KiB target and 2 KiB hard minimum passed in every profile. K-03B is
 accepted. Preserve the 64 KiB bootstrap Stack, BSS reservations, W^X,
 ownership contracts and rollback behavior in future changes.
 
-## K-04 — Typed Boot Phases (in progress; through K-04D4 accepted by CI #242; K-04D5 next)
+## K-04 — Typed Boot Phases (in progress; through K-04D4 accepted by CI #242; K-04D5 implementation prepared, pending exact-commit CI)
 
 The current `src/boot/orchestrator/mod.rs` remains a large single-BSP
 orchestrator. Its post-BootInfo flow still includes Buddy zone planning and
@@ -525,6 +525,32 @@ reclaim frames or allocate from the heap. The preceding HHDM alias-policy
 audit remains at its caller boundary. K-04D4 read-only activation readiness is
 accepted by exact-commit CI #242. Production CR3 activation remains NO-GO.
 
+### K-04D5 — Detached lifecycle and NX transaction (implementation prepared; pending exact-commit CI)
+
+The prepared refactor extracts the existing PMM-backed detached page-table
+ownership/reclaim/reuse check and registered address-space retirement/destruction
+check into `detached_lifecycle.rs`. Both functions borrow the original direct-map
+view and PMM explicitly, remain non-inlined for stack attribution, and preserve
+their original fail-closed serial/Debugcon diagnostics and caller-side Stack
+checkpoints.
+
+The feature-gated `buddy_experiment.rs` owns the orchestration call and ordered
+reporting for the existing architecture-level Buddy page-table experiment. The
+actual page-table construction, active-HHDM alias audit, NX preflight, NX commit,
+TLB invalidation and injected rollback implementation remain in
+`src/arch/x86_64/buddy_page_table.rs`; they are not duplicated or rewritten by
+this extraction. The QEMU-only feature gate, all experiment report fields and
+all pre/post Stack checkpoints remain required.
+
+This is a source-organization change only. It does not activate the candidate
+root, write CR3, enable interrupts, change the production page table, add heap
+allocation, introduce global mutable state, or commit PMM-to-Buddy ownership.
+The exact-commit CI run must pass strict Rustfmt, repository and host/platform
+tests, freestanding checks, both Clippy jobs, Kernel/ELF/W^X/ISO checks and all
+nine QEMU profiles. Every profile must retain at least 16,384 bytes of final
+Bootstrap Stack headroom. Until that run passes, K-04D5 is prepared but not
+accepted; production CR3 activation remains NO-GO.
+
 ### Remaining K-04D substeps
 
 1. **K-04D1 — Candidate table-pool initialization:** accepted by CI #226.
@@ -532,8 +558,9 @@ accepted by exact-commit CI #242. Production CR3 activation remains NO-GO.
 3. **K-04D3 — HHDM population and admission:** accepted by CI #231; detached
    HHDM mapping, 2 MiB lifecycle, Buddy admission and candidate-table reachability.
 4. **K-04D4 — Activation readiness:** accepted by exact-commit CI #242.
-5. **K-04D5 — Detached lifecycle and NX transaction:** next; address-space
-   lifecycle, Buddy page-table experiment and HHDM NX commit/rollback.
+5. **K-04D5 — Detached lifecycle and NX transaction:** implementation
+   prepared; pending exact-commit CI for address-space lifecycle, Buddy
+   page-table experiment and HHDM NX commit/rollback orchestration.
 6. **K-04E — Final allocator handoff:** critical-table reclamation, final PMM
    quiescence, one-way Buddy commit, post-commit probes and capacity fallback.
 7. **K-04F — Finalization:** test-only CR3 rollback, post-resume retention audit,

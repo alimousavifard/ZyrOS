@@ -263,17 +263,24 @@ class BootDiagnosticTests(unittest.TestCase):
         self.assertEqual(positions, sorted(positions))
 
         orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
-        call_start = orchestrator.index("arch::x86_64::buddy_page_table::run(")
-        call_end = orchestrator.index(") {", call_start)
-        call = orchestrator[call_start:call_end]
-        self.assertIn("bootstrap_stack.start()", call)
-        self.assertIn("bootstrap_stack.end()", call)
-        self.assertIn("report_bootstrap_stack_checkpoint", call)
-        gate_start = orchestrator.rfind(
-            '#[cfg(feature = "qemu-buddy-page-table-test")]', 0, call_start
+        experiment = (ROOT / "src" / "boot" / "orchestrator" / "buddy_experiment.rs").read_text(
+            encoding="utf-8"
         )
-        self.assertGreaterEqual(gate_start, 0)
-        self.assertLess(gate_start, call_start)
+        call_start = experiment.index("arch::x86_64::buddy_page_table::run(")
+        call_end = experiment.index(") {", call_start)
+        call = experiment[call_start:call_end]
+        self.assertIn("stack_start", call)
+        self.assertIn("stack_end", call)
+        self.assertIn("report_bootstrap_stack_checkpoint", call)
+        buddy_call = orchestrator.index("buddy_experiment::run(")
+        buddy_gate = orchestrator.rfind(
+            '#[cfg(feature = "qemu-buddy-page-table-test")]', 0, buddy_call
+        )
+        self.assertGreaterEqual(buddy_gate, 0)
+        self.assertIn(
+            '#[cfg(feature = "qemu-buddy-page-table-test")]\nmod buddy_experiment;',
+            orchestrator,
+        )
 
     def test_buddy_page_table_module_is_validation_only(self) -> None:
         module = (ROOT / "src" / "arch" / "x86_64" / "mod.rs").read_text(

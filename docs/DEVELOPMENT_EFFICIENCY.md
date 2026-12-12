@@ -203,3 +203,40 @@ baseline to `-D warnings`.
 The 135-second post-checkout duration is a single-run observation, not a
 performance guarantee. The cache restore was a previous-commit cache hit, not
 a cold build.
+
+
+## CI #251 — D-05 exact-commit acceptance observation
+
+GitHub Actions run [#251](https://github.com/alimousavifard/ZyrOS/actions/runs/49014469545)
+completed successfully for exact commit
+`8c52191df209f20a9a37bf22181612cf0e029ff2` in **1m 41s**. The run summary
+shows one `Build kernel and boot-test in QEMU` job and six uploaded artifacts.
+The workflow retains the complete validation chain, including the Python
+regressions, metadata and dependency-policy checks, Rust formatting and build
+checks, ELF/W^X and ISO validation, and all nine QEMU profiles. This accepts
+D-05's test-runner and source-packaging changes at that commit.
+
+The 101-second duration is a single-run observation. Do not attribute the full
+difference from CI #242's 2m 33s to D-05 without comparing cache-hit state,
+runner setup and per-step timings from both runs. The public run summary does
+not expose the detailed artifact contents used for stack and resource
+measurements; do not copy prior-run telemetry values into this run's record.
+
+
+### D-06 — Pin the Rust toolchain and close Kernel lint coverage
+
+The CI workflow currently installs the moving `stable` channel and records the
+resolved `rustc` version in the Cargo cache identity. That is useful telemetry,
+but it does not make builds reproducible across future workflow runs. Pin the
+exact Rust release in `rust-toolchain.toml` and CI, then update it only through
+a dedicated, reviewable toolchain change that records the compiler and Cargo
+versions.
+
+CI currently runs Clippy for `zyros-memory-core` and the hosted platform, while
+the freestanding Kernel is built, ELF-audited and boot-tested but is not itself
+a Clippy target. Add Kernel Clippy coverage first as a visible warning baseline,
+including the feature-gated Buddy experiment, then introduce a touched-code
+warning ratchet. Do not use blanket `allow` attributes or `-D warnings` until
+the existing Kernel warning debt has been measured and reduced. Keep the nine
+QEMU profiles as the runtime acceptance layer; Clippy is complementary, not a
+replacement.

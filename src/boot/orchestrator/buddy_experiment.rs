@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Buddy-backed detached page-table experiment and HHDM NX transaction audit.
+//!
+//! The architecture module owns the mapping and NX commit/rollback algorithm;
+//! this orchestrator phase preserves its boot ordering and evidence diagnostics.
+
+use crate::arch;
+use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
+use crate::arch::x86_64::direct_map::DirectMapView;
+use crate::arch::x86_64::paging_inspect::PageTableInspector;
+use crate::boot::diagnostics::report_bootstrap_stack_checkpoint;
+use crate::memory::MemoryReservationSource;
+
+/// Run the existing Buddy page-table experiment and publish its ordered audit.
+#[inline(never)]
+pub(super) fn run(
+    active_page_table: &PageTableInspector<'_>,
+    direct_map: &DirectMapView,
+    reservations: &dyn MemoryReservationSource,
+    levels: u8,
+    physical_address_bits: u8,
+    stack_start: u64,
+    stack_end: u64,
+) {
+    // Exercise the generic page-table builder with real, domain-claimed Buddy
+    // frame tokens. The test uses a dedicated subrange of the KernelImage
+    // reservation, so it cannot overlap the normal PMM's allocatable inventory.
+    report_bootstrap_stack_checkpoint(
+        "pre_buddy_page_table_experiment",
+        stack_start,
+        stack_end,
+    );
+    let buddy_page_table_report = match arch::x86_64::buddy_page_table::run(
+        active_page_table,
+        direct_map,
+        reservations,
+        levels,
+        physical_address_bits,
+        stack_start,
+        stack_end,
+        report_bootstrap_stack_checkpoint,
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            arch::x86_64::serial::write_str(
+                "[FAIL] Buddy-backed detached page-table experiment: ",
+            );
+            arch::x86_64::serial::write_str(error);
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    report_bootstrap_stack_checkpoint(
+        "post_buddy_page_table_experiment",
+        stack_start,
+        stack_end,
+    );
+    arch::x86_64::serial::write_str(concat!(
+        "[ OK ] Buddy-backed detached page-table allocation, map/unmap, and ",
+        "reclamation passed\r\n",
+    ));
+    arch::x86_64::serial::write_str("[BUDDY-PGTABLE] zone_base=");
+    arch::x86_64::serial::write_hex_u64(buddy_page_table_report.zone_base());
+    arch::x86_64::serial::write_str(" zone_frames=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.zone_frames());
+    arch::x86_64::serial::write_str(" table_frames=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.table_frames());
+    arch::x86_64::serial::write_str(" backing_frame=");
+    arch::x86_64::serial::write_hex_u64(buddy_page_table_report.backing_frame());
+    arch::x86_64::serial::write_str(" mapped_va=");
+    arch::x86_64::serial::write_hex_u64(buddy_page_table_report.mapping_virtual_address());
+    arch::x86_64::serial::write_str(" released_table_frames=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.released_table_frames());
+    arch::x86_64::serial::write_str(" final_free_frames=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.final_free_frames());
+    arch::x86_64::serial::write_str("\r\n");
+    report_bootstrap_stack_checkpoint(
+        "post_page_table_experiments",
+        stack_start,
+        stack_end,
+    );
+    arch::x86_64::serial::write_str("[BUDDY-HHDM-ACTIVE] pages=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_pages_checked());
+    arch::x86_64::serial::write_str(" writable=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_writable_pages());
+    arch::x86_64::serial::write_str(" user=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.active_hhdm_user_accessible_pages(),
+    );
+    arch::x86_64::serial::write_str(" executable=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_executable_pages());
+    arch::x86_64::serial::write_str(" wx=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.active_hhdm_writable_executable_pages(),
+    );
+    arch::x86_64::serial::write_str(" source=limine-inherited scope=reserved-test-zone ");
+    arch::x86_64::serial::write_str("phase=pre-transition remediation=committed\r\n");
+    arch::x86_64::serial::write_str("[BUDDY-HHDM-RANGE] physical_base=");
+    arch::x86_64::serial::write_hex_u64(buddy_page_table_report.active_hhdm_physical_base());
+    arch::x86_64::serial::write_str(" virtual_base=");
+    arch::x86_64::serial::write_hex_u64(buddy_page_table_report.active_hhdm_virtual_base());
+    arch::x86_64::serial::write_str(" bytes=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.zone_frames() * 4096);
+    arch::x86_64::serial::write_str(" pages=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_pages_checked());
+    arch::x86_64::serial::write_str(" leaf_entries=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_leaf_entries());
+    arch::x86_64::serial::write_str(" min_leaf_bytes=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.active_hhdm_minimum_leaf_bytes(),
+    );
+    arch::x86_64::serial::write_str(" max_leaf_bytes=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.active_hhdm_maximum_leaf_bytes(),
+    );
+    arch::x86_64::serial::write_str("\r\n");
+    arch::x86_64::serial::write_str("[BUDDY-HHDM-NX-PREFLIGHT] pages=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.nx_preflight_pages());
+    arch::x86_64::serial::write_str(" tlb_plans=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.nx_preflight_tlb_plans());
+    arch::x86_64::serial::write_str(" nxe=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.nx_preflight_nxe_enabled() as u64
+    );
+    arch::x86_64::serial::write_str(" interrupts_disabled=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.nx_preflight_interrupts_disabled() as u64,
+    );
+    arch::x86_64::serial::write_str(" status=passed\r\n");
+    if buddy_page_table_report.nx_rollback_test_verified() {
+        arch::x86_64::serial::write_str("[BUDDY-HHDM-NX-ROLLBACK-TEST] published_ptes=");
+        arch::x86_64::serial::write_dec_u64(
+            buddy_page_table_report.nx_rollback_test_published_ptes(),
+        );
+        arch::x86_64::serial::write_str(" injected_after_tlb_invalidations=");
+        arch::x86_64::serial::write_dec_u64(
+            buddy_page_table_report.nx_rollback_test_fault_after_invalidations(),
+        );
+        arch::x86_64::serial::write_str(" restored_ptes=");
+        arch::x86_64::serial::write_dec_u64(
+            buddy_page_table_report.nx_rollback_test_restored_ptes(),
+        );
+        arch::x86_64::serial::write_str(" rollback_tlb_invalidations=");
+        arch::x86_64::serial::write_dec_u64(
+            buddy_page_table_report.nx_rollback_test_tlb_invalidations(),
+        );
+        arch::x86_64::serial::write_str(" alias_audit_restored=1 status=verified\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_NX_ROLLBACK_TEST_PASSED\r\n");
+    }
+    arch::x86_64::serial::write_str("[BUDDY-HHDM-NX-COMMIT] pages=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.nx_transition_pages_updated());
+    arch::x86_64::serial::write_str(" ptes_updated=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.nx_transition_pages_updated());
+    arch::x86_64::serial::write_str(" tlb_invalidations=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.nx_transition_tlb_invalidations(),
+    );
+    arch::x86_64::serial::write_str(" post_executable_aliases=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.post_alias_executable_entries(),
+    );
+    arch::x86_64::serial::write_str(" post_wx_aliases=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.post_alias_writable_executable_entries(),
+    );
+    arch::x86_64::serial::write_str(" rollback=not-needed status=committed\r\n");
+    arch::x86_64::serial::write_str("[BUDDY-PHYSICAL-ALIASES] entries=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.physical_alias_entries());
+    arch::x86_64::serial::write_str(" hhdm_pages=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.physical_alias_hhdm_pages());
+    arch::x86_64::serial::write_str(" kernel_image_pages=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.physical_alias_kernel_image_pages(),
+    );
+    arch::x86_64::serial::write_str(" executable_entries=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.physical_alias_executable_entries(),
+    );
+    arch::x86_64::serial::write_str(" wx_entries_before=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.physical_alias_writable_executable_entries(),
+    );
+    arch::x86_64::serial::write_str(" writable_table_pages=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.physical_alias_writable_table_pages(),
+    );
+    arch::x86_64::serial::write_str(" mutation=committed\r\n");
+    arch::x86_64::serial::write_str("[BUDDY-PHYSICAL-ALIASES-POST] entries=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.post_alias_entries());
+    arch::x86_64::serial::write_str(" hhdm_pages=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.post_alias_hhdm_pages());
+    arch::x86_64::serial::write_str(" kernel_image_pages=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.post_alias_kernel_image_pages(),
+    );
+    arch::x86_64::serial::write_str(" executable_entries=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.post_alias_executable_entries(),
+    );
+    arch::x86_64::serial::write_str(" wx_entries=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.post_alias_writable_executable_entries(),
+    );
+    arch::x86_64::serial::write_str(" writable_table_pages=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.post_alias_writable_table_pages(),
+    );
+    arch::x86_64::serial::write_str(" status=verified\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_ALIAS_GEOMETRY_REPORTED\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_PHYSICAL_ALIAS_INVENTORY_PASSED\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_NX_PREFLIGHT_PASSED\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_HHDM_NX_COMMIT_PASSED\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_PHYSICAL_ALIAS_POST_AUDIT_PASSED\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED\r\n");
+    report_bootstrap_stack_checkpoint(
+        "post_hhdm_nx_audit",
+        stack_start,
+        stack_end,
+    );
+}

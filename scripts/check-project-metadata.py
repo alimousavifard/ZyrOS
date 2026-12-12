@@ -474,6 +474,8 @@ diagnostics = read("src/boot/diagnostics.rs")
 workspaces = read("src/boot/workspaces.rs")
 buddy_handoff = read("src/boot/buddy_handoff.rs")
 buddy_rehearsal = read("src/boot/orchestrator/buddy_rehearsal.rs")
+buddy_experiment = read("src/boot/orchestrator/buddy_experiment.rs")
+detached_lifecycle = read("src/boot/orchestrator/detached_lifecycle.rs")
 candidate_hhdm = read("src/boot/orchestrator/candidate_hhdm.rs")
 activation_readiness = read("src/boot/orchestrator/activation_readiness.rs")
 reservations = read("src/boot/reservations.rs")
@@ -495,13 +497,17 @@ require("activation_readiness::prepare(" in main
             "vec<", "box<", "alloc::", "std::", "asm!(",
         )),
         "read-only activation readiness must be a typed phase with an explicit NO-GO boundary")
-buddy_experiment_call = main.find("buddy_page_table::run(")
-buddy_experiment_gate = main.rfind(
-    '#[cfg(feature = "qemu-buddy-page-table-test")]', 0, buddy_experiment_call
+buddy_experiment_call = buddy_experiment.find("buddy_page_table::run(")
+buddy_experiment_module_gate = main.find(
+    '#[cfg(feature = "qemu-buddy-page-table-test")]\nmod buddy_experiment;'
 )
-require(buddy_experiment_call >= 0 and buddy_experiment_gate >= 0
-        and main.find("{", buddy_experiment_gate) < buddy_experiment_call
-        and "ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED" in main
+buddy_experiment_call_site = main.find("buddy_experiment::run(")
+buddy_experiment_call_gate = main.rfind(
+    '#[cfg(feature = "qemu-buddy-page-table-test")]', 0, buddy_experiment_call_site
+)
+require(buddy_experiment_call >= 0 and buddy_experiment_module_gate >= 0
+        and buddy_experiment_call_site > buddy_experiment_call_gate >= 0
+        and "ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED" in buddy_experiment
         and "qemu-buddy-page-table-test = [\"qemu-runtime-memory-telemetry\"]" in read("Cargo.toml")
         and "qemu-runtime-memory-telemetry = [\"zyros-memory-core/qemu-runtime-memory-telemetry\"]" in read("Cargo.toml"),
         "Buddy-backed page-table experiment must be explicitly gated to QEMU validation builds")
@@ -721,10 +727,10 @@ require("stress_orders = [0u8, 1, 2, 3]" in main
         and "ZYROS_BUDDY_COMMITTED_ZONE_INVENTORY_PASSED" in main,
         "committed Buddy runtime is missing multi-order alignment, overlap, coalescing, or zone-inventory stress validation")
 require("writable_executable_pages" in read("src/arch/x86_64/buddy_page_table.rs")
-        and "active_hhdm_writable_executable_pages" in main
-        and 'write_str(" source=limine-inherited scope=reserved-test-zone ")' in main
-        and 'write_str("phase=pre-transition remediation=committed\\r\\n")' in main
-        and "ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED" in main
+        and "active_hhdm_writable_executable_pages" in buddy_experiment
+        and 'write_str(" source=limine-inherited scope=reserved-test-zone ")' in buddy_experiment
+        and 'write_str("phase=pre-transition remediation=committed\\r\\n")' in buddy_experiment
+        and "ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED" in buddy_experiment
         and "ZYROS_BUDDY_ACTIVE_HHDM_PERMISSION_INVENTORY_REPORTED" in qemu_test,
         "active inherited HHDM W+X permissions are not counted and labeled separately from candidate NX policy")
 require("BUDDY-ZONE-INVENTORY" in buddy_rehearsal
@@ -784,7 +790,7 @@ require("has_release_capacity" in read("crates/zyros-memory-core/src/backend.rs"
         "backend release-capacity preflight is missing")
 require("generic_registered_address_space_backend_compile_probe" in contract_tests,
         "generic registered-address-space compile probe is missing")
-require("begin_backend_destruction(&mut frame_allocator)" in main,
+require("begin_backend_destruction(frame_allocator)" in detached_lifecycle,
         "QEMU registered-address-space destruction test does not exercise the generic backend path")
 
 main_compact = re.sub(r"\s+", "", main)
@@ -800,7 +806,7 @@ require(stress_workspace_matches
 
 require("active_hhdm_leaf_entries" in read("src/arch/x86_64/buddy_page_table.rs")
         and "active_hhdm_minimum_leaf_bytes" in read("src/arch/x86_64/buddy_page_table.rs")
-        and "[BUDDY-HHDM-RANGE]" in main,
+        and "[BUDDY-HHDM-RANGE]" in buddy_experiment,
         "C1.3 must report exact active HHDM alias geometry")
 require("ADR-022-hhdm-alias-wx-remediation.md" in "\n".join(
             str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md")),
@@ -830,21 +836,21 @@ require("collect_physical_aliases" in read("src/arch/x86_64/paging_inspect.rs")
         and "writable_table_pages" in read("src/arch/x86_64/buddy_page_table.rs")
         and "BUDDY_PHYSICAL_ALIAS_STORAGE" in read("src/arch/x86_64/buddy_page_table.rs"),
         "C1.3.2 must inventory every active physical alias and prove writable page-table access before mutation")
-require("[BUDDY-PHYSICAL-ALIASES]" in main
-        and "ZYROS_BUDDY_PHYSICAL_ALIAS_INVENTORY_PASSED" in main
+require("[BUDDY-PHYSICAL-ALIASES]" in buddy_experiment
+        and "ZYROS_BUDDY_PHYSICAL_ALIAS_INVENTORY_PASSED" in buddy_experiment
         and "ZYROS_BUDDY_PHYSICAL_ALIAS_INVENTORY_PASSED" in qemu_test
         and "mutation=committed" in qemu_test
-        and "BUDDY-PHYSICAL-ALIASES-POST" in main
+        and "BUDDY-PHYSICAL-ALIASES-POST" in buddy_experiment
         and "ZYROS_BUDDY_PHYSICAL_ALIAS_POST_AUDIT_PASSED" in qemu_test,
         "C1.3.3 must report, commit and gate the complete physical-alias W^X audit")
 require("commit_hhdm_nx_transition" in read("src/arch/x86_64/buddy_page_table.rs")
         and "rollback_and_verify_hhdm_nx_transaction" in read("src/arch/x86_64/buddy_page_table.rs")
         and "tlb::execute_local(plan)" in read("src/arch/x86_64/buddy_page_table.rs")
-        and "[BUDDY-HHDM-NX-COMMIT]" in main
+        and "[BUDDY-HHDM-NX-COMMIT]" in buddy_experiment
         and "ZYROS_BUDDY_HHDM_NX_COMMIT_PASSED" in qemu_test,
         "C1.3.3 must implement, roll back and verify the active HHDM NX transaction")
-require("[BUDDY-HHDM-NX-PREFLIGHT]" in main
-        and "status=passed" in main,
+require("[BUDDY-HHDM-NX-PREFLIGHT]" in buddy_experiment
+        and "status=passed" in buddy_experiment,
         "C1.3.3 must retain the NXE, interrupt and TLB preflight evidence")
 stack_telemetry_parser = read("scripts/check-stack-telemetry.py")
 require("buddy_nx_commit_snapshots_collected" in buddy_page_table
@@ -873,8 +879,8 @@ require("default = []" in cargo
         and "HHDM_NX_ROLLBACK_TEST_RECOVERED" in buddy_page_table
         and "nx_rollback_test_verified" in buddy_page_table
         and "nx_rollback_test_published_ptes" in buddy_page_table
-        and "[BUDDY-HHDM-NX-ROLLBACK-TEST]" in main
-        and "ZYROS_BUDDY_HHDM_NX_ROLLBACK_TEST_PASSED" in main
+        and "[BUDDY-HHDM-NX-ROLLBACK-TEST]" in buddy_experiment
+        and "ZYROS_BUDDY_HHDM_NX_ROLLBACK_TEST_PASSED" in buddy_experiment
         and "QEMU_EXPECT_HHDM_NX_ROLLBACK_TEST" in qemu_test
         and "ZYROS_BUDDY_HHDM_NX_ROLLBACK_TEST_PASSED" in qemu_test
         and "qemu-hhdm-nx-rollback-test" in read(".github/workflows/ci.yml")
