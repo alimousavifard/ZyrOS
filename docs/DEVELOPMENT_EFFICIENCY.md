@@ -287,4 +287,3 @@ Quality debt remains explicit: Kernel build emitted 58 warnings; Memory Core
 Clippy emitted 31 library warnings and 58 test-target warnings (30 duplicates);
 the two Hosted Platform libraries emitted two warnings each. The jobs passed,
 but no warning debt is considered closed by this run.
-
