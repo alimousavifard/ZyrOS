@@ -68,6 +68,12 @@ class Cr3RetentionAuditPhaseTests(unittest.TestCase):
         self.assertIn("candidate.permissions().is_executable()", self.phase)
         self.assertIn("candidate.permissions().is_writable()", self.phase)
 
+    def test_page_translation_permission_diagnostics_use_public_accessor(self) -> None:
+        for method in ("is_writable", "is_executable", "is_user_accessible"):
+            expression = f"translation.permissions().{method}()"
+            self.assertEqual(self.phase.count(expression), 4)
+            self.assertNotIn(f"translation.{method}()", self.phase)
+
     def test_all_ten_independent_failure_mask_predicates_are_preserved(self) -> None:
         for bit in range(10):
             self.assertIn(f"post_resume_failure_mask |= 1 << {bit}", self.phase)

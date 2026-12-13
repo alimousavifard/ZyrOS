@@ -94,3 +94,31 @@ The production ELF is 446,720 bytes with 1,421,312 allocated NOBITS bytes. The s
   unverified because this local environment has no Rust toolchain or QEMU.
 - Production CR3 activation remains **NO-GO** pending exact-commit CI
   compilation and runtime acceptance.
+
+## CI Run 49144533604 — K-04F3 retained-root permission-accessor compile failure
+
+- Checked-out source commit: `e6e06be8e2245d6ca0ed92dadf0fc75f7e615b8a`.
+- Repository Python regressions, metadata, both Rustfmt workspaces, dependency license audit, Memory Core and Hosted Platform tests, Clippy, production Kernel Release, ELF/W^X checks, ISO creation, normal QEMU boot, exception QEMU and IST1 stack-switch QEMU all passed.
+- The feature-gated `qemu-cr3-rollback-test` Kernel build failed with six `E0599` errors in `src/boot/orchestrator/cr3_retention_audit.rs`: `PageTranslation` does not expose `is_writable`, `is_executable` or `is_user_accessible` directly.
+- The public API is `PageTranslation::permissions() -> HardwarePagePermissions`; the three permission predicates are methods on `HardwarePagePermissions`. The active-root diagnostic already uses this API.
+- Corrective candidate: route the six retained-candidate kernel/stack diagnostic reads through `translation.permissions().is_*()`, matching the active-root path. This is a read-only API correction; it does not change translation, permissions, CR3, allocator ownership, candidate-frame retention, or production activation policy.
+- Add a focused Python regression ensuring all six permission diagnostics use the public accessor.
+- The CR3 rollback feature build failed before its QEMU execution. The complete nine-profile suite therefore remains unaccepted for this run.
+- Resource inventory: production ELF file size 446,720 bytes; production PT_LOAD memory union 1,805,775 bytes; production allocated NOBITS 1,421,312 bytes. Validation ELF file size 563,720 bytes; validation PT_LOAD memory union 2,062,991 bytes; validation allocated NOBITS 1,609,728 bytes. The additional 136 KiB registered validation workspace includes the QEMU-only Buddy test pool and alias inventory; it is not part of the production image.
+- Bootstrap stack high-water observations in the passing QEMU tests show a minimum reported headroom of 49,304 bytes. This is not a proof for untested future execution paths.
+- The local environment has no Rust toolchain or QEMU. Python regression and metadata checks can be run locally, but Rustfmt, Cargo/Borrow Checker, Clippy, Kernel build and QEMU acceptance require exact-commit GitHub CI.
+- Production CR3 activation remains **NO-GO** until the specialized rollback build and runtime audit pass on an exact commit.
+
+## Current corrective candidate after CI Run 49144533604
+
+- Use `PageTranslation::permissions()` for the six candidate kernel/stack permission diagnostic reads.
+- Preserve all ten independent failure-mask predicates, diagnostic markers, immutable retained-root inspection, PMM/claim/interrupt checks, candidate-frame retention and the final `post_cr3_rollback` Stack checkpoint.
+- Exact-commit CI acceptance is pending.
+
+## Local validation of the post-491445 corrective candidate
+
+- Repository Python regressions: **351/351 passed**, including the added focused check for all six candidate kernel/Stack permission diagnostic accessors.
+- `scripts/check-project-metadata.py`: passed.
+- `SOURCE_MANIFEST.json`: all 238 listed project files match their recorded sizes and SHA-256 digests.
+- Rustfmt, Cargo/Borrow Checker, Clippy, Kernel/ELF/W^X, ISO and QEMU remain unverified locally because `rustc`, `cargo`, `rustfmt` and QEMU are not installed in this environment.
+- The CI #491445 failure is addressed at the API call sites in the candidate source, but the correction is **not yet CI-accepted**. The next exact-commit workflow must compile the `qemu-cr3-rollback-test` feature and execute its QEMU rollback profile before K-04F3 can be accepted.

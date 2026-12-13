@@ -354,15 +354,15 @@ pub(super) fn audit_after_resume<S: MemoryRegionSource>(
         _ => 0,
     };
     let candidate_kernel_writable = match &candidate_kernel_translation {
-        Ok(Some(translation)) => translation.is_writable(),
+        Ok(Some(translation)) => translation.permissions().is_writable(),
         _ => false,
     };
     let candidate_kernel_executable = match &candidate_kernel_translation {
-        Ok(Some(translation)) => translation.is_executable(),
+        Ok(Some(translation)) => translation.permissions().is_executable(),
         _ => false,
     };
     let candidate_kernel_user = match &candidate_kernel_translation {
-        Ok(Some(translation)) => translation.is_user_accessible(),
+        Ok(Some(translation)) => translation.permissions().is_user_accessible(),
         _ => false,
     };
     let active_kernel_writable = match &active_kernel_translation {
@@ -449,15 +449,15 @@ pub(super) fn audit_after_resume<S: MemoryRegionSource>(
         _ => 0,
     };
     let candidate_stack_writable = match &candidate_stack_translation {
-        Ok(Some(translation)) => translation.is_writable(),
+        Ok(Some(translation)) => translation.permissions().is_writable(),
         _ => false,
     };
     let candidate_stack_executable = match &candidate_stack_translation {
-        Ok(Some(translation)) => translation.is_executable(),
+        Ok(Some(translation)) => translation.permissions().is_executable(),
         _ => false,
     };
     let candidate_stack_user = match &candidate_stack_translation {
-        Ok(Some(translation)) => translation.is_user_accessible(),
+        Ok(Some(translation)) => translation.permissions().is_user_accessible(),
         _ => false,
     };
     let active_stack_writable = match &active_stack_translation {
