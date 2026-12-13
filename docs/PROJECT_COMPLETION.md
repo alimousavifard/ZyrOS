@@ -77,8 +77,8 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
    separately reviewed follow-up and proceed to R-02 constrained-memory
    validation only after the resource baseline is trustworthy.
 3. B2.0B.2 (`ZYR.02.01.01.003`) is accepted by exact-commit CI Run
-   `49159012712`; proceed to B2.0C (`ZYR.02.01.01.004`) for PAT discovery
-   and audited UC MMIO mapping.
+   `49159012712`; B2.0C (`ZYR.02.01.01.004`) now has a PAT/UC detached-MMIO
+   implementation candidate; exact-commit CI acceptance is pending.
 4. B2.1/B2.2/B2.3: xAPIC/IOAPIC, IRQ dispatch and one-shot hardware timer
    proof, after PAT/MMIO acceptance.
 5. K-06 through K-09: heap, threads, scheduler, processes, user mode and

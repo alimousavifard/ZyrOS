@@ -36,4 +36,5 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [039](ADR-039-compact-buddy-free-block-slots.md) | Compact Buddy free-block slots with explicit occupancy while preserving allocator invariants | Accepted after exact-commit CI #243 |
 | [040](ADR-040-buddy-page-table-validation-build.md) | Keep one-shot Buddy page-table validation workspaces out of the default production kernel | Accepted after exact-commit CI #245 |
 | [041](ADR-041-runtime-allocator-high-water-telemetry.md) | Add QEMU-only PMM/Buddy high-water telemetry without changing production allocator policy | Implemented candidate; exact-commit CI pending |
-| [042](ADR-042-modular-acpi-table-snapshots.md) | Modular ACPI table parsing and immutable platform snapshots | Proposed; implementation candidate pending exact-commit CI |
+| [042](ADR-042-modular-acpi-table-snapshots.md) | Modular ACPI table parsing and immutable platform snapshots | Accepted after exact-commit CI Run `49159012712` |
+| [043](ADR-043-pat-and-detached-mmio-mapping.md) | Read-only PAT discovery and audited detached UC MMIO mappings | Proposed; implementation candidate pending exact-commit CI |

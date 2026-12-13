@@ -17,6 +17,7 @@ use crate::memory::{
 use super::borrowed_frame::BorrowedPhysicalFrame;
 use super::direct_map::{DirectMapError, DirectMapView};
 use super::paging_inspect::HardwarePagePermissions;
+use super::pat::{decode_leaf_pat_index, MmioAliasAudit};
 
 const PAGE_BYTES: u64 = 4096;
 const LARGE_PAGE_BYTES: u64 = 2 * 1024 * 1024;
@@ -84,6 +85,9 @@ pub enum PageTableBuildError {
     BackingFrameMismatch,
     BorrowedBackingFrameMismatch,
     BorrowedPermissionEscalation,
+    MmioExecutableMapping,
+    MmioAliasAuditMismatch,
+    MmioPatSnapshotMismatch,
     ReadPermissionRequired,
     NoExecuteUnavailable,
     TableWorkspaceExhausted,
@@ -129,6 +133,9 @@ impl PageTableBuildError {
             Self::BackingFrameMismatch => "mapping physical address does not match its owned backing frame",
             Self::BorrowedBackingFrameMismatch => "mapping physical address does not match its borrowed backing page",
             Self::BorrowedPermissionEscalation => "mapping requests permissions not present on the active source page",
+            Self::MmioExecutableMapping => "MMIO mappings must never be executable",
+            Self::MmioAliasAuditMismatch => "MMIO alias audit does not cover the requested physical page",
+            Self::MmioPatSnapshotMismatch => "MMIO alias audit was created from a different PAT snapshot",
             Self::ReadPermissionRequired => "x86-64 ordinary page mappings cannot express write-only or execute-only access",
             Self::NoExecuteUnavailable => "NX is not supported and enabled by the active processor state",
             Self::TableWorkspaceExhausted => "bounded page-table frame workspace is exhausted",
@@ -168,6 +175,7 @@ pub struct DetachedPageTranslation {
     writable: bool,
     executable: bool,
     user_accessible: bool,
+    pat_index: u8,
 }
 
 impl DetachedPageTranslation {
@@ -189,6 +197,11 @@ impl DetachedPageTranslation {
 
     pub const fn is_user_accessible(self) -> bool {
         self.user_accessible
+    }
+
+    /// PAT selector index encoded by the leaf's PWT/PCD/PAT bits.
+    pub const fn pat_index(self) -> u8 {
+        self.pat_index
     }
 }
 
@@ -362,6 +375,47 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         }
 
         self.map_4k_at_physical(mapping)
+    }
+
+    /// Install one supervisor-only, non-executable 4 KiB MMIO mapping in this
+    /// detached page-table hierarchy using the audited exact-UC PAT selector.
+    ///
+    /// # Safety
+    /// The caller must prove that the physical page is a device/MMIO resource
+    /// reserved from ordinary RAM and that the virtual page is exclusively
+    /// reserved for this mapping. `alias_audit` must have been created from a
+    /// complete active-root physical-alias inventory for this exact physical
+    /// page and the same raw PAT snapshot passed to this method. IA32_PAT must
+    /// not be changed between snapshot capture, alias audit and mapping.
+    /// The caller must retain device-resource ownership while this detached
+    /// mapping exists. This method does not activate CR3, perform MMIO,
+    /// invalidate TLBs, or authorize Production CR3 activation.
+    pub unsafe fn map_mmio_4k(
+        &mut self,
+        mapping: PageMapping,
+        pat_snapshot: &super::pat::PatSnapshot,
+        alias_audit: &MmioAliasAudit,
+    ) -> Result<(), PageTableBuildError> {
+        if mapping.page_size().bytes() != PAGE_BYTES {
+            return Err(PageTableBuildError::UnsupportedPageSize);
+        }
+        if !mapping.permissions().is_readable() {
+            return Err(PageTableBuildError::ReadPermissionRequired);
+        }
+        if mapping.permissions().is_executable() {
+            return Err(PageTableBuildError::MmioExecutableMapping);
+        }
+        if !alias_audit.matches(mapping.physical_start().value()) {
+            return Err(PageTableBuildError::MmioAliasAuditMismatch);
+        }
+        if !alias_audit.matches_pat_snapshot(pat_snapshot.raw()) {
+            return Err(PageTableBuildError::MmioPatSnapshotMismatch);
+        }
+
+        self.map_4k_at_physical_with_leaf_flags(
+            mapping,
+            alias_audit.pat_index().leaf_flags_4k(),
+        )
     }
 
     /// Install one borrowed 2 MiB leaf mapping. The caller supplies the
@@ -573,6 +627,18 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
     }
 
     fn map_4k_at_physical(&mut self, mapping: PageMapping) -> Result<(), PageTableBuildError> {
+        self.map_4k_at_physical_with_leaf_flags(mapping, 0)
+    }
+
+    fn map_4k_at_physical_with_leaf_flags(
+        &mut self,
+        mapping: PageMapping,
+        cache_flags: u64,
+    ) -> Result<(), PageTableBuildError> {
+        const ALLOWED_CACHE_FLAGS: u64 = (1 << 3) | (1 << 4) | (1 << 7);
+        if cache_flags & !ALLOWED_CACHE_FLAGS != 0 {
+            return Err(PageTableBuildError::InvalidConstructedEntry);
+        }
         if mapping.page_size().bytes() != PAGE_BYTES {
             return Err(PageTableBuildError::UnsupportedPageSize);
         }
@@ -599,6 +665,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         }
 
         let leaf_flags = PRESENT
+            | cache_flags
             | (if mapping.permissions().is_writable() {
                 WRITABLE
             } else {
@@ -864,7 +931,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         }
 
         let old_entry = self.read_entry(current_frame_index, indices[leaf_depth])?;
-        if old_entry & PRESENT == 0 || old_entry & HUGE_PAGE != 0 {
+        if old_entry & PRESENT == 0 {
             return Err(PageTableBuildError::InvalidConstructedEntry);
         }
         let physical_base = old_entry & self.physical_address_mask;
@@ -1121,6 +1188,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
                 writable: effective_writable,
                 executable: effective_executable,
                 user_accessible: effective_user_accessible,
+                pat_index: decode_leaf_pat_index(leaf_entry, false),
             };
 
             // Clear the leaf first. Only then may now-empty ancestors be detached.
@@ -1212,6 +1280,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
                     writable: effective_writable,
                     executable: effective_executable,
                     user_accessible: effective_user_accessible,
+                    pat_index: decode_leaf_pat_index(entry, true),
                 };
                 self.write_entry(current_frame_index, indices[depth], 0)?;
                 self.mapping_count -= 1;
@@ -1291,7 +1360,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             effective_executable &= entry & NO_EXECUTE == 0;
             effective_user_accessible &= entry & USER_ACCESSIBLE != 0;
 
-            if entry & HUGE_PAGE != 0 {
+            if !is_leaf && entry & HUGE_PAGE != 0 {
                 let shift = 12 + 9 * (self.levels as usize - depth - 1);
                 if shift != 21 {
                     return Err(PageTableBuildError::InvalidConstructedEntry);
@@ -1311,6 +1380,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
                     writable: effective_writable,
                     executable: effective_executable,
                     user_accessible: effective_user_accessible,
+                    pat_index: decode_leaf_pat_index(entry, true),
                 }));
             }
 
@@ -1330,6 +1400,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
                     writable: effective_writable,
                     executable: effective_executable,
                     user_accessible: effective_user_accessible,
+                    pat_index: decode_leaf_pat_index(entry, false),
                 }));
             }
 

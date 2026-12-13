@@ -864,6 +864,16 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     );
     debugcon_write_str("[DEBUG] ZYROS_CPU_DISCOVERY_CONTRACT_PASSED\r\n");
 
+    if !arch::x86_64::pat::test_contract() {
+        arch::x86_64::serial::write_str("[FAIL] x86-64 PAT policy contract test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_PAT_POLICY_CONTRACT_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str(
+        "[ OK ] x86-64 PAT decoding and UC policy contract test passed\r\n",
+    );
+    debugcon_write_str("[DEBUG] ZYROS_PAT_POLICY_CONTRACT_PASSED\r\n");
+
     if !arch::x86_64::tlb::test_contract() {
         arch::x86_64::serial::write_str(
             "[FAIL] x86-64 TLB invalidation planning contract test failed.\r\n",

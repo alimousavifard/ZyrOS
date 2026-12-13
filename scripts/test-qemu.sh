@@ -485,6 +485,16 @@ if ! grep -Fq '[DEBUG] ZYROS_CPU_DISCOVERY_CONTRACT_PASSED' "$DEBUGCON_LOG" 2>/d
   exit 1
 fi
 
+if ! grep -Fq '[DEBUG] ZYROS_PAT_POLICY_CONTRACT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: PAT decoding and UC policy contract marker was not found." >&2
+  exit 1
+fi
+
+if ! grep -Eq '\[DEBUG\] ZYROS_PAT_MSR_CAPTURED|\[DEBUG\] ZYROS_PAT_UNSUPPORTED' "$DEBUGCON_LOG" 2>/dev/null; then
+  echo "BOOT DIAGNOSIS: PAT capability/MSR discovery produced no result marker." >&2
+  exit 1
+fi
+
 if ! grep -Fq '[ OK ] x86-64 TLB invalidation planning contract test passed' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: x86-64 TLB invalidation planning contract test did not pass." >&2
   exit 1
@@ -957,6 +967,11 @@ fi
 if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
   if ! grep -Fq '[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: real Buddy-backed detached page-table experiment did not complete." >&2
+    exit 1
+  fi
+
+  if ! grep -Fq '[DEBUG] ZYROS_MMIO_UC_DETACHED_MAPPING_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: detached UC MMIO PAT mapping round-trip did not complete." >&2
     exit 1
   fi
 

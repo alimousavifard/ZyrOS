@@ -72,14 +72,14 @@ Rules:
 constraints also appear as acceptance attributes on affected work packages;
 those references do not duplicate the implementation scope.
 
-### 2.3 Current ACPI WBS mapping
+### 2.3 Current platform-discovery WBS mapping
 
 | Stable WBS ID | Existing milestone alias | Deliverable | State at baseline |
 |---|---|---|---|
 | `ZYR.02.01.01.001` | B2.0A | RSDP handoff and validation | Accepted |
 | `ZYR.02.01.01.002` | B2.0B.1 | RSDT/XSDT root catalog | Accepted |
-| `ZYR.02.01.01.003` | B2.0B.2 / K-05 first increment | Bounded MADT/FADT snapshots | Implementation candidate; exact-commit CI pending |
-| `ZYR.02.01.01.004` | B2.0C | PAT and audited UC MMIO mapping | Planned |
+| `ZYR.02.01.01.003` | B2.0B.2 / K-05 first increment | Bounded MADT/FADT snapshots | Accepted by exact-commit CI Run `49159012712` |
+| `ZYR.02.01.01.004` | B2.0C | PAT discovery and detached audited UC 4 KiB MMIO mapping | Candidate; exact-commit CI pending |
 | `ZYR.02.01.02.001` | B2.1 | xAPIC/IOAPIC and IRQ dispatch | Planned |
 | `ZYR.02.01.02.002` | B2.2 | Hardware timer calibration and one-shot interrupt | Planned |
 

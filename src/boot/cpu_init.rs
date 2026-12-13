@@ -92,12 +92,43 @@ pub(crate) fn initialize(stack_start: u64, stack_end: u64) -> CpuBootstrapState 
     arch::x86_64::serial::write_dec_u64(cpu_features.rdseed() as u64);
     arch::x86_64::serial::write_str(" sse2=");
     arch::x86_64::serial::write_dec_u64(cpu_features.sse2() as u64);
+    arch::x86_64::serial::write_str(" pat=");
+    arch::x86_64::serial::write_dec_u64(cpu_features.pat() as u64);
     arch::x86_64::serial::write_str(" physical_bits=");
     arch::x86_64::serial::write_dec_u64(boot_cpu.physical_address_bits() as u64);
     arch::x86_64::serial::write_str(" linear_bits=");
     arch::x86_64::serial::write_dec_u64(boot_cpu.linear_address_bits() as u64);
     arch::x86_64::serial::write_str("\r\n");
     debugcon::write_str("[DEBUG] ZYROS_CPU_DISCOVERY_CAPTURED\r\n");
+
+    if cpu_features.pat() {
+        // SAFETY: the bootstrap kernel runs at CPL 0 on the same logical
+        // processor from which the CPUID feature snapshot was captured.
+        match unsafe { arch::x86_64::pat::PatSnapshot::capture(cpu_features) } {
+            Ok(snapshot) => {
+                arch::x86_64::serial::write_str("[CPU-PAT] available=1 raw=");
+                arch::x86_64::serial::write_hex_u64(snapshot.raw());
+                arch::x86_64::serial::write_str(" uc_index=");
+                match snapshot.uncacheable_index() {
+                    Some(index) => {
+                        arch::x86_64::serial::write_dec_u64(index.value() as u64);
+                    }
+                    None => arch::x86_64::serial::write_str("none"),
+                }
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon::write_str("[DEBUG] ZYROS_PAT_MSR_CAPTURED\r\n");
+            }
+            Err(error) => {
+                arch::x86_64::serial::write_str("[WARN] PAT discovery failed: ");
+                arch::x86_64::serial::write_str(error.as_str());
+                arch::x86_64::serial::write_str("\r\n");
+                debugcon::write_str("[DEBUG] ZYROS_PAT_MSR_UNAVAILABLE\r\n");
+            }
+        }
+    } else {
+        arch::x86_64::serial::write_str("[CPU-PAT] available=0\r\n");
+        debugcon::write_str("[DEBUG] ZYROS_PAT_UNSUPPORTED\r\n");
+    }
 
     if !arch::x86_64::activation_readiness::test_contract() {
         arch::x86_64::serial::write_str(

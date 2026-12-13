@@ -1,3 +1,20 @@
+## Unreleased — B2.0C PAT discovery and detached UC MMIO mapping candidate
+
+- Add CPUID.PAT feature capture and guarded read-only IA32_PAT (0x277) access.
+- Decode all eight PAT entries, including reserved encodings, and select an
+  exact UC entry without assuming a fixed PAT index.
+- Expose PAT selector indexes in active and detached page-table translations;
+  distinguish the 4 KiB PAT bit 7 from the large-page PAT bit 12.
+- Add complete alias-inventory checks and a PAT-snapshot-bound UC audit token.
+- Add a separate unsafe detached 4 KiB MMIO mapper; ordinary borrowed-RAM
+  mapping APIs remain prohibited for MMIO.
+- Add a QEMU-only synthetic map/translate/unmap round-trip. The candidate root
+  is never activated and the synthetic IOAPIC address is never accessed.
+- **Validation pending:** local Python regressions pass 377/377; Rustfmt,
+  Cargo/Clippy, Kernel/ELF/W^X, ISO and all nine QEMU profiles require
+  exact-commit CI. Production CR3 and real device access remain NO-GO.
+
+
 ## Accepted — B2.0B.2 modular ACPI MADT/FADT snapshots (CI Run `49159012712`)
 
 - Exact source commit: `62c5bab0ecb6cb87e54a66773378b3601856c60c`; stable WBS: `ZYR.02.01.01.003`.

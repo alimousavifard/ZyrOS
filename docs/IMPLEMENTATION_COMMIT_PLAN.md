@@ -1468,6 +1468,47 @@ profiles and exact-commit CI. No APIC/IOAPIC register access, MMIO mapping,
 interrupt enablement or production CR3 change. PAT/MMIO, xAPIC/IOAPIC, IRQ
 dispatch and hardware timer proof remain separate work packages.
 
+### B2.0C — PAT discovery and detached UC MMIO mapping (`ZYR.02.01.01.004`) — Candidate
+
+**Proposed subject**
+
+```text
+feat(mmio): add PAT-aware detached UC page mappings
+```
+
+**Scope**
+
+- Detect CPUID.01H:EDX[16] and read IA32_PAT (0x277) only when supported.
+- Decode all eight PAT entries; preserve reserved values and select exact UC,
+  never assuming a fixed index.
+- Decode PWT/PCD/PAT selectors in active and detached page-table inspection.
+- Audit the complete active-root alias inventory for the exact physical page;
+  reject non-UC, executable, user-accessible or malformed aliases.
+- Bind the audit token to the exact physical page and raw PAT snapshot.
+- Add a distinct unsafe 4 KiB detached MMIO mapper using the audited UC
+  selector. Keep ordinary borrowed-RAM mapping APIs prohibited for MMIO.
+- Add a QEMU-only synthetic detached mapping round-trip; never activate the
+  candidate root or dereference the synthetic device address.
+
+**Primary files**: `src/arch/x86_64/pat.rs`, `cpu.rs`, `paging_build.rs`,
+`paging_inspect.rs`, `buddy_page_table.rs`, `boot/cpu_init.rs`,
+`boot/orchestrator/mod.rs`, `scripts/test-qemu.sh`, and focused regression tests.
+
+**Non-goals**: IA32_PAT writes, MTRR changes, active HHDM mutation, real device
+register access, APIC/IOAPIC activation, interrupts, timer reads, TLB shootdown,
+SMP and Production CR3 activation.
+
+**Acceptance**: 14 focused source regressions; exact-UC and reserved-PAT
+fixtures; all eight selector round-trips for 4 KiB and large leaves; PAT-bound
+alias audit rejection cases; detached map/translate/unmap PAT retention;
+Rustfmt, both Clippy workspaces, Kernel Release, ELF/W^X, ISO, resource
+inventory, Stack high-water and all nine QEMU profiles on the exact pushed
+commit. The QEMU synthetic token is not a production alias-safety proof.
+
+**Current state**: implementation candidate; local Python suite passes 377
+tests. Rustfmt/Cargo/QEMU are unavailable in the current authoring environment;
+exact-commit CI remains mandatory.
+
 ### K-06 — Runtime memory service and Kernel Heap
 
 **Proposed subject**

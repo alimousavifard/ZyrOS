@@ -287,8 +287,10 @@ Required sequence:
 3. **B2.0B.2 — MADT/FADT (`ZYR.02.01.01.003`):** validate referenced SDT
    headers/ranges, checksum consumed MADT/FADT tables and parse bounded records
    into immutable BSS-backed snapshots. Keep parsing separate from hardware activation.
-4. **B2.0C — PAT/MMIO:** inspect active PAT, add audited UC 4 KiB device
-   mappings and cache-alias checks. Do not reuse ordinary-RAM mapping APIs.
+4. **B2.0C — PAT/MMIO (`ZYR.02.01.01.004`):** candidate implementation now
+   captures PAT read-only, decodes UC selectors, inventories cache aliases and
+   constructs detached NX UC 4 KiB MMIO leaves. Exact-commit CI is pending;
+   no active mapping or device access is authorized.
 5. **B2.1 — IRQ and xAPIC:** IRQ vector map, normalized assembly entry, xAPIC
    register access, IOAPIC discovery/masking and PIC/LINT masking.
 6. **B2.2 — Hardware timer:** PM-timer/PIT calibration and one-shot Local APIC
@@ -431,6 +433,18 @@ construction extraction. CI #216 passed the complete workflow and all nine
 QEMU profiles. The accepted source keeps the reservation registry backed by
 its original BSS workspace and preserves reservation order, owner/kind/lifetime
 semantics, snapshot dependency evidence and existing Stack checkpoints.
+
+
+### B2.0C — PAT discovery and detached UC MMIO mapping (candidate)
+
+Stable WBS: `ZYR.02.01.01.004`; ADR-043 is Proposed. The current candidate
+adds CPUID.PAT detection, read-only IA32_PAT capture, exact-UC selection,
+PAT-selector decoding in active/detached page-table inspection, complete
+physical-alias audit tokens bound to the PAT value, and a detached 4 KiB
+UC/NX MMIO mapping API. A QEMU-only synthetic fixture exercises the detached
+map/translate/unmap round-trip without activating CR3 or accessing a device.
+The candidate is not accepted until exact-commit Rustfmt, Kernel/Clippy,
+ELF/W^X, ISO, resource/Stack checks and all nine QEMU profiles pass.
 
 ### Accepted K-04C1 — typed reclaim-map and PMM preparation
 

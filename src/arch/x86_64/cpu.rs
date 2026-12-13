@@ -96,6 +96,7 @@ pub struct CpuFeatures {
     rdrand: bool,
     rdseed: bool,
     sse2: bool,
+    pat: bool,
 }
 
 impl CpuFeatures {
@@ -152,6 +153,10 @@ impl CpuFeatures {
     }
     pub const fn sse2(self) -> bool {
         self.sse2
+    }
+    /// Processor supports the Page Attribute Table MSR (IA32_PAT).
+    pub const fn pat(self) -> bool {
+        self.pat
     }
 }
 
@@ -419,6 +424,7 @@ impl CpuidSnapshot {
             rdrand: self.leaf1.ecx & (1 << 30) != 0,
             rdseed: self.leaf7.ebx & (1 << 18) != 0,
             sse2: self.leaf1.edx & (1 << 26) != 0,
+            pat: self.leaf1.edx & (1 << 16) != 0,
         };
 
         CpuInfo {
@@ -586,7 +592,7 @@ pub fn test_contract() -> bool {
             eax: (5 << 0) | (0x0a << 4) | (0x06 << 8) | (0x03 << 16),
             ebx: 0,
             ecx: (1 << 17) | (1 << 21) | (1 << 24) | (1 << 30),
-            edx: (1 << 4) | (1 << 9) | (1 << 26),
+            edx: (1 << 4) | (1 << 9) | (1 << 16) | (1 << 26),
         },
         leaf4: CpuidRegisters::ZERO,
         leaf7: CpuidRegisters {
@@ -674,6 +680,7 @@ pub fn test_contract() -> bool {
         || !features.rdrand()
         || !features.rdseed()
         || !features.sse2()
+        || !features.pat()
     {
         return false;
     }

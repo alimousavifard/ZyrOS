@@ -1,6 +1,6 @@
 # ZyrOS engineering status
 
-**Snapshot date:** 2026-12-13
+**Snapshot date:** 2026-12-14
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable or generally usable OS release.
 
@@ -27,6 +27,24 @@ K-04F3 and B2.0B.2 are accepted at their exact-commit CI baselines. Run
 `49159012712` accepted the bounded MADT/FADT parser and its pointer-free
 3,008-byte BSS snapshot. The normal production path still does not activate
 candidate CR3, APIC, IOAPIC, MMIO or interrupts.
+
+## Current implementation candidate — B2.0C PAT/MMIO
+
+- Stable WBS: `ZYR.02.01.01.004`; ADR-043 is Proposed.
+- Base source commit: `62c5bab0ecb6cb87e54a66773378b3601856c60c`
+  (accepted B2.0B.2 baseline).
+- Candidate scope: CPUID.PAT detection, guarded read-only IA32_PAT capture,
+  typed PAT decoding, selector visibility in page-table inspection, PAT-bound
+  complete-alias audit tokens, and detached 4 KiB UC/NX MMIO mapping.
+- QEMU-only synthetic mapping test checks detached map/translate/unmap and
+  PAT-selector retention; it does not activate CR3 or access a device.
+- Local Python repository regressions: **377/377 passed**.
+- **Not yet accepted:** Rustfmt, Cargo/Borrow Checker, Clippy, Kernel Release,
+  ELF/W^X, ISO, resource inventory, Stack telemetry and nine-profile QEMU
+  must pass on the exact pushed candidate commit.
+- No IA32_PAT writes, MTRR changes, active MMIO, APIC/IOAPIC access, interrupt
+  enablement or Production CR3 activation are authorized.
+
 
 ### 1.1 Cross-cutting resource-efficiency policy
 

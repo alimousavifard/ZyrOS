@@ -11,6 +11,7 @@ use core::ptr::NonNull;
 use crate::memory::{PhysicalAddress, VirtualAddress};
 
 use super::direct_map::{DirectMapError, DirectMapView};
+use super::pat::decode_leaf_pat_index;
 
 const PRESENT: u64 = 1 << 0;
 const WRITABLE: u64 = 1 << 1;
@@ -102,6 +103,7 @@ pub struct PageTranslation {
     physical_address: PhysicalAddress,
     page_size_bytes: u64,
     permissions: HardwarePagePermissions,
+    pat_index: u8,
 }
 
 impl PageTranslation {
@@ -115,6 +117,11 @@ impl PageTranslation {
 
     pub const fn permissions(self) -> HardwarePagePermissions {
         self.permissions
+    }
+
+    /// Active PAT selector index for this leaf (PWT/PCD/PAT decoded).
+    pub const fn pat_index(self) -> u8 {
+        self.pat_index
     }
 }
 
@@ -163,9 +170,36 @@ pub struct PageTableLeafRecord {
     physical_base: u64,
     page_size_bytes: u64,
     permissions: HardwarePagePermissions,
+    pat_index: u8,
 }
 
 impl PageTableLeafRecord {
+    /// Construct a synthetic alias record for in-kernel policy contract tests.
+    /// This does not represent an observed hardware mapping.
+    pub(crate) const fn contract_fixture(
+        physical_base: u64,
+        page_size_bytes: u64,
+        pat_index: u8,
+        writable: bool,
+        executable: bool,
+        user_accessible: bool,
+    ) -> Self {
+        Self {
+            table_physical_address: 0,
+            entry_index: 0,
+            raw_entry: 0,
+            virtual_base: 0,
+            physical_base,
+            page_size_bytes,
+            permissions: HardwarePagePermissions {
+                writable,
+                executable,
+                user_accessible,
+            },
+            pat_index,
+        }
+    }
+
     pub const EMPTY: Self = Self {
         table_physical_address: 0,
         entry_index: 0,
@@ -178,6 +212,7 @@ impl PageTableLeafRecord {
             executable: false,
             user_accessible: false,
         },
+        pat_index: 0,
     };
 
     pub const fn table_physical_address(self) -> u64 {
@@ -206,6 +241,11 @@ impl PageTableLeafRecord {
 
     pub const fn permissions(self) -> HardwarePagePermissions {
         self.permissions
+    }
+
+    /// Active PAT selector index for this leaf (PWT/PCD/PAT decoded).
+    pub const fn pat_index(self) -> u8 {
+        self.pat_index
     }
 }
 
@@ -371,6 +411,7 @@ impl<'a> PageTableInspector<'a> {
                         executable: effective_executable,
                         user_accessible: effective_user_accessible,
                     },
+                    pat_index: decode_leaf_pat_index(entry, true),
                 }));
             }
 
@@ -389,6 +430,7 @@ impl<'a> PageTableInspector<'a> {
                         executable: effective_executable,
                         user_accessible: effective_user_accessible,
                     },
+                    pat_index: decode_leaf_pat_index(entry, false),
                 }));
             }
 
@@ -604,6 +646,7 @@ impl<'a> PageTableInspector<'a> {
                             executable: effective_executable,
                             user_accessible: effective_user_accessible,
                         },
+                        pat_index: decode_leaf_pat_index(entry, level > 1 && huge_page),
                     };
                     *count += 1;
                 }

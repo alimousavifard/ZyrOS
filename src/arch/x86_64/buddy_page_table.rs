@@ -19,10 +19,12 @@ use crate::memory::{
 };
 
 use super::activation;
+use super::cpu::CpuInfo;
 use super::direct_map::DirectMapView;
 use super::frame_provider::KernelFrameProvider;
 use super::paging_build::{self, DetachedPageTable};
 use super::paging_inspect::{PageTableInspector, PageTableLeafRecord};
+use super::pat::{MmioAliasAudit, PatSnapshot};
 use super::tlb::{self, TlbCpuState, TlbInvalidationRequest, TlbInvalidationStrategy};
 
 const PAGE_BYTES: u64 = 4096;
@@ -1777,6 +1779,67 @@ pub fn run(
         .validate_empty_workspace()
         .map_err(|_| "Buddy-backed detached page-table workspace is not empty after unmap")?;
     stack_checkpoint("buddy_mapping_unmapped", stack_start, stack_end);
+
+    // Read the actual processor PAT layout, then exercise the MMIO PTE path
+    // against a synthetic audit token. The candidate root remains detached and
+    // the device physical address is never dereferenced or activated.
+    let cpu_features = CpuInfo::detect().features();
+    // SAFETY: this QEMU experiment executes at CPL 0 and the CPUID snapshot was
+    // captured from the same bootstrap logical processor.
+    let pat_snapshot = unsafe { PatSnapshot::capture(cpu_features) }
+        .map_err(|_| "QEMU MMIO test could not capture the active PAT MSR")?;
+    let uc_index = pat_snapshot
+        .uncacheable_index()
+        .ok_or("active PAT layout has no exact UC entry for the MMIO test")?;
+    const TEST_MMIO_PHYSICAL_ADDRESS: u64 = 0xFEC0_0000;
+    let mmio_audit =
+        MmioAliasAudit::qemu_test_fixture(TEST_MMIO_PHYSICAL_ADDRESS, &pat_snapshot)
+            .map_err(|_| "QEMU MMIO test could not create its PAT-bound audit fixture")?;
+    let mmio_mapping = PageMapping::new(
+        virtual_address,
+        PhysicalAddress::new(TEST_MMIO_PHYSICAL_ADDRESS),
+        page_size,
+        permissions,
+    )
+    .map_err(|_| "QEMU MMIO test mapping descriptor is invalid")?;
+    // SAFETY: this test-only token bypasses live alias inventory solely for
+    // encoding verification. The detached root is never loaded into CR3 and
+    // the synthetic IOAPIC address is never accessed.
+    unsafe { page_table.map_mmio_4k(mmio_mapping, &pat_snapshot, &mmio_audit) }
+        .map_err(|_| "detached UC MMIO mapping construction failed")?;
+    let mmio_translation = page_table
+        .translate(virtual_address)
+        .map_err(|_| "detached UC MMIO mapping translation failed")?
+        .ok_or("detached UC MMIO mapping was not found")?;
+    if mmio_translation.physical_address().value() != TEST_MMIO_PHYSICAL_ADDRESS
+        || mmio_translation.pat_index() != uc_index.value()
+        || !mmio_translation.is_writable()
+        || mmio_translation.is_executable()
+        || mmio_translation.is_user_accessible()
+    {
+        return Err(
+            "detached UC MMIO mapping identity, PAT selector or permissions are incorrect",
+        );
+    }
+    let mmio_removed = page_table
+        .unmap_4k(virtual_address)
+        .map_err(|_| "detached UC MMIO mapping unmap failed")?
+        .ok_or("detached UC MMIO mapping disappeared before unmap")?;
+    if mmio_removed.pat_index() != uc_index.value()
+        || page_table
+            .translate(virtual_address)
+            .map_err(|_| "post-MMIO-unmap detached page-table walk failed")?
+            .is_some()
+    {
+        return Err(
+            "detached UC MMIO mapping did not preserve its PAT selector through unmap",
+        );
+    }
+    page_table
+        .validate_empty_workspace()
+        .map_err(|_| "Buddy page-table workspace is not empty after MMIO unmap")?;
+    super::debugcon::write_str("[DEBUG] ZYROS_MMIO_UC_DETACHED_MAPPING_PASSED\r\n");
+    stack_checkpoint("buddy_mmio_mapping_unmapped", stack_start, stack_end);
 
     // SAFETY: the detached root was never loaded into CR3, all mappings and
     // intermediate branches were removed, and no external code retains its

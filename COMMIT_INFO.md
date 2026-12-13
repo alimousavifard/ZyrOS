@@ -72,3 +72,22 @@ Production CR3 activation. Production CR3 remains **NO-GO**.
 - `ZYR.02.01.01.004` — PAT discovery and audited UC MMIO mapping.
 - Keep PAT inspection and page-attribute policy separate from actual APIC
   activation. Preserve W^X, alias checks, rollback and production CR3 NO-GO.
+
+
+## Current implementation candidate — B2.0C PAT/MMIO
+
+- Base accepted source commit: `62c5bab0ecb6cb87e54a66773378b3601856c60c`.
+- Stable WBS: `ZYR.02.01.01.004`; ADR-043 Proposed.
+- Candidate commit subject: `feat(mmio): add PAT-aware detached UC page mappings`.
+- Added CPUID.PAT detection, read-only IA32_PAT capture, typed eight-entry PAT
+  decode, exact-UC selection, PAT selector decoding in active/detached page
+  table inspection, complete alias audit, PAT-snapshot-bound audit token and
+  detached 4 KiB NX UC MMIO mapping.
+- QEMU-only synthetic test fixture validates detached map/translate/unmap and
+  PAT-index retention. It does not validate live alias safety, activate CR3 or
+  access the synthetic IOAPIC address.
+- Local validation: **377 Python tests passed**.
+- Rustfmt/Cargo/Clippy/Kernel/ELF/ISO/QEMU were not available locally; exact
+  pushed-commit CI remains the acceptance gate.
+- Production CR3, real MMIO access, PAT writes and APIC/IOAPIC activation remain
+  NO-GO.

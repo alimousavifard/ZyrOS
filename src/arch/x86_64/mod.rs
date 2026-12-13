@@ -20,6 +20,7 @@ pub mod kernel_region;
 pub mod memory_inventory;
 pub mod paging_build;
 pub mod paging_inspect;
+pub mod pat;
 pub mod serial;
 pub mod stack;
 pub mod tlb;

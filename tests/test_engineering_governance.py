@@ -39,6 +39,9 @@ class EngineeringGovernanceTests(unittest.TestCase):
         self.assertIn("ZYR.02.01.01.003", source)
         self.assertIn("B2.0B.2", source)
         self.assertIn("ZYR.02.01.01.003-T009", source)
+        self.assertIn("ZYR.02.01.01.004", source)
+        self.assertIn("ZYR.02.01.01.004-WP04", source)
+        self.assertIn("ZYR.02.01.01.004-T014", source)
 
     def test_docs_index_and_adr_link_the_governance(self) -> None:
         index = DOC_INDEX.read_text(encoding="utf-8")
@@ -46,7 +49,9 @@ class EngineeringGovernanceTests(unittest.TestCase):
         self.assertIn("ENGINEERING_STANDARDS.md", index)
         self.assertIn("WORK_BREAKDOWN_STRUCTURE.md", index)
         self.assertIn("ZYR.02.01.01.003", adr)
-        self.assertIn("exact-commit CI pending", adr)
+        self.assertIn("Accepted — exact-commit GitHub Actions Run `49159012712`", adr)
+        adr_index = (ROOT / "docs" / "decisions" / "README.md").read_text(encoding="utf-8")
+        self.assertIn("ADR-043-pat-and-detached-mmio-mapping.md", adr_index)
 
 
 if __name__ == "__main__":

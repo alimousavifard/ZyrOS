@@ -53,4 +53,4 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 Per-run ZIP guides, patches, generated manifests, CI logs, and build outputs are not repository documentation and must not be committed.
 
 
-The staged interrupt/timer design is documented in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md); modular ACPI parsing is specified by [ADR-042](decisions/ADR-042-modular-acpi-table-snapshots.md).
+The staged interrupt/timer design is documented in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md); modular ACPI parsing is specified by [ADR-042](decisions/ADR-042-modular-acpi-table-snapshots.md); PAT discovery and detached UC MMIO mapping are specified by the proposed [ADR-043](decisions/ADR-043-pat-and-detached-mmio-mapping.md).

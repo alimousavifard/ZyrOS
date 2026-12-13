@@ -1,6 +1,7 @@
 # ADR-042: Modular ACPI Table Parsing and Immutable Platform Snapshots
 
-- **Status:** Proposed — implementation candidate; exact-commit CI pending.
+- **Status:** Accepted — exact-commit GitHub Actions Run `49159012712`.
+- **Accepted commit:** `62c5bab0ecb6cb87e54a66773378b3601856c60c`.
 - **Date:** 2026-12-13
 - **WBS:** `ZYR.02.01.01.003` (legacy milestone `B2.0B.2` / `K-05` first increment)
 - **Related:** ADR-034, ADR-038, ENGINEERING_STANDARDS.md, WORK_BREAKDOWN_STRUCTURE.md
@@ -87,6 +88,17 @@ gates under ADR-034.
 6. All existing nine QEMU profiles and exact-commit CI pass.
 7. No MMIO, port I/O, APIC enablement, interrupt enablement or CR3 policy change
    occurs in this work package.
+
+## Acceptance record
+
+Exact-commit CI Run `49159012712` passed Rustfmt, dependency governance,
+Memory Core and Hosted Platform tests, Clippy, Kernel Release, ELF/W^X, ISO
+and all nine QEMU profiles. Normal QEMU validated the RSDT, MADT and FADT
+snapshots, including valid consumed-table checksums, one processor, one IOAPIC,
+five interrupt-source overrides and available 24-bit PM-timer metadata. The
+pointer-free platform snapshot occupies 3,008 bytes of BSS. This acceptance
+does not authorize MMIO, APIC/IOAPIC access, interrupt enablement or Production
+CR3 activation.
 
 ## References
 

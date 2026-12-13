@@ -1,6 +1,6 @@
 # ZyrOS Work Breakdown Structure
 
-**Baseline:** 2026-12-13
+**Baseline:** 2026-12-14
 **Governing policy:** [ENGINEERING_STANDARDS.md](ENGINEERING_STANDARDS.md)
 **Reference:** ISO 21511:2026
 
@@ -27,12 +27,12 @@ a higher level until its dependencies and design are understood.
 
 | WBS | Element | Current state / dependency |
 |---|---|---|
-| `ZYR.02.01` | Boot and firmware discovery | Early boot and ACPI discovery foundations accepted |
-| `ZYR.02.01.01` | ACPI discovery and immutable firmware snapshots | B2.0A, B2.0B.1 and B2.0B.2 accepted; PAT/MMIO is next |
+| `ZYR.02.01` | Boot, platform discovery and hardware mapping | Early boot and ACPI snapshots accepted; PAT/MMIO candidate in progress |
+| `ZYR.02.01.01` | Platform discovery and memory-attribute foundations | ACPI snapshots accepted; PAT/MMIO candidate in progress |
 | `ZYR.02.01.01.001` | RSDP capture and validation | Accepted; legacy alias B2.0A |
 | `ZYR.02.01.01.002` | RSDT/XSDT root-table catalog | Accepted; legacy alias B2.0B.1 |
 | `ZYR.02.01.01.003` | MADT/FADT bounded snapshots | Accepted by exact-commit CI Run `49159012712`; legacy alias B2.0B.2 |
-| `ZYR.02.01.01.004` | PAT discovery and UC MMIO mapping | Planned; requires safe cache-attribute and alias contracts |
+| `ZYR.02.01.01.004` | PAT discovery and UC MMIO mapping | Candidate implementation; exact-commit CI pending |
 | `ZYR.02.01.02` | Interrupt and timer architecture | Planned; requires MADT/FADT and PAT/MMIO |
 | `ZYR.02.01.02.001` | xAPIC/IOAPIC, IRQ vectoring and dispatch | Planned; legacy alias B2.1 |
 | `ZYR.02.01.02.002` | Hardware timer calibration and one-shot timer | Planned; legacy alias B2.2 |
@@ -142,3 +142,46 @@ PIC masking, IRQ enablement, timer reads, scheduling or production CR3 changes.
 **Definition of Done:** exact-commit CI passes; all nine existing QEMU profiles
 pass; new synthetic parser contracts pass; no APIC/IRQ/MMIO side effect exists;
 BSS and Stack deltas are reported; production CR3 remains NO-GO.
+
+### `ZYR.02.01.01.004` — B2.0C: PAT discovery and detached UC MMIO mapping
+
+**Objective:** discover the active processor PAT layout, reject unsafe cache
+aliases, and construct a bounded 4 KiB UC/NX MMIO mapping in a detached page
+table without activating CR3 or touching device registers.
+
+| Child ID | Deliverable | Acceptance evidence |
+|---|---|---|
+| `ZYR.02.01.01.004-WP01` | CPUID PAT capability and read-only IA32_PAT capture | CPUID bit test, feature-gated RDMSR and boot diagnostics |
+| `ZYR.02.01.01.004-WP02` | Typed PAT memory types and selector codec | All eight PAT indices round-trip for 4 KiB and large leaves |
+| `ZYR.02.01.01.004-WP03` | Complete physical-alias audit and PAT-bound UC token | Reject non-UC, executable, user-accessible, malformed and mismatched aliases |
+| `ZYR.02.01.01.004-WP04` | Detached 4 KiB UC MMIO mapping | QEMU map/translate/unmap, selector retention and empty-workspace restoration |
+
+**Non-goals:** PAT writes, MTRR changes, active HHDM mutation, real device
+access, APIC/IOAPIC activation, interrupts, timer reads, TLB shootdown, SMP or
+Production CR3 activation. The QEMU synthetic audit fixture validates PTE
+construction only and is not a production alias-safety proof.
+
+**Dependencies:** accepted platform snapshots (`.001` through `.003`), active
+page-table inspection and detached page-table builder.
+
+**Test identifiers:**
+
+- `ZYR.02.01.01.004-T001` — Module registration, no-allocation boundary and dependency direction.
+- `ZYR.02.01.01.004-T002` — CPUID.PAT bit 16 feature decoding.
+- `ZYR.02.01.01.004-T003` — IA32_PAT read is gated by CPUID and never writes the MSR.
+- `ZYR.02.01.01.004-T004` — All architectural PAT encodings and reserved-entry handling.
+- `ZYR.02.01.01.004-T005` — Exact UC selection and non-default PAT layouts.
+- `ZYR.02.01.01.004-T006` — 4 KiB and large-page PWT/PCD/PAT selector round-trips.
+- `ZYR.02.01.01.004-T007` — Active page-table inspector reports the correct PAT selector.
+- `ZYR.02.01.01.004-T008` — Detached page-table translation preserves the PAT selector.
+- `ZYR.02.01.01.004-T009` — Alias audit accepts exact-UC supervisor NX aliases.
+- `ZYR.02.01.01.004-T010` — Alias audit rejects non-UC, executable and user-accessible aliases.
+- `ZYR.02.01.01.004-T011` — Audit token binds the physical page and raw PAT snapshot.
+- `ZYR.02.01.01.004-T012` — MMIO mapping requires a matching audit token and PAT snapshot.
+- `ZYR.02.01.01.004-T013` — 4 KiB PAT bit 7 is not misinterpreted as a large-page PS bit.
+- `ZYR.02.01.01.004-T014` — QEMU detached UC map/translate/unmap and workspace restoration.
+
+**Definition of Done:** exact-commit CI passes; all nine QEMU profiles pass;
+PAT discovery and detached mapping diagnostics are present; resource and Stack
+deltas are reported; the synthetic device address is never dereferenced;
+Production CR3 remains NO-GO.
