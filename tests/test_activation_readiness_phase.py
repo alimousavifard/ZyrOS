@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
 PHASE = ROOT / "src" / "boot" / "orchestrator" / "activation_readiness.rs"
+CR3_ROLLBACK = ROOT / "src" / "boot" / "orchestrator" / "cr3_rollback.rs"
 METADATA_CHECKER = ROOT / "scripts" / "check-project-metadata.py"
 
 
@@ -17,6 +18,7 @@ class ActivationReadinessPhaseTests(unittest.TestCase):
     def setUp(self) -> None:
         self.orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
         self.phase = PHASE.read_text(encoding="utf-8")
+        self.cr3_rollback = CR3_ROLLBACK.read_text(encoding="utf-8")
 
     def test_activation_readiness_module_is_registered_in_canonical_order(self) -> None:
         module_names = [
@@ -102,14 +104,14 @@ class ActivationReadinessPhaseTests(unittest.TestCase):
 
     def test_cr3_rollback_reads_candidate_from_typed_readiness_phase(self) -> None:
         marker = "// Bit 63 is the write-only CR3 no-flush control"
-        rollback = self.orchestrator.index(marker)
-        candidate_cr3 = self.orchestrator.index("let candidate_cr3 =", rollback)
-        candidate_line = self.orchestrator[candidate_cr3:].splitlines()[0]
+        rollback = self.cr3_rollback.index(marker)
+        candidate_cr3 = self.cr3_rollback.index("let candidate_cr3 =", rollback)
+        candidate_line = self.cr3_rollback[candidate_cr3:].splitlines()[0]
         self.assertEqual(
             candidate_line,
             "let candidate_cr3 = readiness.report.candidate_cr3_value();",
         )
-        self.assertNotIn("readiness_report", self.orchestrator[rollback:])
+        self.assertNotIn("readiness_report", self.cr3_rollback[rollback:])
 
     def test_audit_failure_diagnostics_are_preserved_in_phase(self) -> None:
         self.assertIn("[READINESS] GDT code descriptor audit: ", self.phase)

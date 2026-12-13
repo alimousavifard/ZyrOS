@@ -8,16 +8,16 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions Run `49092878594`** · `8c6e9752d99abb6d9270f9a2f90e013dd956dea3` | **Passed** · K-04E3 capacity-only PMM reconstruction; all nine QEMU profiles |
-| Next source candidate | K-04F1 based on `8c6e9752d99abb6d9270f9a2f90e013dd956dea3` | Uncommitted terminal Stack watermark and terminal-dispatch extraction; exact-commit CI pending |
-| Kernel package | Run `49092878594` | `0.0.80` experimental |
-| Python repository regressions | Run `49092878594` | **322 passed** |
-| Host / hosted platform / dependency gates | Run `49092878594` | **89 Memory Core tests + 1 compile-fail Doc Test; telemetry build 90 + 1 Doc Test; 33 Hosted Platform tests; 86 packages audited; 0 policy failures** |
-| Clippy / Kernel warnings | Run `49092878594` | Both Clippy jobs passed with existing warnings; optimized Kernel build emitted 58 warnings |
-| Kernel / ELF / W^X / ISO | Run `49092878594` | Release build and ISO passed; four PT_LOAD segments checked; no writable+executable segment; production ELF excludes QEMU-only Buddy test pool and allocator telemetry |
-| K-04E3 capacity fallback | Run `49092878594` | **4/4 profiles passed**; each reports `pmm_probe=1 committed=0 restored=1` |
-| QEMU / Stack telemetry | Run `49092878594` | **9/9 profiles**; 598 Stack checkpoints; peak high-water 16,408 bytes; minimum headroom 48,872 bytes |
-| Allocator telemetry | Run `49092878594` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks; peak free-block slots 58 |
+| Latest accepted exact-commit CI | **GitHub Actions Run `49106054451`** · `f74fa73b8d601031d04470b73022cfba5b9f294c` | **Passed** · K-04F1 final Stack watermark and terminal dispatch; all nine QEMU profiles |
+| Next source candidate | K-04F2 based on `f74fa73b8d601031d04470b73022cfba5b9f294c` | Uncommitted test-only CR3 rollback and post-resume retention extraction; exact-commit CI pending |
+| Kernel package | Run `49106054451` | `0.0.80` experimental |
+| Python repository regressions | Run `49106054451` | **329 passed** |
+| Host / hosted platform / dependency gates | Run `49106054451` | **89 Memory Core tests + 1 compile-fail Doc Test; telemetry build 90 + 1 Doc Test; 33 Hosted Platform tests; 86 packages audited; 0 policy failures** |
+| Clippy / Kernel warnings | Run `49106054451` | Both Clippy jobs passed with existing warnings; optimized Kernel build emitted existing warnings |
+| Kernel / ELF / W^X / ISO | Run `49106054451` | Release build and ISO passed; four PT_LOAD segments checked; no writable+executable segment; production ELF excludes QEMU-only Buddy test pool and allocator telemetry |
+| K-04E3 capacity fallback | Run `49106054451` | **4/4 profiles passed**; each reports `pmm_probe=1 committed=0 restored=1` |
+| QEMU / Stack telemetry | Run `49106054451` | **9/9 profiles**; 598 Stack checkpoints; peak high-water 16,248 bytes; minimum headroom 49,032 bytes |
+| Allocator telemetry | Run `49106054451` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks; peak free-block slots 58 |
 | Production CR3 activation | Current | **NO-GO** · one `RollbackMechanismNotVerified` blocker remains; rollback proof is test-only |
 | Stable OS release | Current | **Not released** |
 
@@ -543,10 +543,13 @@ Buddy ownership or reclaim frames. Production CR3 activation remains NO-GO.
    exact commit `8c6e9752d99abb6d9270f9a2f90e013dd956dea3`, CI Run
    `49092878594`. All four capacity-fallback profiles restored PMM and passed
    real allocation/release probes.
-6. **K-04F1 — Final Stack watermark and terminal dispatch:** candidate
-   extraction into `terminal_checks.rs`; exact-commit CI pending.
-7. **K-04F2 — Test-only CR3 rollback and post-resume retention audit:** planned
-   extraction after K-04F1 acceptance.
+6. **K-04F1 — Final Stack watermark and terminal dispatch:** accepted at exact
+   commit `f74fa73b8d601031d04470b73022cfba5b9f294c`, CI Run `49106054451`.
+   All nine QEMU profiles passed; maximum observed Stack high-water was
+   16,248 bytes and minimum headroom was 49,032 bytes.
+7. **K-04F2 — Test-only CR3 rollback and post-resume retention audit:** candidate
+   extraction into `cr3_rollback.rs`, based on the accepted K-04F1 commit;
+   exact-commit CI pending.
 
 K-04E3 separates consuming and dropping the claim set from the post-drop
 atomic-word audit, ending the exclusive borrow before the independent audit.

@@ -29,9 +29,18 @@ class TerminalChecksPhaseTests(unittest.TestCase):
         self.assertIn("mod terminal_checks;", self.orchestrator)
 
     def test_finalizer_runs_after_the_optional_cr3_rollback_phase(self) -> None:
-        rollback_checkpoint = self.orchestrator.index('"post_cr3_rollback"')
+        rollback_call = self.orchestrator.index("cr3_rollback::run_test(")
+        rollback_phase = (ROOT / "src/boot/orchestrator/cr3_rollback.rs").read_text(
+            encoding="utf-8"
+        )
+        rollback_checkpoint = rollback_phase.index('"post_cr3_rollback"')
         finalizer_call = self.orchestrator.index("terminal_checks::finalize_bootstrap(")
-        self.assertLess(rollback_checkpoint, finalizer_call)
+        self.assertLess(rollback_call, finalizer_call)
+        self.assertIn("ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_PASSED", rollback_phase)
+        self.assertLess(
+            rollback_phase.index("ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_PASSED"),
+            rollback_checkpoint,
+        )
         self.assertIn("bootstrap_stack.start()", self.orchestrator[finalizer_call:])
         self.assertIn("bootstrap_stack.end()", self.orchestrator[finalizer_call:])
         self.assertNotIn('"final_runtime_ready"', self.orchestrator)

@@ -1,3 +1,40 @@
+## Accepted — K-04F1 final Bootstrap Stack watermark and terminal dispatch (CI Run `49106054451`)
+
+- Exact source commit: `f74fa73b8d601031d04470b73022cfba5b9f294c`.
+- Extracted final Bootstrap Stack audit, final watermark diagnostics, feature-gated
+  IST/exception dispatch, normal completion marker and terminal halt into
+  `terminal_checks.rs`.
+- Strict Rustfmt passed for Kernel and Hosted Platform workspaces.
+- Dependency governance inspected 86 packages with zero policy failures.
+- Python repository regressions: 329/329; Memory Core: 89 tests plus one
+  compile-fail Doc Test; telemetry Memory Core: 90 tests plus one compile-fail
+  Doc Test; Hosted Platform: 33 tests; freestanding check passed.
+- Kernel release build, ELF/W^X, ISO and all nine QEMU profiles passed.
+- Final Bootstrap Stack report: 16,248-byte maximum observed high-water and
+  49,032-byte minimum headroom across nine profiles.
+- The CR3 rollback profile passed post-resume retention auditing and final
+  Stack watermark checks. Production CR3 activation remains NO-GO with one
+  `RollbackMechanismNotVerified` blocker.
+
+## Candidate — K-04F2 test-only CR3 rollback and post-resume retention extraction
+
+- Base: accepted K-04F1 source commit
+  `f74fa73b8d601031d04470b73022cfba5b9f294c`, CI Run `49106054451`.
+- Move the feature-gated CR3 rollback transition and post-resume retention
+  audit into `src/boot/orchestrator/cr3_rollback.rs`.
+- Pass the validated PMM, claim words, detached candidate hierarchy, active
+  page-table inspector, CPU paging snapshot, activation-readiness evidence,
+  kernel image layout and frame inventory through a typed `Cr3RollbackInputs`.
+- Preserve the old-root restore check, controlled `#UD`/IRETQ continuation,
+  512 candidate-frame retention, all ten post-resume failure predicates,
+  PMM/claim/interrupt audits and existing diagnostic ordering.
+- Keep the module and call site behind `qemu-cr3-rollback-test`; do not reclaim
+  candidate frames, alter PMM/Buddy ownership, or enable production CR3.
+- Local Python repository regressions: 338/338; focused K-04F2 and related
+  regression tests: 48/48; project metadata, Python compilation and Bash syntax
+  checks passed. Rustfmt, Clippy, Kernel/ELF/ISO and all nine QEMU profiles
+  require exact-commit CI.
+
 ## Accepted — K-04E3 capacity-only PMM reconstruction and fallback (CI Run `49092878594`)
 
 - Exact source commit: `8c6e9752d99abb6d9270f9a2f90e013dd956dea3`.
@@ -20,21 +57,6 @@
   NOBITS bytes and a 1,805,207-byte PT_LOAD memory union. The 1 MiB Buddy
   free-block metadata workspace still has a source-derived requirement of
   64,952 of 65,536 slots; this is not live occupancy.
-
-## Candidate — K-04F1 final Bootstrap Stack watermark and terminal dispatch
-
-- Base: accepted K-04E3 source commit
-  `8c6e9752d99abb6d9270f9a2f90e013dd956dea3`, CI Run `49092878594`.
-- Extract the final Bootstrap Stack audit, final watermark diagnostics,
-  feature-specific IST/exception terminal dispatch, normal boot-completion
-  marker and terminal halt into `terminal_checks.rs`.
-- Preserve the caller ordering: the terminal phase runs only after the optional
-  test-only CR3 rollback path has completed its post-resume retention audit.
-- Do not move CR3 switching, PMM/Buddy ownership, allocator recovery or
-  production activation. Production CR3 remains NO-GO.
-- Local validation: 329 Python repository regressions and project metadata
-  validation passed. Rustfmt, Clippy, Kernel/ELF/ISO and all nine QEMU profiles
-  remain pending exact-commit CI.
 
 ## Accepted — R-01D5 runtime PMM/Buddy high-water telemetry (CI Run `49020361480`)
 

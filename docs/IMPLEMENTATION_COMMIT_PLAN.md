@@ -1377,22 +1377,25 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
     All four capacity-fallback QEMU profiles restore PMM and pass a real
     allocation/release probe. Non-capacity failures remain fail-closed.
 
-16. **K-04F1 — Final Stack watermark and terminal dispatch (candidate)**
+16. **K-04F1 — Final Stack watermark and terminal dispatch (accepted)**
 
-    Extract the final Bootstrap Stack audit, final watermark diagnostics,
+    Accepted at exact source commit
+    `f74fa73b8d601031d04470b73022cfba5b9f294c`, CI Run `49106054451`.
+    The final Bootstrap Stack audit, final watermark diagnostics,
     feature-specific IST/exception test dispatch, normal boot completion marker
-    and terminal halt into `terminal_checks.rs`. Invoke it only after the
-    optional CR3 rollback profile has completed its post-resume retention audit.
-    Do not change CR3 switching, PMM/Buddy ownership, allocator behavior or
-    production activation.
+    and terminal halt are isolated in `terminal_checks.rs`. All nine QEMU
+    profiles passed; maximum observed Stack high-water was 16,248 bytes and
+    minimum headroom was 49,032 bytes.
 
-17. **K-04F2 — Test-only CR3 rollback and post-resume retention audit (planned)**
+17. **K-04F2 — Test-only CR3 rollback and post-resume retention audit (candidate)**
 
     Extract the controlled test-only CR3 transition, verified exception return,
     post-resume root/workspace/kernel/stack/PMM retention audit and ordered
-    diagnostics behind a typed phase boundary. Preserve retained candidate
-    frames until the test profile halts. Production CR3 activation remains
-    NO-GO and is explicitly outside this refactor.
+    diagnostics into `cr3_rollback.rs` behind a typed `Cr3RollbackInputs`
+    context. Preserve retained candidate frames until the test profile halts.
+    The module and call site must remain gated by `qemu-cr3-rollback-test`.
+    Production CR3 activation remains NO-GO and is explicitly outside this
+    refactor. Exact-commit CI is pending.
 
 **Acceptance for every K-04 substep**
 
@@ -1619,7 +1622,7 @@ Native ZyrOS integration waits for the local System API and networking runtime.
 11. R-01D3 (compact Buddy free-block slots; accepted by exact-commit CI #243)
 12. R-01D4 (isolate Buddy page-table validation workspaces; accepted by exact-commit CI #245)
 13. R-01D5 (runtime PMM/Buddy high-water telemetry; accepted at exact-commit CI Run `49028232128`)
-14. K-04A–K-04F (Typed Boot Phases, incremental; through K-04E3 accepted by exact-commit CI Run `49092878594`; K-04F1 candidate next)
+14. K-04A–K-04F (Typed Boot Phases, incremental; through K-04F1 accepted by exact-commit CI Run `49106054451`; K-04F2 candidate next)
 14. K-05
 15. K-06
 16. K-07

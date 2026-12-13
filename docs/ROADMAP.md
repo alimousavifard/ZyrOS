@@ -212,7 +212,7 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-03 | Correct final Buddy workspace capacity fallback to PMM | **Accepted — CI #199**; four capacity-fallback profiles prove PMM restoration and allocation/release |
 | Kernel | K-03A | Keep the ACPI catalog in reserved BootInfo BSS | **Accepted — CI #199**; 32-byte snapshot and 16 KiB+ headroom in all nine profiles |
 | Kernel | K-03B | Align linker `.bss` output for 64 KiB-aligned static storage | **Accepted — CI #201**; symbol `0xffffffff80230000`, W^X, ISO and 9/9 QEMU pass |
-| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04D5, K-04E1, K-04E2 and K-04E3 accepted; K-04F1 candidate pending exact-commit CI** |
+| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04D5, K-04E1, K-04E2, K-04E3 and K-04F1 accepted; K-04F2 candidate pending exact-commit CI** |
 | Kernel | K-05 | ACPI, MMIO, interrupt controller and timer sequence | Existing ADR-034 and Kernel acceptance gates |
 | Platform | D-02 | Linux Managed Agent read-only prototype | D-01 plus Agent security/update design |
 | Platform | I-01 | Intelligence runtime and policy-bounded diagnostics | Existing hosted contracts; no Kernel privilege |
@@ -393,7 +393,7 @@ the 16 KiB target and 2 KiB hard minimum passed in every profile. K-03B is
 accepted. Preserve the 64 KiB bootstrap Stack, BSS reservations, W^X,
 ownership contracts and rollback behavior in future changes.
 
-## K-04 — Typed Boot Phases (in progress; through K-04E3 accepted at exact commit `8c6e9752d99abb6d9270f9a2f90e013dd956dea3`, CI Run `49092878594`; K-04F1 candidate pending exact-commit CI)
+## K-04 — Typed Boot Phases (in progress; through K-04F1 accepted at exact commit `f74fa73b8d601031d04470b73022cfba5b9f294c`, CI Run `49106054451`; K-04F2 candidate pending exact-commit CI)
 
 The current `src/boot/orchestrator/mod.rs` remains a large single-BSP
 orchestrator. Its post-BootInfo flow still includes Buddy zone planning and
@@ -627,7 +627,20 @@ the phase cannot commit Buddy or activate CR3. The measured minimum Bootstrap
 Stack headroom was 48,872 bytes, above the 16,384-byte engineering threshold.
 Production CR3 activation remains NO-GO.
 
-### K-04F1 — Final Stack watermark and terminal dispatch (candidate)
+K-04F1 was accepted on exact source commit
+`f74fa73b8d601031d04470b73022cfba5b9f294c` by CI Run `49106054451`.
+The run passed 329 Python regressions, strict Rustfmt in both workspaces,
+the 86-package dependency license audit with zero policy failures, Memory Core
+(89 tests plus one compile-fail Doc Test), telemetry Memory Core (90 tests plus
+one compile-fail Doc Test), the freestanding check, 33 Hosted Platform tests,
+both Clippy jobs, Kernel release build, ELF/W^X, ISO and all nine QEMU profiles.
+The final Bootstrap Stack report recorded 16,248 bytes maximum observed
+high-water and 49,032 bytes minimum headroom across nine profiles. The CR3
+rollback profile passed its post-resume retention audit and final Stack
+watermark; production CR3 activation remains NO-GO with one
+`RollbackMechanismNotVerified` blocker.
+
+### K-04F1 — Final Stack watermark and terminal dispatch (accepted; CI Run `49106054451`)
 
 Extract the final Bootstrap Stack audit, final watermark diagnostics, and
 feature-specific terminal dispatch into `terminal_checks.rs`. The caller must
@@ -645,6 +658,29 @@ This extraction must not perform CR3 switching, allocator ownership changes,
 PMM restoration, heap allocation or production activation. All nine QEMU
 profiles and at least 16,384 bytes of final Stack headroom remain required.
 
+### K-04F2 — Test-only CR3 rollback and post-resume retention audit (candidate)
+
+Extract the feature-gated CR3 rollback transition and its post-resume retention
+audit from `run_after_boot_info()` into `cr3_rollback.rs`, using a typed
+`Cr3RollbackInputs` context. The module is compiled only for
+`qemu-cr3-rollback-test`.
+
+Preserve the existing sequence and safety boundaries:
+- validate the deferred-PMM snapshot, claim words and disabled-interrupt state;
+- validate old and candidate CR3 roots before arming the test rollback;
+- load the detached candidate root only in the dedicated test profile and
+  provoke the controlled `#UD` rollback probe;
+- verify IRETQ resumed on the original root;
+- re-audit candidate root/workspace/frame uniqueness, kernel and active-stack
+  translations/permissions, PMM accounting, claim cleanup and interrupt state;
+- retain candidate page-table frames through the terminal test halt and emit
+  the existing post-resume and `post_cr3_rollback` diagnostics.
+
+This extraction must not reclaim candidate frames, reconstruct PMM, change
+allocator ownership, add production CR3 switching, enable interrupts, or
+change the normal NO-GO activation policy. Exact-commit CI must preserve all
+nine QEMU profiles and at least 16,384 bytes of final Bootstrap Stack headroom.
+
 ### Remaining K-04 substeps
 
 1. **K-04D1 — Candidate table-pool initialization:** accepted by CI #226.
@@ -661,10 +697,10 @@ profiles and at least 16,384 bytes of final Stack headroom remain required.
 8. **K-04E3 — Capacity-only PMM reconstruction and fallback:** accepted at
    exact commit `8c6e9752d99abb6d9270f9a2f90e013dd956dea3`, CI Run
    `49092878594`.
-9. **K-04F1 — Final Stack watermark and terminal dispatch:** candidate
-   extraction into `terminal_checks.rs`; exact-commit CI pending.
-10. **K-04F2 — Test-only CR3 rollback and post-resume retention audit:** planned
-    extraction after K-04F1 acceptance.
+9. **K-04F1 — Final Stack watermark and terminal dispatch:** accepted at exact
+   commit `f74fa73b8d601031d04470b73022cfba5b9f294c`, CI Run `49106054451`.
+10. **K-04F2 — Test-only CR3 rollback and post-resume retention audit:** candidate
+    extraction into `cr3_rollback.rs`; exact-commit CI pending.
 
 Every substep is a separate, reviewable source-organization change with no
 intended behavior change. Acceptance requires strict Rustfmt, all repository
