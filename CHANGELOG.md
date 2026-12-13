@@ -19,6 +19,23 @@
   high-water and 49,032-byte minimum headroom. Production CR3 activation remains
   NO-GO with the existing `RollbackMechanismNotVerified` blocker.
 
+## Candidate correction — K-04F3 read-only candidate-root inspection
+
+- CI Run `49137176711` on `85cd5d2dde3d1012502a772bc1935cfe1fabfa99` passed
+  349 Python regressions, metadata/whitespace, both Rustfmt workspaces,
+  dependency governance, host/platform tests and Clippy.
+- The production Kernel, ELF/W^X, ISO, Normal QEMU, Exception QEMU and IST QEMU
+  passed. The feature-gated CR3 rollback Kernel build failed with two E0596
+  errors because `DetachedPageTable::translate` requires `&mut self` while
+  the K-04F3 retention phase must retain an immutable candidate borrow.
+- The correction adds a feature-gated read-only `PageTableInspector::for_root`
+  and uses it for candidate kernel/Stack translations. No CR3 transition,
+  allocator ownership, candidate-frame retention or production activation
+  policy is changed.
+- Local Python regressions: 350/350; focused K-04F3 regressions: 10/10;
+  metadata check passed. Rustfmt, Cargo, Clippy, ELF/W^X, ISO and all nine
+  QEMU profiles require exact-commit CI and remain pending.
+
 ## Candidate — K-04F3 post-resume retention-audit extraction
 
 - Base: accepted K-04F2 source commit

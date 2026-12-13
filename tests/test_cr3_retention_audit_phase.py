@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src/boot/orchestrator/mod.rs"
 ROLLBACK = ROOT / "src/boot/orchestrator/cr3_rollback.rs"
 PHASE = ROOT / "src/boot/orchestrator/cr3_retention_audit.rs"
+INSPECTOR = ROOT / "src/arch/x86_64/paging_inspect.rs"
 QEMU_TEST = ROOT / "scripts/test-qemu.sh"
 METADATA_CHECKER = ROOT / "scripts/check-project-metadata.py"
 
@@ -51,6 +52,21 @@ class Cr3RetentionAuditPhaseTests(unittest.TestCase):
         self.assertNotIn("&'ctx mut DetachedPageTable", self.phase)
         self.assertIn("use crate::memory::{", self.phase)
         self.assertIn("self, MemoryRegionSource", self.phase)
+
+    def test_candidate_translation_uses_a_read_only_inspector_for_the_retained_root(self) -> None:
+        inspector = INSPECTOR.read_text(encoding="utf-8")
+        self.assertIn(
+            '#[cfg(feature = "qemu-cr3-rollback-test")]\n    pub unsafe fn for_root(',
+            inspector,
+        )
+        self.assertIn("mapped_page_entries(root_physical_address)", inspector)
+        self.assertIn(
+            "page_table_inspector.for_root(candidate_root_physical_address)",
+            self.phase,
+        )
+        self.assertNotIn("critical_page_table.translate(", self.phase)
+        self.assertIn("candidate.permissions().is_executable()", self.phase)
+        self.assertIn("candidate.permissions().is_writable()", self.phase)
 
     def test_all_ten_independent_failure_mask_predicates_are_preserved(self) -> None:
         for bit in range(10):

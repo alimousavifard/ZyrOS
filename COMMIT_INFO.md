@@ -1,4 +1,4 @@
-# ZyrOS — K-04F3 post-resume retention-audit extraction
+# ZyrOS — K-04F3 read-only post-resume retention-audit extraction
 
 ## Accepted source provenance
 
@@ -7,7 +7,7 @@
 - Accepted base commit: `d8ca3377e953639b5480c11596c438aa84432b6a`
 - Accepted CI run: `49119570605`
 - Accepted scope: K-04F2 test-only CR3 rollback, post-resume retention audit and profile-independent allocator checkpoint.
-- The current candidate is an uncommitted working-tree change based on the exact full-source artifact for the accepted base commit. The manifest records every packaged file, size and SHA-256; it does not claim a new Git commit.
+- K-04F3 formatting candidate commit: `85cd5d2dde3d1012502a772bc1935cfe1fabfa99` (CI Run `49137176711`). This commit passed formatting but failed the feature-gated CR3 rollback build; the current source snapshot contains the read-only-inspector correction described below and is not yet exact-commit CI-validated.
 
 ## K-04F2 exact-commit acceptance
 
@@ -27,14 +27,27 @@ The production ELF is 446,720 bytes with 1,421,312 allocated NOBITS bytes. The s
 - Keep the new module and call site gated by `qemu-cr3-rollback-test`.
 - Do not reclaim candidate frames, mutate allocator ownership, restore PMM, write CR3, enable interrupts, allocate on the heap or change production activation policy.
 
+## CI Run 49137176711 — K-04F3 compile gate
+
+- Checked-out commit: `85cd5d2dde3d1012502a772bc1935cfe1fabfa99`.
+- Repository Python regressions: **349/349 passed**; metadata/whitespace and both Rustfmt workspaces passed.
+- Dependency governance inspected 86 packages with zero policy failures; Memory Core, telemetry Memory Core, Hosted Platform and both Clippy jobs passed.
+- Production Kernel build, ELF/W^X, ISO, Normal QEMU, exception QEMU and IST QEMU passed.
+- The feature-gated `qemu-cr3-rollback-test` Kernel build failed with two E0596 errors: `DetachedPageTable::translate` requires `&mut self`, but K-04F3 intentionally holds the candidate hierarchy through an immutable borrow.
+- The failing calls were the candidate kernel-entry and post-resume Stack translations in `cr3_retention_audit.rs`. No QEMU CR3 rollback run or complete nine-profile acceptance occurred in this attempt.
+
+## Current correction candidate
+
+- Add a feature-gated `PageTableInspector::for_root` constructor that reuses the validated HHDM and paging geometry while inspecting the retained candidate root through immutable volatile reads.
+- Route both candidate translations through that inspector. Keep `DetachedPageTable` borrowed immutably and preserve all ten predicates, diagnostics, PMM/claim/interrupt checks, candidate-frame retention and the final Stack checkpoint.
+- Add regression coverage that rejects reintroduction of mutable candidate translation calls.
+
 ## Local validation boundary
 
-- Full Python regression suite: **349/349 passed**.
+- Full Python regression suite after the correction: **350/350 passed**.
+- Focused K-04F3 regression suite: **10/10 passed**.
 - `scripts/check-project-metadata.py`: passed.
-- Python compilation: passed; Bash syntax: all scripts passed.
-- Source manifest: 238/238 file hashes verified in the completed package.
-- Python compilation and Bash syntax checks are supplementary source checks only.
-- Rustfmt, Cargo/Borrow Checker, Clippy, Kernel/ELF/W^X, ISO and all nine QEMU profiles require exact-commit GitHub CI.
+- Rustfmt, Cargo/Borrow Checker, Clippy, Kernel/ELF/W^X, ISO and all nine QEMU profiles remain unverified for this correction because the local environment has no Rust toolchain or QEMU. Exact-commit GitHub CI is required.
 - Production CR3 activation remains **NO-GO** with the existing `RollbackMechanismNotVerified` blocker.
 
 
@@ -55,6 +68,8 @@ The production ELF is 446,720 bytes with 1,421,312 allocated NOBITS bytes. The s
 - The current local environment has no Rustfmt, Cargo, Rust compiler or QEMU.
   The exact-commit GitHub workflow remains the authority for formatting,
   compilation and runtime acceptance.
-- Candidate commit title:
+- Candidate commit title at that stage:
   `style(boot): apply rustfmt output to CR3 retention audit`
-- Candidate remains uncommitted and K-04F3 remains pending exact-commit CI.
+- This formatting-only candidate was subsequently checked out as commit
+  `85cd5d2dde3d1012502a772bc1935cfe1fabfa99` in Run `49137176711`; see the
+  compile-gate result and current correction candidate above.

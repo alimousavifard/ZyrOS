@@ -97,7 +97,7 @@ K-04F2 was accepted on exact source commit
 `49119570605`. All nine QEMU profiles passed; the test-only CR3 rollback
 returned to the original root and its post-resume retention audit emitted a
 zero failure mask. The 512 candidate frames remain retained and production
-CR3 activation remains NO-GO. K-04F3 is the next source-organization candidate.
+CR3 activation remains NO-GO. K-04F3 remains the next source-organization candidate: CI Run `49137176711` passed Rustfmt and host gates but failed the feature-gated CR3 rollback build with two E0596 immutable-borrow errors. The current candidate uses a read-only root inspector; exact-commit CI and all nine QEMU profiles remain pending.
 
 ## Latest accepted resource-efficiency baseline — R-01C (accepted CI #236; revalidated CI #243)
 

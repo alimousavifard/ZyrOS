@@ -9,7 +9,7 @@
 | Evidence | Commit / run | Result |
 |---|---|---|
 | Latest accepted exact-commit CI | **GitHub Actions Run `49119570605`** · `d8ca3377e953639b5480c11596c438aa84432b6a` | **Passed** · K-04F2 test-only CR3 rollback, post-resume retention audit and profile-independent allocator checkpoint; all nine QEMU profiles |
-| Next source candidate | K-04F3 based on `d8ca3377e953639b5480c11596c438aa84432b6a`; attempted at `299df91de1ba1d4f3cf974dba920768a28893c23` in Run `49135534940` | 349 Python tests, metadata and whitespace passed; Kernel Rustfmt failed; formatting-only correction candidate pending exact-commit CI |
+| Latest K-04F3 attempt | Commit `85cd5d2dde3d1012502a772bc1935cfe1fabfa99`, Run `49137176711` | 349 Python regressions, metadata, both Rustfmt workspaces, license audit, host/platform tests and Clippy passed; CR3 rollback feature build failed with two E0596 errors because `DetachedPageTable::translate` requires a mutable borrow |
 | Kernel package | Run `49119570605` | `0.0.80` experimental |
 | Python repository regressions | Run `49119570605` | **341 passed** |
 | Host / hosted platform / dependency gates | Run `49119570605` | **89 Memory Core tests + 1 compile-fail Doc Test; telemetry build 90 + 1 Doc Test; 33 Hosted Platform tests; 86 packages audited; 0 policy failures** |
@@ -20,6 +20,8 @@
 | Allocator telemetry | Run `49119570605` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks; peak occupied free-block slots 58 |
 | Production CR3 activation | Current | **NO-GO** · one `RollbackMechanismNotVerified` blocker remains; rollback proof is test-only |
 | Stable OS release | Current | **Not released** |
+
+Run `49137176711` also passed the production Kernel build, ELF/W^X, ISO and the Normal, Exception and IST QEMU profiles. It stopped before the CR3 rollback profile could run; this is not a nine-profile acceptance. The current correction candidate routes candidate-root translations through a feature-gated read-only `PageTableInspector::for_root` API, preserving the immutable `DetachedPageTable` borrow. Local Python validation is 350/350; exact-commit Rust/Kernel/QEMU validation remains pending.
 
 
 ### 1.1 Cross-cutting resource-efficiency policy
@@ -558,7 +560,12 @@ Buddy ownership or reclaim frames. Production CR3 activation remains NO-GO.
    `49119570605`. All nine QEMU profiles passed; the post-resume retention
    audit reported `failure_mask=0`; production CR3 remains NO-GO.
 8. **K-04F3 — Post-resume retention-audit extraction:** candidate based on
-   `d8ca3377e953639b5480c11596c438aa84432b6a`; exact-commit CI pending.
+   `d8ca3377e953639b5480c11596c438aa84432b6a`. Run `49135534940` failed
+   Kernel Rustfmt; the formatting correction in Run `49137176711` passed
+   Rustfmt but failed the CR3 rollback feature build with two E0596 errors.
+   The current correction uses a feature-gated read-only inspector for the
+   retained candidate root. Local Python tests pass 350/350; exact-commit CI
+   and all nine QEMU profiles remain pending.
 
 K-04E3 separates consuming and dropping the claim set from the post-drop
 atomic-word audit, ending the exclusive borrow before the independent audit.

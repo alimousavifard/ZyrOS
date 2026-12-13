@@ -209,7 +209,7 @@ impl PageTableLeafRecord {
     }
 }
 
-/// Read-only view of the active x86-64 page-table hierarchy.
+/// Read-only view of an x86-64 page-table hierarchy reachable through the HHDM.
 ///
 /// The reference to `DirectMapView` ensures the HHDM offset used to read table
 /// pages cannot be accidentally replaced while the inspector is alive.
@@ -281,7 +281,42 @@ impl<'a> PageTableInspector<'a> {
         })
     }
 
-    /// Translate a virtual address using the active page-table hierarchy.
+    /// Derive a read-only inspector for another page-table root using the
+    /// validated HHDM view and paging geometry of this inspector.
+    ///
+    /// # Safety
+    /// The caller must ensure `root_physical_address` identifies a valid root,
+    /// every present non-leaf entry references a page-table frame mapped by the
+    /// same HHDM, and no CPU or other component mutates the hierarchy while the
+    /// returned inspector is used. This is suitable for a retained detached
+    /// hierarchy after a test-only CR3 rollback has resumed on its original root.
+    #[cfg(feature = "qemu-cr3-rollback-test")]
+    pub unsafe fn for_root(
+        &self,
+        root_physical_address: u64,
+    ) -> Result<Self, PageTableInspectError> {
+        if root_physical_address == 0
+            || root_physical_address & !self.physical_address_mask != 0
+        {
+            return Err(PageTableInspectError::InvalidRootAddress);
+        }
+
+        // SAFETY: the caller guarantees that this root and its descendants
+        // are HHDM-mapped for the duration of the inspection.
+        let _root = unsafe { self.direct_map.mapped_page_entries(root_physical_address) }
+            .map_err(PageTableInspectError::DirectMap)?;
+
+        Ok(Self {
+            direct_map: self.direct_map,
+            root_physical_address,
+            levels: self.levels,
+            linear_address_bits: self.linear_address_bits,
+            physical_address_bits: self.physical_address_bits,
+            physical_address_mask: self.physical_address_mask,
+        })
+    }
+
+    /// Translate a virtual address using this inspector's page-table root.
     ///
     /// `Ok(None)` means a non-present entry was encountered. Large 1 GiB and
     /// 2 MiB pages are supported; an unexpected large-page bit is rejected.
@@ -376,7 +411,7 @@ impl<'a> PageTableInspector<'a> {
             .map_err(PageTableInspectError::DirectMap)
     }
 
-    /// Inventory every distinct table page reachable from the active CR3 root.
+    /// Inventory every distinct table page reachable from this inspector's root.
     ///
     /// The caller supplies all record storage. The first record is always the
     /// root table; subsequent records are discovered breadth-first. Large-page

@@ -394,7 +394,7 @@ the 16 KiB target and 2 KiB hard minimum passed in every profile. K-03B is
 accepted. Preserve the 64 KiB bootstrap Stack, BSS reservations, W^X,
 ownership contracts and rollback behavior in future changes.
 
-## K-04 — Typed Boot Phases (in progress; through K-04F2 accepted at exact commit `d8ca3377e953639b5480c11596c438aa84432b6a`, CI Run `49119570605`; K-04F3 candidate pending exact-commit CI)
+## K-04 — Typed Boot Phases (in progress; through K-04F2 accepted at exact commit `d8ca3377e953639b5480c11596c438aa84432b6a`, CI Run `49119570605`; K-04F3 correction candidate pending exact-commit CI)
 
 The current `src/boot/orchestrator/mod.rs` remains a large single-BSP
 orchestrator. Its post-BootInfo flow still includes Buddy zone planning and
@@ -720,9 +720,14 @@ Bootstrap Stack headroom.
 10. **K-04F2 — Test-only CR3 rollback and post-resume retention audit:** accepted
     at exact commit `d8ca3377e953639b5480c11596c438aa84432b6a`, CI Run
     `49119570605`.
-11. **K-04F3 — Post-resume retention-audit extraction:** candidate in
-    `cr3_retention_audit.rs`; CI Run `49135534940` passed 349 Python tests
-    but stopped at Kernel Rustfmt; formatting-only correction awaits exact-commit CI.
+11. **K-04F3 — Post-resume retention-audit extraction:** Run `49135534940`
+    passed 349 Python tests but stopped at Kernel Rustfmt. The formatting
+    correction in Run `49137176711` passed Rustfmt and all preceding host gates,
+    but the feature-gated CR3 rollback Kernel build failed with two E0596 errors
+    because `DetachedPageTable::translate` requires `&mut self`. The current
+    correction uses a feature-gated read-only `PageTableInspector::for_root`
+    for candidate translations. Local Python tests pass 350/350; exact-commit
+    CI and all nine QEMU profiles remain pending.
 
 Every substep is a separate, reviewable source-organization change with no
 intended behavior change. Acceptance requires strict Rustfmt, all repository

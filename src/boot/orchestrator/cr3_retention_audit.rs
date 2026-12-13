@@ -168,8 +168,18 @@ pub(super) fn audit_after_resume<S: MemoryRegionSource>(
         && post_resume_unique_frame_addresses
         && post_resume_root_slot_verified;
 
+    // Inspect the retained candidate root through the same read-only HHDM
+    // walker used for the active root. DetachedPageTable::translate currently
+    // requires &mut self because its frame-window API borrows token slots
+    // exclusively; the retention audit must not obtain that mutation-capable
+    // borrow merely to read translations after rollback.
+    let candidate_page_table_inspector =
+        unsafe { page_table_inspector.for_root(candidate_root_physical_address) };
     let kernel_virtual_address = memory::VirtualAddress::new(kernel_entry_address);
-    let candidate_kernel_translation = critical_page_table.translate(kernel_virtual_address);
+    let candidate_kernel_translation = match &candidate_page_table_inspector {
+        Ok(inspector) => inspector.translate(kernel_virtual_address),
+        Err(error) => Err(*error),
+    };
     let active_kernel_translation = page_table_inspector.translate(kernel_virtual_address);
     let post_resume_kernel_candidate_present = matches!(&candidate_kernel_translation, Ok(Some(_)));
     let post_resume_kernel_active_present = matches!(&active_kernel_translation, Ok(Some(_)));
@@ -182,7 +192,9 @@ pub(super) fn audit_after_resume<S: MemoryRegionSource>(
         };
     let post_resume_kernel_candidate_permissions_verified = match &candidate_kernel_translation {
         Ok(Some(candidate)) => {
-            candidate.is_executable() && !candidate.is_writable() && !candidate.is_user_accessible()
+            candidate.permissions().is_executable()
+                && !candidate.permissions().is_writable()
+                && !candidate.permissions().is_user_accessible()
         }
         _ => false,
     };
@@ -204,7 +216,10 @@ pub(super) fn audit_after_resume<S: MemoryRegionSource>(
     let post_resume_stack_in_range = post_resume_rsp >= stack_range_after_resume.start()
         && post_resume_rsp < stack_range_after_resume.end();
     let stack_virtual_address = memory::VirtualAddress::new(post_resume_rsp);
-    let candidate_stack_translation = critical_page_table.translate(stack_virtual_address);
+    let candidate_stack_translation = match &candidate_page_table_inspector {
+        Ok(inspector) => inspector.translate(stack_virtual_address),
+        Err(error) => Err(*error),
+    };
     let active_stack_translation = page_table_inspector.translate(stack_virtual_address);
     let post_resume_stack_candidate_present = matches!(&candidate_stack_translation, Ok(Some(_)));
     let post_resume_stack_active_present = matches!(&active_stack_translation, Ok(Some(_)));
@@ -217,7 +232,9 @@ pub(super) fn audit_after_resume<S: MemoryRegionSource>(
         };
     let post_resume_stack_candidate_permissions_verified = match &candidate_stack_translation {
         Ok(Some(candidate)) => {
-            candidate.is_writable() && !candidate.is_executable() && !candidate.is_user_accessible()
+            candidate.permissions().is_writable()
+                && !candidate.permissions().is_executable()
+                && !candidate.permissions().is_user_accessible()
         }
         _ => false,
     };
