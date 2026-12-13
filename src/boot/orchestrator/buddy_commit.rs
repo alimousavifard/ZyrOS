@@ -131,9 +131,7 @@ where
         debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_SELFTEST_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str(
-        "[BUDDY-RUNTIME-SELFTEST] allocated=1 freed=1 frame=",
-    );
+    arch::x86_64::serial::write_str("[BUDDY-RUNTIME-SELFTEST] allocated=1 freed=1 frame=");
     arch::x86_64::serial::write_hex_u64(buddy_probe_address);
     arch::x86_64::serial::write_str(" free_frames=");
     arch::x86_64::serial::write_dec_u64(post_probe_accounting.free_frames());
@@ -144,9 +142,8 @@ where
     // Tokens remain live simultaneously so overlap, alignment and aggregate
     // accounting are checked before reverse-order release and coalescing.
     let stress_orders = [0u8, 1, 2, 3];
-    let mut stress_allocations: [Option<
-        memory::ClaimedBuddyZoneAllocation<'_, '_, '_, '_, _>,
-    >; 4] = [None, None, None, None];
+    let mut stress_allocations: [Option<memory::ClaimedBuddyZoneAllocation<'_, '_, '_, '_, _>>; 4] =
+        [None, None, None, None];
     let stress_frame_size = boot_buddy_manager.frame_size().bytes();
     let mut stress_allocated_frames = 0u64;
     for (index, order) in stress_orders.iter().copied().enumerate() {
@@ -162,9 +159,7 @@ where
                 arch::x86_64::halt_forever();
             }
             Err(error) => {
-                arch::x86_64::serial::write_str(
-                    "[FAIL] Buddy stress allocation failed: ",
-                );
+                arch::x86_64::serial::write_str("[FAIL] Buddy stress allocation failed: ");
                 arch::x86_64::serial::write_str(error.as_str());
                 arch::x86_64::serial::write_str("\r\n");
                 debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
@@ -175,9 +170,7 @@ where
         let alignment = match stress_frame_size.checked_mul(expected_frames) {
             Some(alignment) => alignment,
             None => {
-                arch::x86_64::serial::write_str(
-                    "[FAIL] Buddy stress alignment overflowed.\r\n",
-                );
+                arch::x86_64::serial::write_str("[FAIL] Buddy stress alignment overflowed.\r\n");
                 debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
                 arch::x86_64::halt_forever();
             }
@@ -240,17 +233,14 @@ where
                 arch::x86_64::halt_forever();
             }
         }
-        stress_allocated_frames =
-            match stress_allocated_frames.checked_add(expected_frames) {
-                Some(total) => total,
-                None => {
-                    arch::x86_64::serial::write_str(
-                        "[FAIL] Buddy stress frame total overflowed.\r\n",
-                    );
-                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-            };
+        stress_allocated_frames = match stress_allocated_frames.checked_add(expected_frames) {
+            Some(total) => total,
+            None => {
+                arch::x86_64::serial::write_str("[FAIL] Buddy stress frame total overflowed.\r\n");
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
         stress_allocations[index] = Some(allocation);
     }
 
@@ -266,8 +256,7 @@ where
     };
     if stress_live_accounting.total_frames() != expected_frames
         || stress_live_accounting.allocated_frames() != stress_allocated_frames
-        || stress_live_accounting.free_frames() + stress_allocated_frames
-            != expected_frames
+        || stress_live_accounting.free_frames() + stress_allocated_frames != expected_frames
         || stress_allocated_frames != 15
     {
         arch::x86_64::serial::write_str(
@@ -300,9 +289,7 @@ where
     let stress_final_accounting = match boot_buddy_manager.audit() {
         Ok(accounting) => accounting,
         Err(_) => {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Final Buddy stress audit failed.\r\n",
-            );
+            arch::x86_64::serial::write_str("[FAIL] Final Buddy stress audit failed.\r\n");
             debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
             arch::x86_64::halt_forever();
         }
@@ -313,8 +300,7 @@ where
         || stress_final_accounting.free_frames() != expected_frames
         || stress_final_accounting.allocated_frames() != 0
         || !stress_final_accounting.is_quiescent()
-        || stress_final_accounting.largest_free_order()
-            != committed_accounting.largest_free_order()
+        || stress_final_accounting.largest_free_order() != committed_accounting.largest_free_order()
     {
         arch::x86_64::serial::write_str("[FAIL] Buddy stress release did not restore the original fully coalesced inventory.\r\n");
         debugcon_write_str("[DEBUG] ZYROS_BUDDY_RUNTIME_STRESS_FAILED\r\n");
@@ -361,16 +347,12 @@ where
     }
     debugcon_write_str("[DEBUG] ZYROS_BUDDY_COMMITTED_ZONE_INVENTORY_PASSED\r\n");
     #[cfg(feature = "qemu-runtime-memory-telemetry")]
-    crate::boot::diagnostics::report_buddy_runtime_telemetry(
-        &boot_buddy_manager,
-        "boot_manager",
-    );
+    crate::boot::diagnostics::report_buddy_runtime_telemetry(&boot_buddy_manager, "boot_manager");
     report_bootstrap_stack_checkpoint(
         "post_buddy_runtime",
         bootstrap_stack_start,
         bootstrap_stack_end,
     );
-
 
     boot_buddy_manager
 }
