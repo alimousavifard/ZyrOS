@@ -1,53 +1,47 @@
-# ZyrOS — K-04F2 CR3 rollback extraction formatting correction
+# ZyrOS — K-04F2 allocator checkpoint profile-scope correction
 
 ## Source provenance
 
 - Project: ZyrOS
 - Kernel package: `0.0.80`
-- Accepted K-04F1 base commit: `f74fa73b8d601031d04470b73022cfba5b9f294c`
-- Accepted K-04F1 CI run: `49106054451`
-- Failed K-04F2 formatting candidate commit: `da8fb463c10434991cfdad58deb9626491cf7910`
-- Failed CI run: `49113873469`
-- This corrected ZIP is an uncommitted working-tree candidate based on the exact full-source artifact produced by Run `49113873469`.
-- `SOURCE_MANIFEST.json` records the base commit, all packaged source files, sizes, SHA-256 hashes and modified paths. It does not claim that a new Git commit exists.
+- Base source commit: `894fff4e82d427b5c5f7c6c240839c7aa42d507a`
+- CI run: `49116142757`
+- This ZIP is an uncommitted working-tree candidate based on the exact full-source artifact uploaded by Run `49116142757`.
+- The source manifest records the base commit, every packaged file, file sizes, SHA-256 hashes and modified paths. It does not claim that a new Git commit exists.
 
-## CI result and root cause
+## CI outcome and root cause
 
-Run `49113873469` completed the repository Python regression suite with 341 tests passing, and project metadata validation and committed-whitespace validation passed. The Hosted Platform Rustfmt check also passed.
+Run `49116142757` passed 341 repository Python tests, metadata and whitespace checks, Rustfmt for both workspaces, the dependency license audit (86 packages, zero policy failures), Memory Core tests, hosted-platform tests, Clippy, Kernel Release Build, ELF/W^X checks and ISO creation.
 
-The Kernel Rustfmt check failed only in `src/boot/orchestrator/cr3_rollback.rs` with two formatting differences:
+The normal QEMU kernel reached `final_runtime_ready`, emitted the Buddy runtime self-test and stress success markers, emitted `ZYROS_BOOT_MESSAGE_COMPLETE`, and halted safely. The QEMU acceptance script rejected the run because the serial log did not contain the required stack telemetry phase `post_allocator_pre_transition`.
 
-1. `super::debugcon_write_str` was placed after the `crate::...` imports instead of in the canonical position immediately after the `core` import group.
-2. The `run_test` signature was split over multiple lines although Rustfmt requires it on one line for this argument type.
+The cause was a profile-scope regression introduced during K-04F2 extraction: the generic allocator-boundary checkpoint had been moved into `cr3_rollback::run_test`, but that module and its call are compiled only with `qemu-cr3-rollback-test`. The normal profile therefore could not emit the required checkpoint. The existing Python ordering test concatenated the orchestrator and CR3 module sources, so it did not catch that the checkpoint had become feature-gated.
 
-No Rust parsing, Cargo build, Clippy, License Audit or QEMU profile ran after the formatting gate failed. The license-report artifact contains the generated `platform/Cargo.lock`, but no completed audit report. The `cargo metadata unavailable` text in the Python regression log is emitted by a unit test that deliberately simulates metadata-resolution failure; it is not the real dependency audit result.
+## Correction
 
-## K-04F2 formatting correction
+- Move `post_allocator_pre_transition` checkpoint emission to the unconditional top-level orchestrator.
+- Emit it once after the final Buddy commit / capacity-fallback decision and before the optional `cr3_rollback::run_test` call.
+- Remove the generic allocator checkpoint from the feature-gated CR3 rollback module.
+- Preserve `post_cr3_rollback` as the separate checkpoint owned by the CR3 rollback test phase.
+- Strengthen the boot-diagnostics regression to require exactly one checkpoint in the unconditional orchestrator and none in `cr3_rollback.rs`.
+- Update the CR3 phase regression to assert the checkpoint is not owned by the test-only module.
+- Preserve the stack telemetry validator's required phase list; do not weaken QEMU acceptance.
 
-- Move `use super::debugcon_write_str;` into the import group immediately after `use core::sync::atomic::AtomicUsize;`.
-- Remove the misplaced duplicate import below the `crate` imports.
-- Format the `run_test` signature on one line exactly as shown by the CI Rustfmt diff.
-- No CR3 transition, rollback, retention-audit, allocator, paging, or ownership logic is changed.
+## Runtime and safety boundaries
 
-## Runtime and security boundaries retained
-
-- The rollback probe remains test-only and behind `qemu-cr3-rollback-test`.
-- The original root must be restored before the Rust continuation is audited.
-- Candidate page-table frames remain retained through the test profile halt.
-- No candidate frame is freed or reclaimed by this phase.
-- No PMM reconstruction, Buddy ownership transfer, or allocator API change is introduced.
-- Interrupts remain disabled throughout the rollback and post-resume audit.
-- Existing diagnostics and ten failure-mask predicates remain unchanged.
+- No CR3 transition, rollback instruction sequence, retention predicate, or failure-mask bit is changed.
+- Candidate page-table frame retention is unchanged.
+- PMM/Buddy ownership and capacity fallback are unchanged.
 - Production CR3 activation remains NO-GO.
+- The correction restores profile-independent telemetry rather than suppressing or renaming the missing phase.
 
 ## Local validation
 
-- Exact import-order and function-signature formatting changes were applied from the diff emitted by Run `49113873469`.
-- Full repository Python regression suite: 341/341 passed.
-- `scripts/check-project-metadata.py`: passed in a temporary Git checkout.
-- `git show --check --oneline HEAD`: passed in the temporary validation checkout.
-- Bash syntax: 10/10 shell scripts passed.
-- Python bytecode compilation: passed for `scripts/*.py` and `tests/*.py`.
-- Source comparison against the original Run `49113873469` artifact: exactly two files changed (`cr3_rollback.rs` and this `COMMIT_INFO.md`).
-- The Python suite's `cargo metadata unavailable` diagnostic is an intentional mocked failure test; it is not a real dependency license audit.
-- Rustfmt, Rust/Cargo compilation, Clippy, ELF inspection, real dependency license audit and QEMU are not claimed as locally verified in this environment.
+- Focused boot/CR3/stack/terminal regression group: 80/80 passed.
+- Additional repository regression batches: 206 tests passed across the first 26 test modules.
+- Additional focused tests passed for QEMU summary, repository inventory, ELF footprint, workspace inventory, allocator telemetry, reservation phases and runtime workspace observations.
+- Project metadata check passed.
+- Python compilation passed for 52 script/test files.
+- Bash syntax validation passed for all 10 shell scripts.
+- The full repository suite was not completed in this local environment; GitHub CI must run the complete suite.
+- Rustfmt, Cargo build, Clippy, ELF inspection and QEMU must be re-run in GitHub CI. This environment does not claim those checks as locally completed for the corrected candidate.

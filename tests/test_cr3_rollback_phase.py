@@ -139,12 +139,14 @@ class Cr3RollbackPhaseTests(unittest.TestCase):
     def test_debugcon_writer_is_imported_from_the_parent_module(self) -> None:
         self.assertIn("use super::debugcon_write_str;", self.phase)
 
-    def test_pre_transition_checkpoint_remains_inside_run_test_body(self) -> None:
-        boundary = (
-            'debugcon_write_str("[DEBUG] ZYROS_PMM_QUIESCENCE_SKIPPED_CR3_TEST\\r\\n");'
-            "\n    report_bootstrap_stack_checkpoint("
+    def test_pre_transition_checkpoint_is_owned_by_unconditional_orchestrator(self) -> None:
+        marker = '"post_allocator_pre_transition"'
+        self.assertEqual(self.orchestrator.count(marker), 1)
+        self.assertEqual(self.phase.count(marker), 0)
+        self.assertLess(
+            self.orchestrator.index(marker),
+            self.orchestrator.index("cr3_rollback::run_test("),
         )
-        self.assertIn(boundary, self.phase)
 
     def test_run_test_closes_after_the_post_resume_checkpoint(self) -> None:
         tail = self.phase[self.phase.rfind('report_bootstrap_stack_checkpoint('):]

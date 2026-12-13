@@ -194,9 +194,14 @@ class BootDiagnosticTests(unittest.TestCase):
         )
 
     def test_stage_local_stack_checkpoints_are_emitted_in_boot_order(self) -> None:
-        source = (
-            ORCHESTRATOR.read_text(encoding="utf-8")
-            + CR3_ROLLBACK.read_text(encoding="utf-8")
+        orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
+        cr3_rollback = CR3_ROLLBACK.read_text(encoding="utf-8")
+        source = orchestrator + cr3_rollback
+        self.assertEqual(orchestrator.count('"post_allocator_pre_transition"'), 1)
+        self.assertEqual(cr3_rollback.count('"post_allocator_pre_transition"'), 0)
+        self.assertLess(
+            orchestrator.index('"post_allocator_pre_transition"'),
+            orchestrator.index("cr3_rollback::run_test("),
         )
         candidate_hhdm = (
             ROOT / "src" / "boot" / "orchestrator" / "candidate_hhdm.rs"

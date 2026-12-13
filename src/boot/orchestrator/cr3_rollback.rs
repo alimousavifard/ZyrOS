@@ -119,12 +119,6 @@ pub(super) fn run_test<S: MemoryRegionSource>(inputs: Cr3RollbackInputs<'_, '_, 
     arch::x86_64::serial::write_dec_u64(candidate_table_capacity as u64);
     arch::x86_64::serial::write_str(" retained=1 quiescence=deferred\r\n");
     debugcon_write_str("[DEBUG] ZYROS_PMM_QUIESCENCE_SKIPPED_CR3_TEST\r\n");
-    report_bootstrap_stack_checkpoint(
-        "post_allocator_pre_transition",
-        bootstrap_stack.start(),
-        bootstrap_stack.end(),
-    );
-
     #[cfg(feature = "qemu-cr3-rollback-test")]
     {
         if arch::x86_64::activation::interrupts_enabled() {

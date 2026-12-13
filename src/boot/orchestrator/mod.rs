@@ -4706,6 +4706,15 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         }
     }
 
+    // This allocator boundary is part of every boot profile's telemetry.
+    // Keep it in the unconditional orchestrator, before the optional CR3
+    // rollback probe, so normal boot does not depend on the test-only module.
+    report_bootstrap_stack_checkpoint(
+        "post_allocator_pre_transition",
+        bootstrap_stack.start(),
+        bootstrap_stack.end(),
+    );
+
     #[cfg(not(feature = "qemu-cr3-rollback-test"))]
     core::hint::black_box(&boot_pmm_fallback);
 
