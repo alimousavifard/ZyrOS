@@ -9,6 +9,7 @@
 use core::sync::atomic::AtomicUsize;
 
 use super::debugcon_write_str;
+use crate::arch;
 use crate::arch::x86_64::{
     activation::PagingCpuState,
     kernel_image::{KernelImageLayout, KernelImageSegment},
@@ -16,10 +17,7 @@ use crate::arch::x86_64::{
     paging_inspect::PageTableInspector,
 };
 use crate::boot::diagnostics::report_bootstrap_stack_checkpoint;
-use crate::memory::{
-    self, MemoryRegionSource, MemoryZonePlanSummary, PhysicalFrameAllocator,
-};
-use crate::arch;
+use crate::memory::{self, MemoryRegionSource, MemoryZonePlanSummary, PhysicalFrameAllocator};
 
 /// All validated state needed for the post-resume retention audit.
 ///
@@ -32,8 +30,7 @@ pub(super) struct Cr3PostResumeRetentionInputs<
     'slots,
     'allocator,
     S,
->
-where
+> where
     S: MemoryRegionSource + 'ctx,
     'active_view: 'ctx,
     'candidate_view: 'ctx,
@@ -49,8 +46,7 @@ where
     pub(super) candidate_table_mapping_count: usize,
     pub(super) candidate_root_physical_address: u64,
     pub(super) old_cr3: u64,
-    pub(super) critical_page_table:
-        &'ctx DetachedPageTable<'candidate_view, 'slots, 'allocator>,
+    pub(super) critical_page_table: &'ctx DetachedPageTable<'candidate_view, 'slots, 'allocator>,
     pub(super) page_table_inspector: &'ctx PageTableInspector<'active_view>,
     pub(super) kernel_entry_address: u64,
     pub(super) kernel_image_layout: KernelImageLayout,
@@ -87,8 +83,7 @@ pub(super) fn audit_after_resume<S: MemoryRegionSource>(
     // Candidate frames remain intentionally retained until this test
     // profile halts; this is not a reclamation authorization.
     let post_resume_rsp = unsafe { arch::x86_64::activation::read_current_stack_pointer() };
-    let post_resume_paging_state =
-        unsafe { arch::x86_64::activation::PagingCpuState::capture() };
+    let post_resume_paging_state = unsafe { arch::x86_64::activation::PagingCpuState::capture() };
     let post_resume_pmm_accounting = frame_allocator.accounting_snapshot();
     let post_resume_claims_clear = handoff_claim_words
         .iter()
@@ -144,24 +139,21 @@ pub(super) fn audit_after_resume<S: MemoryRegionSource>(
         post_resume_paging_state.active_root_physical_address() == (old_cr3 & !0x0fff);
     let post_resume_raw_cr3_matches =
         (post_resume_paging_state.raw_cr3() & !(1u64 << 63)) == old_cr3;
-    let post_resume_candidate_root_distinct = candidate_root_physical_address
-        != post_resume_paging_state.active_root_physical_address();
-    let post_resume_root_verified = post_resume_workspace_root
-        == candidate_root_physical_address
+    let post_resume_candidate_root_distinct =
+        candidate_root_physical_address != post_resume_paging_state.active_root_physical_address();
+    let post_resume_root_verified = post_resume_workspace_root == candidate_root_physical_address
         && post_resume_candidate_root_distinct
         && post_resume_active_root_matches
         && post_resume_raw_cr3_matches;
 
     let post_resume_capacity_matches =
         critical_page_table.table_frame_capacity() == candidate_table_capacity;
-    let post_resume_used_matches =
-        critical_page_table.used_table_frames() == candidate_table_used;
+    let post_resume_used_matches = critical_page_table.used_table_frames() == candidate_table_used;
     let post_resume_available_matches =
         critical_page_table.available_table_frames() == candidate_table_available;
     let post_resume_mapping_count_matches =
         critical_page_table.mapping_count() == candidate_table_mapping_count;
-    let post_resume_workspace_slots_match =
-        post_resume_workspace_slots == candidate_table_capacity;
+    let post_resume_workspace_slots_match = post_resume_workspace_slots == candidate_table_capacity;
     let post_resume_active_slots_match = post_resume_active_slots == candidate_table_used;
     let post_resume_workspace_arithmetic_matches = critical_page_table
         .used_table_frames()
@@ -179,8 +171,7 @@ pub(super) fn audit_after_resume<S: MemoryRegionSource>(
     let kernel_virtual_address = memory::VirtualAddress::new(kernel_entry_address);
     let candidate_kernel_translation = critical_page_table.translate(kernel_virtual_address);
     let active_kernel_translation = page_table_inspector.translate(kernel_virtual_address);
-    let post_resume_kernel_candidate_present =
-        matches!(&candidate_kernel_translation, Ok(Some(_)));
+    let post_resume_kernel_candidate_present = matches!(&candidate_kernel_translation, Ok(Some(_)));
     let post_resume_kernel_active_present = matches!(&active_kernel_translation, Ok(Some(_)));
     let post_resume_kernel_physical_match =
         match (&candidate_kernel_translation, &active_kernel_translation) {
@@ -189,12 +180,9 @@ pub(super) fn audit_after_resume<S: MemoryRegionSource>(
             }
             _ => false,
         };
-    let post_resume_kernel_candidate_permissions_verified = match &candidate_kernel_translation
-    {
+    let post_resume_kernel_candidate_permissions_verified = match &candidate_kernel_translation {
         Ok(Some(candidate)) => {
-            candidate.is_executable()
-                && !candidate.is_writable()
-                && !candidate.is_user_accessible()
+            candidate.is_executable() && !candidate.is_writable() && !candidate.is_user_accessible()
         }
         _ => false,
     };
@@ -218,8 +206,7 @@ pub(super) fn audit_after_resume<S: MemoryRegionSource>(
     let stack_virtual_address = memory::VirtualAddress::new(post_resume_rsp);
     let candidate_stack_translation = critical_page_table.translate(stack_virtual_address);
     let active_stack_translation = page_table_inspector.translate(stack_virtual_address);
-    let post_resume_stack_candidate_present =
-        matches!(&candidate_stack_translation, Ok(Some(_)));
+    let post_resume_stack_candidate_present = matches!(&candidate_stack_translation, Ok(Some(_)));
     let post_resume_stack_active_present = matches!(&active_stack_translation, Ok(Some(_)));
     let post_resume_stack_physical_match =
         match (&candidate_stack_translation, &active_stack_translation) {
@@ -230,9 +217,7 @@ pub(super) fn audit_after_resume<S: MemoryRegionSource>(
         };
     let post_resume_stack_candidate_permissions_verified = match &candidate_stack_translation {
         Ok(Some(candidate)) => {
-            candidate.is_writable()
-                && !candidate.is_executable()
-                && !candidate.is_user_accessible()
+            candidate.is_writable() && !candidate.is_executable() && !candidate.is_user_accessible()
         }
         _ => false,
     };
@@ -272,9 +257,7 @@ pub(super) fn audit_after_resume<S: MemoryRegionSource>(
     arch::x86_64::serial::write_str(" root_slot=");
     arch::x86_64::serial::write_hex_u64(post_resume_root_slot_address);
     arch::x86_64::serial::write_str(" active_root=");
-    arch::x86_64::serial::write_hex_u64(
-        post_resume_paging_state.active_root_physical_address(),
-    );
+    arch::x86_64::serial::write_hex_u64(post_resume_paging_state.active_root_physical_address());
     arch::x86_64::serial::write_str(" expected_old_root=");
     arch::x86_64::serial::write_hex_u64(old_cr3 & !0x0fff);
     arch::x86_64::serial::write_str(" raw_cr3=");
@@ -425,9 +408,7 @@ pub(super) fn audit_after_resume<S: MemoryRegionSource>(
     arch::x86_64::serial::write_str(" active_user=");
     arch::x86_64::serial::write_dec_u64(active_kernel_user as u64);
     arch::x86_64::serial::write_str(" candidate_permissions_verified=");
-    arch::x86_64::serial::write_dec_u64(
-        post_resume_kernel_candidate_permissions_verified as u64,
-    );
+    arch::x86_64::serial::write_dec_u64(post_resume_kernel_candidate_permissions_verified as u64);
     arch::x86_64::serial::write_str(" active_permissions_verified=");
     arch::x86_64::serial::write_dec_u64(post_resume_kernel_active_permissions_verified as u64);
     arch::x86_64::serial::write_str(" verified=");
@@ -528,9 +509,7 @@ pub(super) fn audit_after_resume<S: MemoryRegionSource>(
     arch::x86_64::serial::write_str(" active_user=");
     arch::x86_64::serial::write_dec_u64(active_stack_user as u64);
     arch::x86_64::serial::write_str(" candidate_permissions_verified=");
-    arch::x86_64::serial::write_dec_u64(
-        post_resume_stack_candidate_permissions_verified as u64,
-    );
+    arch::x86_64::serial::write_dec_u64(post_resume_stack_candidate_permissions_verified as u64);
     arch::x86_64::serial::write_str(" active_permissions_verified=");
     arch::x86_64::serial::write_dec_u64(post_resume_stack_active_permissions_verified as u64);
     arch::x86_64::serial::write_str(" verified=");
@@ -647,9 +626,7 @@ pub(super) fn audit_after_resume<S: MemoryRegionSource>(
     arch::x86_64::serial::write_str(" candidate_root=");
     arch::x86_64::serial::write_hex_u64(candidate_root_physical_address);
     arch::x86_64::serial::write_str(" active_root=");
-    arch::x86_64::serial::write_hex_u64(
-        post_resume_paging_state.active_root_physical_address(),
-    );
+    arch::x86_64::serial::write_hex_u64(post_resume_paging_state.active_root_physical_address());
     arch::x86_64::serial::write_str(
         " root_verified=1 kernel_translation_verified=1 stack_translation_verified=1 claims_clear=1 interrupts_disabled=1 quiescence=deferred status=verified\r\n",
     );

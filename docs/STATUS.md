@@ -9,7 +9,7 @@
 | Evidence | Commit / run | Result |
 |---|---|---|
 | Latest accepted exact-commit CI | **GitHub Actions Run `49119570605`** · `d8ca3377e953639b5480c11596c438aa84432b6a` | **Passed** · K-04F2 test-only CR3 rollback, post-resume retention audit and profile-independent allocator checkpoint; all nine QEMU profiles |
-| Next source candidate | K-04F3 based on `d8ca3377e953639b5480c11596c438aa84432b6a` | Extract the read-only post-IRETQ retention audit into a separately gated typed phase; exact-commit CI pending |
+| Next source candidate | K-04F3 based on `d8ca3377e953639b5480c11596c438aa84432b6a`; attempted at `299df91de1ba1d4f3cf974dba920768a28893c23` in Run `49135534940` | 349 Python tests, metadata and whitespace passed; Kernel Rustfmt failed; formatting-only correction candidate pending exact-commit CI |
 | Kernel package | Run `49119570605` | `0.0.80` experimental |
 | Python repository regressions | Run `49119570605` | **341 passed** |
 | Host / hosted platform / dependency gates | Run `49119570605` | **89 Memory Core tests + 1 compile-fail Doc Test; telemetry build 90 + 1 Doc Test; 33 Hosted Platform tests; 86 packages audited; 0 policy failures** |

@@ -36,3 +36,25 @@ The production ELF is 446,720 bytes with 1,421,312 allocated NOBITS bytes. The s
 - Python compilation and Bash syntax checks are supplementary source checks only.
 - Rustfmt, Cargo/Borrow Checker, Clippy, Kernel/ELF/W^X, ISO and all nine QEMU profiles require exact-commit GitHub CI.
 - Production CR3 activation remains **NO-GO** with the existing `RollbackMechanismNotVerified` blocker.
+
+
+## CI Run 49135534940 — K-04F3 formatting gate
+
+- Checked-out source commit: `299df91de1ba1d4f3cf974dba920768a28893c23`.
+- Repository Python regressions: **349/349 passed**.
+- Project metadata and committed whitespace checks: passed.
+- Kernel workspace Rustfmt: failed; Hosted Platform Rustfmt: passed.
+- The workflow stopped at Rustfmt. License resolution, Kernel build, Clippy,
+  ELF/W^X, ISO and QEMU were not run in this attempt.
+- Exact Rustfmt differences were limited to import ordering, generic-bound
+  layout, and expression/call wrapping in `cr3_retention_audit.rs`, plus
+  `crate::arch` import ordering in `cr3_rollback.rs`.
+- The correction candidate changes formatting only in those two Rust files;
+  no retention predicate, diagnostic, ownership operation, CR3 transition,
+  allocator behavior or production activation policy is changed.
+- The current local environment has no Rustfmt, Cargo, Rust compiler or QEMU.
+  The exact-commit GitHub workflow remains the authority for formatting,
+  compilation and runtime acceptance.
+- Candidate commit title:
+  `style(boot): apply rustfmt output to CR3 retention audit`
+- Candidate remains uncommitted and K-04F3 remains pending exact-commit CI.

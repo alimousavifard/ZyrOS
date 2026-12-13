@@ -398,3 +398,16 @@ duplicates); the two Hosted Platform libraries emitted two warnings each.
 All jobs passed, but no warning debt is considered closed by this run.
 The moving `stable` Rust channel is still configured even though this run
 resolved to Rust 1.100.1; pinning the toolchain remains a separate D-06 task.
+
+
+## CI Run 49135534940 — K-04F3 formatting-only stop
+
+The exact source commit `299df91de1ba1d4f3cf974dba920768a28893c23`
+passed all **349 Python repository regressions**, project metadata and Git
+whitespace validation. The Kernel workspace strict Rustfmt gate then failed
+on formatting differences in `cr3_retention_audit.rs` and import ordering in
+`cr3_rollback.rs`; Hosted Platform Rustfmt passed. The workflow stopped before
+license resolution, host tests, Clippy, Kernel/ELF/W^X builds, ISO generation
+and QEMU. This run is therefore not a runtime or build acceptance and is not
+included in full-workflow timing comparisons. The correction candidate applies
+only the exact formatting changes reported by the CI Rustfmt diff.

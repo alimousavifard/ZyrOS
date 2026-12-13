@@ -721,7 +721,8 @@ Bootstrap Stack headroom.
     at exact commit `d8ca3377e953639b5480c11596c438aa84432b6a`, CI Run
     `49119570605`.
 11. **K-04F3 — Post-resume retention-audit extraction:** candidate in
-    `cr3_retention_audit.rs`; exact-commit CI pending.
+    `cr3_retention_audit.rs`; CI Run `49135534940` passed 349 Python tests
+    but stopped at Kernel Rustfmt; formatting-only correction awaits exact-commit CI.
 
 Every substep is a separate, reviewable source-organization change with no
 intended behavior change. Acceptance requires strict Rustfmt, all repository

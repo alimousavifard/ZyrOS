@@ -9,6 +9,7 @@
 use core::sync::atomic::AtomicUsize;
 
 use super::debugcon_write_str;
+use crate::arch;
 use crate::arch::x86_64::{
     activation::PagingCpuState,
     kernel_image::{KernelImageLayout, KernelImageSegment},
@@ -17,7 +18,6 @@ use crate::arch::x86_64::{
 };
 use crate::boot::orchestrator::activation_readiness::ActivationReadinessPhaseEvidence;
 use crate::memory::{MemoryRegionSource, MemoryZonePlanSummary, PhysicalFrameAllocator};
-use crate::arch;
 
 /// All validated state required by the test-only CR3 rollback continuation.
 ///
