@@ -85,6 +85,8 @@ class TerminalChecksPhaseTests(unittest.TestCase):
             checker,
         )
         self.assertIn('"terminal_checks::finalize_bootstrap(" in main', checker)
+        self.assertIn(r"finalize_bootstrap\s*\(", checker)
+        self.assertNotIn('"stack_start," in terminal_checks', checker)
         self.assertIn('"ZYROS_BOOTSTRAP_STACK_FINAL_WATERMARK_PASSED" in terminal_checks', checker)
         self.assertIn('"ZYROS_BOOT_MESSAGE_COMPLETE" in terminal_checks', checker)
 

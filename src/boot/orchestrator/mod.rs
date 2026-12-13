@@ -5412,8 +5412,5 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         );
     }
 
-    terminal_checks::finalize_bootstrap(
-        bootstrap_stack.start(),
-        bootstrap_stack.end(),
-    );
+    terminal_checks::finalize_bootstrap(bootstrap_stack.start(), bootstrap_stack.end());
 }

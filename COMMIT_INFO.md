@@ -49,6 +49,35 @@ The caller invokes this phase only after the optional CR3 rollback path has comp
 - The CR3 rollback and post-resume retention audit remain in the orchestrator for the next K-04F2 substep.
 - Production CR3 activation remains NO-GO.
 
+## Latest CI attempt — Run `49095631122`
+
+The exact pushed candidate commit `fdb5a97b59dbfe0911801fcbd46bb371eae479aa`
+passed the Python repository regression suite (329/329), project metadata
+validation and hosted-platform lockfile validation. The Kernel workspace
+Rustfmt check failed on:
+- `src/boot/orchestrator/mod.rs`: the `terminal_checks::finalize_bootstrap`
+  call must be formatted on one line.
+- `src/boot/orchestrator/terminal_checks.rs`: canonical import ordering and
+  the final stack-audit `match` layout.
+
+The Hosted Platform Rustfmt check passed. The workflow stopped at the
+formatting gate, so the real dependency license audit, Kernel build, ELF/W^X,
+ISO generation and QEMU profiles did not run. The uploaded governance artifact
+contains `platform/Cargo.lock` only; it is not evidence of a completed license
+audit.
+
+The formatting correction also exposed a brittle metadata guard: it expected
+the stack arguments to appear on separate source lines. Canonical Rustfmt
+collapses that call to one line, so `scripts/check-project-metadata.py` now
+validates the typed `finalize_bootstrap(stack_start: u64, stack_end: u64)`
+signature with a whitespace-tolerant regular expression. The terminal-phase
+regression test protects this behavior.
+
+This candidate applies the exact Rustfmt corrections and the metadata-guard
+compatibility fix. It does not claim local Rustfmt or Kernel compilation:
+Rust, Cargo, Rustfmt, Clippy and QEMU are unavailable in the local packaging
+environment. Exact pushed-commit CI remains the acceptance gate.
+
 ## Candidate local validation
 
 - Python repository regressions: 329/329 passed.

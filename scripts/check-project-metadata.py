@@ -779,8 +779,10 @@ require("mod terminal_checks;" in main
         and "terminal_checks::finalize_bootstrap(" in main
         and "#[inline(never)]" in terminal_checks
         and "audit_bootstrap_stack(" in terminal_checks
-        and "stack_start," in terminal_checks
-        and "stack_end," in terminal_checks
+        and re.search(
+            r"pub\(crate\)\s+fn\s+finalize_bootstrap\s*\(\s*stack_start:\s*u64\s*,\s*stack_end:\s*u64\s*\)\s*->\s*!",
+            terminal_checks,
+        ) is not None
         and "ZYROS_BOOTSTRAP_STACK_FINAL_WATERMARK_PASSED" in terminal_checks
         and "ZYROS_CR3_ROLLBACK_RESUMED" in terminal_checks
         and "ZYROS_BOOT_MESSAGE_COMPLETE" in terminal_checks

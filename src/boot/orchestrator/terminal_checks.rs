@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Final Bootstrap Stack audit and profile-specific terminal checks.
 
+use crate::arch;
 use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
 use crate::boot::diagnostics::report_bootstrap_stack_audit_failure;
-use crate::arch;
 
 /// Perform the final Stack watermark and terminate through the selected test profile.
 ///
@@ -12,13 +12,11 @@ use crate::arch;
 /// audit before this function is called.
 #[inline(never)]
 pub(crate) fn finalize_bootstrap(stack_start: u64, stack_end: u64) -> ! {
-    let final_stack_report = match arch::x86_64::stack::audit_bootstrap_stack(
-        stack_start,
-        stack_end,
-    ) {
-        Ok(report) => report,
-        Err(error) => report_bootstrap_stack_audit_failure("final runtime ready", error),
-    };
+    let final_stack_report =
+        match arch::x86_64::stack::audit_bootstrap_stack(stack_start, stack_end) {
+            Ok(report) => report,
+            Err(error) => report_bootstrap_stack_audit_failure("final runtime ready", error),
+        };
     arch::x86_64::serial::write_str("[STACK] phase=final_runtime_ready stack_bytes=");
     arch::x86_64::serial::write_dec_u64(final_stack_report.stack_bytes());
     arch::x86_64::serial::write_str(" high_water_bytes=");
