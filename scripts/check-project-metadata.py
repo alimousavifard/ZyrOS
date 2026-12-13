@@ -477,6 +477,7 @@ buddy_handoff = read("src/boot/buddy_handoff.rs")
 buddy_rehearsal = read("src/boot/orchestrator/buddy_rehearsal.rs")
 buddy_experiment = read("src/boot/orchestrator/buddy_experiment.rs")
 buddy_commit = read("src/boot/orchestrator/buddy_commit.rs")
+buddy_capacity_fallback = read("src/boot/orchestrator/buddy_capacity_fallback.rs")
 detached_lifecycle = read("src/boot/orchestrator/detached_lifecycle.rs")
 candidate_hhdm = read("src/boot/orchestrator/candidate_hhdm.rs")
 activation_readiness = read("src/boot/orchestrator/activation_readiness.rs")
@@ -538,7 +539,8 @@ require("ZYROS_BUDDY_METADATA_PREFLIGHT_PASSED" in main
         "kernel boot path is missing the Buddy metadata preflight diagnostic")
 require("into_handoff_domain()" in main
         and "claim_zone_plans(" in main
-        and "into_domain_parts()" in main
+        and ("into_domain_parts()" in main
+             or "final_handoff_domain.into_domain_parts()" in buddy_capacity_fallback)
         and "ZYROS_PMM_BUDDY_HANDOFF_REHEARSAL_PASSED" in main,
         "kernel boot path is missing the reversible PMM-to-Buddy handoff rehearsal")
 require("reserve_virtual_range" in reservations
@@ -738,6 +740,33 @@ require("buddy_commit::commit_and_validate_runtime(" in main
         and "handoff_summary.max_order().map_or(true, |order| order < 3)" in buddy_rehearsal
         and "ZYROS_BUDDY_COMMITTED_ZONE_INVENTORY_PASSED" in buddy_commit,
         "committed Buddy phase is missing its one-way commit, multi-order alignment, overlap, coalescing, or zone-inventory stress validation")
+capacity_fallback_start = main.find(
+    "Err(BuddyBatchPreflightError::WorkspaceCapacity) =>"
+)
+capacity_fallback_end = main.find(
+    "Err(error) => {\n                // Corruption, invalid plans/layout, ownership failures, and",
+    capacity_fallback_start,
+)
+capacity_fallback_branch = (
+    main[capacity_fallback_start:capacity_fallback_end]
+    if capacity_fallback_start >= 0 and capacity_fallback_end > capacity_fallback_start
+    else ""
+)
+require("mod buddy_capacity_fallback;" in main
+        and "buddy_capacity_fallback::release_and_audit_claim_set(" in capacity_fallback_branch
+        and "buddy_capacity_fallback::restore_pmm_after_capacity_failure(" in capacity_fallback_branch
+        and capacity_fallback_branch.find("release_and_audit_claim_set(")
+            < capacity_fallback_branch.find("restore_pmm_after_capacity_failure(")
+        and "drop(final_claim_set)" in buddy_capacity_fallback
+        and "word.load(Ordering::Acquire) != 0" in buddy_capacity_fallback
+        and "final_handoff_domain.into_domain_parts()" in buddy_capacity_fallback
+        and "PhysicalFrameAllocator::new_with_reservations(" in buddy_capacity_fallback
+        and "restored_pmm.allocate_frame()" in buddy_capacity_fallback
+        and "restored_pmm.free_frame(pmm_probe_frame)" in buddy_capacity_fallback
+        and "committed=0 restored=1" in buddy_capacity_fallback
+        and "prepared_manager.commit()" not in buddy_capacity_fallback
+        and "write_cr3" not in buddy_capacity_fallback,
+        "capacity-only PMM recovery is not isolated behind its typed fail-closed phase")
 require("writable_executable_pages" in read("src/arch/x86_64/buddy_page_table.rs")
         and "active_hhdm_writable_executable_pages" in buddy_experiment
         and 'write_str(" source=limine-inherited scope=reserved-test-zone ")' in buddy_experiment

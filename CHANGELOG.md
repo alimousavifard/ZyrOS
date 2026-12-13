@@ -55,20 +55,44 @@
 - Final Bootstrap Stack headroom was 48,584 bytes minimum. PMM peak was 517
   frames and Buddy peak was 15 frames. Production CR3 activation remains NO-GO.
 
-## Candidate — K-04E2 one-way Buddy commit and post-commit runtime extraction
+## Accepted — K-04E2 one-way Buddy commit and post-commit runtime validation (CI Run `49066270803`)
 
 - Base: accepted K-04E1 source commit
   `49d77ee7ea1101d40dbfba8665e2a8e073717e26`, CI Run `49028232128`.
-- Extract the infallible prepared-batch `commit()` boundary and its ownership
+- Exact accepted source commit:
+  `e0dcf99cfa87fe8e7980e364528ba03291d10fe7`.
+- Extract the infallible prepared-batch `commit()` boundary and ownership
   diagnostics into `buddy_commit.rs`.
 - Move post-commit accounting, frame allocation/release probe, multi-order
   stress/coalescing and committed-zone inventory into the typed phase.
 - Return the committed manager to the orchestrator; keep capacity-only PMM
   reconstruction outside this phase for K-04E3.
-- Preserve the irreversible ownership boundary, no-PMM-restoration rule,
-  all diagnostic markers and all nine QEMU profile expectations.
-- Pending exact-commit CI, including Stack headroom and all ownership/rollback
-  checks.
+- Exact-commit CI passed 312 Python regressions; host Memory Core (89 tests
+  plus one compile-fail Doc Test); telemetry Memory Core (90 tests plus one
+  compile-fail Doc Test); 33 Hosted Platform tests; dependency governance
+  (86 packages, zero policy failures); strict Rustfmt; freestanding checks;
+  both Clippy jobs; Kernel build; ELF/W^X; ISO; and all nine QEMU profiles.
+- The cross-profile report recorded 16,552 bytes maximum Bootstrap Stack
+  high-water and 48,728 bytes minimum headroom. Runtime telemetry recorded a
+  517-frame PMM peak, 15-frame Buddy peak, five peak Buddy blocks and 59 peak
+  occupied free-block slots.
+- Preserve the irreversible ownership boundary: PMM restoration remains
+  forbidden after commit. Production CR3 activation remains NO-GO.
+
+## Candidate — K-04E3 capacity-only PMM reconstruction and fallback extraction
+
+- Base: accepted K-04E2 source commit
+  `e0dcf99cfa87fe8e7980e364528ba03291d10fe7`, CI Run `49066270803`.
+- Extract final reversible claim-set cleanup and PMM reconstruction into
+  `buddy_capacity_fallback.rs`.
+- Preserve exact late-PMM accounting, frame-size and reservation-count parity,
+  zeroed reconstructed allocator state, and the allocation/release probe.
+- Keep the four existing QEMU capacity-fault profiles and their
+  `committed=0 restored=1` acceptance contract.
+- Only `WorkspaceCapacity` may enter recovery. Layout, arithmetic, ownership,
+  plan and claim errors remain fail-closed.
+- Pending exact-commit CI, including all nine QEMU profiles, four capacity
+  recovery profiles, Stack headroom, strict Rustfmt and the complete test suite.
 
 ## Accepted — R-01D3 compact Buddy free-block slots (ADR-039; CI Run `49020361480`)
 

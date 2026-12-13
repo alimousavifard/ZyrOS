@@ -25,20 +25,25 @@ class BuddyCapacityFallbackTests(unittest.TestCase):
         self.assertIn(".map_err(|_| BuddyBatchPreflightError::Preparation)?", source)
 
     def test_final_fallback_reconstructs_and_probes_the_same_pmm_domain(self) -> None:
-        source = (ROOT / "src/boot/orchestrator/mod.rs").read_text(encoding="utf-8")
-        self.assertIn("Err(BuddyBatchPreflightError::WorkspaceCapacity) =>", source)
-        self.assertIn("drop(final_claim_set)", source)
-        self.assertIn("final_handoff_domain.into_domain_parts()", source)
-        self.assertIn("restored_accounting != late_pmm_accounting", source)
-        self.assertIn("restored_frame_size.bytes() != frame_size.bytes()", source)
-        self.assertIn("reservations.reservation_count() != handoff_reservation_count", source)
-        self.assertIn("PhysicalFrameAllocator::new_with_reservations(", source)
-        self.assertIn("restored_pmm.allocate_frame()", source)
-        self.assertIn("restored_pmm.free_frame(pmm_probe_frame)", source)
-        self.assertIn("pmm_probe_accounting.issued_frames() != 1", source)
-        self.assertIn("pmm_probe_accounting.reusable_frames() != 1", source)
-        self.assertIn("boot_pmm_fallback = Some(restored_pmm)", source)
-        self.assertIn("core::hint::black_box(&boot_pmm_fallback)", source)
+        orchestrator = (ROOT / "src/boot/orchestrator/mod.rs").read_text(encoding="utf-8")
+        fallback = (
+            ROOT / "src/boot/orchestrator/buddy_capacity_fallback.rs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("Err(BuddyBatchPreflightError::WorkspaceCapacity) =>", orchestrator)
+        self.assertIn("buddy_capacity_fallback::release_and_audit_claim_set(", orchestrator)
+        self.assertIn("buddy_capacity_fallback::restore_pmm_after_capacity_failure(", orchestrator)
+        self.assertIn("drop(final_claim_set)", fallback)
+        self.assertIn("final_handoff_domain.into_domain_parts()", fallback)
+        self.assertIn("restored_accounting != late_pmm_accounting", fallback)
+        self.assertIn("restored_frame_size.bytes() != frame_size.bytes()", fallback)
+        self.assertIn("reservations.reservation_count() != handoff_reservation_count", fallback)
+        self.assertIn("PhysicalFrameAllocator::new_with_reservations(", fallback)
+        self.assertIn("restored_pmm.allocate_frame()", fallback)
+        self.assertIn("restored_pmm.free_frame(pmm_probe_frame)", fallback)
+        self.assertIn("pmm_probe_accounting.issued_frames() != 1", fallback)
+        self.assertIn("pmm_probe_accounting.reusable_frames() != 1", fallback)
+        self.assertIn("boot_pmm_fallback = Some(restored_pmm)", orchestrator)
+        self.assertIn("core::hint::black_box(&boot_pmm_fallback)", orchestrator)
 
     def test_fallback_workspace_is_reserved_and_audited(self) -> None:
         workspaces = (ROOT / "src/boot/workspaces.rs").read_text(encoding="utf-8")
@@ -83,15 +88,19 @@ class BuddyCapacityFallbackTests(unittest.TestCase):
 
     def test_non_capacity_errors_remain_fail_closed(self) -> None:
         source = (ROOT / "src/boot/orchestrator/mod.rs").read_text(encoding="utf-8")
+        fallback_module = (
+            ROOT / "src/boot/orchestrator/buddy_capacity_fallback.rs"
+        ).read_text(encoding="utf-8")
         fallback = source.index("Err(BuddyBatchPreflightError::WorkspaceCapacity) =>")
         fail_closed = source.index(
             "Err(error) => {\n                // Corruption, invalid plans/layout, ownership failures, and",
             fallback,
         )
         block = source[fallback:fail_closed]
-        self.assertIn("restored_domain", block)
-        self.assertNotIn("WorkspaceLayout", block)
-        self.assertNotIn("ArithmeticOverflow", block)
+        self.assertIn("buddy_capacity_fallback::restore_pmm_after_capacity_failure(", block)
+        self.assertNotIn("WorkspaceLayout", fallback_module)
+        self.assertNotIn("ArithmeticOverflow", fallback_module)
+        self.assertIn("restored_domain", fallback_module)
         self.assertIn("Corruption, invalid plans/layout, ownership failures, and", source[fail_closed:])
         self.assertIn("ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED", source[fail_closed:])
 

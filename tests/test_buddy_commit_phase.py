@@ -99,8 +99,11 @@ class BuddyCommitPhaseTests(unittest.TestCase):
         fallback = self.orchestrator.index("Err(BuddyBatchPreflightError::WorkspaceCapacity) =>")
         commit_call = self.orchestrator.index("buddy_commit::commit_and_validate_runtime(")
         self.assertLess(commit_call, fallback)
-        self.assertIn("final_handoff_domain.into_domain_parts()", self.orchestrator)
-        self.assertIn("PhysicalFrameAllocator::new_with_reservations(", self.orchestrator)
+        fallback = (
+            ROOT / "src/boot/orchestrator/buddy_capacity_fallback.rs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("final_handoff_domain.into_domain_parts()", fallback)
+        self.assertIn("PhysicalFrameAllocator::new_with_reservations(", fallback)
         self.assertNotIn("WorkspaceCapacity", self.phase)
 
 

@@ -287,3 +287,62 @@ Quality debt remains explicit: Kernel build emitted 58 warnings; Memory Core
 Clippy emitted 31 library warnings and 58 test-target warnings (30 duplicates);
 the two Hosted Platform libraries emitted two warnings each. The jobs passed,
 but no warning debt is considered closed by this run.
+
+
+## CI #49066270803 — K-04E2 acceptance and build-cost observation
+
+GitHub Actions Run `49066270803` validated exact source commit
+`e0dcf99cfa87fe8e7980e364528ba03291d10fe7`. The captured workflow logs show
+the complete single-job pipeline finishing its test, build, nine QEMU-profile,
+resource-report and six artifact-upload stages. The wall-clock span from runner
+setup to the end of post-job cleanup was approximately **137 seconds**; the
+workflow's post-checkout timer span was approximately **131 seconds**.
+
+The run passed 312 Python repository regressions in 0.775 seconds; host Memory
+Core (89 tests plus one compile-fail Doc Test); telemetry Memory Core (90 tests
+plus one compile-fail Doc Test); 33 Hosted Platform tests; the 86-package
+dependency-license audit with zero policy failures; strict Rustfmt for both
+workspaces; freestanding Memory Core checks; both Clippy jobs; Kernel release
+build; ELF inventory and W^X checks; ISO generation; and all nine QEMU profiles.
+
+| Measurement | Observed |
+|---|---:|
+| Host package installation | 22.51 sec |
+| Production + nine validation Kernel builds | 68.00 sec |
+| Nine QEMU boot/test profiles | 10.08 sec |
+| Ten ISO build steps | 2.31 sec |
+| Python repository regressions | 312 tests in 0.775 sec |
+| Dependency-license audit | 86 packages; zero policy failures |
+| Overall workflow wall-clock | about 137 sec |
+| Elapsed after checkout | about 131 sec |
+| Uploaded artifacts | 6 |
+
+The repeated feature-specific Kernel builds remain the dominant controllable
+cost: the ten measured build steps account for about half of the workflow's
+post-checkout interval. Do not remove or merge the nine QEMU profiles to reduce
+this cost. Any unified validation-kernel experiment must preserve each
+compile-time fault-injection path, exact artifact provenance, production ELF
+exclusion of validation-only code/workspaces, and all nine independent serial
+and Debugcon acceptance contracts.
+
+The cross-profile Stack report recorded 16,552 bytes maximum observed
+high-water and 48,728 bytes minimum headroom, an improvement of 144 bytes over
+the previous K-04E1 report's 16,696-byte maximum high-water and 48,584-byte
+minimum headroom. The report covers the current Bootstrap Stack checkpoints
+only; it does not prove future IST, per-CPU, thread or user-stack requirements.
+
+The production ELF file size was 445,792 bytes, PT_LOAD memory union was
+1,805,527 bytes, and allocated NOBITS remained 1,421,312 bytes. Relative to
+K-04E1, `run_after_boot_info` decreased from 73,459 to 68,736 bytes while the
+extracted `buddy_commit` function measured 6,481 bytes. The total `.text`
+section increased by 1,392 bytes; this is a source-organization improvement,
+not a claim that total code size decreased. The 1 MiB Buddy free-block
+workspace and 64,952-of-65,536 source-derived slot requirement remain
+unchanged; no capacity reduction is authorized by this run.
+
+Quality debt remains visible: the Kernel build emitted 58 warnings; Memory
+Core Clippy emitted 31 library warnings and 58 test-target warnings (30
+duplicates); the two Hosted Platform libraries emitted two warnings each.
+All jobs passed, but no warning debt is considered closed by this run.
+The moving `stable` Rust channel is still configured even though this run
+resolved to Rust 1.100.1; pinning the toolchain remains a separate D-06 task.

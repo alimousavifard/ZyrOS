@@ -29,17 +29,17 @@ class PmmPreparationPhaseTests(unittest.TestCase):
         self.assertNotIn("BootloaderReclaimMap::prepare(", self.orchestrator)
         self.assertNotIn("PhysicalMemoryDomain::claim_exclusive(", self.orchestrator)
         self.assertIn("PhysicalFrameAllocator::new_with_reservations(", self.rehearsal)
-        allocator_calls = [
-            index
-            for index in range(len(self.orchestrator))
-            if self.orchestrator.startswith(
-                "memory::PhysicalFrameAllocator::new_with_reservations(", index
-            )
-        ]
-        self.assertEqual(len(allocator_calls), 1)
-        self.assertGreater(
-            allocator_calls[0],
-            self.orchestrator.index("let final_handoff_domain"),
+        fallback = (
+            ROOT / "src/boot/orchestrator/buddy_capacity_fallback.rs"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn(
+            "memory::PhysicalFrameAllocator::new_with_reservations(",
+            self.orchestrator,
+        )
+        self.assertIn("PhysicalFrameAllocator::new_with_reservations(", fallback)
+        self.assertIn(
+            "buddy_capacity_fallback::restore_pmm_after_capacity_failure(",
+            self.orchestrator,
         )
         self.assertIn("PhysicalFrameAllocator::new_with_reservations(", self.rehearsal)
         self.assertIn("handoff_domain.into_domain_parts()", self.rehearsal)

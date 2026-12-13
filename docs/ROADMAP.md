@@ -212,7 +212,7 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-03 | Correct final Buddy workspace capacity fallback to PMM | **Accepted — CI #199**; four capacity-fallback profiles prove PMM restoration and allocation/release |
 | Kernel | K-03A | Keep the ACPI catalog in reserved BootInfo BSS | **Accepted — CI #199**; 32-byte snapshot and 16 KiB+ headroom in all nine profiles |
 | Kernel | K-03B | Align linker `.bss` output for 64 KiB-aligned static storage | **Accepted — CI #201**; symbol `0xffffffff80230000`, W^X, ISO and 9/9 QEMU pass |
-| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04D5 and K-04E1 accepted; K-04E2 candidate pending exact-commit CI** |
+| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04D5, K-04E1 and K-04E2 accepted; K-04E3 candidate pending exact-commit CI** |
 | Kernel | K-05 | ACPI, MMIO, interrupt controller and timer sequence | Existing ADR-034 and Kernel acceptance gates |
 | Platform | D-02 | Linux Managed Agent read-only prototype | D-01 plus Agent security/update design |
 | Platform | I-01 | Intelligence runtime and policy-bounded diagnostics | Existing hosted contracts; no Kernel privilege |
@@ -393,7 +393,7 @@ the 16 KiB target and 2 KiB hard minimum passed in every profile. K-03B is
 accepted. Preserve the 64 KiB bootstrap Stack, BSS reservations, W^X,
 ownership contracts and rollback behavior in future changes.
 
-## K-04 — Typed Boot Phases (in progress; through K-04E1 accepted at exact commit `49d77ee7ea1101d40dbfba8665e2a8e073717e26`, CI Run `49028232128`; K-04E2 candidate pending exact-commit CI)
+## K-04 — Typed Boot Phases (in progress; through K-04E2 accepted at exact commit `e0dcf99cfa87fe8e7980e364528ba03291d10fe7`, CI Run `49066270803`; K-04E3 candidate pending exact-commit CI)
 
 The current `src/boot/orchestrator/mod.rs` remains a large single-BSP
 orchestrator. Its post-BootInfo flow still includes Buddy zone planning and
@@ -576,25 +576,48 @@ cross-profile reports recorded a 16,696-byte maximum Bootstrap Stack high-water,
 Normal boot continues to report the expected single
 `RollbackMechanismNotVerified` activation blocker; production CR3 remains NO-GO.
 
-### K-04E2 — One-way Buddy commit and post-commit runtime probes (candidate)
+### Accepted K-04E2 — One-way Buddy commit and post-commit runtime validation (CI Run `49066270803`)
 
-The next source-organization step extracts the infallible
-`PreparedClaimedBuddyZoneManager::commit()` boundary and the immediately
-following Buddy ownership report, post-commit accounting audit, single-frame
+The exact source commit
+`e0dcf99cfa87fe8e7980e364528ba03291d10fe7` passed GitHub Actions Run
+`49066270803`. The extracted `buddy_commit.rs` phase owns the infallible
+prepared-batch commit boundary, post-commit accounting audit, frame
 allocation/release probe, multi-order allocation/coalescing stress and
-committed-zone inventory into `buddy_commit.rs`.
+committed-zone inventory. The caller retains the domain and claim-set
+lifetimes; capacity-only PMM reconstruction remains outside the one-way phase.
 
-The orchestrator retains all fallible PMM/domain validation, source-derived
-plan validation, exclusive claim acquisition and prepared-batch construction
-before calling the new phase. Capacity-only PMM reconstruction remains in the
-caller for K-04E3. The extracted phase returns the committed manager so the
-caller keeps the domain and claim-set lifetimes explicit. It must not restore
-PMM, activate CR3, enable interrupts or allocate from a heap.
+Exact-commit CI passed 312 Python regressions; host Memory Core (89 tests plus
+one compile-fail Doc Test); telemetry Memory Core (90 tests plus one
+compile-fail Doc Test); 33 Hosted Platform tests; dependency governance
+(86 packages, zero policy failures); strict Rustfmt; freestanding checks; both
+Clippy jobs; Kernel build; ELF/W^X; ISO; and all nine QEMU profiles.
 
-K-04E2 remains a candidate until exact-commit CI confirms Rustfmt, metadata,
+The cross-profile reports recorded a 16,552-byte maximum Bootstrap Stack
+high-water and 48,728-byte minimum headroom. Runtime allocator telemetry
+recorded a 517-frame PMM peak, a 15-frame Buddy peak, five peak Buddy blocks
+and 59 peak occupied free-block slots. Production CR3 remains NO-GO.
+
+### K-04E3 — Capacity-only PMM reconstruction and fallback (candidate)
+
+Extract the reversible capacity-only recovery path into
+`buddy_capacity_fallback.rs`. Keep the two ownership-sensitive steps explicit:
+first drop and audit the final zone-claim set, then consume the still-
+untransferred handoff domain and reconstruct PMM from the original reservation
+source and BSS-backed fallback workspace.
+
+The new phase must preserve exact late-PMM accounting and frame-size parity,
+reservation-count parity, zero-initialized reconstructed PMM state, a real
+allocate/free probe, the `committed=0 restored=1` diagnostic, and the existing
+QEMU fault-injection profiles for free-blocks, bitmap, prepared descriptors
+and committed descriptors. Only `WorkspaceCapacity` is recoverable; invalid
+plans/layout, arithmetic overflow, claim leaks, ownership failures and all
+other errors remain fail-closed. This phase must never call Buddy commit or
+activate CR3.
+
+K-04E3 remains a candidate until exact-commit CI confirms Rustfmt, metadata,
 all Python and Cargo tests, both Clippy jobs, Kernel/ELF/W^X/ISO, all nine QEMU
-profiles, unchanged ownership/rollback markers and at least 16,384 bytes of
-Bootstrap Stack headroom in every profile.
+profiles, all four PMM-restoration profiles, unchanged diagnostics and at
+least 16,384 bytes of Bootstrap Stack headroom in every profile.
 
 ### Remaining K-04 substeps
 
@@ -607,9 +630,10 @@ Bootstrap Stack headroom in every profile.
    commit `0bd2b5fae3ba553b0b00ebabc803e905470a07f1`, CI Run `49020361480`.
 6. **K-04E1 — Typed final handoff preflight:** accepted at exact commit
    `49d77ee7ea1101d40dbfba8665e2a8e073717e26`, CI Run `49028232128`.
-7. **K-04E2 — One-way Buddy commit and post-commit runtime probes:** candidate
+7. **K-04E2 — One-way Buddy commit and post-commit runtime probes:** accepted at
+   exact commit `e0dcf99cfa87fe8e7980e364528ba03291d10fe7`, CI Run `49066270803`.
+8. **K-04E3 — Capacity-only PMM reconstruction and fallback:** candidate
    implementation prepared; pending exact-commit CI.
-8. **K-04E3 — Capacity-only PMM reconstruction and fallback:** pending.
 9. **K-04F — Finalization:** test-only CR3 rollback, post-resume retention audit,
    final Stack watermark and terminal checks.
 

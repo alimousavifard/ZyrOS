@@ -97,11 +97,11 @@ class FinalAllocatorHandoffPhaseTests(unittest.TestCase):
             "ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED",
         ):
             self.assertIn(marker, self.phase)
-        for marker in (
-            "ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED",
-            "ZYROS_BUDDY_CAPACITY_FALLBACK_PASSED",
-        ):
-            self.assertIn(marker, self.orchestrator)
+        fallback = (
+            ROOT / "src/boot/orchestrator/buddy_capacity_fallback.rs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED", self.orchestrator)
+        self.assertIn("ZYROS_BUDDY_CAPACITY_FALLBACK_PASSED", fallback)
         for marker in (
             "ZYROS_BUDDY_OWNERSHIP_COMMITTED",
             "ZYROS_BUDDY_POST_COMMIT_AUDIT_FAILED",

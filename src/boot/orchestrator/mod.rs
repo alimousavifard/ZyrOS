@@ -6,6 +6,7 @@
 //! their dedicated sibling modules.
 
 mod activation_readiness;
+mod buddy_capacity_fallback;
 mod buddy_commit;
 #[cfg(feature = "qemu-buddy-page-table-test")]
 mod buddy_experiment;
@@ -4662,166 +4663,22 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
             }
             Err(BuddyBatchPreflightError::WorkspaceCapacity) => {
                 // Capacity is the only recoverable final-preparation error.
-                // The helper must have dropped every partially prepared zone;
-                // the claim-set audit below independently proves that fact.
-                if final_claim_set.claimed_count() != 0 {
-                    arch::x86_64::serial::write_str(
-                        "[FAIL] Buddy capacity fallback found outstanding zone claims.\r\n",
+                // Release every temporary claim before consuming the still-
+                // untransferred domain and reconstructing PMM.
+                buddy_capacity_fallback::release_and_audit_claim_set(
+                    final_claim_set,
+                    &handoff_claim_words[..],
+                );
+                let restored_pmm =
+                    buddy_capacity_fallback::restore_pmm_after_capacity_failure(
+                        final_handoff_domain,
+                        &mut pmm_buddy_fallback_storage[..],
+                        late_pmm_accounting,
+                        late_expected_frames,
+                        frame_size,
+                        handoff_reservation_count,
+                        BUDDY_CAPACITY_FAULT_WORKSPACE,
                     );
-                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-                drop(final_claim_set);
-                if handoff_claim_words
-                    .iter()
-                    .any(|word| word.load(core::sync::atomic::Ordering::Acquire) != 0)
-                {
-                    arch::x86_64::serial::write_str(
-                        "[FAIL] Buddy capacity fallback found nonzero claim words after claim-set drop.\r\n",
-                    );
-                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-
-                let (
-                    restored_domain,
-                    restored_reservations,
-                    restored_frame_size,
-                    restored_accounting,
-                ) = match final_handoff_domain.into_domain_parts() {
-                    Ok(parts) => parts,
-                    Err(_) => {
-                        arch::x86_64::serial::write_str(
-                            "[FAIL] Buddy capacity fallback could not recover the untransferred physical domain.\r\n",
-                        );
-                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
-                        arch::x86_64::halt_forever();
-                    }
-                };
-                if restored_accounting != late_pmm_accounting
-                    || !restored_accounting.is_consistent()
-                    || !restored_accounting.is_quiescent()
-                    || restored_accounting.total_frames() != late_expected_frames
-                    || restored_frame_size.bytes() != frame_size.bytes()
-                {
-                    arch::x86_64::serial::write_str(
-                        "[FAIL] Recovered Buddy domain differs from the final quiescent PMM snapshot.\r\n",
-                    );
-                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-                let reservations = match restored_reservations {
-                    Some(reservations) => reservations,
-                    None => {
-                        arch::x86_64::serial::write_str(
-                            "[FAIL] Buddy capacity fallback lost the PMM reservation source.\r\n",
-                        );
-                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
-                        arch::x86_64::halt_forever();
-                    }
-                };
-                if reservations.reservation_count() != handoff_reservation_count {
-                    arch::x86_64::serial::write_str(
-                        "[FAIL] Buddy capacity fallback reservation inventory changed.\r\n",
-                    );
-                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-
-                let mut restored_pmm = match memory::PhysicalFrameAllocator::new_with_reservations(
-                    restored_domain,
-                    restored_frame_size,
-                    &mut pmm_buddy_fallback_storage[..],
-                    reservations,
-                ) {
-                    Ok(allocator) => allocator,
-                    Err(error) => {
-                        arch::x86_64::serial::write_str(
-                            "[FAIL] PMM reconstruction after Buddy capacity shortage: ",
-                        );
-                        arch::x86_64::serial::write_str(error.as_str());
-                        arch::x86_64::serial::write_str("\r\n");
-                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
-                        arch::x86_64::halt_forever();
-                    }
-                };
-                let restored_pmm_accounting = restored_pmm.accounting_snapshot();
-                if !restored_pmm_accounting.is_consistent()
-                    || !restored_pmm_accounting.is_quiescent()
-                    || restored_pmm_accounting.total_frames() != late_expected_frames
-                    || restored_pmm_accounting.allocated_frames() != 0
-                    || restored_pmm_accounting.issued_frames() != 0
-                    || restored_pmm_accounting.reusable_frames() != 0
-                    || restored_pmm_accounting.never_issued_frames() != Some(late_expected_frames)
-                    || restored_pmm.frame_size().bytes() != frame_size.bytes()
-                    || restored_pmm.reservation_count() != handoff_reservation_count
-                {
-                    arch::x86_64::serial::write_str(
-                        "[FAIL] Reconstructed PMM does not match the final physical-memory inventory.\r\n",
-                    );
-                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-
-                let pmm_probe_frame = match restored_pmm.allocate_frame() {
-                    Ok(Some(frame)) => frame,
-                    Ok(None) => {
-                        arch::x86_64::serial::write_str(
-                            "[FAIL] Reconstructed PMM could not allocate a probe frame.\r\n",
-                        );
-                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
-                        arch::x86_64::halt_forever();
-                    }
-                    Err(error) => {
-                        arch::x86_64::serial::write_str(
-                            "[FAIL] Reconstructed PMM probe allocation: ",
-                        );
-                        arch::x86_64::serial::write_str(error.as_str());
-                        arch::x86_64::serial::write_str("\r\n");
-                        debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
-                        arch::x86_64::halt_forever();
-                    }
-                };
-                if pmm_probe_frame.start_address() % restored_frame_size.bytes() != 0 {
-                    arch::x86_64::serial::write_str(
-                        "[FAIL] Reconstructed PMM probe frame is not frame-aligned.\r\n",
-                    );
-                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-                if let Err(failure) = restored_pmm.free_frame(pmm_probe_frame) {
-                    arch::x86_64::serial::write_str("[FAIL] Reconstructed PMM probe release: ");
-                    arch::x86_64::serial::write_str(failure.reason().as_str());
-                    arch::x86_64::serial::write_str("\r\n");
-                    let _retained_probe = failure.into_frame();
-                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-                let pmm_probe_accounting = restored_pmm.accounting_snapshot();
-                if !pmm_probe_accounting.is_consistent()
-                    || !pmm_probe_accounting.is_quiescent()
-                    || pmm_probe_accounting.total_frames() != late_expected_frames
-                    || pmm_probe_accounting.allocated_frames() != 0
-                    || pmm_probe_accounting.issued_frames() != 1
-                    || pmm_probe_accounting.reusable_frames() != 1
-                {
-                    arch::x86_64::serial::write_str(
-                        "[FAIL] Reconstructed PMM allocation/release probe did not restore its accounting.\r\n",
-                    );
-                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
-                    arch::x86_64::halt_forever();
-                }
-
-                let fallback_workspace =
-                    BUDDY_CAPACITY_FAULT_WORKSPACE.unwrap_or("runtime-capacity");
-                arch::x86_64::serial::write_str("[BUDDY-CAPACITY-FALLBACK] workspace=");
-                arch::x86_64::serial::write_str(fallback_workspace);
-                arch::x86_64::serial::write_str(" frames=");
-                arch::x86_64::serial::write_dec_u64(restored_pmm.total_frames());
-                arch::x86_64::serial::write_str(" reservations=");
-                arch::x86_64::serial::write_dec_u64(restored_pmm.reservation_count() as u64);
-                arch::x86_64::serial::write_str(" pmm_probe=1 committed=0 restored=1\r\n");
-                debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_PASSED\r\n");
                 #[cfg(feature = "qemu-runtime-memory-telemetry")]
                 crate::boot::diagnostics::report_pmm_runtime_telemetry(
                     &ZYROS_PHYSICAL_MEMORY_DOMAIN_OWNER,
