@@ -8,6 +8,7 @@
 
 use core::sync::atomic::AtomicUsize;
 
+use super::debugcon_write_str;
 use crate::arch::x86_64::{
     activation::PagingCpuState,
     kernel_image::{KernelImageLayout, KernelImageSegment},
@@ -18,7 +19,6 @@ use crate::boot::diagnostics::report_bootstrap_stack_checkpoint;
 use crate::boot::orchestrator::activation_readiness::ActivationReadinessPhaseEvidence;
 use crate::memory::{MemoryRegionSource, MemoryZonePlanSummary, PhysicalFrameAllocator};
 use crate::{arch, memory};
-use super::debugcon_write_str;
 
 /// All validated state required by the test-only CR3 rollback continuation.
 ///
@@ -62,9 +62,7 @@ where
 /// retained until this function completes. The routine deliberately does not
 /// reclaim candidate frames or enable production address-space activation.
 #[inline(never)]
-pub(super) fn run_test<S: MemoryRegionSource>(
-    inputs: Cr3RollbackInputs<'_, '_, '_, '_, '_, S>,
-) {
+pub(super) fn run_test<S: MemoryRegionSource>(inputs: Cr3RollbackInputs<'_, '_, '_, '_, '_, S>) {
     let Cr3RollbackInputs {
         frame_allocator,
         handoff_claim_words,
