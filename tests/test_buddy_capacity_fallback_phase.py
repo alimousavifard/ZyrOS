@@ -29,15 +29,32 @@ class BuddyCapacityFallbackPhaseTests(unittest.TestCase):
         self.assertIn("buddy_capacity_fallback", modules)
         self.assertIn("mod buddy_capacity_fallback;", self.orchestrator)
 
-    def test_claim_set_is_audited_and_dropped_before_domain_recovery(self) -> None:
-        release = self.phase[
-            self.phase.index("pub(crate) fn release_and_audit_claim_set"):
-            self.phase.index("pub(crate) fn restore_pmm_after_capacity_failure")
-        ]
+    def test_claim_set_is_consumed_before_post_drop_atomic_audit(self) -> None:
+        release_start = self.phase.index("pub(crate) fn release_and_audit_claim_set")
+        audit_start = self.phase.index("pub(crate) fn audit_released_claim_words_or_halt")
+        restore_start = self.phase.index("pub(crate) fn restore_pmm_after_capacity_failure")
+        release = self.phase[release_start:audit_start]
+        audit = self.phase[audit_start:restore_start]
         self.assertIn("final_claim_set.claimed_count() != 0", release)
         self.assertIn("drop(final_claim_set)", release)
-        self.assertIn("word.load(Ordering::Acquire) != 0", release)
-        self.assertIn("ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED", release)
+        self.assertNotIn("claim_words:", release)
+        self.assertIn("word.load(Ordering::Acquire) != 0", audit)
+        self.assertIn("ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED", audit)
+
+        start = self.orchestrator.index(
+            "Err(BuddyBatchPreflightError::WorkspaceCapacity) =>"
+        )
+        end = self.orchestrator.index(
+            "Err(error) => {\n                // Corruption, invalid plans/layout, ownership failures, and",
+            start,
+        )
+        branch = self.orchestrator[start:end]
+        release_call = branch.index("buddy_capacity_fallback::release_and_audit_claim_set(")
+        audit_call = branch.index("buddy_capacity_fallback::audit_released_claim_words_or_halt(")
+        restore_call = branch.index("buddy_capacity_fallback::restore_pmm_after_capacity_failure(")
+        self.assertLess(release_call, audit_call)
+        self.assertLess(audit_call, restore_call)
+        self.assertIn("&handoff_claim_words[..]", branch[audit_call:restore_call])
 
     def test_only_workspace_capacity_branch_calls_recovery_helpers(self) -> None:
         start = self.orchestrator.index(

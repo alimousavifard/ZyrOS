@@ -8,16 +8,15 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions Run `49028232128`** · `49d77ee7ea1101d40dbfba8665e2a8e073717e26` | **Passed** · K-04E1 typed final handoff preflight; all nine QEMU profiles; six artifacts produced |
-| Latest failed CI before acceptance | **GitHub Actions Run `49026636824`** · `611a20f1faaf7fe48d3e0c88d3f68c76829c5d0f` | **Stopped at committed-whitespace check** · trailing blank line corrected in accepted follow-up |
-| Kernel package | Run `49028232128` | `0.0.80` experimental |
-| Python repository regressions | Run `49028232128` | **303 passed in 0.799s** |
-| Host / hosted platform / dependency gates | Run `49028232128` | **89 Memory Core tests + 1 Doc Test; telemetry build 90 + 1 Doc Test; 33 Hosted Platform tests; 86 packages audited; 0 policy failures** |
-| Clippy / Kernel warnings | Run `49028232128` | Clippy jobs and Kernel build passed; 31 Memory Core library warnings, 58 test-target warnings (30 duplicates), 2 warnings in each of two hosted crates, and 58 Kernel build warnings remain |
-| Kernel / ELF / W^X / ISO | Run `49028232128` | Passed; production ELF 446,104 bytes; ISO produced |
-| Established + Buddy capacity-fallback profiles | Run `49028232128` | **9/9 PASS**; CR3 and HHDM NX rollback plus all four Buddy capacity fallbacks passed |
-| Bootstrap Stack high-water | Run `49028232128` | **16,696 bytes maximum observed; 48,584 bytes minimum headroom** across 598 phase observations |
-| Runtime allocator telemetry | Run `49028232128` | **PMM peak 517 frames; Buddy peak 15 frames** |
+| Latest accepted exact-commit CI | **GitHub Actions Run `49066270803`** · `e0dcf99cfa87fe8e7980e364528ba03291d10fe7` | **Passed** · K-04E2 one-way Buddy commit and runtime validation; all nine QEMU profiles |
+| Latest CI candidate | **GitHub Actions Run `49091159629`** · `4eeaaf62199ae38764d46c72fdeaa0ff0504caea` | **Failed Kernel build with E0502** in K-04E3 claim-workspace audit; 322 Python regressions, Rustfmt, License Audit, Memory Core, Hosted Platform and Clippy passed; QEMU did not run |
+| Kernel package | Run `49091159629` | `0.0.80` experimental |
+| Python repository regressions | Run `49091159629` | **322 passed** |
+| Host / hosted platform / dependency gates | Run `49091159629` | **89 Memory Core tests + 1 Doc Test; telemetry build 90 + 1 Doc Test; Hosted Platform contracts passed; 86 packages audited; 0 policy failures** |
+| Clippy / Kernel warnings | Run `49091159629` | Both Clippy jobs passed with existing warnings; Kernel compilation stopped at one E0502 borrow conflict and emitted 18 warnings |
+| Kernel / ELF / W^X / ISO | Run `49091159629` | Kernel compile failed; ELF, W^X, ISO and QEMU validation did not run |
+| K-04E3 fallback profiles | Run `49091159629` | **Not executed**; all four capacity-recovery profiles remain pending exact-commit CI |
+| Production CR3 activation | Latest accepted evidence | **NO-GO** · activation remains blocked by `RollbackMechanismNotVerified` |
 | Production CR3 activation | Current | **NO-GO** · one `RollbackMechanismNotVerified` blocker remains |
 | Stable OS release | Current | **Not released** |
 
@@ -535,17 +534,20 @@ Buddy ownership or reclaim frames. Production CR3 activation remains NO-GO.
    commit `0bd2b5fae3ba553b0b00ebabc803e905470a07f1`, CI Run `49020361480`.
 3. **K-04E1 — Typed final handoff preflight:** accepted at exact commit
    `49d77ee7ea1101d40dbfba8665e2a8e073717e26`, CI Run `49028232128`.
-4. **K-04E2 — One-way Buddy commit and post-commit runtime probes:** next
-   candidate; the prepared manager commit and post-commit audits/probes are
-   being extracted into `buddy_commit.rs`.
-5. **K-04E3 — Capacity-only PMM reconstruction and fallback:** planned.
+4. **K-04E2 — One-way Buddy commit and post-commit runtime probes:** accepted
+   at exact commit `e0dcf99cfa87fe8e7980e364528ba03291d10fe7`, CI Run
+   `49066270803`.
+5. **K-04E3 — Capacity-only PMM reconstruction and fallback:** candidate
+   implementation remains pending exact-commit CI after Run `49091159629`
+   exposed an E0502 borrow conflict in post-drop claim-word auditing.
 6. **K-04F — Finalization:** test-only CR3 rollback, post-resume retention
    audit, final Stack watermark and IST/terminal checks.
 
-K-04E1 passed the complete exact-commit workflow, including all nine QEMU
-profiles. The normal profile still reports one
-`RollbackMechanismNotVerified` activation blocker; production CR3 activation
-remains NO-GO.
+The K-04E3 correction candidate separates consuming the claim set from the
+post-drop atomic-word audit. The original order is retained: the claim set is
+dropped, every claim word is checked after its exclusive borrow ends, and only
+then is the still-untransferred domain consumed for PMM reconstruction.
+Production CR3 activation remains NO-GO.
 
 ## 6. Project completion boundary
 

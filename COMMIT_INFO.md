@@ -1,88 +1,104 @@
-# ZyrOS — K-04E3 Rustfmt correction candidate
+# ZyrOS — K-04E3 E0502 borrow-boundary correction candidate
 
 ## Snapshot and provenance
 
 - Project: ZyrOS
-- Base source commit: `225e48504fd446a5126c710ca389d4afb88e3da2`
-- Failed candidate CI run: `49089595842`
+- Kernel package: `0.0.80`
+- Base source commit: `4eeaaf62199ae38764d46c72fdeaa0ff0504caea`
+- Failed candidate CI run: `49091159629`
 - Candidate workstream: `K-04E3 — Capacity-only PMM reconstruction and fallback extraction`
-- This ZIP is an uncommitted working-tree candidate based on the exact source snapshot uploaded by Run `49089595842`.
-- The source manifest records the base commit and every modified path. It does not claim that a new Git commit exists.
+- This ZIP is an uncommitted working-tree candidate based on the exact source snapshot packaged by Run `49091159629`.
+- `SOURCE_MANIFEST.json` records the base commit, all packaged files, their sizes and SHA-256 hashes, and the modified paths. It does not claim that a new Git commit exists.
 
-## CI result and exact failure
+## Exact CI result
 
-Run `49089595842` passed:
+Run `49091159629` checked out source commit
+`4eeaaf62199ae38764d46c72fdeaa0ff0504caea`.
+
+The run passed:
 - Python repository regressions: 322/322.
-- Project metadata validation.
-- Committed whitespace validation (`git show --check`).
+- Project metadata and committed-whitespace checks.
+- Strict Rustfmt for Kernel and Hosted Platform workspaces.
+- Actual dependency-license audit: 86 packages inspected, 0 policy failures.
+- Host Memory Core tests: 89 passed plus one compile-fail Doc Test.
+- QEMU telemetry-feature Memory Core tests: 90 passed plus one compile-fail Doc Test.
+- Freestanding Memory Core checks.
+- Hosted Platform contract tests.
+- Both Clippy jobs (existing warnings remain).
 
-The workflow then stopped in strict Kernel Rustfmt. The Hosted Platform formatting check passed.
+The Kernel build stopped with one Rust compiler error:
 
-Rustfmt reported exactly two formatting hunks:
-1. `src/boot/orchestrator/buddy_capacity_fallback.rs` — canonical tuple destructuring and `match` indentation.
-2. `src/boot/orchestrator/mod.rs` — canonical formatting of the `restore_pmm_after_capacity_failure` call.
+```text
+error[E0502]: cannot borrow `*handoff_claim_words` as immutable
+because it is also borrowed as mutable
+```
 
-No Rust compiler, Cargo tests, dependency-license audit, Clippy, Kernel build, ELF/W^X checks, ISO build or QEMU profiles ran after this formatting failure. The uploaded governance artifact contained only `platform/Cargo.lock`; the dependency-license report was not generated in this run.
+The conflicting accesses were at `src/boot/orchestrator/mod.rs`:
+- `claim_zone_plans(..., &mut handoff_claim_words[..])` created the exclusive claim-workspace borrow retained by `final_claim_set`.
+- The capacity-fallback call then passed both `final_claim_set` and `&handoff_claim_words[..]` to `release_and_audit_claim_set`, attempting an immutable borrow while the claim set still held the exclusive borrow.
 
-## K-04E3 changes in this candidate
+The Kernel did not compile. ELF/W^X, ISO generation and all QEMU profiles did not run. No K-04E3 Runtime acceptance is claimed from this CI.
 
-The K-04E3 implementation from the base snapshot is preserved:
-- Extract reversible Buddy claim-set release and independent atomic claim-word audit.
-- Extract recovery of the still-untransferred physical-memory handoff domain.
-- Preserve exact late-PMM accounting, frame-size and reservation-count parity.
-- Reconstruct PMM using the original reservation source and BSS-backed fallback workspace.
-- Preserve the empty initial accounting check and real frame allocate/free probe.
-- Preserve the `committed=0 restored=1` serial contract and existing failure marker.
-- Keep the four compile-time capacity-fault injection profiles unchanged.
-- Keep recovery callable only from `Err(BuddyBatchPreflightError::WorkspaceCapacity)`.
-- Keep invalid plans/layout, arithmetic overflow, claim leaks, ownership failures and all other errors fail-closed.
-- Keep the one-way Buddy commit in `buddy_commit.rs`; the fallback phase cannot commit Buddy ownership or activate CR3.
+## Correction applied in this candidate
 
-## Formatting correction
+The ownership sequence is now split into sequential calls:
 
-Only the two Rustfmt-reported layout changes were applied:
-- Canonicalized tuple destructuring and nested `match` indentation in `buddy_capacity_fallback.rs`.
-- Canonicalized the multi-line `restore_pmm_after_capacity_failure` call in `mod.rs`.
+1. `release_and_audit_claim_set(final_claim_set)` consumes and drops the claim-set value. It first checks `claimed_count() == 0`. The claim-set Drop implementation independently checks all words before reopening the domain claim-set gate.
+2. After that function returns and its exclusive workspace borrow has ended, the caller invokes `audit_released_claim_words_or_halt(&handoff_claim_words[..])` to independently verify every atomic claim word is still zero.
+3. Only after both steps does the caller invoke `restore_pmm_after_capacity_failure(...)` and consume the still-untransferred handoff domain.
 
-No runtime algorithm, ownership transition, fallback condition, diagnostic marker, allocation policy or memory layout was intentionally changed.
+This preserves the required ordering:
+- claim-set accounting check;
+- claim-set drop;
+- post-drop atomic-word audit;
+- PMM domain reconstruction.
+
+No `unsafe`, raw pointers, weakened checks, skipped audits, altered fallback eligibility, or changed Buddy commit semantics are introduced.
+
+## Runtime and ownership invariants preserved
+
+- Only `BuddyBatchPreflightError::WorkspaceCapacity` may enter PMM recovery.
+- Corruption, invalid plans/layout, arithmetic overflow, claim leaks and ownership errors remain fail-closed.
+- The original reservation source, frame size and late-PMM accounting must match exactly.
+- Reconstructed PMM starts with zero allocated/issued/reusable frames.
+- The real PMM allocate/free probe and post-probe accounting remain required.
+- The four QEMU capacity-fault profiles remain unchanged.
+- Capacity fallback must report `committed=0 restored=1`.
+- One-way Buddy commit remains in `buddy_commit.rs`.
+- PMM restoration remains forbidden after Buddy commit.
+- Production CR3 activation remains NO-GO.
 
 ## Candidate local validation
 
-- Python repository regressions: 322/322.
-- `scripts/check-project-metadata.py`: passed.
-- Python compilation: passed.
-- Bash syntax validation: passed.
-- Git diff whitespace validation in a temporary repository: passed.
-- Source-manifest SHA-256 validation: all packaged source files verified.
-- Platform Cargo lockfile preserved byte-for-byte.
-- The local environment does not contain Rust, Cargo, Rustfmt, Clippy or QEMU. Therefore the Rustfmt correction has been applied to match the exact two hunks emitted by CI, but has not been independently executed by the Rust toolchain.
-- Exact-commit CI must still run strict Rustfmt, the actual dependency-license audit, Memory Core and Hosted Platform tests, Clippy, Kernel build, ELF/W^X, ISO and all nine QEMU profiles.
+The correction candidate is prepared for CI. Python regression and metadata checks are expected to be rerun on the complete candidate package. The local execution environment does not contain Rust, Cargo, Rustfmt, Clippy or QEMU; therefore no local Rust compilation or Runtime result is claimed.
+
+The exact pushed commit must pass strict Rustfmt, both workspace dependency/license checks, all Python and Cargo tests, both Clippy jobs, Kernel release build, ELF/W^X, ISO and all nine QEMU profiles. All four capacity-fallback profiles must prove `committed=0 restored=1`, PMM accounting restoration and allocate/free recovery. Every profile must retain at least 16,384 bytes of Bootstrap Stack headroom.
 
 ## Proposed commit
 
 **Title**
 
 ```text
-style(boot): apply rustfmt output to capacity fallback phase
+fix(boot): end Buddy claim-set borrow before post-drop audit
 ```
 
 **Full message**
 
 ```text
-style(boot): apply rustfmt output to capacity fallback phase
+fix(boot): end Buddy claim-set borrow before post-drop audit
 
-- Apply canonical Rustfmt layout to PMM domain recovery destructuring.
-- Apply canonical Rustfmt layout to the capacity-fallback call site.
-- Preserve capacity-only recovery and fail-closed error handling.
-- Preserve PMM accounting, reservation parity and recovery probe behavior.
-- Preserve Buddy one-way commit and production CR3 NO-GO boundary.
-- Regenerate source manifest and record exact CI provenance.
+- Consume and drop the final Buddy claim set before reborrowing its workspace.
+- Keep the claim-set accounting check before Drop.
+- Perform the independent atomic claim-word audit after the exclusive borrow ends.
+- Preserve the required drop, audit, then PMM-reconstruction order.
+- Keep capacity-only recovery and fail-closed handling unchanged.
+- Preserve Buddy one-way commit and production CR3 NO-GO boundaries.
+- Extend K-04E3 regression and metadata guards.
 ```
 
 ## K-04E3 acceptance gate
 
 Do not mark K-04E3 accepted until the exact pushed commit passes:
-
 1. Strict Rustfmt for Kernel and Hosted Platform workspaces.
 2. All Python repository regressions and project metadata checks.
 3. Host and telemetry Memory Core tests, freestanding checks and Doc Tests.

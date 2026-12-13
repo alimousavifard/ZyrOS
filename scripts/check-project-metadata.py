@@ -754,11 +754,16 @@ capacity_fallback_branch = (
 )
 require("mod buddy_capacity_fallback;" in main
         and "buddy_capacity_fallback::release_and_audit_claim_set(" in capacity_fallback_branch
+        and "buddy_capacity_fallback::audit_released_claim_words_or_halt(" in capacity_fallback_branch
         and "buddy_capacity_fallback::restore_pmm_after_capacity_failure(" in capacity_fallback_branch
         and capacity_fallback_branch.find("release_and_audit_claim_set(")
+            < capacity_fallback_branch.find("audit_released_claim_words_or_halt(")
+        and capacity_fallback_branch.find("audit_released_claim_words_or_halt(")
             < capacity_fallback_branch.find("restore_pmm_after_capacity_failure(")
         and "drop(final_claim_set)" in buddy_capacity_fallback
         and "word.load(Ordering::Acquire) != 0" in buddy_capacity_fallback
+        and "final_claim_set: memory::frame::BuddyZonePlanClaimSet<'_, '_, S>,\n)" in buddy_capacity_fallback
+        and "claim_words: &[AtomicUsize]" in buddy_capacity_fallback
         and "final_handoff_domain.into_domain_parts()" in buddy_capacity_fallback
         and "PhysicalFrameAllocator::new_with_reservations(" in buddy_capacity_fallback
         and "restored_pmm.allocate_frame()" in buddy_capacity_fallback

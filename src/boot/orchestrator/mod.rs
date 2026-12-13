@@ -4665,8 +4665,8 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
                 // Capacity is the only recoverable final-preparation error.
                 // Release every temporary claim before consuming the still-
                 // untransferred domain and reconstructing PMM.
-                buddy_capacity_fallback::release_and_audit_claim_set(
-                    final_claim_set,
+                buddy_capacity_fallback::release_and_audit_claim_set(final_claim_set);
+                buddy_capacity_fallback::audit_released_claim_words_or_halt(
                     &handoff_claim_words[..],
                 );
                 let restored_pmm = buddy_capacity_fallback::restore_pmm_after_capacity_failure(

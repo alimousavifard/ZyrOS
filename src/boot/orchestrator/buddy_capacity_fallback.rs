@@ -13,12 +13,13 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
 use crate::{arch, memory};
 
-/// Drop the reversible final claim set and independently prove that every
-/// atomic zone-claim word has returned to zero before the domain is consumed.
+/// Drop the reversible final claim set only after its complete claim-word
+/// accounting reports no outstanding claims. Consuming this value ends the
+/// exclusive workspace borrow, allowing the caller to perform the independent
+/// post-drop atomic-word audit before the handoff domain is consumed.
 #[inline(never)]
 pub(crate) fn release_and_audit_claim_set<S: memory::MemoryRegionSource>(
     final_claim_set: memory::frame::BuddyZonePlanClaimSet<'_, '_, S>,
-    claim_words: &[AtomicUsize],
 ) {
     if final_claim_set.claimed_count() != 0 {
         arch::x86_64::serial::write_str(
@@ -29,6 +30,12 @@ pub(crate) fn release_and_audit_claim_set<S: memory::MemoryRegionSource>(
     }
 
     drop(final_claim_set);
+}
+
+/// Independently audit the atomic claim workspace after the claim-set value
+/// has been consumed and its exclusive borrow has ended.
+#[inline(never)]
+pub(crate) fn audit_released_claim_words_or_halt(claim_words: &[AtomicUsize]) {
     if claim_words
         .iter()
         .any(|word| word.load(Ordering::Acquire) != 0)

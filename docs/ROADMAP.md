@@ -600,10 +600,19 @@ and 59 peak occupied free-block slots. Production CR3 remains NO-GO.
 ### K-04E3 — Capacity-only PMM reconstruction and fallback (candidate)
 
 Extract the reversible capacity-only recovery path into
-`buddy_capacity_fallback.rs`. Keep the two ownership-sensitive steps explicit:
-first drop and audit the final zone-claim set, then consume the still-
-untransferred handoff domain and reconstruct PMM from the original reservation
-source and BSS-backed fallback workspace.
+`buddy_capacity_fallback.rs`. Keep the ownership-sensitive steps explicit:
+first consume and drop the final zone-claim set, then perform the independent
+post-drop atomic claim-word audit after the exclusive workspace borrow has
+ended, and only then consume the still-untransferred handoff domain and
+reconstruct PMM from the original reservation source and BSS-backed fallback
+workspace.
+
+CI Run `49091159629` exposed a Rust E0502 borrow conflict because the initial
+caller passed both the claim set and an immutable view of its mutably borrowed
+claim-word workspace in the same call. The correction separates the consuming
+claim-set drop from the post-drop audit into sequential calls. This preserves
+the original safety ordering without `unsafe`, raw pointers, weakened checks or
+a change to the fallback eligibility rule.
 
 The new phase must preserve exact late-PMM accounting and frame-size parity,
 reservation-count parity, zero-initialized reconstructed PMM state, a real

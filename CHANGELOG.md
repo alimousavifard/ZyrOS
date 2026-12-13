@@ -81,18 +81,33 @@
 
 ## Candidate — K-04E3 capacity-only PMM reconstruction and fallback extraction
 
-- Base: accepted K-04E2 source commit
+- Initial implementation base: accepted K-04E2 source commit
   `e0dcf99cfa87fe8e7980e364528ba03291d10fe7`, CI Run `49066270803`.
-- Extract final reversible claim-set cleanup and PMM reconstruction into
-  `buddy_capacity_fallback.rs`.
+- The first full Kernel build attempt, CI Run `49091159629` at source commit
+  `4eeaaf62199ae38764d46c72fdeaa0ff0504caea`, passed 322 Python regressions,
+  strict Rustfmt, the 86-package dependency-license audit, Memory Core and
+  Hosted Platform tests, and both Clippy jobs, but stopped at Kernel compile
+  error E0502 in the capacity-fallback claim cleanup path. QEMU and ELF/ISO
+  validation did not run.
+- Root cause: the caller passed `final_claim_set` and an immutable slice of
+  `handoff_claim_words` in the same call. The claim set still held the exclusive
+  workspace borrow created by `claim_zone_plans`, so the immutable borrow
+  conflicted with it.
+- Correction candidate: consume and drop `final_claim_set` in
+  `release_and_audit_claim_set(final_claim_set)`, then perform the independent
+  post-drop atomic-word audit in a separate
+  `audit_released_claim_words_or_halt(&handoff_claim_words[..])` call, and only
+  then reconstruct PMM. This preserves the required order: claim-set drop,
+  post-drop audit, domain recovery.
 - Preserve exact late-PMM accounting, frame-size and reservation-count parity,
   zeroed reconstructed allocator state, and the allocation/release probe.
 - Keep the four existing QEMU capacity-fault profiles and their
-  `committed=0 restored=1` acceptance contract.
-- Only `WorkspaceCapacity` may enter recovery. Layout, arithmetic, ownership,
-  plan and claim errors remain fail-closed.
-- Pending exact-commit CI, including all nine QEMU profiles, four capacity
-  recovery profiles, Stack headroom, strict Rustfmt and the complete test suite.
+  `committed=0 restored=1` acceptance contract. Only `WorkspaceCapacity` may
+  enter recovery; layout, arithmetic, ownership, plan and claim errors remain
+  fail-closed.
+- K-04E3 remains pending exact-commit CI, including all nine QEMU profiles,
+  four capacity recovery profiles, Stack headroom, strict Rustfmt and the
+  complete test suite.
 
 ## Accepted — R-01D3 compact Buddy free-block slots (ADR-039; CI Run `49020361480`)
 
