@@ -1,17 +1,24 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Read-only ACPI RSDP discovery at the Limine handoff boundary.
 //!
-//! The B2.0A/B.1 boundary validates and snapshots the RSDP plus a bounded
-//! RSDT/XSDT entry catalog. It does not dereference child tables, parse
-//! MADT/FADT, map MMIO, enable APIC, or enable interrupts. Firmware pointers
-//! are reduced to scalar physical addresses before the Limine response is cleared.
+//! The ACPI boundary validates and snapshots the RSDP plus a bounded
+//! RSDT/XSDT catalog, then captures bounded MADT/FADT platform facts. Parsing
+//! is read-only: it does not map MMIO, access APIC registers or enable interrupts.
+//! Firmware pointers are reduced to scalar physical addresses before the Limine
+//! response is cleared.
 
+use core::mem::MaybeUninit;
+use core::ptr;
 use core::slice;
 
 use crate::boot::diagnostics::report_bootstrap_stack_checkpoint;
 use crate::memory::{MemoryRegionKind, MemoryRegionSource};
 
 use super::limine::LimineRsdp;
+
+pub mod fadt;
+pub mod madt;
+mod sdt;
 
 const RSDP_SIGNATURE: &[u8; 8] = b"RSD PTR ";
 const RSDP_V1_BYTES: usize = 20;
@@ -22,6 +29,13 @@ const MAX_ACPI_ROOT_TABLE_ENTRIES: usize = 256;
 const MAX_ACPI_ROOT_TABLE_BYTES: usize =
     ACPI_SDT_HEADER_BYTES as usize + MAX_ACPI_ROOT_TABLE_ENTRIES * 8;
 const RSDP_ALIGNMENT: u64 = 16;
+
+// The platform snapshot is kept in a dedicated BSS workspace instead of
+// enlarging AcpiDiscovery/BootInfo values carried through allocator phases.
+// It is initialized once during single-CPU early boot before publication.
+#[used]
+#[link_section = ".bss.zyros_acpi_platform_storage"]
+static mut ACPI_PLATFORM_STORAGE: MaybeUninit<AcpiPlatformStorage> = MaybeUninit::uninit();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AcpiRootKind {
@@ -69,7 +83,76 @@ impl AcpiRootTableSnapshot {
     }
 }
 
-/// ZyrOS-owned, pointer-free RSDP and root-table summary.
+/// Backing storage for the immutable platform snapshot. Large table records
+/// live in dedicated BSS storage rather than on the BootInfo/Orchestrator stack.
+struct AcpiPlatformStorage {
+    madt: MaybeUninit<madt::MadtSnapshot>,
+    fadt: MaybeUninit<fadt::FadtSnapshot>,
+    madt_available: bool,
+    fadt_available: bool,
+}
+
+impl AcpiPlatformStorage {
+    const fn empty() -> Self {
+        Self {
+            madt: MaybeUninit::uninit(),
+            fadt: MaybeUninit::uninit(),
+            madt_available: false,
+            fadt_available: false,
+        }
+    }
+}
+
+// Keep this firmware snapshot within a small, explicit static-memory budget.
+const _: () = assert!(core::mem::size_of::<AcpiPlatformStorage>() <= 4096);
+
+/// Immutable view of the validated platform-table snapshot. The backing data
+/// is ZyrOS-owned BSS and contains no firmware or Limine pointers.
+#[derive(Clone, Copy)]
+pub struct AcpiPlatformSnapshot {
+    storage: &'static AcpiPlatformStorage,
+}
+
+impl AcpiPlatformSnapshot {
+    pub fn madt(&self) -> Option<&'static madt::MadtSnapshot> {
+        if !self.storage.madt_available {
+            return None;
+        }
+        // SAFETY: the availability flag is published only after parse_into
+        // initialized the complete immutable MADT snapshot.
+        Some(unsafe { self.storage.madt.assume_init_ref() })
+    }
+
+    pub fn fadt(&self) -> Option<&'static fadt::FadtSnapshot> {
+        if !self.storage.fadt_available {
+            return None;
+        }
+        // SAFETY: the availability flag is published only after the complete
+        // FADT value has been written into the dedicated BSS slot.
+        Some(unsafe { self.storage.fadt.assume_init_ref() })
+    }
+}
+
+impl core::fmt::Debug for AcpiPlatformSnapshot {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("AcpiPlatformSnapshot")
+            .field("madt", &self.madt())
+            .field("fadt", &self.fadt())
+            .finish()
+    }
+}
+
+impl PartialEq for AcpiPlatformSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.madt() == other.madt() && self.fadt() == other.fadt()
+    }
+}
+
+impl Eq for AcpiPlatformSnapshot {}
+
+/// ZyrOS-owned RSDP/root-table summary plus a small view of the separately
+/// reserved, pointer-free platform-table snapshot.
 #[derive(Debug, PartialEq, Eq)]
 pub struct AcpiRsdpSnapshot {
     physical_address: u64,
@@ -79,6 +162,7 @@ pub struct AcpiRsdpSnapshot {
     root_kind: AcpiRootKind,
     root_physical_address: u64,
     root_table: AcpiRootTableSnapshot,
+    platform: AcpiPlatformSnapshot,
 }
 
 impl AcpiRsdpSnapshot {
@@ -109,6 +193,10 @@ impl AcpiRsdpSnapshot {
     pub const fn root_table(&self) -> &AcpiRootTableSnapshot {
         &self.root_table
     }
+
+    pub const fn platform(&self) -> &AcpiPlatformSnapshot {
+        &self.platform
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +222,15 @@ pub enum AcpiError {
     InvalidRootTableChecksum,
     TooManyRootTableEntries,
     NullRootTableEntry,
+    ChildTableHeaderOutsideAcpiMemory,
+    ChildTableAddressOverflow,
+    InvalidChildTableHeader,
+    ChildTableOutsideAcpiMemory,
+    ChildTableTooLarge,
+    DuplicateMadtTable,
+    DuplicateFadtTable,
+    Madt(madt::MadtError),
+    Fadt(fadt::FadtError),
 }
 
 impl AcpiError {
@@ -172,6 +269,19 @@ impl AcpiError {
             Self::InvalidRootTableChecksum => "ACPI root-table checksum is invalid",
             Self::TooManyRootTableEntries => "ACPI root table exceeds the entry snapshot capacity",
             Self::NullRootTableEntry => "ACPI root table contains a null table address",
+            Self::ChildTableHeaderOutsideAcpiMemory => {
+                "ACPI child-table header is outside ACPI-mapped memory"
+            }
+            Self::ChildTableAddressOverflow => "ACPI child-table HHDM address overflows",
+            Self::InvalidChildTableHeader => "ACPI child-table header is malformed",
+            Self::ChildTableOutsideAcpiMemory => {
+                "complete ACPI child table is outside ACPI-mapped memory"
+            }
+            Self::ChildTableTooLarge => "consumed ACPI child table exceeds its parser bound",
+            Self::DuplicateMadtTable => "ACPI root catalog contains more than one MADT",
+            Self::DuplicateFadtTable => "ACPI root catalog contains more than one FADT",
+            Self::Madt(error) => error.as_str(),
+            Self::Fadt(error) => error.as_str(),
         }
     }
 }
@@ -328,6 +438,33 @@ unsafe fn capture_rsdp<S: MemoryRegionSource + ?Sized>(
         unsafe { capture_root_table(root_kind, root_physical_address, hhdm_offset, memory_map)? };
     report_bootstrap_stack_checkpoint("boot_info_acpi_root_table_captured", stack_start, stack_end);
 
+    let platform_storage_ptr =
+        ptr::addr_of_mut!(ACPI_PLATFORM_STORAGE).cast::<AcpiPlatformStorage>();
+    // SAFETY: BootInfo capture is one-shot and occurs on the single CPU before
+    // any interrupt-driven or secondary-CPU consumer exists. Initialize the
+    // dedicated BSS workspace before parsing; it is published only on success.
+    unsafe { platform_storage_ptr.write(AcpiPlatformStorage::empty()) };
+    let platform_storage = unsafe { &mut *platform_storage_ptr };
+    unsafe {
+        capture_platform_tables(
+            &root_table,
+            hhdm_offset,
+            memory_map,
+            platform_storage,
+        )?;
+    }
+    let platform_storage = unsafe {
+        &*ptr::addr_of!(ACPI_PLATFORM_STORAGE).cast::<AcpiPlatformStorage>()
+    };
+    let platform = AcpiPlatformSnapshot {
+        storage: platform_storage,
+    };
+    report_bootstrap_stack_checkpoint(
+        "boot_info_acpi_platform_tables_captured",
+        stack_start,
+        stack_end,
+    );
+
     Ok(AcpiRsdpSnapshot {
         physical_address,
         revision: parsed.revision,
@@ -336,6 +473,7 @@ unsafe fn capture_rsdp<S: MemoryRegionSource + ?Sized>(
         root_kind,
         root_physical_address,
         root_table,
+        platform,
     })
 }
 
@@ -399,6 +537,109 @@ unsafe fn capture_root_table<S: MemoryRegionSource + ?Sized>(
     let table =
         unsafe { slice::from_raw_parts(root_virtual_address_usize as *const u8, length_usize) };
     parse_root_table_bytes(table, root_kind)
+}
+
+/// Read every child SDT header referenced by the validated root catalog and
+/// fully validate only the platform tables currently consumed by ZyrOS.
+/// Unknown tables are range-checked and skipped without retaining firmware
+/// pointers or interpreting table-specific payloads.
+///
+/// # Safety
+/// The caller must satisfy the Limine base-revision-4+ ACPI HHDM mapping
+/// contract and provide the validated, stable memory map.
+unsafe fn capture_platform_tables<S: MemoryRegionSource + ?Sized>(
+    root_table: &AcpiRootTableSnapshot,
+    hhdm_offset: u64,
+    memory_map: &S,
+    platform: &mut AcpiPlatformStorage,
+) -> Result<(), AcpiError> {
+
+    for index in 0..root_table.entry_count() {
+        let physical_address = root_table
+            .entry_physical_address(index)
+            .ok_or(AcpiError::InvalidChildTableHeader)?;
+        if !acpi_region_contains(
+            memory_map,
+            physical_address,
+            sdt::SDT_HEADER_BYTES as u64,
+        ) {
+            return Err(AcpiError::ChildTableHeaderOutsideAcpiMemory);
+        }
+
+        let virtual_address = hhdm_offset
+            .checked_add(physical_address)
+            .ok_or(AcpiError::ChildTableAddressOverflow)?;
+        let virtual_address_usize = usize::try_from(virtual_address)
+            .map_err(|_| AcpiError::ChildTableAddressOverflow)?;
+        if virtual_address_usize == 0
+            || virtual_address.checked_add(sdt::SDT_HEADER_BYTES as u64).is_none()
+            || virtual_address_usize
+                .checked_add(sdt::SDT_HEADER_BYTES)
+                .is_none()
+        {
+            return Err(AcpiError::ChildTableAddressOverflow);
+        }
+
+        // SAFETY: the complete common header is covered by an ACPI-mapped
+        // memory range, mapped in the Limine HHDM, and read as alignment-1 bytes.
+        let header_bytes = unsafe {
+            slice::from_raw_parts(
+                virtual_address_usize as *const u8,
+                sdt::SDT_HEADER_BYTES,
+            )
+        };
+        let header = sdt::parse_header(header_bytes)
+            .map_err(|_| AcpiError::InvalidChildTableHeader)?;
+        let table_length = header.length() as u64;
+        if !acpi_region_contains(memory_map, physical_address, table_length) {
+            return Err(AcpiError::ChildTableOutsideAcpiMemory);
+        }
+        if virtual_address.checked_add(table_length).is_none() {
+            return Err(AcpiError::ChildTableAddressOverflow);
+        }
+
+        let signature = header.signature();
+        if signature != *b"APIC" && signature != *b"FACP" {
+            continue;
+        }
+        let maximum_table_length = if signature == *b"APIC" {
+            madt::MAX_MADT_TABLE_BYTES
+        } else {
+            fadt::MAX_FADT_TABLE_BYTES
+        };
+        if table_length > maximum_table_length as u64 {
+            return Err(AcpiError::ChildTableTooLarge);
+        }
+
+        let table_length_usize = usize::try_from(table_length)
+            .map_err(|_| AcpiError::InvalidChildTableHeader)?;
+        if virtual_address_usize.checked_add(table_length_usize).is_none() {
+            return Err(AcpiError::ChildTableAddressOverflow);
+        }
+        // SAFETY: the full declared table range was checked against the stable
+        // ACPI memory map and the HHDM address arithmetic was checked above.
+        let table = unsafe {
+            slice::from_raw_parts(virtual_address_usize as *const u8, table_length_usize)
+        };
+
+        if signature == *b"APIC" {
+            if platform.madt_available {
+                return Err(AcpiError::DuplicateMadtTable);
+            }
+            madt::parse_into(table, physical_address, &mut platform.madt)
+                .map_err(AcpiError::Madt)?;
+            platform.madt_available = true;
+        } else {
+            if platform.fadt_available {
+                return Err(AcpiError::DuplicateFadtTable);
+            }
+            let snapshot = fadt::parse(table, physical_address).map_err(AcpiError::Fadt)?;
+            platform.fadt.write(snapshot);
+            platform.fadt_available = true;
+        }
+    }
+
+    Ok(())
 }
 
 fn parse_root_table_bytes(
@@ -572,6 +813,12 @@ fn checksum(bytes: &[u8]) -> u8 {
         .fold(0u8, |sum, value| sum.wrapping_add(*value))
 }
 
+fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
+    let end = offset.checked_add(2)?;
+    let value = bytes.get(offset..end)?;
+    Some(u16::from_le_bytes([value[0], value[1]]))
+}
+
 fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
     let end = offset.checked_add(4)?;
     let value = bytes.get(offset..end)?;
@@ -594,6 +841,11 @@ fn set_checksum(bytes: &mut [u8], checksum_offset: usize) -> bool {
     let sum = checksum(bytes);
     bytes[checksum_offset] = 0u8.wrapping_sub(sum);
     true
+}
+
+/// Synthetic parser contracts for the independently versioned platform tables.
+pub(crate) fn test_platform_table_parser_contract() -> bool {
+    madt::test_parser_contract() && fadt::test_parser_contract()
 }
 
 /// Synthetic parser and memory-map regression checks run during QEMU boot.

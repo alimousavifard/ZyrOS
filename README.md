@@ -13,11 +13,12 @@ The kernel is deliberately independent of AI, networking, cloud services, RHELMA
 ## Current engineering status
 
 - **Kernel package version:** `0.0.80` (experimental development version; not a stable release).
-- **Latest accepted exact-commit CI:** GitHub Actions #243, commit `2e46d1aff65e8a6ae9b89e308859f51499923207`; the complete workflow passed, including Kernel build, ELF/W^X checks, ISO creation and all nine QEMU profiles.
-- **Latest fully quantified validation report:** CI #243 passed 260 Python repository regressions, 89 host memory-core tests plus one compile-fail documentation test, 33 hosted-platform tests, 86-package dependency governance with zero policy failures, strict Rustfmt, freestanding memory-core checks, both Clippy jobs, Kernel build, ELF/W^X audits, ISO creation and all nine QEMU profiles.
+- **Latest accepted exact-commit CI:** GitHub Actions Run `49147003699`, commit `74d9eb8ffcb7497d8f3e4f59b3454fb0b4a81341`; K-04F3 and all nine QEMU profiles passed, including the test-only CR3 rollback and zero failure mask. Production CR3 remains NO-GO.
+- **Latest fully quantified validation report:** CI Run `49147003699` passed 351 Python repository regressions, 89 host memory-core tests plus one compile-fail documentation test, 90 QEMU telemetry memory-core tests plus one compile-fail documentation test, 33 hosted-platform tests, 86-package dependency governance with zero policy failures, both Rustfmt workspaces, both Clippy jobs, Kernel build, ELF/W^X audits, ISO creation and all nine QEMU profiles.
 - **K-03 / K-03A:** accepted by CI #199 and retained by #203. All four Buddy capacity-only fault injections prove PMM restoration and a real allocation/release probe. The bounded ACPI root-table catalog is stored in the reserved BootInfo BSS object; `BootInfoSnapshot` has a compile-time 32-byte size guard.
 - **K-03B:** accepted by CI #201 and retained by #203. The output `.bss` is 64 KiB aligned; ELF audit found `BUDDY_PAGE_TABLE_TEST_MEMORY` at `0xffffffff80230000`; all four PT_LOAD segments passed W^X validation. The pool remains in the #243 default ELF; ADR-040 now gates it to specialized QEMU validation builds pending CI #244.
-- **Bootstrap Stack boundary:** CI #243 reports a 16.24 KiB maximum observed high-water and 47.51 KiB minimum headroom across 627 phase observations in all nine profiles. The 16 KiB engineering target and 2 KiB hard minimum are met; the 64 KiB Stack and 256-byte canary are unchanged.
+- **Bootstrap Stack boundary:** CI Run `49147003699` reports a 16,248-byte maximum observed high-water and 49,032-byte minimum headroom across all nine profiles. The 16 KiB engineering target and 2 KiB hard minimum are met; the 64 KiB Stack and 256-byte canary are unchanged.
+- **K-04F3:** accepted by exact-commit CI Run `49147003699`. The read-only post-resume CR3 retention audit is modularized; all nine QEMU profiles passed, with `failure_mask=0` and 49,032-byte minimum Bootstrap Stack headroom. Production CR3 activation remains NO-GO.
 - **K-04A:** accepted by exact-commit CI #203. The typed `CapturedBootState` handoff is in place; the non-inlined boundary and both BootInfo Stack checkpoints remain unchanged.
 - **K-04B1:** accepted by exact-commit CI #205. Read-only machine inventory returns compact typed evidence and borrows the existing BSS page-table workspace.
 - **K-04B2A:** accepted by exact-commit CI #207. Descriptor-state capture is isolated in `descriptor_state.rs`; descriptor-register, selector and active-TSS evidence remains read-only and fail-closed.
@@ -32,7 +33,7 @@ The kernel is deliberately independent of AI, networking, cloud services, RHELMA
 - **CI #224/#225 history:** CI #224 exposed two stale Python source assertions; CI #225 exposed two stale `critical_table_frames` references during Kernel compilation. Both integration gaps were corrected and fully accepted by CI #226; they are no longer open blockers.
 - **Clippy debt:** both Clippy jobs pass, but warnings remain (53 Kernel build warnings across feature profiles, 31 memory-core library Clippy warnings, 58 memory-core test-target Clippy warnings, and 2 warnings each in the hosted capabilities and device-protocol crates). Review them incrementally; do not blindly apply automated fixes.
 - **Dependency governance:** CI #243 inspected 86 resolved packages with zero policy failures; the hosted platform lockfile and `--locked` checks remain enforced.
-- **Resource efficiency:** the expanded cross-cutting policy is proposed in [Resource Efficiency](docs/RESOURCE_EFFICIENCY.md) and ADR-038. R-01A/B/C and R-01D1/D2A measurement baselines are accepted and the cross-profile report was revalidated by CI #243. R-01D3 ([ADR-039](docs/decisions/ADR-039-compact-buddy-free-block-slots.md)) was accepted by CI #243: the Buddy free-block array shrank by 512 KiB without reducing its 65,536-slot capacity. R-01D4 ([ADR-040](docs/decisions/ADR-040-buddy-page-table-validation-build.md)) moves 136 KiB of one-shot page-table test workspaces behind an explicit QEMU validation feature; exact-commit CI #244 is pending. Constrained-RAM validation remains pending and no minimum-RAM claim is made.
+- **Resource efficiency:** the expanded cross-cutting policy is proposed in [Resource Efficiency](docs/RESOURCE_EFFICIENCY.md) and ADR-038. R-01A/B/C and R-01D1/D2A measurement baselines are accepted and the cross-profile report was revalidated by CI #243. R-01D3 ([ADR-039](docs/decisions/ADR-039-compact-buddy-free-block-slots.md)) was accepted by CI #243: the Buddy free-block array shrank by 512 KiB without reducing its 65,536-slot capacity. R-01D4 ([ADR-040](docs/decisions/ADR-040-buddy-page-table-validation-build.md)) isolates 136 KiB of one-shot page-table test workspaces behind an explicit QEMU validation feature; accepted by exact-commit CI #245 and revalidated by Run `49147003699`. Constrained-RAM validation remains pending and no minimum-RAM claim is made.
 - **Production address-space activation:** `NO-GO`. The CR3 transition remains a test-only probe; its successful rollback/retention test does not authorize production activation.
 - **Release status:** experimental kernel and hosted contracts; not a generally usable desktop, mobile, or server operating system.
 
@@ -100,6 +101,10 @@ Full prerequisites, profile-specific QEMU tests, and contribution workflow are d
 - [Resource Budget Contract Template](docs/RESOURCE_BUDGET_CONTRACT_TEMPLATE.md)
 - [Device and Node model](docs/DEVICE_MODEL.md)
 - [Roadmap and acceptance gates](docs/ROADMAP.md)
+- [Engineering standards and WBS numbering](docs/ENGINEERING_STANDARDS.md)
+- [Work Breakdown Structure](docs/WORK_BREAKDOWN_STRUCTURE.md)
+- [Engineering standards and WBS numbering](docs/ENGINEERING_STANDARDS.md)
+- [Work Breakdown Structure](docs/WORK_BREAKDOWN_STRUCTURE.md)
 - [Implementation and commit plan](docs/IMPLEMENTATION_COMMIT_PLAN.md)
 - [Development and CI workflow](docs/DEVELOPMENT.md)
 - [Security model and current limits](docs/SECURITY_MODEL.md)
@@ -116,5 +121,5 @@ Project-authored ZyrOS code and documentation are dual-licensed under **MIT OR A
 - **C1.3.14:** accepted by CI #152; the physical-frame allocator Clippy failure is fixed, both Clippy jobs pass, all five QEMU profiles pass, and the CR3 post-resume retention audit has a zero failure mask.
 - **C1.3.15:** documentation and IRQ architecture plan accepted by CI #153.
 - **C1.3.16/C1.3.17:** B2.0A ACPI RSDP discovery and unaligned root-header correction accepted by CI #157.
-- **C1.3.18:** B2.0B.1 root-table parser candidate; read-only, bounded and fail-closed. It does not parse MADT/FADT or enable APIC, MMIO or interrupts.
+- **C1.3.18:** B2.0B.1 RSDT/XSDT root-table catalog accepted; read-only, bounded and fail-closed. B2.0B.2 MADT/FADT snapshots are the next ACPI work package; APIC, MMIO and interrupts remain disabled.
 - **Next kernel milestones:** complete K-04C typed PMM preparation, Buddy planning and reversible rehearsal; then continue the separately gated ACPI MADT/FADT, PAT/MMIO and interrupt-controller work. CPU exceptions remain separate from hardware IRQs; normal boot continues to keep interrupts disabled.

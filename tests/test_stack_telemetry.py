@@ -36,11 +36,12 @@ COMMON = (
     ("boot_info_hhdm_validated", 6400, "STACK-CHECKPOINT"),
     ("boot_info_regions_copied", 6400, "STACK-CHECKPOINT"),
     ("boot_info_acpi_root_table_captured", 6300, "STACK-CHECKPOINT"),
-    ("boot_info_acpi_snapshot_captured", 6300, "STACK-CHECKPOINT"),
-    ("boot_info_response_pointers_cleared", 6300, "STACK-CHECKPOINT"),
-    ("boot_info_snapshot_published", 6300, "STACK-CHECKPOINT"),
-    ("post_boot_info_capture", 6300, "STACK-CHECKPOINT"),
-    ("post_boot_info_phase_handoff", 6290, "STACK-CHECKPOINT"),
+    ("boot_info_acpi_platform_tables_captured", 6300, "STACK-CHECKPOINT"),
+    ("boot_info_acpi_snapshot_captured", 6250, "STACK-CHECKPOINT"),
+    ("boot_info_response_pointers_cleared", 6250, "STACK-CHECKPOINT"),
+    ("boot_info_snapshot_published", 6250, "STACK-CHECKPOINT"),
+    ("post_boot_info_capture", 6250, "STACK-CHECKPOINT"),
+    ("post_boot_info_phase_handoff", 6250, "STACK-CHECKPOINT"),
     ("post_page_table_inspector", 6250, "STACK-CHECKPOINT"),
     ("post_descriptor_tables_init", 6200, "STACK-CHECKPOINT"),
     ("post_kernel_image_audit", 6184, "STACK-CHECKPOINT"),
@@ -269,6 +270,19 @@ class StackTelemetryTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(
             "missing stack telemetry phase(s): boot_info_acpi_root_table_captured",
+            result.stderr,
+        )
+
+    def test_requires_acpi_platform_table_capture_checkpoint(self) -> None:
+        text = build_log("normal")
+        text = "".join(
+            line for line in text.splitlines(keepends=True)
+            if "phase=boot_info_acpi_platform_tables_captured" not in line
+        )
+        result = self.run_parser(text)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "missing stack telemetry phase(s): boot_info_acpi_platform_tables_captured",
             result.stderr,
         )
 

@@ -270,6 +270,7 @@ jobs:
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
           QEMU_EXPECT_ACPI_RSDP: "1"
           QEMU_EXPECT_ACPI_ROOT_TABLE: "1"
+          QEMU_EXPECT_ACPI_PLATFORM_TABLES: "1"
         run: bash ./scripts/test-qemu.sh
 
       - name: Build exception-test kernel

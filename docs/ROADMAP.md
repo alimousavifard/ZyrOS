@@ -24,6 +24,14 @@ A PR number is not a dependency declaration. Kernel and hosted-platform PRs
 may be reviewed in parallel when their interfaces are stable and neither
 introduces a dependency from `platform/` into the freestanding Kernel.
 
+## WBS and stable identifiers
+
+New work uses the hierarchical WBS in [WORK_BREAKDOWN_STRUCTURE.md](WORK_BREAKDOWN_STRUCTURE.md)
+and the rules in [ENGINEERING_STANDARDS.md](ENGINEERING_STANDARDS.md), aligned
+with ISO 21511:2026. Existing labels such as `K-05` and `B2.0B.2` remain
+compatibility aliases; stable identifiers are not renumbered when execution
+order changes.
+
 ## Track R — Resource efficiency and scalability (cross-cutting)
 
 Resource efficiency is a requirement across all tracks, not a separate
@@ -213,7 +221,7 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-03 | Correct final Buddy workspace capacity fallback to PMM | **Accepted — CI #199**; four capacity-fallback profiles prove PMM restoration and allocation/release |
 | Kernel | K-03A | Keep the ACPI catalog in reserved BootInfo BSS | **Accepted — CI #199**; 32-byte snapshot and 16 KiB+ headroom in all nine profiles |
 | Kernel | K-03B | Align linker `.bss` output for 64 KiB-aligned static storage | **Accepted — CI #201**; symbol `0xffffffff80230000`, W^X, ISO and 9/9 QEMU pass |
-| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04D5, K-04E1, K-04E2, K-04E3, K-04F1 and K-04F2 accepted; K-04F3 candidate pending exact-commit CI** |
+| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **Accepted through K-04F3 — exact-commit CI Run `49147003699`, commit `74d9eb8`; all nine QEMU profiles passed** |
 | Kernel | K-05 | ACPI, MMIO, interrupt controller and timer sequence | Existing ADR-034 and Kernel acceptance gates |
 | Platform | D-02 | Linux Managed Agent read-only prototype | D-01 plus Agent security/update design |
 | Platform | I-01 | Intelligence runtime and policy-bounded diagnostics | Existing hosted contracts; no Kernel privilege |
@@ -276,8 +284,9 @@ Required sequence:
    length, entry geometry and whole-table checksum; capture a bounded
    pointer-free catalog of physical table addresses. **Accepted by exact-commit
    CI #176**.
-3. **B2.0B.2 — MADT/FADT:** validate referenced SDT headers/checksums and parse
-   bounded MADT/FADT records into immutable snapshots.
+3. **B2.0B.2 — MADT/FADT (`ZYR.02.01.01.003`):** validate referenced SDT
+   headers/ranges, checksum consumed MADT/FADT tables and parse bounded records
+   into immutable BSS-backed snapshots. Keep parsing separate from hardware activation.
 4. **B2.0C — PAT/MMIO:** inspect active PAT, add audited UC 4 KiB device
    mappings and cache-alias checks. Do not reuse ordinary-RAM mapping APIs.
 5. **B2.1 — IRQ and xAPIC:** IRQ vector map, normalized assembly entry, xAPIC
@@ -300,13 +309,12 @@ validate the RSDT/XSDT checksum or parse child tables.
 
 ### B2.0B.1 — Root-table catalog accepted
 
-C1.3.18 adds bounded RSDT/XSDT parsing and a pointer-free entry catalog.
-**Accepted by exact-commit GitHub Actions #176** on commit
-`cc241d9056dfd7dbebe5602525cdff389ad701cc`
-([run 48112868938](https://github.com/alimousavifard/ZyrOS/actions/runs/48112868938)).
-The Normal-profile root-table snapshot acceptance and all five QEMU profiles
-passed. The accepted boundary remains read-only: it does not parse MADT/FADT,
-map MMIO, touch APIC registers or enable interrupts.
+C1.3.18 adds bounded RSDT/XSDT parsing and a pointer-free entry catalog. The
+root-catalog milestone was accepted by exact-commit CI Run `49147003699` as part
+of the cumulative source baseline; all nine QEMU profiles passed. The accepted
+root-catalog boundary remains read-only; child MADT/FADT parsing is the next
+separately numbered increment. It does not map MMIO, touch APIC registers or
+enable interrupts.
 
 
 Normal boot must keep maskable interrupts disabled until the complete controller,
@@ -394,7 +402,7 @@ the 16 KiB target and 2 KiB hard minimum passed in every profile. K-03B is
 accepted. Preserve the 64 KiB bootstrap Stack, BSS reservations, W^X,
 ownership contracts and rollback behavior in future changes.
 
-## K-04 — Typed Boot Phases (in progress; through K-04F2 accepted at exact commit `d8ca3377e953639b5480c11596c438aa84432b6a`, CI Run `49119570605`; K-04F3 correction candidate pending exact-commit CI)
+## K-04 — Typed Boot Phases (accepted through K-04F3; exact commit `74d9eb8ffcb7497d8f3e4f59b3454fb0b4a81341`, CI Run `49147003699`)
 
 The current `src/boot/orchestrator/mod.rs` remains a large single-BSP
 orchestrator. Its post-BootInfo flow still includes Buddy zone planning and
@@ -679,25 +687,21 @@ No candidate frame is reclaimed, no PMM ownership is changed, and production
 CR3 activation remains NO-GO with the existing
 `RollbackMechanismNotVerified` blocker.
 
-### K-04F3 — Post-resume retention-audit extraction (candidate)
+### K-04F3 — Post-resume retention-audit extraction (accepted)
 
-Extract the read-only post-IRETQ retention audit from `cr3_rollback.rs` into a
-separately gated `cr3_retention_audit.rs` module with a typed
-`Cr3PostResumeRetentionInputs` context. Keep the transition module responsible
-only for preconditions, arming the controlled test rollback, verifying the
-original-root resume and dispatching the audit.
+Accepted by exact-commit GitHub Actions Run `49147003699` on commit
+`74d9eb8ffcb7497d8f3e4f59b3454fb0b4a81341`. The read-only post-IRETQ retention
+audit is isolated in `cr3_retention_audit.rs` with a typed immutable context.
+The transition module retains responsibility for preconditions, arming the
+controlled test rollback, verifying the original-root resume and dispatching
+the audit.
 
-The new phase must preserve all ten independent failure-mask predicates,
-candidate root/workspace/frame uniqueness checks, kernel and active-stack
-translation/permission checks, PMM accounting, claim cleanup, interrupt state,
-per-condition diagnostics and the final `post_cr3_rollback` Stack checkpoint.
-Its candidate page-table borrow must be read-only.
-
-This extraction must not reclaim candidate frames, mutate allocator state,
-restore PMM, issue CR3 writes, enable interrupts, allocate on the heap or alter
-the production NO-GO policy. Exact-commit CI must preserve all nine QEMU
-profiles, all existing ordered diagnostics and at least 16,384 bytes of final
-Bootstrap Stack headroom.
+All ten failure-mask predicates, candidate root/workspace/frame uniqueness
+checks, kernel and active-stack translation/permission checks, PMM accounting,
+claim cleanup, interrupt state, per-condition diagnostics and the final
+`post_cr3_rollback` Stack checkpoint are preserved. The feature-gated CR3
+rollback build and all nine QEMU profiles passed; `failure_mask=0`. The 512
+candidate frames remain retained. Production CR3 activation remains NO-GO.
 
 ### Remaining K-04 substeps
 
@@ -720,14 +724,11 @@ Bootstrap Stack headroom.
 10. **K-04F2 — Test-only CR3 rollback and post-resume retention audit:** accepted
     at exact commit `d8ca3377e953639b5480c11596c438aa84432b6a`, CI Run
     `49119570605`.
-11. **K-04F3 — Post-resume retention-audit extraction:** Run `49135534940`
-    passed 349 Python tests but stopped at Kernel Rustfmt. The formatting
-    correction in Run `49137176711` passed Rustfmt and all preceding host gates,
-    but the feature-gated CR3 rollback Kernel build failed with two E0596 errors
-    because `DetachedPageTable::translate` requires `&mut self`. The current
-    correction uses a feature-gated read-only `PageTableInspector::for_root`
-    for candidate translations. Local Python tests pass 350/350; exact-commit
-    CI and all nine QEMU profiles remain pending.
+11. **K-04F3 — Post-resume retention-audit extraction:** accepted by exact-commit
+    CI Run `49147003699`, commit `74d9eb8ffcb7497d8f3e4f59b3454fb0b4a81341`.
+    The read-only `PageTableInspector::for_root` path passed the CR3 rollback
+    build, all ten retention predicates and all nine QEMU profiles;
+    `failure_mask=0` and minimum Stack headroom was 49,032 bytes.
 
 Every substep is a separate, reviewable source-organization change with no
 intended behavior change. Acceptance requires strict Rustfmt, all repository

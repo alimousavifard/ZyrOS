@@ -2,7 +2,7 @@
   "schema_version": 1,
   "project": "ZyrOS",
   "purpose": "Curated registry of significant static kernel workspaces and architecture-owned backing objects.",
-  "source_baseline_commit": "2e46d1aff65e8a6ae9b89e308859f51499923207",
+  "source_baseline_commit": "74d9eb8ffcb7497d8f3e4f59b3454fb0b4a81341",
   "unclassified_symbol_threshold_bytes": 4096,
   "entries": [
     {
@@ -25,7 +25,7 @@
       "owner": "zyros_memory_core::BuddyAllocator / boot::workspaces",
       "alignment_bytes": 8,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #243 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     },
     {
       "id": "buddy-test-memory",
@@ -46,7 +46,7 @@
       "owner": "arch::x86_64::buddy_page_table",
       "alignment_bytes": 65536,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline.",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline.",
       "required_features": [
         "qemu-buddy-page-table-test"
       ]
@@ -66,11 +66,11 @@
         "Include all nested call paths and worst-case rollback paths.",
         "Do not shrink based only on the current nine QEMU profiles."
       ],
-      "notes": "The smallest observed headroom in CI #234 was 48,600 bytes, implying 16,936 bytes maximum observed use in those profiles. A 32 KiB stack would leave 15,832 bytes, below a 16 KiB reserve.",
+      "notes": "The latest accepted exact-commit CI Run 49147003699 observed 49,032 bytes minimum headroom (16,248 bytes maximum high-water use after the 256-byte canary reserve). A 32 KiB stack would not preserve the 16 KiB engineering reserve; do not shrink without broader worst-case proof.",
       "owner": "arch::x86_64::entry",
       "alignment_bytes": 4096,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     },
     {
       "id": "buddy-prepared-descriptors",
@@ -91,7 +91,7 @@
       "owner": "boot::workspaces / Buddy handoff",
       "alignment_bytes": 4096,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     },
     {
       "id": "buddy-committed-descriptors",
@@ -111,7 +111,7 @@
       "owner": "boot::workspaces / Buddy allocator",
       "alignment_bytes": 4096,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     },
     {
       "id": "boot-info-storage",
@@ -121,18 +121,38 @@
       "lifecycle": "Boot snapshot lifetime; retained because allocator/domain objects borrow the stable snapshot.",
       "criticality": "boot-critical",
       "review_priority": "P1",
-      "expected_size_bytes": 34856,
+      "expected_size_bytes": 34864,
       "optimization_hypothesis": "Measure actual memory-map entry count and ACPI root-table entry count; consider compact representations only if snapshot stability and post-handoff ownership remain unchanged.",
       "safety_constraints": [
         "Do not retain Limine response pointers.",
         "Do not lose firmware memory classifications or ACPI addresses required later.",
         "Preserve stable borrowed snapshot lifetime."
       ],
-      "notes": "Breakdown at current constants: 1,024 MemoryRegion entries × 32 bytes plus a 2,088-byte AcpiDiscovery object = 34,856 bytes.",
+      "notes": "Breakdown at current constants: 1,024 MemoryRegion entries × 32 bytes plus a 2,096-byte AcpiDiscovery object = 34,864 bytes. The separately registered ACPI platform-table workspace is not included.",
       "owner": "boot::info::BootInfoSnapshot",
       "alignment_bytes": 8,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
+    },
+    {
+      "id": "acpi-platform-table-storage",
+      "symbol_suffix": "::ACPI_PLATFORM_STORAGE",
+      "category": "boot_metadata",
+      "purpose": "Bounded ZyrOS-owned MADT/FADT snapshots used by later hardware initialization stages.",
+      "lifecycle": "Boot-captured immutable platform facts; retained while interrupt-controller and timer bring-up consumes the snapshot.",
+      "criticality": "boot-critical",
+      "review_priority": "P1",
+      "optimization_hypothesis": "Measure actual record counts and consider compact encodings only after supported CPU/IOAPIC bounds and snapshot lifetime are established.",
+      "safety_constraints": [
+        "Never retain firmware or Limine pointers.",
+        "Never use dynamic allocation during early ACPI capture.",
+        "Reject malformed known records and capacity overflow; skip only well-formed unknown records.",
+        "Do not enable APIC, IOAPIC, MMIO or interrupts as a side effect of parsing."
+      ],
+      "owner": "boot::acpi::AcpiPlatformSnapshot",
+      "alignment_bytes": 8,
+      "occupancy_status": "fixed_capacity_snapshot",
+      "occupancy_notes": "The snapshot stores only validated scalar records; unused fixed-capacity slots are not live records."
     },
     {
       "id": "memory-reservations",
@@ -153,7 +173,7 @@
       "owner": "boot::workspaces / MemoryReservationRegistry",
       "alignment_bytes": 8,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     },
     {
       "id": "double-fault-ist-stack",
@@ -172,7 +192,7 @@
       "owner": "arch::x86_64::descriptor_tables",
       "alignment_bytes": 16,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     },
     {
       "id": "critical-mapping-workspace",
@@ -192,7 +212,7 @@
       "owner": "boot::workspaces / address-space activation",
       "alignment_bytes": 8,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     },
     {
       "id": "buddy-bitmap",
@@ -212,7 +232,7 @@
       "owner": "boot::workspaces / zyros_memory_core::BuddyAllocator",
       "alignment_bytes": 8,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     },
     {
       "id": "critical-table-frame-tokens",
@@ -232,7 +252,7 @@
       "owner": "boot::workspaces / critical page-table owner",
       "alignment_bytes": 8,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     },
     {
       "id": "kernel-gdt",
@@ -252,7 +272,7 @@
       "owner": "arch::x86_64::descriptor_tables",
       "alignment_bytes": 16,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     },
     {
       "id": "buddy-alias-inventory",
@@ -272,7 +292,7 @@
       "owner": "arch::x86_64::buddy_page_table",
       "alignment_bytes": 4096,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline.",
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline.",
       "required_features": [
         "qemu-buddy-page-table-test"
       ],
@@ -296,7 +316,7 @@
       "owner": "boot::workspaces / address-space activation",
       "alignment_bytes": 8,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     },
     {
       "id": "pmm-buddy-fallback",
@@ -316,7 +336,7 @@
       "owner": "boot::workspaces / PMM recovery path",
       "alignment_bytes": 8,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     },
     {
       "id": "pmm-restored-free",
@@ -336,7 +356,7 @@
       "owner": "boot::workspaces / PMM restoration path",
       "alignment_bytes": 8,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     },
     {
       "id": "pmm-free",
@@ -356,7 +376,7 @@
       "owner": "boot::workspaces / PhysicalFrameAllocator",
       "alignment_bytes": 8,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     },
     {
       "id": "kernel-idt",
@@ -375,7 +395,7 @@
       "owner": "arch::x86_64::exceptions",
       "alignment_bytes": 16,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     },
     {
       "id": "buddy-zone-plans",
@@ -395,7 +415,7 @@
       "owner": "boot::workspaces / Buddy zone planner",
       "alignment_bytes": 8,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     },
     {
       "id": "active-page-table-frames",
@@ -415,7 +435,7 @@
       "owner": "boot::workspaces / active page-table inventory",
       "alignment_bytes": 8,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     },
     {
       "id": "critical-table-frame-active",
@@ -434,7 +454,7 @@
       "owner": "boot::workspaces / critical page-table owner",
       "alignment_bytes": 1,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     },
     {
       "id": "buddy-zone-claims",
@@ -453,7 +473,7 @@
       "owner": "boot::workspaces / Buddy zone manager",
       "alignment_bytes": 8,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     },
     {
       "id": "tss-storage",
@@ -471,7 +491,7 @@
       "owner": "arch::x86_64::descriptor_tables",
       "alignment_bytes": 16,
       "occupancy_status": "unknown",
-      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted CI #234 baseline."
+      "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
     }
   ]
 }

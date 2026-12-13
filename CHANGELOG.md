@@ -1,3 +1,11 @@
+## Unreleased — B2.0B.2 candidate (`ZYR.02.01.01.003`)
+
+- Add modular, allocation-free ACPI SDT, MADT and FADT parsing boundaries.
+- Capture bounded x86 interrupt-topology and PM-timer metadata into a dedicated BSS snapshot.
+- Add synthetic malformed-table contracts, QEMU diagnostics and stack/resource inventory tracking.
+- No APIC, MMIO, IRQ, timer or Production CR3 activation is introduced.
+- **Validation pending:** exact-commit Rustfmt, Cargo/Clippy, Kernel/ELF/W^X, ISO and nine-profile QEMU CI.
+
 ## Accepted — K-04F2 test-only CR3 rollback and post-resume retention audit (CI Run `49119570605`)
 
 - Exact source commit: `d8ca3377e953639b5480c11596c438aa84432b6a`.

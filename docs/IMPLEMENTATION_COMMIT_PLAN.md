@@ -1397,16 +1397,13 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
     and the 512 candidate page-table frames remained retained through the
     terminal test halt. Production CR3 activation remains NO-GO.
 
-18. **K-04F3 — Post-resume retention-audit extraction (candidate)**
+18. **K-04F3 — Post-resume retention-audit extraction (accepted)**
 
-    Move the read-only post-IRETQ audit from `cr3_rollback.rs` into a separate
-    feature-gated `cr3_retention_audit.rs` module. Use a typed immutable context
-    for the candidate page-table hierarchy, PMM snapshot source, claim words,
-    active-root inspector and Stack evidence. Preserve all ten failure-mask
-    predicates, per-condition diagnostics, the final Stack checkpoint and all
-    existing QEMU profile behavior. Do not reclaim frames, mutate allocator
-    ownership, write CR3 or change production activation policy. Exact-commit
-    CI is pending.
+    Accepted by exact-commit CI Run `49147003699` on commit
+    `74d9eb8ffcb7497d8f3e4f59b3454fb0b4a81341`. The read-only audit uses a typed
+    immutable context and `PageTableInspector::for_root`; all ten failure-mask
+    predicates and all nine QEMU profiles pass with `failure_mask=0`. The 512
+    candidate frames remain retained. Production CR3 activation remains NO-GO.
 
 **Acceptance for every K-04 substep**
 
@@ -1425,32 +1422,42 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
 Do not combine K-04 with production CR3 activation, APIC/IRQ enablement, SMP,
 runtime heap behavior or broad Clippy-warning cleanup.
 
-### K-05 — ACPI MADT/FADT, MMIO and interrupt bring-up
+### K-05 / B2.0B.2 — Modular ACPI MADT/FADT snapshots (`ZYR.02.01.01.003`)
 
 **Proposed subject**
 
 ```text
-feat(acpi): validate MADT and FADT snapshots
+feat(acpi): capture bounded MADT and FADT snapshots
 ```
 
 **Suggested body**
 
 ```text
-Extend the accepted pointer-free ACPI root catalog with bounded validation of
-referenced MADT/FADT tables and immutable record snapshots. Keep ACPI parsing
-read-only and fail-closed. Do not enable APIC, IOAPIC, MMIO mutation or maskable
-interrupts in the same change; those require separately reviewed stages.
+Add independently testable SDT, MADT and FADT parser modules. Validate child
+table ranges before dereferencing and checksum the consumed tables. Capture
+bounded immutable records into a dedicated BSS workspace. Keep firmware parsing
+read-only; do not activate APIC, IOAPIC, MMIO or interrupts.
 ```
 
-**Primary files**: `src/boot/acpi.rs`, `src/boot/limine.rs`,
-`src/arch/x86_64/`, `scripts/test-qemu.sh`, `.github/workflows/ci.yml`,
-`docs/decisions/ADR-034-x86-interrupt-controller-and-timer.md`,
-`docs/STATUS.md`.
+**Module layout**:
 
-**Acceptance**: synthetic malformed-table tests, checksum/length/bounds tests,
-real QEMU ACPI diagnostics, pointer-free snapshots, all existing profiles and
-exact-commit CI. Subsequent separate commits should handle PAT/MMIO, xAPIC/
-IOAPIC, IRQ dispatch and hardware timer proof.
+- `src/boot/acpi.rs` — RSDP/root discovery, child-table range validation and
+  publication of the platform snapshot.
+- `src/boot/acpi/sdt.rs` — shared SDT header/length/checksum validation.
+- `src/boot/acpi/madt.rs` — x86 local APIC, x2APIC, IOAPIC, ISO and NMI records.
+- `src/boot/acpi/fadt.rs` — fixed-feature and legacy/extended PM-timer metadata.
+
+**Primary files**: the four modules above, `src/boot/capture.rs`,
+`src/boot/info.rs`, `docs/resource-workspaces.json`, parser contract tests,
+`docs/decisions/ADR-042-modular-acpi-table-snapshots.md`, `docs/STATUS.md` and
+`docs/WORK_BREAKDOWN_STRUCTURE.md`.
+
+**Acceptance**: malformed and valid synthetic table fixtures; checksum, length,
+reserved-field, capacity and address-overflow tests; no firmware pointer or heap
+allocation; exact BSS/Stack delta; real QEMU ACPI diagnostics; all nine existing
+profiles and exact-commit CI. No APIC/IOAPIC register access, MMIO mapping,
+interrupt enablement or production CR3 change. PAT/MMIO, xAPIC/IOAPIC, IRQ
+dispatch and hardware timer proof remain separate work packages.
 
 ### K-06 — Runtime memory service and Kernel Heap
 
@@ -1633,8 +1640,8 @@ Native ZyrOS integration waits for the local System API and networking runtime.
 11. R-01D3 (compact Buddy free-block slots; accepted by exact-commit CI #243)
 12. R-01D4 (isolate Buddy page-table validation workspaces; accepted by exact-commit CI #245)
 13. R-01D5 (runtime PMM/Buddy high-water telemetry; accepted at exact-commit CI Run `49028232128`)
-14. K-04A–K-04F (Typed Boot Phases, incremental; through K-04F2 accepted by exact-commit CI Run `49119570605`; K-04F3 candidate next)
-15. K-05
+14. K-04A–K-04F (Typed Boot Phases, incremental; K-04F3 accepted by exact-commit CI Run `49147003699`)
+15. K-05 / B2.0B.2 (`ZYR.02.01.01.003`)
 16. K-06
 17. K-07
 18. K-08

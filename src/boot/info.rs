@@ -2,10 +2,10 @@
 //! ZyrOS-owned snapshot of the boot information needed after handoff.
 //!
 //! The current Limine adapter is deliberately confined to this module. It
-//! validates the memory-map and HHDM responses, captures a pointer-free ACPI
-//! RSDP summary when available, stores both the normalized memory regions and
-//! ACPI catalog in kernel-owned BSS storage, and returns no Limine response
-//! pointers.
+//! validates the memory-map and HHDM responses, captures an ACPI RSDP/root
+//! summary when available, stores the normalized memory regions and compact
+//! discovery object in kernel-owned BSS storage, and returns no Limine or
+//! firmware response pointers. Larger MADT/FADT snapshots use dedicated ACPI BSS.
 
 use core::mem::MaybeUninit;
 use core::ptr;
@@ -27,9 +27,9 @@ const EMPTY_MEMORY_REGION: MemoryRegion = MemoryRegion {
 };
 
 // The snapshot is captured once during single-CPU early boot, before any
-// secondary CPU or interrupt-driven consumer exists. Keep both the normalized
-// memory map and the bounded ACPI catalog in one BSS backing object so every
-// allocator/domain value that carries BootInfoSnapshot stays small.
+// secondary CPU or interrupt-driven consumer exists. Keep the normalized
+// memory map and compact ACPI discovery object in one BSS backing object; the
+// larger MADT/FADT platform snapshot has a separate ACPI-owned BSS workspace.
 #[repr(C)]
 struct BootInfoStorage {
     memory_regions: [MaybeUninit<MemoryRegion>; MAX_BOOT_MEMORY_REGIONS],
@@ -84,8 +84,9 @@ impl BootInfoCaptureError {
 /// captured snapshot so ordinary safe code cannot use it to initialize
 /// multiple independent PMMs. The memory-region slice and ACPI discovery
 /// reference point into `BOOT_INFO_STORAGE` in the kernel's reserved BSS. The
-/// HHDM value is copied as a scalar. No Limine response, entry-array, or entry
-/// pointer is retained by this type.
+/// ACPI discovery value refers only to a separate ZyrOS-owned BSS platform
+/// snapshot, never to firmware. The HHDM value is copied as a scalar. No
+/// Limine response, entry-array, or firmware pointer is retained by this type.
 pub struct BootInfoSnapshot {
     memory_regions: &'static [MemoryRegion],
     hhdm_offset: u64,
@@ -103,10 +104,10 @@ impl BootInfoSnapshot {
     ///
     /// The current response inventory is intentionally small and explicit:
     /// (1) the memory-map response and its entry array/entries, (2) the HHDM
-    /// response and offset, and (3) the ACPI RSDP response reduced to a
-    /// pointer-free scalar snapshot. No bootloader pointer escapes this
-    /// function. ACPI discovery failure is recorded without blocking the
-    /// existing memory-only boot path.
+    /// response and offset, and (3) the ACPI RSDP/root response reduced to a
+    /// ZyrOS-owned discovery snapshot plus separately reserved platform facts.
+    /// No bootloader or firmware pointer escapes this function. ACPI discovery
+    /// failure is recorded without blocking the existing memory-only boot path.
     ///
     /// # Safety
     /// Must be called exactly once after a successful Limine handoff while
@@ -177,10 +178,11 @@ impl BootInfoSnapshot {
             stack_end,
         );
 
-        // The pointer-bearing adapter is not stored in the returned snapshot;
-        // its local lifetime ends when this capture function returns. Move the
-        // pointer-free ACPI catalog into the same reserved BSS object rather
-        // than carrying its 2 KiB inline value through every PMM/domain type.
+        // The pointer-bearing Limine adapter is not stored in the returned
+        // snapshot; its local lifetime ends when this function returns. Move
+        // the bounded RSDP/root catalog into the reserved BootInfo BSS object.
+        // The larger MADT/FADT platform snapshot is stored separately by the
+        // ACPI module so PMM/domain values never carry it inline.
         unsafe {
             ptr::addr_of_mut!((*storage_ptr).acpi).write(MaybeUninit::new(acpi));
         }
@@ -223,15 +225,16 @@ impl BootInfoSnapshot {
         self.hhdm_offset
     }
 
-    /// Borrow the pointer-free ACPI RSDP discovery result without copying its
-    /// bounded table catalog.
+    /// Borrow the ACPI RSDP/root discovery result without copying its bounded
+    /// table catalog or separately stored platform snapshot.
     pub const fn acpi_discovery(&self) -> &AcpiDiscovery {
         self.acpi
     }
 
     /// Return the virtual byte range of the complete kernel-owned snapshot
-    /// backing store, including the normalized memory map, ACPI catalog and
-    /// unused memory-map capacity. The caller must translate and reserve every
+    /// backing store, including the normalized memory map, compact ACPI
+    /// discovery object and unused memory-map capacity. The separate ACPI
+    /// platform-table workspace is reserved as part of the Kernel image. The caller must translate and reserve every
     /// touched physical page before enabling allocation.
     pub(crate) fn storage_virtual_range() -> (u64, u64) {
         (

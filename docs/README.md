@@ -18,6 +18,8 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [RESOURCE_CROSS_PROFILE_WORKSPACES.md](RESOURCE_CROSS_PROFILE_WORKSPACES.md) | Cross-profile runtime workspace observations with explicit snapshot/requirement semantics |
 | [RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md](RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md) | Physical memory-map, reservation, PMM, HHDM, page-table and Buddy accounting baseline |
 | [DEVELOPMENT_EFFICIENCY.md](DEVELOPMENT_EFFICIENCY.md) | CI timing baseline, warning debt and developer-feedback improvement backlog |
+| [ENGINEERING_STANDARDS.md](ENGINEERING_STANDARDS.md) | WBS numbering, modularity, architecture, lifecycle, acceptance and SemVer policy |
+| [WORK_BREAKDOWN_STRUCTURE.md](WORK_BREAKDOWN_STRUCTURE.md) | Product-oriented WBS dictionary and active work-package definitions |
 | [RESOURCE_BUDGET_CONTRACT_TEMPLATE.md](RESOURCE_BUDGET_CONTRACT_TEMPLATE.md) | Review template for subsystem/workload budgets; not runtime configuration |
 | [ROADMAP.md](ROADMAP.md) | Milestones, dependencies and acceptance gates |
 | [IMPLEMENTATION_COMMIT_PLAN.md](IMPLEMENTATION_COMMIT_PLAN.md) | Proposed commit subjects, scopes, dependencies and acceptance evidence |
@@ -42,6 +44,8 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 - `DEVICE_MODEL.md` defines the proposed Node/Device vocabulary; it does not claim implementation.
 - `STATUS.md` is the source of truth for current implementation and validation.
 - `ROADMAP.md` is a plan, not a claim that planned capabilities exist.
+- `ENGINEERING_STANDARDS.md` is the source of truth for stable WBS identifiers, modularity rules and package-version policy.
+- `WORK_BREAKDOWN_STRUCTURE.md` is the current product-oriented WBS dictionary; legacy milestone names remain aliases.
 - `IMPLEMENTATION_COMMIT_PLAN.md` proposes reviewable commit boundaries; it does not mean the listed work has been completed.
 - ADRs record decisions and their status. A proposed ADR is not an accepted implementation.
 - Files under `REFERENCE/` are historical records. They do not override current status or architecture documents.
@@ -49,4 +53,4 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 Per-run ZIP guides, patches, generated manifests, CI logs, and build outputs are not repository documentation and must not be committed.
 
 
-The next interrupt/timer design is documented in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
+The staged interrupt/timer design is documented in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md); modular ACPI parsing is specified by [ADR-042](decisions/ADR-042-modular-acpi-table-snapshots.md).

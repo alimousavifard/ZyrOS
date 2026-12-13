@@ -8,21 +8,29 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions Run `49119570605`** · `d8ca3377e953639b5480c11596c438aa84432b6a` | **Passed** · K-04F2 test-only CR3 rollback, post-resume retention audit and profile-independent allocator checkpoint; all nine QEMU profiles |
-| Latest K-04F3 attempt | Commit `85cd5d2dde3d1012502a772bc1935cfe1fabfa99`, Run `49137176711` | 349 Python regressions, metadata, both Rustfmt workspaces, license audit, host/platform tests and Clippy passed; CR3 rollback feature build failed with two E0596 errors because `DetachedPageTable::translate` requires a mutable borrow |
-| Kernel package | Run `49119570605` | `0.0.80` experimental |
-| Python repository regressions | Run `49119570605` | **341 passed** |
-| Host / hosted platform / dependency gates | Run `49119570605` | **89 Memory Core tests + 1 compile-fail Doc Test; telemetry build 90 + 1 Doc Test; 33 Hosted Platform tests; 86 packages audited; 0 policy failures** |
-| Clippy / Kernel warnings | Run `49119570605` | Both Clippy jobs passed with existing warnings; optimized Kernel build emitted existing warnings (58 Kernel warnings; 60 Memory Core test warnings including duplicates) |
-| Kernel / ELF / W^X / ISO | Run `49119570605` | Release build and ISO passed; four PT_LOAD segments checked; no writable+executable segment; production ELF excludes QEMU-only Buddy test pool and allocator telemetry |
-| K-04E3 capacity fallback | Run `49119570605` | **4/4 profiles passed**; each reports `pmm_probe=1 committed=0 restored=1` |
-| QEMU / Stack telemetry | Run `49119570605` | **9/9 profiles**; 598 Stack checkpoints; peak high-water 16,248 bytes; minimum headroom 49,032 bytes |
-| Allocator telemetry | Run `49119570605` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks; peak occupied free-block slots 58 |
-| Production CR3 activation | Current | **NO-GO** · one `RollbackMechanismNotVerified` blocker remains; rollback proof is test-only |
+| Latest accepted exact-commit CI | **GitHub Actions Run `49147003699`** · `74d9eb8ffcb7497d8f3e4f59b3454fb0b4a81341` | **Passed** · K-04F3; all nine QEMU profiles |
+| Python repository regressions | Run `49147003699` | **351 passed** |
+| Host memory core | Run `49147003699` | **89 tests passed + 1 compile-fail documentation test** |
+| QEMU-only memory telemetry build | Run `49147003699` | **90 tests passed + 1 compile-fail documentation test** |
+| Hosted platform contracts | Run `49147003699` | **33 tests passed** across four crates |
+| Dependency governance | Run `49147003699` | **86 packages audited; zero policy failures** |
+| Rustfmt / Clippy | Run `49147003699` | Both Rust workspaces formatted; both Clippy jobs passed with existing non-blocking warnings |
+| Kernel / ELF / W^X / ISO | Run `49147003699` | Release Kernel and ISO passed; four PT_LOAD segments checked; no writable+executable segment |
+| QEMU profiles | Run `49147003699` | **9/9 passed**: Normal, Exception, IST1, CR3 rollback, HHDM NX rollback and four Buddy capacity fallbacks |
+| CR3 post-resume retention | Run `49147003699` | **`failure_mask=0`**; 512 candidate frames retained; production activation remains NO-GO |
+| Bootstrap Stack | Run `49147003699` | Peak high-water **16,248 B**; minimum headroom **49,032 B** |
+| Runtime allocator telemetry | Run `49147003699` | PMM peak **517 frames**; Buddy peak **15 frames** across nine profiles |
+| Production CR3 activation | Current | **NO-GO** · rollback is test-only; no production activation authorization |
 | Stable OS release | Current | **Not released** |
 
-Run `49137176711` also passed the production Kernel build, ELF/W^X, ISO and the Normal, Exception and IST QEMU profiles. It stopped before the CR3 rollback profile could run; this is not a nine-profile acceptance. The current correction candidate routes candidate-root translations through a feature-gated read-only `PageTableInspector::for_root` API, preserving the immutable `DetachedPageTable` borrow. Local Python validation is 350/350; exact-commit Rust/Kernel/QEMU validation remains pending.
+K-04F3 is accepted at the exact commit above. The feature-gated CR3 rollback
+Kernel build and post-resume read-only audit passed; all nine QEMU profiles
+passed. The normal production path still does not activate candidate CR3.
 
+The latest source archive used for the next ACPI increment is a separate
+implementation candidate. MADT/FADT parser code, its BSS workspace and its
+new diagnostics are **not accepted** until they pass exact-commit Rustfmt,
+Cargo/Clippy, Kernel/ELF/ISO and all nine QEMU profiles.
 
 ### 1.1 Cross-cutting resource-efficiency policy
 
@@ -559,13 +567,10 @@ Buddy ownership or reclaim frames. Production CR3 activation remains NO-GO.
    at exact commit `d8ca3377e953639b5480c11596c438aa84432b6a`, CI Run
    `49119570605`. All nine QEMU profiles passed; the post-resume retention
    audit reported `failure_mask=0`; production CR3 remains NO-GO.
-8. **K-04F3 — Post-resume retention-audit extraction:** candidate based on
-   `d8ca3377e953639b5480c11596c438aa84432b6a`. Run `49135534940` failed
-   Kernel Rustfmt; the formatting correction in Run `49137176711` passed
-   Rustfmt but failed the CR3 rollback feature build with two E0596 errors.
-   The current correction uses a feature-gated read-only inspector for the
-   retained candidate root. Local Python tests pass 350/350; exact-commit CI
-   and all nine QEMU profiles remain pending.
+8. **K-04F3 — Post-resume retention-audit extraction:** accepted by exact-commit
+   CI Run `49147003699`, commit `74d9eb8ffcb7497d8f3e4f59b3454fb0b4a81341`.
+   The read-only inspector path passed the CR3 rollback feature build and all
+   nine QEMU profiles with `failure_mask=0`; production CR3 remains NO-GO.
 
 K-04E3 separates consuming and dropping the claim set from the post-drop
 atomic-word audit, ending the exclusive borrow before the independent audit.
@@ -1305,8 +1310,10 @@ every profile and the real root-table snapshot on the Normal profile.
 `cc241d9056dfd7dbebe5602525cdff389ad701cc`. Rustfmt, Clippy, host and
 freestanding checks, Kernel/ELF/ISO and all five QEMU profiles passed. The
 Normal profile reported `ZYROS_ACPI_ROOT_TABLE_SNAPSHOT_VALIDATED` with a valid
-RSDT/XSDT signature, length, entry count and checksum. B2.0B.2 will separately
-validate and parse the referenced MADT/FADT tables.
+RSDT/XSDT signature, length, entry count and checksum. This describes the
+accepted B2.0B.1 baseline only. The current B2.0B.2 candidate adds separate
+`acpi::sdt`, `acpi::madt` and `acpi::fadt` parser modules plus a dedicated BSS
+snapshot workspace; it is not accepted until exact-commit CI passes.
 
 ## 18. K-02A.6 early Orchestrator Stack localization — CI #186 recovery and CI #187 acceptance
 

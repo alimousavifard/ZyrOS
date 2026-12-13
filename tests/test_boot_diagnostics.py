@@ -153,6 +153,11 @@ class BootDiagnosticTests(unittest.TestCase):
             positions.append(info.index(marker))
         self.assertEqual(positions, sorted(positions))
         self.assertEqual(acpi.count('"boot_info_acpi_root_table_captured"'), 1)
+        self.assertEqual(acpi.count('"boot_info_acpi_platform_tables_captured"'), 1)
+        self.assertLess(
+            acpi.index('"boot_info_acpi_root_table_captured"'),
+            acpi.index('"boot_info_acpi_platform_tables_captured"'),
+        )
 
     def test_pre_reclaim_subphase_checkpoints_are_ordered(self) -> None:
         source = ORCHESTRATOR.read_text(encoding="utf-8")

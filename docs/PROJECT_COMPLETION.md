@@ -1,6 +1,6 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline:** latest accepted exact-commit CI #243, commit `2e46d1aff65e8a6ae9b89e308859f51499923207`, 2026-12-12.
+**Assessment baseline:** latest accepted exact-commit CI Run `49147003699`, commit `74d9eb8ffcb7497d8f3e4f59b3454fb0b4a81341`, 2026-12-13.
 **Kernel package:** `0.0.80` experimental.
 **Release status:** no stable or generally usable OS release.
 
@@ -24,6 +24,9 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 - BSS-backed 512-slot critical page-table token workspace with allocator-bound
   token lifetimes.
 - ACPI RSDP capture and bounded, checksummed RSDT/XSDT root-table catalog.
+- K-04F3 read-only CR3 post-resume retention audit accepted by exact-commit CI
+  Run `49147003699`; all nine QEMU profiles passed, `failure_mask=0`, and
+  512 candidate page-table frames remained retained. Production CR3 remains NO-GO.
 - CI #207 exact-commit acceptance: 113 Python regressions, 88 host memory-core
   tests plus one compile-fail documentation test, 33 hosted platform tests,
   86-package dependency governance with zero policy failures, strict Rustfmt,
@@ -36,10 +39,10 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
   non-inlined post-BootInfo boundary and Stack checkpoints remain unchanged.
 - The ELF audit verified the 64 KiB-aligned Buddy pool at
   `0xffffffff80230000`; all four PT_LOAD segments passed W^X validation.
-- CI #243 revalidated all nine Bootstrap Stack profiles with a 16.24 KiB
-  maximum observed high-water and 47.51 KiB minimum headroom across 627 phase
-  observations. The 2 KiB hard minimum and 16 KiB engineering target passed;
-  the 64 KiB Stack and 256-byte canary remain unchanged.
+- CI Run `49147003699` passed all nine QEMU profiles with a 16,248-byte
+  maximum observed Stack high-water and 49,032-byte minimum headroom. The 2 KiB
+  hard minimum and 16 KiB engineering target passed; the 64 KiB Stack and
+  256-byte canary remain unchanged.
 - K-04B1 read-only machine inventory extraction is accepted by exact-commit
   CI #205; K-04B2A typed descriptor-state capture is accepted by CI #207;
   K-04B2B1/B2 reservation audit and construction extraction are included in
@@ -53,9 +56,9 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 | Product and architecture | Vision and initial contracts; proposed ADR-038 resource-efficiency policy | Final reviewed product requirements, complete canonical Node/Device contract and measured resource budgets |
 | Repository and CI | Strong experimental foundation | Warning cleanup, security/advisory governance, signed release pipeline |
 | Resource efficiency | Expanded policy proposed in ADR-038; R-01A/B/C/D1/D2A/D3/D4/D5 accepted through exact-commit CI Run `49028232128` | R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
-| Boot and CPU | Early implementation; K-04A through K-04E1 accepted by exact-commit CI Run `49028232128` | K-04E2 through K-04F; hardware IRQ entry and interrupt-controller runtime |
+| Boot and CPU | Early implementation; K-04A through K-04F3 accepted by exact-commit CI Run `49147003699` | Hardware IRQ entry, interrupt-controller runtime, SMP and scheduling |
 | Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service; resource baseline and constrained-RAM matrix |
-| ACPI and hardware | Discovery foundation | MADT/FADT parsing, PAT/MMIO, xAPIC/IOAPIC and hardware timer |
+| ACPI and hardware | RSDP and root-table catalog accepted; MADT/FADT parser is the next implementation candidate | PAT/MMIO, xAPIC/IOAPIC, IRQ dispatch and hardware timer |
 | Kernel execution | Boot-time execution only | Heap, kernel threads, scheduler, process isolation, user mode, syscall ABI and IPC |
 | System platform | Four hosted contract crates | Native persistent services, storage, filesystem, networking and System API runtime |
 | Intelligence Core | Hosted model-router/profile contracts | Provider execution, policy runtime, context/memory, planner, agent runtime, broker and verification |
@@ -73,7 +76,8 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
    QEMU profiles. Then consider allocator peak-concurrent counters as a
    separately reviewed follow-up and proceed to R-02 constrained-memory
    validation only after the resource baseline is trustworthy.
-3. B2.0B.2: parse bounded immutable ACPI MADT/FADT snapshots.
+3. B2.0B.2 (`ZYR.02.01.01.003`): implement modular, bounded immutable ACPI
+   MADT/FADT snapshots; exact-commit CI pending.
 4. B2.0C/B2.1/B2.2/B2.3: PAT/MMIO, xAPIC/IOAPIC and one-shot hardware timer
    proof.
 5. K-06 through K-09: heap, threads, scheduler, processes, user mode and
@@ -85,19 +89,20 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 
 ## Release boundary
 
-The nine QEMU profiles validated by CI #243 prove the tested boot, exception,
+The nine QEMU profiles validated by exact-commit CI Run `49147003699` prove the tested boot, exception,
 IST, four PMM capacity-fallback paths, test-only CR3 rollback and HHDM NX
 rollback paths. They do not prove production CR3
 activation, SMP, preemption, user-mode isolation, filesystem durability,
 networking, APIC routing, hardware-timer operation or a usable end-user
 environment. Production CR3 activation remains **NO-GO**.
 
-K-04F2 was accepted on exact source commit
-`d8ca3377e953639b5480c11596c438aa84432b6a` by GitHub Actions Run
-`49119570605`. All nine QEMU profiles passed; the test-only CR3 rollback
+K-04F3 was accepted on exact source commit
+`74d9eb8ffcb7497d8f3e4f59b3454fb0b4a81341` by GitHub Actions Run
+`49147003699`. All nine QEMU profiles passed; the test-only CR3 rollback
 returned to the original root and its post-resume retention audit emitted a
 zero failure mask. The 512 candidate frames remain retained and production
-CR3 activation remains NO-GO. K-04F3 remains the next source-organization candidate: CI Run `49137176711` passed Rustfmt and host gates but failed the feature-gated CR3 rollback build with two E0596 immutable-borrow errors. The current candidate uses a read-only root inspector; exact-commit CI and all nine QEMU profiles remain pending.
+CR3 activation remains NO-GO. The earlier E0596 and Rustfmt failures are closed
+by this exact-commit acceptance.
 
 ## Latest accepted resource-efficiency baseline — R-01C (accepted CI #236; revalidated CI #243)
 

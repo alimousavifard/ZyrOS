@@ -66,9 +66,67 @@ pub(crate) fn capture_and_validate(
             arch::x86_64::serial::write_dec_u64(root_table.entry_count() as u64);
             arch::x86_64::serial::write_str(" checksum=valid\r\n");
             debugcon::write_str("[DEBUG] ZYROS_ACPI_ROOT_TABLE_SNAPSHOT_VALIDATED\r\n");
+
+            let platform = snapshot.platform();
+            match platform.madt() {
+                Some(madt) => {
+                    arch::x86_64::serial::write_str("[ACPI-MADT] available=1 physical=");
+                    arch::x86_64::serial::write_hex_u64(madt.physical_address());
+                    arch::x86_64::serial::write_str(" revision=");
+                    arch::x86_64::serial::write_dec_u64(madt.revision() as u64);
+                    arch::x86_64::serial::write_str(" processors=");
+                    arch::x86_64::serial::write_dec_u64(madt.processors().len() as u64);
+                    arch::x86_64::serial::write_str(" io_apics=");
+                    arch::x86_64::serial::write_dec_u64(madt.io_apics().len() as u64);
+                    arch::x86_64::serial::write_str(" overrides=");
+                    arch::x86_64::serial::write_dec_u64(
+                        madt.interrupt_source_overrides().len() as u64,
+                    );
+                    arch::x86_64::serial::write_str(" unknown_entries=");
+                    arch::x86_64::serial::write_dec_u64(madt.unknown_entry_count() as u64);
+                    arch::x86_64::serial::write_str(" local_apic=");
+                    arch::x86_64::serial::write_hex_u64(madt.local_apic_address());
+                    arch::x86_64::serial::write_str(" checksum=valid\r\n");
+                    debugcon::write_str("[DEBUG] ZYROS_ACPI_MADT_SNAPSHOT_VALIDATED\r\n");
+                }
+                None => {
+                    arch::x86_64::serial::write_str(
+                        "[WARN] ACPI MADT unavailable; APIC and hardware IRQ setup remain disabled\r\n",
+                    );
+                    debugcon::write_str("[DEBUG] ZYROS_ACPI_MADT_UNAVAILABLE\r\n");
+                }
+            }
+            match platform.fadt() {
+                Some(fadt) => {
+                    arch::x86_64::serial::write_str("[ACPI-FADT] available=1 physical=");
+                    arch::x86_64::serial::write_hex_u64(fadt.physical_address());
+                    arch::x86_64::serial::write_str(" revision=");
+                    arch::x86_64::serial::write_dec_u64(fadt.revision() as u64);
+                    arch::x86_64::serial::write_str(" length=");
+                    arch::x86_64::serial::write_dec_u64(fadt.length() as u64);
+                    arch::x86_64::serial::write_str(" pm_timer_width=");
+                    arch::x86_64::serial::write_dec_u64(fadt.pm_timer_width_bits() as u64);
+                    arch::x86_64::serial::write_str(" pm_timer_available=");
+                    arch::x86_64::serial::write_dec_u64(
+                        fadt.preferred_pm_timer().is_some() as u64,
+                    );
+                    arch::x86_64::serial::write_str(" hw_reduced=");
+                    arch::x86_64::serial::write_dec_u64(
+                        fadt.hardware_reduced_acpi() as u64,
+                    );
+                    arch::x86_64::serial::write_str(" checksum=valid\r\n");
+                    debugcon::write_str("[DEBUG] ZYROS_ACPI_FADT_SNAPSHOT_VALIDATED\r\n");
+                }
+                None => {
+                    arch::x86_64::serial::write_str(
+                        "[WARN] ACPI FADT unavailable; ACPI PM timer reference is unavailable\r\n",
+                    );
+                    debugcon::write_str("[DEBUG] ZYROS_ACPI_FADT_UNAVAILABLE\r\n");
+                }
+            }
         }
         acpi::AcpiDiscovery::Unavailable(error) => {
-            arch::x86_64::serial::write_str("[WARN] ACPI RSDP unavailable: ");
+            arch::x86_64::serial::write_str("[WARN] ACPI discovery unavailable: ");
             arch::x86_64::serial::write_str(error.as_str());
             arch::x86_64::serial::write_str("; APIC and IRQ setup remain disabled\r\n");
             debugcon::write_str("[DEBUG] ZYROS_ACPI_RSDP_UNAVAILABLE\r\n");
@@ -85,6 +143,16 @@ pub(crate) fn capture_and_validate(
     );
     debugcon::write_str("[DEBUG] ZYROS_ACPI_RSDP_PARSER_TEST_PASSED\r\n");
     debugcon::write_str("[DEBUG] ZYROS_ACPI_ROOT_TABLE_PARSER_TEST_PASSED\r\n");
+
+    if !acpi::test_platform_table_parser_contract() {
+        arch::x86_64::serial::write_str("[FAIL] ACPI MADT/FADT parser contract test failed.\r\n");
+        debugcon::write_str("[DEBUG] ZYROS_ACPI_PLATFORM_TABLE_PARSER_TEST_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str(
+        "[ OK ] ACPI MADT/FADT bounded parser contract tests passed\r\n",
+    );
+    debugcon::write_str("[DEBUG] ZYROS_ACPI_PLATFORM_TABLE_PARSER_TEST_PASSED\r\n");
 
     if !info::test_snapshot_copy_contract() {
         arch::x86_64::serial::write_str("[FAIL] Boot snapshot copy contract test failed.\r\n");
