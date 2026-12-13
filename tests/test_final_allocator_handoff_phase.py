@@ -10,12 +10,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
 PHASE = ROOT / "src" / "boot" / "orchestrator" / "final_allocator_handoff.rs"
+BUDDY_COMMIT = ROOT / "src" / "boot" / "orchestrator" / "buddy_commit.rs"
 
 
 class FinalAllocatorHandoffPhaseTests(unittest.TestCase):
     def setUp(self) -> None:
         self.orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
         self.phase = PHASE.read_text(encoding="utf-8")
+        self.buddy_commit = BUDDY_COMMIT.read_text(encoding="utf-8")
 
     def test_phase_module_is_private_and_rustfmt_ordered(self) -> None:
         module_names = [
@@ -80,10 +82,12 @@ class FinalAllocatorHandoffPhaseTests(unittest.TestCase):
         )
         claim = self.orchestrator.index("final_handoff_domain.claim_zone_plans(")
         preparation = self.orchestrator.index("prepare_buddy_batch_preflight(", claim)
-        commit = self.orchestrator.index("final_prepared_manager.commit()", preparation)
+        commit = self.orchestrator.index("buddy_commit::commit_and_validate_runtime(", preparation)
         positions = [audit, transfer, domain_audit, plan_audit, claim, preparation, commit]
+        self.assertNotIn("final_prepared_manager.commit()", self.orchestrator)
+        self.assertIn("prepared_manager.commit()", self.buddy_commit)
         self.assertEqual(positions, sorted(positions))
-        self.assertIn("pmm_restoration=forbidden", self.orchestrator)
+        self.assertIn("pmm_restoration=forbidden", self.buddy_commit)
         self.assertIn("Err(BuddyBatchPreflightError::WorkspaceCapacity) =>", self.orchestrator)
 
     def test_boot_diagnostics_and_fail_closed_contract_are_preserved(self) -> None:
@@ -95,11 +99,17 @@ class FinalAllocatorHandoffPhaseTests(unittest.TestCase):
             self.assertIn(marker, self.phase)
         for marker in (
             "ZYROS_BUDDY_OWNERSHIP_COMMIT_FAILED",
-            "ZYROS_BUDDY_OWNERSHIP_COMMITTED",
-            "ZYROS_BUDDY_POST_COMMIT_AUDIT_FAILED",
             "ZYROS_BUDDY_CAPACITY_FALLBACK_PASSED",
         ):
             self.assertIn(marker, self.orchestrator)
+        for marker in (
+            "ZYROS_BUDDY_OWNERSHIP_COMMITTED",
+            "ZYROS_BUDDY_POST_COMMIT_AUDIT_FAILED",
+            "ZYROS_BUDDY_RUNTIME_SELFTEST_PASSED",
+            "ZYROS_BUDDY_RUNTIME_STRESS_PASSED",
+            "ZYROS_BUDDY_COMMITTED_ZONE_INVENTORY_PASSED",
+        ):
+            self.assertIn(marker, self.buddy_commit)
         self.assertIn("no pmm token, dma client", self.orchestrator.lower())
         self.assertIn("interrupt handler", self.orchestrator.lower())
         self.assertIn("SAFETY: this is still the single-BSP bootstrap path", self.orchestrator)
@@ -113,6 +123,24 @@ class FinalAllocatorHandoffPhaseTests(unittest.TestCase):
             self.phase.index("ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED"),
         )
         self.assertIn("report_late_pmm_quiescence(", self.orchestrator)
+
+    def test_one_way_commit_and_post_commit_runtime_are_isolated(self) -> None:
+        self.assertIn("mod buddy_commit;", self.orchestrator)
+        self.assertIn("buddy_commit::commit_and_validate_runtime(", self.orchestrator)
+        self.assertEqual(self.buddy_commit.count("prepared_manager.commit()"), 1)
+        for marker in (
+            "[BUDDY-OWNERSHIP-COMMIT]",
+            "ZYROS_BUDDY_OWNERSHIP_COMMITTED",
+            "ZYROS_BUDDY_POST_COMMIT_AUDIT_FAILED",
+            "ZYROS_BUDDY_RUNTIME_SELFTEST_PASSED",
+            "ZYROS_BUDDY_RUNTIME_STRESS_PASSED",
+            "ZYROS_BUDDY_COMMITTED_ZONE_INVENTORY_PASSED",
+        ):
+            self.assertIn(marker, self.buddy_commit)
+        self.assertNotIn("into_domain_parts()", self.buddy_commit)
+        self.assertNotIn("PhysicalFrameAllocator::new_with_reservations", self.buddy_commit)
+        self.assertNotIn("write_cr3", self.buddy_commit)
+        self.assertNotIn('asm!("mov cr3', self.buddy_commit)
 
     def test_project_metadata_guard_tracks_the_extracted_phase(self) -> None:
         metadata = (ROOT / "scripts" / "check-project-metadata.py").read_text(

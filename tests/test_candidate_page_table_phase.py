@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
 PHASE = ROOT / "src" / "boot" / "orchestrator" / "candidate_page_table.rs"
+BUDDY_COMMIT = ROOT / "src" / "boot" / "orchestrator" / "buddy_commit.rs"
 WORKSPACES = ROOT / "src" / "boot" / "workspaces.rs"
 PAGING_BUILD = ROOT / "src" / "arch" / "x86_64" / "paging_build.rs"
 
@@ -18,6 +19,7 @@ class CandidatePageTablePhaseTests(unittest.TestCase):
     def setUp(self) -> None:
         self.orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
         self.phase = PHASE.read_text(encoding="utf-8")
+        self.buddy_commit = BUDDY_COMMIT.read_text(encoding="utf-8")
         self.workspaces = WORKSPACES.read_text(encoding="utf-8")
         self.paging_build = PAGING_BUILD.read_text(encoding="utf-8")
 
@@ -111,7 +113,8 @@ class CandidatePageTablePhaseTests(unittest.TestCase):
     def test_final_buddy_handoff_remains_in_orchestrator_and_hhdm_has_its_phase(self) -> None:
         self.assertIn("let final_handoff_domain", self.orchestrator)
         self.assertIn("prepare_buddy_batch_preflight(", self.orchestrator)
-        self.assertIn("ZYROS_BUDDY_OWNERSHIP_COMMITTED", self.orchestrator)
+        self.assertIn("buddy_commit::commit_and_validate_runtime(", self.orchestrator)
+        self.assertIn("ZYROS_BUDDY_OWNERSHIP_COMMITTED", self.buddy_commit)
         self.assertIn("candidate_hhdm::prepare(", self.orchestrator)
         self.assertNotIn("populate_allocatable_hhdm(", self.orchestrator)
         self.assertNotIn("audit_buddy_hhdm_admission(", self.orchestrator)

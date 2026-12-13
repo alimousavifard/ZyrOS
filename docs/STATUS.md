@@ -1,6 +1,6 @@
 # ZyrOS engineering status
 
-**Snapshot date:** 2026-12-12
+**Snapshot date:** 2026-12-13
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable or generally usable OS release.
 
@@ -8,16 +8,17 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions #245** · `7105d702bce882df36d9ffe6b4a3526e351ce9d2` | **Passed** · R-01D4 production/validation isolation; all nine QEMU profiles; six artifacts produced |
-| Latest failed CI before acceptance | **GitHub Actions #244** · `52b5ba2` | **Failed before QEMU execution** · feature-isolation follow-up corrected and formatted by #245 |
-| Kernel package | CI #245 | `0.0.80` experimental |
-| Python repository regressions | CI #245 | **269 passed** |
-| Host / hosted platform / dependency gates | CI #245 | **89 memory-core tests + 1 compile-fail Doc Test; 33 hosted-platform tests; 86 packages audited; 0 policy failures** |
-| Clippy / Kernel warnings | CI #245 | Clippy jobs and Kernel build passed; 58 memory-core test warnings and 58 Kernel warnings remain in the baseline |
-| Kernel / ELF / W^X / ISO | CI #245 | Passed; 1.47 MB production ISO and six artifacts produced |
-| Established + Buddy capacity-fallback profiles | CI #245 | **9/9 PASS**; CR3 and HHDM NX rollback plus all four Buddy capacity fallbacks passed |
-| Bootstrap Stack high-water | CI #245 | **16.24 KiB maximum observed; 47.51 KiB minimum headroom** across 598 phase observations |
-| Production CR3 activation | Current | **NO-GO** |
+| Latest accepted exact-commit CI | **GitHub Actions Run `49028232128`** · `49d77ee7ea1101d40dbfba8665e2a8e073717e26` | **Passed** · K-04E1 typed final handoff preflight; all nine QEMU profiles; six artifacts produced |
+| Latest failed CI before acceptance | **GitHub Actions Run `49026636824`** · `611a20f1faaf7fe48d3e0c88d3f68c76829c5d0f` | **Stopped at committed-whitespace check** · trailing blank line corrected in accepted follow-up |
+| Kernel package | Run `49028232128` | `0.0.80` experimental |
+| Python repository regressions | Run `49028232128` | **303 passed in 0.799s** |
+| Host / hosted platform / dependency gates | Run `49028232128` | **89 Memory Core tests + 1 Doc Test; telemetry build 90 + 1 Doc Test; 33 Hosted Platform tests; 86 packages audited; 0 policy failures** |
+| Clippy / Kernel warnings | Run `49028232128` | Clippy jobs and Kernel build passed; 31 Memory Core library warnings, 58 test-target warnings (30 duplicates), 2 warnings in each of two hosted crates, and 58 Kernel build warnings remain |
+| Kernel / ELF / W^X / ISO | Run `49028232128` | Passed; production ELF 446,104 bytes; ISO produced |
+| Established + Buddy capacity-fallback profiles | Run `49028232128` | **9/9 PASS**; CR3 and HHDM NX rollback plus all four Buddy capacity fallbacks passed |
+| Bootstrap Stack high-water | Run `49028232128` | **16,696 bytes maximum observed; 48,584 bytes minimum headroom** across 598 phase observations |
+| Runtime allocator telemetry | Run `49028232128` | **PMM peak 517 frames; Buddy peak 15 frames** |
+| Production CR3 activation | Current | **NO-GO** · one `RollbackMechanismNotVerified` blocker remains |
 | Stable OS release | Current | **Not released** |
 
 ### 1.1 Cross-cutting resource-efficiency policy
@@ -97,10 +98,15 @@ The default ELF is 444,920 bytes with 1,421,312 NOBITS bytes, compared with
 named workspace removal is not conflated with the 184 KiB NOBITS delta.
 
 R-01D5 ([ADR-041](decisions/ADR-041-runtime-allocator-high-water-telemetry.md))
-is the current implementation candidate. It adds feature-gated PMM and Buddy
-high-water counters and a nine-profile collector. It does not change allocator
-capacity, ownership, fallback or production build behavior. Exact-commit CI
-acceptance is still pending; no measured peak values are claimed yet.
+was accepted at exact source commit
+`49d77ee7ea1101d40dbfba8665e2a8e073717e26`, CI Run `49028232128`. It adds
+feature-gated PMM and Buddy high-water counters and a nine-profile collector
+without changing allocator capacity, ownership, fallback or production build
+behavior. The nine-profile report measured a 517-frame PMM peak, a 15-frame
+Buddy peak, and 58 peak occupied Buddy free-block slots. The CR3 rollback
+profile retained 512 PMM frames at its final snapshot; this is a final retained
+count, not an additional peak. These measurements use a 256 MiB QEMU test
+configuration and do not establish a minimum-RAM support claim.
 
 ## 2. Accepted K-02B.3 — BSS-backed critical page-table token workspace
 
@@ -522,20 +528,24 @@ orchestrator retains the original serial/debug diagnostics and
 invalidate TLBs, activate the candidate root, change page permissions, commit
 Buddy ownership or reclaim frames. Production CR3 activation remains NO-GO.
 
-### Remaining K-04D sequence
+### K-04 sequence and current acceptance
 
-1. **K-04D1 — Candidate table-pool initialization:** accepted by CI #226.
-2. **K-04D2 — Critical mapping inventory:** accepted by CI #228.
-3. **K-04D3 — HHDM population and admission:** accepted by CI #231.
-4. **K-04D4 — Activation readiness:** accepted by exact-commit CI #242.
-5. **K-04D5 — Detached lifecycle and NX transaction:** next; address-space
-   lifecycle, Buddy page-table experiment and HHDM NX commit/rollback without
-   production CR3 activation.
-6. **K-04E — Final allocator handoff:** critical-table reclamation,
-   PMM token quiescence, one-way Buddy commit, post-commit probes and
-   capacity-only PMM fallback.
-7. **K-04F — Finalization:** test-only CR3 rollback, post-resume retention
+1. **K-04D1–K-04D4:** accepted by exact-commit CI #226, #228, #231 and #242.
+2. **K-04D5 — Detached lifecycle and NX transaction:** accepted at exact
+   commit `0bd2b5fae3ba553b0b00ebabc803e905470a07f1`, CI Run `49020361480`.
+3. **K-04E1 — Typed final handoff preflight:** accepted at exact commit
+   `49d77ee7ea1101d40dbfba8665e2a8e073717e26`, CI Run `49028232128`.
+4. **K-04E2 — One-way Buddy commit and post-commit runtime probes:** next
+   candidate; the prepared manager commit and post-commit audits/probes are
+   being extracted into `buddy_commit.rs`.
+5. **K-04E3 — Capacity-only PMM reconstruction and fallback:** planned.
+6. **K-04F — Finalization:** test-only CR3 rollback, post-resume retention
    audit, final Stack watermark and IST/terminal checks.
+
+K-04E1 passed the complete exact-commit workflow, including all nine QEMU
+profiles. The normal profile still reports one
+`RollbackMechanismNotVerified` activation blocker; production CR3 activation
+remains NO-GO.
 
 ## 6. Project completion boundary
 

@@ -37,20 +37,38 @@
   Stack checkpoint contracts. All nine QEMU profiles passed.
 - Production CR3 activation remains NO-GO.
 
-## Candidate — K-04E1 typed final allocator handoff preflight (pending exact-commit CI)
+## Accepted — K-04E1 typed final allocator handoff preflight (CI Run `49028232128`)
 
-- Base: accepted K-04D5 source commit
-  `0bd2b5fae3ba553b0b00ebabc803e905470a07f1`, CI Run `49020361480`.
+- Exact source commit: `49d77ee7ea1101d40dbfba8665e2a8e073717e26`.
 - Extract final PMM quiescence evidence and its stable six-bit diagnostic
   reporting into `final_allocator_handoff.rs`.
 - Extract exact handoff-domain parity checks and source-derived Buddy inventory
   validation, including fail-closed diagnostics.
-- Keep the unsafe PMM-domain transfer, exclusive zone claims, prepared batch,
-  one-way Buddy commit, post-commit probes and capacity-only fallback at their
-  existing caller boundaries.
-- Python repository regressions and metadata checks pass locally; Rustfmt,
-  freestanding checks, Clippy, Kernel build, ELF/W^X/ISO and all nine QEMU
-  profiles remain exact-commit CI acceptance gates.
+- Preserve the caller-owned unsafe PMM-domain transfer, exclusive zone claims,
+  prepared batch, one-way Buddy commit, post-commit probes and capacity-only
+  fallback boundaries.
+- Exact-commit CI passed 303 Python regressions; host Memory Core (89 tests
+  plus one compile-fail Doc Test); telemetry Memory Core (90 tests plus one
+  compile-fail Doc Test); 33 Hosted Platform tests; 86 dependency packages
+  with zero policy failures; strict Rustfmt; freestanding checks; both Clippy
+  jobs; Kernel build; ELF/W^X; ISO; and all nine QEMU profiles.
+- Final Bootstrap Stack headroom was 48,584 bytes minimum. PMM peak was 517
+  frames and Buddy peak was 15 frames. Production CR3 activation remains NO-GO.
+
+## Candidate — K-04E2 one-way Buddy commit and post-commit runtime extraction
+
+- Base: accepted K-04E1 source commit
+  `49d77ee7ea1101d40dbfba8665e2a8e073717e26`, CI Run `49028232128`.
+- Extract the infallible prepared-batch `commit()` boundary and its ownership
+  diagnostics into `buddy_commit.rs`.
+- Move post-commit accounting, frame allocation/release probe, multi-order
+  stress/coalescing and committed-zone inventory into the typed phase.
+- Return the committed manager to the orchestrator; keep capacity-only PMM
+  reconstruction outside this phase for K-04E3.
+- Preserve the irreversible ownership boundary, no-PMM-restoration rule,
+  all diagnostic markers and all nine QEMU profile expectations.
+- Pending exact-commit CI, including Stack headroom and all ownership/rollback
+  checks.
 
 ## Accepted — R-01D3 compact Buddy free-block slots (ADR-039; CI Run `49020361480`)
 

@@ -36,7 +36,7 @@ recovery. See [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) and proposed
 | Milestone | Goal | Status | Acceptance gate |
 |---|---|---|---|
 | R-00 | Define cross-cutting resource-efficiency principles and security guardrails | **Documented; ADR-038 expanded and proposed for review** | Architecture/product/development docs aligned; budget, pressure, fairness and AI-authority rules specified; no unsupported minimum-RAM claim |
-| R-01 | Establish ELF, static workspace and runtime memory baseline | **R-01A/B/C/D1/D2A/D3/D4 accepted #234–#245; R-01D5 runtime allocator telemetry candidate** | Exact-commit reports for ELF/static storage, physical memory, Stack, cross-profile workspaces and allocator high-water; constrained-memory support claims remain open |
+| R-01 | Establish ELF, static workspace and runtime memory baseline | **R-01A/B/C/D1/D2A/D3/D4/D5 accepted; D5 revalidated by exact-commit CI Run `49028232128`** | Exact-commit reports for ELF/static storage, physical memory, Stack, cross-profile workspaces and allocator high-water; constrained-memory support claims remain open |
 | R-02 | Validate constrained-memory boot and failure behavior | Planned | QEMU RAM-size matrix, admission/fallback and exhaustion cases; explicit supported minimum only after full acceptance |
 | R-03 | Reduce Kernel metadata and paging overhead where measurements justify it | Planned | Before/after evidence; preserve ownership, zeroing, W^X, TLB, rollback and PMM/Buddy accounting |
 | R-04 | Add hierarchical resource budgets, pressure handling and fairness to services/workloads | Planned | Per-service/workload memory, CPU, I/O and concurrency contracts; admission, quotas, back-pressure, non-starvation, ordered reclamation and recovery |
@@ -212,7 +212,7 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-03 | Correct final Buddy workspace capacity fallback to PMM | **Accepted — CI #199**; four capacity-fallback profiles prove PMM restoration and allocation/release |
 | Kernel | K-03A | Keep the ACPI catalog in reserved BootInfo BSS | **Accepted — CI #199**; 32-byte snapshot and 16 KiB+ headroom in all nine profiles |
 | Kernel | K-03B | Align linker `.bss` output for 64 KiB-aligned static storage | **Accepted — CI #201**; symbol `0xffffffff80230000`, W^X, ISO and 9/9 QEMU pass |
-| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04D5 accepted at commit `0bd2b5fa`; K-04E1 prepared, pending exact-commit CI** |
+| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04D5 and K-04E1 accepted; K-04E2 candidate pending exact-commit CI** |
 | Kernel | K-05 | ACPI, MMIO, interrupt controller and timer sequence | Existing ADR-034 and Kernel acceptance gates |
 | Platform | D-02 | Linux Managed Agent read-only prototype | D-01 plus Agent security/update design |
 | Platform | I-01 | Intelligence runtime and policy-bounded diagnostics | Existing hosted contracts; no Kernel privilege |
@@ -393,7 +393,7 @@ the 16 KiB target and 2 KiB hard minimum passed in every profile. K-03B is
 accepted. Preserve the 64 KiB bootstrap Stack, BSS reservations, W^X,
 ownership contracts and rollback behavior in future changes.
 
-## K-04 — Typed Boot Phases (in progress; through K-04D5 accepted at exact commit `0bd2b5fae3ba553b0b00ebabc803e905470a07f1`, CI Run `49020361480`; K-04E1 prepared, pending exact-commit CI)
+## K-04 — Typed Boot Phases (in progress; through K-04E1 accepted at exact commit `49d77ee7ea1101d40dbfba8665e2a8e073717e26`, CI Run `49028232128`; K-04E2 candidate pending exact-commit CI)
 
 The current `src/boot/orchestrator/mod.rs` remains a large single-BSP
 orchestrator. Its post-BootInfo flow still includes Buddy zone planning and
@@ -555,7 +555,7 @@ observations recorded 48,712–50,592 bytes of final headroom; runtime telemetry
 recorded a 517-frame PMM peak and a 15-frame Buddy peak. Production CR3
 activation remains NO-GO.
 
-### K-04E1 — Typed final handoff preflight (implementation prepared; pending exact-commit CI)
+### Accepted K-04E1 — Typed final handoff preflight (CI Run `49028232128`)
 
 `final_allocator_handoff.rs` extracts the read-only late PMM quiescence audit
 and its stable diagnostics, the exact PMM-to-handoff-domain inventory
@@ -564,13 +564,37 @@ fail-closed functions. It preserves the six-bit PMM diagnostic mask, Acquire
 loads for Buddy claim-word inspection, frame-size and reservation-count parity,
 existing failure markers, and the caller-owned single-use zone-claim lifetime.
 
-The unsafe `into_handoff_domain` boundary, exclusive zone claim acquisition,
-prepared batch construction, one-way `commit()`, post-commit probes, and
-capacity-only PMM reconstruction remain at the orchestrator boundary. This
-substep does not activate CR3, enable interrupts, create a heap, or change the
-ownership/rollback policy. Exact-commit CI must validate Rustfmt, all source and
-host/platform tests, both Clippy jobs, Kernel/ELF/W^X/ISO and all nine QEMU
-profiles before K-04E1 is accepted.
+Exact source commit
+`49d77ee7ea1101d40dbfba8665e2a8e073717e26` passed GitHub Actions Run
+`49028232128`: 303 Python regressions; host Memory Core (89 tests plus one
+compile-fail Doc Test); telemetry-feature Memory Core (90 tests plus one
+compile-fail Doc Test); 33 Hosted Platform tests; dependency governance
+(86 packages, zero policy failures); strict Rustfmt; freestanding checks; both
+Clippy jobs; Kernel build; ELF/W^X; ISO; and all nine QEMU profiles. The
+cross-profile reports recorded a 16,696-byte maximum Bootstrap Stack high-water,
+48,584-byte minimum headroom, a 517-frame PMM peak and a 15-frame Buddy peak.
+Normal boot continues to report the expected single
+`RollbackMechanismNotVerified` activation blocker; production CR3 remains NO-GO.
+
+### K-04E2 — One-way Buddy commit and post-commit runtime probes (candidate)
+
+The next source-organization step extracts the infallible
+`PreparedClaimedBuddyZoneManager::commit()` boundary and the immediately
+following Buddy ownership report, post-commit accounting audit, single-frame
+allocation/release probe, multi-order allocation/coalescing stress and
+committed-zone inventory into `buddy_commit.rs`.
+
+The orchestrator retains all fallible PMM/domain validation, source-derived
+plan validation, exclusive claim acquisition and prepared-batch construction
+before calling the new phase. Capacity-only PMM reconstruction remains in the
+caller for K-04E3. The extracted phase returns the committed manager so the
+caller keeps the domain and claim-set lifetimes explicit. It must not restore
+PMM, activate CR3, enable interrupts or allocate from a heap.
+
+K-04E2 remains a candidate until exact-commit CI confirms Rustfmt, metadata,
+all Python and Cargo tests, both Clippy jobs, Kernel/ELF/W^X/ISO, all nine QEMU
+profiles, unchanged ownership/rollback markers and at least 16,384 bytes of
+Bootstrap Stack headroom in every profile.
 
 ### Remaining K-04 substeps
 
@@ -581,9 +605,10 @@ profiles before K-04E1 is accepted.
 4. **K-04D4 — Activation readiness:** accepted by exact-commit CI #242.
 5. **K-04D5 — Detached lifecycle and NX transaction:** accepted at exact
    commit `0bd2b5fae3ba553b0b00ebabc803e905470a07f1`, CI Run `49020361480`.
-6. **K-04E1 — Typed final handoff preflight:** implementation prepared; pending
-   exact-commit CI.
-7. **K-04E2 — One-way Buddy commit and post-commit runtime probes:** pending.
+6. **K-04E1 — Typed final handoff preflight:** accepted at exact commit
+   `49d77ee7ea1101d40dbfba8665e2a8e073717e26`, CI Run `49028232128`.
+7. **K-04E2 — One-way Buddy commit and post-commit runtime probes:** candidate
+   implementation prepared; pending exact-commit CI.
 8. **K-04E3 — Capacity-only PMM reconstruction and fallback:** pending.
 9. **K-04F — Finalization:** test-only CR3 rollback, post-resume retention audit,
    final Stack watermark and terminal checks.

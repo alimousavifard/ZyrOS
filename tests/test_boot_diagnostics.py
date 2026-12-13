@@ -216,20 +216,27 @@ class BootDiagnosticTests(unittest.TestCase):
             hhdm_positions.append(candidate_hhdm.index(marker))
         self.assertEqual(hhdm_positions, sorted(hhdm_positions))
 
-        after_phases = (
-            "post_activation_readiness",
-            "post_critical_table_reclaim",
-            "post_buddy_ownership_commit",
-            "post_buddy_runtime",
-            "post_allocator_pre_transition",
-            "post_cr3_rollback",
+        buddy_commit = (
+            ROOT / "src" / "boot" / "orchestrator" / "buddy_commit.rs"
+        ).read_text(encoding="utf-8")
+        caller_phases = (
+            '"post_activation_readiness"',
+            '"post_critical_table_reclaim"',
+            "buddy_commit::commit_and_validate_runtime(",
+            '"post_allocator_pre_transition"',
+            '"post_cr3_rollback"',
         )
-        after_positions = []
-        for phase in after_phases:
-            marker = f'"{phase}"'
-            self.assertEqual(source.count(marker), 1, phase)
-            after_positions.append(source.index(marker))
-        self.assertEqual(after_positions, sorted(after_positions))
+        caller_positions = [source.index(item) for item in caller_phases]
+        self.assertEqual(caller_positions, sorted(caller_positions))
+        committed_phases = (
+            '"post_buddy_ownership_commit"',
+            '"post_buddy_runtime"',
+        )
+        committed_positions = []
+        for marker in committed_phases:
+            self.assertEqual(buddy_commit.count(marker), 1, marker)
+            committed_positions.append(buddy_commit.index(marker))
+        self.assertEqual(committed_positions, sorted(committed_positions))
         self.assertLess(
             source.index("candidate_hhdm::prepare("),
             source.index('"post_activation_readiness"'),

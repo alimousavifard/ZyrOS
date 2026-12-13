@@ -134,18 +134,22 @@ and avoid adding Kernel builds or QEMU boots to it.
 
 ### D-02 — Build-profile cost analysis
 
-The nine feature-specific Kernel builds consume about 39 seconds in CI #234.
-Before changing the profile architecture, measure incremental rebuild cost,
-artifact identity and the effect of feature unification. A runtime-selectable
-validation profile could reduce repeated linking, but must not compile test-only
-code or reserve test-only memory in a production image by default.
+The nine feature-specific Kernel builds consumed about 39 seconds in CI #234.
+CI Run `49028232128` later measured 58.37 seconds across ten release Kernel
+build steps (one production build plus nine feature-specific validation builds);
+the nine validation builds alone accounted for about 52.28 seconds. Before
+changing the profile architecture, measure incremental rebuild cost, artifact
+identity and the effect of feature unification. A runtime-selectable validation
+profile could reduce repeated linking, but must not compile test-only code or
+reserve test-only memory in a production image by default.
 
 ### D-03 — Runner setup cost
 
-Host package installation consumed about 12.5 seconds. Evaluate a pinned
-pre-provisioned CI container only if it preserves reproducible tool versions,
-QEMU, xorriso, binutils, security updates and supply-chain review. Do not
-replace transparent package installation with an unpinned convenience image.
+Host package installation consumed about 12.5 seconds in CI #234 and 14.63
+seconds in CI Run `49028232128`. Evaluate a pinned pre-provisioned CI container
+only if it preserves reproducible tool versions, QEMU, xorriso, binutils,
+security updates and supply-chain review. Do not replace transparent package
+installation with an unpinned convenience image.
 
 ### D-04 — Preserve full acceptance
 
@@ -240,3 +244,47 @@ warning ratchet. Do not use blanket `allow` attributes or `-D warnings` until
 the existing Kernel warning debt has been measured and reduced. Keep the nine
 QEMU profiles as the runtime acceptance layer; Clippy is complementary, not a
 replacement.
+
+## CI #49028232128 — K-04E1 acceptance and build-cost observation
+
+GitHub Actions Run `49028232128` accepted exact source commit
+`49d77ee7ea1101d40dbfba8665e2a8e073717e26` in approximately **2m 00s**; the
+workflow's own post-checkout timer recorded approximately **113 seconds**.
+The run passed 303 Python repository regressions in 0.799 seconds, both
+Memory Core test configurations and Doc Tests, 33 Hosted Platform tests,
+the 86-package dependency-license audit, strict Rustfmt, freestanding checks,
+both Clippy jobs, Kernel/ELF/W^X/ISO and all nine QEMU profiles.
+
+Step-level timings show the current dominant cost is still repeated Kernel
+compilation, not Python or QEMU execution:
+
+| Measurement | Observed |
+|---|---:|
+| Host tool installation | 14.63 sec |
+| Production + nine validation Kernel builds | 58.37 sec |
+| Nine validation Kernel builds only | 52.28 sec |
+| Nine QEMU boot/test steps | 11.48 sec |
+| Python repository regressions | 303 tests in 0.799 sec |
+| Overall workflow wall-clock | about 120 sec |
+| Elapsed after checkout | about 113 sec |
+
+The nine profiles remain compile-time-distinct, especially the four separate
+capacity-fault-injection builds. Do not collapse them into one binary without
+proving that each fault-injection path still exercises the real final ownership
+boundary and that the production ELF excludes validation-only code and
+workspaces. The next safe experiment is a measured prototype with byte-for-byte
+artifact identity and all nine serial/Debugcon acceptance contracts preserved;
+do not change the production build or remove profiles to chase a timing target.
+
+The run also revalidated R-01D5 telemetry: PMM peak 517 frames, Buddy peak 15
+frames, peak occupied Buddy free-block slots 58, and 512 PMM frames retained
+in the test-only CR3 rollback final snapshot. Stack reporting covered 598
+phase observations, with 16,696 bytes maximum observed high-water and 48,584
+bytes minimum headroom. The QEMU guest uses 256 MiB as a test configuration;
+this is not a minimum-RAM support claim.
+
+Quality debt remains explicit: Kernel build emitted 58 warnings; Memory Core
+Clippy emitted 31 library warnings and 58 test-target warnings (30 duplicates);
+the two Hosted Platform libraries emitted two warnings each. The jobs passed,
+but no warning debt is considered closed by this run.
+

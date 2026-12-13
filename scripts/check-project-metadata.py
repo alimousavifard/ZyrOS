@@ -476,6 +476,7 @@ workspaces = read("src/boot/workspaces.rs")
 buddy_handoff = read("src/boot/buddy_handoff.rs")
 buddy_rehearsal = read("src/boot/orchestrator/buddy_rehearsal.rs")
 buddy_experiment = read("src/boot/orchestrator/buddy_experiment.rs")
+buddy_commit = read("src/boot/orchestrator/buddy_commit.rs")
 detached_lifecycle = read("src/boot/orchestrator/detached_lifecycle.rs")
 candidate_hhdm = read("src/boot/orchestrator/candidate_hhdm.rs")
 activation_readiness = read("src/boot/orchestrator/activation_readiness.rs")
@@ -675,13 +676,14 @@ require("prepare_buddy_batch_preflight" in buddy_handoff
         and "BUDDY-BATCH-PREFLIGHT" in main
         and "manager_preflight=1 committed=0 restored=1" in main,
         "kernel boot path is missing modular all-zone Buddy batch preparation and manager validation")
-require("final_prepared_manager.commit()" in main
-        and "ZYROS_BUDDY_OWNERSHIP_COMMITTED" in main
-        and "ZYROS_BUDDY_RUNTIME_SELFTEST_PASSED" in main
-        and "pmm_restoration=forbidden" in main
-        and "boot_buddy_manager.allocate_frame(None)" in main
-        and "boot_buddy_manager.free_frame(buddy_probe_frame)" in main,
-        "normal boot path does not commit the complete Buddy domain and verify live allocate/free after the one-way boundary")
+require("buddy_commit::commit_and_validate_runtime(" in main
+        and "prepared_manager.commit()" in buddy_commit
+        and "ZYROS_BUDDY_OWNERSHIP_COMMITTED" in buddy_commit
+        and "ZYROS_BUDDY_RUNTIME_SELFTEST_PASSED" in buddy_commit
+        and "pmm_restoration=forbidden" in buddy_commit
+        and "boot_buddy_manager.allocate_frame(None)" in buddy_commit
+        and "boot_buddy_manager.free_frame(buddy_probe_frame)" in buddy_commit,
+        "normal boot path does not delegate the one-way Buddy commit and live allocate/free proof to its typed phase")
 buddy_preflight_body = buddy_handoff[buddy_handoff.find("pub(crate) fn prepare_buddy_batch_preflight"):]
 require("pub(crate) fn prepare_buddy_batch_preflight" in buddy_handoff
         and ".commit()" not in buddy_preflight_body,
@@ -715,6 +717,11 @@ require("ZYROS_BUDDY_BATCH_PREFLIGHT_PASSED" in qemu_test
         and "committed_required_bytes" in qemu_test
         and "manager_preflight=1 committed=0 restored=1" in qemu_test,
         "QEMU test does not require simultaneous Buddy batch preparation, descriptor sizing, and reversible cleanup")
+require("buddy_commit::commit_and_validate_runtime(" in main
+        and "final_prepared_manager.commit()" not in main
+        and "prepared_manager.commit()" in buddy_commit
+        and "pmm_restoration=forbidden" in buddy_commit,
+        "one-way Buddy ownership commit is not isolated behind its dedicated typed phase")
 require("ZYROS_BUDDY_OWNERSHIP_COMMITTED" in qemu_test
         and "ZYROS_BUDDY_RUNTIME_SELFTEST_PASSED" in qemu_test
         and "BUDDY-OWNERSHIP-COMMIT" in qemu_test
@@ -723,12 +730,14 @@ require("ZYROS_BUDDY_OWNERSHIP_COMMITTED" in qemu_test
         and 'elif [[ -n "$EXPECT_BUDDY_CAPACITY_FALLBACK" ]]' in qemu_test
         and "capacity-fallback profile unexpectedly committed Buddy ownership" in qemu_test,
         "QEMU test does not distinguish final Buddy ownership commit from capacity-only PMM fallback")
-require("stress_orders = [0u8, 1, 2, 3]" in main
-        and "ZYROS_BUDDY_RUNTIME_STRESS_PASSED" in main
-        and "stress_final_accounting.largest_free_order()" in main
+require("buddy_commit::commit_and_validate_runtime(" in main
+        and "prepared_manager.commit()" in buddy_commit
+        and "stress_orders = [0u8, 1, 2, 3]" in buddy_commit
+        and "ZYROS_BUDDY_RUNTIME_STRESS_PASSED" in buddy_commit
+        and "stress_final_accounting.largest_free_order()" in buddy_commit
         and "handoff_summary.max_order().map_or(true, |order| order < 3)" in buddy_rehearsal
-        and "ZYROS_BUDDY_COMMITTED_ZONE_INVENTORY_PASSED" in main,
-        "committed Buddy runtime is missing multi-order alignment, overlap, coalescing, or zone-inventory stress validation")
+        and "ZYROS_BUDDY_COMMITTED_ZONE_INVENTORY_PASSED" in buddy_commit,
+        "committed Buddy phase is missing its one-way commit, multi-order alignment, overlap, coalescing, or zone-inventory stress validation")
 require("writable_executable_pages" in read("src/arch/x86_64/buddy_page_table.rs")
         and "active_hhdm_writable_executable_pages" in buddy_experiment
         and 'write_str(" source=limine-inherited scope=reserved-test-zone ")' in buddy_experiment
@@ -796,13 +805,13 @@ require("generic_registered_address_space_backend_compile_probe" in contract_tes
 require("begin_backend_destruction(frame_allocator)" in detached_lifecycle,
         "QEMU registered-address-space destruction test does not exercise the generic backend path")
 
-main_compact = re.sub(r"\s+", "", main)
+buddy_commit_compact = re.sub(r"\s+", "", buddy_commit)
 stress_workspace_matches = re.search(
     r"letmutstress_allocations:\[Option<memory::ClaimedBuddyZoneAllocation<'_,'_,'_,'_,_>,?>;4\]",
-    main_compact,
+    buddy_commit_compact,
 ) is not None
 require(stress_workspace_matches
-        and "let mut stress_allocations:" in main
+        and "let mut stress_allocations:" in buddy_commit
         and "ClaimedBuddyZoneAllocation" in read("src/memory/mod.rs"),
         "Buddy stress workspace must use the claimed-zone allocation token returned by the boot manager")
 

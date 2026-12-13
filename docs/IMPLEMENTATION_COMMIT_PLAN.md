@@ -984,7 +984,7 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
    range as typed evidence. CI #216 passed the complete workflow and all nine
    QEMU profiles.
 
-**Accepted through K-04D4 (CI #242); K-04D5 is next**
+**Accepted through K-04E1 (CI Run `49028232128`); K-04E2 is next**
 
 6. **K-04C1 — Reclaim-map and initial PMM preparation (accepted — CI #218)**
 
@@ -1320,14 +1320,62 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
     normal-boot NO-GO blocker remains exactly
     `RollbackMechanismNotVerified`; production CR3 activation is still NO-GO.
 
-13. **K-04E — Final allocator handoff (planned)**
+13. **K-04E1 — Typed final handoff preflight (accepted — CI Run `49028232128`)**
 
-    Extract critical-table reclamation, final PMM token-quiescence audit, final
-    source-plan validation, one-way Buddy commit, post-commit audit/runtime
-    probes and capacity-only PMM restoration. Keep the commit point explicit
-    and impossible to cross on failed preflight.
+    Exact accepted source commit:
+    `49d77ee7ea1101d40dbfba8665e2a8e073717e26`.
 
-14. **K-04F — Finalization (planned)**
+    Extract the read-only final PMM quiescence evidence, six-bit diagnostic
+    mask, handoff-domain accounting/frame-size/reservation parity and
+    source-derived Buddy inventory validation into
+    `final_allocator_handoff.rs`. CI Run `49028232128` passed 303 Python
+    regressions, both Memory Core test configurations and Doc Tests, 33
+    Hosted Platform tests, the 86-package license audit, Rustfmt, freestanding
+    checks, both Clippy jobs, Kernel/ELF/W^X/ISO and all nine QEMU profiles.
+    Minimum final Bootstrap Stack headroom was 48,584 bytes.
+
+14. **K-04E2 — One-way Buddy commit and post-commit runtime probes (candidate)**
+
+    **Proposed subject**
+
+    ```text
+    refactor(boot): extract one-way Buddy commit and runtime validation
+    ```
+
+    **Scope**
+
+    - Add `src/boot/orchestrator/buddy_commit.rs`.
+    - Move the infallible prepared-batch commit and ownership diagnostics into
+      a non-inlined typed phase.
+    - Move post-commit manager accounting, single-frame allocate/release probe,
+      multi-order allocation/coalescing stress, committed-zone inventory and
+      feature-gated runtime telemetry into the same phase.
+    - Return the committed manager to the orchestrator so the original
+      handoff-domain and claim-set lifetimes remain explicit.
+    - Preserve the rule that no PMM restoration is possible after commit.
+
+    **Explicit non-goals**
+
+    - Do not move capacity-only PMM reconstruction; that remains K-04E3.
+    - Do not change Buddy algorithms, capacities, claim semantics, failure
+      markers, runtime probes or QEMU profile behavior.
+    - Do not activate CR3, enable interrupts, introduce heap allocation or
+      publish a system-wide allocator API.
+
+    **Acceptance**: strict Rustfmt; metadata/whitespace and all Python
+    regressions; host/freestanding Memory Core checks; Hosted Platform tests;
+    both Clippy jobs; Kernel build, ELF/W^X and ISO; all nine QEMU profiles;
+    exact ownership/rollback markers; at least 16,384 bytes final Stack
+    headroom in every profile.
+
+15. **K-04E3 — Capacity-only PMM reconstruction and fallback (planned)**
+
+    Extract the explicit `WorkspaceCapacity` recovery path, preserving claim
+    cleanup, domain-part restoration, reservation identity, exact PMM
+    accounting reconstruction and allocation/release probe. All non-capacity
+    failures remain fail-closed. The one-way Buddy commit remains irreversible.
+
+16. **K-04F — Finalization (planned)**
 
     Extract test-only CR3 rollback, post-resume retention diagnostics/audit,
     final Bootstrap Stack watermark, IST test and terminal halt/reporting.

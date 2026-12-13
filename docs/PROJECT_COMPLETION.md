@@ -52,8 +52,8 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 |---|---|---|
 | Product and architecture | Vision and initial contracts; proposed ADR-038 resource-efficiency policy | Final reviewed product requirements, complete canonical Node/Device contract and measured resource budgets |
 | Repository and CI | Strong experimental foundation | Warning cleanup, security/advisory governance, signed release pipeline |
-| Resource efficiency | Expanded policy proposed in ADR-038; R-01A/B/C/D1/D2A/D3/D4 accepted through CI #245; R-01D5 runtime allocator telemetry candidate | Exact-commit acceptance of R-01D5; R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
-| Boot and CPU | Early implementation; K-04A through K-04D4 accepted by CI #242 | K-04D5 through K-04F; hardware IRQ entry and interrupt-controller runtime |
+| Resource efficiency | Expanded policy proposed in ADR-038; R-01A/B/C/D1/D2A/D3/D4/D5 accepted through exact-commit CI Run `49028232128` | R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
+| Boot and CPU | Early implementation; K-04A through K-04E1 accepted by exact-commit CI Run `49028232128` | K-04E2 through K-04F; hardware IRQ entry and interrupt-controller runtime |
 | Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service; resource baseline and constrained-RAM matrix |
 | ACPI and hardware | Discovery foundation | MADT/FADT parsing, PAT/MMIO, xAPIC/IOAPIC and hardware timer |
 | Kernel execution | Boot-time execution only | Heap, kernel threads, scheduler, process isolation, user mode, syscall ABI and IPC |
@@ -64,8 +64,8 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 
 ## Dependency-aware next sequence
 
-1. Continue K-04D5 and K-04E–K-04F after the accepted K-04D4 extraction,
-   preserving all nine QEMU behaviors and the production CR3 NO-GO boundary.
+1. Continue K-04E2, K-04E3 and K-04F after accepted K-04E1, preserving all
+   nine QEMU behaviors and the production CR3 NO-GO boundary.
 2. R-01D3 compact Buddy slots was accepted by CI #243, saving 512 KiB
    without reducing capacity or weakening PMM fallback. The immediate resource
    follow-up is R-01D4: keep the 136 KiB one-shot Buddy page-table validation
