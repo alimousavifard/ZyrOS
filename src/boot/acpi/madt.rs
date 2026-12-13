@@ -412,7 +412,7 @@ pub(super) fn parse_into(
                 let apic_id = entry[3] as u32;
                 let flags = read_u32(entry, 4).ok_or(MadtError::MalformedEntry)?;
                 push_processor(
-                    &mut snapshot,
+                    &mut *snapshot,
                     ApicProcessor {
                         uid,
                         apic_id,
@@ -526,7 +526,7 @@ pub(super) fn parse_into(
                     return Err(MadtError::InvalidReservedField);
                 }
                 push_processor(
-                    &mut snapshot,
+                    &mut *snapshot,
                     ApicProcessor {
                         uid: read_u32(entry, 12).ok_or(MadtError::MalformedEntry)?,
                         apic_id: read_u32(entry, 4).ok_or(MadtError::MalformedEntry)?,
