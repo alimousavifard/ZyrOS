@@ -321,10 +321,14 @@ impl MadtError {
             Self::InvalidInterruptFlags => "MADT interrupt polarity or trigger flags are reserved",
             Self::InvalidIoApicAddress => "MADT I/O APIC address is invalid or unaligned",
             Self::InvalidLocalApicAddress => "MADT local APIC address override is invalid",
-            Self::DuplicateLocalApicAddressOverride => "MADT contains duplicate local APIC address overrides",
+            Self::DuplicateLocalApicAddressOverride => {
+                "MADT contains duplicate local APIC address overrides"
+            }
             Self::DuplicateProcessor => "MADT contains duplicate processor identity records",
             Self::DuplicateIoApic => "MADT contains duplicate I/O APIC identity or GSI base",
-            Self::DuplicateInterruptOverride => "MADT contains duplicate interrupt-source overrides",
+            Self::DuplicateInterruptOverride => {
+                "MADT contains duplicate interrupt-source overrides"
+            }
             Self::TooManyProcessors => "MADT processor records exceed snapshot capacity",
             Self::TooManyIoApics => "MADT I/O APIC records exceed snapshot capacity",
             Self::TooManyInterruptOverrides => "MADT interrupt overrides exceed snapshot capacity",
@@ -341,14 +345,15 @@ pub(super) fn parse_into(
     physical_address: u64,
     output: &mut MaybeUninit<MadtSnapshot>,
 ) -> Result<(), MadtError> {
-    let header = sdt::validate_complete(bytes, b"APIC", MAX_MADT_TABLE_BYTES).map_err(|error| {
-        match error {
-            SdtError::HeaderTooShort => MadtError::MissingFixedFields,
-            SdtError::InvalidLength => MadtError::InvalidLength,
-            SdtError::InvalidSignature => MadtError::InvalidSignature,
-            SdtError::InvalidChecksum => MadtError::InvalidChecksum,
-        }
-    })?;
+    let header =
+        sdt::validate_complete(bytes, b"APIC", MAX_MADT_TABLE_BYTES).map_err(
+            |error| match error {
+                SdtError::HeaderTooShort => MadtError::MissingFixedFields,
+                SdtError::InvalidLength => MadtError::InvalidLength,
+                SdtError::InvalidSignature => MadtError::InvalidSignature,
+                SdtError::InvalidChecksum => MadtError::InvalidChecksum,
+            },
+        )?;
     if bytes.len() < MADT_FIXED_BYTES {
         return Err(MadtError::MissingFixedFields);
     }
@@ -380,12 +385,16 @@ pub(super) fn parse_into(
     let mut entry_count = 0usize;
     let mut local_apic_override_seen = false;
     while offset < bytes.len() {
-        entry_count = entry_count.checked_add(1).ok_or(MadtError::TooManyEntries)?;
+        entry_count = entry_count
+            .checked_add(1)
+            .ok_or(MadtError::TooManyEntries)?;
         if entry_count > MAX_MADT_ENTRIES {
             return Err(MadtError::TooManyEntries);
         }
         let header_end = offset.checked_add(2).ok_or(MadtError::MalformedEntry)?;
-        let entry_header = bytes.get(offset..header_end).ok_or(MadtError::MalformedEntry)?;
+        let entry_header = bytes
+            .get(offset..header_end)
+            .ok_or(MadtError::MalformedEntry)?;
         let entry_type = entry_header[0];
         let entry_length = entry_header[1] as usize;
         if entry_length < 2 {
@@ -422,26 +431,39 @@ pub(super) fn parse_into(
                 if address == 0 || address as u64 % PAGE_SIZE != 0 {
                     return Err(MadtError::InvalidIoApicAddress);
                 }
-                if snapshot.io_apics().iter().any(|item| {
-                    item.id == entry[2] || item.gsi_base == gsi_base
-                }) {
+                if snapshot
+                    .io_apics()
+                    .iter()
+                    .any(|item| item.id == entry[2] || item.gsi_base == gsi_base)
+                {
                     return Err(MadtError::DuplicateIoApic);
                 }
-                let slot = snapshot.io_apics.get_mut(snapshot.io_apic_count as usize)
+                let slot = snapshot
+                    .io_apics
+                    .get_mut(snapshot.io_apic_count as usize)
                     .ok_or(MadtError::TooManyIoApics)?;
-                *slot = IoApicDescriptor { address, gsi_base, id: entry[2] };
+                *slot = IoApicDescriptor {
+                    address,
+                    gsi_base,
+                    id: entry[2],
+                };
                 snapshot.io_apic_count += 1;
             }
             2 => {
                 require_entry_length(entry, 10)?;
                 let flags = read_u16(entry, 8).ok_or(MadtError::MalformedEntry)?;
                 validate_interrupt_flags(flags)?;
-                if snapshot.overrides.iter().take(snapshot.override_count as usize).any(|item| {
-                    item.bus == entry[2] && item.source == entry[3]
-                }) {
+                if snapshot
+                    .overrides
+                    .iter()
+                    .take(snapshot.override_count as usize)
+                    .any(|item| item.bus == entry[2] && item.source == entry[3])
+                {
                     return Err(MadtError::DuplicateInterruptOverride);
                 }
-                let slot = snapshot.overrides.get_mut(snapshot.override_count as usize)
+                let slot = snapshot
+                    .overrides
+                    .get_mut(snapshot.override_count as usize)
                     .ok_or(MadtError::TooManyInterruptOverrides)?;
                 *slot = InterruptSourceOverride {
                     bus: entry[2],
@@ -455,7 +477,9 @@ pub(super) fn parse_into(
                 require_entry_length(entry, 8)?;
                 let flags = read_u16(entry, 2).ok_or(MadtError::MalformedEntry)?;
                 validate_interrupt_flags(flags)?;
-                let slot = snapshot.nmi_sources.get_mut(snapshot.nmi_source_count as usize)
+                let slot = snapshot
+                    .nmi_sources
+                    .get_mut(snapshot.nmi_source_count as usize)
                     .ok_or(MadtError::TooManyNmiSources)?;
                 *slot = NmiSource {
                     flags,
@@ -470,7 +494,8 @@ pub(super) fn parse_into(
                 if entry[5] > 1 {
                     return Err(MadtError::MalformedEntry);
                 }
-                let slot = snapshot.local_apic_nmis
+                let slot = snapshot
+                    .local_apic_nmis
                     .get_mut(snapshot.local_apic_nmi_count as usize)
                     .ok_or(MadtError::TooManyLocalApicNmis)?;
                 *slot = LocalApicNmi {
@@ -517,7 +542,8 @@ pub(super) fn parse_into(
                 if entry[8] > 1 || entry[9..12].iter().any(|value| *value != 0) {
                     return Err(MadtError::InvalidReservedField);
                 }
-                let slot = snapshot.x2apic_nmis
+                let slot = snapshot
+                    .x2apic_nmis
                     .get_mut(snapshot.x2apic_nmi_count as usize)
                     .ok_or(MadtError::TooManyX2ApicNmis)?;
                 *slot = X2ApicNmi {
@@ -591,9 +617,7 @@ pub(super) fn test_parser_contract() -> bool {
     bytes[offset..offset + 8].copy_from_slice(&[0, 8, 0, 2, 1, 0, 0, 0]);
     offset += 8;
     // I/O APIC.
-    bytes[offset..offset + 12].copy_from_slice(&[
-        1, 12, 0, 0, 0x00, 0x00, 0xc0, 0xfe, 0, 0, 0, 0,
-    ]);
+    bytes[offset..offset + 12].copy_from_slice(&[1, 12, 0, 0, 0x00, 0x00, 0xc0, 0xfe, 0, 0, 0, 0]);
     offset += 12;
     // Interrupt Source Override: active-low, level-triggered.
     bytes[offset..offset + 10].copy_from_slice(&[2, 10, 0, 0, 2, 0, 0, 0, 0x0f, 0]);
@@ -605,19 +629,14 @@ pub(super) fn test_parser_contract() -> bool {
     bytes[offset..offset + 6].copy_from_slice(&[4, 6, 0xff, 0, 0, 1]);
     offset += 6;
     // Local APIC address override.
-    bytes[offset..offset + 12].copy_from_slice(&[
-        5, 12, 0, 0, 0x00, 0x10, 0xe0, 0xfe, 0, 0, 0, 0,
-    ]);
+    bytes[offset..offset + 12].copy_from_slice(&[5, 12, 0, 0, 0x00, 0x10, 0xe0, 0xfe, 0, 0, 0, 0]);
     offset += 12;
     // Processor Local x2APIC.
-    bytes[offset..offset + 16].copy_from_slice(&[
-        9, 16, 0, 0, 0x00, 0x01, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0,
-    ]);
+    bytes[offset..offset + 16]
+        .copy_from_slice(&[9, 16, 0, 0, 0x00, 0x01, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0]);
     offset += 16;
     // Local x2APIC NMI.
-    bytes[offset..offset + 12].copy_from_slice(&[
-        10, 12, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0,
-    ]);
+    bytes[offset..offset + 12].copy_from_slice(&[10, 12, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
     offset += 12;
     // Unknown but well-formed entry is skipped.
     bytes[offset..offset + 2].copy_from_slice(&[0x7f, 2]);
@@ -681,8 +700,7 @@ pub(super) fn test_parser_contract() -> bool {
         return false;
     }
 
-    let mut too_many_processors =
-        [0u8; MADT_FIXED_BYTES + (MAX_PROCESSORS + 1) * 8];
+    let mut too_many_processors = [0u8; MADT_FIXED_BYTES + (MAX_PROCESSORS + 1) * 8];
     too_many_processors[..4].copy_from_slice(b"APIC");
     let too_many_length = too_many_processors.len() as u32;
     too_many_processors[4..8].copy_from_slice(&too_many_length.to_le_bytes());
@@ -703,11 +721,8 @@ pub(super) fn test_parser_contract() -> bool {
     if !set_checksum(&mut too_many_processors, 9) {
         return false;
     }
-    if parse_into(
-        &too_many_processors,
-        0x1000,
-        &mut error_storage,
-    ) != Err(MadtError::TooManyProcessors)
+    if parse_into(&too_many_processors, 0x1000, &mut error_storage)
+        != Err(MadtError::TooManyProcessors)
     {
         return false;
     }

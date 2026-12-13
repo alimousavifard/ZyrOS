@@ -157,14 +157,15 @@ impl FadtError {
 
 /// Parse a complete, checksummed FADT into an immutable snapshot.
 pub(super) fn parse(bytes: &[u8], physical_address: u64) -> Result<FadtSnapshot, FadtError> {
-    let header = sdt::validate_complete(bytes, b"FACP", MAX_FADT_TABLE_BYTES).map_err(|error| {
-        match error {
-            SdtError::HeaderTooShort => FadtError::MissingRequiredFields,
-            SdtError::InvalidLength => FadtError::InvalidLength,
-            SdtError::InvalidSignature => FadtError::InvalidSignature,
-            SdtError::InvalidChecksum => FadtError::InvalidChecksum,
-        }
-    })?;
+    let header =
+        sdt::validate_complete(bytes, b"FACP", MAX_FADT_TABLE_BYTES).map_err(
+            |error| match error {
+                SdtError::HeaderTooShort => FadtError::MissingRequiredFields,
+                SdtError::InvalidLength => FadtError::InvalidLength,
+                SdtError::InvalidSignature => FadtError::InvalidSignature,
+                SdtError::InvalidChecksum => FadtError::InvalidChecksum,
+            },
+        )?;
     if bytes.len() < FADT_MINIMUM_BYTES {
         return Err(FadtError::MissingRequiredFields);
     }
@@ -189,7 +190,11 @@ pub(super) fn parse(bytes: &[u8], physical_address: u64) -> Result<FadtSnapshot,
     }
     let extended_pm_timer = if !hardware_reduced && bytes.len() >= FADT_X_PM_TIMER_END {
         let gas = parse_gas(bytes, 208).ok_or(FadtError::PartialExtendedPmTimerField)?;
-        if gas.address() != 0 { Some(gas) } else { None }
+        if gas.address() != 0 {
+            Some(gas)
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -228,9 +233,7 @@ pub(super) fn test_parser_contract() -> bool {
     extended[76..80].copy_from_slice(&0x408u32.to_le_bytes());
     extended[91] = 4;
     extended[112..116].copy_from_slice(&FADT_FLAG_TMR_VAL_EXT.to_le_bytes());
-    extended[208..220].copy_from_slice(&[
-        1, 32, 0, 3, 0x08, 0x04, 0, 0, 0, 0, 0, 0,
-    ]);
+    extended[208..220].copy_from_slice(&[1, 32, 0, 3, 0x08, 0x04, 0, 0, 0, 0, 0, 0]);
     if !set_checksum(&mut extended, 9) {
         return false;
     }
@@ -268,7 +271,10 @@ pub(super) fn test_parser_contract() -> bool {
         Err(_) => return false,
     };
     if legacy_parsed.pm_timer_width_bits() != 24
-        || legacy_parsed.preferred_pm_timer().map(|value| value.address()) != Some(0x408)
+        || legacy_parsed
+            .preferred_pm_timer()
+            .map(|value| value.address())
+            != Some(0x408)
     {
         return false;
     }

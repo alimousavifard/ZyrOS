@@ -446,16 +446,10 @@ unsafe fn capture_rsdp<S: MemoryRegionSource + ?Sized>(
     unsafe { platform_storage_ptr.write(AcpiPlatformStorage::empty()) };
     let platform_storage = unsafe { &mut *platform_storage_ptr };
     unsafe {
-        capture_platform_tables(
-            &root_table,
-            hhdm_offset,
-            memory_map,
-            platform_storage,
-        )?;
+        capture_platform_tables(&root_table, hhdm_offset, memory_map, platform_storage)?;
     }
-    let platform_storage = unsafe {
-        &*ptr::addr_of!(ACPI_PLATFORM_STORAGE).cast::<AcpiPlatformStorage>()
-    };
+    let platform_storage =
+        unsafe { &*ptr::addr_of!(ACPI_PLATFORM_STORAGE).cast::<AcpiPlatformStorage>() };
     let platform = AcpiPlatformSnapshot {
         storage: platform_storage,
     };
@@ -553,26 +547,23 @@ unsafe fn capture_platform_tables<S: MemoryRegionSource + ?Sized>(
     memory_map: &S,
     platform: &mut AcpiPlatformStorage,
 ) -> Result<(), AcpiError> {
-
     for index in 0..root_table.entry_count() {
         let physical_address = root_table
             .entry_physical_address(index)
             .ok_or(AcpiError::InvalidChildTableHeader)?;
-        if !acpi_region_contains(
-            memory_map,
-            physical_address,
-            sdt::SDT_HEADER_BYTES as u64,
-        ) {
+        if !acpi_region_contains(memory_map, physical_address, sdt::SDT_HEADER_BYTES as u64) {
             return Err(AcpiError::ChildTableHeaderOutsideAcpiMemory);
         }
 
         let virtual_address = hhdm_offset
             .checked_add(physical_address)
             .ok_or(AcpiError::ChildTableAddressOverflow)?;
-        let virtual_address_usize = usize::try_from(virtual_address)
-            .map_err(|_| AcpiError::ChildTableAddressOverflow)?;
+        let virtual_address_usize =
+            usize::try_from(virtual_address).map_err(|_| AcpiError::ChildTableAddressOverflow)?;
         if virtual_address_usize == 0
-            || virtual_address.checked_add(sdt::SDT_HEADER_BYTES as u64).is_none()
+            || virtual_address
+                .checked_add(sdt::SDT_HEADER_BYTES as u64)
+                .is_none()
             || virtual_address_usize
                 .checked_add(sdt::SDT_HEADER_BYTES)
                 .is_none()
@@ -583,13 +574,10 @@ unsafe fn capture_platform_tables<S: MemoryRegionSource + ?Sized>(
         // SAFETY: the complete common header is covered by an ACPI-mapped
         // memory range, mapped in the Limine HHDM, and read as alignment-1 bytes.
         let header_bytes = unsafe {
-            slice::from_raw_parts(
-                virtual_address_usize as *const u8,
-                sdt::SDT_HEADER_BYTES,
-            )
+            slice::from_raw_parts(virtual_address_usize as *const u8, sdt::SDT_HEADER_BYTES)
         };
-        let header = sdt::parse_header(header_bytes)
-            .map_err(|_| AcpiError::InvalidChildTableHeader)?;
+        let header =
+            sdt::parse_header(header_bytes).map_err(|_| AcpiError::InvalidChildTableHeader)?;
         let table_length = header.length() as u64;
         if !acpi_region_contains(memory_map, physical_address, table_length) {
             return Err(AcpiError::ChildTableOutsideAcpiMemory);
@@ -611,9 +599,12 @@ unsafe fn capture_platform_tables<S: MemoryRegionSource + ?Sized>(
             return Err(AcpiError::ChildTableTooLarge);
         }
 
-        let table_length_usize = usize::try_from(table_length)
-            .map_err(|_| AcpiError::InvalidChildTableHeader)?;
-        if virtual_address_usize.checked_add(table_length_usize).is_none() {
+        let table_length_usize =
+            usize::try_from(table_length).map_err(|_| AcpiError::InvalidChildTableHeader)?;
+        if virtual_address_usize
+            .checked_add(table_length_usize)
+            .is_none()
+        {
             return Err(AcpiError::ChildTableAddressOverflow);
         }
         // SAFETY: the full declared table range was checked against the stable

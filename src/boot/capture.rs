@@ -80,7 +80,7 @@ pub(crate) fn capture_and_validate(
                     arch::x86_64::serial::write_dec_u64(madt.io_apics().len() as u64);
                     arch::x86_64::serial::write_str(" overrides=");
                     arch::x86_64::serial::write_dec_u64(
-                        madt.interrupt_source_overrides().len() as u64,
+                        madt.interrupt_source_overrides().len() as u64
                     );
                     arch::x86_64::serial::write_str(" unknown_entries=");
                     arch::x86_64::serial::write_dec_u64(madt.unknown_entry_count() as u64);
@@ -107,13 +107,9 @@ pub(crate) fn capture_and_validate(
                     arch::x86_64::serial::write_str(" pm_timer_width=");
                     arch::x86_64::serial::write_dec_u64(fadt.pm_timer_width_bits() as u64);
                     arch::x86_64::serial::write_str(" pm_timer_available=");
-                    arch::x86_64::serial::write_dec_u64(
-                        fadt.preferred_pm_timer().is_some() as u64,
-                    );
+                    arch::x86_64::serial::write_dec_u64(fadt.preferred_pm_timer().is_some() as u64);
                     arch::x86_64::serial::write_str(" hw_reduced=");
-                    arch::x86_64::serial::write_dec_u64(
-                        fadt.hardware_reduced_acpi() as u64,
-                    );
+                    arch::x86_64::serial::write_dec_u64(fadt.hardware_reduced_acpi() as u64);
                     arch::x86_64::serial::write_str(" checksum=valid\r\n");
                     debugcon::write_str("[DEBUG] ZYROS_ACPI_FADT_SNAPSHOT_VALIDATED\r\n");
                 }
