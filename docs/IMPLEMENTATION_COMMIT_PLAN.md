@@ -1368,17 +1368,31 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
     exact ownership/rollback markers; at least 16,384 bytes final Stack
     headroom in every profile.
 
-15. **K-04E3 — Capacity-only PMM reconstruction and fallback (planned)**
+15. **K-04E3 — Capacity-only PMM reconstruction and fallback (accepted)**
 
-    Extract the explicit `WorkspaceCapacity` recovery path, preserving claim
-    cleanup, domain-part restoration, reservation identity, exact PMM
-    accounting reconstruction and allocation/release probe. All non-capacity
-    failures remain fail-closed. The one-way Buddy commit remains irreversible.
+    Accepted at exact source commit
+    `8c6e9752d99abb6d9270f9a2f90e013dd956dea3`, CI Run `49092878594`.
+    The final claim set is consumed and dropped before the independent atomic
+    claim-word audit; PMM reconstruction follows only after both checks.
+    All four capacity-fallback QEMU profiles restore PMM and pass a real
+    allocation/release probe. Non-capacity failures remain fail-closed.
 
-16. **K-04F — Finalization (planned)**
+16. **K-04F1 — Final Stack watermark and terminal dispatch (candidate)**
 
-    Extract test-only CR3 rollback, post-resume retention diagnostics/audit,
-    final Bootstrap Stack watermark, IST test and terminal halt/reporting.
+    Extract the final Bootstrap Stack audit, final watermark diagnostics,
+    feature-specific IST/exception test dispatch, normal boot completion marker
+    and terminal halt into `terminal_checks.rs`. Invoke it only after the
+    optional CR3 rollback profile has completed its post-resume retention audit.
+    Do not change CR3 switching, PMM/Buddy ownership, allocator behavior or
+    production activation.
+
+17. **K-04F2 — Test-only CR3 rollback and post-resume retention audit (planned)**
+
+    Extract the controlled test-only CR3 transition, verified exception return,
+    post-resume root/workspace/kernel/stack/PMM retention audit and ordered
+    diagnostics behind a typed phase boundary. Preserve retained candidate
+    frames until the test profile halts. Production CR3 activation remains
+    NO-GO and is explicitly outside this refactor.
 
 **Acceptance for every K-04 substep**
 
@@ -1604,8 +1618,8 @@ Native ZyrOS integration waits for the local System API and networking runtime.
 10. K-03B (accepted by CI #201)
 11. R-01D3 (compact Buddy free-block slots; accepted by exact-commit CI #243)
 12. R-01D4 (isolate Buddy page-table validation workspaces; accepted by exact-commit CI #245)
-13. R-01D5 (runtime PMM/Buddy high-water telemetry; candidate pending exact-commit CI)
-14. K-04A–K-04F (Typed Boot Phases, incremental; K-04A through K-04D4 accepted by CI #242; K-04D5 next)
+13. R-01D5 (runtime PMM/Buddy high-water telemetry; accepted at exact-commit CI Run `49028232128`)
+14. K-04A–K-04F (Typed Boot Phases, incremental; through K-04E3 accepted by exact-commit CI Run `49092878594`; K-04F1 candidate next)
 14. K-05
 15. K-06
 16. K-07

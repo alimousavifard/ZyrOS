@@ -481,6 +481,7 @@ buddy_capacity_fallback = read("src/boot/orchestrator/buddy_capacity_fallback.rs
 detached_lifecycle = read("src/boot/orchestrator/detached_lifecycle.rs")
 candidate_hhdm = read("src/boot/orchestrator/candidate_hhdm.rs")
 activation_readiness = read("src/boot/orchestrator/activation_readiness.rs")
+terminal_checks = read("src/boot/orchestrator/terminal_checks.rs")
 reservations = read("src/boot/reservations.rs")
 activation_helpers = read("src/boot/activation.rs")
 cpu_init = read("src/boot/cpu_init.rs")
@@ -597,8 +598,9 @@ require("pub fn kernel_entry_address() -> u64" in entry_module
         and main.count("arch::x86_64::entry::kernel_entry_address()") == 3
         and not re.search(r"\b_start\b", main),
         "assembly entry symbol must remain encapsulated behind the x86-64 entry module API")
-require(main.count('core::arch::asm!("int3");') == 2
-        and not re.search(r"(?<!::)\basm!\(", main),
+require(main.count('core::arch::asm!("int3");')
+        + terminal_checks.count('core::arch::asm!("int3");') == 2
+        and not re.search(r"(?<!::)\basm!\(", main + terminal_checks),
         "feature-gated x86-64 breakpoint probes must use the explicit core::arch::asm! path")
 frame_core = read("crates/zyros-memory-core/src/frame.rs")
 integration_tests = read("crates/zyros-memory-core/src/integration_tests.rs")
@@ -772,6 +774,20 @@ require("mod buddy_capacity_fallback;" in main
         and "prepared_manager.commit()" not in buddy_capacity_fallback
         and "write_cr3" not in buddy_capacity_fallback,
         "capacity-only PMM recovery is not isolated behind its typed fail-closed phase")
+
+require("mod terminal_checks;" in main
+        and "terminal_checks::finalize_bootstrap(" in main
+        and "#[inline(never)]" in terminal_checks
+        and "audit_bootstrap_stack(" in terminal_checks
+        and "stack_start," in terminal_checks
+        and "stack_end," in terminal_checks
+        and "ZYROS_BOOTSTRAP_STACK_FINAL_WATERMARK_PASSED" in terminal_checks
+        and "ZYROS_CR3_ROLLBACK_RESUMED" in terminal_checks
+        and "ZYROS_BOOT_MESSAGE_COMPLETE" in terminal_checks
+        and "arch::x86_64::halt_forever()" in terminal_checks
+        and "write_cr3" not in terminal_checks
+        and "restore_pmm_after_capacity_failure" not in terminal_checks,
+        "K-04F1 terminal Stack audit and profile dispatch are not isolated behind the terminal phase")
 require("writable_executable_pages" in read("src/arch/x86_64/buddy_page_table.rs")
         and "active_hhdm_writable_executable_pages" in buddy_experiment
         and 'write_str(" source=limine-inherited scope=reserved-test-zone ")' in buddy_experiment
@@ -949,7 +965,7 @@ require('pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionF
         and "cr3_rollback_probe_recovered" in activation
         and "switch_to_candidate_then_raise_ud(candidate_cr3)" in main
         and "[TRANSITION-ROLLBACK-RESUME]" in main
-        and "ZYROS_CR3_ROLLBACK_RESUMED" in main
+        and "ZYROS_CR3_ROLLBACK_RESUMED" in (main + terminal_checks)
         and "[TRANSITION-ROLLBACK-IRETQ]" in qemu_test
         and "[TRANSITION-ROLLBACK-RESUME]" in qemu_test
         and "ZYROS_CR3_ROLLBACK_RESUMED" in qemu_test

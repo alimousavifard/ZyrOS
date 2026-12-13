@@ -23,6 +23,7 @@ mod machine_inventory;
 mod pmm_preparation;
 mod reservation_build;
 mod reservation_state;
+mod terminal_checks;
 
 use self::buddy_rehearsal::BuddyBatchOutcome;
 use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
@@ -5411,63 +5412,8 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         );
     }
 
-    let final_stack_report = match arch::x86_64::stack::audit_bootstrap_stack(
+    terminal_checks::finalize_bootstrap(
         bootstrap_stack.start(),
         bootstrap_stack.end(),
-    ) {
-        Ok(report) => report,
-        Err(error) => report_bootstrap_stack_audit_failure("final runtime ready", error),
-    };
-    arch::x86_64::serial::write_str("[STACK] phase=final_runtime_ready stack_bytes=");
-    arch::x86_64::serial::write_dec_u64(final_stack_report.stack_bytes());
-    arch::x86_64::serial::write_str(" high_water_bytes=");
-    arch::x86_64::serial::write_dec_u64(final_stack_report.high_water_bytes());
-    arch::x86_64::serial::write_str(" headroom_bytes=");
-    arch::x86_64::serial::write_dec_u64(final_stack_report.headroom_bytes());
-    arch::x86_64::serial::write_str(" canary_bytes=");
-    arch::x86_64::serial::write_dec_u64(final_stack_report.canary_bytes());
-    arch::x86_64::serial::write_str("\r\n");
-    debugcon_write_str("[DEBUG] ZYROS_BOOTSTRAP_STACK_FINAL_WATERMARK_PASSED\r\n");
-    #[cfg(feature = "qemu-cr3-rollback-test")]
-    {
-        debugcon_write_str("[DEBUG] ZYROS_CR3_ROLLBACK_RESUMED\r\n");
-    }
-
-    #[cfg(feature = "qemu-ist-test")]
-    {
-        arch::x86_64::serial::write_str("[TEST] Triggering INT3 through the IST1 test gate...\r\n");
-        unsafe {
-            core::arch::asm!("int3");
-        }
-        arch::x86_64::serial::write_str(
-            "[FAIL] IST1 test interrupt returned without exception dispatch.\r\n",
-        );
-        debugcon_write_str("[DEBUG] ZYROS_IST_STACK_TEST_FAILED\r\n");
-    }
-
-    #[cfg(all(
-        feature = "qemu-exception-test",
-        not(feature = "qemu-cr3-rollback-test")
-    ))]
-    {
-        arch::x86_64::serial::write_str("[TEST] Triggering controlled INT3 breakpoint...\r\n");
-        unsafe {
-            core::arch::asm!("int3");
-        }
-        arch::x86_64::serial::write_str(
-            "[FAIL] INT3 returned without reaching the exception handler.\r\n",
-        );
-    }
-
-    #[cfg(not(any(
-        feature = "qemu-exception-test",
-        feature = "qemu-cr3-rollback-test",
-        feature = "qemu-ist-test"
-    )))]
-    {
-        arch::x86_64::serial::write_str("[ OK ] ZyrOS is alive. CPU halted safely.\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE\r\n");
-    }
-
-    arch::x86_64::halt_forever();
+    );
 }

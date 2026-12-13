@@ -62,11 +62,11 @@ bytes and 1,609,728 NOBITS bytes for the validation ELF. The 136 KiB named
 workspace removal is distinct from the 184 KiB NOBITS delta.
 
 R-01D5 ([ADR-041](decisions/ADR-041-runtime-allocator-high-water-telemetry.md))
-is the next candidate. It adds QEMU-only PMM/Buddy peak-concurrent telemetry,
-with persistent PMM owner counters, per-zone Buddy peaks, aggregate multi-zone
-peaks, and a fail-closed nine-profile report. It must not change allocator
-admission, metadata capacity, ownership, rollback or the default production
-image. It remains pending exact-commit CI acceptance.
+was accepted by exact-commit CI and revalidated by Run `49092878594`. It adds
+QEMU-only PMM/Buddy high-water telemetry with persistent PMM owner counters,
+per-zone Buddy peaks, aggregate multi-zone peaks and a fail-closed nine-profile
+report. It does not change allocator admission, metadata capacity, ownership,
+rollback or the default production image.
 
 R-02 then validates constrained-memory boot and failure behavior. Exact device
 RAM thresholds remain undecided until complete R-02 evidence exists. Runtime
@@ -212,7 +212,7 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-03 | Correct final Buddy workspace capacity fallback to PMM | **Accepted — CI #199**; four capacity-fallback profiles prove PMM restoration and allocation/release |
 | Kernel | K-03A | Keep the ACPI catalog in reserved BootInfo BSS | **Accepted — CI #199**; 32-byte snapshot and 16 KiB+ headroom in all nine profiles |
 | Kernel | K-03B | Align linker `.bss` output for 64 KiB-aligned static storage | **Accepted — CI #201**; symbol `0xffffffff80230000`, W^X, ISO and 9/9 QEMU pass |
-| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04D5, K-04E1 and K-04E2 accepted; K-04E3 candidate pending exact-commit CI** |
+| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04D5, K-04E1, K-04E2 and K-04E3 accepted; K-04F1 candidate pending exact-commit CI** |
 | Kernel | K-05 | ACPI, MMIO, interrupt controller and timer sequence | Existing ADR-034 and Kernel acceptance gates |
 | Platform | D-02 | Linux Managed Agent read-only prototype | D-01 plus Agent security/update design |
 | Platform | I-01 | Intelligence runtime and policy-bounded diagnostics | Existing hosted contracts; no Kernel privilege |
@@ -393,7 +393,7 @@ the 16 KiB target and 2 KiB hard minimum passed in every profile. K-03B is
 accepted. Preserve the 64 KiB bootstrap Stack, BSS reservations, W^X,
 ownership contracts and rollback behavior in future changes.
 
-## K-04 — Typed Boot Phases (in progress; through K-04E2 accepted at exact commit `e0dcf99cfa87fe8e7980e364528ba03291d10fe7`, CI Run `49066270803`; K-04E3 candidate pending exact-commit CI)
+## K-04 — Typed Boot Phases (in progress; through K-04E3 accepted at exact commit `8c6e9752d99abb6d9270f9a2f90e013dd956dea3`, CI Run `49092878594`; K-04F1 candidate pending exact-commit CI)
 
 The current `src/boot/orchestrator/mod.rs` remains a large single-BSP
 orchestrator. Its post-BootInfo flow still includes Buddy zone planning and
@@ -597,36 +597,53 @@ high-water and 48,728-byte minimum headroom. Runtime allocator telemetry
 recorded a 517-frame PMM peak, a 15-frame Buddy peak, five peak Buddy blocks
 and 59 peak occupied free-block slots. Production CR3 remains NO-GO.
 
-### K-04E3 — Capacity-only PMM reconstruction and fallback (candidate)
+### Accepted K-04E3 — Capacity-only PMM reconstruction and fallback (CI Run `49092878594`)
 
-Extract the reversible capacity-only recovery path into
-`buddy_capacity_fallback.rs`. Keep the ownership-sensitive steps explicit:
-first consume and drop the final zone-claim set, then perform the independent
-post-drop atomic claim-word audit after the exclusive workspace borrow has
-ended, and only then consume the still-untransferred handoff domain and
-reconstruct PMM from the original reservation source and BSS-backed fallback
-workspace.
+Exact source commit: `8c6e9752d99abb6d9270f9a2f90e013dd956dea3`.
 
-CI Run `49091159629` exposed a Rust E0502 borrow conflict because the initial
-caller passed both the claim set and an immutable view of its mutably borrowed
-claim-word workspace in the same call. The correction separates the consuming
-claim-set drop from the post-drop audit into sequential calls. This preserves
-the original safety ordering without `unsafe`, raw pointers, weakened checks or
-a change to the fallback eligibility rule.
+The reversible capacity-only recovery path is isolated in
+`buddy_capacity_fallback.rs`. The ownership-sensitive sequence is explicit:
+consume and drop the final zone-claim set; perform the independent post-drop
+atomic claim-word audit after the exclusive workspace borrow has ended; then
+consume the still-untransferred handoff domain and reconstruct PMM from the
+original reservation source and BSS-backed fallback workspace.
 
-The new phase must preserve exact late-PMM accounting and frame-size parity,
-reservation-count parity, zero-initialized reconstructed PMM state, a real
-allocate/free probe, the `committed=0 restored=1` diagnostic, and the existing
-QEMU fault-injection profiles for free-blocks, bitmap, prepared descriptors
-and committed descriptors. Only `WorkspaceCapacity` is recoverable; invalid
-plans/layout, arithmetic overflow, claim leaks, ownership failures and all
-other errors remain fail-closed. This phase must never call Buddy commit or
-activate CR3.
+The preceding CI Run `49091159629` exposed E0502 because the initial caller
+passed both the claim set and an immutable view of its mutably borrowed
+claim-word workspace in one call. The accepted correction separates the
+consuming claim-set drop from the post-drop audit. No `unsafe`, raw pointers,
+weakened checks or changed fallback eligibility were introduced.
 
-K-04E3 remains a candidate until exact-commit CI confirms Rustfmt, metadata,
-all Python and Cargo tests, both Clippy jobs, Kernel/ELF/W^X/ISO, all nine QEMU
-profiles, all four PMM-restoration profiles, unchanged diagnostics and at
-least 16,384 bytes of Bootstrap Stack headroom in every profile.
+Run `49092878594` passed strict Rustfmt, repository metadata/whitespace,
+322 Python regressions, host and telemetry Memory Core tests, freestanding
+Memory Core checks, Hosted Platform tests, both Clippy jobs, the Kernel
+release build, ELF/W^X, ISO and all nine QEMU profiles. Dependency governance
+inspected 86 packages with zero policy failures.
+
+All four capacity-fallback profiles proved claim cleanup, exact PMM
+reconstruction and a real allocation/release probe with
+`pmm_probe=1 committed=0 restored=1`. Non-capacity errors remain fail-closed;
+the phase cannot commit Buddy or activate CR3. The measured minimum Bootstrap
+Stack headroom was 48,872 bytes, above the 16,384-byte engineering threshold.
+Production CR3 activation remains NO-GO.
+
+### K-04F1 — Final Stack watermark and terminal dispatch (candidate)
+
+Extract the final Bootstrap Stack audit, final watermark diagnostics, and
+feature-specific terminal dispatch into `terminal_checks.rs`. The caller must
+invoke this terminal phase only after the optional CR3 rollback profile has
+completed its post-resume retention audit.
+
+Preserve the existing order and behavior:
+- final Stack canary/high-water audit and fail-closed diagnostic;
+- `ZYROS_BOOTSTRAP_STACK_FINAL_WATERMARK_PASSED`;
+- the CR3 rollback resumed marker;
+- IST and exception fault-injection gates;
+- normal boot completion marker and terminal halt.
+
+This extraction must not perform CR3 switching, allocator ownership changes,
+PMM restoration, heap allocation or production activation. All nine QEMU
+profiles and at least 16,384 bytes of final Stack headroom remain required.
 
 ### Remaining K-04 substeps
 
@@ -641,10 +658,13 @@ least 16,384 bytes of Bootstrap Stack headroom in every profile.
    `49d77ee7ea1101d40dbfba8665e2a8e073717e26`, CI Run `49028232128`.
 7. **K-04E2 — One-way Buddy commit and post-commit runtime probes:** accepted at
    exact commit `e0dcf99cfa87fe8e7980e364528ba03291d10fe7`, CI Run `49066270803`.
-8. **K-04E3 — Capacity-only PMM reconstruction and fallback:** candidate
-   implementation prepared; pending exact-commit CI.
-9. **K-04F — Finalization:** test-only CR3 rollback, post-resume retention audit,
-   final Stack watermark and terminal checks.
+8. **K-04E3 — Capacity-only PMM reconstruction and fallback:** accepted at
+   exact commit `8c6e9752d99abb6d9270f9a2f90e013dd956dea3`, CI Run
+   `49092878594`.
+9. **K-04F1 — Final Stack watermark and terminal dispatch:** candidate
+   extraction into `terminal_checks.rs`; exact-commit CI pending.
+10. **K-04F2 — Test-only CR3 rollback and post-resume retention audit:** planned
+    extraction after K-04F1 acceptance.
 
 Every substep is a separate, reviewable source-organization change with no
 intended behavior change. Acceptance requires strict Rustfmt, all repository

@@ -1,3 +1,41 @@
+## Accepted — K-04E3 capacity-only PMM reconstruction and fallback (CI Run `49092878594`)
+
+- Exact source commit: `8c6e9752d99abb6d9270f9a2f90e013dd956dea3`.
+- Resolved the E0502 claim-workspace borrow conflict by consuming and dropping
+  the reversible Buddy claim set before the independent post-drop atomic-word
+  audit. PMM reconstruction remains after both checks.
+- Strict Rustfmt, repository metadata/whitespace, 322 Python regressions,
+  host/freestanding Memory Core checks, Hosted Platform tests, both Clippy
+  jobs, Kernel release build, ELF/W^X, ISO and all nine QEMU profiles passed.
+- Dependency governance inspected 86 packages with zero policy failures.
+- All four capacity-fallback profiles restored PMM and passed a real allocation
+  and release probe with `committed=0 restored=1`.
+- The CR3 rollback profile passed its post-resume retention audit while
+  retaining 512 candidate frames. Production CR3 activation remains NO-GO.
+- The nine-profile Bootstrap Stack report measured a 16,408-byte maximum
+  high-water and 48,872-byte minimum headroom. These are observed QEMU
+  bootstrap-stack values, not a worst-case guarantee for future SMP, threads,
+  user stacks or other hardware.
+- The normal production ELF has a 446,544-byte file size, 1,421,312 allocated
+  NOBITS bytes and a 1,805,207-byte PT_LOAD memory union. The 1 MiB Buddy
+  free-block metadata workspace still has a source-derived requirement of
+  64,952 of 65,536 slots; this is not live occupancy.
+
+## Candidate — K-04F1 final Bootstrap Stack watermark and terminal dispatch
+
+- Base: accepted K-04E3 source commit
+  `8c6e9752d99abb6d9270f9a2f90e013dd956dea3`, CI Run `49092878594`.
+- Extract the final Bootstrap Stack audit, final watermark diagnostics,
+  feature-specific IST/exception terminal dispatch, normal boot-completion
+  marker and terminal halt into `terminal_checks.rs`.
+- Preserve the caller ordering: the terminal phase runs only after the optional
+  test-only CR3 rollback path has completed its post-resume retention audit.
+- Do not move CR3 switching, PMM/Buddy ownership, allocator recovery or
+  production activation. Production CR3 remains NO-GO.
+- Local validation: 329 Python repository regressions and project metadata
+  validation passed. Rustfmt, Clippy, Kernel/ELF/ISO and all nine QEMU profiles
+  remain pending exact-commit CI.
+
 ## Accepted — R-01D5 runtime PMM/Buddy high-water telemetry (CI Run `49020361480`)
 
 - Baseline: accepted CI #245, source
@@ -79,7 +117,7 @@
 - Preserve the irreversible ownership boundary: PMM restoration remains
   forbidden after commit. Production CR3 activation remains NO-GO.
 
-## Candidate — K-04E3 capacity-only PMM reconstruction and fallback extraction
+## Accepted — K-04E3 capacity-only PMM reconstruction and fallback extraction (CI Run `49092878594`)
 
 - Initial implementation base: accepted K-04E2 source commit
   `e0dcf99cfa87fe8e7980e364528ba03291d10fe7`, CI Run `49066270803`.
@@ -105,9 +143,11 @@
   `committed=0 restored=1` acceptance contract. Only `WorkspaceCapacity` may
   enter recovery; layout, arithmetic, ownership, plan and claim errors remain
   fail-closed.
-- K-04E3 remains pending exact-commit CI, including all nine QEMU profiles,
-  four capacity recovery profiles, Stack headroom, strict Rustfmt and the
-  complete test suite.
+- Accepted at exact source commit
+  `8c6e9752d99abb6d9270f9a2f90e013dd956dea3`; Run `49092878594` passed strict
+  Rustfmt, the complete test suite, Kernel/ELF/W^X/ISO and all nine QEMU
+  profiles. All four capacity recovery profiles passed with
+  `pmm_probe=1 committed=0 restored=1`.
 
 ## Accepted — R-01D3 compact Buddy free-block slots (ADR-039; CI Run `49020361480`)
 
