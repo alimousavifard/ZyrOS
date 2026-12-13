@@ -151,8 +151,8 @@
       ],
       "owner": "boot::acpi::AcpiPlatformSnapshot",
       "alignment_bytes": 8,
-      "occupancy_status": "fixed_capacity_snapshot",
-      "occupancy_notes": "The snapshot stores only validated scalar records; unused fixed-capacity slots are not live records."
+      "occupancy_status": "unknown",
+      "occupancy_notes": "The ELF inventory confirms a fixed-capacity 3,008-byte BSS snapshot. This is a storage-shape classification, not a live occupancy measurement; no per-record high-water counter is instrumented. Runtime parser diagnostics report validated record counts, but they do not measure peak slot occupancy."
     },
     {
       "id": "memory-reservations",

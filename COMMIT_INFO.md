@@ -31,3 +31,13 @@ This increment performs firmware parsing only. It must not perform MMIO, port I/
 ## Local validation boundary
 
 The source candidate is being prepared from the exact accepted source archive and is subject to Python regression and metadata checks. The current local environment has no `rustc`, `cargo`, `rustfmt` or QEMU. Therefore Rust formatting, borrow checking, Clippy, freestanding Kernel build, ELF/W^X, ISO and all nine QEMU profiles remain unverified until exact-commit GitHub CI.
+
+## Latest exact-commit CI evidence
+
+- CI run: `49157301394`
+- Tested commit: `311d3f23682d2bd917a3d92847e23f21d0816dad`
+- Rustfmt, dependency-license audit, hosted/memory-core tests, Clippy and Kernel Release Build passed.
+- ELF footprint generation passed: 354,423 PT_LOAD file bytes; 1,812,439 PT_LOAD memory bytes; 1,425,408 allocated NOBITS bytes.
+- Static workspace inventory stopped on the ACPI entry's unsupported `occupancy_status` value `fixed_capacity_snapshot`. The registry contract accepts only `unknown` or `measured`.
+- No ISO or QEMU profile ran in this attempt. The ACPI occupancy classification is corrected to `unknown` because no live high-water occupancy measurement exists; fixed-capacity shape remains documented separately.
+- Candidate remains **not accepted** until the corrected exact commit passes inventory, ISO and required QEMU evidence.
