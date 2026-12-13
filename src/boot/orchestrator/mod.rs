@@ -15,6 +15,8 @@ mod buddy_rehearsal;
 mod candidate_hhdm;
 mod candidate_page_table;
 #[cfg(feature = "qemu-cr3-rollback-test")]
+mod cr3_retention_audit;
+#[cfg(feature = "qemu-cr3-rollback-test")]
 mod cr3_rollback;
 mod critical_mapping_inventory;
 mod descriptor_state;

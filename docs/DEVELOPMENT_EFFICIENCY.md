@@ -6,6 +6,58 @@
 - **Status:** measurement baseline; no CI parallelization or test reduction is
   approved by this document.
 
+## CI Run 49119570605 — K-04F2 acceptance and current build-cost observation
+
+Exact source commit `d8ca3377e953639b5480c11596c438aa84432b6a` passed the complete
+workflow. The captured job spans approximately **136.4 seconds** from runner
+setup through post-job cleanup; the post-checkout timer spans approximately
+**126 seconds**.
+
+| Measurement | Observed |
+|---|---:|
+| Host tools install (`apt-get update` + install) | 24.33 sec |
+| Nine feature-specific validation Kernel builds | 43.13 sec |
+| Production Kernel build | 5.79 sec |
+| ELF/resource inventory | 9.21 sec |
+| Nine QEMU boot/test steps | about 7.2 sec |
+| Python repository regressions | 341 tests in 0.74 sec |
+| Memory Core host tests | 89 tests plus one compile-fail Doc Test |
+| Telemetry Memory Core tests | 90 tests plus one compile-fail Doc Test |
+| Hosted Platform tests | 33 tests |
+| Dependency license audit | 86 packages; zero policy failures |
+
+The two largest avoidable costs are host-tool installation and sequential
+feature-specific Kernel builds. The next low-risk experiments are:
+
+1. Use a version-pinned runner/container image with QEMU and xorriso preinstalled,
+   or a verified package cache, to reduce repeated package-index and install
+   work without changing tool versions.
+2. Prototype a parallel matrix for the nine feature-specific validation builds
+   and QEMU profiles, preserving each exact feature set, per-profile artifacts,
+   serial/Debugcon contracts and the production build. Do not merge all features
+   into one validation binary until mutually exclusive fault-injection paths
+   have a proven runtime dispatch contract.
+3. Profile the ELF/resource inventory script; it currently takes about 9.21 sec,
+   materially more than the Python regression suite.
+
+The production ELF remained **446,720 bytes**, with **1,421,312 allocated
+NOBITS bytes** and a **1,805,775-byte PT_LOAD memory union**. The validation ELF
+remained **563,720 bytes**, with **1,609,728 allocated NOBITS bytes** and a
+**2,062,991-byte PT_LOAD memory union**. These match the K-04F1 resource
+artifact, so K-04F2 produced no measured ELF-size or static-NOBITS regression.
+
+The run retained 598 Stack observations, a 16,248-byte maximum observed
+high-water and 49,032-byte minimum headroom. The CR3 rollback profile retained
+512 candidate frames and passed its zero-failure post-resume audit. The 256 MiB
+QEMU guest remains a test configuration, not a minimum-RAM support claim.
+
+Quality debt remains open: the Kernel build emitted 58 warnings; Memory Core
+Clippy emitted 31 library warnings and 58 test-target warnings (30 duplicates);
+the Hosted Platform libraries emitted two warnings each. The compiler also
+reported deprecated `AtomicUsize::fetch_update` uses and the ignored test-profile
+`panic` setting. Both Clippy jobs passed, but no warning debt is considered
+closed by this run.
+
 ## CI #234 observed timings
 
 | Measurement | Observed |

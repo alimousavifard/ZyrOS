@@ -478,39 +478,38 @@ coverage is not consumed RAM.
 
 The exact source commit `297a3e3f889b83a161424bd1faffdfccacef230e` passed
 GitHub Actions run `48767814294` / CI #236 in 1m 40s. CI #243 revalidated the
-collector with 64,898 allocatable PMM frames and free-block slots. CI #245
-revalidated the production normal profile with 64,952 allocatable PMM frames,
-60 Buddy zones and 64,952 source-derived free-block slots. The 65,536-slot
-capacity leaves 584 slots (99.11% utilization). The collector does not change
-allocator capacities, page-table behavior, Stack sizes, reclamation, security
-checks or production boot behavior.
+collector with 64,898 allocatable PMM frames and free-block slots. Run
+`49119570605` revalidated the production normal profile with 64,952 allocatable
+PMM frames, 58 Buddy zones and 64,952 source-derived free-block slots. The
+65,536-slot capacity leaves 584 slots (99.11% utilization). The collector does
+not change allocator capacities, page-table behavior, Stack sizes,
+reclamation, security checks or production boot behavior.
 
 ### R-01D1 — Cross-profile Bootstrap Stack high-water report (accepted by CI #237)
 
 See [RESOURCE_STACK_HIGH_WATER.md](RESOURCE_STACK_HIGH_WATER.md). The host-side
 collector reuses the existing Stack telemetry validator and aggregates all
-nine QEMU profiles. CI #245 reports a 16.24 KiB maximum observed watermark and
-47.51 KiB minimum headroom across 598 phase observations, with complete
-per-phase records and exact build provenance. Missing or inconsistent profiles
-fail closed.
+nine QEMU profiles. Run `49119570605` reports a 15.87 KiB maximum observed
+watermark and 47.88 KiB minimum headroom across 598 phase observations, with
+complete per-phase records and exact build provenance. Missing or inconsistent
+profiles fail closed.
 
-Allocator peak-concurrent occupancy remains unavailable in the accepted #245
-baseline. The report marks it unavailable rather than inferring it from
-cumulative issued frames or quiescent snapshots. R-01D5 is a separate QEMU-only
-candidate; no allocator counter, Stack size, allocator policy or ownership
-transition is accepted as changed by R-01D1.
+R-01D1 is read-only and does not change Stack size, allocator policy or
+ownership. R-01D5 separately adds QEMU-only PMM/Buddy peak-concurrent telemetry;
+static workspace occupancy and steady-state workload memory remain distinct
+measurement gaps.
 
 ### Measurement boundary
 
-R-01A, R-01B, R-01C, R-01D1, R-01D2A and R-01D3 are accepted measurement
-baselines; R-01D4 is accepted by CI #245. R-01D5 ([ADR-041](decisions/ADR-041-runtime-allocator-high-water-telemetry.md))
-is the current candidate for QEMU-only PMM/Buddy high-water counters. It must
-prove operation/event balance, rollback lifetime, per-zone and aggregate peak
-semantics, and production feature isolation before acceptance. None of these
-reports establishes minimum-RAM support or steady-state memory usage. Do not
-reduce any capacity, reclaim any workspace, resize any stack or change allocator
-behavior until worst-case occupancy, memory-map diversity, failure fallback
-and ownership lifetimes are measured and tested.
+R-01A, R-01B, R-01C, R-01D1, R-01D2A, R-01D3 and R-01D4 are accepted
+measurement baselines. R-01D5 ([ADR-041](decisions/ADR-041-runtime-allocator-high-water-telemetry.md))
+is also accepted and was revalidated by exact-commit Run `49119570605`. The
+nine-profile telemetry reports operation/event balance, rollback lifetime,
+per-zone and aggregate peaks, and production feature isolation. None of these
+reports establishes minimum-RAM support or steady-state workload memory. Do
+not reduce any capacity, reclaim any workspace, resize any stack or change
+allocator behavior until worst-case occupancy, memory-map diversity, failure
+fallback and ownership lifetimes are measured and tested.
 
 
 ### R-01D3 — Compact Buddy free-block metadata (accepted by CI #243; [ADR-039](decisions/ADR-039-compact-buddy-free-block-slots.md))
@@ -551,25 +550,28 @@ QEMU test features depend on it. The default production build excludes the
 profiles continue to run the complete experiment and HHDM NX rollback
 validation where applicable.
 
-CI #245 published separate production and validation ELF/workspace
-inventories. The default ELF is 444,920 bytes with 1,421,312 allocated NOBITS
-bytes; the validation ELF is 548,736 bytes with 1,609,728 allocated NOBITS
-bytes. The 136 KiB named workspace removal and 184 KiB NOBITS delta are
-separate measurements, not additive savings.
+Run `49119570605` published separate production and validation ELF/workspace
+inventories. The default production ELF is 446,720 bytes with 1,421,312
+allocated NOBITS bytes; the validation ELF is 563,720 bytes with 1,609,728
+allocated NOBITS bytes. Their PT_LOAD memory unions are 1,805,775 and
+2,062,991 bytes respectively. The 136 KiB named workspace removal and
+184 KiB NOBITS delta are separate measurements, not additive savings.
 
-### R-01D5 — Runtime PMM/Buddy high-water telemetry (candidate; [ADR-041](decisions/ADR-041-runtime-allocator-high-water-telemetry.md))
+### R-01D5 — Runtime PMM/Buddy high-water telemetry (accepted; [ADR-041](decisions/ADR-041-runtime-allocator-high-water-telemetry.md))
 
-Add QEMU-only operation-boundary counters for current and peak PMM live tokens,
-PMM reuse workspace occupancy, per-zone Buddy allocated frames/blocks and
-occupied free-block metadata slots. Track multi-zone aggregate peaks directly
-at manager operations rather than summing per-zone maxima. Preserve PMM
-observations across reversible allocator reconstruction by storing them on
-the persistent physical-domain owner.
+R-01D5 was accepted by exact-commit CI Run `49028232128` and revalidated by
+Run `49119570605`. It adds QEMU-only operation-boundary counters for current
+and peak PMM live tokens, PMM reuse workspace occupancy, per-zone Buddy
+allocated frames/blocks and occupied free-block metadata slots. Multi-zone
+aggregate peaks are tracked directly at manager operations rather than by
+summing per-zone maxima. PMM observations persist across reversible allocator
+reconstruction through the physical-domain owner.
 
-The default production build must compile out all telemetry fields and
-reporters. The normal QEMU profile uses a separate telemetry-enabled ISO
-without the Buddy page-table experiment; the eight specialized profiles retain
-both telemetry and their existing experiments. A host collector must validate
-all nine profiles, PMM event balances, Buddy quiescence and per-zone/aggregate
-consistency. No allocator capacity or ownership policy changes are authorized
-by this measurement step. Exact-commit CI acceptance is pending.
+The default production build compiles out telemetry fields and reporters. The
+normal QEMU profile uses a separate telemetry-enabled ISO without the Buddy
+page-table experiment; the eight specialized profiles retain telemetry and
+their existing experiments. The nine-profile report records PMM peak allocated
+frames of 517, Buddy peak allocated frames of 15 across 5 blocks, and peak
+occupied Buddy free-block slots of 58. CR3 rollback retains 512 frames at its
+final snapshot; this is not an additional peak. No allocator capacity or
+ownership policy change is authorized by this measurement.

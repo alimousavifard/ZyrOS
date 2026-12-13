@@ -482,6 +482,7 @@ detached_lifecycle = read("src/boot/orchestrator/detached_lifecycle.rs")
 candidate_hhdm = read("src/boot/orchestrator/candidate_hhdm.rs")
 activation_readiness = read("src/boot/orchestrator/activation_readiness.rs")
 terminal_checks = read("src/boot/orchestrator/terminal_checks.rs")
+cr3_retention_audit = read("src/boot/orchestrator/cr3_retention_audit.rs")
 cr3_rollback = read("src/boot/orchestrator/cr3_rollback.rs")
 reservations = read("src/boot/reservations.rs")
 activation_helpers = read("src/boot/activation.rs")
@@ -798,14 +799,18 @@ require("pub(super) struct Cr3RollbackInputs" in cr3_rollback
         and "#[inline(never)]" in cr3_rollback
         and "pub(super) fn run_test" in cr3_rollback
         and "candidate_table_mapping_count" in cr3_rollback
-        and "post_resume_failure_mask" in cr3_rollback
-        and "ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_PASSED" in cr3_rollback
-        and "candidate_frames_retained=1" in cr3_rollback
-        and "quiescence=deferred" in cr3_rollback
-        and "write_cr3" not in cr3_rollback
-        and "restore_pmm_after_capacity_failure" not in cr3_rollback
-        and "free_frame(" not in cr3_rollback,
-        "K-04F2 test-only CR3 rollback and retention audit are not isolated behind a typed, non-reclaiming phase")
+        and "audit_after_resume(" in cr3_rollback
+        and '#[cfg(feature = "qemu-cr3-rollback-test")]\nmod cr3_retention_audit;' in main
+        and "pub(super) struct Cr3PostResumeRetentionInputs" in cr3_retention_audit
+        and "#[inline(never)]" in cr3_retention_audit
+        and "post_resume_failure_mask" in cr3_retention_audit
+        and "ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_PASSED" in cr3_retention_audit
+        and "candidate_frames_retained=1" in cr3_retention_audit
+        and "quiescence=deferred" in cr3_retention_audit
+        and "write_cr3" not in (cr3_rollback + cr3_retention_audit)
+        and "restore_pmm_after_capacity_failure" not in (cr3_rollback + cr3_retention_audit)
+        and "free_frame(" not in cr3_retention_audit,
+        "K-04F2/F3 test-only CR3 transition and read-only retention audit are not isolated behind typed, non-reclaiming phases")
 require("writable_executable_pages" in read("src/arch/x86_64/buddy_page_table.rs")
         and "active_hhdm_writable_executable_pages" in buddy_experiment
         and 'write_str(" source=limine-inherited scope=reserved-test-zone ")' in buddy_experiment
@@ -983,29 +988,29 @@ require('pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionF
         and "cr3_rollback_probe_recovered" in activation
         and "cr3_rollback::run_test(" in main
         and "switch_to_candidate_then_raise_ud(candidate_cr3)" in cr3_rollback
-        and "[TRANSITION-ROLLBACK-RESUME]" in cr3_rollback
+        and "[TRANSITION-ROLLBACK-RESUME]" in cr3_retention_audit
         and "ZYROS_CR3_ROLLBACK_RESUMED" in (cr3_rollback + terminal_checks)
         and "[TRANSITION-ROLLBACK-IRETQ]" in qemu_test
         and "[TRANSITION-ROLLBACK-RESUME]" in qemu_test
         and "ZYROS_CR3_ROLLBACK_RESUMED" in qemu_test
         and "ADR-027-resumable-cr3-rollback-probe.md" in adr_files,
         "C1.3.5 must resume only the verified test UD2 after restoring the old CR3 and gate the continuation in QEMU")
-require("candidate_table_mapping_count" in cr3_rollback
-        and "frame_workspace()" in cr3_rollback
-        and "post_resume_active_slots" in cr3_rollback
-        and "post_resume_unique_frame_addresses" in cr3_rollback
-        and "post_resume_root_slot_verified" in cr3_rollback
-        and "post_resume_kernel_translation_verified" in cr3_rollback
-        and "post_resume_stack_translation_verified" in cr3_rollback
-        and "[PMM-CR3-POST-RESUME]" in cr3_rollback
-        and "ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_PASSED" in cr3_rollback
+require("candidate_table_mapping_count" in cr3_retention_audit
+        and "frame_workspace()" in cr3_retention_audit
+        and "post_resume_active_slots" in cr3_retention_audit
+        and "post_resume_unique_frame_addresses" in cr3_retention_audit
+        and "post_resume_root_slot_verified" in cr3_retention_audit
+        and "post_resume_kernel_translation_verified" in cr3_retention_audit
+        and "post_resume_stack_translation_verified" in cr3_retention_audit
+        and "[PMM-CR3-POST-RESUME]" in cr3_retention_audit
+        and "ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_PASSED" in cr3_retention_audit
         and "[PMM-CR3-POST-RESUME]" in qemu_test
         and "ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_PASSED" in qemu_test
         and "quiescence=deferred" in qemu_test
         and "ADR-028-post-resume-candidate-retention-audit.md" in adr_files,
         "C1.3.6 post-resume candidate retention audit baseline is missing")
 
-require(all(marker in cr3_rollback for marker in (
+require(all(marker in cr3_retention_audit for marker in (
             "[CR3-POST-RESUME-ROOT]",
             "[CR3-POST-RESUME-WORKSPACE]",
             "[CR3-POST-RESUME-KERNEL]",

@@ -127,19 +127,21 @@ test(perf): measure kernel and boot resource footprint
 - **R-01D1 — Cross-profile Bootstrap Stack high-water report (accepted by CI #237):**
   reuse the existing validated Stack watermarks from all nine QEMU profiles;
   report peak high-water, minimum headroom, largest phase increment and
-  per-phase observations with exact provenance. Keep allocator peak occupancy
-  explicitly unavailable; do not infer it from cumulative issued frames.
+  per-phase observations with exact provenance. Keep static workspace live
+  occupancy explicitly unknown; do not infer it from cumulative issued frames.
 - **R-01D2A — Cross-profile runtime workspace observations (accepted by CI #243;
-  revalidated by CI #245):** aggregate existing reservation, PMM, Buddy-plan,
+  revalidated by Run `49119570605`):** aggregate existing reservation, PMM, Buddy-plan,
   descriptor-preflight, page-table-token, alias-audit and critical-mapping
   diagnostics from all nine QEMU profiles. Preserve lifecycle-specific
   semantics and do not infer temporal allocator peaks from snapshots.
-- **R-01D5 — QEMU-only runtime allocator high-water telemetry (candidate):**
+- **R-01D5 — QEMU-only runtime allocator high-water telemetry (accepted):**
   add allocation-free PMM/Buddy counters behind an explicit feature, preserve
   PMM observations across reversible reconstruction, track per-zone and
   aggregate Buddy peaks, and validate all nine QEMU profiles with a fail-closed
-  host collector. Default production build must compile out all telemetry.
-  Exact-commit CI acceptance is pending.
+  host collector. Exact-commit CI Run `49028232128` accepted the implementation;
+  Run `49119570605` revalidated the 517-frame PMM peak, 15-frame / 5-block Buddy
+  peak and 58 peak occupied free-block slots. Default production compiles out
+  telemetry.
 - **R-01E — CI resource report (planned):** publish machine-readable and
   human-readable reports with exact commit, toolchain, build mode, guest RAM,
   profile, units, collection method, cross-checks and known limitations.
@@ -1387,15 +1389,24 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
     profiles passed; maximum observed Stack high-water was 16,248 bytes and
     minimum headroom was 49,032 bytes.
 
-17. **K-04F2 — Test-only CR3 rollback and post-resume retention audit (candidate)**
+17. **K-04F2 — Test-only CR3 rollback and post-resume retention audit (accepted)**
 
-    Extract the controlled test-only CR3 transition, verified exception return,
-    post-resume root/workspace/kernel/stack/PMM retention audit and ordered
-    diagnostics into `cr3_rollback.rs` behind a typed `Cr3RollbackInputs`
-    context. Preserve retained candidate frames until the test profile halts.
-    The module and call site must remain gated by `qemu-cr3-rollback-test`.
-    Production CR3 activation remains NO-GO and is explicitly outside this
-    refactor. Exact-commit CI is pending.
+    Accepted at exact source commit
+    `d8ca3377e953639b5480c11596c438aa84432b6a`, CI Run `49119570605`.
+    All nine QEMU profiles passed, the CR3 post-resume failure mask was zero,
+    and the 512 candidate page-table frames remained retained through the
+    terminal test halt. Production CR3 activation remains NO-GO.
+
+18. **K-04F3 — Post-resume retention-audit extraction (candidate)**
+
+    Move the read-only post-IRETQ audit from `cr3_rollback.rs` into a separate
+    feature-gated `cr3_retention_audit.rs` module. Use a typed immutable context
+    for the candidate page-table hierarchy, PMM snapshot source, claim words,
+    active-root inspector and Stack evidence. Preserve all ten failure-mask
+    predicates, per-condition diagnostics, the final Stack checkpoint and all
+    existing QEMU profile behavior. Do not reclaim frames, mutate allocator
+    ownership, write CR3 or change production activation policy. Exact-commit
+    CI is pending.
 
 **Acceptance for every K-04 substep**
 
@@ -1622,15 +1633,15 @@ Native ZyrOS integration waits for the local System API and networking runtime.
 11. R-01D3 (compact Buddy free-block slots; accepted by exact-commit CI #243)
 12. R-01D4 (isolate Buddy page-table validation workspaces; accepted by exact-commit CI #245)
 13. R-01D5 (runtime PMM/Buddy high-water telemetry; accepted at exact-commit CI Run `49028232128`)
-14. K-04A–K-04F (Typed Boot Phases, incremental; through K-04F1 accepted by exact-commit CI Run `49106054451`; K-04F2 candidate next)
-14. K-05
-15. K-06
-16. K-07
-17. K-08
-18. K-09
-19. S-01
-20. D-02 and I-01 (hosted tracks; may proceed independently after their contracts)
-21. F-01 (requires D-01, D-02 and accepted transport/security contracts)
+14. K-04A–K-04F (Typed Boot Phases, incremental; through K-04F2 accepted by exact-commit CI Run `49119570605`; K-04F3 candidate next)
+15. K-05
+16. K-06
+17. K-07
+18. K-08
+19. K-09
+20. S-01
+21. D-02 and I-01 (hosted tracks; may proceed independently after their contracts)
+22. F-01 (requires D-01, D-02 and accepted transport/security contracts)
 
 The order is a dependency-aware default, not a rule that independent hosted
 work must wait for all Kernel milestones. Each PR must remain independently

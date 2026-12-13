@@ -151,3 +151,27 @@ the eight specialized profiles retain their full experiment checkpoints.
 
 These are observed bootstrap checkpoints, not a worst-case proof for future
 interrupt, SMP, thread or user-mode execution.
+
+
+## Latest revalidation — Run 49119570605
+
+The host-side resource artifact for exact source commit
+`d8ca3377e953639b5480c11596c438aa84432b6a` revalidated all nine QEMU profiles
+and 598 Bootstrap Stack phase observations.
+
+- Highest observed high-water: **16,248 bytes (15.87 KiB)**, in
+  `hhdm-nx-rollback / buddy_nx_probe_rollback_alias_audit_verified`.
+- Lowest observed headroom: **49,032 bytes (47.88 KiB)**, in the same profile
+  and phase.
+- Largest phase increment: **6,992 bytes (6.83 KiB)**, at
+  `boot_info_memory_map_validated` in the Normal profile.
+- Normal-profile peak: **14,368 bytes**, with **50,912 bytes** of minimum and
+  final headroom.
+- Stack capacity remains **65,536 bytes**; canary remains **256 bytes**.
+
+The accepted R-01D5 allocator telemetry is a separate report. It measures
+QEMU-only PMM/Buddy peaks and does not alter the meaning or collection method
+of these Bootstrap Stack observations.
+
+These are observed bootstrap checkpoints, not a worst-case proof for future
+interrupt, SMP, thread or user-mode execution.

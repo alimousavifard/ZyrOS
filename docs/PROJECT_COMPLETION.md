@@ -92,6 +92,13 @@ activation, SMP, preemption, user-mode isolation, filesystem durability,
 networking, APIC routing, hardware-timer operation or a usable end-user
 environment. Production CR3 activation remains **NO-GO**.
 
+K-04F2 was accepted on exact source commit
+`d8ca3377e953639b5480c11596c438aa84432b6a` by GitHub Actions Run
+`49119570605`. All nine QEMU profiles passed; the test-only CR3 rollback
+returned to the original root and its post-resume retention audit emitted a
+zero failure mask. The 512 candidate frames remain retained and production
+CR3 activation remains NO-GO. K-04F3 is the next source-organization candidate.
+
 ## Latest accepted resource-efficiency baseline — R-01C (accepted CI #236; revalidated CI #243)
 
 Exact-commit CI #236 accepted source commit
@@ -111,12 +118,11 @@ or production boot behavior changed.
 
 R-01A and R-01B remain accepted by CI #234 and #235. R-01D1, R-01D2A and
 R-01D3 are accepted measurement baselines; R-01D4 was accepted by exact-commit
-CI #245. R-01D5 is the current candidate for runtime allocator high-water
-telemetry and remains pending exact-commit CI.
-candidate: a host-side report of validated Bootstrap Stack high-water records
-across all nine QEMU profiles. Allocator peak-concurrent occupancy remains
-unavailable and must not be inferred from cumulative issued-frame counts.
-Production CR3 activation remains **NO-GO**.
+CI #245. R-01D5 was accepted at exact commit
+`49d77ee7ea1101d40dbfba8665e2a8e073717e26` by Run `49028232128` and revalidated
+by Run `49119570605`. It provides QEMU-only PMM/Buddy high-water telemetry; the
+separate static-workspace occupancy and steady-state workload memory gaps
+remain open. Production CR3 activation remains **NO-GO**.
 
 ## Prior accepted change — K-04D3 (CI #231)
 

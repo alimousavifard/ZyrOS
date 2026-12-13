@@ -1,47 +1,38 @@
-# ZyrOS — K-04F2 allocator checkpoint profile-scope correction
+# ZyrOS — K-04F3 post-resume retention-audit extraction
 
-## Source provenance
+## Accepted source provenance
 
 - Project: ZyrOS
 - Kernel package: `0.0.80`
-- Base source commit: `894fff4e82d427b5c5f7c6c240839c7aa42d507a`
-- CI run: `49116142757`
-- This ZIP is an uncommitted working-tree candidate based on the exact full-source artifact uploaded by Run `49116142757`.
-- The source manifest records the base commit, every packaged file, file sizes, SHA-256 hashes and modified paths. It does not claim that a new Git commit exists.
+- Accepted base commit: `d8ca3377e953639b5480c11596c438aa84432b6a`
+- Accepted CI run: `49119570605`
+- Accepted scope: K-04F2 test-only CR3 rollback, post-resume retention audit and profile-independent allocator checkpoint.
+- The current candidate is an uncommitted working-tree change based on the exact full-source artifact for the accepted base commit. The manifest records every packaged file, size and SHA-256; it does not claim a new Git commit.
 
-## CI outcome and root cause
+## K-04F2 exact-commit acceptance
 
-Run `49116142757` passed 341 repository Python tests, metadata and whitespace checks, Rustfmt for both workspaces, the dependency license audit (86 packages, zero policy failures), Memory Core tests, hosted-platform tests, Clippy, Kernel Release Build, ELF/W^X checks and ISO creation.
+Run `49119570605` passed 341 repository Python regressions, metadata and whitespace checks, Rustfmt in both workspaces, the resolved dependency license audit (86 packages, zero policy failures), Memory Core tests (89 plus one compile-fail Doc Test), telemetry Memory Core tests (90 plus one compile-fail Doc Test), the freestanding check, 33 Hosted Platform tests, both Clippy jobs, Kernel Release Build, ELF/W^X checks, ISO creation and all nine QEMU profiles.
 
-The normal QEMU kernel reached `final_runtime_ready`, emitted the Buddy runtime self-test and stress success markers, emitted `ZYROS_BOOT_MESSAGE_COMPLETE`, and halted safely. The QEMU acceptance script rejected the run because the serial log did not contain the required stack telemetry phase `post_allocator_pre_transition`.
+The profile-independent `post_allocator_pre_transition` checkpoint is emitted by the unconditional orchestrator after the final Buddy commit / capacity-fallback decision and before the optional CR3 rollback test. The CR3 profile resumed on the original root and emitted a zero post-resume failure mask. All four capacity-fallback profiles restored PMM and passed allocation/release probes.
 
-The cause was a profile-scope regression introduced during K-04F2 extraction: the generic allocator-boundary checkpoint had been moved into `cr3_rollback::run_test`, but that module and its call are compiled only with `qemu-cr3-rollback-test`. The normal profile therefore could not emit the required checkpoint. The existing Python ordering test concatenated the orchestrator and CR3 module sources, so it did not catch that the checkpoint had become feature-gated.
+The production ELF is 446,720 bytes with 1,421,312 allocated NOBITS bytes. The separate validation ELF is 563,720 bytes with 1,609,728 allocated NOBITS bytes. The nine-profile Stack report records 598 observations, a 16,248-byte maximum observed high-water and 49,032-byte minimum headroom. These are Bootstrap Stack observations, not proofs for future SMP, thread or user stacks.
 
-## Correction
+## K-04F3 candidate scope
 
-- Move `post_allocator_pre_transition` checkpoint emission to the unconditional top-level orchestrator.
-- Emit it once after the final Buddy commit / capacity-fallback decision and before the optional `cr3_rollback::run_test` call.
-- Remove the generic allocator checkpoint from the feature-gated CR3 rollback module.
-- Preserve `post_cr3_rollback` as the separate checkpoint owned by the CR3 rollback test phase.
-- Strengthen the boot-diagnostics regression to require exactly one checkpoint in the unconditional orchestrator and none in `cr3_rollback.rs`.
-- Update the CR3 phase regression to assert the checkpoint is not owned by the test-only module.
-- Preserve the stack telemetry validator's required phase list; do not weaken QEMU acceptance.
+- Extract the read-only post-IRETQ retention audit from `cr3_rollback.rs` into `cr3_retention_audit.rs`.
+- Introduce a typed `Cr3PostResumeRetentionInputs` context with immutable borrows of the candidate hierarchy, active page-table inspector, PMM allocator and claim words.
+- Keep CR3 transition preconditions, rollback arming, controlled `#UD`, IRETQ resume verification and dispatch in `cr3_rollback.rs`.
+- Preserve all ten independent failure-mask predicates, per-condition diagnostics, root/workspace/frame uniqueness checks, kernel and Stack translations/permissions, PMM accounting, claim cleanup and interrupt checks.
+- Preserve the `post_cr3_rollback` Stack checkpoint as the final audit checkpoint.
+- Keep the new module and call site gated by `qemu-cr3-rollback-test`.
+- Do not reclaim candidate frames, mutate allocator ownership, restore PMM, write CR3, enable interrupts, allocate on the heap or change production activation policy.
 
-## Runtime and safety boundaries
+## Local validation boundary
 
-- No CR3 transition, rollback instruction sequence, retention predicate, or failure-mask bit is changed.
-- Candidate page-table frame retention is unchanged.
-- PMM/Buddy ownership and capacity fallback are unchanged.
-- Production CR3 activation remains NO-GO.
-- The correction restores profile-independent telemetry rather than suppressing or renaming the missing phase.
-
-## Local validation
-
-- Focused boot/CR3/stack/terminal regression group: 80/80 passed.
-- Additional repository regression batches: 206 tests passed across the first 26 test modules.
-- Additional focused tests passed for QEMU summary, repository inventory, ELF footprint, workspace inventory, allocator telemetry, reservation phases and runtime workspace observations.
-- Project metadata check passed.
-- Python compilation passed for 52 script/test files.
-- Bash syntax validation passed for all 10 shell scripts.
-- The full repository suite was not completed in this local environment; GitHub CI must run the complete suite.
-- Rustfmt, Cargo build, Clippy, ELF inspection and QEMU must be re-run in GitHub CI. This environment does not claim those checks as locally completed for the corrected candidate.
+- Full Python regression suite: **349/349 passed**.
+- `scripts/check-project-metadata.py`: passed.
+- Python compilation: passed; Bash syntax: all scripts passed.
+- Source manifest: 238/238 file hashes verified in the completed package.
+- Python compilation and Bash syntax checks are supplementary source checks only.
+- Rustfmt, Cargo/Borrow Checker, Clippy, Kernel/ELF/W^X, ISO and all nine QEMU profiles require exact-commit GitHub CI.
+- Production CR3 activation remains **NO-GO** with the existing `RollbackMechanismNotVerified` blocker.

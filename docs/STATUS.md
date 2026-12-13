@@ -8,16 +8,16 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions Run `49106054451`** · `f74fa73b8d601031d04470b73022cfba5b9f294c` | **Passed** · K-04F1 final Stack watermark and terminal dispatch; all nine QEMU profiles |
-| Next source candidate | K-04F2 based on `f74fa73b8d601031d04470b73022cfba5b9f294c` | Uncommitted test-only CR3 rollback and post-resume retention extraction; exact-commit CI pending |
-| Kernel package | Run `49106054451` | `0.0.80` experimental |
-| Python repository regressions | Run `49106054451` | **329 passed** |
-| Host / hosted platform / dependency gates | Run `49106054451` | **89 Memory Core tests + 1 compile-fail Doc Test; telemetry build 90 + 1 Doc Test; 33 Hosted Platform tests; 86 packages audited; 0 policy failures** |
-| Clippy / Kernel warnings | Run `49106054451` | Both Clippy jobs passed with existing warnings; optimized Kernel build emitted existing warnings |
-| Kernel / ELF / W^X / ISO | Run `49106054451` | Release build and ISO passed; four PT_LOAD segments checked; no writable+executable segment; production ELF excludes QEMU-only Buddy test pool and allocator telemetry |
-| K-04E3 capacity fallback | Run `49106054451` | **4/4 profiles passed**; each reports `pmm_probe=1 committed=0 restored=1` |
-| QEMU / Stack telemetry | Run `49106054451` | **9/9 profiles**; 598 Stack checkpoints; peak high-water 16,248 bytes; minimum headroom 49,032 bytes |
-| Allocator telemetry | Run `49106054451` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks; peak free-block slots 58 |
+| Latest accepted exact-commit CI | **GitHub Actions Run `49119570605`** · `d8ca3377e953639b5480c11596c438aa84432b6a` | **Passed** · K-04F2 test-only CR3 rollback, post-resume retention audit and profile-independent allocator checkpoint; all nine QEMU profiles |
+| Next source candidate | K-04F3 based on `d8ca3377e953639b5480c11596c438aa84432b6a` | Extract the read-only post-IRETQ retention audit into a separately gated typed phase; exact-commit CI pending |
+| Kernel package | Run `49119570605` | `0.0.80` experimental |
+| Python repository regressions | Run `49119570605` | **341 passed** |
+| Host / hosted platform / dependency gates | Run `49119570605` | **89 Memory Core tests + 1 compile-fail Doc Test; telemetry build 90 + 1 Doc Test; 33 Hosted Platform tests; 86 packages audited; 0 policy failures** |
+| Clippy / Kernel warnings | Run `49119570605` | Both Clippy jobs passed with existing warnings; optimized Kernel build emitted existing warnings (58 Kernel warnings; 60 Memory Core test warnings including duplicates) |
+| Kernel / ELF / W^X / ISO | Run `49119570605` | Release build and ISO passed; four PT_LOAD segments checked; no writable+executable segment; production ELF excludes QEMU-only Buddy test pool and allocator telemetry |
+| K-04E3 capacity fallback | Run `49119570605` | **4/4 profiles passed**; each reports `pmm_probe=1 committed=0 restored=1` |
+| QEMU / Stack telemetry | Run `49119570605` | **9/9 profiles**; 598 Stack checkpoints; peak high-water 16,248 bytes; minimum headroom 49,032 bytes |
+| Allocator telemetry | Run `49119570605` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks; peak occupied free-block slots 58 |
 | Production CR3 activation | Current | **NO-GO** · one `RollbackMechanismNotVerified` blocker remains; rollback proof is test-only |
 | Stable OS release | Current | **Not released** |
 
@@ -34,15 +34,15 @@ remains Proposed for review; none of these future runtime controls is claimed
 as implemented.
 
 R-01A ELF/load-image inventory was accepted by exact-commit CI #234 and
-revalidated by CI #245. The default production ELF has a 444,920-byte file,
-a 1,803,327-byte PT_LOAD memory union, 1,355,776 bytes of `.bss`, and
-1,421,312 allocated NOBITS bytes. The separate QEMU validation ELF is 548,736
-bytes with a 1,998,431-byte PT_LOAD memory union and 1,609,728 NOBITS bytes.
+revalidated by Run `49119570605`. The default production ELF is 446,720 bytes,
+with a 1,805,775-byte PT_LOAD memory union, 1,355,776 bytes of `.bss`, and
+1,421,312 allocated NOBITS bytes. The separate QEMU validation ELF is 563,720
+bytes with a 2,062,991-byte PT_LOAD memory union and 1,609,728 NOBITS bytes.
 The QEMU guest is configured with 256 MiB; this does **not** establish a
 minimum-RAM support target.
 
 R-01B static-workspace inventory was accepted by exact-commit CI #235 and
-revalidated by CI #245. The validation ELF retains the 23-object registry and
+revalidated by Run `49119570605`. The validation ELF retains the 23-object registry and
 1,556,136 tracked symbol bytes. The default production ELF has 21 registered
 objects and 1,416,872 tracked symbol bytes; the 136 KiB Buddy page-table test
 pool and alias inventory are excluded. The inventory validates exact symbols,
@@ -50,29 +50,32 @@ capacities, alignment, non-overlap and unregistered large static objects. It
 does not claim live occupancy.
 
 R-01C physical-memory accounting was accepted by exact-commit CI #236 on
-`297a3e3f889b83a161424bd1faffdfccacef230e` and revalidated by CI #245. The
-normal 256 MiB QEMU profile contains 64,952 allocatable PMM frames and 60
-Buddy zones. The host-side collector reconciles memory-map ranges, reservation
+`297a3e3f889b83a161424bd1faffdfccacef230e` and revalidated by Run
+`49119570605`. The normal 256 MiB QEMU profile contains 64,952 allocatable PMM
+frames and 58 Buddy zones. The host-side collector reconciles memory-map ranges, reservation
 records, PMM frames, page-table ownership, HHDM coverage, Buddy metadata and
 committed zones. It adds no Kernel runtime instrumentation. See
 [RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md](RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md).
 
-R-01D1 was accepted by exact-commit CI #237 and revalidated in the CI #245
-resource artifact. The report aggregates 598 Bootstrap Stack phase observations
+R-01D1 was accepted by exact-commit CI #237 and revalidated by Run
+`49119570605`. The report aggregates 598 Bootstrap Stack phase observations
 across all nine QEMU profiles. The latest maximum observed high-water is
-16.24 KiB and the minimum headroom is 47.51 KiB. This remains observed
+15.87 KiB and the minimum headroom is 47.88 KiB. This remains observed
 bootstrap-stack telemetry, not a worst-case proof for future SMP, threads or
 user-mode paths.
 
 R-01D2A was accepted by exact-commit CI #238 and revalidated by CI #245 on
-`7105d702bce882df36d9ffe6b4a3526e351ce9d2`. The latest read-only cross-profile
-workspace matrix records up to 534 reservation records, 60 Buddy zones,
-64,952 source-derived free-block slots in the normal profile, 1,055 bitmap
-words, 9,600 prepared and committed descriptor bytes, 10 candidate table-frame
+`7105d702bce882df36d9ffe6b4a3526e351ce9d2` and revalidated by Run
+`49119570605`. The latest read-only cross-profile
+workspace matrix records up to 534 reservation records, 58 Buddy zones,
+64,952 source-derived free-block slots in the normal profile, 1,053 bitmap
+words, 13,456 prepared and committed descriptor bytes, 9 candidate table-frame
 tokens, 32 alias records, 525 critical mappings and 505 critical pages. These are profile observations
 and source-derived requirements, not allocator peak occupancy. Allocator
-peak-concurrent occupancy remains unavailable; cumulative issued-frame counts
-are not peak measurements.
+QEMU-only PMM/Buddy peak counters are available through R-01D5. Static
+workspace live occupancy and steady-state workload memory remain unavailable;
+source-derived capacities and cumulative issued-frame counts are not live or
+peak occupancy measurements.
 
 K-04D4 was accepted by exact-commit CI #242. The typed Activation Readiness
 phase retains the expected normal-boot `NO-GO` decision with exactly one
@@ -86,22 +89,25 @@ accepted by exact-commit CI #243. `BuddyFreeBlockSlot` is now 16 bytes with an
 explicit occupancy flag. The static array fell from 1.5 MiB to 1 MiB, saving
 512 KiB without changing the 65,536-slot capacity, split/merge behavior or PMM
 fallback. The CI #245 normal 256 MiB QEMU profile requires 64,952 slots,
-leaving 584 (99.11% utilization). The higher requirement than CI #243 reflects
+leaving 584 (99.11% utilization), revalidated by Run `49119570605`. The higher
+requirement than CI #243 reflects
 additional PMM frames made available by excluding the Buddy validation-only
 workspaces from the production image; it is not live occupancy.
 
 R-01D4 ([ADR-040](decisions/ADR-040-buddy-page-table-validation-build.md)) was
-accepted by exact-commit CI #245 (`7105d702bce882df36d9ffe6b4a3526e351ce9d2`).
+accepted by exact-commit CI #245 (`7105d702bce882df36d9ffe6b4a3526e351ce9d2`)
+and revalidated by Run `49119570605`.
 The default production ELF excludes the 128 KiB Buddy test pool and 8 KiB alias
 inventory; all eight specialized QEMU profiles retain the full experiment.
-The default ELF is 444,920 bytes with 1,421,312 NOBITS bytes, compared with
-548,736 bytes and 1,609,728 NOBITS bytes for the validation ELF. The 136 KiB
+The default ELF is 446,720 bytes with 1,421,312 NOBITS bytes, compared with
+563,720 bytes and 1,609,728 NOBITS bytes for the validation ELF. The 136 KiB
 named workspace removal is not conflated with the 184 KiB NOBITS delta.
 
 R-01D5 ([ADR-041](decisions/ADR-041-runtime-allocator-high-water-telemetry.md))
 was accepted at exact source commit
-`49d77ee7ea1101d40dbfba8665e2a8e073717e26`, CI Run `49028232128`. It adds
-feature-gated PMM and Buddy high-water counters and a nine-profile collector
+`49d77ee7ea1101d40dbfba8665e2a8e073717e26`, CI Run `49028232128`, and was
+revalidated by exact-commit Run `49119570605`. It adds feature-gated PMM and
+Buddy high-water counters and a nine-profile collector
 without changing allocator capacity, ownership, fallback or production build
 behavior. The nine-profile report measured a 517-frame PMM peak, a 15-frame
 Buddy peak, and 58 peak occupied Buddy free-block slots. The CR3 rollback
@@ -547,9 +553,12 @@ Buddy ownership or reclaim frames. Production CR3 activation remains NO-GO.
    commit `f74fa73b8d601031d04470b73022cfba5b9f294c`, CI Run `49106054451`.
    All nine QEMU profiles passed; maximum observed Stack high-water was
    16,248 bytes and minimum headroom was 49,032 bytes.
-7. **K-04F2 — Test-only CR3 rollback and post-resume retention audit:** candidate
-   extraction into `cr3_rollback.rs`, based on the accepted K-04F1 commit;
-   exact-commit CI pending.
+7. **K-04F2 — Test-only CR3 rollback and post-resume retention audit:** accepted
+   at exact commit `d8ca3377e953639b5480c11596c438aa84432b6a`, CI Run
+   `49119570605`. All nine QEMU profiles passed; the post-resume retention
+   audit reported `failure_mask=0`; production CR3 remains NO-GO.
+8. **K-04F3 — Post-resume retention-audit extraction:** candidate based on
+   `d8ca3377e953639b5480c11596c438aa84432b6a`; exact-commit CI pending.
 
 K-04E3 separates consuming and dropping the claim set from the post-drop
 atomic-word audit, ending the exclusive borrow before the independent audit.

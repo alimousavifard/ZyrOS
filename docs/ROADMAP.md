@@ -49,20 +49,21 @@ they do not introduce allocator peak counters. R-01D2A was revalidated by
 exact-commit CI #243. R-01D3 was accepted by exact-commit CI #243: it compacts
 `BuddyFreeBlockSlot` from 24 to 16 bytes, saves 512 KiB of static slot storage,
 and preserves the 65,536-slot capacity, split/merge behavior and PMM fallback.
-The CI #245 normal 256 MiB QEMU profile requires 64,952 slots and leaves 584
-slots of headroom; this is not proof of capacity for larger or different memory
-maps.
+The normal 256 MiB QEMU profile in Run `49119570605` requires 64,952 slots and
+leaves 584 slots of headroom; this is not proof of capacity for larger or
+different memory maps.
 
 R-01D4 ([ADR-040](decisions/ADR-040-buddy-page-table-validation-build.md)) was
-accepted by exact-commit CI #245. The default production ELF excludes the
+accepted by exact-commit CI #245 and revalidated by Run `49119570605`. The
+default production ELF excludes the
 128 KiB Buddy page-table test pool and 8 KiB alias inventory; all eight
 specialized QEMU profiles retain the complete experiment. The default ELF is
-444,920 bytes with 1,421,312 allocated NOBITS bytes, compared with 548,736
+446,720 bytes with 1,421,312 allocated NOBITS bytes, compared with 563,720
 bytes and 1,609,728 NOBITS bytes for the validation ELF. The 136 KiB named
 workspace removal is distinct from the 184 KiB NOBITS delta.
 
 R-01D5 ([ADR-041](decisions/ADR-041-runtime-allocator-high-water-telemetry.md))
-was accepted by exact-commit CI and revalidated by Run `49092878594`. It adds
+was accepted by exact-commit CI and revalidated by Run `49119570605`. It adds
 QEMU-only PMM/Buddy high-water telemetry with persistent PMM owner counters,
 per-zone Buddy peaks, aggregate multi-zone peaks and a fail-closed nine-profile
 report. It does not change allocator admission, metadata capacity, ownership,
@@ -212,7 +213,7 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-03 | Correct final Buddy workspace capacity fallback to PMM | **Accepted — CI #199**; four capacity-fallback profiles prove PMM restoration and allocation/release |
 | Kernel | K-03A | Keep the ACPI catalog in reserved BootInfo BSS | **Accepted — CI #199**; 32-byte snapshot and 16 KiB+ headroom in all nine profiles |
 | Kernel | K-03B | Align linker `.bss` output for 64 KiB-aligned static storage | **Accepted — CI #201**; symbol `0xffffffff80230000`, W^X, ISO and 9/9 QEMU pass |
-| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04D5, K-04E1, K-04E2, K-04E3 and K-04F1 accepted; K-04F2 candidate pending exact-commit CI** |
+| Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **In progress — K-04D5, K-04E1, K-04E2, K-04E3, K-04F1 and K-04F2 accepted; K-04F3 candidate pending exact-commit CI** |
 | Kernel | K-05 | ACPI, MMIO, interrupt controller and timer sequence | Existing ADR-034 and Kernel acceptance gates |
 | Platform | D-02 | Linux Managed Agent read-only prototype | D-01 plus Agent security/update design |
 | Platform | I-01 | Intelligence runtime and policy-bounded diagnostics | Existing hosted contracts; no Kernel privilege |
@@ -393,7 +394,7 @@ the 16 KiB target and 2 KiB hard minimum passed in every profile. K-03B is
 accepted. Preserve the 64 KiB bootstrap Stack, BSS reservations, W^X,
 ownership contracts and rollback behavior in future changes.
 
-## K-04 — Typed Boot Phases (in progress; through K-04F1 accepted at exact commit `f74fa73b8d601031d04470b73022cfba5b9f294c`, CI Run `49106054451`; K-04F2 candidate pending exact-commit CI)
+## K-04 — Typed Boot Phases (in progress; through K-04F2 accepted at exact commit `d8ca3377e953639b5480c11596c438aa84432b6a`, CI Run `49119570605`; K-04F3 candidate pending exact-commit CI)
 
 The current `src/boot/orchestrator/mod.rs` remains a large single-BSP
 orchestrator. Its post-BootInfo flow still includes Buddy zone planning and
@@ -658,28 +659,45 @@ This extraction must not perform CR3 switching, allocator ownership changes,
 PMM restoration, heap allocation or production activation. All nine QEMU
 profiles and at least 16,384 bytes of final Stack headroom remain required.
 
-### K-04F2 — Test-only CR3 rollback and post-resume retention audit (candidate)
+### K-04F2 — Test-only CR3 rollback and post-resume retention audit (accepted; CI Run `49119570605`)
 
-Extract the feature-gated CR3 rollback transition and its post-resume retention
-audit from `run_after_boot_info()` into `cr3_rollback.rs`, using a typed
-`Cr3RollbackInputs` context. The module is compiled only for
-`qemu-cr3-rollback-test`.
+The feature-gated CR3 transition was extracted from the top-level orchestrator
+into `cr3_rollback.rs` with a typed `Cr3RollbackInputs` context. The module is
+compiled only for `qemu-cr3-rollback-test`. The generic
+`post_allocator_pre_transition` Stack checkpoint remains in the unconditional
+orchestrator so Normal Boot and the test profile both emit it.
 
-Preserve the existing sequence and safety boundaries:
-- validate the deferred-PMM snapshot, claim words and disabled-interrupt state;
-- validate old and candidate CR3 roots before arming the test rollback;
-- load the detached candidate root only in the dedicated test profile and
-  provoke the controlled `#UD` rollback probe;
-- verify IRETQ resumed on the original root;
-- re-audit candidate root/workspace/frame uniqueness, kernel and active-stack
-  translations/permissions, PMM accounting, claim cleanup and interrupt state;
-- retain candidate page-table frames through the terminal test halt and emit
-  the existing post-resume and `post_cr3_rollback` diagnostics.
+Exact source commit `d8ca3377e953639b5480c11596c438aa84432b6a` passed Run
+`49119570605`: 341 Python regressions, both Rustfmt workspaces, the 86-package
+license audit, Memory Core and Hosted Platform tests, both Clippy jobs, Kernel
+Release Build, ELF/W^X, ISO and all nine QEMU profiles. The CR3 profile resumed
+on the original root and emitted a zero post-resume failure mask. All four
+capacity-fallback profiles restored PMM and passed allocation/release probes.
 
-This extraction must not reclaim candidate frames, reconstruct PMM, change
-allocator ownership, add production CR3 switching, enable interrupts, or
-change the normal NO-GO activation policy. Exact-commit CI must preserve all
-nine QEMU profiles and at least 16,384 bytes of final Bootstrap Stack headroom.
+The test retains all 512 candidate page-table frames through the terminal halt.
+No candidate frame is reclaimed, no PMM ownership is changed, and production
+CR3 activation remains NO-GO with the existing
+`RollbackMechanismNotVerified` blocker.
+
+### K-04F3 — Post-resume retention-audit extraction (candidate)
+
+Extract the read-only post-IRETQ retention audit from `cr3_rollback.rs` into a
+separately gated `cr3_retention_audit.rs` module with a typed
+`Cr3PostResumeRetentionInputs` context. Keep the transition module responsible
+only for preconditions, arming the controlled test rollback, verifying the
+original-root resume and dispatching the audit.
+
+The new phase must preserve all ten independent failure-mask predicates,
+candidate root/workspace/frame uniqueness checks, kernel and active-stack
+translation/permission checks, PMM accounting, claim cleanup, interrupt state,
+per-condition diagnostics and the final `post_cr3_rollback` Stack checkpoint.
+Its candidate page-table borrow must be read-only.
+
+This extraction must not reclaim candidate frames, mutate allocator state,
+restore PMM, issue CR3 writes, enable interrupts, allocate on the heap or alter
+the production NO-GO policy. Exact-commit CI must preserve all nine QEMU
+profiles, all existing ordered diagnostics and at least 16,384 bytes of final
+Bootstrap Stack headroom.
 
 ### Remaining K-04 substeps
 
@@ -699,8 +717,11 @@ nine QEMU profiles and at least 16,384 bytes of final Bootstrap Stack headroom.
    `49092878594`.
 9. **K-04F1 — Final Stack watermark and terminal dispatch:** accepted at exact
    commit `f74fa73b8d601031d04470b73022cfba5b9f294c`, CI Run `49106054451`.
-10. **K-04F2 — Test-only CR3 rollback and post-resume retention audit:** candidate
-    extraction into `cr3_rollback.rs`; exact-commit CI pending.
+10. **K-04F2 — Test-only CR3 rollback and post-resume retention audit:** accepted
+    at exact commit `d8ca3377e953639b5480c11596c438aa84432b6a`, CI Run
+    `49119570605`.
+11. **K-04F3 — Post-resume retention-audit extraction:** candidate in
+    `cr3_retention_audit.rs`; exact-commit CI pending.
 
 Every substep is a separate, reviewable source-organization change with no
 intended behavior change. Acceptance requires strict Rustfmt, all repository

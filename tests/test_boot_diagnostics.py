@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
 CR3_ROLLBACK = ROOT / "src" / "boot" / "orchestrator" / "cr3_rollback.rs"
+CR3_RETENTION_AUDIT = ROOT / "src" / "boot" / "orchestrator" / "cr3_retention_audit.rs"
 BUDDY_PAGE_TABLE = ROOT / "src" / "arch" / "x86_64" / "buddy_page_table.rs"
 CPU_INIT = ROOT / "src" / "boot" / "cpu_init.rs"
 BOOT_CAPTURE = ROOT / "src" / "boot" / "capture.rs"
@@ -21,7 +22,7 @@ MACHINE_INVENTORY = ROOT / "src" / "boot" / "orchestrator" / "machine_inventory.
 
 class BootDiagnosticTests(unittest.TestCase):
     def test_cr3_resume_diagnostics_use_real_line_terminators(self) -> None:
-        source = CR3_ROLLBACK.read_text(encoding="utf-8")
+        source = CR3_RETENTION_AUDIT.read_text(encoding="utf-8")
         start = source.index("root_verified=1 kernel_translation_verified=1")
         end = source.index("ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_PASSED", start)
         diagnostic_block = source[start:end]
@@ -29,7 +30,7 @@ class BootDiagnosticTests(unittest.TestCase):
         self.assertNotIn(r"status=verified\\r\\n", diagnostic_block)
 
     def test_cr3_retention_failure_marker_is_emitted_once(self) -> None:
-        source = CR3_ROLLBACK.read_text(encoding="utf-8")
+        source = CR3_RETENTION_AUDIT.read_text(encoding="utf-8")
         marker = "ZYROS_CR3_POST_RESUME_RETENTION_AUDIT_FAILED"
         self.assertEqual(source.count(marker), 1)
 
@@ -196,7 +197,8 @@ class BootDiagnosticTests(unittest.TestCase):
     def test_stage_local_stack_checkpoints_are_emitted_in_boot_order(self) -> None:
         orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
         cr3_rollback = CR3_ROLLBACK.read_text(encoding="utf-8")
-        source = orchestrator + cr3_rollback
+        retention_audit = CR3_RETENTION_AUDIT.read_text(encoding="utf-8")
+        source = orchestrator + cr3_rollback + retention_audit
         self.assertEqual(orchestrator.count('"post_allocator_pre_transition"'), 1)
         self.assertEqual(cr3_rollback.count('"post_allocator_pre_transition"'), 0)
         self.assertLess(
