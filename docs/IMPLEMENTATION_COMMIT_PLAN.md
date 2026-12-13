@@ -1422,9 +1422,18 @@ PMM/Buddy ownership model and production CR3 **NO-GO** boundary unchanged.
 Do not combine K-04 with production CR3 activation, APIC/IRQ enablement, SMP,
 runtime heap behavior or broad Clippy-warning cleanup.
 
-### K-05 / B2.0B.2 — Modular ACPI MADT/FADT snapshots (`ZYR.02.01.01.003`)
+### K-05 / B2.0B.2 — Modular ACPI MADT/FADT snapshots (`ZYR.02.01.01.003`) — Accepted by exact-commit CI Run `49159012712`
 
-**Proposed subject**
+**Acceptance record**
+
+- Exact source commit: `62c5bab0ecb6cb87e54a66773378b3601856c60c`.
+- Exact-commit CI Run `49159012712` passed Rustfmt, dependency governance,
+  Memory Core/Hosted Platform tests, Clippy, Kernel Release, ELF/W^X, ISO
+  and all nine QEMU profiles.
+- Normal QEMU validated the RSDT, MADT and FADT snapshots; the parser remains
+  read-only and does not activate MMIO, APIC/IOAPIC, interrupts or timers.
+
+**Original commit subject**
 
 ```text
 feat(acpi): capture bounded MADT and FADT snapshots

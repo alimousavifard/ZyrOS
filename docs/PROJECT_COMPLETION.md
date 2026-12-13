@@ -1,6 +1,6 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline:** latest accepted exact-commit CI Run `49147003699`, commit `74d9eb8ffcb7497d8f3e4f59b3454fb0b4a81341`, 2026-12-13.
+**Assessment baseline:** latest accepted exact-commit CI Run `49159012712`, commit `62c5bab0ecb6cb87e54a66773378b3601856c60c`, 2026-12-13.
 **Kernel package:** `0.0.80` experimental.
 **Release status:** no stable or generally usable OS release.
 
@@ -23,7 +23,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 - HHDM NX transaction and fault-injected rollback validation.
 - BSS-backed 512-slot critical page-table token workspace with allocator-bound
   token lifetimes.
-- ACPI RSDP capture and bounded, checksummed RSDT/XSDT root-table catalog.
+- ACPI RSDP capture, bounded checksummed RSDT/XSDT catalog, and accepted modular MADT/FADT parsers with a pointer-free 3,008-byte BSS snapshot (CI Run `49159012712`).
 - K-04F3 read-only CR3 post-resume retention audit accepted by exact-commit CI
   Run `49147003699`; all nine QEMU profiles passed, `failure_mask=0`, and
   512 candidate page-table frames remained retained. Production CR3 remains NO-GO.
@@ -58,7 +58,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 | Resource efficiency | Expanded policy proposed in ADR-038; R-01A/B/C/D1/D2A/D3/D4/D5 accepted through exact-commit CI Run `49028232128` | R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
 | Boot and CPU | Early implementation; K-04A through K-04F3 accepted by exact-commit CI Run `49147003699` | Hardware IRQ entry, interrupt-controller runtime, SMP and scheduling |
 | Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service; resource baseline and constrained-RAM matrix |
-| ACPI and hardware | RSDP and root-table catalog accepted; MADT/FADT parser is the next implementation candidate | PAT/MMIO, xAPIC/IOAPIC, IRQ dispatch and hardware timer |
+| ACPI and hardware | RSDP/root catalog and bounded MADT/FADT snapshots accepted by exact-commit CI Run `49159012712` | PAT/MMIO, xAPIC/IOAPIC, IRQ dispatch and hardware timer |
 | Kernel execution | Boot-time execution only | Heap, kernel threads, scheduler, process isolation, user mode, syscall ABI and IPC |
 | System platform | Four hosted contract crates | Native persistent services, storage, filesystem, networking and System API runtime |
 | Intelligence Core | Hosted model-router/profile contracts | Provider execution, policy runtime, context/memory, planner, agent runtime, broker and verification |
@@ -76,10 +76,11 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
    QEMU profiles. Then consider allocator peak-concurrent counters as a
    separately reviewed follow-up and proceed to R-02 constrained-memory
    validation only after the resource baseline is trustworthy.
-3. B2.0B.2 (`ZYR.02.01.01.003`): implement modular, bounded immutable ACPI
-   MADT/FADT snapshots; exact-commit CI pending.
-4. B2.0C/B2.1/B2.2/B2.3: PAT/MMIO, xAPIC/IOAPIC and one-shot hardware timer
-   proof.
+3. B2.0B.2 (`ZYR.02.01.01.003`) is accepted by exact-commit CI Run
+   `49159012712`; proceed to B2.0C (`ZYR.02.01.01.004`) for PAT discovery
+   and audited UC MMIO mapping.
+4. B2.1/B2.2/B2.3: xAPIC/IOAPIC, IRQ dispatch and one-shot hardware timer
+   proof, after PAT/MMIO acceptance.
 5. K-06 through K-09: heap, threads, scheduler, processes, user mode and
    syscall/IPC.
 6. S-01, I-01, D-01, D-02 and F-01: native services and hosted Intelligence/
@@ -89,7 +90,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 
 ## Release boundary
 
-The nine QEMU profiles validated by exact-commit CI Run `49147003699` prove the tested boot, exception,
+The nine QEMU profiles validated by exact-commit CI Run `49159012712` prove the tested boot, exception,
 IST, four PMM capacity-fallback paths, test-only CR3 rollback and HHDM NX
 rollback paths. They do not prove production CR3
 activation, SMP, preemption, user-mode isolation, filesystem durability,
@@ -161,3 +162,15 @@ legacy `test_boot_phase_split.py` matcher still expected the former multiline
 five-argument call. CI #203 corrected the matcher and accepted K-04A after
 the complete Rust/Kernel/ELF/ISO/nine-profile QEMU workflow. This is resolved
 history, not an open blocker.
+
+
+## B2.0B.2 — MADT/FADT accepted
+
+Exact-commit GitHub Actions Run `49159012712` on `62c5bab0ecb6cb87e54a66773378b3601856c60c` passed the
+bounded SDT/MADT/FADT parser, Kernel Release, ELF/W^X, ISO and all nine QEMU
+profiles. Normal QEMU captured a valid RSDT, MADT (one processor, one IOAPIC,
+five interrupt-source overrides) and FADT (24-bit PM-timer metadata available).
+The pointer-free ACPI platform snapshot occupies 3,008 bytes of BSS. The
+observed Bootstrap Stack high-water is 23,752 bytes with 41,528 bytes of
+minimum headroom. Parsing remains read-only: no MMIO, APIC/IOAPIC activation,
+timer read, interrupt enablement or Production CR3 activation is authorized.

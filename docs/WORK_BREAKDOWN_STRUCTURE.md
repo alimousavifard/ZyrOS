@@ -28,10 +28,10 @@ a higher level until its dependencies and design are understood.
 | WBS | Element | Current state / dependency |
 |---|---|---|
 | `ZYR.02.01` | Boot and firmware discovery | Early boot and ACPI discovery foundations accepted |
-| `ZYR.02.01.01` | ACPI discovery and immutable firmware snapshots | B2.0A and B2.0B.1 accepted; B2.0B.2 is next |
+| `ZYR.02.01.01` | ACPI discovery and immutable firmware snapshots | B2.0A, B2.0B.1 and B2.0B.2 accepted; PAT/MMIO is next |
 | `ZYR.02.01.01.001` | RSDP capture and validation | Accepted; legacy alias B2.0A |
 | `ZYR.02.01.01.002` | RSDT/XSDT root-table catalog | Accepted; legacy alias B2.0B.1 |
-| `ZYR.02.01.01.003` | MADT/FADT bounded snapshots | Candidate; legacy alias B2.0B.2 |
+| `ZYR.02.01.01.003` | MADT/FADT bounded snapshots | Accepted by exact-commit CI Run `49159012712`; legacy alias B2.0B.2 |
 | `ZYR.02.01.01.004` | PAT discovery and UC MMIO mapping | Planned; requires safe cache-attribute and alias contracts |
 | `ZYR.02.01.02` | Interrupt and timer architecture | Planned; requires MADT/FADT and PAT/MMIO |
 | `ZYR.02.01.02.001` | xAPIC/IOAPIC, IRQ vectoring and dispatch | Planned; legacy alias B2.1 |

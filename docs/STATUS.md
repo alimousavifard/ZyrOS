@@ -8,29 +8,25 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions Run `49147003699`** · `74d9eb8ffcb7497d8f3e4f59b3454fb0b4a81341` | **Passed** · K-04F3; all nine QEMU profiles |
-| Python repository regressions | Run `49147003699` | **351 passed** |
-| Host memory core | Run `49147003699` | **89 tests passed + 1 compile-fail documentation test** |
-| QEMU-only memory telemetry build | Run `49147003699` | **90 tests passed + 1 compile-fail documentation test** |
-| Hosted platform contracts | Run `49147003699` | **33 tests passed** across four crates |
-| Dependency governance | Run `49147003699` | **86 packages audited; zero policy failures** |
-| Rustfmt / Clippy | Run `49147003699` | Both Rust workspaces formatted; both Clippy jobs passed with existing non-blocking warnings |
-| Kernel / ELF / W^X / ISO | Run `49147003699` | Release Kernel and ISO passed; four PT_LOAD segments checked; no writable+executable segment |
-| QEMU profiles | Run `49147003699` | **9/9 passed**: Normal, Exception, IST1, CR3 rollback, HHDM NX rollback and four Buddy capacity fallbacks |
-| CR3 post-resume retention | Run `49147003699` | **`failure_mask=0`**; 512 candidate frames retained; production activation remains NO-GO |
-| Bootstrap Stack | Run `49147003699` | Peak high-water **16,248 B**; minimum headroom **49,032 B** |
-| Runtime allocator telemetry | Run `49147003699` | PMM peak **517 frames**; Buddy peak **15 frames** across nine profiles |
+| Latest accepted exact-commit CI | **GitHub Actions Run `49159012712`** · `62c5bab0ecb6cb87e54a66773378b3601856c60c` | **Passed** · B2.0B.2 MADT/FADT; all nine QEMU profiles |
+| Python repository regressions | Run `49159012712` | **363 passed** |
+| Host memory core | Run `49159012712` | **89 tests passed + 1 compile-fail documentation test** |
+| QEMU-only memory telemetry build | Run `49159012712` | **90 tests passed + 1 compile-fail documentation test** |
+| Hosted platform contracts | Run `49159012712` | **33 tests passed** across four crates |
+| Dependency governance | Run `49159012712` | **86 packages audited; zero policy failures** |
+| Rustfmt / Clippy | Run `49159012712` | Both Rust workspaces formatted; both Clippy jobs passed with non-blocking warnings |
+| Kernel / ELF / W^X / ISO | Run `49159012712` | Release Kernel and ISO passed; four PT_LOAD segments checked; no writable+executable segment |
+| QEMU profiles | Run `49159012712` | **9/9 passed**: Normal, Exception, IST1, CR3 rollback, HHDM NX rollback and four Buddy capacity fallbacks |
+| ACPI platform snapshots | Run `49159012712` | RSDT, MADT and FADT checksums valid; one processor, one IOAPIC, five overrides; PM-timer metadata captured |
+| Bootstrap Stack | Run `49159012712` | Peak high-water **23,752 B**; minimum headroom **41,528 B** |
+| Runtime allocator telemetry | Run `49159012712` | PMM peak **517 frames**; Buddy peak **15 frames / 5 blocks** across nine profiles |
 | Production CR3 activation | Current | **NO-GO** · rollback is test-only; no production activation authorization |
 | Stable OS release | Current | **Not released** |
 
-K-04F3 is accepted at the exact commit above. The feature-gated CR3 rollback
-Kernel build and post-resume read-only audit passed; all nine QEMU profiles
-passed. The normal production path still does not activate candidate CR3.
-
-The latest source archive used for the next ACPI increment is a separate
-implementation candidate. MADT/FADT parser code, its BSS workspace and its
-new diagnostics are **not accepted** until they pass exact-commit Rustfmt,
-Cargo/Clippy, Kernel/ELF/ISO and all nine QEMU profiles.
+K-04F3 and B2.0B.2 are accepted at their exact-commit CI baselines. Run
+`49159012712` accepted the bounded MADT/FADT parser and its pointer-free
+3,008-byte BSS snapshot. The normal production path still does not activate
+candidate CR3, APIC, IOAPIC, MMIO or interrupts.
 
 ### 1.1 Cross-cutting resource-efficiency policy
 

@@ -1,43 +1,74 @@
-# ZyrOS — B2.0B.2 modular ACPI platform-table snapshot candidate
+# ZyrOS — B2.0B.2 modular ACPI platform-table snapshots
 
 ## Accepted source baseline
 
 - Project: ZyrOS
 - Kernel package: `0.0.80` (experimental)
-- Accepted base commit: `74d9eb8ffcb7497d8f3e4f59b3454fb0b4a81341`
-- Accepted CI run: `49147003699`
-- Accepted baseline: K-04F3 read-only CR3 post-resume retention audit; all nine QEMU profiles passed, `failure_mask=0`, 512 candidate frames retained, production CR3 remains NO-GO.
+- Exact source commit: `62c5bab0ecb6cb87e54a66773378b3601856c60c`
+- Exact-commit GitHub Actions run: `49159012712`
+- Result: **Accepted** — Rustfmt, dependency governance, host tests, Clippy,
+  Kernel Release, ELF/W^X, ISO and all nine QEMU profiles passed.
 
-## Candidate work package
+## Accepted work package
 
 - Stable WBS: `ZYR.02.01.01.003`
 - Legacy milestone aliases: `B2.0B.2`, `K-05` first increment
-- Proposed commit subject: `feat(acpi): capture bounded MADT and FADT snapshots`
-- Candidate status: **not exact-commit CI accepted**.
+- Commit subject: `feat(acpi): capture bounded MADT and FADT snapshots`
 
-## Candidate implementation
+## Delivered implementation
 
-- Keep RSDP/root discovery in `src/boot/acpi.rs`.
-- Add `src/boot/acpi/sdt.rs` for common SDT header, length and checksum checks.
-- Add `src/boot/acpi/madt.rs` for bounded x86 Local APIC, x2APIC, IOAPIC, interrupt-source override and NMI records.
-- Add `src/boot/acpi/fadt.rs` for fixed-feature and legacy/extended PM-timer metadata.
-- Store the larger pointer-free MADT/FADT records in a dedicated BSS workspace; keep the BootInfo/allocator handoff small.
-- Add synthetic valid/malformed parser contracts, QEMU diagnostics, stack checkpoint, resource inventory registration and stable WBS/ADR documentation.
+- `src/boot/acpi/sdt.rs`: bounded SDT header, length, signature and checksum validation.
+- `src/boot/acpi/madt.rs`: bounded x86 Local APIC, x2APIC, IOAPIC,
+  interrupt-source override and NMI records.
+- `src/boot/acpi/fadt.rs`: fixed-feature and legacy/extended PM-timer metadata.
+- `src/boot/acpi.rs`: child-table discovery, range validation and immutable
+  platform-snapshot publication.
+- Dedicated pointer-free BSS storage: **3,008 bytes**.
+- Synthetic malformed/valid parser contracts and QEMU diagnostics.
 
-## Safety and non-goals
+## Exact-commit validation evidence
 
-This increment performs firmware parsing only. It must not perform MMIO, port I/O, APIC/IOAPIC register access, PIC masking, timer reads, interrupt enablement, SMP startup, heap allocation, PMM/Buddy ownership changes or Production CR3 activation. Unknown but well-formed MADT records are skipped; malformed known records and capacity overflow fail closed.
+- Python repository regressions: **363 passed**.
+- Host Memory Core: **89 passed** plus one compile-fail documentation test.
+- QEMU telemetry Memory Core: **90 passed** plus one compile-fail documentation test.
+- Hosted Platform: **33 passed** across four crates.
+- Dependency governance: **86 packages inspected; zero policy failures**.
+- Rustfmt: both Kernel and Hosted Platform workspaces passed.
+- Clippy: both workspaces passed with non-blocking warnings.
+- Kernel Release, ELF/W^X and ISO: passed; four `PT_LOAD` segments, no W+X segment.
+- QEMU: **9/9 profiles passed** — Normal, Exception, IST1, CR3 rollback,
+  HHDM NX rollback and four Buddy capacity-fallback profiles.
+- ACPI Normal QEMU diagnostics: RSDT with five entries; MADT revision 3
+  (one processor, one IOAPIC, five overrides); FADT revision 3, 244 bytes,
+  24-bit PM timer metadata available; all consumed-table checksums valid.
+- Bootstrap Stack: peak observed high-water **23,752 bytes**; minimum
+  headroom **41,528 bytes** across the nine profiles.
+- Runtime allocator telemetry: PMM peak **517 frames**; Buddy peak
+  **15 frames** and five blocks across the nine profiles.
+- Production ELF: 456,600-byte file; `PT_LOAD` memory union 1,812,439 bytes;
+  allocated NOBITS 1,425,408 bytes.
+- Resource inventory: 22 registered production objects; 1,419,888 tracked
+  symbol bytes; 99.61% named-BSS coverage; no overlap.
 
-## Local validation boundary
+## Safety boundaries
 
-The source candidate is being prepared from the exact accepted source archive and is subject to Python regression and metadata checks. The current local environment has no `rustc`, `cargo`, `rustfmt` or QEMU. Therefore Rust formatting, borrow checking, Clippy, freestanding Kernel build, ELF/W^X, ISO and all nine QEMU profiles remain unverified until exact-commit GitHub CI.
+This increment performs firmware parsing only. It does not perform MMIO,
+port I/O, APIC/IOAPIC register access, PIC masking, timer reads, interrupt
+enablement, SMP startup, heap allocation, PMM/Buddy ownership changes or
+Production CR3 activation. Production CR3 remains **NO-GO**.
 
-## Latest exact-commit CI evidence
+## Resource interpretation
 
-- CI run: `49157301394`
-- Tested commit: `311d3f23682d2bd917a3d92847e23f21d0816dad`
-- Rustfmt, dependency-license audit, hosted/memory-core tests, Clippy and Kernel Release Build passed.
-- ELF footprint generation passed: 354,423 PT_LOAD file bytes; 1,812,439 PT_LOAD memory bytes; 1,425,408 allocated NOBITS bytes.
-- Static workspace inventory stopped on the ACPI entry's unsupported `occupancy_status` value `fixed_capacity_snapshot`. The registry contract accepts only `unknown` or `measured`.
-- No ISO or QEMU profile ran in this attempt. The ACPI occupancy classification is corrected to `unknown` because no live high-water occupancy measurement exists; fixed-capacity shape remains documented separately.
-- Candidate remains **not accepted** until the corrected exact commit passes inventory, ISO and required QEMU evidence.
+- The 256 MiB QEMU guest is a test configuration, not a minimum-RAM support claim.
+- Buddy free-block capacity remains 65,536 slots. The current source-derived
+  requirement is 64,951 slots with 585 slots of headroom; this is not live
+  occupancy. Runtime Buddy peak allocation is a separate 15-frame measurement.
+- The ACPI BSS snapshot is 3,008 bytes. The observed Bootstrap Stack high-water
+  increased to 23,752 bytes, leaving 41,528 bytes of measured headroom.
+- No workspace capacity reduction is authorized by this run.
+
+## Next work package
+
+- `ZYR.02.01.01.004` — PAT discovery and audited UC MMIO mapping.
+- Keep PAT inspection and page-attribute policy separate from actual APIC
+  activation. Preserve W^X, alias checks, rollback and production CR3 NO-GO.

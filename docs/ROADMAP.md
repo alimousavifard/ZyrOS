@@ -222,7 +222,7 @@ commitment. Product validation may change the initial host target.
 | Kernel | K-03A | Keep the ACPI catalog in reserved BootInfo BSS | **Accepted — CI #199**; 32-byte snapshot and 16 KiB+ headroom in all nine profiles |
 | Kernel | K-03B | Align linker `.bss` output for 64 KiB-aligned static storage | **Accepted — CI #201**; symbol `0xffffffff80230000`, W^X, ISO and 9/9 QEMU pass |
 | Kernel | K-04 | Extract Typed Boot Phases without behavior changes | **Accepted through K-04F3 — exact-commit CI Run `49147003699`, commit `74d9eb8`; all nine QEMU profiles passed** |
-| Kernel | K-05 | ACPI, MMIO, interrupt controller and timer sequence | Existing ADR-034 and Kernel acceptance gates |
+| Kernel | K-05 | ACPI, MMIO, interrupt controller and timer sequence | B2.0B.2 accepted by exact-commit CI Run `49159012712`; next B2.0C PAT/MMIO |
 | Platform | D-02 | Linux Managed Agent read-only prototype | D-01 plus Agent security/update design |
 | Platform | I-01 | Intelligence runtime and policy-bounded diagnostics | Existing hosted contracts; no Kernel privilege |
 | Integration | F-01 | First two-Node Device Management MVP | D-01, D-02 and secure enrollment/transport contracts |
@@ -311,10 +311,20 @@ validate the RSDT/XSDT checksum or parse child tables.
 
 C1.3.18 adds bounded RSDT/XSDT parsing and a pointer-free entry catalog. The
 root-catalog milestone was accepted by exact-commit CI Run `49147003699` as part
-of the cumulative source baseline; all nine QEMU profiles passed. The accepted
-root-catalog boundary remains read-only; child MADT/FADT parsing is the next
-separately numbered increment. It does not map MMIO, touch APIC registers or
+of the cumulative source baseline. B2.0B.2 subsequently added bounded child
+MADT/FADT parsing and was accepted by exact-commit CI Run `49159012712`. Both
+boundaries remain read-only; they do not map MMIO, touch APIC registers or
 enable interrupts.
+
+### B2.0B.2 — MADT/FADT bounded snapshots accepted
+
+Exact-commit GitHub Actions Run `49159012712` on `62c5bab0ecb6cb87e54a66773378b3601856c60c` passed Rustfmt,
+dependency governance, Memory Core and Hosted Platform tests, both Clippy
+workspaces, Kernel Release, ELF/W^X, ISO and all nine QEMU profiles. Normal
+QEMU reported a valid MADT (one processor, one IOAPIC, five overrides) and
+FADT (24-bit PM-timer metadata available), with valid consumed-table checksums.
+The pointer-free platform snapshot occupies 3,008 bytes of BSS. The parser
+does not perform MMIO, APIC/IOAPIC access, timer reads or interrupt enablement.
 
 
 Normal boot must keep maskable interrupts disabled until the complete controller,

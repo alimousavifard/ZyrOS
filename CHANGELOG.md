@@ -1,10 +1,20 @@
-## Unreleased — B2.0B.2 candidate (`ZYR.02.01.01.003`)
+## Accepted — B2.0B.2 modular ACPI MADT/FADT snapshots (CI Run `49159012712`)
 
-- Add modular, allocation-free ACPI SDT, MADT and FADT parsing boundaries.
-- Capture bounded x86 interrupt-topology and PM-timer metadata into a dedicated BSS snapshot.
-- Add synthetic malformed-table contracts, QEMU diagnostics and stack/resource inventory tracking.
-- No APIC, MMIO, IRQ, timer or Production CR3 activation is introduced.
-- **Validation pending:** exact-commit Rustfmt, Cargo/Clippy, Kernel/ELF/W^X, ISO and nine-profile QEMU CI.
+- Exact source commit: `62c5bab0ecb6cb87e54a66773378b3601856c60c`; stable WBS: `ZYR.02.01.01.003`.
+- Added bounded, allocation-free SDT, MADT and FADT parser modules and a
+  pointer-free 3,008-byte BSS-backed platform snapshot.
+- Captured x86 processor/APIC topology, IOAPIC descriptors, interrupt-source
+  overrides, NMI metadata and legacy/extended PM-timer facts.
+- Exact-commit CI passed 363 Python regressions, 89 host Memory Core tests,
+  90 telemetry Memory Core tests, 33 Hosted Platform tests, 86-package
+  dependency governance, both Rustfmt workspaces, both Clippy jobs,
+  Kernel Release, ELF/W^X, ISO and all nine QEMU profiles.
+- Normal QEMU validated one processor, one IOAPIC, five overrides and
+  available 24-bit PM-timer metadata; consumed-table checksums were valid.
+- Stack high-water: 23,752 bytes; minimum headroom: 41,528 bytes across
+  nine profiles. PMM peak: 517 frames; Buddy peak: 15 frames / five blocks.
+- No APIC, MMIO, IRQ, timer access, interrupt enablement or Production CR3
+  activation is introduced. Production CR3 remains NO-GO.
 
 ## Accepted — K-04F2 test-only CR3 rollback and post-resume retention audit (CI Run `49119570605`)
 
