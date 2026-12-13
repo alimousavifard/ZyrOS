@@ -73,3 +73,24 @@ The production ELF is 446,720 bytes with 1,421,312 allocated NOBITS bytes. The s
 - This formatting-only candidate was subsequently checked out as commit
   `85cd5d2dde3d1012502a772bc1935cfe1fabfa99` in Run `49137176711`; see the
   compile-gate result and current correction candidate above.
+
+## CI Run 49142733727 — read-only inspector correction formatting gate
+
+- Checked-out commit: `306b8c58c80a14de8978ad399ccc2c5cae15e682` (`fix(boot): inspect retained CR3 root read-only`).
+- Repository Python regressions: **350/350 passed**.
+- Project metadata check: passed; Hosted Platform Rustfmt: passed.
+- Kernel Rustfmt: failed on one formatting-only difference in
+  `src/arch/x86_64/paging_inspect.rs` at `PageTableInspector::for_root`.
+  Rustfmt requires the root-address predicate to be a single line.
+- The workflow stopped at the Rustfmt gate. Cargo/Borrow Checker, Clippy,
+  Kernel Build, ELF/W^X, ISO and all nine QEMU profiles were not run.
+- No QEMU boot diagnostics or ISO were produced in this run. The uploaded
+  artifacts were the full source snapshot and hosted-platform lockfile.
+- Local correction candidate: apply only Rustfmt's exact one-line layout to
+  the predicate. No logic, safety contract, memory ownership, CR3 behavior,
+  diagnostics, failure-mask predicate or production activation policy changes.
+- Local validation after the formatting correction: **350/350 Python tests**
+  and project metadata check passed. Rustfmt/Cargo/Clippy/QEMU remain
+  unverified because this local environment has no Rust toolchain or QEMU.
+- Production CR3 activation remains **NO-GO** pending exact-commit CI
+  compilation and runtime acceptance.

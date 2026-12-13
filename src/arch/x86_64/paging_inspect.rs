@@ -295,9 +295,7 @@ impl<'a> PageTableInspector<'a> {
         &self,
         root_physical_address: u64,
     ) -> Result<Self, PageTableInspectError> {
-        if root_physical_address == 0
-            || root_physical_address & !self.physical_address_mask != 0
-        {
+        if root_physical_address == 0 || root_physical_address & !self.physical_address_mask != 0 {
             return Err(PageTableInspectError::InvalidRootAddress);
         }
 
