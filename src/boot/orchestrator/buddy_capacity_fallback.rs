@@ -56,21 +56,17 @@ pub(crate) fn restore_pmm_after_capacity_failure<'a, S: memory::MemoryRegionSour
     handoff_reservation_count: usize,
     fault_workspace: Option<&'static str>,
 ) -> memory::PhysicalFrameAllocator<'a, S> {
-    let (
-        restored_domain,
-        restored_reservations,
-        restored_frame_size,
-        restored_accounting,
-    ) = match final_handoff_domain.into_domain_parts() {
-        Ok(parts) => parts,
-        Err(_) => {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Buddy capacity fallback could not recover the untransferred physical domain.\r\n",
-            );
-            debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-    };
+    let (restored_domain, restored_reservations, restored_frame_size, restored_accounting) =
+        match final_handoff_domain.into_domain_parts() {
+            Ok(parts) => parts,
+            Err(_) => {
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Buddy capacity fallback could not recover the untransferred physical domain.\r\n",
+                );
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        };
 
     if restored_accounting != late_pmm_accounting
         || !restored_accounting.is_consistent()

@@ -4669,16 +4669,15 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
                     final_claim_set,
                     &handoff_claim_words[..],
                 );
-                let restored_pmm =
-                    buddy_capacity_fallback::restore_pmm_after_capacity_failure(
-                        final_handoff_domain,
-                        &mut pmm_buddy_fallback_storage[..],
-                        late_pmm_accounting,
-                        late_expected_frames,
-                        frame_size,
-                        handoff_reservation_count,
-                        BUDDY_CAPACITY_FAULT_WORKSPACE,
-                    );
+                let restored_pmm = buddy_capacity_fallback::restore_pmm_after_capacity_failure(
+                    final_handoff_domain,
+                    &mut pmm_buddy_fallback_storage[..],
+                    late_pmm_accounting,
+                    late_expected_frames,
+                    frame_size,
+                    handoff_reservation_count,
+                    BUDDY_CAPACITY_FAULT_WORKSPACE,
+                );
                 #[cfg(feature = "qemu-runtime-memory-telemetry")]
                 crate::boot::diagnostics::report_pmm_runtime_telemetry(
                     &ZYROS_PHYSICAL_MEMORY_DOMAIN_OWNER,
