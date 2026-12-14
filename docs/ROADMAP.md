@@ -274,7 +274,7 @@ The normal boot's expected production activation decision remains `NO-GO`.
 ## B2 — Interrupt controller and hardware timer
 
 The design phase is recorded in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
-WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted by exact-commit CI through Run `49361261614`. WP05 Gate A.2.2.1 active transaction planning is the current candidate; A.2.2.2/2.2.3 and Gate B remain blocked.
+WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted. CI #305 passed build/resource gates but failed closed in exception QEMU because an active page-table HHDM alias is executable. A.2.2.1 remains blocked pending a complete NX-alias remediation design; A.2.2.2/2.2.3 and Gate B remain blocked.
 
 Required sequence:
 1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
@@ -378,19 +378,29 @@ CR3/CR4 directly and uses CPUID-only PCID/INVPCID queries; it does not read
 EFER/MSR. Serial evidence uses `software_pte_writes=0` to distinguish software
 PTE writes from hardware-managed Accessed-bit effects (ADR-031).
 
-### B2.1 WP05 Gate A.2.2.1 — active transaction plan (Candidate)
+### B2.1 WP05 Gate A.2.2.1 — active transaction plan (Blocked by HHDM NX)
 
-The current candidate inventories active table frames and their HHDM aliases,
-refreshes PAT and APIC page-bound alias audits, requires zero pre-existing APIC
-aliases, computes the exact missing intermediate-table count, and prepares one
-`InvlpgCurrentPage` plan per APIC page. It allocates only the required number
-of temporary frames from the existing 16-frame Buddy test zone, verifies
-RW/Supervisor/NX HHDM access, zeroes and releases them. It performs no active
-PTE write or TLB operation. Exact-commit CI is pending.
+CI Run `49380721638` passed Python, Rustfmt, dependency governance, Memory Core,
+Hosted Platform, Clippy, Kernel Release, ELF/W^X, ISO and Normal QEMU. The
+exception-test QEMU profile failed closed in `audit_active_table_hhdm` because
+at least one active page-table frame's HHDM alias is executable.
 
-A.2.2.2 will implement active-root PTE publication and local INVLPG.
-A.2.2.3 will add partial-failure rollback, unmap, alias proof and safe frame
-reclamation. Gate B remains blocked until both are accepted.
+This is a real memory-permission precondition, not a formatting or CI-host
+failure. The 16-frame Buddy HHDM NX transaction covers only its dedicated test
+zone; it does not harden all active page-table frames. Do not remove the NX
+check. The diagnostic-only follow-up reports the number of executable table
+aliases, first physical frame, HHDM virtual address and leaf size.
+
+Before A.2.2.1 can pass, design a separate NX-hardening transaction that
+inventories every alias. A 4 KiB leaf can be handled with an exact PTE
+transaction; a large leaf requires auditing its complete physical range or a
+safe page-size split. No shared large leaf may be made NX based only on one
+target frame. The hardening phase must pre-plan local TLB invalidations,
+revalidate CPU/PTE state, rollback every partial write, and prove all aliases
+RW/Supervisor/NX.
+
+A.2.2.2 active-root PTE publication and A.2.2.3 rollback/unmap/reclamation
+remain blocked until the active page-table HHDM precondition is proven.
 
 Normal boot must keep maskable interrupts disabled until the complete controller,
 IDT, stack, routing and recovery contracts are independently validated.

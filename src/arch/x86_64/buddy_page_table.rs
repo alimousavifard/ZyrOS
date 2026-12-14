@@ -1897,13 +1897,34 @@ pub fn run(
     // any active PTE. This proves the live page-table path, PAT/alias policy,
     // exact missing-table count and local INVLPG strategy before A.2.2.2 is
     // allowed to perform its first write.
-    let active_transaction_plan = active_apic_transaction::prepare_active_transaction_plan(
+    let active_transaction_plan = match active_apic_transaction::prepare_active_transaction_plan(
         apic_mmio_candidate,
         active,
         direct_map,
         active_page_table_frame_storage,
-    )
-    .map_err(|error| error.as_str())?;
+    ) {
+        Ok(plan) => plan,
+        Err(error) => {
+            if let Some((count, physical, virtual_address, leaf_bytes)) =
+                error.active_table_hhdm_executable_details()
+            {
+                crate::arch::x86_64::serial::write_str(
+                    "[APIC-ACTIVE-TXN-BLOCKER] reason=active_table_hhdm_executable count=",
+                );
+                crate::arch::x86_64::serial::write_dec_u64(count as u64);
+                crate::arch::x86_64::serial::write_str(" first_physical=");
+                crate::arch::x86_64::serial::write_hex_u64(physical);
+                crate::arch::x86_64::serial::write_str(" first_hhdm_virtual=");
+                crate::arch::x86_64::serial::write_hex_u64(virtual_address);
+                crate::arch::x86_64::serial::write_str(" first_leaf_bytes=");
+                crate::arch::x86_64::serial::write_dec_u64(leaf_bytes);
+                crate::arch::x86_64::serial::write_str(
+                    " policy=fail_closed active_pte_writes=0 tlb_invalidations=0\r\n",
+                );
+            }
+            return Err(error.as_str());
+        }
+    };
     stack_checkpoint("buddy_apic_active_plan_prepared", stack_start, stack_end);
 
     let required_active_table_frames = active_transaction_plan.required_table_frames() as usize;

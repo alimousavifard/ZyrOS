@@ -1,3 +1,27 @@
+## Latest exact-commit CI — WP05 A.2.2.1 HHDM NX blocker (Run 49380721638)
+
+- Exact tested source commit: `2af291fdb6db09b7ca2d3fc12f168b8ea9412e9e`.
+- GitHub Actions Run `49380721638` (CI #305): **FAILURE**, 1m58s, six artifacts.
+- 424 Python regressions and Project Metadata passed.
+- Both Rustfmt workspaces passed; dependency license audit passed.
+- Memory Core host/freestanding/telemetry, Hosted Platform, both Clippy jobs,
+  Kernel Release, ELF inspection, W^X, normal and exception ISO builds passed.
+- Normal QEMU boot passed. Exception-test QEMU failed after 30 seconds in the
+  Buddy-backed page-table experiment:
+  `active page-table HHDM alias is executable`.
+- The active APIC transaction planner correctly refuses to proceed when an
+  active page-table frame is writable and supervisor-only but executable
+  through HHDM. The existing 16-frame Buddy NX transaction covers only its
+  dedicated test zone, not every active page-table frame.
+- Production ELF: 480,304 B; SHA-256
+  `91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`;
+  PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B.
+- Validation ELF: 625,728 B; PT_LOAD memory 2,060,879 B; allocated NOBITS
+  1,609,728 B; validation `.bss` 1,544,192 B.
+- Stack high-water 23,736 B; minimum headroom 41,544 B.
+- Gate A.2.2.1 remains unaccepted. A.2.2.2, Gate B, interrupt enablement,
+  SMP and Production CR3 remain NO-GO.
+
 ## Latest exact-commit CI — WP05 Gate A.2.2.1 candidate (Run 49375746117)
 
 - Exact tested source commit: `53a1673cf68545b7eda0f196a483847de3cdb75d`.

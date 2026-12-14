@@ -1,3 +1,20 @@
+## Unreleased — WP05 A.2.2.1 HHDM NX blocker found in CI #305
+
+- Exact tested source commit: `2af291fdb6db09b7ca2d3fc12f168b8ea9412e9e`;
+  GitHub Actions Run `49380721638` failed in the exception-test QEMU profile.
+- 424 Python regressions, Project Metadata, both Rustfmt workspaces, dependency
+  governance, Memory Core host/freestanding/telemetry, Hosted Platform, both
+  Clippy jobs, Kernel Release, ELF/W^X, both ISOs and Normal QEMU passed.
+- Exception QEMU reached the Buddy-backed page-table experiment and failed
+  closed because an active page-table frame's HHDM alias is executable.
+- The existing 16-frame Buddy NX transition hardens only the dedicated test
+  zone, not the complete active page-table inventory. Do not weaken the
+  RW/Supervisor/NX requirement or begin active PTE publication.
+- Diagnostic follow-up records the executable-alias count, first physical
+  frame, HHDM virtual address and leaf size. It performs no PTE write or TLB
+  invalidation. A complete alias audit and safe 4 KiB/large-leaf remediation
+  design are required before A.2.2.1 acceptance.
+
 ## Unreleased — WP05 Gate A.2.2.1 Rustfmt correction (CI #304)
 
 - CI Run `49375746117` tested exact source commit `53a1673cf68545b7eda0f196a483847de3cdb75d` and stopped

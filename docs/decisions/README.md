@@ -45,3 +45,4 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [047](ADR-047-detached-apic-mmio-mapping.md) | ADR-047: Detached test-only APIC UC mapping transaction | Accepted after exact-commit CI Run `49309782137` |
 | [048](ADR-048-xapic-ioapic-discovery-safe-initialization.md) | ADR-048: Staged xAPIC/IOAPIC discovery and fail-closed masking | Partially accepted — Gate A.1 accepted by CI #300; Gate A.2/B pending |
 | [049](ADR-049-wp05-active-root-apic-window-preflight.md) | WP05 active-root APIC window and transaction gates | A.2.1 accepted by CI #303; A.2.2.1 planning candidate |
+| [050](ADR-050-active-page-table-hhdm-nx-precondition.md) | WP05 active page-table HHDM NX precondition | Proposed; CI #305 fail-closed finding; diagnostic follow-up pending |

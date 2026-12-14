@@ -81,7 +81,12 @@ pub(crate) enum ActiveApicTransactionPlanError {
     ActiveTableHhdmMismatch,
     ActiveTableHhdmNotWritable,
     ActiveTableHhdmUserAccessible,
-    ActiveTableHhdmExecutable,
+    ActiveTableHhdmExecutable {
+        executable_count: u16,
+        first_physical_address: u64,
+        first_virtual_address: u64,
+        first_leaf_bytes: u64,
+    },
     InvalidPageTablePath,
     LargePageInReservedWindow,
     ParentNotWritable,
@@ -98,6 +103,25 @@ pub(crate) enum ActiveApicTransactionPlanError {
 }
 
 impl ActiveApicTransactionPlanError {
+    pub(crate) const fn active_table_hhdm_executable_details(
+        self,
+    ) -> Option<(u16, u64, u64, u64)> {
+        match self {
+            Self::ActiveTableHhdmExecutable {
+                executable_count,
+                first_physical_address,
+                first_virtual_address,
+                first_leaf_bytes,
+            } => Some((
+                executable_count,
+                first_physical_address,
+                first_virtual_address,
+                first_leaf_bytes,
+            )),
+            _ => None,
+        }
+    }
+
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::InterruptsEnabled => "active APIC transaction planning requires IF=0",
@@ -117,7 +141,9 @@ impl ActiveApicTransactionPlanError {
             Self::ActiveTableHhdmUserAccessible => {
                 "active page-table HHDM alias is user-accessible"
             }
-            Self::ActiveTableHhdmExecutable => "active page-table HHDM alias is executable",
+            Self::ActiveTableHhdmExecutable { .. } => {
+                "active page-table HHDM alias is executable"
+            },
             Self::InvalidPageTablePath => "active APIC window page-table path is malformed",
             Self::LargePageInReservedWindow => {
                 "active APIC window intersects a large-page parent entry"
@@ -262,6 +288,9 @@ fn audit_active_table_hhdm(
     direct_map: &DirectMapView,
     active_tables: &[PageTableFrameRecord],
 ) -> Result<(), ActiveApicTransactionPlanError> {
+    let mut executable_count = 0u16;
+    let mut first_executable = None;
+
     for record in active_tables.iter().copied() {
         let virtual_address = direct_map
             .offset()
@@ -282,9 +311,28 @@ fn audit_active_table_hhdm(
             return Err(ActiveApicTransactionPlanError::ActiveTableHhdmUserAccessible);
         }
         if permissions.is_executable() {
-            return Err(ActiveApicTransactionPlanError::ActiveTableHhdmExecutable);
+            executable_count = executable_count
+                .checked_add(1)
+                .ok_or(ActiveApicTransactionPlanError::InvalidEvidence)?;
+            if first_executable.is_none() {
+                first_executable = Some((
+                    record.physical_address(),
+                    virtual_address,
+                    translation.page_size_bytes(),
+                ));
+            }
         }
     }
+
+    if let Some((physical_address, virtual_address, leaf_bytes)) = first_executable {
+        return Err(ActiveApicTransactionPlanError::ActiveTableHhdmExecutable {
+            executable_count,
+            first_physical_address: physical_address,
+            first_virtual_address: virtual_address,
+            first_leaf_bytes: leaf_bytes,
+        });
+    }
+
     Ok(())
 }
 
