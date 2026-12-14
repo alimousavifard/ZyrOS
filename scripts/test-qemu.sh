@@ -1000,6 +1000,16 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
     exit 1
   fi
 
+  if ! grep -Fq '[DEBUG] ZYROS_APIC_ACTIVE_TRANSACTION_PLAN_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: active-root APIC transaction planning marker is missing." >&2
+    exit 1
+  fi
+
+  if ! grep -Eq '\[APIC-ACTIVE-TXN-PLAN\] pages=[1-9] active_tables=[1-9][0-9]* missing_tables=[0-4] frames_zeroed=[0-4] frames_released=[0-4] aliases=0 alias_storage_bytes=1792 tlb_plans=[1-9] pat_uc_index=[0-7] active_root_unchanged=1 interrupts_disabled=1 software_pte_writes=0 tlb_invalidations=0 status=passed' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: active-root APIC transaction plan, alias, table-frame, or INVLPG evidence is missing." >&2
+    exit 1
+  fi
+
   if ! grep -Eq '\[BUDDY-PGTABLE\] zone_base=0x[0-9a-f]+ zone_frames=16 table_frames=[45] backing_frame=0x[0-9a-f]+ mapped_va=0x[0-9a-f]+ released_table_frames=[45] final_free_frames=16' "$SERIAL_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: Buddy-backed page-table accounting report is missing or inconsistent." >&2
     exit 1
@@ -1066,6 +1076,8 @@ else
     || grep -Fq '[DEBUG] ZYROS_APIC_DISCOVERY_CONTRACT_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
     || grep -Fq '[DEBUG] ZYROS_APIC_ACTIVE_WINDOW_CONTRACT_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
     || grep -Fq '[DEBUG] ZYROS_APIC_ACTIVE_WINDOW_PREFLIGHT_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
+    || grep -Fq '[DEBUG] ZYROS_APIC_ACTIVE_TRANSACTION_PLAN_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
+    || grep -Fq '[APIC-ACTIVE-TXN-PLAN]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[BUDDY-HHDM-ACTIVE]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[BUDDY-HHDM-NX-PREFLIGHT]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[BUDDY-PHYSICAL-ALIASES]' "$SERIAL_LOG" 2>/dev/null \

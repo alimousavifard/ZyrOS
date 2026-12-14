@@ -1,3 +1,26 @@
+## Unreleased — WP05 Gate A.2.1 accepted; A.2.2.1 plan candidate prepared
+
+- GitHub Actions Run `49361261614` passed on exact source commit
+  `9efdbee84a763d2a56fcccc6be3ec87cad03e063`; all nine QEMU profiles passed.
+- Gate A.2.1 is accepted: the TLB snapshot reads CR3/CR4 directly and uses
+  CPUID-only PCID/INVPCID queries; the serial report uses
+  `software_pte_writes=0`; the preflight marker appears in all eight
+  specialized profiles and is absent from Normal Boot.
+- Production ELF: 480,304 B, SHA-256
+  `91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`;
+  PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B. Validation ELF:
+  615,624 B; PT_LOAD memory 2,061,183 B; allocated NOBITS 1,609,728 B.
+- Stack high-water 23,736 B; minimum headroom 41,544 B; PMM peak 517 frames;
+  Buddy peak 15 frames / five blocks. Buddy free-block requirement remains
+  64,951 of 65,536 slots, leaving 585 slots.
+- CI duration rose to 8m16s because the host-tools APT installation took
+  374.6s against a slow Azure Ubuntu mirror (about 60.9 KB/s). Kernel build and
+  QEMU durations remained near the preceding run; no validation was removed.
+- Prepared QEMU-only WP05 Gate A.2.2.1: complete active-table/HHDM audit,
+  fresh PAT/zero-alias evidence, exact missing-table-frame planning, bounded
+  Buddy allocation/zero/release and precomputed per-page INVLPG plans. It does
+  not publish PTEs or execute TLB operations. Exact-commit CI is pending.
+
 ## Unreleased — WP05 Gate A.2.1 CI #302 passed; audit correction prepared
 
 - GitHub Actions Run `49355523053` passed on exact source commit

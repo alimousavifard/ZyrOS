@@ -27,11 +27,11 @@
   Buddy peak is 15 frames / five blocks. The source-derived Buddy free-block
   requirement remains 64,951 of 65,536 slots, leaving only 585 slots (0.89%);
   no capacity reduction is authorized.
-- WP05 Gate A.1 is accepted. Gate A.2.1 passed full CI Run `49355523053`
-  on `22d4cc447683b7d50a9f9c4587ef81e35ca2cfbf`, including all nine QEMU
-  profiles and eight specialized preflight markers. Formal acceptance is held
-  for a narrow no-MSR/Accessed-bit reporting correction; Gate A.2.2 and Gate B
-  remain unaccepted.
+- WP05 Gate A.1 and Gate A.2.1 are accepted. Gate A.2.1 passed full CI Run
+  `49361261614` on `9efdbee84a763d2a56fcccc6be3ec87cad03e063`, including all
+  nine QEMU profiles and eight specialized preflight markers. Gate A.2.2.1 is
+  the current read-only transaction-planning candidate; active PTE publication,
+  rollback/reclamation and Gate B remain unaccepted.
 - The whole product still has no single defensible completion percentage:
   System Platform, Intelligence Core, Device Fabric and Experience remain at
   contract/design or early-runtime stages. The Kernel remains boot-time only;

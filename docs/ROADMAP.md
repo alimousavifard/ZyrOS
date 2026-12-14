@@ -274,7 +274,7 @@ The normal boot's expected production activation decision remains `NO-GO`.
 ## B2 — Interrupt controller and hardware timer
 
 The design phase is recorded in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
-WP01 through WP04 and WP05 Gate A.1 are accepted. WP05 Gate A.2.1 passed CI #302, but formal acceptance awaits a no-MSR/Accessed-bit audit correction. Gate A.2.2 and Gate B remain blocked.
+WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted by exact-commit CI through Run `49361261614`. WP05 Gate A.2.2.1 active transaction planning is the current candidate; A.2.2.2/2.2.3 and Gate B remain blocked.
 
 Required sequence:
 1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
@@ -298,22 +298,25 @@ Required sequence:
    `9106d521bcb634758a14c0f17290ef3313dfbbe9`; corrected full-width Max LVT,
    version-specific reserved bits, MADT reconciliation and checked inclusive
    GSI ranges passed all eight specialized QEMU profiles. No MMIO or volatile access.
-7. **B2.1-WP05 Gate A.2.1 — read-only active-window preflight:** CI #302
-   passed all nine profiles and all eight specialized markers. Formal acceptance
-   awaits a narrow correction: direct CR3/CR4+CPUID snapshot (no RDMSR) and
-   precise `software_pte_writes=0` evidence accounting for ADR-031 Accessed bits.
-8. **B2.1-WP05 Gate A.2.2 — active-root mapping and local TLB lifecycle:**
-   next separate implementation gate; prove BSP-only/IF-clear mapping, local
-   invalidation, rollback, unmap and post-unmap alias audit. No volatile access.
-9. **B2.1-WP05 Gate B — register discovery and fail-closed IOAPIC masking:** only
-   after Gate A acceptance and a separate first-volatile-access review. Read
-   Local APIC Version and IOAPIC ID/Version; mask and read back every RTE; never
-   unmask an external route.
-10. **B2.2 — IRQ entry and dispatch:** normalized assembly frame, register
-   preservation, exception/IRQ separation, spurious-vector and EOI contracts.
-11. **B2.3 — Hardware timer and QEMU proof:** PM-timer/PIT calibration and a
+7. **B2.1-WP05 Gate A.2.1 — read-only active-window preflight:** accepted
+   by CI Run `49361261614`; direct CR3/CR4+CPUID snapshot has no RDMSR path,
+   and `software_pte_writes=0` accurately accounts for ADR-031 hardware bits.
+8. **B2.1-WP05 Gate A.2.2.1 — active transaction plan:** current candidate;
+   read-only active table path, PAT/alias evidence, exact Buddy frame budget and
+   per-page INVLPG plan. No active PTE write or TLB operation.
+9. **B2.1-WP05 Gate A.2.2.2 — active-root PTE publication:** pending A.2.2.1
+   acceptance; exact-UC RW/Supervisor/NX leaves and local INVLPG.
+10. **B2.1-WP05 Gate A.2.2.3 — rollback/unmap/reclamation:** pending A.2.2.2;
+   partial-failure injection, post-unmap alias audit and frame ownership proof.
+11. **B2.1-WP05 Gate B — register discovery and fail-closed IOAPIC masking:** only
+    after Gate A acceptance and a separate first-volatile-access review. Read
+    Local APIC Version and IOAPIC ID/Version; mask and read back every RTE; never
+    unmask an external route.
+12. **B2.2 — IRQ entry and dispatch:** normalized assembly frame, register
+    preservation, exception/IRQ separation, spurious-vector and EOI contracts.
+13. **B2.3 — Hardware timer and QEMU proof:** PM-timer/PIT calibration and a
     separately gated one-shot Local APIC timer proof after IRQ dispatch acceptance.
-11. **B2.4 — External routes:** individually enabled IOAPIC routes with
+14. **B2.4 — External routes:** individually enabled IOAPIC routes with
     source-specific tests and recovery, only after the preceding safety gates.
 
 ### B2.0A — RSDP handoff accepted
@@ -366,19 +369,28 @@ No MMIO mapping, volatile access, page-table mutation, TLB invalidation or
 hardware state change is included. Exact-commit CI Run `49338123368` accepted
 this gate on commit `9106d521bcb634758a14c0f17290ef3313dfbbe9`.
 
-### B2.1 WP05 Gate A.2.1 — fixed active-root window preflight (Candidate)
+### B2.1 WP05 Gate A.2.1 — fixed active-root window preflight (Accepted)
 
-The next candidate is a read-only preflight for fixed window
-`0xffff_fe00_0000_0000`, with one guard page on each side and capacity for one
-Local APIC plus up to eight IOAPIC pages. It verifies four-/five-level
-canonicality, 2 MiB alignment, checked geometry, every target/guard translation
-absent in the active root, CR3/CR4/paging-feature invariance and IF=0. It is
-QEMU-feature-only and performs no PTE write, allocation, TLB plan/invalidation,
-MSR, volatile MMIO or register access. Exact-commit CI is pending under ADR-049.
+Exact-commit CI Run `49361261614` on `9efdbee84a763d2a56fcccc6be3ec87cad03e063`
+passed all nine QEMU profiles. The preflight marker appeared in all eight
+specialized profiles and was absent from Normal Boot. The TLB snapshot reads
+CR3/CR4 directly and uses CPUID-only PCID/INVPCID queries; it does not read
+EFER/MSR. Serial evidence uses `software_pte_writes=0` to distinguish software
+PTE writes from hardware-managed Accessed-bit effects (ADR-031).
 
-Gate A.2.2 remains a separate transaction implementation for active-root PTE
-publication, local INVLPG, rollback, table-frame reclamation and post-unmap
-alias proof. Gate B remains blocked.
+### B2.1 WP05 Gate A.2.2.1 — active transaction plan (Candidate)
+
+The current candidate inventories active table frames and their HHDM aliases,
+refreshes PAT and APIC page-bound alias audits, requires zero pre-existing APIC
+aliases, computes the exact missing intermediate-table count, and prepares one
+`InvlpgCurrentPage` plan per APIC page. It allocates only the required number
+of temporary frames from the existing 16-frame Buddy test zone, verifies
+RW/Supervisor/NX HHDM access, zeroes and releases them. It performs no active
+PTE write or TLB operation. Exact-commit CI is pending.
+
+A.2.2.2 will implement active-root PTE publication and local INVLPG.
+A.2.2.3 will add partial-failure rollback, unmap, alias proof and safe frame
+reclamation. Gate B remains blocked until both are accepted.
 
 Normal boot must keep maskable interrupts disabled until the complete controller,
 IDT, stack, routing and recovery contracts are independently validated.

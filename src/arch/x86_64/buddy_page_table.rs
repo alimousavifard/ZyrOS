@@ -21,6 +21,7 @@ use crate::memory::{
 use super::activation;
 use super::direct_map::DirectMapView;
 use super::frame_provider::KernelFrameProvider;
+use super::interrupts::active_apic_transaction::{self, ActiveApicTransactionPlanReport};
 use super::interrupts::apic_mapping::{self, ApicMmioCandidate};
 use super::paging_build::{self, DetachedPageTable};
 use super::paging_inspect::{PageTableFrameRecord, PageTableInspector, PageTableLeafRecord};
@@ -31,6 +32,7 @@ const ZONE_FRAME_COUNT: u64 = 16;
 const ZONE_BYTES: u64 = PAGE_BYTES * ZONE_FRAME_COUNT;
 const TEST_BUFFER_BYTES: usize = 128 * 1024;
 const MAX_TABLE_FRAMES: usize = 5;
+const MAX_ACTIVE_TRANSACTION_TABLE_FRAMES: usize = 4;
 const MAX_PHYSICAL_ALIAS_RECORDS: usize = 128;
 const BUDDY_FREE_BLOCK_SLOTS: usize = 16;
 const TEST_MAPPING_VIRTUAL_ADDRESS: u64 = 0x0000_4000_0000_0000;
@@ -146,6 +148,9 @@ pub struct BuddyPageTableExperimentReport {
     apic_mmio_alias_storage_bytes: u16,
     apic_mmio_pat_uc_index: u8,
     apic_mmio_fresh_alias_audit_verified: bool,
+    apic_active_transaction_plan: ActiveApicTransactionPlanReport,
+    apic_active_plan_frames_zeroed: u8,
+    apic_active_plan_frames_released: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -374,6 +379,18 @@ impl BuddyPageTableExperimentReport {
 
     pub const fn apic_mmio_fresh_alias_audit_verified(self) -> bool {
         self.apic_mmio_fresh_alias_audit_verified
+    }
+
+    pub(crate) const fn apic_active_transaction_plan(self) -> ActiveApicTransactionPlanReport {
+        self.apic_active_transaction_plan
+    }
+
+    pub(crate) const fn apic_active_plan_frames_zeroed(self) -> u8 {
+        self.apic_active_plan_frames_zeroed
+    }
+
+    pub(crate) const fn apic_active_plan_frames_released(self) -> u8 {
+        self.apic_active_plan_frames_released
     }
 }
 
@@ -1876,6 +1893,81 @@ pub fn run(
     };
     stack_checkpoint("buddy_workspace_released", stack_start, stack_end);
 
+    // Gate A.2.2.1: prepare the active-root transaction without publishing
+    // any active PTE. This proves the live page-table path, PAT/alias policy,
+    // exact missing-table count and local INVLPG strategy before A.2.2.2 is
+    // allowed to perform its first write.
+    let active_transaction_plan = active_apic_transaction::prepare_active_transaction_plan(
+        apic_mmio_candidate,
+        active,
+        direct_map,
+        active_page_table_frame_storage,
+    )
+    .map_err(|error| error.as_str())?;
+    stack_checkpoint("buddy_apic_active_plan_prepared", stack_start, stack_end);
+
+    let required_active_table_frames =
+        active_transaction_plan.required_table_frames() as usize;
+    if required_active_table_frames > MAX_ACTIVE_TRANSACTION_TABLE_FRAMES {
+        return Err("active APIC transaction plan exceeds the bounded table-frame workspace");
+    }
+    let mut active_transaction_frames: [Option<_>; MAX_ACTIVE_TRANSACTION_TABLE_FRAMES] =
+        core::array::from_fn(|_| None);
+    for slot in active_transaction_frames[..required_active_table_frames].iter_mut() {
+        *slot = manager
+            .allocate_frame(None)
+            .map_err(|_| "Buddy failed to allocate an active APIC intermediate-table frame")?;
+        if slot.is_none() {
+            return Err("Buddy zone exhausted during active APIC table-frame preflight");
+        }
+    }
+    stack_checkpoint("buddy_apic_active_plan_frames_allocated", stack_start, stack_end);
+
+    {
+        let provider = KernelFrameProvider::new(&mut manager);
+        for slot in active_transaction_frames[..required_active_table_frames].iter_mut() {
+            let frame = slot
+                .as_mut()
+                .ok_or("active APIC transaction table-frame token disappeared")?;
+            let hhdm_virtual = direct_map
+                .offset()
+                .checked_add(frame.start_address())
+                .ok_or("active APIC table-frame HHDM address overflowed")?;
+            let translation = active
+                .translate(VirtualAddress::new(hhdm_virtual))
+                .map_err(|_| "active APIC table-frame HHDM translation failed")?
+                .ok_or("active APIC table-frame HHDM translation is absent")?;
+            let permissions = translation.permissions();
+            if translation.physical_address().value() != frame.start_address()
+                || !permissions.is_writable()
+                || permissions.is_user_accessible()
+                || permissions.is_executable()
+            {
+                return Err("active APIC table-frame HHDM alias is not exact RW/Supervisor/NX");
+            }
+            // SAFETY: the token is owned by this exact manager; the active
+            // HHDM translation was checked for identity, RW, Supervisor and NX.
+            unsafe { provider.zero_frame(direct_map, frame) }
+                .map_err(|_| "could not zero an active APIC table frame through HHDM")?;
+        }
+    }
+    stack_checkpoint("buddy_apic_active_plan_frames_zeroed", stack_start, stack_end);
+
+    let active_plan_frames_released = {
+        let mut provider = KernelFrameProvider::new(&mut manager);
+        provider
+            .free_frame_workspace(
+                &mut active_transaction_frames[..required_active_table_frames],
+            )
+            .map_err(|_| "Buddy could not reclaim the unused active APIC table-frame plan")?
+    };
+    if active_plan_frames_released != required_active_table_frames {
+        return Err(
+            "active APIC transaction preflight did not return every temporary table frame",
+        );
+    }
+    stack_checkpoint("buddy_apic_active_plan_frames_released", stack_start, stack_end);
+
     let final_accounting = manager
         .audit()
         .map_err(|_| "final Buddy experiment metadata audit failed")?;
@@ -1966,5 +2058,8 @@ pub fn run(
         apic_mmio_alias_storage_bytes: apic_mmio_report.alias_storage_bytes(),
         apic_mmio_pat_uc_index: apic_mmio_report.pat_uc_index(),
         apic_mmio_fresh_alias_audit_verified: apic_mmio_report.fresh_alias_audit_verified(),
+        apic_active_transaction_plan: active_transaction_plan,
+        apic_active_plan_frames_zeroed: required_active_table_frames as u8,
+        apic_active_plan_frames_released: active_plan_frames_released as u8,
     })
 }

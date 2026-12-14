@@ -36,6 +36,49 @@ impl ApicMmioCandidate {
         1 + self.registry.io_apic_count()
     }
 
+    pub(crate) fn capture_pat_snapshot(self) -> Result<PatSnapshot, ApicMmioMappingError> {
+        // SAFETY: the candidate retains the CPUID snapshot for this BSP; the
+        // PAT reader checks CPUID.PAT before its read-only IA32_PAT RDMSR.
+        unsafe { PatSnapshot::capture(self.cpu_features) }
+            .map_err(|_| ApicMmioMappingError::PatSnapshotUnavailable)
+    }
+
+    pub(crate) fn refresh_active_evidence(
+        self,
+        active: &PageTableInspector<'_>,
+        active_page_table_frames: &[PageTableFrameRecord],
+        alias_storage: &mut [PageTableLeafRecord],
+    ) -> Result<(ApicMmioEvidence, usize), ApicMmioMappingError> {
+        let pat_snapshot = self.capture_pat_snapshot()?;
+        // SAFETY: the caller supplies a complete fresh active-table inventory
+        // and keeps the BSP, page tables and PAT stable throughout this audit.
+        let audits = unsafe {
+            self.registry.audit_active_aliases(
+                active,
+                active_page_table_frames,
+                pat_snapshot,
+                alias_storage,
+            )
+        }
+        .map_err(|_| ApicMmioMappingError::ActiveAliasInventoryUnavailable)?;
+
+        let alias_count = audits
+            .local_apic_alias_count()
+            .checked_add(
+                (0..audits.io_apic_count())
+                    .filter_map(|index| audits.io_apic_alias_count(index))
+                    .sum::<usize>(),
+            )
+            .ok_or(ApicMmioMappingError::EvidenceRefreshMismatch)?;
+        if alias_count != 0 {
+            return Err(ApicMmioMappingError::PreexistingActiveAlias);
+        }
+
+        let evidence = ApicMmioEvidence::new(self.apic_base, self.registry, audits)
+            .map_err(|_| ApicMmioMappingError::EvidenceRefreshMismatch)?;
+        Ok((evidence, alias_count))
+    }
+
     pub(crate) fn new(
         apic_base: ApicBaseSnapshot,
         registry: ApicResourceRegistry,
@@ -240,6 +283,7 @@ pub(crate) enum ApicMmioMappingError {
     EmptyEvidence,
     PatSnapshotUnavailable,
     ActiveAliasInventoryUnavailable,
+    PreexistingActiveAlias,
     EvidenceRefreshMismatch,
     InvalidVirtualRange,
     DetachedRootNotDistinct,
@@ -261,6 +305,9 @@ impl ApicMmioMappingError {
             Self::PatSnapshotUnavailable => "fresh APIC PAT snapshot is unavailable",
             Self::ActiveAliasInventoryUnavailable => {
                 "fresh active-root APIC alias inventory failed"
+            }
+            Self::PreexistingActiveAlias => {
+                "active-root APIC physical pages already have one or more aliases"
             }
             Self::EvidenceRefreshMismatch => {
                 "fresh APIC resource and PAT audit evidence did not reconcile"

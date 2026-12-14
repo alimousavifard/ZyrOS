@@ -146,6 +146,33 @@ pub(super) fn run(
         buddy_page_table_report.apic_mmio_tlb_invalidations() as u64
     );
     arch::x86_64::serial::write_str(" status=passed\r\n");
+    let active_plan = buddy_page_table_report.apic_active_transaction_plan();
+    arch::x86_64::serial::write_str("[APIC-ACTIVE-TXN-PLAN] pages=");
+    arch::x86_64::serial::write_dec_u64(active_plan.page_count() as u64);
+    arch::x86_64::serial::write_str(" active_tables=");
+    arch::x86_64::serial::write_dec_u64(active_plan.active_table_frame_count() as u64);
+    arch::x86_64::serial::write_str(" missing_tables=");
+    arch::x86_64::serial::write_dec_u64(active_plan.required_table_frames() as u64);
+    arch::x86_64::serial::write_str(" frames_zeroed=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_active_plan_frames_zeroed() as u64,
+    );
+    arch::x86_64::serial::write_str(" frames_released=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_active_plan_frames_released() as u64,
+    );
+    arch::x86_64::serial::write_str(" aliases=");
+    arch::x86_64::serial::write_dec_u64(active_plan.alias_record_count() as u64);
+    arch::x86_64::serial::write_str(" alias_storage_bytes=");
+    arch::x86_64::serial::write_dec_u64(active_plan.alias_storage_bytes() as u64);
+    arch::x86_64::serial::write_str(" tlb_plans=");
+    arch::x86_64::serial::write_dec_u64(active_plan.tlb_plan_count() as u64);
+    arch::x86_64::serial::write_str(" pat_uc_index=");
+    arch::x86_64::serial::write_dec_u64(active_plan.pat_uc_index() as u64);
+    arch::x86_64::serial::write_str(
+        " active_root_unchanged=1 interrupts_disabled=1 software_pte_writes=0 tlb_invalidations=0 status=passed\r\n",
+    );
+    debugcon_write_str("[DEBUG] ZYROS_APIC_ACTIVE_TRANSACTION_PLAN_PASSED\r\n");
     report_bootstrap_stack_checkpoint("post_page_table_experiments", stack_start, stack_end);
     arch::x86_64::serial::write_str("[BUDDY-HHDM-ACTIVE] pages=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_pages_checked());

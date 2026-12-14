@@ -374,12 +374,13 @@ route may be enabled by WP05.
 | `ZYR.02.01.02.001-WP05-T001` | Pure Local APIC Version decoder: version, maximum LVT entry, EOI-broadcast suppression and reserved-bit validation | A.1 | Accepted by exact-commit CI #300; full 8-bit Max LVT corrected |
 | `ZYR.02.01.02.001-WP05-T002` | Pure IOAPIC ID/Version decoders, supported-version policy and MADT ID reconciliation | A.1 | Accepted by exact-commit CI #300 |
 | `ZYR.02.01.02.001-WP05-T003` | Checked inclusive GSI interval derivation, selector ceiling and overlap rejection | A.1 | Accepted by exact-commit CI #300 |
-| `ZYR.02.01.02.001-WP05-A2.1` | Fixed active-root APIC window and guard-page read-only preflight | A.2.1 | CI #302 runtime passed; formal acceptance pending no-MSR/Accessed-bit audit correction |
-| `ZYR.02.01.02.001-WP05-T004` | Fixed canonical active-root MMIO window, live inventory/PAT/alias audit and allocator-owned map transaction | A.2.2 | Not started; depends on A2.1 acceptance |
-| `ZYR.02.01.02.001-WP05-T005` | BSP-only local TLB invalidation, IF-clear precondition, CR3/CR4 revalidation, rollback and post-unmap audit | A.2 | Not started; no SMP shootdown implied |
+| `ZYR.02.01.02.001-WP05-A2.1` | Fixed active-root APIC window and guard-page read-only preflight | A.2.1 | Accepted by exact-commit CI Run `49361261614` |
+| `ZYR.02.01.02.001-WP05-A2.2.1` | Active-root transaction plan: table inventory/HHDM audit, zero-alias PAT evidence, exact frame budget and local INVLPG plans | A.2.2.1 | Candidate prepared; exact-commit CI pending; no active PTE writes |
+| `ZYR.02.01.02.001-WP05-T004` | Active-root PTE publication with exact-UC RW/Supervisor/NX leaves and local INVLPG | A.2.2.2 | Not started; depends on A.2.2.1 acceptance |
+| `ZYR.02.01.02.001-WP05-T005` | Partial-failure rollback, IF/CR3/CR4 revalidation, unmap and post-unmap alias proof | A.2.2.3 | Not started; no SMP shootdown implied |
 | `ZYR.02.01.02.001-WP05-T006` | Local APIC Version and IOAPIC ID/Version register reads through reviewed volatile accessor | B | Blocked on Gate A acceptance and explicit first-volatile-access review |
 | `ZYR.02.01.02.001-WP05-T007` | Enumerate every IOAPIC RTE, set mask bit and verify read-back without changing vector/destination or writing high dwords | B | Blocked on T006 review and validation |
-| `ZYR.02.01.02.001-WP05-T008` | Unmap temporary active-root window, invalidate, reclaim frames and prove post-unmap alias absence | A.2.2 | Not started; transaction teardown is part of Gate A.2.2; Gate B reuses the accepted lifecycle |
+| `ZYR.02.01.02.001-WP05-T008` | Detach only transaction-owned empty tables, invalidate, reclaim frames and prove post-unmap alias absence | A.2.2.3 | Not started; Gate B may reuse only the accepted lifecycle |
 
 **Gate A.1 implementation boundary:** `interrupts::apic_discovery` is compiled
 only with `qemu-buddy-page-table-test`. It contains allocation-free pure

@@ -1,3 +1,35 @@
+## Latest exact-commit CI — WP05 Gate A.2.1 accepted (Run 49361261614)
+
+- Exact tested source commit: `9efdbee84a763d2a56fcccc6be3ec87cad03e063`.
+- GitHub Actions Run `49361261614` (CI #303): **SUCCESS**, total duration
+  approximately 8m16s.
+- 418 Python regressions; Project Metadata; both Rustfmt workspaces;
+  dependency governance (86 packages, zero policy failures); Memory Core host
+  (89 tests + compile-fail doc test), QEMU telemetry (90 tests + compile-fail
+  doc test), freestanding check, Hosted Platform (33 tests), both Clippy jobs,
+  Kernel Release, ELF/W^X, both ISOs and all nine QEMU profiles passed.
+- The active-window preflight marker appeared in all eight specialized QEMU
+  profiles and was absent from Normal Boot. The serial report showed two APIC
+  pages, both guards, unchanged active root, IF disabled, zero TLB invalidations
+  and `software_pte_writes=0`.
+- TlbCpuState capture reads CR3/CR4 directly and uses CPUID-only PCID/INVPCID
+  feature queries; it no longer calls PagingCpuState::capture or reads EFER.
+- Production ELF: 480,304 B; SHA-256
+  `91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`;
+  PT_LOAD memory union 1,807,743 B; allocated NOBITS 1,425,408 B.
+- Validation ELF: 615,624 B; PT_LOAD memory union 2,061,183 B;
+  allocated NOBITS 1,609,728 B; validation `.bss` 1,544,192 B.
+- Stack high-water 23,736 B; minimum headroom 41,544 B; PMM peak 517 frames;
+  Buddy peak 15 frames / five blocks. Free-block requirement 64,951/65,536;
+  margin 585.
+- The host-tools APT install step consumed 374.6s due to the selected Azure
+  Ubuntu mirror serving about 60.9 KB/s. Rust build and QEMU remained near
+  previous timings; this is an external mirror issue, not a kernel regression.
+- Gate A.2.1 is accepted. Gate A.2.2.1 is the current read-only active-root
+  transaction-plan candidate; A.2.2.2 PTE publication and A.2.2.3 rollback/
+  unmap/reclamation are not started. Gate B, interrupt enablement, SMP and
+  Production CR3 remain NO-GO.
+
 ## Latest exact-commit CI — WP05 Gate A.2.1 (Run 49355523053)
 
 - Exact tested source commit: `22d4cc447683b7d50a9f9c4587ef81e35ca2cfbf`.

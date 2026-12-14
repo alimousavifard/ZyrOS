@@ -1868,3 +1868,45 @@ remains at least 32 KiB.
 
 **Next dependency**: only after this correction is accepted may Gate A.2.2
 active-root mapping and local TLB transaction begin.
+
+
+## WP05 Gate A.2.2.1 — active-root transaction plan
+
+**Exact base**: CI #303 source commit
+`9efdbee84a763d2a56fcccc6be3ec87cad03e063` (Run `49361261614`).
+
+**Proposed subject**
+
+```text
+feat(apic): preflight active-root mapping transaction
+```
+
+**Scope**
+
+- Add a separate QEMU-feature-only `active_apic_transaction` module.
+- Re-inventory active page tables; require exact writable, supervisor-only,
+  NX HHDM aliases before considering the hierarchy writable through HHDM.
+- Refresh PAT and all APIC physical alias audits; require zero pre-existing
+  APIC aliases and exact UC availability.
+- Read the target path without writes; reject large parents, malformed or
+  unowned child tables, user/non-writable parents and nonzero non-present
+  software entries. Verify target leaves and guards remain empty.
+- Determine the exact missing intermediate-table count, bounded by
+  `levels - 1`; allocate only that many frames from the existing 16-frame
+  validation-only Buddy zone, verify RW/Supervisor/NX HHDM access, zero and
+  return them without publishing any active PTE.
+- Build and retain every `include_global=true` page invalidation plan before
+  any future mutation; require `InvlpgCurrentPage`. Do not execute TLB ops.
+- Keep the active root unchanged, IF clear, and do not touch volatile MMIO.
+  Add QEMU marker to all eight specialized profiles and forbid it in Normal.
+
+**Acceptance**: both Rustfmt workspaces, all Python tests, metadata, dependency
+license audit, Memory Core host/freestanding/telemetry, Hosted Platform, both
+Clippy jobs, Kernel Release, ELF/W^X, both ISOs, all nine QEMU profiles and
+resource inventory pass. The active transaction plan marker must be present in
+eight specialized profiles and absent from Normal Boot. Buddy zone accounting
+must return to all 16 free frames. No production BSS, heap or capacity reduction.
+
+**Next**: A.2.2.2 implements active PTE publication and local INVLPG; A.2.2.3
+adds fault injection, rollback, unmap, alias proof and safe reclamation. Gate B
+volatile register access remains blocked.

@@ -1,6 +1,6 @@
 # ADR-049: WP05 Gate A.2.1 fixed active-root APIC window preflight
 
-- **Status:** CI-validated candidate — Run `49355523053` passed; formal acceptance held for the no-MSR and hardware Accessed-bit audit correction.
+- **Status:** Gate A.2.1 accepted by CI `49361261614`; Gate A.2.2.1 is the current read-only transaction-planning candidate.
 - **Date:** 2026-12-14
 - **WBS:** `ZYR.02.01.02.001-WP05-A2.1`
 - **Related:** ADR-045, ADR-047, ADR-048
@@ -134,3 +134,58 @@ the exact active root must prove it. A2.1 is intentionally read-only and can
 fail without changing machine state. A2.2 will own a narrowly scoped active
 root transaction with bounded frames and local invalidation; it must not reuse
 the detached WP04 API as if that API modified the active root.
+
+
+## Exact-commit acceptance and next subgates (2026-12-14)
+
+Gate A.2.1 is accepted by GitHub Actions Run `49361261614` on exact source
+commit `9efdbee84a763d2a56fcccc6be3ec87cad03e063`. The no-MSR TLB snapshot
+correction is present: CR3/CR4 are read directly and PCID/INVPCID are queried
+through CPUID. The serial evidence is precisely named
+`software_pte_writes=0`; it does not claim that hardware cannot update
+Accessed bits on HHDM translations. All nine QEMU profiles passed, with the
+active-window preflight marker in all eight specialized profiles and absent
+from Normal Boot.
+
+Gate A.2.2 is decomposed to keep each unsafe boundary independently reviewable:
+
+### Gate A.2.2.1 — active transaction planning (current candidate)
+
+- Re-inventory every active table frame and prove its HHDM alias is identity,
+  writable, supervisor-only and NX before it is considered for mutation.
+- Refresh IA32_PAT and all APIC page-bound alias audits; require zero
+  pre-existing aliases of the Local APIC and every IOAPIC page.
+- Walk the target parent path read-only. Reject large-page parents, malformed
+  physical addresses, missing inventory records, non-writable/user parents,
+  and non-present entries that contain software state. Verify every target
+  leaf and both guards remain empty.
+- Determine the exact missing table-frame count, bounded by `levels - 1`.
+  Allocate only that many tokens from the existing 16-frame validation-only
+  Buddy zone, verify exact RW/Supervisor/NX HHDM access, zero them and release
+  them without publishing any active PTE.
+- Build all per-page `include_global=true` TLB plans before any future write;
+  require `InvlpgCurrentPage` for every page. This subgate does not execute
+  invalidations or write PTEs.
+- Exact-commit CI is pending. The marker must appear in all eight specialized
+  profiles and remain absent from Normal Boot. No production BSS or heap is
+  permitted.
+
+### Gate A.2.2.2 — active-root PTE publication and local invalidation
+
+A later separate commit will zero and publish only transaction-owned
+intermediate tables, publish exact-UC RW/Supervisor/NX 4 KiB APIC leaves,
+execute the already-planned local INVLPG operations, and verify the resulting
+translations and effective permissions. No APIC virtual address is dereferenced.
+
+### Gate A.2.2.3 — rollback, unmap and reclamation
+
+A later separate commit will inject failures after partial leaf publication
+and partial invalidation, restore all leaves and transaction-owned parents,
+re-invalidate affected pages, prove zero APIC aliases and exact restoration of
+the original active-table inventory, and only then return the owned frames.
+If restoration cannot be proven, execution halts without reclaiming referenced
+frames.
+
+Gate B remains separately blocked. No volatile APIC/IOAPIC register access,
+interrupt enablement, external IRQ routing, SMP or Production CR3 activation is
+included in A.2.2.1, A.2.2.2 or A.2.2.3.
