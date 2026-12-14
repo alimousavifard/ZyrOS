@@ -21,6 +21,7 @@ use super::activation;
 const CR3_NO_FLUSH: u64 = 1 << 63;
 const CR4_PGE: u64 = 1 << 7;
 const CR4_PCIDE: u64 = 1 << 17;
+const CR4_LA57: u64 = 1 << 12;
 const PCID_MASK: u64 = 0x0fff;
 const INVPCID_INDIVIDUAL_ADDRESS: u64 = 0;
 const INVPCID_SINGLE_CONTEXT: u64 = 1;
@@ -38,18 +39,37 @@ pub struct TlbCpuState {
 }
 
 impl TlbCpuState {
-    /// Capture the current logical processor's paging registers and features.
+    /// Capture only the local TLB planner's required CPU state.
+    ///
+    /// This reads CR3/CR4 directly and uses CPUID for PCID/INVPCID support.
+    /// It deliberately does not capture CR0/EFER or read any MSR.
     ///
     /// # Safety
     /// The caller must execute at CPL 0 in 64-bit mode.
     pub unsafe fn capture() -> Self {
-        let paging = unsafe { activation::PagingCpuState::capture() };
+        let raw_cr3: u64;
+        let raw_cr4: u64;
+
+        unsafe {
+            asm!(
+                "mov {value}, cr3",
+                value = out(reg) raw_cr3,
+                options(nomem, nostack, preserves_flags)
+            );
+            asm!(
+                "mov {value}, cr4",
+                value = out(reg) raw_cr4,
+                options(nomem, nostack, preserves_flags)
+            );
+        }
+
+        let paging_levels = if raw_cr4 & CR4_LA57 != 0 { 5 } else { 4 };
         Self::from_snapshot(
-            paging.raw_cr3(),
-            paging.raw_cr4(),
+            raw_cr3,
+            raw_cr4,
             activation::pcid_supported(),
             activation::invpcid_supported(),
-            paging.paging_levels(),
+            paging_levels,
         )
     }
 

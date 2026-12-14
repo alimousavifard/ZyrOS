@@ -85,7 +85,7 @@ pub(super) fn run(
     arch::x86_64::serial::write_str(" reserved_end=");
     arch::x86_64::serial::write_hex_u64(apic_window.reserved_end_exclusive());
     arch::x86_64::serial::write_str(
-        " active_root_unchanged=1 interrupts_disabled=1 tlb_invalidations=0 page_table_mutations=0 status=passed\r\n",
+        " active_root_unchanged=1 interrupts_disabled=1 tlb_invalidations=0 software_pte_writes=0 status=passed\r\n",
     );
     debugcon_write_str("[DEBUG] ZYROS_APIC_ACTIVE_WINDOW_PREFLIGHT_PASSED\r\n");
     arch::x86_64::serial::write_str(concat!(

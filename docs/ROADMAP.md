@@ -274,7 +274,7 @@ The normal boot's expected production activation decision remains `NO-GO`.
 ## B2 — Interrupt controller and hardware timer
 
 The design phase is recorded in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
-WP01 through WP04 and WP05 Gate A.1 are accepted by exact-commit CI #300. WP05 Gate A.2.1 read-only active-window preflight is the current candidate; Gate A.2.2 and Gate B remain blocked.
+WP01 through WP04 and WP05 Gate A.1 are accepted. WP05 Gate A.2.1 passed CI #302, but formal acceptance awaits a no-MSR/Accessed-bit audit correction. Gate A.2.2 and Gate B remain blocked.
 
 Required sequence:
 1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
@@ -298,9 +298,10 @@ Required sequence:
    `9106d521bcb634758a14c0f17290ef3313dfbbe9`; corrected full-width Max LVT,
    version-specific reserved bits, MADT reconciliation and checked inclusive
    GSI ranges passed all eight specialized QEMU profiles. No MMIO or volatile access.
-7. **B2.1-WP05 Gate A.2.1 — read-only active-window preflight:** current
-   candidate reserves `0xffff_fe00_0000_0000`, proves target/guard pages absent,
-   and revalidates CR3/CR4 with IF clear. No PTE mutation, TLB operation or MMIO.
+7. **B2.1-WP05 Gate A.2.1 — read-only active-window preflight:** CI #302
+   passed all nine profiles and all eight specialized markers. Formal acceptance
+   awaits a narrow correction: direct CR3/CR4+CPUID snapshot (no RDMSR) and
+   precise `software_pte_writes=0` evidence accounting for ADR-031 Accessed bits.
 8. **B2.1-WP05 Gate A.2.2 — active-root mapping and local TLB lifecycle:**
    next separate implementation gate; prove BSP-only/IF-clear mapping, local
    invalidation, rollback, unmap and post-unmap alias audit. No volatile access.

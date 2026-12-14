@@ -1,3 +1,30 @@
+## Unreleased — WP05 Gate A.2.1 CI #302 passed; audit correction prepared
+
+- GitHub Actions Run `49355523053` passed on exact source commit
+  `22d4cc447683b7d50a9f9c4587ef81e35ca2cfbf` in 2m57s.
+- 417 Python regressions, both Rustfmt workspaces, 86-package dependency
+  governance, Memory Core host/freestanding/telemetry, Hosted Platform,
+  Clippy, Kernel Release, ELF/W^X, both ISOs, resource inventories and all
+  nine QEMU profiles passed.
+- The active-window preflight marker appeared in all eight specialized QEMU
+  profiles and remained absent from Normal Boot. Runtime evidence covered two
+  APIC pages, leading/trailing guards, IF clear, unchanged CR3/CR4 and zero TLB
+  invalidations.
+- Production ELF is byte-identical to the previous baseline (480,328 bytes;
+  SHA-256 `4df7d4f66896e5834a2f3a2062a1fdd5a77a251deeaa6ec5743943906997d85d`).
+  Production PT_LOAD memory is 1,807,775 bytes and allocated NOBITS is
+  1,425,408 bytes. Validation BSS remains 1,544,192 bytes.
+- Stack high-water is 23,736 bytes with 41,544 bytes minimum headroom. PMM
+  peak is 517 frames; Buddy peak is 15 frames. The 64,951/65,536 free-block
+  requirement leaves 585 slots; no capacity reduction is authorized.
+- A post-CI source audit found that the old `TlbCpuState::capture()` path
+  indirectly issued `RDMSR` for EFER, contrary to ADR-049's no-MSR boundary.
+  The follow-up captures CR3/CR4 directly and uses CPUID-only feature queries.
+- The report field `page_table_mutations=0` is narrowed to
+  `software_pte_writes=0` because hardware may set Accessed bits on HHDM
+  translations, as accepted by ADR-031. Formal Gate A.2.1 acceptance awaits
+  exact-commit CI for this correction. Gate A.2.2 remains blocked.
+
 ## Unreleased — WP05 Gate A.2.1 Rustfmt-only correction (CI #301)
 
 - CI Run `49350344100` tested commit

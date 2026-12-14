@@ -2,8 +2,10 @@
 //! Read-only preflight for the reserved active-root APIC MMIO virtual window.
 //!
 //! This phase proves that the fixed supervisor window and both guard pages are
-//! canonical and currently unmapped. It does not mutate page tables, allocate
-//! frames, plan/execute TLB invalidations, dereference MMIO, or access registers.
+//! canonical and currently unmapped. It issues no software page-table writes,
+//! allocates no frames, plans/executes no TLB invalidations, dereferences no MMIO,
+//! and accesses no device registers. Hardware may set Accessed bits on HHDM
+//! translations used to read page-table pages (ADR-031).
 //! The active-root transaction is a separate Gate A.2.2 deliverable.
 
 use super::apic_mapping::ApicMmioCandidate;
@@ -164,7 +166,7 @@ impl ApicActiveWindowError {
 }
 
 /// Prove that the reserved APIC window and guard pages are currently unmapped.
-/// This QEMU-only function performs no page-table write and no TLB operation.
+/// This QEMU-only function performs no software page-table write or TLB operation.
 pub(crate) fn preflight_window(
     candidate: ApicMmioCandidate,
     active: &PageTableInspector<'_>,

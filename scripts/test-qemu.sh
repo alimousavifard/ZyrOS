@@ -990,7 +990,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
     exit 1
   fi
 
-  if ! grep -Eq '\[APIC-ACTIVE-WINDOW-PREFLIGHT\] base=0xfffffe0000000000 pages=[1-9] leading_guard=0xfffffdfffffff000 trailing_guard=0xfffffe000000[0-9a-f]+ reserved_end=0xfffffe000000[0-9a-f]+ active_root_unchanged=1 interrupts_disabled=1 tlb_invalidations=0 page_table_mutations=0 status=passed' "$SERIAL_LOG" 2>/dev/null; then
+  if ! grep -Eq '\[APIC-ACTIVE-WINDOW-PREFLIGHT\] base=0xfffffe0000000000 pages=[1-9] leading_guard=0xfffffdfffffff000 trailing_guard=0xfffffe000000[0-9a-f]+ reserved_end=0xfffffe000000[0-9a-f]+ active_root_unchanged=1 interrupts_disabled=1 tlb_invalidations=0 software_pte_writes=0 status=passed' "$SERIAL_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: active-root APIC window, guard, or no-mutation evidence is missing." >&2
     exit 1
   fi

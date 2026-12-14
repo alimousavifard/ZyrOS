@@ -1829,3 +1829,42 @@ the accepted baseline; minimum Stack headroom must remain at least 32 KiB.
 
 **Next dependency**: Gate A.2.2 active-root transaction. Do not implement
 volatile MMIO access or Gate B in this commit.
+
+
+## WP05 Gate A.2.1 — CI #302 audit correction
+
+**Base**: exact CI #302 source commit
+`22d4cc447683b7d50a9f9c4587ef81e35ca2cfbf`.
+
+**Proposed subject**
+
+```text
+fix(apic): keep active-window preflight free of MSR reads
+```
+
+**Scope**
+
+- Change `TlbCpuState::capture()` to read CR3/CR4 directly and derive
+  paging-level state from CR4.LA57; retain CPUID-only PCID/INVPCID feature
+  queries. Do not call `PagingCpuState::capture()` from the TLB snapshot,
+  because it reads EFER with RDMSR.
+- Replace the overbroad `page_table_mutations=0` report with
+  `software_pte_writes=0`. The inspector uses read-only volatile loads, while
+  hardware may set Accessed bits in HHDM translations; this is covered by
+  accepted ADR-031.
+- Add Python regression coverage proving the TLB snapshot has no RDMSR path
+  and that the QEMU evidence uses the precise software-write label.
+- Update ADR-049, STATUS, WBS, ROADMAP, CHANGELOG and COMMIT_INFO. No active
+  mapping, allocation, TLB invalidation, volatile MMIO or device-register
+  access is introduced.
+
+**Acceptance**: all repository tests, both Rustfmt workspaces, dependency
+governance, Memory Core host/freestanding/telemetry, Hosted Platform, both
+Clippy jobs, Kernel Release, ELF/W^X, both ISOs, all nine QEMU profiles and
+resource reports pass. The active-window marker remains in all eight
+specialized profiles and absent from Normal Boot. Production ELF hash and
+BSS remain identical to CI #302's production baseline; minimum Stack headroom
+remains at least 32 KiB.
+
+**Next dependency**: only after this correction is accepted may Gate A.2.2
+active-root mapping and local TLB transaction begin.

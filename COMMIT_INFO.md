@@ -1,3 +1,35 @@
+## Latest exact-commit CI — WP05 Gate A.2.1 (Run 49355523053)
+
+- Exact tested source commit: `22d4cc447683b7d50a9f9c4587ef81e35ca2cfbf`.
+- GitHub Actions Run `49355523053` (CI #302): **SUCCESS**, 2m57s.
+- 417 Python repository regressions; Project Metadata; both Rustfmt workspaces;
+  dependency governance (86 packages, zero policy failures); Memory Core host
+  (89 tests plus compile-fail doc test), QEMU telemetry (90 tests plus
+  compile-fail doc test), freestanding check, Hosted Platform (33 tests),
+  both Clippy jobs, Kernel Release, ELF/W^X, both ISOs, resource inventories
+  and all nine QEMU profiles passed.
+- Active-window preflight marker appeared in all eight specialized profiles
+  and was absent from Normal Boot. The serial report showed two APIC pages,
+  both guards, IF clear, unchanged active CR3/CR4 and zero TLB invalidations.
+  The follow-up changes the evidence label to `software_pte_writes=0`.
+- Production ELF: 480,328 B; SHA-256
+  `4df7d4f66896e5834a2f3a2062a1fdd5a77a251deeaa6ec5743943906997d85d`;
+  PT_LOAD memory union 1,807,775 B; allocated NOBITS 1,425,408 B.
+  Production ELF is byte-identical to the preceding baseline.
+- Validation ELF: 615,648 B; PT_LOAD memory union 2,061,199 B;
+  allocated NOBITS 1,609,728 B; validation `.bss` 1,544,192 B.
+  Validation PT_LOAD grew 2,856 B from CI #300; validation BSS did not grow.
+- Stack high-water 23,736 B; minimum headroom 41,544 B; PMM peak 517 frames;
+  Buddy peak 15 frames. Free-block requirement 64,951/65,536; margin 585.
+- **Formal Gate A.2.1 acceptance held:** audit found that the prior
+  `TlbCpuState::capture()` indirectly executed `RDMSR` for EFER, contrary to
+  ADR-049. A follow-up removes this unnecessary MSR read. The serial label
+  `page_table_mutations=0` is also narrowed to `software_pte_writes=0` to
+  account for hardware-managed Accessed bits in HHDM translations (ADR-031).
+- Gate A.2.2 active-root PTE transaction/local TLB lifecycle remains not
+  started. Gate B volatile device access, interrupt enablement, SMP and
+  Production CR3 remain NO-GO.
+
 ## Latest exact-commit CI — WP05 Gate A.2.1 formatting gate (Run 49350344100)
 
 - Exact tested source commit: `637841dfe481d11a704621d51eb4dd853dd351c2`.

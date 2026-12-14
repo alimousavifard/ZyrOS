@@ -287,28 +287,35 @@ authorizes real APIC/IOAPIC access or Production CR3 activation.
   not map the active root, execute TLB invalidation, access volatile MMIO or
   enable interrupts.
 
-## WP05 Gate A.2.1 — fixed active-root APIC window preflight (candidate)
+## WP05 Gate A.2.1 — fixed active-root APIC window preflight (CI passed; audit correction pending)
 
 - Stable ID: `ZYR.02.01.02.001-WP05-A2.1`; ADR-049.
+- Exact CI Run: `49355523053` on commit
+  `22d4cc447683b7d50a9f9c4587ef81e35ca2cfbf`; Workflow **SUCCESS**.
 - Fixed base: `0xffff_fe00_0000_0000`, 2 MiB aligned and canonical in 4-/5-level
   paging. The reserved interval has one leading guard, up to nine APIC pages,
   and one trailing guard.
-- The candidate performs a read-only active-root walk, verifies all window and
-  guard translations are absent, matches the inspector root to captured CR3,
-  requires IF=0 and revalidates CR3/CR4/features after inspection.
-- It is compiled only with `qemu-buddy-page-table-test`; no PTE writes,
-  allocations, TLB plans/invalidations, MSR, volatile MMIO, heap or BSS are
-  introduced by this preflight.
-- CI Run `49350344100` (commit `637841dfe481d11a704621d51eb4dd853dd351c2`)
-  passed all 417 Python regressions and Project Metadata, but stopped at the
-  Kernel workspace Rustfmt gate. Hosted Platform Rustfmt passed. The reported
-  formatting-only diff affects this module's imports/chains/getters/branches
-  and canonical ordering in `interrupts.rs`.
-- No dependency audit, Rust build, Clippy, ELF/W^X, ISO, resource inventory or
-  QEMU profile ran in that CI execution. Gate A.2.1 remains unaccepted.
-- Apply the exact formatting correction and require a fresh exact-commit CI
-  run. The preflight marker must appear in all eight specialized profiles and
-  remain absent from Normal Boot.
+- The active-root preflight passed in all eight specialized QEMU profiles;
+  Normal Boot contained none of the validation markers. Runtime evidence
+  reported two APIC pages, both guards, unchanged CR3/CR4 state, IF=0 and zero
+  TLB invalidations.
+- Production ELF is byte-identical to the prior accepted baseline:
+  480,328 bytes, SHA-256
+  `4df7d4f66896e5834a2f3a2062a1fdd5a77a251deeaa6ec5743943906997d85d`.
+  Production PT_LOAD memory is 1,807,775 bytes; allocated NOBITS is
+  1,425,408 bytes. Validation ELF grew by 2,856 PT_LOAD bytes, with BSS
+  unchanged at 1,544,192 bytes.
+- Stack high-water remains 23,736 bytes and minimum headroom 41,544 bytes.
+  PMM peak is 517 frames; Buddy peak is 15 frames. The 64,951-slot free-block
+  requirement leaves 585 slots; no capacity reduction is authorized.
+- Post-CI audit found `TlbCpuState::capture()` indirectly executes `RDMSR`
+  through `PagingCpuState::capture()`, contrary to ADR-049's no-MSR rule.
+  The follow-up uses direct CR3/CR4 reads plus CPUID-only feature queries.
+- The serial claim `page_table_mutations=0` is also too broad because hardware
+  may set Accessed bits on HHDM translations used by the inspector (ADR-031).
+  The follow-up candidate replaces it with `software_pte_writes=0`; no software PTE write is issued.
+- The full CI passed, but formal Gate A.2.1 acceptance is held until this
+  narrow audit correction passes a fresh exact-commit CI.
 
 ## WP05 gates still blocked
 

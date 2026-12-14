@@ -1,6 +1,6 @@
 # ADR-049: WP05 Gate A.2.1 fixed active-root APIC window preflight
 
-- **Status:** Proposed — read-only preflight candidate; exact-commit CI pending.
+- **Status:** CI-validated candidate — Run `49355523053` passed; formal acceptance held for the no-MSR and hardware Accessed-bit audit correction.
 - **Date:** 2026-12-14
 - **WBS:** `ZYR.02.01.02.001-WP05-A2.1`
 - **Related:** ADR-045, ADR-047, ADR-048
@@ -40,13 +40,17 @@ Split Gate A.2 into two independently reviewable subphases.
    current `PageTableInspector`. Any present translation, malformed walk,
    noncanonical address, page-count mismatch or arithmetic overflow fails
    closed. Do not split a pre-existing 1 GiB/2 MiB leaf.
-4. Capture `TlbCpuState` before inspection. Require its root (CR3 bits 51:12)
-   to match the inspector root and its paging-level count to match the
-   inspector. Require IF=0. Re-capture after the read-only walk and require
-   exact CR3/CR4/feature-state equality.
-5. This subphase performs no allocation, no page-table write, no TLB plan or
-   invalidation, no CR3/CR4 write, no MSR access, no volatile MMIO access and
-   no APIC/IOAPIC register access.
+4. Capture `TlbCpuState` before inspection using direct CR3/CR4 reads and
+   CPUID-only feature queries. Require its root (CR3 bits 51:12) to match the
+   inspector root and its paging-level count to match the inspector. Require
+   IF=0. Re-capture after the walk and require exact CR3/CR4/feature-state
+   equality. This snapshot must not read EFER or any MSR.
+5. This subphase performs no allocation, no software page-table write, no
+   TLB plan or invalidation, no CR3/CR4 write, no MSR access, no volatile MMIO
+   access and no APIC/IOAPIC register access. The inspector reads table entries
+   through HHDM; x86 hardware may set Accessed bits on the HHDM translations
+   used for those reads. This hardware-managed effect is accepted by ADR-031
+   and is not a software PTE write.
 6. Compile and run only with `qemu-buddy-page-table-test`. Require the
    preflight marker in all eight specialized QEMU profiles and forbid it in
    Normal Boot.
@@ -104,6 +108,14 @@ Gate A.2.1 acceptance requires all existing repository checks, Rustfmt,
 dependency governance, Kernel/ELF/W^X/ISO/resource gates, all nine QEMU
 profiles, the new preflight marker in all eight specialized profiles, and its
 absence in Normal Boot. This accepts only read-only window preflight.
+
+Run `49355523053` passed the full CI and all eight specialized markers. A
+source audit then found that the previous `TlbCpuState::capture()` reached
+`PagingCpuState::capture()` and executed `RDMSR` for EFER, contrary to items
+4/5. The follow-up removes that unnecessary MSR read and narrows the serial
+claim from `page_table_mutations=0` to `software_pte_writes=0`, consistent
+with ADR-031's accepted hardware Accessed-bit behavior. Formal acceptance
+requires a fresh exact-commit CI after these corrections.
 
 Gate A.2.2 requires all eight specialized profiles to prove mapping,
 permissions, local invalidation, rollback, teardown, empty-table reclamation,

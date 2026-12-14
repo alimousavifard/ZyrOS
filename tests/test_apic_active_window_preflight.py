@@ -25,18 +25,33 @@ class ApicActiveWindowPreflightTests(unittest.TestCase):
         self.assertIn("leading_guard", source)
         self.assertIn("trailing_guard", source)
 
-    def test_preflight_revalidates_cpu_state_and_never_mutates_tables(self):
+    def test_preflight_revalidates_cpu_state_without_software_pte_writes(self):
         source = (ROOT / "src/arch/x86_64/interrupts/active_apic_mapping.rs").read_text()
         self.assertIn("TlbCpuState::capture()", source)
         self.assertIn("activation::interrupts_enabled()", source)
         self.assertIn("active.root_physical_address()", source)
         self.assertIn("WindowAlreadyMapped", source)
+        self.assertIn("software_pte_writes=0", (ROOT / "src/boot/orchestrator/buddy_experiment.rs").read_text())
+        self.assertIn("software_pte_writes=0", (ROOT / "scripts/test-qemu.sh").read_text())
+        self.assertNotIn("page_table_mutations=0", (ROOT / "src/boot/orchestrator/buddy_experiment.rs").read_text())
         for forbidden in (
             r"write_volatile", r"read_volatile", r"execute_local",
             r"plan_invalidation", r"map_mmio_4k", r"rdmsr", r"wrmsr",
             r"asm!\s*\(", r"\bVec\b", r"alloc::",
         ):
             self.assertIsNone(re.search(forbidden, source, re.IGNORECASE))
+
+    def test_tlb_snapshot_does_not_read_msr(self):
+        tlb = (ROOT / "src/arch/x86_64/tlb.rs").read_text()
+        start = tlb.index("pub unsafe fn capture() -> Self {")
+        end = tlb.index("    /// Construct a deterministic snapshot", start)
+        capture = tlb[start:end]
+        self.assertIn('"mov {value}, cr3"', capture)
+        self.assertIn('"mov {value}, cr4"', capture)
+        self.assertIn("activation::pcid_supported()", capture)
+        self.assertIn("activation::invpcid_supported()", capture)
+        self.assertNotIn("PagingCpuState::capture", capture)
+        self.assertNotIn("rdmsr", capture.lower())
 
     def test_geometry_contract_covers_levels_guards_and_bounds(self):
         source = (ROOT / "src/arch/x86_64/interrupts/active_apic_mapping.rs").read_text()
