@@ -299,4 +299,3 @@ Base field is restricted to bits `[35:12]` and bits `[63:36]` are rejected as
 reserved regardless of MAXPHYADDR; physical width, BSP identity and MADT
 address reconciliation are checked; the typed snapshot is reported on QEMU;
 no hardware state is changed.
-
