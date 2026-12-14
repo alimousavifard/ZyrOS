@@ -16,8 +16,10 @@ The architectural IA32_APIC_BASE MSR is at index `0x1B`. CPUID.01H:EDX[9]
 reports APIC capability; CPUID.01H:ECX[21] reports x2APIC capability. The
 IA32_APIC_BASE mode bits are EN (bit 11) and EXTD (bit 10); BSP is bit 8.
 The architectural mode table defines `00` as disabled, `01` as invalid,
-`10` as xAPIC and `11` as x2APIC. The APIC base occupies
-`MAXPHYADDR-1:12`; the remaining reserved fields must be zero.
+`10` as xAPIC and `11` as x2APIC. The IA32_APIC_BASE APIC Base field is
+architecturally fixed at bits `35:12`; bits `63:36` are reserved regardless of
+MAXPHYADDR. The decoded base must also fit within the processor's reported
+physical-address width.
 
 Intel's SDM describes xAPIC register access through the memory-mapped
 interface and x2APIC register access through MSRs. This work package only
@@ -39,7 +41,8 @@ using the same CPU facts used by the APIC candidate registry.
 
 The decoder validates:
 1. physical-address width is within the supported 36..=52 range;
-2. every reserved IA32_APIC_BASE bit is zero;
+2. every reserved IA32_APIC_BASE bit is zero, including all bits `63:36`;
+   the APIC Base field is restricted to bits `35:12`;
 3. the current processor's BSP flag is set;
 4. the EN/EXTD combination is architecturally valid;
 5. x2APIC mode is supported by CPUID;
@@ -99,3 +102,11 @@ must re-audit immediately before constructing a detached candidate-root UC
 mapping. Only enabled xAPIC mode may proceed to the MMIO mapping experiment;
 x2APIC uses a separate future MSR-register path. Mapping, translation,
 rollback and TLB behavior must be proven before WP05 hardware bring-up.
+
+## Architectural reference
+
+- Intel® 64 and IA-32 Architectures Software Developer's Manual, Volume 3A,
+  APIC chapter, Figure 13-26 (IA32_APIC_BASE field layout) and Table 13-5
+  (x2APIC operating-mode combinations). The APIC Base field is `[35:12]`;
+  bits `[63:36]` are reserved.
+  <https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf>

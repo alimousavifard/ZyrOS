@@ -137,19 +137,30 @@ authorizes real APIC/IOAPIC access or Production CR3 activation.
 - Decodes the APIC global-enable and x2APIC-enable bit combinations into
   Disabled, xAPIC or x2APIC; the architecturally invalid `EN=0, EXTD=1`
   combination fails closed.
-- Checks reserved bits, physical-address width, page alignment, BSP flag,
-  x2APIC CPUID support and exact reconciliation with the validated MADT
-  Local APIC address.
+- Restricts the architectural APIC Base field to bits `[35:12]`; bits
+  `[63:36]` are always reserved, independently of MAXPHYADDR. Also checks
+  physical-address width, page alignment, BSP flag, x2APIC CPUID support
+  and exact reconciliation with the validated MADT Local APIC address.
 - The typed snapshot is optional. If capture or reconciliation fails, APIC
   remains unavailable and normal boot continues.
 - x2APIC mode is identified only; no x2APIC register MSRs are accessed.
   xAPIC MMIO is not mapped. No APIC/IOAPIC registers, PIC/LINT, timer,
   interrupts, CR3 or page tables are changed.
 - Pure decode contracts cover Disabled/xAPIC/x2APIC, invalid mode combinations,
-  missing CPU features, reserved bits, BSP identity, address mismatch and
-  physical-address-width failures.
-- **State:** implementation candidate. Exact-commit Rustfmt, Cargo, Clippy,
-  ELF/W^X, resource inventory and all nine QEMU profiles remain pending.
+  missing CPU features, reserved bits 36 and above, valid bit 35, BSP identity,
+  address mismatch and physical-address-width failures.
+- CI Run `49268429723` on source commit
+  `33763df02719dd87f7ee1e972a0777346d57d9fa` stopped before Rust/QEMU stages:
+  394/395 Python tests passed; the only failure counted the WP03 summary-table
+  row and detailed heading as duplicate identifiers. The corrected governance
+  test now checks uniqueness within each declaration form.
+- Source review found and corrected a separate architectural mask defect:
+  IA32_APIC_BASE bits `[63:36]` are reserved regardless of MAXPHYADDR; the
+  APIC Base field is fixed to `[35:12]`. Added boundary cases for valid bit 35
+  and reserved bits 36 and 51.
+- The full local Python suite now passes 395/395; project metadata validation
+  passes. **State:** implementation candidate. Exact-commit Rustfmt, Cargo,
+  Clippy, ELF/W^X, resource inventory and all nine QEMU profiles remain pending.
 
 ### 1.1 Cross-cutting resource-efficiency policy
 

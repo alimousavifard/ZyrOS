@@ -279,7 +279,7 @@ without changing APIC state or accessing device registers.
 |---|---|---|
 | `ZYR.02.01.02.001-WP03-T001` | CPUID.APIC-gated IA32_APIC_BASE read | No RDMSR when APIC capability is absent; read-only capture on BSP |
 | `ZYR.02.01.02.001-WP03-T002` | EN/EXTD mode decoder | Disabled, xAPIC and x2APIC states; invalid `EN=0, EXTD=1` rejected |
-| `ZYR.02.01.02.001-WP03-T003` | Reserved-bit and physical-width validation | Reserved bits, zero/unaligned/out-of-width addresses rejected |
+| `ZYR.02.01.02.001-WP03-T003` | Reserved-bit and physical-width validation | Fixed APIC Base field `[35:12]`; bits `[63:36]` reserved; zero/unaligned/out-of-width addresses rejected |
 | `ZYR.02.01.02.001-WP03-T004` | BSP and x2APIC capability reconciliation | BSP flag required; x2APIC mode requires CPUID.x2APIC |
 | `ZYR.02.01.02.001-WP03-T005` | MADT address reconciliation | IA32_APIC_BASE address equals validated MADT Local APIC address |
 | `ZYR.02.01.02.001-WP03-T006` | Normal QEMU mode diagnostics | Mode, raw MSR, physical base and successful reconciliation reported |
@@ -294,7 +294,9 @@ register reads, PIC/LINT masking, timer access, IRQ dispatch, IF enablement,
 CR3 transition, page-table mutation, SMP startup or driver activation.
 
 **Definition of Done for WP03:** exact-commit CI passes; the read is gated by
-CPUID.APIC; all four architectural EN/EXTD combinations are handled; reserved
-fields and physical width are checked; BSP and MADT address reconciliation
-succeed on QEMU; the typed snapshot is reported; no hardware state is changed.
+CPUID.APIC; all four architectural EN/EXTD combinations are handled; the APIC
+Base field is restricted to bits `[35:12]` and bits `[63:36]` are rejected as
+reserved regardless of MAXPHYADDR; physical width, BSP identity and MADT
+address reconciliation are checked; the typed snapshot is reported on QEMU;
+no hardware state is changed.
 

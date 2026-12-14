@@ -10,6 +10,8 @@ use super::cpu::CpuFeatures;
 
 const IA32_APIC_BASE_MSR: u32 = 0x001b;
 const PAGE_BYTES: u64 = 4096;
+// IA32_APIC_BASE[35:12] is the architectural base field; [63:36] are reserved.
+const APIC_BASE_ADDRESS_MASK: u64 = 0x0000_000f_ffff_f000;
 const BSP_FLAG: u64 = 1 << 8;
 const X2APIC_ENABLE: u64 = 1 << 10;
 const APIC_GLOBAL_ENABLE: u64 = 1 << 11;
@@ -84,8 +86,8 @@ impl ApicBaseSnapshot {
         }
 
         let physical_limit = 1u64 << physical_address_bits;
-        let physical_address_mask = (physical_limit - 1) & !(PAGE_BYTES - 1);
-        let allowed_bits = physical_address_mask | BSP_FLAG | X2APIC_ENABLE | APIC_GLOBAL_ENABLE;
+        let allowed_bits =
+            APIC_BASE_ADDRESS_MASK | BSP_FLAG | X2APIC_ENABLE | APIC_GLOBAL_ENABLE;
         if raw & !allowed_bits != 0 {
             return Err(ApicBaseError::ReservedBitsSet);
         }
@@ -111,7 +113,7 @@ impl ApicBaseSnapshot {
             (false, true) => return Err(ApicBaseError::InvalidModeCombination),
         };
 
-        let physical_base = raw & physical_address_mask;
+        let physical_base = raw & APIC_BASE_ADDRESS_MASK;
         validate_apic_base(physical_base, physical_limit)?;
         validate_apic_base(madt_local_apic_address, physical_limit)?;
         if physical_base != madt_local_apic_address {

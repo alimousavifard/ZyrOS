@@ -1,3 +1,12 @@
+## Unreleased — WP03 APIC base field and WBS governance corrections
+
+- Restrict IA32_APIC_BASE's APIC Base field to architectural bits 35:12;
+  reject bits 36:63 as reserved regardless of MAXPHYADDR.
+- Add decoder contract cases for valid bit 35 and reserved bits 36 and 51.
+- Refine WBS uniqueness regression to distinguish summary-table rows from
+  detailed package headings while preserving uniqueness within each form.
+- WP03 remains a candidate pending exact-commit Rust/QEMU CI.
+
 ## Unreleased — B2.1 WP03 read-only IA32_APIC_BASE snapshot candidate
 
 - Adds a CPUID.APIC-gated read-only IA32_APIC_BASE (`0x1B`) capture.

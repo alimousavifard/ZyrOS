@@ -33,9 +33,22 @@ class EngineeringGovernanceTests(unittest.TestCase):
     def test_wbs_identifiers_are_unique_and_acpi_work_is_mapped(self) -> None:
         source = WBS.read_text(encoding="utf-8")
         active = source.split("## 9. Active work-package dictionary", 1)[1]
-        identifiers = re.findall(r"`(ZYR(?:\.\d{2,3}){1,5}(?:-WP\d{2}|-T\d{3})?)`", active)
-        self.assertTrue(identifiers)
-        self.assertEqual(len(identifiers), len(set(identifiers)))
+        row_identifiers = re.findall(
+            r"^\|\s*`(ZYR(?:\.\d{2,3}){1,5}(?:-WP\d{2}|-T\d{3})?)`\s*\|",
+            active,
+            re.MULTILINE,
+        )
+        heading_identifiers = re.findall(
+            r"^###\s+`(ZYR(?:\.\d{2,3}){1,5}(?:-WP\d{2}|-T\d{3})?)`",
+            active,
+            re.MULTILINE,
+        )
+        self.assertTrue(row_identifiers)
+        self.assertEqual(len(row_identifiers), len(set(row_identifiers)))
+        self.assertEqual(len(heading_identifiers), len(set(heading_identifiers)))
+        # A package may appear once in its parent summary table and once as
+        # the heading of its detailed decomposition; these are not duplicate
+        # WBS declarations. Uniqueness is enforced within each declaration form.
         self.assertIn("ZYR.02.01.01.003", source)
         self.assertIn("B2.0B.2", source)
         self.assertIn("ZYR.02.01.01.003-T009", source)

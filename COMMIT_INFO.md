@@ -31,14 +31,23 @@
 - Stable WBS: `ZYR.02.01.02.001-WP03`; ADR-046.
 - Feature-gated, read-only capture of IA32_APIC_BASE (`0x1B`) on the BSP.
 - Decode Disabled, xAPIC and x2APIC modes; reject invalid EN/EXTD states,
-  reserved bits, unsupported x2APIC, non-BSP execution and invalid addresses.
+  unsupported x2APIC, non-BSP execution and invalid addresses. The APIC Base
+  field is fixed to bits 35:12; bits 36:63 are always reserved.
 - Reconcile the MSR base with the validated MADT Local APIC address.
 - Keep the snapshot optional; any capture or reconciliation failure leaves
   APIC unavailable and does not halt otherwise-valid normal boot.
 - No WRMSR, x2APIC register MSRs, APIC/IOAPIC register access, MMIO, page-table
   mutation, CR3 change or interrupt enablement.
-- Exact-commit Rustfmt, Cargo, Clippy, ELF/W^X, resource inventory and all
-  nine QEMU profiles are pending.
+- CI Run `49268429723` on source commit `33763df02719dd87f7ee1e972a0777346d57d9fa`
+  stopped in Python regressions: 394/395 passed. The sole failure counted the
+  WP03 summary row and detailed heading as duplicate identifiers. Rustfmt,
+  Cargo, Clippy, ELF/W^X, resource inventory and QEMU did not run.
+- Source review corrected the decoder's overly broad physical-address mask:
+  IA32_APIC_BASE bits 36..63 are reserved regardless of MAXPHYADDR. Added
+  valid-bit-35 and reserved-bit-36/51 decoder cases.
+- The WBS regression now enforces uniqueness separately among summary rows
+  and detailed headings. Full local Python suite: 395/395; metadata: PASS.
+  Exact-commit Rust/QEMU CI remains pending.
 
 ---
 

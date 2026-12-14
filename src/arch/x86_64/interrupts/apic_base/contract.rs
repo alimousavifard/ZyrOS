@@ -55,6 +55,22 @@ pub(crate) fn test_contract() -> bool {
         return false;
     }
 
+    // Bit 35 belongs to the architectural APIC base field [35:12].
+    let high_architectural_base = 1u64 << 35;
+    let high_base = match ApicBaseSnapshot::decode(
+        high_architectural_base | BSP | ENABLE,
+        true,
+        true,
+        36,
+        high_architectural_base,
+    ) {
+        Ok(snapshot) => snapshot,
+        Err(_) => return false,
+    };
+    if high_base.physical_base() != high_architectural_base {
+        return false;
+    }
+
     ApicBaseSnapshot::decode(BASE | BSP, false, false, PHYSICAL_BITS, BASE)
         == Err(ApicBaseError::CpuApicUnsupported)
         && ApicBaseSnapshot::decode(
@@ -73,6 +89,11 @@ pub(crate) fn test_contract() -> bool {
         && ApicBaseSnapshot::decode(BASE | BSP | 1, true, true, PHYSICAL_BITS, BASE)
             == Err(ApicBaseError::ReservedBitsSet)
         && ApicBaseSnapshot::decode(BASE | BSP | (1 << 60), true, true, PHYSICAL_BITS, BASE)
+            == Err(ApicBaseError::ReservedBitsSet)
+        // IA32_APIC_BASE bits 36..=63 are reserved even when MAXPHYADDR is wider.
+        && ApicBaseSnapshot::decode(BASE | BSP | (1 << 36), true, true, 40, BASE)
+            == Err(ApicBaseError::ReservedBitsSet)
+        && ApicBaseSnapshot::decode(BASE | BSP | (1 << 51), true, true, 52, BASE)
             == Err(ApicBaseError::ReservedBitsSet)
         && ApicBaseSnapshot::decode(ENABLE | BSP, true, true, PHYSICAL_BITS, BASE)
             == Err(ApicBaseError::InvalidApicBaseAddress)
