@@ -109,3 +109,26 @@
   transaction with rollback/TLB validation.
 - Keep Normal Boot interrupt-disabled and Production CR3 **NO-GO** until a
   later exact-commit milestone explicitly proves otherwise.
+
+
+## Next candidate — B2.1 WP01 APIC candidate-resource registry
+
+- Stable WBS: `ZYR.02.01.02.001-WP01`; parent `ZYR.02.01.02.001`.
+- Base accepted commit: `ae285068c3d1fa332235ec52b9c89e31d2761151`
+  (B2.0C, CI Run `49213185875`).
+- New module: `src/arch/x86_64/interrupts.rs`.
+- The bounded registry validates the enabled BSP identity against MADT,
+  CPU APIC support, physical-address width, 4 KiB alignment, memory-map
+  ordering and memory class, duplicate IOAPIC IDs/GSI bases and resource-page
+  overlap. Capacity is fixed at eight IOAPIC descriptors, matching the
+  accepted MADT parser bound.
+- Boot diagnostics expose the Local APIC page and each IOAPIC page/GSI base
+  with `candidate_only=1`.
+- A focused allocation-free Rust contract is wired into boot. A Python
+  source-contract suite covers module registration and fail-closed wiring.
+- No APIC-base MSR access, MMIO, port I/O, page-table mutation, PIC/LINT
+  masking, CR3 transition or interrupt enablement is included.
+- This is a **candidate only**. Rustfmt, Cargo, Clippy, ELF/W^X, resource
+  inventory and all nine QEMU profiles must pass on the exact pushed commit
+  before acceptance. The current local environment cannot run the freestanding
+  Rust/QEMU workflow.

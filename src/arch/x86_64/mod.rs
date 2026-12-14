@@ -13,6 +13,7 @@ pub mod direct_map;
 pub mod entry;
 pub mod exceptions;
 pub mod frame_provider;
+pub mod interrupts;
 pub mod kernel_address_space;
 pub mod kernel_image;
 pub mod kernel_mapping;

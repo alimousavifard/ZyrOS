@@ -32,9 +32,9 @@ a higher level until its dependencies and design are understood.
 | `ZYR.02.01.01.001` | RSDP capture and validation | Accepted; legacy alias B2.0A |
 | `ZYR.02.01.01.002` | RSDT/XSDT root-table catalog | Accepted; legacy alias B2.0B.1 |
 | `ZYR.02.01.01.003` | MADT/FADT bounded snapshots | Accepted by exact-commit CI Run `49159012712`; legacy alias B2.0B.2 |
-| `ZYR.02.01.01.004` | PAT discovery and UC MMIO mapping | Candidate implementation; exact-commit CI pending |
+| `ZYR.02.01.01.004` | PAT discovery and UC MMIO mapping | Accepted by exact-commit CI Run `49213185875` |
 | `ZYR.02.01.02` | Interrupt and timer architecture | Planned; requires MADT/FADT and PAT/MMIO |
-| `ZYR.02.01.02.001` | xAPIC/IOAPIC, IRQ vectoring and dispatch | Planned; legacy alias B2.1 |
+| `ZYR.02.01.02.001` | APIC resources, xAPIC/IOAPIC, IRQ vectoring and dispatch | In Progress — WP01 candidate registry; legacy alias B2.1 |
 | `ZYR.02.01.02.002` | Hardware timer calibration and one-shot timer | Planned; legacy alias B2.2 |
 | `ZYR.02.01.02.003` | Timer/IRQ QEMU proof and route enablement | Planned; legacy aliases B2.3/B2.4 |
 | `ZYR.02.02` | CPU execution and concurrency | Boot-time BSP only; SMP/threading/scheduling remain future work |
@@ -185,3 +185,47 @@ page-table inspection and detached page-table builder.
 PAT discovery and detached mapping diagnostics are present; resource and Stack
 deltas are reported; the synthetic device address is never dereferenced;
 Production CR3 remains NO-GO.
+
+### `ZYR.02.01.02.001` — B2.1: APIC resources, xAPIC/IOAPIC and IRQ dispatch
+
+**Objective:** discover and validate the platform's APIC resources, establish
+safe cache/alias and ownership preconditions, then incrementally bring up
+xAPIC/IOAPIC and IRQ dispatch without weakening the interrupt-disabled normal
+boot contract.
+
+| Child ID | Deliverable | Acceptance evidence |
+|---|---|---|
+| `ZYR.02.01.02.001-WP01` | Bounded candidate APIC resource registry | MADT/BSP identity, physical-width, alignment, memory-map class, duplicate and overlap contracts; read-only QEMU diagnostics |
+| `ZYR.02.01.02.001-WP02` | Complete active-root alias inventory for APIC pages | Page-table frame inventory, fail-closed storage-capacity behavior, complete alias audit and exact-UC reconciliation |
+| `ZYR.02.01.02.001-WP03` | Read-only APIC-base mode snapshot | Feature-gated IA32_APIC_BASE capture; xAPIC/x2APIC/disabled mode and MADT address reconciliation |
+| `ZYR.02.01.02.001-WP04` | Detached test-only APIC UC mapping transaction | Matching PAT snapshot and live audit tokens, candidate-root mapping, translation and rollback/TLB proof |
+| `ZYR.02.01.02.001-WP05` | xAPIC/IOAPIC discovery and safe initialization | Version reads, IOAPIC GSI range discovery, fail-closed masking; no external route enabled |
+| `ZYR.02.01.02.001-WP06` | IRQ entry and dispatch contract | Normalized frame, register preservation, exception/IRQ separation, spurious-vector and EOI tests |
+
+**Current candidate:** WP01 only. It creates a descriptive registry from the
+validated MADT and CPU snapshot. It does not access APIC hardware or grant
+mapping authority.
+
+**Non-goals for WP01:** IA32_APIC_BASE reads, APIC register access, MMIO
+mapping, PIC/LINT masking, interrupt enablement, timer access, CR3 changes,
+SMP startup or production device-driver activation.
+
+**Dependencies:** accepted ACPI platform snapshots (`ZYR.02.01.01.001`
+through `.003`), accepted PAT/UC mapping foundation
+(`ZYR.02.01.01.004`), CPU feature/topology snapshot and normalized boot
+memory map.
+
+**Test identifiers:**
+
+- `ZYR.02.01.02.001-T001` — APIC CPU capability and enabled BSP identity.
+- `ZYR.02.01.02.001-T002` — 4 KiB alignment and CPU physical-address-width bounds.
+- `ZYR.02.01.02.001-T003` — memory-map ordering, overflow and resource-class conflicts.
+- `ZYR.02.01.02.001-T004` — duplicate IOAPIC IDs, GSI bases and overlapping pages.
+- `ZYR.02.01.02.001-T005` — fixed-capacity registry and indexed access bounds.
+- `ZYR.02.01.02.001-T006` — Normal QEMU candidate-only registry diagnostics.
+
+**Definition of Done for WP01:** exact-commit CI passes; registry is built from
+validated MADT and CPU facts; unsafe or ambiguous resources fail closed;
+Normal Boot remains interrupt-disabled; no APIC register or MMIO access occurs;
+static BSS/Stack deltas and QEMU diagnostics are reported.
+

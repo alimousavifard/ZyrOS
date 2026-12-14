@@ -8,6 +8,8 @@ use crate::boot::diagnostics::report_bootstrap_stack_checkpoint;
 #[derive(Clone, Copy)]
 pub(crate) struct CpuBootstrapState {
     pub(crate) features: arch::x86_64::cpu::CpuFeatures,
+    pub(crate) boot_apic_id: u32,
+    pub(crate) physical_address_bits: u8,
     pub(crate) limine_base_revision: u64,
 }
 
@@ -218,6 +220,8 @@ pub(crate) fn initialize(stack_start: u64, stack_end: u64) -> CpuBootstrapState 
 
     CpuBootstrapState {
         features: cpu_features,
+        boot_apic_id: boot_cpu.topology().apic_id(),
+        physical_address_bits: boot_cpu.physical_address_bits(),
         limine_base_revision,
     }
 }

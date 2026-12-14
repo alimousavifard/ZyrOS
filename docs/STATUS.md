@@ -65,6 +65,33 @@ authorizes real APIC/IOAPIC access or Production CR3 activation.
   activation are authorized. The 256 MiB QEMU guest is not a minimum-RAM
   support claim.
 
+## B2.1 WP01 — APIC candidate-resource registry (implementation candidate)
+
+- Stable WBS: `ZYR.02.01.02.001-WP01`; parent package `ZYR.02.01.02.001`.
+- New module: `src/arch/x86_64/interrupts.rs`.
+- The registry consumes the validated MADT snapshot, CPUID APIC capability,
+  BSP APIC ID, CPU physical-address width and normalized boot memory map.
+- It records one candidate Local APIC page and up to eight candidate IOAPIC
+  pages in fixed-capacity storage. No heap allocation is used.
+- It rejects an unsupported APIC capability, a BSP absent/disabled in MADT,
+  invalid physical width, zero/unaligned/out-of-range page bases, malformed
+  memory maps, overlaps with non-`Reserved` memory-map regions, duplicate
+  IOAPIC IDs/GSI bases and overlapping APIC pages.
+- Memory-map gaps are accepted only as firmware-described candidate resources;
+  this does not prove an MMIO mapping is safe and does not grant access
+  authority. `ReservedMapped`, `Usable`, ACPI, framebuffer, bootloader and
+  unknown classifications are rejected if they overlap a candidate page.
+- Normal boot prints candidate-only diagnostics. No IA32_APIC_BASE read, MSR
+  write, MMIO, port I/O, page-table mutation, PIC/LINT masking, CR3 transition
+  or interrupt enablement is performed.
+- An allocation-free Rust contract test covers valid registry construction,
+  CPU/BSP failures, memory-map conflicts, alignment/width, duplicate IDs/GSI
+  bases and resource overlap. A Python source-contract test verifies module
+  registration and boot-path wiring.
+- **State:** implementation candidate; exact-commit Rust/QEMU CI acceptance
+  pending. The local environment has no usable Rust compiler, Cargo or QEMU,
+  so no local Rust build or runtime claim is made.
+
 ### 1.1 Cross-cutting resource-efficiency policy
 
 ADR-038 and [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) define the

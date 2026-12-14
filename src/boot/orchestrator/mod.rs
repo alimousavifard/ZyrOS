@@ -11,6 +11,7 @@ mod buddy_commit;
 #[cfg(feature = "qemu-buddy-page-table-test")]
 mod buddy_experiment;
 mod buddy_planning;
+mod apic_resources;
 mod buddy_rehearsal;
 mod candidate_hhdm;
 mod candidate_page_table;
@@ -46,6 +47,9 @@ use crate::{arch, boot, memory};
 struct CapturedBootState {
     workspaces: BootWorkspaces,
     boot_info: boot::BootInfoSnapshot,
+    cpu_features: arch::x86_64::cpu::CpuFeatures,
+    boot_apic_id: u32,
+    physical_address_bits: u8,
     early_stack_start: u64,
     early_stack_end: u64,
     limine_base_revision: u64,
@@ -122,8 +126,8 @@ pub(crate) fn run() -> ! {
     let (early_stack_start, early_stack_end) =
         unsafe { arch::x86_64::kernel_image::bootstrap_stack_bounds() };
 
-    let limine_base_revision =
-        boot::cpu_init::initialize(early_stack_start, early_stack_end).limine_base_revision;
+    let cpu_bootstrap = boot::cpu_init::initialize(early_stack_start, early_stack_end);
+    let limine_base_revision = cpu_bootstrap.limine_base_revision;
     report_bootstrap_stack_checkpoint("post_cpu_init", early_stack_start, early_stack_end);
 
     let boot_info = boot::capture::capture_and_validate(
@@ -136,6 +140,9 @@ pub(crate) fn run() -> ! {
     let captured_boot_state = CapturedBootState {
         workspaces: boot_workspaces,
         boot_info,
+        cpu_features: cpu_bootstrap.features,
+        boot_apic_id: cpu_bootstrap.boot_apic_id,
+        physical_address_bits: cpu_bootstrap.physical_address_bits,
         early_stack_start,
         early_stack_end,
         limine_base_revision,
@@ -157,6 +164,9 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     let CapturedBootState {
         workspaces: boot_workspaces,
         boot_info,
+        cpu_features,
+        boot_apic_id,
+        physical_address_bits,
         early_stack_start,
         early_stack_end,
         limine_base_revision,
@@ -182,6 +192,13 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     // This immutable view points into ZyrOS-owned static snapshot storage. It
     // is retained separately because BootInfoSnapshot moves into reclaim/PMM.
     let boot_memory_regions = boot_info.memory_regions();
+    apic_resources::report_candidate_registry(
+        &boot_info,
+        cpu_features,
+        boot_apic_id,
+        physical_address_bits,
+    );
+
     report_bootstrap_stack_checkpoint(
         "post_boot_info_phase_handoff",
         early_stack_start,
@@ -873,6 +890,18 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         "[ OK ] x86-64 PAT decoding and UC policy contract test passed\r\n",
     );
     debugcon_write_str("[DEBUG] ZYROS_PAT_POLICY_CONTRACT_PASSED\r\n");
+
+    if !arch::x86_64::interrupts::test_resource_registry_contract() {
+        arch::x86_64::serial::write_str(
+            "[FAIL] APIC resource registry contract test failed.\r\n",
+        );
+        debugcon_write_str("[DEBUG] ZYROS_APIC_RESOURCE_REGISTRY_CONTRACT_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str(
+        "[ OK ] APIC candidate-resource registry contract test passed\r\n",
+    );
+    debugcon_write_str("[DEBUG] ZYROS_APIC_RESOURCE_REGISTRY_CONTRACT_PASSED\r\n");
 
     if !arch::x86_64::tlb::test_contract() {
         arch::x86_64::serial::write_str(

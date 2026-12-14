@@ -1,3 +1,15 @@
+## Unreleased — B2.1 WP01 APIC candidate-resource registry
+
+- Added a bounded, allocation-free candidate registry for the Local APIC page
+  and up to eight IOAPIC pages, sourced from the validated MADT.
+- Reconciles the boot processor's CPUID APIC capability and APIC ID with the
+  MADT's enabled processor records; checks physical address width, 4 KiB
+  alignment, normalized memory-map integrity and non-Reserved overlaps.
+- Rejects duplicate IOAPIC IDs/GSI bases and overlapping APIC pages.
+- Adds candidate-only boot diagnostics and a boot-executed contract test.
+- No APIC-base MSR access, MMIO, port I/O, CR3 transition, PIC/LINT masking or
+  interrupt enablement. Exact-commit CI acceptance is pending.
+
 ## Accepted — B2.0C PAT discovery and detached UC MMIO mapping (CI Run `49213185875`)
 
 - Exact accepted source commit: `ae285068c3d1fa332235ec52b9c89e31d2761151`;

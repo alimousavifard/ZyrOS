@@ -252,3 +252,12 @@ integrate a validated physical-resource registry, complete active-root alias
 collection (treating `PhysicalAliasStorageFull` as failure), cache-type
 reconciliation, candidate-root transaction/rollback and TLB validation.
 Production CR3 remains NO-GO.
+
+
+## B2.1 WP01 candidate registry
+
+The first B2.1 increment is tracked as `ZYR.02.01.02.001-WP01` and is
+specified by ADR-044. It builds a bounded candidate-only APIC resource
+registry from the accepted MADT, BSP CPU snapshot and normalized memory map.
+It performs no APIC-base MSR access, MMIO, port I/O, page-table mutation or
+interrupt operation. Exact-commit CI acceptance is pending.
