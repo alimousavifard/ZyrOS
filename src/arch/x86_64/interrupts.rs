@@ -10,6 +10,8 @@
 use crate::boot::acpi::madt::MadtSnapshot;
 
 pub mod apic_base;
+#[cfg(feature = "qemu-buddy-page-table-test")]
+pub mod apic_mapping;
 use crate::memory::{MemoryRegion, MemoryRegionKind};
 
 use super::paging_inspect::{
@@ -18,6 +20,7 @@ use super::paging_inspect::{
 use super::pat::{MmioAliasAudit, PatError, PatSnapshot};
 
 const PAGE_BYTES: u64 = 4096;
+pub(crate) const APIC_ALIAS_RECORD_CAPACITY: usize = 32;
 const MAX_IO_APICS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

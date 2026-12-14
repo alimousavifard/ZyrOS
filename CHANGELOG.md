@@ -1,3 +1,17 @@
+## Unreleased — B2.1 WP03 accepted; WP04 detached APIC mapping candidate
+
+- Accept WP03 from exact-commit CI Run `49281404088` on source commit
+  `e1b0646aa23f17ea579a9b8846f863e4a100e74b`; all 395 Python regressions,
+  Rustfmt, dependency governance (86 packages; zero policy failures), Memory
+  Core, Hosted Platform, Clippy, Kernel Release, ELF/W^X, ISO and nine QEMU
+  profiles passed.
+- Add a QEMU-only WP04 candidate that refreshes active table-frame inventory,
+  IA32_PAT and all APIC-page aliases after the Buddy HHDM NX transaction, then
+  maps/translates/unmaps actual APIC resource pages in a detached root with
+  duplicate-map rollback and empty-workspace proof.
+- No CR3 activation, TLB invalidation, device-register access, volatile MMIO
+  dereference or permanent APIC workspace is introduced.
+
 ## Unreleased — WP03 module-path compile correction
 
 - Fix the nested APIC snapshot module's import of `CpuFeatures` to resolve

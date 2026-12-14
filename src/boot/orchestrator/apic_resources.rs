@@ -6,14 +6,12 @@ use crate::arch::x86_64::{
     cpu::{CpuFeatures, CpuInfo},
     interrupts::{
         apic_base::{ApicBaseMode, ApicBaseSnapshot},
-        ApicAliasAuditSet, ApicResourceRegistry,
+        ApicAliasAuditSet, ApicResourceRegistry, APIC_ALIAS_RECORD_CAPACITY,
     },
     paging_inspect::{PageTableFrameRecord, PageTableInspector, PageTableLeafRecord},
     pat::PatSnapshot,
 };
 use crate::boot::BootInfoSnapshot;
-
-const APIC_ALIAS_RECORD_CAPACITY: usize = 32;
 
 /// CPU facts and the bounded MADT-derived resource registry captured on the BSP.
 #[derive(Clone, Copy)]
@@ -21,6 +19,22 @@ pub(super) struct CandidateResources {
     registry: ApicResourceRegistry,
     cpu_features: CpuFeatures,
     apic_base: Option<ApicBaseSnapshot>,
+}
+
+#[cfg(feature = "qemu-buddy-page-table-test")]
+impl CandidateResources {
+    /// Retain only the stable BSP/resource facts. The active-root alias and PAT
+    /// evidence is deliberately refreshed later, immediately before mapping.
+    pub(super) fn mmio_mapping_candidate(
+        &self,
+    ) -> Option<crate::arch::x86_64::interrupts::apic_mapping::ApicMmioCandidate> {
+        let apic_base = self.apic_base?;
+        crate::arch::x86_64::interrupts::apic_mapping::ApicMmioCandidate::new(
+            apic_base,
+            self.registry,
+            self.cpu_features,
+        )
+    }
 }
 
 #[inline(never)]

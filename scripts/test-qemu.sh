@@ -970,8 +970,13 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
     exit 1
   fi
 
-  if ! grep -Fq '[DEBUG] ZYROS_MMIO_UC_DETACHED_MAPPING_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+  if ! grep -Fq '[DEBUG] ZYROS_APIC_MMIO_DETACHED_MAPPING_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: detached UC MMIO PAT mapping round-trip did not complete." >&2
+    exit 1
+  fi
+
+  if ! grep -Eq '\[APIC-MMIO-DETACHED\] pages=[1-9][0-9]* mapped_unmapped=[1-9][0-9]* rollback=1 detached_root=1 active_table_frames=[1-9][0-9]* alias_records=[0-9]+ alias_storage_bytes=1792 pat_uc_index=[0-7] fresh_alias_audit=1 tlb_invalidations=0 status=passed' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: live APIC detached mapping, rollback, or no-TLB evidence is missing." >&2
     exit 1
   fi
 

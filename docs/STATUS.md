@@ -128,47 +128,66 @@ authorizes real APIC/IOAPIC access or Production CR3 activation.
   register access, MMIO mapping, page-table mutation or CR3 change occurred
   in WP02.
 
-## B2.1 WP03 — read-only IA32_APIC_BASE mode snapshot (implementation candidate)
+## B2.1 WP03 — read-only IA32_APIC_BASE mode snapshot (Accepted)
 
-- Stable WBS: `ZYR.02.01.02.001-WP03`; parent package
-  `ZYR.02.01.02.001`; design record: ADR-046.
-- Adds a feature-gated read-only `RDMSR` capture of IA32_APIC_BASE (`0x1B`)
-  on the bootstrap processor. No MSR writes are permitted.
-- Decodes the APIC global-enable and x2APIC-enable bit combinations into
-  Disabled, xAPIC or x2APIC; the architecturally invalid `EN=0, EXTD=1`
-  combination fails closed.
-- Restricts the architectural APIC Base field to bits `[35:12]`; bits
-  `[63:36]` are always reserved, independently of MAXPHYADDR. Also checks
-  physical-address width, page alignment, BSP flag, x2APIC CPUID support
-  and exact reconciliation with the validated MADT Local APIC address.
-- The typed snapshot is optional. If capture or reconciliation fails, APIC
-  remains unavailable and normal boot continues.
-- x2APIC mode is identified only; no x2APIC register MSRs are accessed.
-  xAPIC MMIO is not mapped. No APIC/IOAPIC registers, PIC/LINT, timer,
-  interrupts, CR3 or page tables are changed.
-- Pure decode contracts cover Disabled/xAPIC/x2APIC, invalid mode combinations,
-  missing CPU features, reserved bits 36 and above, valid bit 35, BSP identity,
-  address mismatch and physical-address-width failures.
-- CI Run `49268429723` on source commit
-  `33763df02719dd87f7ee1e972a0777346d57d9fa` stopped before Rust/QEMU stages:
-  394/395 Python tests passed; the only failure counted the WP03 summary-table
-  row and detailed heading as duplicate identifiers. The corrected governance
-  test now checks uniqueness within each declaration form.
-- Source review found and corrected a separate architectural mask defect:
-  IA32_APIC_BASE bits `[63:36]` are reserved regardless of MAXPHYADDR; the
-  APIC Base field is fixed to `[35:12]`. Added boundary cases for valid bit 35
-  and reserved bits 36 and 51.
-- CI Run `49279378447` on exact source commit
-  `c2b18c8895779a9dde52d5362213cee95d141704` passed 395 Python regressions,
-  metadata/whitespace, both Rustfmt workspaces, dependency governance
-  (86 packages; zero policy failures), Memory Core, Hosted Platform and
-  Clippy. Kernel Release then failed with E0432 because `apic_base.rs`
-  imported `super::cpu` although `cpu` is a sibling of `interrupts`.
-  ELF/W^X, ISO and QEMU did not run. The import is corrected to
-  `super::super::cpu`; a source regression now checks the module path.
-- Local Python regression and metadata validation are rerun on this
-  corrected candidate. **State:** implementation candidate pending
-  exact-commit Kernel Build, ELF/W^X, resource inventory and QEMU.
+- Stable WBS: `ZYR.02.01.02.001-WP03`; ADR-046.
+- Exact accepted source commit: `e1b0646aa23f17ea579a9b8846f863e4a100e74b`.
+- Exact-commit GitHub Actions Run: `49281404088`.
+- All 395 Python regressions, both Rustfmt workspaces, dependency governance
+  (86 packages; zero policy failures), Memory Core, Hosted Platform, Clippy,
+  Kernel Release, ELF/W^X, ISO, resource inventories and all nine QEMU profiles
+  passed.
+- Every QEMU profile reported `mode=xapic`,
+  `raw=0x00000000fee00900`, `physical_base=0x00000000fee00000`, `bsp=1` and
+  `madt_reconciliation=match`. The APIC base snapshot is read-only.
+- Production ELF: 480,328 bytes; PT_LOAD memory union: 1,807,775 bytes;
+  allocated NOBITS: 1,425,408 bytes; 22 registered static objects and
+  1,419,888 tracked static-symbol bytes. WP03 adds no permanent APIC workspace.
+- Bootstrap Stack high-water: 23,736 bytes; minimum headroom: 41,544 bytes
+  across 615 observations and nine QEMU profiles.
+- Runtime allocator telemetry: PMM peak 517 frames; Buddy peak 15 frames.
+  The 64,951-slot Buddy free-block requirement still leaves 585 slots of
+  source-derived margin; no capacity reduction is authorized.
+- The 256 MiB QEMU guest is a test configuration, not a minimum-RAM support
+  claim. WP03 does not map MMIO, access APIC registers, change CR3 or enable
+  interrupts.
+
+## B2.1 WP04 — detached test-only APIC UC mapping transaction (implementation candidate)
+
+- Stable WBS: `ZYR.02.01.02.001-WP04`; design record: ADR-047.
+- The QEMU-only `interrupts::apic_mapping` module receives stable BSP/xAPIC
+  and registry facts from WP01/WP03. It does not retain early alias tokens.
+- After the existing Buddy HHDM NX transition has completed, the experiment
+  freshly inventories the active page-table frames, captures IA32_PAT and
+  re-audits all Local APIC/IOAPIC aliases immediately before mapping.
+- The fresh alias audit uses the shared 32-record (1,792-byte) stack workspace
+  and the existing active-page-table inventory storage. It adds no permanent
+  BSS or heap allocation.
+- The module rejects Disabled/x2APIC mode, missing evidence, resource/token
+  mismatch, missing IOAPIC tokens and a PAT selector other than exact UC.
+- It uses the existing `DetachedPageTable::map_mmio_4k` API for the actual
+  Local APIC and every registered IOAPIC page. Each translation must resolve
+  to the exact physical page with a 4 KiB leaf, the selected UC PAT index,
+  writable, supervisor-only and NX permissions.
+- A duplicate mapping is deliberately rejected after the first real mapping;
+  the existing translation is verified, the mapped prefix is rolled back,
+  and the detached workspace must return empty. The complete mapping set is
+  then installed, verified, unmapped and audited empty.
+- The candidate root must differ from the active root. It is never loaded into
+  CR3, and zero TLB invalidations are performed because no detached-root
+  translation can be cached by the active processor.
+- The experiment is compiled only with `qemu-buddy-page-table-test` and
+  reuses the existing reserved Buddy page-table pool.
+- **Local validation:** 402/402 Python regressions and Project Metadata pass.
+  The local environment has no Rust/Cargo/Rustfmt toolchain; exact-commit
+  Rustfmt, Kernel Build, resource inventory and QEMU acceptance remain pending.
+- **QEMU acceptance scope:** all eight applicable Buddy-validation profiles
+  must report the APIC detached mapping transaction. The Normal Boot profile
+  intentionally omits the Buddy experiment and must remain unchanged.
+- No APIC/IOAPIC register dereference, volatile MMIO access, WRMSR or PAT
+  write is authorized. The APIC mapping substep does not mutate the active
+  root or CR3, enable interrupts, access timers, dispatch IRQs, start APs or
+  activate production drivers.
 
 ### 1.1 Cross-cutting resource-efficiency policy
 

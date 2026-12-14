@@ -1,9 +1,9 @@
 # ADR-034: Staged x86-64 interrupt-controller and hardware-timer bring-up
 
-- **Status:** Accepted for staged implementation; B2.0A through B2.0C accepted by exact-commit CI (latest: Run `49262902548`); B2.1 WP01/WP02 accepted; WP03 read-only APIC-base snapshot in progress
+- **Status:** Accepted for staged implementation; B2.0A through B2.0C accepted by exact-commit CI (latest: Run `49262902548`); B2.1 WP01/WP02/WP03 accepted; WP04 detached test-only APIC UC mapping candidate
 - **Date:** 2026-12-07
 - **Baseline:** CI #153, commit `f92488b53e6ae694016f3d5a63d529f8b6240402`
-- **Related:** ADR-027, ADR-028, ADR-029, ADR-031, ADR-044, ADR-045, ADR-046
+- **Related:** ADR-027, ADR-028, ADR-029, ADR-031, ADR-044, ADR-045, ADR-046, ADR-047
 
 ## Context
 
@@ -260,4 +260,35 @@ The first B2.1 increment is tracked as `ZYR.02.01.02.001-WP01` and is
 specified by ADR-044. It builds a bounded candidate-only APIC resource
 registry from the accepted MADT, BSP CPU snapshot and normalized memory map.
 It performs no APIC-base MSR access, MMIO, port I/O, page-table mutation or
-interrupt operation. Exact-commit CI acceptance is pending.
+interrupt operation. It was accepted by exact-commit CI Run `49253447815`
+(source commit `c86157c3d39fa257b4497f7309a04935e60fc057`).
+
+
+
+## B2.1 WP02 acceptance
+
+WP02 is accepted by exact-commit CI Run `49262902548` on source commit
+`2c0d2572b37373f5941bac6a5b6c76935d516908`. The complete active-root alias
+inventory and PAT-bound APIC resource audit passed all nine QEMU profiles.
+This acceptance authorizes only page-bound audit evidence, not MMIO mapping or
+device-register access.
+
+## B2.1 WP03 acceptance
+
+WP03 is accepted by exact-commit CI Run `49281404088` on source commit
+`e1b0646aa23f17ea579a9b8846f863e4a100e74b`. The run passed the full
+repository, Rust, Kernel, ELF/W^X, ISO and all nine QEMU gates. Runtime
+diagnostics confirmed enabled xAPIC mode and exact reconciliation of
+IA32_APIC_BASE with the validated MADT Local APIC address. No APIC/IOAPIC
+register access, MMIO mapping, CR3 transition or interrupt enablement occurred.
+
+## B2.1 WP04 boundary
+
+WP04 is a QEMU-only detached mapping experiment. After the existing Buddy
+HHDM NX transaction, it refreshes the active table-frame inventory, captures
+IA32_PAT and recollects the WP02 page-bound APIC aliases immediately before
+mapping. It uses the existing exact-UC `map_mmio_4k` API, verifies
+translations and permissions, exercises duplicate-map rollback, and restores
+an empty detached workspace. Because the candidate root is never activated,
+the APIC mapping substep performs zero TLB invalidations. Active-root APIC
+mapping and hardware-register access remain outside WP04.

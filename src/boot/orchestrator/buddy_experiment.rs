@@ -7,7 +7,8 @@
 use crate::arch;
 use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
 use crate::arch::x86_64::direct_map::DirectMapView;
-use crate::arch::x86_64::paging_inspect::PageTableInspector;
+use crate::arch::x86_64::interrupts::apic_mapping::ApicMmioCandidate;
+use crate::arch::x86_64::paging_inspect::{PageTableFrameRecord, PageTableInspector};
 use crate::boot::diagnostics::report_bootstrap_stack_checkpoint;
 use crate::memory::MemoryReservationSource;
 
@@ -19,6 +20,8 @@ pub(super) fn run(
     reservations: &dyn MemoryReservationSource,
     levels: u8,
     physical_address_bits: u8,
+    apic_mmio_candidate: Option<&ApicMmioCandidate>,
+    active_page_table_frame_storage: &mut [PageTableFrameRecord],
     stack_start: u64,
     stack_end: u64,
 ) {
@@ -32,6 +35,8 @@ pub(super) fn run(
         reservations,
         levels,
         physical_address_bits,
+        apic_mmio_candidate,
+        active_page_table_frame_storage,
         stack_start,
         stack_end,
         report_bootstrap_stack_checkpoint,
@@ -65,6 +70,47 @@ pub(super) fn run(
     arch::x86_64::serial::write_str(" final_free_frames=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.final_free_frames());
     arch::x86_64::serial::write_str("\r\n");
+    arch::x86_64::serial::write_str("[APIC-MMIO-DETACHED] pages=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_mmio_pages_mapped_and_unmapped() as u64,
+    );
+    arch::x86_64::serial::write_str(" mapped_unmapped=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_mmio_pages_mapped_and_unmapped() as u64,
+    );
+    arch::x86_64::serial::write_str(" rollback=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_mmio_rollback_verified() as u64,
+    );
+    arch::x86_64::serial::write_str(" detached_root=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_mmio_detached_root_verified() as u64,
+    );
+    arch::x86_64::serial::write_str(" active_table_frames=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_mmio_active_table_frame_count() as u64,
+    );
+    arch::x86_64::serial::write_str(" alias_records=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_mmio_alias_record_count() as u64,
+    );
+    arch::x86_64::serial::write_str(" alias_storage_bytes=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_mmio_alias_storage_bytes() as u64,
+    );
+    arch::x86_64::serial::write_str(" pat_uc_index=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_mmio_pat_uc_index() as u64,
+    );
+    arch::x86_64::serial::write_str(" fresh_alias_audit=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_mmio_fresh_alias_audit_verified() as u64,
+    );
+    arch::x86_64::serial::write_str(" tlb_invalidations=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_mmio_tlb_invalidations() as u64,
+    );
+    arch::x86_64::serial::write_str(" status=passed\r\n");
     report_bootstrap_stack_checkpoint("post_page_table_experiments", stack_start, stack_end);
     arch::x86_64::serial::write_str("[BUDDY-HHDM-ACTIVE] pages=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_pages_checked());

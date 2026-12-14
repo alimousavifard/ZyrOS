@@ -1,59 +1,60 @@
 # ZyrOS — current accepted state and next implementation candidate
 
-## Current accepted state — B2.1 WP02
+## Current accepted state — B2.1 WP03
 
-- Stable WBS: `ZYR.02.01.02.001-WP02`; ADR-045.
-- Exact accepted source commit: `2c0d2572b37373f5941bac6a5b6c76935d516908`.
-- Exact-commit GitHub Actions Run: `49262902548`.
-- Result: **Accepted**. 391 Python regressions, both Rustfmt workspaces,
+- Stable WBS: `ZYR.02.01.02.001-WP03`; ADR-046.
+- Exact accepted source commit: `e1b0646aa23f17ea579a9b8846f863e4a100e74b`.
+- Exact-commit GitHub Actions Run: `49281404088`.
+- Result: **Accepted**. All 395 Python regressions, both Rustfmt workspaces,
   dependency governance (86 packages; zero policy failures), Memory Core,
   Hosted Platform, Clippy, Kernel Release, ELF/W^X, ISO, resource inventories
   and all nine QEMU profiles passed.
-- Normal QEMU completed active-root alias audits for Local APIC
-  `0xFEE00000` and IOAPIC `0xFEC00000`; both had zero existing aliases,
-  UC selector 3 and page-bound audit tokens.
-- Alias storage: 32 records × 56 bytes = 1,792 bytes, reused sequentially
-  on the Bootstrap Stack; no permanent BSS or heap allocation added.
-- Production ELF: 471,752 bytes; PT_LOAD memory union: 1,813,975 bytes;
-  allocated NOBITS: 1,425,408 bytes; 22 static objects and 1,419,888
-  tracked symbol bytes.
+- All nine QEMU profiles reported enabled xAPIC mode:
+  `IA32_APIC_BASE=0x00000000fee00900`,
+  `physical_base=0x00000000fee00000`, `bsp=1`,
+  `madt_reconciliation=match`.
+- Production ELF: 480,328 bytes; PT_LOAD memory union: 1,807,775 bytes;
+  allocated NOBITS: 1,425,408 bytes; 22 registered static objects and
+  1,419,888 tracked static-symbol bytes. No permanent APIC workspace was added.
 - Bootstrap Stack high-water: 23,736 bytes; minimum headroom: 41,544 bytes
   across 615 observations and nine QEMU profiles.
 - Runtime allocator telemetry: PMM peak 517 frames; Buddy peak 15 frames.
-  The 64,951-slot Buddy free-block requirement still leaves 585 slots of
+  The 64,951-slot Buddy free-block requirement leaves 585 slots of
   source-derived margin; no capacity reduction is authorized.
 - The 256 MiB QEMU guest is a test configuration, not a minimum-RAM claim.
-- No APIC register access, MMIO mapping, MSR write, page-table mutation,
-  CR3 transition or interrupt enablement occurred.
+- WP03 performs read-only discovery only: no APIC/IOAPIC register access,
+  MMIO mapping, CR3 transition or interrupt enablement.
 
-## Current implementation candidate — B2.1 WP03
+## Current implementation candidate — B2.1 WP04
 
-- Stable WBS: `ZYR.02.01.02.001-WP03`; ADR-046.
-- Feature-gated, read-only capture of IA32_APIC_BASE (`0x1B`) on the BSP.
-- Decode Disabled, xAPIC and x2APIC modes; reject invalid EN/EXTD states,
-  unsupported x2APIC, non-BSP execution and invalid addresses. The APIC Base
-  field is fixed to bits 35:12; bits 36:63 are always reserved.
-- Reconcile the MSR base with the validated MADT Local APIC address.
-- Keep the snapshot optional; any capture or reconciliation failure leaves
-  APIC unavailable and does not halt otherwise-valid normal boot.
-- No WRMSR, x2APIC register MSRs, APIC/IOAPIC register access, MMIO, page-table
-  mutation, CR3 change or interrupt enablement.
-- CI Run `49268429723` on source commit `33763df02719dd87f7ee1e972a0777346d57d9fa`
-  stopped in Python regressions: 394/395 passed. The sole failure counted the
-  WP03 summary row and detailed heading as duplicate identifiers. Rustfmt,
-  Cargo, Clippy, ELF/W^X, resource inventory and QEMU did not run.
-- Source review corrected the decoder's overly broad physical-address mask:
-  IA32_APIC_BASE bits 36..63 are reserved regardless of MAXPHYADDR. Added
-  valid-bit-35 and reserved-bit-36/51 decoder cases.
-- CI Run `49279378447` on exact source commit
-  `c2b18c8895779a9dde52d5362213cee95d141704` passed 395 Python regressions,
-  metadata/whitespace, both Rustfmt workspaces, dependency governance
-  (86 packages; zero policy failures), Memory Core, Hosted Platform and
-  Clippy. Kernel Release failed with E0432: `apic_base.rs` imported
-  `super::cpu`, but `cpu` is a sibling of `interrupts`. Corrected to
-  `super::super::cpu` and added a source-level regression guard.
-- ELF/W^X, ISO and QEMU did not run in that execution. Exact-commit
-  Kernel Build and QEMU validation remain pending.
+- Stable WBS: `ZYR.02.01.02.001-WP04`; ADR-047.
+- Add a QEMU-only detached mapping experiment that consumes the accepted
+  WP01 registry and WP03 enabled-xAPIC snapshot. After the existing Buddy
+  HHDM NX transaction, it re-inventories the active page-table frames, captures
+  IA32_PAT and freshly audits every APIC-page alias immediately before mapping.
+- The fresh alias audit uses the shared 32-record (1,792-byte) stack workspace
+  and existing active-page-table inventory storage.
+- Map the actual Local APIC and every registered IOAPIC page through the
+  existing `DetachedPageTable::map_mmio_4k` API. Verify exact physical
+  translations, 4 KiB leaf size, exact UC PAT selector, writable,
+  supervisor-only and NX permissions.
+- Exercise duplicate-leaf rejection, rollback of the mapped prefix, complete
+  unmap, translation absence and empty-workspace restoration.
+- The candidate root must differ from the active root and is never loaded into
+  CR3. TLB invalidations remain zero because the detached root was never active.
+- The experiment is feature-gated by `qemu-buddy-page-table-test`, reuses the
+  existing reserved Buddy page-table pool and active-table inventory workspace,
+  and adds no permanent BSS or heap.
+- APIC detached mapping is required in eight applicable Buddy-validation
+  profiles; the Normal Boot profile intentionally omits the Buddy experiment.
+- No volatile MMIO dereference, APIC/IOAPIC register access, WRMSR or PAT
+  write is authorized. The APIC mapping substep does not mutate the active
+  root or CR3, enable interrupts, access timers, dispatch IRQs, start APs or
+  activate production drivers.
+- **Local validation:** 402/402 Python regressions and Project Metadata pass.
+  Rust/Cargo/Rustfmt are unavailable in the local environment; exact-commit
+  Rustfmt, Kernel Build and QEMU acceptance remain pending.
+
 
 ---
 

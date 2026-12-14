@@ -34,7 +34,7 @@ a higher level until its dependencies and design are understood.
 | `ZYR.02.01.01.003` | MADT/FADT bounded snapshots | Accepted by exact-commit CI Run `49159012712`; legacy alias B2.0B.2 |
 | `ZYR.02.01.01.004` | PAT discovery and UC MMIO mapping | Accepted by exact-commit CI Run `49213185875` |
 | `ZYR.02.01.02` | Interrupt and timer architecture | Planned; requires MADT/FADT and PAT/MMIO |
-| `ZYR.02.01.02.001` | APIC resources, xAPIC/IOAPIC, IRQ vectoring and dispatch | In Progress — WP01/WP02 Accepted; WP03 APIC-base snapshot candidate; legacy alias B2.1 |
+| `ZYR.02.01.02.001` | APIC resources, xAPIC/IOAPIC, IRQ vectoring and dispatch | In Progress — WP01/WP02/WP03 Accepted; WP04 detached APIC UC mapping candidate; legacy alias B2.1 |
 | `ZYR.02.01.02.002` | Hardware timer calibration and one-shot timer | Planned; legacy alias B2.2 |
 | `ZYR.02.01.02.003` | Timer/IRQ QEMU proof and route enablement | Planned; legacy aliases B2.3/B2.4 |
 | `ZYR.02.02` | CPU execution and concurrency | Boot-time BSP only; SMP/threading/scheduling remain future work |
@@ -197,8 +197,8 @@ boot contract.
 |---|---|---|
 | `ZYR.02.01.02.001-WP01` | Bounded candidate APIC resource registry | Accepted — exact-commit CI Run `49253447815`, commit `c86157c3d39fa257b4497f7309a04935e60fc057` |
 | `ZYR.02.01.02.001-WP02` | Complete active-root alias inventory for APIC pages | Accepted — exact-commit CI Run `49262902548`, commit `2c0d2572b37373f5941bac6a5b6c76935d516908` |
-| `ZYR.02.01.02.001-WP03` | Read-only APIC-base mode snapshot | Candidate — feature-gated IA32_APIC_BASE capture, mode decode and MADT address reconciliation |
-| `ZYR.02.01.02.001-WP04` | Detached test-only APIC UC mapping transaction | Matching PAT snapshot and live audit tokens, candidate-root mapping, translation and rollback/TLB proof |
+| `ZYR.02.01.02.001-WP03` | Read-only APIC-base mode snapshot | Accepted — exact-commit CI Run `49281404088`, commit `e1b0646aa23f17ea579a9b8846f863e4a100e74b` |
+| `ZYR.02.01.02.001-WP04` | Detached test-only APIC UC mapping transaction | Candidate — post-NX fresh active-root inventory/PAT alias audit, xAPIC-only candidate-root mapping, translation, rollback and no-activation proof |
 | `ZYR.02.01.02.001-WP05` | xAPIC/IOAPIC discovery and safe initialization | Version reads, IOAPIC GSI range discovery, fail-closed masking; no external route enabled |
 | `ZYR.02.01.02.001-WP06` | IRQ entry and dispatch contract | Normalized frame, register preservation, exception/IRQ separation, spurious-vector and EOI tests |
 
@@ -299,3 +299,64 @@ Base field is restricted to bits `[35:12]` and bits `[63:36]` are rejected as
 reserved regardless of MAXPHYADDR; physical width, BSP identity and MADT
 address reconciliation are checked; the typed snapshot is reported on QEMU;
 no hardware state is changed.
+
+**WP03 acceptance evidence:** exact-commit CI Run `49281404088` on source
+commit `e1b0646aa23f17ea579a9b8846f863e4a100e74b`. All 395 Python regressions,
+both Rustfmt workspaces, dependency governance (86 packages; zero policy
+failures), Memory Core, Hosted Platform, Clippy, Kernel Release, ELF/W^X,
+ISO, resource inventories and all nine QEMU profiles passed. Every profile
+reported `mode=xapic`, raw `IA32_APIC_BASE=0x00000000fee00900`,
+`physical_base=0x00000000fee00000`, `bsp=1` and `madt_reconciliation=match`.
+The production ELF contains 22 registered static objects and no new permanent
+APIC workspace. This acceptance does not authorize MMIO mapping or register
+access.
+
+### `ZYR.02.01.02.001-WP04` — Detached test-only APIC UC mapping transaction
+
+**Objective:** use the live WP02 page-bound alias tokens, WP03 enabled-xAPIC
+snapshot and matching PAT snapshot to map the validated Local APIC and IOAPIC
+pages into a detached candidate root, verify their translations and effective
+permissions, then remove every mapping and restore an empty workspace.
+
+| Child ID | Deliverable | Acceptance evidence |
+|---|---|---|
+| `ZYR.02.01.02.001-WP04-T001` | xAPIC-only candidate composition | Reject Disabled/x2APIC, missing snapshots, resource mismatch and unsupported CPU features |
+| `ZYR.02.01.02.001-WP04-T002` | Fresh page-bound UC audit and mapping | Re-inventory active table frames after HHDM NX commit; re-capture PAT and all APIC aliases immediately before `map_mmio_4k` |
+| `ZYR.02.01.02.001-WP04-T003` | Translation and permission verification | Exact physical page, 4 KiB leaf, exact UC selector, writable, supervisor-only and NX |
+| `ZYR.02.01.02.001-WP04-T004` | Duplicate-map failure and rollback | Existing mapping remains intact after duplicate rejection; rollback removes the mapped prefix |
+| `ZYR.02.01.02.001-WP04-T005` | Complete teardown | All pages unmap, translations disappear, intermediate tables are reclaimed and workspace validates empty |
+| `ZYR.02.01.02.001-WP04-T006` | Detached-root/TLB safety | Candidate root differs from active root; no CR3 write and zero TLB invalidations |
+| `ZYR.02.01.02.001-WP04-T007` | QEMU live-evidence integration | Eight applicable Buddy-validation profiles report the APIC detached mapping transaction; Normal Boot intentionally omits the Buddy experiment |
+
+**Implementation boundary:** `interrupts::apic_mapping` is compiled only with
+`qemu-buddy-page-table-test`. It receives stable BSP/xAPIC and registry facts,
+then, after the Buddy HHDM NX transition, freshly inventories the active table
+frames, captures IA32_PAT and collects all Local APIC/IOAPIC aliases into the
+existing 32-record (1,792-byte) bounded stack workspace. The generic
+`DetachedPageTable::map_mmio_4k` remains the only PTE installation path. The
+experiment reuses the existing reserved Buddy page-table pool and active-table
+inventory workspace; it adds no permanent BSS or heap allocation.
+
+**Freshness and TLB rules:** the active table-frame inventory and PAT-bound
+alias audit are refreshed after the HHDM NX transaction and immediately before
+mapping; no active-root PTE or PAT mutation occurs between that refresh and the
+detached map/unmap. The candidate root is never loaded into CR3, so no TLB
+invalidation is required or performed. This proves detached construction and
+teardown only; it does not prove the invalidation protocol for a future active
+root or production device mapping.
+
+**Non-goals:** no APIC/IOAPIC register dereference, volatile MMIO access,
+WRMSR, PAT write, MTRR change, active-root PTE mutation by the APIC mapping
+substep, CR3 transition,
+`INVLPG`, interrupt masking/enabling, PIC/LINT access, timer access, IRQ
+dispatch, SMP startup or production driver activation.
+
+**Definition of Done for WP04:** exact-commit CI passes; evidence is accepted
+only for enabled xAPIC mode and matching resource/PAT tokens; every registered
+APIC page is mapped in the detached root with exact UC, RW, supervisor and NX
+permissions; translation matches the physical resource; duplicate-map failure
+and rollback are exercised; all mappings are removed and the workspace is
+empty; active CR3 is unchanged during the APIC mapping substep and that substep
+performs zero TLB invalidations; all eight
+applicable Buddy-validation QEMU profiles pass; the Normal Boot profile
+continues to omit the Buddy experiment; production BSS remains unchanged.

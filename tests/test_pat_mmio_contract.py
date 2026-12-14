@@ -116,15 +116,21 @@ class PatMmioContractTests(unittest.TestCase):
         self.assertIn("if !is_leaf && entry & HUGE_PAGE != 0", source)
         self.assertNotIn("if old_entry & PRESENT == 0 || old_entry & HUGE_PAGE != 0", source)
 
-    def test_qemu_buddy_experiment_round_trips_detached_uc_mmio_mapping(self) -> None:
+    def test_qemu_buddy_experiment_uses_live_apic_tokens_for_detached_uc_mapping(self) -> None:
         experiment = (X86 / "buddy_page_table.rs").read_text(encoding="utf-8")
+        report = (ROOT / "src" / "boot" / "orchestrator" / "buddy_experiment.rs").read_text(encoding="utf-8")
+        mapping = (X86 / "interrupts" / "apic_mapping.rs").read_text(encoding="utf-8")
         qemu = (ROOT / "scripts" / "test-qemu.sh").read_text(encoding="utf-8")
-        self.assertIn("MmioAliasAudit::qemu_test_fixture", experiment)
-        self.assertIn("page_table.map_mmio_4k(mmio_mapping, &pat_snapshot, &mmio_audit)", experiment)
-        self.assertIn("mmio_translation.pat_index()", experiment)
-        self.assertIn("mmio_removed.pat_index()", experiment)
-        self.assertIn("ZYROS_MMIO_UC_DETACHED_MAPPING_PASSED", experiment)
-        self.assertIn("ZYROS_MMIO_UC_DETACHED_MAPPING_PASSED", qemu)
+        self.assertIn("ApicMmioCandidate", experiment)
+        self.assertIn("refresh_and_exercise_detached_mapping(", experiment)
+        self.assertNotIn("MmioAliasAudit::qemu_test_fixture", experiment)
+        self.assertIn("page_table.map_mmio_4k(", mapping)
+        self.assertIn("translation.pat_index()", mapping)
+        self.assertIn(".unmap_4k(virtual_address)", mapping)
+        self.assertIn("ZYROS_APIC_MMIO_DETACHED_MAPPING_PASSED", experiment)
+        self.assertIn("ZYROS_APIC_MMIO_DETACHED_MAPPING_PASSED", qemu)
+        self.assertIn("[APIC-MMIO-DETACHED]", report)
+        self.assertIn("tlb_invalidations=", report)
 
     def test_pat_contract_runs_in_boot_regression_path(self) -> None:
         source = ORCHESTRATOR.read_text(encoding="utf-8")

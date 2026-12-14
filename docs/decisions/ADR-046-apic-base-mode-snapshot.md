@@ -1,6 +1,6 @@
 # ADR-046: Read-Only IA32_APIC_BASE Mode Snapshot
 
-- **Status:** Proposed — B2.1 WP03 implementation candidate; exact-commit CI pending.
+- **Status:** Accepted — exact-commit CI Run `49281404088`, source commit `e1b0646aa23f17ea579a9b8846f863e4a100e74b`.
 - **Date:** 2026-12-14
 - **WBS:** `ZYR.02.01.02.001-WP03`
 - **Related:** ADR-034, ADR-044, ADR-045
@@ -110,3 +110,21 @@ rollback and TLB behavior must be proven before WP05 hardware bring-up.
   (x2APIC operating-mode combinations). The APIC Base field is `[35:12]`;
   bits `[63:36]` are reserved.
   <https://cdrdv2-public.intel.com/874240/325462-090-sdm-vol-1-2abcd-3abcd-4.pdf>
+
+
+## Acceptance evidence
+
+Exact-commit CI Run `49281404088` passed 395 Python regressions, both
+Rustfmt workspaces, dependency governance (86 packages; zero policy failures),
+Memory Core, Hosted Platform, Clippy, Kernel Release, ELF/W^X, ISO, resource
+inventory and all nine QEMU profiles. Each QEMU profile reported enabled
+xAPIC mode, raw `IA32_APIC_BASE=0x00000000fee00900`, physical base
+`0x00000000fee00000`, BSP identity and exact MADT address reconciliation.
+
+The production ELF reported 22 registered static objects, 1,419,888 tracked
+static-symbol bytes and 1,425,408 allocated NOBITS bytes. No permanent APIC
+workspace was added. The 256 MiB QEMU guest remains a test configuration, not
+a minimum-RAM support claim.
+
+WP03 is accepted as a read-only discovery boundary only. It does not authorize
+xAPIC MMIO mapping, register access, interrupt activation or Production CR3.

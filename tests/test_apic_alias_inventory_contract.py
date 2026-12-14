@@ -24,7 +24,8 @@ class ApicAliasInventoryContractTests(unittest.TestCase):
     def test_fixed_stack_capacity_fails_closed_without_heap_or_bss_workspace(self):
         integration = (ROOT / "src/boot/orchestrator/apic_resources.rs").read_text()
         source = (ROOT / "src/arch/x86_64/interrupts.rs").read_text()
-        self.assertIn("const APIC_ALIAS_RECORD_CAPACITY: usize = 32;", integration)
+        self.assertIn("pub(crate) const APIC_ALIAS_RECORD_CAPACITY: usize = 32;", source)
+        self.assertIn("APIC_ALIAS_RECORD_CAPACITY", integration)
         self.assertIn("[PageTableLeafRecord::EMPTY; APIC_ALIAS_RECORD_CAPACITY]", integration)
         self.assertIn("AliasStorageUnavailable", source)
         self.assertIn("PageTable(error) => error.as_str()", source)

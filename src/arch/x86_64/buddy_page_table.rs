@@ -19,12 +19,11 @@ use crate::memory::{
 };
 
 use super::activation;
-use super::cpu::CpuInfo;
 use super::direct_map::DirectMapView;
 use super::frame_provider::KernelFrameProvider;
+use super::interrupts::apic_mapping::{self, ApicMmioCandidate};
 use super::paging_build::{self, DetachedPageTable};
-use super::paging_inspect::{PageTableInspector, PageTableLeafRecord};
-use super::pat::{MmioAliasAudit, PatSnapshot};
+use super::paging_inspect::{PageTableFrameRecord, PageTableInspector, PageTableLeafRecord};
 use super::tlb::{self, TlbCpuState, TlbInvalidationRequest, TlbInvalidationStrategy};
 
 const PAGE_BYTES: u64 = 4096;
@@ -138,6 +137,15 @@ pub struct BuddyPageTableExperimentReport {
     post_alias_executable_entries: u64,
     post_alias_writable_executable_entries: u64,
     post_alias_writable_table_pages: u64,
+    apic_mmio_pages_mapped_and_unmapped: u8,
+    apic_mmio_rollback_verified: bool,
+    apic_mmio_detached_root_verified: bool,
+    apic_mmio_tlb_invalidations: u8,
+    apic_mmio_active_table_frame_count: u16,
+    apic_mmio_alias_record_count: u16,
+    apic_mmio_alias_storage_bytes: u16,
+    apic_mmio_pat_uc_index: u8,
+    apic_mmio_fresh_alias_audit_verified: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -330,6 +338,42 @@ impl BuddyPageTableExperimentReport {
 
     pub const fn post_alias_writable_table_pages(self) -> u64 {
         self.post_alias_writable_table_pages
+    }
+
+    pub const fn apic_mmio_pages_mapped_and_unmapped(self) -> u8 {
+        self.apic_mmio_pages_mapped_and_unmapped
+    }
+
+    pub const fn apic_mmio_rollback_verified(self) -> bool {
+        self.apic_mmio_rollback_verified
+    }
+
+    pub const fn apic_mmio_detached_root_verified(self) -> bool {
+        self.apic_mmio_detached_root_verified
+    }
+
+    pub const fn apic_mmio_tlb_invalidations(self) -> u8 {
+        self.apic_mmio_tlb_invalidations
+    }
+
+    pub const fn apic_mmio_active_table_frame_count(self) -> u16 {
+        self.apic_mmio_active_table_frame_count
+    }
+
+    pub const fn apic_mmio_alias_record_count(self) -> u16 {
+        self.apic_mmio_alias_record_count
+    }
+
+    pub const fn apic_mmio_alias_storage_bytes(self) -> u16 {
+        self.apic_mmio_alias_storage_bytes
+    }
+
+    pub const fn apic_mmio_pat_uc_index(self) -> u8 {
+        self.apic_mmio_pat_uc_index
+    }
+
+    pub const fn apic_mmio_fresh_alias_audit_verified(self) -> bool {
+        self.apic_mmio_fresh_alias_audit_verified
     }
 }
 
@@ -1508,6 +1552,8 @@ pub fn run(
     reservations: &dyn MemoryReservationSource,
     levels: u8,
     physical_address_bits: u8,
+    apic_mmio_candidate: Option<&ApicMmioCandidate>,
+    active_page_table_frame_storage: &mut [PageTableFrameRecord],
     stack_start: u64,
     stack_end: u64,
     mut stack_checkpoint: impl FnMut(&'static str, u64, u64),
@@ -1561,6 +1607,7 @@ pub fn run(
     )?;
     stack_checkpoint("buddy_alias_audit_complete", stack_start, stack_end);
     let nx_preflight = preflight_hhdm_nx_transition(active, active_hhdm_audit)?;
+
     stack_checkpoint("buddy_nx_preflight_complete", stack_start, stack_end);
     #[cfg(feature = "qemu-hhdm-nx-rollback-test")]
     let nx_rollback_test_verified = match commit_hhdm_nx_transition(
@@ -1779,61 +1826,36 @@ pub fn run(
         .validate_empty_workspace()
         .map_err(|_| "Buddy-backed detached page-table workspace is not empty after unmap")?;
     stack_checkpoint("buddy_mapping_unmapped", stack_start, stack_end);
-
-    // Read the actual processor PAT layout, then exercise the MMIO PTE path
-    // against a synthetic audit token. The candidate root remains detached and
-    // the device physical address is never dereferenced or activated.
-    let cpu_features = CpuInfo::detect().features();
-    // SAFETY: this QEMU experiment executes at CPL 0 and the CPUID snapshot was
-    // captured from the same bootstrap logical processor.
-    let pat_snapshot = unsafe { PatSnapshot::capture(cpu_features) }
-        .map_err(|_| "QEMU MMIO test could not capture the active PAT MSR")?;
-    let uc_index = pat_snapshot
-        .uncacheable_index()
-        .ok_or("active PAT layout has no exact UC entry for the MMIO test")?;
-    const TEST_MMIO_PHYSICAL_ADDRESS: u64 = 0xFEC0_0000;
-    let mmio_audit = MmioAliasAudit::qemu_test_fixture(TEST_MMIO_PHYSICAL_ADDRESS, &pat_snapshot)
-        .map_err(|_| "QEMU MMIO test could not create its PAT-bound audit fixture")?;
-    let mmio_mapping = PageMapping::new(
-        virtual_address,
-        PhysicalAddress::new(TEST_MMIO_PHYSICAL_ADDRESS),
-        page_size,
-        permissions,
+    // Refresh the active table-frame inventory after the HHDM NX transition,
+    // then re-capture PAT and every APIC-page alias immediately before mapping.
+    let apic_mmio_candidate = apic_mmio_candidate
+        .copied()
+        .ok_or("QEMU APIC MMIO test requires an enabled xAPIC candidate")?;
+    let active_table_frame_count = active
+        .inventory_table_frames(active_page_table_frame_storage)
+        .map_err(|_| "fresh active page-table frame inventory failed before APIC mapping")?;
+    if active_table_frame_count == 0 {
+        return Err("fresh active page-table frame inventory was empty before APIC mapping");
+    }
+    let refreshed_active_page_table_frames =
+        &active_page_table_frame_storage[..active_table_frame_count];
+    let apic_mmio_report = apic_mapping::refresh_and_exercise_detached_mapping(
+        &mut page_table,
+        apic_mmio_candidate,
+        active,
+        refreshed_active_page_table_frames,
+        VirtualAddress::new(TEST_MAPPING_VIRTUAL_ADDRESS),
     )
-    .map_err(|_| "QEMU MMIO test mapping descriptor is invalid")?;
-    // SAFETY: this test-only token bypasses live alias inventory solely for
-    // encoding verification. The detached root is never loaded into CR3 and
-    // the synthetic IOAPIC address is never accessed.
-    unsafe { page_table.map_mmio_4k(mmio_mapping, &pat_snapshot, &mmio_audit) }
-        .map_err(|_| "detached UC MMIO mapping construction failed")?;
-    let mmio_translation = page_table
-        .translate(virtual_address)
-        .map_err(|_| "detached UC MMIO mapping translation failed")?
-        .ok_or("detached UC MMIO mapping was not found")?;
-    if mmio_translation.physical_address().value() != TEST_MMIO_PHYSICAL_ADDRESS
-        || mmio_translation.pat_index() != uc_index.value()
-        || !mmio_translation.is_writable()
-        || mmio_translation.is_executable()
-        || mmio_translation.is_user_accessible()
+    .map_err(|error| error.as_str())?;
+    if !apic_mmio_report.duplicate_rejection_rollback_verified()
+        || !apic_mmio_report.detached_root_verified()
+        || apic_mmio_report.tlb_invalidations() != 0
+        || !apic_mmio_report.fresh_alias_audit_verified()
+        || apic_mmio_report.pages_mapped_and_unmapped() == 0
     {
-        return Err("detached UC MMIO mapping identity, PAT selector or permissions are incorrect");
+        return Err("APIC detached MMIO mapping report failed its safety contract");
     }
-    let mmio_removed = page_table
-        .unmap_4k(virtual_address)
-        .map_err(|_| "detached UC MMIO mapping unmap failed")?
-        .ok_or("detached UC MMIO mapping disappeared before unmap")?;
-    if mmio_removed.pat_index() != uc_index.value()
-        || page_table
-            .translate(virtual_address)
-            .map_err(|_| "post-MMIO-unmap detached page-table walk failed")?
-            .is_some()
-    {
-        return Err("detached UC MMIO mapping did not preserve its PAT selector through unmap");
-    }
-    page_table
-        .validate_empty_workspace()
-        .map_err(|_| "Buddy page-table workspace is not empty after MMIO unmap")?;
-    super::debugcon::write_str("[DEBUG] ZYROS_MMIO_UC_DETACHED_MAPPING_PASSED\r\n");
+    super::debugcon::write_str("[DEBUG] ZYROS_APIC_MMIO_DETACHED_MAPPING_PASSED\r\n");
     stack_checkpoint("buddy_mmio_mapping_unmapped", stack_start, stack_end);
 
     // SAFETY: the detached root was never loaded into CR3, all mappings and
@@ -1935,5 +1957,14 @@ pub fn run(
             .post_alias_audit
             .writable_executable_entries,
         post_alias_writable_table_pages: nx_transition.post_alias_audit.writable_table_pages,
+        apic_mmio_pages_mapped_and_unmapped: apic_mmio_report.pages_mapped_and_unmapped(),
+        apic_mmio_rollback_verified: apic_mmio_report.duplicate_rejection_rollback_verified(),
+        apic_mmio_detached_root_verified: apic_mmio_report.detached_root_verified(),
+        apic_mmio_tlb_invalidations: apic_mmio_report.tlb_invalidations(),
+        apic_mmio_active_table_frame_count: apic_mmio_report.active_table_frame_count(),
+        apic_mmio_alias_record_count: apic_mmio_report.alias_record_count(),
+        apic_mmio_alias_storage_bytes: apic_mmio_report.alias_storage_bytes(),
+        apic_mmio_pat_uc_index: apic_mmio_report.pat_uc_index(),
+        apic_mmio_fresh_alias_audit_verified: apic_mmio_report.fresh_alias_audit_verified(),
     })
 }

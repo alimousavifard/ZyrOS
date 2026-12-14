@@ -184,3 +184,20 @@ of these Bootstrap Stack observations.
 
 These are observed bootstrap checkpoints, not a worst-case proof for future
 interrupt, SMP, thread or user-mode execution.
+
+
+## B2.1 WP04 candidate — APIC alias refresh stack workspace
+
+The proposed QEMU-only APIC detached-mapping experiment reuses the existing
+active page-table frame inventory workspace and adds one bounded stack-local
+`PageTableLeafRecord[32]` alias buffer. At the current record size of 56 bytes,
+that buffer is 1,792 bytes. It is allocated only while the post-HHDM-NX APIC
+alias refresh and detached map/translate/unmap transaction runs; it adds no
+permanent BSS or heap allocation.
+
+The current accepted WP03 baseline reports 23,736 bytes maximum Bootstrap
+Stack high-water and 41,544 bytes minimum headroom. The WP04 candidate has not
+yet been measured by Rust/QEMU CI. Acceptance requires all eight applicable
+Buddy-validation profiles to report the new mapping checkpoint and the
+existing stack parser to confirm the 2 KiB minimum headroom remains satisfied.
+The Normal Boot profile intentionally omits the Buddy experiment.

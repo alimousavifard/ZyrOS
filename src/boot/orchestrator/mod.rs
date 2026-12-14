@@ -4437,6 +4437,14 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         bootstrap_stack.end(),
     );
 
+    // Keep only stable APIC inputs here. The QEMU-only architecture experiment
+    // refreshes the active page-table inventory and PAT-bound alias tokens
+    // after its active-root NX transition, immediately before mapping.
+    #[cfg(feature = "qemu-buddy-page-table-test")]
+    let apic_mmio_candidate = apic_candidate_resources
+        .as_ref()
+        .and_then(|candidate| candidate.mmio_mapping_candidate());
+
     // Keep the one-shot Buddy page-table experiment out of the default boot path.
     #[cfg(feature = "qemu-buddy-page-table-test")]
     buddy_experiment::run(
@@ -4445,6 +4453,8 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         &reservation_registry,
         page_table_levels,
         cpu_paging_state.physical_address_bits(),
+        apic_mmio_candidate.as_ref(),
+        active_page_table_frames.as_mut(),
         bootstrap_stack.start(),
         bootstrap_stack.end(),
     );
