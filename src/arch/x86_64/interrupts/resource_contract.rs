@@ -274,3 +274,76 @@ pub(crate) fn test_resource_registry_contract() -> bool {
 
     true
 }
+
+
+/// Verify that APIC alias reconciliation requires exact UC and safe permissions.
+pub(crate) fn test_apic_alias_policy_contract() -> bool {
+    let pat = PatSnapshot::from_raw(0x0007_0406_0007_0406);
+    let empty = match audit_alias_records(0xfee0_0000, pat, &[]) {
+        Ok(audit) => audit,
+        Err(_) => return false,
+    };
+    if empty.physical_start() != 0xfee0_0000 || empty.pat_index().value() != 3 {
+        return false;
+    }
+
+    let uc_alias = [PageTableLeafRecord::contract_fixture(
+        0xfee0_0000,
+        PAGE_BYTES,
+        3,
+        true,
+        false,
+        false,
+    )];
+    let uc = match audit_alias_records(0xfee0_0000, pat, &uc_alias) {
+        Ok(audit) => audit,
+        Err(_) => return false,
+    };
+    if uc.physical_start() != 0xfee0_0000 || uc.pat_index().value() != 3 {
+        return false;
+    }
+
+    let write_back_alias = [PageTableLeafRecord::contract_fixture(
+        0xfee0_0000,
+        PAGE_BYTES,
+        0,
+        true,
+        false,
+        false,
+    )];
+    if audit_alias_records(0xfee0_0000, pat, &write_back_alias)
+        != Err(ApicAliasAuditError::Pat(PatError::ConflictingAliasMemoryType))
+    {
+        return false;
+    }
+
+    let executable_alias = [PageTableLeafRecord::contract_fixture(
+        0xfee0_0000,
+        PAGE_BYTES,
+        3,
+        true,
+        true,
+        false,
+    )];
+    if audit_alias_records(0xfee0_0000, pat, &executable_alias)
+        != Err(ApicAliasAuditError::Pat(PatError::ConflictingAliasPermissions))
+    {
+        return false;
+    }
+
+    let user_alias = [PageTableLeafRecord::contract_fixture(
+        0xfee0_0000,
+        PAGE_BYTES,
+        3,
+        true,
+        false,
+        true,
+    )];
+    if audit_alias_records(0xfee0_0000, pat, &user_alias)
+        != Err(ApicAliasAuditError::Pat(PatError::ConflictingAliasPermissions))
+    {
+        return false;
+    }
+
+    true
+}

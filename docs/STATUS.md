@@ -65,44 +65,61 @@ authorizes real APIC/IOAPIC access or Production CR3 activation.
   activation are authorized. The 256 MiB QEMU guest is not a minimum-RAM
   support claim.
 
-## B2.1 WP01 — APIC candidate-resource registry (implementation candidate)
+## B2.1 WP01 — APIC candidate-resource registry (Accepted)
 
 - Stable WBS: `ZYR.02.01.02.001-WP01`; parent package `ZYR.02.01.02.001`.
-- New module: `src/arch/x86_64/interrupts.rs`.
-- The registry consumes the validated MADT snapshot, CPUID APIC capability,
-  BSP APIC ID, CPU physical-address width and normalized boot memory map.
-- It records one candidate Local APIC page and up to eight candidate IOAPIC
-  pages in fixed-capacity storage. No heap allocation is used.
-- It rejects an unsupported APIC capability, a BSP absent/disabled in MADT,
-  invalid physical width, zero/unaligned/out-of-range page bases, malformed
-  memory maps, overlaps with non-`Reserved` memory-map regions, duplicate
-  IOAPIC IDs/GSI bases and overlapping APIC pages.
-- Memory-map gaps are accepted only as firmware-described candidate resources;
-  this does not prove an MMIO mapping is safe and does not grant access
-  authority. `ReservedMapped`, `Usable`, ACPI, framebuffer, bootloader and
-  unknown classifications are rejected if they overlap a candidate page.
-- Normal boot prints candidate-only diagnostics. No IA32_APIC_BASE read, MSR
-  write, MMIO, port I/O, page-table mutation, PIC/LINT masking, CR3 transition
-  or interrupt enablement is performed.
-- An allocation-free Rust contract test covers valid registry construction,
-  CPU/BSP failures, memory-map conflicts, alignment/width, duplicate IDs/GSI
-  bases and resource overlap. A Python source-contract test verifies module
-  registration and boot-path wiring.
-- **Latest CI attempt:** GitHub Actions Run `49224423767`, source commit
-  `e6b583025cfb7186f63510e8226b661fa9def600`, failed at the first repository
-  regression gate: 12/383 Python tests. Ten failures were caused by the new
-  Orchestrator module being outside canonical alphabetical order; one by a
-  duplicated WBS reference; one by widening the existing `CapturedBootState`
-  destructuring contract. The workflow stopped before host-tool/Rust install,
-  Rustfmt, Cargo builds, ELF/ISO checks or QEMU profiles. No hardware/runtime
-  acceptance evidence was produced by this run.
-- **Local correction candidate:** those three causes are corrected. The full
-  repository suite now passes **383/383** tests, including the APIC source
-  contract; `scripts/check-project-metadata.py` passes. Rustfmt, Clippy,
-  freestanding compilation and QEMU remain unverified until the corrected
-  exact commit is run in GitHub Actions.
-- **State:** implementation candidate; exact-commit Rust/QEMU CI acceptance
-  pending. No APIC hardware access or production activation is authorized.
+- Exact accepted source commit: `c86157c3d39fa257b4497f7309a04935e60fc057`.
+- Exact-commit GitHub Actions Run: `49253447815`.
+- Acceptance: repository regressions, project metadata, both Rustfmt workspaces,
+  dependency-license audit, host and QEMU Memory Core tests, hosted-platform
+  tests, both Clippy jobs, Kernel Release, ELF/W^X, ISO, resource inventory and
+  all nine QEMU profiles passed.
+- Dependency governance inspected 86 packages with zero policy failures.
+- Normal QEMU verified the candidate-only registry against the live MADT and
+  BSP snapshot: Local APIC `0xFEE00000`, one IOAPIC at `0xFEC00000`, ID 0,
+  GSI base 0. The APIC resource contract marker passed.
+- No IA32_APIC_BASE access, APIC register access, MMIO, port I/O, page-table
+  mutation, PIC/LINT masking, CR3 transition or interrupt enablement occurred.
+- Production ELF: 466,552 bytes; PT_LOAD memory union: 1,811,975 bytes;
+  allocated NOBITS: 1,425,408 bytes. The separate QEMU validation ELF is
+  larger because it includes validation-only Buddy page-table test workspaces.
+- Bootstrap Stack: peak observed high-water 23,736 bytes; minimum headroom
+  41,544 bytes across 615 observations and nine QEMU profiles.
+- Runtime allocator telemetry: PMM peak 517 frames; Buddy peak 15 frames,
+  five blocks and 60 occupied free-block slots. The Buddy free-block
+  workspace still requires 64,951 of 65,536 slots; its 585-slot source-derived
+  margin does not authorize a capacity reduction.
+- The 256 MiB QEMU guest is a test configuration, not a minimum-RAM support
+  claim.
+
+## B2.1 WP02 — active-root APIC alias inventory (implementation candidate)
+
+- Stable WBS: `ZYR.02.01.02.001-WP02`; parent package `ZYR.02.01.02.001`;
+  design record: ADR-045.
+- Uses the existing complete `PageTableInspector` physical-alias collector
+  after successful active page-table frame inventory.
+- Audits the Local APIC page and every IOAPIC page independently against one
+  read-only IA32_PAT snapshot. Only exact-UC, supervisor, NX aliases are
+  accepted; an empty complete alias set is also valid and yields a page-bound
+  audit token.
+- Uses a bounded 32-record stack workspace per page in a non-inlined helper;
+  no permanent BSS workspace, heap allocation or change to the existing
+  `CapturedBootState` contract is introduced.
+- `PhysicalAliasStorageFull`, malformed page-table inventory, PAT absence,
+  missing exact-UC entry or conflicting aliases fail closed: no audit set or
+  mapping token is returned, and APIC remains unavailable while normal boot
+  continues.
+- The returned audit set binds one token to the Local APIC page and one token
+  per IOAPIC page to the same raw PAT snapshot. A later mapping stage must
+  re-audit immediately before use; this WP02 result does not activate hardware.
+- A Rust contract covers empty, exact-UC, write-back, executable and
+  user-accessible alias cases. QEMU diagnostics report per-page alias counts,
+  UC selector and bounded workspace size.
+- Local source regression suite: **391/391** tests passed; project metadata
+  checker passed. Rustfmt, freestanding compilation, Clippy, ELF/W^X, resource
+  inventory and QEMU execution remain pending on the exact candidate commit.
+- **State:** implementation candidate; exact-commit Rust/QEMU acceptance
+  pending. No APIC register access or interrupt enablement is authorized.
 
 ### 1.1 Cross-cutting resource-efficiency policy
 

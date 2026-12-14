@@ -1,15 +1,26 @@
-## Unreleased — B2.1 WP01 CI integration corrections
+## Unreleased — B2.1 WP02 APIC active-root alias audit candidate
+
+- Adds complete active-root alias collection for the Local APIC and every
+  IOAPIC page, after active page-table frame inventory.
+- Reconciles all aliases against one read-only PAT snapshot and returns
+  page-bound exact-UC audit tokens only when every page passes.
+- Uses a bounded 32-record stack workspace reused sequentially; no permanent
+  BSS or heap allocation is added.
+- Capacity exhaustion, malformed inventory and PAT/permission conflicts fail
+  closed without halting normal boot or exposing partial tokens.
+- Exact-commit Rust/QEMU acceptance is pending.
+
+## Accepted — B2.1 WP01 APIC resource registry (CI Run `49253447815`)
 
 - Preserve canonical alphabetical Orchestrator module order.
 - Keep `CapturedBootState` and `CpuBootstrapState` at their established compact
   shapes; capture the read-only BSP CPUID identity inside the non-inlined APIC
   resource phase instead.
 - Remove the duplicated machine-readable WBS identifier.
-- Corrected candidate passes all 383 repository Python regression tests and
-  the project metadata checker. Rust/QEMU exact-commit validation remains
-  pending.
+- Exact-commit CI passed repository regressions, Rustfmt, dependency governance,
+  Kernel Release, ELF/W^X, resource inventory and all nine QEMU profiles.
 
-## Unreleased — B2.1 WP01 APIC candidate-resource registry
+## Accepted — B2.1 WP01 APIC candidate-resource registry
 
 - Added a bounded, allocation-free candidate registry for the Local APIC page
   and up to eight IOAPIC pages, sourced from the validated MADT.
@@ -18,8 +29,9 @@
   alignment, normalized memory-map integrity and non-Reserved overlaps.
 - Rejects duplicate IOAPIC IDs/GSI bases and overlapping APIC pages.
 - Adds candidate-only boot diagnostics and a boot-executed contract test.
-- No APIC-base MSR access, MMIO, port I/O, CR3 transition, PIC/LINT masking or
-  interrupt enablement. Exact-commit CI acceptance is pending.
+- Exact-commit CI Run `49253447815` passed; Normal QEMU identified the Local
+  APIC and IOAPIC candidate pages. No APIC-base MSR access, MMIO, port I/O,
+  CR3 transition, PIC/LINT masking or interrupt enablement was performed.
 
 ## Accepted — B2.0C PAT discovery and detached UC MMIO mapping (CI Run `49213185875`)
 

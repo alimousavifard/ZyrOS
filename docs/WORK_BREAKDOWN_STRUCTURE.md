@@ -34,7 +34,7 @@ a higher level until its dependencies and design are understood.
 | `ZYR.02.01.01.003` | MADT/FADT bounded snapshots | Accepted by exact-commit CI Run `49159012712`; legacy alias B2.0B.2 |
 | `ZYR.02.01.01.004` | PAT discovery and UC MMIO mapping | Accepted by exact-commit CI Run `49213185875` |
 | `ZYR.02.01.02` | Interrupt and timer architecture | Planned; requires MADT/FADT and PAT/MMIO |
-| `ZYR.02.01.02.001` | APIC resources, xAPIC/IOAPIC, IRQ vectoring and dispatch | In Progress — WP01 candidate registry; legacy alias B2.1 |
+| `ZYR.02.01.02.001` | APIC resources, xAPIC/IOAPIC, IRQ vectoring and dispatch | In Progress — WP01 Accepted; WP02 alias inventory candidate; legacy alias B2.1 |
 | `ZYR.02.01.02.002` | Hardware timer calibration and one-shot timer | Planned; legacy alias B2.2 |
 | `ZYR.02.01.02.003` | Timer/IRQ QEMU proof and route enablement | Planned; legacy aliases B2.3/B2.4 |
 | `ZYR.02.02` | CPU execution and concurrency | Boot-time BSP only; SMP/threading/scheduling remain future work |
@@ -195,25 +195,45 @@ boot contract.
 
 | Child ID | Deliverable | Acceptance evidence |
 |---|---|---|
-| `ZYR.02.01.02.001-WP01` | Bounded candidate APIC resource registry | MADT/BSP identity, physical-width, alignment, memory-map class, duplicate and overlap contracts; read-only QEMU diagnostics |
-| `ZYR.02.01.02.001-WP02` | Complete active-root alias inventory for APIC pages | Page-table frame inventory, fail-closed storage-capacity behavior, complete alias audit and exact-UC reconciliation |
+| `ZYR.02.01.02.001-WP01` | Bounded candidate APIC resource registry | Accepted — exact-commit CI Run `49253447815`, commit `c86157c3d39fa257b4497f7309a04935e60fc057` |
+| `ZYR.02.01.02.001-WP02` | Complete active-root alias inventory for APIC pages | In Progress — bounded stack inventory and PAT-bound audit-token candidate; exact-commit CI pending |
 | `ZYR.02.01.02.001-WP03` | Read-only APIC-base mode snapshot | Feature-gated IA32_APIC_BASE capture; xAPIC/x2APIC/disabled mode and MADT address reconciliation |
 | `ZYR.02.01.02.001-WP04` | Detached test-only APIC UC mapping transaction | Matching PAT snapshot and live audit tokens, candidate-root mapping, translation and rollback/TLB proof |
 | `ZYR.02.01.02.001-WP05` | xAPIC/IOAPIC discovery and safe initialization | Version reads, IOAPIC GSI range discovery, fail-closed masking; no external route enabled |
 | `ZYR.02.01.02.001-WP06` | IRQ entry and dispatch contract | Normalized frame, register preservation, exception/IRQ separation, spurious-vector and EOI tests |
 
-**Current candidate:** WP01 only. It creates a descriptive registry from the
-validated MADT and CPU snapshot. It does not access APIC hardware or grant
-mapping authority.
+**WP01 state:** Accepted by exact-commit CI Run `49253447815` on source
+commit `c86157c3d39fa257b4497f7309a04935e60fc057`. It creates a descriptive
+registry from the validated MADT, BSP CPU snapshot and normalized memory map.
+It does not access APIC hardware or grant mapping authority.
 
-**Non-goals for WP01:** IA32_APIC_BASE reads, APIC register access, MMIO
-mapping, PIC/LINT masking, interrupt enablement, timer access, CR3 changes,
-SMP startup or production device-driver activation.
+**WP02 objective:** collect every active-root alias for each candidate APIC
+page after a successful page-table frame inventory, then reconcile every
+overlapping alias against one read-only IA32_PAT snapshot. Exact UC,
+supervisor-only and NX policy is mandatory. A complete empty alias set is
+valid; incomplete inventory is never valid.
+
+**WP02 implementation candidate:** `ApicResourceRegistry::audit_active_aliases`
+uses the existing `PageTableInspector::collect_physical_aliases` API and
+`PatSnapshot::audit_mmio_page_aliases`. The boot integration uses 32
+`PageTableLeafRecord` slots on a bounded non-inlined stack frame, reusing the
+same storage sequentially for the Local APIC and IOAPIC pages. No permanent
+BSS workspace or heap allocation is added. The returned `ApicAliasAuditSet`
+retains the PAT snapshot and page-bound tokens for a later detached mapping
+transaction.
+
+**WP02 failure policy:** active-table inventory mismatch, alias-storage
+exhaustion, malformed page-table data, missing PAT/UC entry, non-UC alias,
+executable alias or user-accessible alias returns no audit set. This keeps
+APIC unavailable but does not halt otherwise-valid normal boot.
+
+**Non-goals for WP01/WP02:** IA32_APIC_BASE access, APIC register access,
+MMIO mapping, PIC/LINT masking, interrupt enablement, timer access, CR3
+changes, SMP startup or production device-driver activation.
 
 **Dependencies:** accepted ACPI platform snapshots (`ZYR.02.01.01.001`
-through `.003`), accepted PAT/UC mapping foundation
-(the accepted PAT/UC mapping package), CPU feature/topology snapshot and normalized boot
-memory map.
+through `.003`), accepted B2.0C PAT/UC mapping foundation, CPU
+feature/topology snapshot and normalized boot memory map.
 
 **Test identifiers:**
 
@@ -223,8 +243,21 @@ memory map.
 - `ZYR.02.01.02.001-T004` — duplicate IOAPIC IDs, GSI bases and overlapping pages.
 - `ZYR.02.01.02.001-T005` — fixed-capacity registry and indexed access bounds.
 - `ZYR.02.01.02.001-T006` — Normal QEMU candidate-only registry diagnostics.
+- `ZYR.02.01.02.001-T007` — Complete active page-table frame inventory precedes alias collection.
+- `ZYR.02.01.02.001-T008` — Alias workspace exhaustion fails closed without issuing tokens.
+- `ZYR.02.01.02.001-T009` — Empty and exact-UC supervisor/NX aliases produce page-bound tokens.
+- `ZYR.02.01.02.001-T010` — Write-back, executable and user-accessible aliases are rejected.
+- `ZYR.02.01.02.001-T011` — Local APIC and each IOAPIC token bind to the same PAT snapshot.
+- `ZYR.02.01.02.001-T012` — Normal QEMU reports complete per-page alias inventory and stack workspace.
 
 **Definition of Done for WP01:** exact-commit CI passes; registry is built from
 validated MADT and CPU facts; unsafe or ambiguous resources fail closed;
 Normal Boot remains interrupt-disabled; no APIC register or MMIO access occurs;
 static BSS/Stack deltas and QEMU diagnostics are reported.
+
+**Definition of Done for WP02:** exact-commit CI passes; active table-frame
+inventory completes before alias collection; every Local APIC/IOAPIC page has
+a complete alias inventory; capacity exhaustion and PAT conflicts issue no
+token; exact-UC audit tokens bind each physical page and one PAT snapshot;
+Normal Boot remains interrupt-disabled; no APIC register or MMIO access occurs;
+Stack high-water and workspace bytes are reported.

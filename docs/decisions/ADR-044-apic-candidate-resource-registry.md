@@ -1,6 +1,6 @@
 # ADR-044: Candidate-Only APIC Resource Registry
 
-- **Status:** Proposed — B2.1 WP01 implementation candidate; exact-commit CI pending.
+- **Status:** Accepted — exact-commit CI Run `49253447815` on `c86157c3d39fa257b4497f7309a04935e60fc057`.
 - **Date:** 2026-12-14
 - **WBS:** `ZYR.02.01.02.001-WP01` (legacy milestone `B2.1`, first increment)
 - **Related:** ADR-034, ADR-042, ADR-043, ADR-024, ADR-038
@@ -127,3 +127,23 @@ module list is alphabetically ordered and the WBS cross-reference no longer
 repeats a machine-readable identifier. The corrected source passes all 383
 repository Python tests and the project metadata checker. This is not a
 substitute for exact-commit Rustfmt, Cargo, ELF/ISO or QEMU acceptance.
+
+
+## Acceptance evidence
+
+- Exact source commit: `c86157c3d39fa257b4497f7309a04935e60fc057`.
+- GitHub Actions Run: `49253447815`.
+- Repository, metadata, Rustfmt, dependency governance (86 packages; zero
+  policy failures), host and QEMU Memory Core, Hosted Platform, Clippy,
+  Kernel Release, ELF/W^X, ISO, resource inventories and all nine QEMU profiles
+  passed.
+- Normal QEMU emitted `candidate_only=1` with Local APIC page
+  `0xFEE00000` and IOAPIC page `0xFEC00000`, ID 0, GSI base 0.
+- APIC registry contract marker passed in the normal and specialized QEMU
+  profiles. No APIC register, MMIO or interrupt side effect occurred.
+- The 256 MiB guest is a CI test configuration only, not a minimum-RAM claim.
+
+WP01 is accepted only for the candidate-resource registry boundary. WP02
+(active-root alias inventory and exact-UC reconciliation) remains a separate
+work package; acceptance of WP01 does not authorize MMIO mapping or hardware
+activation.

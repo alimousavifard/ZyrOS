@@ -183,7 +183,7 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     // This immutable view points into ZyrOS-owned static snapshot storage. It
     // is retained separately because BootInfoSnapshot moves into reclaim/PMM.
     let boot_memory_regions = boot_info.memory_regions();
-    apic_resources::report_candidate_registry(&boot_info);
+    let apic_candidate_resources = apic_resources::capture_candidate_registry(&boot_info);
 
     report_bootstrap_stack_checkpoint(
         "post_boot_info_phase_handoff",
@@ -297,6 +297,19 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         &page_table_inspector,
         active_page_table_frames.as_mut(),
     );
+
+    // The table-frame inventory must complete before collecting physical
+    // aliases. A truncated alias prefix is never passed to the PAT auditor.
+    // SAFETY: active_page_table_records is the complete validated slice
+    // returned above. Normal boot is single-BSP, with interrupts disabled and
+    // no page-table or PAT mutation during this read-only audit.
+    let _apic_alias_audits = apic_candidate_resources.as_ref().and_then(|candidate| unsafe {
+        apic_resources::audit_candidate_aliases(
+            candidate,
+            &page_table_inspector,
+            active_page_table_records,
+        )
+    });
 
     report_bootstrap_stack_checkpoint(
         "post_active_page_table_inventory",
@@ -886,6 +899,18 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         "[ OK ] APIC candidate-resource registry contract test passed\r\n",
     );
     debugcon_write_str("[DEBUG] ZYROS_APIC_RESOURCE_REGISTRY_CONTRACT_PASSED\r\n");
+
+    if !arch::x86_64::interrupts::test_apic_alias_policy_contract() {
+        arch::x86_64::serial::write_str(
+            "[FAIL] APIC alias audit policy contract test failed.\r\n",
+        );
+        debugcon_write_str("[DEBUG] ZYROS_APIC_ALIAS_POLICY_CONTRACT_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str(
+        "[ OK ] APIC exact-UC alias policy contract test passed\r\n",
+    );
+    debugcon_write_str("[DEBUG] ZYROS_APIC_ALIAS_POLICY_CONTRACT_PASSED\r\n");
 
     if !arch::x86_64::tlb::test_contract() {
         arch::x86_64::serial::write_str(

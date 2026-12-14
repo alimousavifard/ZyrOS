@@ -37,4 +37,5 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [040](ADR-040-buddy-page-table-validation-build.md) | Keep one-shot Buddy page-table validation workspaces out of the default production kernel | Accepted after exact-commit CI #245 |
 | [041](ADR-041-runtime-allocator-high-water-telemetry.md) | Add QEMU-only PMM/Buddy high-water telemetry without changing production allocator policy | Implemented candidate; exact-commit CI pending |
 | [042](ADR-042-modular-acpi-table-snapshots.md) | Modular ACPI table parsing and immutable platform snapshots | Accepted after exact-commit CI Run `49159012712` |
-| [043](ADR-043-pat-and-detached-mmio-mapping.md) | Read-only PAT discovery and audited detached UC MMIO mappings | Proposed; implementation candidate pending exact-commit CI |
+| [043](ADR-043-pat-and-detached-mmio-mapping.md) | Read-only PAT discovery and audited detached UC MMIO mappings | Accepted for staged B2.0C boundary after CI #49213185875 |
+| [044](ADR-044-apic-candidate-resource-registry.md) | Candidate-only APIC resource registry | Accepted after exact-commit CI #49253447815 || [045](ADR-045-apic-active-alias-audit.md) | Complete active-root alias audit for APIC resources | Proposed — WP02 exact-commit CI pending |

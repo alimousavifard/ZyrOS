@@ -10,6 +10,11 @@
 use crate::boot::acpi::madt::MadtSnapshot;
 use crate::memory::{MemoryRegion, MemoryRegionKind};
 
+use super::paging_inspect::{
+    PageTableFrameRecord, PageTableInspectError, PageTableInspector, PageTableLeafRecord,
+};
+use super::pat::{MmioAliasAudit, PatError, PatSnapshot};
+
 const PAGE_BYTES: u64 = 4096;
 const MAX_IO_APICS: usize = 8;
 
@@ -165,6 +170,64 @@ impl ApicResourceRegistry {
         })
     }
 
+    /// Audit every active-root alias of the Local APIC and each IOAPIC page.
+    ///
+    /// If alias storage is exhausted, no audit set or token is returned; the
+    /// written prefix must never be used.
+    ///
+    /// # Safety
+    /// `active_page_table_frames` must be the complete successful result of
+    /// `PageTableInspector::inventory_table_frames` for `inspector`. The caller
+    /// must ensure no CPU or component mutates the active root or IA32_PAT
+    /// between inventory, audit and the later mapping operation.
+    pub(crate) unsafe fn audit_active_aliases(
+        &self,
+        inspector: &PageTableInspector<'_>,
+        active_page_table_frames: &[PageTableFrameRecord],
+        pat_snapshot: PatSnapshot,
+        alias_storage: &mut [PageTableLeafRecord],
+    ) -> Result<ApicAliasAuditSet, ApicAliasAuditError> {
+        let root = active_page_table_frames
+            .first()
+            .ok_or(ApicAliasAuditError::MissingActivePageTableInventory)?;
+        if root.physical_address() != inspector.root_physical_address()
+            || root.level() != inspector.levels()
+        {
+            return Err(ApicAliasAuditError::ActivePageTableInventoryMismatch);
+        }
+        if alias_storage.is_empty() {
+            return Err(ApicAliasAuditError::AliasStorageUnavailable);
+        }
+
+        let (local_apic, local_apic_alias_count) = audit_one_apic_page(
+            inspector,
+            pat_snapshot,
+            self.local_apic_page,
+            alias_storage,
+        )?;
+
+        let mut io_apics = [None; MAX_IO_APICS];
+        let mut io_apic_alias_counts = [0u16; MAX_IO_APICS];
+        for index in 0..self.io_apic_count as usize {
+            let resource = self
+                .io_apic(index)
+                .ok_or(ApicAliasAuditError::MissingIoApicResource)?;
+            let (audit, alias_count) =
+                audit_one_apic_page(inspector, pat_snapshot, resource.page, alias_storage)?;
+            io_apics[index] = Some(audit);
+            io_apic_alias_counts[index] = alias_count;
+        }
+
+        Ok(ApicAliasAuditSet {
+            pat_snapshot,
+            local_apic,
+            local_apic_alias_count,
+            io_apics,
+            io_apic_alias_counts,
+            io_apic_count: self.io_apic_count,
+        })
+    }
+
     pub const fn local_apic_page(&self) -> MmioPage {
         self.local_apic_page
     }
@@ -184,6 +247,83 @@ impl ApicResourceRegistry {
     /// This registry is intentionally descriptive and never authorizes access.
     pub const fn is_candidate_only(&self) -> bool {
         true
+    }
+}
+
+/// Complete, PAT-bound alias evidence for the candidate APIC pages.
+///
+/// Tokens are created only after the active-root collector completes each
+/// page inventory and the PAT policy accepts every overlapping alias. The
+/// set is descriptive until a later detached-mapping transaction consumes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApicAliasAuditSet {
+    pat_snapshot: PatSnapshot,
+    local_apic: MmioAliasAudit,
+    local_apic_alias_count: u16,
+    io_apics: [Option<MmioAliasAudit>; MAX_IO_APICS],
+    io_apic_alias_counts: [u16; MAX_IO_APICS],
+    io_apic_count: u8,
+}
+
+impl ApicAliasAuditSet {
+    pub const fn pat_snapshot(self) -> PatSnapshot {
+        self.pat_snapshot
+    }
+
+    pub const fn local_apic_audit(self) -> MmioAliasAudit {
+        self.local_apic
+    }
+
+    pub const fn local_apic_alias_count(self) -> usize {
+        self.local_apic_alias_count as usize
+    }
+
+    pub const fn io_apic_count(self) -> usize {
+        self.io_apic_count as usize
+    }
+
+    pub fn io_apic_audit(self, index: usize) -> Option<MmioAliasAudit> {
+        if index < self.io_apic_count as usize {
+            self.io_apics[index]
+        } else {
+            None
+        }
+    }
+
+    pub fn io_apic_alias_count(self, index: usize) -> Option<usize> {
+        if index < self.io_apic_count as usize {
+            Some(self.io_apic_alias_counts[index] as usize)
+        } else {
+            None
+        }
+    }
+}
+
+/// Fail-closed errors while auditing active aliases of candidate APIC pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApicAliasAuditError {
+    MissingActivePageTableInventory,
+    ActivePageTableInventoryMismatch,
+    AliasStorageUnavailable,
+    MissingIoApicResource,
+    PageTable(PageTableInspectError),
+    Pat(PatError),
+}
+
+impl ApicAliasAuditError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MissingActivePageTableInventory => {
+                "active page-table frame inventory is missing"
+            }
+            Self::ActivePageTableInventoryMismatch => {
+                "active page-table frame inventory does not match the inspected root"
+            }
+            Self::AliasStorageUnavailable => "APIC alias inventory storage is empty",
+            Self::MissingIoApicResource => "APIC registry is missing an IOAPIC descriptor",
+            Self::PageTable(error) => error.as_str(),
+            Self::Pat(error) => error.as_str(),
+        }
     }
 }
 
@@ -243,6 +383,40 @@ impl ApicResourceError {
             }
         }
     }
+}
+
+fn audit_one_apic_page(
+    inspector: &PageTableInspector<'_>,
+    pat_snapshot: PatSnapshot,
+    page: MmioPage,
+    alias_storage: &mut [PageTableLeafRecord],
+) -> Result<(MmioAliasAudit, u16), ApicAliasAuditError> {
+    let alias_count = inspector
+        .collect_physical_aliases(page.physical_base(), page.byte_length(), alias_storage)
+        .map_err(ApicAliasAuditError::PageTable)?;
+    let alias_count_u16 = u16::try_from(alias_count)
+        .map_err(|_| ApicAliasAuditError::AliasStorageUnavailable)?;
+
+    let audit = audit_alias_records(
+        page.physical_base(),
+        pat_snapshot,
+        &alias_storage[..alias_count],
+    )?;
+
+    Ok((audit, alias_count_u16))
+}
+
+fn audit_alias_records(
+    physical_base: u64,
+    pat_snapshot: PatSnapshot,
+    aliases: &[PageTableLeafRecord],
+) -> Result<MmioAliasAudit, ApicAliasAuditError> {
+    // SAFETY: the production caller passes the complete successful result of
+    // collect_physical_aliases for this exact 4 KiB page. The contract test
+    // passes a complete synthetic fixture. The caller also keeps the active
+    // page tables and PAT snapshot stable throughout the audit.
+    unsafe { pat_snapshot.audit_mmio_page_aliases(physical_base, aliases) }
+        .map_err(ApicAliasAuditError::Pat)
 }
 
 fn validate_mmio_page(
@@ -325,4 +499,8 @@ mod resource_contract;
 /// Bounded, allocation-free regression contract for APIC resource planning.
 pub(crate) fn test_resource_registry_contract() -> bool {
     resource_contract::test_resource_registry_contract()
+}
+
+pub(crate) fn test_apic_alias_policy_contract() -> bool {
+    resource_contract::test_apic_alias_policy_contract()
 }

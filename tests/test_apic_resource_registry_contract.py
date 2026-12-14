@@ -46,12 +46,10 @@ class ApicResourceRegistrySourceContractTests(unittest.TestCase):
         self.assertIn("TooManyIoApics", contract)
         self.assertIn("OVERLAPPING_MEMORY_REGIONS", contract)
         forbidden_patterns = (
-            r"\bunsafe\b",
             r"\basm!\s*\(",
             r"\bread_volatile\b",
             r"\bwrite_volatile\b",
             r"\bwrmsr\b",
-            r"\brdmsr\b",
             r"\bsti\b",
             r"\bcli\b",
             r"\bVec\s*<",
@@ -64,7 +62,7 @@ class ApicResourceRegistrySourceContractTests(unittest.TestCase):
         cpu = (ROOT / "src/boot/cpu_init.rs").read_text()
         orchestrator = (ROOT / "src/boot/orchestrator/mod.rs").read_text()
         integration = (ROOT / "src/boot/orchestrator/apic_resources.rs").read_text()
-        self.assertIn("let boot_cpu = x86_64::cpu::CpuInfo::detect();", integration)
+        self.assertIn("let boot_cpu = CpuInfo::detect();", integration)
         self.assertIn("let cpu_features = boot_cpu.features();", integration)
         self.assertIn("cpu_features.apic()", integration)
         self.assertIn("boot_cpu.topology().apic_id()", integration)
@@ -76,7 +74,7 @@ class ApicResourceRegistrySourceContractTests(unittest.TestCase):
             if line.startswith("mod ") and line.endswith(";")
         ]
         self.assertEqual(module_names, sorted(module_names))
-        self.assertIn("apic_resources::report_candidate_registry(&boot_info)", orchestrator)
+        self.assertIn("apic_resources::capture_candidate_registry(&boot_info)", orchestrator)
         self.assertIn("ApicResourceRegistry::from_madt(", integration)
         self.assertIn("boot_info.memory_regions()", integration)
         self.assertIn("candidate_only=1", integration)

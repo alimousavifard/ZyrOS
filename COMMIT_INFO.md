@@ -1,3 +1,40 @@
+# ZyrOS — current accepted state and next implementation candidate
+
+## Current accepted state — B2.1 WP01
+
+- Stable WBS: `ZYR.02.01.02.001-WP01`.
+- Exact accepted source commit: `c86157c3d39fa257b4497f7309a04935e60fc057`.
+- Exact-commit GitHub Actions Run: `49253447815`.
+- Result: **Accepted**. Repository regressions, Metadata, Rustfmt, dependency
+  governance (86 packages; zero policy failures), host and QEMU Memory Core,
+  Hosted Platform, Clippy, Kernel Release, ELF/W^X, ISO, resource inventories
+  and all nine QEMU profiles passed.
+- Normal QEMU confirmed Local APIC candidate page `0xFEE00000` and IOAPIC page
+  `0xFEC00000`, ID 0, GSI base 0. No device register or interrupt side effect
+  was performed.
+- Production ELF: 466,552 bytes; PT_LOAD memory union: 1,811,975 bytes;
+  allocated NOBITS: 1,425,408 bytes.
+- Bootstrap Stack high-water: 23,736 bytes; minimum headroom: 41,544 bytes
+  across 615 observations and nine profiles.
+- Runtime allocator telemetry: PMM peak 517 frames; Buddy peak 15 frames,
+  five blocks and 60 occupied free-block slots.
+- The 256 MiB QEMU guest is a test configuration, not a minimum-RAM claim.
+
+## Current implementation candidate — B2.1 WP02
+
+- Stable WBS: `ZYR.02.01.02.001-WP02`; ADR-045.
+- Complete active-root alias inventory for Local APIC and IOAPIC pages, after
+  active table-frame inventory.
+- Exact-UC, supervisor and NX reconciliation against one read-only PAT
+  snapshot; one page-bound token per APIC resource.
+- Fixed 32-record stack storage reused per page; no permanent BSS or heap.
+- Any incomplete inventory or policy conflict yields no token; normal boot
+  continues with APIC unavailable.
+- This is a candidate only. Exact-commit Rustfmt, Cargo, Clippy, ELF/W^X,
+  resource inventory and all nine QEMU profiles must pass before acceptance.
+
+---
+
 # ZyrOS — B2.0C PAT discovery and detached UC MMIO mapping
 
 ## Accepted source baseline
@@ -111,7 +148,7 @@
   later exact-commit milestone explicitly proves otherwise.
 
 
-## Next candidate — B2.1 WP01 APIC candidate-resource registry
+## Historical candidate record — B2.1 WP01 before exact-commit acceptance (superseded)
 
 - Stable WBS: `ZYR.02.01.02.001-WP01`; parent `ZYR.02.01.02.001`.
 - Base accepted commit: `ae285068c3d1fa332235ec52b9c89e31d2761151`
@@ -137,6 +174,8 @@
   capturing the read-only CPUID identity in the dedicated APIC phase; remove
   the duplicate WBS identifier. The corrected full Python suite passes
   383/383 and the project metadata checker passes.
-- This remains a **candidate only**. Rustfmt, Cargo, Clippy, ELF/W^X, resource
-  inventory and all nine QEMU profiles must pass on the corrected exact commit
-  before acceptance. The current local environment has no Rust/Cargo/QEMU.
+- **Superseded by acceptance:** exact source commit
+  `c86157c3d39fa257b4497f7309a04935e60fc057` passed GitHub Actions Run
+  `49253447815`, including Rustfmt, Cargo, Clippy, ELF/W^X, resource inventory
+  and all nine QEMU profiles. The accepted boundary is recorded at the top of
+  this file; this section is retained only as the implementation history.

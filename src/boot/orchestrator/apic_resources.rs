@@ -1,18 +1,33 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Read-only boot integration for the candidate APIC resource registry.
+//! Read-only boot integration for APIC resource discovery and alias auditing.
 
-use crate::arch::x86_64;
+use crate::arch::x86_64::{
+    self,
+    cpu::{CpuFeatures, CpuInfo},
+    interrupts::{ApicAliasAuditSet, ApicResourceRegistry},
+    paging_inspect::{PageTableFrameRecord, PageTableInspector, PageTableLeafRecord},
+    pat::PatSnapshot,
+};
 use crate::boot::BootInfoSnapshot;
 
+const APIC_ALIAS_RECORD_CAPACITY: usize = 32;
+
+/// CPU facts and the bounded MADT-derived resource registry captured on the BSP.
+#[derive(Clone, Copy)]
+pub(super) struct CandidateResources {
+    registry: ApicResourceRegistry,
+    cpu_features: CpuFeatures,
+}
+
 #[inline(never)]
-pub(super) fn report_candidate_registry(boot_info: &BootInfoSnapshot) {
+pub(super) fn capture_candidate_registry(
+    boot_info: &BootInfoSnapshot,
+) -> Option<CandidateResources> {
     // This phase runs on the bootstrap processor after the validated boot-info
     // handoff. Capture immutable CPU identity here instead of widening the
     // long-lived CapturedBootState stack contract.
-    let boot_cpu = x86_64::cpu::CpuInfo::detect();
+    let boot_cpu = CpuInfo::detect();
     let cpu_features = boot_cpu.features();
-    let boot_apic_id = boot_cpu.topology().apic_id();
-    let physical_address_bits = boot_cpu.physical_address_bits();
 
     let Some(madt) = boot_info
         .acpi_discovery()
@@ -21,14 +36,14 @@ pub(super) fn report_candidate_registry(boot_info: &BootInfoSnapshot) {
     else {
         x86_64::serial::write_str("[APIC-RESOURCES] available=0 reason=MADT_UNAVAILABLE\r\n");
         x86_64::debugcon::write_str("[DEBUG] ZYROS_APIC_RESOURCE_REGISTRY_UNAVAILABLE\r\n");
-        return;
+        return None;
     };
 
     match x86_64::interrupts::ApicResourceRegistry::from_madt(
         madt,
         cpu_features.apic(),
-        boot_apic_id,
-        physical_address_bits,
+        boot_cpu.topology().apic_id(),
+        boot_cpu.physical_address_bits(),
         boot_info.memory_regions(),
     ) {
         Ok(registry) => {
@@ -54,12 +69,109 @@ pub(super) fn report_candidate_registry(boot_info: &BootInfoSnapshot) {
                 }
             }
             x86_64::debugcon::write_str("[DEBUG] ZYROS_APIC_RESOURCE_REGISTRY_CAPTURED\r\n");
+            Some(CandidateResources {
+                registry,
+                cpu_features,
+            })
         }
         Err(error) => {
             x86_64::serial::write_str("[WARN] APIC resource registry unavailable: ");
             x86_64::serial::write_str(error.as_str());
             x86_64::serial::write_str("\r\n");
             x86_64::debugcon::write_str("[DEBUG] ZYROS_APIC_RESOURCE_REGISTRY_UNAVAILABLE\r\n");
+            None
         }
     }
+}
+
+/// Audit complete active-root aliases for every candidate APIC page.
+///
+/// The bounded alias buffer lives in this non-inlined stack frame rather than
+/// permanent BSS. If the collector exceeds capacity, no token is returned and
+/// normal boot continues with APIC mapping unavailable.
+///
+/// # Safety
+/// `active_page_table_frames` must be the complete validated inventory returned
+/// by `machine_inventory::inventory_active_page_tables` for `inspector`. Normal
+/// boot remains on the single BSP with interrupts disabled and no page-table or
+/// PAT mutation between inventory and completion of this audit.
+#[inline(never)]
+pub(super) unsafe fn audit_candidate_aliases(
+    candidate: &CandidateResources,
+    inspector: &PageTableInspector<'_>,
+    active_page_table_frames: &[PageTableFrameRecord],
+) -> Option<ApicAliasAuditSet> {
+    // SAFETY: this runs on the same BSP that supplied the CPUID feature
+    // snapshot, at CPL 0, and capture() gates RDMSR on CPUID.PAT.
+    let pat_snapshot = match unsafe { PatSnapshot::capture(candidate.cpu_features) } {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            x86_64::serial::write_str("[WARN] APIC PAT snapshot unavailable: ");
+            x86_64::serial::write_str(error.as_str());
+            x86_64::serial::write_str("\r\n");
+            x86_64::debugcon::write_str("[DEBUG] ZYROS_APIC_ALIAS_AUDIT_UNAVAILABLE\r\n");
+            return None;
+        }
+    };
+
+    let mut alias_storage = [PageTableLeafRecord::EMPTY; APIC_ALIAS_RECORD_CAPACITY];
+    let storage_bytes = core::mem::size_of_val(&alias_storage);
+
+    // SAFETY: the caller supplies the complete validated active-table
+    // inventory; this boot phase is single-BSP and does not mutate page tables
+    // or IA32_PAT while the audit runs.
+    let audits = match unsafe {
+        candidate.registry.audit_active_aliases(
+            inspector,
+            active_page_table_frames,
+            pat_snapshot,
+            &mut alias_storage,
+        )
+    } {
+        Ok(audits) => audits,
+        Err(error) => {
+            x86_64::serial::write_str("[WARN] APIC active-alias audit unavailable: ");
+            x86_64::serial::write_str(error.as_str());
+            x86_64::serial::write_str("\r\n");
+            x86_64::debugcon::write_str("[DEBUG] ZYROS_APIC_ALIAS_AUDIT_UNAVAILABLE\r\n");
+            return None;
+        }
+    };
+
+    x86_64::serial::write_str("[APIC-ALIAS] local_apic page=");
+    x86_64::serial::write_hex_u64(audits.local_apic_audit().physical_start());
+    x86_64::serial::write_str(" aliases=");
+    x86_64::serial::write_dec_u64(audits.local_apic_alias_count() as u64);
+    x86_64::serial::write_str(" pat_uc_index=");
+    x86_64::serial::write_dec_u64(audits.local_apic_audit().pat_index().value() as u64);
+    x86_64::serial::write_str(" audit=passed\r\n");
+
+    for index in 0..audits.io_apic_count() {
+        if let (Some(resource), Some(audit), Some(alias_count)) = (
+            candidate.registry.io_apic(index),
+            audits.io_apic_audit(index),
+            audits.io_apic_alias_count(index),
+        ) {
+            x86_64::serial::write_str("[APIC-ALIAS] io_apic id=");
+            x86_64::serial::write_dec_u64(resource.id() as u64);
+            x86_64::serial::write_str(" page=");
+            x86_64::serial::write_hex_u64(audit.physical_start());
+            x86_64::serial::write_str(" aliases=");
+            x86_64::serial::write_dec_u64(alias_count as u64);
+            x86_64::serial::write_str(" pat_uc_index=");
+            x86_64::serial::write_dec_u64(audit.pat_index().value() as u64);
+            x86_64::serial::write_str(" audit=passed\r\n");
+        }
+    }
+
+    x86_64::serial::write_str("[APIC-ALIAS] inventory_capacity_per_page=");
+    x86_64::serial::write_dec_u64(APIC_ALIAS_RECORD_CAPACITY as u64);
+    x86_64::serial::write_str(" record_bytes=");
+    x86_64::serial::write_dec_u64(core::mem::size_of::<PageTableLeafRecord>() as u64);
+    x86_64::serial::write_str(" stack_storage_bytes=");
+    x86_64::serial::write_dec_u64(storage_bytes as u64);
+    x86_64::serial::write_str(" status=complete\r\n");
+
+    x86_64::debugcon::write_str("[DEBUG] ZYROS_APIC_ALIAS_AUDIT_PASSED\r\n");
+    Some(audits)
 }
