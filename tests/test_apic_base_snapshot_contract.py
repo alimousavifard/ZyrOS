@@ -10,6 +10,7 @@ class ApicBaseSnapshotContractTests(unittest.TestCase):
         interrupts = (ROOT / "src/arch/x86_64/interrupts.rs").read_text()
         source = (ROOT / "src/arch/x86_64/interrupts/apic_base.rs").read_text()
         self.assertIn("pub mod apic_base;", interrupts)
+        self.assertIn("use super::super::cpu::CpuFeatures;", source)
         self.assertIn("const IA32_APIC_BASE_MSR: u32 = 0x001b;", source)
         self.assertIn('"rdmsr"', source)
         self.assertNotRegex(source, r"\bwrmsr\b")

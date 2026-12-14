@@ -6,7 +6,7 @@
 
 use core::arch::asm;
 
-use super::cpu::CpuFeatures;
+use super::super::cpu::CpuFeatures;
 
 const IA32_APIC_BASE_MSR: u32 = 0x001b;
 const PAGE_BYTES: u64 = 4096;

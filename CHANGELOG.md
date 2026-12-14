@@ -1,3 +1,11 @@
+## Unreleased — WP03 module-path compile correction
+
+- Fix the nested APIC snapshot module's import of `CpuFeatures` to resolve
+  through the `x86_64` parent module.
+- Add a source regression assertion for the module path.
+- CI Run `49279378447` passed pre-build gates and dependency audit (86 packages,
+  zero policy failures) but Kernel Release stopped at E0432; QEMU remains pending.
+
 ## Unreleased — WP03 APIC base field and WBS governance corrections
 
 - Restrict IA32_APIC_BASE's APIC Base field to architectural bits 35:12;

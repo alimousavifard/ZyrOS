@@ -158,9 +158,17 @@ authorizes real APIC/IOAPIC access or Production CR3 activation.
   IA32_APIC_BASE bits `[63:36]` are reserved regardless of MAXPHYADDR; the
   APIC Base field is fixed to `[35:12]`. Added boundary cases for valid bit 35
   and reserved bits 36 and 51.
-- The full local Python suite now passes 395/395; project metadata validation
-  passes. **State:** implementation candidate. Exact-commit Rustfmt, Cargo,
-  Clippy, ELF/W^X, resource inventory and all nine QEMU profiles remain pending.
+- CI Run `49279378447` on exact source commit
+  `c2b18c8895779a9dde52d5362213cee95d141704` passed 395 Python regressions,
+  metadata/whitespace, both Rustfmt workspaces, dependency governance
+  (86 packages; zero policy failures), Memory Core, Hosted Platform and
+  Clippy. Kernel Release then failed with E0432 because `apic_base.rs`
+  imported `super::cpu` although `cpu` is a sibling of `interrupts`.
+  ELF/W^X, ISO and QEMU did not run. The import is corrected to
+  `super::super::cpu`; a source regression now checks the module path.
+- Local Python regression and metadata validation are rerun on this
+  corrected candidate. **State:** implementation candidate pending
+  exact-commit Kernel Build, ELF/W^X, resource inventory and QEMU.
 
 ### 1.1 Cross-cutting resource-efficiency policy
 

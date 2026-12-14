@@ -45,9 +45,15 @@
 - Source review corrected the decoder's overly broad physical-address mask:
   IA32_APIC_BASE bits 36..63 are reserved regardless of MAXPHYADDR. Added
   valid-bit-35 and reserved-bit-36/51 decoder cases.
-- The WBS regression now enforces uniqueness separately among summary rows
-  and detailed headings. Full local Python suite: 395/395; metadata: PASS.
-  Exact-commit Rust/QEMU CI remains pending.
+- CI Run `49279378447` on exact source commit
+  `c2b18c8895779a9dde52d5362213cee95d141704` passed 395 Python regressions,
+  metadata/whitespace, both Rustfmt workspaces, dependency governance
+  (86 packages; zero policy failures), Memory Core, Hosted Platform and
+  Clippy. Kernel Release failed with E0432: `apic_base.rs` imported
+  `super::cpu`, but `cpu` is a sibling of `interrupts`. Corrected to
+  `super::super::cpu` and added a source-level regression guard.
+- ELF/W^X, ISO and QEMU did not run in that execution. Exact-commit
+  Kernel Build and QEMU validation remain pending.
 
 ---
 
