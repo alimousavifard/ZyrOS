@@ -52,7 +52,7 @@ The authoritative current state and validation boundary are in [docs/STATUS.md](
 
 | Plane | Responsibility | Current state |
 |---|---|---|
-| Kernel & hardware | Boot, CPU, memory, page tables, interrupts, scheduling, drivers | Early x86-64 foundation |
+| Kernel & hardware | Boot, CPU, memory, page tables, interrupts, scheduling, drivers | Early x86-64 foundation; APIC WP01–WP04 accepted; WP05 discovery candidate |
 | System platform | System API, services, storage, networking, security, observability | Architecture and contracts |
 | Intelligence Core | Model routing, context, planning, agents, policy, execution and verification | Hosted contracts; runtime not yet implemented |
 | Device Fabric | Node identity, device inventory, capability exchange and controlled cross-device work | Protocol contracts and proposed Device Model; Registry, transport and runtime not yet implemented |

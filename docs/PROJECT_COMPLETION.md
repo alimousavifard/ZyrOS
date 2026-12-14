@@ -1,8 +1,41 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline:** latest accepted exact-commit CI Run `49159012712`, commit `62c5bab0ecb6cb87e54a66773378b3601856c60c`, 2026-12-13.
+**Assessment baseline:** latest accepted exact-commit CI Run `49309782137`, commit `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc`, 2026-12-14.
 **Kernel package:** `0.0.80` experimental.
 **Release status:** no stable or generally usable OS release.
+
+## Latest assessment update — 2026-12-14, CI #296
+
+- WP01, WP02, WP03 and WP04 of the B2.1 APIC workstream are accepted. This is
+  **4 of 6 defined APIC work packages (66.7% by package count)**, not a
+  percentage of the complete ZyrOS product.
+- Exact-commit CI Run `49309782137` passed 403 repository Python regressions,
+  Project Metadata, both Rustfmt workspaces, dependency governance (86
+  packages; zero policy failures), host/freestanding/QEMU Memory Core checks,
+  33 Hosted Platform tests, both Clippy jobs, Kernel Release, ELF/W^X, both
+  ISOs, resource inventory and all nine QEMU profiles.
+- WP04 detached APIC mapping passed in all eight applicable specialized QEMU
+  profiles. Normal Boot intentionally excludes that Buddy/APIC experiment.
+  The test proves detached map/translate/duplicate-rejection/rollback/unmap;
+  it does not prove active-root MMIO or volatile device access.
+- Production ELF remains 480,328 bytes with a 1,807,775-byte PT_LOAD memory
+  union and 1,425,408 allocated NOBITS bytes. The separate QEMU validation ELF
+  is 608,032 bytes and includes 139,264 bytes of validation-only static
+  workspaces; this is not a production-image increase.
+- Bootstrap Stack high-water is 23,736 bytes with 41,544 bytes minimum headroom
+  across 615 observations and nine QEMU profiles. PMM peak is 517 frames;
+  Buddy peak is 15 frames / five blocks. The source-derived Buddy free-block
+  requirement remains 64,951 of 65,536 slots, leaving only 585 slots (0.89%);
+  no capacity reduction is authorized.
+- WP05 is now the next priority. Gate A.1 pure register decoders and checked
+  GSI intervals are the current code candidate. Gate A.2 active-root mapping
+  and Gate B volatile register access/masking remain unaccepted and blocked by
+  separate safety gates.
+- The whole product still has no single defensible completion percentage:
+  System Platform, Intelligence Core, Device Fabric and Experience remain at
+  contract/design or early-runtime stages. The Kernel remains boot-time only;
+  production CR3, SMP, scheduling, user mode, syscall/IPC, native storage and
+  networking, production drivers and end-user shell/desktop are not delivered.
 
 ## Executive assessment
 
@@ -58,7 +91,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 | Resource efficiency | Expanded policy proposed in ADR-038; R-01A/B/C/D1/D2A/D3/D4/D5 accepted through exact-commit CI Run `49028232128` | R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
 | Boot and CPU | Early implementation; K-04A through K-04F3 accepted by exact-commit CI Run `49147003699` | Hardware IRQ entry, interrupt-controller runtime, SMP and scheduling |
 | Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service; resource baseline and constrained-RAM matrix |
-| ACPI and hardware | RSDP/root catalog and bounded MADT/FADT snapshots accepted by exact-commit CI Run `49159012712` | PAT/MMIO, xAPIC/IOAPIC, IRQ dispatch and hardware timer |
+| ACPI and hardware | ACPI/MADT/FADT, PAT/UC and APIC WP01–WP04 accepted; WP05 Gate A.1 candidate | Active-root APIC mapping, volatile register discovery/masking, IRQ dispatch and hardware timer |
 | Kernel execution | Boot-time execution only | Heap, kernel threads, scheduler, process isolation, user mode, syscall ABI and IPC |
 | System platform | Four hosted contract crates | Native persistent services, storage, filesystem, networking and System API runtime |
 | Intelligence Core | Hosted model-router/profile contracts | Provider execution, policy runtime, context/memory, planner, agent runtime, broker and verification |
@@ -76,16 +109,17 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
    QEMU profiles. Then consider allocator peak-concurrent counters as a
    separately reviewed follow-up and proceed to R-02 constrained-memory
    validation only after the resource baseline is trustworthy.
-3. B2.0B.2 (`ZYR.02.01.01.003`) is accepted by exact-commit CI Run
-   `49159012712`; B2.0C (`ZYR.02.01.01.004`) now has a PAT/UC detached-MMIO
-   implementation candidate; exact-commit CI acceptance is pending.
-4. B2.1/B2.2/B2.3: xAPIC/IOAPIC, IRQ dispatch and one-shot hardware timer
-   proof, after PAT/MMIO acceptance.
-5. K-06 through K-09: heap, threads, scheduler, processes, user mode and
+3. B2.0B.2, B2.0C and B2.1 WP01–WP04 are accepted at exact-commit CI.
+4. Complete WP05 Gate A.1 pure decoders/GSI topology; then Gate A.2 active-root
+   mapping and local TLB lifecycle; then Gate B register discovery and fail-closed
+   IOAPIC masking after a separate volatile-access review.
+5. Implement WP06 IRQ entry/dispatch only after WP05; follow with hardware timer
+   proof and later external routes under independent acceptance gates.
+6. K-06 through K-09: heap, threads, scheduler, processes, user mode and
    syscall/IPC.
-6. S-01, I-01, D-01, D-02 and F-01: native services and hosted Intelligence/
+7. S-01, I-01, D-01, D-02 and F-01: native services and hosted Intelligence/
    Device Fabric runtimes with explicit trust and privilege boundaries.
-7. Experience, hardware support matrix, security review, recovery, packaging
+8. Experience, hardware support matrix, security review, recovery, packaging
    and stable-release gates.
 
 ## Release boundary

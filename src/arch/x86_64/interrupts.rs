@@ -11,6 +11,8 @@ use crate::boot::acpi::madt::MadtSnapshot;
 
 pub mod apic_base;
 #[cfg(feature = "qemu-buddy-page-table-test")]
+pub mod apic_discovery;
+#[cfg(feature = "qemu-buddy-page-table-test")]
 pub mod apic_mapping;
 use crate::memory::{MemoryRegion, MemoryRegionKind};
 
@@ -502,4 +504,9 @@ pub(crate) fn test_resource_registry_contract() -> bool {
 
 pub(crate) fn test_apic_alias_policy_contract() -> bool {
     resource_contract::test_apic_alias_policy_contract()
+}
+
+#[cfg(feature = "qemu-buddy-page-table-test")]
+pub(crate) fn test_apic_discovery_contract() -> bool {
+    apic_discovery::test_contract()
 }

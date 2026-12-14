@@ -8,30 +8,21 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions Run `49309782137`** · `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc` | **Passed** · B2.1 WP04 detached APIC UC mapping transaction |
-| Latest WP04 accepted CI | Run `49309782137` · `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc` | **Passed** · all gates; 9/9 QEMU, APIC mapping 8/8 applicable profiles |
-| Latest Python repository regressions | Run `49309782137` | **403 passed**; Project Metadata passed |
-| Dependency governance | Run `49309782137` | **86 packages audited; zero policy failures** |
-| Host/QEMU Memory Core | Run `49309782137` | **89 + 1 compile-fail doc test / 90 + 1 compile-fail doc test passed** |
-| Hosted Platform / Clippy | Run `49309782137` | **33 hosted tests passed; both Clippy jobs passed** |
-| Kernel / ELF / W^X / ISO | Run `49309782137` | **Passed** · production ELF 480,328 B; no W+X segment; both ISOs built |
-| QEMU profiles | Run `49309782137` | **9/9 passed** · WP04 detached APIC mapping 8/8 applicable specialized profiles |
-| Bootstrap Stack | Run `49309782137` | High-water **23,736 B**; minimum headroom **41,544 B** across 615 observations |
-| Runtime allocator | Run `49309782137` | PMM peak **517 frames**; Buddy peak **15 frames**; max occupied free-block slots **58** |
+| Latest accepted exact-commit CI | **GitHub Actions Run `49309782137`** · `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc` | **Passed** · B2.1 WP04 detached APIC UC mapping |
 | Previous accepted B2.0C baseline | Run `49213185875` · `ae285068c3d1fa332235ec52b9c89e31d2761151` | **Passed** · PAT discovery and detached UC MMIO |
-
-
+| Current WP05 implementation candidate | Based on accepted commit `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc` | **Gate A.1 pure decoder/GSI candidate**; exact-commit CI pending |
+| Latest Python repository regressions | Run `49309782137` | **403 passed**; Project Metadata passed |
 | Python repository regressions | Run `49213185875` | **378 passed** |
-| Host Memory Core | Run `49213185875` | **89 tests passed + 1 compile-fail documentation test** |
-| QEMU-only memory telemetry build | Run `49213185875` | **90 tests passed + 1 compile-fail documentation test** |
-| Hosted platform contracts | Run `49213185875` | **33 tests passed** across four crates |
-| Dependency governance | Run `49213185875` | **86 packages audited; zero policy failures** |
-| Rustfmt / Clippy | Run `49213185875` | Both Rust workspaces formatted; both Clippy jobs passed with non-blocking warnings |
-| Kernel / ELF / W^X / ISO | Run `49213185875` | Release Kernel and ISO passed; four PT_LOAD segments checked; no writable+executable segment |
-| QEMU profiles | Run `49213185875` | **9/9 passed**: Normal, Exception, IST1, CR3 rollback, HHDM NX rollback and four Buddy capacity fallbacks |
-| PAT / detached MMIO | Run `49213185875` | PAT contract 9/9; synthetic detached UC MMIO round-trip 8/8 applicable profiles |
+| Host Memory Core | Run `49309782137` | **89 tests passed + 1 compile-fail documentation test** |
+| QEMU-only memory telemetry build | Run `49309782137` | **90 tests passed + 1 compile-fail documentation test** |
+| Hosted platform contracts | Run `49309782137` | **33 tests passed** across four crates |
+| Dependency governance | Run `49309782137` | **86 packages audited; zero policy failures** |
+| Rustfmt / Clippy | Run `49309782137` | Both Rust workspaces formatted; both Clippy jobs passed with non-blocking warnings |
+| Kernel / ELF / W^X / ISO | Run `49309782137` | Release Kernel, both ISOs and ELF/W^X passed; four PT_LOAD segments checked; no writable+executable segment |
+| QEMU profiles | Run `49309782137` | **9/9 passed**; WP04 detached APIC marker passed in all eight applicable specialized profiles |
+| PAT / detached MMIO | Run `49309782137` | PAT contract and WP04 detached APIC mapping passed; eight specialized profiles reported live-evidence round-trip and rollback |
 | ACPI platform snapshots | Run `49213185875` | RSDT, MADT and FADT checksums valid; one processor, one IOAPIC, five overrides; PM-timer metadata captured |
-| Bootstrap Stack | Run `49213185875` | Peak high-water **23,752 B**; minimum headroom **41,528 B** across nine profiles |
+| Bootstrap Stack | Run `49309782137` | Peak high-water **23,736 B**; minimum headroom **41,544 B** across 615 observations and nine profiles |
 | Runtime allocator telemetry | Run `49213185875` | PMM peak **517 frames**; Buddy peak **15 frames / 5 blocks**; 57 occupied free-block slots |
 | Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
 | Stable OS release | Current | **Not released** |
@@ -42,41 +33,40 @@ B2.0A through B2.0C are accepted at their exact-commit CI baselines. Run
 and detached UC MMIO mapping implementation boundary. Neither acceptance
 authorizes real APIC/IOAPIC access or Production CR3 activation.
 
-## Accepted B2.1 WP04 — CI #49309782137
+## Accepted B2.1 WP04 — exact-commit CI #49309782137
 
-- Exact accepted source commit: `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc`; ADR-047 accepted.
-- All 403 Python regressions, Project Metadata, both Rustfmt workspaces,
-  dependency governance (86 packages, zero policy failures), Host/QEMU Memory
-  Core, 33 Hosted Platform tests, both Clippy jobs, Kernel Release, ELF/W^X,
-  both ISOs, resource inventories and all nine QEMU profiles passed.
-- Detached APIC mapping passed in all eight applicable specialized profiles.
-  Every report shows two pages mapped/unmapped, duplicate rollback verified,
-  detached root, ten active table frames, zero alias records, 1,792 bytes of
-  temporary alias storage, UC selector 3, fresh alias audit and zero TLB
-  invalidations. Normal intentionally omits the experiment.
+- Exact accepted source commit: `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc`.
+- 403 Python regressions, Project Metadata, both Rustfmt workspaces,
+  dependency governance (86 packages, zero policy failures), Memory Core,
+  Hosted Platform (33 tests), Clippy, Kernel Release, ELF/W^X, both ISOs,
+  resource inventories and all nine QEMU profiles passed.
+- The WP04 APIC detached-mapping marker passed in all eight applicable
+  specialized profiles. Normal Boot intentionally excludes the Buddy/APIC test.
 - Production ELF: 480,328 B; PT_LOAD memory union: 1,807,775 B; allocated
-  NOBITS: 1,425,408 B; 22 registered static objects; 1,419,888 tracked symbol
-  bytes; 99.61% named-BSS coverage. No permanent APIC BSS/heap workspace.
-- Validation-only static storage: 139,264 B (131,072 B Buddy test backing plus
-  8,192 B Buddy alias-inventory workspace), absent from production.
-- Stack high-water: 23,736 B; minimum headroom: 41,544 B across 615 observations.
-  PMM peak: 517 frames; Buddy peak: 15 frames; max occupied free-block slots:
-  58. The source-derived Buddy free-block requirement remains 64,951/65,536,
-  leaving only 585 slots; no capacity reduction is authorized.
-- Both Clippy jobs passed with non-blocking warnings. Existing warning debt includes deprecated `fetch_update`, unused imports, unnecessary `mut`, simplifiable `map_or` and test-style lints; it remains separate from WP04 acceptance.
-- Production CR3 remains NO-GO; no APIC/IOAPIC register access, volatile MMIO
-  dereference or interrupt enablement was performed.
+  NOBITS: 1,425,408 B. QEMU validation-only static storage: 139,264 B; excluded
+  from the default Production ELF.
+- Stack high-water: 23,736 B; minimum headroom: 41,544 B. PMM peak: 517 frames;
+  Buddy peak: 15 frames / five blocks; maximum occupied free-block slots: 58.
+- This accepts detached map/translate/rollback/unmap only. No active-root MMIO,
+  volatile register access, Production CR3 activation or interrupt enablement.
 
-## Next candidate — B2.1 WP05 / ADR-048
+## Current WP05 candidate — Gate A.1 pure decoders and GSI topology
 
-- Design-only proposal for pure Local APIC/IOAPIC decoders, checked GSI ranges,
-  QEMU-only active-root UC mapping with local TLB invalidation, controlled
-  register discovery and fail-closed IOAPIC masking.
-- No volatile access is authorized until the active-root mapping gate passes
-  and a separate safety review approves the accessor. External routes remain
-  masked; IF remains clear; Normal production boot remains unchanged.
+- Candidate source is based on the exact accepted WP04 commit above.
+- New QEMU-only module `interrupts::apic_discovery` implements pure Local APIC
+  Version and IOAPIC ID/Version decoding, ID/MADT reconciliation and checked
+  inclusive GSI ranges. The strict policy supports Local APIC versions
+  `0x10..=0x15`, IOAPIC versions `0x11`/`0x20`, version-aware PCH bit-15
+  Scratchpad/PRQ flags, and version-specific maximum index (23 for `0x11`, 119 for `0x20`).
+- Tests cover reserved bits, unsupported versions, ID mismatch, count mismatch,
+  inclusive adjacency/overlap, overflow and index boundaries. The contract is
+  wired only into the eight specialized QEMU profiles.
+- Local candidate checks: 410 Python tests passed; Project Metadata passed.
+  Rustfmt/Cargo are unavailable locally, so exact-commit CI remains pending.
+- No MMIO, volatile access, active-root mapping, TLB invalidation, CR3/CR4
+  mutation or hardware register access is introduced.
 
-## Latest WP04 candidate — CI #49303399454
+## Historical WP04 failure — CI #49303399454
 
 - Exact tested commit: `d148540af2bb71d7902739b6595b848983019138`.
 - Both Rustfmt workspaces passed; dependency governance audited 86 packages
@@ -219,53 +209,45 @@ authorizes real APIC/IOAPIC access or Production CR3 activation.
   claim. WP03 does not map MMIO, access APIC registers, change CR3 or enable
   interrupts.
 
-## B2.1 WP04 — detached test-only APIC UC mapping transaction (implementation candidate)
+## B2.1 WP04 — detached test-only APIC UC mapping transaction (Accepted)
 
-- Stable WBS: `ZYR.02.01.02.001-WP04`; design record: ADR-047.
-- The QEMU-only `interrupts::apic_mapping` module receives stable BSP/xAPIC
-  and registry facts from WP01/WP03. It does not retain early alias tokens.
-- After the existing Buddy HHDM NX transition has completed, the experiment
-  freshly inventories the active page-table frames, captures IA32_PAT and
-  re-audits all Local APIC/IOAPIC aliases immediately before mapping.
-- The fresh alias audit uses the shared 32-record (1,792-byte) stack workspace
-  and the existing active-page-table inventory storage. It adds no permanent
-  BSS or heap allocation.
-- The module rejects Disabled/x2APIC mode, missing evidence, resource/token
-  mismatch, missing IOAPIC tokens and a PAT selector other than exact UC.
-- It uses the existing `DetachedPageTable::map_mmio_4k` API for the actual
-  Local APIC and every registered IOAPIC page. Each translation must resolve
-  to the exact physical page with a 4 KiB leaf, the selected UC PAT index,
-  writable, supervisor-only and NX permissions.
-- A duplicate mapping is deliberately rejected after the first real mapping;
-  the existing translation is verified, the mapped prefix is rolled back,
-  and the detached workspace must return empty. The complete mapping set is
-  then installed, verified, unmapped and audited empty.
-- The candidate root must differ from the active root. It is never loaded into
-  CR3, and zero TLB invalidations are performed because no detached-root
-  translation can be cached by the active processor.
-- The experiment is compiled only with `qemu-buddy-page-table-test` and
-  reuses the existing reserved Buddy page-table pool.
-- **Latest CI:** Run `49300753438` on source commit
-  `c92da568654ebc453ca2f123faadc387726a962f` passed 402 Python regressions and
-  Project Metadata, then stopped at Kernel Rustfmt; Hosted Platform Rustfmt
-  passed. Dependency governance, Memory Core, Hosted Platform, Clippy, Kernel
-  Build, ELF/W^X, ISO and QEMU were not run.
-- **Exact remaining formatting diff:** only
-  `src/boot/orchestrator/buddy_experiment.rs`. The prior `apic_mapping.rs`
-  formatting issue no longer appears in Run `49300753438`.
-- **Current correction candidate:** formatting-only changes in
-  `buddy_experiment.rs`; no executable logic or resource behavior is changed.
-- **Local validation:** 402/402 Python regressions and Project Metadata pass
-  after the correction. Rustfmt/Cargo are unavailable in the local environment;
-  exact-commit Rustfmt, Kernel Build, resource inventory and QEMU acceptance
-  remain pending.
-- **QEMU acceptance scope:** all eight applicable Buddy-validation profiles
-  must report the APIC detached mapping transaction. The Normal Boot profile
-  intentionally omits the Buddy experiment and must remain unchanged.
-- No APIC/IOAPIC register dereference, volatile MMIO access, WRMSR or PAT
-  write is authorized. The APIC mapping substep does not mutate the active
-  root or CR3, enable interrupts, access timers, dispatch IRQs, start APs or
-  activate production drivers.
+- Exact accepted source commit: `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc`;
+  GitHub Actions Run `49309782137` passed all nine QEMU profiles.
+- The eight applicable specialized profiles proved two-page detached mapping,
+  translation, duplicate rejection, rollback, full teardown and empty workspace.
+  Each reported ten active table frames, zero aliases, 1,792 bytes of bounded
+  alias storage, UC PAT selector 3, fresh alias audit and zero TLB invalidations.
+- Production ELF remains 480,328 bytes; no permanent APIC BSS/heap workspace
+  was added. The candidate root was never loaded into CR3.
+- WP04 does not prove active-root mapping, local TLB invalidation for active
+  mappings, volatile MMIO access or APIC register operation.
+
+## B2.1 WP05 — Gate A.1 pure APIC decoders and GSI topology (candidate)
+
+- The QEMU-only `interrupts::apic_discovery` module provides pure, allocation-
+  free Local APIC Version and IOAPIC ID/Version decoders, validates IOAPIC ID
+  against the MADT-derived registry and derives fixed-capacity inclusive GSI
+  intervals with checked arithmetic and overlap rejection.
+- Support policy: Local APIC versions `0x10..=0x15`; IOAPIC versions `0x11`
+  and `0x20`; exact maximum zero-based redirection index 23 for `0x11` and
+  119 for `0x20`. Reserved bits,
+  unsupported versions, missing/mismatched snapshots, overflow and overlap
+  fail closed.
+- The runtime contract is compiled only with `qemu-buddy-page-table-test` and
+  runs in eight specialized QEMU profiles. Normal Boot and the default
+  Production ELF do not include this validation module.
+- No MMIO, volatile access, active-root mapping, TLB invalidation, CR3/CR4
+  mutation or hardware register access is introduced. Exact-commit CI pending.
+
+## WP05 gates still blocked
+
+- Gate A.2 active-root MMIO window and local TLB invalidation/rollback proof
+  have not started. They require BSP-only/no-online-AP, IF-clear, captured
+  CR3/CR4 revalidation and post-unmap alias proof.
+- Gate B Local APIC/IOAPIC volatile register discovery and fail-closed masking
+  have not started. They require Gate A acceptance and a separate first-
+  volatile-access review.
+- External route enablement, IRQ dispatch, timers and SMP remain out of scope.
 
 ### 1.1 Cross-cutting resource-efficiency policy
 

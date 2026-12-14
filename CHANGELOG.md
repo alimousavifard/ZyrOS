@@ -1,31 +1,32 @@
-## Accepted — B2.1 WP04 detached APIC UC mapping transaction (CI #49309782137)
+## Unreleased — B2.1 WP05 Gate A.1 pure APIC decoders and GSI topology candidate
 
-- Exact accepted source commit: `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc`; ADR-047 accepted.
-- All 403 Python regressions, Project Metadata, both Rustfmt workspaces,
-  dependency governance (86 packages; zero policy failures), Host/QEMU Memory
-  Core, 33 Hosted Platform tests, both Clippy jobs, Kernel Release, ELF/W^X,
-  both ISO builds, resource inventories and all nine QEMU profiles passed.
+- Start WP05 only after exact-commit acceptance of WP04 in CI Run
+  `49309782137` on `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc`.
+- Add QEMU-feature-only pure Local APIC Version, IOAPIC ID/Version and checked
+  inclusive GSI-range decoders. Current support policy: integrated Local APIC
+  versions `0x10..=0x15`; IOAPIC versions `0x11` and `0x20`; exact maximum
+  redirection index 23 for `0x11` and 119 for `0x20`.
+- Decode version-specific IOAPIC bit 15 correctly: reserved on 82093AA `0x11`,
+  PCH Scratchpad in ID and PRQ in Version on `0x20`; capture but do not modify
+  either PCH flag. Reject all other reserved bits, unsupported versions,
+  IOAPIC/MADT ID mismatch, snapshot-count mismatch, GSI overflow and overlapping
+  inclusive intervals. Adjacent intervals are accepted.
+- Add an allocation-free fixed-capacity range set and QEMU boot-time contract
+  tests behind `qemu-buddy-page-table-test`. Default Normal Boot and Production
+  ELF do not include the new module or its contract test.
+- Local validation: 410 Python repository tests and Project Metadata passed.
+  Rustfmt/Cargo are unavailable locally, so exact-commit Rustfmt/build/QEMU
+  acceptance remains pending.
+- No MMIO, volatile access, RDMSR/WRMSR, active-root mapping, TLB invalidation,
+  CR3/CR4 mutation, interrupt masking/enabling, IOAPIC selector write or
+  hardware register access is introduced.
+
+## Accepted — B2.1 WP04 detached APIC UC mapping (CI #296)
+
+- Exact accepted source commit `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc`;
+  GitHub Actions Run `49309782137` passed all gates and all nine QEMU profiles.
 - The detached APIC mapping marker passed in all eight applicable specialized
-  Buddy-validation profiles. Each reports two pages mapped/unmapped,
-  duplicate rejection/rollback verified, detached root, ten active table
-  frames, zero alias records, 1,792 bytes of bounded alias storage, UC
-  selector 3, fresh alias audit and zero TLB invalidations. Normal intentionally
-  omits the Buddy/APIC experiment.
-- Production ELF remains 480,328 bytes; PT_LOAD memory union 1,807,775 bytes;
-  allocated NOBITS 1,425,408 bytes; 22 registered static objects and 99.61%
-  named-BSS coverage. No permanent APIC BSS or heap workspace was added.
-- The validation build adds 139,264 bytes of feature-gated static storage
-  (131,072-byte Buddy test backing and 8,192-byte alias inventory), absent
-  from the default production image.
-- Stack high-water 23,736 bytes; minimum headroom 41,544 bytes across 615
-  observations. PMM peak 517 frames; Buddy peak 15 frames; maximum occupied
-  free-block slots 58. The 64,951/65,536 source-derived free-block requirement
-  leaves 585 slots; no capacity reduction is authorized.
-- WP04 acceptance is limited to detached mapping construction, translation,
-  rollback and teardown. It does not authorize active-root MMIO or volatile
-  APIC/IOAPIC register access.
-- WP05 design is recorded in proposed ADR-048. No hardware register access or
-  interrupt activation is included in this documentation update.
+  profiles. No active-root MMIO or volatile APIC/IOAPIC access is authorized.
 
 ## Unreleased — WP04 APIC import-order Rustfmt correction (CI #295)
 

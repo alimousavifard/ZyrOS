@@ -274,7 +274,7 @@ The normal boot's expected production activation decision remains `NO-GO`.
 ## B2 — Interrupt controller and hardware timer
 
 The design phase is recorded in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
-Implementation is not yet accepted.
+WP01 through WP04 are accepted; WP05 Gate A.1 is the current implementation candidate. Gate A.2 and Gate B remain blocked.
 
 Required sequence:
 1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
@@ -287,19 +287,29 @@ Required sequence:
 3. **B2.0B.2 — MADT/FADT (`ZYR.02.01.01.003`):** validate referenced SDT
    headers/ranges, checksum consumed MADT/FADT tables and parse bounded records
    into immutable BSS-backed snapshots. Keep parsing separate from hardware activation.
-4. **B2.0C — PAT/MMIO (`ZYR.02.01.01.004`):** candidate implementation now
-   captures PAT read-only, decodes UC selectors, inventories cache aliases and
-   constructs detached NX UC 4 KiB MMIO leaves. Exact-commit CI is pending;
-   no active mapping or device access is authorized.
-5. **B2.1 — IRQ and xAPIC:** IRQ vector map, normalized assembly entry, xAPIC
-   register access, IOAPIC discovery/masking and PIC/LINT masking.
-6. **B2.2 — Hardware timer:** PM-timer/PIT calibration and one-shot Local APIC
-   timer handler.
-7. **B2.3 — QEMU proof:** dedicated candidate-root timer test, bounded IF
-   window, one tick, one EOI, timer shutdown, CR3 rollback and zero-mask
-   retention audit.
-8. **B2.4 — External routes:** individually enabled IOAPIC routes with
-   source-specific tests and recovery.
+4. **B2.0C — PAT/MMIO (`ZYR.02.01.01.004`):** accepted staged boundary;
+   read-only PAT capture, exact-UC selector decoding, active alias inventory and
+   detached UC 4 KiB MMIO mapping contracts. No device access is authorized.
+5. **B2.1-WP01..WP04 — APIC resource and detached mapping foundation:**
+   accepted by exact-commit CI Runs `49253447815`, `49262902548`, `49281404088`
+   and `49309782137`. WP04 validates detached mapping only.
+6. **B2.1-WP05 Gate A.1 — pure APIC register decoders and GSI topology:** current
+   implementation candidate; test Local APIC/IOAPIC fields, supported versions,
+   MADT ID reconciliation and checked inclusive GSI ranges in eight specialized
+   QEMU profiles. No MMIO or volatile access.
+7. **B2.1-WP05 Gate A.2 — active-root mapping and local TLB lifecycle:** after
+   Gate A.1 acceptance, prove BSP-only/IF-clear active mapping, local invalidation,
+   rollback, unmap and post-unmap alias audit. No volatile access.
+8. **B2.1-WP05 Gate B — register discovery and fail-closed IOAPIC masking:** only
+   after Gate A acceptance and a separate first-volatile-access review. Read
+   Local APIC Version and IOAPIC ID/Version; mask and read back every RTE; never
+   unmask an external route.
+9. **B2.2 — IRQ entry and dispatch:** normalized assembly frame, register
+   preservation, exception/IRQ separation, spurious-vector and EOI contracts.
+10. **B2.3 — Hardware timer and QEMU proof:** PM-timer/PIT calibration and a
+    separately gated one-shot Local APIC timer proof after IRQ dispatch acceptance.
+11. **B2.4 — External routes:** individually enabled IOAPIC routes with
+    source-specific tests and recovery, only after the preceding safety gates.
 
 ### B2.0A — RSDP handoff accepted
 
@@ -328,6 +338,27 @@ FADT (24-bit PM-timer metadata available), with valid consumed-table checksums.
 The pointer-free platform snapshot occupies 3,008 bytes of BSS. The parser
 does not perform MMIO, APIC/IOAPIC access, timer reads or interrupt enablement.
 
+
+### B2.1 WP01–WP04 — APIC resource and detached mapping foundation accepted
+
+WP01 candidate registry, WP02 active-root alias audit, WP03 read-only
+IA32_APIC_BASE snapshot and WP04 detached xAPIC UC mapping are accepted by
+their exact-commit CI runs. The WP04 exact-commit run `49309782137` passed all
+nine QEMU profiles; the APIC detached-mapping evidence passed in all eight
+applicable specialized profiles. This still does not prove active-root MMIO,
+volatile APIC register access, IRQ routing, timer operation or interrupt enablement.
+
+### B2.1 WP05 Gate A.1 — pure register decoders and GSI topology candidate
+
+The first WP05 code slice is limited to allocation-free Local APIC Version and
+IOAPIC ID/Version decoders plus checked inclusive GSI intervals. It is compiled
+only by the QEMU validation feature. The current implementation candidate
+accepts integrated Local APIC versions `0x10..=0x15`, IOAPIC versions `0x11`
+and `0x20`, with exact maximum index 23 for `0x11` and 119 for `0x20`. It
+rejects version-specific reserved bits, unsupported versions, MADT ID mismatch,
+range overflow and overlaps.
+No MMIO mapping, volatile access, page-table mutation, TLB invalidation or
+hardware state change is included. Exact-commit CI is pending.
 
 Normal boot must keep maskable interrupts disabled until the complete controller,
 IDT, stack, routing and recovery contracts are independently validated.

@@ -1,6 +1,6 @@
 # ADR-048: Staged xAPIC/IOAPIC discovery and fail-closed masking
 
-- **Status:** Proposed — design only; no WP05 implementation or volatile MMIO access is accepted.
+- **Status:** Proposed — Gate A.1 pure-decoder/GSI implementation candidate; active-root mapping and volatile register access are not accepted.
 - **Date:** 2026-12-14
 - **WBS:** `ZYR.02.01.02.001-WP05`
 - **Related:** ADR-043, ADR-045, ADR-046, ADR-047
@@ -24,17 +24,50 @@ as authorization for active MMIO.
 
 ## Decision
 
-WP05 is split into two independently reviewable gates.
+WP05 is split into two independently reviewable gates, with Gate A divided into
+a pure-contract subphase and an active-root mapping subphase.
 
-### Gate A — pure contracts and active-root mapping proof
+### Gate A.1 — pure register decoders and GSI topology
 
 1. Add pure, allocation-free decoders for the Local APIC Version register and
-   IOAPIC ID/Version registers. Test all bitfields, reserved bits, unsupported
-   versions and malformed values without touching hardware.
-2. Derive each IOAPIC's inclusive GSI interval from the MADT GSI base and the
-   zero-based maximum redirection-entry index. Use checked arithmetic and
-   reject overflow or overlapping intervals.
-3. Design and test a QEMU-only active-root MMIO-window transaction. It must:
+   IOAPIC ID/Version registers. Test all bitfields, reserved bits, supported
+   and unsupported versions without touching hardware.
+2. The Local APIC Version register decoder accepts integrated APIC versions
+   `0x10..=0x15`; version values outside this range are rejected. It extracts
+   the 7-bit maximum-LVT-entry index from bits 16–22 and EOI-broadcast
+   suppression support from bit 24. Bits 8–15, 23 and 25–31 are reserved and
+   must be zero.
+3. The IOAPIC ID decoder extracts bits 24–27 and reconciles the decoded
+   4-bit ID with the corresponding validated MADT registry record. The
+   implementation-specific bit 15 is reserved on Intel 82093AA (`0x11`) but
+   is the PCH Scratchpad (SPD) field on Intel 500-series IOxAPIC (`0x20`); Gate
+   A.1 captures that PCH flag without writing it. All other non-ID bits are
+   rejected. An 8-bit MADT ID that cannot match the hardware field fails closed.
+4. The IOAPIC Version decoder extracts version bits 0–7 and maximum
+   redirection-entry bits 16–23. Bits 24–31 are reserved for both supported
+   implementations. On 82093AA (`0x11`), bits 8–15 are reserved. On Intel
+   500-series PCH (`0x20`), bits 8–14 are reserved and bit 15 is the PRQ
+   capability flag; Gate A.1 captures the raw flag without acting on it. The
+   current explicit support whitelist is `0x11` and `0x20`; other versions are
+   rejected until a device-specific register map is reviewed and added.
+5. For IOAPIC version `0x11`, the supported maximum redirection-entry index
+   is exactly 23 (the 82093AA exposes 24 entries). For PCH version `0x20`, the
+   current supported maximum is 119. It is a zero-based inclusive index; RTE119
+   is the final entry in the published 8-bit selector table. Values above 119
+   are rejected rather than truncated or wrapped.
+6. Derive each inclusive GSI range as
+   `[gsi_base, gsi_base + max_redirection_entry]` using `checked_add`. Reject
+   register-snapshot count mismatch, missing registry entries, ID mismatch,
+   arithmetic overflow and any inclusive overlap. Adjacent ranges are valid.
+7. The first implementation is compiled only with the explicit
+   `qemu-buddy-page-table-test` validation feature. It adds no permanent BSS or
+   heap workspace and performs no MMIO, volatile access, MSR access, page-table
+   mutation or TLB invalidation. Normal Boot and the default Production ELF
+   remain unchanged.
+
+### Gate A.2 — active-root mapping proof
+
+1. Design and test a QEMU-only active-root MMIO-window transaction. It must:
    - reserve a fixed, canonical kernel virtual window and prove it is unmapped;
    - use the live resource registry, current active-table inventory, a fresh
      PAT snapshot and complete page-bound alias audits;
@@ -44,7 +77,7 @@ WP05 is split into two independently reviewable gates.
      volatile access; unmap, invalidate again, reclaim frames only after the
      invalidation and verify that the aliases are gone;
    - leave CR3 unchanged and add no permanent BSS or heap workspace.
-4. The TLB executor is local-CPU-only. Gate A therefore requires an explicit
+2. The TLB executor is local-CPU-only. Gate A therefore requires an explicit
    single-BSP/no-online-AP precondition, maskable interrupts disabled, and
    revalidation of the captured CR3/CR4/feature state. No SMP shootdown is
    implied or authorized.
@@ -68,13 +101,9 @@ explicitly approves the first volatile access.
    Version register. The selector write changes only the indirect register
    pointer; it is still a volatile MMIO write and must remain inside the
    reviewed accessor.
-3. **GSI topology:** treat the Version register's maximum-redirection-entry
-   field as a zero-based inclusive index. The GSI interval is
-   `[gsi_base, gsi_base + max_redirection_entry]`. Use checked addition and
-   reject overlap between IOAPIC intervals. The current supported index
-   ceiling is 119: the 8-bit IOREGSEL map allocates two indices per 64-bit
-   redirection entry beginning at `0x10`, with entry 119 occupying `0xFE-0xFF`.
-   Reject larger values rather than truncate or wrap an index.
+3. **GSI topology:** use the validated inclusive ranges from Gate A.1. The
+   maximum redirection-entry field is zero-based. Reject overlap, overflow,
+   missing or mismatched IOAPIC snapshots and values above 119.
 4. **Fail-closed mask:** for every redirection entry from zero through the
    validated maximum, read its low 32-bit half using selector
    `0x10 + 2 * entry`. Preserve only writable low-half fields (vector,
@@ -96,19 +125,32 @@ explicitly approves the first volatile access.
 ## Register layout references
 
 - Intel® 64 and IA-32 Architectures Software Developer's Manual, Volume 3A,
-  Order Number 253668-085US, §12.4.8: Local APIC Version register at xAPIC
-  offset `0x30`, read-only; version, maximum LVT entry and EOI-broadcast
-  suppression fields.
-- Intel® 500 Series Chipset Family PCH Datasheet, Volume 2, Document
-  631120-002, §§25.1.1–25.1.3 and §§25.2.1–25.2.2: IOAPIC ID index `0x00`,
-  Version index `0x01`, redirection entries beginning at index `0x10`, the
-  indirect Index/Data window at physical offsets `0x00`/`0x10`, and the
-  redirection mask bit.
-- The Intel PCH register map lists RTE119 at selector indices `0xFE-0xFF`.
-  The same datasheet's VER prose mentions a wider 0..239 range, but the
-  concrete 8-bit IOREGSEL table only enumerates through RTE119. WP05 therefore
-  adopts 119 as its conservative supported ceiling and rejects any larger
-  reported index until a device-specific selector map proves otherwise.
+  Order Number 253668-085US, October 2024, §12.4.8 and Figure 12-7: Local APIC
+  Version register at xAPIC offset `0x30`; integrated APIC versions `0x10` to
+  `0x15`; maximum LVT index and EOI-broadcast-suppression capability.
+  https://cdrdv2-public.intel.com/835754/253668-sdm-vol-3a.pdf
+- Intel® 82093AA I/O APIC, Order Number 290566-001, May 1996, §§3.2.1–3.2.2:
+  ID register field and IOAPIC version `0x11` with maximum-redirection-entry
+  field.
+- Intel® 500 Series Chipset Family On-Package Platform Controller Hub,
+  Datasheet Volume 2, Order Number 631120-002, §25.1.1–§25.1.2 and Table
+  25-1: PCH ID bit 15 Scratchpad, Version bit 15 PRQ, Version `0x20`, default
+  Version value `0x00770020`, and RTE119 at selector indices `0xFE–0xFF`.
+  https://cdrdv2-public.intel.com/631120/631120-002.pdf
+
+
+The explicit IOAPIC version whitelist is a ZyrOS support policy, not a claim
+that no other IOAPIC implementations exist. The 82093AA datasheet specifies
+MRE `0x17` for its 24-entry table; Gate A.1 therefore requires exactly 23 for
+version `0x11`. The PCH datasheet's MRE prose describes a wider range, but its
+published 8-bit selector table ends at RTE119 (`0xFE`); ZyrOS intentionally
+caps version `0x20` at 119 until a wider selector mechanism is documented. The
+PCH-specific ID Scratchpad
+and Version PRQ bits are captured as raw flags and are not modified or used to
+change routing policy in Gate A.1. Unsupported versions fail closed. The 119
+ceiling follows the concrete 8-bit selector table, which ends at RTE119 on
+indices `0xFE–0xFF`; wider VER prose in older documentation is not used to
+authorize selector truncation or wrap.
 
 ## Explicit non-goals
 
@@ -128,8 +170,8 @@ an explicit QEMU validation feature until its own exact-commit CI acceptance.
    malformed-input tests.
 2. The active-root MMIO transaction passes QEMU mapping, permission,
    invalidation, rollback, teardown and post-unmap alias-audit tests.
-3. The transaction proves BSP-only execution, IF clear, unchanged CR3 and no
-   remote TLB assumptions.
+3. The transaction proves BSP-only execution, IF clear, unchanged CR3/CR4 and
+   no remote TLB assumptions.
 4. The separately reviewed register-access phase reads and validates Local
    APIC Version plus every IOAPIC ID/Version without writing Local APIC state.
 5. Every IOAPIC GSI interval is checked, inclusive and non-overlapping.
@@ -148,7 +190,11 @@ an explicit QEMU validation feature until its own exact-commit CI acceptance.
 
 ## Consequences
 
-WP04 remains accepted and unchanged. WP05 is a design candidate only. No
-active-root MMIO mapper, volatile accessor, IOAPIC mask write or Local APIC
-register access is introduced by this ADR. The first volatile access requires
-the Gate A evidence and a separate implementation review.
+WP04 remains accepted and unchanged. The WP05 Gate A.1 pure-decoder/GSI
+candidate is implemented behind the QEMU validation feature. The IOAPIC
+bit-15 interpretation is version-aware: reserved for `0x11`, PCH Scratchpad
+in ID and PRQ in Version for `0x20`. The candidate remains unaccepted until
+exact-commit CI passes. Gate A.2 and Gate B remain blocked;
+no active-root MMIO mapper, volatile accessor, IOAPIC mask write or Local APIC
+register access is introduced by Gate A.1. The first volatile access requires
+Gate A acceptance and a separate safety review.

@@ -41,3 +41,6 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [044](ADR-044-apic-candidate-resource-registry.md) | Candidate-only APIC resource registry | Accepted after exact-commit CI #49253447815 |
 | [045](ADR-045-apic-active-alias-audit.md) | Complete active-root alias audit for APIC resources | Accepted after exact-commit CI #49262902548 |
 | [046](ADR-046-apic-base-mode-snapshot.md) | Read-only IA32_APIC_BASE mode snapshot | Proposed — WP03 exact-commit CI pending |
+
+| [047](ADR-047-detached-apic-mmio-mapping.md) | ADR-047: Detached test-only APIC UC mapping transaction | Accepted after exact-commit CI Run `49309782137` |
+| [048](ADR-048-xapic-ioapic-discovery-safe-initialization.md) | ADR-048: Staged xAPIC/IOAPIC discovery and fail-closed masking | Proposed — WP05 Gate A.1 candidate; Gate A.2/B not accepted |

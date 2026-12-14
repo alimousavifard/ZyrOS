@@ -1738,3 +1738,53 @@ headroom improvement is accepted until those measurements support it.
 largest transient watermark, split its fixture phases or move purely synthetic
 cases to a host-side test target. Do not remove the real boot-time reclaim-map
 validation or lower the 2 KiB safety threshold.
+
+
+## B2.1 WP05 — Gate A.1 pure register decoders and GSI topology
+
+**Base:** exact accepted WP04 commit `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc`.
+
+**Proposed subject**
+
+```text
+feat(apic): add pure APIC register decoders and GSI topology contracts
+```
+
+**Scope**
+
+- Add QEMU-validation-only `interrupts::apic_discovery`.
+- Decode Local APIC Version bits, integrated version whitelist, maximum LVT
+  index and EOI-broadcast-suppression capability.
+- Decode IOAPIC ID and Version fields, enforce the current `0x11`/`0x20`
+  whitelist and 119 maximum redirection-index policy, capture PCH-only ID
+  Scratchpad/Version PRQ bit-15 fields without modifying them, and reconcile
+  hardware ID with the MADT-derived resource registry.
+- Derive inclusive GSI intervals with checked addition and reject count
+  mismatch, missing resources, ID mismatch, overflow and overlap.
+- Add allocation-free boot contract tests and source-regression tests. Compile
+  and execute the contract only in the eight specialized QEMU profiles; do not
+  increase the default Production ELF/BSS or alter Normal Boot.
+
+**Primary files**: `src/arch/x86_64/interrupts.rs`,
+`src/arch/x86_64/interrupts/apic_discovery.rs`,
+`src/arch/x86_64/interrupts/apic_discovery/contract.rs`,
+`src/boot/orchestrator/mod.rs`, `tests/test_apic_discovery_contract.py`,
+`docs/WORK_BREAKDOWN_STRUCTURE.md`, `docs/decisions/ADR-048-xapic-ioapic-discovery-safe-initialization.md`,
+`docs/STATUS.md`, `docs/PROJECT_COMPLETION.md`, `docs/ROADMAP.md`,
+`COMMIT_INFO.md`, `CHANGELOG.md` and `SOURCE_MANIFEST.json`.
+
+**Explicit non-goals**: no MMIO/volatile access, MSR access, active-root mapping,
+TLB invalidation, CR3/CR4 changes, interrupt masking/enabling, IOAPIC selector
+write, hardware register read/write, IRQ dispatch, timer, SMP or driver work.
+
+**Acceptance**: Rustfmt and exact-commit CI; Python regressions and metadata;
+all decoder/GSI boundary and malformed-input contracts pass in eight
+specialized QEMU profiles; marker absent from Normal Boot; default Production
+ELF/BSS unchanged; all existing nine-profile, dependency, W^X and resource
+acceptance gates preserved. The local environment used to prepare the
+candidate has no Rust toolchain, so Rustfmt/build/QEMU acceptance is pending.
+
+**Next dependency**: WP05 Gate A.2 active-root mapping and local TLB lifecycle
+must be a separate commit and acceptance gate. Gate B volatile access cannot
+start until Gate A.2 passes and a separate safety review explicitly approves
+the first volatile MMIO access.
