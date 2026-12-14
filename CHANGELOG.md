@@ -1,3 +1,27 @@
+## Unreleased — WP04 APIC import-order Rustfmt correction (CI #295)
+
+- CI Run `49306064895` tested commit
+  `1ce852f88903fb92d1d8b937954255415ffc1ed1`
+  (`fix(apic): resolve detached mapping architecture imports`).
+- All 403 Python repository regressions passed, including the nested-module
+  import-path regression, and Project Metadata passed.
+- Kernel workspace Rustfmt failed only because the two valid import groups in
+  `src/arch/x86_64/interrupts/apic_mapping.rs` were ordered differently from
+  rustfmt's canonical output. Hosted Platform Rustfmt passed.
+- Apply the exact formatting-only reorder: `use super::super::{...}` for
+  x86_64 sibling modules first, followed by `use super::{...}` for
+  interrupts-local APIC types. No import path, executable logic, mapping,
+  permissions, rollback, CR3/TLB, allocator ownership or resource capacity
+  changes.
+- The supplied dependency-governance artifact contains only
+  `platform/Cargo.lock`; it does not contain a resolved license report.
+  Dependency governance, Memory Core, Hosted Platform tests, Clippy, Kernel
+  Release, ELF/W^X, ISO and all QEMU profiles did not run because Rustfmt
+  stopped the workflow.
+- WP04 remains unaccepted. After formatting passes, run the complete workflow
+  and require the exception build plus all eight applicable specialized QEMU
+  profiles before acceptance.
+
 ## Unreleased — WP04 nested APIC module-path correction (CI #294)
 
 - CI Run `49303399454` tested source commit

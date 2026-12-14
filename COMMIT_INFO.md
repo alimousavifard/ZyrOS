@@ -25,6 +25,32 @@
 - WP03 performs read-only discovery only: no APIC/IOAPIC register access,
   MMIO mapping, CR3 transition or interrupt enablement.
 
+## Latest WP04 CI diagnosis — Run 49306064895
+
+- Exact tested commit:
+  `1ce852f88903fb92d1d8b937954255415ffc1ed1`
+  (`fix(apic): resolve detached mapping architecture imports`).
+- Repository regressions: **403/403 passed**, including
+  `test_nested_mapping_imports_architecture_siblings_from_x86_parent`.
+  Project Metadata passed.
+- Kernel workspace Rustfmt failed only on import-group ordering in
+  `src/arch/x86_64/interrupts/apic_mapping.rs`. The formatter requires the
+  `use super::super::{...}` architecture-sibling group before the
+  `use super::{...}` interrupts-local group. Hosted Platform Rustfmt passed.
+- The correction is formatting-only; module paths and runtime semantics remain
+  unchanged. No mapping algorithm, permissions, rollback, CR3/TLB, allocator
+  ownership or static resource capacity changes.
+- The governance artifact contains only `platform/Cargo.lock`, not a resolved
+  dependency-license report. The actual dependency audit and all later build,
+  ELF/W^X, ISO and QEMU gates did not run.
+- No boot diagnostics or ISO were produced by this run. Do not infer a Normal
+  QEMU pass from the previous run; this commit has not reached any QEMU gate.
+- Next gate: both Rustfmt workspaces, then dependency governance, Memory Core,
+  Hosted Platform, Clippy, Kernel Release, ELF/W^X, ISO, exception build and
+  all nine QEMU profiles (including eight applicable WP04 Buddy/APIC profiles).
+- Production CR3 remains NO-GO; hardware APIC/IOAPIC register access,
+  volatile MMIO dereference and interrupt activation remain unauthorized.
+
 ## Latest WP04 CI diagnosis — Run 49303399454
 
 - Source commit under test:

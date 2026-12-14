@@ -10,8 +10,8 @@
 |---|---|---|
 | Latest accepted exact-commit CI | **GitHub Actions Run `49281404088`** · `e1b0646aa23f17ea579a9b8846f863e4a100e74b` | **Passed** · B2.1 WP03 read-only APIC-base snapshot |
 | Previous accepted B2.0C baseline | Run `49213185875` · `ae285068c3d1fa332235ec52b9c89e31d2761151` | **Passed** · PAT discovery and detached UC MMIO |
-| Latest WP04 candidate CI | Run `49303399454` · `d148540af2bb71d7902739b6595b848983019138` | **Failed at feature-gated Exception Kernel compile**; Normal QEMU boot passed |
-| Latest Python repository regressions | Run `49303399454` | **402 passed**; Project Metadata passed |
+| Latest WP04 candidate CI | Run `49306064895` · `1ce852f88903fb92d1d8b937954255415ffc1ed1` | **Failed at Kernel Rustfmt import ordering**; no build or QEMU gates ran |
+| Latest Python repository regressions | Run `49306064895` | **403 passed**; Project Metadata passed |
 | Python repository regressions | Run `49213185875` | **378 passed** |
 | Host Memory Core | Run `49213185875` | **89 tests passed + 1 compile-fail documentation test** |
 | QEMU-only memory telemetry build | Run `49213185875` | **90 tests passed + 1 compile-fail documentation test** |
@@ -32,6 +32,24 @@ B2.0A through B2.0C are accepted at their exact-commit CI baselines. Run
 3,008-byte BSS snapshot. Run `49213185875` accepted the read-only PAT discovery
 and detached UC MMIO mapping implementation boundary. Neither acceptance
 authorizes real APIC/IOAPIC access or Production CR3 activation.
+
+## Latest WP04 candidate — CI #49306064895
+
+- Exact tested commit: `1ce852f88903fb92d1d8b937954255415ffc1ed1`.
+- Python repository regressions passed **403/403**; Project Metadata passed.
+- Kernel workspace Rustfmt failed only on import-group ordering in
+  `src/arch/x86_64/interrupts/apic_mapping.rs`; Hosted Platform Rustfmt passed.
+  The required order is `super::super` first, then `super`.
+- Dependency-license audit, Memory Core, Hosted Platform tests, Clippy,
+  Kernel Release, ELF/W^X, ISO and QEMU profiles did not run.
+- The governance artifact contains only `platform/Cargo.lock`; no resolved
+  license report was produced.
+- Candidate change is a pure import-order formatting correction. No runtime
+  APIC mapping, permissions, rollback, allocator, CR3/TLB or RAM-capacity
+  behavior changes.
+- No QEMU evidence exists for this commit. The previous run's Normal boot
+  result must not be carried forward as evidence for this commit.
+- Production CR3 remains NO-GO.
 
 ## Latest WP04 candidate — CI #49303399454
 
