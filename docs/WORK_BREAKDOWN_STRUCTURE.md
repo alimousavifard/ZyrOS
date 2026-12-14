@@ -228,4 +228,3 @@ memory map.
 validated MADT and CPU facts; unsafe or ambiguous resources fail closed;
 Normal Boot remains interrupt-disabled; no APIC register or MMIO access occurs;
 static BSS/Stack deltas and QEMU diagnostics are reported.
-
