@@ -8,17 +8,17 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49380721638`** · `2af291fdb6db09b7ca2d3fc12f168b8ea9412e9e` | **Failed** · exception-test QEMU rejected executable active-table HHDM alias |
+| Latest exact-commit CI | **Run `49385424586`** · `1d1458e2c9b4392655fc68df9556e812da7a8674` | **Failed** · Kernel Rustfmt; diagnostic code not compiled or run |
 | WP05 Gate A.1 | Run `49338123368` · `9106d521bcb634758a14c0f17290ef3313dfbbe9` | **Accepted** · pure APIC decoders and GSI topology |
 | WP05 Gate A.2.1 | Run `49361261614` | **Accepted** · active-root window/guards preflight, no-MSR snapshot and precise software-write evidence |
-| Current implementation candidate | Based on CI #305 | **WP05 Gate A.2.2.1** · compiled and reached QEMU; blocked by executable HHDM alias on an active page-table frame |
-| Latest Python regressions | Run `49380721638` | **424 passed** |
-| Project Metadata | Run `49380721638` | Passed |
-| Rustfmt / dependency governance | Run `49380721638` | Both Rustfmt workspaces passed; dependency license audit passed |
-| Memory Core / Hosted Platform | Run `49380721638` | Host, freestanding, telemetry and hosted platform checks passed |
-| Clippy / Kernel / ELF / W^X | Run `49380721638` | Passed |
-| ISO / Normal QEMU | Run `49380721638` | Passed |
-| Exception-test QEMU | Run `49380721638` | **Failed** after 30 seconds; active page-table HHDM alias was executable |
+| Current implementation candidate | Based on CI #306 | **WP05 Gate A.2.2.1** · HHDM blocker diagnostic added; CI stopped at Rustfmt before compile/QEMU; underlying executable alias remains unresolved |
+| Latest Python regressions | Run `49385424586` | **426 passed** |
+| Project Metadata | Run `49385424586` | Passed |
+| Rustfmt / dependency governance | Run `49385424586` | Hosted Platform Rustfmt passed; Kernel Rustfmt failed; dependency audit not reached |
+| Memory Core / Hosted Platform | Run `49385424586` | Not reached after Kernel Rustfmt failure |
+| Clippy / Kernel / ELF / W^X | Run `49385424586` | Not reached |
+| ISO / Normal QEMU | Run `49385424586` | Not reached |
+| Exception-test QEMU | Run `49385424586` | Not reached; CI stopped at Kernel Rustfmt |
 | Production ELF | Run `49361261614` | 480,304 B; PT_LOAD memory union 1,807,743 B; allocated NOBITS 1,425,408 B |
 | Validation ELF | Run `49361261614` | 615,624 B; PT_LOAD memory union 2,061,183 B; allocated NOBITS 1,609,728 B; validation `.bss` 1,544,192 B |
 | Bootstrap Stack | Run `49361261614` | High-water 23,736 B; minimum headroom 41,544 B |
@@ -32,6 +32,24 @@ regression: the Ubuntu host-tools installation step took about 374.6 seconds
 because the selected `azure.archive.ubuntu.com` mirror delivered about
 60.9 KB/s. Kernel build and QEMU timings remained near the prior run. Do not
 remove validation gates to hide this external download delay.
+
+## CI #306 formatting failure and correction
+
+Run `49385424586` tested exact source commit
+`1d1458e2c9b4392655fc68df9556e812da7a8674` and stopped after 1m03s at
+`scripts/format-rust-workspaces.sh --check`. All 426 Python regressions and
+Project Metadata passed. Hosted Platform Rustfmt passed; Kernel Rustfmt
+reported two formatting-only differences in
+`src/arch/x86_64/interrupts/active_apic_transaction.rs`:
+
+- Collapse `active_table_hhdm_executable_details(self)` onto one line.
+- Collapse the `ActiveTableHhdmExecutable { .. }` match arm into one line.
+
+The dependency audit, compilation, Clippy, ELF/W^X, ISO, resource reports and
+QEMU were not reached. The diagnostic marker has therefore not yet been
+observed at runtime; the CI #305 executable HHDM alias remains the unresolved
+runtime blocker. A formatting-only correction is prepared against this exact
+commit. Do not advance to active PTE publication.
 
 ## CI #305 runtime failure and diagnostic correction
 

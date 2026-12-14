@@ -1,3 +1,22 @@
+## Latest exact-commit CI — WP05 A.2.2.1 HHDM diagnostic formatting (Run 49385424586)
+
+- Exact tested source commit: `1d1458e2c9b4392655fc68df9556e812da7a8674`.
+- GitHub Actions Run `49385424586` (CI #306): **FAILURE**, 1m03s.
+- 426 Python repository regressions and Project Metadata passed.
+- Hosted Platform Rustfmt passed. Kernel Rustfmt failed on two line-wrap
+  differences in `src/arch/x86_64/interrupts/active_apic_transaction.rs`:
+  the `active_table_hhdm_executable_details(self)` signature and the
+  `ActiveTableHhdmExecutable { .. }` match arm.
+- The dependency license audit, Memory Core, Hosted Platform compile/tests,
+  Clippy, Kernel Release, ELF/W^X, ISO generation, resource reports and QEMU
+  did not run after the formatting failure.
+- The run produced the full-source and platform lock/license artifacts but no
+  boot-diagnostics or ISO artifact. The diagnostic marker has not been
+  verified at runtime.
+- A formatting-only correction is prepared against this exact source commit.
+  The executable active-table HHDM alias found by CI #305 remains unresolved;
+  A.2.2.1 is unaccepted and A.2.2.2 PTE publication remains NO-GO.
+
 ## Latest exact-commit CI — WP05 A.2.2.1 HHDM NX blocker (Run 49380721638)
 
 - Exact tested source commit: `2af291fdb6db09b7ca2d3fc12f168b8ea9412e9e`.

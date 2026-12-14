@@ -103,9 +103,7 @@ pub(crate) enum ActiveApicTransactionPlanError {
 }
 
 impl ActiveApicTransactionPlanError {
-    pub(crate) const fn active_table_hhdm_executable_details(
-        self,
-    ) -> Option<(u16, u64, u64, u64)> {
+    pub(crate) const fn active_table_hhdm_executable_details(self) -> Option<(u16, u64, u64, u64)> {
         match self {
             Self::ActiveTableHhdmExecutable {
                 executable_count,
@@ -141,9 +139,7 @@ impl ActiveApicTransactionPlanError {
             Self::ActiveTableHhdmUserAccessible => {
                 "active page-table HHDM alias is user-accessible"
             }
-            Self::ActiveTableHhdmExecutable { .. } => {
-                "active page-table HHDM alias is executable"
-            },
+            Self::ActiveTableHhdmExecutable { .. } => "active page-table HHDM alias is executable",
             Self::InvalidPageTablePath => "active APIC window page-table path is malformed",
             Self::LargePageInReservedWindow => {
                 "active APIC window intersects a large-page parent entry"

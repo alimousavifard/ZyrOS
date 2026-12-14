@@ -274,7 +274,7 @@ The normal boot's expected production activation decision remains `NO-GO`.
 ## B2 — Interrupt controller and hardware timer
 
 The design phase is recorded in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
-WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted. CI #305 passed build/resource gates but failed closed in exception QEMU because an active page-table HHDM alias is executable. A.2.2.1 remains blocked pending a complete NX-alias remediation design; A.2.2.2/2.2.3 and Gate B remain blocked.
+WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted. CI #305 passed build/resource gates but failed closed in exception QEMU because an active page-table HHDM alias is executable. CI #306 then stopped at Kernel Rustfmt before compiling the diagnostic-only follow-up. A.2.2.1 remains blocked pending runtime alias/leaf evidence and a complete NX-remediation design; A.2.2.2/2.2.3 and Gate B remain blocked.
 
 Required sequence:
 1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
@@ -385,9 +385,10 @@ Hosted Platform, Clippy, Kernel Release, ELF/W^X, ISO and Normal QEMU. The
 exception-test QEMU profile failed closed in `audit_active_table_hhdm` because
 at least one active page-table frame's HHDM alias is executable.
 
-This is a real memory-permission precondition, not a formatting or CI-host
-failure. The 16-frame Buddy HHDM NX transaction covers only its dedicated test
-zone; it does not harden all active page-table frames. Do not remove the NX
+This is a real memory-permission precondition, not a CI-host issue. The
+16-frame Buddy HHDM NX transaction covers only its dedicated test zone; it
+does not harden all active page-table frames. CI #306 failed at Kernel Rustfmt
+before the diagnostic-only follow-up compiled or ran. Do not remove the NX
 check. The diagnostic-only follow-up reports the number of executable table
 aliases, first physical frame, HHDM virtual address and leaf size.
 

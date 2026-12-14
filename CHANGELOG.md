@@ -1,3 +1,19 @@
+## Unreleased — CI #306 Rustfmt correction for HHDM alias diagnostics
+
+- Exact tested source commit: `1d1458e2c9b4392655fc68df9556e812da7a8674`;
+  GitHub Actions Run `49385424586` failed after 1m03s at
+  `scripts/format-rust-workspaces.sh --check`.
+- All 426 Python regressions and Project Metadata passed. Hosted Platform
+  Rustfmt passed; Kernel Rustfmt reported two formatting-only differences in
+  `active_apic_transaction.rs`.
+- Dependency license audit, compilation, Clippy, ELF/W^X, ISO, resource
+  reports and QEMU did not run after the formatting gate failed.
+- Corrected the two exact Rustfmt line breaks. No runtime logic, permissions,
+  PTE writes, TLB operations, allocator behavior or BSS layout changed.
+- The diagnostic follow-up has not yet been compiled or observed in QEMU.
+  CI #305's executable active-table HHDM alias remains unresolved, and
+  A.2.2.2 active PTE publication remains blocked.
+
 ## Unreleased — WP05 A.2.2.1 HHDM NX blocker found in CI #305
 
 - Exact tested source commit: `2af291fdb6db09b7ca2d3fc12f168b8ea9412e9e`;
