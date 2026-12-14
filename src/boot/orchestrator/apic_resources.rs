@@ -6,8 +6,7 @@ use crate::arch::x86_64::{
     cpu::{CpuFeatures, CpuInfo},
     interrupts::{
         apic_base::{ApicBaseMode, ApicBaseSnapshot},
-        ApicAliasAuditSet,
-        ApicResourceRegistry,
+        ApicAliasAuditSet, ApicResourceRegistry,
     },
     paging_inspect::{PageTableFrameRecord, PageTableInspector, PageTableLeafRecord},
     pat::PatSnapshot,

@@ -10,13 +10,7 @@ const ENABLE: u64 = 1 << 11;
 const PHYSICAL_BITS: u8 = 40;
 
 pub(crate) fn test_contract() -> bool {
-    let disabled = match ApicBaseSnapshot::decode(
-        BASE | BSP,
-        true,
-        true,
-        PHYSICAL_BITS,
-        BASE,
-    ) {
+    let disabled = match ApicBaseSnapshot::decode(BASE | BSP, true, true, PHYSICAL_BITS, BASE) {
         Ok(snapshot) => snapshot,
         Err(_) => return false,
     };
@@ -27,13 +21,8 @@ pub(crate) fn test_contract() -> bool {
         return false;
     }
 
-    let xapic = match ApicBaseSnapshot::decode(
-        BASE | BSP | ENABLE,
-        true,
-        true,
-        PHYSICAL_BITS,
-        BASE,
-    ) {
+    let xapic = match ApicBaseSnapshot::decode(BASE | BSP | ENABLE, true, true, PHYSICAL_BITS, BASE)
+    {
         Ok(snapshot) => snapshot,
         Err(_) => return false,
     };

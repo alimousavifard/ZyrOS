@@ -86,8 +86,7 @@ impl ApicBaseSnapshot {
         }
 
         let physical_limit = 1u64 << physical_address_bits;
-        let allowed_bits =
-            APIC_BASE_ADDRESS_MASK | BSP_FLAG | X2APIC_ENABLE | APIC_GLOBAL_ENABLE;
+        let allowed_bits = APIC_BASE_ADDRESS_MASK | BSP_FLAG | X2APIC_ENABLE | APIC_GLOBAL_ENABLE;
         if raw & !allowed_bits != 0 {
             return Err(ApicBaseError::ReservedBitsSet);
         }
@@ -148,7 +147,9 @@ impl ApicBaseSnapshot {
 fn validate_apic_base(base: u64, physical_limit: u64) -> Result<(), ApicBaseError> {
     if base == 0
         || base % PAGE_BYTES != 0
-        || base.checked_add(PAGE_BYTES).is_none_or(|end| end > physical_limit)
+        || base
+            .checked_add(PAGE_BYTES)
+            .is_none_or(|end| end > physical_limit)
     {
         return Err(ApicBaseError::InvalidApicBaseAddress);
     }
@@ -194,7 +195,9 @@ impl ApicBaseError {
             Self::CurrentProcessorNotBootstrapProcessor => {
                 "IA32_APIC_BASE BSP flag is clear on the bootstrap processor"
             }
-            Self::InvalidApicBaseAddress => "APIC base is zero, unaligned or outside physical width",
+            Self::InvalidApicBaseAddress => {
+                "APIC base is zero, unaligned or outside physical width"
+            }
             Self::MadtAddressMismatch => "IA32_APIC_BASE address does not match the MADT address",
         }
     }
