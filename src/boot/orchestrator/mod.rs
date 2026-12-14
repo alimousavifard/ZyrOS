@@ -924,6 +924,17 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
             "[ OK ] APIC register decoder and GSI topology contract test passed\r\n",
         );
         debugcon_write_str("[DEBUG] ZYROS_APIC_DISCOVERY_CONTRACT_PASSED\r\n");
+        if !arch::x86_64::interrupts::active_apic_mapping::test_window_contract() {
+            arch::x86_64::serial::write_str(
+                "[FAIL] APIC active-window geometry contract test failed.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_APIC_ACTIVE_WINDOW_CONTRACT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+        arch::x86_64::serial::write_str(
+            "[ OK ] APIC active-window geometry contract test passed\r\n",
+        );
+        debugcon_write_str("[DEBUG] ZYROS_APIC_ACTIVE_WINDOW_CONTRACT_PASSED\r\n");
     }
 
     if !arch::x86_64::interrupts::test_apic_alias_policy_contract() {

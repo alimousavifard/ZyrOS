@@ -1,0 +1,124 @@
+# ADR-049: WP05 Gate A.2.1 fixed active-root APIC window preflight
+
+- **Status:** Proposed — read-only preflight candidate; exact-commit CI pending.
+- **Date:** 2026-12-14
+- **WBS:** `ZYR.02.01.02.001-WP05-A2.1`
+- **Related:** ADR-045, ADR-047, ADR-048
+
+## Context
+
+WP05 Gate A.1 is accepted by exact-commit CI Run `49338123368` on source
+commit `9106d521bcb634758a14c0f17290ef3313dfbbe9`. The corrected Local APIC
+Max LVT decoder uses the complete eight-bit bits-23:16 field. All nine QEMU
+profiles passed, and the APIC discovery contract marker appeared in all eight
+specialized profiles while remaining absent from Normal Boot.
+
+ADR-048 requires Gate A.2 to prove an active-root MMIO-window lifecycle and
+local TLB invalidation before any volatile MMIO access. The existing
+`PageTableInspector` is read-only; `DetachedPageTable` is deliberately detached;
+and `tlb::execute_local` is local-CPU-only. The active-root mutation primitive
+does not yet exist. Implementing it before reserving and validating a stable
+virtual window would combine address-space selection, page-table mutation,
+TLB behavior and rollback in one unreviewable change.
+
+## Decision
+
+Split Gate A.2 into two independently reviewable subphases.
+
+### Gate A.2.1 — read-only fixed-window preflight
+
+1. Reserve the fixed 2 MiB-aligned supervisor virtual base
+   `0xffff_fe00_0000_0000`. This is a kernel-half canonical address under both
+   four-level and five-level paging. The candidate must prove the full interval
+   is actually unmapped.
+2. The window contains one Local APIC page plus up to eight IOAPIC pages
+   (`MAX_APIC_MMIO_PAGES = 9`). A later subphase maps them contiguously in
+   registry order. Keep one unmapped guard page before and after the window.
+   The mapped interval is at most 36 KiB and remains within one 2 MiB leaf-table
+   span because the base is 2 MiB aligned.
+3. Preflight every page in the mapped interval and both guard pages with the
+   current `PageTableInspector`. Any present translation, malformed walk,
+   noncanonical address, page-count mismatch or arithmetic overflow fails
+   closed. Do not split a pre-existing 1 GiB/2 MiB leaf.
+4. Capture `TlbCpuState` before inspection. Require its root (CR3 bits 51:12)
+   to match the inspector root and its paging-level count to match the
+   inspector. Require IF=0. Re-capture after the read-only walk and require
+   exact CR3/CR4/feature-state equality.
+5. This subphase performs no allocation, no page-table write, no TLB plan or
+   invalidation, no CR3/CR4 write, no MSR access, no volatile MMIO access and
+   no APIC/IOAPIC register access.
+6. Compile and run only with `qemu-buddy-page-table-test`. Require the
+   preflight marker in all eight specialized QEMU profiles and forbid it in
+   Normal Boot.
+
+### Gate A.2.2 — active-root mapping and local TLB transaction
+
+A separate implementation and acceptance commit must:
+
+1. Allocate at most `levels - 1` missing intermediate page-table frames from
+   the existing 16-frame QEMU-only Buddy test zone. The contiguous window
+   requires one leaf PT; the root is never replaced. Reuse present table
+   branches only after validating their type and effective permissions.
+2. Zero every newly allocated table frame before publishing any parent entry.
+   Prove its HHDM alias is writable, supervisor-only and NX. Retain allocator
+   ownership tokens until teardown and post-invalidation proof are complete.
+3. Require the BSP xAPIC snapshot, a single-CPU QEMU topology, IF=0, a complete
+   active page-table inventory, a fresh PAT snapshot, complete page-bound
+   alias audits with zero pre-existing APIC aliases, and all target/guard
+   translations still absent immediately before the first PTE write.
+4. Map only 4 KiB exact-UC, writable, supervisor-only, NX leaves. Parent entries
+   must be present, writable and supervisor-only; newly created parents are
+   NX. Never set the global bit on the APIC leaves.
+5. Build all `TlbInvalidationRequest::Page { include_global: true }` plans
+   before mutation and require `InvlpgCurrentPage` for every page. Publish
+   PTEs with compiler/hardware ordering, execute local invalidations, and
+   revalidate CR3/CR4/features and IF. No fallback that reloads CR3 or changes
+   CR4 is accepted by this gate.
+6. Verify each translation and a fresh physical-alias inventory without
+   dereferencing any APIC virtual address. Then clear every APIC PTE, execute
+   local invalidation again, verify absence and zero aliases, detach only the
+   newly created empty intermediate tables, invalidate again, and only then
+   return their frames to the issuing Buddy manager.
+7. Add deterministic fault injection after partial publication and after a
+   partial invalidation. Rollback must restore absent leaves, remove only
+   transaction-owned empty tables, re-invalidate affected addresses, prove
+   the original active-table inventory and alias audits, and return every
+   frame. If rollback cannot be proven, halt without reclaiming referenced
+   frames.
+8. Preserve CR3/CR4, IF=0, BSP-only/no-online-AP execution and the Normal
+   Boot path. No volatile APIC/IOAPIC access is allowed in Gate A.2.2.
+
+## Resource constraints
+
+- Reuse the existing 16-frame validation-only Buddy test zone; do not reduce
+  the 65,536-slot Buddy free-block capacity or its 585-slot current margin.
+- Add no permanent BSS, heap, static alias inventory or production dependency.
+- Keep transaction records fixed-capacity and stack-local. Measure Stack
+  high-water on all QEMU profiles; require at least 32 KiB minimum headroom.
+- Report the production ELF separately from the validation ELF. Normal Boot
+  must exclude the new module.
+
+## Acceptance and non-goals
+
+Gate A.2.1 acceptance requires all existing repository checks, Rustfmt,
+dependency governance, Kernel/ELF/W^X/ISO/resource gates, all nine QEMU
+profiles, the new preflight marker in all eight specialized profiles, and its
+absence in Normal Boot. This accepts only read-only window preflight.
+
+Gate A.2.2 requires all eight specialized profiles to prove mapping,
+permissions, local invalidation, rollback, teardown, empty-table reclamation,
+post-unmap alias absence, CPU-state invariance and Buddy quiescence.
+
+No volatile MMIO read/write, APIC register discovery, IOAPIC selector write,
+redirection masking, external route enablement, CPU interrupt enablement,
+IRQ dispatch, EOI, timer, IPI, SMP startup or Production CR3 activation is
+authorized by either subphase. Gate B still requires a separate review of the
+first volatile access.
+
+## Consequences
+
+The fixed window is reserved by architecture policy but is not assumed empty:
+the exact active root must prove it. A2.1 is intentionally read-only and can
+fail without changing machine state. A2.2 will own a narrowly scoped active
+root transaction with bounded frames and local invalidation; it must not reuse
+the detached WP04 API as if that API modified the active root.

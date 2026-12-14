@@ -261,32 +261,58 @@ authorizes real APIC/IOAPIC access or Production CR3 activation.
 - WP04 does not prove active-root mapping, local TLB invalidation for active
   mappings, volatile MMIO access or APIC register operation.
 
-## B2.1 WP05 — Gate A.1 pure APIC decoders and GSI topology (candidate)
+## B2.1 WP05 — Gate A.1 pure APIC decoders and GSI topology (Accepted)
 
-- The QEMU-only `interrupts::apic_discovery` module provides pure, allocation-
-  free Local APIC Version and IOAPIC ID/Version decoders, validates IOAPIC ID
-  against the MADT-derived registry and derives fixed-capacity inclusive GSI
-  intervals with checked arithmetic and overlap rejection.
-- Support policy: Local APIC versions `0x10..=0x15`; IOAPIC versions `0x11`
-  and `0x20`; exact maximum zero-based redirection index 23 for `0x11` and
-  119 for `0x20`. Reserved bits,
-  unsupported versions, missing/mismatched snapshots, overflow and overlap
-  fail closed.
-- The runtime contract is compiled only with `qemu-buddy-page-table-test` and
-  runs in eight specialized QEMU profiles. Normal Boot and the default
-  Production ELF do not include this validation module.
-- No MMIO, volatile access, active-root mapping, TLB invalidation, CR3/CR4
-  mutation or hardware register access is introduced. Exact-commit CI pending.
+- Stable WBS: `ZYR.02.01.02.001-WP05`; ADR-048.
+- Exact accepted source commit: `9106d521bcb634758a14c0f17290ef3313dfbbe9`.
+- Exact-commit GitHub Actions Run: `49338123368`; result: **SUCCESS**.
+- 411 Python regressions passed; both Rustfmt workspaces passed; dependency
+  governance audited 86 packages with zero policy failures. Memory Core host,
+  freestanding and telemetry checks, Hosted Platform (33 tests), Clippy,
+  Kernel Release, ELF/W^X, both ISOs, resource inventories and all nine QEMU
+  profiles passed.
+- The corrected Local APIC Version decoder uses the full eight-bit Max LVT
+  field (bits 23:16), EOI-broadcast suppression bit 24 and reserved bits 31:25.
+  The discovery contract marker passed in all eight specialized QEMU profiles
+  and was absent from Normal Boot.
+- Production ELF: 480,328 bytes; PT_LOAD memory union: 1,807,775 bytes;
+  allocated NOBITS: 1,425,408 bytes; 22 registered static objects.
+- Validation ELF: 615,304 bytes; PT_LOAD memory union: 2,058,343 bytes;
+  allocated NOBITS: 1,609,728 bytes; validation-only storage: 139,264 bytes.
+  The production ELF/BSS baseline is unchanged.
+- Bootstrap Stack high-water: 23,736 bytes; minimum headroom: 41,544 bytes.
+  PMM peak: 517 frames; Buddy peak: 15 frames. The 64,951-slot free-block
+  requirement leaves 585 slots; no capacity reduction is authorized.
+- Gate A.1 proves pure register decoding and checked GSI topology only. It does
+  not map the active root, execute TLB invalidation, access volatile MMIO or
+  enable interrupts.
+
+## WP05 Gate A.2.1 — fixed active-root APIC window preflight (candidate)
+
+- Stable ID: `ZYR.02.01.02.001-WP05-A2.1`; ADR-049.
+- Fixed base: `0xffff_fe00_0000_0000`, 2 MiB aligned and canonical in 4-/5-level
+  paging. The reserved interval has one leading guard, up to nine APIC pages,
+  and one trailing guard.
+- The candidate performs a read-only active-root walk, verifies all window and
+  guard translations are absent, matches the inspector root to captured CR3,
+  requires IF=0 and revalidates CR3/CR4/features after inspection.
+- It is compiled only with `qemu-buddy-page-table-test`; no PTE writes,
+  allocations, TLB plans/invalidations, MSR, volatile MMIO, heap or BSS are
+  introduced by this preflight.
+- Exact-commit CI is pending. Require the preflight marker in all eight
+  specialized QEMU profiles and forbid it in Normal Boot.
 
 ## WP05 gates still blocked
 
-- Gate A.2 active-root MMIO window and local TLB invalidation/rollback proof
-  have not started. They require BSP-only/no-online-AP, IF-clear, captured
-  CR3/CR4 revalidation and post-unmap alias proof.
+- Gate A.2.2 active-root MMIO mapping, local `INVLPG`, rollback, table-frame
+  reclamation and post-unmap alias proof have not started. The intended design
+  reuses at most `levels - 1` frames from the existing 16-frame QEMU-only Buddy
+  test zone, with no permanent workspace.
 - Gate B Local APIC/IOAPIC volatile register discovery and fail-closed masking
-  have not started. They require Gate A acceptance and a separate first-
-  volatile-access review.
-- External route enablement, IRQ dispatch, timers and SMP remain out of scope.
+  remain blocked until Gate A.2.2 is accepted and a separate first-volatile-
+  access review approves the accessors.
+- External route enablement, IRQ dispatch, timers, IPI and SMP remain out of
+  scope. Production CR3 remains NO-GO.
 
 ### 1.1 Cross-cutting resource-efficiency policy
 

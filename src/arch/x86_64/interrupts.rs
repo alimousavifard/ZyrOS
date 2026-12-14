@@ -14,6 +14,8 @@ pub mod apic_base;
 pub mod apic_discovery;
 #[cfg(feature = "qemu-buddy-page-table-test")]
 pub mod apic_mapping;
+#[cfg(feature = "qemu-buddy-page-table-test")]
+pub mod active_apic_mapping;
 use crate::memory::{MemoryRegion, MemoryRegionKind};
 
 use super::paging_inspect::{

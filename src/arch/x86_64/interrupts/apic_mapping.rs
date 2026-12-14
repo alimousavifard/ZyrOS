@@ -32,6 +32,10 @@ pub(crate) struct ApicMmioCandidate {
 }
 
 impl ApicMmioCandidate {
+    pub(crate) const fn page_count(self) -> usize {
+        1 + self.registry.io_apic_count()
+    }
+
     pub(crate) fn new(
         apic_base: ApicBaseSnapshot,
         registry: ApicResourceRegistry,

@@ -1,3 +1,24 @@
+## Unreleased — WP05 Gate A.1 acceptance and Gate A.2.1 preflight candidate
+
+- GitHub Actions Run `49338123368` passed on exact source commit
+  `9106d521bcb634758a14c0f17290ef3313dfbbe9`.
+- 411 Python regressions passed; both Rustfmt workspaces passed; dependency
+  governance audited 86 packages with zero policy failures. Memory Core,
+  Hosted Platform, Clippy, Kernel Release, ELF/W^X, both ISOs, resource
+  inventories and all nine QEMU profiles passed.
+- The corrected Local APIC Max LVT field is eight bits (23:16); the APIC
+  discovery contract marker appeared in all eight specialized QEMU profiles
+  and remained absent from Normal Boot.
+- Production ELF remains 480,328 bytes with 1,807,775-byte PT_LOAD memory
+  union and 1,425,408 allocated NOBITS bytes. Stack high-water remains
+  23,736 bytes with 41,544 bytes minimum headroom.
+- Begin Gate A.2.1 as a read-only preflight for fixed window
+  `0xffff_fe00_0000_0000`, one leading/trailing guard, all translations absent,
+  IF clear and unchanged CR3/CR4/features. The new module is QEMU-feature-only.
+- The preflight performs no active PTE mutation, allocation, TLB invalidation,
+  MSR or volatile MMIO access. Gate A.2.2 remains a separate transaction
+  implementation and acceptance gate; Gate B remains blocked.
+
 ## Unreleased — WP05 Gate A.1 Local APIC Max LVT field-width correction
 
 - CI Run `49332299987` passed on source commit

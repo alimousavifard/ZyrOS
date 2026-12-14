@@ -274,7 +274,7 @@ The normal boot's expected production activation decision remains `NO-GO`.
 ## B2 — Interrupt controller and hardware timer
 
 The design phase is recorded in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
-WP01 through WP04 are accepted; WP05 Gate A.1 is the current implementation candidate. Gate A.2 and Gate B remain blocked.
+WP01 through WP04 and WP05 Gate A.1 are accepted by exact-commit CI #300. WP05 Gate A.2.1 read-only active-window preflight is the current candidate; Gate A.2.2 and Gate B remain blocked.
 
 Required sequence:
 1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
@@ -293,20 +293,24 @@ Required sequence:
 5. **B2.1-WP01..WP04 — APIC resource and detached mapping foundation:**
    accepted by exact-commit CI Runs `49253447815`, `49262902548`, `49281404088`
    and `49309782137`. WP04 validates detached mapping only.
-6. **B2.1-WP05 Gate A.1 — pure APIC register decoders and GSI topology:** current
-   implementation candidate; test Local APIC/IOAPIC fields, supported versions,
-   MADT ID reconciliation and checked inclusive GSI ranges in eight specialized
-   QEMU profiles. No MMIO or volatile access.
-7. **B2.1-WP05 Gate A.2 — active-root mapping and local TLB lifecycle:** after
-   Gate A.1 acceptance, prove BSP-only/IF-clear active mapping, local invalidation,
-   rollback, unmap and post-unmap alias audit. No volatile access.
-8. **B2.1-WP05 Gate B — register discovery and fail-closed IOAPIC masking:** only
+6. **B2.1-WP05 Gate A.1 — pure APIC register decoders and GSI topology:**
+   accepted by exact-commit CI Run `49338123368` on
+   `9106d521bcb634758a14c0f17290ef3313dfbbe9`; corrected full-width Max LVT,
+   version-specific reserved bits, MADT reconciliation and checked inclusive
+   GSI ranges passed all eight specialized QEMU profiles. No MMIO or volatile access.
+7. **B2.1-WP05 Gate A.2.1 — read-only active-window preflight:** current
+   candidate reserves `0xffff_fe00_0000_0000`, proves target/guard pages absent,
+   and revalidates CR3/CR4 with IF clear. No PTE mutation, TLB operation or MMIO.
+8. **B2.1-WP05 Gate A.2.2 — active-root mapping and local TLB lifecycle:**
+   next separate implementation gate; prove BSP-only/IF-clear mapping, local
+   invalidation, rollback, unmap and post-unmap alias audit. No volatile access.
+9. **B2.1-WP05 Gate B — register discovery and fail-closed IOAPIC masking:** only
    after Gate A acceptance and a separate first-volatile-access review. Read
    Local APIC Version and IOAPIC ID/Version; mask and read back every RTE; never
    unmask an external route.
-9. **B2.2 — IRQ entry and dispatch:** normalized assembly frame, register
+10. **B2.2 — IRQ entry and dispatch:** normalized assembly frame, register
    preservation, exception/IRQ separation, spurious-vector and EOI contracts.
-10. **B2.3 — Hardware timer and QEMU proof:** PM-timer/PIT calibration and a
+11. **B2.3 — Hardware timer and QEMU proof:** PM-timer/PIT calibration and a
     separately gated one-shot Local APIC timer proof after IRQ dispatch acceptance.
 11. **B2.4 — External routes:** individually enabled IOAPIC routes with
     source-specific tests and recovery, only after the preceding safety gates.
@@ -348,7 +352,7 @@ nine QEMU profiles; the APIC detached-mapping evidence passed in all eight
 applicable specialized profiles. This still does not prove active-root MMIO,
 volatile APIC register access, IRQ routing, timer operation or interrupt enablement.
 
-### B2.1 WP05 Gate A.1 — pure register decoders and GSI topology candidate
+### B2.1 WP05 Gate A.1 — pure register decoders and GSI topology (Accepted)
 
 The first WP05 code slice is limited to allocation-free Local APIC Version and
 IOAPIC ID/Version decoders plus checked inclusive GSI intervals. It is compiled
@@ -358,7 +362,22 @@ and `0x20`, with exact maximum index 23 for `0x11` and 119 for `0x20`. It
 rejects version-specific reserved bits, unsupported versions, MADT ID mismatch,
 range overflow and overlaps.
 No MMIO mapping, volatile access, page-table mutation, TLB invalidation or
-hardware state change is included. Exact-commit CI is pending.
+hardware state change is included. Exact-commit CI Run `49338123368` accepted
+this gate on commit `9106d521bcb634758a14c0f17290ef3313dfbbe9`.
+
+### B2.1 WP05 Gate A.2.1 — fixed active-root window preflight (Candidate)
+
+The next candidate is a read-only preflight for fixed window
+`0xffff_fe00_0000_0000`, with one guard page on each side and capacity for one
+Local APIC plus up to eight IOAPIC pages. It verifies four-/five-level
+canonicality, 2 MiB alignment, checked geometry, every target/guard translation
+absent in the active root, CR3/CR4/paging-feature invariance and IF=0. It is
+QEMU-feature-only and performs no PTE write, allocation, TLB plan/invalidation,
+MSR, volatile MMIO or register access. Exact-commit CI is pending under ADR-049.
+
+Gate A.2.2 remains a separate transaction implementation for active-root PTE
+publication, local INVLPG, rollback, table-frame reclamation and post-unmap
+alias proof. Gate B remains blocked.
 
 Normal boot must keep maskable interrupts disabled until the complete controller,
 IDT, stack, routing and recovery contracts are independently validated.

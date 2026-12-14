@@ -970,8 +970,28 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
     exit 1
   fi
 
+  if ! grep -Fq '[DEBUG] ZYROS_APIC_DISCOVERY_CONTRACT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: APIC register-decoder/GSI contract marker is missing." >&2
+    exit 1
+  fi
+
+  if ! grep -Fq '[DEBUG] ZYROS_APIC_ACTIVE_WINDOW_CONTRACT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: APIC active-window geometry contract marker is missing." >&2
+    exit 1
+  fi
+
   if ! grep -Fq '[DEBUG] ZYROS_APIC_MMIO_DETACHED_MAPPING_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: detached UC MMIO PAT mapping round-trip did not complete." >&2
+    exit 1
+  fi
+
+  if ! grep -Fq '[DEBUG] ZYROS_APIC_ACTIVE_WINDOW_PREFLIGHT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: read-only active-root APIC window preflight marker is missing." >&2
+    exit 1
+  fi
+
+  if ! grep -Eq '\[APIC-ACTIVE-WINDOW-PREFLIGHT\] base=0xfffffe0000000000 pages=[1-9] leading_guard=0xfffffdfffffff000 trailing_guard=0xfffffe000000[0-9a-f]+ reserved_end=0xfffffe000000[0-9a-f]+ active_root_unchanged=1 interrupts_disabled=1 tlb_invalidations=0 page_table_mutations=0 status=passed' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: active-root APIC window, guard, or no-mutation evidence is missing." >&2
     exit 1
   fi
 
@@ -1043,6 +1063,9 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
 
 else
   if grep -Fq '[BUDDY-PGTABLE]' "$SERIAL_LOG" 2>/dev/null \
+    || grep -Fq '[DEBUG] ZYROS_APIC_DISCOVERY_CONTRACT_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
+    || grep -Fq '[DEBUG] ZYROS_APIC_ACTIVE_WINDOW_CONTRACT_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
+    || grep -Fq '[DEBUG] ZYROS_APIC_ACTIVE_WINDOW_PREFLIGHT_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
     || grep -Fq '[BUDDY-HHDM-ACTIVE]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[BUDDY-HHDM-NX-PREFLIGHT]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[BUDDY-PHYSICAL-ALIASES]' "$SERIAL_LOG" 2>/dev/null \

@@ -1,6 +1,6 @@
 # ADR-048: Staged xAPIC/IOAPIC discovery and fail-closed masking
 
-- **Status:** Proposed — Gate A.1 pure-decoder/GSI implementation candidate; active-root mapping and volatile register access are not accepted.
+- **Status:** Partially accepted — Gate A.1 accepted by exact-commit CI Run `49338123368`; Gate A.2 and Gate B remain proposed and blocked by separate safety gates.
 - **Date:** 2026-12-14
 - **WBS:** `ZYR.02.01.02.001-WP05`
 - **Related:** ADR-043, ADR-045, ADR-046, ADR-047
@@ -65,7 +65,27 @@ a pure-contract subphase and an active-root mapping subphase.
    mutation or TLB invalidation. Normal Boot and the default Production ELF
    remain unchanged.
 
-### Gate A.2 — active-root mapping proof
+### Gate A.1 exact-commit acceptance — CI Run 49338123368
+
+Gate A.1 is accepted on exact source commit
+`9106d521bcb634758a14c0f17290ef3313dfbbe9`. The run passed 411 Python
+regressions, both Rustfmt workspaces, dependency governance (86 packages, zero
+policy failures), Memory Core host/freestanding/telemetry checks, Hosted
+Platform, Clippy, Kernel Release, ELF/W^X, both ISOs, resource inventories and
+all nine QEMU profiles.
+
+The corrected Local APIC Version decoder accepts the complete 8-bit Max LVT
+Entry field in bits 23:16, EOI-broadcast suppression in bit 24, and rejects
+reserved bits 31:25. The discovery contract marker appeared in all eight
+specialized profiles and was absent from Normal Boot. The correction adds no
+production BSS/heap workspace and no hardware register access.
+
+Gate A.1 proves pure decoding, version-aware reserved-bit handling, MADT ID
+reconciliation and checked inclusive GSI topology only. It does not prove an
+active-root MMIO mapping, TLB invalidation, volatile register access or
+interrupt routing.
+
+## Gate A.2 — active-root mapping proof
 
 1. Design and test a QEMU-only active-root MMIO-window transaction. It must:
    - reserve a fixed, canonical kernel virtual window and prove it is unmapped;

@@ -51,6 +51,43 @@ pub(super) fn run(
         }
     };
     report_bootstrap_stack_checkpoint("post_buddy_page_table_experiment", stack_start, stack_end);
+    let apic_candidate = match apic_mmio_candidate.copied() {
+        Some(candidate) => candidate,
+        None => {
+            arch::x86_64::serial::write_str(
+                "[FAIL] APIC active-window preflight requires the validated xAPIC candidate.\r\n",
+            );
+            debugcon_write_str("[DEBUG] ZYROS_APIC_ACTIVE_WINDOW_PREFLIGHT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    let apic_window = match arch::x86_64::interrupts::active_apic_mapping::preflight_window(
+        apic_candidate,
+        active_page_table,
+    ) {
+        Ok(window) => window,
+        Err(error) => {
+            arch::x86_64::serial::write_str("[FAIL] APIC active-window preflight: ");
+            arch::x86_64::serial::write_str(error.as_str());
+            arch::x86_64::serial::write_str("\r\n");
+            debugcon_write_str("[DEBUG] ZYROS_APIC_ACTIVE_WINDOW_PREFLIGHT_FAILED\r\n");
+            arch::x86_64::halt_forever();
+        }
+    };
+    arch::x86_64::serial::write_str("[APIC-ACTIVE-WINDOW-PREFLIGHT] base=");
+    arch::x86_64::serial::write_hex_u64(apic_window.base().value());
+    arch::x86_64::serial::write_str(" pages=");
+    arch::x86_64::serial::write_dec_u64(apic_window.page_count() as u64);
+    arch::x86_64::serial::write_str(" leading_guard=");
+    arch::x86_64::serial::write_hex_u64(apic_window.leading_guard().value());
+    arch::x86_64::serial::write_str(" trailing_guard=");
+    arch::x86_64::serial::write_hex_u64(apic_window.trailing_guard().value());
+    arch::x86_64::serial::write_str(" reserved_end=");
+    arch::x86_64::serial::write_hex_u64(apic_window.reserved_end_exclusive());
+    arch::x86_64::serial::write_str(
+        " active_root_unchanged=1 interrupts_disabled=1 tlb_invalidations=0 page_table_mutations=0 status=passed\r\n",
+    );
+    debugcon_write_str("[DEBUG] ZYROS_APIC_ACTIVE_WINDOW_PREFLIGHT_PASSED\r\n");
     arch::x86_64::serial::write_str(concat!(
         "[ OK ] Buddy-backed detached page-table allocation, map/unmap, and ",
         "reclamation passed\r\n",

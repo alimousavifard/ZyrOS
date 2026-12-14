@@ -1740,7 +1740,7 @@ cases to a host-side test target. Do not remove the real boot-time reclaim-map
 validation or lower the 2 KiB safety threshold.
 
 
-## B2.1 WP05 — Gate A.1 pure register decoders and GSI topology
+## B2.1 WP05 — Gate A.1 pure register decoders and GSI topology (Accepted)
 
 **Base:** exact accepted WP04 commit `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc`.
 
@@ -1781,10 +1781,51 @@ write, hardware register read/write, IRQ dispatch, timer, SMP or driver work.
 all decoder/GSI boundary and malformed-input contracts pass in eight
 specialized QEMU profiles; marker absent from Normal Boot; default Production
 ELF/BSS unchanged; all existing nine-profile, dependency, W^X and resource
-acceptance gates preserved. The local environment used to prepare the
-candidate has no Rust toolchain, so Rustfmt/build/QEMU acceptance is pending.
+acceptance gates preserved. Accepted by exact-commit GitHub Actions Run `49338123368` on source commit
+`9106d521bcb634758a14c0f17290ef3313dfbbe9`; 411 Python regressions, both
+Rustfmt workspaces, dependency governance, Memory Core, Hosted Platform,
+Clippy, Kernel Release, ELF/W^X, both ISOs and all nine QEMU profiles passed.
 
-**Next dependency**: WP05 Gate A.2 active-root mapping and local TLB lifecycle
-must be a separate commit and acceptance gate. Gate B volatile access cannot
+**Next dependency**: WP05 Gate A.2.1 read-only fixed-window preflight, then
+Gate A.2.2 active-root mapping and local TLB lifecycle in separate commits. Gate B volatile access cannot
 start until Gate A.2 passes and a separate safety review explicitly approves
 the first volatile MMIO access.
+
+
+## WP05 Gate A.2.1 — fixed active-root APIC window preflight
+
+**Base**: exact accepted WP05 Gate A.1 commit
+`9106d521bcb634758a14c0f17290ef3313dfbbe9`.
+
+**Proposed subject**
+
+```text
+feat(apic): preflight fixed active-root MMIO window
+```
+
+**Scope**
+
+- Add feature-gated `interrupts::active_apic_mapping` read-only preflight.
+- Reserve fixed 2 MiB-aligned base `0xffff_fe00_0000_0000` for one Local APIC
+  and up to eight IOAPIC pages, plus one guard page on each side.
+- Validate 4-/5-level canonicality, page count, checked range arithmetic and
+  one 2 MiB mapped leaf-table span.
+- Inspect all target/guard addresses through `PageTableInspector`; fail closed
+  if any translation is present or a page-table walk is malformed.
+- Capture `TlbCpuState`, match the inspector root and paging levels, require
+  IF=0, and revalidate exact CPU state after the read-only walk.
+- Require the new preflight marker in all eight specialized QEMU profiles and
+  forbid it in Normal Boot. Also make the QEMU script enforce the existing
+  decoder/GSI marker, which was previously logged but not script-gated.
+- Add no active PTE mutation, table-frame allocation, TLB plan/invalidation,
+  CR3/CR4 write, MSR access, volatile MMIO access, heap or permanent BSS.
+
+**Acceptance**: all Python tests, metadata, both Rustfmt workspaces,
+dependency governance, Memory Core, Hosted Platform, Clippy, Kernel Release,
+ELF/W^X, both ISOs, resource validation and all nine QEMU profiles pass.
+The active-window preflight marker must appear in all eight specialized
+profiles and remain absent from Normal Boot. Production ELF/BSS must match
+the accepted baseline; minimum Stack headroom must remain at least 32 KiB.
+
+**Next dependency**: Gate A.2.2 active-root transaction. Do not implement
+volatile MMIO access or Gate B in this commit.

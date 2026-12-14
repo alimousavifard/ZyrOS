@@ -34,7 +34,7 @@ a higher level until its dependencies and design are understood.
 | `ZYR.02.01.01.003` | MADT/FADT bounded snapshots | Accepted by exact-commit CI Run `49159012712`; legacy alias B2.0B.2 |
 | `ZYR.02.01.01.004` | PAT discovery and UC MMIO mapping | Accepted by exact-commit CI Run `49213185875` |
 | `ZYR.02.01.02` | Interrupt and timer architecture | Planned; requires MADT/FADT and PAT/MMIO |
-| `ZYR.02.01.02.001` | APIC resources, xAPIC/IOAPIC, IRQ vectoring and dispatch | In Progress — WP01–WP04 Accepted; WP05 Gate A.1 CI #299 passed but held for Local APIC Max-LVT width correction; Gate A.2/B and IRQ dispatch pending |
+| `ZYR.02.01.02.001` | APIC resources, xAPIC/IOAPIC, IRQ vectoring and dispatch | In Progress — WP01–WP04 and WP05 Gate A.1 Accepted by exact-commit CI #300; Gate A.2.1 preflight candidate; Gate A.2.2/B and IRQ dispatch pending |
 | `ZYR.02.01.02.002` | Hardware timer calibration and one-shot timer | Planned; legacy alias B2.2 |
 | `ZYR.02.01.02.003` | Timer/IRQ QEMU proof and route enablement | Planned; legacy aliases B2.3/B2.4 |
 | `ZYR.02.02` | CPU execution and concurrency | Boot-time BSP only; SMP/threading/scheduling remain future work |
@@ -199,7 +199,7 @@ boot contract.
 | `ZYR.02.01.02.001-WP02` | Complete active-root alias inventory for APIC pages | Accepted — exact-commit CI Run `49262902548`, commit `2c0d2572b37373f5941bac6a5b6c76935d516908` |
 | `ZYR.02.01.02.001-WP03` | Read-only APIC-base mode snapshot | Accepted — exact-commit CI Run `49281404088`, commit `e1b0646aa23f17ea579a9b8846f863e4a100e74b` |
 | `ZYR.02.01.02.001-WP04` | Detached test-only APIC UC mapping transaction | Accepted — exact-commit CI Run `49309782137`, commit `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc`; eight specialized QEMU profiles passed |
-| `ZYR.02.01.02.001-WP05` | xAPIC/IOAPIC discovery and safe initialization | Gate A.1 candidate: pure Local APIC/IOAPIC decoders and checked inclusive GSI ranges; active-root mapping and volatile access remain blocked |
+| `ZYR.02.01.02.001-WP05` | xAPIC/IOAPIC discovery and safe initialization | Gate A.1 accepted by CI #300; Gate A.2.1 read-only active-window preflight candidate; active-root mapping and volatile access remain blocked |
 | `ZYR.02.01.02.001-WP06` | IRQ entry and dispatch contract | Normalized frame, register preservation, exception/IRQ separation, spurious-vector and EOI tests |
 
 **WP01 state:** Accepted by exact-commit CI Run `49253447815` on source
@@ -371,14 +371,15 @@ route may be enabled by WP05.
 
 | Child ID | Deliverable | Gate | Current state |
 |---|---|---|---|
-| `ZYR.02.01.02.001-WP05-T001` | Pure Local APIC Version decoder: version, maximum LVT entry, EOI-broadcast suppression and reserved-bit validation | A.1 | Candidate implementation; QEMU contract pending exact CI |
-| `ZYR.02.01.02.001-WP05-T002` | Pure IOAPIC ID/Version decoders, supported-version policy and MADT ID reconciliation | A.1 | Candidate implementation; QEMU contract pending exact CI |
-| `ZYR.02.01.02.001-WP05-T003` | Checked inclusive GSI interval derivation, selector ceiling and overlap rejection | A.1 | Candidate implementation; QEMU contract pending exact CI |
-| `ZYR.02.01.02.001-WP05-T004` | Fixed canonical active-root MMIO window, live inventory/PAT/alias audit and allocator-owned map transaction | A.2 | Not started; blocked on T001–T003 acceptance and separate review |
+| `ZYR.02.01.02.001-WP05-T001` | Pure Local APIC Version decoder: version, maximum LVT entry, EOI-broadcast suppression and reserved-bit validation | A.1 | Accepted by exact-commit CI #300; full 8-bit Max LVT corrected |
+| `ZYR.02.01.02.001-WP05-T002` | Pure IOAPIC ID/Version decoders, supported-version policy and MADT ID reconciliation | A.1 | Accepted by exact-commit CI #300 |
+| `ZYR.02.01.02.001-WP05-T003` | Checked inclusive GSI interval derivation, selector ceiling and overlap rejection | A.1 | Accepted by exact-commit CI #300 |
+| `ZYR.02.01.02.001-WP05-A2.1` | Fixed active-root APIC window and guard-page read-only preflight | A.2.1 | Candidate; exact-commit CI pending |
+| `ZYR.02.01.02.001-WP05-T004` | Fixed canonical active-root MMIO window, live inventory/PAT/alias audit and allocator-owned map transaction | A.2.2 | Not started; depends on A2.1 acceptance |
 | `ZYR.02.01.02.001-WP05-T005` | BSP-only local TLB invalidation, IF-clear precondition, CR3/CR4 revalidation, rollback and post-unmap audit | A.2 | Not started; no SMP shootdown implied |
 | `ZYR.02.01.02.001-WP05-T006` | Local APIC Version and IOAPIC ID/Version register reads through reviewed volatile accessor | B | Blocked on Gate A acceptance and explicit first-volatile-access review |
 | `ZYR.02.01.02.001-WP05-T007` | Enumerate every IOAPIC RTE, set mask bit and verify read-back without changing vector/destination or writing high dwords | B | Blocked on T006 review and validation |
-| `ZYR.02.01.02.001-WP05-T008` | Unmap temporary active-root window, invalidate, reclaim frames and prove post-unmap alias absence | B | Blocked on T007 |
+| `ZYR.02.01.02.001-WP05-T008` | Unmap temporary active-root window, invalidate, reclaim frames and prove post-unmap alias absence | A.2.2 | Not started; transaction teardown is part of Gate A.2.2; Gate B reuses the accepted lifecycle |
 
 **Gate A.1 implementation boundary:** `interrupts::apic_discovery` is compiled
 only with `qemu-buddy-page-table-test`. It contains allocation-free pure
@@ -408,6 +409,21 @@ PCH index 119 and rejection of larger values, ID reconciliation, inclusive
 adjacent and overlapping GSI ranges, and checked-add overflow. Default Production ELF/BSS must remain
 unchanged by the QEMU-only candidate.
 
+
+
+**Gate A.2.1 Definition of Done:** fixed base `0xffff_fe00_0000_0000` is
+canonical and 2 MiB aligned for four-/five-level paging; one leading and one
+trailing guard plus all one-to-nine APIC page slots are proven unmapped through
+the active-root inspector; CR3/CR4/paging features are unchanged and IF remains
+clear. The read-only preflight marker is required in all eight specialized
+QEMU profiles and forbidden in Normal Boot. No page-table write, frame
+allocation, TLB operation, MSR or volatile MMIO access is permitted.
+
+**Gate A.2.2 remains separate:** active-root PTE publication, local INVLPG,
+rollback, table-frame reclamation and post-unmap alias proof require a new
+implementation and acceptance commit. No volatile MMIO access is permitted
+until Gate B receives a separate first-access review.
+
 **Gate A.2 Definition of Done:** reserve and prove an unmapped canonical
 kernel window; use current active-table inventory, fresh PAT and complete
 page-bound alias audits; map only exact-UC 4 KiB RW/supervisor/NX leaves using
@@ -422,8 +438,9 @@ IOAPIC ID/Version through a bounded accessor, reconcile identity and GSI
 ranges, mask every discovered IOAPIC RTE and read back the mask bit. Never
 unmask, program vector/destination, write the high RTE dword, enable IF, route
 an external interrupt or enter IRQ dispatch. Any incomplete/unsupported state
-halts the WP05 path fail-closed. Remove the temporary mapping and complete
-local invalidation, frame release and post-unmap alias audit before success.
+halts the WP05 path fail-closed. Reuse the accepted Gate A.2.2 mapping lifecycle
+for the volatile-read phase, then unmap, invalidate, reclaim transaction-owned
+frames and prove post-unmap alias absence before success.
 
 **WP05 acceptance evidence:** exact-commit CI must pass all nine QEMU profiles;
 all eight specialized profiles must report the relevant Gate A/B evidence.

@@ -43,4 +43,5 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [046](ADR-046-apic-base-mode-snapshot.md) | Read-only IA32_APIC_BASE mode snapshot | Proposed — WP03 exact-commit CI pending |
 
 | [047](ADR-047-detached-apic-mmio-mapping.md) | ADR-047: Detached test-only APIC UC mapping transaction | Accepted after exact-commit CI Run `49309782137` |
-| [048](ADR-048-xapic-ioapic-discovery-safe-initialization.md) | ADR-048: Staged xAPIC/IOAPIC discovery and fail-closed masking | Proposed — WP05 Gate A.1 candidate; Gate A.2/B not accepted |
+| [048](ADR-048-xapic-ioapic-discovery-safe-initialization.md) | ADR-048: Staged xAPIC/IOAPIC discovery and fail-closed masking | Partially accepted — Gate A.1 accepted by CI #300; Gate A.2/B pending |
+| [049](ADR-049-wp05-active-root-apic-window-preflight.md) | WP05 Gate A.2.1 fixed active-root APIC window preflight | Proposed — read-only preflight candidate; exact-commit CI pending |

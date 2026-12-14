@@ -27,10 +27,10 @@
   Buddy peak is 15 frames / five blocks. The source-derived Buddy free-block
   requirement remains 64,951 of 65,536 slots, leaving only 585 slots (0.89%);
   no capacity reduction is authorized.
-- WP05 is now the next priority. Gate A.1 pure register decoders and checked
-  GSI intervals are the current code candidate. Gate A.2 active-root mapping
-  and Gate B volatile register access/masking remain unaccepted and blocked by
-  separate safety gates.
+- WP05 Gate A.1 pure decoders/GSI topology is accepted by exact-commit CI
+  Run `49338123368` on `9106d521bcb634758a14c0f17290ef3313dfbbe9`. Gate A.2.1
+  read-only active-window preflight is the next candidate; Gate A.2.2 active-root
+  mapping/TLB transaction and Gate B volatile register access remain unaccepted.
 - The whole product still has no single defensible completion percentage:
   System Platform, Intelligence Core, Device Fabric and Experience remain at
   contract/design or early-runtime stages. The Kernel remains boot-time only;
@@ -91,7 +91,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 | Resource efficiency | Expanded policy proposed in ADR-038; R-01A/B/C/D1/D2A/D3/D4/D5 accepted through exact-commit CI Run `49028232128` | R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
 | Boot and CPU | Early implementation; K-04A through K-04F3 accepted by exact-commit CI Run `49147003699` | Hardware IRQ entry, interrupt-controller runtime, SMP and scheduling |
 | Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service; resource baseline and constrained-RAM matrix |
-| ACPI and hardware | ACPI/MADT/FADT, PAT/UC and APIC WP01–WP04 accepted; WP05 Gate A.1 candidate | Active-root APIC mapping, volatile register discovery/masking, IRQ dispatch and hardware timer |
+| ACPI and hardware | ACPI/MADT/FADT, PAT/UC, APIC WP01–WP04 and WP05 Gate A.1 accepted | WP05 Gate A.2 active-root mapping/TLB; Gate B volatile register discovery/masking; IRQ dispatch and hardware timer |
 | Kernel execution | Boot-time execution only | Heap, kernel threads, scheduler, process isolation, user mode, syscall ABI and IPC |
 | System platform | Four hosted contract crates | Native persistent services, storage, filesystem, networking and System API runtime |
 | Intelligence Core | Hosted model-router/profile contracts | Provider execution, policy runtime, context/memory, planner, agent runtime, broker and verification |
@@ -110,9 +110,10 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
    separately reviewed follow-up and proceed to R-02 constrained-memory
    validation only after the resource baseline is trustworthy.
 3. B2.0B.2, B2.0C and B2.1 WP01–WP04 are accepted at exact-commit CI.
-4. Complete WP05 Gate A.1 pure decoders/GSI topology; then Gate A.2 active-root
-   mapping and local TLB lifecycle; then Gate B register discovery and fail-closed
-   IOAPIC masking after a separate volatile-access review.
+4. WP05 Gate A.1 is accepted by CI #300. Complete Gate A.2.1 read-only
+   active-window preflight, then Gate A.2.2 active-root mapping/local TLB
+   transaction; only then consider Gate B register discovery after a separate
+   volatile-access review.
 5. Implement WP06 IRQ entry/dispatch only after WP05; follow with hardware timer
    proof and later external routes under independent acceptance gates.
 6. K-06 through K-09: heap, threads, scheduler, processes, user mode and

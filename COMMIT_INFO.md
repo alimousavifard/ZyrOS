@@ -1,3 +1,41 @@
+## Latest exact-commit CI — WP05 Gate A.1 accepted (Run 49338123368)
+
+- Exact tested source commit:
+  `9106d521bcb634758a14c0f17290ef3313dfbbe9`.
+- GitHub Actions Run `49338123368`: **SUCCESS**.
+- 411 Python regressions; both Rustfmt workspaces; dependency governance
+  (86 packages, zero policy failures); Memory Core host/freestanding/telemetry;
+  Hosted Platform (33 tests); Clippy; Kernel Release; ELF/W^X; both ISOs;
+  resource inventories and all nine QEMU profiles passed.
+- The corrected Local APIC Max LVT field is bits 23:16 (8 bits), EOI
+  broadcast suppression is bit 24, and bits 31:25 are reserved. The APIC
+  discovery marker appeared in all eight specialized QEMU profiles and was
+  absent from Normal Boot.
+- Production ELF: 480,328 B; PT_LOAD memory union: 1,807,775 B; allocated
+  NOBITS: 1,425,408 B. Validation ELF: 615,304 B; PT_LOAD memory union:
+  2,058,343 B; allocated NOBITS: 1,609,728 B; validation-only storage:
+  139,264 B.
+- Stack high-water: 23,736 B; minimum headroom: 41,544 B; PMM peak 517 frames;
+  Buddy peak 15 frames. Buddy free-block requirement remains 64,951 of
+  65,536 slots, leaving 585 slots.
+- WP05 Gate A.1 is accepted. Next candidate is Gate A.2.1 read-only active
+  window preflight; Gate A.2.2 active-root PTE/TLB transaction is not yet
+  implemented or accepted. No volatile MMIO access is authorized.
+
+## Current implementation candidate — WP05 Gate A.2.1
+
+- Base commit: `9106d521bcb634758a14c0f17290ef3313dfbbe9`.
+- Proposed subject:
+  `feat(apic): preflight fixed active-root MMIO window`.
+- Candidate fixed window: `0xffff_fe00_0000_0000`, maximum nine mapped APIC
+  pages, one guard page on each side.
+- The candidate only inspects the active root, proves all target/guard
+  translations absent, and revalidates CR3/CR4/features with IF clear.
+- No page-table mutation, frame allocation, TLB invalidation, volatile MMIO,
+  MSR access, heap or permanent BSS is added.
+- Rustfmt/Cargo are unavailable in the preparation environment. Exact-commit
+  CI is required before accepting Gate A.2.1.
+
 ## Latest WP05 CI — Run 49332299987 (CI #299)
 
 - Exact tested source commit: `768681c438bfaab48c1ed0dd5b92ac0507c2ac93`;
