@@ -1,6 +1,6 @@
 # ADR-034: Staged x86-64 interrupt-controller and hardware-timer bring-up
 
-- **Status:** Accepted for staged implementation; B2.0A accepted by exact-commit CI #157; B2.0B.1 root-table parser candidate pending CI
+- **Status:** Accepted for staged implementation; B2.0A through B2.0C accepted by exact-commit CI (latest: Run `49213185875`); B2.1 IRQ/xAPIC bring-up not yet implemented
 - **Date:** 2026-12-07
 - **Baseline:** CI #153, commit `f92488b53e6ae694016f3d5a63d529f8b6240402`
 - **Related:** ADR-027, ADR-028, ADR-029, ADR-031
@@ -40,11 +40,14 @@ address, checks the RSDP and root-table header ranges against ACPI-mapped memory
 types, and retains a pointer-free scalar snapshot. It does not yet validate the
 root SDT checksum or parse MADT/FADT entries.
 
-The current detached page-table builder explicitly documents that its
-borrowed mapping APIs do not preserve PAT/PCD/PWT attributes and must not be
-used for MMIO or device memory. The kernel does not yet own a validated
-ACPI RSDP/MADT snapshot. Consequently, the existing ordinary-RAM mapping
-path is not a safe APIC/IOAPIC access path.
+Before B2.0C, the detached page-table builder had no PAT-aware MMIO path
+and its borrowed mapping APIs did not preserve PAT/PCD/PWT attributes. B2.0A,
+B2.0B.1 and B2.0B.2 now provide validated, pointer-free ACPI RSDP/root-table/
+MADT/FADT snapshots; B2.0C adds read-only PAT discovery and a detached 4 KiB
+UC mapping API. The QEMU integration uses a synthetic audit token only: it
+does not exercise a live active-root alias inventory, activate CR3 or access
+device registers. Therefore the implementation is a prerequisite for, not
+completion of, safe APIC/IOAPIC access.
 
 ## Decision
 
@@ -155,17 +158,19 @@ path is not a safe APIC/IOAPIC access path.
 1. **B2.0A — RSDP handoff:** Limine request, HHDM address conversion, ACPI
    memory-range checks, RSDP signature/checksum/length validation and a
    pointer-free snapshot. Accepted by exact-commit CI #157.
-2. **B2.0B.1 — Root-table catalog:** validate the selected RSDT/XSDT signature,
-   bounded length, entry-array geometry and whole-table checksum; copy its
-   physical entry addresses into a bounded immutable snapshot. Candidate
-   C1.3.18; exact-commit CI pending.
-3. **B2.0B.2 — MADT/FADT:** validate referenced SDT headers/checksums and parse
-   MADT/FADT records with bounded entry lengths, capacities and immutable
-   snapshots. Unknown well-formed MADT records may be skipped; malformed
-   records fail closed.
-4. **B2.0C — PAT/MMIO:** inspect PAT and add audited UC 4 KiB device mappings.
-5. **B2.1 — IRQ and xAPIC:** vector map, IRQ assembly entry, xAPIC/IOAPIC
-   discovery and masking.
+2. **B2.0B.1 — Root-table catalog:** bounded RSDT/XSDT signature, length,
+   entry-width, checksum and entry-capacity validation; physical entry
+   addresses copied into an immutable snapshot. Accepted in the B2.0B.2
+   exact-commit baseline, CI Run `49159012712`.
+3. **B2.0B.2 — MADT/FADT:** bounded SDT/MADT/FADT parsing and immutable
+   platform snapshot. Accepted by exact-commit CI Run `49159012712`.
+4. **B2.0C — PAT/MMIO:** read-only PAT capture, exact-UC selection, PAT-aware
+   inspection and detached 4 KiB UC mapping API. Accepted by exact-commit CI
+   Run `49213185875`; live active-root alias integration and device access
+   remain out of scope.
+5. **B2.1 — IRQ and xAPIC:** vector map, IRQ assembly entry, physical-resource
+   registry, live complete alias inventory, xAPIC/IOAPIC discovery and
+   fail-closed masking in a test-only candidate address space.
 6. **B2.2 — Hardware timer:** PM-timer/PIT calibration and one-shot LAPIC timer.
 7. **B2.3 — QEMU proof:** bounded candidate-root timer test, one tick/EOI,
    shutdown, CR3 rollback and zero-mask retention audit.
@@ -220,3 +225,30 @@ unnecessary stack copies. The parser requires an exact declared-length slice.
 Child tables are not dereferenced in this substep. The Normal QEMU
 profile must prove that Limine's actual root table is captured and that its
 checksum is valid. MADT/FADT validation and parsing remain B2.0B.2.
+
+
+## B2.0B.2 and B2.0C accepted boundaries
+
+B2.0B.2 was accepted by exact-commit CI Run `49159012712`. The Normal QEMU
+profile validated the RSDT, MADT and FADT snapshots and their checksums; the
+captured platform facts included one processor, one IOAPIC, five interrupt
+source overrides and available 24-bit ACPI PM-timer metadata.
+
+B2.0C was accepted by exact-commit CI Run `49213185875` on commit
+`ae285068c3d1fa332235ec52b9c89e31d2761151`. The run passed 378 Python
+regressions, Rustfmt, dependency governance (86 packages, zero policy
+failures), host/platform tests, Clippy, Kernel Release, ELF/W^X, resource
+inventory, ISO and all nine QEMU profiles. PAT policy passed in all nine
+profiles; the synthetic detached UC MMIO round-trip passed in all eight
+applicable specialized profiles. Normal QEMU reported PAT raw value
+`0x0000010500070406` and exact-UC index 3.
+
+The accepted B2.0C boundary is deliberately limited to read-only PAT discovery,
+cache-selector inspection, an auditable alias-token API and detached mapping
+construction. The QEMU fixture uses a synthetic audit token. It does not
+exercise a live active-root alias inventory, activate CR3 or access hardware.
+Before B2.1 can map real APIC/IOAPIC resources, the implementation must
+integrate a validated physical-resource registry, complete active-root alias
+collection (treating `PhysicalAliasStorageFull` as failure), cache-type
+reconciliation, candidate-root transaction/rollback and TLB validation.
+Production CR3 remains NO-GO.

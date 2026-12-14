@@ -1,6 +1,6 @@
 # ADR-043: Read-Only PAT Discovery and Audited Detached UC MMIO Mappings
 
-- **Status:** Proposed — implementation candidate; exact-commit CI pending.
+- **Status:** Accepted for read-only PAT discovery and detached UC MMIO mapping by exact-commit CI Run `49213185875` (`ae285068c3d1fa332235ec52b9c89e31d2761151`). Real-device access and live active-root alias integration remain out of scope.
 - **Date:** 2026-12-14
 - **WBS:** `ZYR.02.01.01.004` (legacy milestone `B2.0C`)
 - **Related:** ADR-024, ADR-034, ADR-038, ADR-042, ENGINEERING_STANDARDS.md
@@ -76,10 +76,14 @@ authorize a production mapping.
   supply a complete alias inventory from the active root.
 - A conflicting WB/WT/WC/UC- alias blocks the mapping; this increment does not
   mutate existing HHDM aliases to resolve the conflict.
-- The current synthetic QEMU fixture validates PTE construction only. A future
-  real-device activation stage must add a physical-resource registry, live
-  alias inventory, cache-type reconciliation, active-root transaction and
-  rollback/TLB protocol.
+- The current synthetic QEMU fixture validates PTE construction only. It does
+  not exercise a live active-root alias inventory. A future real-device
+  activation stage must add a physical-resource registry, live alias inventory,
+  cache-type reconciliation, active-root transaction and rollback/TLB protocol.
+- `PageTableInspector::collect_physical_aliases` fails with
+  `PhysicalAliasStorageFull` when its fixed output storage cannot hold every
+  alias. A caller must treat this as an incomplete inventory and must never
+  pass a truncated prefix to `audit_mmio_page_aliases`.
 - No minimum-RAM or hardware-compatibility claim follows from this work.
 
 ## Acceptance criteria
@@ -108,3 +112,22 @@ authorize a production mapping.
 - AMD64 Architecture Programmer's Manual, system programming and PAT.
 - ACPI Specification 6.6 for firmware-discovered device resource context.
 - ISO/IEC/IEEE 42010:2022 for architecture decision traceability.
+
+
+## Exact-commit acceptance — CI Run `49213185875`
+
+- Accepted source commit: `ae285068c3d1fa332235ec52b9c89e31d2761151`.
+- 378 Python repository regressions passed; Host Memory Core passed 89 tests
+  plus one compile-fail documentation test; QEMU telemetry Memory Core passed
+  90 plus one compile-fail documentation test; Hosted Platform passed 33 tests.
+- Dependency governance inspected 86 packages with zero policy failures.
+  Both Rustfmt workspaces, both Clippy jobs, Kernel Release, ELF/W^X, resource
+  inventory and ISO passed.
+- All nine QEMU profiles passed. PAT policy contract passed 9/9; the detached
+  UC MMIO round-trip passed 8/8 applicable specialized profiles.
+- Normal QEMU captured PAT value `0x0000010500070406` and selected exact-UC
+  index 3. The synthetic MMIO test verified PAT selector retention, mapping
+  permissions, translation, unmapping and empty-workspace restoration.
+- The QEMU fixture deliberately does not authorize or perform live device
+  access. Production CR3, APIC/IOAPIC activation, interrupt enablement and
+  real MMIO access remain NO-GO.

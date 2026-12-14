@@ -1,18 +1,32 @@
-## Unreleased — B2.0C PAT discovery and detached UC MMIO mapping candidate
+## Accepted — B2.0C PAT discovery and detached UC MMIO mapping (CI Run `49213185875`)
 
-- Add CPUID.PAT feature capture and guarded read-only IA32_PAT (0x277) access.
-- Decode all eight PAT entries, including reserved encodings, and select an
-  exact UC entry without assuming a fixed PAT index.
-- Expose PAT selector indexes in active and detached page-table translations;
-  distinguish the 4 KiB PAT bit 7 from the large-page PAT bit 12.
-- Add complete alias-inventory checks and a PAT-snapshot-bound UC audit token.
-- Add a separate unsafe detached 4 KiB MMIO mapper; ordinary borrowed-RAM
-  mapping APIs remain prohibited for MMIO.
-- Add a QEMU-only synthetic map/translate/unmap round-trip. The candidate root
-  is never activated and the synthetic IOAPIC address is never accessed.
-- **Validation pending:** local Python regressions pass 377/377; Rustfmt,
-  Cargo/Clippy, Kernel/ELF/W^X, ISO and all nine QEMU profiles require
-  exact-commit CI. Production CR3 and real device access remain NO-GO.
+- Exact accepted source commit: `ae285068c3d1fa332235ec52b9c89e31d2761151`;
+  stable WBS: `ZYR.02.01.01.004`; ADR-043 accepted for this staged boundary.
+- Added CPUID.PAT detection, guarded read-only IA32_PAT capture, typed decoding
+  of all eight PAT entries, exact-UC selection, PAT selector inspection for
+  4 KiB and large leaves, complete-alias inventory API and a PAT-bound audit
+  token for a separate detached 4 KiB supervisor-only NX UC MMIO mapping.
+- Ordinary borrowed-RAM mapping APIs remain prohibited for MMIO/device memory.
+- Python repository regressions: 378/378. Host Memory Core: 89 plus one
+  compile-fail Doc Test. QEMU telemetry Memory Core: 90 plus one compile-fail
+  Doc Test. Hosted Platform: 33 tests. Dependency governance: 86 packages,
+  zero policy failures. Both Rustfmt workspaces, both Clippy jobs, Kernel
+  Release, ELF/W^X, resource inventory and ISO passed.
+- QEMU passed all nine profiles. PAT policy contract passed 9/9; the synthetic
+  detached UC MMIO round-trip passed 8/8 applicable specialized profiles.
+  Normal QEMU captured PAT raw `0x0000010500070406`, exact-UC index 3.
+- Stack high-water: 23,752 bytes; minimum headroom: 41,528 bytes across 615
+  observations. PMM peak: 517 frames; Buddy peak: 15 frames / five blocks;
+  peak occupied free-block slots: 57.
+- Production ELF: 461,040 bytes; PT_LOAD memory union: 1,810,711 bytes;
+  allocated NOBITS: 1,425,408 bytes. The 139,264-byte Buddy test-memory and
+  alias-inventory workspaces exist only in the validation build.
+- **Validation boundary:** the QEMU fixture uses a synthetic audit token. It
+  does not exercise a live active-root alias inventory, activate CR3,
+  dereference the synthetic device address or access real hardware. No PAT
+  writes, MTRR changes, APIC/IOAPIC activation, IRQ enablement, timer access or
+  Production CR3 activation are authorized. The 256 MiB QEMU guest is not a
+  minimum-RAM support claim.
 
 
 ## Accepted — B2.0B.2 modular ACPI MADT/FADT snapshots (CI Run `49159012712`)

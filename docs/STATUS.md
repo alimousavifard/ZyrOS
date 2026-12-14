@@ -8,44 +8,62 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions Run `49159012712`** · `62c5bab0ecb6cb87e54a66773378b3601856c60c` | **Passed** · B2.0B.2 MADT/FADT; all nine QEMU profiles |
-| Python repository regressions | Run `49159012712` | **363 passed** |
-| Host memory core | Run `49159012712` | **89 tests passed + 1 compile-fail documentation test** |
-| QEMU-only memory telemetry build | Run `49159012712` | **90 tests passed + 1 compile-fail documentation test** |
-| Hosted platform contracts | Run `49159012712` | **33 tests passed** across four crates |
-| Dependency governance | Run `49159012712` | **86 packages audited; zero policy failures** |
-| Rustfmt / Clippy | Run `49159012712` | Both Rust workspaces formatted; both Clippy jobs passed with non-blocking warnings |
-| Kernel / ELF / W^X / ISO | Run `49159012712` | Release Kernel and ISO passed; four PT_LOAD segments checked; no writable+executable segment |
-| QEMU profiles | Run `49159012712` | **9/9 passed**: Normal, Exception, IST1, CR3 rollback, HHDM NX rollback and four Buddy capacity fallbacks |
-| ACPI platform snapshots | Run `49159012712` | RSDT, MADT and FADT checksums valid; one processor, one IOAPIC, five overrides; PM-timer metadata captured |
-| Bootstrap Stack | Run `49159012712` | Peak high-water **23,752 B**; minimum headroom **41,528 B** |
-| Runtime allocator telemetry | Run `49159012712` | PMM peak **517 frames**; Buddy peak **15 frames / 5 blocks** across nine profiles |
-| Production CR3 activation | Current | **NO-GO** · rollback is test-only; no production activation authorization |
+| Latest accepted exact-commit CI | **GitHub Actions Run `49213185875`** · `ae285068c3d1fa332235ec52b9c89e31d2761151` | **Passed** · B2.0C PAT discovery and detached UC MMIO |
+| Python repository regressions | Run `49213185875` | **378 passed** |
+| Host Memory Core | Run `49213185875` | **89 tests passed + 1 compile-fail documentation test** |
+| QEMU-only memory telemetry build | Run `49213185875` | **90 tests passed + 1 compile-fail documentation test** |
+| Hosted platform contracts | Run `49213185875` | **33 tests passed** across four crates |
+| Dependency governance | Run `49213185875` | **86 packages audited; zero policy failures** |
+| Rustfmt / Clippy | Run `49213185875` | Both Rust workspaces formatted; both Clippy jobs passed with non-blocking warnings |
+| Kernel / ELF / W^X / ISO | Run `49213185875` | Release Kernel and ISO passed; four PT_LOAD segments checked; no writable+executable segment |
+| QEMU profiles | Run `49213185875` | **9/9 passed**: Normal, Exception, IST1, CR3 rollback, HHDM NX rollback and four Buddy capacity fallbacks |
+| PAT / detached MMIO | Run `49213185875` | PAT contract 9/9; synthetic detached UC MMIO round-trip 8/8 applicable profiles |
+| ACPI platform snapshots | Run `49213185875` | RSDT, MADT and FADT checksums valid; one processor, one IOAPIC, five overrides; PM-timer metadata captured |
+| Bootstrap Stack | Run `49213185875` | Peak high-water **23,752 B**; minimum headroom **41,528 B** across nine profiles |
+| Runtime allocator telemetry | Run `49213185875` | PMM peak **517 frames**; Buddy peak **15 frames / 5 blocks**; 57 occupied free-block slots |
+| Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
 | Stable OS release | Current | **Not released** |
 
-K-04F3 and B2.0B.2 are accepted at their exact-commit CI baselines. Run
+B2.0A through B2.0C are accepted at their exact-commit CI baselines. Run
 `49159012712` accepted the bounded MADT/FADT parser and its pointer-free
-3,008-byte BSS snapshot. The normal production path still does not activate
-candidate CR3, APIC, IOAPIC, MMIO or interrupts.
+3,008-byte BSS snapshot. Run `49213185875` accepted the read-only PAT discovery
+and detached UC MMIO mapping implementation boundary. Neither acceptance
+authorizes real APIC/IOAPIC access or Production CR3 activation.
 
-## Current implementation candidate — B2.0C PAT/MMIO
+## Accepted B2.0C PAT/MMIO — CI #49213185875
 
-- Stable WBS: `ZYR.02.01.01.004`; ADR-043 is Proposed.
-- Base source commit: `62c5bab0ecb6cb87e54a66773378b3601856c60c`
-  (accepted B2.0B.2 baseline).
-- Candidate scope: CPUID.PAT detection, guarded read-only IA32_PAT capture,
-  typed PAT decoding, selector visibility in page-table inspection, PAT-bound
-  complete-alias audit tokens, and detached 4 KiB UC/NX MMIO mapping.
-- QEMU-only synthetic mapping test checks detached map/translate/unmap and
-  PAT-selector retention; it does not activate CR3 or access a device.
-- Local Python repository regressions: **377/377 passed**; project metadata check passed.
-- Exact pushed-commit CI Run `49211508569` on `aebec7735dffef21fa975cbc55ad2d4a76bee28f`: Kernel Rustfmt, dependency governance, host tests, Clippy, Kernel Release, ELF/W^X, resource inventory, ISO and normal QEMU passed. The Exception QEMU profile executed the PAT-aware detached UC MMIO round-trip successfully and then the expected INT3 exception, but host Stack telemetry rejected the new `buddy_mmio_mapping_unmapped` phase as unknown. Later QEMU profiles and the nine-profile aggregate did not run. A focused parser/fixture correction is prepared; B2.0C remains unaccepted.
-- **Not yet accepted:** Rustfmt, Cargo/Borrow Checker, Clippy, Kernel Release,
-  ELF/W^X, ISO, resource inventory, Stack telemetry and nine-profile QEMU
-  must pass on the exact pushed candidate commit.
-- No IA32_PAT writes, MTRR changes, active MMIO, APIC/IOAPIC access, interrupt
-  enablement or Production CR3 activation are authorized.
-
+- Stable WBS: `ZYR.02.01.01.004`; ADR-043 is Accepted for this staged boundary.
+- Exact accepted source commit:
+  `ae285068c3d1fa332235ec52b9c89e31d2761151`.
+- CPUID.PAT is detected; IA32_PAT is captured read-only after the feature check.
+  Normal QEMU reported `available=1`, raw `0x0000010500070406`, exact-UC index
+  `3`. No `WRMSR` or MTRR change is introduced.
+- PAT selectors are decoded for 4 KiB and large leaves. The detached mapper
+  requires a matching PAT snapshot and physical-page-bound UC audit token;
+  ordinary borrowed-RAM mapping APIs remain prohibited for MMIO.
+- Exact-commit CI passed 378 Python regressions, Host Memory Core (89 plus one
+  compile-fail Doc Test), QEMU telemetry Memory Core (90 plus one compile-fail
+  Doc Test), 33 Hosted Platform tests, 86-package dependency governance,
+  both Rustfmt workspaces, both Clippy jobs, Kernel Release, ELF/W^X, resource
+  inventory, ISO and all nine QEMU profiles.
+- PAT policy contract passed in 9/9 profiles. The synthetic detached UC MMIO
+  map/translate/unmap round-trip passed in all eight applicable specialized
+  profiles. The Normal profile intentionally omits the Buddy experiment.
+- Stack high-water was 23,752 B with 41,528 B minimum headroom across 615
+  observations. PMM peak was 517 frames; Buddy peak was 15 frames / five
+  blocks; peak occupied free-block slots were 57.
+- Production ELF: 461,040 bytes; PT_LOAD memory union: 1,810,711 bytes;
+  allocated NOBITS: 1,425,408 bytes; 22 registered production objects;
+  99.61% named-BSS coverage; zero workspace overlap.
+- **Validation boundary:** the QEMU round-trip uses a synthetic audit token.
+  It does not exercise a live active-root alias inventory, activate CR3,
+  dereference the synthetic device address or access real hardware. The alias
+  collector's `PhysicalAliasStorageFull` result must be treated as an
+  incomplete inventory by every future caller.
+- No IA32_PAT writes, MTRR changes, active device mappings, APIC/IOAPIC
+  register access, interrupt enablement, SMP startup or Production CR3
+  activation are authorized. The 256 MiB QEMU guest is not a minimum-RAM
+  support claim.
 
 ### 1.1 Cross-cutting resource-efficiency policy
 

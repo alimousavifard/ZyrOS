@@ -1,106 +1,111 @@
-# ZyrOS — B2.0B.2 modular ACPI platform-table snapshots
+# ZyrOS — B2.0C PAT discovery and detached UC MMIO mapping
 
 ## Accepted source baseline
 
 - Project: ZyrOS
-- Kernel package: `0.0.80` (experimental)
-- Exact source commit: `62c5bab0ecb6cb87e54a66773378b3601856c60c`
-- Exact-commit GitHub Actions run: `49159012712`
-- Result: **Accepted** — Rustfmt, dependency governance, host tests, Clippy,
-  Kernel Release, ELF/W^X, ISO and all nine QEMU profiles passed.
+- Kernel package: `0.0.80` (experimental; not a stable OS release)
+- Exact accepted source commit: `ae285068c3d1fa332235ec52b9c89e31d2761151`
+- Exact-commit GitHub Actions run: `49213185875`
+- Result: **Accepted for the B2.0C implementation boundary** — repository,
+  Rust, Kernel, ELF/W^X, ISO, resource-inventory and all nine QEMU gates passed.
+- Previous accepted baseline: B2.0B.2, CI Run `49159012712`, commit
+  `62c5bab0ecb6cb87e54a66773378b3601856c60c`.
 
 ## Accepted work package
 
-- Stable WBS: `ZYR.02.01.01.003`
-- Legacy milestone aliases: `B2.0B.2`, `K-05` first increment
-- Commit subject: `feat(acpi): capture bounded MADT and FADT snapshots`
+- Stable WBS: `ZYR.02.01.01.004`
+- Legacy milestone: `B2.0C`
+- ADR: `ADR-043`
+- Accepted commit subject: `fix(ci): register PAT MMIO stack checkpoint`
 
 ## Delivered implementation
 
-- `src/boot/acpi/sdt.rs`: bounded SDT header, length, signature and checksum validation.
-- `src/boot/acpi/madt.rs`: bounded x86 Local APIC, x2APIC, IOAPIC,
-  interrupt-source override and NMI records.
-- `src/boot/acpi/fadt.rs`: fixed-feature and legacy/extended PM-timer metadata.
-- `src/boot/acpi.rs`: child-table discovery, range validation and immutable
-  platform-snapshot publication.
-- Dedicated pointer-free BSS storage: **3,008 bytes**.
-- Synthetic malformed/valid parser contracts and QEMU diagnostics.
+- CPUID.PAT capability detection.
+- Guarded, read-only capture of IA32_PAT (MSR `0x277`) and typed decoding of
+  all eight PAT entries, including reserved encodings and non-default layouts.
+- Exact-UC selection without assuming a fixed PAT index.
+- PAT selector decoding for 4 KiB and large page-table leaves; correct handling
+  of the 4 KiB PAT bit 7 versus the large-page PAT bit 12.
+- PAT-aware active and detached page-table inspection.
+- Complete-alias inventory API and a PAT-snapshot/physical-page-bound
+  `MmioAliasAudit` token.
+- A separate detached 4 KiB supervisor-only, NX UC MMIO mapping API.
+- Ordinary borrowed-RAM mapping APIs remain prohibited for MMIO/device memory.
+- QEMU-only synthetic detached map/translate/unmap test with PAT selector
+  retention and empty-workspace restoration.
 
 ## Exact-commit validation evidence
 
-- Python repository regressions: **363 passed**.
+- Python repository regressions: **378 passed**.
 - Host Memory Core: **89 passed** plus one compile-fail documentation test.
-- QEMU telemetry Memory Core: **90 passed** plus one compile-fail documentation test.
+- QEMU telemetry Memory Core: **90 passed** plus one compile-fail documentation
+  test.
 - Hosted Platform: **33 passed** across four crates.
 - Dependency governance: **86 packages inspected; zero policy failures**.
-- Rustfmt: both Kernel and Hosted Platform workspaces passed.
+  The early `cargo metadata unavailable` diagnostic in the Python log is the
+  intentional failure-path regression fixture; the actual CI license audit
+  subsequently passed.
+- Rustfmt: Kernel and Hosted Platform workspaces passed; no formatting changes
+  were required by the packaged source.
 - Clippy: both workspaces passed with non-blocking warnings.
-- Kernel Release, ELF/W^X and ISO: passed; four `PT_LOAD` segments, no W+X segment.
+- Kernel Release, ELF/W^X, resource inventory and ISO: passed; four `PT_LOAD`
+  segments, no writable+executable segment, 22 registered production objects,
+  99.61% named-BSS coverage and zero workspace overlap.
 - QEMU: **9/9 profiles passed** — Normal, Exception, IST1, CR3 rollback,
   HHDM NX rollback and four Buddy capacity-fallback profiles.
-- ACPI Normal QEMU diagnostics: RSDT with five entries; MADT revision 3
-  (one processor, one IOAPIC, five overrides); FADT revision 3, 244 bytes,
-  24-bit PM timer metadata available; all consumed-table checksums valid.
-- Bootstrap Stack: peak observed high-water **23,752 bytes**; minimum
-  headroom **41,528 bytes** across the nine profiles.
-- Runtime allocator telemetry: PMM peak **517 frames**; Buddy peak
-  **15 frames** and five blocks across the nine profiles.
-- Production ELF: 456,600-byte file; `PT_LOAD` memory union 1,812,439 bytes;
-  allocated NOBITS 1,425,408 bytes.
-- Resource inventory: 22 registered production objects; 1,419,888 tracked
-  symbol bytes; 99.61% named-BSS coverage; no overlap.
+- PAT policy contract marker: **9/9 profiles**.
+- Detached UC MMIO round-trip marker: **8/8 applicable specialized profiles**;
+  Normal production boot intentionally omits the Buddy page-table experiment.
+- QEMU PAT capture: `available=1`, raw value `0x0000010500070406`,
+  exact-UC index `3`.
+- Bootstrap Stack: peak observed high-water **23,752 bytes**; minimum headroom
+  **41,528 bytes** across 615 observations and all nine profiles.
+- Runtime allocator telemetry: PMM peak **517 frames**; Buddy peak **15 frames**,
+  five blocks and 57 occupied free-block slots. CR3 rollback retains 512
+  candidate frames at its final snapshot.
+- Production ELF: **461,040-byte file**, `PT_LOAD` memory union **1,810,711
+  bytes**, allocated NOBITS **1,425,408 bytes**.
+- QEMU validation ELF: 586,920-byte file and 2,058,031-byte PT_LOAD memory
+  union. Its additional 139,264-byte Buddy test-memory and alias-inventory
+  workspaces are validation-only and excluded from the production ELF.
 
-## Safety boundaries
+## Safety boundaries and validation limits
 
-This increment performs firmware parsing only. It does not perform MMIO,
-port I/O, APIC/IOAPIC register access, PIC masking, timer reads, interrupt
-enablement, SMP startup, heap allocation, PMM/Buddy ownership changes or
-Production CR3 activation. Production CR3 remains **NO-GO**.
+- IA32_PAT is read only after CPUID.PAT is confirmed; no PAT write or MTRR
+  change is introduced.
+- The QEMU Buddy experiment uses a synthetic audit token to verify detached
+  PTE encoding and map/translate/unmap behavior. It does not exercise a live
+  active-root alias inventory, activate CR3, dereference the synthetic device
+  address or access real device registers.
+- The alias collector returns an error when its fixed-capacity output storage
+  is full; callers must treat that result as incomplete and must never pass a
+  truncated prefix to `audit_mmio_page_aliases`.
+- No APIC/IOAPIC initialization, PIC/LINT masking, IRQ dispatch, timer access,
+  interrupt enablement, SMP startup or Production CR3 activation is authorized.
+- No minimum-RAM or general hardware-compatibility claim follows from the
+  256 MiB QEMU test configuration.
 
 ## Resource interpretation
 
-- The 256 MiB QEMU guest is a test configuration, not a minimum-RAM support claim.
-- Buddy free-block capacity remains 65,536 slots. The current source-derived
-  requirement is 64,951 slots with 585 slots of headroom; this is not live
-  occupancy. Runtime Buddy peak allocation is a separate 15-frame measurement.
-- The ACPI BSS snapshot is 3,008 bytes. The observed Bootstrap Stack high-water
-  increased to 23,752 bytes, leaving 41,528 bytes of measured headroom.
-- No workspace capacity reduction is authorized by this run.
+- The production Buddy free-block workspace remains 65,536 slots. The
+  source-derived requirement is 64,951 slots, leaving 585 slots of
+  source-derived capacity headroom. This is not live occupancy and does not
+  authorize a capacity reduction.
+- Runtime Buddy occupied-slot telemetry is a separate measurement: peak 57
+  occupied slots in the tested profiles.
+- The 1 MiB Buddy free-block metadata workspace remains a major RAM cost.
+  Any future reduction requires a representation redesign, worst-case proof,
+  and all capacity-fallback/recovery tests.
+- Static workspace capacity, runtime occupancy, ELF PT_LOAD/NOBITS, HHDM
+  coverage and PMM frame inventory are separate measurements and must not be
+  added together.
 
 ## Next work package
 
-- `ZYR.02.01.01.004` — PAT discovery and audited UC MMIO mapping.
-- Keep PAT inspection and page-attribute policy separate from actual APIC
-  activation. Preserve W^X, alias checks, rollback and production CR3 NO-GO.
-
-
-## Current implementation candidate — B2.0C PAT/MMIO
-
-- Base accepted source commit: `62c5bab0ecb6cb87e54a66773378b3601856c60c`.
-- Stable WBS: `ZYR.02.01.01.004`; ADR-043 Proposed.
-- Candidate commit subject: `feat(mmio): add PAT-aware detached UC page mappings`.
-- Added CPUID.PAT detection, read-only IA32_PAT capture, typed eight-entry PAT
-  decode, exact-UC selection, PAT selector decoding in active/detached page
-  table inspection, complete alias audit, PAT-snapshot-bound audit token and
-  detached 4 KiB NX UC MMIO mapping.
-- QEMU-only synthetic test fixture validates detached map/translate/unmap and
-  PAT-index retention. It does not validate live alias safety, activate CR3 or
-  access the synthetic IOAPIC address.
-- Local validation: **377 Python tests passed**; project metadata check passed.
-- Exact pushed-commit CI Run `49211508569` tested commit
-  `aebec7735dffef21fa975cbc55ad2d4a76bee28f`. Kernel Rustfmt, dependency
-  governance, host tests, Clippy, Kernel Release, ELF/W^X, static workspace
-  inventory and ISO all passed. Normal QEMU passed; the Exception QEMU profile
-  executed the PAT-aware detached UC MMIO map/translate/unmap test and emitted
-  `ZYROS_MMIO_UC_DETACHED_MAPPING_PASSED`, then the expected INT3 exception.
-  The profile was rejected only because `scripts/check-stack-telemetry.py`
-  did not yet recognize the newly emitted `buddy_mmio_mapping_unmapped`
-  checkpoint. Later QEMU profiles and the nine-profile aggregate did not run.
-- The corrective change registers that phase in the ordered parser contract,
-  adds a synthetic acceptance and missing-phase regression, and documents
-  the required checkpoint. This is a test/telemetry contract correction;
-  it does not change Kernel MMIO or PAT behavior.
-- Exact pushed-commit CI remains the acceptance gate; the local environment
-  cannot execute the freestanding Rust/QEMU acceptance workflow.
-- Production CR3, real MMIO access, PAT writes and APIC/IOAPIC activation remain
-  NO-GO.
+- B2.1 — staged IRQ and xAPIC/IOAPIC bring-up, per ADR-034; establish its stable WBS before implementation.
+- Before any real device mapping, integrate validated firmware resource
+  ownership with a complete active-root alias inventory, fail-closed storage
+  capacity handling, cache-type reconciliation and a test-only candidate-root
+  transaction with rollback/TLB validation.
+- Keep Normal Boot interrupt-disabled and Production CR3 **NO-GO** until a
+  later exact-commit milestone explicitly proves otherwise.
