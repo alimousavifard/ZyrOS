@@ -19,12 +19,8 @@ pub(super) fn report_candidate_registry(boot_info: &BootInfoSnapshot) {
         .snapshot()
         .and_then(|snapshot| snapshot.platform().madt())
     else {
-        x86_64::serial::write_str(
-            "[APIC-RESOURCES] available=0 reason=MADT_UNAVAILABLE\r\n",
-        );
-        x86_64::debugcon::write_str(
-            "[DEBUG] ZYROS_APIC_RESOURCE_REGISTRY_UNAVAILABLE\r\n",
-        );
+        x86_64::serial::write_str("[APIC-RESOURCES] available=0 reason=MADT_UNAVAILABLE\r\n");
+        x86_64::debugcon::write_str("[DEBUG] ZYROS_APIC_RESOURCE_REGISTRY_UNAVAILABLE\r\n");
         return;
     };
 
@@ -57,17 +53,13 @@ pub(super) fn report_candidate_registry(boot_info: &BootInfoSnapshot) {
                     x86_64::serial::write_str("\r\n");
                 }
             }
-            x86_64::debugcon::write_str(
-                "[DEBUG] ZYROS_APIC_RESOURCE_REGISTRY_CAPTURED\r\n",
-            );
+            x86_64::debugcon::write_str("[DEBUG] ZYROS_APIC_RESOURCE_REGISTRY_CAPTURED\r\n");
         }
         Err(error) => {
             x86_64::serial::write_str("[WARN] APIC resource registry unavailable: ");
             x86_64::serial::write_str(error.as_str());
             x86_64::serial::write_str("\r\n");
-            x86_64::debugcon::write_str(
-                "[DEBUG] ZYROS_APIC_RESOURCE_REGISTRY_UNAVAILABLE\r\n",
-            );
+            x86_64::debugcon::write_str("[DEBUG] ZYROS_APIC_RESOURCE_REGISTRY_UNAVAILABLE\r\n");
         }
     }
 }

@@ -43,13 +43,11 @@ pub(crate) fn test_resource_registry_contract() -> bool {
         kind: MemoryRegionKind::Reserved,
     }];
 
-    let candidates = [
-        IoApicCandidate {
-            id: 2,
-            physical_address: 0xfec0_0000,
-            gsi_base: 0,
-        },
-    ];
+    let candidates = [IoApicCandidate {
+        id: 2,
+        physical_address: 0xfec0_0000,
+        gsi_base: 0,
+    }];
     let valid = match ApicResourceRegistry::build_from_candidates(
         0xfee0_0000,
         &candidates,
@@ -137,14 +135,8 @@ pub(crate) fn test_resource_registry_contract() -> bool {
     {
         return false;
     }
-    if ApicResourceRegistry::build_from_candidates(
-        0x1_0000_0000,
-        &[],
-        true,
-        true,
-        32,
-        &RESERVED,
-    ) != Err(ApicResourceError::AddressOutsidePhysicalWidth)
+    if ApicResourceRegistry::build_from_candidates(0x1_0000_0000, &[], true, true, 32, &RESERVED)
+        != Err(ApicResourceError::AddressOutsidePhysicalWidth)
     {
         return false;
     }
@@ -229,14 +221,8 @@ pub(crate) fn test_resource_registry_contract() -> bool {
     {
         return false;
     }
-    if ApicResourceRegistry::build_from_candidates(
-        0xfee0_0000,
-        &candidates,
-        true,
-        true,
-        40,
-        &[],
-    ) != Err(ApicResourceError::InvalidMemoryMap)
+    if ApicResourceRegistry::build_from_candidates(0xfee0_0000, &candidates, true, true, 40, &[])
+        != Err(ApicResourceError::InvalidMemoryMap)
     {
         return false;
     }

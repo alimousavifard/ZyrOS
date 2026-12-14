@@ -878,9 +878,7 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     debugcon_write_str("[DEBUG] ZYROS_PAT_POLICY_CONTRACT_PASSED\r\n");
 
     if !arch::x86_64::interrupts::test_resource_registry_contract() {
-        arch::x86_64::serial::write_str(
-            "[FAIL] APIC resource registry contract test failed.\r\n",
-        );
+        arch::x86_64::serial::write_str("[FAIL] APIC resource registry contract test failed.\r\n");
         debugcon_write_str("[DEBUG] ZYROS_APIC_RESOURCE_REGISTRY_CONTRACT_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
