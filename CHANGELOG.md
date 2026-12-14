@@ -1,3 +1,26 @@
+## Unreleased — WP04 nested APIC module-path correction (CI #294)
+
+- CI Run `49303399454` tested source commit
+  `d148540af2bb71d7902739b6595b848983019138`
+  (`fix(apic): finish canonical formatting for detached mapping`).
+- Both Rustfmt workspaces, dependency governance (86 packages; zero policy
+  failures), Memory Core, Hosted Platform, Clippy, Kernel Release, ELF/W^X,
+  Normal ISO and Normal QEMU boot passed.
+- The first feature-gated `qemu-exception-test` kernel build failed because
+  `apic_mapping.rs` imported `cpu`, `paging_build`, `paging_inspect` and `pat`
+  from its immediate parent `interrupts` instead of the sibling `x86_64`
+  module. The `E0599` at `existing.is_some()` is downstream of the unresolved
+  `DetachedPageTable` import and must be re-evaluated after correcting paths.
+- Resolve those four architecture modules through `super::super`; keep
+  `apic_base`, `ApicAliasAuditSet`, `ApicResourceRegistry`, `MmioPage` and
+  `APIC_ALIAS_RECORD_CAPACITY` in the immediate `super` namespace.
+- Add a repository regression for the nested-module import boundary. No
+  mapping algorithm, permissions, rollback, page-table mutation, CR3/TLB,
+  allocator ownership or static resource capacity is changed.
+- The normal QEMU profile does not enable the Buddy experiment; it proves the
+  regular boot path only. WP04 remains unaccepted until the exception build
+  and all eight applicable specialized QEMU profiles pass.
+
 ## Unreleased — WP04 follow-up Rustfmt correction (CI #293)
 
 - CI Run `49300753438` tested source commit

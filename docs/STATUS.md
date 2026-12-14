@@ -10,8 +10,8 @@
 |---|---|---|
 | Latest accepted exact-commit CI | **GitHub Actions Run `49281404088`** · `e1b0646aa23f17ea579a9b8846f863e4a100e74b` | **Passed** · B2.1 WP03 read-only APIC-base snapshot |
 | Previous accepted B2.0C baseline | Run `49213185875` · `ae285068c3d1fa332235ec52b9c89e31d2761151` | **Passed** · PAT discovery and detached UC MMIO |
-| Latest WP04 candidate CI | Run `49300753438` · `c92da568654ebc453ca2f123faadc387726a962f` | **Failed at Kernel Rustfmt**; Hosted Platform Rustfmt passed |
-| Latest Python repository regressions | Run `49300753438` | **402 passed**; Project Metadata passed |
+| Latest WP04 candidate CI | Run `49303399454` · `d148540af2bb71d7902739b6595b848983019138` | **Failed at feature-gated Exception Kernel compile**; Normal QEMU boot passed |
+| Latest Python repository regressions | Run `49303399454` | **402 passed**; Project Metadata passed |
 | Python repository regressions | Run `49213185875` | **378 passed** |
 | Host Memory Core | Run `49213185875` | **89 tests passed + 1 compile-fail documentation test** |
 | QEMU-only memory telemetry build | Run `49213185875` | **90 tests passed + 1 compile-fail documentation test** |
@@ -32,6 +32,27 @@ B2.0A through B2.0C are accepted at their exact-commit CI baselines. Run
 3,008-byte BSS snapshot. Run `49213185875` accepted the read-only PAT discovery
 and detached UC MMIO mapping implementation boundary. Neither acceptance
 authorizes real APIC/IOAPIC access or Production CR3 activation.
+
+## Latest WP04 candidate — CI #49303399454
+
+- Exact tested commit: `d148540af2bb71d7902739b6595b848983019138`.
+- Both Rustfmt workspaces passed; dependency governance audited 86 packages
+  with zero policy failures. Memory Core, Hosted Platform and both Clippy
+  jobs passed.
+- Production Kernel Release, ELF inspection, W^X validation, normal ISO and
+  Normal QEMU boot passed.
+- The `qemu-exception-test` build failed because nested `apic_mapping.rs`
+  resolved `cpu`, `paging_build`, `paging_inspect` and `pat` through the
+  immediate `interrupts` module instead of the parent `x86_64` module.
+- The normal boot profile intentionally does not compile or execute the
+  WP04 Buddy/APIC detached-mapping experiment. The exception build and eight
+  specialized QEMU profiles remain unaccepted.
+- Proposed correction is limited to import paths and a Python regression test.
+  No runtime mapping, rollback, permissions, allocator, CR3/TLB or RAM-capacity
+  behavior changes.
+- Normal-profile metrics: ELF 480,328 B; PT_LOAD memory union 1,807,775 B;
+  NOBITS 1,425,408 B; stack high-water 23,736 B; minimum headroom 41,544 B.
+- Production CR3 remains NO-GO.
 
 ## Accepted B2.0C PAT/MMIO — CI #49213185875
 

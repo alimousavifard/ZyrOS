@@ -15,6 +15,16 @@ class ApicMmioMappingContractTests(unittest.TestCase):
         self.assertIn("ApicBaseMode::XApic", source)
         self.assertIn("apic_base.physical_base() != registry.local_apic_page().physical_base()", source)
 
+    def test_nested_mapping_imports_architecture_siblings_from_x86_parent(self):
+        source = (ROOT / "src/arch/x86_64/interrupts/apic_mapping.rs").read_text()
+        self.assertIn("use super::super::{", source)
+        for module in ("cpu::CpuFeatures", "paging_build::", "paging_inspect::", "pat::"):
+            self.assertIn(module, source)
+        self.assertNotRegex(
+            source,
+            r"use super::\s*\{[^}]*\b(cpu|paging_build|paging_inspect|pat)::",
+        )
+
     def test_evidence_binds_every_page_to_one_pat_snapshot(self):
         source = (ROOT / "src/arch/x86_64/interrupts/apic_mapping.rs").read_text()
         self.assertIn("audits.io_apic_count() != registry.io_apic_count()", source)

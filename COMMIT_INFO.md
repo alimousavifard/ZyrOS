@@ -25,6 +25,32 @@
 - WP03 performs read-only discovery only: no APIC/IOAPIC register access,
   MMIO mapping, CR3 transition or interrupt enablement.
 
+## Latest WP04 CI diagnosis — Run 49303399454
+
+- Source commit under test:
+  `d148540af2bb71d7902739b6595b848983019138`
+  (`fix(apic): finish canonical formatting for detached mapping`).
+- Both Rustfmt workspaces passed. Dependency governance inspected 86 packages
+  with zero policy failures. Memory Core, Hosted Platform, Clippy, Kernel
+  Release, ELF/W^X, Normal ISO and Normal QEMU boot passed.
+- The feature-gated `cargo build --locked --release --features qemu-exception-test`
+  failed with E0432 in `src/arch/x86_64/interrupts/apic_mapping.rs`: four
+  architecture sibling modules were resolved from the immediate `interrupts`
+  parent instead of `x86_64`. E0599 at `existing.is_some()` follows the
+  unresolved `DetachedPageTable` type and must be rechecked after the import fix.
+- Candidate correction: import `cpu`, `paging_build`, `paging_inspect` and
+  `pat` from `super::super`; retain APIC-local types from `super`. A Python
+  source regression now guards this boundary.
+- Normal QEMU is not WP04 evidence: its feature set omits the Buddy experiment
+  and detached APIC mapping. Exception build and all eight applicable
+  specialized QEMU profiles remain pending.
+- Resource baseline from this run: production ELF 480,328 bytes; PT_LOAD memory
+  union 1,807,775 bytes; allocated NOBITS 1,425,408 bytes. Normal QEMU stack
+  high-water 23,736 bytes; minimum headroom 41,544 bytes. The 64,951-slot
+  Buddy free-block requirement and 585-slot margin remain unchanged.
+- Production CR3 remains NO-GO; no real APIC/IOAPIC register access, volatile
+  MMIO dereference, interrupt enablement or hardware activation is authorized.
+
 ## Latest CI diagnosis — Run 49300753438
 
 - Source commit under test: `c92da568654ebc453ca2f123faadc387726a962f`

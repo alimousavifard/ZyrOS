@@ -11,11 +11,13 @@ use crate::memory::{
 
 use super::{
     apic_base::{ApicBaseMode, ApicBaseSnapshot},
+    ApicAliasAuditSet, ApicResourceRegistry, MmioPage, APIC_ALIAS_RECORD_CAPACITY,
+};
+use super::super::{
     cpu::CpuFeatures,
     paging_build::{DetachedPageTable, PageTableBuildError},
     paging_inspect::{PageTableFrameRecord, PageTableInspector, PageTableLeafRecord},
     pat::{MmioAliasAudit, PatSnapshot},
-    ApicAliasAuditSet, ApicResourceRegistry, MmioPage, APIC_ALIAS_RECORD_CAPACITY,
 };
 
 const PAGE_BYTES: u64 = 4096;
