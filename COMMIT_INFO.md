@@ -1,3 +1,23 @@
+## Latest exact-commit CI — WP05 Gate A.2.1 formatting gate (Run 49350344100)
+
+- Exact tested source commit: `637841dfe481d11a704621d51eb4dd853dd351c2`.
+- GitHub Actions Run `49350344100` (CI #301): **FAILURE**, 1m07s.
+- All 417 Python repository regressions passed. Project Metadata passed.
+  Hosted Platform Rustfmt passed.
+- Kernel workspace Rustfmt failed only on formatting in
+  `src/arch/x86_64/interrupts/active_apic_mapping.rs` and alphabetical module
+  declaration order in `src/arch/x86_64/interrupts.rs`.
+- The exact formatter diff is limited to import/module order, chained-call
+  wrapping, multiline getters/branches, and a multiline geometry-test call.
+  No semantic change is indicated by the formatter output.
+- CI stopped at Rustfmt. Dependency license audit, Memory Core tests,
+  Hosted Platform tests, Clippy, Kernel Release, ELF/W^X, ISO generation,
+  resource inventories and all nine QEMU profiles did **not** run.
+- The source/lockfile artifacts were uploaded, but no boot diagnostics or ISO
+  artifact was produced. Gate A.2.1 remains a candidate and is **not accepted**.
+- Corrective patch applies the exact Rustfmt diff to the two affected Rust
+  files and updates the CI record. A new exact-commit CI run is mandatory.
+
 ## Latest exact-commit CI — WP05 Gate A.1 accepted (Run 49338123368)
 
 - Exact tested source commit:

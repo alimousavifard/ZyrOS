@@ -1,3 +1,18 @@
+## Unreleased — WP05 Gate A.2.1 Rustfmt-only correction (CI #301)
+
+- CI Run `49350344100` tested commit
+  `637841dfe481d11a704621d51eb4dd853dd351c2` and stopped at
+  `scripts/format-rust-workspaces.sh --check`.
+- All 417 Python regressions and Project Metadata passed; Hosted Platform
+  Rustfmt passed. Kernel workspace Rustfmt failed on formatting in
+  `active_apic_mapping.rs` and canonical module ordering in `interrupts.rs`.
+- No dependency-license audit, Rust compilation, Clippy, ELF/W^X, ISO,
+  resource-inventory or QEMU acceptance gate ran after the formatting failure.
+- Apply the exact Rustfmt diff only. This correction does not change APIC
+  preflight logic or authorize active PTE mutation, TLB invalidation, MSR,
+  volatile MMIO, interrupt enablement, IRQ routing or Production CR3 activation.
+- Gate A.2.1 remains pending a fresh exact-commit CI run.
+
 ## Unreleased — WP05 Gate A.1 acceptance and Gate A.2.1 preflight candidate
 
 - GitHub Actions Run `49338123368` passed on exact source commit

@@ -299,8 +299,16 @@ authorizes real APIC/IOAPIC access or Production CR3 activation.
 - It is compiled only with `qemu-buddy-page-table-test`; no PTE writes,
   allocations, TLB plans/invalidations, MSR, volatile MMIO, heap or BSS are
   introduced by this preflight.
-- Exact-commit CI is pending. Require the preflight marker in all eight
-  specialized QEMU profiles and forbid it in Normal Boot.
+- CI Run `49350344100` (commit `637841dfe481d11a704621d51eb4dd853dd351c2`)
+  passed all 417 Python regressions and Project Metadata, but stopped at the
+  Kernel workspace Rustfmt gate. Hosted Platform Rustfmt passed. The reported
+  formatting-only diff affects this module's imports/chains/getters/branches
+  and canonical ordering in `interrupts.rs`.
+- No dependency audit, Rust build, Clippy, ELF/W^X, ISO, resource inventory or
+  QEMU profile ran in that CI execution. Gate A.2.1 remains unaccepted.
+- Apply the exact formatting correction and require a fresh exact-commit CI
+  run. The preflight marker must appear in all eight specialized profiles and
+  remain absent from Normal Boot.
 
 ## WP05 gates still blocked
 
