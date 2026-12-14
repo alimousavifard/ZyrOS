@@ -178,6 +178,11 @@ authorizes real APIC/IOAPIC access or Production CR3 activation.
   translation can be cached by the active processor.
 - The experiment is compiled only with `qemu-buddy-page-table-test` and
   reuses the existing reserved Buddy page-table pool.
+- **Latest CI:** Run `49296231505` on source commit `3b2027c` passed 402 Python
+  regressions and Project Metadata, then stopped at Kernel Rustfmt; Hosted Platform
+  Rustfmt passed. dependency governance, Kernel Build, ELF/W^X, ISO and QEMU were not run.
+- **Formatting correction candidate:** only `apic_mapping.rs` and
+  `buddy_experiment.rs` were changed to match the exact Rustfmt diff.
 - **Local validation:** 402/402 Python regressions and Project Metadata pass.
   The local environment has no Rust/Cargo/Rustfmt toolchain; exact-commit
   Rustfmt, Kernel Build, resource inventory and QEMU acceptance remain pending.

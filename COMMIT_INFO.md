@@ -25,6 +25,22 @@
 - WP03 performs read-only discovery only: no APIC/IOAPIC register access,
   MMIO mapping, CR3 transition or interrupt enablement.
 
+## Latest CI diagnosis — Run 49296231505
+
+- Source commit under test: `3b2027c` (`feat(apic): add detached xAPIC MMIO mapping transaction`).
+- Exact failure: Kernel workspace Rustfmt check; Hosted Platform Rustfmt passed.
+- The 402 repository Python regressions and project metadata check passed.
+- Kernel Release, ELF/W^X, ISO and all nine QEMU profiles were **not run** because CI stopped at Rustfmt.
+- Dependency governance did not run; the supplied governance artifact contains
+  only `platform/Cargo.lock`, not the dependency-license report.
+- The candidate correction is formatting-only in `apic_mapping.rs` and
+  `buddy_experiment.rs`; no APIC mapping, page-table, CR3, TLB, memory ownership
+  or allocator behavior is changed.
+- Local revalidation after the correction: 402/402 Python regressions and
+  Project Metadata passed. Rustfmt, Cargo, Kernel Build and QEMU still require
+  exact-commit GitHub Actions confirmation.
+- Proposed commit subject: `fix(apic): apply canonical Rust formatting to detached mapping`
+
 ## Current implementation candidate — B2.1 WP04
 
 - Stable WBS: `ZYR.02.01.02.001-WP04`; ADR-047.

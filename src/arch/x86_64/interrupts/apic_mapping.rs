@@ -85,7 +85,12 @@ impl ApicMmioEvidence {
             .ok_or(ApicMmioEvidenceError::NoExactUncacheablePatEntry)?;
 
         let local_audit = audits.local_apic_audit();
-        if !audit_matches(local_audit, registry.local_apic_page(), pat_snapshot, uc_index) {
+        if !audit_matches(
+            local_audit,
+            registry.local_apic_page(),
+            pat_snapshot,
+            uc_index,
+        ) {
             return Err(ApicMmioEvidenceError::LocalApicAuditMismatch);
         }
 
@@ -155,9 +160,7 @@ impl ApicMmioEvidenceError {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::ModeNotXApic => "detached MMIO mapping requires enabled xAPIC mode",
-            Self::NotBootstrapProcessor => {
-                "APIC MMIO evidence is not from the bootstrap processor"
-            }
+            Self::NotBootstrapProcessor => "APIC MMIO evidence is not from the bootstrap processor",
             Self::LocalApicAddressMismatch => {
                 "APIC-base snapshot does not match the Local APIC resource"
             }
@@ -510,10 +513,7 @@ pub(crate) fn exercise_detached_mapping<T: PhysicalFrameToken>(
     })
 }
 
-fn virtual_at(
-    base: VirtualAddress,
-    index: usize,
-) -> Result<VirtualAddress, ApicMmioMappingError> {
+fn virtual_at(base: VirtualAddress, index: usize) -> Result<VirtualAddress, ApicMmioMappingError> {
     let offset = (index as u64)
         .checked_mul(PAGE_BYTES)
         .ok_or(ApicMmioMappingError::InvalidVirtualRange)?;
@@ -551,12 +551,14 @@ fn translation_matches<T: PhysicalFrameToken>(
     let Some(translation) = translation else {
         return Ok(false);
     };
-    Ok(translation.physical_address().value() == page.physical_base()
-        && translation.page_size_bytes() == PAGE_BYTES
-        && translation.pat_index() == audit.pat_index().value()
-        && translation.is_writable()
-        && !translation.is_executable()
-        && !translation.is_user_accessible())
+    Ok(
+        translation.physical_address().value() == page.physical_base()
+            && translation.page_size_bytes() == PAGE_BYTES
+            && translation.pat_index() == audit.pat_index().value()
+            && translation.is_writable()
+            && !translation.is_executable()
+            && !translation.is_user_accessible(),
+    )
 }
 
 fn rollback_mapped_prefix<T: PhysicalFrameToken>(

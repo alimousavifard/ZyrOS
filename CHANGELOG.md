@@ -1,3 +1,17 @@
+## Unreleased — WP04 detached APIC mapping Rustfmt correction
+
+- Correct the two Kernel workspace formatting mismatches reported by exact-commit
+  CI Run `49296231505` in `apic_mapping.rs` and `buddy_experiment.rs`.
+- No executable logic, mapping permissions, rollback behavior, allocator state,
+  CR3 behavior, TLB behavior or resource capacities are changed.
+- The failed run passed all 402 Python regressions and project metadata checks;
+  Kernel Rustfmt stopped the workflow before dependency governance, Kernel Build, ELF/W^X, ISO or QEMU.
+- Dependency governance did not run; the supplied governance artifact contains
+  only `platform/Cargo.lock`, not the dependency-license report.
+- The corrected candidate passes 402/402 Python regressions and Project Metadata
+  locally. Exact-commit Rustfmt, Kernel Build and nine-profile QEMU acceptance
+  remain pending.
+
 ## Unreleased — B2.1 WP03 accepted; WP04 detached APIC mapping candidate
 
 - Accept WP03 from exact-commit CI Run `49281404088` on source commit
