@@ -10,8 +10,10 @@
 |---|---|---|
 | Latest accepted exact-commit CI | **GitHub Actions Run `49309782137`** · `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc` | **Passed** · B2.1 WP04 detached APIC UC mapping |
 | Previous accepted B2.0C baseline | Run `49213185875` · `ae285068c3d1fa332235ec52b9c89e31d2761151` | **Passed** · PAT discovery and detached UC MMIO |
-| Current WP05 implementation candidate | Based on accepted commit `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc` | **Gate A.1 pure decoder/GSI candidate**; exact-commit CI pending |
-| Latest Python repository regressions | Run `49309782137` | **403 passed**; Project Metadata passed |
+| Latest WP05 candidate CI #298 | Run `49328703192` · `d6a193017c27901d05e6e59e59194330f1222f4d` | **Failed at Kernel Rustfmt only**; Hosted Platform Rustfmt passed |
+| Current WP05 implementation candidate | Based on accepted WP04 commit `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc` | **Gate A.1 pure decoder/GSI candidate**; formatting correction prepared; exact-commit CI pending |
+| Latest Python repository regressions | Run `49328703192` | **410 passed**; Project Metadata passed |
+| Latest accepted Python repository regressions | Run `49309782137` | **403 passed**; Project Metadata passed |
 | Python repository regressions | Run `49213185875` | **378 passed** |
 | Host Memory Core | Run `49309782137` | **89 tests passed + 1 compile-fail documentation test** |
 | QEMU-only memory telemetry build | Run `49309782137` | **90 tests passed + 1 compile-fail documentation test** |
@@ -49,6 +51,20 @@ authorizes real APIC/IOAPIC access or Production CR3 activation.
   Buddy peak: 15 frames / five blocks; maximum occupied free-block slots: 58.
 - This accepts detached map/translate/rollback/unmap only. No active-root MMIO,
   volatile register access, Production CR3 activation or interrupt enablement.
+
+## Latest WP05 candidate CI #298 — Run 49328703192
+
+- Exact tested commit: `d6a193017c27901d05e6e59e59194330f1222f4d`.
+- All 410 Python repository regressions and Project Metadata passed.
+- Kernel Rustfmt failed only on canonical line wrapping in the two new
+  `apic_discovery` Rust files. Hosted Platform Rustfmt passed.
+- The exact formatting-only correction is prepared; no executable logic,
+  feature gating, resource capacity, MMIO, CR3/TLB or interrupt behavior changes.
+- Formal dependency governance and all later steps did not run. The early
+  `cargo metadata unavailable` diagnostic occurred before toolchain installation
+  and inspected zero packages; it is not a policy failure or successful audit.
+- Rust build, Memory Core, Hosted Platform tests, Clippy, ELF/W^X, ISO,
+  resource inventory and all nine QEMU profiles remain pending.
 
 ## Current WP05 candidate — Gate A.1 pure decoders and GSI topology
 

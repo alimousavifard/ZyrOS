@@ -33,6 +33,26 @@
 - WP04 proves detached mapping only. Active-root MMIO, volatile device access,
   Production CR3 activation and interrupt enablement remain unauthorized.
 
+## Latest WP05 candidate CI #298 — Run 49328703192
+
+- Exact tested commit: `d6a193017c27901d05e6e59e59194330f1222f4d`.
+- Repository regressions: 410 passed; Project Metadata passed.
+- Kernel Rustfmt failed only on canonical wrapping in
+  `src/arch/x86_64/interrupts/apic_discovery.rs` and
+  `src/arch/x86_64/interrupts/apic_discovery/contract.rs`.
+  Hosted Platform Rustfmt passed.
+- The patch candidate is formatting-only and follows every reported Rustfmt
+  hunk. No decoder, register-mask, GSI, arithmetic, capacity or feature-gating
+  behavior changes.
+- Formal dependency governance did not run because the workflow stopped at
+  Rustfmt. The earlier `cargo metadata unavailable` message was emitted before
+  the Rust toolchain installation and inspected zero packages; it is not a
+  license-policy finding. The uploaded governance artifact contains only
+  `platform/Cargo.lock`.
+- Kernel compilation, Memory Core/Hosted Platform Rust tests, Clippy,
+  dependency-license audit, ELF/W^X, ISO, resource inventory and QEMU profiles
+  remain unverified for this commit.
+
 ## Current implementation candidate — B2.1 WP05 Gate A.1
 
 - Stable WBS: `ZYR.02.01.02.001-WP05`; ADR-048 remains Proposed.

@@ -38,8 +38,7 @@ impl LocalApicVersion {
         Ok(Self {
             version,
             max_lvt_entry: ((raw >> 16) & 0x7f) as u8,
-            eoi_broadcast_suppression_supported:
-                (raw & LOCAL_APIC_EOI_BROADCAST_SUPPRESSION) != 0,
+            eoi_broadcast_suppression_supported: (raw & LOCAL_APIC_EOI_BROADCAST_SUPPRESSION) != 0,
         })
     }
 
@@ -69,10 +68,7 @@ pub(crate) struct IoApicId {
 }
 
 impl IoApicId {
-    pub(crate) const fn decode(
-        raw: u32,
-        io_apic_version: u8,
-    ) -> Result<Self, ApicDiscoveryError> {
+    pub(crate) const fn decode(raw: u32, io_apic_version: u8) -> Result<Self, ApicDiscoveryError> {
         let allowed_mask = match io_apic_version {
             0x11 => IO_APIC_ID_82093AA_ALLOWED_MASK,
             0x20 => IO_APIC_ID_PCH_ALLOWED_MASK,
@@ -83,8 +79,7 @@ impl IoApicId {
         }
         Ok(Self {
             id: ((raw >> 24) & 0x0f) as u8,
-            pch_scratchpad_flag:
-                io_apic_version == 0x20 && (raw & IO_APIC_PCH_BIT_15) != 0,
+            pch_scratchpad_flag: io_apic_version == 0x20 && (raw & IO_APIC_PCH_BIT_15) != 0,
         })
     }
 
@@ -131,8 +126,7 @@ impl IoApicVersion {
         Ok(Self {
             version,
             max_redirection_entry,
-            pch_pin_assertion_register_flag:
-                version == 0x20 && (raw & IO_APIC_PCH_BIT_15) != 0,
+            pch_pin_assertion_register_flag: version == 0x20 && (raw & IO_APIC_PCH_BIT_15) != 0,
         })
     }
 
@@ -163,10 +157,7 @@ pub(crate) struct IoApicRegisterSnapshot {
 }
 
 impl IoApicRegisterSnapshot {
-    pub(crate) const fn decode(
-        id_raw: u32,
-        version_raw: u32,
-    ) -> Result<Self, ApicDiscoveryError> {
+    pub(crate) const fn decode(id_raw: u32, version_raw: u32) -> Result<Self, ApicDiscoveryError> {
         let version = match IoApicVersion::decode(version_raw) {
             Ok(value) => value,
             Err(error) => return Err(error),
@@ -310,7 +301,6 @@ pub(crate) enum ApicDiscoveryError {
     GsiRangeOverflow,
     OverlappingGsiRanges,
 }
-
 
 mod contract;
 

@@ -149,9 +149,7 @@ fn test_io_apic_id_decoder() -> bool {
     if pch_scratchpad.id() != 2 || !pch_scratchpad.pch_scratchpad_flag() {
         return false;
     }
-    if IoApicId::decode(0x0200_8000, 0x11)
-        != Err(ApicDiscoveryError::ReservedIoApicIdBits)
-    {
+    if IoApicId::decode(0x0200_8000, 0x11) != Err(ApicDiscoveryError::ReservedIoApicIdBits) {
         return false;
     }
 
@@ -205,9 +203,7 @@ fn test_io_apic_version_decoder() -> bool {
 
     for version in 0u32..=0xff {
         if version != 0x11 && version != 0x20 {
-            if IoApicVersion::decode(version)
-                != Err(ApicDiscoveryError::UnsupportedIoApicVersion)
-            {
+            if IoApicVersion::decode(version) != Err(ApicDiscoveryError::UnsupportedIoApicVersion) {
                 return false;
             }
         }
@@ -228,8 +224,7 @@ fn test_io_apic_version_decoder() -> bool {
 
     for maximum in 0u32..=119 {
         let raw = (maximum << 16) | 0x20;
-        if IoApicVersion::decode(raw).map(IoApicVersion::max_redirection_entry)
-            != Ok(maximum as u8)
+        if IoApicVersion::decode(raw).map(IoApicVersion::max_redirection_entry) != Ok(maximum as u8)
         {
             return false;
         }
@@ -237,8 +232,7 @@ fn test_io_apic_version_decoder() -> bool {
 
     for maximum in 120u32..=0xff {
         let raw = (maximum << 16) | 0x20;
-        if IoApicVersion::decode(raw)
-            != Err(ApicDiscoveryError::UnsupportedMaximumRedirectionEntry)
+        if IoApicVersion::decode(raw) != Err(ApicDiscoveryError::UnsupportedMaximumRedirectionEntry)
         {
             return false;
         }
@@ -362,8 +356,7 @@ fn test_gsi_range_overflow() -> bool {
         Some(value) => value,
         None => return false,
     };
-    derive_io_apic_gsi_ranges(&registry, &snapshots)
-        == Err(ApicDiscoveryError::GsiRangeOverflow)
+    derive_io_apic_gsi_ranges(&registry, &snapshots) == Err(ApicDiscoveryError::GsiRangeOverflow)
 }
 
 #[inline(never)]

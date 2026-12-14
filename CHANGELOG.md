@@ -1,3 +1,24 @@
+## Unreleased — WP05 Gate A.1 Rustfmt-only correction (CI #298)
+
+- CI Run `49328703192` tested exact source commit
+  `d6a193017c27901d05e6e59e59194330f1222f4d`
+  (`feat(apic): add pure APIC register decoders and GSI topology contracts`).
+- All 410 Python repository regressions and Project Metadata passed.
+- Kernel workspace Rustfmt failed only on canonical line wrapping in
+  `interrupts/apic_discovery.rs` and `interrupts/apic_discovery/contract.rs`;
+  Hosted Platform Rustfmt passed. No Rust compiler, ELF, ISO or QEMU step ran.
+- The candidate correction applies only the exact formatting changes reported
+  by Rustfmt 1.100.1. Decoder logic, supported versions, reserved-bit masks,
+  GSI arithmetic, fixed capacities, feature gating and runtime behavior are
+  unchanged.
+- The formal dependency-license audit is downstream of Rustfmt and did not run.
+  The pre-toolchain diagnostic printed during the Python regression step
+  reported `cargo metadata unavailable` and zero packages; it is not a
+  dependency-policy result. The uploaded governance artifact contains only
+  `platform/Cargo.lock`, not a resolved license report.
+- Exact-commit Rustfmt, dependency governance, Rust builds, ELF/W^X, ISO and all
+  nine QEMU profiles remain required before Gate A.1 can be accepted.
+
 ## Unreleased — B2.1 WP05 Gate A.1 pure APIC decoders and GSI topology candidate
 
 - Start WP05 only after exact-commit acceptance of WP04 in CI Run
