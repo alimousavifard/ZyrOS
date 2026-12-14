@@ -1792,9 +1792,8 @@ pub fn run(
         .uncacheable_index()
         .ok_or("active PAT layout has no exact UC entry for the MMIO test")?;
     const TEST_MMIO_PHYSICAL_ADDRESS: u64 = 0xFEC0_0000;
-    let mmio_audit =
-        MmioAliasAudit::qemu_test_fixture(TEST_MMIO_PHYSICAL_ADDRESS, &pat_snapshot)
-            .map_err(|_| "QEMU MMIO test could not create its PAT-bound audit fixture")?;
+    let mmio_audit = MmioAliasAudit::qemu_test_fixture(TEST_MMIO_PHYSICAL_ADDRESS, &pat_snapshot)
+        .map_err(|_| "QEMU MMIO test could not create its PAT-bound audit fixture")?;
     let mmio_mapping = PageMapping::new(
         virtual_address,
         PhysicalAddress::new(TEST_MMIO_PHYSICAL_ADDRESS),
@@ -1817,9 +1816,7 @@ pub fn run(
         || mmio_translation.is_executable()
         || mmio_translation.is_user_accessible()
     {
-        return Err(
-            "detached UC MMIO mapping identity, PAT selector or permissions are incorrect",
-        );
+        return Err("detached UC MMIO mapping identity, PAT selector or permissions are incorrect");
     }
     let mmio_removed = page_table
         .unmap_4k(virtual_address)
@@ -1831,9 +1828,7 @@ pub fn run(
             .map_err(|_| "post-MMIO-unmap detached page-table walk failed")?
             .is_some()
     {
-        return Err(
-            "detached UC MMIO mapping did not preserve its PAT selector through unmap",
-        );
+        return Err("detached UC MMIO mapping did not preserve its PAT selector through unmap");
     }
     page_table
         .validate_empty_workspace()

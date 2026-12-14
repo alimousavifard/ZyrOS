@@ -86,7 +86,8 @@ Production CR3 activation. Production CR3 remains **NO-GO**.
 - QEMU-only synthetic test fixture validates detached map/translate/unmap and
   PAT-index retention. It does not validate live alias safety, activate CR3 or
   access the synthetic IOAPIC address.
-- Local validation: **377 Python tests passed**.
+- Local validation: **377 Python tests passed**; project metadata check passed.
+- Exact pushed-commit CI attempt: Run `49165514136`, commit `6439dd23819af9d90dad0405151af9460e863bf2`, stopped at Kernel Rustfmt before Cargo build, Clippy, license audit, ELF, ISO or QEMU. The Hosted Platform Rustfmt check passed. The CI diff identified formatting-only changes in `buddy_page_table.rs`, `paging_build.rs` and `pat.rs`; the correction is prepared against this exact source snapshot.
 - Rustfmt/Cargo/Clippy/Kernel/ELF/ISO/QEMU were not available locally; exact
   pushed-commit CI remains the acceptance gate.
 - Production CR3, real MMIO access, PAT writes and APIC/IOAPIC activation remain

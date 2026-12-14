@@ -38,7 +38,8 @@ candidate CR3, APIC, IOAPIC, MMIO or interrupts.
   complete-alias audit tokens, and detached 4 KiB UC/NX MMIO mapping.
 - QEMU-only synthetic mapping test checks detached map/translate/unmap and
   PAT-selector retention; it does not activate CR3 or access a device.
-- Local Python repository regressions: **377/377 passed**.
+- Local Python repository regressions: **377/377 passed**; project metadata check passed.
+- Exact pushed-commit CI Run `49165514136` on `6439dd23819af9d90dad0405151af9460e863bf2` stopped at Kernel Rustfmt. Hosted Platform Rustfmt passed; Kernel Cargo build, Clippy, dependency audit, ELF/W^X, ISO, resource inventory, Stack telemetry and QEMU were not reached. A formatting-only correction is prepared against the exact CI source snapshot.
 - **Not yet accepted:** Rustfmt, Cargo/Borrow Checker, Clippy, Kernel Release,
   ELF/W^X, ISO, resource inventory, Stack telemetry and nine-profile QEMU
   must pass on the exact pushed candidate commit.

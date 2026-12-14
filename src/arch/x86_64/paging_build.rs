@@ -412,10 +412,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             return Err(PageTableBuildError::MmioPatSnapshotMismatch);
         }
 
-        self.map_4k_at_physical_with_leaf_flags(
-            mapping,
-            alias_audit.pat_index().leaf_flags_4k(),
-        )
+        self.map_4k_at_physical_with_leaf_flags(mapping, alias_audit.pat_index().leaf_flags_4k())
     }
 
     /// Install one borrowed 2 MiB leaf mapping. The caller supplies the

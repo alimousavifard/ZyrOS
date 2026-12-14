@@ -306,11 +306,12 @@ impl PatError {
             Self::PhysicalRangeOverflow => "MMIO physical page range overflows",
             Self::InvalidAliasRecord => "active page-table alias record is malformed",
             Self::ConflictingAliasMemoryType => "an existing alias uses a non-UC PAT memory type",
-            Self::ConflictingAliasPermissions => "an existing MMIO alias is executable or user-accessible",
+            Self::ConflictingAliasPermissions => {
+                "an existing MMIO alias is executable or user-accessible"
+            }
         }
     }
 }
-
 
 const fn alias_policy_compatible(
     memory_type: PatMemoryType,
@@ -395,9 +396,7 @@ pub fn test_contract() -> bool {
     )];
     // SAFETY: the one-element fixture is the complete synthetic alias
     // inventory for this isolated policy contract; no hardware tables exist.
-    let accepted_audit = match unsafe {
-        default.audit_mmio_page_aliases(0xfee0_0000, &uc_alias)
-    } {
+    let accepted_audit = match unsafe { default.audit_mmio_page_aliases(0xfee0_0000, &uc_alias) } {
         Ok(audit) => audit,
         Err(_) => return false,
     };
