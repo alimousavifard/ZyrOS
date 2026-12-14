@@ -1359,6 +1359,229 @@ fn audit_physical_aliases(
     Ok(summary)
 }
 
+/// Report every active virtual alias of every active page-table frame.
+///
+/// This is a read-only diagnostic gate. It inventories aliases one physical
+/// frame at a time using caller-owned storage; no active PTE or TLB state is
+/// changed. Executable, HHDM, large-leaf, user-accessible and shared-slot
+/// records are printed individually so the next NX transaction can be
+/// designed from complete evidence rather than from the first failing alias.
+fn report_active_table_alias_topology(
+    active: &PageTableInspector<'_>,
+    direct_map: &DirectMapView,
+    active_tables: &[PageTableFrameRecord],
+    storage: &mut [PageTableLeafRecord],
+) -> Result<(), &'static str> {
+    if active_tables.is_empty() || storage.is_empty() {
+        return Err("active page-table alias topology requires non-empty bounded storage");
+    }
+
+    let mut total_alias_records = 0u64;
+    let mut total_hhdm_aliases = 0u64;
+    let mut total_executable_aliases = 0u64;
+    let mut total_non_hhdm_executable_aliases = 0u64;
+    let mut total_large_executable_aliases = 0u64;
+    let mut total_user_aliases = 0u64;
+    let mut total_duplicate_pte_slots = 0u64;
+
+    for (frame_index, frame) in active_tables.iter().copied().enumerate() {
+        let frame_physical = frame.physical_address();
+        let hhdm_virtual = direct_map
+            .offset()
+            .checked_add(frame_physical)
+            .ok_or("active page-table HHDM address overflowed during alias reporting")?;
+        let alias_count = active
+            .collect_physical_aliases(frame_physical, PAGE_BYTES, storage)
+            .map_err(|_| {
+                "complete active page-table physical-alias inventory failed or exceeded storage"
+            })?;
+        if alias_count == 0 {
+            return Err("active page-table frame has no physical aliases in the active root");
+        }
+
+        let mut frame_hhdm_aliases = 0u64;
+        let mut frame_executable_aliases = 0u64;
+        let mut frame_non_hhdm_executable_aliases = 0u64;
+        let mut frame_large_executable_aliases = 0u64;
+        let mut frame_user_aliases = 0u64;
+        let mut frame_duplicate_pte_slots = 0u64;
+
+        for (alias_index, alias) in storage[..alias_count].iter().copied().enumerate() {
+            let leaf_bytes = alias.page_size_bytes();
+            if leaf_bytes < PAGE_BYTES || !leaf_bytes.is_power_of_two() {
+                return Err("active page-table alias inventory reported an invalid leaf size");
+            }
+
+            let physical_offset = frame_physical
+                .checked_sub(alias.physical_base())
+                .ok_or("active page-table alias base exceeds its target frame")?;
+            if physical_offset >= leaf_bytes {
+                return Err("active page-table alias does not cover its target frame");
+            }
+            let alias_virtual_for_frame = alias
+                .virtual_base()
+                .checked_add(physical_offset)
+                .ok_or("active page-table alias virtual address overflowed")?;
+            let is_hhdm_alias = alias_virtual_for_frame == hhdm_virtual;
+            let permissions = alias.permissions();
+            let is_executable = permissions.is_executable();
+            let is_user = permissions.is_user_accessible();
+            let is_large = leaf_bytes != PAGE_BYTES;
+
+            if is_hhdm_alias {
+                frame_hhdm_aliases = frame_hhdm_aliases
+                    .checked_add(1)
+                    .ok_or("active page-table HHDM alias counter overflowed")?;
+            }
+            if is_executable {
+                frame_executable_aliases = frame_executable_aliases
+                    .checked_add(1)
+                    .ok_or("active page-table executable alias counter overflowed")?;
+                if !is_hhdm_alias {
+                    frame_non_hhdm_executable_aliases = frame_non_hhdm_executable_aliases
+                        .checked_add(1)
+                        .ok_or("non-HHDM executable alias counter overflowed")?;
+                }
+                if is_large {
+                    frame_large_executable_aliases = frame_large_executable_aliases
+                        .checked_add(1)
+                        .ok_or("large executable alias counter overflowed")?;
+                }
+            }
+            if is_user {
+                frame_user_aliases = frame_user_aliases
+                    .checked_add(1)
+                    .ok_or("active page-table user-alias counter overflowed")?;
+            }
+
+            let mut duplicate_pte_slot = false;
+            for previous in storage[..alias_index].iter().copied() {
+                if previous.table_physical_address() == alias.table_physical_address()
+                    && previous.entry_index() == alias.entry_index()
+                {
+                    duplicate_pte_slot = true;
+                    break;
+                }
+            }
+            if duplicate_pte_slot {
+                frame_duplicate_pte_slots = frame_duplicate_pte_slots
+                    .checked_add(1)
+                    .ok_or("active page-table duplicate PTE-slot counter overflowed")?;
+            }
+
+            // Emit every alias record. The inventory is bounded by the
+            // existing 128-record workspace, so diagnostics remain finite.
+            let writable = if permissions.is_writable() { 1 } else { 0 };
+            let user = if is_user { 1 } else { 0 };
+            let executable = if is_executable { 1 } else { 0 };
+            let hhdm = if is_hhdm_alias { 1 } else { 0 };
+            let duplicate = if duplicate_pte_slot { 1 } else { 0 };
+
+            crate::arch::x86_64::serial::write_str("[APIC-TABLE-ALIAS] frame_index=");
+            crate::arch::x86_64::serial::write_dec_u64(frame_index as u64);
+            crate::arch::x86_64::serial::write_str(" frame_physical=");
+            crate::arch::x86_64::serial::write_hex_u64(frame_physical);
+            crate::arch::x86_64::serial::write_str(" level=");
+            crate::arch::x86_64::serial::write_dec_u64(frame.level() as u64);
+            crate::arch::x86_64::serial::write_str(" alias_index=");
+            crate::arch::x86_64::serial::write_dec_u64(alias_index as u64);
+            crate::arch::x86_64::serial::write_str(" alias_virtual_for_frame=");
+            crate::arch::x86_64::serial::write_hex_u64(alias_virtual_for_frame);
+            crate::arch::x86_64::serial::write_str(" alias_virtual_base=");
+            crate::arch::x86_64::serial::write_hex_u64(alias.virtual_base());
+            crate::arch::x86_64::serial::write_str(" alias_physical_base=");
+            crate::arch::x86_64::serial::write_hex_u64(alias.physical_base());
+            crate::arch::x86_64::serial::write_str(" leaf_bytes=");
+            crate::arch::x86_64::serial::write_dec_u64(leaf_bytes);
+            crate::arch::x86_64::serial::write_str(" pte_table_physical=");
+            crate::arch::x86_64::serial::write_hex_u64(alias.table_physical_address());
+            crate::arch::x86_64::serial::write_str(" pte_index=");
+            crate::arch::x86_64::serial::write_dec_u64(alias.entry_index() as u64);
+            crate::arch::x86_64::serial::write_str(" raw_entry=");
+            crate::arch::x86_64::serial::write_hex_u64(alias.raw_entry());
+            crate::arch::x86_64::serial::write_str(" writable=");
+            crate::arch::x86_64::serial::write_dec_u64(writable);
+            crate::arch::x86_64::serial::write_str(" user=");
+            crate::arch::x86_64::serial::write_dec_u64(user);
+            crate::arch::x86_64::serial::write_str(" executable=");
+            crate::arch::x86_64::serial::write_dec_u64(executable);
+            crate::arch::x86_64::serial::write_str(" hhdm=");
+            crate::arch::x86_64::serial::write_dec_u64(hhdm);
+            crate::arch::x86_64::serial::write_str(" duplicate_pte_slot=");
+            crate::arch::x86_64::serial::write_dec_u64(duplicate);
+            crate::arch::x86_64::serial::write_str("\r\n");
+        }
+
+        if frame_hhdm_aliases != 1 {
+            return Err("active page-table frame does not have exactly one HHDM alias");
+        }
+
+        total_alias_records = total_alias_records
+            .checked_add(alias_count as u64)
+            .ok_or("active page-table alias-record counter overflowed")?;
+        total_hhdm_aliases = total_hhdm_aliases
+            .checked_add(frame_hhdm_aliases)
+            .ok_or("active page-table HHDM alias counter overflowed")?;
+        total_executable_aliases = total_executable_aliases
+            .checked_add(frame_executable_aliases)
+            .ok_or("active page-table executable alias counter overflowed")?;
+        total_non_hhdm_executable_aliases = total_non_hhdm_executable_aliases
+            .checked_add(frame_non_hhdm_executable_aliases)
+            .ok_or("active page-table non-HHDM executable alias counter overflowed")?;
+        total_large_executable_aliases = total_large_executable_aliases
+            .checked_add(frame_large_executable_aliases)
+            .ok_or("active page-table large executable alias counter overflowed")?;
+        total_user_aliases = total_user_aliases
+            .checked_add(frame_user_aliases)
+            .ok_or("active page-table user-alias counter overflowed")?;
+        total_duplicate_pte_slots = total_duplicate_pte_slots
+            .checked_add(frame_duplicate_pte_slots)
+            .ok_or("active page-table duplicate PTE-slot counter overflowed")?;
+
+        crate::arch::x86_64::serial::write_str("[APIC-TABLE-ALIAS-FRAME] physical=");
+        crate::arch::x86_64::serial::write_hex_u64(frame_physical);
+        crate::arch::x86_64::serial::write_str(" level=");
+        crate::arch::x86_64::serial::write_dec_u64(frame.level() as u64);
+        crate::arch::x86_64::serial::write_str(" aliases=");
+        crate::arch::x86_64::serial::write_dec_u64(alias_count as u64);
+        crate::arch::x86_64::serial::write_str(" hhdm=");
+        crate::arch::x86_64::serial::write_dec_u64(frame_hhdm_aliases);
+        crate::arch::x86_64::serial::write_str(" executable=");
+        crate::arch::x86_64::serial::write_dec_u64(frame_executable_aliases);
+        crate::arch::x86_64::serial::write_str(" non_hhdm_executable=");
+        crate::arch::x86_64::serial::write_dec_u64(frame_non_hhdm_executable_aliases);
+        crate::arch::x86_64::serial::write_str(" large_executable=");
+        crate::arch::x86_64::serial::write_dec_u64(frame_large_executable_aliases);
+        crate::arch::x86_64::serial::write_str(" user=");
+        crate::arch::x86_64::serial::write_dec_u64(frame_user_aliases);
+        crate::arch::x86_64::serial::write_str(" duplicate_pte_slots=");
+        crate::arch::x86_64::serial::write_dec_u64(frame_duplicate_pte_slots);
+        crate::arch::x86_64::serial::write_str("\r\n");
+    }
+
+    crate::arch::x86_64::serial::write_str("[APIC-TABLE-ALIAS-SUMMARY] frames=");
+    crate::arch::x86_64::serial::write_dec_u64(active_tables.len() as u64);
+    crate::arch::x86_64::serial::write_str(" aliases=");
+    crate::arch::x86_64::serial::write_dec_u64(total_alias_records);
+    crate::arch::x86_64::serial::write_str(" hhdm=");
+    crate::arch::x86_64::serial::write_dec_u64(total_hhdm_aliases);
+    crate::arch::x86_64::serial::write_str(" executable=");
+    crate::arch::x86_64::serial::write_dec_u64(total_executable_aliases);
+    crate::arch::x86_64::serial::write_str(" non_hhdm_executable=");
+    crate::arch::x86_64::serial::write_dec_u64(total_non_hhdm_executable_aliases);
+    crate::arch::x86_64::serial::write_str(" large_executable=");
+    crate::arch::x86_64::serial::write_dec_u64(total_large_executable_aliases);
+    crate::arch::x86_64::serial::write_str(" user=");
+    crate::arch::x86_64::serial::write_dec_u64(total_user_aliases);
+    crate::arch::x86_64::serial::write_str(" duplicate_pte_slots=");
+    crate::arch::x86_64::serial::write_dec_u64(total_duplicate_pte_slots);
+    crate::arch::x86_64::serial::write_str(" mutation=0 tlb_invalidations=0 status=complete\r\n");
+    crate::arch::x86_64::debugcon::write_str(
+        "[DEBUG] ZYROS_ACTIVE_TABLE_ALIAS_TOPOLOGY_COMPLETE\r\n",
+    );
+    Ok(())
+}
+
 fn align_up(value: u64, alignment: u64) -> Option<u64> {
     value
         .checked_add(alignment.checked_sub(1)?)
@@ -1892,6 +2115,22 @@ pub fn run(
         released
     };
     stack_checkpoint("buddy_workspace_released", stack_start, stack_end);
+
+    // CI #307 identified ten executable HHDM aliases, with the first active
+    // root alias using a 4 KiB leaf. Inventory every physical alias of every
+    // active table frame before designing the NX transaction. This report is
+    // strictly read-only and does not authorize active PTE publication.
+    report_active_table_alias_topology(
+        active,
+        direct_map,
+        refreshed_active_page_table_frames,
+        physical_alias_records,
+    )?;
+    stack_checkpoint(
+        "buddy_active_table_alias_topology_complete",
+        stack_start,
+        stack_end,
+    );
 
     // Gate A.2.2.1: prepare the active-root transaction without publishing
     // any active PTE. This proves the live page-table path, PAT/alias policy,

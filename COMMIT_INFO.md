@@ -1,3 +1,34 @@
+## Latest exact-commit CI — WP05 A.2.2.1 active-table HHDM alias finding (Run 49388657701)
+
+- Exact tested source commit: `4fc25c41ddc6a0f62cff73ce045afd23ccc1fd7f`.
+- GitHub Actions Run `49388657701` (CI #307): **FAILURE** at the exception-test
+  QEMU step after the 30-second harness timeout.
+- 426 Python regressions and Project Metadata passed.
+- Both Rustfmt workspaces passed; dependency governance inspected 86 packages
+  with zero policy failures.
+- Memory Core host passed 89 tests plus one compile-fail doc test; QEMU
+  telemetry tests and freestanding check passed; Hosted Platform passed
+  33 tests; both Clippy jobs passed.
+- Kernel Release, ELF inspection, W^X, normal/exception ISO generation and
+  Normal QEMU boot passed.
+- Exception QEMU completed the 16-frame Buddy HHDM NX transaction and detached
+  APIC MMIO mapping tests, then failed closed:
+  `count=10 first_physical=0x000000000ff7d000
+  first_hhdm_virtual=0xffff80000ff7d000 first_leaf_bytes=4096`.
+  The first frame is the active CR3 root. No active APIC PTE was written and
+  no TLB invalidation was performed.
+- The exception kernel halted after the fail-closed result; the QEMU harness
+  terminated it on timeout. IST, CR3 rollback, HHDM NX rollback and four Buddy
+  capacity-fallback profiles were not reached.
+- Production ELF: 480,304 B; SHA-256
+  `91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`;
+  PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B.
+- Validation ELF: 625,552 B; PT_LOAD memory 2,061,615 B; allocated NOBITS
+  1,609,728 B. Validation-only NOBITS overhead versus Production: 184,320 B.
+- Bootstrap stack high-water: 23,736 B; minimum headroom: 41,544 B.
+- Gate A.2.2.1 remains unaccepted. Complete physical-alias topology is the
+  next read-only diagnostic gate; A.2.2.2 PTE publication remains NO-GO.
+
 ## Latest exact-commit CI — WP05 A.2.2.1 HHDM diagnostic formatting (Run 49385424586)
 
 - Exact tested source commit: `1d1458e2c9b4392655fc68df9556e812da7a8674`.

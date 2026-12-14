@@ -1,3 +1,20 @@
+## Unreleased — WP05 active page-table alias topology diagnostic
+
+- CI Run `49388657701` tested commit
+  `4fc25c41ddc6a0f62cff73ce045afd23ccc1fd7f`. All static/build gates and
+  Normal QEMU passed; exception-test QEMU failed closed at active-table HHDM
+  NX audit.
+- The diagnostic reported ten executable active-table HHDM translations. The
+  first is physical frame `0x0ff7d000`, the active CR3 root, via HHDM virtual
+  `0xffff80000ff7d000` with a 4 KiB leaf.
+- The 4 KiB first leaf does not prove all aliases are 4 KiB or that every
+  physical alias has been inventoried. Added a read-only complete alias
+  topology report for each active page-table frame, including leaf size,
+  PTE storage frame/slot, raw entry and effective permissions.
+- The diagnostic performs no active PTE writes and no TLB invalidations.
+  Active PTE publication remains blocked pending complete alias evidence and
+  a separately reviewed NX transaction.
+
 ## Unreleased — CI #306 Rustfmt correction for HHDM alias diagnostics
 
 - Exact tested source commit: `1d1458e2c9b4392655fc68df9556e812da7a8674`;

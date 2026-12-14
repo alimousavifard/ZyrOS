@@ -1,6 +1,6 @@
 # ZyrOS engineering status
 
-**Snapshot date:** 2026-12-14
+**Snapshot date:** 2026-12-15
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable or generally usable OS release.
 
@@ -8,20 +8,20 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49385424586`** · `1d1458e2c9b4392655fc68df9556e812da7a8674` | **Failed** · Kernel Rustfmt; diagnostic code not compiled or run |
+| Latest exact-commit CI | **Run `49388657701`** · `4fc25c41ddc6a0f62cff73ce045afd23ccc1fd7f` | **Failed** · exception-test QEMU; complete alias topology diagnostic now prepared |
 | WP05 Gate A.1 | Run `49338123368` · `9106d521bcb634758a14c0f17290ef3313dfbbe9` | **Accepted** · pure APIC decoders and GSI topology |
 | WP05 Gate A.2.1 | Run `49361261614` | **Accepted** · active-root window/guards preflight, no-MSR snapshot and precise software-write evidence |
-| Current implementation candidate | Based on CI #306 | **WP05 Gate A.2.2.1** · HHDM blocker diagnostic added; CI stopped at Rustfmt before compile/QEMU; underlying executable alias remains unresolved |
-| Latest Python regressions | Run `49385424586` | **426 passed** |
-| Project Metadata | Run `49385424586` | Passed |
-| Rustfmt / dependency governance | Run `49385424586` | Hosted Platform Rustfmt passed; Kernel Rustfmt failed; dependency audit not reached |
-| Memory Core / Hosted Platform | Run `49385424586` | Not reached after Kernel Rustfmt failure |
-| Clippy / Kernel / ELF / W^X | Run `49385424586` | Not reached |
-| ISO / Normal QEMU | Run `49385424586` | Not reached |
-| Exception-test QEMU | Run `49385424586` | Not reached; CI stopped at Kernel Rustfmt |
-| Production ELF | Run `49361261614` | 480,304 B; PT_LOAD memory union 1,807,743 B; allocated NOBITS 1,425,408 B |
-| Validation ELF | Run `49361261614` | 615,624 B; PT_LOAD memory union 2,061,183 B; allocated NOBITS 1,609,728 B; validation `.bss` 1,544,192 B |
-| Bootstrap Stack | Run `49361261614` | High-water 23,736 B; minimum headroom 41,544 B |
+| Current implementation candidate | Based on CI #307 | **WP05 Gate A.2.2.1** · diagnostic executed; 10 executable HHDM aliases reported, first is active CR3 root with a 4 KiB leaf; all physical aliases still need enumeration |
+| Latest Python regressions | Run `49388657701` | **426 passed** |
+| Project Metadata | Run `49388657701` | Passed |
+| Rustfmt / dependency governance | Run `49388657701` | Both Rustfmt workspaces passed; 86 packages inspected; 0 policy failures |
+| Memory Core / Hosted Platform | Run `49388657701` | Memory Core host 89 tests + compile-fail doc test passed; telemetry suite passed; freestanding check passed; Hosted Platform 33 tests passed |
+| Clippy / Kernel / ELF / W^X | Run `49388657701` | Both Clippy jobs, Kernel Release, ELF inspection and W^X checks passed |
+| ISO / Normal QEMU | Run `49388657701` | Normal and exception ISOs built; Normal QEMU passed |
+| Exception-test QEMU | Run `49388657701` | Failed after 30 s at active-table HHDM NX audit; 10 executable HHDM aliases; first alias is active CR3 root, 4 KiB leaf |
+| Production ELF | Run `49388657701` | 480,304 B; PT_LOAD memory union 1,807,743 B; allocated NOBITS 1,425,408 B; SHA-256 unchanged from prior baseline |
+| Validation ELF | Run `49388657701` | 625,552 B; PT_LOAD memory union 2,061,615 B; allocated NOBITS 1,609,728 B; validation `.bss` 1,544,192 B |
+| Bootstrap Stack | Run `49388657701` | High-water 23,736 B; minimum headroom 41,544 B |
 | Runtime allocator telemetry | Run `49361261614` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks |
 | Buddy free-block metadata | Run `49361261614` | 64,951 required of 65,536 slots; margin 585 slots |
 | Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
@@ -32,6 +32,48 @@ regression: the Ubuntu host-tools installation step took about 374.6 seconds
 because the selected `azure.archive.ubuntu.com` mirror delivered about
 60.9 KB/s. Kernel build and QEMU timings remained near the prior run. Do not
 remove validation gates to hide this external download delay.
+
+## CI #307 runtime alias finding and next diagnostic gate
+
+Run `49388657701` tested exact source commit
+`4fc25c41ddc6a0f62cff73ce045afd23ccc1fd7f`. The 426 Python regressions,
+Project Metadata, both Rustfmt workspaces, dependency governance (86 packages,
+zero policy failures), Memory Core host (89 tests plus compile-fail doc test),
+QEMU telemetry tests, freestanding Memory Core check, Hosted Platform (33
+tests), both Clippy jobs, Kernel Release, ELF inspection, W^X, normal/exception
+ISO generation and Normal QEMU boot passed.
+
+The exception-test QEMU profile reached the Buddy-backed page-table experiment.
+The 16-frame Buddy HHDM NX transaction completed, detached APIC MMIO mapping
+and rollback checks passed, then the active-root planner failed closed:
+
+`[APIC-ACTIVE-TXN-BLOCKER] reason=active_table_hhdm_executable count=10 first_physical=0x000000000ff7d000 first_hhdm_virtual=0xffff80000ff7d000 first_leaf_bytes=4096 policy=fail_closed active_pte_writes=0 tlb_invalidations=0`
+
+The first physical frame is the active CR3 root. The reported 4 KiB leaf
+supports a per-entry NX design for that alias, but the diagnostic count does
+not reveal every other physical alias or prove that all ten executable
+translations are unique 4 KiB leaf slots. The next candidate therefore adds a
+read-only, per-frame `collect_physical_aliases` inventory and reports leaf
+size, PTE storage frame/slot, raw entry and effective permissions. It does not
+write PTEs or invalidate TLB entries.
+
+The exception-test kernel then remains halted after the fail-closed error;
+the 30-second QEMU harness timeout is the test failure. The QEMU debug log's
+CPU-reset snapshot is shutdown diagnostics, not evidence of a guest triple
+fault. IST, CR3 rollback, HHDM-NX rollback and four Buddy capacity-fallback
+profiles were not reached because the workflow stopped at the exception
+profile.
+
+Production ELF remains 480,304 B with SHA-256
+`91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`;
+PT_LOAD memory is 1,807,743 B and allocated NOBITS is 1,425,408 B.
+Validation ELF is 625,552 B; validation allocated NOBITS is 1,609,728 B.
+The 184,320-byte NOBITS delta is validation-only test workspace/code, not a
+Production BSS increase. Bootstrap stack high-water is 23,736 B and minimum
+headroom is 41,544 B.
+
+Gate A.2.2.1 remains unaccepted. Do not publish active APIC PTEs, enable
+interrupts, touch APIC registers, activate Production CR3 or start SMP.
 
 ## CI #306 formatting failure and correction
 

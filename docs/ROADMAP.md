@@ -274,7 +274,7 @@ The normal boot's expected production activation decision remains `NO-GO`.
 ## B2 — Interrupt controller and hardware timer
 
 The design phase is recorded in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
-WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted. CI #305 passed build/resource gates but failed closed in exception QEMU because an active page-table HHDM alias is executable. CI #306 then stopped at Kernel Rustfmt before compiling the diagnostic-only follow-up. A.2.2.1 remains blocked pending runtime alias/leaf evidence and a complete NX-remediation design; A.2.2.2/2.2.3 and Gate B remain blocked.
+WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted. CI #307 passed build/resource gates and Normal QEMU, then exception QEMU reported ten executable active-table HHDM aliases; the first is the active CR3 root through a 4 KiB leaf. A.2.2.1 remains blocked pending complete physical-alias topology and a safe NX transaction; A.2.2.2/2.2.3 and Gate B remain blocked.
 
 Required sequence:
 1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
@@ -389,8 +389,10 @@ This is a real memory-permission precondition, not a CI-host issue. The
 16-frame Buddy HHDM NX transaction covers only its dedicated test zone; it
 does not harden all active page-table frames. CI #306 failed at Kernel Rustfmt
 before the diagnostic-only follow-up compiled or ran. Do not remove the NX
-check. The diagnostic-only follow-up reports the number of executable table
-aliases, first physical frame, HHDM virtual address and leaf size.
+check. CI #307's diagnostic-only follow-up reports the number of executable table
+HHDM aliases, first physical frame, HHDM virtual address and leaf size. The
+next candidate adds a complete read-only physical-alias inventory for each
+active table frame; it has not yet been accepted by CI.
 
 Before A.2.2.1 can pass, design a separate NX-hardening transaction that
 inventories every alias. A 4 KiB leaf can be handled with an exact PTE
