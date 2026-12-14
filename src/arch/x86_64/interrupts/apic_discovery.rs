@@ -6,7 +6,7 @@
 
 use super::{ApicResourceRegistry, MAX_IO_APICS};
 
-const LOCAL_APIC_VERSION_ALLOWED_MASK: u32 = 0x017f_00ff;
+const LOCAL_APIC_VERSION_ALLOWED_MASK: u32 = 0x01ff_00ff;
 const LOCAL_APIC_EOI_BROADCAST_SUPPRESSION: u32 = 1 << 24;
 const IO_APIC_ID_82093AA_ALLOWED_MASK: u32 = 0x0f00_0000;
 const IO_APIC_ID_PCH_ALLOWED_MASK: u32 = 0x0f00_8000;
@@ -37,7 +37,7 @@ impl LocalApicVersion {
 
         Ok(Self {
             version,
-            max_lvt_entry: ((raw >> 16) & 0x7f) as u8,
+            max_lvt_entry: ((raw >> 16) & 0xff) as u8,
             eoi_broadcast_suppression_supported: (raw & LOCAL_APIC_EOI_BROADCAST_SUPPRESSION) != 0,
         })
     }

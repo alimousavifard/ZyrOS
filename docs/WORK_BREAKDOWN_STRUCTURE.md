@@ -34,7 +34,7 @@ a higher level until its dependencies and design are understood.
 | `ZYR.02.01.01.003` | MADT/FADT bounded snapshots | Accepted by exact-commit CI Run `49159012712`; legacy alias B2.0B.2 |
 | `ZYR.02.01.01.004` | PAT discovery and UC MMIO mapping | Accepted by exact-commit CI Run `49213185875` |
 | `ZYR.02.01.02` | Interrupt and timer architecture | Planned; requires MADT/FADT and PAT/MMIO |
-| `ZYR.02.01.02.001` | APIC resources, xAPIC/IOAPIC, IRQ vectoring and dispatch | In Progress — WP01–WP04 Accepted; WP05 Gate A.1 candidate; Gate A.2/B and IRQ dispatch pending |
+| `ZYR.02.01.02.001` | APIC resources, xAPIC/IOAPIC, IRQ vectoring and dispatch | In Progress — WP01–WP04 Accepted; WP05 Gate A.1 CI #299 passed but held for Local APIC Max-LVT width correction; Gate A.2/B and IRQ dispatch pending |
 | `ZYR.02.01.02.002` | Hardware timer calibration and one-shot timer | Planned; legacy alias B2.2 |
 | `ZYR.02.01.02.003` | Timer/IRQ QEMU proof and route enablement | Planned; legacy aliases B2.3/B2.4 |
 | `ZYR.02.02` | CPU execution and concurrency | Boot-time BSP only; SMP/threading/scheduling remain future work |

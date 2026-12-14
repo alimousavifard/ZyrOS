@@ -1,3 +1,27 @@
+## Unreleased — WP05 Gate A.1 Local APIC Max LVT field-width correction
+
+- CI Run `49332299987` passed on source commit
+  `768681c438bfaab48c1ed0dd5b92ac0507c2ac93`: 410 Python regressions,
+  Project Metadata, both Rustfmt workspaces, dependency governance
+  (86 packages, zero policy failures), Memory Core, Hosted Platform, Clippy,
+  Kernel Release, ELF/W^X, both ISOs and all nine QEMU profiles.
+- The APIC discovery contract marker passed in all eight specialized QEMU
+  profiles; Normal Boot correctly omitted the validation-only feature.
+- A subsequent independent review of Intel SDM Vol. 3A §12.4.8, Figure 12-7,
+  found a field-width defect not caught by the tests: Max LVT Entry is bits
+  23:16 (eight bits), not bits 22:16 (seven bits). Bit 23 is valid field data;
+  EOI-broadcast suppression is bit 24; bits 31:25 are reserved.
+- Correct the decoder mask to `0x01ff_00ff`, extract `(raw >> 16) & 0xff`,
+  accept bit 23, test the full 0..=255 index and 1..=256 count, and continue
+  rejecting bits 25..31. The Rust and Python contracts now include the
+  regression.
+- Gate A.1 is not accepted yet despite the green CI: the prior contract
+  encoded the same incorrect seven-bit assumption. Require a new exact-commit
+  Rustfmt/build/ELF/ISO/all-nine-QEMU run before acceptance.
+- The decoder remains QEMU-feature-only. No MMIO, volatile access, MSR access,
+  active-root mapping, TLB/CR3 mutation, interrupt operation or permanent
+  Production BSS/heap change is introduced.
+
 ## Unreleased — WP05 Gate A.1 Rustfmt-only correction (CI #298)
 
 - CI Run `49328703192` tested exact source commit

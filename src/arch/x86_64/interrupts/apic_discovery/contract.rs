@@ -73,20 +73,26 @@ fn test_local_apic_version_decoder() -> bool {
         Ok(value) => value,
         Err(_) => return false,
     };
-    let maximum_lvt = match LocalApicVersion::decode(0x007f_0010) {
+    let bit_23_lvt = match LocalApicVersion::decode(0x0080_0010) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    let maximum_lvt = match LocalApicVersion::decode(0x00ff_0010) {
         Ok(value) => value,
         Err(_) => return false,
     };
     if minimum.version() != 0x10
         || minimum.eoi_broadcast_suppression_supported()
         || maximum.version() != 0x15
-        || maximum_lvt.max_lvt_entry() != 127
-        || maximum_lvt.lvt_entry_count() != 128
+        || bit_23_lvt.max_lvt_entry() != 128
+        || bit_23_lvt.lvt_entry_count() != 129
+        || maximum_lvt.max_lvt_entry() != 255
+        || maximum_lvt.lvt_entry_count() != 256
     {
         return false;
     }
 
-    for reserved_bit in (8u32..=15).chain(23u32..=23).chain(25u32..=31) {
+    for reserved_bit in (8u32..=15).chain(25u32..=31) {
         if LocalApicVersion::decode((1u32 << reserved_bit) | 0x14)
             != Err(ApicDiscoveryError::ReservedLocalApicVersionBits)
         {
@@ -94,7 +100,7 @@ fn test_local_apic_version_decoder() -> bool {
         }
     }
 
-    if LocalApicVersion::decode(0x0080_0010)
+    if LocalApicVersion::decode(0x0200_0010)
         != Err(ApicDiscoveryError::ReservedLocalApicVersionBits)
     {
         return false;

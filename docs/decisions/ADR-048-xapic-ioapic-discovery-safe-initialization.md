@@ -34,9 +34,9 @@ a pure-contract subphase and an active-root mapping subphase.
    and unsupported versions without touching hardware.
 2. The Local APIC Version register decoder accepts integrated APIC versions
    `0x10..=0x15`; version values outside this range are rejected. It extracts
-   the 7-bit maximum-LVT-entry index from bits 16–22 and EOI-broadcast
-   suppression support from bit 24. Bits 8–15, 23 and 25–31 are reserved and
-   must be zero.
+   the 8-bit maximum-LVT-entry index from bits 16–23 and EOI-broadcast
+   suppression support from bit 24. Bits 8–15 and 25–31 are reserved and must
+   be zero. Bit 23 is part of the Max LVT Entry field, not a reserved bit.
 3. The IOAPIC ID decoder extracts bits 24–27 and reconciles the decoded
    4-bit ID with the corresponding validated MADT registry record. The
    implementation-specific bit 15 is reserved on Intel 82093AA (`0x11`) but
@@ -138,6 +138,23 @@ explicitly approves the first volatile access.
   Version value `0x00770020`, and RTE119 at selector indices `0xFE–0xFF`.
   https://cdrdv2-public.intel.com/631120/631120-002.pdf
 
+
+## Post-CI specification correction — Local APIC Max LVT width
+
+GitHub Actions Run `49332299987` passed on source commit
+`768681c438bfaab48c1ed0dd5b92ac0507c2ac93`, including the QEMU decoder
+contract. A subsequent independent review of Intel SDM Vol. 3A §12.4.8,
+Figure 12-7, found that the candidate decoder incorrectly treated bit 23 as
+reserved and decoded Max LVT Entry as seven bits. The architectural field is
+bits 23:16 (eight bits); EOI-broadcast suppression is bit 24, and bits 31:25
+are reserved. The CI contract mirrored the same mistaken seven-bit
+assumption, so its green result did not expose the defect.
+
+The Gate A.1 acceptance is therefore withheld pending the exact-commit
+correction and full CI rerun. The corrected decoder accepts bit 23 as part of
+the field, supports the full 0..=255 encoded index (with a 16-bit count of
+1..=256), and continues to reject bits 25..31. This correction remains
+feature-gated and does not add hardware access or production storage.
 
 The explicit IOAPIC version whitelist is a ZyrOS support policy, not a claim
 that no other IOAPIC implementations exist. The 82093AA datasheet specifies

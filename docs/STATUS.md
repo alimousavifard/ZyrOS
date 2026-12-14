@@ -10,9 +10,9 @@
 |---|---|---|
 | Latest accepted exact-commit CI | **GitHub Actions Run `49309782137`** · `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc` | **Passed** · B2.1 WP04 detached APIC UC mapping |
 | Previous accepted B2.0C baseline | Run `49213185875` · `ae285068c3d1fa332235ec52b9c89e31d2761151` | **Passed** · PAT discovery and detached UC MMIO |
-| Latest WP05 candidate CI #298 | Run `49328703192` · `d6a193017c27901d05e6e59e59194330f1222f4d` | **Failed at Kernel Rustfmt only**; Hosted Platform Rustfmt passed |
-| Current WP05 implementation candidate | Based on accepted WP04 commit `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc` | **Gate A.1 pure decoder/GSI candidate**; formatting correction prepared; exact-commit CI pending |
-| Latest Python repository regressions | Run `49328703192` | **410 passed**; Project Metadata passed |
+| Latest WP05 candidate CI #299 | Run `49332299987` · `768681c438bfaab48c1ed0dd5b92ac0507c2ac93` | **All CI passed**; Gate A.1 acceptance withheld pending Intel SDM field-width correction |
+| Current WP05 implementation candidate | Correction based on CI #299 commit `768681c438bfaab48c1ed0dd5b92ac0507c2ac93` | **8-bit Local APIC Max-LVT correction prepared**; 411 local tests pass; exact-commit Rust CI pending |
+| Latest Python repository regressions | Run `49332299987` | **410 passed**; Project Metadata passed |\n| Corrected WP05 candidate local regressions | Local candidate based on CI #299 | **411 passed**; Project Metadata passed; Rust toolchain unavailable locally |
 | Latest accepted Python repository regressions | Run `49309782137` | **403 passed**; Project Metadata passed |
 | Python repository regressions | Run `49213185875` | **378 passed** |
 | Host Memory Core | Run `49309782137` | **89 tests passed + 1 compile-fail documentation test** |
@@ -51,6 +51,29 @@ authorizes real APIC/IOAPIC access or Production CR3 activation.
   Buddy peak: 15 frames / five blocks; maximum occupied free-block slots: 58.
 - This accepts detached map/translate/rollback/unmap only. No active-root MMIO,
   volatile register access, Production CR3 activation or interrupt enablement.
+
+## WP05 Gate A.1 — CI #299 passed; specification correction required
+
+- Exact tested commit: `768681c438bfaab48c1ed0dd5b92ac0507c2ac93`;
+  Run `49332299987` completed successfully in 2m32s.
+- 410 Python regressions, both Rustfmt workspaces, dependency governance
+  (86 packages, zero policy failures), Memory Core, Hosted Platform (33 tests),
+  Clippy, Kernel Release, ELF/W^X, both ISOs and all nine QEMU profiles passed.
+- `ZYROS_APIC_DISCOVERY_CONTRACT_PASSED` was observed in all eight specialized
+  profiles; Normal Boot correctly omitted the feature-gated decoder contract.
+- Production ELF remains 480,328 B, PT_LOAD memory union 1,807,775 B and
+  allocated NOBITS 1,425,408 B, matching the accepted WP04 baseline.
+- Validation ELF: 615,320 B; PT_LOAD memory union 2,058,407 B; NOBITS
+  1,609,728 B; validation-only static storage 139,264 B.
+- Stack high-water 23,736 B; minimum headroom 41,544 B; PMM peak 517 frames;
+  Buddy peak 15 frames / five blocks; maximum occupied free-block slots 56.
+- Independent Intel SDM review found that Local APIC Max LVT Entry is bits
+  23:16 (eight bits), not bits 22:16 (seven bits). The candidate decoder
+  incorrectly rejected bit 23; its contract test shared the same assumption.
+  Therefore Gate A.1 is not accepted yet. Correct the decoder and tests, then
+  rerun exact-commit CI before starting Gate A.2.
+- No MMIO/volatile access, active-root mapping, TLB invalidation, CR3/CR4
+  mutation or interrupt enablement was introduced.
 
 ## Latest WP05 candidate CI #298 — Run 49328703192
 

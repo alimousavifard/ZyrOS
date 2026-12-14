@@ -37,11 +37,22 @@ class ApicDiscoveryContractTests(unittest.TestCase):
 
     def test_local_apic_version_fields_and_supported_range_are_explicit(self):
         source = (ROOT / "src/arch/x86_64/interrupts/apic_discovery.rs").read_text()
-        self.assertIn("LOCAL_APIC_VERSION_ALLOWED_MASK: u32 = 0x017f_00ff", source)
+        self.assertIn("LOCAL_APIC_VERSION_ALLOWED_MASK: u32 = 0x01ff_00ff", source)
         self.assertIn("raw & !LOCAL_APIC_VERSION_ALLOWED_MASK", source)
         self.assertIn("version < 0x10 || version > 0x15", source)
-        self.assertIn("((raw >> 16) & 0x7f) as u8", source)
+        self.assertIn("((raw >> 16) & 0xff) as u8", source)
         self.assertIn("1 << 24", source)
+
+    def test_local_apic_max_lvt_field_includes_bit_23(self):
+        source = (ROOT / "src/arch/x86_64/interrupts/apic_discovery.rs").read_text()
+        contract = (ROOT / "src/arch/x86_64/interrupts/apic_discovery/contract.rs").read_text()
+        self.assertIn("0x01ff_00ff", source)
+        self.assertIn("((raw >> 16) & 0xff) as u8", source)
+        self.assertIn("LocalApicVersion::decode(0x0080_0010)", contract)
+        self.assertIn("bit_23_lvt.max_lvt_entry() != 128", contract)
+        self.assertIn("maximum_lvt.max_lvt_entry() != 255", contract)
+        self.assertIn("maximum_lvt.lvt_entry_count() != 256", contract)
+        self.assertIn("(8u32..=15).chain(25u32..=31)", contract)
 
     def test_ioapic_fields_versions_and_selector_limit_fail_closed(self):
         source = (ROOT / "src/arch/x86_64/interrupts/apic_discovery.rs").read_text()
@@ -77,7 +88,6 @@ class ApicDiscoveryContractTests(unittest.TestCase):
             "for maximum in 120u32..=0xff",
             "u32::MAX - 10",
             "u32::MAX - 119",
-            "23u32..=23",
             "OverlappingGsiRanges",
             "IoApicIdMismatch",
             "IoApicCountMismatch",

@@ -1,3 +1,35 @@
+## Latest WP05 CI — Run 49332299987 (CI #299)
+
+- Exact tested source commit: `768681c438bfaab48c1ed0dd5b92ac0507c2ac93`;
+  GitHub Actions status: SUCCESS, 2m32s.
+- 410 Python regressions and Project Metadata passed; both Rustfmt workspaces
+  passed; dependency governance inspected 86 packages with zero policy
+  failures.
+- Host Memory Core: 89 tests plus one compile-fail doc test; QEMU telemetry
+  Memory Core: 90 tests plus one compile-fail doc test; freestanding check
+  passed; Hosted Platform: 33 tests; both Clippy jobs passed.
+- Kernel Release, four-segment ELF inspection, W^X, both ISOs, all nine QEMU
+  profiles, resource inventory and all eight specialized APIC discovery
+  contract markers passed. Normal Boot intentionally excludes the feature.
+- Production ELF: 480,328 B; PT_LOAD memory union: 1,807,775 B; allocated
+  NOBITS: 1,425,408 B; 22 registered static objects; 1,419,888 tracked bytes.
+  These metrics match the accepted WP04 production baseline.
+- QEMU validation ELF: 615,320 B; PT_LOAD memory union: 2,058,407 B;
+  allocated NOBITS: 1,609,728 B. Validation-only static storage remains
+  139,264 B and is excluded from the default Production ELF.
+- Stack high-water: 23,736 B; minimum headroom: 41,544 B across 615
+  observations and nine profiles. PMM peak: 517 frames; Buddy peak: 15 frames
+  / five blocks; maximum occupied free-block slots: 56.
+- A post-CI review of Intel SDM Vol. 3A §12.4.8, Figure 12-7 found a correctness
+  defect in the new pure Local APIC Version decoder: Max LVT Entry is the
+  8-bit field bits 23:16, not seven bits 22:16. The previous decoder rejected
+  bit 23 as reserved. The contract test had repeated the same wrong assumption.
+- Gate A.1 acceptance is withheld until the corrected 8-bit field, regression
+  tests and exact-commit full CI are accepted. Gate A.2 must not start before
+  that correction passes.
+- No hardware register access, volatile MMIO, active-root mapping, TLB
+  invalidation, CR3/CR4 mutation or interrupt enablement was introduced.
+
 # ZyrOS — current accepted state and next implementation candidate
 
 ## Current accepted state — B2.1 WP04
@@ -57,7 +89,8 @@
 
 - Stable WBS: `ZYR.02.01.02.001-WP05`; ADR-048 remains Proposed.
 - Implement pure Local APIC Version and IOAPIC ID/Version decoders plus checked
-  inclusive GSI range derivation from the validated MADT registry.
+  inclusive GSI range derivation from the validated MADT registry. Local APIC
+  Max LVT Entry is the 8-bit bits-23:16 field; EOI suppression is bit 24.
 - Current strict support policy: Local APIC versions `0x10..=0x15`; IOAPIC
   versions `0x11` and `0x20`; PCH-only ID Scratchpad/Version PRQ bit-15 fields
   are captured separately; exact maximum index 23 for `0x11` and 119 for `0x20`.
@@ -66,10 +99,11 @@
   are intended to run in the eight specialized QEMU profiles, not Normal Boot.
 - This candidate does not perform MMIO/volatile access, active-root mapping,
   TLB invalidation, CR3/CR4 mutation or hardware register access.
-- Local candidate checks: **410 Python repository tests passed** and Project
-  Metadata passed. The local container has no Cargo/Rustc/Rustfmt toolchain,
-  so Rustfmt, Rust compilation, ELF comparison, resource inventory and QEMU
-  acceptance remain pending on exact-commit GitHub Actions.
+- Corrected candidate local checks: **411 Python repository tests passed**,
+  including the new bit-23/8-bit-field regression, and Project Metadata passed.
+  The local container has no Cargo/Rustc/Rustfmt toolchain, so Rustfmt, Rust
+  compilation, ELF comparison, resource inventory and QEMU acceptance remain
+  pending on exact-commit GitHub Actions.
 
 ## Historical WP04 failure — Run 49306064895
 
