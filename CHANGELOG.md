@@ -1,14 +1,25 @@
-## Unreleased — B2.1 WP02 APIC active-root alias audit candidate
+## Unreleased — B2.1 WP03 read-only IA32_APIC_BASE snapshot candidate
 
-- Adds complete active-root alias collection for the Local APIC and every
-  IOAPIC page, after active page-table frame inventory.
-- Reconciles all aliases against one read-only PAT snapshot and returns
-  page-bound exact-UC audit tokens only when every page passes.
-- Uses a bounded 32-record stack workspace reused sequentially; no permanent
-  BSS or heap allocation is added.
-- Capacity exhaustion, malformed inventory and PAT/permission conflicts fail
-  closed without halting normal boot or exposing partial tokens.
-- Exact-commit Rust/QEMU acceptance is pending.
+- Adds a CPUID.APIC-gated read-only IA32_APIC_BASE (`0x1B`) capture.
+- Decodes Disabled, xAPIC and x2APIC modes and rejects the invalid EN/EXTD
+  combination, unsupported x2APIC, reserved bits and non-BSP execution.
+- Reconciles the physical base with the validated MADT Local APIC address.
+- Adds pure decode contract tests; no WRMSR, APIC register access, MMIO,
+  page-table mutation, CR3 change or interrupt enablement.
+- Exact-commit CI acceptance is pending.
+
+## Accepted — B2.1 WP02 active-root APIC alias inventory (CI Run `49262902548`)
+
+- Exact source commit: `2c0d2572b37373f5941bac6a5b6c76935d516908`.
+- Complete active-root alias inventory is performed after page-table frame
+  inventory and reconciled against one read-only PAT snapshot.
+- Normal QEMU found complete empty alias sets for Local APIC and IOAPIC pages;
+  both received page-bound tokens using UC selector 3.
+- The bounded 32-record workspace is reused per page and consumes 1,792 bytes
+  of temporary stack storage, with no new permanent BSS or heap allocation.
+- All 391 Python regressions, both Rustfmt workspaces, 86-package license audit,
+  Memory Core, Hosted Platform, Clippy, Kernel Release, ELF/W^X, ISO, resource
+  inventories and all nine QEMU profiles passed.
 
 ## Accepted — B2.1 WP01 APIC resource registry (CI Run `49253447815`)
 

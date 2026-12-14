@@ -80,7 +80,7 @@ those references do not duplicate the implementation scope.
 | `ZYR.02.01.01.002` | B2.0B.1 | RSDT/XSDT root catalog | Accepted |
 | `ZYR.02.01.01.003` | B2.0B.2 / K-05 first increment | Bounded MADT/FADT snapshots | Accepted by exact-commit CI Run `49159012712` |
 | `ZYR.02.01.01.004` | B2.0C | PAT discovery and detached audited UC 4 KiB MMIO mapping | Accepted by exact-commit CI Run `49213185875` |
-| `ZYR.02.01.02.001` | B2.1 | APIC resources, xAPIC/IOAPIC and IRQ dispatch | In Progress — WP01 Accepted; WP02 alias inventory candidate |
+| `ZYR.02.01.02.001` | B2.1 | APIC resources, xAPIC/IOAPIC and IRQ dispatch | In Progress — WP01/WP02 Accepted; WP03 APIC-base snapshot candidate |
 | `ZYR.02.01.02.002` | B2.2 | Hardware timer calibration and one-shot interrupt | Planned |
 
 ## 3. Architecture and modularity rules

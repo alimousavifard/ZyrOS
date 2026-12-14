@@ -4,7 +4,11 @@
 use crate::arch::x86_64::{
     self,
     cpu::{CpuFeatures, CpuInfo},
-    interrupts::{ApicAliasAuditSet, ApicResourceRegistry},
+    interrupts::{
+        apic_base::{ApicBaseMode, ApicBaseSnapshot},
+        ApicAliasAuditSet,
+        ApicResourceRegistry,
+    },
     paging_inspect::{PageTableFrameRecord, PageTableInspector, PageTableLeafRecord},
     pat::PatSnapshot,
 };
@@ -17,6 +21,7 @@ const APIC_ALIAS_RECORD_CAPACITY: usize = 32;
 pub(super) struct CandidateResources {
     registry: ApicResourceRegistry,
     cpu_features: CpuFeatures,
+    apic_base: Option<ApicBaseSnapshot>,
 }
 
 #[inline(never)]
@@ -69,9 +74,38 @@ pub(super) fn capture_candidate_registry(
                 }
             }
             x86_64::debugcon::write_str("[DEBUG] ZYROS_APIC_RESOURCE_REGISTRY_CAPTURED\r\n");
+            // SAFETY: this runs on the same BSP that supplied the CPUID
+            // snapshot. CPUID.APIC is checked before the read-only RDMSR.
+            let apic_base = match unsafe {
+                ApicBaseSnapshot::capture(
+                    cpu_features,
+                    boot_cpu.physical_address_bits(),
+                    madt.local_apic_address(),
+                )
+            } {
+                Ok(snapshot) => {
+                    x86_64::serial::write_str("[APIC-BASE] mode=");
+                    x86_64::serial::write_str(snapshot.mode().as_str());
+                    x86_64::serial::write_str(" physical_base=");
+                    x86_64::serial::write_hex_u64(snapshot.physical_base());
+                    x86_64::serial::write_str(" raw=");
+                    x86_64::serial::write_hex_u64(snapshot.raw());
+                    x86_64::serial::write_str(" bsp=1 madt_reconciliation=match\r\n");
+                    x86_64::debugcon::write_str("[DEBUG] ZYROS_APIC_BASE_SNAPSHOT_CAPTURED\r\n");
+                    Some(snapshot)
+                }
+                Err(error) => {
+                    x86_64::serial::write_str("[WARN] APIC base snapshot unavailable: ");
+                    x86_64::serial::write_str(error.as_str());
+                    x86_64::serial::write_str("\r\n");
+                    x86_64::debugcon::write_str("[DEBUG] ZYROS_APIC_BASE_SNAPSHOT_UNAVAILABLE\r\n");
+                    None
+                }
+            };
             Some(CandidateResources {
                 registry,
                 cpu_features,
+                apic_base,
             })
         }
         Err(error) => {
@@ -101,6 +135,16 @@ pub(super) unsafe fn audit_candidate_aliases(
     inspector: &PageTableInspector<'_>,
     active_page_table_frames: &[PageTableFrameRecord],
 ) -> Option<ApicAliasAuditSet> {
+    let Some(apic_base) = candidate.apic_base else {
+        x86_64::debugcon::write_str("[DEBUG] ZYROS_APIC_ALIAS_AUDIT_UNAVAILABLE\r\n");
+        return None;
+    };
+    if apic_base.mode() == ApicBaseMode::Disabled {
+        x86_64::serial::write_str("[APIC-ALIAS] skipped reason=APIC_DISABLED\r\n");
+        x86_64::debugcon::write_str("[DEBUG] ZYROS_APIC_ALIAS_AUDIT_UNAVAILABLE\r\n");
+        return None;
+    }
+
     // SAFETY: this runs on the same BSP that supplied the CPUID feature
     // snapshot, at CPL 0, and capture() gates RDMSR on CPUID.PAT.
     let pat_snapshot = match unsafe { PatSnapshot::capture(candidate.cpu_features) } {

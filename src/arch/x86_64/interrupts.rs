@@ -8,6 +8,8 @@
 //! device.
 
 use crate::boot::acpi::madt::MadtSnapshot;
+
+pub mod apic_base;
 use crate::memory::{MemoryRegion, MemoryRegionKind};
 
 use super::paging_inspect::{

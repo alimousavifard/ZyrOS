@@ -1,6 +1,6 @@
 # ADR-045: Complete Active-Root Alias Audit for APIC Resources
 
-- **Status:** Proposed — B2.1 WP02 implementation candidate; exact-commit CI pending.
+- **Status:** Accepted — exact-commit CI Run `49262902548` on `2c0d2572b37373f5941bac6a5b6c76935d516908`.
 - **Date:** 2026-12-14
 - **WBS:** `ZYR.02.01.02.001-WP02`
 - **Related:** ADR-024, ADR-034, ADR-043, ADR-044
@@ -89,6 +89,16 @@ physical page and matching PAT snapshot.
    capacity; all existing QEMU profiles pass.
 9. Stack high-water and target-sized alias workspace are reported.
 10. No MMIO, APIC register, page-table, CR3 or interrupt side effect occurs.
+
+## Acceptance evidence
+
+Exact-commit CI Run `49262902548` passed 391 Python regressions, both Rustfmt
+workspaces, dependency governance (86 packages; zero policy failures), Memory
+Core, Hosted Platform, Clippy, Kernel Release, ELF/W^X, ISO, resource inventory
+and all nine QEMU profiles. Normal QEMU reported complete empty alias sets for
+the Local APIC and IOAPIC pages, UC selector 3, 32 records per page and 1,792
+bytes of sequential stack storage. Bootstrap Stack high-water remained 23,736
+bytes with 41,544 bytes of minimum observed headroom.
 
 ## Follow-on
 

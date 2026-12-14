@@ -1,37 +1,44 @@
 # ZyrOS — current accepted state and next implementation candidate
 
-## Current accepted state — B2.1 WP01
-
-- Stable WBS: `ZYR.02.01.02.001-WP01`.
-- Exact accepted source commit: `c86157c3d39fa257b4497f7309a04935e60fc057`.
-- Exact-commit GitHub Actions Run: `49253447815`.
-- Result: **Accepted**. Repository regressions, Metadata, Rustfmt, dependency
-  governance (86 packages; zero policy failures), host and QEMU Memory Core,
-  Hosted Platform, Clippy, Kernel Release, ELF/W^X, ISO, resource inventories
-  and all nine QEMU profiles passed.
-- Normal QEMU confirmed Local APIC candidate page `0xFEE00000` and IOAPIC page
-  `0xFEC00000`, ID 0, GSI base 0. No device register or interrupt side effect
-  was performed.
-- Production ELF: 466,552 bytes; PT_LOAD memory union: 1,811,975 bytes;
-  allocated NOBITS: 1,425,408 bytes.
-- Bootstrap Stack high-water: 23,736 bytes; minimum headroom: 41,544 bytes
-  across 615 observations and nine profiles.
-- Runtime allocator telemetry: PMM peak 517 frames; Buddy peak 15 frames,
-  five blocks and 60 occupied free-block slots.
-- The 256 MiB QEMU guest is a test configuration, not a minimum-RAM claim.
-
-## Current implementation candidate — B2.1 WP02
+## Current accepted state — B2.1 WP02
 
 - Stable WBS: `ZYR.02.01.02.001-WP02`; ADR-045.
-- Complete active-root alias inventory for Local APIC and IOAPIC pages, after
-  active table-frame inventory.
-- Exact-UC, supervisor and NX reconciliation against one read-only PAT
-  snapshot; one page-bound token per APIC resource.
-- Fixed 32-record stack storage reused per page; no permanent BSS or heap.
-- Any incomplete inventory or policy conflict yields no token; normal boot
-  continues with APIC unavailable.
-- This is a candidate only. Exact-commit Rustfmt, Cargo, Clippy, ELF/W^X,
-  resource inventory and all nine QEMU profiles must pass before acceptance.
+- Exact accepted source commit: `2c0d2572b37373f5941bac6a5b6c76935d516908`.
+- Exact-commit GitHub Actions Run: `49262902548`.
+- Result: **Accepted**. 391 Python regressions, both Rustfmt workspaces,
+  dependency governance (86 packages; zero policy failures), Memory Core,
+  Hosted Platform, Clippy, Kernel Release, ELF/W^X, ISO, resource inventories
+  and all nine QEMU profiles passed.
+- Normal QEMU completed active-root alias audits for Local APIC
+  `0xFEE00000` and IOAPIC `0xFEC00000`; both had zero existing aliases,
+  UC selector 3 and page-bound audit tokens.
+- Alias storage: 32 records × 56 bytes = 1,792 bytes, reused sequentially
+  on the Bootstrap Stack; no permanent BSS or heap allocation added.
+- Production ELF: 471,752 bytes; PT_LOAD memory union: 1,813,975 bytes;
+  allocated NOBITS: 1,425,408 bytes; 22 static objects and 1,419,888
+  tracked symbol bytes.
+- Bootstrap Stack high-water: 23,736 bytes; minimum headroom: 41,544 bytes
+  across 615 observations and nine QEMU profiles.
+- Runtime allocator telemetry: PMM peak 517 frames; Buddy peak 15 frames.
+  The 64,951-slot Buddy free-block requirement still leaves 585 slots of
+  source-derived margin; no capacity reduction is authorized.
+- The 256 MiB QEMU guest is a test configuration, not a minimum-RAM claim.
+- No APIC register access, MMIO mapping, MSR write, page-table mutation,
+  CR3 transition or interrupt enablement occurred.
+
+## Current implementation candidate — B2.1 WP03
+
+- Stable WBS: `ZYR.02.01.02.001-WP03`; ADR-046.
+- Feature-gated, read-only capture of IA32_APIC_BASE (`0x1B`) on the BSP.
+- Decode Disabled, xAPIC and x2APIC modes; reject invalid EN/EXTD states,
+  reserved bits, unsupported x2APIC, non-BSP execution and invalid addresses.
+- Reconcile the MSR base with the validated MADT Local APIC address.
+- Keep the snapshot optional; any capture or reconciliation failure leaves
+  APIC unavailable and does not halt otherwise-valid normal boot.
+- No WRMSR, x2APIC register MSRs, APIC/IOAPIC register access, MMIO, page-table
+  mutation, CR3 change or interrupt enablement.
+- Exact-commit Rustfmt, Cargo, Clippy, ELF/W^X, resource inventory and all
+  nine QEMU profiles are pending.
 
 ---
 

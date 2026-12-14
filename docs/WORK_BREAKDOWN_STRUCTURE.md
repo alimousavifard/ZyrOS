@@ -34,7 +34,7 @@ a higher level until its dependencies and design are understood.
 | `ZYR.02.01.01.003` | MADT/FADT bounded snapshots | Accepted by exact-commit CI Run `49159012712`; legacy alias B2.0B.2 |
 | `ZYR.02.01.01.004` | PAT discovery and UC MMIO mapping | Accepted by exact-commit CI Run `49213185875` |
 | `ZYR.02.01.02` | Interrupt and timer architecture | Planned; requires MADT/FADT and PAT/MMIO |
-| `ZYR.02.01.02.001` | APIC resources, xAPIC/IOAPIC, IRQ vectoring and dispatch | In Progress — WP01 Accepted; WP02 alias inventory candidate; legacy alias B2.1 |
+| `ZYR.02.01.02.001` | APIC resources, xAPIC/IOAPIC, IRQ vectoring and dispatch | In Progress — WP01/WP02 Accepted; WP03 APIC-base snapshot candidate; legacy alias B2.1 |
 | `ZYR.02.01.02.002` | Hardware timer calibration and one-shot timer | Planned; legacy alias B2.2 |
 | `ZYR.02.01.02.003` | Timer/IRQ QEMU proof and route enablement | Planned; legacy aliases B2.3/B2.4 |
 | `ZYR.02.02` | CPU execution and concurrency | Boot-time BSP only; SMP/threading/scheduling remain future work |
@@ -196,8 +196,8 @@ boot contract.
 | Child ID | Deliverable | Acceptance evidence |
 |---|---|---|
 | `ZYR.02.01.02.001-WP01` | Bounded candidate APIC resource registry | Accepted — exact-commit CI Run `49253447815`, commit `c86157c3d39fa257b4497f7309a04935e60fc057` |
-| `ZYR.02.01.02.001-WP02` | Complete active-root alias inventory for APIC pages | In Progress — bounded stack inventory and PAT-bound audit-token candidate; exact-commit CI pending |
-| `ZYR.02.01.02.001-WP03` | Read-only APIC-base mode snapshot | Feature-gated IA32_APIC_BASE capture; xAPIC/x2APIC/disabled mode and MADT address reconciliation |
+| `ZYR.02.01.02.001-WP02` | Complete active-root alias inventory for APIC pages | Accepted — exact-commit CI Run `49262902548`, commit `2c0d2572b37373f5941bac6a5b6c76935d516908` |
+| `ZYR.02.01.02.001-WP03` | Read-only APIC-base mode snapshot | Candidate — feature-gated IA32_APIC_BASE capture, mode decode and MADT address reconciliation |
 | `ZYR.02.01.02.001-WP04` | Detached test-only APIC UC mapping transaction | Matching PAT snapshot and live audit tokens, candidate-root mapping, translation and rollback/TLB proof |
 | `ZYR.02.01.02.001-WP05` | xAPIC/IOAPIC discovery and safe initialization | Version reads, IOAPIC GSI range discovery, fail-closed masking; no external route enabled |
 | `ZYR.02.01.02.001-WP06` | IRQ entry and dispatch contract | Normalized frame, register preservation, exception/IRQ separation, spurious-vector and EOI tests |
@@ -213,7 +213,7 @@ overlapping alias against one read-only IA32_PAT snapshot. Exact UC,
 supervisor-only and NX policy is mandatory. A complete empty alias set is
 valid; incomplete inventory is never valid.
 
-**WP02 implementation candidate:** `ApicResourceRegistry::audit_active_aliases`
+**WP02 accepted implementation:** `ApicResourceRegistry::audit_active_aliases`
 uses the existing `PageTableInspector::collect_physical_aliases` API and
 `PatSnapshot::audit_mmio_page_aliases`. The boot integration uses 32
 `PageTableLeafRecord` slots on a bounded non-inlined stack frame, reusing the
@@ -261,3 +261,40 @@ a complete alias inventory; capacity exhaustion and PAT conflicts issue no
 token; exact-UC audit tokens bind each physical page and one PAT snapshot;
 Normal Boot remains interrupt-disabled; no APIC register or MMIO access occurs;
 Stack high-water and workspace bytes are reported.
+
+**WP02 acceptance evidence:** exact-commit CI Run `49262902548` on
+`2c0d2572b37373f5941bac6a5b6c76935d516908`. All 391 Python regressions,
+Rustfmt, dependency-license audit, Memory Core, Hosted Platform, Clippy,
+Kernel Release, ELF/W^X, resource inventory and all nine QEMU profiles passed.
+Normal QEMU reported complete empty alias sets for the Local APIC and IOAPIC,
+with UC selector 3 and a 1,792-byte bounded stack workspace.
+
+### `ZYR.02.01.02.001-WP03` — Read-only IA32_APIC_BASE mode snapshot
+
+**Objective:** capture the bootstrap processor's current Local APIC mode and
+reconcile its IA32_APIC_BASE physical address with the validated MADT address,
+without changing APIC state or accessing device registers.
+
+| Child ID | Deliverable | Acceptance evidence |
+|---|---|---|
+| `ZYR.02.01.02.001-WP03-T001` | CPUID.APIC-gated IA32_APIC_BASE read | No RDMSR when APIC capability is absent; read-only capture on BSP |
+| `ZYR.02.01.02.001-WP03-T002` | EN/EXTD mode decoder | Disabled, xAPIC and x2APIC states; invalid `EN=0, EXTD=1` rejected |
+| `ZYR.02.01.02.001-WP03-T003` | Reserved-bit and physical-width validation | Reserved bits, zero/unaligned/out-of-width addresses rejected |
+| `ZYR.02.01.02.001-WP03-T004` | BSP and x2APIC capability reconciliation | BSP flag required; x2APIC mode requires CPUID.x2APIC |
+| `ZYR.02.01.02.001-WP03-T005` | MADT address reconciliation | IA32_APIC_BASE address equals validated MADT Local APIC address |
+| `ZYR.02.01.02.001-WP03-T006` | Normal QEMU mode diagnostics | Mode, raw MSR, physical base and successful reconciliation reported |
+
+**Implementation boundary:** `interrupts::apic_base` owns the register
+definition, read-only capture, typed mode snapshot, validation errors and
+pure decode contract. Boot integration retains an optional snapshot and
+continues normal boot if it is unavailable.
+
+**Non-goals:** no WRMSR, x2APIC register access, xAPIC MMIO mapping, APIC/IOAPIC
+register reads, PIC/LINT masking, timer access, IRQ dispatch, IF enablement,
+CR3 transition, page-table mutation, SMP startup or driver activation.
+
+**Definition of Done for WP03:** exact-commit CI passes; the read is gated by
+CPUID.APIC; all four architectural EN/EXTD combinations are handled; reserved
+fields and physical width are checked; BSP and MADT address reconciliation
+succeed on QEMU; the typed snapshot is reported; no hardware state is changed.
+

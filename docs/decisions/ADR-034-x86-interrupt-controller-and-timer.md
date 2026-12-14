@@ -1,9 +1,9 @@
 # ADR-034: Staged x86-64 interrupt-controller and hardware-timer bring-up
 
-- **Status:** Accepted for staged implementation; B2.0A through B2.0C accepted by exact-commit CI (latest: Run `49213185875`); B2.1 IRQ/xAPIC bring-up not yet implemented
+- **Status:** Accepted for staged implementation; B2.0A through B2.0C accepted by exact-commit CI (latest: Run `49262902548`); B2.1 WP01/WP02 accepted; WP03 read-only APIC-base snapshot in progress
 - **Date:** 2026-12-07
 - **Baseline:** CI #153, commit `f92488b53e6ae694016f3d5a63d529f8b6240402`
-- **Related:** ADR-027, ADR-028, ADR-029, ADR-031
+- **Related:** ADR-027, ADR-028, ADR-029, ADR-031, ADR-044, ADR-045, ADR-046
 
 ## Context
 

@@ -92,34 +92,64 @@ authorizes real APIC/IOAPIC access or Production CR3 activation.
 - The 256 MiB QEMU guest is a test configuration, not a minimum-RAM support
   claim.
 
-## B2.1 WP02 — active-root APIC alias inventory (implementation candidate)
+## B2.1 WP02 — active-root APIC alias inventory (Accepted)
 
-- Stable WBS: `ZYR.02.01.02.001-WP02`; parent package `ZYR.02.01.02.001`;
-  design record: ADR-045.
-- Uses the existing complete `PageTableInspector` physical-alias collector
-  after successful active page-table frame inventory.
-- Audits the Local APIC page and every IOAPIC page independently against one
-  read-only IA32_PAT snapshot. Only exact-UC, supervisor, NX aliases are
-  accepted; an empty complete alias set is also valid and yields a page-bound
-  audit token.
-- Uses a bounded 32-record stack workspace per page in a non-inlined helper;
-  no permanent BSS workspace, heap allocation or change to the existing
-  `CapturedBootState` contract is introduced.
-- `PhysicalAliasStorageFull`, malformed page-table inventory, PAT absence,
-  missing exact-UC entry or conflicting aliases fail closed: no audit set or
-  mapping token is returned, and APIC remains unavailable while normal boot
-  continues.
-- The returned audit set binds one token to the Local APIC page and one token
-  per IOAPIC page to the same raw PAT snapshot. A later mapping stage must
-  re-audit immediately before use; this WP02 result does not activate hardware.
-- A Rust contract covers empty, exact-UC, write-back, executable and
-  user-accessible alias cases. QEMU diagnostics report per-page alias counts,
-  UC selector and bounded workspace size.
-- Local source regression suite: **391/391** tests passed; project metadata
-  checker passed. Rustfmt, freestanding compilation, Clippy, ELF/W^X, resource
-  inventory and QEMU execution remain pending on the exact candidate commit.
-- **State:** implementation candidate; exact-commit Rust/QEMU acceptance
-  pending. No APIC register access or interrupt enablement is authorized.
+- Stable WBS: `ZYR.02.01.02.001-WP02`; parent package
+  `ZYR.02.01.02.001`; ADR-045.
+- Exact accepted source commit:
+  `2c0d2572b37373f5941bac6a5b6c76935d516908`.
+- Exact-commit GitHub Actions Run: `49262902548`.
+- Acceptance: 391 repository Python regressions, both Rustfmt workspaces,
+  dependency governance (86 packages; zero policy failures), host and QEMU
+  Memory Core, Hosted Platform, both Clippy jobs, Kernel Release, ELF/W^X,
+  ISO, resource inventories and all nine QEMU profiles passed.
+- The complete active page-table frame inventory precedes physical-alias
+  collection. The Local APIC and each IOAPIC page are independently audited
+  against one read-only IA32_PAT snapshot.
+- Normal QEMU reports Local APIC `0xFEE00000` and IOAPIC `0xFEC00000`, each
+  with `aliases=0`, `pat_uc_index=3`, and `audit=passed`. A complete empty
+  alias set is valid; it is not a truncated inventory and does not imply that
+  the device is mapped or safe to dereference.
+- The per-page collector uses 32 fixed records of 56 bytes, reusing the same
+  storage sequentially. Temporary stack storage is 1,792 bytes; no permanent
+  BSS workspace or heap allocation is added.
+- The resulting `ApicAliasAuditSet` binds page-specific audit tokens to one
+  PAT snapshot. It does not authorize APIC register access or MMIO by itself.
+- Production ELF: 471,752 bytes; PT_LOAD memory union: 1,813,975 bytes;
+  allocated NOBITS: 1,425,408 bytes. Static inventory: 22 registered objects,
+  1,419,888 tracked symbol bytes, with 99.61% named BSS coverage.
+- Bootstrap Stack: peak observed high-water 23,736 bytes; minimum headroom
+  41,544 bytes across 615 observations and nine QEMU profiles.
+- Runtime allocator telemetry: PMM peak 517 frames; Buddy peak 15 frames.
+  The 64,951-slot Buddy free-block requirement still leaves only 585 slots
+  in its 65,536-slot capacity; no capacity reduction is authorized.
+- The 256 MiB QEMU guest is a test configuration, not a minimum-RAM support
+  claim. Normal boot remains interrupt-disabled; no APIC-base read, APIC
+  register access, MMIO mapping, page-table mutation or CR3 change occurred
+  in WP02.
+
+## B2.1 WP03 — read-only IA32_APIC_BASE mode snapshot (implementation candidate)
+
+- Stable WBS: `ZYR.02.01.02.001-WP03`; parent package
+  `ZYR.02.01.02.001`; design record: ADR-046.
+- Adds a feature-gated read-only `RDMSR` capture of IA32_APIC_BASE (`0x1B`)
+  on the bootstrap processor. No MSR writes are permitted.
+- Decodes the APIC global-enable and x2APIC-enable bit combinations into
+  Disabled, xAPIC or x2APIC; the architecturally invalid `EN=0, EXTD=1`
+  combination fails closed.
+- Checks reserved bits, physical-address width, page alignment, BSP flag,
+  x2APIC CPUID support and exact reconciliation with the validated MADT
+  Local APIC address.
+- The typed snapshot is optional. If capture or reconciliation fails, APIC
+  remains unavailable and normal boot continues.
+- x2APIC mode is identified only; no x2APIC register MSRs are accessed.
+  xAPIC MMIO is not mapped. No APIC/IOAPIC registers, PIC/LINT, timer,
+  interrupts, CR3 or page tables are changed.
+- Pure decode contracts cover Disabled/xAPIC/x2APIC, invalid mode combinations,
+  missing CPU features, reserved bits, BSP identity, address mismatch and
+  physical-address-width failures.
+- **State:** implementation candidate. Exact-commit Rustfmt, Cargo, Clippy,
+  ELF/W^X, resource inventory and all nine QEMU profiles remain pending.
 
 ### 1.1 Cross-cutting resource-efficiency policy
 

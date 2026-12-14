@@ -902,6 +902,14 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     );
     debugcon_write_str("[DEBUG] ZYROS_APIC_RESOURCE_REGISTRY_CONTRACT_PASSED\r\n");
 
+    if !arch::x86_64::interrupts::apic_base::test_contract() {
+        arch::x86_64::serial::write_str("[FAIL] APIC base snapshot contract test failed.\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_APIC_BASE_CONTRACT_FAILED\\r\\n");
+        arch::x86_64::halt_forever();
+    }
+    arch::x86_64::serial::write_str("[ OK ] APIC base snapshot contract test passed.\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_APIC_BASE_CONTRACT_PASSED\\r\\n");
+
     if !arch::x86_64::interrupts::test_apic_alias_policy_contract() {
         arch::x86_64::serial::write_str("[FAIL] APIC alias audit policy contract test failed.\r\n");
         debugcon_write_str("[DEBUG] ZYROS_APIC_ALIAS_POLICY_CONTRACT_FAILED\r\n");
