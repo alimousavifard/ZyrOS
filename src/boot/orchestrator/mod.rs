@@ -303,13 +303,15 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     // SAFETY: active_page_table_records is the complete validated slice
     // returned above. Normal boot is single-BSP, with interrupts disabled and
     // no page-table or PAT mutation during this read-only audit.
-    let _apic_alias_audits = apic_candidate_resources.as_ref().and_then(|candidate| unsafe {
-        apic_resources::audit_candidate_aliases(
-            candidate,
-            &page_table_inspector,
-            active_page_table_records,
-        )
-    });
+    let _apic_alias_audits = apic_candidate_resources
+        .as_ref()
+        .and_then(|candidate| unsafe {
+            apic_resources::audit_candidate_aliases(
+                candidate,
+                &page_table_inspector,
+                active_page_table_records,
+            )
+        });
 
     report_bootstrap_stack_checkpoint(
         "post_active_page_table_inventory",
@@ -901,15 +903,11 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     debugcon_write_str("[DEBUG] ZYROS_APIC_RESOURCE_REGISTRY_CONTRACT_PASSED\r\n");
 
     if !arch::x86_64::interrupts::test_apic_alias_policy_contract() {
-        arch::x86_64::serial::write_str(
-            "[FAIL] APIC alias audit policy contract test failed.\r\n",
-        );
+        arch::x86_64::serial::write_str("[FAIL] APIC alias audit policy contract test failed.\r\n");
         debugcon_write_str("[DEBUG] ZYROS_APIC_ALIAS_POLICY_CONTRACT_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
-    arch::x86_64::serial::write_str(
-        "[ OK ] APIC exact-UC alias policy contract test passed\r\n",
-    );
+    arch::x86_64::serial::write_str("[ OK ] APIC exact-UC alias policy contract test passed\r\n");
     debugcon_write_str("[DEBUG] ZYROS_APIC_ALIAS_POLICY_CONTRACT_PASSED\r\n");
 
     if !arch::x86_64::tlb::test_contract() {

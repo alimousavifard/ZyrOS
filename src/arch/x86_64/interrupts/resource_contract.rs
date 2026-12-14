@@ -275,7 +275,6 @@ pub(crate) fn test_resource_registry_contract() -> bool {
     true
 }
 
-
 /// Verify that APIC alias reconciliation requires exact UC and safe permissions.
 pub(crate) fn test_apic_alias_policy_contract() -> bool {
     let pat = PatSnapshot::from_raw(0x0007_0406_0007_0406);
@@ -312,7 +311,9 @@ pub(crate) fn test_apic_alias_policy_contract() -> bool {
         false,
     )];
     if audit_alias_records(0xfee0_0000, pat, &write_back_alias)
-        != Err(ApicAliasAuditError::Pat(PatError::ConflictingAliasMemoryType))
+        != Err(ApicAliasAuditError::Pat(
+            PatError::ConflictingAliasMemoryType,
+        ))
     {
         return false;
     }
@@ -326,7 +327,9 @@ pub(crate) fn test_apic_alias_policy_contract() -> bool {
         false,
     )];
     if audit_alias_records(0xfee0_0000, pat, &executable_alias)
-        != Err(ApicAliasAuditError::Pat(PatError::ConflictingAliasPermissions))
+        != Err(ApicAliasAuditError::Pat(
+            PatError::ConflictingAliasPermissions,
+        ))
     {
         return false;
     }
@@ -340,7 +343,9 @@ pub(crate) fn test_apic_alias_policy_contract() -> bool {
         true,
     )];
     if audit_alias_records(0xfee0_0000, pat, &user_alias)
-        != Err(ApicAliasAuditError::Pat(PatError::ConflictingAliasPermissions))
+        != Err(ApicAliasAuditError::Pat(
+            PatError::ConflictingAliasPermissions,
+        ))
     {
         return false;
     }

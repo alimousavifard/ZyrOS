@@ -65,7 +65,7 @@ class ApicAliasInventoryContractTests(unittest.TestCase):
 
     def test_alias_workspace_is_not_a_persistent_static_allocation(self):
         integration = (ROOT / "src/boot/orchestrator/apic_resources.rs").read_text()
-        self.assertNotRegex(integration, r"\\bstatic\\b")
+        self.assertNotRegex(integration, r"\bstatic\b")
         self.assertIn("let mut alias_storage = [PageTableLeafRecord::EMPTY; APIC_ALIAS_RECORD_CAPACITY];", integration)
         self.assertIn("#[inline(never)]", integration)
 

@@ -199,12 +199,8 @@ impl ApicResourceRegistry {
             return Err(ApicAliasAuditError::AliasStorageUnavailable);
         }
 
-        let (local_apic, local_apic_alias_count) = audit_one_apic_page(
-            inspector,
-            pat_snapshot,
-            self.local_apic_page,
-            alias_storage,
-        )?;
+        let (local_apic, local_apic_alias_count) =
+            audit_one_apic_page(inspector, pat_snapshot, self.local_apic_page, alias_storage)?;
 
         let mut io_apics = [None; MAX_IO_APICS];
         let mut io_apic_alias_counts = [0u16; MAX_IO_APICS];
@@ -313,9 +309,7 @@ pub enum ApicAliasAuditError {
 impl ApicAliasAuditError {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::MissingActivePageTableInventory => {
-                "active page-table frame inventory is missing"
-            }
+            Self::MissingActivePageTableInventory => "active page-table frame inventory is missing",
             Self::ActivePageTableInventoryMismatch => {
                 "active page-table frame inventory does not match the inspected root"
             }
@@ -394,8 +388,8 @@ fn audit_one_apic_page(
     let alias_count = inspector
         .collect_physical_aliases(page.physical_base(), page.byte_length(), alias_storage)
         .map_err(ApicAliasAuditError::PageTable)?;
-    let alias_count_u16 = u16::try_from(alias_count)
-        .map_err(|_| ApicAliasAuditError::AliasStorageUnavailable)?;
+    let alias_count_u16 =
+        u16::try_from(alias_count).map_err(|_| ApicAliasAuditError::AliasStorageUnavailable)?;
 
     let audit = audit_alias_records(
         page.physical_base(),
