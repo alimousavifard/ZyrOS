@@ -1,31 +1,64 @@
 # ZyrOS — current accepted state and next implementation candidate
 
-## Current accepted state — B2.1 WP03
+## Current accepted state — B2.1 WP04
 
-- Stable WBS: `ZYR.02.01.02.001-WP03`; ADR-046.
-- Exact accepted source commit: `e1b0646aa23f17ea579a9b8846f863e4a100e74b`.
-- Exact-commit GitHub Actions Run: `49281404088`.
-- Result: **Accepted**. All 395 Python regressions, both Rustfmt workspaces,
-  dependency governance (86 packages; zero policy failures), Memory Core,
-  Hosted Platform, Clippy, Kernel Release, ELF/W^X, ISO, resource inventories
+- Stable WBS: `ZYR.02.01.02.001-WP04`; ADR-047 is **Accepted**.
+- Exact accepted source commit: `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc`.
+- Exact-commit GitHub Actions Run: `49309782137`.
+- Result: **Accepted**. All 403 repository Python regressions, Project
+  Metadata, both Rustfmt workspaces, dependency governance (86 packages; zero
+  policy failures), Host/QEMU Memory Core, Hosted Platform (33 tests), both
+  Clippy jobs, Kernel Release, ELF/W^X, both ISO builds, resource inventories
   and all nine QEMU profiles passed.
-- All nine QEMU profiles reported enabled xAPIC mode:
-  `IA32_APIC_BASE=0x00000000fee00900`,
-  `physical_base=0x00000000fee00000`, `bsp=1`,
-  `madt_reconciliation=match`.
+- The WP04 APIC detached-mapping contract passed in all eight applicable
+  specialized Buddy-validation profiles. Each reported two APIC pages mapped
+  and unmapped, duplicate rejection/rollback verified, detached root verified,
+  ten active page-table frames, zero alias records, 1,792 bytes of bounded
+  alias storage, PAT UC selector 3, fresh alias audit and zero TLB invalidations.
+  Normal Boot intentionally omits the Buddy/APIC experiment.
 - Production ELF: 480,328 bytes; PT_LOAD memory union: 1,807,775 bytes;
   allocated NOBITS: 1,425,408 bytes; 22 registered static objects and
-  1,419,888 tracked static-symbol bytes. No permanent APIC workspace was added.
+  1,419,888 tracked static-symbol bytes; named BSS coverage 99.61%.
+  Production static layout is unchanged from the preceding accepted baseline;
+  no permanent APIC BSS or heap workspace was added.
+- QEMU validation build: 24 registered objects and 139,264 bytes of
+  validation-only static storage: 131,072-byte Buddy test backing plus
+  8,192-byte Buddy alias-inventory workspace. These are absent from the
+  default production build.
 - Bootstrap Stack high-water: 23,736 bytes; minimum headroom: 41,544 bytes
-  across 615 observations and nine QEMU profiles.
-- Runtime allocator telemetry: PMM peak 517 frames; Buddy peak 15 frames.
-  The 64,951-slot Buddy free-block requirement leaves 585 slots of
-  source-derived margin; no capacity reduction is authorized.
+  across 615 observations and nine profiles.
+- Runtime allocator telemetry: PMM peak 517 frames; Buddy peak 15 frames;
+  maximum occupied free-block slots 58. The source-derived Buddy free-block
+  requirement is 64,951 of 65,536 slots, leaving 585 slots (0.89%) of margin.
+  No capacity reduction is authorized.
+- Workspace observations: up to 535 reservation records, 58 Buddy zones,
+  ten active page-table frames, 526 critical mappings and 505 critical pages.
+  These are observed/source-derived requirements, not all temporal peak
+  occupancy measurements.
+- Both Clippy jobs passed with non-blocking warnings; warning debt (deprecated `fetch_update`, unused imports, unnecessary `mut`, simplifiable `map_or`, and test-style lints) remains outside WP04 and is not hidden by the green status.
 - The 256 MiB QEMU guest is a test configuration, not a minimum-RAM claim.
-- WP03 performs read-only discovery only: no APIC/IOAPIC register access,
-  MMIO mapping, CR3 transition or interrupt enablement.
+- WP04 proves detached construction, translation, duplicate rollback and
+  teardown only. It does not authorize active-root MMIO, volatile register
+  access, interrupt activation or Production CR3.
 
-## Latest WP04 CI diagnosis — Run 49306064895
+## Next implementation candidate — B2.1 WP05
+
+- Stable WBS: `ZYR.02.01.02.001-WP05`; proposed ADR-048.
+- Scope: pure Local APIC/IOAPIC ID/version decoders, checked inclusive GSI
+  interval validation, then a separately gated QEMU-only active-root UC
+  mapping/local-TLB lifecycle and controlled version reads plus fail-closed
+  IOAPIC redirection masking.
+- Gate A must prove active-root mapping, exact UC/RW/supervisor/NX permissions,
+  BSP-only/IF-clear preconditions, local invalidation, rollback, teardown and
+  zero post-unmap aliases without volatile device access.
+- Gate B's first volatile MMIO access requires a separate safety review.
+  IOAPIC selector writes and redirection mask writes are device accesses;
+  all redirection entries must remain masked and no route may be enabled.
+- Normal production boot remains interrupt-disabled and excludes the WP05
+  experiment. x2APIC, PIC reprogramming, IRQ dispatch, AP startup and
+  Production CR3 activation remain out of scope.
+
+## Previous WP04 CI diagnosis — Run 49306064895
 
 - Exact tested commit:
   `1ce852f88903fb92d1d8b937954255415ffc1ed1`

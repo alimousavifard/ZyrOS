@@ -1,6 +1,6 @@
 # ADR-047: Detached test-only APIC UC mapping transaction
 
-- **Status:** Proposed — B2.1 WP04 implementation candidate; exact-commit CI pending.
+- **Status:** Accepted — exact-commit CI Run `49309782137`; source commit `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc`.
 - **Date:** 2026-12-14
 - **WBS:** `ZYR.02.01.02.001-WP04`
 - **Related:** ADR-034, ADR-043, ADR-044, ADR-045, ADR-046
@@ -107,10 +107,37 @@ WP04 does not:
     Hosted Platform, Clippy, Kernel Release, ELF/W^X, ISO, resource inventory
     and all nine QEMU profiles.
 
+## Acceptance evidence
+
+Accepted by exact-commit GitHub Actions Run `49309782137` on source commit
+`91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc`.
+
+- 403 repository Python regressions passed; Project Metadata passed.
+- Both Rustfmt workspaces passed.
+- Dependency governance audited 86 packages with zero policy failures.
+- Host Memory Core: 89 tests plus one compile-fail documentation test passed.
+- QEMU telemetry Memory Core: 90 tests plus one compile-fail documentation test passed.
+- Hosted Platform: 33 tests passed; both Clippy jobs passed.
+- Kernel Release, ELF inspection, W^X validation and both ISO builds passed.
+- All nine QEMU profiles passed. The detached APIC mapping marker passed in
+  all eight applicable specialized profiles; Normal intentionally omits the
+  Buddy/APIC experiment.
+- Every specialized profile reported two pages mapped/unmapped, duplicate
+  rejection and rollback verified, a detached root, ten active table frames,
+  zero alias records, 1,792 bytes of temporary alias storage, UC selector 3,
+  a fresh alias audit and zero TLB invalidations.
+- Production ELF remained 480,328 bytes with a 1,807,775-byte PT_LOAD memory
+  union and 1,425,408 bytes of allocated NOBITS. No permanent APIC BSS or
+  heap workspace was added.
+
+This acceptance proves the QEMU-only detached construction/translation/rollback/
+teardown boundary. It does not prove active-root mapping or volatile register
+access and does not authorize Production CR3 activation.
+
 ## Follow-on
 
-After WP04 acceptance, WP05 may perform controlled APIC/IOAPIC version
-discovery. It must retain a separate safety review before the first volatile
-register access, keep external routes masked, and preserve the interrupt-
-disabled Normal Boot contract. x2APIC requires a separate MSR-register backend;
-it must not use this xAPIC MMIO mapping path.
+WP05 is now tracked by proposed ADR-048. It requires a separately accepted
+active-root UC mapping and local TLB-invalidation protocol before any volatile
+APIC/IOAPIC register access. External IOAPIC routes must remain masked and
+Normal Boot must remain interrupt-disabled. x2APIC requires a separate
+MSR-register backend and must not use this xAPIC MMIO path.

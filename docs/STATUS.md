@@ -8,10 +8,19 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions Run `49281404088`** · `e1b0646aa23f17ea579a9b8846f863e4a100e74b` | **Passed** · B2.1 WP03 read-only APIC-base snapshot |
+| Latest accepted exact-commit CI | **GitHub Actions Run `49309782137`** · `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc` | **Passed** · B2.1 WP04 detached APIC UC mapping transaction |
+| Latest WP04 accepted CI | Run `49309782137` · `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc` | **Passed** · all gates; 9/9 QEMU, APIC mapping 8/8 applicable profiles |
+| Latest Python repository regressions | Run `49309782137` | **403 passed**; Project Metadata passed |
+| Dependency governance | Run `49309782137` | **86 packages audited; zero policy failures** |
+| Host/QEMU Memory Core | Run `49309782137` | **89 + 1 compile-fail doc test / 90 + 1 compile-fail doc test passed** |
+| Hosted Platform / Clippy | Run `49309782137` | **33 hosted tests passed; both Clippy jobs passed** |
+| Kernel / ELF / W^X / ISO | Run `49309782137` | **Passed** · production ELF 480,328 B; no W+X segment; both ISOs built |
+| QEMU profiles | Run `49309782137` | **9/9 passed** · WP04 detached APIC mapping 8/8 applicable specialized profiles |
+| Bootstrap Stack | Run `49309782137` | High-water **23,736 B**; minimum headroom **41,544 B** across 615 observations |
+| Runtime allocator | Run `49309782137` | PMM peak **517 frames**; Buddy peak **15 frames**; max occupied free-block slots **58** |
 | Previous accepted B2.0C baseline | Run `49213185875` · `ae285068c3d1fa332235ec52b9c89e31d2761151` | **Passed** · PAT discovery and detached UC MMIO |
-| Latest WP04 candidate CI | Run `49306064895` · `1ce852f88903fb92d1d8b937954255415ffc1ed1` | **Failed at Kernel Rustfmt import ordering**; no build or QEMU gates ran |
-| Latest Python repository regressions | Run `49306064895` | **403 passed**; Project Metadata passed |
+
+
 | Python repository regressions | Run `49213185875` | **378 passed** |
 | Host Memory Core | Run `49213185875` | **89 tests passed + 1 compile-fail documentation test** |
 | QEMU-only memory telemetry build | Run `49213185875` | **90 tests passed + 1 compile-fail documentation test** |
@@ -33,23 +42,39 @@ B2.0A through B2.0C are accepted at their exact-commit CI baselines. Run
 and detached UC MMIO mapping implementation boundary. Neither acceptance
 authorizes real APIC/IOAPIC access or Production CR3 activation.
 
-## Latest WP04 candidate — CI #49306064895
+## Accepted B2.1 WP04 — CI #49309782137
 
-- Exact tested commit: `1ce852f88903fb92d1d8b937954255415ffc1ed1`.
-- Python repository regressions passed **403/403**; Project Metadata passed.
-- Kernel workspace Rustfmt failed only on import-group ordering in
-  `src/arch/x86_64/interrupts/apic_mapping.rs`; Hosted Platform Rustfmt passed.
-  The required order is `super::super` first, then `super`.
-- Dependency-license audit, Memory Core, Hosted Platform tests, Clippy,
-  Kernel Release, ELF/W^X, ISO and QEMU profiles did not run.
-- The governance artifact contains only `platform/Cargo.lock`; no resolved
-  license report was produced.
-- Candidate change is a pure import-order formatting correction. No runtime
-  APIC mapping, permissions, rollback, allocator, CR3/TLB or RAM-capacity
-  behavior changes.
-- No QEMU evidence exists for this commit. The previous run's Normal boot
-  result must not be carried forward as evidence for this commit.
-- Production CR3 remains NO-GO.
+- Exact accepted source commit: `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc`; ADR-047 accepted.
+- All 403 Python regressions, Project Metadata, both Rustfmt workspaces,
+  dependency governance (86 packages, zero policy failures), Host/QEMU Memory
+  Core, 33 Hosted Platform tests, both Clippy jobs, Kernel Release, ELF/W^X,
+  both ISOs, resource inventories and all nine QEMU profiles passed.
+- Detached APIC mapping passed in all eight applicable specialized profiles.
+  Every report shows two pages mapped/unmapped, duplicate rollback verified,
+  detached root, ten active table frames, zero alias records, 1,792 bytes of
+  temporary alias storage, UC selector 3, fresh alias audit and zero TLB
+  invalidations. Normal intentionally omits the experiment.
+- Production ELF: 480,328 B; PT_LOAD memory union: 1,807,775 B; allocated
+  NOBITS: 1,425,408 B; 22 registered static objects; 1,419,888 tracked symbol
+  bytes; 99.61% named-BSS coverage. No permanent APIC BSS/heap workspace.
+- Validation-only static storage: 139,264 B (131,072 B Buddy test backing plus
+  8,192 B Buddy alias-inventory workspace), absent from production.
+- Stack high-water: 23,736 B; minimum headroom: 41,544 B across 615 observations.
+  PMM peak: 517 frames; Buddy peak: 15 frames; max occupied free-block slots:
+  58. The source-derived Buddy free-block requirement remains 64,951/65,536,
+  leaving only 585 slots; no capacity reduction is authorized.
+- Both Clippy jobs passed with non-blocking warnings. Existing warning debt includes deprecated `fetch_update`, unused imports, unnecessary `mut`, simplifiable `map_or` and test-style lints; it remains separate from WP04 acceptance.
+- Production CR3 remains NO-GO; no APIC/IOAPIC register access, volatile MMIO
+  dereference or interrupt enablement was performed.
+
+## Next candidate — B2.1 WP05 / ADR-048
+
+- Design-only proposal for pure Local APIC/IOAPIC decoders, checked GSI ranges,
+  QEMU-only active-root UC mapping with local TLB invalidation, controlled
+  register discovery and fail-closed IOAPIC masking.
+- No volatile access is authorized until the active-root mapping gate passes
+  and a separate safety review approves the accessor. External routes remain
+  masked; IF remains clear; Normal production boot remains unchanged.
 
 ## Latest WP04 candidate — CI #49303399454
 
