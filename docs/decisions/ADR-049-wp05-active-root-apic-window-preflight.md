@@ -189,3 +189,18 @@ frames.
 Gate B remains separately blocked. No volatile APIC/IOAPIC register access,
 interrupt enablement, external IRQ routing, SMP or Production CR3 activation is
 included in A.2.2.1, A.2.2.2 or A.2.2.3.
+
+
+### CI #304 formatting correction status (2026-12-14)
+
+GitHub Actions Run `49375746117` tested `53a1673cf68545b7eda0f196a483847de3cdb75d` and stopped at the
+Kernel Rustfmt check. The 424 Python regressions and Project Metadata passed;
+Hosted Platform formatting passed. The Kernel formatter reported only
+canonical formatting changes in `buddy_page_table.rs`,
+`active_apic_transaction.rs` and `buddy_experiment.rs`.
+
+No compilation, dependency audit, Clippy, ELF/W^X, ISO, resource or QEMU
+acceptance gate ran. The A.2.2.1 implementation therefore remains a candidate,
+not an accepted gate. The next commit applies only the exact formatter changes;
+all A.2.2.1 acceptance criteria remain mandatory. A.2.2.2 must not begin until
+a fresh exact-commit CI passes.

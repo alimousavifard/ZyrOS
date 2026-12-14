@@ -1,3 +1,21 @@
+## Unreleased — WP05 Gate A.2.2.1 Rustfmt correction (CI #304)
+
+- CI Run `49375746117` tested exact source commit `53a1673cf68545b7eda0f196a483847de3cdb75d` and stopped
+  at `scripts/format-rust-workspaces.sh --check` after 1m02s.
+- All 424 Python regressions and Project Metadata passed. Hosted Platform
+  Rustfmt passed; Kernel Rustfmt identified formatting-only differences in
+  `buddy_page_table.rs`, `active_apic_transaction.rs` and
+  `buddy_experiment.rs`.
+- The run did not reach Cargo compilation, dependency governance, Clippy,
+  ELF/W^X, ISO, resource-footprint or QEMU acceptance.
+- The `cargo metadata unavailable` line is an expected diagnostic emitted by
+  the unit test that verifies license-audit failure reporting; the real
+  dependency audit step is scheduled after Rustfmt and did not run.
+- Prepared a formatting-only correction against the exact CI #304 source.
+  Gate A.2.2.1 remains pending until a fresh exact-commit CI passes every
+  build, resource and runtime gate. No A.2.2.2 active PTE publication is
+  authorized yet.
+
 ## Unreleased — WP05 Gate A.2.1 accepted; A.2.2.1 plan candidate prepared
 
 - GitHub Actions Run `49361261614` passed on exact source commit

@@ -1906,8 +1906,7 @@ pub fn run(
     .map_err(|error| error.as_str())?;
     stack_checkpoint("buddy_apic_active_plan_prepared", stack_start, stack_end);
 
-    let required_active_table_frames =
-        active_transaction_plan.required_table_frames() as usize;
+    let required_active_table_frames = active_transaction_plan.required_table_frames() as usize;
     if required_active_table_frames > MAX_ACTIVE_TRANSACTION_TABLE_FRAMES {
         return Err("active APIC transaction plan exceeds the bounded table-frame workspace");
     }
@@ -1921,7 +1920,11 @@ pub fn run(
             return Err("Buddy zone exhausted during active APIC table-frame preflight");
         }
     }
-    stack_checkpoint("buddy_apic_active_plan_frames_allocated", stack_start, stack_end);
+    stack_checkpoint(
+        "buddy_apic_active_plan_frames_allocated",
+        stack_start,
+        stack_end,
+    );
 
     {
         let provider = KernelFrameProvider::new(&mut manager);
@@ -1951,22 +1954,26 @@ pub fn run(
                 .map_err(|_| "could not zero an active APIC table frame through HHDM")?;
         }
     }
-    stack_checkpoint("buddy_apic_active_plan_frames_zeroed", stack_start, stack_end);
+    stack_checkpoint(
+        "buddy_apic_active_plan_frames_zeroed",
+        stack_start,
+        stack_end,
+    );
 
     let active_plan_frames_released = {
         let mut provider = KernelFrameProvider::new(&mut manager);
         provider
-            .free_frame_workspace(
-                &mut active_transaction_frames[..required_active_table_frames],
-            )
+            .free_frame_workspace(&mut active_transaction_frames[..required_active_table_frames])
             .map_err(|_| "Buddy could not reclaim the unused active APIC table-frame plan")?
     };
     if active_plan_frames_released != required_active_table_frames {
-        return Err(
-            "active APIC transaction preflight did not return every temporary table frame",
-        );
+        return Err("active APIC transaction preflight did not return every temporary table frame");
     }
-    stack_checkpoint("buddy_apic_active_plan_frames_released", stack_start, stack_end);
+    stack_checkpoint(
+        "buddy_apic_active_plan_frames_released",
+        stack_start,
+        stack_end,
+    );
 
     let final_accounting = manager
         .audit()

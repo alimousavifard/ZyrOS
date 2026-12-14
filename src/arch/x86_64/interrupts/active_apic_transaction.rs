@@ -13,8 +13,7 @@ use crate::arch::x86_64::{
     direct_map::DirectMapView,
     paging_inspect::{PageTableFrameRecord, PageTableInspector, PageTableLeafRecord},
     tlb::{
-        self, TlbCpuState, TlbInvalidationPlan, TlbInvalidationRequest,
-        TlbInvalidationStrategy,
+        self, TlbCpuState, TlbInvalidationPlan, TlbInvalidationRequest, TlbInvalidationStrategy,
     },
 };
 use crate::memory::VirtualAddress;
@@ -48,13 +47,27 @@ pub(crate) struct ActiveApicTransactionPlanReport {
 }
 
 impl ActiveApicTransactionPlanReport {
-    pub(crate) const fn page_count(self) -> u8 { self.page_count }
-    pub(crate) const fn active_table_frame_count(self) -> u16 { self.active_table_frame_count }
-    pub(crate) const fn required_table_frames(self) -> u8 { self.required_table_frames }
-    pub(crate) const fn alias_record_count(self) -> u16 { self.alias_record_count }
-    pub(crate) const fn alias_storage_bytes(self) -> u16 { self.alias_storage_bytes }
-    pub(crate) const fn tlb_plan_count(self) -> u8 { self.tlb_plan_count }
-    pub(crate) const fn pat_uc_index(self) -> u8 { self.pat_uc_index }
+    pub(crate) const fn page_count(self) -> u8 {
+        self.page_count
+    }
+    pub(crate) const fn active_table_frame_count(self) -> u16 {
+        self.active_table_frame_count
+    }
+    pub(crate) const fn required_table_frames(self) -> u8 {
+        self.required_table_frames
+    }
+    pub(crate) const fn alias_record_count(self) -> u16 {
+        self.alias_record_count
+    }
+    pub(crate) const fn alias_storage_bytes(self) -> u16 {
+        self.alias_storage_bytes
+    }
+    pub(crate) const fn tlb_plan_count(self) -> u8 {
+        self.tlb_plan_count
+    }
+    pub(crate) const fn pat_uc_index(self) -> u8 {
+        self.pat_uc_index
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

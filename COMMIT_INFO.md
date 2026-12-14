@@ -1,3 +1,24 @@
+## Latest exact-commit CI — WP05 Gate A.2.2.1 candidate (Run 49375746117)
+
+- Exact tested source commit: `53a1673cf68545b7eda0f196a483847de3cdb75d`.
+- GitHub Actions Run `49375746117` (CI #304): **FAILED** after 1m02s;
+  the workflow stopped at `scripts/format-rust-workspaces.sh --check`.
+- All 424 Python repository regressions passed and Project Metadata passed.
+  Hosted Platform Rustfmt passed; Kernel workspace Rustfmt failed on
+  formatting-only differences in `buddy_page_table.rs`,
+  `active_apic_transaction.rs` and `buddy_experiment.rs`.
+- No Cargo compilation, dependency-license audit, Clippy, ELF/W^X, ISO,
+  resource-footprint or QEMU acceptance gate ran after the formatting failure.
+- The `cargo metadata unavailable` diagnostic in the Python test output is
+  emitted by `test_license_audit_diagnostics.py`, which deliberately tests
+  license-audit failure reporting before the Rust toolchain is installed.
+  The actual resolved-dependency license audit step occurs after Rustfmt and
+  was not reached in this run.
+- A formatting-only correction is prepared against this exact source commit.
+  The A.2.2.1 implementation remains **unaccepted** until a fresh exact-commit
+  CI passes formatting, compilation, runtime/resource gates and all nine
+  QEMU profiles. A.2.2.2 PTE publication is not started.
+
 ## Latest exact-commit CI — WP05 Gate A.2.1 accepted (Run 49361261614)
 
 - Exact tested source commit: `9efdbee84a763d2a56fcccc6be3ec87cad03e063`.

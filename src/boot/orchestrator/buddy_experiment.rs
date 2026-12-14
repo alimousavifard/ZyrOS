@@ -155,11 +155,11 @@ pub(super) fn run(
     arch::x86_64::serial::write_dec_u64(active_plan.required_table_frames() as u64);
     arch::x86_64::serial::write_str(" frames_zeroed=");
     arch::x86_64::serial::write_dec_u64(
-        buddy_page_table_report.apic_active_plan_frames_zeroed() as u64,
+        buddy_page_table_report.apic_active_plan_frames_zeroed() as u64
     );
     arch::x86_64::serial::write_str(" frames_released=");
     arch::x86_64::serial::write_dec_u64(
-        buddy_page_table_report.apic_active_plan_frames_released() as u64,
+        buddy_page_table_report.apic_active_plan_frames_released() as u64
     );
     arch::x86_64::serial::write_str(" aliases=");
     arch::x86_64::serial::write_dec_u64(active_plan.alias_record_count() as u64);
