@@ -79,6 +79,7 @@ BUDDY_EXPERIMENT = (
     ("buddy_detached_table_constructed", 3600, "STACK-CHECKPOINT"),
     ("buddy_mapping_verified", 3500, "STACK-CHECKPOINT"),
     ("buddy_mapping_unmapped", 3450, "STACK-CHECKPOINT"),
+    ("buddy_mmio_mapping_unmapped", 3440, "STACK-CHECKPOINT"),
     ("buddy_workspace_released", 3400, "STACK-CHECKPOINT"),
     ("buddy_final_audit_complete", 3350, "STACK-CHECKPOINT"),
 )
@@ -414,10 +415,26 @@ class StackTelemetryTests(unittest.TestCase):
             "buddy_run_entry",
             "buddy_alias_audit_complete",
             "buddy_nx_transition_complete",
+            "buddy_mapping_unmapped",
+            "buddy_mmio_mapping_unmapped",
+            "buddy_workspace_released",
             "buddy_final_audit_complete",
         )
         positions = [result.stdout.index(phase) for phase in phases]
         self.assertEqual(positions, sorted(positions))
+
+    def test_requires_mmio_unmap_checkpoint_when_buddy_experiment_runs(self) -> None:
+        text = build_log("validation")
+        text = "".join(
+            line for line in text.splitlines(keepends=True)
+            if "phase=buddy_mmio_mapping_unmapped" not in line
+        )
+        result = self.run_parser(text)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "incomplete Buddy page-table validation checkpoint sequence: buddy_mmio_mapping_unmapped",
+            result.stderr,
+        )
 
     def test_accepts_internal_hhdm_nx_commit_checkpoints(self) -> None:
         result = self.run_parser(build_log("validation"))

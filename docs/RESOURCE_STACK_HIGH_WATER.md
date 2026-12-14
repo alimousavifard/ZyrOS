@@ -45,6 +45,15 @@ Missing, duplicated, unknown or invalid profile telemetry fails the report. The 
 
 The JSON includes the exact source commit, CI run ID, Rust toolchain, target triple, build profile and configured guest RAM. Each profile records its peak high-water, peak phase, minimum headroom, final headroom, largest phase increment and all validated phase observations.
 
+## Buddy page-table experiment phase contract
+
+The ordered Buddy experiment sequence includes both the ordinary detached
+mapping removal checkpoint (`buddy_mapping_unmapped`) and the separate
+PAT-aware MMIO mapping removal checkpoint (`buddy_mmio_mapping_unmapped`).
+When a Buddy page-table experiment is present, both checkpoints are required
+before workspace release. This keeps the stack report aligned with the
+operations actually executed by the QEMU-only validation path.
+
 ## Allocator high-water boundary
 
 Allocator peak-concurrent occupancy remains **unavailable**. The current Kernel exposes cumulative issued-frame counts and selected quiescent snapshots, but not a bounded peak-concurrent PMM/Buddy allocation counter. The report explicitly emits null peak fields and marks cumulative issuance as not being a peak measurement.

@@ -87,8 +87,20 @@ Production CR3 activation. Production CR3 remains **NO-GO**.
   PAT-index retention. It does not validate live alias safety, activate CR3 or
   access the synthetic IOAPIC address.
 - Local validation: **377 Python tests passed**; project metadata check passed.
-- Exact pushed-commit CI attempt: Run `49165514136`, commit `6439dd23819af9d90dad0405151af9460e863bf2`, stopped at Kernel Rustfmt before Cargo build, Clippy, license audit, ELF, ISO or QEMU. The Hosted Platform Rustfmt check passed. The CI diff identified formatting-only changes in `buddy_page_table.rs`, `paging_build.rs` and `pat.rs`; the correction is prepared against this exact source snapshot.
-- Rustfmt/Cargo/Clippy/Kernel/ELF/ISO/QEMU were not available locally; exact
-  pushed-commit CI remains the acceptance gate.
+- Exact pushed-commit CI Run `49211508569` tested commit
+  `aebec7735dffef21fa975cbc55ad2d4a76bee28f`. Kernel Rustfmt, dependency
+  governance, host tests, Clippy, Kernel Release, ELF/W^X, static workspace
+  inventory and ISO all passed. Normal QEMU passed; the Exception QEMU profile
+  executed the PAT-aware detached UC MMIO map/translate/unmap test and emitted
+  `ZYROS_MMIO_UC_DETACHED_MAPPING_PASSED`, then the expected INT3 exception.
+  The profile was rejected only because `scripts/check-stack-telemetry.py`
+  did not yet recognize the newly emitted `buddy_mmio_mapping_unmapped`
+  checkpoint. Later QEMU profiles and the nine-profile aggregate did not run.
+- The corrective change registers that phase in the ordered parser contract,
+  adds a synthetic acceptance and missing-phase regression, and documents
+  the required checkpoint. This is a test/telemetry contract correction;
+  it does not change Kernel MMIO or PAT behavior.
+- Exact pushed-commit CI remains the acceptance gate; the local environment
+  cannot execute the freestanding Rust/QEMU acceptance workflow.
 - Production CR3, real MMIO access, PAT writes and APIC/IOAPIC activation remain
   NO-GO.

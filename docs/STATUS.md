@@ -39,7 +39,7 @@ candidate CR3, APIC, IOAPIC, MMIO or interrupts.
 - QEMU-only synthetic mapping test checks detached map/translate/unmap and
   PAT-selector retention; it does not activate CR3 or access a device.
 - Local Python repository regressions: **377/377 passed**; project metadata check passed.
-- Exact pushed-commit CI Run `49165514136` on `6439dd23819af9d90dad0405151af9460e863bf2` stopped at Kernel Rustfmt. Hosted Platform Rustfmt passed; Kernel Cargo build, Clippy, dependency audit, ELF/W^X, ISO, resource inventory, Stack telemetry and QEMU were not reached. A formatting-only correction is prepared against the exact CI source snapshot.
+- Exact pushed-commit CI Run `49211508569` on `aebec7735dffef21fa975cbc55ad2d4a76bee28f`: Kernel Rustfmt, dependency governance, host tests, Clippy, Kernel Release, ELF/W^X, resource inventory, ISO and normal QEMU passed. The Exception QEMU profile executed the PAT-aware detached UC MMIO round-trip successfully and then the expected INT3 exception, but host Stack telemetry rejected the new `buddy_mmio_mapping_unmapped` phase as unknown. Later QEMU profiles and the nine-profile aggregate did not run. A focused parser/fixture correction is prepared; B2.0C remains unaccepted.
 - **Not yet accepted:** Rustfmt, Cargo/Borrow Checker, Clippy, Kernel Release,
   ELF/W^X, ISO, resource inventory, Stack telemetry and nine-profile QEMU
   must pass on the exact pushed candidate commit.
