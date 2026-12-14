@@ -25,7 +25,29 @@
 - WP03 performs read-only discovery only: no APIC/IOAPIC register access,
   MMIO mapping, CR3 transition or interrupt enablement.
 
-## Latest CI diagnosis — Run 49296231505
+## Latest CI diagnosis — Run 49300753438
+
+- Source commit under test: `c92da568654ebc453ca2f123faadc387726a962f`
+  (`fix(apic): apply canonical Rust formatting to detached mapping`).
+- Exact failure: Kernel workspace Rustfmt check. The Hosted Platform workspace
+  Rustfmt check passed.
+- The remaining Rustfmt diff is confined to
+  `src/boot/orchestrator/buddy_experiment.rs`; the previous
+  `apic_mapping.rs` formatting mismatch no longer appears in the CI diff.
+- All 402 repository Python regressions passed. Project metadata and committed
+  whitespace checks passed.
+- Dependency governance, Memory Core tests, Hosted Platform tests, Clippy,
+  Kernel Release, ELF/W^X, ISO and all nine QEMU profiles did not run because
+  the Rustfmt step stopped the job.
+- The current correction is formatting-only in `buddy_experiment.rs`; no
+  executable logic, APIC mapping semantics, page-table state, CR3/TLB behavior,
+  allocator ownership or resource capacity is changed.
+- Local Rustfmt/Cargo are unavailable; the exact-commit Rustfmt result and all
+  subsequent CI gates remain pending.
+
+## Previous CI diagnosis — Run 49296231505
+
+
 
 - Source commit under test: `3b2027c` (`feat(apic): add detached xAPIC MMIO mapping transaction`).
 - Exact failure: Kernel workspace Rustfmt check; Hosted Platform Rustfmt passed.

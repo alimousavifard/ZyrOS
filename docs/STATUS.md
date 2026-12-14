@@ -8,7 +8,10 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest accepted exact-commit CI | **GitHub Actions Run `49213185875`** · `ae285068c3d1fa332235ec52b9c89e31d2761151` | **Passed** · B2.0C PAT discovery and detached UC MMIO |
+| Latest accepted exact-commit CI | **GitHub Actions Run `49281404088`** · `e1b0646aa23f17ea579a9b8846f863e4a100e74b` | **Passed** · B2.1 WP03 read-only APIC-base snapshot |
+| Previous accepted B2.0C baseline | Run `49213185875` · `ae285068c3d1fa332235ec52b9c89e31d2761151` | **Passed** · PAT discovery and detached UC MMIO |
+| Latest WP04 candidate CI | Run `49300753438` · `c92da568654ebc453ca2f123faadc387726a962f` | **Failed at Kernel Rustfmt**; Hosted Platform Rustfmt passed |
+| Latest Python repository regressions | Run `49300753438` | **402 passed**; Project Metadata passed |
 | Python repository regressions | Run `49213185875` | **378 passed** |
 | Host Memory Core | Run `49213185875` | **89 tests passed + 1 compile-fail documentation test** |
 | QEMU-only memory telemetry build | Run `49213185875` | **90 tests passed + 1 compile-fail documentation test** |
@@ -178,14 +181,20 @@ authorizes real APIC/IOAPIC access or Production CR3 activation.
   translation can be cached by the active processor.
 - The experiment is compiled only with `qemu-buddy-page-table-test` and
   reuses the existing reserved Buddy page-table pool.
-- **Latest CI:** Run `49296231505` on source commit `3b2027c` passed 402 Python
-  regressions and Project Metadata, then stopped at Kernel Rustfmt; Hosted Platform
-  Rustfmt passed. dependency governance, Kernel Build, ELF/W^X, ISO and QEMU were not run.
-- **Formatting correction candidate:** only `apic_mapping.rs` and
-  `buddy_experiment.rs` were changed to match the exact Rustfmt diff.
-- **Local validation:** 402/402 Python regressions and Project Metadata pass.
-  The local environment has no Rust/Cargo/Rustfmt toolchain; exact-commit
-  Rustfmt, Kernel Build, resource inventory and QEMU acceptance remain pending.
+- **Latest CI:** Run `49300753438` on source commit
+  `c92da568654ebc453ca2f123faadc387726a962f` passed 402 Python regressions and
+  Project Metadata, then stopped at Kernel Rustfmt; Hosted Platform Rustfmt
+  passed. Dependency governance, Memory Core, Hosted Platform, Clippy, Kernel
+  Build, ELF/W^X, ISO and QEMU were not run.
+- **Exact remaining formatting diff:** only
+  `src/boot/orchestrator/buddy_experiment.rs`. The prior `apic_mapping.rs`
+  formatting issue no longer appears in Run `49300753438`.
+- **Current correction candidate:** formatting-only changes in
+  `buddy_experiment.rs`; no executable logic or resource behavior is changed.
+- **Local validation:** 402/402 Python regressions and Project Metadata pass
+  after the correction. Rustfmt/Cargo are unavailable in the local environment;
+  exact-commit Rustfmt, Kernel Build, resource inventory and QEMU acceptance
+  remain pending.
 - **QEMU acceptance scope:** all eight applicable Buddy-validation profiles
   must report the APIC detached mapping transaction. The Normal Boot profile
   intentionally omits the Buddy experiment and must remain unchanged.

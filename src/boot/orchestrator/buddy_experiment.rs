@@ -79,15 +79,25 @@ pub(super) fn run(
         buddy_page_table_report.apic_mmio_pages_mapped_and_unmapped() as u64,
     );
     arch::x86_64::serial::write_str(" rollback=");
-    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.apic_mmio_rollback_verified() as u64);
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_mmio_rollback_verified() as u64
+    );
     arch::x86_64::serial::write_str(" detached_root=");
-    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.apic_mmio_detached_root_verified() as u64);
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_mmio_detached_root_verified() as u64
+    );
     arch::x86_64::serial::write_str(" active_table_frames=");
-    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.apic_mmio_active_table_frame_count() as u64);
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_mmio_active_table_frame_count() as u64,
+    );
     arch::x86_64::serial::write_str(" alias_records=");
-    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.apic_mmio_alias_record_count() as u64);
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_mmio_alias_record_count() as u64
+    );
     arch::x86_64::serial::write_str(" alias_storage_bytes=");
-    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.apic_mmio_alias_storage_bytes() as u64);
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_mmio_alias_storage_bytes() as u64
+    );
     arch::x86_64::serial::write_str(" pat_uc_index=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.apic_mmio_pat_uc_index() as u64);
     arch::x86_64::serial::write_str(" fresh_alias_audit=");
@@ -95,7 +105,9 @@ pub(super) fn run(
         buddy_page_table_report.apic_mmio_fresh_alias_audit_verified() as u64,
     );
     arch::x86_64::serial::write_str(" tlb_invalidations=");
-    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.apic_mmio_tlb_invalidations() as u64);
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_mmio_tlb_invalidations() as u64
+    );
     arch::x86_64::serial::write_str(" status=passed\r\n");
     report_bootstrap_stack_checkpoint("post_page_table_experiments", stack_start, stack_end);
     arch::x86_64::serial::write_str("[BUDDY-HHDM-ACTIVE] pages=");

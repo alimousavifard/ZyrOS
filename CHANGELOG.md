@@ -1,3 +1,21 @@
+## Unreleased — WP04 follow-up Rustfmt correction (CI #293)
+
+- CI Run `49300753438` tested source commit
+  `c92da568654ebc453ca2f123faadc387726a962f` and passed all 402 Python
+  regressions plus Project Metadata, but Kernel workspace Rustfmt still failed.
+- The exact remaining Rustfmt diff is limited to
+  `src/boot/orchestrator/buddy_experiment.rs`; `apic_mapping.rs` no longer
+  appears in the CI formatting diff.
+- Apply only the six call-wrapping changes shown in the WP04 correction patch.
+  No runtime logic, APIC/MMIO mapping, rollback, page-table, CR3, TLB, allocator
+  ownership or resource-capacity behavior changes.
+- Hosted Platform Rustfmt passed. Dependency governance, Memory Core,
+  Hosted Platform tests, Clippy, Kernel Release, ELF/W^X, ISO and QEMU did not
+  run because the Kernel Rustfmt step failed.
+- Local Python regression and Project Metadata checks pass after this
+  formatting-only correction. Exact-commit Rustfmt and all later CI gates
+  remain pending.
+
 ## Unreleased — WP04 detached APIC mapping Rustfmt correction
 
 - Correct the two Kernel workspace formatting mismatches reported by exact-commit
