@@ -110,3 +110,20 @@ change normal boot behavior. The registry is not an authorization token.
 - WP06: normalized IRQ entry and dispatch contract.
 
 Production CR3 activation and interrupt enablement remain NO-GO.
+
+
+## CI attempt 49224423767 and corrective action
+
+The first integrated candidate failed the repository regression gate before
+Rust/QEMU validation. The failures were integration-contract issues rather
+than APIC hardware-test results: the Orchestrator module declaration was not
+in canonical alphabetical order, the WBS active dictionary contained one
+repeated identifier, and extra CPU fields widened the established
+`CapturedBootState` destructuring boundary.
+
+The correction preserves the existing typed boot handoff and captures a
+read-only `CpuInfo` snapshot inside the non-inlined APIC resource phase. The
+module list is alphabetically ordered and the WBS cross-reference no longer
+repeats a machine-readable identifier. The corrected source passes all 383
+repository Python tests and the project metadata checker. This is not a
+substitute for exact-commit Rustfmt, Cargo, ELF/ISO or QEMU acceptance.

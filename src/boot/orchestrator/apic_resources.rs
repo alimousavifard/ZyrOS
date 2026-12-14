@@ -5,12 +5,15 @@ use crate::arch::x86_64;
 use crate::boot::BootInfoSnapshot;
 
 #[inline(never)]
-pub(super) fn report_candidate_registry(
-    boot_info: &BootInfoSnapshot,
-    cpu_features: x86_64::cpu::CpuFeatures,
-    boot_apic_id: u32,
-    physical_address_bits: u8,
-) {
+pub(super) fn report_candidate_registry(boot_info: &BootInfoSnapshot) {
+    // This phase runs on the bootstrap processor after the validated boot-info
+    // handoff. Capture immutable CPU identity here instead of widening the
+    // long-lived CapturedBootState stack contract.
+    let boot_cpu = x86_64::cpu::CpuInfo::detect();
+    let cpu_features = boot_cpu.features();
+    let boot_apic_id = boot_cpu.topology().apic_id();
+    let physical_address_bits = boot_cpu.physical_address_bits();
+
     let Some(madt) = boot_info
         .acpi_discovery()
         .snapshot()

@@ -128,7 +128,15 @@
   source-contract suite covers module registration and fail-closed wiring.
 - No APIC-base MSR access, MMIO, port I/O, page-table mutation, PIC/LINT
   masking, CR3 transition or interrupt enablement is included.
-- This is a **candidate only**. Rustfmt, Cargo, Clippy, ELF/W^X, resource
-  inventory and all nine QEMU profiles must pass on the exact pushed commit
-  before acceptance. The current local environment cannot run the freestanding
-  Rust/QEMU workflow.
+- CI attempt `49224423767` on source commit
+  `e6b583025cfb7186f63510e8226b661fa9def600` failed before Rust/QEMU stages:
+  12 of 383 repository regressions exposed module-order, duplicate-WBS and
+  typed-handoff compatibility issues.
+- Corrective candidate: restore canonical Orchestrator module order; keep the
+  original compact `CapturedBootState` and `CpuBootstrapState` contracts by
+  capturing the read-only CPUID identity in the dedicated APIC phase; remove
+  the duplicate WBS identifier. The corrected full Python suite passes
+  383/383 and the project metadata checker passes.
+- This remains a **candidate only**. Rustfmt, Cargo, Clippy, ELF/W^X, resource
+  inventory and all nine QEMU profiles must pass on the corrected exact commit
+  before acceptance. The current local environment has no Rust/Cargo/QEMU.

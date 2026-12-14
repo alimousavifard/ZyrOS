@@ -88,9 +88,21 @@ authorizes real APIC/IOAPIC access or Production CR3 activation.
   CPU/BSP failures, memory-map conflicts, alignment/width, duplicate IDs/GSI
   bases and resource overlap. A Python source-contract test verifies module
   registration and boot-path wiring.
+- **Latest CI attempt:** GitHub Actions Run `49224423767`, source commit
+  `e6b583025cfb7186f63510e8226b661fa9def600`, failed at the first repository
+  regression gate: 12/383 Python tests. Ten failures were caused by the new
+  Orchestrator module being outside canonical alphabetical order; one by a
+  duplicated WBS reference; one by widening the existing `CapturedBootState`
+  destructuring contract. The workflow stopped before host-tool/Rust install,
+  Rustfmt, Cargo builds, ELF/ISO checks or QEMU profiles. No hardware/runtime
+  acceptance evidence was produced by this run.
+- **Local correction candidate:** those three causes are corrected. The full
+  repository suite now passes **383/383** tests, including the APIC source
+  contract; `scripts/check-project-metadata.py` passes. Rustfmt, Clippy,
+  freestanding compilation and QEMU remain unverified until the corrected
+  exact commit is run in GitHub Actions.
 - **State:** implementation candidate; exact-commit Rust/QEMU CI acceptance
-  pending. The local environment has no usable Rust compiler, Cargo or QEMU,
-  so no local Rust build or runtime claim is made.
+  pending. No APIC hardware access or production activation is authorized.
 
 ### 1.1 Cross-cutting resource-efficiency policy
 

@@ -37,11 +37,12 @@ class ApicResourceRegistrySourceContractTests(unittest.TestCase):
 
     def test_registry_is_bounded_and_candidate_only(self):
         source = (ROOT / "src/arch/x86_64/interrupts.rs").read_text()
+        contract = (ROOT / "src/arch/x86_64/interrupts/resource_contract.rs").read_text()
+        integration = (ROOT / "src/boot/orchestrator/apic_resources.rs").read_text()
         self.assertIn("const MAX_IO_APICS: usize = 8;", source)
         self.assertIn("[IoApicResource; MAX_IO_APICS]", source)
         self.assertIn("pub const fn is_candidate_only(&self) -> bool", source)
         self.assertIn("pub(crate) fn test_resource_registry_contract()", source)
-        contract = (ROOT / "src/arch/x86_64/interrupts/resource_contract.rs").read_text()
         self.assertIn("TooManyIoApics", contract)
         self.assertIn("OVERLAPPING_MEMORY_REGIONS", contract)
         forbidden_patterns = (
@@ -56,26 +57,35 @@ class ApicResourceRegistrySourceContractTests(unittest.TestCase):
             r"\bVec\s*<",
             r"\bBox\s*<",
         )
-        contract = (ROOT / "src/arch/x86_64/interrupts/resource_contract.rs").read_text()
-        integration = (ROOT / "src/boot/orchestrator/apic_resources.rs").read_text()
         for pattern in forbidden_patterns:
             self.assertIsNone(re.search(pattern, source + contract + integration, re.IGNORECASE))
 
-    def test_boot_path_uses_cpu_identity_and_memory_map(self):
+    def test_boot_path_uses_cpu_identity_and_memory_map_without_widening_handoff(self):
         cpu = (ROOT / "src/boot/cpu_init.rs").read_text()
         orchestrator = (ROOT / "src/boot/orchestrator/mod.rs").read_text()
-        self.assertIn("boot_apic_id: u32", cpu)
-        self.assertIn("physical_address_bits: u8", cpu)
-        self.assertIn("boot_apic_id: cpu_bootstrap.boot_apic_id", orchestrator)
-        self.assertIn("physical_address_bits: cpu_bootstrap.physical_address_bits", orchestrator)
         integration = (ROOT / "src/boot/orchestrator/apic_resources.rs").read_text()
+        self.assertIn("let boot_cpu = x86_64::cpu::CpuInfo::detect();", integration)
+        self.assertIn("let cpu_features = boot_cpu.features();", integration)
+        self.assertIn("cpu_features.apic()", integration)
+        self.assertIn("boot_cpu.topology().apic_id()", integration)
+        self.assertIn("boot_cpu.physical_address_bits()", integration)
         self.assertIn("mod apic_resources;", orchestrator)
-        self.assertIn("apic_resources::report_candidate_registry(", orchestrator)
+        module_names = [
+            line.removeprefix("mod ").removesuffix(";")
+            for line in orchestrator.splitlines()
+            if line.startswith("mod ") and line.endswith(";")
+        ]
+        self.assertEqual(module_names, sorted(module_names))
+        self.assertIn("apic_resources::report_candidate_registry(&boot_info)", orchestrator)
         self.assertIn("ApicResourceRegistry::from_madt(", integration)
         self.assertIn("boot_info.memory_regions()", integration)
         self.assertIn("candidate_only=1", integration)
         self.assertIn("ZYROS_APIC_RESOURCE_REGISTRY_CAPTURED", integration)
         self.assertIn("ZYROS_APIC_RESOURCE_REGISTRY_UNAVAILABLE", integration)
+        # Keep the original compact CPU/boot handoff contracts intact.
+        self.assertIn("pub(crate) struct CpuBootstrapState {\n    pub(crate) limine_base_revision: u64,\n}", cpu)
+        self.assertNotIn("boot_apic_id: u32", cpu)
+        self.assertNotIn("cpu_features:", orchestrator)
 
     def test_runtime_contract_test_is_wired_into_boot(self):
         orchestrator = (ROOT / "src/boot/orchestrator/mod.rs").read_text()

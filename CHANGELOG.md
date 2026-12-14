@@ -1,3 +1,14 @@
+## Unreleased — B2.1 WP01 CI integration corrections
+
+- Preserve canonical alphabetical Orchestrator module order.
+- Keep `CapturedBootState` and `CpuBootstrapState` at their established compact
+  shapes; capture the read-only BSP CPUID identity inside the non-inlined APIC
+  resource phase instead.
+- Remove the duplicated machine-readable WBS identifier.
+- Corrected candidate passes all 383 repository Python regression tests and
+  the project metadata checker. Rust/QEMU exact-commit validation remains
+  pending.
+
 ## Unreleased — B2.1 WP01 APIC candidate-resource registry
 
 - Added a bounded, allocation-free candidate registry for the Local APIC page

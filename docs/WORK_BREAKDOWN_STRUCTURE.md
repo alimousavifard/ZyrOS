@@ -212,7 +212,7 @@ SMP startup or production device-driver activation.
 
 **Dependencies:** accepted ACPI platform snapshots (`ZYR.02.01.01.001`
 through `.003`), accepted PAT/UC mapping foundation
-(`ZYR.02.01.01.004`), CPU feature/topology snapshot and normalized boot
+(the accepted PAT/UC mapping package), CPU feature/topology snapshot and normalized boot
 memory map.
 
 **Test identifiers:**
