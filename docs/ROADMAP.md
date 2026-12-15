@@ -274,7 +274,7 @@ The normal boot's expected production activation decision remains `NO-GO`.
 ## B2 — Interrupt controller and hardware timer
 
 The design phase is recorded in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
-WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted. CI #312 executed the active-table NX commit on 11 frames and verified executable aliases 11→0 with 41,544 B stack headroom. The workflow then failed in the host stack-telemetry parser because four APIC active-plan phases were not registered. A parser/schema correction is prepared. The dedicated five-invalidation rollback profile and the atomic hardware A/D update review remain outstanding. A.2.2.1 is not yet accepted; A.2.2.2/2.2.3 and Gate B remain blocked.
+WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted. CI #313 passed all nine QEMU profiles, including the active-table NX commit on 11 frames and the five-invalidation rollback that restored all 11 PTEs and the alias audit. The stack telemetry parser correction is complete. The remaining A.2.2.1 blocker is the hardware A/D race: the current working tree implements the ADR-052 atomic CAS/retry candidate and deterministic race probe, but exact-commit Rust/QEMU acceptance is pending. A.2.2.1 remains unaccepted; A.2.2.2/2.2.3 and Gate B remain blocked.
 
 Required sequence:
 1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
@@ -301,12 +301,14 @@ Required sequence:
 7. **B2.1-WP05 Gate A.2.1 — read-only active-window preflight:** accepted
    by CI Run `49361261614`; direct CR3/CR4+CPUID snapshot has no RDMSR path,
    and `software_pte_writes=0` accurately accounts for ADR-031 hardware bits.
-8. **B2.1-WP05 Gate A.2.2.1 — active transaction plan:** current candidate;
-    CI #312 committed RW/Supervisor/NX hardening on 11 active-table HHDM leaves
-    and verified executable aliases 11→0. The host telemetry parser fix,
-    dedicated rollback profile and A/D-safe atomic PTE update review remain
-    required before acceptance. No APIC mapping PTE publication or APIC TLB
-    invalidation is allowed before acceptance.
+8. **B2.1-WP05 Gate A.2.2.1 — active transaction plan:** CI #313 passed the
+    11-frame RW/Supervisor/NX commit and the dedicated five-invalidation
+    rollback (11/11 PTEs restored; alias audit verified). The parser fix is
+    complete. ADR-052 now specifies and the working tree implements aligned
+    atomic CAS/retry with A/D preservation plus a deterministic race probe;
+    this candidate still requires exact-commit Rust/QEMU validation before
+    acceptance. No APIC mapping PTE publication or APIC TLB invalidation is
+    allowed before acceptance.
 9. **B2.1-WP05 Gate A.2.2.2 — active-root PTE publication:** pending A.2.2.1
    acceptance; exact-UC RW/Supervisor/NX leaves and local INVLPG.
 10. **B2.1-WP05 Gate A.2.2.3 — rollback/unmap/reclamation:** pending A.2.2.2;
@@ -381,32 +383,34 @@ CR3/CR4 directly and uses CPUID-only PCID/INVPCID queries; it does not read
 EFER/MSR. Serial evidence uses `software_pte_writes=0` to distinguish software
 PTE writes from hardware-managed Accessed-bit effects (ADR-031).
 
-### B2.1 WP05 Gate A.2.2.1 — active transaction plan (Blocked by HHDM NX)
+### B2.1 WP05 Gate A.2.2.1 — active transaction plan (A/D-safe CAS validation pending)
 
 CI Run `49393894924` completed the initial ten-frame read-only alias topology.
-The refreshed CI #312 inventory later observed 11 active page-table frames,
-each with one 4 KiB identity HHDM alias. CI #312 (Run `49532606318`) tested
-exact commit `6bf92c34b8cd6aa74eecff045ab028d14d06cba5`. All 439 Python tests,
+The refreshed active-root inventory later observed 11 active page-table frames,
+each with one 4 KiB identity HHDM alias. CI #313 (Run `49537074738`) tested
+exact commit `7e59ee1ed86908ff129e51d51c9b72790b1df1fd`. All 443 Python tests,
 Project Metadata, both Rustfmt workspaces, dependency governance (86 packages,
 zero policy failures), Memory Core, Hosted Platform (33 tests), both Clippy
-jobs, Production Kernel Release, ELF/W^X, normal/exception ISO generation and
-Normal QEMU passed. Exception QEMU completed the active-table NX commit on all
-11 frames, with executable aliases reduced from 11 to zero and 41,544 B stack
-headroom. The kernel then completed its expected INT3 exception path and QMP
-shutdown. The workflow failed afterward because the host stack telemetry parser
-had not registered four new APIC active-plan checkpoints. A narrow parser and
-regression-test correction is prepared.
+jobs, Production Kernel Release, ELF/W^X, both ISO builds and all nine QEMU
+profiles passed. The active-table NX commit hardened all 11 HHDM aliases.
+The dedicated rollback profile injected failure after five invalidations,
+restored all 11 PTEs, completed all 11 rollback invalidations and verified the
+original alias topology. Stack high-water remained 23,736 B with 41,544 B
+headroom.
 
-The workflow stopped before IST, CR3 rollback, the dedicated five-invalidation
-active-table NX rollback profile and four Buddy capacity-fallback profiles.
-The active-table NX transaction still uses volatile PTE read/modify/write;
-the hardware Accessed/Dirty atomic-update review in ADR-051 remains open.
-A.2.2.1 remains unaccepted until the parser correction, dedicated rollback,
-A/D-safe PTE updates, complete alias audit and at least 32 KiB stack headroom
-at every transaction checkpoint are proven by exact-commit CI.
+CI #313 closes the parser failure and proves transaction rollback, but its
+source still used volatile PTE read/modify/write. ADR-052 now defines a bounded
+strong-CAS/retry update that preserves current hardware A/D bits. The current
+working tree includes that implementation, atomic loads for active PTE
+snapshots/audits, a deterministic A/D race probe for publish and rollback, and
+QEMU acceptance checks. The local Python suite passes 448 tests and the QEMU
+script passes `bash -n`; Rustfmt, compilation, Clippy, ELF/W^X and QEMU remain
+unrun here. A.2.2.1 remains unaccepted until a fresh exact-commit CI proves the
+CAS candidate, complete alias audit, rollback and at least 32 KiB stack
+headroom at every transaction checkpoint.
 
 A.2.2.2 active-root PTE publication and A.2.2.3 rollback/unmap/reclamation
-remain blocked until the active page-table HHDM precondition is proven.
+remain blocked until A.2.2.1 is accepted. Gate B remains NO-GO.
 
 Normal boot must keep maskable interrupts disabled until the complete controller,
 IDT, stack, routing and recovery contracts are independently validated.

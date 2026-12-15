@@ -1,9 +1,26 @@
 # ADR-051: Transactional NX hardening for active page-table HHDM aliases
 
-- **Status:** Proposed — CI #312 executed the active-table NX commit on 11 frames and verified executable aliases 11→0; the workflow then failed because the stack telemetry parser omitted four APIC active-plan phases. Dedicated rollback-profile proof and A/D-safe atomic PTE updates remain pending.
+- **Status:** Proposed — CI #313 passed the 11-frame NX commit and dedicated five-invalidation rollback. The A/D-safe atomic update candidate is specified by ADR-052 and awaits exact-commit Rust/QEMU validation.
 - **Date:** 2026-12-15
 - **Scope:** WP05 Gate A.2.2.1 prerequisite; QEMU validation path only.
-- **Related:** ADR-024, ADR-025, ADR-026, ADR-031, ADR-049, ADR-050.
+- **Related:** ADR-024, ADR-025, ADR-026, ADR-031, ADR-049, ADR-050, ADR-052.
+
+## CI #313 stack telemetry and active-table rollback acceptance evidence
+
+Run `49537074738` tested exact source commit
+`7e59ee1ed86908ff129e51d51c9b72790b1df1fd`. The parser/schema correction
+passed, all 443 Python regressions passed, and all nine QEMU profiles completed.
+The active-table NX transaction committed on 11 frames. In the dedicated
+rollback profile, failure was injected after five invalidations; all 11 PTEs
+were restored, all 11 rollback invalidations completed, and the original alias
+topology was verified. Bootstrap stack high-water remained 23,736 B with
+41,544 B headroom.
+
+CI #313 still tested the volatile PTE update implementation described below;
+it does not close the A/D atomicity requirement. ADR-052 now selects a bounded
+strong compare-exchange/retry protocol and adds a deterministic stack-local
+race probe. The working-tree candidate is not accepted until a fresh
+exact-commit CI validates it.
 
 ## CI #312 active-table NX commit runtime result and telemetry-parser follow-up
 
@@ -118,15 +135,15 @@ and the 32 KiB stack-headroom checks pass.
 
 ## Pre-acceptance hardware A/D update review
 
-The candidate currently changes paging entries through volatile read/modify/write
-sequences and restores the software-controlled bits while copying the observed
-Accessed/Dirty bits. x86 hardware sets Accessed and Dirty during address
-translation and writes; these bits are hardware-managed and sticky. Before this
-transaction is accepted, review the read/modify/write ordering for the HHDM
-self-mapping PTE and either use an atomic compare-exchange update that retries
-when hardware changes A/D, or document and test a sufficient architecture- and
-ordering-specific proof that no update can be lost. This is not the CI #309
-failure and is not changed by the formatting-only correction.
+The CI #313 implementation still changes active paging entries through
+volatile read/modify/write sequences and restores software-controlled bits
+while copying observed Accessed/Dirty bits. x86 hardware sets A/D during
+translation and writes; these bits are hardware-managed and sticky. ADR-052
+selects an aligned `AtomicU64` strong compare-exchange/retry protocol that
+preserves the latest A/D bits on both publication and rollback. The current
+working tree implements that candidate, but the decision remains open until
+exact-commit Rust and QEMU acceptance. This is independent of the earlier
+formatting and stack-parser failures.
 
 ## Context
 
@@ -218,7 +235,7 @@ Production BSS increase is accepted.
 
 ## Consequences
 
-The current ten-frame topology can be hardened without allocating new page
+The original ten-frame topology observed during this design review can be hardened without allocating new page
 tables, splitting leaves or consuming Buddy frames. The bounded transaction
 adds only stack-local snapshots and plans to the validation build. A.2.2.1
 remains unaccepted until exact CI proves formatting, compilation, rollback,

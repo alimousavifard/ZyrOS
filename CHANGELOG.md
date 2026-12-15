@@ -1,3 +1,35 @@
+## Unreleased — atomic active-table PTE A/D preservation candidate (ADR-052)
+
+- Replaced active-table PTE volatile read/modify/write publication and rollback
+  with aligned `AtomicU64` strong compare-exchange/retry updates. Every retry
+  revalidates all software-controlled bits and carries forward the latest
+  hardware Accessed/Dirty bits.
+- Added atomic active-PTE loads, an eight-attempt bounded retry budget, and a
+  deterministic stack-local race probe covering NX publication, rollback and
+  rejection of unexpected software bits. Added QEMU serial/debug acceptance
+  markers and actual CAS-retry telemetry.
+- The implementation remains inside the existing QEMU-only Buddy page-table
+  validation module. No production code path, permanent BSS, heap or PMM
+  allocation was added.
+- Local validation: 448 Python regressions passed and `bash -n scripts/test-qemu.sh` passed. Rustfmt, Rust compilation, Clippy, ELF/W^X and
+  QEMU were unavailable in this container; exact-commit CI acceptance is
+  pending. Production CR3 and WP05 A.2.2.2/Gate B remain NO-GO.
+
+## Unreleased — CI #313 stack telemetry and active-table NX rollback passed
+
+- GitHub Actions Run `49537074738` tested exact source commit
+  `7e59ee1ed86908ff129e51d51c9b72790b1df1fd` and passed in 2m06s.
+- All 443 Python regressions, Project Metadata, both Rustfmt workspaces,
+  dependency governance (86 packages, zero policy failures), Memory Core,
+  Hosted Platform (33 tests), both Clippy jobs, Production Kernel Release,
+  ELF/W^X and both ISO builds passed.
+- All nine QEMU profiles passed. The active-table NX commit hardened 11 frames;
+  the dedicated five-invalidation rollback restored all 11 PTEs, completed all
+  11 rollback invalidations and verified the original alias topology.
+- Bootstrap stack high-water remained 23,736 B with 41,544 B headroom. This CI
+  still used volatile active-PTE updates; the separate ADR-052 CAS candidate
+  has not yet received exact-commit validation.
+
 ## Unreleased — CI #312 active-table NX commit and stack telemetry parser correction
 
 - GitHub Actions Run `49532606318` tested exact source commit

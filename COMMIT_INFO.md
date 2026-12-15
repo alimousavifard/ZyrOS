@@ -1,3 +1,25 @@
+## Latest exact-commit CI — WP05 active-table NX commit and rollback passed (Run 49537074738)
+
+- Exact tested source commit: `7e59ee1ed86908ff129e51d51c9b72790b1df1fd`.
+- GitHub Actions Run `49537074738` (CI #313): **SUCCESS**, 2m06s.
+- 443 Python regressions passed. Project Metadata, both Rustfmt workspaces,
+  dependency governance (86 packages, zero policy failures), Memory Core host
+  (89 tests plus compile-fail doc test), QEMU telemetry (90 tests plus
+  compile-fail doc test), freestanding Memory Core, Hosted Platform (33 tests),
+  both Clippy jobs, Production Kernel Release, ELF/W^X and both ISO builds passed.
+- All nine QEMU profiles passed: Normal, Exception, IST1, CR3 rollback, HHDM NX
+  rollback and four Buddy capacity-fallback profiles.
+- Active-table NX commit hardened 11/11 frames. The dedicated rollback profile
+  injected failure after five invalidations, restored 11/11 PTEs, completed all
+  11 rollback invalidations and verified the original alias audit.
+- Stack high-water was 23,736 B; minimum headroom was 41,544 B. The Production
+  ELF remained 480,304 B with PT_LOAD memory 1,807,743 B and allocated NOBITS
+  1,425,408 B.
+- CI #313 did not contain the A/D-safe CAS implementation. The current
+  unpushed working candidate adds ADR-052 atomic PTE updates and deterministic
+  race-probe tests. Local Python regressions: 448 passed; shell syntax check:
+  passed. Rustfmt, compilation, Clippy, ELF comparison and QEMU remain pending.
+
 ## Latest exact-commit CI — WP05 active-table NX commit; stack telemetry parser phase mismatch (Run 49532606318)
 
 - Exact tested source commit: `6bf92c34b8cd6aa74eecff045ab028d14d06cba5`.

@@ -1063,7 +1063,16 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
     exit 1
   fi
 
-  if ! grep -Eq '\[APIC-ACTIVE-TABLE-HHDM-NX\] frames=([1-9][0-9]*) ptes_updated=\1 tlb_invalidations=\1 executable_aliases_before=\1 executable_aliases_after=0 cross_frame_duplicate_pte_slots=0 mutation=NX-only status=committed' "$SERIAL_LOG" 2>/dev/null; then
+  if ! grep -Eq '\[ACTIVE-PTE-ATOMIC-TEST\] publish_retries=2 restore_retries=2 preserved_ad=1 unexpected_state_rejected=1 status=verified' "$SERIAL_LOG" 2>/dev/null; then
+    echo "ACTIVE PTE ATOMIC TEST FAILED: deterministic A/D race retry and rollback preservation were not proven." >&2
+    exit 1
+  fi
+  if ! grep -Fq '[DEBUG] ZYROS_ACTIVE_TABLE_PTE_ATOMIC_UPDATE_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "ACTIVE PTE ATOMIC TEST FAILED: atomic update contract marker was not found." >&2
+    exit 1
+  fi
+
+  if ! grep -Eq '\[APIC-ACTIVE-TABLE-HHDM-NX\] frames=([1-9][0-9]*) ptes_updated=\1 tlb_invalidations=\1 pte_cas_retries=[0-9]+ executable_aliases_before=\1 executable_aliases_after=0 cross_frame_duplicate_pte_slots=0 mutation=NX-only status=committed' "$SERIAL_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: active page-table HHDM NX transaction did not harden and verify every exact leaf." >&2
     exit 1
   fi
@@ -1108,6 +1117,8 @@ else
     || grep -Fq '[DEBUG] ZYROS_APIC_ACTIVE_WINDOW_PREFLIGHT_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
     || grep -Fq '[DEBUG] ZYROS_APIC_ACTIVE_TRANSACTION_PLAN_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
     || grep -Fq '[DEBUG] ZYROS_ACTIVE_TABLE_HHDM_NX_COMMIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
+    || grep -Fq '[DEBUG] ZYROS_ACTIVE_TABLE_PTE_ATOMIC_UPDATE_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
+    || grep -Fq '[ACTIVE-PTE-ATOMIC-TEST]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[DEBUG] ZYROS_ACTIVE_TABLE_HHDM_NX_ROLLBACK_TEST_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
     || grep -Fq '[APIC-ACTIVE-TABLE-HHDM-NX]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-ACTIVE-TABLE-NX-ROLLBACK-TEST]' "$SERIAL_LOG" 2>/dev/null \

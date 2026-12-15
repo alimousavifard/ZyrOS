@@ -66,13 +66,19 @@ class ActiveTableAliasTopologyDiagnosticTests(unittest.TestCase):
         start = source.index("fn commit_active_table_hhdm_nx_transition(")
         end = source.index("fn align_up(", start)
         transaction = source[start:end]
-        self.assertLess(transaction.index("hhdm_nx_invalidation_plan("), transaction.index("write_volatile(current | NO_EXECUTE)"))
+        self.assertLess(
+            transaction.index("hhdm_nx_invalidation_plan("),
+            transaction.index("update_active_table_pte_atomic_at("),
+        )
         self.assertIn("rollback_active_table_nx_transaction(", transaction)
+        self.assertIn("pte_cas_retries", transaction)
+        self.assertNotIn("write_volatile", transaction)
         rollback_start = source.index("fn rollback_active_table_nx_transaction(")
         rollback_end = source.index("fn commit_active_table_hhdm_nx_transition(", rollback_start)
         rollback = source[rollback_start:rollback_end]
         self.assertIn("snapshot.original_entry & !HARDWARE_UPDATED_PTE_BITS", rollback)
-        self.assertIn("current & HARDWARE_UPDATED_PTE_BITS", rollback)
+        self.assertIn("update_active_table_pte_atomic_at(", rollback)
+        self.assertNotIn("write_volatile", rollback)
         self.assertIn("tlb::execute_local(plan)", rollback)
         self.assertIn("audit_active_table_nx_aliases(", rollback)
 

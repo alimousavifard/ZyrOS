@@ -8,24 +8,57 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49532606318`** · `6bf92c34b8cd6aa74eecff045ab028d14d06cba5` | **Failed** · exception QEMU kernel completed; stack telemetry parser rejected four unregistered APIC-plan checkpoints |
+| Latest exact-commit CI | **Run `49537074738`** · `7e59ee1ed86908ff129e51d51c9b72790b1df1fd` | **Passed** · 2m06s; all nine QEMU profiles and the full workflow completed |
 | WP05 Gate A.1 | Run `49338123368` · `9106d521bcb634758a14c0f17290ef3313dfbbe9` | **Accepted** · pure APIC decoders and GSI topology |
 | WP05 Gate A.2.1 | Run `49361261614` | **Accepted** · active-root window/guards preflight, no-MSR snapshot and precise software-write evidence |
-| Current implementation candidate | Based on CI #312 | **WP05 Gate A.2.2.1-NX** · Active-table NX commit executed on 11/11 frames; executable aliases 11→0; workflow stopped at telemetry parser; atomic A/D review and dedicated rollback proof pending |
-| Latest Python regressions | Run `49532606318` | **439 passed** |
-| Project Metadata | Run `49532606318` | Passed |
-| Rustfmt / dependency governance | Run `49532606318` | Both Rustfmt workspaces passed; resolved dependency audit inspected 86 packages with zero policy failures |
-| Memory Core / Hosted Platform | Run `49532606318` | Memory Core host 89 tests + compile-fail doc test; telemetry 90 tests + compile-fail doc test; freestanding check passed; Hosted Platform 33 tests passed |
-| Clippy / Kernel / ELF / W^X | Run `49532606318` | Both Clippy jobs, Production Kernel Release, ELF inspection and W^X checks passed |
-| ISO / Normal QEMU | Run `49532606318` | Normal and exception-test ISOs built; Normal QEMU boot passed |
-| Exception-test QEMU | Run `49532606318` | Kernel reached expected INT3 handler and all boot/allocator markers; QMP shutdown succeeded; harness failed parsing `buddy_apic_active_plan_prepared` |
-| Production ELF | Run `49532606318` | 480,304 B; PT_LOAD memory union 1,807,743 B; allocated NOBITS 1,425,408 B; SHA-256 unchanged: `91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1` |
-| Validation ELF | Run `49532606318` | 643,256 B; PT_LOAD memory union 2,127,615 B; allocated NOBITS 1,609,728 B; `.bss` 1,544,192 B |
-| Bootstrap Stack | Run `49532606318` exception QEMU | High-water 23,736 B; minimum headroom 41,544 B; active NX commit checkpoints retained 41,544 B |
+| Latest NX candidate evidence | Run `49537074738` | Active-table NX committed on 11/11 frames; five-invalidation rollback restored 11/11 PTEs and the alias audit; A/D-safe CAS was not yet part of this CI source |
+| Current working candidate | ADR-052 | QEMU-only atomic `AtomicU64` CAS/retry implementation and deterministic A/D race probe; **not yet compiled or QEMU-validated** |
+| Latest Python regressions | Run `49537074738` | **443 passed**; current local working tree: **448 passed** |
+| Project Metadata | Run `49537074738` | Passed |
+| Rustfmt / dependency governance | Run `49537074738` | Both Rustfmt workspaces passed; resolved dependency audit inspected 86 packages with zero policy failures |
+| Memory Core / Hosted Platform | Run `49537074738` | Memory Core host 89 tests + compile-fail doc test; telemetry 90 tests + compile-fail doc test; freestanding check passed; Hosted Platform 33 tests passed |
+| Clippy / Kernel / ELF / W^X | Run `49537074738` | Both Clippy jobs, Production Kernel Release, ELF inspection and W^X checks passed |
+| ISO / QEMU | Run `49537074738` | Normal and exception ISO builds passed; all nine profiles passed: Normal, Exception, IST1, CR3 rollback, HHDM NX rollback and four Buddy capacity profiles |
+| Active-table NX rollback | Run `49537074738` | Injected failure after five invalidations; all 11 PTEs restored, all 11 rollback invalidations completed, alias audit restored |
+| Production ELF | Run `49537074738` | 480,304 B; PT_LOAD memory union 1,807,743 B; allocated NOBITS 1,425,408 B; SHA-256 unchanged: `91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1` |
+| Bootstrap Stack | Run `49537074738` | High-water 23,736 B; minimum headroom 41,544 B; active NX commit and rollback checkpoints retained the 32 KiB reserve |
 | Runtime allocator telemetry | Run `49361261614` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks |
 | Buddy free-block metadata | Run `49361261614` | 64,951 required of 65,536 slots; margin 585 slots |
 | Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
 | Stable OS release | Current | **Not released** |
+
+## CI #313 — stack telemetry parser and active-table rollback passed
+
+Run `49537074738` tested exact source commit
+`7e59ee1ed86908ff129e51d51c9b72790b1df1fd` and completed in 2m06s. All 443
+repository Python regressions passed. Project Metadata, both Rustfmt workspaces,
+dependency governance (86 packages, zero policy failures), Memory Core host
+(89 tests plus one compile-fail doc test), QEMU telemetry (90 tests plus one
+compile-fail doc test), freestanding Memory Core, Hosted Platform (33 tests),
+both Clippy jobs, Production Kernel Release, ELF/W^X and ISO generation passed.
+
+All nine QEMU profiles passed: Normal, Exception, IST1, CR3 rollback, HHDM NX
+rollback and the four Buddy capacity-fallback profiles. The exception profile
+completed the active-table NX commit on 11 active page-table frames. The
+five-invalidation active-table rollback profile restored all 11 PTEs, executed
+all 11 rollback invalidations and verified the original alias topology. The
+stack high-water remained 23,736 B with 41,544 B headroom; all active NX
+checkpoints retained more than the required 32 KiB reserve.
+
+This run closes the prior host-side stack telemetry parser failure and supplies
+the first complete active-table NX rollback evidence. It does **not** close the
+hardware A/D correctness review: CI #313 tested the prior volatile PTE update
+candidate. The current unpushed working tree adds the ADR-052 atomic CAS/retry
+protocol and deterministic synthetic A/D race probe. Its local Python suite
+passes 448 tests and `bash -n scripts/test-qemu.sh` passes, but Rustfmt,
+compilation, Clippy, ELF comparison and QEMU have not been run in this
+container. Therefore ADR-051 remains Proposed and WP05 A.2.2.1 remains
+unaccepted until a fresh exact-commit CI validates the CAS candidate.
+
+Production ELF remains 480,304 B with PT_LOAD memory 1,807,743 B and allocated
+NOBITS 1,425,408 B. The normal-boot resource report records a 64 KiB bootstrap
+stack, 23,736 B high-water and 41,544 B headroom. These are CI #313 baseline
+measurements; the new working candidate has not yet been measured.
 
 CI #303 exposed an environmental performance anomaly, not a kernel
 regression: the Ubuntu host-tools installation step took about 374.6 seconds
@@ -574,7 +607,7 @@ enablement, SMP and Production CR3 remain NO-GO.
 - Gate A.2.1 is accepted. This does not authorize active PTE mutation,
   APIC register access, interrupt enablement or Production CR3 activation.
 
-## Current candidate — WP05 Gate A.2.2.1 active transaction plan
+## Historical candidate — WP05 Gate A.2.2.1 (CI #305)
 
 - Exact tested commit: `2af291fdb6db09b7ca2d3fc12f168b8ea9412e9e`;
   CI Run `49380721638` passed all static/build/resource gates but failed in

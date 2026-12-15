@@ -8,7 +8,7 @@
 //! Buddy tokens can be accessed through the validated HHDM and consumed by the
 //! generic detached page-table builder without activating the resulting root.
 
-use core::sync::atomic::{compiler_fence, fence, AtomicUsize, Ordering};
+use core::sync::atomic::{compiler_fence, fence, AtomicU64, AtomicUsize, Ordering};
 
 use crate::memory::{
     BuddyFreeBlockSlot, BuddyZoneClass, ClaimedBuddyZoneManager, FrameSize, MemoryRegion,
@@ -37,8 +37,8 @@ const MAX_TABLE_FRAMES: usize = 5;
 const MAX_ACTIVE_TRANSACTION_TABLE_FRAMES: usize = 4;
 const MAX_PHYSICAL_ALIAS_RECORDS: usize = 128;
 // Active page-table NX mutation is deliberately bounded to a small, stack-local
-// transaction. The current bootloader root has ten table frames; larger roots
-// fail closed instead of consuming unbounded bootstrap-stack space.
+// transaction. CI #313 observed eleven active table frames; larger roots fail
+// closed instead of consuming unbounded bootstrap-stack space.
 const MAX_ACTIVE_TABLE_NX_FRAMES: usize = 16;
 const BUDDY_FREE_BLOCK_SLOTS: usize = 16;
 const TEST_MAPPING_VIRTUAL_ADDRESS: u64 = 0x0000_4000_0000_0000;
@@ -47,6 +47,10 @@ const WRITABLE: u64 = 1 << 1;
 const ACCESSED: u64 = 1 << 5;
 const DIRTY: u64 = 1 << 6;
 const HARDWARE_UPDATED_PTE_BITS: u64 = ACCESSED | DIRTY;
+// Strong compare-exchange does not fail spuriously. A/D bits are sticky and
+// can transition at most once each; this bounded retry budget tolerates the
+// hardware update race while keeping early-boot execution deterministic.
+const MAX_ACTIVE_TABLE_PTE_CAS_ATTEMPTS: usize = 8;
 const NO_EXECUTE: u64 = 1 << 63;
 
 const HHDM_NX_ROLLBACK_TEST_RECOVERED: &str =
@@ -535,6 +539,166 @@ fn pte_matches_except_hardware_updated_bits(left: u64, right: u64) -> bool {
     (left & !HARDWARE_UPDATED_PTE_BITS) == (right & !HARDWARE_UPDATED_PTE_BITS)
 }
 
+/// Atomically load an active PTE after its storage address has been proven
+/// naturally aligned and mapped through a writable supervisor HHDM alias.
+fn load_active_table_pte_atomic(entry_virtual_address: u64) -> Result<u64, &'static str> {
+    if entry_virtual_address % core::mem::align_of::<AtomicU64>() as u64 != 0 {
+        return Err("active-table PTE atomic load address is not naturally aligned");
+    }
+
+    // SAFETY: the caller has validated the active level-one table slot, its
+    // identity physical translation, writable supervisor mapping and lifetime.
+    // No concurrent software path accesses this slot non-atomically; the only
+    // concurrent modifier considered here is the processor page walker.
+    let entry = unsafe { AtomicU64::from_ptr(entry_virtual_address as *mut u64) };
+    Ok(entry.load(Ordering::Acquire))
+}
+
+/// Update only software-controlled PTE bits while preserving the current
+/// hardware-managed Accessed/Dirty bits. The strong CAS retries if a hardware
+/// page walk changes A/D after the initial load. `expected_software_entries`
+/// lists the only accepted software states, with A/D ignored.
+fn update_active_table_pte_atomic_preserving_ad(
+    entry: &AtomicU64,
+    expected_software_entries: &[u64],
+    desired_software_entry: u64,
+    inject_ad_updates: bool,
+) -> Result<usize, &'static str> {
+    if expected_software_entries.is_empty() {
+        return Err("active-table PTE atomic update has no accepted source state");
+    }
+
+    let mut observed = entry.load(Ordering::Acquire);
+    let mut retries = 0usize;
+    let mut injected_ad_bits = 0u64;
+
+    for _ in 0..MAX_ACTIVE_TABLE_PTE_CAS_ATTEMPTS {
+        let observed_software = observed & !HARDWARE_UPDATED_PTE_BITS;
+        if !expected_software_entries
+            .iter()
+            .any(|expected| observed_software == (*expected & !HARDWARE_UPDATED_PTE_BITS))
+        {
+            return Err("active-table PTE atomic update found an unexpected software state");
+        }
+
+        // Deterministically model hardware A/D updates between the load and
+        // CAS. This is used only by the QEMU contract probe; real updates pass
+        // `false` and rely on the processor's atomic page-walk updates.
+        if inject_ad_updates {
+            let remaining_bits = HARDWARE_UPDATED_PTE_BITS & !observed & !injected_ad_bits;
+            if remaining_bits != 0 {
+                // Inject one sticky hardware bit per failed CAS so the probe
+                // exercises independent A and D transitions, not only a
+                // combined update.
+                let injected_bit = 1u64 << remaining_bits.trailing_zeros();
+                entry.fetch_or(injected_bit, Ordering::AcqRel);
+                injected_ad_bits |= injected_bit;
+            }
+        }
+
+        let desired = (desired_software_entry & !HARDWARE_UPDATED_PTE_BITS)
+            | (observed & HARDWARE_UPDATED_PTE_BITS);
+        match entry.compare_exchange(
+            observed,
+            desired,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return Ok(retries),
+            Err(actual) => {
+                retries += 1;
+                observed = actual;
+            }
+        }
+    }
+
+    Err("active-table PTE atomic update exhausted its bounded CAS retry budget")
+}
+
+/// Exercise both NX publication and rollback against deterministic, separate
+/// A and D updates inserted between atomic load and compare-exchange. The
+/// stack-local entries keep this proof out of the production image and BSS.
+fn verify_active_table_pte_atomic_update_contract() -> Result<(usize, usize), &'static str> {
+    let original = 0x0000_0000_1234_5000 | PRESENT | WRITABLE;
+    let published = original | NO_EXECUTE;
+
+    let publish_entry = AtomicU64::new(original);
+    let publish_retries = update_active_table_pte_atomic_preserving_ad(
+        &publish_entry,
+        &[original],
+        published,
+        true,
+    )?;
+    if publish_retries != 2
+        || publish_entry.load(Ordering::Acquire)
+            != (published | HARDWARE_UPDATED_PTE_BITS)
+    {
+        return Err("active-table PTE atomic publication did not preserve injected A/D bits");
+    }
+
+    let restore_entry = AtomicU64::new(published);
+    let restore_retries = update_active_table_pte_atomic_preserving_ad(
+        &restore_entry,
+        &[original, published],
+        original,
+        true,
+    )?;
+    if restore_retries != 2
+        || restore_entry.load(Ordering::Acquire)
+            != (original | HARDWARE_UPDATED_PTE_BITS)
+    {
+        return Err("active-table PTE atomic rollback did not preserve injected A/D bits");
+    }
+
+    let unexpected_entry = AtomicU64::new(original | (1 << 9));
+    if update_active_table_pte_atomic_preserving_ad(
+        &unexpected_entry,
+        &[original],
+        published,
+        false,
+    )
+    .is_ok()
+    {
+        return Err("active-table PTE atomic update accepted an unexpected software bit");
+    }
+
+    crate::arch::x86_64::serial::write_str("[ACTIVE-PTE-ATOMIC-TEST] publish_retries=");
+    crate::arch::x86_64::serial::write_dec_u64(publish_retries as u64);
+    crate::arch::x86_64::serial::write_str(" restore_retries=");
+    crate::arch::x86_64::serial::write_dec_u64(restore_retries as u64);
+    crate::arch::x86_64::serial::write_str(
+        " preserved_ad=1 unexpected_state_rejected=1 status=verified\r\n",
+    );
+    crate::arch::x86_64::debugcon::write_str(
+        "[DEBUG] ZYROS_ACTIVE_TABLE_PTE_ATOMIC_UPDATE_PASSED\r\n",
+    );
+
+    Ok((publish_retries, restore_retries))
+}
+
+/// Apply an atomic PTE update at a previously audited active table slot.
+fn update_active_table_pte_atomic_at(
+    entry_virtual_address: u64,
+    expected_software_entries: &[u64],
+    desired_software_entry: u64,
+) -> Result<usize, &'static str> {
+    if entry_virtual_address % core::mem::align_of::<AtomicU64>() as u64 != 0 {
+        return Err("active-table PTE atomic update address is not naturally aligned");
+    }
+
+    // SAFETY: the active-table collector proved this exact slot is aligned,
+    // present, writable, supervisor-only and backed by an active L1 table.
+    // All concurrent software accesses in this transaction use atomic views;
+    // the processor page walker may update only the architected A/D bits.
+    let entry = unsafe { AtomicU64::from_ptr(entry_virtual_address as *mut u64) };
+    update_active_table_pte_atomic_preserving_ad(
+        entry,
+        expected_software_entries,
+        desired_software_entry,
+        false,
+    )
+}
+
 fn hhdm_nx_invalidation_plan(
     virtual_address: u64,
     cpu: TlbCpuState,
@@ -670,7 +834,7 @@ fn collect_hhdm_nx_snapshots(
             return Err("HHDM NX transaction leaf-entry storage is not writable supervisor memory");
         }
 
-        let observed_entry = unsafe { (entry_virtual_address as *const u64).read_volatile() };
+        let observed_entry = load_active_table_pte_atomic(entry_virtual_address)?;
         if !pte_matches_except_hardware_updated_bits(observed_entry, alias.raw_entry())
             || observed_entry & PRESENT == 0
             || observed_entry & WRITABLE == 0
@@ -716,7 +880,7 @@ fn rollback_hhdm_nx_transaction(
     // Validate the complete set before restoring any entry. Each entry must
     // still be either its exact pre-transaction value or that value with NX set.
     for snapshot in snapshots.iter().copied() {
-        let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
+        let current = load_active_table_pte_atomic(snapshot.entry_virtual_address)?;
         let original = snapshot.original_entry & !HARDWARE_UPDATED_PTE_BITS;
         let nx_updated = (snapshot.original_entry | NO_EXECUTE) & !HARDWARE_UPDATED_PTE_BITS;
         let current_without_ad = current & !HARDWARE_UPDATED_PTE_BITS;
@@ -753,7 +917,7 @@ fn rollback_hhdm_nx_transaction(
     );
 
     for snapshot in snapshots.iter().copied() {
-        let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
+        let current = load_active_table_pte_atomic(snapshot.entry_virtual_address)?;
         if !pte_matches_except_hardware_updated_bits(current, snapshot.original_entry)
             || current & NO_EXECUTE != 0
         {
@@ -1605,6 +1769,7 @@ struct ActiveTableNxTransitionSummary {
     frames: usize,
     ptes_updated: usize,
     tlb_invalidations: usize,
+    pte_cas_retries: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -1817,7 +1982,7 @@ fn collect_active_table_nx_snapshots(
             return Err("active-table NX PTE storage is not exact RW/Supervisor 4 KiB memory");
         }
 
-        let observed_entry = unsafe { (entry_virtual_address as *const u64).read_volatile() };
+        let observed_entry = load_active_table_pte_atomic(entry_virtual_address)?;
         if !pte_matches_except_hardware_updated_bits(observed_entry, alias.raw_entry())
             || observed_entry & PRESENT == 0
             || observed_entry & WRITABLE == 0
@@ -1946,8 +2111,7 @@ fn audit_active_table_nx_aliases(
         {
             return Err("active-table NX post-audit PTE storage is not exact RW/Supervisor level-one memory");
         }
-        let current_entry =
-            unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
+        let current_entry = load_active_table_pte_atomic(snapshot.entry_virtual_address)?;
         if !pte_matches_except_hardware_updated_bits(current_entry, expected_entry)
             || (current_entry & NO_EXECUTE != 0) == expect_executable
         {
@@ -1983,7 +2147,7 @@ fn rollback_active_table_nx_transaction(
     }
 
     for snapshot in snapshots.iter().copied() {
-        let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
+        let current = load_active_table_pte_atomic(snapshot.entry_virtual_address)?;
         let original = snapshot.original_entry & !HARDWARE_UPDATED_PTE_BITS;
         let nx_updated = (snapshot.original_entry | NO_EXECUTE) & !HARDWARE_UPDATED_PTE_BITS;
         let current_without_ad = current & !HARDWARE_UPDATED_PTE_BITS;
@@ -1999,15 +2163,17 @@ fn rollback_active_table_nx_transaction(
         stack_end,
     );
 
-    // Preserve hardware-managed Accessed/Dirty bits observed after the
-    // snapshot. Restore only software-controlled PTE bits to their originals.
+    // Restore the original software-controlled bits with CAS. If the page
+    // walker sets A/D between the atomic load and publication, CAS fails and
+    // retries using the newly observed hardware bits instead of losing them.
     for snapshot in snapshots.iter().copied() {
-        let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
-        let restored = (snapshot.original_entry & !HARDWARE_UPDATED_PTE_BITS)
-            | (current & HARDWARE_UPDATED_PTE_BITS);
-        unsafe {
-            (snapshot.entry_virtual_address as *mut u64).write_volatile(restored);
-        }
+        let original = snapshot.original_entry & !HARDWARE_UPDATED_PTE_BITS;
+        let nx_updated = original | NO_EXECUTE;
+        update_active_table_pte_atomic_at(
+            snapshot.entry_virtual_address,
+            &[original, nx_updated],
+            original,
+        )?;
     }
     compiler_fence(Ordering::SeqCst);
     fence(Ordering::SeqCst);
@@ -2031,7 +2197,7 @@ fn rollback_active_table_nx_transaction(
     );
 
     for snapshot in snapshots.iter().copied() {
-        let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
+        let current = load_active_table_pte_atomic(snapshot.entry_virtual_address)?;
         if !pte_matches_except_hardware_updated_bits(current, snapshot.original_entry)
             || current & NO_EXECUTE != 0
         {
@@ -2114,6 +2280,10 @@ fn commit_active_table_hhdm_nx_transition(
         return Err("active-table NX transaction CPU snapshot does not match the active root");
     }
 
+    // Prove the exact CAS retry behavior before touching any active PTE.
+    // This probe is stack-local and validation-only; it adds no PMM/BSS state.
+    let _atomic_update_contract = verify_active_table_pte_atomic_update_contract()?;
+
     let mut frame_snapshot = [PageTableFrameRecord::EMPTY; MAX_ACTIVE_TABLE_NX_FRAMES];
     frame_snapshot[..active_tables.len()].copy_from_slice(active_tables);
     let mut snapshots = [NxPteSnapshot::EMPTY; MAX_ACTIVE_TABLE_NX_FRAMES];
@@ -2151,7 +2321,7 @@ fn commit_active_table_hhdm_nx_transition(
         stack_end,
     );
 
-    // Revalidate CPU state, NXE, active root and all ten PTE slots before the
+    // Revalidate CPU state, NXE, active root and every snapshotted PTE before the
     // first mutation. Interrupts stay disabled and no AP is online in this gate.
     if activation::interrupts_enabled()
         || !paging_build::nx_is_enabled()
@@ -2161,7 +2331,7 @@ fn commit_active_table_hhdm_nx_transition(
         return Err("active-table NX CPU, IF, NXE, or root changed before publication");
     }
     for snapshot in snapshots[..snapshot_count].iter().copied() {
-        let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
+        let current = load_active_table_pte_atomic(snapshot.entry_virtual_address)?;
         if !pte_matches_except_hardware_updated_bits(current, snapshot.original_entry)
             || current & NO_EXECUTE != 0
         {
@@ -2215,22 +2385,28 @@ fn commit_active_table_hhdm_nx_transition(
     }
 
     let mut ptes_updated = 0usize;
+    let mut pte_cas_retries = 0usize;
     for snapshot in snapshots[..snapshot_count].iter().copied() {
-        let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
-        if !pte_matches_except_hardware_updated_bits(current, snapshot.original_entry)
-            || current & NO_EXECUTE != 0
-        {
-            let rollback = rollback_and_verify!();
-            return Err(if rollback.is_ok() {
-                "active-table NX PTE changed during publication; original state restored"
-            } else {
-                ACTIVE_TABLE_NX_ROLLBACK_TEST_FAILED
-            });
+        let original = snapshot.original_entry & !HARDWARE_UPDATED_PTE_BITS;
+        let nx_updated = original | NO_EXECUTE;
+        match update_active_table_pte_atomic_at(
+            snapshot.entry_virtual_address,
+            &[original],
+            nx_updated,
+        ) {
+            Ok(retries) => {
+                pte_cas_retries += retries;
+                ptes_updated += 1;
+            }
+            Err(_) => {
+                let rollback = rollback_and_verify!();
+                return Err(if rollback.is_ok() {
+                    "active-table NX atomic PTE publication failed; original state restored"
+                } else {
+                    ACTIVE_TABLE_NX_ROLLBACK_TEST_FAILED
+                });
+            }
         }
-        unsafe {
-            (snapshot.entry_virtual_address as *mut u64).write_volatile(current | NO_EXECUTE);
-        }
-        ptes_updated += 1;
     }
     compiler_fence(Ordering::SeqCst);
     fence(Ordering::SeqCst);
@@ -2280,7 +2456,7 @@ fn commit_active_table_hhdm_nx_transition(
     );
 
     for snapshot in snapshots[..snapshot_count].iter().copied() {
-        let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
+        let current = load_active_table_pte_atomic(snapshot.entry_virtual_address)?;
         let expected = snapshot.original_entry | NO_EXECUTE;
         if !pte_matches_except_hardware_updated_bits(current, expected) || current & NO_EXECUTE == 0
         {
@@ -2392,6 +2568,7 @@ fn commit_active_table_hhdm_nx_transition(
         frames: snapshot_count,
         ptes_updated,
         tlb_invalidations,
+        pte_cas_retries,
     })
 }
 
@@ -3007,6 +3184,8 @@ pub fn run(
     crate::arch::x86_64::serial::write_dec_u64(active_table_nx_transition.ptes_updated as u64);
     crate::arch::x86_64::serial::write_str(" tlb_invalidations=");
     crate::arch::x86_64::serial::write_dec_u64(active_table_nx_transition.tlb_invalidations as u64);
+    crate::arch::x86_64::serial::write_str(" pte_cas_retries=");
+    crate::arch::x86_64::serial::write_dec_u64(active_table_nx_transition.pte_cas_retries as u64);
     crate::arch::x86_64::serial::write_str(" executable_aliases_before=");
     crate::arch::x86_64::serial::write_dec_u64(active_table_nx_transition.frames as u64);
     crate::arch::x86_64::serial::write_str(

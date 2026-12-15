@@ -31,7 +31,8 @@ A signed message is not automatically trusted. Node identity is the authenticate
 - A physical frame is accessed only through an owned token or an explicitly borrowed, validated mapping.
 - A frame is not reclaimed while a mapping, CPU, device or other consumer may still reference it.
 - Active page-table mutation requires complete alias inventory, exact-entry revalidation, TLB invalidation and rollback.
-- The Accessed bit is hardware-maintained and may change when a page-table hierarchy is used. Only this architecturally mutable bit is ignored when validating intermediate entries; unrelated flags remain rejected.
+- Active PTE updates that can race hardware-managed Accessed/Dirty changes use aligned atomic compare-exchange/retry and preserve the latest A/D bits. A volatile software read/modify/write is not an accepted update mechanism.
+- The Accessed bit is hardware-maintained and may change when a page-table hierarchy is used. Only architecturally mutable A/D bits may be ignored for the active leaf transaction; unrelated flags remain rejected.
 - Candidate Address Spaces remain detached unless a separately reviewed transition protocol explicitly activates them.
 - A test-only CR3 rollback probe is not evidence of production activation.
 - Resource optimization must preserve memory ownership, zero-before-exposure, W^X, isolation, TLB correctness, rollback, authorization and audit; see [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md).
