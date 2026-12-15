@@ -1,4 +1,30 @@
-## Current implementation candidate — WP05 A.2.2.2-01 (Rustfmt correction prepared; exact-commit CI pending)
+## Current implementation candidate — WP05 A.2.2.2-02a (exact path model; exact-commit CI pending)
+
+- Base source commit: `7884c82c2aa1e131f5126c80fc27bf79eee622e1`, validated by GitHub Actions Run `49611166261`.
+- Current proposed subject: `refactor(apic): model exact active-root mapping path`.
+- The candidate replaces the count-only target-path walk with bounded parent-slot records containing table physical address, level, index and raw entry; it records the first missing parent and ordered child-table levels.
+- The leading guard is inspected independently; target pages and trailing guard are checked against the target leaf table when present.
+- `PagingCpuState` is captured and revalidated, including CR0.WP and EFER.NXE. IA32_APIC_BASE is re-read against the immutable MADT candidate before and after the path walk.
+- The QEMU marker reports paging levels, exact target/guard path depth, missing-level masks, parent physical addresses/indices, leaf indices, NXE and APIC-base verification.
+- This candidate remains read-only: no frame allocation/zeroing, PTE write, INVLPG execution, CR3/CR4 write, MSR write or MMIO dereference.
+- Local validation: full repository regression suite **451 passed**; targeted APIC transaction tests **9 passed**; Project Metadata passed; `bash -n scripts/test-qemu.sh` and `git diff --check` passed. Rustfmt/Cargo/QEMU are not installed in the local packaging environment; exact-commit CI is required.
+
+## Exact-commit CI — WP05 A.2.2.2-01 accepted (Run 49611166261)
+
+- Exact source commit: `7884c82c2aa1e131f5126c80fc27bf79eee622e1`.
+- Commit subject: `style(apic): apply rustfmt to guard-page plan validation & docs(apic): record guard-plan CI formatting blocker`.
+- GitHub Actions Run `49611166261`: **SUCCESS**; the complete workflow completed.
+- Repository regressions: **449 passed**; Project Metadata passed; both Rustfmt workspaces passed.
+- Dependency governance inspected **86 packages with zero policy failures**.
+- Memory Core host: **89 tests plus one compile-fail documentation test**; QEMU telemetry: **90 tests plus one compile-fail documentation test**; freestanding check passed.
+- Hosted Platform: **33 tests passed**. Both Clippy jobs, Kernel Release, ELF/W^X, both ISO builds and all nine QEMU profiles passed.
+- All eight specialized QEMU profiles reported two APIC target pages, two guard pages and four read-only local INVLPG plans. Normal Boot remained free of the active transaction marker.
+- The active transaction still performed zero software PTE writes, zero TLB invalidations and no MMIO dereference.
+- Production ELF remained **480,304 B**, SHA-256 `91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`, bit-identical to the baseline. Validation ELF: **647,776 B**, PT_LOAD memory **2,125,551 B**, allocated NOBITS **1,609,728 B**.
+- Bootstrap Stack high-water: **23,736 B**; minimum headroom: **41,544 B** across 747 observations and nine profiles. PMM peak: **517 frames**; Buddy peak: **15 frames / 5 blocks**; peak occupied free-block slots: **58**.
+- This accepts only the read-only A.2.2.2-01 plan. It does not accept active APIC PTE publication or Gate B.
+
+## Historical implementation candidate — WP05 A.2.2.2-01 (Rustfmt correction prepared; superseded by Run 49611166261)
 
 - Proposed implementation subject: `fix(apic): plan invalidations for target and guard pages`.
 - Candidate source commit tested by GitHub Actions Run `49606360378`: short hash `877a9d7`; subject `fix(apic): plan invalidations for target and guard pages`.

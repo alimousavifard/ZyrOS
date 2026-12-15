@@ -274,7 +274,7 @@ The normal boot's expected production activation decision remains `NO-GO`.
 ## B2 — Interrupt controller and hardware timer
 
 The design phase is recorded in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
-WP01 through WP04, WP05 Gate A.1, Gate A.2.1 and Gate A.2.2.1 are accepted within their stated QEMU-only scope. Exact-commit CI Run `49592809932` validated the atomic `AtomicU64` CAS/retry implementation and A/D-preserving NX rollback. Documentation-only Commit `109932d1d076b2a079919fe9a1eda6a99fd664c7` recorded ADR-053 and passed exact-commit CI Run `49601175481`. The A.2.2.2-01 candidate `877a9d7` added read-only INVLPG plans for both guards, but Run `49606360378` stopped at one Kernel Rustfmt hunk after 449 Python tests and Project Metadata passed. No Rust build, dependency audit, Clippy, ELF/W^X, ISO or QEMU validation ran for that candidate. A formatting-only correction is prepared; the guard-plan gate remains unaccepted until a fresh full CI passes. Actual APIC PTE publication and A.2.2.3 rollback/reclamation remain separate future gates. Production CR3 and Gate B remain NO-GO.
+WP01 through WP04, WP05 Gate A.1, Gate A.2.1, Gate A.2.2.1 and the read-only Gate A.2.2.2-01 are accepted within their stated QEMU-only scopes. Run `49611166261` tested exact source commit `7884c82c2aa1e131f5126c80fc27bf79eee622e1` and passed 449 Python regressions, both Rustfmt workspaces, dependency governance, Memory Core, Hosted Platform, Clippy, Kernel Release, ELF/W^X, both ISOs and all nine QEMU profiles. The eight specialized profiles reported four target-plus-guard INVLPG plans; Normal Boot remained free of the marker. No APIC PTE was written and no INVLPG or MMIO access was executed. The next candidate A.2.2.2-02a adds exact parent-slot path modeling, CR0/CR3/CR4/EFER.NXE revalidation and fresh IA32_APIC_BASE verification. Active APIC PTE publication and A.2.2.3 rollback/reclamation remain separate future gates. Production CR3 and Gate B remain NO-GO.
 
 Required sequence:
 1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
@@ -309,17 +309,19 @@ Required sequence:
       CI #313 and no permanent BSS was added. ADR-050/051/052 are accepted for
       this QEMU-only scope.
 9. **B2.1-WP05 Gate A.2.2.2-DOC — active mapping design:** accepted as a
-    documentation-only commit by exact-commit CI Run `49601175481`. ADR-053
-    specifies the bounded active-root publication boundary; no PTE was written.
-10. **B2.1-WP05 Gate A.2.2.2-01 — target and guard INVLPG planning:** current
-    implementation candidate extends the bounded plan to `page_count + 2`,
-    including both guards. Exact-commit CI is pending.
-11. **B2.1-WP05 Gate A.2.2.2-02 — active-root PTE publication:** next after
-    A.2.2.2-01 acceptance. Map only exact-UC 4 KiB RW/Supervisor/NX leaves
-    after fresh ownership, PAT, alias, CPU-state and empty-window checks.
-12. **B2.1-WP05 Gate A.2.2.3 — rollback/unmap/reclamation:** separate gate for
-    partial-failure injection, guard/target invalidation, post-unmap alias
-    audit and safe frame reclamation.
+     documentation-only commit by exact-commit CI Run `49601175481`. ADR-053
+     specifies the bounded active-root publication boundary; no PTE was written.
+10. **B2.1-WP05 Gate A.2.2.2-01 — target and guard INVLPG planning:**
+     accepted by exact-commit CI Run `49611166261`; four read-only plans cover
+     the two APIC pages and both guards in all eight specialized profiles.
+11. **B2.1-WP05 Gate A.2.2.2-02a — exact active-root path model:** current
+     candidate records every parent slot, first missing parent, ordered missing
+     table levels, target/guard leaf indices, full paging/NXE state and a fresh
+     IA32_APIC_BASE snapshot. It remains read-only and awaits exact-commit CI.
+12. **B2.1-WP05 Gate A.2.2.2-02b/02c — offline subtree and active publication:**
+     after 02a acceptance, build the private table suffix offline, retain exact
+     Buddy tokens, then separately implement active atomic publication and
+     target-plus-guard local invalidation. Do not dereference MMIO.
 13. **B2.1-WP05 Gate B — register discovery and fail-closed IOAPIC masking:** only
     after Gate A acceptance and a separate first-volatile-access review. Read
     Local APIC Version and IOAPIC ID/Version; mask and read back every RTE; never
@@ -430,24 +432,48 @@ Documentation-only commit `109932d1d076b2a079919fe9a1eda6a99fd664c7`
 CI Run `49601175481`. ADR-053 records the active-root publication constraints,
 but this is not mapping implementation evidence.
 
-### B2.1 WP05 Gate A.2.2.2-01 — target and guard INVLPG planning (candidate)
+### B2.1 WP05 Gate A.2.2.2-01 — target and guard INVLPG planning (accepted)
 
-Candidate `877a9d7` builds a fixed-capacity array for every APIC target page
-and both guard pages (`page_count + 2`), reports the guard count and total plans
-in the QEMU marker, and remains read-only. Run `49606360378` passed 449 Python
-regressions and Project Metadata but stopped at one Kernel Rustfmt formatting
-hunk. No Rust build, dependency audit, Clippy, ELF/W^X, ISO or QEMU validation
-ran. The one-line formatter correction is prepared; exact-commit full CI
-acceptance remains pending.
+Exact-commit CI Run `49611166261` tested source commit
+`7884c82c2aa1e131f5126c80fc27bf79eee622e1`. All 449 Python regressions,
+Project Metadata, both Rustfmt workspaces, dependency governance, Memory Core,
+Hosted Platform, both Clippy jobs, Kernel Release, ELF/W^X, both ISOs and all
+nine QEMU profiles passed. All eight specialized profiles reported two APIC
+target pages, two guard pages and four local `INVLPG` plans; Normal Boot did
+not emit the marker. No PTE write, TLB invalidation or MMIO dereference
+occurred. This gate accepts only the read-only plan.
 
-### B2.1 WP05 Gate A.2.2.2-02 — active-root APIC mapping publication (next)
+### B2.1 WP05 Gate A.2.2.2-02a — exact active-root path and CPU-state model (candidate)
 
-After A.2.2.2-01 passes exact-commit CI, implement the actual mapping
-transaction. Retain exactly the missing intermediate-table frames, construct
-the new subtree before linking it into the active root, publish only exact-UC
-4 KiB RW/Supervisor/NX leaves, and perform local INVLPG without dereferencing
-APIC virtual addresses. Rebuild fresh plans and revalidate CPU/PAT/alias state
-immediately before mutation.
+The current candidate replaces the count-only target-path walk with fixed-
+capacity records for every parent slot, including table physical address,
+architectural level, entry index and raw entry. It records the first missing
+parent, ordered missing table levels, target leaf-table presence and leaf
+indices, and independently inspects the leading guard's preceding 2 MiB path.
+It also captures and revalidates full `PagingCpuState` (CR0/CR3/CR4/EFER.NXE)
+and re-reads IA32_APIC_BASE against the immutable MADT candidate.
+
+The phase remains read-only: no frame allocation/zeroing, PTE write, INVLPG
+execution, CR3/CR4 write, MSR write or MMIO dereference. Proposed ADR-054
+defines the exact contract. Exact-commit full CI and all nine QEMU profiles
+are still required.
+
+### B2.1 WP05 Gate A.2.2.2-02b — offline APIC page-table subtree construction
+
+After 02a acceptance, allocate exactly the missing intermediate frames from
+the existing bounded Buddy validation zone, retain ownership tokens, audit
+their HHDM aliases as RW/Supervisor/NX, zero them, and build the complete
+private page-table suffix while it is unreachable from the active root. No
+active parent PTE is published in this substage.
+
+### B2.1 WP05 Gate A.2.2.2-02c — active-root PTE publication
+
+Only after offline construction is accepted, re-capture CPU, PAT, APIC-base,
+active-table inventory and physical-alias evidence immediately before mutation.
+Atomically publish the first missing parent or exact zero target leaves, map
+only 4 KiB exact-UC RW/Supervisor/NX non-global leaves, execute fresh local
+INVLPG for every target and both guards before and after publication, and
+verify translations and aliases. No APIC virtual address is dereferenced.
 
 ### B2.1 WP05 Gate A.2.2.3 — rollback, unmap and reclamation
 

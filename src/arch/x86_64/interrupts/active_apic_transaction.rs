@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Read-only preparation for the active-root APIC mapping transaction.
 //!
-//! Gate A.2.2.1 proves every prerequisite for a later PTE publication commit:
+//! Gate A.2.2.1 and A.2.2.2-02a prove the read-only prerequisites for a later
+//! PTE publication commit:
 //! a complete active-table inventory, writable supervisor HHDM aliases for
 //! the existing table pages, an empty target/guard window, zero pre-existing
 //! APIC physical aliases, a fresh exact-UC PAT token, the exact number of
@@ -10,7 +11,7 @@
 //! It deliberately performs no PTE writes and executes no TLB instruction.
 
 use crate::arch::x86_64::{
-    activation,
+    activation::{self, PagingCpuState},
     direct_map::DirectMapView,
     paging_inspect::{PageTableFrameRecord, PageTableInspector, PageTableLeafRecord},
     tlb::{
@@ -36,8 +37,79 @@ const USER_ACCESSIBLE: u64 = 1 << 2;
 const HUGE_PAGE: u64 = 1 << 7;
 const NX_BIT: u64 = 1 << 63;
 const LOW_ENTRY_FLAG_MASK: u64 = 0x0fff;
+const MAX_PAGE_TABLE_PARENT_LEVELS: usize = 4;
 
-/// Evidence produced by the read-only A.2.2.1 planner.
+/// One exact parent slot observed while walking an active virtual-address path.
+/// The slot is evidence only; this type grants no mutation authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PageTableParentSlot {
+    table_physical_address: u64,
+    table_level: u8,
+    entry_index: u16,
+    raw_entry: u64,
+}
+
+impl PageTableParentSlot {
+    const EMPTY: Self = Self {
+        table_physical_address: 0,
+        table_level: 0,
+        entry_index: 0,
+        raw_entry: 0,
+    };
+}
+
+/// Bounded, read-only description of one active page-table path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PageTablePathPlan {
+    parent_slots: [PageTableParentSlot; MAX_PAGE_TABLE_PARENT_LEVELS],
+    parent_slot_count: u8,
+    first_missing_level: u8,
+    missing_table_levels: [u8; MAX_PAGE_TABLE_PARENT_LEVELS],
+    missing_table_count: u8,
+    leaf_table_physical_address: u64,
+    leaf_index: u16,
+}
+
+impl PageTablePathPlan {
+    const EMPTY: Self = Self {
+        parent_slots: [PageTableParentSlot::EMPTY; MAX_PAGE_TABLE_PARENT_LEVELS],
+        parent_slot_count: 0,
+        first_missing_level: 0,
+        missing_table_levels: [0; MAX_PAGE_TABLE_PARENT_LEVELS],
+        missing_table_count: 0,
+        leaf_table_physical_address: 0,
+        leaf_index: 0,
+    };
+
+    const fn leaf_table_present(self) -> bool {
+        self.leaf_table_physical_address != 0
+    }
+
+    const fn missing_level_mask(self) -> u8 {
+        let mut mask = 0u8;
+        let mut index = 0usize;
+        while index < self.missing_table_count as usize {
+            mask |= 1u8 << self.missing_table_levels[index];
+            index += 1;
+        }
+        mask
+    }
+
+    const fn first_missing_parent(self) -> Option<PageTableParentSlot> {
+        if self.first_missing_level == 0 || self.parent_slot_count == 0 {
+            None
+        } else {
+            let slot = self.parent_slots[self.parent_slot_count as usize - 1];
+            if slot.table_level == self.first_missing_level && slot.raw_entry == 0 {
+                Some(slot)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Evidence produced by the read-only A.2.2.1/A.2.2.2-02a planner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ActiveApicTransactionPlanReport {
     page_count: u8,
@@ -48,6 +120,26 @@ pub(crate) struct ActiveApicTransactionPlanReport {
     guard_page_count: u8,
     tlb_plan_count: u8,
     pat_uc_index: u8,
+    paging_levels: u8,
+    target_path_entries: u8,
+    target_first_missing_level: u8,
+    target_missing_level_mask: u8,
+    target_missing_parent_table: u64,
+    target_missing_parent_index: u16,
+    target_leaf_table_present: bool,
+    target_leaf_index_first: u16,
+    target_leaf_index_last: u16,
+    trailing_guard_leaf_index: u16,
+    leading_guard_path_entries: u8,
+    leading_guard_first_missing_level: u8,
+    leading_guard_missing_level_mask: u8,
+    leading_guard_missing_parent_table: u64,
+    leading_guard_missing_parent_index: u16,
+    leading_guard_leaf_table_present: bool,
+    leading_guard_leaf_index: u16,
+    paging_state_verified: bool,
+    nxe_enabled: bool,
+    apic_base_verified: bool,
 }
 
 impl ActiveApicTransactionPlanReport {
@@ -75,6 +167,66 @@ impl ActiveApicTransactionPlanReport {
     pub(crate) const fn pat_uc_index(self) -> u8 {
         self.pat_uc_index
     }
+    pub(crate) const fn paging_levels(self) -> u8 {
+        self.paging_levels
+    }
+    pub(crate) const fn target_path_entries(self) -> u8 {
+        self.target_path_entries
+    }
+    pub(crate) const fn target_first_missing_level(self) -> u8 {
+        self.target_first_missing_level
+    }
+    pub(crate) const fn target_missing_level_mask(self) -> u8 {
+        self.target_missing_level_mask
+    }
+    pub(crate) const fn target_missing_parent_table(self) -> u64 {
+        self.target_missing_parent_table
+    }
+    pub(crate) const fn target_missing_parent_index(self) -> u16 {
+        self.target_missing_parent_index
+    }
+    pub(crate) const fn target_leaf_table_present(self) -> bool {
+        self.target_leaf_table_present
+    }
+    pub(crate) const fn target_leaf_index_first(self) -> u16 {
+        self.target_leaf_index_first
+    }
+    pub(crate) const fn target_leaf_index_last(self) -> u16 {
+        self.target_leaf_index_last
+    }
+    pub(crate) const fn trailing_guard_leaf_index(self) -> u16 {
+        self.trailing_guard_leaf_index
+    }
+    pub(crate) const fn leading_guard_path_entries(self) -> u8 {
+        self.leading_guard_path_entries
+    }
+    pub(crate) const fn leading_guard_first_missing_level(self) -> u8 {
+        self.leading_guard_first_missing_level
+    }
+    pub(crate) const fn leading_guard_missing_level_mask(self) -> u8 {
+        self.leading_guard_missing_level_mask
+    }
+    pub(crate) const fn leading_guard_missing_parent_table(self) -> u64 {
+        self.leading_guard_missing_parent_table
+    }
+    pub(crate) const fn leading_guard_missing_parent_index(self) -> u16 {
+        self.leading_guard_missing_parent_index
+    }
+    pub(crate) const fn leading_guard_leaf_table_present(self) -> bool {
+        self.leading_guard_leaf_table_present
+    }
+    pub(crate) const fn leading_guard_leaf_index(self) -> u16 {
+        self.leading_guard_leaf_index
+    }
+    pub(crate) const fn paging_state_verified(self) -> bool {
+        self.paging_state_verified
+    }
+    pub(crate) const fn nxe_enabled(self) -> bool {
+        self.nxe_enabled
+    }
+    pub(crate) const fn apic_base_verified(self) -> bool {
+        self.apic_base_verified
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +234,9 @@ pub(crate) enum ActiveApicTransactionPlanError {
     InterruptsEnabled,
     ActiveRootMismatch,
     CpuStateChanged,
+    PagingCpuStateInvalid,
+    PagingCpuStateChanged,
+    ApicBaseSnapshotChanged,
     PageTableInventoryFailed,
     EmptyPageTableInventory,
     ActiveTableHhdmUnavailable,
@@ -132,6 +287,15 @@ impl ActiveApicTransactionPlanError {
             Self::InterruptsEnabled => "active APIC transaction planning requires IF=0",
             Self::ActiveRootMismatch => "active APIC planner CR3 does not match the inspected root",
             Self::CpuStateChanged => "active APIC planner CPU paging state changed",
+            Self::PagingCpuStateInvalid => {
+                "active APIC mapping requires valid CR0/CR3/CR4/EFER state with NXE enabled"
+            }
+            Self::PagingCpuStateChanged => {
+                "CR0/CR3/CR4/EFER changed during active APIC mapping-path planning"
+            }
+            Self::ApicBaseSnapshotChanged => {
+                "IA32_APIC_BASE no longer matches the validated BSP MADT candidate"
+            }
             Self::PageTableInventoryFailed => {
                 "active APIC planner could not inventory the complete active hierarchy"
             }
@@ -195,7 +359,29 @@ pub(crate) fn prepare_active_transaction_plan(
         return Err(ActiveApicTransactionPlanError::InterruptsEnabled);
     }
 
-    // SAFETY: the QEMU-only boot experiment executes at CPL0 on the BSP.
+    // SAFETY: the QEMU-only boot experiment executes at CPL0 on the BSP. This
+    // full snapshot includes CR0 and EFER.NXE, which the TLB-only snapshot omits.
+    let paging_before = unsafe { PagingCpuState::capture() };
+    paging_before
+        .validate()
+        .map_err(|_| ActiveApicTransactionPlanError::PagingCpuStateInvalid)?;
+    if !paging_before.nx_enabled() {
+        return Err(ActiveApicTransactionPlanError::PagingCpuStateInvalid);
+    }
+    if paging_before.paging_levels() != active.levels()
+        || paging_before.physical_address_bits() != active.physical_address_bits()
+        || paging_before.active_root_physical_address() != active.root_physical_address()
+    {
+        return Err(ActiveApicTransactionPlanError::ActiveRootMismatch);
+    }
+
+    // SAFETY: same BSP/CPL0 and immutable candidate CPU feature snapshot. This
+    // re-reads IA32_APIC_BASE without dereferencing the APIC physical page.
+    if !candidate.current_apic_base_matches(paging_before.physical_address_bits()) {
+        return Err(ActiveApicTransactionPlanError::ApicBaseSnapshotChanged);
+    }
+
+    // SAFETY: same BSP/CPL0; this captures only CR3/CR4 and CPUID TLB features.
     let cpu_before = unsafe { TlbCpuState::capture() };
     let physical_mask = ((1u64 << active.physical_address_bits()) - 1) & !(PAGE_BYTES - 1);
     if cpu_before.paging_levels() != active.levels()
@@ -229,8 +415,9 @@ pub(crate) fn prepare_active_transaction_plan(
         .ok_or(ActiveApicTransactionPlanError::InvalidEvidence)?
         .value();
 
-    let required_table_frames =
-        required_target_table_frames(active, direct_map, window, active_tables)?;
+    let (target_path, leading_guard_path) =
+        inspect_active_apic_paths(active, direct_map, window, active_tables)?;
+    let required_table_frames = target_path.missing_table_count as usize;
     if required_table_frames > active.levels() as usize - 1 {
         return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
     }
@@ -283,6 +470,17 @@ pub(crate) fn prepare_active_transaction_plan(
     if activation::interrupts_enabled() || unsafe { TlbCpuState::capture() } != cpu_before {
         return Err(ActiveApicTransactionPlanError::CpuStateChanged);
     }
+    // SAFETY: the same BSP remains in CPL0. The complete paging snapshot also
+    // proves CR0.WP, paging mode, and EFER.NXE did not drift during the walk.
+    if unsafe { PagingCpuState::capture() } != paging_before {
+        return Err(ActiveApicTransactionPlanError::PagingCpuStateChanged);
+    }
+    if !candidate.current_apic_base_matches(paging_before.physical_address_bits()) {
+        return Err(ActiveApicTransactionPlanError::ApicBaseSnapshotChanged);
+    }
+
+    let target_missing_parent = target_path.first_missing_parent();
+    let leading_missing_parent = leading_guard_path.first_missing_parent();
 
     Ok(ActiveApicTransactionPlanReport {
         page_count: window.page_count() as u8,
@@ -297,6 +495,38 @@ pub(crate) fn prepare_active_transaction_plan(
         tlb_plan_count: u8::try_from(plan_count)
             .map_err(|_| ActiveApicTransactionPlanError::InvalidEvidence)?,
         pat_uc_index,
+        paging_levels: paging_before.paging_levels(),
+        target_path_entries: target_path.parent_slot_count,
+        target_first_missing_level: target_path.first_missing_level,
+        target_missing_level_mask: target_path.missing_level_mask(),
+        target_missing_parent_table: target_missing_parent
+            .map(|slot| slot.table_physical_address)
+            .unwrap_or(0),
+        target_missing_parent_index: target_missing_parent
+            .map(|slot| slot.entry_index)
+            .unwrap_or(u16::MAX),
+        target_leaf_table_present: target_path.leaf_table_present(),
+        target_leaf_index_first: target_path.leaf_index,
+        target_leaf_index_last: leaf_index(
+            window
+                .page_at(window.page_count() - 1)
+                .ok_or(ActiveApicTransactionPlanError::ArithmeticOverflow)?,
+        ),
+        trailing_guard_leaf_index: leaf_index(window.trailing_guard()),
+        leading_guard_path_entries: leading_guard_path.parent_slot_count,
+        leading_guard_first_missing_level: leading_guard_path.first_missing_level,
+        leading_guard_missing_level_mask: leading_guard_path.missing_level_mask(),
+        leading_guard_missing_parent_table: leading_missing_parent
+            .map(|slot| slot.table_physical_address)
+            .unwrap_or(0),
+        leading_guard_missing_parent_index: leading_missing_parent
+            .map(|slot| slot.entry_index)
+            .unwrap_or(u16::MAX),
+        leading_guard_leaf_table_present: leading_guard_path.leaf_table_present(),
+        leading_guard_leaf_index: leading_guard_path.leaf_index,
+        paging_state_verified: true,
+        nxe_enabled: paging_before.nx_enabled(),
+        apic_base_verified: true,
     })
 }
 
@@ -383,30 +613,101 @@ fn audit_active_table_hhdm(
     Ok(())
 }
 
-fn required_target_table_frames(
+fn inspect_active_apic_paths(
     active: &PageTableInspector<'_>,
     direct_map: &DirectMapView,
     window: ApicMmioWindow,
     active_tables: &[PageTableFrameRecord],
-) -> Result<usize, ActiveApicTransactionPlanError> {
+) -> Result<(PageTablePathPlan, PageTablePathPlan), ActiveApicTransactionPlanError> {
+    let target = inspect_page_table_path(active, direct_map, window.base(), active_tables)?;
+
+    // The 2 MiB-aligned base and bounded maximum window keep every target page
+    // and the trailing guard in the same final-level table.
+    if target.leaf_table_present() {
+        for index in 0..window.page_count() {
+            let address = window
+                .page_at(index)
+                .ok_or(ActiveApicTransactionPlanError::ArithmeticOverflow)?;
+            verify_empty_leaf_slot(direct_map, target.leaf_table_physical_address, address)?;
+        }
+        verify_empty_leaf_slot(
+            direct_map,
+            target.leaf_table_physical_address,
+            window.trailing_guard(),
+        )?;
+    }
+
+    // The leading guard lies in the preceding 2 MiB span. It is never used to
+    // allocate a table, but its existing path (if any) must be structurally
+    // valid and its leaf slot must be exactly zero.
+    let leading = inspect_page_table_path(
+        active,
+        direct_map,
+        window.leading_guard(),
+        active_tables,
+    )?;
+
+    Ok((target, leading))
+}
+
+fn inspect_page_table_path(
+    active: &PageTableInspector<'_>,
+    direct_map: &DirectMapView,
+    address: VirtualAddress,
+    active_tables: &[PageTableFrameRecord],
+) -> Result<PageTablePathPlan, ActiveApicTransactionPlanError> {
     let physical_mask = ((1u64 << active.physical_address_bits()) - 1) & !(PAGE_BYTES - 1);
+    let mut plan = PageTablePathPlan::EMPTY;
+    plan.leaf_index = leaf_index(address);
     let mut table_physical = active.root_physical_address();
 
     for level in (2..=active.levels()).rev() {
         let shift = 12 + 9 * (level as u32 - 1);
-        let index = ((window.base().value() >> shift) & 0x1ff) as usize;
-        // SAFETY: the active-table inventory and HHDM audit above prove this
-        // page-table frame is mapped, writable, supervisor-only and NX.
+        let index = ((address.value() >> shift) & 0x1ff) as usize;
         let entries = unsafe { direct_map.mapped_page_entries(table_physical) }
             .map_err(|_| ActiveApicTransactionPlanError::InvalidPageTablePath)?;
         let entry = unsafe { entries.as_ptr().add(index).read_volatile() };
+
+        let slot_index = plan.parent_slot_count as usize;
+        let slot = plan
+            .parent_slots
+            .get_mut(slot_index)
+            .ok_or(ActiveApicTransactionPlanError::InvalidPageTablePath)?;
+        *slot = PageTableParentSlot {
+            table_physical_address: table_physical,
+            table_level: level,
+            entry_index: index as u16,
+            raw_entry: entry,
+        };
+        plan.parent_slot_count = plan
+            .parent_slot_count
+            .checked_add(1)
+            .ok_or(ActiveApicTransactionPlanError::InvalidPageTablePath)?;
 
         if entry & PRESENT == 0 {
             if entry != 0 {
                 return Err(ActiveApicTransactionPlanError::NonzeroNonPresentEntry);
             }
-            return Ok(level as usize - 1);
+            plan.first_missing_level = level;
+            let mut child_level = level - 1;
+            while child_level >= 1 {
+                let slot = plan
+                    .missing_table_levels
+                    .get_mut(plan.missing_table_count as usize)
+                    .ok_or(ActiveApicTransactionPlanError::InvalidPageTablePath)?;
+                *slot = child_level;
+                plan.missing_table_count = plan
+                    .missing_table_count
+                    .checked_add(1)
+                    .ok_or(ActiveApicTransactionPlanError::InvalidPageTablePath)?;
+                if child_level == 1 {
+                    break;
+                }
+                child_level -= 1;
+            }
+            return Ok(plan);
         }
+
         if entry & !(physical_mask | LOW_ENTRY_FLAG_MASK | NX_BIT) != 0 {
             return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
         }
@@ -419,6 +720,7 @@ fn required_target_table_frames(
         if entry & USER_ACCESSIBLE != 0 {
             return Err(ActiveApicTransactionPlanError::ParentUserAccessible);
         }
+
         let child = entry & physical_mask;
         if child == 0 || child % PAGE_BYTES != 0 {
             return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
@@ -432,77 +734,26 @@ fn required_target_table_frames(
         table_physical = child;
     }
 
-    // The target path already reaches a leaf PT. Every APIC target page and
-    // the trailing guard must have an exactly-zero leaf slot. The leading
-    // guard may be in the preceding 2 MiB span, so inspect its existing path
-    // separately without allocating a table for the guard.
-    for index in 0..window.page_count() {
-        let address = window
-            .page_at(index)
-            .ok_or(ActiveApicTransactionPlanError::ArithmeticOverflow)?;
-        let leaf_index = ((address.value() >> 12) & 0x1ff) as usize;
-        let entries = unsafe { direct_map.mapped_page_entries(table_physical) }
-            .map_err(|_| ActiveApicTransactionPlanError::InvalidPageTablePath)?;
-        let entry = unsafe { entries.as_ptr().add(leaf_index).read_volatile() };
-        if entry != 0 {
-            return Err(ActiveApicTransactionPlanError::TargetLeafAlreadyOccupied);
-        }
-    }
-    let trailing_index = ((window.trailing_guard().value() >> 12) & 0x1ff) as usize;
+    plan.leaf_table_physical_address = table_physical;
+    verify_empty_leaf_slot(direct_map, table_physical, address)?;
+    Ok(plan)
+}
+
+fn verify_empty_leaf_slot(
+    direct_map: &DirectMapView,
+    table_physical: u64,
+    address: VirtualAddress,
+) -> Result<(), ActiveApicTransactionPlanError> {
     let entries = unsafe { direct_map.mapped_page_entries(table_physical) }
         .map_err(|_| ActiveApicTransactionPlanError::InvalidPageTablePath)?;
-    if unsafe { entries.as_ptr().add(trailing_index).read_volatile() } != 0 {
+    let index = leaf_index(address) as usize;
+    let entry = unsafe { entries.as_ptr().add(index).read_volatile() };
+    if entry != 0 {
         return Err(ActiveApicTransactionPlanError::TargetLeafAlreadyOccupied);
     }
+    Ok(())
+}
 
-    // If the leading-guard path already exists, its leaf slot must be zero.
-    // If any parent is absent, the guard is unmapped and needs no table frame.
-    let leading = window.leading_guard().value();
-    let mut guard_table = active.root_physical_address();
-    for level in (2..=active.levels()).rev() {
-        let shift = 12 + 9 * (level as u32 - 1);
-        let index = ((leading >> shift) & 0x1ff) as usize;
-        let entries = unsafe { direct_map.mapped_page_entries(guard_table) }
-            .map_err(|_| ActiveApicTransactionPlanError::InvalidPageTablePath)?;
-        let entry = unsafe { entries.as_ptr().add(index).read_volatile() };
-        if entry & PRESENT == 0 {
-            if entry != 0 {
-                return Err(ActiveApicTransactionPlanError::NonzeroNonPresentEntry);
-            }
-            // The target path was already proven present above, so it needs
-            // no new intermediate table; the absent guard branch stays absent.
-            return Ok(0);
-        }
-        if entry & !(physical_mask | LOW_ENTRY_FLAG_MASK | NX_BIT) != 0 {
-            return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
-        }
-        if entry & HUGE_PAGE != 0 {
-            // A large mapping of the guard would have been caught by the
-            // read-only preflight; retain a defensive structural rejection.
-            return Err(ActiveApicTransactionPlanError::LargePageInReservedWindow);
-        }
-        if entry & WRITABLE == 0 {
-            return Err(ActiveApicTransactionPlanError::ParentNotWritable);
-        }
-        if entry & USER_ACCESSIBLE != 0 {
-            return Err(ActiveApicTransactionPlanError::ParentUserAccessible);
-        }
-        let child = entry & physical_mask;
-        if child == 0
-            || !active_tables
-                .iter()
-                .any(|record| record.physical_address() == child && record.level() == level - 1)
-        {
-            return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
-        }
-        guard_table = child;
-    }
-    let leading_index = ((leading >> 12) & 0x1ff) as usize;
-    let entries = unsafe { direct_map.mapped_page_entries(guard_table) }
-        .map_err(|_| ActiveApicTransactionPlanError::InvalidPageTablePath)?;
-    if unsafe { entries.as_ptr().add(leading_index).read_volatile() } != 0 {
-        return Err(ActiveApicTransactionPlanError::TargetLeafAlreadyOccupied);
-    }
-
-    Ok(0)
+const fn leaf_index(address: VirtualAddress) -> u16 {
+    ((address.value() >> 12) & 0x1ff) as u16
 }

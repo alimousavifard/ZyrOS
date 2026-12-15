@@ -1,9 +1,9 @@
 # ADR-049: WP05 Gate A.2.1 fixed active-root APIC window preflight
 
-- **Status:** Gate A.2.1 and A.2.2.1 accepted; A.2.2.2-DOC validated by Run `49601175481`; A.2.2.2-01 candidate `877a9d7` stopped at Kernel Rustfmt in Run `49606360378`; one formatting-only correction prepared; gate not accepted.
+- **Status:** Gate A.2.1, A.2.2.1 and A.2.2.2-01 accepted in their QEMU-only scopes; Run `49611166261` validated four target-plus-guard INVLPG plans. A.2.2.2-02a exact path-model candidate is pending CI.
 - **Date:** 2026-12-14
 - **WBS:** `ZYR.02.01.02.001-WP05-A2.1`
-- **Related:** ADR-045, ADR-047, ADR-048
+- **Related:** ADR-045, ADR-047, ADR-048, ADR-054
 
 ## Exact-commit acceptance evidence — Run 49592809932
 
@@ -19,7 +19,18 @@ no APIC TLB invalidation or MMIO dereference occurred. A.2.2.1 is accepted as a
 read-only plan plus NX prerequisite; A.2.2.2 remains a separate active-root
 publication gate.
 
-## Guard-plan candidate CI — Run 49606360378
+## Guard-plan acceptance — Run 49611166261
+
+Exact source commit `7884c82c2aa1e131f5126c80fc27bf79eee622e1` passed the full
+workflow. All 449 Python regressions, both Rustfmt workspaces, dependency
+governance (86 packages, zero policy failures), Memory Core, Hosted Platform
+(33 tests), both Clippy jobs, Kernel Release, ELF/W^X, both ISO builds and all
+nine QEMU profiles passed. The active transaction marker appeared in all eight
+specialized profiles and reported `pages=2`, `guard_pages=2` and `tlb_plans=4`.
+No APIC PTE write, TLB invalidation or MMIO dereference occurred. A.2.2.2-01 is
+accepted for its read-only planning scope only.
+
+## Historical guard-plan candidate CI — Run 49606360378
 
 Candidate commit `877a9d7` added read-only local INVLPG plans for the leading
 guard, every target page and the trailing guard, and extended the QEMU marker

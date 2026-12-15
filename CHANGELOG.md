@@ -1,3 +1,29 @@
+## Unreleased — WP05 A.2.2.2-02a exact active-root path model candidate
+
+- Starting from exact source commit `7884c82c2aa1e131f5126c80fc27bf79eee622e1`
+  accepted by Run `49611166261`, add a fixed-capacity read-only model of target
+  and leading-guard page-table parent paths.
+- Record each parent table physical address, level, index and raw entry; report
+  the first missing parent and ordered missing child-table levels.
+- Revalidate full `PagingCpuState` including CR0.WP and EFER.NXE, plus a fresh
+  read-only IA32_APIC_BASE snapshot against the validated MADT candidate.
+- Extend QEMU diagnostics/parser to check paging levels, exact path depth,
+  missing-level masks, parent slots, leaf indices and CPU/APIC-base invariance.
+- No frame allocation, PTE write, INVLPG execution, MSR write or MMIO access is
+  introduced. Exact-commit CI is pending.
+
+## Unreleased — WP05 Gate A.2.2.2-01 accepted by CI Run 49611166261
+
+- Exact source commit `7884c82c2aa1e131f5126c80fc27bf79eee622e1` passed the
+  complete CI workflow: 449 Python tests, metadata, both Rustfmt workspaces,
+  86-package dependency audit, Memory Core, Hosted Platform (33 tests), both
+  Clippy jobs, Kernel Release, ELF/W^X, both ISOs and all nine QEMU profiles.
+- All eight specialized QEMU profiles reported four read-only local INVLPG
+  plans for two APIC pages and both guards; Normal Boot remained free of the
+  marker.
+- No APIC PTE write, TLB invalidation, MMIO dereference or Production ELF/BSS
+  growth occurred. A.2.2.2-01 is accepted only for read-only planning.
+
 ## Unreleased — WP05 A.2.2.2-01 Rustfmt correction after CI Run 49606360378
 
 - Exact candidate `877a9d7` implemented read-only local INVLPG plans for both guard pages and every APIC target page.

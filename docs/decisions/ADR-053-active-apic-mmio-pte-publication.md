@@ -1,9 +1,9 @@
 # ADR-053: Transactional publication of active-root APIC UC mappings
 
-- **Status:** Proposed — design for WP05 Gate A.2.2.2; documentation commit passed Run `49601175481`; guard-plan candidate `877a9d7` stopped at Kernel Rustfmt in Run `49606360378`; formatting correction prepared; no active APIC mapping PTE has been published.
+- **Status:** Proposed — design for WP05 Gate A.2.2.2; ADR-053 design passed Run `49601175481`; guard-plan subgate A.2.2.2-01 accepted by Run `49611166261`; exact read-only path-model subgate A.2.2.2-02a is pending CI; no active APIC mapping PTE has been published.
 - **Date:** 2026-12-15
 - **Scope:** QEMU-only active-root mapping of the Local APIC and discovered IOAPIC pages into the reserved supervisor window.
-- **Related:** ADR-043, ADR-047, ADR-049, ADR-050, ADR-051, ADR-052.
+- **Related:** ADR-043, ADR-047, ADR-049, ADR-050, ADR-051, ADR-052, ADR-054.
 
 ## Accepted predecessor evidence
 
@@ -38,7 +38,17 @@ trailing guards, and assert `guard_pages=2` plus the exact total in QEMU
 diagnostics. This plan refinement remains read-only and must not be mistaken
 for active mapping publication.
 
-## Guard-plan implementation attempt — Run 49606360378
+## Guard-plan acceptance — Run 49611166261
+
+Exact source commit `7884c82c2aa1e131f5126c80fc27bf79eee622e1` passed all
+nine QEMU profiles. The read-only plan included both guards and every APIC
+target page, producing four local `INVLPG` plans for the current two-page
+registry. The marker remained absent from Normal Boot. No active PTE write,
+TLB invalidation or MMIO dereference occurred. This accepts only A.2.2.2-01.
+The exact path model and full CPU/APIC-base revalidation are separately
+specified by proposed ADR-054.
+
+## Historical guard-plan implementation attempt — Run 49606360378
 
 The A.2.2.2-01 candidate added the two guard addresses to the bounded
 read-only INVLPG plan set and required the exact `page_count + 2` count in the

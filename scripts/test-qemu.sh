@@ -1009,7 +1009,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
     exit 1
   fi
 
-  if ! grep -Eq '\[APIC-ACTIVE-TXN-PLAN\] pages=[1-9] guard_pages=2 active_tables=[1-9][0-9]* missing_tables=[0-4] frames_zeroed=[0-4] frames_released=[0-4] aliases=0 alias_storage_bytes=1792 tlb_plans=([3-9]|1[01]) pat_uc_index=[0-7] active_root_unchanged=1 interrupts_disabled=1 software_pte_writes=0 tlb_invalidations=0 status=passed' "$SERIAL_LOG" 2>/dev/null; then
+  if ! grep -Eq '\[APIC-ACTIVE-TXN-PLAN\] pages=[1-9] guard_pages=2 active_tables=[1-9][0-9]* missing_tables=[0-4] frames_zeroed=[0-4] frames_released=[0-4] aliases=0 alias_storage_bytes=1792 tlb_plans=([3-9]|1[01]) pat_uc_index=[0-7] paging_levels=[45] target_path_entries=[1-4] target_first_missing_level=[0-5] target_missing_level_mask=[0-9]+ target_missing_parent_table=0x[0-9a-f]+ target_missing_parent_index=[0-9]+ target_leaf_table_present=[01] target_leaf_index_first=[0-9]+ target_leaf_index_last=[0-9]+ trailing_guard_leaf_index=[0-9]+ leading_guard_path_entries=[1-4] leading_guard_first_missing_level=[0-5] leading_guard_missing_level_mask=[0-9]+ leading_guard_missing_parent_table=0x[0-9a-f]+ leading_guard_missing_parent_index=[0-9]+ leading_guard_leaf_table_present=[01] leading_guard_leaf_index=[0-9]+ paging_state_verified=1 nxe_enabled=1 apic_base_verified=1 active_root_unchanged=1 interrupts_disabled=1 software_pte_writes=0 tlb_invalidations=0 status=passed' "$SERIAL_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: active-root APIC transaction plan, alias, table-frame, or INVLPG evidence is missing." >&2
     exit 1
   fi
@@ -1022,6 +1022,117 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
   read -r ACTIVE_PAGE_COUNT ACTIVE_GUARD_PAGE_COUNT ACTIVE_TLB_PLAN_COUNT <<< "$ACTIVE_TXN_COUNTS"
   if (( ACTIVE_GUARD_PAGE_COUNT != 2 || ACTIVE_TLB_PLAN_COUNT != ACTIVE_PAGE_COUNT + ACTIVE_GUARD_PAGE_COUNT )); then
     echo "BOOT DIAGNOSIS: active-root APIC TLB plan count does not equal target pages plus both guards." >&2
+    exit 1
+  fi
+
+  ACTIVE_PATH_LINE="$(grep -E '^\[APIC-ACTIVE-TXN-PLAN\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
+  ACTIVE_PATH_FIELDS="$(awk '{
+    for (i = 1; i <= NF; i++) {
+      split($i, pair, "=");
+      values[pair[1]] = pair[2];
+    }
+    printf "%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s",
+      values["missing_tables"], values["paging_levels"], values["target_path_entries"],
+      values["target_first_missing_level"], values["target_missing_level_mask"],
+      values["target_missing_parent_table"], values["target_missing_parent_index"],
+      values["target_leaf_table_present"], values["target_leaf_index_first"],
+      values["target_leaf_index_last"], values["trailing_guard_leaf_index"],
+      values["leading_guard_path_entries"], values["leading_guard_first_missing_level"],
+      values["leading_guard_missing_level_mask"], values["leading_guard_missing_parent_table"],
+      values["leading_guard_missing_parent_index"],
+      values["leading_guard_leaf_table_present"], values["leading_guard_leaf_index"];
+  }' <<<"$ACTIVE_PATH_LINE")"
+  if [[ -z "$ACTIVE_PATH_FIELDS" ]]; then
+    echo "BOOT DIAGNOSIS: exact active-root target/guard parent-path evidence could not be parsed." >&2
+    exit 1
+  fi
+  read -r ACTIVE_MISSING_TABLES ACTIVE_PAGING_LEVELS TARGET_PATH_ENTRIES TARGET_FIRST_MISSING_LEVEL TARGET_MISSING_LEVEL_MASK TARGET_MISSING_PARENT_TABLE TARGET_MISSING_PARENT_INDEX TARGET_LEAF_TABLE_PRESENT TARGET_LEAF_INDEX_FIRST TARGET_LEAF_INDEX_LAST TRAILING_GUARD_LEAF_INDEX LEADING_GUARD_PATH_ENTRIES LEADING_GUARD_FIRST_MISSING_LEVEL LEADING_GUARD_MISSING_LEVEL_MASK LEADING_GUARD_MISSING_PARENT_TABLE LEADING_GUARD_MISSING_PARENT_INDEX LEADING_GUARD_LEAF_TABLE_PRESENT LEADING_GUARD_LEAF_INDEX <<< "$ACTIVE_PATH_FIELDS"
+  if (( TARGET_LEAF_INDEX_FIRST != 0 \
+      || TARGET_LEAF_INDEX_LAST != ACTIVE_PAGE_COUNT - 1 \
+      || TRAILING_GUARD_LEAF_INDEX != ACTIVE_PAGE_COUNT \
+      || LEADING_GUARD_LEAF_INDEX != 511 )); then
+    echo "BOOT DIAGNOSIS: active-root APIC path leaf indices do not match the 2 MiB-aligned reserved window." >&2
+    exit 1
+  fi
+  if (( ACTIVE_PAGING_LEVELS != 4 && ACTIVE_PAGING_LEVELS != 5 )); then
+    echo "BOOT DIAGNOSIS: unsupported paging-level count in APIC path plan." >&2
+    exit 1
+  fi
+  EXPECTED_TARGET_PATH_ENTRIES=$((ACTIVE_PAGING_LEVELS - TARGET_FIRST_MISSING_LEVEL + 1))
+  EXPECTED_LEADING_PATH_ENTRIES=$((ACTIVE_PAGING_LEVELS - LEADING_GUARD_FIRST_MISSING_LEVEL + 1))
+  if (( TARGET_FIRST_MISSING_LEVEL == 0 )); then
+    EXPECTED_TARGET_PATH_ENTRIES=$((ACTIVE_PAGING_LEVELS - 1))
+  fi
+  if (( ACTIVE_MISSING_TABLES == 0 )); then
+    if (( TARGET_MISSING_PARENT_INDEX != 65535 )); then
+      echo "BOOT DIAGNOSIS: complete target path unexpectedly reports a missing parent index." >&2
+      exit 1
+    fi
+  elif (( TARGET_MISSING_PARENT_INDEX > 511 )); then
+    echo "BOOT DIAGNOSIS: target missing-parent index is outside the 512-entry table." >&2
+    exit 1
+  fi
+  if (( LEADING_GUARD_FIRST_MISSING_LEVEL == 0 )); then
+    EXPECTED_LEADING_PATH_ENTRIES=$((ACTIVE_PAGING_LEVELS - 1))
+  fi
+  if (( TARGET_PATH_ENTRIES != EXPECTED_TARGET_PATH_ENTRIES \
+      || LEADING_GUARD_PATH_ENTRIES != EXPECTED_LEADING_PATH_ENTRIES )); then
+    echo "BOOT DIAGNOSIS: active APIC path depth does not match the captured paging level and first-missing level." >&2
+    exit 1
+  fi
+
+  if (( ACTIVE_MISSING_TABLES == 0 )); then
+    if (( TARGET_FIRST_MISSING_LEVEL != 0 \
+        || TARGET_MISSING_LEVEL_MASK != 0 \
+        || TARGET_MISSING_PARENT_TABLE != 0 \
+        || TARGET_LEAF_TABLE_PRESENT != 1 )); then
+      echo "BOOT DIAGNOSIS: fully present target path reports inconsistent missing-table evidence." >&2
+      exit 1
+    fi
+  else
+    EXPECTED_TARGET_MISSING_LEVEL_MASK=0
+    for ((level = TARGET_FIRST_MISSING_LEVEL - 1; level >= 1; level--)); do
+      EXPECTED_TARGET_MISSING_LEVEL_MASK=$((EXPECTED_TARGET_MISSING_LEVEL_MASK | (1 << level)))
+    done
+    if (( TARGET_FIRST_MISSING_LEVEL == 0 \
+        || ACTIVE_MISSING_TABLES != TARGET_FIRST_MISSING_LEVEL - 1 \
+        || TARGET_MISSING_LEVEL_MASK != EXPECTED_TARGET_MISSING_LEVEL_MASK \
+        || TARGET_MISSING_PARENT_TABLE == 0 \
+        || TARGET_LEAF_TABLE_PRESENT != 0 )); then
+      echo "BOOT DIAGNOSIS: missing target path does not identify its first absent parent and suffix." >&2
+      exit 1
+    fi
+  fi
+  if (( LEADING_GUARD_FIRST_MISSING_LEVEL == 0 )); then
+    if (( LEADING_GUARD_MISSING_LEVEL_MASK != 0 )); then
+      echo "BOOT DIAGNOSIS: complete leading-guard path reports missing child levels." >&2
+      exit 1
+    fi
+  else
+    EXPECTED_LEADING_MISSING_LEVEL_MASK=0
+    for ((level = LEADING_GUARD_FIRST_MISSING_LEVEL - 1; level >= 1; level--)); do
+      EXPECTED_LEADING_MISSING_LEVEL_MASK=$((EXPECTED_LEADING_MISSING_LEVEL_MASK | (1 << level)))
+    done
+    if (( LEADING_GUARD_MISSING_LEVEL_MASK != EXPECTED_LEADING_MISSING_LEVEL_MASK )); then
+      echo "BOOT DIAGNOSIS: leading-guard missing-level mask does not match its first absent parent." >&2
+      exit 1
+    fi
+  fi
+  if (( LEADING_GUARD_FIRST_MISSING_LEVEL == 0 )); then
+    if (( LEADING_GUARD_MISSING_PARENT_TABLE != 0 || LEADING_GUARD_MISSING_PARENT_INDEX != 65535 )); then
+      echo "BOOT DIAGNOSIS: complete leading-guard path unexpectedly reports a missing parent." >&2
+      exit 1
+    fi
+  elif (( LEADING_GUARD_MISSING_PARENT_TABLE == 0 || LEADING_GUARD_MISSING_PARENT_INDEX > 511 )); then
+    echo "BOOT DIAGNOSIS: leading-guard missing-parent slot is not a valid table entry." >&2
+    exit 1
+  fi
+  if (( LEADING_GUARD_LEAF_TABLE_PRESENT == 1 && LEADING_GUARD_FIRST_MISSING_LEVEL != 0 )); then
+    echo "BOOT DIAGNOSIS: leading guard leaf table and missing-parent evidence conflict." >&2
+    exit 1
+  fi
+  if (( LEADING_GUARD_LEAF_TABLE_PRESENT == 0 && LEADING_GUARD_FIRST_MISSING_LEVEL == 0 )); then
+    echo "BOOT DIAGNOSIS: leading guard path is incomplete without identifying a missing level." >&2
     exit 1
   fi
 

@@ -1912,88 +1912,116 @@ adds fault injection, rollback, unmap, alias proof and safe reclamation. Gate B
 volatile register access remains blocked.
 
 
-## WP05 Gate A.2.2.2 — active-root APIC mapping publication (ADR-053)
+## WP05 Gate A.2.2.2 — active-root APIC mapping publication (ADR-053/054)
 
-**Accepted base**: exact source commit `109932d1d076b2a079919fe9a1eda6a99fd664c7`,
-validated by GitHub Actions Run `49601175481`. The documentation-only
-A2.2.2-DOC commit passed 448 Python regressions, both Rustfmt workspaces,
-dependency governance, Rust/Clippy, ELF/W^X, both ISOs and all nine QEMU
-profiles. ADR-050/051/052 and WP05 Gate A.2.2.1 remain accepted for their
-bounded QEMU-only scope. The run still reported only two target-page plans.
+**Accepted predecessor**: exact source commit
+`7884c82c2aa1e131f5126c80fc27bf79eee622e1`, validated by GitHub Actions Run
+`49611166261`. A.2.2.2-01 passed 449 Python regressions, both Rustfmt
+workspaces, dependency governance (86 packages, zero policy failures), Memory
+Core host/freestanding/telemetry, Hosted Platform (33 tests), both Clippy jobs,
+Kernel Release, ELF/W^X, both ISO builds and all nine QEMU profiles. The eight
+specialized profiles reported two APIC pages, two guards and four read-only
+local INVLPG plans. No active PTE write, TLB invalidation or MMIO dereference
+occurred. Production ELF remains 480,304 B and bit-identical to the baseline.
 
-**Proposed subject for the documentation/design commit**
+### Commit A2.2.2-01 — include both guard pages in the active TLB plan (Accepted)
 
-```text
-docs(apic): specify active-root UC mapping publication
-```
-
-**Design facts from the accepted predecessor**
-
-- QEMU currently has two APIC target pages: one Local APIC and one IOAPIC.
-- The active root contains 11 table frames.
-- The target window requires three missing intermediate tables.
-- The read-only plan allocates, zeroes and releases three temporary frames.
-- No pre-existing APIC physical aliases were found.
-- The current PAT snapshot's exact UC index is 3 in this QEMU profile; code must
-  derive the index from the snapshot and must not hardcode 3.
-- The predecessor creates two target-page TLB plans and performs no APIC PTE
-  write or TLB invalidation.
-- The current A2.2.2-01 candidate adds the two guard addresses, so the QEMU
-  diagnostic should report `tlb_plans=page_count + 2` (four for the current
-  two-page QEMU registry). This candidate has not yet received exact CI.
-
-### Commit A2.2.2-DOC — record the active mapping design (CI-validated by Run 49601175481)
-
-**Subject**
-
-```text
-docs(apic): specify active-root UC mapping publication
-```
-
-**Primary files**: `docs/decisions/ADR-053-active-apic-mmio-pte-publication.md`,
-`docs/decisions/ADR-049-wp05-active-root-apic-window-preflight.md`,
-`docs/decisions/README.md`, `docs/IMPLEMENTATION_COMMIT_PLAN.md`.
-
-**Body**: define the fresh-evidence boundary, exact UC leaf encoding,
-transaction-owned table-frame lifecycle, offline subtree construction,
-atomic active-slot publication, target-plus-guard invalidation and fail-stop
-reclamation rules. No Rust behavior changes.
-
-### Commit A2.2.2-01 — include guard pages in the active TLB plan (Run 49606360378 stopped at Rustfmt; correction prepared)
-
-**Exact-commit CI attempt**
-
-Candidate `877a9d7` (`fix(apic): plan invalidations for target and guard pages`)
-was tested by Run `49606360378`. All 449 Python regressions and Project
-Metadata passed; the platform lockfile metadata validation passed and Hosted
-Platform Rustfmt passed. Kernel Rustfmt failed on one formatting-only condition
-in `src/arch/x86_64/interrupts/active_apic_transaction.rs`. The workflow stopped
-before the actual dependency audit, Rust builds, Clippy, ELF/W^X, ISO, QEMU and
-resource reports. No runtime acceptance is established. A separate style-only
-correction is prepared; the exact pushed commit must pass the full workflow.
-
-**Proposed subject**
+**Exact subject**
 
 ```text
 fix(apic): plan invalidations for target and guard pages
 ```
 
+**Scope and evidence**
+
+- Extend the bounded TLB plan to `page_count + 2`.
+- Plan `include_global=true` local `InvlpgCurrentPage` for every target page,
+  the leading guard and the trailing guard.
+- Keep the planner read-only: no PTE writes and no TLB instruction execution.
+- Extend the QEMU marker/parser to report and verify target, guard and total
+  plan counts.
+- Exact-commit CI Run `49611166261` passed the complete workflow and all nine
+  QEMU profiles. The marker appeared in all eight specialized profiles and
+  remained absent from Normal Boot.
+
+### Commit A2.2.2-02a — model exact active-root parent paths and CPU state (current candidate)
+
+**Proposed subject**
+
+```text
+refactor(apic): model exact active-root mapping path
+```
+
+**Base**: exact source snapshot from Run `49611166261`,
+`7884c82c2aa1e131f5126c80fc27bf79eee622e1`.
+
+**Primary files**:
+`src/arch/x86_64/interrupts/active_apic_transaction.rs`,
+`src/arch/x86_64/interrupts/apic_mapping.rs`,
+`src/boot/orchestrator/buddy_experiment.rs`,
+`scripts/test-qemu.sh`,
+`tests/test_apic_active_transaction_plan.py`,
+`docs/decisions/ADR-054-active-apic-path-plan.md`,
+`docs/STATUS.md`, `docs/ROADMAP.md`, `docs/WORK_BREAKDOWN_STRUCTURE.md`,
+`docs/decisions/README.md`, `CHANGELOG.md`, `COMMIT_INFO.md`.
+
 **Scope**
 
-- Extend the bounded TLB-plan array from `page_count` to `page_count + 2`.
-- Plan `include_global=true` local `INVLPG` for every target page and both
-  guard pages.
-- Keep the planner read-only: no PTE writes and no TLB execution in this commit.
-- Rebuild plans from a fresh `TlbCpuState` at publication time; do not retain
-  stale plans across CPU/PAT revalidation.
-- Update Python contract tests and the QEMU plan marker to report target,
-  guard and total plan counts.
+- Replace the count-only target path walk with a fixed-capacity path plan
+  supporting four parent levels (five-level paging).
+- Record each parent table physical address, architectural level, entry index
+  and raw entry; identify the first missing parent and ordered missing table
+  levels (`level - 1` down to 1).
+- Inspect the leading guard's preceding 2 MiB path independently; verify
+  target leaves and trailing guard remain exactly zero when their leaf table
+  exists.
+- Capture and validate `PagingCpuState` before and after the read-only walk,
+  including CR0.WP and EFER.NXE; require root, levels and physical width to
+  match the active inspector.
+- Re-read IA32_APIC_BASE using the retained BSP CPUID feature snapshot and
+  require it to match the validated MADT candidate before and after inspection.
+- Extend the serial marker and QEMU parser with exact parent-slot, missing-
+  level, leaf-index, NXE and APIC-base evidence.
+- No frame allocation/zeroing/release, PTE write, INVLPG execution, CR3/CR4
+  write, MSR write, MMIO dereference, heap or permanent BSS.
 
-**Acceptance**: all nine QEMU profiles; eight specialized plan markers; Normal
-Boot marker absent; target/guard count and exact plan count checked; no active
-PTE write, TLB instruction, BSS growth or Stack-budget regression.
+**Acceptance**: all repository regressions, metadata, both Rustfmt workspaces,
+dependency governance, Memory Core, Hosted Platform, both Clippy jobs, Kernel
+Release, ELF/W^X, both ISO builds, resource reports and all nine QEMU profiles.
+The marker must appear in all eight specialized profiles and remain absent
+from Normal Boot. The QEMU parser must verify exact target/guard leaf indices,
+first missing parent and suffix count, full paging/NXE state and APIC-base
+stability; `software_pte_writes=0` and `tlb_invalidations=0`; Stack headroom
+must remain at least 32 KiB; Production ELF and permanent BSS must not grow.
 
-### Commit A2.2.2-02 — publish exact-UC APIC mappings in the active root
+### Commit A2.2.2-02b — construct the private APIC page-table suffix offline
+
+**Proposed subject**
+
+```text
+feat(apic): build audited UC mapping subtree offline
+```
+
+**Scope**
+
+- Refresh the complete active inventory, HHDM NX audit, PAT and alias evidence.
+- Capture full CPU paging state and current IA32_APIC_BASE; require IF=0, BSP,
+  no online APs, NXE and unchanged active root.
+- Allocate exactly the missing table frames from the bounded 16-frame Buddy
+  validation zone; retain each exact ownership token.
+- Verify identity HHDM translation and RW/Supervisor/NX permissions, zero each
+  table frame, then build the complete private suffix while unreachable from
+  the active root.
+- Populate only exact-UC 4 KiB APIC leaves and zero guard leaves. Derive PAT
+  selector from the fresh PAT snapshot; never hardcode index 3.
+- Do not publish any active parent/leaf PTE and do not execute INVLPG.
+
+**Acceptance**: deterministic offline subtree inspection, exact frame-token
+accounting, PAT/permission/leaf encoding tests, all nine QEMU profiles,
+minimum 32 KiB Stack headroom, no BSS/Production ELF growth and zero active
+PTE writes.
+
+### Commit A2.2.2-02c — publish and verify the active-root APIC mappings
 
 **Proposed subject**
 
@@ -2003,26 +2031,22 @@ feat(apic): publish audited UC mappings in active root
 
 **Scope**
 
-- Refresh the complete active-table inventory, HHDM NX audit, APIC alias
-  evidence, PAT, APIC-base and CPU paging snapshots immediately before writes.
-- Allocate exactly the missing intermediate table frames from the existing
-  16-frame QEMU Buddy zone; for the current QEMU layout this is three frames.
-- Verify each frame's identity HHDM alias is RW/Supervisor/NX and zero it.
-- Build the missing page-table suffix while it is unreachable, then atomically
-  publish the first missing parent pointer; if no table is missing, atomically
-  publish each zero target leaf.
-- Map only 4 KiB exact-UC, RW/Supervisor/NX, non-global APIC leaves. Derive the
-  PAT index from the fresh snapshot; do not hardcode the observed index 3.
-- Invalidate all target and guard pages locally before and after publication.
-- Re-audit translations, exact cache selector, guard absence, active table
-  inventory and every alias of the newly linked table frames.
-- Do not dereference APIC virtual addresses or access device registers.
+- Re-capture CPU, PAT, APIC-base, active table inventory, target/guard path and
+  complete APIC physical-alias evidence immediately before mutation.
+- Rebuild fresh `page_count + 2` local INVLPG plans; do not reuse the 02a plan.
+- Execute target-plus-guard invalidations before publication.
+- Atomically publish only the first missing parent pointer or exact-zero target
+  leaves, preserving A/D semantics and publishing a fully initialized subtree.
+- Execute local invalidations again; verify every target translation is exact
+  4 KiB UC, RW/Supervisor/NX and non-global; verify both guards remain unmapped.
+- Re-inventory active tables and all aliases of newly linked table frames.
+- Never dereference APIC virtual addresses or access APIC/IOAPIC registers.
 
 **Acceptance**: exact-commit full CI; all nine QEMU profiles; mapping marker in
 all eight specialized profiles and absent in Normal Boot; zero MMIO accesses;
 minimum 32 KiB Stack headroom; Production ELF unchanged and no permanent BSS.
 
-### Commit A2.2.3-01 — validate rollback, unmap and safe reclamation
+### Commit A2.2.3-01 — validate partial rollback, unmap and safe reclamation
 
 **Proposed subject**
 
@@ -2040,9 +2064,8 @@ test(apic): verify active mapping rollback and reclamation
   or guard translation remains, and perform a fresh complete alias audit.
 - Detach only newly created empty intermediate tables; invalidate before
   returning their frames to the issuing Buddy manager.
-- Prove the exact allocated frame tokens are returned and the Buddy zone
-  returns to its expected quiescent state. If rollback is uncertain, fail-stop
-  and retain possibly reachable frames.
+- Prove exact Buddy ownership-token return and expected zone quiescence. If
+  rollback is uncertain, fail-stop and retain possibly reachable frames.
 
 **Acceptance**: deterministic fault-injection markers in all eight specialized
 profiles; exact PTE/translation restoration; target and guard invalidations;

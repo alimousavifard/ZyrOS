@@ -43,6 +43,23 @@ impl ApicMmioCandidate {
             .map_err(|_| ApicMmioMappingError::PatSnapshotUnavailable)
     }
 
+    /// Re-read IA32_APIC_BASE and prove it still matches the immutable MADT
+    /// candidate. This is an MSR read only; it never accesses an APIC MMIO page.
+    pub(crate) fn current_apic_base_matches(self, physical_address_bits: u8) -> bool {
+        // SAFETY: the candidate retains this BSP's CPUID APIC feature snapshot,
+        // and the caller supplies the physical-address width from the same CPU.
+        match unsafe {
+            ApicBaseSnapshot::capture(
+                self.cpu_features,
+                physical_address_bits,
+                self.registry.local_apic_page().physical_base(),
+            )
+        } {
+            Ok(current) => current == self.apic_base,
+            Err(_) => false,
+        }
+    }
+
     pub(crate) fn refresh_active_evidence(
         self,
         active: &PageTableInspector<'_>,

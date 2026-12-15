@@ -20,7 +20,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             "inventory_table_frames(active_table_storage)",
             "audit_active_table_hhdm(active, direct_map, active_tables)",
             "refresh_active_evidence(active, active_tables, &mut alias_storage)",
-            "required_target_table_frames(active, direct_map, window, active_tables)",
+            "inspect_active_apic_paths(active, direct_map, window, active_tables)",
             "TlbCpuState::capture()",
             "activation::interrupts_enabled()",
         ):
@@ -80,6 +80,66 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             "record.level() == level - 1",
         ):
             self.assertIn(expected, source)
+
+    def test_a22202a_models_exact_parent_path_and_full_cpu_state_read_only(self):
+        source = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        apic = (ROOT / "src/arch/x86_64/interrupts/apic_mapping.rs").read_text()
+        for expected in (
+            "struct PageTableParentSlot",
+            "struct PageTablePathPlan",
+            "raw_entry: u64",
+            "inspect_active_apic_paths",
+            "inspect_page_table_path",
+            "verify_empty_leaf_slot",
+            "first_missing_level",
+            "missing_table_levels",
+            "first_missing_parent",
+            "target_missing_parent_table",
+            "target_missing_parent_index",
+            "paging_levels",
+            "leading_guard_missing_parent_table",
+            "leading_guard_missing_level_mask",
+            "PagingCpuState::capture()",
+            ".validate()",
+            "paging_before.nx_enabled()",
+            "candidate.current_apic_base_matches",
+            "PagingCpuStateChanged",
+            "ApicBaseSnapshotChanged",
+        ):
+            self.assertIn(expected, source)
+        self.assertIn("ApicBaseSnapshot::capture", apic)
+        self.assertIn("current_apic_base_matches", apic)
+
+        for forbidden in (
+            r"write_volatile", r"execute_local", r"map_mmio_4k",
+            r"rdmsr", r"wrmsr", r"asm!\s*\(", r"alloc::", r"\bVec\b",
+        ):
+            self.assertIsNone(re.search(forbidden, source, re.IGNORECASE))
+
+    def test_a22202a_qemu_marker_requires_exact_target_and_guard_path_evidence(self):
+        experiment = (ROOT / "src/boot/orchestrator/buddy_experiment.rs").read_text()
+        for field in (
+            "paging_levels", "target_path_entries", "target_first_missing_level",
+            "target_missing_level_mask", "target_missing_parent_table",
+            "target_missing_parent_index", "target_leaf_table_present",
+            "target_leaf_index_first", "target_leaf_index_last",
+            "trailing_guard_leaf_index", "leading_guard_path_entries",
+            "leading_guard_first_missing_level", "leading_guard_missing_level_mask",
+            "leading_guard_missing_parent_table",
+            "leading_guard_missing_parent_index", "leading_guard_leaf_table_present",
+            "leading_guard_leaf_index", "paging_state_verified", "nxe_enabled",
+            "apic_base_verified",
+        ):
+            self.assertIn(f'" {field}="', experiment)
+
+        script = (ROOT / "scripts/test-qemu.sh").read_text()
+        self.assertIn('values["target_missing_parent_table"]', script)
+        self.assertIn('values["leading_guard_leaf_index"]', script)
+        self.assertIn("TARGET_LEAF_INDEX_LAST != ACTIVE_PAGE_COUNT - 1", script)
+        self.assertIn("ACTIVE_MISSING_TABLES != TARGET_FIRST_MISSING_LEVEL - 1", script)
+        self.assertIn("EXPECTED_TARGET_MISSING_LEVEL_MASK", script)
+        self.assertIn("EXPECTED_LEADING_MISSING_LEVEL_MASK", script)
+        self.assertIn("paging_state_verified=1 nxe_enabled=1 apic_base_verified=1", script)
 
     def test_buddy_allocates_exact_bounded_frames_zeroes_and_releases(self):
         source = (ROOT / "src/arch/x86_64/buddy_page_table.rs").read_text()
