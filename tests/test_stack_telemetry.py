@@ -92,7 +92,11 @@ BUDDY_EXPERIMENT = (
     ("buddy_active_table_nx_commit_alias_audit_complete", 3195, "STACK-CHECKPOINT"),
     ("buddy_active_table_nx_commit_complete", 3185, "STACK-CHECKPOINT"),
     ("buddy_active_table_nx_transition_complete", 3180, "STACK-CHECKPOINT"),
-    ("buddy_final_audit_complete", 3175, "STACK-CHECKPOINT"),
+    ("buddy_apic_active_plan_prepared", 3178, "STACK-CHECKPOINT"),
+    ("buddy_apic_active_plan_frames_allocated", 3176, "STACK-CHECKPOINT"),
+    ("buddy_apic_active_plan_frames_zeroed", 3174, "STACK-CHECKPOINT"),
+    ("buddy_apic_active_plan_frames_released", 3172, "STACK-CHECKPOINT"),
+    ("buddy_final_audit_complete", 3170, "STACK-CHECKPOINT"),
 )
 BUDDY_ROLLBACK = ("buddy_nx_rollback_verified", 4050, "STACK-CHECKPOINT")
 NX_PROBE = (
@@ -447,10 +451,58 @@ class StackTelemetryTests(unittest.TestCase):
             "buddy_mapping_unmapped",
             "buddy_mmio_mapping_unmapped",
             "buddy_workspace_released",
+            "buddy_active_table_alias_topology_complete",
+            "buddy_active_table_nx_transition_complete",
+            "buddy_apic_active_plan_prepared",
+            "buddy_apic_active_plan_frames_allocated",
+            "buddy_apic_active_plan_frames_zeroed",
+            "buddy_apic_active_plan_frames_released",
             "buddy_final_audit_complete",
         )
         positions = [result.stdout.index(phase) for phase in phases]
         self.assertEqual(positions, sorted(positions))
+
+    def test_accepts_apic_active_plan_stack_checkpoints(self) -> None:
+        result = self.run_parser(build_log("validation"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        phases = (
+            "buddy_apic_active_plan_prepared",
+            "buddy_apic_active_plan_frames_allocated",
+            "buddy_apic_active_plan_frames_zeroed",
+            "buddy_apic_active_plan_frames_released",
+        )
+        positions = [result.stdout.index(phase) for phase in phases]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_requires_each_apic_active_plan_stack_checkpoint(self) -> None:
+        phases = (
+            "buddy_apic_active_plan_prepared",
+            "buddy_apic_active_plan_frames_allocated",
+            "buddy_apic_active_plan_frames_zeroed",
+            "buddy_apic_active_plan_frames_released",
+        )
+        for missing_phase in phases:
+            with self.subTest(missing_phase=missing_phase):
+                text = build_log("validation")
+                text = "".join(
+                    line for line in text.splitlines(keepends=True)
+                    if f"phase={missing_phase} " not in line
+                )
+                result = self.run_parser(text)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(
+                    f"incomplete Buddy page-table validation checkpoint sequence: {missing_phase}",
+                    result.stderr,
+                )
+
+    def test_rejects_out_of_order_apic_active_plan_stack_checkpoints(self) -> None:
+        records = build_log("validation").splitlines(keepends=True)
+        first = next(i for i, line in enumerate(records) if "phase=buddy_apic_active_plan_frames_allocated " in line)
+        second = next(i for i, line in enumerate(records) if "phase=buddy_apic_active_plan_frames_zeroed " in line)
+        records[first], records[second] = records[second], records[first]
+        result = self.run_parser("".join(records))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("out of order", result.stderr)
 
     def test_requires_mmio_unmap_checkpoint_when_buddy_experiment_runs(self) -> None:
         text = build_log("validation")
@@ -545,6 +597,17 @@ class StackTelemetryTests(unittest.TestCase):
         self.assertIn("STACK_ACTIVE_TABLE_NX_COMMIT_MIN_HEADROOM_BYTES", script)
         summary = (ROOT / "scripts/render-qemu-summary.sh").read_text()
         self.assertIn("Active page-table HHDM NX stack headroom", summary)
+
+    def test_qemu_acceptance_requires_32k_headroom_for_apic_active_plan(self) -> None:
+        script = (ROOT / "scripts/test-qemu.sh").read_text()
+        self.assertIn('"$headroom" -lt 32768', script)
+        for phase in (
+            "buddy_apic_active_plan_prepared",
+            "buddy_apic_active_plan_frames_allocated",
+            "buddy_apic_active_plan_frames_zeroed",
+            "buddy_apic_active_plan_frames_released",
+        ):
+            self.assertIn(phase, script)
 
     def test_accepts_active_table_nx_rollback_probe_checkpoints(self) -> None:
         result = self.run_parser(build_log("hhdm"))

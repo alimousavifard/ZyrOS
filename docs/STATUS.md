@@ -8,20 +8,20 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49518310074`** · `8fa1de89b6577dd4f7718cb76695378745f2af86` | **Failed** · exception-test kernel compile; E0425 rollback constant escaped its feature gate |
+| Latest exact-commit CI | **Run `49532606318`** · `6bf92c34b8cd6aa74eecff045ab028d14d06cba5` | **Failed** · exception QEMU kernel completed; stack telemetry parser rejected four unregistered APIC-plan checkpoints |
 | WP05 Gate A.1 | Run `49338123368` · `9106d521bcb634758a14c0f17290ef3313dfbbe9` | **Accepted** · pure APIC decoders and GSI topology |
 | WP05 Gate A.2.1 | Run `49361261614` | **Accepted** · active-root window/guards preflight, no-MSR snapshot and precise software-write evidence |
-| Current implementation candidate | Based on CI #311 | **WP05 Gate A.2.2.1-NX** · Formatting, production build and Normal QEMU passed; exception-test build exposed a rollback-reporting cfg-scope error; narrow feature-gate correction prepared; atomic A/D review and NX runtime proof pending |
-| Latest Python regressions | Run `49518310074` | **436 passed** |
-| Project Metadata | Run `49518310074` | Passed |
-| Rustfmt / dependency governance | Run `49518310074` | Both Rustfmt workspaces passed; resolved dependency audit inspected 86 packages with zero policy failures |
-| Memory Core / Hosted Platform | Run `49518310074` | Memory Core host 89 tests + compile-fail doc test; telemetry 90 tests + compile-fail doc test; freestanding check passed; Hosted Platform 33 tests passed |
-| Clippy / Kernel / ELF / W^X | Run `49518310074` | Both Clippy jobs, production Kernel Release, ELF inspection and W^X checks passed |
-| ISO / Normal QEMU | Run `49518310074` | Normal ISO built and Normal QEMU boot passed |
-| Exception-test QEMU | Run `49518310074` | Not reached; exception-test kernel build failed before validation ELF/ISO generation |
-| Production ELF | Run `49518310074` | 480,304 B; PT_LOAD memory union 1,807,743 B; allocated NOBITS 1,425,408 B; SHA-256 `91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1` |
-| Validation ELF | Run `49393894924` | 629,864 B; PT_LOAD memory union 2,062,103 B; allocated NOBITS 1,609,728 B; CI #311 did not rebuild validation ELF |
-| Bootstrap Stack | Run `49518310074` normal QEMU | High-water 23,736 B; minimum headroom 41,544 B; NX validation transaction stack budget not measured because exception build failed |
+| Current implementation candidate | Based on CI #312 | **WP05 Gate A.2.2.1-NX** · Active-table NX commit executed on 11/11 frames; executable aliases 11→0; workflow stopped at telemetry parser; atomic A/D review and dedicated rollback proof pending |
+| Latest Python regressions | Run `49532606318` | **439 passed** |
+| Project Metadata | Run `49532606318` | Passed |
+| Rustfmt / dependency governance | Run `49532606318` | Both Rustfmt workspaces passed; resolved dependency audit inspected 86 packages with zero policy failures |
+| Memory Core / Hosted Platform | Run `49532606318` | Memory Core host 89 tests + compile-fail doc test; telemetry 90 tests + compile-fail doc test; freestanding check passed; Hosted Platform 33 tests passed |
+| Clippy / Kernel / ELF / W^X | Run `49532606318` | Both Clippy jobs, Production Kernel Release, ELF inspection and W^X checks passed |
+| ISO / Normal QEMU | Run `49532606318` | Normal and exception-test ISOs built; Normal QEMU boot passed |
+| Exception-test QEMU | Run `49532606318` | Kernel reached expected INT3 handler and all boot/allocator markers; QMP shutdown succeeded; harness failed parsing `buddy_apic_active_plan_prepared` |
+| Production ELF | Run `49532606318` | 480,304 B; PT_LOAD memory union 1,807,743 B; allocated NOBITS 1,425,408 B; SHA-256 unchanged: `91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1` |
+| Validation ELF | Run `49532606318` | 643,256 B; PT_LOAD memory union 2,127,615 B; allocated NOBITS 1,609,728 B; `.bss` 1,544,192 B |
+| Bootstrap Stack | Run `49532606318` exception QEMU | High-water 23,736 B; minimum headroom 41,544 B; active NX commit checkpoints retained 41,544 B |
 | Runtime allocator telemetry | Run `49361261614` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks |
 | Buddy free-block metadata | Run `49361261614` | 64,951 required of 65,536 slots; margin 585 slots |
 | Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
@@ -32,6 +32,71 @@ regression: the Ubuntu host-tools installation step took about 374.6 seconds
 because the selected `azure.archive.ubuntu.com` mirror delivered about
 60.9 KB/s. Kernel build and QEMU timings remained near the prior run. Do not
 remove validation gates to hide this external download delay.
+
+## CI #312 — active-table NX commit succeeded; stack telemetry parser missed APIC-plan phases
+
+Run `49532606318` tested exact source commit
+`6bf92c34b8cd6aa74eecff045ab028d14d06cba5`. The workflow failed after
+1m42s in `Test CPU exception handler in QEMU`, but not because the guest
+kernel failed. The kernel reached the expected controlled INT3 handler,
+emitted all completion diagnostics, and the QEMU harness requested graceful
+QMP shutdown. The post-boot stack parser then rejected the first new phase:
+
+`unknown stack telemetry phase 'buddy_apic_active_plan_prepared' at line 382`.
+
+All 439 Python regressions, Project Metadata, both Rustfmt workspaces,
+resolved dependency governance (86 packages, zero policy failures), Memory
+Core host (89 tests plus one compile-fail doc test), QEMU telemetry (90 tests
+plus one compile-fail doc test), freestanding Memory Core, Hosted Platform
+(33 tests), both Clippy jobs, Production Kernel Release, ELF/W^X, normal and
+exception ISO generation, and Normal QEMU passed.
+
+The exception QEMU kernel completed the active-table alias inventory and NX
+transaction. The refreshed active root contained 11 table frames, each with
+one 4 KiB identity HHDM alias. The alias report found 11 executable aliases,
+zero non-HHDM executable aliases, zero large executable leaves, zero user
+aliases and zero duplicate PTE slots. The NX transaction then reported:
+
+`frames=11 ptes_updated=11 tlb_invalidations=11 executable_aliases_before=11 executable_aliases_after=0 cross_frame_duplicate_pte_slots=0 mutation=NX-only status=committed`.
+
+All nine active-table NX transaction checkpoints were present. Bootstrap
+stack high-water remained 23,736 B with 41,544 B headroom. The detached APIC
+MMIO mapping/reclamation, active transaction plan, Buddy HHDM NX audit,
+critical-table reclamation, PMM quiescence, Buddy runtime self-test/stress and
+controlled INT3 exception capture all completed. QMP graceful shutdown was
+requested successfully. The workflow then failed because the stack parser's
+`PHASE_ORDER` and required Buddy phase sequence omitted four checkpoints
+already emitted by the kernel: `buddy_apic_active_plan_prepared`,
+`buddy_apic_active_plan_frames_allocated`,
+`buddy_apic_active_plan_frames_zeroed` and
+`buddy_apic_active_plan_frames_released`.
+
+A narrow follow-up registers those four phases in the parser and requires
+them in their actual order. The QEMU harness also enforces the existing
+32 KiB minimum stack-headroom reserve at each new APIC active-plan checkpoint.
+No kernel PTE/NX algorithm, TLB operation, allocator behavior or production
+boot behavior changes in this correction.
+
+The workflow stopped at the exception profile. The later IST, CR3 rollback,
+active-table HHDM NX five-invalidation rollback and four Buddy capacity-fallback
+profiles were not run. No active-table NX rollback proof exists yet. The
+independent ADR-051 review of volatile PTE read/modify/write and hardware
+Accessed/Dirty preservation remains an acceptance blocker.
+
+Resource footprint: Production ELF remains 480,304 B with PT_LOAD memory
+1,807,743 B and allocated NOBITS 1,425,408 B; its SHA-256 is unchanged.
+Validation ELF is 643,256 B with PT_LOAD memory 2,127,615 B and allocated
+NOBITS 1,609,728 B. Its `.bss` is 1,544,192 B, 184,320 B above Production.
+The named validation-only workspaces are the 131,072-byte Buddy test pool and
+8,192-byte alias inventory (139,264 B combined); the remaining 45,056 B of
+the `.bss` delta is not explained by those two named workspaces and requires
+linker-map reconciliation before attribution. These are validation-build
+measurements; Production BSS did not increase.
+
+A.2.2.1-NX remains unaccepted until the dedicated rollback profile passes,
+all active-table PTE updates are proven safe against hardware A/D changes,
+and the complete exact-commit QEMU matrix passes. A.2.2.2 and Gate B remain
+NO-GO.
 
 ## CI #311 — exception-test build exposed NX rollback feature-gating error
 

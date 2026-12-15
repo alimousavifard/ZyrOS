@@ -1,3 +1,31 @@
+## Unreleased — CI #312 active-table NX commit and stack telemetry parser correction
+
+- GitHub Actions Run `49532606318` tested exact source commit
+  `6bf92c34b8cd6aa74eecff045ab028d14d06cba5`. All 439 Python tests,
+  Project Metadata, both Rustfmt workspaces, dependency governance (86
+  packages, zero policy failures), Memory Core, Hosted Platform, Clippy,
+  Production Kernel Release, ELF/W^X, ISO generation and Normal QEMU passed.
+- Exception QEMU completed the active-table HHDM NX commit on 11 active page
+  table frames: 11 PTEs updated, 11 local TLB invalidations, executable aliases
+  reduced from 11 to zero, no cross-frame duplicate PTE slots. Stack high-water
+  was 23,736 B with 41,544 B headroom.
+- The guest reached the expected controlled INT3 exception handler and QMP
+  graceful shutdown. The workflow failed in the host stack parser because four
+  kernel-emitted APIC active-plan checkpoints were missing from the parser's
+  accepted/required phase lists.
+- Added those four phases in exact emission order, made them required for Buddy
+  validation profiles, added presence/order regression tests, and enforced the
+  existing 32 KiB stack reserve at each APIC active-plan checkpoint.
+- No kernel PTE/NX algorithm, TLB operation, allocator behavior or production
+  boot behavior changes in this parser correction. The later IST, CR3 rollback,
+  dedicated active-table NX rollback and four capacity-fallback profiles were
+  not reached. Hardware A/D atomic-update review and dedicated rollback proof
+  remain open acceptance requirements.
+- Production ELF remains 480,304 B. Validation ELF is 643,256 B with 1,609,728 B
+  allocated NOBITS. The validation-only NOBITS delta is 184,320 B; 139,264 B is
+  accounted for by the named Buddy test pool and alias inventory, with 45,056 B
+  still requiring linker-map reconciliation.
+
 ## Unreleased — CI #311 rollback feature-gate correction
 
 - CI Run `49518310074` tested commit

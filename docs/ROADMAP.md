@@ -274,7 +274,7 @@ The normal boot's expected production activation decision remains `NO-GO`.
 ## B2 — Interrupt controller and hardware timer
 
 The design phase is recorded in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
-WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted. CI #308 completed the ten-frame physical-alias topology. CI #311 passed Rustfmt, dependency governance, platform tests, production build, ELF/W^X and Normal QEMU, but the exception-test build failed on an unguarded rollback-only constant reference. A feature-gating correction is prepared. The candidate still requires atomic hardware A/D updates and exact-commit rollback/commit and stack-budget proof. A.2.2.1 remains unaccepted; A.2.2.2/2.2.3 and Gate B remain blocked.
+WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted. CI #312 executed the active-table NX commit on 11 frames and verified executable aliases 11→0 with 41,544 B stack headroom. The workflow then failed in the host stack-telemetry parser because four APIC active-plan phases were not registered. A parser/schema correction is prepared. The dedicated five-invalidation rollback profile and the atomic hardware A/D update review remain outstanding. A.2.2.1 is not yet accepted; A.2.2.2/2.2.3 and Gate B remain blocked.
 
 Required sequence:
 1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
@@ -302,9 +302,11 @@ Required sequence:
    by CI Run `49361261614`; direct CR3/CR4+CPUID snapshot has no RDMSR path,
    and `software_pte_writes=0` accurately accounts for ADR-031 hardware bits.
 8. **B2.1-WP05 Gate A.2.2.1 — active transaction plan:** current candidate;
-   transactional RW/Supervisor/NX hardening of the ten active-table HHDM leaves
-   precedes a read-only APIC mapping plan. No APIC mapping PTE publication or
-   APIC TLB invalidation is allowed before acceptance.
+    CI #312 committed RW/Supervisor/NX hardening on 11 active-table HHDM leaves
+    and verified executable aliases 11→0. The host telemetry parser fix,
+    dedicated rollback profile and A/D-safe atomic PTE update review remain
+    required before acceptance. No APIC mapping PTE publication or APIC TLB
+    invalidation is allowed before acceptance.
 9. **B2.1-WP05 Gate A.2.2.2 — active-root PTE publication:** pending A.2.2.1
    acceptance; exact-UC RW/Supervisor/NX leaves and local INVLPG.
 10. **B2.1-WP05 Gate A.2.2.3 — rollback/unmap/reclamation:** pending A.2.2.2;
@@ -381,25 +383,27 @@ PTE writes from hardware-managed Accessed-bit effects (ADR-031).
 
 ### B2.1 WP05 Gate A.2.2.1 — active transaction plan (Blocked by HHDM NX)
 
-CI Run `49393894924` completed the read-only alias topology: ten active
-page-table frames each have one 4 KiB RW/Supervisor/executable HHDM alias.
-CI #311 (Run `49518310074`) tested exact commit
-`8fa1de89b6577dd4f7718cb76695378745f2af86`. All 436 Python tests, Project
-Metadata, both Rustfmt workspaces, dependency governance (86 packages, zero
-policy failures), Memory Core, Hosted Platform (33 tests), both Clippy jobs,
-Production Kernel Release, ELF/W^X, normal ISO and Normal QEMU passed. The
-exception-test kernel build failed with E0425 because the rollback success
-report referenced a constant gated only by `qemu-hhdm-nx-rollback-test`, while
-the report block itself was unconditional. A narrow cfg-scope correction is
-prepared; the NX algorithm is unchanged.
+CI Run `49393894924` completed the initial ten-frame read-only alias topology.
+The refreshed CI #312 inventory later observed 11 active page-table frames,
+each with one 4 KiB identity HHDM alias. CI #312 (Run `49532606318`) tested
+exact commit `6bf92c34b8cd6aa74eecff045ab028d14d06cba5`. All 439 Python tests,
+Project Metadata, both Rustfmt workspaces, dependency governance (86 packages,
+zero policy failures), Memory Core, Hosted Platform (33 tests), both Clippy
+jobs, Production Kernel Release, ELF/W^X, normal/exception ISO generation and
+Normal QEMU passed. Exception QEMU completed the active-table NX commit on all
+11 frames, with executable aliases reduced from 11 to zero and 41,544 B stack
+headroom. The kernel then completed its expected INT3 exception path and QMP
+shutdown. The workflow failed afterward because the host stack telemetry parser
+had not registered four new APIC active-plan checkpoints. A narrow parser and
+regression-test correction is prepared.
 
-The exception build failed before validation ELF/ISO generation and all
-specialized QEMU profiles. Do not treat the NX candidate as runtime-proven.
-The separate hardware Accessed/Dirty atomic-update review in ADR-051 remains
-open. A.2.2.1 remains unaccepted until exact-commit CI proves formatting,
-compilation, injected rollback, normal NX commit, complete alias audit,
-A/D-safe PTE updates and at least 32 KiB stack headroom at every transaction
-checkpoint.
+The workflow stopped before IST, CR3 rollback, the dedicated five-invalidation
+active-table NX rollback profile and four Buddy capacity-fallback profiles.
+The active-table NX transaction still uses volatile PTE read/modify/write;
+the hardware Accessed/Dirty atomic-update review in ADR-051 remains open.
+A.2.2.1 remains unaccepted until the parser correction, dedicated rollback,
+A/D-safe PTE updates, complete alias audit and at least 32 KiB stack headroom
+at every transaction checkpoint are proven by exact-commit CI.
 
 A.2.2.2 active-root PTE publication and A.2.2.3 rollback/unmap/reclamation
 remain blocked until the active page-table HHDM precondition is proven.

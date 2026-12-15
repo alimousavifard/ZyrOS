@@ -1443,6 +1443,17 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
     fi
   done
   STACK_ACTIVE_TABLE_NX_COMMIT_MIN_HEADROOM_BYTES="$active_table_commit_min"
+  for phase in \
+    buddy_apic_active_plan_prepared \
+    buddy_apic_active_plan_frames_allocated \
+    buddy_apic_active_plan_frames_zeroed \
+    buddy_apic_active_plan_frames_released; do
+    headroom="${STACK_HEADROOM_BY_PHASE[$phase]:-}"
+    if [[ -z "$headroom" || "$headroom" -lt 32768 ]]; then
+      echo "BOOT DIAGNOSIS: APIC active-plan checkpoint $phase has less than 32 KiB bootstrap-stack headroom." >&2
+      exit 1
+    fi
+  done
   if [[ "$EXPECT_HHDM_NX_ROLLBACK_TEST" == "1" ]]; then
     active_table_rollback_min=65536
     for phase in \

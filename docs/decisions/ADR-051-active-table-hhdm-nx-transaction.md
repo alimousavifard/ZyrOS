@@ -1,9 +1,58 @@
 # ADR-051: Transactional NX hardening for active page-table HHDM aliases
 
-- **Status:** Proposed — CI #311 passed formatting and production checks but the exception-test kernel failed E0425 because rollback success reporting was not feature-gated; a narrow cfg correction is prepared. A/D atomic-update review and exact-commit QEMU proof remain pending.
+- **Status:** Proposed — CI #312 executed the active-table NX commit on 11 frames and verified executable aliases 11→0; the workflow then failed because the stack telemetry parser omitted four APIC active-plan phases. Dedicated rollback-profile proof and A/D-safe atomic PTE updates remain pending.
 - **Date:** 2026-12-15
 - **Scope:** WP05 Gate A.2.2.1 prerequisite; QEMU validation path only.
 - **Related:** ADR-024, ADR-025, ADR-026, ADR-031, ADR-049, ADR-050.
+
+## CI #312 active-table NX commit runtime result and telemetry-parser follow-up
+
+Run `49532606318` tested exact source commit
+`6bf92c34b8cd6aa74eecff045ab028d14d06cba5`. Both Rustfmt workspaces,
+439 repository Python tests, Project Metadata, dependency governance (86
+packages, zero policy failures), Memory Core, Hosted Platform, Clippy,
+Production Kernel Release, ELF/W^X, normal/exception ISO generation and
+Normal QEMU passed.
+
+The exception-test QEMU guest completed the active-table alias inventory and
+NX commit. The current inventory contained 11 active table frames, each with
+one 4 KiB identity HHDM alias. All 11 aliases were executable before the
+transition; no non-HHDM executable aliases, large executable leaves, user
+aliases or duplicate PTE slots were reported. The transaction emitted
+`frames=11 ptes_updated=11 tlb_invalidations=11
+executable_aliases_before=11 executable_aliases_after=0
+cross_frame_duplicate_pte_slots=0 mutation=NX-only status=committed`.
+All nine commit checkpoints were observed, with 41,544 bytes bootstrap-stack
+headroom. Detached APIC mapping/reclamation, active transaction planning,
+Buddy HHDM NX audit, PMM quiescence, Buddy runtime tests and the controlled
+INT3 exception handler also completed.
+
+The QEMU harness observed the expected terminal exception marker and
+requested graceful QMP shutdown. The workflow failed afterward because
+`scripts/check-stack-telemetry.py` did not register four new Kernel checkpoints:
+`buddy_apic_active_plan_prepared`,
+`buddy_apic_active_plan_frames_allocated`,
+`buddy_apic_active_plan_frames_zeroed` and
+`buddy_apic_active_plan_frames_released`. This is a host-side telemetry schema
+mismatch, not a guest NX/exception failure. The follow-up adds the phases to
+both the parser's accepted order and required Buddy sequence, adds regression
+tests for presence/order, and enforces at least 32 KiB headroom at all four
+APIC active-plan checkpoints.
+
+The workflow stopped before the later IST, CR3 rollback, dedicated active-table
+HHDM NX rollback and four Buddy capacity-fallback profiles. In particular,
+CI #312 does not prove the five-invalidation rollback probe. The separate
+pre-acceptance hardware A/D issue also remains open: active PTE publication
+and rollback still use volatile read/modify/write sequences. The implementation
+must use a reviewed atomic compare-exchange/retry protocol or provide a
+sufficient architecture-specific proof before this ADR is accepted.
+
+Production ELF remains 480,304 B; PT_LOAD memory 1,807,743 B; allocated
+NOBITS 1,425,408 B. Validation ELF is 643,256 B; PT_LOAD memory 2,127,615 B;
+allocated NOBITS 1,609,728 B. Validation `.bss` is 184,320 B above Production;
+139,264 B is accounted for by the named Buddy test pool and alias inventory,
+while the remaining 45,056 B requires linker-map reconciliation. Bootstrap
+stack high-water is 23,736 B and headroom is 41,544 B.
 
 ## CI #311 exception-test feature-gating follow-up
 

@@ -1,3 +1,49 @@
+## Latest exact-commit CI — WP05 active-table NX commit; stack telemetry parser phase mismatch (Run 49532606318)
+
+- Exact tested source commit: `6bf92c34b8cd6aa74eecff045ab028d14d06cba5`.
+- GitHub Actions Run `49532606318` (CI #312): **FAILURE**, 1m42s, in
+  `Test CPU exception handler in QEMU` after the guest completed its expected
+  exception path and the QMP graceful shutdown was requested.
+- 439 Python regressions and Project Metadata passed. Both Rustfmt workspaces
+  passed. Dependency license governance inspected 86 packages with zero policy
+  failures. Memory Core host passed 89 tests plus one compile-fail doc test;
+  QEMU telemetry passed 90 tests plus one compile-fail doc test; freestanding
+  Memory Core passed; Hosted Platform passed 33 tests; both Clippy jobs passed.
+- Production Kernel Release, ELF inspection, W^X, normal/exception ISO builds
+  and Normal QEMU passed.
+- Exception QEMU completed the active-table alias topology and NX commit on
+  11 frames: `ptes_updated=11`, `tlb_invalidations=11`,
+  `executable_aliases_before=11`, `executable_aliases_after=0`,
+  `cross_frame_duplicate_pte_slots=0`, `mutation=NX-only`,
+  `status=committed`. All nine NX commit checkpoints were observed.
+- Bootstrap stack high-water: 23,736 B; headroom: 41,544 B. Detached APIC
+  mapping/reclamation, active transaction plan, Buddy HHDM NX audit, critical
+  table reclamation, PMM quiescence, Buddy runtime self-test/stress and the
+  controlled INT3 exception handler all completed.
+- The only reported failure was host-side stack telemetry parsing:
+  `unknown stack telemetry phase 'buddy_apic_active_plan_prepared' at line 382`.
+  Four APIC active-plan checkpoints were emitted by the kernel but omitted from
+  `scripts/check-stack-telemetry.py`'s allowed/required phase sequence.
+- The parser correction registers all four phases, requires them in order,
+  adds regression tests and enforces at least 32 KiB headroom at each. It does
+  not modify the kernel NX transaction or production behavior.
+- Later IST, CR3 rollback, dedicated five-invalidation active-table NX rollback
+  and four Buddy capacity-fallback profiles were not reached. CI #312 does not
+  prove the dedicated rollback probe. ADR-051's volatile PTE read/modify/write
+  versus hardware Accessed/Dirty atomicity review remains open.
+- Production ELF: 480,304 B; SHA-256
+  `91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`;
+  PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B.
+- Validation ELF: 643,256 B; SHA-256
+  `3bad0dd6a98a49ffc34c0a30c66cf3f2c85160b81e94e6688c3f77fb9d4c090b`;
+  PT_LOAD memory 2,127,615 B; allocated NOBITS 1,609,728 B; `.bss`
+  1,544,192 B. The validation NOBITS delta over Production is 184,320 B.
+  Named validation-only workspaces account for 139,264 B; 45,056 B remains
+  unassigned by the named workspace registry and needs linker-map review.
+- A.2.2.1-NX remains unaccepted until the dedicated rollback profile, A/D-safe
+  PTE update proof and full exact-commit QEMU matrix pass. A.2.2.2 and Gate B
+  remain NO-GO.
+
 ## Latest exact-commit CI — WP05 active-table NX rollback feature-gate error (Run 49518310074)
 
 - Exact tested source commit: `8fa1de89b6577dd4f7718cb76695378745f2af86`.
