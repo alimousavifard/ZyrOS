@@ -132,8 +132,8 @@ class QemuSummaryTests(unittest.TestCase):
                 fields[:5],
                 ["early-failure", "0", "0", "not-started", "FAIL (exit 1)"],
             )
-            self.assertEqual(len(fields), 32)
-            self.assertEqual(fields[5:], ["—"] * 27)
+            self.assertEqual(len(fields), 34)
+            self.assertEqual(fields[5:], ["—"] * 29)
 
 
 if __name__ == "__main__":

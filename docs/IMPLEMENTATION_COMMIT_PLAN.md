@@ -1894,7 +1894,7 @@ feat(apic): preflight active-root mapping transaction
 - Determine the exact missing intermediate-table count, bounded by
   `levels - 1`; allocate only that many frames from the existing 16-frame
   validation-only Buddy zone, verify RW/Supervisor/NX HHDM access, zero and
-  return them without publishing any active PTE.
+  return them without publishing any APIC mapping PTE.
 - Build and retain every `include_global=true` page invalidation plan before
   any future mutation; require `InvlpgCurrentPage`. Do not execute TLB ops.
 - Keep the active root unchanged, IF clear, and do not touch volatile MMIO.

@@ -25,7 +25,9 @@ use super::interrupts::active_apic_transaction::{self, ActiveApicTransactionPlan
 use super::interrupts::apic_mapping::{self, ApicMmioCandidate};
 use super::paging_build::{self, DetachedPageTable};
 use super::paging_inspect::{PageTableFrameRecord, PageTableInspector, PageTableLeafRecord};
-use super::tlb::{self, TlbCpuState, TlbInvalidationRequest, TlbInvalidationStrategy};
+use super::tlb::{
+    self, TlbCpuState, TlbInvalidationPlan, TlbInvalidationRequest, TlbInvalidationStrategy,
+};
 
 const PAGE_BYTES: u64 = 4096;
 const ZONE_FRAME_COUNT: u64 = 16;
@@ -34,6 +36,10 @@ const TEST_BUFFER_BYTES: usize = 128 * 1024;
 const MAX_TABLE_FRAMES: usize = 5;
 const MAX_ACTIVE_TRANSACTION_TABLE_FRAMES: usize = 4;
 const MAX_PHYSICAL_ALIAS_RECORDS: usize = 128;
+// Active page-table NX mutation is deliberately bounded to a small, stack-local
+// transaction. The current bootloader root has ten table frames; larger roots
+// fail closed instead of consuming unbounded bootstrap-stack space.
+const MAX_ACTIVE_TABLE_NX_FRAMES: usize = 16;
 const BUDDY_FREE_BLOCK_SLOTS: usize = 16;
 const TEST_MAPPING_VIRTUAL_ADDRESS: u64 = 0x0000_4000_0000_0000;
 const PRESENT: u64 = 1 << 0;
@@ -48,6 +54,12 @@ const HHDM_NX_ROLLBACK_TEST_RECOVERED: &str =
 const HHDM_NX_ROLLBACK_TEST_FAILED: &str =
     "HHDM NX fault injection failed to restore original PTEs and alias audit";
 const HHDM_NX_ROLLBACK_TEST_FAULT_AFTER_INVALIDATIONS: u64 = 5;
+#[cfg(feature = "qemu-hhdm-nx-rollback-test")]
+const ACTIVE_TABLE_NX_ROLLBACK_TEST_FAULT_AFTER_INVALIDATIONS: usize = 5;
+const ACTIVE_TABLE_NX_ROLLBACK_TEST_RECOVERED: &str =
+    "active-table HHDM NX fault injection restored every PTE and alias";
+const ACTIVE_TABLE_NX_ROLLBACK_TEST_FAILED: &str =
+    "active-table HHDM NX fault injection could not prove rollback";
 
 #[repr(C, align(65536))]
 struct BuddyPageTableTestMemory([u8; TEST_BUFFER_BYTES]);
@@ -415,14 +427,18 @@ struct PhysicalAliasAuditSummary {
 #[derive(Clone, Copy)]
 struct NxPteSnapshot {
     virtual_address: u64,
+    physical_address: u64,
     entry_virtual_address: u64,
+    entry_physical_address: u64,
     original_entry: u64,
 }
 
 impl NxPteSnapshot {
     const EMPTY: Self = Self {
         virtual_address: 0,
+        physical_address: 0,
         entry_virtual_address: 0,
+        entry_physical_address: 0,
         original_entry: 0,
     };
 }
@@ -665,7 +681,9 @@ fn collect_hhdm_nx_snapshots(
 
         snapshots[page_index] = NxPteSnapshot {
             virtual_address: expected_virtual_address,
+            physical_address: expected_physical_address,
             entry_virtual_address,
+            entry_physical_address: expected_entry_physical,
             original_entry: observed_entry,
         };
         seen[page_index] = true;
@@ -1507,7 +1525,7 @@ fn report_active_table_alias_topology(
             crate::arch::x86_64::serial::write_dec_u64(executable);
             crate::arch::x86_64::serial::write_str(" hhdm=");
             crate::arch::x86_64::serial::write_dec_u64(hhdm);
-            crate::arch::x86_64::serial::write_str(" duplicate_pte_slot=");
+            crate::arch::x86_64::serial::write_str(" duplicate_pte_slot_within_frame=");
             crate::arch::x86_64::serial::write_dec_u64(duplicate);
             crate::arch::x86_64::serial::write_str("\r\n");
         }
@@ -1554,7 +1572,7 @@ fn report_active_table_alias_topology(
         crate::arch::x86_64::serial::write_dec_u64(frame_large_executable_aliases);
         crate::arch::x86_64::serial::write_str(" user=");
         crate::arch::x86_64::serial::write_dec_u64(frame_user_aliases);
-        crate::arch::x86_64::serial::write_str(" duplicate_pte_slots=");
+        crate::arch::x86_64::serial::write_str(" duplicate_pte_slots_within_frame=");
         crate::arch::x86_64::serial::write_dec_u64(frame_duplicate_pte_slots);
         crate::arch::x86_64::serial::write_str("\r\n");
     }
@@ -1573,13 +1591,823 @@ fn report_active_table_alias_topology(
     crate::arch::x86_64::serial::write_dec_u64(total_large_executable_aliases);
     crate::arch::x86_64::serial::write_str(" user=");
     crate::arch::x86_64::serial::write_dec_u64(total_user_aliases);
-    crate::arch::x86_64::serial::write_str(" duplicate_pte_slots=");
+    crate::arch::x86_64::serial::write_str(" duplicate_pte_slots_within_frame=");
     crate::arch::x86_64::serial::write_dec_u64(total_duplicate_pte_slots);
     crate::arch::x86_64::serial::write_str(" mutation=0 tlb_invalidations=0 status=complete\r\n");
     crate::arch::x86_64::debugcon::write_str(
         "[DEBUG] ZYROS_ACTIVE_TABLE_ALIAS_TOPOLOGY_COMPLETE\r\n",
     );
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ActiveTableNxTransitionSummary {
+    frames: usize,
+    ptes_updated: usize,
+    tlb_invalidations: usize,
+}
+
+#[derive(Clone, Copy)]
+enum ActiveTableNxCheckpointNamespace {
+    RollbackProbe,
+    Commit,
+}
+
+#[derive(Clone, Copy)]
+enum ActiveTableNxCheckpointStage {
+    Entry,
+    SnapshotsCollected,
+    PlansBuilt,
+    PrewriteRevalidated,
+    PtesPublished,
+    FaultInjected,
+    TlbInvalidationsComplete,
+    PtesVerified,
+    AliasAuditComplete,
+    RollbackPtesValidated,
+    RollbackPtesRestored,
+    RollbackTlbInvalidated,
+    RollbackTranslationsVerified,
+    RollbackAliasAuditVerified,
+    Complete,
+}
+
+impl ActiveTableNxCheckpointNamespace {
+    const fn phase(self, stage: ActiveTableNxCheckpointStage) -> &'static str {
+        use ActiveTableNxCheckpointNamespace::{Commit, RollbackProbe};
+        use ActiveTableNxCheckpointStage as Stage;
+
+        match (self, stage) {
+            (RollbackProbe, Stage::Entry) => "buddy_active_table_nx_probe_entry",
+            (
+                RollbackProbe,
+                Stage::SnapshotsCollected,
+            ) => "buddy_active_table_nx_probe_snapshots_collected",
+            (RollbackProbe, Stage::PlansBuilt) => "buddy_active_table_nx_probe_plans_built",
+            (
+                RollbackProbe,
+                Stage::PrewriteRevalidated,
+            ) => "buddy_active_table_nx_probe_prewrite_revalidated",
+            (RollbackProbe, Stage::PtesPublished) => "buddy_active_table_nx_probe_ptes_published",
+            (RollbackProbe, Stage::FaultInjected) => "buddy_active_table_nx_probe_fault_injected",
+            (
+                RollbackProbe,
+                Stage::RollbackPtesValidated,
+            ) => "buddy_active_table_nx_probe_rollback_ptes_validated",
+            (
+                RollbackProbe,
+                Stage::RollbackPtesRestored,
+            ) => "buddy_active_table_nx_probe_rollback_ptes_restored",
+            (
+                RollbackProbe,
+                Stage::RollbackTlbInvalidated,
+            ) => "buddy_active_table_nx_probe_rollback_tlb_invalidated",
+            (
+                RollbackProbe,
+                Stage::RollbackTranslationsVerified,
+            ) => "buddy_active_table_nx_probe_rollback_translations_verified",
+            (
+                RollbackProbe,
+                Stage::RollbackAliasAuditVerified,
+            ) => "buddy_active_table_nx_probe_rollback_alias_audit_verified",
+            (
+                RollbackProbe,
+                Stage::TlbInvalidationsComplete,
+            ) => "buddy_active_table_nx_probe_tlb_invalidations_complete",
+            (RollbackProbe, Stage::PtesVerified) => "buddy_active_table_nx_probe_ptes_verified",
+            (
+                RollbackProbe,
+                Stage::AliasAuditComplete,
+            ) => "buddy_active_table_nx_probe_alias_audit_complete",
+            (RollbackProbe, Stage::Complete) => "buddy_active_table_nx_probe_complete",
+            (Commit, Stage::Entry) => "buddy_active_table_nx_commit_entry",
+            (
+                Commit,
+                Stage::SnapshotsCollected,
+            ) => "buddy_active_table_nx_commit_snapshots_collected",
+            (Commit, Stage::PlansBuilt) => "buddy_active_table_nx_commit_plans_built",
+            (
+                Commit,
+                Stage::PrewriteRevalidated,
+            ) => "buddy_active_table_nx_commit_prewrite_revalidated",
+            (Commit, Stage::PtesPublished) => "buddy_active_table_nx_commit_ptes_published",
+            (Commit, Stage::FaultInjected) => "buddy_active_table_nx_commit_fault_injected",
+            (
+                Commit,
+                Stage::TlbInvalidationsComplete,
+            ) => "buddy_active_table_nx_commit_tlb_invalidations_complete",
+            (Commit, Stage::PtesVerified) => "buddy_active_table_nx_commit_ptes_verified",
+            (
+                Commit,
+                Stage::AliasAuditComplete,
+            ) => "buddy_active_table_nx_commit_alias_audit_complete",
+            (Commit, Stage::Complete) => "buddy_active_table_nx_commit_complete",
+            (
+                Commit,
+                Stage::RollbackPtesValidated,
+            ) => "buddy_active_table_nx_commit_rollback_ptes_validated",
+            (
+                Commit,
+                Stage::RollbackPtesRestored,
+            ) => "buddy_active_table_nx_commit_rollback_ptes_restored",
+            (
+                Commit,
+                Stage::RollbackTlbInvalidated,
+            ) => "buddy_active_table_nx_commit_rollback_tlb_invalidated",
+            (
+                Commit,
+                Stage::RollbackTranslationsVerified,
+            ) => "buddy_active_table_nx_commit_rollback_translations_verified",
+            (
+                Commit,
+                Stage::RollbackAliasAuditVerified,
+            ) => "buddy_active_table_nx_commit_rollback_alias_audit_verified",
+        }
+    }
+}
+
+fn active_table_nx_cpu_matches_root(
+    active: &PageTableInspector<'_>,
+    cpu: TlbCpuState,
+) -> bool {
+    let physical_mask = ((1u64 << active.physical_address_bits()) - 1) & !(PAGE_BYTES - 1);
+    cpu.paging_levels() == active.levels()
+        && (cpu.raw_cr3() & physical_mask) == active.root_physical_address()
+}
+
+/// Collect one exact, writable, supervisor HHDM leaf for every active table
+/// frame. Multiple aliases, large leaves, duplicate PTE slots, or incomplete
+/// inventories are rejected before any active PTE is changed.
+fn collect_active_table_nx_snapshots(
+    active: &PageTableInspector<'_>,
+    direct_map: &DirectMapView,
+    active_tables: &[PageTableFrameRecord],
+    alias_storage: &mut [PageTableLeafRecord],
+    snapshots: &mut [NxPteSnapshot; MAX_ACTIVE_TABLE_NX_FRAMES],
+) -> Result<usize, &'static str> {
+    if active_tables.is_empty()
+        || active_tables.len() > MAX_ACTIVE_TABLE_NX_FRAMES
+        || alias_storage.is_empty()
+    {
+        return Err("active-table NX transaction exceeds its bounded frame or alias workspace");
+    }
+
+    for (frame_index, frame) in active_tables.iter().copied().enumerate() {
+        let physical_address = frame.physical_address();
+        if physical_address == 0
+            || physical_address % PAGE_BYTES != 0
+            || frame.level() == 0
+            || frame.level() > active.levels()
+        {
+            return Err("active-table NX inventory contains an invalid table frame");
+        }
+        if active_tables[..frame_index]
+            .iter()
+            .any(|previous| previous.physical_address() == physical_address)
+        {
+            return Err("active-table NX inventory contains a duplicate physical frame");
+        }
+
+        let hhdm_virtual = direct_map
+            .offset()
+            .checked_add(physical_address)
+            .ok_or("active-table NX HHDM virtual address overflowed")?;
+        let alias_count = active
+            .collect_physical_aliases(physical_address, PAGE_BYTES, alias_storage)
+            .map_err(|_| "active-table NX could not collect a complete physical-alias inventory")?;
+        if alias_count != 1 {
+            return Err("active-table NX requires exactly one physical alias per table frame");
+        }
+
+        let alias = alias_storage[0];
+        let permissions = alias.permissions();
+        if alias.page_size_bytes() != PAGE_BYTES
+            || alias.virtual_base() != hhdm_virtual
+            || alias.physical_base() != physical_address
+            || !permissions.is_writable()
+            || permissions.is_user_accessible()
+            || !permissions.is_executable()
+            || alias.raw_entry() & PRESENT == 0
+            || alias.raw_entry() & WRITABLE == 0
+            || alias.raw_entry() & NO_EXECUTE != 0
+        {
+            return Err("active-table NX found a non-identity, non-RW, user, NX, or large HHDM alias");
+        }
+
+        let leaf_table_physical = alias.table_physical_address();
+        if leaf_table_physical == 0
+            || leaf_table_physical % PAGE_BYTES != 0
+            || alias.entry_index() >= 512
+            || !active_tables.iter().any(|candidate| {
+                candidate.physical_address() == leaf_table_physical && candidate.level() == 1
+            })
+        {
+            return Err("active-table NX PTE storage is not a known active level-one table frame");
+        }
+
+        let leaf_table_virtual = direct_map
+            .offset()
+            .checked_add(leaf_table_physical)
+            .ok_or("active-table NX PTE table HHDM address overflowed")?;
+        let entry_offset = (alias.entry_index() as u64)
+            .checked_mul(core::mem::size_of::<u64>() as u64)
+            .ok_or("active-table NX PTE entry offset overflowed")?;
+        let entry_virtual_address = leaf_table_virtual
+            .checked_add(entry_offset)
+            .ok_or("active-table NX PTE virtual address overflowed")?;
+        let entry_physical_address = leaf_table_physical
+            .checked_add(entry_offset)
+            .ok_or("active-table NX PTE physical address overflowed")?;
+        if entry_virtual_address % core::mem::align_of::<u64>() as u64 != 0 {
+            return Err("active-table NX PTE storage is not naturally aligned");
+        }
+
+        // A page-table page is data, not executable code. Its self-HHDM
+        // mapping may itself become NX while remaining writable for this loop.
+        let entry_translation = active
+            .translate(VirtualAddress::new(entry_virtual_address))
+            .map_err(|_| "active-table NX could not translate PTE storage")?
+            .ok_or("active-table NX PTE storage is not mapped")?;
+        if entry_translation.physical_address().value() != entry_physical_address
+            || entry_translation.page_size_bytes() != PAGE_BYTES
+            || !entry_translation.permissions().is_writable()
+            || entry_translation.permissions().is_user_accessible()
+        {
+            return Err("active-table NX PTE storage is not exact RW/Supervisor 4 KiB memory");
+        }
+
+        let observed_entry = unsafe { (entry_virtual_address as *const u64).read_volatile() };
+        if !pte_matches_except_hardware_updated_bits(observed_entry, alias.raw_entry())
+            || observed_entry & PRESENT == 0
+            || observed_entry & WRITABLE == 0
+            || observed_entry & NO_EXECUTE != 0
+        {
+            return Err("active-table NX PTE differs from the complete read-only alias inventory");
+        }
+
+        if snapshots[..frame_index].iter().any(|previous| {
+            previous.entry_physical_address == entry_physical_address
+                || previous.entry_virtual_address == entry_virtual_address
+        }) {
+            return Err("active-table NX found duplicate PTE storage slots across table frames");
+        }
+
+        snapshots[frame_index] = NxPteSnapshot {
+            virtual_address: hhdm_virtual,
+            physical_address,
+            entry_virtual_address,
+            entry_physical_address,
+            original_entry: observed_entry,
+        };
+    }
+
+    Ok(active_tables.len())
+}
+
+/// Verify every active table frame still has exactly one identity HHDM alias
+/// with the requested executable state and the same unique PTE storage slot.
+fn audit_active_table_nx_aliases(
+    active: &PageTableInspector<'_>,
+    direct_map: &DirectMapView,
+    active_tables: &[PageTableFrameRecord],
+    snapshots: &[NxPteSnapshot],
+    alias_storage: &mut [PageTableLeafRecord],
+    expect_executable: bool,
+) -> Result<usize, &'static str> {
+    if active_tables.len() != snapshots.len() || active_tables.is_empty() {
+        return Err("active-table NX post-audit frame and snapshot counts differ");
+    }
+
+    for (frame_index, frame) in active_tables.iter().copied().enumerate() {
+        let snapshot = snapshots[frame_index];
+        if frame.physical_address() != snapshot.physical_address {
+            return Err("active-table NX post-audit physical frame order changed");
+        }
+        let alias_count = active
+            .collect_physical_aliases(frame.physical_address(), PAGE_BYTES, alias_storage)
+            .map_err(|_| "active-table NX post-audit could not collect complete physical aliases")?;
+        if alias_count != 1 {
+            return Err("active-table NX post-audit found an unexpected physical alias count");
+        }
+        let alias = alias_storage[0];
+        let permissions = alias.permissions();
+        let expected_hhdm = direct_map
+            .offset()
+            .checked_add(frame.physical_address())
+            .ok_or("active-table NX post-audit HHDM address overflowed")?;
+        let entry_offset = (alias.entry_index() as u64)
+            .checked_mul(core::mem::size_of::<u64>() as u64)
+            .ok_or("active-table NX post-audit PTE offset overflowed")?;
+        let entry_virtual = direct_map
+            .offset()
+            .checked_add(alias.table_physical_address())
+            .and_then(|base| base.checked_add(entry_offset))
+            .ok_or("active-table NX post-audit PTE virtual address overflowed")?;
+        let entry_physical = alias
+            .table_physical_address()
+            .checked_add(entry_offset)
+            .ok_or("active-table NX post-audit PTE physical address overflowed")?;
+        let expected_entry = if expect_executable {
+            snapshot.original_entry & !NO_EXECUTE
+        } else {
+            snapshot.original_entry | NO_EXECUTE
+        };
+        if alias.page_size_bytes() != PAGE_BYTES
+            || alias.virtual_base() != expected_hhdm
+            || alias.physical_base() != frame.physical_address()
+            || alias.table_physical_address() == 0
+            || alias.entry_index() >= 512
+            || entry_virtual != snapshot.entry_virtual_address
+            || entry_physical != snapshot.entry_physical_address
+            || !permissions.is_writable()
+            || permissions.is_user_accessible()
+            || permissions.is_executable() != expect_executable
+            || !pte_matches_except_hardware_updated_bits(alias.raw_entry(), expected_entry)
+        {
+            return Err("active-table NX post-audit found an unexpected alias, PTE slot, or permission");
+        }
+        if snapshots[..frame_index].iter().any(|previous| {
+            previous.entry_physical_address == entry_physical
+                || previous.entry_virtual_address == entry_virtual
+        }) {
+            return Err("active-table NX post-audit found duplicate PTE storage slots");
+        }
+
+        let translation = active
+            .translate(VirtualAddress::new(snapshot.virtual_address))
+            .map_err(|_| "active-table NX post-audit could not walk the HHDM alias")?
+            .ok_or("active-table NX post-audit HHDM alias disappeared")?;
+        if translation.physical_address().value() != snapshot.physical_address
+            || translation.page_size_bytes() != PAGE_BYTES
+            || !translation.permissions().is_writable()
+            || translation.permissions().is_user_accessible()
+            || translation.permissions().is_executable() != expect_executable
+        {
+            return Err("active-table NX post-audit effective translation is incorrect");
+        }
+
+        let entry_translation = active
+            .translate(VirtualAddress::new(snapshot.entry_virtual_address))
+            .map_err(|_| "active-table NX post-audit could not walk PTE storage")?
+            .ok_or("active-table NX post-audit PTE storage disappeared")?;
+        if entry_translation.physical_address().value() != snapshot.entry_physical_address
+            || entry_translation.page_size_bytes() != PAGE_BYTES
+            || !entry_translation.permissions().is_writable()
+            || entry_translation.permissions().is_user_accessible()
+            || !active_tables.iter().any(|candidate| {
+                candidate.physical_address() == alias.table_physical_address()
+                    && candidate.level() == 1
+            })
+        {
+            return Err("active-table NX post-audit PTE storage is not exact RW/Supervisor level-one memory");
+        }
+        let current_entry = unsafe {
+            (snapshot.entry_virtual_address as *const u64).read_volatile()
+        };
+        if !pte_matches_except_hardware_updated_bits(current_entry, expected_entry)
+            || (current_entry & NO_EXECUTE != 0) == expect_executable
+        {
+            return Err("active-table NX post-audit raw PTE does not match the expected state");
+        }
+    }
+
+    Ok(active_tables.len())
+}
+
+fn rollback_active_table_nx_transaction(
+    active: &PageTableInspector<'_>,
+    direct_map: &DirectMapView,
+    active_tables: &[PageTableFrameRecord],
+    alias_storage: &mut [PageTableLeafRecord],
+    snapshots: &[NxPteSnapshot],
+    plans: &[Option<TlbInvalidationPlan>],
+    cpu: TlbCpuState,
+    checkpoint_namespace: ActiveTableNxCheckpointNamespace,
+    stack_start: u64,
+    stack_end: u64,
+    stack_checkpoint: &mut impl FnMut(&'static str, u64, u64),
+) -> Result<(), &'static str> {
+    if activation::interrupts_enabled()
+        || !paging_build::nx_is_enabled()
+        || unsafe { TlbCpuState::capture() } != cpu
+        || !active_table_nx_cpu_matches_root(active, cpu)
+    {
+        return Err("active-table NX rollback CPU, IF, NXE, or active-root state changed");
+    }
+    if snapshots.is_empty() || snapshots.len() != plans.len() {
+        return Err("active-table NX rollback snapshot and TLB-plan counts differ");
+    }
+
+    for snapshot in snapshots.iter().copied() {
+        let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
+        let original = snapshot.original_entry & !HARDWARE_UPDATED_PTE_BITS;
+        let nx_updated = (snapshot.original_entry | NO_EXECUTE) & !HARDWARE_UPDATED_PTE_BITS;
+        let current_without_ad = current & !HARDWARE_UPDATED_PTE_BITS;
+        if current_without_ad != original && current_without_ad != nx_updated {
+            return Err("active-table NX rollback found a PTE outside original or NX-published state");
+        }
+    }
+    stack_checkpoint(
+        checkpoint_namespace.phase(ActiveTableNxCheckpointStage::RollbackPtesValidated),
+        stack_start,
+        stack_end,
+    );
+
+    // Preserve hardware-managed Accessed/Dirty bits observed after the
+    // snapshot. Restore only software-controlled PTE bits to their originals.
+    for snapshot in snapshots.iter().copied() {
+        let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
+        let restored = (snapshot.original_entry & !HARDWARE_UPDATED_PTE_BITS)
+            | (current & HARDWARE_UPDATED_PTE_BITS);
+        unsafe {
+            (snapshot.entry_virtual_address as *mut u64).write_volatile(restored);
+        }
+    }
+    compiler_fence(Ordering::SeqCst);
+    fence(Ordering::SeqCst);
+    stack_checkpoint(
+        checkpoint_namespace.phase(ActiveTableNxCheckpointStage::RollbackPtesRestored),
+        stack_start,
+        stack_end,
+    );
+
+    for plan in plans {
+        let plan = plan
+            .as_ref()
+            .ok_or("active-table NX rollback lost a retained TLB invalidation plan")?;
+        unsafe { tlb::execute_local(plan) }
+            .map_err(|_| "active-table NX rollback could not invalidate a restored HHDM page")?;
+    }
+    stack_checkpoint(
+        checkpoint_namespace.phase(ActiveTableNxCheckpointStage::RollbackTlbInvalidated),
+        stack_start,
+        stack_end,
+    );
+
+    for snapshot in snapshots.iter().copied() {
+        let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
+        if !pte_matches_except_hardware_updated_bits(current, snapshot.original_entry)
+            || current & NO_EXECUTE != 0
+        {
+            return Err("active-table NX rollback could not verify the original raw PTE");
+        }
+        let translation = active
+            .translate(VirtualAddress::new(snapshot.virtual_address))
+            .map_err(|_| "active-table NX rollback could not walk a restored HHDM mapping")?
+            .ok_or("active-table NX rollback restored HHDM mapping is absent")?;
+        if translation.physical_address().value() != snapshot.physical_address
+            || translation.page_size_bytes() != PAGE_BYTES
+            || !translation.permissions().is_writable()
+            || translation.permissions().is_user_accessible()
+            || !translation.permissions().is_executable()
+        {
+            return Err("active-table NX rollback could not verify original effective permissions");
+        }
+    }
+    stack_checkpoint(
+        checkpoint_namespace.phase(ActiveTableNxCheckpointStage::RollbackTranslationsVerified),
+        stack_start,
+        stack_end,
+    );
+
+    if activation::interrupts_enabled()
+        || !paging_build::nx_is_enabled()
+        || unsafe { TlbCpuState::capture() } != cpu
+        || !active_table_nx_cpu_matches_root(active, cpu)
+    {
+        return Err("active-table NX rollback final CPU, IF, NXE, or root verification failed");
+    }
+    audit_active_table_nx_aliases(
+        active,
+        direct_map,
+        active_tables,
+        snapshots,
+        alias_storage,
+        true,
+    )?;
+    stack_checkpoint(
+        checkpoint_namespace.phase(ActiveTableNxCheckpointStage::RollbackAliasAuditVerified),
+        stack_start,
+        stack_end,
+    );
+    Ok(())
+}
+
+/// Change the bounded set of exact HHDM PTEs for active page-table frames to
+/// RW/Supervisor/NX. All plans are retained before the first write. The only
+/// allowed mutation is setting bit 63 in each verified 4 KiB leaf entry.
+fn commit_active_table_hhdm_nx_transition(
+    active: &PageTableInspector<'_>,
+    direct_map: &DirectMapView,
+    active_tables: &[PageTableFrameRecord],
+    alias_storage: &mut [PageTableLeafRecord],
+    fault_after_tlb_invalidations: Option<usize>,
+    stack_start: u64,
+    stack_end: u64,
+    mut stack_checkpoint: impl FnMut(&'static str, u64, u64),
+) -> Result<ActiveTableNxTransitionSummary, &'static str> {
+    let checkpoint_namespace = if fault_after_tlb_invalidations.is_some() {
+        ActiveTableNxCheckpointNamespace::RollbackProbe
+    } else {
+        ActiveTableNxCheckpointNamespace::Commit
+    };
+    stack_checkpoint(
+        checkpoint_namespace.phase(ActiveTableNxCheckpointStage::Entry),
+        stack_start,
+        stack_end,
+    );
+
+    if active_tables.is_empty() || active_tables.len() > MAX_ACTIVE_TABLE_NX_FRAMES {
+        return Err("active-table NX transaction frame count exceeds the fixed 16-frame bound");
+    }
+    if activation::interrupts_enabled() || !paging_build::nx_is_enabled() {
+        return Err("active-table NX transaction requires IF=0 and EFER.NXE enabled");
+    }
+    let cpu = unsafe { TlbCpuState::capture() };
+    if !active_table_nx_cpu_matches_root(active, cpu) {
+        return Err("active-table NX transaction CPU snapshot does not match the active root");
+    }
+
+    let mut frame_snapshot = [PageTableFrameRecord::EMPTY; MAX_ACTIVE_TABLE_NX_FRAMES];
+    frame_snapshot[..active_tables.len()].copy_from_slice(active_tables);
+    let mut snapshots = [NxPteSnapshot::EMPTY; MAX_ACTIVE_TABLE_NX_FRAMES];
+    let snapshot_count = collect_active_table_nx_snapshots(
+        active,
+        direct_map,
+        &frame_snapshot[..active_tables.len()],
+        alias_storage,
+        &mut snapshots,
+    )?;
+    if snapshot_count != active_tables.len() {
+        return Err("active-table NX did not snapshot every active page-table frame");
+    }
+    stack_checkpoint(
+        checkpoint_namespace.phase(ActiveTableNxCheckpointStage::SnapshotsCollected),
+        stack_start,
+        stack_end,
+    );
+
+    let mut plans: [Option<TlbInvalidationPlan>; MAX_ACTIVE_TABLE_NX_FRAMES] =
+        core::array::from_fn(|_| None);
+    for (index, snapshot) in snapshots[..snapshot_count].iter().copied().enumerate() {
+        let plan = hhdm_nx_invalidation_plan(snapshot.virtual_address, cpu)?;
+        if plan.strategy() != TlbInvalidationStrategy::InvlpgCurrentPage {
+            return Err("active-table NX requires one local INVLPG plan per HHDM page");
+        }
+        plans[index] = Some(plan);
+    }
+    if plans[..snapshot_count].iter().any(Option::is_none) {
+        return Err("active-table NX could not retain every local TLB invalidation plan");
+    }
+    stack_checkpoint(
+        checkpoint_namespace.phase(ActiveTableNxCheckpointStage::PlansBuilt),
+        stack_start,
+        stack_end,
+    );
+
+    // Revalidate CPU state, NXE, active root and all ten PTE slots before the
+    // first mutation. Interrupts stay disabled and no AP is online in this gate.
+    if activation::interrupts_enabled()
+        || !paging_build::nx_is_enabled()
+        || unsafe { TlbCpuState::capture() } != cpu
+        || !active_table_nx_cpu_matches_root(active, cpu)
+    {
+        return Err("active-table NX CPU, IF, NXE, or root changed before publication");
+    }
+    for snapshot in snapshots[..snapshot_count].iter().copied() {
+        let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
+        if !pte_matches_except_hardware_updated_bits(current, snapshot.original_entry)
+            || current & NO_EXECUTE != 0
+        {
+            return Err("active-table NX exact PTE prewrite revalidation failed");
+        }
+        let translation = active
+            .translate(VirtualAddress::new(snapshot.virtual_address))
+            .map_err(|_| "active-table NX prewrite HHDM translation failed")?
+            .ok_or("active-table NX prewrite HHDM translation disappeared")?;
+        if translation.physical_address().value() != snapshot.physical_address
+            || translation.page_size_bytes() != PAGE_BYTES
+            || !translation.permissions().is_writable()
+            || translation.permissions().is_user_accessible()
+            || !translation.permissions().is_executable()
+        {
+            return Err("active-table NX prewrite effective mapping changed");
+        }
+        let entry_translation = active
+            .translate(VirtualAddress::new(snapshot.entry_virtual_address))
+            .map_err(|_| "active-table NX prewrite PTE storage walk failed")?
+            .ok_or("active-table NX prewrite PTE storage disappeared")?;
+        if entry_translation.physical_address().value() != snapshot.entry_physical_address
+            || !entry_translation.permissions().is_writable()
+            || entry_translation.permissions().is_user_accessible()
+        {
+            return Err("active-table NX prewrite PTE storage mapping changed");
+        }
+    }
+    stack_checkpoint(
+        checkpoint_namespace.phase(ActiveTableNxCheckpointStage::PrewriteRevalidated),
+        stack_start,
+        stack_end,
+    );
+
+    macro_rules! rollback_and_verify {
+        () => {
+            rollback_active_table_nx_transaction(
+                active,
+                direct_map,
+                &frame_snapshot[..snapshot_count],
+                alias_storage,
+                &snapshots[..snapshot_count],
+                &plans[..snapshot_count],
+                cpu,
+                checkpoint_namespace,
+                stack_start,
+                stack_end,
+                &mut stack_checkpoint,
+            )
+        };
+    }
+
+    let mut ptes_updated = 0usize;
+    for snapshot in snapshots[..snapshot_count].iter().copied() {
+        let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
+        if !pte_matches_except_hardware_updated_bits(current, snapshot.original_entry)
+            || current & NO_EXECUTE != 0
+        {
+            let rollback = rollback_and_verify!();
+            return Err(if rollback.is_ok() {
+                "active-table NX PTE changed during publication; original state restored"
+            } else {
+                ACTIVE_TABLE_NX_ROLLBACK_TEST_FAILED
+            });
+        }
+        unsafe {
+            (snapshot.entry_virtual_address as *mut u64).write_volatile(current | NO_EXECUTE);
+        }
+        ptes_updated += 1;
+    }
+    compiler_fence(Ordering::SeqCst);
+    fence(Ordering::SeqCst);
+    stack_checkpoint(
+        checkpoint_namespace.phase(ActiveTableNxCheckpointStage::PtesPublished),
+        stack_start,
+        stack_end,
+    );
+
+    let mut tlb_invalidations = 0usize;
+    for plan in plans[..snapshot_count].iter() {
+        let Some(plan) = plan.as_ref() else {
+            let rollback = rollback_and_verify!();
+            return Err(if rollback.is_ok() {
+                "active-table NX lost a retained invalidation plan; original state restored"
+            } else {
+                ACTIVE_TABLE_NX_ROLLBACK_TEST_FAILED
+            });
+        };
+        if unsafe { tlb::execute_local(plan) }.is_err() {
+            let rollback = rollback_and_verify!();
+            return Err(if rollback.is_ok() {
+                "active-table NX invalidation failed; original state restored and verified"
+            } else {
+                ACTIVE_TABLE_NX_ROLLBACK_TEST_FAILED
+            });
+        }
+        tlb_invalidations += 1;
+        if fault_after_tlb_invalidations == Some(tlb_invalidations) {
+            stack_checkpoint(
+                checkpoint_namespace.phase(ActiveTableNxCheckpointStage::FaultInjected),
+                stack_start,
+                stack_end,
+            );
+            let rollback = rollback_and_verify!();
+            return Err(if rollback.is_ok() {
+                ACTIVE_TABLE_NX_ROLLBACK_TEST_RECOVERED
+            } else {
+                ACTIVE_TABLE_NX_ROLLBACK_TEST_FAILED
+            });
+        }
+    }
+    stack_checkpoint(
+        checkpoint_namespace.phase(ActiveTableNxCheckpointStage::TlbInvalidationsComplete),
+        stack_start,
+        stack_end,
+    );
+
+    for snapshot in snapshots[..snapshot_count].iter().copied() {
+        let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
+        let expected = snapshot.original_entry | NO_EXECUTE;
+        if !pte_matches_except_hardware_updated_bits(current, expected)
+            || current & NO_EXECUTE == 0
+        {
+            let rollback = rollback_and_verify!();
+            return Err(if rollback.is_ok() {
+                "active-table NX post-write PTE verification failed; original state restored"
+            } else {
+                ACTIVE_TABLE_NX_ROLLBACK_TEST_FAILED
+            });
+        }
+        let translation = match active.translate(VirtualAddress::new(snapshot.virtual_address)) {
+            Ok(Some(translation)) => translation,
+            _ => {
+                let rollback = rollback_and_verify!();
+                return Err(if rollback.is_ok() {
+                    "active-table NX effective translation disappeared; original state restored"
+                } else {
+                    ACTIVE_TABLE_NX_ROLLBACK_TEST_FAILED
+                });
+            }
+        };
+        if translation.physical_address().value() != snapshot.physical_address
+            || translation.page_size_bytes() != PAGE_BYTES
+            || !translation.permissions().is_writable()
+            || translation.permissions().is_user_accessible()
+            || translation.permissions().is_executable()
+        {
+            let rollback = rollback_and_verify!();
+            return Err(if rollback.is_ok() {
+                "active-table NX effective-permission verification failed; original state restored"
+            } else {
+                ACTIVE_TABLE_NX_ROLLBACK_TEST_FAILED
+            });
+        }
+    }
+    stack_checkpoint(
+        checkpoint_namespace.phase(ActiveTableNxCheckpointStage::PtesVerified),
+        stack_start,
+        stack_end,
+    );
+
+    let mut post_frames = [PageTableFrameRecord::EMPTY; MAX_ACTIVE_TABLE_NX_FRAMES];
+    let post_frame_count = match active.inventory_table_frames(&mut post_frames[..snapshot_count]) {
+        Ok(count) if count == snapshot_count => count,
+        _ => {
+            let rollback = rollback_and_verify!();
+            return Err(if rollback.is_ok() {
+                "active-table NX post-inventory changed; original state restored"
+            } else {
+                ACTIVE_TABLE_NX_ROLLBACK_TEST_FAILED
+            });
+        }
+    };
+    if frame_snapshot[..snapshot_count]
+        .iter()
+        .any(|original| !post_frames[..post_frame_count].contains(original))
+    {
+        let rollback = rollback_and_verify!();
+        return Err(if rollback.is_ok() {
+            "active-table NX post-inventory frame set changed; original state restored"
+        } else {
+            ACTIVE_TABLE_NX_ROLLBACK_TEST_FAILED
+        });
+    }
+
+    if audit_active_table_nx_aliases(
+        active,
+        direct_map,
+        &frame_snapshot[..snapshot_count],
+        &snapshots[..snapshot_count],
+        alias_storage,
+        false,
+    )
+    .is_err()
+    {
+        let rollback = rollback_and_verify!();
+        return Err(if rollback.is_ok() {
+            "active-table NX complete alias audit failed; original state restored"
+        } else {
+            ACTIVE_TABLE_NX_ROLLBACK_TEST_FAILED
+        });
+    }
+    stack_checkpoint(
+        checkpoint_namespace.phase(ActiveTableNxCheckpointStage::AliasAuditComplete),
+        stack_start,
+        stack_end,
+    );
+
+    if activation::interrupts_enabled()
+        || !paging_build::nx_is_enabled()
+        || unsafe { TlbCpuState::capture() } != cpu
+        || ptes_updated != snapshot_count
+        || tlb_invalidations != snapshot_count
+    {
+        let rollback = rollback_and_verify!();
+        return Err(if rollback.is_ok() {
+            "active-table NX final CPU or transaction accounting failed; original state restored"
+        } else {
+            ACTIVE_TABLE_NX_ROLLBACK_TEST_FAILED
+        });
+    }
+
+    stack_checkpoint(
+        checkpoint_namespace.phase(ActiveTableNxCheckpointStage::Complete),
+        stack_start,
+        stack_end,
+    );
+    Ok(ActiveTableNxTransitionSummary {
+        frames: snapshot_count,
+        ptes_updated,
+        tlb_invalidations,
+    })
 }
 
 fn align_up(value: u64, alignment: u64) -> Option<u64> {
@@ -2132,10 +2960,89 @@ pub fn run(
         stack_end,
     );
 
-    // Gate A.2.2.1: prepare the active-root transaction without publishing
-    // any active PTE. This proves the live page-table path, PAT/alias policy,
-    // exact missing-table count and local INVLPG strategy before A.2.2.2 is
-    // allowed to perform its first write.
+    // The complete inventory proved one exact 4 KiB HHDM alias per active
+    // table frame. Harden only those leaf PTEs to RW/Supervisor/NX before the
+    // active APIC planner is allowed to inspect or allocate its transaction.
+    #[cfg(feature = "qemu-hhdm-nx-rollback-test")]
+    let active_table_nx_rollback_test_verified =
+        match commit_active_table_hhdm_nx_transition(
+            active,
+            direct_map,
+            refreshed_active_page_table_frames,
+            physical_alias_records,
+            Some(ACTIVE_TABLE_NX_ROLLBACK_TEST_FAULT_AFTER_INVALIDATIONS),
+            stack_start,
+            stack_end,
+            &mut stack_checkpoint,
+        ) {
+            Err(error) if error == ACTIVE_TABLE_NX_ROLLBACK_TEST_RECOVERED => true,
+            Err(_) => return Err(ACTIVE_TABLE_NX_ROLLBACK_TEST_FAILED),
+            Ok(_) => return Err("active-table NX rollback fault injection did not trigger"),
+        };
+
+    #[cfg(not(feature = "qemu-hhdm-nx-rollback-test"))]
+    let active_table_nx_rollback_test_verified = false;
+
+    if active_table_nx_rollback_test_verified {
+        crate::arch::x86_64::serial::write_str("[APIC-ACTIVE-TABLE-NX-ROLLBACK-TEST] frames=");
+        crate::arch::x86_64::serial::write_dec_u64(refreshed_active_page_table_frames.len() as u64);
+        crate::arch::x86_64::serial::write_str(" published_ptes=");
+        crate::arch::x86_64::serial::write_dec_u64(refreshed_active_page_table_frames.len() as u64);
+        crate::arch::x86_64::serial::write_str(" injected_after_tlb_invalidations=");
+        crate::arch::x86_64::serial::write_dec_u64(
+            ACTIVE_TABLE_NX_ROLLBACK_TEST_FAULT_AFTER_INVALIDATIONS as u64,
+        );
+        crate::arch::x86_64::serial::write_str(" restored_ptes=");
+        crate::arch::x86_64::serial::write_dec_u64(refreshed_active_page_table_frames.len() as u64);
+        crate::arch::x86_64::serial::write_str(" rollback_tlb_invalidations=");
+        crate::arch::x86_64::serial::write_dec_u64(refreshed_active_page_table_frames.len() as u64);
+        crate::arch::x86_64::serial::write_str(
+            " alias_audit_restored=1 cross_frame_duplicate_pte_slots=0 status=verified\r\n",
+        );
+        crate::arch::x86_64::debugcon::write_str(
+            "[DEBUG] ZYROS_ACTIVE_TABLE_HHDM_NX_ROLLBACK_TEST_PASSED\r\n",
+        );
+        stack_checkpoint(
+            "buddy_active_table_nx_rollback_verified",
+            stack_start,
+            stack_end,
+        );
+    }
+
+    let active_table_nx_transition = commit_active_table_hhdm_nx_transition(
+        active,
+        direct_map,
+        refreshed_active_page_table_frames,
+        physical_alias_records,
+        None,
+        stack_start,
+        stack_end,
+        &mut stack_checkpoint,
+    )?;
+    crate::arch::x86_64::serial::write_str("[APIC-ACTIVE-TABLE-HHDM-NX] frames=");
+    crate::arch::x86_64::serial::write_dec_u64(active_table_nx_transition.frames as u64);
+    crate::arch::x86_64::serial::write_str(" ptes_updated=");
+    crate::arch::x86_64::serial::write_dec_u64(active_table_nx_transition.ptes_updated as u64);
+    crate::arch::x86_64::serial::write_str(" tlb_invalidations=");
+    crate::arch::x86_64::serial::write_dec_u64(active_table_nx_transition.tlb_invalidations as u64);
+    crate::arch::x86_64::serial::write_str(" executable_aliases_before=");
+    crate::arch::x86_64::serial::write_dec_u64(active_table_nx_transition.frames as u64);
+    crate::arch::x86_64::serial::write_str(
+        " executable_aliases_after=0 cross_frame_duplicate_pte_slots=0 mutation=NX-only status=committed\r\n",
+    );
+    crate::arch::x86_64::debugcon::write_str(
+        "[DEBUG] ZYROS_ACTIVE_TABLE_HHDM_NX_COMMIT_PASSED\r\n",
+    );
+    stack_checkpoint(
+        "buddy_active_table_nx_transition_complete",
+        stack_start,
+        stack_end,
+    );
+
+    // Gate A.2.2.1: prepare the active APIC mapping transaction without
+    // publishing any APIC mapping PTE. The HHDM-only NX prerequisite above is
+    // complete; this plan proves the live path, PAT/alias policy, exact
+    // missing-table count and local INVLPG strategy before A.2.2.2 writes.
     let active_transaction_plan = match active_apic_transaction::prepare_active_transaction_plan(
         apic_mmio_candidate,
         active,
@@ -2158,7 +3065,7 @@ pub fn run(
                 crate::arch::x86_64::serial::write_str(" first_leaf_bytes=");
                 crate::arch::x86_64::serial::write_dec_u64(leaf_bytes);
                 crate::arch::x86_64::serial::write_str(
-                    " policy=fail_closed active_pte_writes=0 tlb_invalidations=0\r\n",
+                    " policy=fail_closed apic_pte_writes=0 apic_tlb_invalidations=0\r\n",
                 );
             }
             return Err(error.as_str());

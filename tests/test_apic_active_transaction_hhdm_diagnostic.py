@@ -19,7 +19,7 @@ class ApicActiveTransactionHhdmDiagnosticTests(unittest.TestCase):
         self.assertIn("first_physical=", source)
         self.assertIn("first_hhdm_virtual=", source)
         self.assertIn("first_leaf_bytes=", source)
-        self.assertIn("policy=fail_closed active_pte_writes=0 tlb_invalidations=0", source)
+        self.assertIn("policy=fail_closed apic_pte_writes=0 apic_tlb_invalidations=0", source)
 
 
 if __name__ == "__main__":

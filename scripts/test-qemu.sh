@@ -79,6 +79,8 @@ STACK_NX_PROBE_ROLLBACK_PTES_RESTORED_HEADROOM_BYTES="—"
 STACK_NX_PROBE_ROLLBACK_TLB_HEADROOM_BYTES="—"
 STACK_NX_PROBE_ROLLBACK_TRANSLATIONS_HEADROOM_BYTES="—"
 STACK_NX_PROBE_ROLLBACK_ALIAS_AUDIT_HEADROOM_BYTES="—"
+STACK_ACTIVE_TABLE_NX_COMMIT_MIN_HEADROOM_BYTES="—"
+STACK_ACTIVE_TABLE_NX_ROLLBACK_MIN_HEADROOM_BYTES="—"
 declare -A STACK_HEADROOM_BY_PHASE=()
 
 record_qemu_profile_result() {
@@ -123,6 +125,8 @@ record_qemu_profile_result() {
       "$STACK_NX_PROBE_ROLLBACK_TLB_HEADROOM_BYTES"
       "$STACK_NX_PROBE_ROLLBACK_TRANSLATIONS_HEADROOM_BYTES"
       "$STACK_NX_PROBE_ROLLBACK_ALIAS_AUDIT_HEADROOM_BYTES"
+      "$STACK_ACTIVE_TABLE_NX_COMMIT_MIN_HEADROOM_BYTES"
+      "$STACK_ACTIVE_TABLE_NX_ROLLBACK_MIN_HEADROOM_BYTES"
     )
     local IFS=$'\t'
     printf '%s\n' "${summary_fields[*]}" >> "$PROFILE_RESULT_FILE" || true
@@ -1046,7 +1050,25 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
   fi
 
   if ! grep -Fq '[DEBUG] ZYROS_BUDDY_HHDM_NX_COMMIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
-    echo "BOOT DIAGNOSIS: active HHDM NX commit marker was not found." >&2
+    echo "BOOT DIAGNOSIS: reserved-zone HHDM NX commit marker was not found." >&2
+    exit 1
+  fi
+
+  if ! grep -Eq '\[APIC-TABLE-ALIAS-SUMMARY\] frames=([1-9][0-9]*) aliases=\1 hhdm=\1 executable=\1 non_hhdm_executable=0 large_executable=0 user=0 duplicate_pte_slots_within_frame=0 mutation=0 tlb_invalidations=0 status=complete' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: complete read-only active-table alias topology was not reported." >&2
+    exit 1
+  fi
+  if ! grep -Fq '[DEBUG] ZYROS_ACTIVE_TABLE_ALIAS_TOPOLOGY_COMPLETE' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: active-table alias topology completion marker was not found." >&2
+    exit 1
+  fi
+
+  if ! grep -Eq '\[APIC-ACTIVE-TABLE-HHDM-NX\] frames=([1-9][0-9]*) ptes_updated=\1 tlb_invalidations=\1 executable_aliases_before=\1 executable_aliases_after=0 cross_frame_duplicate_pte_slots=0 mutation=NX-only status=committed' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: active page-table HHDM NX transaction did not harden and verify every exact leaf." >&2
+    exit 1
+  fi
+  if ! grep -Fq '[DEBUG] ZYROS_ACTIVE_TABLE_HHDM_NX_COMMIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: active page-table HHDM NX commit marker was not found." >&2
     exit 1
   fi
 
@@ -1056,7 +1078,15 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
       exit 1
     fi
     if ! grep -Fq '[DEBUG] ZYROS_BUDDY_HHDM_NX_ROLLBACK_TEST_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
-      echo "HHDM NX ROLLBACK TEST FAILED: rollback verification debug marker was not found." >&2
+      echo "HHDM NX ROLLBACK TEST FAILED: reserved-zone rollback verification marker was not found." >&2
+      exit 1
+    fi
+    if ! grep -Eq '\[APIC-ACTIVE-TABLE-NX-ROLLBACK-TEST\] frames=([1-9][0-9]*) published_ptes=\1 injected_after_tlb_invalidations=5 restored_ptes=\1 rollback_tlb_invalidations=\1 alias_audit_restored=1 cross_frame_duplicate_pte_slots=0 status=verified' "$SERIAL_LOG" 2>/dev/null; then
+      echo "ACTIVE TABLE NX ROLLBACK TEST FAILED: the partial active-table transaction was not fully restored." >&2
+      exit 1
+    fi
+    if ! grep -Fq '[DEBUG] ZYROS_ACTIVE_TABLE_HHDM_NX_ROLLBACK_TEST_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+      echo "ACTIVE TABLE NX ROLLBACK TEST FAILED: active-table rollback marker was not found." >&2
       exit 1
     fi
   fi
@@ -1077,6 +1107,10 @@ else
     || grep -Fq '[DEBUG] ZYROS_APIC_ACTIVE_WINDOW_CONTRACT_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
     || grep -Fq '[DEBUG] ZYROS_APIC_ACTIVE_WINDOW_PREFLIGHT_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
     || grep -Fq '[DEBUG] ZYROS_APIC_ACTIVE_TRANSACTION_PLAN_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
+    || grep -Fq '[DEBUG] ZYROS_ACTIVE_TABLE_HHDM_NX_COMMIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
+    || grep -Fq '[DEBUG] ZYROS_ACTIVE_TABLE_HHDM_NX_ROLLBACK_TEST_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
+    || grep -Fq '[APIC-ACTIVE-TABLE-HHDM-NX]' "$SERIAL_LOG" 2>/dev/null \
+    || grep -Fq '[APIC-ACTIVE-TABLE-NX-ROLLBACK-TEST]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-ACTIVE-TXN-PLAN]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[BUDDY-HHDM-ACTIVE]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[BUDDY-HHDM-NX-PREFLIGHT]' "$SERIAL_LOG" 2>/dev/null \
@@ -1353,6 +1387,84 @@ while IFS=$'\t' read -r phase stack_bytes high_water headroom canary; do
       ;;
   esac
 done <<< "$STACK_TELEMETRY"
+if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
+  for phase in \
+    buddy_active_table_nx_commit_entry \
+    buddy_active_table_nx_commit_snapshots_collected \
+    buddy_active_table_nx_commit_plans_built \
+    buddy_active_table_nx_commit_prewrite_revalidated \
+    buddy_active_table_nx_commit_ptes_published \
+    buddy_active_table_nx_commit_tlb_invalidations_complete \
+    buddy_active_table_nx_commit_ptes_verified \
+    buddy_active_table_nx_commit_alias_audit_complete \
+    buddy_active_table_nx_commit_complete; do
+    headroom="${STACK_HEADROOM_BY_PHASE[$phase]:-}"
+    if [[ -z "$headroom" || "$headroom" -lt 32768 ]]; then
+      echo "BOOT DIAGNOSIS: active-table NX checkpoint $phase has less than 32 KiB bootstrap-stack headroom." >&2
+      exit 1
+    fi
+  done
+  if [[ "$EXPECT_HHDM_NX_ROLLBACK_TEST" == "1" ]]; then
+    for phase in \
+      buddy_active_table_nx_probe_entry \
+      buddy_active_table_nx_probe_snapshots_collected \
+      buddy_active_table_nx_probe_plans_built \
+      buddy_active_table_nx_probe_prewrite_revalidated \
+      buddy_active_table_nx_probe_ptes_published \
+      buddy_active_table_nx_probe_fault_injected \
+      buddy_active_table_nx_probe_rollback_ptes_validated \
+      buddy_active_table_nx_probe_rollback_ptes_restored \
+      buddy_active_table_nx_probe_rollback_tlb_invalidated \
+      buddy_active_table_nx_probe_rollback_translations_verified \
+      buddy_active_table_nx_probe_rollback_alias_audit_verified; do
+      headroom="${STACK_HEADROOM_BY_PHASE[$phase]:-}"
+      if [[ -z "$headroom" || "$headroom" -lt 32768 ]]; then
+        echo "BOOT DIAGNOSIS: active-table NX rollback checkpoint $phase has less than 32 KiB bootstrap-stack headroom." >&2
+        exit 1
+      fi
+    done
+  fi
+fi
+if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
+  active_table_commit_min=65536
+  for phase in \
+    buddy_active_table_nx_commit_entry \
+    buddy_active_table_nx_commit_snapshots_collected \
+    buddy_active_table_nx_commit_plans_built \
+    buddy_active_table_nx_commit_prewrite_revalidated \
+    buddy_active_table_nx_commit_ptes_published \
+    buddy_active_table_nx_commit_tlb_invalidations_complete \
+    buddy_active_table_nx_commit_ptes_verified \
+    buddy_active_table_nx_commit_alias_audit_complete \
+    buddy_active_table_nx_commit_complete; do
+    headroom="${STACK_HEADROOM_BY_PHASE[$phase]}"
+    if [[ "$headroom" -lt "$active_table_commit_min" ]]; then
+      active_table_commit_min="$headroom"
+    fi
+  done
+  STACK_ACTIVE_TABLE_NX_COMMIT_MIN_HEADROOM_BYTES="$active_table_commit_min"
+  if [[ "$EXPECT_HHDM_NX_ROLLBACK_TEST" == "1" ]]; then
+    active_table_rollback_min=65536
+    for phase in \
+      buddy_active_table_nx_probe_entry \
+      buddy_active_table_nx_probe_snapshots_collected \
+      buddy_active_table_nx_probe_plans_built \
+      buddy_active_table_nx_probe_prewrite_revalidated \
+      buddy_active_table_nx_probe_ptes_published \
+      buddy_active_table_nx_probe_fault_injected \
+      buddy_active_table_nx_probe_rollback_ptes_validated \
+      buddy_active_table_nx_probe_rollback_ptes_restored \
+      buddy_active_table_nx_probe_rollback_tlb_invalidated \
+      buddy_active_table_nx_probe_rollback_translations_verified \
+      buddy_active_table_nx_probe_rollback_alias_audit_verified; do
+      headroom="${STACK_HEADROOM_BY_PHASE[$phase]}"
+      if [[ "$headroom" -lt "$active_table_rollback_min" ]]; then
+        active_table_rollback_min="$headroom"
+      fi
+    done
+    STACK_ACTIVE_TABLE_NX_ROLLBACK_MIN_HEADROOM_BYTES="$active_table_rollback_min"
+  fi
+fi
 STACK_NX_COMMIT_ENTRY_HEADROOM_BYTES="${STACK_HEADROOM_BY_PHASE[buddy_nx_commit_entry]:-—}"
 STACK_NX_COMMIT_SNAPSHOTS_HEADROOM_BYTES="${STACK_HEADROOM_BY_PHASE[buddy_nx_commit_snapshots_collected]:-—}"
 STACK_NX_COMMIT_PLANS_HEADROOM_BYTES="${STACK_HEADROOM_BY_PHASE[buddy_nx_commit_plans_built]:-—}"

@@ -89,6 +89,29 @@ PHASE_ORDER = (
     "buddy_mapping_unmapped",
     "buddy_mmio_mapping_unmapped",
     "buddy_workspace_released",
+    "buddy_active_table_alias_topology_complete",
+    "buddy_active_table_nx_probe_entry",
+    "buddy_active_table_nx_probe_snapshots_collected",
+    "buddy_active_table_nx_probe_plans_built",
+    "buddy_active_table_nx_probe_prewrite_revalidated",
+    "buddy_active_table_nx_probe_ptes_published",
+    "buddy_active_table_nx_probe_fault_injected",
+    "buddy_active_table_nx_probe_rollback_ptes_validated",
+    "buddy_active_table_nx_probe_rollback_ptes_restored",
+    "buddy_active_table_nx_probe_rollback_tlb_invalidated",
+    "buddy_active_table_nx_probe_rollback_translations_verified",
+    "buddy_active_table_nx_probe_rollback_alias_audit_verified",
+    "buddy_active_table_nx_rollback_verified",
+    "buddy_active_table_nx_commit_entry",
+    "buddy_active_table_nx_commit_snapshots_collected",
+    "buddy_active_table_nx_commit_plans_built",
+    "buddy_active_table_nx_commit_prewrite_revalidated",
+    "buddy_active_table_nx_commit_ptes_published",
+    "buddy_active_table_nx_commit_tlb_invalidations_complete",
+    "buddy_active_table_nx_commit_ptes_verified",
+    "buddy_active_table_nx_commit_alias_audit_complete",
+    "buddy_active_table_nx_commit_complete",
+    "buddy_active_table_nx_transition_complete",
     "buddy_final_audit_complete",
     "post_buddy_page_table_experiment",
     "post_page_table_experiments",
@@ -168,6 +191,17 @@ BUDDY_EXPERIMENT_REQUIRED_PHASES = (
     "buddy_mapping_unmapped",
     "buddy_mmio_mapping_unmapped",
     "buddy_workspace_released",
+    "buddy_active_table_alias_topology_complete",
+    "buddy_active_table_nx_commit_entry",
+    "buddy_active_table_nx_commit_snapshots_collected",
+    "buddy_active_table_nx_commit_plans_built",
+    "buddy_active_table_nx_commit_prewrite_revalidated",
+    "buddy_active_table_nx_commit_ptes_published",
+    "buddy_active_table_nx_commit_tlb_invalidations_complete",
+    "buddy_active_table_nx_commit_ptes_verified",
+    "buddy_active_table_nx_commit_alias_audit_complete",
+    "buddy_active_table_nx_commit_complete",
+    "buddy_active_table_nx_transition_complete",
     "buddy_final_audit_complete",
     "post_buddy_page_table_experiment",
     "post_page_table_experiments",
@@ -187,9 +221,25 @@ NX_PROBE_PHASES = (
     "buddy_nx_probe_rollback_translations_verified",
     "buddy_nx_probe_rollback_alias_audit_verified",
 )
-BUDDY_EXPERIMENT_MARKERS = set(BUDDY_EXPERIMENT_REQUIRED_PHASES) | set(NX_PROBE_PHASES) | {
-    "buddy_nx_rollback_verified",
-}
+ACTIVE_TABLE_NX_PROBE_PHASES = (
+    "buddy_active_table_nx_probe_entry",
+    "buddy_active_table_nx_probe_snapshots_collected",
+    "buddy_active_table_nx_probe_plans_built",
+    "buddy_active_table_nx_probe_prewrite_revalidated",
+    "buddy_active_table_nx_probe_ptes_published",
+    "buddy_active_table_nx_probe_fault_injected",
+    "buddy_active_table_nx_probe_rollback_ptes_validated",
+    "buddy_active_table_nx_probe_rollback_ptes_restored",
+    "buddy_active_table_nx_probe_rollback_tlb_invalidated",
+    "buddy_active_table_nx_probe_rollback_translations_verified",
+    "buddy_active_table_nx_probe_rollback_alias_audit_verified",
+)
+BUDDY_EXPERIMENT_MARKERS = (
+    set(BUDDY_EXPERIMENT_REQUIRED_PHASES)
+    | set(NX_PROBE_PHASES)
+    | set(ACTIVE_TABLE_NX_PROBE_PHASES)
+    | {"buddy_nx_rollback_verified", "buddy_active_table_nx_rollback_verified"}
+)
 
 
 def _parse_integer(value: str, field: str, phase: str) -> int:
@@ -320,6 +370,20 @@ def parse_records(text: str) -> dict[str, dict[str, int]]:
     if bool("buddy_nx_rollback_verified" in records) != all(nx_probe_presence):
         raise ValueError(
             "HHDM NX rollback marker and internal rollback-probe checkpoints disagree"
+        )
+
+    active_nx_probe_presence = [phase in records for phase in ACTIVE_TABLE_NX_PROBE_PHASES]
+    if any(active_nx_probe_presence) and not all(active_nx_probe_presence):
+        missing_probe = [
+            phase for phase in ACTIVE_TABLE_NX_PROBE_PHASES if phase not in records
+        ]
+        raise ValueError(
+            "incomplete active-table HHDM NX rollback-probe checkpoint sequence: "
+            + ", ".join(missing_probe)
+        )
+    if bool("buddy_active_table_nx_rollback_verified" in records) != all(active_nx_probe_presence):
+        raise ValueError(
+            "active-table NX rollback marker and internal rollback-probe checkpoints disagree"
         )
 
     return records

@@ -1,3 +1,29 @@
+## Unreleased — WP05 active-table HHDM NX transaction candidate (CI #308 follow-up)
+
+- CI Run `49393894924` tested exact source commit
+  `51f506caefff15a12a9d90fec201636700359348`. 429 Python regressions,
+  Project Metadata, both Rustfmt workspaces, dependency governance (86
+  packages, zero policy failures), Memory Core, Hosted Platform, both Clippy
+  jobs, Kernel Release, ELF/W^X, ISO builds and Normal QEMU passed.
+- Exception QEMU completed the read-only active-table topology report, then
+  failed closed at the active APIC planner. Ten active frames each had one
+  4 KiB RW/Supervisor/executable HHDM alias. All ten PTEs reside in level-one
+  table `0x0ff75000` at unique indices `371, 372, 373, 374, 375, 376, 378, 379,
+  380, 381`; index 373 is the table's self-HHDM mapping.
+- Added a QEMU-only bounded active-table NX transaction candidate: 16-frame
+  stack-local snapshots/plans; exact alias and cross-frame PTE-slot checks;
+  preplanned global-safe local INVLPG; NX-bit-only publication; complete
+  post-transition audit; and rollback that preserves hardware Accessed/Dirty
+  bits.
+- Extended the existing HHDM NX rollback profile with active-table fault
+  injection after five invalidations, followed by a normal NX commit. Added
+  QEMU acceptance markers and stack checkpoint validation; require at least
+  32 KiB headroom at every active-table NX checkpoint.
+- No production BSS, heap, Buddy allocation, page-table split, APIC PTE
+  publication, MMIO access, interrupt enablement or Production CR3 activation
+  is added. Exact-commit CI, Rustfmt, compilation, rollback and stack-budget
+  proof remain pending.
+
 ## Unreleased — WP05 active page-table alias topology diagnostic
 
 - CI Run `49388657701` tested commit

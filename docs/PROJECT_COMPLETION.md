@@ -30,7 +30,7 @@
 - WP05 Gate A.1 and Gate A.2.1 are accepted. Gate A.2.1 passed full CI Run
   `49361261614` on `9efdbee84a763d2a56fcccc6be3ec87cad03e063`, including all
   nine QEMU profiles and eight specialized preflight markers. Gate A.2.2.1 is
-  the current read-only transaction-planning candidate; active PTE publication,
+  the current HHDM NX and read-only APIC transaction-planning candidate; APIC mapping PTE publication,
   rollback/reclamation and Gate B remain unaccepted.
 - The whole product still has no single defensible completion percentage:
   System Platform, Intelligence Core, Device Fabric and Experience remain at

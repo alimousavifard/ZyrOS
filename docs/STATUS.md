@@ -8,20 +8,20 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49388657701`** · `4fc25c41ddc6a0f62cff73ce045afd23ccc1fd7f` | **Failed** · exception-test QEMU; complete alias topology diagnostic now prepared |
+| Latest exact-commit CI | **Run `49393894924`** · `51f506caefff15a12a9d90fec201636700359348` | **Failed** · exception-test QEMU; complete ten-frame alias topology inventory passed; NX transaction candidate prepared |
 | WP05 Gate A.1 | Run `49338123368` · `9106d521bcb634758a14c0f17290ef3313dfbbe9` | **Accepted** · pure APIC decoders and GSI topology |
 | WP05 Gate A.2.1 | Run `49361261614` | **Accepted** · active-root window/guards preflight, no-MSR snapshot and precise software-write evidence |
-| Current implementation candidate | Based on CI #307 | **WP05 Gate A.2.2.1** · diagnostic executed; 10 executable HHDM aliases reported, first is active CR3 root with a 4 KiB leaf; all physical aliases still need enumeration |
-| Latest Python regressions | Run `49388657701` | **426 passed** |
-| Project Metadata | Run `49388657701` | Passed |
-| Rustfmt / dependency governance | Run `49388657701` | Both Rustfmt workspaces passed; 86 packages inspected; 0 policy failures |
-| Memory Core / Hosted Platform | Run `49388657701` | Memory Core host 89 tests + compile-fail doc test passed; telemetry suite passed; freestanding check passed; Hosted Platform 33 tests passed |
-| Clippy / Kernel / ELF / W^X | Run `49388657701` | Both Clippy jobs, Kernel Release, ELF inspection and W^X checks passed |
-| ISO / Normal QEMU | Run `49388657701` | Normal and exception ISOs built; Normal QEMU passed |
-| Exception-test QEMU | Run `49388657701` | Failed after 30 s at active-table HHDM NX audit; 10 executable HHDM aliases; first alias is active CR3 root, 4 KiB leaf |
-| Production ELF | Run `49388657701` | 480,304 B; PT_LOAD memory union 1,807,743 B; allocated NOBITS 1,425,408 B; SHA-256 unchanged from prior baseline |
-| Validation ELF | Run `49388657701` | 625,552 B; PT_LOAD memory union 2,061,615 B; allocated NOBITS 1,609,728 B; validation `.bss` 1,544,192 B |
-| Bootstrap Stack | Run `49388657701` | High-water 23,736 B; minimum headroom 41,544 B |
+| Current implementation candidate | Based on CI #308 | **WP05 Gate A.2.2.1** · ten active frames, ten unique 4 KiB HHDM aliases; all share one level-one PTE table; NX transaction awaits exact CI |
+| Latest Python regressions | Run `49393894924` | **429 passed** |
+| Project Metadata | Run `49393894924` | Passed |
+| Rustfmt / dependency governance | Run `49393894924` | Both Rustfmt workspaces passed; 86 packages inspected; 0 policy failures |
+| Memory Core / Hosted Platform | Run `49393894924` | Memory Core host 89 + compile-fail doc test passed; telemetry 90 + compile-fail doc test passed; freestanding and Hosted Platform contracts passed |
+| Clippy / Kernel / ELF / W^X | Run `49393894924` | Both Clippy jobs, Kernel Release, ELF inspection and W^X checks passed |
+| ISO / Normal QEMU | Run `49393894924` | Normal and exception ISOs built; Normal QEMU passed |
+| Exception-test QEMU | Run `49393894924` | Failed closed after topology report; ten executable 4 KiB HHDM aliases; no active PTE writes or TLB invalidations |
+| Production ELF | Run `49393894924` | 480,304 B; PT_LOAD memory union 1,807,743 B; allocated NOBITS 1,425,408 B; SHA-256 unchanged |
+| Validation ELF | Run `49393894924` | 629,864 B; PT_LOAD memory union 2,062,103 B; allocated NOBITS 1,609,728 B; validation `.bss` 1,544,192 B |
+| Bootstrap Stack | Run `49393894924` | High-water 23,736 B; minimum headroom 41,544 B; NX transaction stack budget not yet measured |
 | Runtime allocator telemetry | Run `49361261614` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks |
 | Buddy free-block metadata | Run `49361261614` | 64,951 required of 65,536 slots; margin 585 slots |
 | Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
@@ -32,6 +32,48 @@ regression: the Ubuntu host-tools installation step took about 374.6 seconds
 because the selected `azure.archive.ubuntu.com` mirror delivered about
 60.9 KB/s. Kernel build and QEMU timings remained near the prior run. Do not
 remove validation gates to hide this external download delay.
+
+## CI #308 complete active-table alias topology and NX transaction candidate
+
+Run `49393894924` tested exact source commit
+`51f506caefff15a12a9d90fec201636700359348`. The 429 repository Python tests,
+Project Metadata, both Rustfmt workspaces, dependency governance (86 packages,
+zero policy failures), Memory Core host (89 tests plus one compile-fail doc
+test), QEMU telemetry (90 tests plus one compile-fail doc test), freestanding
+Memory Core, Hosted Platform contracts, both Clippy jobs, Kernel Release,
+ELF inspection, W^X, normal/exception ISO generation and Normal QEMU passed.
+
+Exception QEMU completed the 16-frame Buddy HHDM NX transaction and detached
+APIC MMIO mapping checks, then emitted the complete read-only active-table
+alias report and failed closed at the active APIC planner. The report covered
+ten active table frames and ten HHDM aliases. Every alias is an exact 4 KiB
+RW/Supervisor/executable leaf; no non-HHDM executable, large executable or
+user-accessible alias was reported. All PTEs are in the level-one table at
+`0x0ff75000`, at distinct indices `371, 372, 373, 374, 375, 376, 378, 379,
+380, 381`. Index 373 is the table's self-HHDM mapping. The diagnostic's
+`duplicate_pte_slots` value was computed within each frame; cross-frame slot
+uniqueness is independently checked by the next NX transaction candidate.
+
+The blocker remained fail-closed: no active PTE write and no TLB invalidation
+occurred. The QEMU profile stopped before IST, CR3 rollback, HHDM NX rollback
+and four Buddy capacity-fallback profiles; they were not run in this workflow.
+
+Resource footprint:
+- Production ELF: 480,304 B; SHA-256
+  `91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`;
+  PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B.
+- Validation ELF: 629,864 B; PT_LOAD memory 2,062,103 B; allocated NOBITS
+  1,609,728 B. Validation-only NOBITS delta remains 184,320 B.
+- Bootstrap stack high-water 23,736 B; minimum headroom 41,544 B.
+
+A QEMU-only active-table NX transaction candidate is now prepared under
+ADR-051. It uses at most 16 stack-local snapshots/plans, rejects extra/large
+aliases and cross-frame duplicate PTE slots, sets only NX, executes preplanned
+local INVLPG, preserves Accessed/Dirty bits on rollback, and re-audits all
+aliases. The existing HHDM NX rollback profile injects failure after five
+invalidations before running the normal commit. Exact-commit CI must verify
+Rustfmt, compilation, QEMU rollback and at least 32 KiB stack headroom. WP05
+A.2.2.1 remains unaccepted; A.2.2.2 and Gate B remain NO-GO.
 
 ## CI #307 runtime alias finding and next diagnostic gate
 

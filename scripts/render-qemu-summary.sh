@@ -42,9 +42,11 @@ declare -A qemu_nx_probe_rollback_ptes_restored=()
 declare -A qemu_nx_probe_rollback_tlb=()
 declare -A qemu_nx_probe_rollback_translations=()
 declare -A qemu_nx_probe_rollback_alias_audit=()
+declare -A qemu_active_table_nx_commit_min_headroom=()
+declare -A qemu_active_table_nx_rollback_min_headroom=()
 
 if [[ -n "$PROFILE_RESULT_FILE" && -f "$PROFILE_RESULT_FILE" ]]; then
-  while IFS=$'\t' read -r profile runtime qmp_quit qemu_exit acceptance pre_reclaim_headroom pre_cr3_transition_headroom final_headroom buddy_run_entry_headroom buddy_alias_audit_headroom buddy_nx_transition_headroom buddy_final_audit_headroom nx_commit_entry nx_commit_snapshots nx_commit_plans nx_commit_prewrite nx_commit_ptes_published nx_commit_tlb_complete nx_commit_ptes_verified nx_commit_alias_audit nx_commit_complete nx_probe_entry nx_probe_snapshots nx_probe_plans nx_probe_prewrite nx_probe_ptes_published nx_probe_fault nx_probe_rollback_ptes_validated nx_probe_rollback_ptes_restored nx_probe_rollback_tlb nx_probe_rollback_translations nx_probe_rollback_alias_audit; do
+  while IFS=$'\t' read -r profile runtime qmp_quit qemu_exit acceptance pre_reclaim_headroom pre_cr3_transition_headroom final_headroom buddy_run_entry_headroom buddy_alias_audit_headroom buddy_nx_transition_headroom buddy_final_audit_headroom nx_commit_entry nx_commit_snapshots nx_commit_plans nx_commit_prewrite nx_commit_ptes_published nx_commit_tlb_complete nx_commit_ptes_verified nx_commit_alias_audit nx_commit_complete nx_probe_entry nx_probe_snapshots nx_probe_plans nx_probe_prewrite nx_probe_ptes_published nx_probe_fault nx_probe_rollback_ptes_validated nx_probe_rollback_ptes_restored nx_probe_rollback_tlb nx_probe_rollback_translations nx_probe_rollback_alias_audit active_table_nx_commit_min active_table_nx_rollback_min; do
     [[ -n "${profile:-}" ]] || continue
     case "$profile" in
       normal|exception|ist|cr3-rollback|hhdm-nx-rollback|buddy-capacity-free-blocks|buddy-capacity-bitmap|buddy-capacity-prepared-descriptors|buddy-capacity-committed-descriptors) ;;
@@ -84,6 +86,8 @@ if [[ -n "$PROFILE_RESULT_FILE" && -f "$PROFILE_RESULT_FILE" ]]; then
     qemu_nx_probe_rollback_tlb["$profile"]="${nx_probe_rollback_tlb:-—}"
     qemu_nx_probe_rollback_translations["$profile"]="${nx_probe_rollback_translations:-—}"
     qemu_nx_probe_rollback_alias_audit["$profile"]="${nx_probe_rollback_alias_audit:-—}"
+    qemu_active_table_nx_commit_min_headroom["$profile"]="${active_table_nx_commit_min:-—}"
+    qemu_active_table_nx_rollback_min_headroom["$profile"]="${active_table_nx_rollback_min:-—}"
   done < "$PROFILE_RESULT_FILE"
 fi
 
@@ -157,6 +161,22 @@ fi
         "${qemu_nx_probe_rollback_alias_audit[$profile]}"
     else
       printf '| `%s` | — | — | — | — | — | — | — | — | — | — | — |\n' "$profile"
+    fi
+  done
+
+  echo
+  echo "## Active page-table HHDM NX stack headroom"
+  echo
+  echo "| Profile | Commit minimum headroom (bytes) | Rollback-probe minimum headroom (bytes) |"
+  echo "|---|---:|---:|"
+  for profile in "${profiles[@]}"; do
+    if [[ -n "${qemu_acceptance[$profile]:-}" ]]; then
+      printf '| `%s` | %s | %s |\n' \
+        "$profile" \
+        "${qemu_active_table_nx_commit_min_headroom[$profile]}" \
+        "${qemu_active_table_nx_rollback_min_headroom[$profile]}"
+    else
+      printf '| `%s` | — | — |\n' "$profile"
     fi
   done
 } >> "$SUMMARY_FILE"

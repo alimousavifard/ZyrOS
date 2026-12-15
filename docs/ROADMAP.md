@@ -274,7 +274,7 @@ The normal boot's expected production activation decision remains `NO-GO`.
 ## B2 — Interrupt controller and hardware timer
 
 The design phase is recorded in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
-WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted. CI #307 passed build/resource gates and Normal QEMU, then exception QEMU reported ten executable active-table HHDM aliases; the first is the active CR3 root through a 4 KiB leaf. A.2.2.1 remains blocked pending complete physical-alias topology and a safe NX transaction; A.2.2.2/2.2.3 and Gate B remain blocked.
+WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted. CI #308 completed the ten-frame physical-alias topology: each active table frame has one 4 KiB RW/Supervisor/executable HHDM alias, and all ten PTEs are in one level-one table. A QEMU-only transactional NX candidate is prepared under ADR-051; A.2.2.1 remains blocked pending exact-commit CI and rollback proof; A.2.2.2/2.2.3 and Gate B remain blocked.
 
 Required sequence:
 1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
@@ -302,8 +302,9 @@ Required sequence:
    by CI Run `49361261614`; direct CR3/CR4+CPUID snapshot has no RDMSR path,
    and `software_pte_writes=0` accurately accounts for ADR-031 hardware bits.
 8. **B2.1-WP05 Gate A.2.2.1 — active transaction plan:** current candidate;
-   read-only active table path, PAT/alias evidence, exact Buddy frame budget and
-   per-page INVLPG plan. No active PTE write or TLB operation.
+   transactional RW/Supervisor/NX hardening of the ten active-table HHDM leaves
+   precedes a read-only APIC mapping plan. No APIC mapping PTE publication or
+   APIC TLB invalidation is allowed before acceptance.
 9. **B2.1-WP05 Gate A.2.2.2 — active-root PTE publication:** pending A.2.2.1
    acceptance; exact-UC RW/Supervisor/NX leaves and local INVLPG.
 10. **B2.1-WP05 Gate A.2.2.3 — rollback/unmap/reclamation:** pending A.2.2.2;
@@ -389,10 +390,10 @@ This is a real memory-permission precondition, not a CI-host issue. The
 16-frame Buddy HHDM NX transaction covers only its dedicated test zone; it
 does not harden all active page-table frames. CI #306 failed at Kernel Rustfmt
 before the diagnostic-only follow-up compiled or ran. Do not remove the NX
-check. CI #307's diagnostic-only follow-up reports the number of executable table
-HHDM aliases, first physical frame, HHDM virtual address and leaf size. The
-next candidate adds a complete read-only physical-alias inventory for each
-active table frame; it has not yet been accepted by CI.
+check. CI #308 completed the read-only alias topology. The next candidate applies a
+transactional NX-only update to the ten unique 4 KiB HHDM PTEs, with preplanned
+INVLPG, partial-failure rollback and post-transition alias audit; it has not
+yet been accepted by exact-commit CI.
 
 Before A.2.2.1 can pass, design a separate NX-hardening transaction that
 inventories every alias. A 4 KiB leaf can be handled with an exact PTE

@@ -1,3 +1,33 @@
+## Latest exact-commit CI — WP05 complete alias topology (Run 49393894924)
+
+- Exact tested source commit: `51f506caefff15a12a9d90fec201636700359348`.
+- GitHub Actions Run `49393894924` (CI #308): **FAILURE** in the exception-test
+  QEMU profile after the complete read-only active-table alias report.
+- 429 Python regressions and Project Metadata passed. Both Rustfmt workspaces
+  passed; dependency governance inspected 86 packages with zero policy
+  failures.
+- Memory Core host passed 89 tests plus one compile-fail doc test; QEMU
+  telemetry passed 90 tests plus one compile-fail doc test; freestanding
+  Memory Core and Hosted Platform contracts passed; both Clippy jobs passed.
+- Kernel Release, ELF inspection, W^X, normal/exception ISO builds and Normal
+  QEMU passed. Exception QEMU failed closed at the active APIC planner; no
+  active PTE write or TLB invalidation occurred.
+- Complete alias topology: ten active table frames, ten identity 4 KiB HHDM
+  aliases, all RW/Supervisor/executable, no non-HHDM executable aliases, no
+  large executable leaves and no user aliases. All target PTEs are stored in
+  physical level-one table `0x0ff75000` at unique indices
+  `371,372,373,374,375,376,378,379,380,381`; index 373 is the self-HHDM map.
+- Production ELF: 480,304 B; SHA-256
+  `91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`;
+  PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B.
+- Validation ELF: 629,864 B; SHA-256
+  `0e7d977a10f1ac0f3fc221ee24b01521e1639e0ea753eca28c373aa2c2f997c8`;
+  PT_LOAD memory 2,062,103 B; allocated NOBITS 1,609,728 B.
+- Bootstrap stack high-water: 23,736 B; minimum headroom: 41,544 B.
+- Active-table NX transaction candidate is prepared in ADR-051; exact-commit
+  CI, fault-injection rollback and 32 KiB per-phase stack headroom remain
+  unverified. WP05 A.2.2.1 and A.2.2.2 remain NO-GO.
+
 ## Latest exact-commit CI — WP05 A.2.2.1 active-table HHDM alias finding (Run 49388657701)
 
 - Exact tested source commit: `4fc25c41ddc6a0f62cff73ce045afd23ccc1fd7f`.

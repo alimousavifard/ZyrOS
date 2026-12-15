@@ -162,7 +162,7 @@ Gate A.2.2 is decomposed to keep each unsafe boundary independently reviewable:
 - Determine the exact missing table-frame count, bounded by `levels - 1`.
   Allocate only that many tokens from the existing 16-frame validation-only
   Buddy zone, verify exact RW/Supervisor/NX HHDM access, zero them and release
-  them without publishing any active PTE.
+  them without publishing any APIC mapping PTE.
 - Build all per-page `include_global=true` TLB plans before any future write;
   require `InvlpgCurrentPage` for every page. This subgate does not execute
   invalidations or write PTEs.

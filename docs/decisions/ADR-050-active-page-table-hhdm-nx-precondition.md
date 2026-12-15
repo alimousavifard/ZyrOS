@@ -1,12 +1,12 @@
 # ADR-050: Active page-table HHDM aliases must be non-executable before PTE publication
 
-- **Status:** Proposed — CI #307 confirmed ten executable active-table HHDM aliases; the first is the active CR3 root via a 4 KiB HHDM leaf. Complete all-alias topology is the next read-only gate.
+- **Status:** Proposed — CI #308 completed the read-only alias topology; the NX transaction candidate is specified by ADR-051 and awaits exact-commit CI.
 - **Date:** 2026-12-15
 - **Scope:** WP05 Gate A.2.2.1 and A.2.2.2.
 
 ## Context
 
-CI Run `49388657701` passed repository tests, both Rustfmt workspaces, dependency
+CI Run `49393894924` passed repository tests, both Rustfmt workspaces, dependency
 governance, Memory Core, Hosted Platform, Clippy, Kernel Release, ELF/W^X, ISO
 generation and Normal QEMU boot. The exception-test QEMU profile reached the
 Buddy-backed page-table experiment and failed closed with:
@@ -20,8 +20,15 @@ supervisor-only permission and NX. CI Run `49388657701` emitted the diagnostic
 `0x0ff7d000` / virtual address `0xffff80000ff7d000` and a 4 KiB leaf. This
 matches the active CR3 root. The count is the number of executable HHDM
 translations observed by the planner; it is not yet a complete physical-alias
-inventory. The existing Buddy HHDM NX transaction hardens only its dedicated
-16-frame test zone; it does not establish NX for every active page-table frame.
+inventory. CI Run `49393894924` completed the per-frame inventory: ten active
+frames, ten HHDM aliases, all 4 KiB, all RW/Supervisor/executable, with no
+non-HHDM executable or large executable alias reported. All ten PTEs reside in
+leaf table `0x0ff75000` at distinct indices `371, 372, 373, 374, 375, 376, 378,
+379, 380, 381`; index 373 is the table's self-HHDM mapping. The topology
+report's duplicate-slot field is scoped to aliases within one frame; the new
+NX candidate separately checks uniqueness across all target frames. The
+existing Buddy HHDM NX transaction hardens only its dedicated 16-frame test
+zone; it does not establish NX for every active page-table frame.
 
 ## Decision
 
@@ -44,9 +51,15 @@ inventory. The existing Buddy HHDM NX transaction hardens only its dedicated
    and shared-slot duplicates. An incomplete inventory is a hard failure.
 7. Keep the topology diagnostic read-only. No active PTE write, TLB operation,
    MMIO access, interrupt enablement or production behavior is authorized by it.
+8. Apply the separate transactional policy in ADR-051 before A.2.2.1 can be
+   accepted; the transaction candidate is QEMU-validation-only and does not
+   authorize APIC PTE publication or volatile MMIO access.
 
 ## Consequences
 
-A.2.2.1 remains blocked until the complete alias topology is known and the
-HHDM NX prerequisite is implemented and verified. A.2.2.2 PTE publication and Gate B volatile access cannot begin before
-that proof. Production CR3, IRQ routing, timers and SMP remain NO-GO.
+The complete topology is now known for the current QEMU boot root. A.2.2.1
+remains blocked until the ADR-051 NX transaction candidate passes exact-commit
+CI, including partial-invalidation rollback, post-transition alias audit and
+stack-budget checks. A.2.2.2 PTE publication and Gate B volatile access cannot
+begin before that proof. Production CR3, IRQ routing, timers and SMP remain
+NO-GO.

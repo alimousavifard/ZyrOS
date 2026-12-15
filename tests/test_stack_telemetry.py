@@ -81,7 +81,18 @@ BUDDY_EXPERIMENT = (
     ("buddy_mapping_unmapped", 3450, "STACK-CHECKPOINT"),
     ("buddy_mmio_mapping_unmapped", 3440, "STACK-CHECKPOINT"),
     ("buddy_workspace_released", 3400, "STACK-CHECKPOINT"),
-    ("buddy_final_audit_complete", 3350, "STACK-CHECKPOINT"),
+    ("buddy_active_table_alias_topology_complete", 3330, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_commit_entry", 3265, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_commit_snapshots_collected", 3255, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_commit_plans_built", 3245, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_commit_prewrite_revalidated", 3235, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_commit_ptes_published", 3225, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_commit_tlb_invalidations_complete", 3215, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_commit_ptes_verified", 3205, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_commit_alias_audit_complete", 3195, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_commit_complete", 3185, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_transition_complete", 3180, "STACK-CHECKPOINT"),
+    ("buddy_final_audit_complete", 3175, "STACK-CHECKPOINT"),
 )
 BUDDY_ROLLBACK = ("buddy_nx_rollback_verified", 4050, "STACK-CHECKPOINT")
 NX_PROBE = (
@@ -97,6 +108,20 @@ NX_PROBE = (
     ("buddy_nx_probe_rollback_translations_verified", 4050, "STACK-CHECKPOINT"),
     ("buddy_nx_probe_rollback_alias_audit_verified", 4050, "STACK-CHECKPOINT"),
 )
+ACTIVE_TABLE_NX_PROBE = (
+    ("buddy_active_table_nx_probe_entry", 3325, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_probe_snapshots_collected", 3320, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_probe_plans_built", 3315, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_probe_prewrite_revalidated", 3310, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_probe_ptes_published", 3305, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_probe_fault_injected", 3300, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_probe_rollback_ptes_validated", 3295, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_probe_rollback_ptes_restored", 3290, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_probe_rollback_tlb_invalidated", 3285, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_probe_rollback_translations_verified", 3280, "STACK-CHECKPOINT"),
+    ("buddy_active_table_nx_probe_rollback_alias_audit_verified", 3275, "STACK-CHECKPOINT"),
+)
+ACTIVE_TABLE_NX_ROLLBACK = ("buddy_active_table_nx_rollback_verified", 3270, "STACK-CHECKPOINT")
 NX_COMMIT = (
     ("buddy_nx_commit_entry", 3950, "STACK-CHECKPOINT"),
     ("buddy_nx_commit_snapshots_collected", 3950, "STACK-CHECKPOINT"),
@@ -108,20 +133,20 @@ NX_COMMIT = (
     ("buddy_nx_commit_alias_audit_complete", 3950, "STACK-CHECKPOINT"),
     ("buddy_nx_commit_complete", 3950, "STACK-CHECKPOINT"),
 )
-POST_BUDDY_EXPERIMENT = ("post_buddy_page_table_experiment", 3350, "STACK-CHECKPOINT")
+POST_BUDDY_EXPERIMENT = ("post_buddy_page_table_experiment", 3170, "STACK-CHECKPOINT")
 POST_EXPERIMENTS = (
-    ("post_page_table_experiments", 3350, "STACK-CHECKPOINT"),
-    ("post_hhdm_nx_audit", 3350, "STACK-CHECKPOINT"),
+    ("post_page_table_experiments", 3165, "STACK-CHECKPOINT"),
+    ("post_hhdm_nx_audit", 3160, "STACK-CHECKPOINT"),
 )
 BUDDY = (
-    ("post_critical_table_reclaim", 3300, "STACK-CHECKPOINT"),
-    ("post_buddy_ownership_commit", 3250, "STACK-CHECKPOINT"),
-    ("post_buddy_runtime", 3200, "STACK-CHECKPOINT"),
+    ("post_critical_table_reclaim", 3155, "STACK-CHECKPOINT"),
+    ("post_buddy_ownership_commit", 3150, "STACK-CHECKPOINT"),
+    ("post_buddy_runtime", 3145, "STACK-CHECKPOINT"),
 )
-ALLOCATOR = ("post_allocator_pre_transition", 3180, "STACK-CHECKPOINT")
-CR3 = ("post_cr3_rollback", 3180, "STACK-CHECKPOINT")
-PMM_FALLBACK = ("post_pmm_capacity_fallback", 3180, "STACK-CHECKPOINT")
-FINAL = ("final_runtime_ready", 3144, "STACK")
+ALLOCATOR = ("post_allocator_pre_transition", 3140, "STACK-CHECKPOINT")
+CR3 = ("post_cr3_rollback", 3140, "STACK-CHECKPOINT")
+PMM_FALLBACK = ("post_pmm_capacity_fallback", 3140, "STACK-CHECKPOINT")
+FINAL = ("final_runtime_ready", 3135, "STACK")
 
 
 def make_record(phase: str, headroom: int, kind: str) -> str:
@@ -161,7 +186,11 @@ def build_log(profile: str = "normal") -> str:
             records.extend(NX_PROBE)
             records.append(BUDDY_ROLLBACK)
         records.extend(NX_COMMIT)
-        records.extend(BUDDY_EXPERIMENT[6:])
+        records.extend(BUDDY_EXPERIMENT[6:18])
+        if profile == "hhdm":
+            records.extend(ACTIVE_TABLE_NX_PROBE)
+            records.append(ACTIVE_TABLE_NX_ROLLBACK)
+        records.extend(BUDDY_EXPERIMENT[18:])
         records.append(POST_BUDDY_EXPERIMENT)
         records.extend(POST_EXPERIMENTS)
     if profile == "cr3":
@@ -508,6 +537,30 @@ class StackTelemetryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("buddy_nx_rollback_verified", result.stdout)
 
+    def test_qemu_acceptance_requires_32k_headroom_for_active_table_nx(self) -> None:
+        script = (ROOT / "scripts/test-qemu.sh").read_text()
+        self.assertIn('"$headroom" -lt 32768', script)
+        self.assertIn("buddy_active_table_nx_commit_complete", script)
+        self.assertIn("buddy_active_table_nx_probe_rollback_alias_audit_verified", script)
+        self.assertIn("STACK_ACTIVE_TABLE_NX_COMMIT_MIN_HEADROOM_BYTES", script)
+        summary = (ROOT / "scripts/render-qemu-summary.sh").read_text()
+        self.assertIn("Active page-table HHDM NX stack headroom", summary)
+
+    def test_accepts_active_table_nx_rollback_probe_checkpoints(self) -> None:
+        result = self.run_parser(build_log("hhdm"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("buddy_active_table_nx_rollback_verified", result.stdout)
+
+    def test_rejects_incomplete_active_table_nx_rollback_probe(self) -> None:
+        text = build_log("hhdm")
+        text = "".join(
+            line for line in text.splitlines(keepends=True)
+            if "phase=buddy_active_table_nx_probe_rollback_tlb_invalidated" not in line
+        )
+        result = self.run_parser(text)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("incomplete active-table HHDM NX rollback-probe", result.stderr)
+
     def test_rejects_incomplete_buddy_checkpoint_group(self) -> None:
         text = build_log("normal")
         text = "".join(
@@ -549,8 +602,8 @@ class StackTelemetryTests(unittest.TestCase):
     def test_rejects_insufficient_headroom(self) -> None:
         lines = build_log("validation").splitlines()
         index = next(i for i, line in enumerate(lines) if "phase=post_hhdm_nx_audit" in line)
-        lines[index] = lines[index].replace("high_water_bytes=62186", "high_water_bytes=64000")
-        lines[index] = lines[index].replace("headroom_bytes=3350", "headroom_bytes=1280")
+        lines[index] = re.sub(r"high_water_bytes=\d+", "high_water_bytes=64000", lines[index])
+        lines[index] = re.sub(r"headroom_bytes=\d+", "headroom_bytes=1280", lines[index])
         result = self.run_parser("\n".join(lines) + "\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("below minimum", result.stderr)
@@ -558,10 +611,23 @@ class StackTelemetryTests(unittest.TestCase):
     def test_rejects_non_monotonic_high_water(self) -> None:
         lines = build_log("validation").splitlines()
         index = next(i for i, line in enumerate(lines) if "phase=post_hhdm_nx_audit" in line)
-        lines[index] = lines[index].replace("high_water_bytes=61930", "high_water_bytes=60000")
-        lines[index] = lines[index].replace("headroom_bytes=3350", "headroom_bytes=5280")
+        previous_high_water = int(
+            re.search(r"high_water_bytes=(\d+)", lines[index - 1]).group(1)
+        )
+        regressed_high_water = previous_high_water - 1
+        headroom = STACK_BYTES - CANARY_BYTES - regressed_high_water
+        lines[index] = re.sub(
+            r"high_water_bytes=\d+",
+            f"high_water_bytes={regressed_high_water}",
+            lines[index],
+        )
+        lines[index] = re.sub(
+            r"headroom_bytes=\d+",
+            f"headroom_bytes={headroom}",
+            lines[index],
+        )
         stack_end = int(re.search(r"end=(0x[0-9a-f]+)", lines[index]).group(1), 16)
-        current_depth = 59488
+        current_depth = regressed_high_water - 512
         current_rsp = stack_end - current_depth
         lines[index] = re.sub(
             r"current_rsp=0x[0-9a-f]+",
@@ -580,7 +646,12 @@ class StackTelemetryTests(unittest.TestCase):
     def test_rejects_inconsistent_stack_accounting(self) -> None:
         lines = build_log("validation").splitlines()
         index = next(i for i, line in enumerate(lines) if "phase=post_hhdm_nx_audit" in line)
-        lines[index] = lines[index].replace("high_water_bytes=61930", "high_water_bytes=61000")
+        high_water = int(re.search(r"high_water_bytes=(\d+)", lines[index]).group(1))
+        lines[index] = re.sub(
+            r"high_water_bytes=\d+",
+            f"high_water_bytes={high_water + 1}",
+            lines[index],
+        )
         result = self.run_parser("\n".join(lines) + "\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("high-water + headroom + canary", result.stderr)
