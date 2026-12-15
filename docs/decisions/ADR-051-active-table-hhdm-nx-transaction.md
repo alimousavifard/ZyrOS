@@ -1,6 +1,6 @@
 # ADR-051: Transactional NX hardening for active page-table HHDM aliases
 
-- **Status:** Proposed — CI #313 passed the 11-frame NX commit and dedicated five-invalidation rollback. The A/D-safe atomic update candidate is specified by ADR-052 and awaits exact-commit Rust/QEMU validation.
+- **Status:** Proposed — CI #313 passed the 11-frame NX commit and dedicated five-invalidation rollback. ADR-052 is implemented in commit `7d75fa7`, but Run `49587521964` stopped at Kernel Rustfmt before Rust compilation or QEMU validation.
 - **Date:** 2026-12-15
 - **Scope:** WP05 Gate A.2.2.1 prerequisite; QEMU validation path only.
 - **Related:** ADR-024, ADR-025, ADR-026, ADR-031, ADR-049, ADR-050, ADR-052.
@@ -17,10 +17,11 @@ topology was verified. Bootstrap stack high-water remained 23,736 B with
 41,544 B headroom.
 
 CI #313 still tested the volatile PTE update implementation described below;
-it does not close the A/D atomicity requirement. ADR-052 now selects a bounded
+it does not close the A/D atomicity requirement. ADR-052 selects a bounded
 strong compare-exchange/retry protocol and adds a deterministic stack-local
-race probe. The working-tree candidate is not accepted until a fresh
-exact-commit CI validates it.
+race probe. This implementation was included in commit `7d75fa7`, but exact
+CI Run `49587521964` stopped at Kernel Rustfmt before Rust compilation or QEMU.
+The candidate is not accepted until a fresh exact-commit CI validates it.
 
 ## CI #312 active-table NX commit runtime result and telemetry-parser follow-up
 
@@ -140,10 +141,10 @@ volatile read/modify/write sequences and restores software-controlled bits
 while copying observed Accessed/Dirty bits. x86 hardware sets A/D during
 translation and writes; these bits are hardware-managed and sticky. ADR-052
 selects an aligned `AtomicU64` strong compare-exchange/retry protocol that
-preserves the latest A/D bits on both publication and rollback. The current
-working tree implements that candidate, but the decision remains open until
-exact-commit Rust and QEMU acceptance. This is independent of the earlier
-formatting and stack-parser failures.
+preserves the latest A/D bits on both publication and rollback. Commit
+`7d75fa7` implements that candidate, but Run `49587521964` stopped at Kernel
+Rustfmt before exact-commit Rust and QEMU acceptance. This is independent of
+the earlier formatting and stack-parser failures.
 
 ## Context
 

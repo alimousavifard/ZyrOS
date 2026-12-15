@@ -1,9 +1,19 @@
 # ADR-052: Atomic compare-exchange updates for active x86-64 paging entries
 
-- **Status:** Proposed — implemented as a QEMU-only candidate in the current working tree; exact-commit Rust/QEMU acceptance is pending.
+- **Status:** Proposed — implemented as a QEMU-only candidate in commit `7d75fa7`; Run `49587521964` stopped at Kernel Rustfmt before Rust/QEMU validation.
 - **Date:** 2026-12-15
 - **Scope:** WP05 Gate A.2.2.1 active-table HHDM NX transaction and its rollback path.
 - **Related:** ADR-031, ADR-049, ADR-050, ADR-051.
+
+## Exact-commit validation status
+
+Run `49587521964` tested commit
+`7d75fa7f76e5da69e6eb50dfd3d0c9a3514d402f`. The 448 Python regressions and
+Project Metadata passed. Kernel Rustfmt failed on four formatter-only changes
+in this file's implementation module; Hosted Platform Rustfmt passed. The
+workflow did not reach Rust compilation, Clippy, ELF/W^X, ISO generation or
+QEMU. This is a formatting blocker, not evidence of a Rust compile/runtime
+failure. The CAS candidate remains Proposed and unaccepted.
 
 ## Context
 

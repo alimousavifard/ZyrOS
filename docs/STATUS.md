@@ -8,24 +8,48 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49537074738`** · `7e59ee1ed86908ff129e51d51c9b72790b1df1fd` | **Passed** · 2m06s; all nine QEMU profiles and the full workflow completed |
+| Latest exact-commit CI | **Run `49587521964`** · `7d75fa7f76e5da69e6eb50dfd3d0c9a3514d402f` | **Failed** at Kernel Rustfmt; 448 Python tests and Project Metadata passed; no Rust build or QEMU reached |
 | WP05 Gate A.1 | Run `49338123368` · `9106d521bcb634758a14c0f17290ef3313dfbbe9` | **Accepted** · pure APIC decoders and GSI topology |
 | WP05 Gate A.2.1 | Run `49361261614` | **Accepted** · active-root window/guards preflight, no-MSR snapshot and precise software-write evidence |
-| Latest NX candidate evidence | Run `49537074738` | Active-table NX committed on 11/11 frames; five-invalidation rollback restored 11/11 PTEs and the alias audit; A/D-safe CAS was not yet part of this CI source |
-| Current working candidate | ADR-052 | QEMU-only atomic `AtomicU64` CAS/retry implementation and deterministic A/D race probe; **not yet compiled or QEMU-validated** |
-| Latest Python regressions | Run `49537074738` | **443 passed**; current local working tree: **448 passed** |
-| Project Metadata | Run `49537074738` | Passed |
-| Rustfmt / dependency governance | Run `49537074738` | Both Rustfmt workspaces passed; resolved dependency audit inspected 86 packages with zero policy failures |
-| Memory Core / Hosted Platform | Run `49537074738` | Memory Core host 89 tests + compile-fail doc test; telemetry 90 tests + compile-fail doc test; freestanding check passed; Hosted Platform 33 tests passed |
-| Clippy / Kernel / ELF / W^X | Run `49537074738` | Both Clippy jobs, Production Kernel Release, ELF inspection and W^X checks passed |
-| ISO / QEMU | Run `49537074738` | Normal and exception ISO builds passed; all nine profiles passed: Normal, Exception, IST1, CR3 rollback, HHDM NX rollback and four Buddy capacity profiles |
-| Active-table NX rollback | Run `49537074738` | Injected failure after five invalidations; all 11 PTEs restored, all 11 rollback invalidations completed, alias audit restored |
-| Production ELF | Run `49537074738` | 480,304 B; PT_LOAD memory union 1,807,743 B; allocated NOBITS 1,425,408 B; SHA-256 unchanged: `91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1` |
-| Bootstrap Stack | Run `49537074738` | High-water 23,736 B; minimum headroom 41,544 B; active NX commit and rollback checkpoints retained the 32 KiB reserve |
+| Latest NX candidate evidence | Run `49537074738` remains the last runtime baseline | 11/11 active-table NX commit and rollback are proven by CI #313; ADR-052 CAS candidate in commit `7d75fa7` has no Rust/QEMU evidence because CI `49587521964` stopped at Rustfmt |
+| Current candidate | Commit `7d75fa7` · ADR-052 | QEMU-only atomic `AtomicU64` CAS/retry implementation and deterministic A/D race probe; exact CI stopped at Rustfmt; **not compiled or QEMU-validated** |
+| Latest Python regressions | Run `49587521964` | **448 passed** |
+| Project Metadata | Run `49587521964` | Passed |
+| Rustfmt / dependency governance | Run `49587521964` | Kernel Rustfmt failed; Hosted Platform Rustfmt passed; actual dependency audit was not reached |
+| Memory Core / Hosted Platform | Run `49587521964` | Not reached; workflow stopped at Kernel Rustfmt |
+| Clippy / Kernel / ELF / W^X | Run `49587521964` | Not reached; no compilation or ELF was produced |
+| ISO / QEMU | Run `49587521964` | Not reached; no bootable ISO or QEMU diagnostic logs were produced |
+| Active-table NX rollback | Run `49537074738` (previous accepted runtime baseline) | Injected failure after five invalidations; all 11 PTEs restored, all 11 rollback invalidations completed, alias audit restored; not rerun in `49587521964` |
+| Production ELF | Run `49537074738` (baseline only) | 480,304 B; PT_LOAD memory union 1,807,743 B; allocated NOBITS 1,425,408 B; not remeasured for ADR-052 candidate |
+| Bootstrap Stack | Run `49537074738` (baseline only) | High-water 23,736 B; minimum headroom 41,544 B; ADR-052 candidate not measured because QEMU was not reached |
 | Runtime allocator telemetry | Run `49361261614` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks |
 | Buddy free-block metadata | Run `49361261614` | 64,951 required of 65,536 slots; margin 585 slots |
 | Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
 | Stable OS release | Current | **Not released** |
+
+## CI Run 49587521964 — Atomic PTE CAS candidate stopped at Rustfmt
+
+Run `49587521964` tested exact source commit
+`7d75fa7f76e5da69e6eb50dfd3d0c9a3514d402f`. The 448 repository Python
+regressions and Project Metadata passed. Hosted Platform Rustfmt passed, but
+Kernel Rustfmt failed in `src/arch/x86_64/buddy_page_table.rs` on four
+formatter-reported changes: one strong-CAS call layout, the NX publication
+helper-call layout and two PTE equality-condition layouts.
+
+The workflow stopped at that formatting gate. The actual dependency-license
+audit, Memory Core and Hosted Platform Cargo checks, Clippy, kernel build,
+Production ELF/W^X audit, ISO generation and all QEMU profiles were not
+executed. The `cargo metadata unavailable` output within the Python test log
+comes from the passing mocked failure-path test
+`test_main_writes_report_when_metadata_fails`; it is not evidence that the
+workflow's real license audit ran.
+
+The full-source and platform-lock artifacts were uploaded, but no boot
+diagnostics or ISO were produced. Therefore this run does not validate the
+Rust CAS implementation, A/D preservation under QEMU, rollback, resource
+footprint or production-image neutrality. The CI #313 ELF and Stack figures
+remain historical baselines only. ADR-052 remains Proposed and WP05 Gate
+A.2.2.1 remains unaccepted.
 
 ## CI #313 — stack telemetry parser and active-table rollback passed
 
@@ -48,12 +72,11 @@ checkpoints retained more than the required 32 KiB reserve.
 This run closes the prior host-side stack telemetry parser failure and supplies
 the first complete active-table NX rollback evidence. It does **not** close the
 hardware A/D correctness review: CI #313 tested the prior volatile PTE update
-candidate. The current unpushed working tree adds the ADR-052 atomic CAS/retry
-protocol and deterministic synthetic A/D race probe. Its local Python suite
-passes 448 tests and `bash -n scripts/test-qemu.sh` passes, but Rustfmt,
-compilation, Clippy, ELF comparison and QEMU have not been run in this
-container. Therefore ADR-051 remains Proposed and WP05 A.2.2.1 remains
-unaccepted until a fresh exact-commit CI validates the CAS candidate.
+candidate. The ADR-052 atomic CAS/retry implementation and deterministic
+synthetic A/D race probe were subsequently included in commit `7d75fa7`.
+Exact-commit CI Run `49587521964` passed 448 Python tests and Project Metadata,
+but stopped at Kernel Rustfmt before compilation, Clippy, ELF comparison or
+QEMU. Therefore ADR-051 remains Proposed and WP05 A.2.2.1 remains unaccepted.
 
 Production ELF remains 480,304 B with PT_LOAD memory 1,807,743 B and allocated
 NOBITS 1,425,408 B. The normal-boot resource report records a 64 KiB bootstrap

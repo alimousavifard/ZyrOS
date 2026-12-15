@@ -598,12 +598,7 @@ fn update_active_table_pte_atomic_preserving_ad(
 
         let desired = (desired_software_entry & !HARDWARE_UPDATED_PTE_BITS)
             | (observed & HARDWARE_UPDATED_PTE_BITS);
-        match entry.compare_exchange(
-            observed,
-            desired,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
+        match entry.compare_exchange(observed, desired, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => return Ok(retries),
             Err(actual) => {
                 retries += 1;
@@ -623,15 +618,10 @@ fn verify_active_table_pte_atomic_update_contract() -> Result<(usize, usize), &'
     let published = original | NO_EXECUTE;
 
     let publish_entry = AtomicU64::new(original);
-    let publish_retries = update_active_table_pte_atomic_preserving_ad(
-        &publish_entry,
-        &[original],
-        published,
-        true,
-    )?;
+    let publish_retries =
+        update_active_table_pte_atomic_preserving_ad(&publish_entry, &[original], published, true)?;
     if publish_retries != 2
-        || publish_entry.load(Ordering::Acquire)
-            != (published | HARDWARE_UPDATED_PTE_BITS)
+        || publish_entry.load(Ordering::Acquire) != (published | HARDWARE_UPDATED_PTE_BITS)
     {
         return Err("active-table PTE atomic publication did not preserve injected A/D bits");
     }
@@ -644,8 +634,7 @@ fn verify_active_table_pte_atomic_update_contract() -> Result<(usize, usize), &'
         true,
     )?;
     if restore_retries != 2
-        || restore_entry.load(Ordering::Acquire)
-            != (original | HARDWARE_UPDATED_PTE_BITS)
+        || restore_entry.load(Ordering::Acquire) != (original | HARDWARE_UPDATED_PTE_BITS)
     {
         return Err("active-table PTE atomic rollback did not preserve injected A/D bits");
     }

@@ -11,9 +11,17 @@
 - The implementation remains inside the existing QEMU-only Buddy page-table
   validation module. No production code path, permanent BSS, heap or PMM
   allocation was added.
-- Local validation: 448 Python regressions passed and `bash -n scripts/test-qemu.sh` passed. Rustfmt, Rust compilation, Clippy, ELF/W^X and
-  QEMU were unavailable in this container; exact-commit CI acceptance is
-  pending. Production CR3 and WP05 A.2.2.2/Gate B remain NO-GO.
+- Local validation before push: 448 Python regressions passed and
+  `bash -n scripts/test-qemu.sh` passed.
+- Exact-commit CI Run `49587521964` tested commit
+  `7d75fa7f76e5da69e6eb50dfd3d0c9a3514d402f`: Python (448) and Project
+  Metadata passed, but Kernel Rustfmt failed on four formatter-only hunks in
+  `src/arch/x86_64/buddy_page_table.rs`. Hosted Platform Rustfmt passed.
+  The workflow stopped before the real dependency audit, Rust builds, Clippy,
+  ELF/W^X, ISO generation and QEMU. No CAS runtime or production ELF evidence
+  is established by this run.
+- The next correction is formatting-only. Production CR3 and WP05
+  A.2.2.2/Gate B remain NO-GO.
 
 ## Unreleased — CI #313 stack telemetry and active-table NX rollback passed
 

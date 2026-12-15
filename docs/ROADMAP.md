@@ -274,7 +274,7 @@ The normal boot's expected production activation decision remains `NO-GO`.
 ## B2 — Interrupt controller and hardware timer
 
 The design phase is recorded in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
-WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted. CI #313 passed all nine QEMU profiles, including the active-table NX commit on 11 frames and the five-invalidation rollback that restored all 11 PTEs and the alias audit. The stack telemetry parser correction is complete. The remaining A.2.2.1 blocker is the hardware A/D race: the current working tree implements the ADR-052 atomic CAS/retry candidate and deterministic race probe, but exact-commit Rust/QEMU acceptance is pending. A.2.2.1 remains unaccepted; A.2.2.2/2.2.3 and Gate B remain blocked.
+WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted. CI #313 passed all nine QEMU profiles, including the active-table NX commit on 11 frames and the five-invalidation rollback. The ADR-052 atomic CAS/retry candidate is in commit `7d75fa7`; exact CI Run `49587521964` passed 448 Python tests and Project Metadata but stopped at Kernel Rustfmt. Rust compilation and QEMU validation remain pending. A.2.2.1 remains unaccepted; A.2.2.2/2.2.3 and Gate B remain blocked.
 
 Required sequence:
 1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
@@ -302,13 +302,13 @@ Required sequence:
    by CI Run `49361261614`; direct CR3/CR4+CPUID snapshot has no RDMSR path,
    and `software_pte_writes=0` accurately accounts for ADR-031 hardware bits.
 8. **B2.1-WP05 Gate A.2.2.1 — active transaction plan:** CI #313 passed the
-    11-frame RW/Supervisor/NX commit and the dedicated five-invalidation
-    rollback (11/11 PTEs restored; alias audit verified). The parser fix is
-    complete. ADR-052 now specifies and the working tree implements aligned
-    atomic CAS/retry with A/D preservation plus a deterministic race probe;
-    this candidate still requires exact-commit Rust/QEMU validation before
-    acceptance. No APIC mapping PTE publication or APIC TLB invalidation is
-    allowed before acceptance.
+     11-frame RW/Supervisor/NX commit and the dedicated five-invalidation
+     rollback (11/11 PTEs restored; alias audit verified). ADR-052 specifies
+     aligned atomic CAS/retry with A/D preservation plus a deterministic race
+     probe. Commit `7d75fa7` contains the implementation; Run `49587521964`
+     passed Python/Metadata but stopped at Kernel Rustfmt before compilation or
+     QEMU. No APIC mapping PTE publication or APIC TLB invalidation is allowed
+     before acceptance.
 9. **B2.1-WP05 Gate A.2.2.2 — active-root PTE publication:** pending A.2.2.1
    acceptance; exact-UC RW/Supervisor/NX leaves and local INVLPG.
 10. **B2.1-WP05 Gate A.2.2.3 — rollback/unmap/reclamation:** pending A.2.2.2;
@@ -383,7 +383,7 @@ CR3/CR4 directly and uses CPUID-only PCID/INVPCID queries; it does not read
 EFER/MSR. Serial evidence uses `software_pte_writes=0` to distinguish software
 PTE writes from hardware-managed Accessed-bit effects (ADR-031).
 
-### B2.1 WP05 Gate A.2.2.1 — active transaction plan (A/D-safe CAS validation pending)
+### B2.1 WP05 Gate A.2.2.1 — active transaction plan (ADR-052 CAS candidate blocked at Rustfmt)
 
 CI Run `49393894924` completed the initial ten-frame read-only alias topology.
 The refreshed active-root inventory later observed 11 active page-table frames,
@@ -399,15 +399,15 @@ original alias topology. Stack high-water remained 23,736 B with 41,544 B
 headroom.
 
 CI #313 closes the parser failure and proves transaction rollback, but its
-source still used volatile PTE read/modify/write. ADR-052 now defines a bounded
-strong-CAS/retry update that preserves current hardware A/D bits. The current
-working tree includes that implementation, atomic loads for active PTE
+source still used volatile PTE read/modify/write. ADR-052 defines a bounded
+strong-CAS/retry update that preserves current hardware A/D bits. Commit
+`7d75fa7` includes that implementation, atomic loads for active PTE
 snapshots/audits, a deterministic A/D race probe for publish and rollback, and
-QEMU acceptance checks. The local Python suite passes 448 tests and the QEMU
-script passes `bash -n`; Rustfmt, compilation, Clippy, ELF/W^X and QEMU remain
-unrun here. A.2.2.1 remains unaccepted until a fresh exact-commit CI proves the
-CAS candidate, complete alias audit, rollback and at least 32 KiB stack
-headroom at every transaction checkpoint.
+QEMU acceptance checks. Run `49587521964` passed 448 Python tests and Project
+Metadata but failed Kernel Rustfmt; Rust compilation, Clippy, ELF/W^X and QEMU
+were not reached. A.2.2.1 remains unaccepted until a fresh exact-commit CI
+proves the CAS candidate, complete alias audit, rollback and at least 32 KiB
+stack headroom at every transaction checkpoint.
 
 A.2.2.2 active-root PTE publication and A.2.2.3 rollback/unmap/reclamation
 remain blocked until A.2.2.1 is accepted. Gate B remains NO-GO.

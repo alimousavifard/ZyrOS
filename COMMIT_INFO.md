@@ -1,3 +1,28 @@
+## Latest exact-commit CI — Atomic active-PTE CAS candidate stopped at Rustfmt (Run 49587521964)
+
+- Exact tested source commit: `7d75fa7f76e5da69e6eb50dfd3d0c9a3514d402f`.
+- GitHub Actions Run `49587521964`: **FAILURE** at
+  `Verify Rust formatting in both workspaces`, after 34 seconds.
+- The 448 repository Python regressions and Project Metadata passed.
+- Hosted Platform Rustfmt passed. Kernel Rustfmt failed on four formatting
+  hunks in `src/arch/x86_64/buddy_page_table.rs`: the strong-CAS invocation,
+  the NX publication helper call and the two final PTE equality conditions.
+- The workflow stopped before the actual dependency-license audit, Memory Core
+  and Hosted Platform Rust checks, Clippy, Production Kernel build, ELF/W^X,
+  ISO generation and QEMU. The `cargo metadata unavailable` text in the Python
+  test log is emitted by the passing mocked error-path test
+  `test_main_writes_report_when_metadata_fails`; it is not an executed
+  dependency-audit failure.
+- The full-source artifact was uploaded. No QEMU boot logs or bootable ISO were
+  produced, so this run provides no runtime proof for ADR-052.
+- Commit title `docs(apic): record atomic PTE candidate and validation status`
+  understates its scope: the commit includes the CAS implementation, tests,
+  QEMU acceptance checks and documentation. Keep the existing history; use
+  narrowly scoped, accurately named commits for follow-up work.
+- Next action: apply the formatter's four changes as a formatting-only
+  follow-up, then rerun the exact-commit workflow. ADR-052 remains Proposed;
+  WP05 A.2.2.1 remains unaccepted.
+
 ## Latest exact-commit CI — WP05 active-table NX commit and rollback passed (Run 49537074738)
 
 - Exact tested source commit: `7e59ee1ed86908ff129e51d51c9b72790b1df1fd`.
@@ -15,10 +40,10 @@
 - Stack high-water was 23,736 B; minimum headroom was 41,544 B. The Production
   ELF remained 480,304 B with PT_LOAD memory 1,807,743 B and allocated NOBITS
   1,425,408 B.
-- CI #313 did not contain the A/D-safe CAS implementation. The current
-  unpushed working candidate adds ADR-052 atomic PTE updates and deterministic
-  race-probe tests. Local Python regressions: 448 passed; shell syntax check:
-  passed. Rustfmt, compilation, Clippy, ELF comparison and QEMU remain pending.
+- CI #313 did not contain the A/D-safe CAS implementation. That candidate was
+  subsequently pushed in commit `7d75fa7` and tested by Run `49587521964`,
+  which passed Python/Metadata but stopped at Kernel Rustfmt before compilation,
+  Clippy, ELF comparison or QEMU.
 
 ## Latest exact-commit CI — WP05 active-table NX commit; stack telemetry parser phase mismatch (Run 49532606318)
 
