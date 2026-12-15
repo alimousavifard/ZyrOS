@@ -1,3 +1,21 @@
+## Unreleased — CI #309 Rustfmt correction for active-table NX transaction
+
+- GitHub Actions Run `49504342358` tested exact source commit
+  `00ea609291225c74144e9b4d7a8cf9c0e359115d` and failed after 1m18s at
+  `scripts/format-rust-workspaces.sh --check`.
+- All 436 Python repository tests and Project Metadata passed. Hosted Platform
+  Rustfmt passed; Kernel Rustfmt reported nine diff blocks, all in
+  `src/arch/x86_64/buddy_page_table.rs`.
+- The real dependency-license audit, Memory Core, Hosted Platform tests,
+  Clippy, Kernel Release, ELF/W^X, ISO, resource reports and QEMU were not
+  reached. The governance artifact contains only `platform/Cargo.lock`.
+- Applied only the exact formatting changes requested by the CI Rustfmt diff.
+  No PTE logic, NX semantics, TLB operations, rollback behavior, allocator
+  ownership, static BSS or stack layout was changed.
+- The candidate remains unaccepted. Compilation, injected rollback, normal NX
+  commit, post-transition alias audit and the 32 KiB stack budget require a
+  fresh exact-commit CI.
+
 ## Unreleased — WP05 active-table HHDM NX transaction candidate (CI #308 follow-up)
 
 - CI Run `49393894924` tested exact source commit

@@ -1,9 +1,37 @@
 # ADR-051: Transactional NX hardening for active page-table HHDM aliases
 
-- **Status:** Proposed — implementation candidate prepared from CI #308 evidence; exact-commit CI and QEMU rollback proof pending.
+- **Status:** Proposed — candidate committed as `00ea609`; CI #309 stopped at Kernel Rustfmt before compilation; formatting-only correction prepared; exact-commit QEMU rollback proof pending.
 - **Date:** 2026-12-15
 - **Scope:** WP05 Gate A.2.2.1 prerequisite; QEMU validation path only.
 - **Related:** ADR-024, ADR-025, ADR-026, ADR-031, ADR-049, ADR-050.
+
+## CI #309 implementation attempt
+
+The candidate was pushed as exact source commit
+`00ea609291225c74144e9b4d7a8cf9c0e359115d` and tested by GitHub Actions Run
+`49504342358`. All 436 Python repository tests and Project Metadata passed;
+Hosted Platform Rustfmt passed. Kernel Rustfmt failed on nine formatting
+diff blocks in `buddy_page_table.rs`. The workflow stopped before dependency
+governance, Rust compilation, Clippy, ELF/W^X, ISO generation, resource
+measurement or QEMU. Consequently, no claim is made that this transaction
+compiles or that its rollback/commit path has executed.
+
+A narrow formatting-only correction is prepared against the exact tested
+commit. It does not alter the decision's NX transaction semantics. The
+candidate remains proposed and unaccepted until the complete exact-commit CI
+and the 32 KiB stack-headroom checks pass.
+
+## Pre-acceptance hardware A/D update review
+
+The candidate currently changes paging entries through volatile read/modify/write
+sequences and restores the software-controlled bits while copying the observed
+Accessed/Dirty bits. x86 hardware sets Accessed and Dirty during address
+translation and writes; these bits are hardware-managed and sticky. Before this
+transaction is accepted, review the read/modify/write ordering for the HHDM
+self-mapping PTE and either use an atomic compare-exchange update that retries
+when hardware changes A/D, or document and test a sufficient architecture- and
+ordering-specific proof that no update can be lost. This is not the CI #309
+failure and is not changed by the formatting-only correction.
 
 ## Context
 

@@ -1639,97 +1639,76 @@ impl ActiveTableNxCheckpointNamespace {
 
         match (self, stage) {
             (RollbackProbe, Stage::Entry) => "buddy_active_table_nx_probe_entry",
-            (
-                RollbackProbe,
-                Stage::SnapshotsCollected,
-            ) => "buddy_active_table_nx_probe_snapshots_collected",
+            (RollbackProbe, Stage::SnapshotsCollected) => {
+                "buddy_active_table_nx_probe_snapshots_collected"
+            },
             (RollbackProbe, Stage::PlansBuilt) => "buddy_active_table_nx_probe_plans_built",
-            (
-                RollbackProbe,
-                Stage::PrewriteRevalidated,
-            ) => "buddy_active_table_nx_probe_prewrite_revalidated",
+            (RollbackProbe, Stage::PrewriteRevalidated) => {
+                "buddy_active_table_nx_probe_prewrite_revalidated"
+            },
             (RollbackProbe, Stage::PtesPublished) => "buddy_active_table_nx_probe_ptes_published",
             (RollbackProbe, Stage::FaultInjected) => "buddy_active_table_nx_probe_fault_injected",
-            (
-                RollbackProbe,
-                Stage::RollbackPtesValidated,
-            ) => "buddy_active_table_nx_probe_rollback_ptes_validated",
-            (
-                RollbackProbe,
-                Stage::RollbackPtesRestored,
-            ) => "buddy_active_table_nx_probe_rollback_ptes_restored",
-            (
-                RollbackProbe,
-                Stage::RollbackTlbInvalidated,
-            ) => "buddy_active_table_nx_probe_rollback_tlb_invalidated",
-            (
-                RollbackProbe,
-                Stage::RollbackTranslationsVerified,
-            ) => "buddy_active_table_nx_probe_rollback_translations_verified",
-            (
-                RollbackProbe,
-                Stage::RollbackAliasAuditVerified,
-            ) => "buddy_active_table_nx_probe_rollback_alias_audit_verified",
-            (
-                RollbackProbe,
-                Stage::TlbInvalidationsComplete,
-            ) => "buddy_active_table_nx_probe_tlb_invalidations_complete",
+            (RollbackProbe, Stage::RollbackPtesValidated) => {
+                "buddy_active_table_nx_probe_rollback_ptes_validated"
+            },
+            (RollbackProbe, Stage::RollbackPtesRestored) => {
+                "buddy_active_table_nx_probe_rollback_ptes_restored"
+            },
+            (RollbackProbe, Stage::RollbackTlbInvalidated) => {
+                "buddy_active_table_nx_probe_rollback_tlb_invalidated"
+            },
+            (RollbackProbe, Stage::RollbackTranslationsVerified) => {
+                "buddy_active_table_nx_probe_rollback_translations_verified"
+            },
+            (RollbackProbe, Stage::RollbackAliasAuditVerified) => {
+                "buddy_active_table_nx_probe_rollback_alias_audit_verified"
+            },
+            (RollbackProbe, Stage::TlbInvalidationsComplete) => {
+                "buddy_active_table_nx_probe_tlb_invalidations_complete"
+            },
             (RollbackProbe, Stage::PtesVerified) => "buddy_active_table_nx_probe_ptes_verified",
-            (
-                RollbackProbe,
-                Stage::AliasAuditComplete,
-            ) => "buddy_active_table_nx_probe_alias_audit_complete",
+            (RollbackProbe, Stage::AliasAuditComplete) => {
+                "buddy_active_table_nx_probe_alias_audit_complete"
+            },
             (RollbackProbe, Stage::Complete) => "buddy_active_table_nx_probe_complete",
             (Commit, Stage::Entry) => "buddy_active_table_nx_commit_entry",
-            (
-                Commit,
-                Stage::SnapshotsCollected,
-            ) => "buddy_active_table_nx_commit_snapshots_collected",
+            (Commit, Stage::SnapshotsCollected) => {
+                "buddy_active_table_nx_commit_snapshots_collected"
+            },
             (Commit, Stage::PlansBuilt) => "buddy_active_table_nx_commit_plans_built",
-            (
-                Commit,
-                Stage::PrewriteRevalidated,
-            ) => "buddy_active_table_nx_commit_prewrite_revalidated",
+            (Commit, Stage::PrewriteRevalidated) => {
+                "buddy_active_table_nx_commit_prewrite_revalidated"
+            },
             (Commit, Stage::PtesPublished) => "buddy_active_table_nx_commit_ptes_published",
             (Commit, Stage::FaultInjected) => "buddy_active_table_nx_commit_fault_injected",
-            (
-                Commit,
-                Stage::TlbInvalidationsComplete,
-            ) => "buddy_active_table_nx_commit_tlb_invalidations_complete",
+            (Commit, Stage::TlbInvalidationsComplete) => {
+                "buddy_active_table_nx_commit_tlb_invalidations_complete"
+            },
             (Commit, Stage::PtesVerified) => "buddy_active_table_nx_commit_ptes_verified",
-            (
-                Commit,
-                Stage::AliasAuditComplete,
-            ) => "buddy_active_table_nx_commit_alias_audit_complete",
+            (Commit, Stage::AliasAuditComplete) => {
+                "buddy_active_table_nx_commit_alias_audit_complete"
+            },
             (Commit, Stage::Complete) => "buddy_active_table_nx_commit_complete",
-            (
-                Commit,
-                Stage::RollbackPtesValidated,
-            ) => "buddy_active_table_nx_commit_rollback_ptes_validated",
-            (
-                Commit,
-                Stage::RollbackPtesRestored,
-            ) => "buddy_active_table_nx_commit_rollback_ptes_restored",
-            (
-                Commit,
-                Stage::RollbackTlbInvalidated,
-            ) => "buddy_active_table_nx_commit_rollback_tlb_invalidated",
-            (
-                Commit,
-                Stage::RollbackTranslationsVerified,
-            ) => "buddy_active_table_nx_commit_rollback_translations_verified",
-            (
-                Commit,
-                Stage::RollbackAliasAuditVerified,
-            ) => "buddy_active_table_nx_commit_rollback_alias_audit_verified",
+            (Commit, Stage::RollbackPtesValidated) => {
+                "buddy_active_table_nx_commit_rollback_ptes_validated"
+            },
+            (Commit, Stage::RollbackPtesRestored) => {
+                "buddy_active_table_nx_commit_rollback_ptes_restored"
+            },
+            (Commit, Stage::RollbackTlbInvalidated) => {
+                "buddy_active_table_nx_commit_rollback_tlb_invalidated"
+            },
+            (Commit, Stage::RollbackTranslationsVerified) => {
+                "buddy_active_table_nx_commit_rollback_translations_verified"
+            },
+            (Commit, Stage::RollbackAliasAuditVerified) => {
+                "buddy_active_table_nx_commit_rollback_alias_audit_verified"
+            },
         }
     }
 }
 
-fn active_table_nx_cpu_matches_root(
-    active: &PageTableInspector<'_>,
-    cpu: TlbCpuState,
-) -> bool {
+fn active_table_nx_cpu_matches_root(active: &PageTableInspector<'_>, cpu: TlbCpuState) -> bool {
     let physical_mask = ((1u64 << active.physical_address_bits()) - 1) & !(PAGE_BYTES - 1);
     cpu.paging_levels() == active.levels()
         && (cpu.raw_cr3() & physical_mask) == active.root_physical_address()
@@ -1791,7 +1770,9 @@ fn collect_active_table_nx_snapshots(
             || alias.raw_entry() & WRITABLE == 0
             || alias.raw_entry() & NO_EXECUTE != 0
         {
-            return Err("active-table NX found a non-identity, non-RW, user, NX, or large HHDM alias");
+            return Err(
+                "active-table NX found a non-identity, non-RW, user, NX, or large HHDM alias",
+            );
         }
 
         let leaf_table_physical = alias.table_physical_address();
@@ -1885,7 +1866,9 @@ fn audit_active_table_nx_aliases(
         }
         let alias_count = active
             .collect_physical_aliases(frame.physical_address(), PAGE_BYTES, alias_storage)
-            .map_err(|_| "active-table NX post-audit could not collect complete physical aliases")?;
+            .map_err(|_| {
+                "active-table NX post-audit could not collect complete physical aliases"
+            })?;
         if alias_count != 1 {
             return Err("active-table NX post-audit found an unexpected physical alias count");
         }
@@ -1924,7 +1907,9 @@ fn audit_active_table_nx_aliases(
             || permissions.is_executable() != expect_executable
             || !pte_matches_except_hardware_updated_bits(alias.raw_entry(), expected_entry)
         {
-            return Err("active-table NX post-audit found an unexpected alias, PTE slot, or permission");
+            return Err(
+                "active-table NX post-audit found an unexpected alias, PTE slot, or permission",
+            );
         }
         if snapshots[..frame_index].iter().any(|previous| {
             previous.entry_physical_address == entry_physical
@@ -1961,9 +1946,8 @@ fn audit_active_table_nx_aliases(
         {
             return Err("active-table NX post-audit PTE storage is not exact RW/Supervisor level-one memory");
         }
-        let current_entry = unsafe {
-            (snapshot.entry_virtual_address as *const u64).read_volatile()
-        };
+        let current_entry =
+            unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
         if !pte_matches_except_hardware_updated_bits(current_entry, expected_entry)
             || (current_entry & NO_EXECUTE != 0) == expect_executable
         {
@@ -2004,7 +1988,9 @@ fn rollback_active_table_nx_transaction(
         let nx_updated = (snapshot.original_entry | NO_EXECUTE) & !HARDWARE_UPDATED_PTE_BITS;
         let current_without_ad = current & !HARDWARE_UPDATED_PTE_BITS;
         if current_without_ad != original && current_without_ad != nx_updated {
-            return Err("active-table NX rollback found a PTE outside original or NX-published state");
+            return Err(
+                "active-table NX rollback found a PTE outside original or NX-published state",
+            );
         }
     }
     stack_checkpoint(
@@ -2296,8 +2282,7 @@ fn commit_active_table_hhdm_nx_transition(
     for snapshot in snapshots[..snapshot_count].iter().copied() {
         let current = unsafe { (snapshot.entry_virtual_address as *const u64).read_volatile() };
         let expected = snapshot.original_entry | NO_EXECUTE;
-        if !pte_matches_except_hardware_updated_bits(current, expected)
-            || current & NO_EXECUTE == 0
+        if !pte_matches_except_hardware_updated_bits(current, expected) || current & NO_EXECUTE == 0
         {
             let rollback = rollback_and_verify!();
             return Err(if rollback.is_ok() {
@@ -2964,8 +2949,7 @@ pub fn run(
     // table frame. Harden only those leaf PTEs to RW/Supervisor/NX before the
     // active APIC planner is allowed to inspect or allocate its transaction.
     #[cfg(feature = "qemu-hhdm-nx-rollback-test")]
-    let active_table_nx_rollback_test_verified =
-        match commit_active_table_hhdm_nx_transition(
+    let active_table_nx_rollback_test_verified = match commit_active_table_hhdm_nx_transition(
             active,
             direct_map,
             refreshed_active_page_table_frames,

@@ -1,3 +1,28 @@
+## Latest exact-commit CI — WP05 active-table NX transaction formatting (Run 49504342358)
+
+- Exact tested source commit: `00ea609291225c74144e9b4d7a8cf9c0e359115d`.
+- GitHub Actions Run `49504342358` (CI #309): **FAILURE**, 1m18s, at
+  `scripts/format-rust-workspaces.sh --check`.
+- 436 Python repository regressions and Project Metadata passed.
+- Hosted Platform Rustfmt passed. Kernel Rustfmt failed with nine diff blocks,
+  all in `src/arch/x86_64/buddy_page_table.rs`: checkpoint match-arm formatting,
+  function signature wrapping, long error expressions, volatile-read layout,
+  boolean-condition wrapping and the QEMU rollback-test `match` assignment.
+- The actual dependency license audit is ordered after Rustfmt and was not
+  reached. The uploaded governance artifact contains only `platform/Cargo.lock`;
+  no dependency-license report was generated. The `cargo metadata unavailable`
+  text in the Python test log is an expected unit-test diagnostic, not the
+  resolved-dependency audit result.
+- Memory Core, Hosted Platform compile/tests, both Clippy jobs, Kernel Release,
+  ELF/W^X, ISO generation, resource-footprint reports and all QEMU profiles
+  were not reached. No boot diagnostics or ISO artifact was produced.
+- Production and Validation ELF measurements remain the CI #308 baselines;
+  CI #309 produced no new ELF/resource measurement.
+- A formatting-only correction is prepared against this exact commit. No
+  runtime behavior or transaction semantics changed. The NX candidate remains
+  unaccepted pending a fresh exact-commit CI, including fault-injection
+  rollback, normal commit, post-audit and at least 32 KiB stack headroom.
+
 ## Latest exact-commit CI — WP05 complete alias topology (Run 49393894924)
 
 - Exact tested source commit: `51f506caefff15a12a9d90fec201636700359348`.

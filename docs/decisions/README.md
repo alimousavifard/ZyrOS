@@ -46,4 +46,4 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [048](ADR-048-xapic-ioapic-discovery-safe-initialization.md) | ADR-048: Staged xAPIC/IOAPIC discovery and fail-closed masking | Partially accepted — Gate A.1 accepted by CI #300; Gate A.2/B pending |
 | [049](ADR-049-wp05-active-root-apic-window-preflight.md) | WP05 active-root APIC window and transaction gates | A.2.1 accepted by CI #303; A.2.2.1 planning candidate |
 | [050](ADR-050-active-page-table-hhdm-nx-precondition.md) | WP05 active page-table HHDM NX precondition | Proposed; CI #308 completed ten-frame topology; NX transaction is ADR-051 candidate |
-| [051](ADR-051-active-table-hhdm-nx-transaction.md) | Transactional NX hardening for active page-table HHDM aliases | Proposed; QEMU-only candidate prepared; exact-commit CI and rollback proof pending |
+| [051](ADR-051-active-table-hhdm-nx-transaction.md) | Transactional NX hardening for active page-table HHDM aliases | Proposed; CI #309 stopped at Kernel Rustfmt before compilation; formatting correction prepared |

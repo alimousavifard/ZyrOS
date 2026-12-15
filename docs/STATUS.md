@@ -8,17 +8,17 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49393894924`** · `51f506caefff15a12a9d90fec201636700359348` | **Failed** · exception-test QEMU; complete ten-frame alias topology inventory passed; NX transaction candidate prepared |
+| Latest exact-commit CI | **Run `49504342358`** · `00ea609291225c74144e9b4d7a8cf9c0e359115d` | **Failed** · Kernel Rustfmt; NX transaction did not compile or run |
 | WP05 Gate A.1 | Run `49338123368` · `9106d521bcb634758a14c0f17290ef3313dfbbe9` | **Accepted** · pure APIC decoders and GSI topology |
 | WP05 Gate A.2.1 | Run `49361261614` | **Accepted** · active-root window/guards preflight, no-MSR snapshot and precise software-write evidence |
-| Current implementation candidate | Based on CI #308 | **WP05 Gate A.2.2.1** · ten active frames, ten unique 4 KiB HHDM aliases; all share one level-one PTE table; NX transaction awaits exact CI |
-| Latest Python regressions | Run `49393894924` | **429 passed** |
-| Project Metadata | Run `49393894924` | Passed |
-| Rustfmt / dependency governance | Run `49393894924` | Both Rustfmt workspaces passed; 86 packages inspected; 0 policy failures |
-| Memory Core / Hosted Platform | Run `49393894924` | Memory Core host 89 + compile-fail doc test passed; telemetry 90 + compile-fail doc test passed; freestanding and Hosted Platform contracts passed |
-| Clippy / Kernel / ELF / W^X | Run `49393894924` | Both Clippy jobs, Kernel Release, ELF inspection and W^X checks passed |
-| ISO / Normal QEMU | Run `49393894924` | Normal and exception ISOs built; Normal QEMU passed |
-| Exception-test QEMU | Run `49393894924` | Failed closed after topology report; ten executable 4 KiB HHDM aliases; no active PTE writes or TLB invalidations |
+| Current implementation candidate | Based on CI #309 | **WP05 Gate A.2.2.1-NX** · transactional NX candidate committed; CI stopped at Kernel Rustfmt; formatting-only correction prepared; compile/runtime proof pending |
+| Latest Python regressions | Run `49504342358` | **436 passed** |
+| Project Metadata | Run `49504342358` | Passed |
+| Rustfmt / dependency governance | Run `49504342358` | Hosted Platform Rustfmt passed; Kernel Rustfmt failed on 9 diff blocks in `buddy_page_table.rs`; dependency audit not reached |
+| Memory Core / Hosted Platform | Run `49504342358` | Not reached after Kernel Rustfmt failure |
+| Clippy / Kernel / ELF / W^X | Run `49504342358` | Not reached |
+| ISO / Normal QEMU | Run `49504342358` | Not reached |
+| Exception-test QEMU | Run `49504342358` | Not reached; workflow stopped at Kernel Rustfmt |
 | Production ELF | Run `49393894924` | 480,304 B; PT_LOAD memory union 1,807,743 B; allocated NOBITS 1,425,408 B; SHA-256 unchanged |
 | Validation ELF | Run `49393894924` | 629,864 B; PT_LOAD memory union 2,062,103 B; allocated NOBITS 1,609,728 B; validation `.bss` 1,544,192 B |
 | Bootstrap Stack | Run `49393894924` | High-water 23,736 B; minimum headroom 41,544 B; NX transaction stack budget not yet measured |
@@ -32,6 +32,40 @@ regression: the Ubuntu host-tools installation step took about 374.6 seconds
 because the selected `azure.archive.ubuntu.com` mirror delivered about
 60.9 KB/s. Kernel build and QEMU timings remained near the prior run. Do not
 remove validation gates to hide this external download delay.
+
+## CI #309 — transactional NX candidate stopped at Kernel Rustfmt
+
+Run `49504342358` tested exact source commit
+`00ea609291225c74144e9b4d7a8cf9c0e359115d` and failed after 1m18s at
+`scripts/format-rust-workspaces.sh --check`.
+
+All 436 Python repository tests and Project Metadata passed. Hosted Platform
+Rustfmt passed. Kernel Rustfmt reported nine diff blocks, all in
+`src/arch/x86_64/buddy_page_table.rs`: checkpoint match-arm layout, one
+function signature, long `Err`/`map_err` expressions, a volatile-read
+assignment, one boolean condition and the QEMU rollback-test `match`
+assignment. These are formatting-only differences emitted by the CI
+formatter; no Rust compiler or runtime result exists for this commit.
+
+The real resolved-dependency license audit is ordered after Rustfmt and was
+not reached. The uploaded governance artifact therefore contains only
+`platform/Cargo.lock`; it does not contain a dependency-license report.
+The `cargo metadata unavailable` text after the Python test summary is the
+expected diagnostic exercised by the repository's license-audit failure
+unit test before Rust is installed, not the real audit step.
+
+Memory Core, Hosted Platform compile/tests, Clippy, Kernel Release, ELF/W^X,
+ISO generation, resource-footprint reports and all QEMU profiles were not
+reached. No boot-diagnostics or ISO artifact was produced. The 480,304-byte
+Production ELF and 629,864-byte Validation ELF values remain the previous
+CI #308 measurements, not measurements from CI #309.
+
+A formatting-only correction is prepared against exact commit
+`00ea609291225c74144e9b4d7a8cf9c0e359115d`. It does not change NX logic,
+PTE bits, TLB operations, allocator ownership, static BSS or stack layout.
+The active-table NX transaction remains unaccepted until a fresh exact-commit
+CI passes formatting, compilation, rollback/QEMU and the 32 KiB stack budget.
+A.2.2.2 active APIC PTE publication and Gate B remain NO-GO.
 
 ## CI #308 complete active-table alias topology and NX transaction candidate
 
