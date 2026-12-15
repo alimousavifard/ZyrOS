@@ -274,7 +274,7 @@ The normal boot's expected production activation decision remains `NO-GO`.
 ## B2 — Interrupt controller and hardware timer
 
 The design phase is recorded in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
-WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted. CI #308 completed the ten-frame physical-alias topology. A QEMU-only transactional NX candidate was committed as `00ea609`, but CI #309 stopped at Kernel Rustfmt before compilation or QEMU. A formatting-only correction is prepared; A.2.2.1 remains unaccepted pending exact-commit build, rollback and stack-budget proof. A.2.2.2/2.2.3 and Gate B remain blocked.
+WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted. CI #308 completed the ten-frame physical-alias topology. A QEMU-only transactional NX candidate was committed, but CI #310 stopped at Kernel Rustfmt before compilation or QEMU. A second formatting-only correction is prepared; the candidate also requires an atomic hardware A/D update review before exact-commit build, rollback and stack-budget proof. A.2.2.1 remains unaccepted; A.2.2.2/2.2.3 and Gate B remain blocked.
 
 Required sequence:
 1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
@@ -383,18 +383,21 @@ PTE writes from hardware-managed Accessed-bit effects (ADR-031).
 
 CI Run `49393894924` completed the read-only alias topology: ten active
 page-table frames each have one 4 KiB RW/Supervisor/executable HHDM alias.
-The QEMU-only transactional NX candidate was committed as
-`00ea609291225c74144e9b4d7a8cf9c0e359115d`. CI #309 (Run `49504342358`)
-passed 436 Python tests and Project Metadata, then failed at Kernel Rustfmt
-with nine formatting diff blocks in `buddy_page_table.rs`. Hosted Platform
-Rustfmt passed. The dependency audit, Rust compilation, Clippy, ELF/W^X, ISO,
+The QEMU-only transactional NX candidate was committed and then tested by
+CI #310 (Run `49511551721`) on exact commit
+`4bbe90f4864af9edab96193e0b75f9b27b390498`. All 436 Python tests and Project
+Metadata passed; Hosted Platform Rustfmt passed. Kernel Rustfmt failed on
+block-valued match-arm trailing commas and the rollback-test `match`
+indentation. Dependency governance, Rust compilation, Clippy, ELF/W^X, ISO,
 resource reports and QEMU did not run.
 
-The formatting-only correction is prepared against the exact CI #309 commit.
+A formatting-only correction is prepared against the exact CI #310 commit.
 It does not change the NX algorithm. Do not remove the NX check or treat the
-candidate as compiled. A.2.2.1 remains unaccepted until exact-commit CI proves
-formatting, compilation, injected rollback, normal NX commit, complete alias
-audit and at least 32 KiB stack headroom at every transaction checkpoint.
+candidate as compiled. The separate hardware Accessed/Dirty atomic-update
+review in ADR-051 is still open. A.2.2.1 remains unaccepted until exact-commit
+CI proves formatting, compilation, injected rollback, normal NX commit,
+complete alias audit, A/D-safe PTE updates and at least 32 KiB stack headroom
+at every transaction checkpoint.
 
 A.2.2.2 active-root PTE publication and A.2.2.3 rollback/unmap/reclamation
 remain blocked until the active page-table HHDM precondition is proven.

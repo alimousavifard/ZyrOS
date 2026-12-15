@@ -1,3 +1,19 @@
+## Unreleased — CI #310 Rustfmt correction for active-table NX candidate
+
+- CI Run `49511551721` tested exact source commit
+  `4bbe90f4864af9edab96193e0b75f9b27b390498` and stopped after 1m08s at Kernel
+  Rustfmt. All 436 Python tests and Project Metadata passed; Hosted Platform
+  Rustfmt passed.
+- Applied the formatter-reported changes in
+  `src/arch/x86_64/buddy_page_table.rs`: remove trailing commas after
+  block-valued match arms in `ActiveTableNxCheckpointNamespace::phase` and
+  normalize the rollback-test `match` indentation.
+- No runtime or transaction behavior changed. Dependency governance,
+  compilation, Clippy, ELF/W^X, ISO, resource reports and QEMU were not reached.
+- The active-table NX transaction remains unaccepted. The hardware-managed
+  Accessed/Dirty atomic-update review in ADR-051 remains a separate
+  pre-acceptance requirement.
+
 ## Unreleased — CI #309 Rustfmt correction for active-table NX transaction
 
 - GitHub Actions Run `49504342358` tested exact source commit

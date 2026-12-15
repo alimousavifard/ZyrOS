@@ -1,3 +1,28 @@
+## Latest exact-commit CI — WP05 active-table NX transaction formatting follow-up (Run 49511551721)
+
+- Exact tested source commit: `4bbe90f4864af9edab96193e0b75f9b27b390498`.
+- GitHub Actions Run `49511551721` (CI #310): **FAILURE**, 1m08s, at
+  `scripts/format-rust-workspaces.sh --check`.
+- All 436 Python repository tests and Project Metadata passed.
+- Hosted Platform Rustfmt passed. Kernel Rustfmt reported formatting-only
+  differences in `src/arch/x86_64/buddy_page_table.rs`: block-valued match-arm
+  trailing commas in `ActiveTableNxCheckpointNamespace::phase` and indentation
+  of the QEMU rollback-test `match` assignment.
+- The real dependency-license audit is ordered after Rustfmt and was not
+  reached. The uploaded governance artifact contains only `platform/Cargo.lock`;
+  no resolved-dependency report was produced. The `cargo metadata unavailable`
+  report emitted after the Python test summary is a test-harness diagnostic,
+  not the actual dependency audit.
+- Memory Core, Hosted Platform compile/tests, Clippy, Kernel Release, ELF/W^X,
+  ISO generation, resource measurement and QEMU were not reached. No boot
+  diagnostics or ISO artifact was produced.
+- A formatting-only correction is prepared against this exact commit. It does
+  not change NX transaction behavior, PTE writes, TLB operations, allocation,
+  BSS or stack layout. The transaction remains uncompiled and unaccepted.
+- The separate pre-acceptance A/D review remains open: volatile PTE
+  read/modify/write must be replaced by an atomic update/retry protocol or
+  supported by a documented architecture-specific proof before acceptance.
+
 ## Latest exact-commit CI — WP05 active-table NX transaction formatting (Run 49504342358)
 
 - Exact tested source commit: `00ea609291225c74144e9b4d7a8cf9c0e359115d`.

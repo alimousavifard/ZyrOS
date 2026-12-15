@@ -1641,69 +1641,69 @@ impl ActiveTableNxCheckpointNamespace {
             (RollbackProbe, Stage::Entry) => "buddy_active_table_nx_probe_entry",
             (RollbackProbe, Stage::SnapshotsCollected) => {
                 "buddy_active_table_nx_probe_snapshots_collected"
-            },
+            }
             (RollbackProbe, Stage::PlansBuilt) => "buddy_active_table_nx_probe_plans_built",
             (RollbackProbe, Stage::PrewriteRevalidated) => {
                 "buddy_active_table_nx_probe_prewrite_revalidated"
-            },
+            }
             (RollbackProbe, Stage::PtesPublished) => "buddy_active_table_nx_probe_ptes_published",
             (RollbackProbe, Stage::FaultInjected) => "buddy_active_table_nx_probe_fault_injected",
             (RollbackProbe, Stage::RollbackPtesValidated) => {
                 "buddy_active_table_nx_probe_rollback_ptes_validated"
-            },
+            }
             (RollbackProbe, Stage::RollbackPtesRestored) => {
                 "buddy_active_table_nx_probe_rollback_ptes_restored"
-            },
+            }
             (RollbackProbe, Stage::RollbackTlbInvalidated) => {
                 "buddy_active_table_nx_probe_rollback_tlb_invalidated"
-            },
+            }
             (RollbackProbe, Stage::RollbackTranslationsVerified) => {
                 "buddy_active_table_nx_probe_rollback_translations_verified"
-            },
+            }
             (RollbackProbe, Stage::RollbackAliasAuditVerified) => {
                 "buddy_active_table_nx_probe_rollback_alias_audit_verified"
-            },
+            }
             (RollbackProbe, Stage::TlbInvalidationsComplete) => {
                 "buddy_active_table_nx_probe_tlb_invalidations_complete"
-            },
+            }
             (RollbackProbe, Stage::PtesVerified) => "buddy_active_table_nx_probe_ptes_verified",
             (RollbackProbe, Stage::AliasAuditComplete) => {
                 "buddy_active_table_nx_probe_alias_audit_complete"
-            },
+            }
             (RollbackProbe, Stage::Complete) => "buddy_active_table_nx_probe_complete",
             (Commit, Stage::Entry) => "buddy_active_table_nx_commit_entry",
             (Commit, Stage::SnapshotsCollected) => {
                 "buddy_active_table_nx_commit_snapshots_collected"
-            },
+            }
             (Commit, Stage::PlansBuilt) => "buddy_active_table_nx_commit_plans_built",
             (Commit, Stage::PrewriteRevalidated) => {
                 "buddy_active_table_nx_commit_prewrite_revalidated"
-            },
+            }
             (Commit, Stage::PtesPublished) => "buddy_active_table_nx_commit_ptes_published",
             (Commit, Stage::FaultInjected) => "buddy_active_table_nx_commit_fault_injected",
             (Commit, Stage::TlbInvalidationsComplete) => {
                 "buddy_active_table_nx_commit_tlb_invalidations_complete"
-            },
+            }
             (Commit, Stage::PtesVerified) => "buddy_active_table_nx_commit_ptes_verified",
             (Commit, Stage::AliasAuditComplete) => {
                 "buddy_active_table_nx_commit_alias_audit_complete"
-            },
+            }
             (Commit, Stage::Complete) => "buddy_active_table_nx_commit_complete",
             (Commit, Stage::RollbackPtesValidated) => {
                 "buddy_active_table_nx_commit_rollback_ptes_validated"
-            },
+            }
             (Commit, Stage::RollbackPtesRestored) => {
                 "buddy_active_table_nx_commit_rollback_ptes_restored"
-            },
+            }
             (Commit, Stage::RollbackTlbInvalidated) => {
                 "buddy_active_table_nx_commit_rollback_tlb_invalidated"
-            },
+            }
             (Commit, Stage::RollbackTranslationsVerified) => {
                 "buddy_active_table_nx_commit_rollback_translations_verified"
-            },
+            }
             (Commit, Stage::RollbackAliasAuditVerified) => {
                 "buddy_active_table_nx_commit_rollback_alias_audit_verified"
-            },
+            }
         }
     }
 }
@@ -2950,19 +2950,19 @@ pub fn run(
     // active APIC planner is allowed to inspect or allocate its transaction.
     #[cfg(feature = "qemu-hhdm-nx-rollback-test")]
     let active_table_nx_rollback_test_verified = match commit_active_table_hhdm_nx_transition(
-            active,
-            direct_map,
-            refreshed_active_page_table_frames,
-            physical_alias_records,
-            Some(ACTIVE_TABLE_NX_ROLLBACK_TEST_FAULT_AFTER_INVALIDATIONS),
-            stack_start,
-            stack_end,
-            &mut stack_checkpoint,
-        ) {
-            Err(error) if error == ACTIVE_TABLE_NX_ROLLBACK_TEST_RECOVERED => true,
-            Err(_) => return Err(ACTIVE_TABLE_NX_ROLLBACK_TEST_FAILED),
-            Ok(_) => return Err("active-table NX rollback fault injection did not trigger"),
-        };
+        active,
+        direct_map,
+        refreshed_active_page_table_frames,
+        physical_alias_records,
+        Some(ACTIVE_TABLE_NX_ROLLBACK_TEST_FAULT_AFTER_INVALIDATIONS),
+        stack_start,
+        stack_end,
+        &mut stack_checkpoint,
+    ) {
+        Err(error) if error == ACTIVE_TABLE_NX_ROLLBACK_TEST_RECOVERED => true,
+        Err(_) => return Err(ACTIVE_TABLE_NX_ROLLBACK_TEST_FAILED),
+        Ok(_) => return Err("active-table NX rollback fault injection did not trigger"),
+    };
 
     #[cfg(not(feature = "qemu-hhdm-nx-rollback-test"))]
     let active_table_nx_rollback_test_verified = false;

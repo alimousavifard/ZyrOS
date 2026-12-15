@@ -1,9 +1,28 @@
 # ADR-051: Transactional NX hardening for active page-table HHDM aliases
 
-- **Status:** Proposed — candidate committed as `00ea609`; CI #309 stopped at Kernel Rustfmt before compilation; formatting-only correction prepared; exact-commit QEMU rollback proof pending.
+- **Status:** Proposed — CI #310 stopped at Kernel Rustfmt before compilation; formatting-only correction prepared against exact commit `4bbe90f`; A/D atomic-update review and exact-commit QEMU proof pending.
 - **Date:** 2026-12-15
 - **Scope:** WP05 Gate A.2.2.1 prerequisite; QEMU validation path only.
 - **Related:** ADR-024, ADR-025, ADR-026, ADR-031, ADR-049, ADR-050.
+
+## CI #310 formatting follow-up
+
+Run `49511551721` tested exact source commit
+`4bbe90f4864af9edab96193e0b75f9b27b390498` and stopped at Kernel Rustfmt
+after 1m08s. The 436 Python regressions, Project Metadata and Hosted Platform
+Rustfmt passed. Kernel Rustfmt requested removal of trailing commas after
+block-valued match arms in `ActiveTableNxCheckpointNamespace::phase` and
+standard indentation of the rollback-test `match` expression. No Rust
+compilation or runtime validation occurred. The real dependency audit is
+after Rustfmt and was not reached; the post-unittest `cargo metadata
+unavailable` report is emitted by a test diagnostic, not the workflow audit.
+
+A formatting-only correction is prepared against this exact commit. It does
+not alter the transaction. The hardware-managed Accessed/Dirty review below
+remains a separate blocker: volatile read/modify/write is not accepted as a
+proof that hardware-set A/D bits cannot be lost. The transaction must use an
+atomic compare-exchange/retry update, or a documented and tested x86-specific
+ordering proof, before acceptance.
 
 ## CI #309 implementation attempt
 

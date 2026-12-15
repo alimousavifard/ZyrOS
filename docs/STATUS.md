@@ -8,17 +8,17 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49504342358`** · `00ea609291225c74144e9b4d7a8cf9c0e359115d` | **Failed** · Kernel Rustfmt; NX transaction did not compile or run |
+| Latest exact-commit CI | **Run `49511551721`** · `4bbe90f4864af9edab96193e0b75f9b27b390498` | **Failed** · Kernel Rustfmt; NX transaction did not compile or run |
 | WP05 Gate A.1 | Run `49338123368` · `9106d521bcb634758a14c0f17290ef3313dfbbe9` | **Accepted** · pure APIC decoders and GSI topology |
 | WP05 Gate A.2.1 | Run `49361261614` | **Accepted** · active-root window/guards preflight, no-MSR snapshot and precise software-write evidence |
-| Current implementation candidate | Based on CI #309 | **WP05 Gate A.2.2.1-NX** · transactional NX candidate committed; CI stopped at Kernel Rustfmt; formatting-only correction prepared; compile/runtime proof pending |
-| Latest Python regressions | Run `49504342358` | **436 passed** |
-| Project Metadata | Run `49504342358` | Passed |
-| Rustfmt / dependency governance | Run `49504342358` | Hosted Platform Rustfmt passed; Kernel Rustfmt failed on 9 diff blocks in `buddy_page_table.rs`; dependency audit not reached |
-| Memory Core / Hosted Platform | Run `49504342358` | Not reached after Kernel Rustfmt failure |
-| Clippy / Kernel / ELF / W^X | Run `49504342358` | Not reached |
-| ISO / Normal QEMU | Run `49504342358` | Not reached |
-| Exception-test QEMU | Run `49504342358` | Not reached; workflow stopped at Kernel Rustfmt |
+| Current implementation candidate | Based on CI #310 | **WP05 Gate A.2.2.1-NX** · transactional NX candidate committed; CI stopped at Kernel Rustfmt; second formatting-only correction prepared; compile/runtime proof and atomic A/D update review pending |
+| Latest Python regressions | Run `49511551721` | **436 passed** |
+| Project Metadata | Run `49511551721` | Passed |
+| Rustfmt / dependency governance | Run `49511551721` | Hosted Platform Rustfmt passed; Kernel Rustfmt failed on block match-arm commas and rollback-test match indentation; dependency audit not reached |
+| Memory Core / Hosted Platform | Run `49511551721` | Not reached after Kernel Rustfmt failure |
+| Clippy / Kernel / ELF / W^X | Run `49511551721` | Not reached |
+| ISO / Normal QEMU | Run `49511551721` | Not reached |
+| Exception-test QEMU | Run `49511551721` | Not reached; workflow stopped at Kernel Rustfmt |
 | Production ELF | Run `49393894924` | 480,304 B; PT_LOAD memory union 1,807,743 B; allocated NOBITS 1,425,408 B; SHA-256 unchanged |
 | Validation ELF | Run `49393894924` | 629,864 B; PT_LOAD memory union 2,062,103 B; allocated NOBITS 1,609,728 B; validation `.bss` 1,544,192 B |
 | Bootstrap Stack | Run `49393894924` | High-water 23,736 B; minimum headroom 41,544 B; NX transaction stack budget not yet measured |
@@ -32,6 +32,35 @@ regression: the Ubuntu host-tools installation step took about 374.6 seconds
 because the selected `azure.archive.ubuntu.com` mirror delivered about
 60.9 KB/s. Kernel build and QEMU timings remained near the prior run. Do not
 remove validation gates to hide this external download delay.
+
+## CI #310 — active-table NX candidate stopped at Kernel Rustfmt
+
+Run `49511551721` tested exact source commit
+`4bbe90f4864af9edab96193e0b75f9b27b390498` and failed after 1m08s at
+`scripts/format-rust-workspaces.sh --check`.
+
+All 436 Python repository tests and Project Metadata passed. Hosted Platform
+Rustfmt passed. Kernel Rustfmt reported formatting-only differences in
+`src/arch/x86_64/buddy_page_table.rs`: 18 trailing commas after block-valued
+match arms in `ActiveTableNxCheckpointNamespace::phase` and indentation of
+the `commit_active_table_hhdm_nx_transition` rollback-test match expression.
+The workflow stopped before dependency governance, Rust compilation, Clippy,
+ELF/W^X, ISO generation, resource measurement or QEMU.
+
+The `cargo metadata unavailable` license report printed after the Python
+unittest summary is the diagnostic exercised by a repository unit test; the
+actual `Audit resolved dependency licenses` workflow step is ordered after
+Rustfmt and was not reached. The governance artifact contains only
+`platform/Cargo.lock`, not a resolved-dependency report.
+
+A formatting-only correction is prepared against exact commit
+`4bbe90f4864af9edab96193e0b75f9b27b390498`. No transaction semantics, PTE
+mutation, TLB operations, allocator ownership, static BSS or stack layout
+change. The active-table NX candidate remains uncompiled and unaccepted.
+Separately, the pre-acceptance review in ADR-051 remains open: volatile
+read/modify/write of PTEs must be replaced by atomic compare-exchange/retry
+that preserves hardware Accessed/Dirty updates, or justified by a tested
+architecture-specific proof. A.2.2.2 and Gate B remain NO-GO.
 
 ## CI #309 — transactional NX candidate stopped at Kernel Rustfmt
 

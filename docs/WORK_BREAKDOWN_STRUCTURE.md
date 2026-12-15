@@ -34,7 +34,7 @@ a higher level until its dependencies and design are understood.
 | `ZYR.02.01.01.003` | MADT/FADT bounded snapshots | Accepted by exact-commit CI Run `49159012712`; legacy alias B2.0B.2 |
 | `ZYR.02.01.01.004` | PAT discovery and UC MMIO mapping | Accepted by exact-commit CI Run `49213185875` |
 | `ZYR.02.01.02` | Interrupt and timer architecture | Planned; requires MADT/FADT and PAT/MMIO |
-| `ZYR.02.01.02.001` | APIC resources, xAPIC/IOAPIC, IRQ vectoring and dispatch | In Progress — WP01–WP04, WP05 Gate A.1 and A.2.1 accepted; CI #308 completed ten-frame alias topology; active-table NX transaction candidate pending exact CI |
+| `ZYR.02.01.02.001` | APIC resources, xAPIC/IOAPIC, IRQ vectoring and dispatch | In Progress — WP01–WP04, WP05 Gate A.1 and A.2.1 accepted; CI #308 completed ten-frame alias topology; active-table NX candidate committed; CI #310 stopped at Kernel Rustfmt; atomic A/D review and runtime proof pending |
 | `ZYR.02.01.02.002` | Hardware timer calibration and one-shot timer | Planned; legacy alias B2.2 |
 | `ZYR.02.01.02.003` | Timer/IRQ QEMU proof and route enablement | Planned; legacy aliases B2.3/B2.4 |
 | `ZYR.02.02` | CPU execution and concurrency | Boot-time BSP only; SMP/threading/scheduling remain future work |
@@ -199,7 +199,7 @@ boot contract.
 | `ZYR.02.01.02.001-WP02` | Complete active-root alias inventory for APIC pages | Accepted — exact-commit CI Run `49262902548`, commit `2c0d2572b37373f5941bac6a5b6c76935d516908` |
 | `ZYR.02.01.02.001-WP03` | Read-only APIC-base mode snapshot | Accepted — exact-commit CI Run `49281404088`, commit `e1b0646aa23f17ea579a9b8846f863e4a100e74b` |
 | `ZYR.02.01.02.001-WP04` | Detached test-only APIC UC mapping transaction | Accepted — exact-commit CI Run `49309782137`, commit `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc`; eight specialized QEMU profiles passed |
-| `ZYR.02.01.02.001-WP05` | xAPIC/IOAPIC discovery and safe initialization | Gate A.1 and A.2.1 accepted; CI #308 completed alias topology; QEMU-only NX transaction candidate prepared; active-root publication and volatile access remain blocked |
+| `ZYR.02.01.02.001-WP05` | xAPIC/IOAPIC discovery and safe initialization | Gate A.1 and A.2.1 accepted; CI #308 completed alias topology; QEMU-only NX transaction candidate committed; CI #310 stopped at Kernel Rustfmt; atomic A/D update review and active-root publication remain blocked |
 | `ZYR.02.01.02.001-WP06` | IRQ entry and dispatch contract | Normalized frame, register preservation, exception/IRQ separation, spurious-vector and EOI tests |
 
 **WP01 state:** Accepted by exact-commit CI Run `49253447815` on source
@@ -375,8 +375,8 @@ route may be enabled by WP05.
 | `ZYR.02.01.02.001-WP05-T002` | Pure IOAPIC ID/Version decoders, supported-version policy and MADT ID reconciliation | A.1 | Accepted by exact-commit CI #300 |
 | `ZYR.02.01.02.001-WP05-T003` | Checked inclusive GSI interval derivation, selector ceiling and overlap rejection | A.1 | Accepted by exact-commit CI #300 |
 | `ZYR.02.01.02.001-WP05-A2.1` | Fixed active-root APIC window and guard-page read-only preflight | A.2.1 | Accepted by exact-commit CI Run `49361261614` |
-| `ZYR.02.01.02.001-WP05-A2.2.1` | Active-root transaction plan: table inventory/HHDM audit, zero-alias PAT evidence, exact frame budget and local INVLPG plans | A.2.2.1 | CI #308 completed ten-frame physical-alias inventory; ADR-051 NX-only transaction candidate prepared; exact-commit CI and rollback proof pending |
-| `ZYR.02.01.02.001-WP05-A2.2.1-NX` | Audit and harden every active page-table HHDM alias to RW/Supervisor/NX; reject large or multiply aliased leaves pending a separate design | A.2.2.1 prerequisite | Candidate commit `00ea609`; CI #309 failed Kernel Rustfmt before compile/QEMU; formatting-only correction prepared; runtime rollback and stack budget pending |
+| `ZYR.02.01.02.001-WP05-A2.2.1` | Active-root transaction plan: table inventory/HHDM audit, zero-alias PAT evidence, exact frame budget and local INVLPG plans | A.2.2.1 | CI #308 completed ten-frame physical-alias inventory; ADR-051 NX-only transaction candidate committed; CI #310 stopped at Kernel Rustfmt; compile/rollback proof pending |
+| `ZYR.02.01.02.001-WP05-A2.2.1-NX` | Audit and harden every active page-table HHDM alias to RW/Supervisor/NX; reject large or multiply aliased leaves pending a separate design | A.2.2.1 prerequisite | Candidate commit `4bbe90f`; CI #310 failed Kernel Rustfmt before compile/QEMU; formatting-only correction prepared; atomic A/D review, runtime rollback and stack budget pending |
 | `ZYR.02.01.02.001-WP05-T004` | Active-root PTE publication with exact-UC RW/Supervisor/NX leaves and local INVLPG | A.2.2.2 | Not started; depends on A.2.2.1 acceptance |
 | `ZYR.02.01.02.001-WP05-T005` | Partial-failure rollback, IF/CR3/CR4 revalidation, unmap and post-unmap alias proof | A.2.2.3 | Not started; no SMP shootdown implied |
 | `ZYR.02.01.02.001-WP05-T006` | Local APIC Version and IOAPIC ID/Version register reads through reviewed volatile accessor | B | Blocked on Gate A acceptance and explicit first-volatile-access review |
