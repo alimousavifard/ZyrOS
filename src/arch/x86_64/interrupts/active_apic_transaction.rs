@@ -5,7 +5,8 @@
 //! a complete active-table inventory, writable supervisor HHDM aliases for
 //! the existing table pages, an empty target/guard window, zero pre-existing
 //! APIC physical aliases, a fresh exact-UC PAT token, the exact number of
-//! missing intermediate tables, and local INVLPG plans for every target page.
+//! missing intermediate tables, and local INVLPG plans for every target page
+//! and both unmapped guard pages.
 //! It deliberately performs no PTE writes and executes no TLB instruction.
 
 use crate::arch::x86_64::{
@@ -27,6 +28,8 @@ use super::{
 };
 
 const PAGE_BYTES: u64 = 4096;
+const APIC_GUARD_PAGE_COUNT: usize = 2;
+const MAX_APIC_TLB_PLAN_COUNT: usize = MAX_APIC_MMIO_PAGES + APIC_GUARD_PAGE_COUNT;
 const PRESENT: u64 = 1 << 0;
 const WRITABLE: u64 = 1 << 1;
 const USER_ACCESSIBLE: u64 = 1 << 2;
@@ -42,6 +45,7 @@ pub(crate) struct ActiveApicTransactionPlanReport {
     required_table_frames: u8,
     alias_record_count: u16,
     alias_storage_bytes: u16,
+    guard_page_count: u8,
     tlb_plan_count: u8,
     pat_uc_index: u8,
 }
@@ -61,6 +65,9 @@ impl ActiveApicTransactionPlanReport {
     }
     pub(crate) const fn alias_storage_bytes(self) -> u16 {
         self.alias_storage_bytes
+    }
+    pub(crate) const fn guard_page_count(self) -> u8 {
+        self.guard_page_count
     }
     pub(crate) const fn tlb_plan_count(self) -> u8 {
         self.tlb_plan_count
@@ -229,29 +236,43 @@ pub(crate) fn prepare_active_transaction_plan(
     }
 
     // Prepare every invalidation plan before a future implementation is
-    // allowed to publish a PTE. This gate only proves the strategy; it does
-    // not execute the plan.
-    let mut plans: [Option<TlbInvalidationPlan>; MAX_APIC_MMIO_PAGES] =
+    // allowed to publish a PTE. Include both guard pages as well as every
+    // target page, and retain the plans only long enough to prove the strategy.
+    // This gate remains read-only: it does not execute any plan.
+    let expected_plan_count = window
+        .page_count()
+        .checked_add(APIC_GUARD_PAGE_COUNT)
+        .ok_or(ActiveApicTransactionPlanError::ArithmeticOverflow)?;
+    if expected_plan_count > MAX_APIC_TLB_PLAN_COUNT {
+        return Err(ActiveApicTransactionPlanError::InvalidEvidence);
+    }
+
+    let mut plans: [Option<TlbInvalidationPlan>; MAX_APIC_TLB_PLAN_COUNT] =
         core::array::from_fn(|_| None);
+    let mut plan_count = 0usize;
+
+    append_current_page_invlpg_plan(
+        &mut plans,
+        &mut plan_count,
+        window.leading_guard(),
+        cpu_before,
+    )?;
     for index in 0..window.page_count() {
         let address = window
             .page_at(index)
             .ok_or(ActiveApicTransactionPlanError::ArithmeticOverflow)?;
-        let plan = tlb::plan_invalidation(
-            TlbInvalidationRequest::Page {
-                linear_address: address.value(),
-                pcid: cpu_before.current_pcid(),
-                include_global: true,
-            },
-            cpu_before,
-        )
-        .map_err(|_| ActiveApicTransactionPlanError::TlbPlanFailed)?;
-        if plan.strategy() != TlbInvalidationStrategy::InvlpgCurrentPage {
-            return Err(ActiveApicTransactionPlanError::UnsupportedTlbStrategy);
-        }
-        plans[index] = Some(plan);
+        append_current_page_invlpg_plan(&mut plans, &mut plan_count, address, cpu_before)?;
     }
-    if plans[..window.page_count()].iter().any(Option::is_none) {
+    append_current_page_invlpg_plan(
+        &mut plans,
+        &mut plan_count,
+        window.trailing_guard(),
+        cpu_before,
+    )?;
+
+    if plan_count != expected_plan_count
+        || plans[..plan_count].iter().any(Option::is_none)
+    {
         return Err(ActiveApicTransactionPlanError::TlbPlanFailed);
     }
 
@@ -274,9 +295,41 @@ pub(crate) fn prepare_active_transaction_plan(
             .map_err(|_| ActiveApicTransactionPlanError::InvalidEvidence)?,
         alias_storage_bytes: u16::try_from(core::mem::size_of_val(&alias_storage))
             .map_err(|_| ActiveApicTransactionPlanError::InvalidEvidence)?,
-        tlb_plan_count: window.page_count() as u8,
+        guard_page_count: APIC_GUARD_PAGE_COUNT as u8,
+        tlb_plan_count: u8::try_from(plan_count)
+            .map_err(|_| ActiveApicTransactionPlanError::InvalidEvidence)?,
         pat_uc_index,
     })
+}
+
+fn append_current_page_invlpg_plan(
+    plans: &mut [Option<TlbInvalidationPlan>; MAX_APIC_TLB_PLAN_COUNT],
+    plan_count: &mut usize,
+    address: VirtualAddress,
+    cpu: TlbCpuState,
+) -> Result<(), ActiveApicTransactionPlanError> {
+    let plan = tlb::plan_invalidation(
+        TlbInvalidationRequest::Page {
+            linear_address: address.value(),
+            pcid: cpu.current_pcid(),
+            include_global: true,
+        },
+        cpu,
+    )
+    .map_err(|_| ActiveApicTransactionPlanError::TlbPlanFailed)?;
+
+    if plan.strategy() != TlbInvalidationStrategy::InvlpgCurrentPage {
+        return Err(ActiveApicTransactionPlanError::UnsupportedTlbStrategy);
+    }
+
+    let slot = plans
+        .get_mut(*plan_count)
+        .ok_or(ActiveApicTransactionPlanError::TlbPlanFailed)?;
+    *slot = Some(plan);
+    *plan_count = (*plan_count)
+        .checked_add(1)
+        .ok_or(ActiveApicTransactionPlanError::TlbPlanFailed)?;
+    Ok(())
 }
 
 fn audit_active_table_hhdm(

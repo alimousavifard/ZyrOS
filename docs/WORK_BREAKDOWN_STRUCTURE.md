@@ -199,7 +199,7 @@ boot contract.
 | `ZYR.02.01.02.001-WP02` | Complete active-root alias inventory for APIC pages | Accepted — exact-commit CI Run `49262902548`, commit `2c0d2572b37373f5941bac6a5b6c76935d516908` |
 | `ZYR.02.01.02.001-WP03` | Read-only APIC-base mode snapshot | Accepted — exact-commit CI Run `49281404088`, commit `e1b0646aa23f17ea579a9b8846f863e4a100e74b` |
 | `ZYR.02.01.02.001-WP04` | Detached test-only APIC UC mapping transaction | Accepted — exact-commit CI Run `49309782137`, commit `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc`; eight specialized QEMU profiles passed |
-| `ZYR.02.01.02.001-WP05` | xAPIC/IOAPIC discovery and safe initialization | Gate A.1/A.2.1/A.2.2.1 accepted by exact-commit Run `49592809932`; active-root mapping A.2.2.2 is next; rollback/unmap A.2.2.3 and Gate B remain separately gated |
+| `ZYR.02.01.02.001-WP05` | xAPIC/IOAPIC discovery and safe initialization | Gate A.1/A.2.1/A.2.2.1 accepted; ADR-053 design passed Run `49601175481`; A.2.2.2-01 guard-plan candidate awaits CI; active PTE publication, A.2.2.3 rollback and Gate B remain separately gated |
 | `ZYR.02.01.02.001-WP06` | IRQ entry and dispatch contract | Normalized frame, register preservation, exception/IRQ separation, spurious-vector and EOI tests |
 
 **WP01 state:** Accepted by exact-commit CI Run `49253447815` on source
@@ -377,7 +377,7 @@ route may be enabled by WP05.
 | `ZYR.02.01.02.001-WP05-A2.1` | Fixed active-root APIC window and guard-page read-only preflight | A.2.1 | Accepted by exact-commit CI Run `49361261614` |
 | `ZYR.02.01.02.001-WP05-A2.2.1` | Active-root transaction plan: table inventory/HHDM audit, zero-alias PAT evidence, exact frame budget and local INVLPG plans | A.2.2.1 | **Accepted — Run `49592809932`**; A/D-safe CAS probe, 11-frame NX commit, five-invalidation rollback, all nine QEMU profiles and resource gates passed |
 | `ZYR.02.01.02.001-WP05-A2.2.1-NX` | Audit and harden every active page-table HHDM alias to RW/Supervisor/NX; reject large or multiply aliased leaves pending a separate design | A.2.2.1 prerequisite | **Accepted — Run `49592809932`**; 11/11 NX updates, A/D-safe CAS and rollback verified; 41,544 B minimum Stack headroom; Production ELF bit-identical to CI #313 |
-| `ZYR.02.01.02.001-WP05-T004` | Active-root PTE publication with exact-UC RW/Supervisor/NX leaves and local INVLPG for target and both guard pages | A.2.2.2 | Ready for implementation under proposed ADR-053; depends on accepted A.2.2.1 |
+| `ZYR.02.01.02.001-WP05-T004` | Active-root PTE publication with exact-UC RW/Supervisor/NX leaves and local INVLPG for target and both guard pages | A.2.2.2 | ADR-053 design CI-validated by Run `49601175481`; A.2.2.2-01 guard-plan code candidate prepared, exact-commit CI pending; no APIC PTE publication |
 | `ZYR.02.01.02.001-WP05-T005` | Partial-failure rollback, IF/CR3/CR4 revalidation, unmap and post-unmap alias proof | A.2.2.3 | Not started; no SMP shootdown implied |
 | `ZYR.02.01.02.001-WP05-T006` | Local APIC Version and IOAPIC ID/Version register reads through reviewed volatile accessor | B | Blocked on Gate A acceptance and explicit first-volatile-access review |
 | `ZYR.02.01.02.001-WP05-T007` | Enumerate every IOAPIC RTE, set mask bit and verify read-back without changing vector/destination or writing high dwords | B | Blocked on T006 review and validation |

@@ -1,3 +1,32 @@
+## Unreleased — WP05 A.2.2.2-01 candidate: include APIC guard pages in INVLPG planning
+
+- Extend the fixed-capacity active APIC TLB plan from `page_count` to
+  `page_count + 2`, covering every target page and both unmapped guards.
+- Keep this phase read-only: it creates local `INVLPG` plans but performs no
+  PTE write, TLB instruction or MMIO access. No new frame allocation is added;
+  the existing preflight still zeroes and releases its three temporary frames.
+- Report `guard_pages=2` and the total plan count in the QEMU serial marker;
+  require the updated marker in all eight specialized profiles and forbid it
+  in Normal Boot.
+- Exact-commit CI for this code candidate is pending.
+
+## Unreleased — CI Run 49601175481 validated ADR-053 documentation
+
+- Documentation-only commit `109932d1d076b2a079919fe9a1eda6a99fd664c7`
+  (`docs(apic): specify active-root UC mapping publication`) passed the
+  repository regressions (448), Project Metadata, both Rustfmt workspaces,
+  86-package dependency audit, Memory Core, Hosted Platform (33 tests), both
+  Clippy jobs, Kernel Release, ELF/W^X, both ISO builds and all nine QEMU
+  profiles.
+- The active APIC transaction remained read-only. All eight specialized
+  profiles reported two target-page TLB plans; no APIC PTE write, TLB
+  invalidation or MMIO dereference occurred.
+- Production and validation ELF identities and resource footprints remained
+  unchanged from Run 49592809932. Stack high-water and allocator peaks were
+  also unchanged.
+- This accepts the documentation commit only. Guard-page INVLPG planning and
+  active-root PTE publication remain separate code gates.
+
 ## Unreleased — WP05 Gate A.2.2.2 active APIC mapping design (ADR-053)
 
 - Defined the next active-root publication boundary without adding Rust behavior.

@@ -274,7 +274,7 @@ The normal boot's expected production activation decision remains `NO-GO`.
 ## B2 — Interrupt controller and hardware timer
 
 The design phase is recorded in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
-WP01 through WP04, WP05 Gate A.1, Gate A.2.1 and Gate A.2.2.1 are accepted within their stated QEMU-only scope. Exact-commit CI Run `49592809932` passed the atomic `AtomicU64` CAS/retry implementation, deterministic A/D publication/rollback probe, 11-frame NX commit, five-invalidation rollback, all nine QEMU profiles and production-image invariance. Gate A.2.2.2 active-root APIC PTE publication is now the next implementation stage; Gate A.2.2.3 rollback/unmap/reclamation and Gate B register access remain blocked until their own acceptance evidence. Production CR3 remains NO-GO.
+WP01 through WP04, WP05 Gate A.1, Gate A.2.1 and Gate A.2.2.1 are accepted within their stated QEMU-only scope. Exact-commit CI Run `49592809932` validated the atomic `AtomicU64` CAS/retry implementation and A/D-preserving NX rollback. Documentation-only Commit `109932d1d076b2a079919fe9a1eda6a99fd664c7` then recorded ADR-053 and passed exact-commit CI Run `49601175481` (448 Python regressions, both Rustfmt workspaces, dependency audit, Rust builds/Clippy, ELF/W^X, ISO and all nine QEMU profiles). That run still reported only two target-page INVLPG plans; no active APIC PTE was published. A.2.2.2-DOC is CI-validated; A.2.2.2-01 now extends the read-only plan to both guard pages and is awaiting exact-commit CI. Actual APIC PTE publication and A.2.2.3 rollback/reclamation remain separate future gates. Production CR3 and Gate B remain NO-GO.
 
 Required sequence:
 1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
@@ -308,23 +308,27 @@ Required sequence:
       profiles and the 32 KiB Stack reserve. Production ELF is bit-identical to
       CI #313 and no permanent BSS was added. ADR-050/051/052 are accepted for
       this QEMU-only scope.
-9. **B2.1-WP05 Gate A.2.2.2 — active-root PTE publication:** ready for
-    implementation under proposed ADR-053. Map only exact-UC 4 KiB
-    RW/Supervisor/NX leaves; rebuild fresh TLB plans for every target page and
-    both guard pages; publish only after frame ownership, PAT, alias, CPU-state
-    and empty-window revalidation.
-10. **B2.1-WP05 Gate A.2.2.3 — rollback/unmap/reclamation:** pending A.2.2.2;
-    partial-failure injection, IF/CR3/CR4 revalidation, guard/target invalidation,
-    post-unmap alias audit and frame ownership/reclamation proof.
-11. **B2.1-WP05 Gate B — register discovery and fail-closed IOAPIC masking:** only
+9. **B2.1-WP05 Gate A.2.2.2-DOC — active mapping design:** accepted as a
+    documentation-only commit by exact-commit CI Run `49601175481`. ADR-053
+    specifies the bounded active-root publication boundary; no PTE was written.
+10. **B2.1-WP05 Gate A.2.2.2-01 — target and guard INVLPG planning:** current
+    implementation candidate extends the bounded plan to `page_count + 2`,
+    including both guards. Exact-commit CI is pending.
+11. **B2.1-WP05 Gate A.2.2.2-02 — active-root PTE publication:** next after
+    A.2.2.2-01 acceptance. Map only exact-UC 4 KiB RW/Supervisor/NX leaves
+    after fresh ownership, PAT, alias, CPU-state and empty-window checks.
+12. **B2.1-WP05 Gate A.2.2.3 — rollback/unmap/reclamation:** separate gate for
+    partial-failure injection, guard/target invalidation, post-unmap alias
+    audit and safe frame reclamation.
+13. **B2.1-WP05 Gate B — register discovery and fail-closed IOAPIC masking:** only
     after Gate A acceptance and a separate first-volatile-access review. Read
     Local APIC Version and IOAPIC ID/Version; mask and read back every RTE; never
     unmask an external route.
-12. **B2.2 — IRQ entry and dispatch:** normalized assembly frame, register
+14. **B2.2 — IRQ entry and dispatch:** normalized assembly frame, register
     preservation, exception/IRQ separation, spurious-vector and EOI contracts.
-13. **B2.3 — Hardware timer and QEMU proof:** PM-timer/PIT calibration and a
+15. **B2.3 — Hardware timer and QEMU proof:** PM-timer/PIT calibration and a
     separately gated one-shot Local APIC timer proof after IRQ dispatch acceptance.
-14. **B2.4 — External routes:** individually enabled IOAPIC routes with
+16. **B2.4 — External routes:** individually enabled IOAPIC routes with
     source-specific tests and recovery, only after the preceding safety gates.
 
 ### B2.0A — RSDP handoff accepted
@@ -412,23 +416,36 @@ PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B). The validation ELF
 is 647,560 B; its validation `.bss` remains 1,544,192 B. No permanent BSS was
 added.
 
-The read-only APIC transaction plan reports two APIC pages, 11 active table
-frames, three missing intermediate tables, three temporary frames zeroed and
-released, zero pre-existing APIC aliases, two target-page TLB plans and PAT UC
-index 3. It still performs no APIC mapping PTE write, TLB invalidation or
-MMIO dereference. ADR-050, ADR-051 and ADR-052 are accepted only for this
-single-BSP, IF=0, QEMU-validation scope.
+The read-only APIC transaction plan in Run `49601175481` reports two APIC
+pages, 11 active table frames, three missing intermediate tables, three
+temporary frames zeroed and released, zero pre-existing APIC aliases, two
+target-page TLB plans and PAT UC index 3. It performs no APIC mapping PTE write,
+TLB invalidation or MMIO dereference. ADR-050, ADR-051 and ADR-052 remain
+accepted only for the single-BSP, IF=0, QEMU-validation scope.
 
-### B2.1 WP05 Gate A.2.2.2 — active-root APIC mapping publication (next)
+### B2.1 WP05 Gate A.2.2.2-DOC — active-root APIC mapping design (CI-validated)
 
-Proposed ADR-053 defines the implementation boundary. The next stage retains
-exactly the missing intermediate-table frames, constructs any new subtree
-before linking it into the active root, publishes only exact-UC 4 KiB
-RW/Supervisor/NX leaves, and performs local INVLPG without dereferencing APIC
-virtual addresses. The current read-only planner records two TLB plans for two
-APIC pages; the publication implementation must extend fresh plans to include
-both guard pages as well (`page_count + 2`) and revalidate them immediately
-before mutation.
+Documentation-only commit `109932d1d076b2a079919fe9a1eda6a99fd664c7`
+(`docs(apic): specify active-root UC mapping publication`) passed exact-commit
+CI Run `49601175481`. ADR-053 records the active-root publication constraints,
+but this is not mapping implementation evidence.
+
+### B2.1 WP05 Gate A.2.2.2-01 — target and guard INVLPG planning (candidate)
+
+The current implementation candidate builds a fixed-capacity array for every
+APIC target page and both guard pages (`page_count + 2`). It reports the guard
+count and total plans in the QEMU marker. It remains read-only: it does not
+write a PTE, execute INVLPG, allocate a frame or dereference MMIO. Exact-commit
+CI acceptance is pending.
+
+### B2.1 WP05 Gate A.2.2.2-02 — active-root APIC mapping publication (next)
+
+After A.2.2.2-01 passes exact-commit CI, implement the actual mapping
+transaction. Retain exactly the missing intermediate-table frames, construct
+the new subtree before linking it into the active root, publish only exact-UC
+4 KiB RW/Supervisor/NX leaves, and perform local INVLPG without dereferencing
+APIC virtual addresses. Rebuild fresh plans and revalidate CPU/PAT/alias state
+immediately before mutation.
 
 ### B2.1 WP05 Gate A.2.2.3 — rollback, unmap and reclamation
 

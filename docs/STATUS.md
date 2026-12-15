@@ -8,16 +8,18 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49592809932`** · `1d5c093728f9d477a01f740ad494dfa809b77d2b` | **SUCCESS** · 448 Python tests, metadata, Rustfmt, dependency audit, Rust builds, Clippy, ELF/W^X, ISOs and all nine QEMU profiles passed |
+| Latest exact-commit CI | **Run `49601175481`** · `109932d1d076b2a079919fe9a1eda6a99fd664c7` | **SUCCESS** · ADR-053 documentation commit; 448 Python tests, both Rustfmt workspaces, 86-package license audit, Rust/Clippy, ELF/W^X, ISOs and all nine QEMU profiles passed |
+| WP05 Gate A.2.2.2-DOC | Run `49601175481` | **CI-validated documentation** · ADR-053 design recorded; no active APIC PTE publication |
+| WP05 Gate A.2.2.2-01 | Current candidate | **Pending exact-commit CI** · read-only INVLPG plans extended to both guards (`page_count + 2`) |
 | WP05 Gate A.1 | Run `49338123368` · `9106d521bcb634758a14c0f17290ef3313dfbbe9` | **Accepted** · pure APIC decoders and GSI topology |
 | WP05 Gate A.2.1 | Run `49361261614` | **Accepted** · active-root window/guards preflight and read-only CPU-state snapshot |
 | WP05 Gate A.2.2.1 | Run `49592809932` · `1d5c093728f9d477a01f740ad494dfa809b77d2b` | **Accepted for QEMU-only scope** · active-table NX transaction, A/D-safe CAS, rollback, alias audit and resource gates passed |
 | ADR-052 | Run `49592809932` | **Accepted** · deterministic A/D publication/rollback probe passed in all eight specialized profiles |
-| Latest Python regressions | Run `49592809932` | **448 passed** |
-| Dependency governance | Run `49592809932` | **86 packages inspected; zero policy failures** |
-| Memory Core / Hosted Platform | Run `49592809932` | Host 89 + compile-fail doc test; QEMU telemetry 90 + compile-fail doc test; freestanding check passed; Hosted Platform 33 passed |
-| Clippy / Kernel / ELF / W^X | Run `49592809932` | Passed; non-fatal warnings remain (Kernel build: 68 warnings) |
-| ISO / QEMU | Run `49592809932` | Both ISO builds and all nine QEMU profiles passed |
+| Latest Python regressions | Run `49601175481` | **448 passed** |
+| Dependency governance | Run `49601175481` | **86 packages inspected; zero policy failures** |
+| Memory Core / Hosted Platform | Run `49601175481` | Host 89 + compile-fail doc test; QEMU telemetry 90 + compile-fail doc test; freestanding check passed; Hosted Platform 33 passed |
+| Clippy / Kernel / ELF / W^X | Run `49601175481` | Passed; non-fatal warnings remain (Kernel build: 68 warnings) |
+| ISO / QEMU | Run `49601175481` | Both ISO builds and all nine QEMU profiles passed |
 | Active-table NX rollback | Run `49592809932` | Failure injected after five invalidations; 11/11 PTEs restored, 11 rollback invalidations completed, alias audit restored |
 | Production ELF | Run `49592809932` | **480,304 B; bit-identical to CI #313 baseline**; PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B |
 | Validation ELF | Run `49592809932` | 647,560 B; PT_LOAD memory 2,125,271 B; allocated NOBITS 1,609,728 B; no BSS increase versus prior validation image |
@@ -26,6 +28,50 @@
 | Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
 | APIC/IOAPIC register access | Current | **NO-GO** · Gate B requires separate first-volatile-access review |
 | Stable OS release | Current | **Not released** |
+
+## CI Run 49601175481 — ADR-053 active APIC mapping design documented
+
+Run `49601175481` tested exact source commit
+`109932d1d076b2a079919fe9a1eda6a99fd664c7` with subject
+`docs(apic): specify active-root UC mapping publication`. The workflow reached
+job completion. All 448 repository Python regressions and Project Metadata
+passed; both Rustfmt workspaces passed; dependency governance inspected 86
+packages with zero policy failures; Memory Core host (89 tests plus one
+compile-fail doc test), QEMU telemetry (90 tests plus one compile-fail doc
+test), the freestanding check, Hosted Platform (33 tests), both Clippy jobs,
+Kernel Release, ELF/W^X, both ISO builds and all nine QEMU profiles passed.
+
+The active APIC transaction marker appeared in all eight specialized profiles
+and remained absent from Normal Boot. It still reported two APIC target pages,
+11 active page-table frames, three missing intermediate tables, three
+temporary frames zeroed and released, zero pre-existing aliases, **two**
+target-page TLB plans and PAT UC index 3. It performed no APIC PTE write, no
+TLB invalidation and no MMIO dereference. Thus this run validates the ADR-053
+documentation commit only; it does not accept active-root mapping publication
+or the subsequent guard-plan implementation.
+
+The Production ELF remained 480,304 bytes with SHA-256
+`91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`,
+identical to the prior accepted production baseline. The QEMU validation ELF
+remained 647,560 bytes with SHA-256
+`c2c31fbe1ca031be919ce24a277410d540f77e328caf0106626f01769d90adb7`.
+Production allocated NOBITS remained 1,425,408 bytes; validation allocated
+NOBITS remained 1,609,728 bytes. No code or permanent BSS growth occurred.
+
+Stack high-water remained 23,736 bytes with 41,544 bytes minimum headroom over
+747 phase observations and nine profiles. Runtime allocator telemetry again
+reported PMM peak 517 frames, Buddy peak 15 frames / five blocks, and 58 peak
+occupied free-block slots. The measured Buddy free-block requirement remained
+64,951 of 65,536 slots, leaving 585 slots of headroom.
+
+Non-fatal compiler/Clippy warnings remain; the Kernel Release build reported
+68 warnings. These did not fail the workflow and should be reduced in a
+separate warning-cleanup commit, not mixed into APIC mapping work.
+
+The next code candidate, `fix(apic): plan invalidations for target and guard
+pages`, is a read-only refinement: it must produce `page_count + 2` local
+INVLPG plans and retain zero PTE writes, zero executed invalidations and zero
+MMIO accesses. Its exact-commit CI is pending.
 
 ## CI Run 49592809932 — atomic active-PTE CAS and WP05 Gate A.2.2.1 accepted
 
@@ -72,7 +118,8 @@ for active APIC mapping design; it does not itself publish APIC PTEs.
 
 ADR-050, ADR-051, ADR-052 and WP05 Gate A.2.2.1 are accepted only within the
 documented single-BSP, interrupts-disabled, QEMU-validation boundary. WP05
-Gate A.2.2.2 is now the next implementation stage. Production CR3, APIC/IOAPIC
+Gate A.2.2.2-DOC passed in Run `49601175481`; A.2.2.2-01 guard planning is the
+current code candidate. Production CR3, APIC/IOAPIC
 register access, interrupt enablement, IRQ routing and SMP remain NO-GO.
 
 ## CI Run 49587521964 — Atomic PTE CAS candidate stopped at Rustfmt

@@ -1009,8 +1009,19 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
     exit 1
   fi
 
-  if ! grep -Eq '\[APIC-ACTIVE-TXN-PLAN\] pages=[1-9] active_tables=[1-9][0-9]* missing_tables=[0-4] frames_zeroed=[0-4] frames_released=[0-4] aliases=0 alias_storage_bytes=1792 tlb_plans=[1-9] pat_uc_index=[0-7] active_root_unchanged=1 interrupts_disabled=1 software_pte_writes=0 tlb_invalidations=0 status=passed' "$SERIAL_LOG" 2>/dev/null; then
+  if ! grep -Eq '\[APIC-ACTIVE-TXN-PLAN\] pages=[1-9] guard_pages=2 active_tables=[1-9][0-9]* missing_tables=[0-4] frames_zeroed=[0-4] frames_released=[0-4] aliases=0 alias_storage_bytes=1792 tlb_plans=([3-9]|1[01]) pat_uc_index=[0-7] active_root_unchanged=1 interrupts_disabled=1 software_pte_writes=0 tlb_invalidations=0 status=passed' "$SERIAL_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: active-root APIC transaction plan, alias, table-frame, or INVLPG evidence is missing." >&2
+    exit 1
+  fi
+
+  ACTIVE_TXN_COUNTS="$(sed -nE 's/.*\[APIC-ACTIVE-TXN-PLAN\] pages=([0-9]+) guard_pages=([0-9]+).* tlb_plans=([0-9]+) pat_uc_index=.*/\1 \2 \3/p' "$SERIAL_LOG" | tail -n 1)"
+  if [[ -z "$ACTIVE_TXN_COUNTS" ]]; then
+    echo "BOOT DIAGNOSIS: active-root APIC target/guard/TLB counts could not be parsed." >&2
+    exit 1
+  fi
+  read -r ACTIVE_PAGE_COUNT ACTIVE_GUARD_PAGE_COUNT ACTIVE_TLB_PLAN_COUNT <<< "$ACTIVE_TXN_COUNTS"
+  if (( ACTIVE_GUARD_PAGE_COUNT != 2 || ACTIVE_TLB_PLAN_COUNT != ACTIVE_PAGE_COUNT + ACTIVE_GUARD_PAGE_COUNT )); then
+    echo "BOOT DIAGNOSIS: active-root APIC TLB plan count does not equal target pages plus both guards." >&2
     exit 1
   fi
 

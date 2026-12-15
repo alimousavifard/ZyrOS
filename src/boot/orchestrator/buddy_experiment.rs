@@ -149,6 +149,8 @@ pub(super) fn run(
     let active_plan = buddy_page_table_report.apic_active_transaction_plan();
     arch::x86_64::serial::write_str("[APIC-ACTIVE-TXN-PLAN] pages=");
     arch::x86_64::serial::write_dec_u64(active_plan.page_count() as u64);
+    arch::x86_64::serial::write_str(" guard_pages=");
+    arch::x86_64::serial::write_dec_u64(active_plan.guard_page_count() as u64);
     arch::x86_64::serial::write_str(" active_tables=");
     arch::x86_64::serial::write_dec_u64(active_plan.active_table_frame_count() as u64);
     arch::x86_64::serial::write_str(" missing_tables=");

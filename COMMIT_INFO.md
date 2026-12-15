@@ -1,3 +1,31 @@
+## Current implementation candidate — WP05 A.2.2.2-01 (exact-commit CI pending)
+
+- Proposed commit subject: `fix(apic): plan invalidations for target and guard pages`.
+- Extends the fixed-capacity plan array from `MAX_APIC_MMIO_PAGES` to `MAX_APIC_MMIO_PAGES + 2`.
+- Adds local `INVLPG` plans for the leading guard, every APIC target page and the trailing guard, all tied to the same fresh `TlbCpuState` snapshot and requiring `InvlpgCurrentPage`.
+- Reports `guard_pages=2` and the exact total plan count. The QEMU harness verifies `tlb_plans == pages + guard_pages`, and continues to require zero software PTE writes and zero executed TLB invalidations.
+- Adds a focused Python contract regression and updates ADR-049/ADR-053, STATUS, ROADMAP, WBS, implementation plan and CHANGELOG.
+- Local validation: **449 Python regressions passed**, Project Metadata passed, `git diff --check` passed, `bash -n scripts/test-qemu.sh` passed, and the QEMU marker regex/count parser passed against a representative four-plan marker.
+- No additional Buddy frame allocation is introduced; the existing bounded preflight still zeroes and releases its three temporary table frames. No active PTE write, TLB instruction, MMIO dereference, permanent BSS or production code-path change is introduced.
+- Rustfmt, Kernel/Hosted Cargo builds, Clippy, ELF/W^X, ISO and QEMU validation remain pending on the exact pushed commit.
+
+## Latest exact-commit CI — ADR-053 active APIC mapping design (Run 49601175481)
+
+- Exact source commit: `109932d1d076b2a079919fe9a1eda6a99fd664c7`.
+- Commit subject: `docs(apic): specify active-root UC mapping publication`.
+- GitHub Actions Run `49601175481`: workflow reached job completion; all required steps completed without a CI failure.
+- Repository regressions: **448 passed**. Project Metadata and committed-whitespace checks passed.
+- Both Rustfmt workspaces passed. Dependency governance inspected **86 packages** with **zero policy failures**.
+- Memory Core host: **89 tests passed** plus one compile-fail documentation test. QEMU telemetry build: **90 tests passed** plus one compile-fail documentation test. Freestanding Memory Core check passed.
+- Hosted Platform: **33 tests passed**. Both Clippy jobs passed. Kernel Release, ELF inspection, W^X checks, both ISO builds and all nine QEMU profiles passed.
+- The active APIC transaction marker appeared in all eight specialized profiles and was absent from Normal Boot. It reported two target pages, 11 active tables, three missing intermediate tables, three temporary frames zeroed/released, zero aliases, **two TLB plans**, and PAT UC index 3. No APIC PTE write, TLB invalidation or MMIO dereference occurred.
+- Production ELF: **480,304 B**, SHA-256 `91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`, unchanged from the prior baseline. Validation ELF: **647,560 B**, SHA-256 `c2c31fbe1ca031be919ce24a277410d540f77e328caf0106626f01769d90adb7`.
+- Production allocated NOBITS remained **1,425,408 B**; validation allocated NOBITS remained **1,609,728 B**. No permanent BSS or production image growth.
+- Bootstrap Stack high-water remained **23,736 B**, with **41,544 B** minimum headroom over 747 observations and nine profiles.
+- Runtime allocator telemetry: PMM peak **517 frames**; Buddy peak **15 frames / 5 blocks**; peak occupied free-block slots **58**. Buddy free-block requirement remained 64,951 / 65,536, leaving 585 slots.
+- The Kernel build emitted 68 non-fatal warnings. Warning cleanup remains separate from APIC transaction work.
+- This is a documentation-only CI acceptance for ADR-053. It does **not** accept active-root APIC PTE publication. The next code candidate is `fix(apic): plan invalidations for target and guard pages`; exact-commit CI is pending.
+
 ## Latest exact-commit CI — Atomic active-PTE CAS validated (Run 49592809932)
 
 - Exact source commit: `1d5c093728f9d477a01f740ad494dfa809b77d2b`.

@@ -1,6 +1,6 @@
 # ADR-053: Transactional publication of active-root APIC UC mappings
 
-- **Status:** Proposed — design for WP05 Gate A.2.2.2; no active APIC mapping PTE has been published by the accepted predecessor.
+- **Status:** Proposed — design for WP05 Gate A.2.2.2; documentation commit passed Run `49601175481`; A.2.2.2-01 guard-plan code candidate awaits exact-commit CI; no active APIC mapping PTE has been published.
 - **Date:** 2026-12-15
 - **Scope:** QEMU-only active-root mapping of the Local APIC and discovered IOAPIC pages into the reserved supervisor window.
 - **Related:** ADR-043, ADR-047, ADR-049, ADR-050, ADR-051, ADR-052.
@@ -20,6 +20,23 @@ index 3. It did not publish an APIC mapping PTE, execute a TLB invalidation or
 dereference an MMIO address. The next stage must not treat that plan report as
 a retained transaction: it must refresh all evidence and rebuild every plan
 immediately before mutation.
+
+## Documentation commit validation — Run 49601175481
+
+The ADR-053 design commit was recorded as exact source commit
+`109932d1d076b2a079919fe9a1eda6a99fd664c7` and passed GitHub Actions Run
+`49601175481`: 448 Python regressions, Project Metadata, both Rustfmt
+workspaces, 86-package dependency governance, Memory Core, Hosted Platform,
+both Clippy jobs, Kernel Release, ELF/W^X, both ISO builds and all nine QEMU
+profiles. This validates the documentation and repository consistency only.
+
+The run's QEMU marker still reported `tlb_plans=2` for two target pages. It did
+not plan either guard address, publish an APIC PTE, execute a TLB invalidation
+or dereference MMIO. Commit A2.2.2-01 therefore remains a required code change:
+extend the fixed-capacity plan array to `page_count + 2`, append the leading and
+trailing guards, and assert `guard_pages=2` plus the exact total in QEMU
+diagnostics. This plan refinement remains read-only and must not be mistaken
+for active mapping publication.
 
 ## Context
 

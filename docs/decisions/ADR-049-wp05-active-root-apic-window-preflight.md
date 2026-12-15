@@ -1,6 +1,6 @@
 # ADR-049: WP05 Gate A.2.1 fixed active-root APIC window preflight
 
-- **Status:** Gate A.2.1 accepted by CI `49361261614`; Gate A.2.2.1 accepted by exact-commit CI Run `49592809932`; A.2.2.2 remains proposed.
+- **Status:** Gate A.2.1 accepted by CI `49361261614`; Gate A.2.2.1 accepted by exact-commit CI Run `49592809932`; A.2.2.2-DOC validated by Run `49601175481`; A.2.2.2-01 guard-plan code awaits exact-commit CI.
 - **Date:** 2026-12-14
 - **WBS:** `ZYR.02.01.02.001-WP05-A2.1`
 - **Related:** ADR-045, ADR-047, ADR-048
@@ -37,7 +37,7 @@ TLB behavior and rollback in one unreviewable change.
 
 ## Decision
 
-Split Gate A.2 into two independently reviewable subphases.
+Split Gate A.2 into three independently reviewable subphases: read-only preflight, active-root publication, and separately tested rollback/reclamation.
 
 ### Gate A.2.1 — read-only fixed-window preflight
 
@@ -69,7 +69,7 @@ Split Gate A.2 into two independently reviewable subphases.
    preflight marker in all eight specialized QEMU profiles and forbid it in
    Normal Boot.
 
-### Gate A.2.2 — active-root mapping and local TLB transaction
+### Gate A.2.2.2 — active-root mapping publication
 
 A separate implementation and acceptance commit must:
 
@@ -79,7 +79,7 @@ A separate implementation and acceptance commit must:
    branches only after validating their type and effective permissions.
 2. Zero every newly allocated table frame before publishing any parent entry.
    Prove its HHDM alias is writable, supervisor-only and NX. Retain allocator
-   ownership tokens until teardown and post-invalidation proof are complete.
+   ownership tokens through the later accepted teardown/reclamation proof.
 3. Require the BSP xAPIC snapshot, a single-CPU QEMU topology, IF=0, a complete
    active page-table inventory, a fresh PAT snapshot, complete page-bound
    alias audits with zero pre-existing APIC aliases, and all target/guard
@@ -87,24 +87,39 @@ A separate implementation and acceptance commit must:
 4. Map only 4 KiB exact-UC, writable, supervisor-only, NX leaves. Parent entries
    must be present, writable and supervisor-only; newly created parents are
    NX. Never set the global bit on the APIC leaves.
-5. Build all `TlbInvalidationRequest::Page { include_global: true }` plans
-   before mutation and require `InvlpgCurrentPage` for every page. Publish
-   PTEs with compiler/hardware ordering, execute local invalidations, and
+5. Build fresh `TlbInvalidationRequest::Page { include_global: true }` plans
+   for every target page and both guard pages (`page_count + 2`); require
+   `InvlpgCurrentPage` for each. The read-only A.2.2.2-01 refinement proves
+   this bounded strategy before publication. Rebuild plans from the fresh
+   CPU snapshot immediately before mutation; do not reuse stale plan objects.
+6. Publish the complete, prebuilt table subtree using aligned atomic updates
+   for active entries, preserving hardware-managed A/D bits. Execute local
+   invalidations for target and guard pages before and after publication, then
    revalidate CR3/CR4/features and IF. No fallback that reloads CR3 or changes
-   CR4 is accepted by this gate.
-6. Verify each translation and a fresh physical-alias inventory without
-   dereferencing any APIC virtual address. Then clear every APIC PTE, execute
-   local invalidation again, verify absence and zero aliases, detach only the
-   newly created empty intermediate tables, invalidate again, and only then
-   return their frames to the issuing Buddy manager.
-7. Add deterministic fault injection after partial publication and after a
-   partial invalidation. Rollback must restore absent leaves, remove only
-   transaction-owned empty tables, re-invalidate affected addresses, prove
-   the original active-table inventory and alias audits, and return every
-   frame. If rollback cannot be proven, halt without reclaiming referenced
-   frames.
+   CR4 is accepted.
+7. Verify each translation and a fresh physical-alias inventory without
+   dereferencing any APIC virtual address. Confirm exact physical targets,
+   4 KiB leaves, UC selector, effective RW/Supervisor/NX permissions and both
+   unmapped guards. Re-inventory active table frames and aliases of new frames.
 8. Preserve CR3/CR4, IF=0, BSP-only/no-online-AP execution and the Normal
-   Boot path. No volatile APIC/IOAPIC access is allowed in Gate A.2.2.
+   Boot path. No volatile APIC/IOAPIC access is allowed in Gate A.2.2.2.
+
+### Gate A.2.2.3 — rollback, unmap and reclamation
+
+This is a separate implementation and acceptance gate:
+
+1. Add deterministic fault injection after partial parent/leaf publication and
+   after partial local invalidation.
+2. Roll back only transaction-owned entries, preserve A/D semantics, and
+   revalidate IF, CR3, CR4, paging features and PAT.
+3. Unmap target leaves; invalidate every target and both guard pages; verify
+   target and guard absence and a fresh zero-alias audit.
+4. Detach only transaction-owned empty intermediate tables, invalidate the
+   complete affected window again, and only then return their frames to the
+   issuing Buddy manager.
+5. Prove exact Buddy ownership-token return and restoration of the expected
+   zone accounting. If rollback or reachability cannot be proven, halt without
+   reclaiming any possibly reachable frame.
 
 ## Resource constraints
 
@@ -131,9 +146,10 @@ claim from `page_table_mutations=0` to `software_pte_writes=0`, consistent
 with ADR-031's accepted hardware Accessed-bit behavior. Formal acceptance
 requires a fresh exact-commit CI after these corrections.
 
-Gate A.2.2 requires all eight specialized profiles to prove mapping,
-permissions, local invalidation, rollback, teardown, empty-table reclamation,
-post-unmap alias absence, CPU-state invariance and Buddy quiescence.
+Gate A.2.2.2 requires all eight specialized profiles to prove mapping,
+permissions, target-plus-guard local invalidation, post-map alias absence and
+CPU-state invariance. Gate A.2.2.3 separately proves partial-failure rollback,
+unmap, empty-table reclamation, post-unmap alias absence and Buddy quiescence.
 
 No volatile MMIO read/write, APIC register discovery, IOAPIC selector write,
 redirection masking, external route enablement, CPU interrupt enablement,

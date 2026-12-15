@@ -34,11 +34,39 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         self.assertIn("TlbInvalidationRequest::Page", source)
         self.assertIn("include_global: true", source)
         self.assertIn("TlbInvalidationStrategy::InvlpgCurrentPage", source)
-        self.assertIn("let mut plans: [Option<TlbInvalidationPlan>; MAX_APIC_MMIO_PAGES]", source)
+        self.assertIn("let mut plans: [Option<TlbInvalidationPlan>; MAX_APIC_TLB_PLAN_COUNT]", source)
         for forbidden in (
             r"write_volatile", r"execute_local", r"map_mmio_4k", r"rdmsr", r"wrmsr", r"asm!\s*\(", r"alloc::", r"\bVec\b",
         ):
             self.assertIsNone(re.search(forbidden, source, re.IGNORECASE))
+
+    def test_planner_includes_both_guard_pages_in_the_bounded_invlpg_plan(self):
+        source = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        for expected in (
+            "const APIC_GUARD_PAGE_COUNT: usize = 2",
+            "const MAX_APIC_TLB_PLAN_COUNT: usize = MAX_APIC_MMIO_PAGES + APIC_GUARD_PAGE_COUNT",
+            ".checked_add(APIC_GUARD_PAGE_COUNT)",
+            "window.leading_guard()",
+            "window.trailing_guard()",
+            "guard_page_count: APIC_GUARD_PAGE_COUNT as u8",
+            "tlb_plan_count: u8::try_from(plan_count)",
+            "append_current_page_invlpg_plan",
+        ):
+            self.assertIn(expected, source)
+
+        experiment = (ROOT / "src/boot/orchestrator/buddy_experiment.rs").read_text()
+        self.assertIn('" guard_pages="', experiment)
+        self.assertIn("active_plan.guard_page_count()", experiment)
+
+        script = (ROOT / "scripts/test-qemu.sh").read_text()
+        self.assertRegex(
+            script,
+            r"pages=\[1-9\] guard_pages=2 active_tables=.*tlb_plans=\(\[3-9\]\|1\[01\]\)",
+        )
+        self.assertIn(
+            "ACTIVE_TLB_PLAN_COUNT != ACTIVE_PAGE_COUNT + ACTIVE_GUARD_PAGE_COUNT",
+            script,
+        )
 
     def test_parent_path_and_leaf_slots_fail_closed(self):
         source = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()

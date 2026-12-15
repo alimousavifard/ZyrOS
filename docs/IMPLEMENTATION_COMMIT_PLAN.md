@@ -1914,9 +1914,12 @@ volatile register access remains blocked.
 
 ## WP05 Gate A.2.2.2 — active-root APIC mapping publication (ADR-053)
 
-**Accepted base**: exact source commit `1d5c093728f9d477a01f740ad494dfa809b77d2b`,
-validated by GitHub Actions Run `49592809932`. ADR-050, ADR-051 and ADR-052
-and WP05 Gate A.2.2.1 are accepted for the bounded QEMU-only scope.
+**Accepted base**: exact source commit `109932d1d076b2a079919fe9a1eda6a99fd664c7`,
+validated by GitHub Actions Run `49601175481`. The documentation-only
+A2.2.2-DOC commit passed 448 Python regressions, both Rustfmt workspaces,
+dependency governance, Rust/Clippy, ELF/W^X, both ISOs and all nine QEMU
+profiles. ADR-050/051/052 and WP05 Gate A.2.2.1 remain accepted for their
+bounded QEMU-only scope. The run still reported only two target-page plans.
 
 **Proposed subject for the documentation/design commit**
 
@@ -1935,8 +1938,11 @@ docs(apic): specify active-root UC mapping publication
   derive the index from the snapshot and must not hardcode 3.
 - The predecessor creates two target-page TLB plans and performs no APIC PTE
   write or TLB invalidation.
+- The current A2.2.2-01 candidate adds the two guard addresses, so the QEMU
+  diagnostic should report `tlb_plans=page_count + 2` (four for the current
+  two-page QEMU registry). This candidate has not yet received exact CI.
 
-### Commit A2.2.2-DOC — record the active mapping design
+### Commit A2.2.2-DOC — record the active mapping design (CI-validated by Run 49601175481)
 
 **Subject**
 
@@ -1953,7 +1959,7 @@ transaction-owned table-frame lifecycle, offline subtree construction,
 atomic active-slot publication, target-plus-guard invalidation and fail-stop
 reclamation rules. No Rust behavior changes.
 
-### Commit A2.2.2-01 — include guard pages in the active TLB plan
+### Commit A2.2.2-01 — include guard pages in the active TLB plan (current candidate; CI pending)
 
 **Proposed subject**
 
