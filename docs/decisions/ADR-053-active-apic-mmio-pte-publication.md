@@ -1,6 +1,6 @@
 # ADR-053: Transactional publication of active-root APIC UC mappings
 
-- **Status:** Proposed — design for WP05 Gate A.2.2.2; documentation commit passed Run `49601175481`; A.2.2.2-01 guard-plan code candidate awaits exact-commit CI; no active APIC mapping PTE has been published.
+- **Status:** Proposed — design for WP05 Gate A.2.2.2; documentation commit passed Run `49601175481`; guard-plan candidate `877a9d7` stopped at Kernel Rustfmt in Run `49606360378`; formatting correction prepared; no active APIC mapping PTE has been published.
 - **Date:** 2026-12-15
 - **Scope:** QEMU-only active-root mapping of the Local APIC and discovered IOAPIC pages into the reserved supervisor window.
 - **Related:** ADR-043, ADR-047, ADR-049, ADR-050, ADR-051, ADR-052.
@@ -37,6 +37,16 @@ extend the fixed-capacity plan array to `page_count + 2`, append the leading and
 trailing guards, and assert `guard_pages=2` plus the exact total in QEMU
 diagnostics. This plan refinement remains read-only and must not be mistaken
 for active mapping publication.
+
+## Guard-plan implementation attempt — Run 49606360378
+
+The A.2.2.2-01 candidate added the two guard addresses to the bounded
+read-only INVLPG plan set and required the exact `page_count + 2` count in the
+QEMU harness. Run `49606360378` passed 449 Python regressions and Project
+Metadata, but stopped at one Kernel Rustfmt formatting hunk. The actual
+dependency audit, Rust builds, Clippy, ELF/W^X, ISO and QEMU profiles were not
+run. The code gate therefore remains unaccepted; the formatter correction
+must receive a fresh exact-commit full CI.
 
 ## Context
 

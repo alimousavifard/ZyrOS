@@ -270,9 +270,7 @@ pub(crate) fn prepare_active_transaction_plan(
         cpu_before,
     )?;
 
-    if plan_count != expected_plan_count
-        || plans[..plan_count].iter().any(Option::is_none)
-    {
+    if plan_count != expected_plan_count || plans[..plan_count].iter().any(Option::is_none) {
         return Err(ActiveApicTransactionPlanError::TlbPlanFailed);
     }
 

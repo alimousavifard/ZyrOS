@@ -1959,7 +1959,18 @@ transaction-owned table-frame lifecycle, offline subtree construction,
 atomic active-slot publication, target-plus-guard invalidation and fail-stop
 reclamation rules. No Rust behavior changes.
 
-### Commit A2.2.2-01 — include guard pages in the active TLB plan (current candidate; CI pending)
+### Commit A2.2.2-01 — include guard pages in the active TLB plan (Run 49606360378 stopped at Rustfmt; correction prepared)
+
+**Exact-commit CI attempt**
+
+Candidate `877a9d7` (`fix(apic): plan invalidations for target and guard pages`)
+was tested by Run `49606360378`. All 449 Python regressions and Project
+Metadata passed; the platform lockfile metadata validation passed and Hosted
+Platform Rustfmt passed. Kernel Rustfmt failed on one formatting-only condition
+in `src/arch/x86_64/interrupts/active_apic_transaction.rs`. The workflow stopped
+before the actual dependency audit, Rust builds, Clippy, ELF/W^X, ISO, QEMU and
+resource reports. No runtime acceptance is established. A separate style-only
+correction is prepared; the exact pushed commit must pass the full workflow.
 
 **Proposed subject**
 

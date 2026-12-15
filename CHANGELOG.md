@@ -1,3 +1,10 @@
+## Unreleased — WP05 A.2.2.2-01 Rustfmt correction after CI Run 49606360378
+
+- Exact candidate `877a9d7` implemented read-only local INVLPG plans for both guard pages and every APIC target page.
+- Run `49606360378` passed 449 Python regressions, Project Metadata and Hosted Platform Rustfmt, but failed Kernel Rustfmt on one formatting-only condition in `active_apic_transaction.rs`.
+- The run stopped before the real dependency audit, Rust builds, Clippy, ELF/W^X, ISO, QEMU and resource reports. No runtime acceptance is claimed.
+- Prepared a one-line formatting-only correction; the exact pushed commit must pass the complete CI before A.2.2.2-01 is accepted.
+
 ## Unreleased — WP05 A.2.2.2-01 candidate: include APIC guard pages in INVLPG planning
 
 - Extend the fixed-capacity active APIC TLB plan from `page_count` to

@@ -8,18 +8,20 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49601175481`** · `109932d1d076b2a079919fe9a1eda6a99fd664c7` | **SUCCESS** · ADR-053 documentation commit; 448 Python tests, both Rustfmt workspaces, 86-package license audit, Rust/Clippy, ELF/W^X, ISOs and all nine QEMU profiles passed |
+| Latest exact-commit CI | **Run `49606360378`** · `877a9d7` | **FAILURE** · Kernel Rustfmt; 449 Python tests and Project Metadata passed; no Rust build or QEMU evidence |
 | WP05 Gate A.2.2.2-DOC | Run `49601175481` | **CI-validated documentation** · ADR-053 design recorded; no active APIC PTE publication |
-| WP05 Gate A.2.2.2-01 | Current candidate | **Pending exact-commit CI** · read-only INVLPG plans extended to both guards (`page_count + 2`) |
+| WP05 Gate A.2.2.2-01 | Run `49606360378` | **Not accepted** · guard-plan code passed Python/metadata but stopped at one Kernel Rustfmt hunk; formatting correction prepared |
 | WP05 Gate A.1 | Run `49338123368` · `9106d521bcb634758a14c0f17290ef3313dfbbe9` | **Accepted** · pure APIC decoders and GSI topology |
 | WP05 Gate A.2.1 | Run `49361261614` | **Accepted** · active-root window/guards preflight and read-only CPU-state snapshot |
 | WP05 Gate A.2.2.1 | Run `49592809932` · `1d5c093728f9d477a01f740ad494dfa809b77d2b` | **Accepted for QEMU-only scope** · active-table NX transaction, A/D-safe CAS, rollback, alias audit and resource gates passed |
 | ADR-052 | Run `49592809932` | **Accepted** · deterministic A/D publication/rollback probe passed in all eight specialized profiles |
-| Latest Python regressions | Run `49601175481` | **448 passed** |
-| Dependency governance | Run `49601175481` | **86 packages inspected; zero policy failures** |
-| Memory Core / Hosted Platform | Run `49601175481` | Host 89 + compile-fail doc test; QEMU telemetry 90 + compile-fail doc test; freestanding check passed; Hosted Platform 33 passed |
-| Clippy / Kernel / ELF / W^X | Run `49601175481` | Passed; non-fatal warnings remain (Kernel build: 68 warnings) |
-| ISO / QEMU | Run `49601175481` | Both ISO builds and all nine QEMU profiles passed |
+| Latest Python regressions | Run `49606360378` | **449 passed** |
+| Project Metadata / lockfile | Run `49606360378` | **Passed** · Cargo lockfile metadata validation completed |
+| Rustfmt | Run `49606360378` | **Kernel FAIL** on one formatting-only hunk; **Hosted Platform PASS** |
+| Dependency governance | Run `49606360378` | **Not run** · actual audit step was after the Rustfmt failure |
+| Memory Core / Hosted Platform builds | Run `49606360378` | **Not run** |
+| Clippy / Kernel / ELF / W^X | Run `49606360378` | **Not run** |
+| ISO / QEMU | Run `49606360378` | **Not run** · no QEMU logs or ISO artifacts were produced |
 | Active-table NX rollback | Run `49592809932` | Failure injected after five invalidations; 11/11 PTEs restored, 11 rollback invalidations completed, alias audit restored |
 | Production ELF | Run `49592809932` | **480,304 B; bit-identical to CI #313 baseline**; PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B |
 | Validation ELF | Run `49592809932` | 647,560 B; PT_LOAD memory 2,125,271 B; allocated NOBITS 1,609,728 B; no BSS increase versus prior validation image |
@@ -28,6 +30,35 @@
 | Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
 | APIC/IOAPIC register access | Current | **NO-GO** · Gate B requires separate first-volatile-access review |
 | Stable OS release | Current | **Not released** |
+
+## CI Run 49606360378 — A.2.2.2-01 guard-plan candidate stopped at Kernel Rustfmt
+
+Run `49606360378` tested source commit short hash `877a9d7` with subject
+`fix(apic): plan invalidations for target and guard pages`. The repository
+regression suite ran **449 tests and passed**. Project Metadata passed, and
+the `cargo metadata --manifest-path platform/Cargo.toml --locked
+--format-version 1` lockfile-validation step completed successfully.
+
+The Hosted Platform Rustfmt check passed. Kernel Rustfmt failed on exactly one
+formatter hunk in
+`src/arch/x86_64/interrupts/active_apic_transaction.rs`: the `plan_count`
+completeness condition must be formatted on one line. The correction is
+formatting-only and does not change the guard-plan algorithm.
+
+The workflow stopped at this point. The actual dependency-license audit,
+Memory Core Rust checks, Hosted Platform builds/tests, Clippy, Kernel Release,
+ELF/W^X, ISO generation, all nine QEMU profiles and resource-footprint reports
+were not run. The uploaded governance artifact contains only `platform/Cargo.lock`;
+the license report was not generated. The `Packages inspected: 0` diagnostic in
+the Python log is from the regression fixture that deliberately tests a
+`cargo metadata` failure, not from the actual CI audit. The QEMU diagnostics
+and ISO upload steps found no files because those build/boot steps were skipped.
+
+Therefore A.2.2.2-01 is **not accepted** by this run. The last accepted runtime
+evidence remains Run `49592809932`; ADR-053 documentation remains validated by
+Run `49601175481`. A one-line Rustfmt correction has been prepared, and a new
+exact-commit CI must complete the full workflow before the guard-plan gate is
+accepted.
 
 ## CI Run 49601175481 — ADR-053 active APIC mapping design documented
 

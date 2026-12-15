@@ -1,13 +1,24 @@
-## Current implementation candidate — WP05 A.2.2.2-01 (exact-commit CI pending)
+## Current implementation candidate — WP05 A.2.2.2-01 (Rustfmt correction prepared; exact-commit CI pending)
 
-- Proposed commit subject: `fix(apic): plan invalidations for target and guard pages`.
-- Extends the fixed-capacity plan array from `MAX_APIC_MMIO_PAGES` to `MAX_APIC_MMIO_PAGES + 2`.
-- Adds local `INVLPG` plans for the leading guard, every APIC target page and the trailing guard, all tied to the same fresh `TlbCpuState` snapshot and requiring `InvlpgCurrentPage`.
-- Reports `guard_pages=2` and the exact total plan count. The QEMU harness verifies `tlb_plans == pages + guard_pages`, and continues to require zero software PTE writes and zero executed TLB invalidations.
-- Adds a focused Python contract regression and updates ADR-049/ADR-053, STATUS, ROADMAP, WBS, implementation plan and CHANGELOG.
-- Local validation: **449 Python regressions passed**, Project Metadata passed, `git diff --check` passed, `bash -n scripts/test-qemu.sh` passed, and the QEMU marker regex/count parser passed against a representative four-plan marker.
-- No additional Buddy frame allocation is introduced; the existing bounded preflight still zeroes and releases its three temporary table frames. No active PTE write, TLB instruction, MMIO dereference, permanent BSS or production code-path change is introduced.
-- Rustfmt, Kernel/Hosted Cargo builds, Clippy, ELF/W^X, ISO and QEMU validation remain pending on the exact pushed commit.
+- Proposed implementation subject: `fix(apic): plan invalidations for target and guard pages`.
+- Candidate source commit tested by GitHub Actions Run `49606360378`: short hash `877a9d7`; subject `fix(apic): plan invalidations for target and guard pages`.
+- Run `49606360378` failed at `Verify Rust formatting in both workspaces`. Kernel Rustfmt reported one formatting-only hunk in `src/arch/x86_64/interrupts/active_apic_transaction.rs` at the `plan_count` completeness condition. Hosted Platform Rustfmt passed.
+- Repository regressions: **449 passed**. Project Metadata passed. The `cargo metadata --manifest-path platform/Cargo.toml --locked --format-version 1` lockfile-validation step completed successfully.
+- The workflow stopped before the actual dependency-license audit, Memory Core Rust checks, Hosted Platform build/tests, Clippy, Kernel Release, ELF/W^X, ISO generation, QEMU profiles and resource reports. No runtime or resource acceptance is established by Run `49606360378`.
+- The uploaded governance artifact contains only `platform/Cargo.lock`; the dependency audit report was not produced. The `Packages inspected: 0 / Policy failures: 1` text in the Python log is emitted by the regression fixture `test_main_writes_report_when_metadata_fails`, not by the actual CI license audit.
+- The QEMU diagnostics and bootable ISO upload steps found no files because the build/boot steps had not run.
+- Prepared correction: `style(apic): apply rustfmt to guard-page plan validation`, changing only the single condition to the exact layout printed by Rustfmt. Rustfmt is not installed in the local packaging environment; the exact pushed CI must verify it.
+- Guard-plan behavior remains unchanged: one leading guard, all target pages and one trailing guard are represented by `page_count + 2` read-only `InvlpgCurrentPage` plans. No PTE writes, executed TLB invalidations, MMIO dereferences, frame allocations or production-path changes are introduced.
+
+## Exact-commit CI — guard-page plan candidate stopped at Kernel Rustfmt (Run 49606360378)
+
+- Tested source commit short hash: `877a9d7`.
+- Commit subject: `fix(apic): plan invalidations for target and guard pages`.
+- GitHub Actions Run `49606360378`: **FAILURE** at `Verify Rust formatting in both workspaces`.
+- Python regression suite: **449 passed**; Project Metadata: passed; Hosted Platform Rustfmt: passed; Kernel Rustfmt: failed on one formatter-only condition in `src/arch/x86_64/interrupts/active_apic_transaction.rs`.
+- The platform lockfile metadata validation step completed. The actual dependency-license audit and every later Rust build, Clippy, ELF/W^X, ISO, QEMU and resource-footprint step were skipped.
+- No QEMU diagnostics or bootable ISO artifacts were produced. This run does not accept A.2.2.2-01.
+
 
 ## Latest exact-commit CI — ADR-053 active APIC mapping design (Run 49601175481)
 

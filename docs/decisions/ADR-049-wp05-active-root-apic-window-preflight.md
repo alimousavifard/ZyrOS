@@ -1,6 +1,6 @@
 # ADR-049: WP05 Gate A.2.1 fixed active-root APIC window preflight
 
-- **Status:** Gate A.2.1 accepted by CI `49361261614`; Gate A.2.2.1 accepted by exact-commit CI Run `49592809932`; A.2.2.2-DOC validated by Run `49601175481`; A.2.2.2-01 guard-plan code awaits exact-commit CI.
+- **Status:** Gate A.2.1 and A.2.2.1 accepted; A.2.2.2-DOC validated by Run `49601175481`; A.2.2.2-01 candidate `877a9d7` stopped at Kernel Rustfmt in Run `49606360378`; one formatting-only correction prepared; gate not accepted.
 - **Date:** 2026-12-14
 - **WBS:** `ZYR.02.01.02.001-WP05-A2.1`
 - **Related:** ADR-045, ADR-047, ADR-048
@@ -18,6 +18,17 @@ target-page TLB plans and PAT UC index 3. No APIC mapping PTE was published and
 no APIC TLB invalidation or MMIO dereference occurred. A.2.2.1 is accepted as a
 read-only plan plus NX prerequisite; A.2.2.2 remains a separate active-root
 publication gate.
+
+## Guard-plan candidate CI — Run 49606360378
+
+Candidate commit `877a9d7` added read-only local INVLPG plans for the leading
+guard, every target page and the trailing guard, and extended the QEMU marker
+and host parser to require `guard_pages=2` and
+`tlb_plans=page_count + guard_pages`. The run passed 449 Python regressions,
+Project Metadata and Hosted Platform Rustfmt, but Kernel Rustfmt stopped on
+one formatting-only condition in `active_apic_transaction.rs`. No dependency
+audit, Rust build, Clippy, ELF/ISO or QEMU step ran. This is not acceptance of
+A.2.2.2-01. The exact formatter correction is prepared for a new CI run.
 
 ## Context
 

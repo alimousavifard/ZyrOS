@@ -274,7 +274,7 @@ The normal boot's expected production activation decision remains `NO-GO`.
 ## B2 — Interrupt controller and hardware timer
 
 The design phase is recorded in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
-WP01 through WP04, WP05 Gate A.1, Gate A.2.1 and Gate A.2.2.1 are accepted within their stated QEMU-only scope. Exact-commit CI Run `49592809932` validated the atomic `AtomicU64` CAS/retry implementation and A/D-preserving NX rollback. Documentation-only Commit `109932d1d076b2a079919fe9a1eda6a99fd664c7` then recorded ADR-053 and passed exact-commit CI Run `49601175481` (448 Python regressions, both Rustfmt workspaces, dependency audit, Rust builds/Clippy, ELF/W^X, ISO and all nine QEMU profiles). That run still reported only two target-page INVLPG plans; no active APIC PTE was published. A.2.2.2-DOC is CI-validated; A.2.2.2-01 now extends the read-only plan to both guard pages and is awaiting exact-commit CI. Actual APIC PTE publication and A.2.2.3 rollback/reclamation remain separate future gates. Production CR3 and Gate B remain NO-GO.
+WP01 through WP04, WP05 Gate A.1, Gate A.2.1 and Gate A.2.2.1 are accepted within their stated QEMU-only scope. Exact-commit CI Run `49592809932` validated the atomic `AtomicU64` CAS/retry implementation and A/D-preserving NX rollback. Documentation-only Commit `109932d1d076b2a079919fe9a1eda6a99fd664c7` recorded ADR-053 and passed exact-commit CI Run `49601175481`. The A.2.2.2-01 candidate `877a9d7` added read-only INVLPG plans for both guards, but Run `49606360378` stopped at one Kernel Rustfmt hunk after 449 Python tests and Project Metadata passed. No Rust build, dependency audit, Clippy, ELF/W^X, ISO or QEMU validation ran for that candidate. A formatting-only correction is prepared; the guard-plan gate remains unaccepted until a fresh full CI passes. Actual APIC PTE publication and A.2.2.3 rollback/reclamation remain separate future gates. Production CR3 and Gate B remain NO-GO.
 
 Required sequence:
 1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
@@ -432,11 +432,13 @@ but this is not mapping implementation evidence.
 
 ### B2.1 WP05 Gate A.2.2.2-01 — target and guard INVLPG planning (candidate)
 
-The current implementation candidate builds a fixed-capacity array for every
-APIC target page and both guard pages (`page_count + 2`). It reports the guard
-count and total plans in the QEMU marker. It remains read-only: it does not
-write a PTE, execute INVLPG, allocate a frame or dereference MMIO. Exact-commit
-CI acceptance is pending.
+Candidate `877a9d7` builds a fixed-capacity array for every APIC target page
+and both guard pages (`page_count + 2`), reports the guard count and total plans
+in the QEMU marker, and remains read-only. Run `49606360378` passed 449 Python
+regressions and Project Metadata but stopped at one Kernel Rustfmt formatting
+hunk. No Rust build, dependency audit, Clippy, ELF/W^X, ISO or QEMU validation
+ran. The one-line formatter correction is prepared; exact-commit full CI
+acceptance remains pending.
 
 ### B2.1 WP05 Gate A.2.2.2-02 — active-root APIC mapping publication (next)
 
