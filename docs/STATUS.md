@@ -8,7 +8,7 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49611166261`** · `7884c82c2aa1e131f5126c80fc27bf79eee622e1` | **SUCCESS** · full workflow, 449 Python tests, Rustfmt, dependency governance, Rust/Clippy, ELF/W^X, ISOs and all nine QEMU profiles passed |
+| Latest exact-commit CI | **Run `49626052066`** · `1e237b0dc904316c3ec93b01bad68f0cf32378f2` | **FAILED at Kernel Rustfmt** · 451 Python tests and Project Metadata passed; Hosted Platform Rustfmt passed; one Kernel formatting hunk corrected in current candidate |
 | WP05 Gate A.2.2.2-DOC | Run `49601175481` · `109932d1d076b2a079919fe9a1eda6a99fd664c7` | **CI-validated design** · ADR-053 recorded; no active APIC PTE publication |
 | WP05 Gate A.2.2.2-01 | Run `49611166261` · `7884c82c2aa1e131f5126c80fc27bf79eee622e1` | **Accepted for read-only scope** · four local INVLPG plans cover two targets and both guards; no PTE writes or TLB execution |
 | WP05 Gate A.2.2.2-02a | Current candidate | **Pending exact-commit CI** · exact parent-slot path model, full paging/NXE snapshot and fresh IA32_APIC_BASE verification |
@@ -30,6 +30,33 @@
 | Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
 | APIC/IOAPIC register access | Current | **NO-GO** · Gate B requires separate first-volatile-access review |
 | Stable OS release | Current | **Not released** |
+
+## CI Run 49626052066 — A.2.2.2-02a formatting-only blocker
+
+Run `49626052066` checked out exact source commit
+`1e237b0dc904316c3ec93b01bad68f0cf32378f2`, whose subject combined the exact
+path-model implementation and architecture/status documentation.
+
+The full repository Python regression suite passed **451 tests**. Project
+Metadata and committed-whitespace checks passed. Hosted Platform Rustfmt
+passed. Kernel Rustfmt stopped on one formatting-only hunk in
+`active_apic_transaction.rs`: the `leading` guard-path call in
+`inspect_active_apic_paths` must be assigned over two lines, with the function
+call itself on one line. That exact formatter layout has now been applied in
+the current working candidate.
+
+The workflow stopped at this formatting gate. The actual dependency-license
+audit, Memory Core Rust checks, Hosted Platform build/tests, Clippy, Kernel
+Release, ELF/W^X, ISO builds, all nine QEMU profiles and resource reports did
+not run. The governance artifact contains only `platform/Cargo.lock` (19,241
+bytes), not a dependency-license report. The `Packages inspected: 0 / Policy
+failures: 1` line in the Python log is emitted by a regression fixture that
+mocks missing Cargo metadata; it is not an actual license-audit result.
+
+The full-source artifact contains 281 source files and identifies the same
+snapshot commit. Boot-diagnostics and ISO upload steps found no files because
+the build and boot stages had not run. No QEMU, runtime or resource acceptance
+is established by this run. A.2.2.2-02a remains pending exact-commit full CI.
 
 ## CI Run 49611166261 — WP05 Gate A.2.2.2-01 accepted
 

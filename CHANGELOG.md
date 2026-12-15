@@ -1,3 +1,16 @@
+## Unreleased — WP05 A.2.2.2-02a Rustfmt correction after CI Run 49626052066
+
+- Run `49626052066` checked exact source commit
+  `1e237b0dc904316c3ec93b01bad68f0cf32378f2`.
+- All **451 Python regressions** and Project Metadata passed; Hosted Platform
+  Rustfmt passed. Kernel Rustfmt stopped on one formatting-only hunk in the
+  leading-guard path call inside `inspect_active_apic_paths`.
+- Apply Rustfmt's exact two-line assignment / one-line call layout. No logic or
+  runtime behavior changes.
+- The workflow stopped before dependency governance, Rust builds, Clippy,
+  ELF/W^X, ISO, QEMU and resource-footprint validation. A.2.2.2-02a remains
+  pending a full exact-commit CI pass.
+
 ## Unreleased — WP05 A.2.2.2-02a exact active-root path model candidate
 
 - Starting from exact source commit `7884c82c2aa1e131f5126c80fc27bf79eee622e1`

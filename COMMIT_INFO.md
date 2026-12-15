@@ -1,3 +1,15 @@
+## Exact-commit CI — WP05 A.2.2.2-02a stopped at Kernel Rustfmt (Run 49626052066)
+
+- Exact checked-out source commit: `1e237b0dc904316c3ec93b01bad68f0cf32378f2`.
+- Commit subject: `refactor(apic): model exact active-root mapping path & docs(apic): record exact active-root path planning gate`.
+- GitHub Actions Run `49626052066`: **FAILURE** at `Verify Rust formatting in both workspaces`.
+- Repository regression suite: **451 passed**. Project Metadata and committed-whitespace checks passed.
+- Hosted Platform Rustfmt passed. Kernel Rustfmt found one formatting-only hunk in `src/arch/x86_64/interrupts/active_apic_transaction.rs`, in the `leading` guard-path call inside `inspect_active_apic_paths`; the exact expected layout is now applied in the current working candidate.
+- The workflow stopped before dependency-license auditing, Memory Core Rust checks, Hosted Platform build/tests, Clippy, Kernel Release, ELF/W^X, ISO generation, QEMU profiles and resource reports. No runtime or resource acceptance is established by this run.
+- The uploaded `zyros-platform-lock-and-license-report` artifact contains only `platform/Cargo.lock` (19,241 bytes); the actual dependency-license report was not generated. The `Packages inspected: 0 / Policy failures: 1` line in the Python log belongs to a regression-test fixture that mocks unavailable Cargo metadata, not to the CI license-audit step.
+- The uploaded full-source artifact contains 281 source files and records snapshot commit `1e237b0dc904316c3ec93b01bad68f0cf32378f2`. Boot-diagnostics and ISO upload steps found no files because build/boot stages had not run.
+- This is a formatting-only correction candidate. Exact-commit CI must pass the complete workflow and all nine QEMU profiles before A.2.2.2-02a is accepted.
+
 ## Current implementation candidate — WP05 A.2.2.2-02a (exact path model; exact-commit CI pending)
 
 - Base source commit: `7884c82c2aa1e131f5126c80fc27bf79eee622e1`, validated by GitHub Actions Run `49611166261`.

@@ -640,12 +640,8 @@ fn inspect_active_apic_paths(
     // The leading guard lies in the preceding 2 MiB span. It is never used to
     // allocate a table, but its existing path (if any) must be structurally
     // valid and its leaf slot must be exactly zero.
-    let leading = inspect_page_table_path(
-        active,
-        direct_map,
-        window.leading_guard(),
-        active_tables,
-    )?;
+    let leading =
+        inspect_page_table_path(active, direct_map, window.leading_guard(), active_tables)?;
 
     Ok((target, leading))
 }
