@@ -1,3 +1,20 @@
+## Unreleased — CI #311 rollback feature-gate correction
+
+- CI Run `49518310074` tested commit
+  `8fa1de89b6577dd4f7718cb76695378745f2af86`. The run passed 436 Python
+  regressions, Project Metadata, both Rustfmt workspaces, dependency audit
+  (86 packages, zero policy failures), Memory Core, Hosted Platform (33 tests),
+  both Clippy jobs, Production Kernel Release, ELF/W^X, normal ISO and Normal
+  QEMU.
+- The exception-test kernel failed with Rust E0425 because the rollback
+  success-report block referenced `ACTIVE_TABLE_NX_ROLLBACK_TEST_FAULT_AFTER_INVALIDATIONS`
+  without sharing its `qemu-hhdm-nx-rollback-test` cfg gate.
+- Added a narrow feature-gate correction and regression tests. No NX mutation,
+  PTE, TLB, allocator, production code or resource layout changes.
+- The exception-test build failed before validation ELF/ISO and specialized
+  QEMU profiles. Active-table NX rollback and normal commit remain unverified.
+- ADR-051's atomic Accessed/Dirty update requirement remains open.
+
 ## Unreleased — CI #310 Rustfmt correction for active-table NX candidate
 
 - CI Run `49511551721` tested exact source commit

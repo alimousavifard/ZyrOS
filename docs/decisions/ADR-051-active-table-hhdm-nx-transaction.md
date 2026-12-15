@@ -1,9 +1,36 @@
 # ADR-051: Transactional NX hardening for active page-table HHDM aliases
 
-- **Status:** Proposed — CI #310 stopped at Kernel Rustfmt before compilation; formatting-only correction prepared against exact commit `4bbe90f`; A/D atomic-update review and exact-commit QEMU proof pending.
+- **Status:** Proposed — CI #311 passed formatting and production checks but the exception-test kernel failed E0425 because rollback success reporting was not feature-gated; a narrow cfg correction is prepared. A/D atomic-update review and exact-commit QEMU proof remain pending.
 - **Date:** 2026-12-15
 - **Scope:** WP05 Gate A.2.2.1 prerequisite; QEMU validation path only.
 - **Related:** ADR-024, ADR-025, ADR-026, ADR-031, ADR-049, ADR-050.
+
+## CI #311 exception-test feature-gating follow-up
+
+Run `49518310074` tested exact source commit
+`8fa1de89b6577dd4f7718cb76695378745f2af86`. Repository regressions (436),
+Project Metadata, both Rustfmt workspaces, resolved dependency governance
+(86 packages, zero policy failures), Memory Core host (89 tests plus one
+compile-fail doc test), QEMU telemetry (90 tests plus one compile-fail doc
+test), freestanding Memory Core, Hosted Platform (33 tests), both Clippy jobs,
+Production Kernel Release, ELF/W^X, normal ISO and Normal QEMU all passed.
+
+The exception-test kernel build failed with E0425 because
+`ACTIVE_TABLE_NX_ROLLBACK_TEST_FAULT_AFTER_INVALIDATIONS` is defined only
+under `qemu-hhdm-nx-rollback-test`, while the rollback-success reporting `if`
+was compiled unconditionally. `qemu-exception-test` does not imply the
+dedicated rollback-test feature. The non-rollback path already sets the
+verification boolean to false; it does not need to compile the report block.
+
+The correction places the success-report block under the same rollback
+feature gate and removes the unnecessary false binding. It is a validation
+feature-scope fix only. It does not alter the NX transaction or PTE writes.
+A focused Python regression test checks that the constant, injection call and
+success-report block all share the same feature gate.
+
+The exception build failed before the validation ELF, exception ISO and
+specialized QEMU profiles. No active-table NX rollback or normal commit
+runtime proof exists yet.
 
 ## CI #310 formatting follow-up
 

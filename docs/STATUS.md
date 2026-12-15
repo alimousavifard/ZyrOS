@@ -8,20 +8,20 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49511551721`** · `4bbe90f4864af9edab96193e0b75f9b27b390498` | **Failed** · Kernel Rustfmt; NX transaction did not compile or run |
+| Latest exact-commit CI | **Run `49518310074`** · `8fa1de89b6577dd4f7718cb76695378745f2af86` | **Failed** · exception-test kernel compile; E0425 rollback constant escaped its feature gate |
 | WP05 Gate A.1 | Run `49338123368` · `9106d521bcb634758a14c0f17290ef3313dfbbe9` | **Accepted** · pure APIC decoders and GSI topology |
 | WP05 Gate A.2.1 | Run `49361261614` | **Accepted** · active-root window/guards preflight, no-MSR snapshot and precise software-write evidence |
-| Current implementation candidate | Based on CI #310 | **WP05 Gate A.2.2.1-NX** · transactional NX candidate committed; CI stopped at Kernel Rustfmt; second formatting-only correction prepared; compile/runtime proof and atomic A/D update review pending |
-| Latest Python regressions | Run `49511551721` | **436 passed** |
-| Project Metadata | Run `49511551721` | Passed |
-| Rustfmt / dependency governance | Run `49511551721` | Hosted Platform Rustfmt passed; Kernel Rustfmt failed on block match-arm commas and rollback-test match indentation; dependency audit not reached |
-| Memory Core / Hosted Platform | Run `49511551721` | Not reached after Kernel Rustfmt failure |
-| Clippy / Kernel / ELF / W^X | Run `49511551721` | Not reached |
-| ISO / Normal QEMU | Run `49511551721` | Not reached |
-| Exception-test QEMU | Run `49511551721` | Not reached; workflow stopped at Kernel Rustfmt |
-| Production ELF | Run `49393894924` | 480,304 B; PT_LOAD memory union 1,807,743 B; allocated NOBITS 1,425,408 B; SHA-256 unchanged |
-| Validation ELF | Run `49393894924` | 629,864 B; PT_LOAD memory union 2,062,103 B; allocated NOBITS 1,609,728 B; validation `.bss` 1,544,192 B |
-| Bootstrap Stack | Run `49393894924` | High-water 23,736 B; minimum headroom 41,544 B; NX transaction stack budget not yet measured |
+| Current implementation candidate | Based on CI #311 | **WP05 Gate A.2.2.1-NX** · Formatting, production build and Normal QEMU passed; exception-test build exposed a rollback-reporting cfg-scope error; narrow feature-gate correction prepared; atomic A/D review and NX runtime proof pending |
+| Latest Python regressions | Run `49518310074` | **436 passed** |
+| Project Metadata | Run `49518310074` | Passed |
+| Rustfmt / dependency governance | Run `49518310074` | Both Rustfmt workspaces passed; resolved dependency audit inspected 86 packages with zero policy failures |
+| Memory Core / Hosted Platform | Run `49518310074` | Memory Core host 89 tests + compile-fail doc test; telemetry 90 tests + compile-fail doc test; freestanding check passed; Hosted Platform 33 tests passed |
+| Clippy / Kernel / ELF / W^X | Run `49518310074` | Both Clippy jobs, production Kernel Release, ELF inspection and W^X checks passed |
+| ISO / Normal QEMU | Run `49518310074` | Normal ISO built and Normal QEMU boot passed |
+| Exception-test QEMU | Run `49518310074` | Not reached; exception-test kernel build failed before validation ELF/ISO generation |
+| Production ELF | Run `49518310074` | 480,304 B; PT_LOAD memory union 1,807,743 B; allocated NOBITS 1,425,408 B; SHA-256 `91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1` |
+| Validation ELF | Run `49393894924` | 629,864 B; PT_LOAD memory union 2,062,103 B; allocated NOBITS 1,609,728 B; CI #311 did not rebuild validation ELF |
+| Bootstrap Stack | Run `49518310074` normal QEMU | High-water 23,736 B; minimum headroom 41,544 B; NX validation transaction stack budget not measured because exception build failed |
 | Runtime allocator telemetry | Run `49361261614` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks |
 | Buddy free-block metadata | Run `49361261614` | 64,951 required of 65,536 slots; margin 585 slots |
 | Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
@@ -32,6 +32,52 @@ regression: the Ubuntu host-tools installation step took about 374.6 seconds
 because the selected `azure.archive.ubuntu.com` mirror delivered about
 60.9 KB/s. Kernel build and QEMU timings remained near the prior run. Do not
 remove validation gates to hide this external download delay.
+
+## CI #311 — exception-test build exposed NX rollback feature-gating error
+
+Run `49518310074` tested exact source commit
+`8fa1de89b6577dd4f7718cb76695378745f2af86`. The workflow failed after
+1m30s in `Build exception-test kernel`, not at formatting.
+
+All 436 Python repository tests and Project Metadata passed. Both Kernel and
+Hosted Platform Rustfmt passed. The actual resolved dependency-license audit
+ran, inspected 86 packages and reported zero policy failures. Memory Core
+host passed 89 tests plus one compile-fail doc test; QEMU telemetry passed 90
+tests plus one compile-fail doc test; freestanding Memory Core passed;
+Hosted Platform passed 33 tests; both Clippy jobs passed. The Production
+Kernel Release build, ELF inspection, W^X check, normal ISO and Normal QEMU
+boot all passed.
+
+The exception-test kernel build failed with Rust E0425:
+`ACTIVE_TABLE_NX_ROLLBACK_TEST_FAULT_AFTER_INVALIDATIONS` was not found at
+`src/arch/x86_64/buddy_page_table.rs:2977`. The constant is correctly
+declared under `#[cfg(feature = "qemu-hhdm-nx-rollback-test")]`, and the
+fault-injection `match` is under the same feature, but the success-reporting
+`if active_table_nx_rollback_test_verified` block was unconditional. The
+`qemu-exception-test` feature does not enable the dedicated rollback feature,
+so the compiler correctly rejected the unguarded constant reference even
+though the non-rollback path sets the verification boolean to false.
+
+A narrow correction is prepared against exact CI #311 commit
+`8fa1de89b6577dd4f7718cb76695378745f2af86`: remove the unnecessary
+non-rollback `false` binding and place the rollback-success reporting block
+under the same `qemu-hhdm-nx-rollback-test` cfg. This changes only
+feature-specific validation/reporting reachability; it does not change PTE
+mutation, NX logic, TLB operations, allocator behavior, or production code.
+A focused regression test protects the feature-gate symmetry.
+
+The exception-test build failed before validation ELF/workspace inventory,
+exception ISO generation or any specialized QEMU profile. Therefore no
+active-table NX rollback or successful NX commit has yet been observed.
+Production ELF remained 480,304 B with PT_LOAD memory 1,807,743 B and
+allocated NOBITS 1,425,408 B; its SHA-256 is unchanged. Normal QEMU stack
+headroom remained 41,544 B, but this is not a measurement of the NX
+validation transaction.
+
+The A/D atomic-update review in ADR-051 remains an independent acceptance
+blocker: the current active-table NX transaction still uses volatile
+read/modify/write for PTE publication and rollback. A.2.2.1-NX remains
+unaccepted; A.2.2.2 and Gate B remain NO-GO.
 
 ## CI #310 — active-table NX candidate stopped at Kernel Rustfmt
 

@@ -2964,9 +2964,7 @@ pub fn run(
         Ok(_) => return Err("active-table NX rollback fault injection did not trigger"),
     };
 
-    #[cfg(not(feature = "qemu-hhdm-nx-rollback-test"))]
-    let active_table_nx_rollback_test_verified = false;
-
+    #[cfg(feature = "qemu-hhdm-nx-rollback-test")]
     if active_table_nx_rollback_test_verified {
         crate::arch::x86_64::serial::write_str("[APIC-ACTIVE-TABLE-NX-ROLLBACK-TEST] frames=");
         crate::arch::x86_64::serial::write_dec_u64(refreshed_active_page_table_frames.len() as u64);

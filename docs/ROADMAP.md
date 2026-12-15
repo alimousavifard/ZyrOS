@@ -274,7 +274,7 @@ The normal boot's expected production activation decision remains `NO-GO`.
 ## B2 — Interrupt controller and hardware timer
 
 The design phase is recorded in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
-WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted. CI #308 completed the ten-frame physical-alias topology. A QEMU-only transactional NX candidate was committed, but CI #310 stopped at Kernel Rustfmt before compilation or QEMU. A second formatting-only correction is prepared; the candidate also requires an atomic hardware A/D update review before exact-commit build, rollback and stack-budget proof. A.2.2.1 remains unaccepted; A.2.2.2/2.2.3 and Gate B remain blocked.
+WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted. CI #308 completed the ten-frame physical-alias topology. CI #311 passed Rustfmt, dependency governance, platform tests, production build, ELF/W^X and Normal QEMU, but the exception-test build failed on an unguarded rollback-only constant reference. A feature-gating correction is prepared. The candidate still requires atomic hardware A/D updates and exact-commit rollback/commit and stack-budget proof. A.2.2.1 remains unaccepted; A.2.2.2/2.2.3 and Gate B remain blocked.
 
 Required sequence:
 1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
@@ -383,21 +383,23 @@ PTE writes from hardware-managed Accessed-bit effects (ADR-031).
 
 CI Run `49393894924` completed the read-only alias topology: ten active
 page-table frames each have one 4 KiB RW/Supervisor/executable HHDM alias.
-The QEMU-only transactional NX candidate was committed and then tested by
-CI #310 (Run `49511551721`) on exact commit
-`4bbe90f4864af9edab96193e0b75f9b27b390498`. All 436 Python tests and Project
-Metadata passed; Hosted Platform Rustfmt passed. Kernel Rustfmt failed on
-block-valued match-arm trailing commas and the rollback-test `match`
-indentation. Dependency governance, Rust compilation, Clippy, ELF/W^X, ISO,
-resource reports and QEMU did not run.
+CI #311 (Run `49518310074`) tested exact commit
+`8fa1de89b6577dd4f7718cb76695378745f2af86`. All 436 Python tests, Project
+Metadata, both Rustfmt workspaces, dependency governance (86 packages, zero
+policy failures), Memory Core, Hosted Platform (33 tests), both Clippy jobs,
+Production Kernel Release, ELF/W^X, normal ISO and Normal QEMU passed. The
+exception-test kernel build failed with E0425 because the rollback success
+report referenced a constant gated only by `qemu-hhdm-nx-rollback-test`, while
+the report block itself was unconditional. A narrow cfg-scope correction is
+prepared; the NX algorithm is unchanged.
 
-A formatting-only correction is prepared against the exact CI #310 commit.
-It does not change the NX algorithm. Do not remove the NX check or treat the
-candidate as compiled. The separate hardware Accessed/Dirty atomic-update
-review in ADR-051 is still open. A.2.2.1 remains unaccepted until exact-commit
-CI proves formatting, compilation, injected rollback, normal NX commit,
-complete alias audit, A/D-safe PTE updates and at least 32 KiB stack headroom
-at every transaction checkpoint.
+The exception build failed before validation ELF/ISO generation and all
+specialized QEMU profiles. Do not treat the NX candidate as runtime-proven.
+The separate hardware Accessed/Dirty atomic-update review in ADR-051 remains
+open. A.2.2.1 remains unaccepted until exact-commit CI proves formatting,
+compilation, injected rollback, normal NX commit, complete alias audit,
+A/D-safe PTE updates and at least 32 KiB stack headroom at every transaction
+checkpoint.
 
 A.2.2.2 active-root PTE publication and A.2.2.3 rollback/unmap/reclamation
 remain blocked until the active page-table HHDM precondition is proven.

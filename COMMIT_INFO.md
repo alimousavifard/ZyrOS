@@ -1,3 +1,39 @@
+## Latest exact-commit CI — WP05 active-table NX rollback feature-gate error (Run 49518310074)
+
+- Exact tested source commit: `8fa1de89b6577dd4f7718cb76695378745f2af86`.
+- GitHub Actions Run `49518310074` (CI #311): **FAILURE**, 1m30s, at
+  `Build exception-test kernel`.
+- 436 Python regressions and Project Metadata passed.
+- Both Kernel and Hosted Platform Rustfmt passed.
+- Dependency license audit inspected 86 packages with zero policy failures.
+- Memory Core host passed 89 tests plus one compile-fail doc test; QEMU
+  telemetry passed 90 tests plus one compile-fail doc test; freestanding
+  Memory Core passed; Hosted Platform passed 33 tests; both Clippy jobs passed.
+- Production Kernel Release, ELF inspection, W^X, normal ISO and Normal QEMU
+  boot passed.
+- Exception-test kernel build failed with Rust E0425 at
+  `buddy_page_table.rs:2977`: the rollback success-report block referenced
+  `ACTIVE_TABLE_NX_ROLLBACK_TEST_FAULT_AFTER_INVALIDATIONS`, declared only
+  under `qemu-hhdm-nx-rollback-test`, without its own matching feature gate.
+  `qemu-exception-test` intentionally does not imply the rollback-test feature.
+- A narrow correction is prepared against this exact source: remove the
+  unnecessary non-rollback false binding and gate the success-report block
+  under `qemu-hhdm-nx-rollback-test`. No NX algorithm, PTE, TLB, allocator or
+  production behavior changes.
+- The exception build failed before validation ELF/workspace inventory,
+  exception ISO generation and all specialized QEMU profiles. No active-table
+  NX rollback or normal NX commit runtime proof exists.
+- Production ELF: 480,304 B; PT_LOAD memory 1,807,743 B; allocated NOBITS
+  1,425,408 B; SHA-256
+  `91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`.
+- Validation ELF was not rebuilt in CI #311; the latest prior validation
+  baseline remains CI #308: 629,864 B, PT_LOAD memory 2,062,103 B, allocated
+  NOBITS 1,609,728 B.
+- Normal QEMU bootstrap stack high-water 23,736 B and headroom 41,544 B.
+  Active-table NX transaction stack budget was not measured because its
+  exception-test kernel failed to compile.
+- A.2.2.1-NX remains unaccepted; A.2.2.2 and Gate B remain NO-GO.
+
 ## Latest exact-commit CI — WP05 active-table NX transaction formatting follow-up (Run 49511551721)
 
 - Exact tested source commit: `4bbe90f4864af9edab96193e0b75f9b27b390498`.
