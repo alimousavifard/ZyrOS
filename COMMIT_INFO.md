@@ -1,3 +1,29 @@
+## Latest exact-commit CI — Atomic active-PTE CAS validated (Run 49592809932)
+
+- Exact source commit: `1d5c093728f9d477a01f740ad494dfa809b77d2b`.
+- Commit subject: `docs(apic): record CI 49587521964 validation result`.
+- GitHub Actions Run `49592809932`: **SUCCESS**; the complete workflow reached artifact upload and job completion.
+- Repository regressions: **448 passed**. Project Metadata and committed-whitespace checks passed.
+- Both Rustfmt workspaces passed. Dependency governance inspected **86 packages** with **zero policy failures**.
+- Memory Core host: **89 tests passed** plus one passing compile-fail documentation test. QEMU telemetry build: **90 tests passed** plus one passing compile-fail documentation test. Freestanding Memory Core check passed.
+- Hosted Platform: **33 tests passed** across its four crates. Both Clippy jobs passed. Kernel Release build, ELF inspection, W^X checks and both ISO builds passed.
+- Clippy and compiler output still contains non-fatal warnings. The Kernel build reported 68 warnings; the freestanding Memory Core emitted four `fetch_update` deprecation warnings. These are technical debt, not CI failures; do not apply broad `cargo fix` automatically.
+- All nine QEMU profiles passed: Normal, Exception, IST1, CR3 rollback, HHDM NX rollback and the four Buddy capacity-fallback profiles.
+- The deterministic active-PTE A/D probe appeared in all eight specialized profiles and was absent from Normal Boot. It reported `publish_retries=2`, `restore_retries=2`, `preserved_ad=1` and `unexpected_state_rejected=1`. The actual active-table NX transaction observed `pte_cas_retries=0`; this means no natural A/D race occurred during those runs, while the deterministic probe exercised the retry path.
+- The active-table NX transaction hardened **11/11** page-table frames with **11/11** local invalidations. The dedicated rollback profile injected failure after five invalidations, restored **11/11** PTEs, completed **11** rollback invalidations and restored the alias audit.
+- Bootstrap Stack high-water remained **23,736 B**; minimum headroom was **41,544 B** across **747** phase observations in nine profiles.
+- The Production ELF is bit-for-bit identical to the CI #313 baseline: **480,304 B**, SHA-256 `91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`, PT_LOAD memory union **1,807,743 B**, allocated NOBITS **1,425,408 B**. Production `.bss` is **1,359,872 B** and Bootstrap Stack is **65,536 B**.
+- The QEMU validation ELF is **647,560 B**, PT_LOAD memory union **2,125,271 B**, allocated NOBITS **1,609,728 B**. Compared with the prior validation image, its `.text` grew by 1,104 B and `.rodata` by 648 B for the CAS validation code/diagnostics; validation `.bss` remained **1,544,192 B** and the 65,536 B stack remained unchanged. No new permanent BSS was introduced.
+- The read-only APIC active transaction plan reported `pages=2`, `active_tables=11`, `missing_tables=3`, `frames_zeroed=3`, `frames_released=3`, `aliases=0`, `alias_storage_bytes=1792`, `tlb_plans=2`, `pat_uc_index=3`. It performed **zero APIC mapping PTE writes**, **zero TLB invalidations** and no MMIO dereference.
+- ADR-050, ADR-051 and ADR-052 and WP05 Gate A.2.2.1 are accepted for their explicitly bounded QEMU-only scope. This does **not** accept active APIC mapping, Gate B register access, Production CR3 activation, interrupt enablement or SMP.
+
+## Latest exact-commit CI — Atomic active-PTE CAS candidate stopped at Rustfmt (Run 49587521964)
+
+- Exact tested source commit: `7d75fa7f76e5da69e6eb50dfd3d0c9a3514d402f`.
+- GitHub Actions Run `49587521964`: **FAILURE** at `Verify Rust formatting in both workspaces`, after 34 seconds.
+- The 448 repository Python regressions and Project Metadata passed. Hosted Platform Rustfmt passed; Kernel Rustfmt failed on four formatter-only changes in `src/arch/x86_64/buddy_page_table.rs`.
+- The workflow stopped before Rust compilation, Clippy, ELF/W^X, ISO generation or QEMU. No runtime proof was available from that run. The follow-up exact-commit Run `49592809932` supersedes this failed candidate status and validates the formatted CAS implementation.
+
 ## Latest exact-commit CI — Atomic active-PTE CAS candidate stopped at Rustfmt (Run 49587521964)
 
 - Exact tested source commit: `7d75fa7f76e5da69e6eb50dfd3d0c9a3514d402f`.

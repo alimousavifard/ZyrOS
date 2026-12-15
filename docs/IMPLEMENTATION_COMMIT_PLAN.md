@@ -1910,3 +1910,129 @@ must return to all 16 free frames. No production BSS, heap or capacity reduction
 **Next**: A.2.2.2 implements active PTE publication and local INVLPG; A.2.2.3
 adds fault injection, rollback, unmap, alias proof and safe reclamation. Gate B
 volatile register access remains blocked.
+
+
+## WP05 Gate A.2.2.2 — active-root APIC mapping publication (ADR-053)
+
+**Accepted base**: exact source commit `1d5c093728f9d477a01f740ad494dfa809b77d2b`,
+validated by GitHub Actions Run `49592809932`. ADR-050, ADR-051 and ADR-052
+and WP05 Gate A.2.2.1 are accepted for the bounded QEMU-only scope.
+
+**Proposed subject for the documentation/design commit**
+
+```text
+docs(apic): specify active-root UC mapping publication
+```
+
+**Design facts from the accepted predecessor**
+
+- QEMU currently has two APIC target pages: one Local APIC and one IOAPIC.
+- The active root contains 11 table frames.
+- The target window requires three missing intermediate tables.
+- The read-only plan allocates, zeroes and releases three temporary frames.
+- No pre-existing APIC physical aliases were found.
+- The current PAT snapshot's exact UC index is 3 in this QEMU profile; code must
+  derive the index from the snapshot and must not hardcode 3.
+- The predecessor creates two target-page TLB plans and performs no APIC PTE
+  write or TLB invalidation.
+
+### Commit A2.2.2-DOC — record the active mapping design
+
+**Subject**
+
+```text
+docs(apic): specify active-root UC mapping publication
+```
+
+**Primary files**: `docs/decisions/ADR-053-active-apic-mmio-pte-publication.md`,
+`docs/decisions/ADR-049-wp05-active-root-apic-window-preflight.md`,
+`docs/decisions/README.md`, `docs/IMPLEMENTATION_COMMIT_PLAN.md`.
+
+**Body**: define the fresh-evidence boundary, exact UC leaf encoding,
+transaction-owned table-frame lifecycle, offline subtree construction,
+atomic active-slot publication, target-plus-guard invalidation and fail-stop
+reclamation rules. No Rust behavior changes.
+
+### Commit A2.2.2-01 — include guard pages in the active TLB plan
+
+**Proposed subject**
+
+```text
+fix(apic): plan invalidations for target and guard pages
+```
+
+**Scope**
+
+- Extend the bounded TLB-plan array from `page_count` to `page_count + 2`.
+- Plan `include_global=true` local `INVLPG` for every target page and both
+  guard pages.
+- Keep the planner read-only: no PTE writes and no TLB execution in this commit.
+- Rebuild plans from a fresh `TlbCpuState` at publication time; do not retain
+  stale plans across CPU/PAT revalidation.
+- Update Python contract tests and the QEMU plan marker to report target,
+  guard and total plan counts.
+
+**Acceptance**: all nine QEMU profiles; eight specialized plan markers; Normal
+Boot marker absent; target/guard count and exact plan count checked; no active
+PTE write, TLB instruction, BSS growth or Stack-budget regression.
+
+### Commit A2.2.2-02 — publish exact-UC APIC mappings in the active root
+
+**Proposed subject**
+
+```text
+feat(apic): publish audited UC mappings in active root
+```
+
+**Scope**
+
+- Refresh the complete active-table inventory, HHDM NX audit, APIC alias
+  evidence, PAT, APIC-base and CPU paging snapshots immediately before writes.
+- Allocate exactly the missing intermediate table frames from the existing
+  16-frame QEMU Buddy zone; for the current QEMU layout this is three frames.
+- Verify each frame's identity HHDM alias is RW/Supervisor/NX and zero it.
+- Build the missing page-table suffix while it is unreachable, then atomically
+  publish the first missing parent pointer; if no table is missing, atomically
+  publish each zero target leaf.
+- Map only 4 KiB exact-UC, RW/Supervisor/NX, non-global APIC leaves. Derive the
+  PAT index from the fresh snapshot; do not hardcode the observed index 3.
+- Invalidate all target and guard pages locally before and after publication.
+- Re-audit translations, exact cache selector, guard absence, active table
+  inventory and every alias of the newly linked table frames.
+- Do not dereference APIC virtual addresses or access device registers.
+
+**Acceptance**: exact-commit full CI; all nine QEMU profiles; mapping marker in
+all eight specialized profiles and absent in Normal Boot; zero MMIO accesses;
+minimum 32 KiB Stack headroom; Production ELF unchanged and no permanent BSS.
+
+### Commit A2.2.3-01 — validate rollback, unmap and safe reclamation
+
+**Proposed subject**
+
+```text
+test(apic): verify active mapping rollback and reclamation
+```
+
+**Scope**
+
+- Inject failures after partial parent/leaf publication and after partial local
+  invalidation.
+- Restore only transaction-owned entries and preserve hardware A/D semantics.
+- Revalidate IF, CR3, CR4, paging features, PAT and APIC-base state.
+- Unmap target leaves, invalidate all target and guard pages, verify no target
+  or guard translation remains, and perform a fresh complete alias audit.
+- Detach only newly created empty intermediate tables; invalidate before
+  returning their frames to the issuing Buddy manager.
+- Prove the exact allocated frame tokens are returned and the Buddy zone
+  returns to its expected quiescent state. If rollback is uncertain, fail-stop
+  and retain possibly reachable frames.
+
+**Acceptance**: deterministic fault-injection markers in all eight specialized
+profiles; exact PTE/translation restoration; target and guard invalidations;
+post-unmap zero-alias proof; no frame reclaimed while reachable; Buddy ownership
+and Stack budgets pass.
+
+**Non-goals for A.2.2.2/A.2.2.3**: no APIC/IOAPIC register access, volatile MMIO,
+interrupt enablement, IRQ routing, timer, IPI, AP startup, SMP shootdown or
+Production CR3 activation. Gate B retains its separate first-volatile-access
+review.

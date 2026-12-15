@@ -274,7 +274,7 @@ The normal boot's expected production activation decision remains `NO-GO`.
 ## B2 — Interrupt controller and hardware timer
 
 The design phase is recorded in [ADR-034](decisions/ADR-034-x86-interrupt-controller-and-timer.md).
-WP01 through WP04, WP05 Gate A.1 and Gate A.2.1 are accepted. CI #313 passed all nine QEMU profiles, including the active-table NX commit on 11 frames and the five-invalidation rollback. The ADR-052 atomic CAS/retry candidate is in commit `7d75fa7`; exact CI Run `49587521964` passed 448 Python tests and Project Metadata but stopped at Kernel Rustfmt. Rust compilation and QEMU validation remain pending. A.2.2.1 remains unaccepted; A.2.2.2/2.2.3 and Gate B remain blocked.
+WP01 through WP04, WP05 Gate A.1, Gate A.2.1 and Gate A.2.2.1 are accepted within their stated QEMU-only scope. Exact-commit CI Run `49592809932` passed the atomic `AtomicU64` CAS/retry implementation, deterministic A/D publication/rollback probe, 11-frame NX commit, five-invalidation rollback, all nine QEMU profiles and production-image invariance. Gate A.2.2.2 active-root APIC PTE publication is now the next implementation stage; Gate A.2.2.3 rollback/unmap/reclamation and Gate B register access remain blocked until their own acceptance evidence. Production CR3 remains NO-GO.
 
 Required sequence:
 1. **B2.0A — RSDP handoff:** Limine RSDP request, HHDM-to-physical conversion,
@@ -301,18 +301,21 @@ Required sequence:
 7. **B2.1-WP05 Gate A.2.1 — read-only active-window preflight:** accepted
    by CI Run `49361261614`; direct CR3/CR4+CPUID snapshot has no RDMSR path,
    and `software_pte_writes=0` accurately accounts for ADR-031 hardware bits.
-8. **B2.1-WP05 Gate A.2.2.1 — active transaction plan:** CI #313 passed the
-     11-frame RW/Supervisor/NX commit and the dedicated five-invalidation
-     rollback (11/11 PTEs restored; alias audit verified). ADR-052 specifies
-     aligned atomic CAS/retry with A/D preservation plus a deterministic race
-     probe. Commit `7d75fa7` contains the implementation; Run `49587521964`
-     passed Python/Metadata but stopped at Kernel Rustfmt before compilation or
-     QEMU. No APIC mapping PTE publication or APIC TLB invalidation is allowed
-     before acceptance.
-9. **B2.1-WP05 Gate A.2.2.2 — active-root PTE publication:** pending A.2.2.1
-   acceptance; exact-UC RW/Supervisor/NX leaves and local INVLPG.
+8. **B2.1-WP05 Gate A.2.2.1 — active transaction plan (Accepted):**
+      exact-commit CI Run `49592809932` passed the 11-frame RW/Supervisor/NX
+      transaction and five-invalidation rollback, the aligned atomic CAS/retry
+      implementation, deterministic A/D preservation probe, all nine QEMU
+      profiles and the 32 KiB Stack reserve. Production ELF is bit-identical to
+      CI #313 and no permanent BSS was added. ADR-050/051/052 are accepted for
+      this QEMU-only scope.
+9. **B2.1-WP05 Gate A.2.2.2 — active-root PTE publication:** ready for
+    implementation under proposed ADR-053. Map only exact-UC 4 KiB
+    RW/Supervisor/NX leaves; rebuild fresh TLB plans for every target page and
+    both guard pages; publish only after frame ownership, PAT, alias, CPU-state
+    and empty-window revalidation.
 10. **B2.1-WP05 Gate A.2.2.3 — rollback/unmap/reclamation:** pending A.2.2.2;
-   partial-failure injection, post-unmap alias audit and frame ownership proof.
+    partial-failure injection, IF/CR3/CR4 revalidation, guard/target invalidation,
+    post-unmap alias audit and frame ownership/reclamation proof.
 11. **B2.1-WP05 Gate B — register discovery and fail-closed IOAPIC masking:** only
     after Gate A acceptance and a separate first-volatile-access review. Read
     Local APIC Version and IOAPIC ID/Version; mask and read back every RTE; never
@@ -383,34 +386,60 @@ CR3/CR4 directly and uses CPUID-only PCID/INVPCID queries; it does not read
 EFER/MSR. Serial evidence uses `software_pte_writes=0` to distinguish software
 PTE writes from hardware-managed Accessed-bit effects (ADR-031).
 
-### B2.1 WP05 Gate A.2.2.1 — active transaction plan (ADR-052 CAS candidate blocked at Rustfmt)
+### B2.1 WP05 Gate A.2.2.1 — active transaction plan (Accepted; ADR-050/051/052)
 
-CI Run `49393894924` completed the initial ten-frame read-only alias topology.
-The refreshed active-root inventory later observed 11 active page-table frames,
-each with one 4 KiB identity HHDM alias. CI #313 (Run `49537074738`) tested
-exact commit `7e59ee1ed86908ff129e51d51c9b72790b1df1fd`. All 443 Python tests,
-Project Metadata, both Rustfmt workspaces, dependency governance (86 packages,
-zero policy failures), Memory Core, Hosted Platform (33 tests), both Clippy
-jobs, Production Kernel Release, ELF/W^X, both ISO builds and all nine QEMU
-profiles passed. The active-table NX commit hardened all 11 HHDM aliases.
-The dedicated rollback profile injected failure after five invalidations,
-restored all 11 PTEs, completed all 11 rollback invalidations and verified the
-original alias topology. Stack high-water remained 23,736 B with 41,544 B
-headroom.
+Exact-commit CI Run `49592809932` tested source commit
+`1d5c093728f9d477a01f740ad494dfa809b77d2b` and passed the complete workflow:
+448 Python regressions, Project Metadata, both Rustfmt workspaces, 86-package
+dependency governance with zero policy failures, Memory Core host/freestanding/
+telemetry, Hosted Platform (33 tests), both Clippy jobs, Kernel Release,
+ELF/W^X, both ISO builds and all nine QEMU profiles.
 
-CI #313 closes the parser failure and proves transaction rollback, but its
-source still used volatile PTE read/modify/write. ADR-052 defines a bounded
-strong-CAS/retry update that preserves current hardware A/D bits. Commit
-`7d75fa7` includes that implementation, atomic loads for active PTE
-snapshots/audits, a deterministic A/D race probe for publish and rollback, and
-QEMU acceptance checks. Run `49587521964` passed 448 Python tests and Project
-Metadata but failed Kernel Rustfmt; Rust compilation, Clippy, ELF/W^X and QEMU
-were not reached. A.2.2.1 remains unaccepted until a fresh exact-commit CI
-proves the CAS candidate, complete alias audit, rollback and at least 32 KiB
-stack headroom at every transaction checkpoint.
+The eight specialized profiles verified the deterministic active-PTE A/D
+probe: publication and rollback each required two retries, both injected A/D
+bits survived, and an unexpected software state was rejected. Normal Boot
+did not contain the probe. The actual active-table NX transaction observed
+zero natural CAS retries, hardened all 11 active table frames and completed
+11 local invalidations. The dedicated rollback profile injected failure after
+five invalidations, restored all 11 PTEs, completed 11 rollback invalidations
+and verified the original alias topology.
 
-A.2.2.2 active-root PTE publication and A.2.2.3 rollback/unmap/reclamation
-remain blocked until A.2.2.1 is accepted. Gate B remains NO-GO.
+Stack high-water remained 23,736 B with 41,544 B minimum headroom across 747
+phase observations in nine profiles. The Production ELF is bit-identical to
+the CI #313 baseline (480,304 B; SHA-256
+`91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`;
+PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B). The validation ELF
+is 647,560 B; its validation `.bss` remains 1,544,192 B. No permanent BSS was
+added.
+
+The read-only APIC transaction plan reports two APIC pages, 11 active table
+frames, three missing intermediate tables, three temporary frames zeroed and
+released, zero pre-existing APIC aliases, two target-page TLB plans and PAT UC
+index 3. It still performs no APIC mapping PTE write, TLB invalidation or
+MMIO dereference. ADR-050, ADR-051 and ADR-052 are accepted only for this
+single-BSP, IF=0, QEMU-validation scope.
+
+### B2.1 WP05 Gate A.2.2.2 — active-root APIC mapping publication (next)
+
+Proposed ADR-053 defines the implementation boundary. The next stage retains
+exactly the missing intermediate-table frames, constructs any new subtree
+before linking it into the active root, publishes only exact-UC 4 KiB
+RW/Supervisor/NX leaves, and performs local INVLPG without dereferencing APIC
+virtual addresses. The current read-only planner records two TLB plans for two
+APIC pages; the publication implementation must extend fresh plans to include
+both guard pages as well (`page_count + 2`) and revalidate them immediately
+before mutation.
+
+### B2.1 WP05 Gate A.2.2.3 — rollback, unmap and reclamation
+
+This remains a separate acceptance gate. It adds deterministic failure after
+partial publication and partial invalidation, restores only transaction-owned
+entries, invalidates target and guard pages, proves post-unmap alias absence,
+detaches only transaction-owned empty tables and returns frames only after
+reachability and TLB safety are established.
+
+Gate B remains NO-GO until Gate A is accepted and a separate first-volatile-
+access review approves the bounded APIC/IOAPIC register accessor.
 
 Normal boot must keep maskable interrupts disabled until the complete controller,
 IDT, stack, routing and recovery contracts are independently validated.

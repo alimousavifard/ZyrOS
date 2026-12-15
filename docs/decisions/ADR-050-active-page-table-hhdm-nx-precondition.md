@@ -1,8 +1,20 @@
 # ADR-050: Active page-table HHDM aliases must be non-executable before PTE publication
 
-- **Status:** Proposed — CI #308 completed the read-only alias topology; the NX transaction candidate is specified by ADR-051 and awaits exact-commit CI.
+- **Status:** Accepted for the bounded QEMU-only WP05 A.2.2.1 prerequisite after exact-commit CI Run `49592809932`.
 - **Date:** 2026-12-15
 - **Scope:** WP05 Gate A.2.2.1 and A.2.2.2.
+
+## Exact-commit acceptance evidence
+
+Run `49592809932` tested source commit
+`1d5c093728f9d477a01f740ad494dfa809b77d2b`. The complete CI passed, including
+both Rustfmt workspaces, Kernel Release, ELF/W^X, both ISOs and all nine QEMU
+profiles. The active-table NX transaction hardened all 11 inventoried active
+table frames. Its dedicated rollback profile restored all 11 PTEs after the
+five-invalidation fault injection and verified the original alias audit.
+Bootstrap Stack minimum headroom was 41,544 B. The Production ELF is byte-
+identical to the CI #313 baseline. This accepts the NX precondition only for
+the existing single-BSP, interrupt-disabled QEMU validation path.
 
 ## Context
 

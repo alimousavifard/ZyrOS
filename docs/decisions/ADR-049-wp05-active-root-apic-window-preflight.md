@@ -1,9 +1,23 @@
 # ADR-049: WP05 Gate A.2.1 fixed active-root APIC window preflight
 
-- **Status:** Gate A.2.1 accepted by CI `49361261614`; Gate A.2.2.1 is the current read-only transaction-planning candidate.
+- **Status:** Gate A.2.1 accepted by CI `49361261614`; Gate A.2.2.1 accepted by exact-commit CI Run `49592809932`; A.2.2.2 remains proposed.
 - **Date:** 2026-12-14
 - **WBS:** `ZYR.02.01.02.001-WP05-A2.1`
 - **Related:** ADR-045, ADR-047, ADR-048
+
+## Exact-commit acceptance evidence — Run 49592809932
+
+Run `49592809932` tested source commit
+`1d5c093728f9d477a01f740ad494dfa809b77d2b`. Gate A.2.1's fixed window and
+guard-page read-only preflight remained valid. Gate A.2.2.1's active-table
+HHDM NX transaction and atomic A/D-preserving CAS path passed the complete
+exact-commit CI and all nine QEMU profiles. The active APIC planner reported
+two APIC pages, 11 active table frames, three missing intermediate tables,
+three temporary frames zeroed/released, zero pre-existing APIC aliases, two
+target-page TLB plans and PAT UC index 3. No APIC mapping PTE was published and
+no APIC TLB invalidation or MMIO dereference occurred. A.2.2.1 is accepted as a
+read-only plan plus NX prerequisite; A.2.2.2 remains a separate active-root
+publication gate.
 
 ## Context
 

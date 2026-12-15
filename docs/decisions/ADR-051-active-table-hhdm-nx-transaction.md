@@ -1,9 +1,31 @@
 # ADR-051: Transactional NX hardening for active page-table HHDM aliases
 
-- **Status:** Proposed — CI #313 passed the 11-frame NX commit and dedicated five-invalidation rollback. ADR-052 is implemented in commit `7d75fa7`, but Run `49587521964` stopped at Kernel Rustfmt before Rust compilation or QEMU validation.
+- **Status:** Accepted for the bounded single-BSP, IF=0, QEMU-only active-table NX transaction after exact-commit CI Run `49592809932`; no production HHDM or CR3 activation is authorized.
 - **Date:** 2026-12-15
 - **Scope:** WP05 Gate A.2.2.1 prerequisite; QEMU validation path only.
 - **Related:** ADR-024, ADR-025, ADR-026, ADR-031, ADR-049, ADR-050, ADR-052.
+
+## Exact-commit acceptance evidence — Run 49592809932
+
+Run `49592809932` tested exact source commit
+`1d5c093728f9d477a01f740ad494dfa809b77d2b` and passed the complete CI. The
+deterministic active-PTE A/D probe passed in all eight specialized QEMU
+profiles; publication and rollback each required two retries, preserved both
+injected A/D bits and rejected an unexpected software state. The real
+active-table NX transaction committed 11/11 entries with 11 local
+invalidations and zero naturally observed CAS retries. The dedicated rollback
+profile injected failure after five invalidations, restored 11/11 PTEs,
+completed 11 rollback invalidations and restored the alias audit.
+
+All nine QEMU profiles passed. Stack high-water was 23,736 B and minimum
+headroom was 41,544 B. The Production ELF is byte-identical to the CI #313
+baseline (480,304 B; PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B).
+The validation image grew in `.text`/`.rodata` for the CAS probe but gained no
+BSS; its `.bss` remains 1,544,192 B.
+
+This ADR is accepted only for the QEMU-only, single-BSP, IF=0 NX transaction.
+It does not authorize APIC mapping PTE publication, APIC/IOAPIC MMIO access,
+interrupt enablement, SMP or Production CR3 activation.
 
 ## CI #313 stack telemetry and active-table rollback acceptance evidence
 

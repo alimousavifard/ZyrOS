@@ -1,6 +1,6 @@
 # ADR-052: Atomic compare-exchange updates for active x86-64 paging entries
 
-- **Status:** Proposed — implemented as a QEMU-only candidate in commit `7d75fa7`; Run `49587521964` stopped at Kernel Rustfmt before Rust/QEMU validation.
+- **Status:** Accepted for the QEMU-only active-table NX publication/rollback path after exact-commit CI Run `49592809932`; this is not an SMP or production-CR3 safety claim.
 - **Date:** 2026-12-15
 - **Scope:** WP05 Gate A.2.2.1 active-table HHDM NX transaction and its rollback path.
 - **Related:** ADR-031, ADR-049, ADR-050, ADR-051.
@@ -14,6 +14,29 @@ in this file's implementation module; Hosted Platform Rustfmt passed. The
 workflow did not reach Rust compilation, Clippy, ELF/W^X, ISO generation or
 QEMU. This is a formatting blocker, not evidence of a Rust compile/runtime
 failure. The CAS candidate remains Proposed and unaccepted.
+
+## Exact-commit acceptance evidence — Run 49592809932
+
+Run `49592809932` tested source commit
+`1d5c093728f9d477a01f740ad494dfa809b77d2b`. Both Rustfmt workspaces, the
+complete Rust/Clippy/ELF/ISO pipeline and all nine QEMU profiles passed. The
+deterministic probe ran in all eight specialized profiles and reported
+`publish_retries=2`, `restore_retries=2`, `preserved_ad=1`,
+`unexpected_state_rejected=1`. The actual active NX transaction reported
+`pte_cas_retries=0`; no naturally occurring hardware A/D race was observed in
+these QEMU executions. The deterministic probe is the evidence that the
+retry path behaves correctly when A/D changes between load and compare-exchange.
+
+The active NX transaction committed 11/11 PTEs and completed 11 invalidations.
+The dedicated rollback profile injected failure after five invalidations,
+restored 11/11 PTEs, completed 11 rollback invalidations and verified the
+original alias audit. Minimum Bootstrap Stack headroom was 41,544 B. The
+Production ELF remained bit-identical to the CI #313 baseline; validation
+`.bss` remained unchanged.
+
+The accepted scope remains one BSP, IF=0, no online APs and QEMU-only
+validation. The ADR does not establish SMP safety, remote TLB shootdown,
+production HHDM mutation, APIC PTE publication or Production CR3 activation.
 
 ## Context
 

@@ -8,24 +8,72 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49587521964`** · `7d75fa7f76e5da69e6eb50dfd3d0c9a3514d402f` | **Failed** at Kernel Rustfmt; 448 Python tests and Project Metadata passed; no Rust build or QEMU reached |
+| Latest exact-commit CI | **Run `49592809932`** · `1d5c093728f9d477a01f740ad494dfa809b77d2b` | **SUCCESS** · 448 Python tests, metadata, Rustfmt, dependency audit, Rust builds, Clippy, ELF/W^X, ISOs and all nine QEMU profiles passed |
 | WP05 Gate A.1 | Run `49338123368` · `9106d521bcb634758a14c0f17290ef3313dfbbe9` | **Accepted** · pure APIC decoders and GSI topology |
-| WP05 Gate A.2.1 | Run `49361261614` | **Accepted** · active-root window/guards preflight, no-MSR snapshot and precise software-write evidence |
-| Latest NX candidate evidence | Run `49537074738` remains the last runtime baseline | 11/11 active-table NX commit and rollback are proven by CI #313; ADR-052 CAS candidate in commit `7d75fa7` has no Rust/QEMU evidence because CI `49587521964` stopped at Rustfmt |
-| Current candidate | Commit `7d75fa7` · ADR-052 | QEMU-only atomic `AtomicU64` CAS/retry implementation and deterministic A/D race probe; exact CI stopped at Rustfmt; **not compiled or QEMU-validated** |
-| Latest Python regressions | Run `49587521964` | **448 passed** |
-| Project Metadata | Run `49587521964` | Passed |
-| Rustfmt / dependency governance | Run `49587521964` | Kernel Rustfmt failed; Hosted Platform Rustfmt passed; actual dependency audit was not reached |
-| Memory Core / Hosted Platform | Run `49587521964` | Not reached; workflow stopped at Kernel Rustfmt |
-| Clippy / Kernel / ELF / W^X | Run `49587521964` | Not reached; no compilation or ELF was produced |
-| ISO / QEMU | Run `49587521964` | Not reached; no bootable ISO or QEMU diagnostic logs were produced |
-| Active-table NX rollback | Run `49537074738` (previous accepted runtime baseline) | Injected failure after five invalidations; all 11 PTEs restored, all 11 rollback invalidations completed, alias audit restored; not rerun in `49587521964` |
-| Production ELF | Run `49537074738` (baseline only) | 480,304 B; PT_LOAD memory union 1,807,743 B; allocated NOBITS 1,425,408 B; not remeasured for ADR-052 candidate |
-| Bootstrap Stack | Run `49537074738` (baseline only) | High-water 23,736 B; minimum headroom 41,544 B; ADR-052 candidate not measured because QEMU was not reached |
-| Runtime allocator telemetry | Run `49361261614` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks |
-| Buddy free-block metadata | Run `49361261614` | 64,951 required of 65,536 slots; margin 585 slots |
+| WP05 Gate A.2.1 | Run `49361261614` | **Accepted** · active-root window/guards preflight and read-only CPU-state snapshot |
+| WP05 Gate A.2.2.1 | Run `49592809932` · `1d5c093728f9d477a01f740ad494dfa809b77d2b` | **Accepted for QEMU-only scope** · active-table NX transaction, A/D-safe CAS, rollback, alias audit and resource gates passed |
+| ADR-052 | Run `49592809932` | **Accepted** · deterministic A/D publication/rollback probe passed in all eight specialized profiles |
+| Latest Python regressions | Run `49592809932` | **448 passed** |
+| Dependency governance | Run `49592809932` | **86 packages inspected; zero policy failures** |
+| Memory Core / Hosted Platform | Run `49592809932` | Host 89 + compile-fail doc test; QEMU telemetry 90 + compile-fail doc test; freestanding check passed; Hosted Platform 33 passed |
+| Clippy / Kernel / ELF / W^X | Run `49592809932` | Passed; non-fatal warnings remain (Kernel build: 68 warnings) |
+| ISO / QEMU | Run `49592809932` | Both ISO builds and all nine QEMU profiles passed |
+| Active-table NX rollback | Run `49592809932` | Failure injected after five invalidations; 11/11 PTEs restored, 11 rollback invalidations completed, alias audit restored |
+| Production ELF | Run `49592809932` | **480,304 B; bit-identical to CI #313 baseline**; PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B |
+| Validation ELF | Run `49592809932` | 647,560 B; PT_LOAD memory 2,125,271 B; allocated NOBITS 1,609,728 B; no BSS increase versus prior validation image |
+| Bootstrap Stack | Run `49592809932` | High-water 23,736 B; minimum headroom 41,544 B across nine profiles |
+| Runtime allocator telemetry | Run `49592809932` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks; 58 peak occupied free-block slots |
 | Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
+| APIC/IOAPIC register access | Current | **NO-GO** · Gate B requires separate first-volatile-access review |
 | Stable OS release | Current | **Not released** |
+
+## CI Run 49592809932 — atomic active-PTE CAS and WP05 Gate A.2.2.1 accepted
+
+Run `49592809932` tested exact source commit
+`1d5c093728f9d477a01f740ad494dfa809b77d2b` with commit subject
+`docs(apic): record CI 49587521964 validation result`. The complete workflow
+succeeded. All 448 Python regressions and Project Metadata passed; both
+Rustfmt workspaces passed; dependency governance inspected 86 packages with
+zero policy failures; Memory Core host (89 tests plus one compile-fail doc
+test), QEMU telemetry (90 tests plus one compile-fail doc test), the
+freestanding Memory Core check, Hosted Platform (33 tests), both Clippy jobs,
+Kernel Release, ELF/W^X, both ISO builds and all nine QEMU profiles passed.
+
+The deterministic active-PTE A/D probe appeared in all eight specialized
+profiles and remained absent from Normal Boot. Publication and rollback each
+required two deterministic retries, preserved both injected A/D bits and
+rejected an unexpected software-controlled state. The actual active-table NX
+transaction recorded zero natural CAS retries; the deterministic probe, not
+a naturally occurring hardware race, is the evidence for the retry path.
+
+The active-table NX transaction committed on 11 active page-table frames
+(`ptes_updated=11`, `tlb_invalidations=11`). The dedicated rollback profile
+injected failure after five invalidations, restored all 11 PTEs, completed all
+11 rollback invalidations and verified restoration of the original alias
+audit. Bootstrap Stack high-water remained 23,736 B, minimum headroom was
+41,544 B, and the collector accepted 747 phase observations across nine
+profiles.
+
+The Production ELF is byte-identical to the CI #313 baseline:
+480,304 bytes, SHA-256
+`91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`,
+PT_LOAD memory union 1,807,743 bytes and allocated NOBITS 1,425,408 bytes.
+The QEMU validation ELF is 647,560 bytes with PT_LOAD memory union 2,125,271
+bytes and allocated NOBITS 1,609,728 bytes. Its validation `.bss` remains
+1,544,192 bytes; no permanent BSS was added. The CAS implementation and probe
+remain validation-only.
+
+The APIC active transaction remains read-only. Its plan reported two target
+pages, 11 active table frames, three missing intermediate tables, three
+temporary frames zeroed and released, zero pre-existing APIC aliases, two
+local INVLPG plans and PAT UC index 3. It performed no APIC mapping PTE write,
+no TLB invalidation and no MMIO dereference. This completes the prerequisite
+for active APIC mapping design; it does not itself publish APIC PTEs.
+
+ADR-050, ADR-051, ADR-052 and WP05 Gate A.2.2.1 are accepted only within the
+documented single-BSP, interrupts-disabled, QEMU-validation boundary. WP05
+Gate A.2.2.2 is now the next implementation stage. Production CR3, APIC/IOAPIC
+register access, interrupt enablement, IRQ routing and SMP remain NO-GO.
 
 ## CI Run 49587521964 — Atomic PTE CAS candidate stopped at Rustfmt
 

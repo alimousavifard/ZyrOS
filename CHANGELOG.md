@@ -1,3 +1,25 @@
+## Unreleased — WP05 Gate A.2.2.2 active APIC mapping design (ADR-053)
+
+- Defined the next active-root publication boundary without adding Rust behavior.
+- The design requires exact-UC 4 KiB RW/Supervisor/NX leaves, fresh PAT/alias/
+  CPU-state evidence, transaction-owned intermediate frames and atomic active
+  PTE publication.
+- Identified that the current read-only planner reports two target-page TLB
+  plans for two APIC pages. The next implementation must plan and invalidate
+  both guard pages as well, for `page_count + 2` local INVLPG plans.
+- APIC virtual addresses remain undereferenced; Gate B volatile register access
+  remains NO-GO.
+
+## Unreleased — CI Run 49592809932 accepted the atomic active-PTE CAS gate
+
+- Exact source commit `1d5c093728f9d477a01f740ad494dfa809b77d2b` passed the complete CI workflow.
+- All 448 Python regressions, Project Metadata, both Rustfmt workspaces, the 86-package dependency-license audit, Memory Core host/freestanding/telemetry checks, 33 Hosted Platform tests, both Clippy jobs, Kernel Release, ELF/W^X, both ISO builds and all nine QEMU profiles passed.
+- The deterministic active-PTE probe preserved injected A/D updates during publication and rollback, required two retries in each path, and rejected an unexpected software state in all eight specialized QEMU profiles.
+- Active-table NX committed on 11 frames; the dedicated five-invalidation rollback restored all 11 PTEs and the original alias audit.
+- Bootstrap Stack high-water remained 23,736 B with 41,544 B minimum headroom.
+- The Production ELF is byte-identical to the CI #313 baseline; no production BSS or image growth occurred. The validation-only image contains the CAS probe without additional BSS.
+- ADR-050, ADR-051, ADR-052 and WP05 Gate A.2.2.1 are accepted within their stated QEMU-only scope. Active APIC mapping PTE publication and all volatile APIC/IOAPIC access remain separately gated.
+
 ## Unreleased — atomic active-table PTE A/D preservation candidate (ADR-052)
 
 - Replaced active-table PTE volatile read/modify/write publication and rollback
