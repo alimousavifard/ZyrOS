@@ -35,6 +35,7 @@ use super::{
 const PAGE_BYTES: u64 = 4096;
 const APIC_GUARD_PAGE_COUNT: usize = 2;
 const MAX_APIC_TLB_PLAN_COUNT: usize = MAX_APIC_MMIO_PAGES + APIC_GUARD_PAGE_COUNT;
+type WindowPlans = [Option<TlbInvalidationPlan>; MAX_APIC_TLB_PLAN_COUNT];
 const PRESENT: u64 = 1 << 0;
 const WRITABLE: u64 = 1 << 1;
 const USER_ACCESSIBLE: u64 = 1 << 2;
@@ -407,6 +408,7 @@ pub(crate) enum ActiveApicTransactionPlanError {
     NonzeroNonPresentEntry,
     TargetLeafAlreadyOccupied,
     TlbPlanFailed,
+    TlbPairAuditFailed,
     UnsupportedTlbStrategy,
     PatSnapshotChanged,
     InvalidEvidence,
@@ -489,6 +491,9 @@ impl ActiveApicTransactionPlanError {
             }
             Self::TargetLeafAlreadyOccupied => {
                 "active APIC window target or guard leaf is not exactly empty"
+            }
+            Self::TlbPairAuditFailed => {
+                "retained APIC pre/post plans failed exact coverage or rejection probes"
             }
             Self::TlbPlanFailed => {
                 "active APIC planner could not construct a local TLB invalidation plan"
@@ -580,6 +585,26 @@ fn verify_cpu_state(
     Ok(())
 }
 
+// Earlier planning and offline construction discard their plans here.
+// Only the retained preflight keeps its own fresh set for the paired audit.
+#[inline(never)]
+fn prepare_once(
+    candidate: ApicMmioCandidate,
+    active: &PageTableInspector<'_>,
+    direct_map: &DirectMapView,
+    active_table_storage: &mut [PageTableFrameRecord],
+) -> Result<PreparedActiveApicTransaction, ActiveApicTransactionPlanError> {
+    let mut plans: [Option<TlbInvalidationPlan>; MAX_APIC_TLB_PLAN_COUNT] =
+        core::array::from_fn(|_| None);
+    prepare_active_transaction(
+        candidate,
+        active,
+        direct_map,
+        active_table_storage,
+        &mut plans,
+    )
+}
+
 /// Prepare a bounded active-root transaction plan without mutating the root.
 ///
 /// The caller must be on the BSP before any AP is online, with interrupts
@@ -592,6 +617,7 @@ fn prepare_active_transaction(
     active: &PageTableInspector<'_>,
     direct_map: &DirectMapView,
     active_table_storage: &mut [PageTableFrameRecord],
+    plans: &mut WindowPlans,
 ) -> Result<PreparedActiveApicTransaction, ActiveApicTransactionPlanError> {
     if activation::interrupts_enabled() {
         return Err(ActiveApicTransactionPlanError::InterruptsEnabled);
@@ -660,45 +686,7 @@ fn prepare_active_transaction(
         return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
     }
 
-    // Prepare every invalidation plan before a future implementation is
-    // allowed to publish a PTE. Include both guard pages as well as every
-    // target page, and retain the plans only long enough to prove the strategy.
-    // This gate remains read-only: it does not execute any plan.
-    let expected_plan_count = window
-        .page_count()
-        .checked_add(APIC_GUARD_PAGE_COUNT)
-        .ok_or(ActiveApicTransactionPlanError::ArithmeticOverflow)?;
-    if expected_plan_count > MAX_APIC_TLB_PLAN_COUNT {
-        return Err(ActiveApicTransactionPlanError::InvalidEvidence);
-    }
-
-    let mut plans: [Option<TlbInvalidationPlan>; MAX_APIC_TLB_PLAN_COUNT] =
-        core::array::from_fn(|_| None);
-    let mut plan_count = 0usize;
-
-    append_current_page_invlpg_plan(
-        &mut plans,
-        &mut plan_count,
-        window.leading_guard(),
-        cpu_before,
-    )?;
-    for index in 0..window.page_count() {
-        let address = window
-            .page_at(index)
-            .ok_or(ActiveApicTransactionPlanError::ArithmeticOverflow)?;
-        append_current_page_invlpg_plan(&mut plans, &mut plan_count, address, cpu_before)?;
-    }
-    append_current_page_invlpg_plan(
-        &mut plans,
-        &mut plan_count,
-        window.trailing_guard(),
-        cpu_before,
-    )?;
-
-    if plan_count != expected_plan_count || plans[..plan_count].iter().any(Option::is_none) {
-        return Err(ActiveApicTransactionPlanError::TlbPlanFailed);
-    }
-
+    let plan_count = build_window_plans(plans, window, cpu_before)?;
     verify_cpu_state(candidate, &evidence, paging_before, cpu_before)?;
 
     let target_missing_parent = target_path.first_missing_parent();
@@ -770,8 +758,8 @@ pub(crate) fn prepare_active_transaction_plan(
     direct_map: &DirectMapView,
     active_table_storage: &mut [PageTableFrameRecord],
 ) -> Result<ActiveApicTransactionPlanReport, ActiveApicTransactionPlanError> {
-    prepare_active_transaction(candidate, active, direct_map, active_table_storage)
-        .map(|prepared| prepared.report)
+    let prepared = prepare_once(candidate, active, direct_map, active_table_storage)?;
+    Ok(prepared.report)
 }
 
 /// Build the missing APIC page-table suffix in allocator-owned frames while
@@ -791,7 +779,7 @@ pub(crate) fn build_offline_apic_subtree<'frames, T: PhysicalFrameToken>(
     expected_plan: ActiveApicTransactionPlanReport,
     frames: &'frames mut [Option<T>],
 ) -> Result<RetainedOfflineApicSubtree<'frames, T>, ActiveApicTransactionPlanError> {
-    let prepared = prepare_active_transaction(candidate, active, direct_map, active_table_storage)?;
+    let prepared = prepare_once(candidate, active, direct_map, active_table_storage)?;
     if prepared.report != expected_plan {
         return Err(ActiveApicTransactionPlanError::OfflineActivePathChanged);
     }
@@ -967,7 +955,7 @@ pub(crate) fn build_offline_apic_subtree<'frames, T: PhysicalFrameToken>(
     // still be byte-for-byte identical to the read-only plan. A second complete
     // preparation refreshes active inventory, HHDM permissions, PAT, APIC-base
     // and the physical-alias evidence after offline construction.
-    let after = prepare_active_transaction(candidate, active, direct_map, active_table_storage)?;
+    let after = prepare_once(candidate, active, direct_map, active_table_storage)?;
     let baseline = after.baseline();
     if baseline != prepared.baseline()
         || activation::interrupts_enabled()
@@ -1090,7 +1078,17 @@ fn audit_offline_entries<T: PhysicalFrameToken>(
     Ok(required_frames * PAGE_TABLE_ENTRY_COUNT)
 }
 
+/// Only counts and probe results escape the retained audit.
+pub(crate) struct RetainedPreflightReport {
+    pub(crate) entries_checked: usize,
+    pub(crate) pre_plans: usize,
+    pub(crate) post_plans: usize,
+    pub(crate) gap_rejected: bool,
+    pub(crate) swap_rejected: bool,
+}
+
 /// 02c-1a rechecks the private suffix under the original exclusive borrow.
+/// 02c-1b independently plans both sides of a future publication.
 /// The caller audits all zone aliases first. No result authorizes publication.
 #[inline(never)]
 pub(crate) fn revalidate_retained_subtree<T: PhysicalFrameToken>(
@@ -1099,11 +1097,18 @@ pub(crate) fn revalidate_retained_subtree<T: PhysicalFrameToken>(
     active: &PageTableInspector<'_>,
     direct_map: &DirectMapView,
     active_table_storage: &mut [PageTableFrameRecord],
-) -> Result<(usize, u8), ActiveApicTransactionPlanError> {
+) -> Result<RetainedPreflightReport, ActiveApicTransactionPlanError> {
     if !retained.frame_tokens_complete() || direct_map.frame_size().bytes() != PAGE_BYTES {
         return Err(ActiveApicTransactionPlanError::OfflineFrameInvalid);
     }
-    let fresh = prepare_active_transaction(candidate, active, direct_map, active_table_storage)?;
+    let mut pre: WindowPlans = core::array::from_fn(|_| None);
+    let fresh = prepare_active_transaction(
+        candidate,
+        active,
+        direct_map,
+        active_table_storage,
+        &mut pre,
+    )?;
     if fresh.baseline() != retained.baseline
         || fresh.target_path.first_missing_parent().is_none()
         || fresh.target_path.missing_table_count as usize != retained.frames.len()
@@ -1123,13 +1128,49 @@ pub(crate) fn revalidate_retained_subtree<T: PhysicalFrameToken>(
         &retained.frame_addresses,
         direct_map,
     )?;
+
+    // Build the second set independently. Verify the planned operations
+    // against contiguous addresses, including both guards, before probing.
+    let window = fresh.window;
+    let cpu = fresh.tlb_state;
+    let mut post: WindowPlans = core::array::from_fn(|_| None);
+    let pre_plans = fresh.report.tlb_plan_count() as usize;
+    let post_plans = build_window_plans(&mut post, window, cpu)?;
+    if pre_plans != post_plans
+        || !covers_window(&pre, window, cpu)
+        || !covers_window(&post, window, cpu)
+    {
+        return Err(ActiveApicTransactionPlanError::TlbPairAuditFailed);
+    }
+
+    // Corrupt only local plan slots. The window always has at least one
+    // target between the guards. The swap preserves the total plan count.
+    let target = pre[1].take();
+    let gap_rejected = !covers_window(&pre, window, cpu);
+    pre[1] = target;
+    post.swap(0, post_plans - 1);
+    let swap_rejected = !covers_window(&post, window, cpu);
+    post.swap(0, post_plans - 1);
+    if !gap_rejected
+        || !swap_rejected
+        || !covers_window(&pre, window, cpu)
+        || !covers_window(&post, window, cpu)
+    {
+        return Err(ActiveApicTransactionPlanError::TlbPairAuditFailed);
+    }
     verify_cpu_state(
         candidate,
         &fresh.evidence,
         fresh.paging_state,
         fresh.tlb_state,
     )?;
-    Ok((checked, fresh.report.tlb_plan_count()))
+    Ok(RetainedPreflightReport {
+        entries_checked: checked,
+        pre_plans,
+        post_plans,
+        gap_rejected,
+        swap_rejected,
+    })
 }
 
 fn page_table_index(address: u64, level: u8) -> usize {
@@ -1137,8 +1178,58 @@ fn page_table_index(address: u64, level: u8) -> usize {
     ((address >> shift) & 0x1ff) as usize
 }
 
+fn build_window_plans(
+    plans: &mut WindowPlans,
+    window: ApicMmioWindow,
+    cpu: TlbCpuState,
+) -> Result<usize, ActiveApicTransactionPlanError> {
+    let expected = window
+        .page_count()
+        .checked_add(APIC_GUARD_PAGE_COUNT)
+        .ok_or(ActiveApicTransactionPlanError::ArithmeticOverflow)?;
+    if expected > plans.len() || window.page_count() == 0 || plans.iter().any(Option::is_some) {
+        return Err(ActiveApicTransactionPlanError::InvalidEvidence);
+    }
+
+    let mut count = 0usize;
+    append_current_page_invlpg_plan(plans, &mut count, window.leading_guard(), cpu)?;
+    for index in 0..window.page_count() {
+        let address = window
+            .page_at(index)
+            .ok_or(ActiveApicTransactionPlanError::ArithmeticOverflow)?;
+        append_current_page_invlpg_plan(plans, &mut count, address, cpu)?;
+    }
+    append_current_page_invlpg_plan(plans, &mut count, window.trailing_guard(), cpu)?;
+    if count != expected || plans[..count].iter().any(Option::is_none) {
+        return Err(ActiveApicTransactionPlanError::TlbPlanFailed);
+    }
+    Ok(count)
+}
+
+// Walk the reserved interval independently of the builder's page_at loop.
+fn covers_window(plans: &WindowPlans, window: ApicMmioWindow, cpu: TlbCpuState) -> bool {
+    let count = window.page_count() + APIC_GUARD_PAGE_COUNT;
+    if count > plans.len() || plans[count..].iter().any(Option::is_some) {
+        return false;
+    }
+    let mut address = window.leading_guard().value();
+    for slot in &plans[..count] {
+        let Some(plan) = slot else {
+            return false;
+        };
+        if !plan.matches_current_page(cpu, address) {
+            return false;
+        }
+        let Some(next) = address.checked_add(PAGE_BYTES) else {
+            return false;
+        };
+        address = next;
+    }
+    address == window.reserved_end_exclusive()
+}
+
 fn append_current_page_invlpg_plan(
-    plans: &mut [Option<TlbInvalidationPlan>; MAX_APIC_TLB_PLAN_COUNT],
+    plans: &mut WindowPlans,
     plan_count: &mut usize,
     address: VirtualAddress,
     cpu: TlbCpuState,

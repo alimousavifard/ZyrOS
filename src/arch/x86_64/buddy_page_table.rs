@@ -3475,7 +3475,7 @@ pub fn run(
             if aliases != nx_transition.post_alias_audit || aliases.executable_entries != 0 {
                 return Err("retained APIC table zone alias audit changed");
             }
-            let (checked, plans) = active_apic_transaction::revalidate_retained_subtree(
+            let proof = active_apic_transaction::revalidate_retained_subtree(
                 &mut retained,
                 apic_mmio_candidate,
                 active,
@@ -3486,9 +3486,15 @@ pub fn run(
             serial::write_str("[APIC-RETAINED-PREFLIGHT] frames=");
             serial::write_dec_u64(live.allocated_frames());
             serial::write_str(" entries_checked=");
-            serial::write_dec_u64(checked as u64);
+            serial::write_dec_u64(proof.entries_checked as u64);
             serial::write_str(" tlb_plans=");
-            serial::write_dec_u64(plans as u64);
+            serial::write_dec_u64(proof.pre_plans as u64);
+            serial::write_str(" post_tlb_plans=");
+            serial::write_dec_u64(proof.post_plans as u64);
+            serial::write_str(" gap_rejected=");
+            serial::write_dec_u64(proof.gap_rejected as u64);
+            serial::write_str(" swap_rejected=");
+            serial::write_dec_u64(proof.swap_rejected as u64);
             serial::write_str(" active_root_pte_writes=0 tlb_invalidations=0 status=passed\r\n");
 
             (

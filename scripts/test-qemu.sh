@@ -1069,7 +1069,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
       }
     }
     $1 == "[APIC-RETAINED-PREFLIGHT]" {
-      if (++preflights != 1 || NF != 7) exit 1
+      if (++preflights != 1 || NF != 10) exit 1
       fields(preflight)
     }
     $1 == "[APIC-RETAINED-OWNERSHIP]" {
@@ -1088,6 +1088,8 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
           preflight["entries_checked"] !~ /^[1-9][0-9]*$/ ||
           preflight["entries_checked"] != required * 512 ||
           preflight["tlb_plans"] !~ /^([3-9]|1[01])$/ || preflight["tlb_plans"] != plans ||
+          preflight["post_tlb_plans"] !~ /^([3-9]|1[01])$/ || preflight["post_tlb_plans"] != plans ||
+          preflight["gap_rejected"] !~ /^1$/ || preflight["swap_rejected"] !~ /^1$/ ||
           preflight["active_root_pte_writes"] !~ /^0$/ || preflight["tlb_invalidations"] !~ /^0$/ ||
           preflight["status"] != "passed") exit 1
       releases = required * (required - 1) / 2
@@ -1109,7 +1111,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
           buddy["releases"] !~ /^[1-9][0-9]*$/ || buddy["releases"] != events) exit 1
     }
   ' "$SERIAL_LOG"; then
-    echo "BOOT DIAGNOSIS: retained APIC preflight, ownership, abort probes or Buddy events did not reconcile." >&2
+    echo "BOOT DIAGNOSIS: APIC preflight, paired TLB plans, ownership or Buddy events did not reconcile." >&2
     exit 1
   fi
 

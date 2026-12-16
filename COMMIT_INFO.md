@@ -1,3 +1,15 @@
+## WP05 02c-1b — paired TLB plans for retained APIC tables
+
+- `feat(apic): verify paired TLB plans under retained frame ownership`
+- Base `7d2ee27be08b8558b05e990a29ec61216af7be7f` passed the 02c-1a
+  revalidation checks in Run `49886954154`.
+- Build separate pre/post plans in bounded local arrays. Match each
+  operation to the exact CPU snapshot and page address. Reject an absent
+  target and reversed guards, then restore and recheck both sets.
+- Candidate pending CI. No TLB execution, active APIC PTE write or MMIO.
+
+## History of earlier candidates
+
 ## WP05 02c-1a — retained offline table revalidation
 
 - `feat(apic): revalidate retained offline tables before release`
@@ -7,8 +19,6 @@
   checks. Require NX on new private links and reconcile the preflight
   evidence with the existing target and guard counts in QEMU.
 - Pending exact-commit CI. No active APIC mapping or device access.
-
-## History of earlier candidates
 
 ## WP05 02c-0d candidate — abort incomplete frame batches
 

@@ -346,3 +346,28 @@ still requires separate pre/post plans, a transaction lifetime beyond
 the cleanup experiment, and tests for safe abort versus fail-stop.
 Keep publication disabled. Review stack high-water and both ELF reports
 on the exact candidate commit before accepting this increment.
+
+## 02c-1b candidate — two independent local plan sets
+
+Run `49886954154` accepts the retained revalidation step on `7d2ee27`.
+The paired check keeps only the fresh preflight plans and independently
+builds the post set from the same validated CPU snapshot. Earlier
+planning and construction discard their plans. The two arrays are local
+to the retained check, each bounded by MAX_APIC_MMIO_PAGES plus two.
+The builder requests the current PCID with global coverage. A separate
+walk uses 4 KiB strides from the leading guard to the exclusive end,
+matching the actual operation, strategy and complete TLB CPU snapshot.
+Unused slots must remain empty.
+
+Before cleanup, remove the first target from the pre set and require
+rejection. Restore that target, swap the post set's two guards without
+changing its count, and require rejection again. Restore their positions.
+Both sets must pass the full walk and the final CPU checks must pass.
+These changes affect local plan objects only. The host checks
+`tlb_plans` and `post_tlb_plans` against the original target-plus-guard
+count and requires `gap_rejected=1` and `swap_rejected=1`.
+
+This step discards the plans before the existing reclaim regression.
+It grants no publication authority. The remaining lifetime work must
+bind both sets and the frame tokens to one owner, exercise safe abort
+and preserve fail-stop behavior whenever reachability is uncertain.

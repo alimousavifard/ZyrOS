@@ -69,23 +69,23 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             script,
         )
 
-    def run_ownership_gate(self, log, frames=3, levels=4):
+    def run_ownership_gate(self, log, frames=3, levels=4, plans=4):
         script = (ROOT / "scripts/test-qemu.sh").read_text()
         gate = script.split("  # Reconcile the prefix probes", 1)[1].split(
             "  ACTIVE_SUBTREE_LINE=", 1
         )[0]
         harness = (
             "set -euo pipefail\nSERIAL_LOG=/dev/stdin\n"
-            "ACTIVE_MISSING_TABLES=$1\nACTIVE_PAGING_LEVELS=$2\nACTIVE_TLB_PLAN_COUNT=4\n"
+            "ACTIVE_MISSING_TABLES=$1\nACTIVE_PAGING_LEVELS=$2\nACTIVE_TLB_PLAN_COUNT=$3\n"
             + gate[gate.index("  if ! awk"):]
         )
         return subprocess.run(
-            ["bash", "-c", harness, "_", str(frames), str(levels)],
+            ["bash", "-c", harness, "_", str(frames), str(levels), str(plans)],
             input=log.encode(), capture_output=True, timeout=5,
         )
 
     @staticmethod
-    def ownership_log(frames=3, levels=4):
+    def ownership_log(frames=3, levels=4, plans=4):
         releases = frames * (frames - 1) // 2
         events = levels + 1 + frames + releases
         return (
@@ -95,7 +95,8 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             f"peak_allocated_blocks={levels + 1} allocations={events} releases={events} valid=1\n"
             "[ALLOCATOR-TELEMETRY] backend=buddy scope=page_table_validation zone=0\n"
             f"[APIC-RETAINED-PREFLIGHT] frames={frames} entries_checked={frames * 512} "
-            "tlb_plans=4 active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
+            f"tlb_plans={plans} post_tlb_plans={plans} gap_rejected=1 swap_rejected=1 "
+            "active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
             f"[APIC-RETAINED-OWNERSHIP] frames={frames} token_slots_verified=1 "
             f"buddy_allocated_frames={frames} buddy_free_frames={16 - frames} "
             f"abort_probes={frames} abort_releases={releases} "
@@ -118,14 +119,69 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             "", line + line, line.replace("frames=3", "frames=2"),
             line.replace("entries_checked=1536", "entries_checked=1535"),
             line.replace("entries_checked=1536", "entries_checked=01536"),
-            line.replace("tlb_plans=4", "tlb_plans=3"),
-            line.replace("tlb_plans=4", "frames=3"),
+            line.replace("tlb_plans=4", "tlb_plans=3", 1),
+            line.replace("tlb_plans=4", "frames=3", 1),
             line.replace("active_root_pte_writes=0", "active_root_pte_writes=1"),
             line.replace("tlb_invalidations=0", "tlb_invalidations=1"),
             line.replace("status=passed", "status=failed"),
         ):
             with self.subTest(bad=bad):
                 self.assertNotEqual(self.run_ownership_gate(log.replace(line, bad)).returncode, 0)
+
+    def test_paired_plan_counts_match_the_full_target_and_guard_window(self):
+        for count in range(3, 12):
+            with self.subTest(plans=count):
+                log = self.ownership_log(plans=count).replace("\n", "\r\n")
+                result = self.run_ownership_gate(log, plans=count)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                wrong = 3 if count != 3 else 4
+                self.assertNotEqual(self.run_ownership_gate(log, plans=wrong).returncode, 0)
+        for count in (0, 2, 12):
+            log = self.ownership_log(plans=count)
+            self.assertNotEqual(self.run_ownership_gate(log, plans=count).returncode, 0)
+
+    def test_pair_gate_requires_independent_counts_and_both_rejections(self):
+        log = self.ownership_log()
+        for old, new in (
+            ("post_tlb_plans=4", "post_tlb_plans=3"),
+            ("post_tlb_plans=4", "post_tlb_plans=04"),
+            ("post_tlb_plans=4", "tlb_plans=4"),
+            ("post_tlb_plans=4", ""),
+            ("gap_rejected=1", "gap_rejected=0"),
+            ("gap_rejected=1", "gap_rejected=01"),
+            ("swap_rejected=1", "swap_rejected=0"),
+            ("swap_rejected=1", "extra=1"),
+            ("swap_rejected=1", "swap_rejected=1 swap_rejected=1"),
+        ):
+            with self.subTest(old=old, new=new):
+                self.assertIn(old, log)
+                self.assertNotEqual(self.run_ownership_gate(log.replace(old, new)).returncode, 0)
+
+    def test_real_plan_operations_are_checked_and_restored_before_return(self):
+        tlb = (ROOT / "src/arch/x86_64/tlb.rs").read_text()
+        matcher = tlb.split("fn matches_current_page(", 1)[1].split("fn is_canonical", 1)[0]
+        for token in ("self.cpu_state == cpu", "Operation::Invlpg { linear_address }",
+                      "self.operation == expected", "TlbInvalidationStrategy::InvlpgCurrentPage"):
+            self.assertIn(token, matcher)
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        check = tx.split("fn revalidate_retained_subtree", 1)[1].split("fn page_table_index", 1)[0]
+        steps = (
+            "let mut pre: WindowPlans", "prepare_active_transaction(", "&mut pre,",
+            "audit_offline_entries(", "let mut post: WindowPlans", "build_window_plans(&mut post",
+            "pre_plans != post_plans", "!covers_window(&pre", "!covers_window(&post",
+            "pre[1].take()", "let gap_rejected = !covers_window(&pre", "pre[1] = target",
+            "post.swap(0, post_plans - 1)", "let swap_rejected = !covers_window(&post",
+            "post.swap(0, post_plans - 1)", "!gap_rejected", "!swap_rejected",
+            "!covers_window(&pre", "!covers_window(&post", "verify_cpu_state(",
+            "Ok(RetainedPreflightReport",
+        )
+        cursor = 0
+        for token in steps:
+            cursor = check.index(token, cursor) + len(token)
+        coverage = tx.split("fn covers_window(", 1)[1].split("fn append_current_page", 1)[0]
+        for token in ("plans[count..]", "window.leading_guard()", "matches_current_page(cpu, address)",
+                      "address.checked_add(PAGE_BYTES)", "window.reserved_end_exclusive()"):
+            self.assertIn(token, coverage)
 
     def test_revalidation_precedes_guard_consumption_and_checks_every_offline_entry(self):
         buddy = (ROOT / "src/arch/x86_64/buddy_page_table.rs").read_text()

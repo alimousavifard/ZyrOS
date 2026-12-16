@@ -259,6 +259,15 @@ impl TlbInvalidationPlan {
     pub const fn current_pcid(&self) -> u16 {
         self.cpu_state.current_pcid()
     }
+
+    /// Inspect a planned local operation without exposing its private payload.
+    #[cfg(feature = "qemu-buddy-page-table-test")]
+    pub(crate) fn matches_current_page(&self, cpu: TlbCpuState, linear_address: u64) -> bool {
+        let expected = Operation::Invlpg { linear_address };
+        self.cpu_state == cpu
+            && self.strategy == TlbInvalidationStrategy::InvlpgCurrentPage
+            && self.operation == expected
+    }
 }
 
 fn is_canonical(address: u64, paging_levels: u8) -> bool {

@@ -1,17 +1,34 @@
-## WP05 02c-1a — local candidate for retained table revalidation
+## WP05 02c-1b — paired TLB planning candidate
 
-While the Buddy guard still owns all frames, refresh the zone alias audit,
-CPU and PAT snapshots, APIC evidence, active inventory, exact paths and
-target/guard TLB plans. Check each private mapping before re-reading all
-512 entries per frame. The builder sets NX on private links. No active
-APIC PTE write, TLB execution or MMIO occurs in this check.
+Both bounded sets are built during retained preflight. Check the CPU
+snapshot, operation and address of each slot from the leading guard
+through the trailing guard. Require rejection of a missing first target
+and swapped guard plans. Restore both sets, recheck coverage and repeat
+the CPU checks before returning counts. No plan is executed.
 
-Acceptance requires a fresh CI run. Expect exactly one
-`[APIC-RETAINED-PREFLIGHT]` in each specialized profile and none in Normal
-Boot. The current fixture should report three frames, 1,536 entries and
-four plans. Preserve the 11/11 event balance, five-frame validation peak,
-production ELF identity and at least 32 KiB of bootstrap stack headroom.
-Paired publication plans and the retained handoff remain open.
+For the current two targets expect four plans per set, both rejection
+flags set, 1,536 entries checked and no active APIC PTE writes. Require
+eight specialized proofs and none on Normal Boot. Keep the 11/11 Buddy
+event balance, the five-frame validation peak, unchanged production ELF
+and at least 32 KiB of stack headroom. Measure the stack effect of the
+two local arrays in CI. Explicit handoff of retained ownership and safe
+abort testing still precede any publication attempt.
+
+## CI Run 49886954154 — WP05 02c-1a accepted
+
+Commit `7d2ee27be08b8558b05e990a29ec61216af7be7f` passed 458 Python tests
+and all nine QEMU profiles. Five artifact digests matched the job log.
+The source manifest verified 284 files. Each specialized boot reported
+three frames, 1,536 checked entries and four plans, with no APIC active
+PTE writes or TLB invalidations in preflight. All eight dedicated Buddy
+summaries balanced 11 allocations with 11 releases. Normal Boot emitted
+no retention marker.
+
+The production ELF hash matched Run 49881028082. The validation ELF grew
+by 1,184 bytes and its PT_LOAD memory by 2,360 bytes. Allocated NOBITS
+and minimum stack headroom stayed constant. Peak occupied Buddy free-block
+slots across profiles increased from 59 to 60. This run covers a single
+set of plans and does not establish paired-plan acceptance.
 
 ## CI Run 49881028082 — WP05 02c-0c and 02c-0d accepted
 
@@ -227,7 +244,7 @@ result is claimed. Exact-commit CI remains the acceptance authority.
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49881028082`** · `706f05eb67d428386ded65ffb6fcf4aa3e85e3e5` | **SUCCESS** · all nine QEMU profiles; 02c-0c and 02c-0d accepted |
+| Latest exact-commit CI | **Run `49886954154`** · `7d2ee27be08b8558b05e990a29ec61216af7be7f` | **SUCCESS** · all nine QEMU profiles; 02c-1a accepted |
 | WP05 Gate A.2.2.2-02a | Run `49631331514` · `4b30d24276947e436a1d7b9d401fa5fd74d9c7ef` | **Accepted for read-only exact-path planning** · full parent-slot model, ordered missing levels, paging/NXE and APIC-base revalidation |
 | WP05 Gate A.2.2.2-02b | Run `49718908271` · `31239f9567c173fbb65660dafc5d5c9d4eb0c512` | **Accepted** · offline suffix built, audited, cleared and released; active root unchanged |
 | WP05 Gate A.2.2.2-01 | Run `49611166261` · `7884c82c2aa1e131f5126c80fc27bf79eee622e1` | **Accepted for read-only scope** · four local INVLPG plans cover two targets and both guards; no PTE writes or TLB execution |
@@ -235,17 +252,17 @@ result is claimed. Exact-commit CI remains the acceptance authority.
 | WP05 Gate A.2.1 | Run `49361261614` | **Accepted** · active-root window/guards preflight and read-only CPU-state snapshot |
 | WP05 Gate A.2.2.1 | Run `49592809932` · `1d5c093728f9d477a01f740ad494dfa809b77d2b` | **Accepted for QEMU-only scope** · active-table NX transaction, A/D-safe CAS, rollback and alias audit |
 | ADR-052 | Run `49592809932` | **Accepted** · deterministic A/D publication/rollback probe passed in all eight specialized profiles |
-| Python regressions | Run `49881028082` | **456 passed** |
-| Project Metadata / Rustfmt | Run `49881028082` | **Passed** · metadata and both Rustfmt workspaces |
-| Dependency governance | Run `49881028082` | **86 packages inspected; zero policy failures** |
-| Memory Core / Hosted Platform | Run `49881028082` | Host 89 + compile-fail doc test; telemetry 90 + compile-fail doc test; freestanding check passed; Hosted Platform 33 tests passed |
-| Clippy / Kernel / ELF / W^X | Run `49881028082` | **All passed** |
-| ISO / QEMU | Run `49881028082` | **ISO builds and all nine QEMU profiles passed** |
-| Production ELF | Run `49881028082` | **480,304 B; bit-identical to prior production baseline**; PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B |
-| Validation ELF | Run `49881028082` | **666,976 B**; PT_LOAD memory 2,125,839 B; allocated NOBITS 1,609,728 B |
-| Bootstrap Stack | Run `49881028082` | High-water 23,736 B; minimum headroom 41,544 B across 763 observations and nine profiles |
-| Runtime allocator telemetry | Run `49881028082` | PMM peak 517 frames; Buddy boot manager peak 15 frames / 4 blocks, validation peak 5 frames / 5 blocks; 59 peak occupied free-block slots |
-| WP05 Gate A.2.2.2-02c | Proposed ADR-056 | **02c-0d accepted** · 02c-1a pending CI · publication NO-GO |
+| Python regressions | Run `49886954154` | **458 passed** |
+| Project Metadata / Rustfmt | Run `49886954154` | **Passed** · metadata and both Rustfmt workspaces |
+| Dependency governance | Run `49886954154` | **86 packages inspected; zero policy failures** |
+| Memory Core / Hosted Platform | Run `49886954154` | Host 89 + compile-fail doc test; telemetry 90 + compile-fail doc test; freestanding check passed; Hosted Platform 33 tests passed |
+| Clippy / Kernel / ELF / W^X | Run `49886954154` | **All passed** |
+| ISO / QEMU | Run `49886954154` | **ISO builds and all nine QEMU profiles passed** |
+| Production ELF | Run `49886954154` | **480,304 B; bit-identical to prior production baseline**; PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B |
+| Validation ELF | Run `49886954154` | **668,160 B**; PT_LOAD memory 2,128,199 B; allocated NOBITS 1,609,728 B |
+| Bootstrap Stack | Run `49886954154` | High-water 23,736 B; minimum headroom 41,544 B across 763 observations and nine profiles |
+| Runtime allocator telemetry | Run `49886954154` | PMM peak 517 frames; Buddy boot manager peak 15 frames / 4 blocks, validation peak 5 frames / 5 blocks; 60 peak occupied free-block slots |
+| WP05 Gate A.2.2.2-02c | Proposed ADR-056 | **02c-1a accepted** · 02c-1b pending CI · publication NO-GO |
 | Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
 | APIC/IOAPIC register access | Current | **NO-GO** · Gate B requires separate first-volatile-access review |
 | Stable OS release | Current | **Not released** |
