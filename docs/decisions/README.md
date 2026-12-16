@@ -56,5 +56,3 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 
 
 **WP05 next implementation increment:** ADR-056 02c-1 — non-mutating, fixed-capacity publication preflight. Active PTE mutation remains prohibited until later increments and exact-commit CI acceptance.
-
-Run `49741861649` passed the documentation/design baseline; ADR-056 remains Proposed and 02c-1 is the next unimplemented code increment.

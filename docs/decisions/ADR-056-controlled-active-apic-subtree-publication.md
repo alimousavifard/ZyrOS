@@ -110,6 +110,51 @@ write an active PTE as part of 02c-1. If the implementation cannot prove
 alignment and exclusive atomic access to the parent slot, stop before
 publication rather than substituting a volatile or plain store.
 
+## Run327 source audit — retained-frame lifecycle prerequisite
+
+The Run327 source confirms that the current 02b experiment in
+`src/arch/x86_64/buddy_page_table.rs` performs this sequence:
+
+1. allocate the bounded APIC table-frame tokens;
+2. zero them through their audited HHDM aliases;
+3. call `build_offline_apic_subtree`;
+4. clear every offline table frame;
+5. return every token through `free_frame_workspace`;
+6. require the Buddy test zone to be fully quiescent.
+
+This lifecycle is correct for the accepted 02b offline-build-and-reclaim experiment.
+It is **not** sufficient for 02c publication: the page-table frames must remain
+owned and their contents must remain intact across publication preflight,
+publication, and post-publication verification. A future active mapping must
+never point to a frame whose Buddy token has already been returned.
+
+Accordingly, the implementation sequence has an explicit prerequisite before
+02c-1 can be considered complete:
+
+- introduce a separate QEMU-only retained-frame transaction scope;
+- keep all frame tokens alive from successful offline construction through
+  preflight and the later publication/verification gates;
+- make the pre-publication abort path clear and release all retained frames;
+- make any post-publication failure fail-stop and retain every possibly
+  reachable table frame;
+- audit Buddy accounting for both the pre-publication abort and successful
+  retained ownership paths;
+- preserve the existing 02b cleanup experiment as a separate regression, or
+  split the QEMU experiments so 02b reclamation and 02c retention are tested
+  independently.
+
+Do not weaken the current 02b quiescence assertion to make 02c pass. Do not
+reuse a freed token, reconstruct ownership from a physical address, or allow
+the active mapping to outlive its owning frame token. The fixed-capacity
+workspace and the 16-frame test-zone accounting must be redesigned together
+before code is added.
+
+**Run327 implementation status:** 02c-1 is not implemented. The existing
+`build_offline_apic_subtree` performs an after-build revalidation, but the
+caller then clears and releases all frames before any publication preflight
+could consume them. The next coding change must solve this lifetime boundary
+first; a standalone plan struct without retained ownership would be misleading.
+
 ## Resource and security constraints
 
 - No heap allocation, `Vec`, new permanent BSS, production allocator dependency,
@@ -160,18 +205,3 @@ active-root APIC mapping publication transaction only after ADR-054 and
 ADR-055 have been accepted. It does not authorize APIC MMIO access or any
 production mapping API. The first publication implementation must be reviewed
 against ADR-052's atomicity contract before it is enabled in QEMU.
-
-## CI evidence — Run 49741861649
-
-The exact source commit `7e5eff13eaa95ee81c70b35dfa60a5813b9d7daf`
-passed the complete CI workflow. This validates the repository state and
-the existing 02b offline-subtree experiment only. All eight specialized QEMU
-profiles emitted the offline-subtree marker; Normal Boot did not. No
-`published` or `verified` active-PTE marker exists in these diagnostics.
-Therefore this evidence does not accept 02c-1, 02c-2 or this ADR.
-
-The next code change remains **02c-1 — non-mutating publication preflight**.
-It must produce a bounded plan from fresh evidence, rewalk the target and
-guard paths, validate retained frame ownership and exact offline table
-contents, audit aliases, and build fresh local invalidation plans. It must
-not execute INVLPG, write any active PTE, or emit a publication marker.
