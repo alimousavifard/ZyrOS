@@ -160,3 +160,18 @@ active-root APIC mapping publication transaction only after ADR-054 and
 ADR-055 have been accepted. It does not authorize APIC MMIO access or any
 production mapping API. The first publication implementation must be reviewed
 against ADR-052's atomicity contract before it is enabled in QEMU.
+
+## CI evidence — Run 49741861649
+
+The exact source commit `7e5eff13eaa95ee81c70b35dfa60a5813b9d7daf`
+passed the complete CI workflow. This validates the repository state and
+the existing 02b offline-subtree experiment only. All eight specialized QEMU
+profiles emitted the offline-subtree marker; Normal Boot did not. No
+`published` or `verified` active-PTE marker exists in these diagnostics.
+Therefore this evidence does not accept 02c-1, 02c-2 or this ADR.
+
+The next code change remains **02c-1 — non-mutating publication preflight**.
+It must produce a bounded plan from fresh evidence, rewalk the target and
+guard paths, validate retained frame ownership and exact offline table
+contents, audit aliases, and build fresh local invalidation plans. It must
+not execute INVLPG, write any active PTE, or emit a publication marker.

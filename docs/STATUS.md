@@ -8,7 +8,7 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49733491089`** · `24ef5996e258bbb9b75d90cd07b75b93bbd88d9f` | **SUCCESS** · full workflow, six artifacts, both ISO paths and nine QEMU profiles passed |
+| Latest exact-commit CI | **Run `49741861649`** · `7e5eff13eaa95ee81c70b35dfa60a5813b9d7daf` | **SUCCESS** · full workflow, six artifacts and nine QEMU profiles passed |
 | WP05 Gate A.2.2.2-02a | Run `49631331514` · `4b30d24276947e436a1d7b9d401fa5fd74d9c7ef` | **Accepted for read-only exact-path planning** · full parent-slot model, ordered missing levels, paging/NXE and APIC-base revalidation |
 | WP05 Gate A.2.2.2-02b | Run `49718908271` · `31239f9567c173fbb65660dafc5d5c9d4eb0c512` | **Accepted** · offline suffix built, audited, cleared and released; active root unchanged |
 | WP05 Gate A.2.2.2-01 | Run `49611166261` · `7884c82c2aa1e131f5126c80fc27bf79eee622e1` | **Accepted for read-only scope** · four local INVLPG plans cover two targets and both guards; no PTE writes or TLB execution |
@@ -30,6 +30,42 @@
 | Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
 | APIC/IOAPIC register access | Current | **NO-GO** · Gate B requires separate first-volatile-access review |
 | Stable OS release | Current | **Not released** |
+
+## CI Run 49741861649 — ADR-056 staged design documented
+
+Run `49741861649` tested exact source commit
+`7e5eff13eaa95ee81c70b35dfa60a5813b9d7daf`, subject
+`Document CI success and ADR-056 steps`. GitHub Actions reports Success,
+duration 3m09s and six artifacts. The normal ISO is 1.48 MB.
+
+Repository regression tests passed 452 tests. Both Rustfmt workspaces passed.
+Dependency governance inspected 86 packages with zero policy failures.
+Memory Core host tests passed 89 tests plus one compile-fail documentation
+test; the freestanding check passed. Clippy, Kernel Release, ELF/W^X, ISO
+generation and all nine QEMU profiles completed. The normal QEMU boot smoke
+test passed. Stack high-water remained 23,736 bytes with minimum headroom
+41,544 bytes; runtime allocator peaks remained PMM 517 frames and Buddy 15
+frames.
+
+The boot diagnostics contain the `APIC-ACTIVE-SUBTREE` marker in all eight
+specialized profiles and not in Normal Boot. Each marker reports three
+offline frames allocated, zeroed, cleared and released; two intermediate
+links; two leaf mappings; two guard pages; unchanged active parent; zero
+active-root PTE writes; zero TLB invalidations; zero MMIO dereferences; and
+`status=passed`. This remains 02b evidence only.
+
+The Production ELF is 480,304 bytes, SHA-256
+`91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`,
+with PT_LOAD memory 1,807,743 bytes and allocated NOBITS 1,425,408 bytes.
+The feature-gated validation ELF is 662,048 bytes, PT_LOAD memory 2,126,191
+bytes and allocated NOBITS 1,654,784 bytes; it is not the Production ELF.
+The resource report describes a 256 MiB QEMU guest and does not establish
+minimum-RAM support or sustained workload consumption.
+
+This commit documents ADR-056's staged implementation sequence; it does not
+implement 02c-1 or any active PTE mutation. ADR-056 remains Proposed and
+A.2.2.2-02c remains NO-GO. APIC register access, interrupt enablement,
+timer/IPI, IRQ routing, production mapping and SMP remain blocked.
 
 ## CI Run 49733491089 — metadata correction accepted; 02b remains accepted
 
