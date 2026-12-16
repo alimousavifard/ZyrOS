@@ -23,7 +23,7 @@ preflight/publication and performs no active PTE write or TLB invalidation.
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49733491089`** · `24ef5996e258bbb9b75d90cd07b75b93bbd88d9f` | **SUCCESS** · full workflow, six artifacts, both ISO paths and nine QEMU profiles passed |
+| Latest exact-commit CI | **Run `49768560225`** · `06ac8aef8c6b2593102cbce65023e3044412c16f` | **FAILURE** · `git show --check` found an extra blank line at ADR-056 EOF; build and QEMU not reached |
 | WP05 Gate A.2.2.2-02a | Run `49631331514` · `4b30d24276947e436a1d7b9d401fa5fd74d9c7ef` | **Accepted for read-only exact-path planning** · full parent-slot model, ordered missing levels, paging/NXE and APIC-base revalidation |
 | WP05 Gate A.2.2.2-02b | Run `49718908271` · `31239f9567c173fbb65660dafc5d5c9d4eb0c512` | **Accepted** · offline suffix built, audited, cleared and released; active root unchanged |
 | WP05 Gate A.2.2.2-01 | Run `49611166261` · `7884c82c2aa1e131f5126c80fc27bf79eee622e1` | **Accepted for read-only scope** · four local INVLPG plans cover two targets and both guards; no PTE writes or TLB execution |
@@ -60,6 +60,29 @@ until a separate QEMU-only retained-frame transaction scope is designed,
 including pre-publication abort cleanup, post-publication fail-stop retention,
 and explicit Buddy accounting. The existing 02b quiescence test must remain
 intact and must not be weakened to accommodate 02c.
+
+## CI Run 49768560225 — documentation whitespace gate
+
+Run `49768560225` tested exact source commit
+`06ac8aef8c6b2593102cbce65023e3044412c16f`, subject
+`refactor(apic): enforce retained offline frame ownership boundary`.
+Repository inventory regression passed **452 tests**. Project metadata
+validation passed, but the subsequent `git show --check --oneline HEAD`
+failed because `docs/decisions/ADR-056-controlled-active-apic-subtree-publication.md`
+contained an extra blank line at EOF. The workflow stopped after 15 seconds.
+
+This is a committed-whitespace failure, not a Rust compile, ownership,
+allocator, or runtime failure. Rust toolchain installation, both Rustfmt
+workspaces, dependency license resolution, Clippy, Kernel Release, ELF/W^X,
+ISO generation and all QEMU profiles were not reached. The `cargo metadata
+unavailable` text in the Python regression output is emitted by a deliberate
+mocked test and is not the cause of this CI failure.
+
+The correction is limited to reducing ADR-056 to one final newline. The
+retained-token guard implementation remains an unaccepted candidate until
+Rust borrow checking, formatting, Kernel build and all runtime profiles pass
+on a new exact commit. No active PTE publication or TLB invalidation is
+implemented by this change.
 
 ## CI Run 49733491089 — metadata correction accepted; 02b remains accepted
 

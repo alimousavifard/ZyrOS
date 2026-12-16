@@ -231,4 +231,3 @@ passed, including 10 focused APIC transaction tests. Rustfmt, Cargo build,
 Clippy, ELF/W^X, ISO and QEMU were not available in this environment; the
 candidate is not accepted until exact-commit CI verifies borrow checking,
 formatting and all runtime profiles.
-
