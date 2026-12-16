@@ -261,4 +261,3 @@ normalizes CRLF fields before comparing `status=passed`.
 This does not establish a retained transaction spanning preflight/publication.
 The current caller still consumes the guard into frame slots and executes the
 existing cleanup/reclaim path. 02c-0b therefore remains unaccepted.
-

@@ -1,3 +1,20 @@
+## CI Run 49786928536 — metadata whitespace gate
+
+Run `49786928536` checked out exact commit
+`1243e312e4aaa933c8b691e73ecdbe38e499a575`. Repository inventory regressions
+passed 452 tests and Project Metadata passed. The workflow then stopped at
+`git show --check --oneline HEAD` because
+`docs/decisions/ADR-056-controlled-active-apic-subtree-publication.md`
+contained an extra blank line at EOF (line 264). Rustfmt, Cargo/Kernel build,
+QEMU, ISO generation and runtime APIC checks were not reached. Although
+source and license artifacts were uploaded by later `if: always()` steps,
+their upload does not mean those validations ran.
+
+The QEMU CRLF parser normalization is present in the source, but it has not
+yet been runtime-validated in this run. The immediate correction is limited
+to normalizing ADR-056 to exactly one terminal newline. No kernel behavior
+or APIC ownership semantics are changed by this fix.
+
 ## CI Run 49785238059 — APIC evidence parser failure
 
 Run `49785238059` tested source commit
