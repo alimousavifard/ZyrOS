@@ -247,3 +247,18 @@ cleanup after the guard is consumed. It does not yet transfer ownership into a
 longer-lived transaction object or retain frames across a separate preflight
 call. The next increment must introduce that transaction lifetime without
 weakening the 02b Buddy quiescence regression.
+
+
+## CI evidence — Run 49785238059
+
+The Run335 exception-profile log reports three missing tables and three
+retained frame tokens, with `token_slots_verified=1`, zero active-root PTE
+writes and zero TLB invalidations. The existing offline-subtree experiment
+then clears and releases all three frames. The QEMU harness still exits 1
+while reconciling the retained-ownership marker. The next harness revision
+normalizes CRLF fields before comparing `status=passed`.
+
+This does not establish a retained transaction spanning preflight/publication.
+The current caller still consumes the guard into frame slots and executes the
+existing cleanup/reclaim path. 02c-0b therefore remains unaccepted.
+

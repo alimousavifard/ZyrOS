@@ -1061,6 +1061,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
   RETAINED_OWNERSHIP_LINE="$(grep -E '^\[APIC-RETAINED-OWNERSHIP\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
   RETAINED_OWNERSHIP_FIELDS="$(awk '{
     for (i = 1; i <= NF; i++) {
+      gsub(/\\r/, "", $i);
       split($i, pair, "=");
       values[pair[1]] = pair[2];
     }

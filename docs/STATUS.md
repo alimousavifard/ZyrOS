@@ -1,3 +1,28 @@
+## CI Run 49785238059 — APIC evidence parser failure
+
+Run `49785238059` tested source commit
+`fe69d0bfa998293a8ac9128a58876ad67740fbf3`. Repository regressions passed
+452 tests; metadata and both Rustfmt workspaces passed; dependency governance
+inspected 86 packages with zero policy failures; Memory Core passed 89 host
+tests plus its compile-fail documentation test; Kernel Release, ISO creation,
+and normal QEMU boot completed.
+
+The exception-profile serial diagnostics contained matching APIC transaction
+evidence: `missing_tables=3`, retained ownership `frames=3`,
+`token_slots_verified=1`, and zero active-root writes/TLB invalidations.
+The offline subtree then cleared and released all three frames, preserving the
+existing 02b reclamation behavior. Nevertheless, the QEMU harness exited 1
+with `retained APIC frame-token ownership proof did not reconcile`.
+
+The likely parser defect is that the `awk` key/value parser does not strip a
+carriage return from CRLF serial fields before comparing `status=passed`.
+The follow-up changes `scripts/test-qemu.sh` to normalize CR characters on
+each parsed field. This is a harness robustness fix, not evidence that
+02c retained ownership now persists beyond the guard's immediate scope.
+The source still consumes `retained.into_frame_slots()` and releases the
+frames in the 02b cleanup path. A separate retained transaction lifetime
+remains unimplemented. Run this exact profile again before accepting the fix.
+
 ## CI Run 49784256994 — Kernel Rustfmt blocker
 
 Run `49784256994` checked out exact source commit
