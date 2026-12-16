@@ -1,3 +1,19 @@
+## CI Run 49784256994 — Kernel Rustfmt blocker
+
+Run `49784256994` checked out exact source commit
+`9a633e42ef1556c5ee9e3910a5e4ee032aa0ccb4`. Repository inventory regression
+and Project Metadata passed. The Kernel Rustfmt workspace then failed on one
+missing trailing comma in
+`src/boot/orchestrator/buddy_experiment.rs`, in the argument to
+`write_dec_u64` for `apic_retained_frame_tokens_verified()`. Hosted Platform
+Rustfmt passed. The workflow stopped before dependency governance, Kernel
+build, Clippy, ELF/W^X, ISO, QEMU and resource validation.
+
+The correction is formatting-only: add the trailing comma after the cast
+expression. No ownership, allocator, APIC mapping or production behavior is
+changed by this correction. The retained-token implementation remains
+unverified at compile/runtime until the next complete exact-commit CI run.
+
 ## CI Run 49783588749 — ADR-056 EOF whitespace blocker
 
 Run `49783588749` checked out exact source commit

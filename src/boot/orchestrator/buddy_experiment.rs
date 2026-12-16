@@ -220,7 +220,7 @@ pub(super) fn run(
     arch::x86_64::serial::write_dec_u64(offline_subtree.frame_count() as u64);
     arch::x86_64::serial::write_str(" token_slots_verified=");
     arch::x86_64::serial::write_dec_u64(
-        buddy_page_table_report.apic_retained_frame_tokens_verified() as u64
+        buddy_page_table_report.apic_retained_frame_tokens_verified() as u64,
     );
     arch::x86_64::serial::write_str(
         " active_root_pte_writes=0 tlb_invalidations=0 status=passed\r\n",
