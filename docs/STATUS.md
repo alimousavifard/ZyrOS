@@ -1,3 +1,25 @@
+## CI Run 49783588749 — ADR-056 EOF whitespace blocker
+
+Run `49783588749` checked out exact source commit
+`ee1f77c179af7dbc30ec5cb3b671818779889f04`. Repository inventory regression
+passed **452 tests** and Project Metadata passed. The committed-whitespace
+check then failed because
+`docs/decisions/ADR-056-controlled-active-apic-subtree-publication.md:250`
+contains an additional blank line at EOF (`git show --check` exit 2).
+
+The workflow stopped before Rustfmt, Cargo dependency resolution, Kernel
+compilation, Clippy, ELF/W^X, ISO generation, QEMU profiles and resource
+validation. No conclusion about the Rust implementation or runtime behavior
+can be drawn from this run. The `cargo metadata unavailable` message in the
+Python regression output is a mocked diagnostic, not the actual dependency
+audit; the uploaded governance artifact contains only `platform/Cargo.lock`.
+
+The correction is to normalize ADR-056 to exactly one final newline. The
+retained-token marker and parser are present in this source snapshot, but
+their compilation and QEMU behavior remain unverified until a complete
+exact-commit CI run passes.
+
+
 ## WP05 02c-0b retained-token integrity rehearsal — local candidate
 
 Based on the exact Run332 source commit `e4c3e77d68caa61fcdb1551532604c686e5c7d9f`,

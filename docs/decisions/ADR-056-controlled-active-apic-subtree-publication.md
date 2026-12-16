@@ -247,4 +247,3 @@ cleanup after the guard is consumed. It does not yet transfer ownership into a
 longer-lived transaction object or retain frames across a separate preflight
 call. The next increment must introduce that transaction lifetime without
 weakening the 02b Buddy quiescence regression.
-
