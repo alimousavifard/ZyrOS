@@ -8,7 +8,7 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49733491089`** · `24ef5996e258bbb9b75d90cd07b75b93bbd88d9f` | **SUCCESS** · full workflow, six artifacts, both ISO paths and nine QEMU profiles passed |
+| Latest exact-commit CI | **Run `49747867833`** · `5c9383b379d9080f34af3821edfc0181079d75a8` | **SUCCESS** · full workflow, six artifacts and nine QEMU profiles passed |
 | WP05 Gate A.2.2.2-02a | Run `49631331514` · `4b30d24276947e436a1d7b9d401fa5fd74d9c7ef` | **Accepted for read-only exact-path planning** · full parent-slot model, ordered missing levels, paging/NXE and APIC-base revalidation |
 | WP05 Gate A.2.2.2-02b | Run `49718908271` · `31239f9567c173fbb65660dafc5d5c9d4eb0c512` | **Accepted** · offline suffix built, audited, cleared and released; active root unchanged |
 | WP05 Gate A.2.2.2-01 | Run `49611166261` · `7884c82c2aa1e131f5126c80fc27bf79eee622e1` | **Accepted for read-only scope** · four local INVLPG plans cover two targets and both guards; no PTE writes or TLB execution |
@@ -30,6 +30,52 @@
 | Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
 | APIC/IOAPIC register access | Current | **NO-GO** · Gate B requires separate first-volatile-access review |
 | Stable OS release | Current | **Not released** |
+
+## CI Run 49747867833 — Run329 exact-commit validation
+
+Run `49747867833` validated source commit
+`5c9383b379d9080f34af3821edfc0181079d75a8`. The full workflow completed
+successfully and produced six artifacts: normal ISO, boot diagnostics, full
+source/platform lock, dependency/license report, resource baseline and
+resource validation. Repository regressions passed 452 tests; metadata and
+both Rustfmt workspaces passed; dependency governance inspected 86 packages
+with zero policy failures; Memory Core host passed 89 tests plus its
+compile-fail documentation test; freestanding checks, allocator telemetry,
+Hosted Platform contracts, both Clippy jobs, Kernel Release, ELF/W^X, ISO
+generation and all nine QEMU profiles passed.
+
+All eight specialized QEMU profiles reported the APIC offline subtree
+experiment successful: three frames allocated, zeroed, cleared and released;
+two intermediate links; two leaf mappings; two zero guard slots; unchanged
+active parent; zero active-root PTE writes, zero TLB invalidations and zero
+MMIO dereferences. Normal Boot did not run this specialized experiment. No
+active-publication or post-publication verification marker was emitted.
+
+Production ELF remains 480,304 bytes and bit-identical to the accepted
+baseline (SHA-256 `91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`);
+PT_LOAD memory is 1,807,743 bytes and allocated NOBITS is 1,425,408 bytes.
+Validation ELF is 662,048 bytes and must not be confused with Production.
+Stack high-water is 23,736 bytes with 41,544 bytes minimum headroom. Runtime
+allocator peaks are PMM 517 frames and Buddy 15 frames / five blocks. The
+current QEMU guest is 256 MiB; no constrained-RAM support threshold is
+accepted.
+
+This run confirms the existing 02a/02b validation and the documented
+retained-frame prerequisite. It does not implement 02c-0, 02c-1, active APIC
+PTE publication, APIC register access, IRQ routing, timer/IPI, SMP or
+Production CR3 activation.
+
+## Current engineering priority
+
+The next critical-path task is **WP05 02c-0: retained APIC table-frame
+ownership**, with the accepted 02b build-and-reclaim test preserved unchanged.
+Only after the retained-token path and both abort/success accounting cases
+pass exact-commit CI may 02c-1 preflight begin. In parallel, hosted Device
+Model and Intelligence Core contracts may progress without adding a Kernel
+dependency. The next broader Kernel milestones remain hardware timer/IRQ,
+threads, scheduler, user-mode/process isolation, syscall/IPC, storage and
+networking. See `DEVELOPMENT_PRIORITY_PLAN.md` for ordered stages and
+proposed commit subjects.
 
 ## Run327 source review — 02c ownership prerequisite identified
 
