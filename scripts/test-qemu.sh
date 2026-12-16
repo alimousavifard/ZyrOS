@@ -1072,13 +1072,17 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
       if (++preflights != 1 || NF != 10) exit 1
       fields(preflight)
     }
+    $1 == "[APIC-RETAINED-ABORT]" {
+      if (preflights != 1 || ++aborts != 1 || NF != 9) exit 1
+      fields(reclaim)
+    }
     $1 == "[APIC-RETAINED-OWNERSHIP]" {
-      if (++proofs != 1 || NF != 10) exit 1
+      if (summaries != 1 || ++proofs != 1 || NF != 10) exit 1
       fields(proof)
     }
     $1 == "[ALLOCATOR-TELEMETRY]" && $2 == "backend=buddy" &&
         $3 == "scope=page_table_validation" && $4 ~ /^zones=/ {
-      if (++summaries != 1) exit 1
+      if (aborts != 1 || ++summaries != 1) exit 1
       fields(buddy)
     }
     END {
@@ -1092,6 +1096,14 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
           preflight["gap_rejected"] !~ /^1$/ || preflight["swap_rejected"] !~ /^1$/ ||
           preflight["active_root_pte_writes"] !~ /^0$/ || preflight["tlb_invalidations"] !~ /^0$/ ||
           preflight["status"] != "passed") exit 1
+      if (aborts != 1 ||
+          reclaim["frames_cleared"] !~ /^[1-4]$/ || reclaim["frames_cleared"] != required ||
+          reclaim["zero_entries"] !~ /^[1-9][0-9]*$/ ||
+          reclaim["zero_entries"] != preflight["entries_checked"] ||
+          reclaim["frames_released"] !~ /^[1-4]$/ || reclaim["frames_released"] != required ||
+          reclaim["free_frames"] !~ /^16$/ || reclaim["conflict_rejected"] !~ /^1$/ ||
+          reclaim["active_root_pte_writes"] !~ /^0$/ || reclaim["tlb_invalidations"] !~ /^0$/ ||
+          reclaim["status"] != "passed") exit 1
       releases = required * (required - 1) / 2
       events = levels + 1 + required + releases
       if (proof["frames"] !~ /^[1-4]$/ || proof["frames"] != required ||
@@ -1111,7 +1123,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
           buddy["releases"] !~ /^[1-9][0-9]*$/ || buddy["releases"] != events) exit 1
     }
   ' "$SERIAL_LOG"; then
-    echo "BOOT DIAGNOSIS: APIC preflight, paired TLB plans, ownership or Buddy events did not reconcile." >&2
+    echo "BOOT DIAGNOSIS: APIC preflight, paired plans, abort, Buddy accounting or ownership did not reconcile." >&2
     exit 1
   fi
 
@@ -1356,6 +1368,7 @@ else
     || grep -Fq '[APIC-ACTIVE-TXN-PLAN]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-ACTIVE-SUBTREE]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-RETAINED-PREFLIGHT]' "$SERIAL_LOG" 2>/dev/null \
+    || grep -Fq '[APIC-RETAINED-ABORT]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-RETAINED-OWNERSHIP]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[BUDDY-HHDM-ACTIVE]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[BUDDY-HHDM-NX-PREFLIGHT]' "$SERIAL_LOG" 2>/dev/null \

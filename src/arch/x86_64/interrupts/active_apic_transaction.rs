@@ -23,7 +23,7 @@ use crate::arch::x86_64::{
 };
 use crate::memory::{PhysicalFrameToken, VirtualAddress};
 
-use super::super::pat::PatMemoryType;
+use super::super::pat::{PatMemoryType, PatSnapshot};
 use super::{
     active_apic_mapping::{
         preflight_window, ApicActiveWindowError, ApicMmioWindow, MAX_APIC_MMIO_PAGES,
@@ -169,7 +169,7 @@ pub(crate) struct ActiveApicOfflineSubtreeReport {
 
 /// Owns the exclusive borrow of the Buddy token slots for an audited offline
 /// APIC subtree. The borrow prevents the caller from releasing or reusing the
-/// frames until it explicitly consumes this guard with `into_frame_slots`.
+/// frames while the retained transaction owns the guard.
 ///
 /// This is an ownership-lifetime boundary only: it grants no active-root
 /// publication authority and performs no PTE mutation or TLB operation.
@@ -204,9 +204,8 @@ impl<'frames, T: PhysicalFrameToken> RetainedOfflineApicSubtree<'frames, T> {
         true
     }
 
-    /// Consume the retention guard only when the caller is ready to perform
-    /// explicit cleanup or transfer the still-owned tokens to a later gate.
-    pub(crate) fn into_frame_slots(self) -> &'frames mut [Option<T>] {
+    // Only the checked abort below can recover the cleanup slots.
+    fn into_frame_slots(self) -> &'frames mut [Option<T>] {
         self.frames
     }
 }
@@ -277,7 +276,7 @@ struct OfflineBaseline {
     leading_guard_path: PageTablePathPlan,
     paging_state: PagingCpuState,
     tlb_state: TlbCpuState,
-    pat: u64,
+    pat: PatSnapshot,
 }
 
 impl PreparedActiveApicTransaction {
@@ -289,7 +288,7 @@ impl PreparedActiveApicTransaction {
             leading_guard_path: self.leading_guard_path,
             paging_state: self.paging_state,
             tlb_state: self.tlb_state,
-            pat: self.evidence.pat_snapshot().raw(),
+            pat: self.evidence.pat_snapshot(),
         }
     }
 }
@@ -409,6 +408,7 @@ pub(crate) enum ActiveApicTransactionPlanError {
     TargetLeafAlreadyOccupied,
     TlbPlanFailed,
     TlbPairAuditFailed,
+    AbortConflictAccepted,
     UnsupportedTlbStrategy,
     PatSnapshotChanged,
     InvalidEvidence,
@@ -492,6 +492,9 @@ impl ActiveApicTransactionPlanError {
             Self::TargetLeafAlreadyOccupied => {
                 "active APIC window target or guard leaf is not exactly empty"
             }
+            Self::AbortConflictAccepted => {
+                "APIC abort accepted a conflicting parent in the local rejection probe"
+            }
             Self::TlbPairAuditFailed => {
                 "retained APIC pre/post plans failed exact coverage or rejection probes"
             }
@@ -561,14 +564,14 @@ impl ActiveApicTransactionPlanError {
 // Use the same end-of-walk checks after reading the retained frames.
 fn verify_cpu_state(
     candidate: ApicMmioCandidate,
-    evidence: &ApicMmioEvidence,
+    pat_before: PatSnapshot,
     paging_before: PagingCpuState,
     cpu_before: TlbCpuState,
 ) -> Result<(), ActiveApicTransactionPlanError> {
     let pat_after = candidate
         .capture_pat_snapshot()
         .map_err(ActiveApicTransactionPlanError::Evidence)?;
-    if pat_after != evidence.pat_snapshot() {
+    if pat_after != pat_before {
         return Err(ActiveApicTransactionPlanError::PatSnapshotChanged);
     }
     if activation::interrupts_enabled() || unsafe { TlbCpuState::capture() } != cpu_before {
@@ -687,7 +690,8 @@ fn prepare_active_transaction(
     }
 
     let plan_count = build_window_plans(plans, window, cpu_before)?;
-    verify_cpu_state(candidate, &evidence, paging_before, cpu_before)?;
+    let pat = evidence.pat_snapshot();
+    verify_cpu_state(candidate, pat, paging_before, cpu_before)?;
 
     let target_missing_parent = target_path.first_missing_parent();
     let leading_missing_parent = leading_guard_path.first_missing_parent();
@@ -1078,7 +1082,7 @@ fn audit_offline_entries<T: PhysicalFrameToken>(
     Ok(required_frames * PAGE_TABLE_ENTRY_COUNT)
 }
 
-/// Only counts and probe results escape the retained audit.
+/// Read-only diagnostics for the paired plans.
 pub(crate) struct RetainedPreflightReport {
     pub(crate) entries_checked: usize,
     pub(crate) pre_plans: usize,
@@ -1087,17 +1091,136 @@ pub(crate) struct RetainedPreflightReport {
     pub(crate) swap_rejected: bool,
 }
 
+/// 02c-1c keeps both local plan sets and the exclusive token borrow together.
+/// No automatic reclamation is safe when the active path is uncertain.
+#[must_use = "abort the unpublished transaction explicitly or stop boot"]
+pub(crate) struct UnpublishedApicTransaction<'frames, T: PhysicalFrameToken> {
+    retained: RetainedOfflineApicSubtree<'frames, T>,
+    pre: WindowPlans,
+    post: WindowPlans,
+    proof: RetainedPreflightReport,
+}
+
+impl<'frames, T: PhysicalFrameToken> UnpublishedApicTransaction<'frames, T> {
+    pub(crate) fn proof(&self) -> &RetainedPreflightReport {
+        &self.proof
+    }
+
+    // The only transition out of this state is cancellation before publication.
+    // A rejected check never hands the slots to the clear/release path.
+    #[inline(never)]
+    pub(crate) fn abort(
+        self,
+        candidate: ApicMmioCandidate,
+        active: &PageTableInspector<'_>,
+        direct_map: &DirectMapView,
+        storage: &mut [PageTableFrameRecord],
+    ) -> Result<&'frames mut [Option<T>], ActiveApicTransactionPlanError> {
+        let base = &self.retained.baseline;
+        if !self.retained.frame_tokens_complete()
+            || !covers_window(&self.pre, base.window, base.tlb_state)
+            || !covers_window(&self.post, base.window, base.tlb_state)
+        {
+            return Err(ActiveApicTransactionPlanError::InvalidEvidence);
+        }
+        verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+        let tables = audit_reclaim_frames(
+            active,
+            direct_map,
+            storage,
+            base.report,
+            &*self.retained.frames,
+        )?;
+        let paths = inspect_active_apic_paths(active, direct_map, base.window, tables)?;
+        let (target, leading) = paths;
+        if !base.permits_abort(target, leading) {
+            return Err(ActiveApicTransactionPlanError::OfflineActivePathChanged);
+        }
+
+        // Simulate a nonzero parent in a COPY of the walk. The live slot is
+        // never touched. The positive check above guarantees a parent exists.
+        let mut conflict = target;
+        conflict.parent_slots[target.parent_slot_count as usize - 1].raw_entry |= PRESENT;
+        if base.permits_abort(conflict, leading) {
+            return Err(ActiveApicTransactionPlanError::AbortConflictAccepted);
+        }
+        verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+        Ok(self.retained.into_frame_slots())
+    }
+}
+
+impl OfflineBaseline {
+    fn permits_abort(&self, target: PageTablePathPlan, leading: PageTablePathPlan) -> bool {
+        target.first_missing_parent().is_some()
+            && target == self.target_path
+            && leading == self.leading_guard_path
+    }
+}
+
+// Recheck every frame before the first clear, including on builder failure.
+// No third plan array is needed for this inventory.
+pub(crate) fn audit_reclaim_frames<'a, T: PhysicalFrameToken>(
+    active: &PageTableInspector<'_>,
+    direct_map: &DirectMapView,
+    storage: &'a mut [PageTableFrameRecord],
+    expected: ActiveApicTransactionPlanReport,
+    frames: &[Option<T>],
+) -> Result<&'a [PageTableFrameRecord], ActiveApicTransactionPlanError> {
+    // SAFETY: the experiment runs on the BSP at CPL0 before AP startup.
+    let paging = unsafe { PagingCpuState::capture() };
+    if activation::interrupts_enabled()
+        || paging.validate().is_err()
+        || !paging.nx_enabled()
+        || paging.active_root_physical_address() != active.root_physical_address()
+        || paging.paging_levels() != active.levels()
+        || paging.physical_address_bits() != active.physical_address_bits()
+    {
+        return Err(ActiveApicTransactionPlanError::PagingCpuStateChanged);
+    }
+    if frames.is_empty()
+        || frames.len() != expected.required_table_frames() as usize
+        || frames.len() > MAX_PAGE_TABLE_PARENT_LEVELS
+        || direct_map.frame_size().bytes() != PAGE_BYTES
+    {
+        return Err(ActiveApicTransactionPlanError::OfflineFrameCountMismatch);
+    }
+    let count = active
+        .inventory_table_frames(storage)
+        .map_err(|_| ActiveApicTransactionPlanError::PageTableInventoryFailed)?;
+    if count == 0 || count != expected.active_table_frame_count() as usize {
+        return Err(ActiveApicTransactionPlanError::PageTableInventoryFailed);
+    }
+    let tables = &storage[..count];
+    audit_active_table_hhdm(active, direct_map, tables)?;
+    let mut seen = [0u64; MAX_PAGE_TABLE_PARENT_LEVELS];
+    for (index, slot) in frames.iter().enumerate() {
+        let token = slot
+            .as_ref()
+            .ok_or(ActiveApicTransactionPlanError::OfflineFrameMissing)?;
+        let address = token.start_address();
+        if address == 0 || address % PAGE_BYTES != 0 {
+            return Err(ActiveApicTransactionPlanError::OfflineFrameInvalid);
+        }
+        if seen[..index].contains(&address) {
+            return Err(ActiveApicTransactionPlanError::OfflineFrameDuplicate);
+        }
+        validate_offline_mapping(active, direct_map, tables, address)?;
+        seen[index] = address;
+    }
+    Ok(tables)
+}
+
 /// 02c-1a rechecks the private suffix under the original exclusive borrow.
 /// 02c-1b independently plans both sides of a future publication.
 /// The caller audits all zone aliases first. No result authorizes publication.
 #[inline(never)]
-pub(crate) fn revalidate_retained_subtree<T: PhysicalFrameToken>(
-    retained: &mut RetainedOfflineApicSubtree<'_, T>,
+pub(crate) fn revalidate_retained_subtree<'frames, T: PhysicalFrameToken>(
+    retained: RetainedOfflineApicSubtree<'frames, T>,
     candidate: ApicMmioCandidate,
     active: &PageTableInspector<'_>,
     direct_map: &DirectMapView,
     active_table_storage: &mut [PageTableFrameRecord],
-) -> Result<RetainedPreflightReport, ActiveApicTransactionPlanError> {
+) -> Result<UnpublishedApicTransaction<'frames, T>, ActiveApicTransactionPlanError> {
     if !retained.frame_tokens_complete() || direct_map.frame_size().bytes() != PAGE_BYTES {
         return Err(ActiveApicTransactionPlanError::OfflineFrameInvalid);
     }
@@ -1160,16 +1283,21 @@ pub(crate) fn revalidate_retained_subtree<T: PhysicalFrameToken>(
     }
     verify_cpu_state(
         candidate,
-        &fresh.evidence,
+        fresh.evidence.pat_snapshot(),
         fresh.paging_state,
         fresh.tlb_state,
     )?;
-    Ok(RetainedPreflightReport {
-        entries_checked: checked,
-        pre_plans,
-        post_plans,
-        gap_rejected,
-        swap_rejected,
+    Ok(UnpublishedApicTransaction {
+        retained,
+        pre,
+        post,
+        proof: RetainedPreflightReport {
+            entries_checked: checked,
+            pre_plans,
+            post_plans,
+            gap_rejected,
+            swap_rejected,
+        },
     })
 }
 

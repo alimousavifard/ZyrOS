@@ -371,3 +371,32 @@ This step discards the plans before the existing reclaim regression.
 It grants no publication authority. The remaining lifetime work must
 bind both sets and the frame tokens to one owner, exercise safe abort
 and preserve fail-stop behavior whenever reachability is uncertain.
+
+## 02c-1c candidate — cancel before publication
+
+Run `49891050203` accepts paired planning on `604630f`. The next check
+moves both bounded local plan sets and the original frame guard into one
+unpublished transaction. Only its diagnostics can be borrowed. Explicit
+abort consumes the transaction and checks both plan sets against the
+original window and TLB snapshot. Recheck CPU, PAT and APIC state around
+a new active inventory and path walk. Require the same target and guard
+paths, including the original zero parent. Set Present on a local copy
+of that parent and require the same predicate to reject it. This probes
+the decision without mutating a live PTE or inducing a hardware race.
+
+Both successful cancellation and failed construction require a fresh
+inventory before cleanup. Reject missing, duplicate or active frames
+and require exact supervisor, writable, NX HHDM aliases. A rejected check
+stops boot. No destructor automatically frees tokens on an error. After
+capacity validation, clear each frame and read back every 64-bit word
+through the exclusive direct-map view. Return tokens only after all
+readbacks pass. A release failure retains the rejected token and stops
+boot. No all-or-nothing guarantee is made for backend release errors.
+
+The abort marker follows exact Buddy baseline restoration. Its counters
+are independent of the earlier incomplete-allocation probes. Reuse the
+existing inventory and allocator workspaces. No additional Buddy frame,
+heap allocation or global plan buffer is required. Stack cost remains
+subject to the next CI measurement. This is a pre-publication exercise.
+Post-publication ownership, the aligned atomic access contract, contention
+tests and the fail-stop path for reachable tables remain separate work.

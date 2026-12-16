@@ -3426,11 +3426,9 @@ pub fn run(
         stack_end,
     );
 
-    // A successful build returns a retention guard that exclusively borrows
-    // the token slots. The caller must explicitly consume that guard before
-    // cleanup/release, making the ownership boundary visible in the type
-    // system. On build failure, the partially written but still-owned slots
-    // follow the same fail-closed clear-and-release path.
+    // Hand the guard to a one-shot transaction. Only a checked abort
+    // can return its slots. Failed construction needs its own reachability
+    // check before attempting to clear partially written private tables.
     let (
         offline_subtree_report,
         offline_subtree_error,
@@ -3442,7 +3440,7 @@ pub fn run(
         Ok(retained) => {
             use crate::arch::x86_64::serial;
 
-            let mut retained = retained;
+            let report = retained.report();
             let tokens_verified = retained.frame_tokens_complete();
             // Independently audit the issuing allocator while the guard still
             // holds the live tokens. A mismatch stops boot before reclamation.
@@ -3475,14 +3473,15 @@ pub fn run(
             if aliases != nx_transition.post_alias_audit || aliases.executable_entries != 0 {
                 return Err("retained APIC table zone alias audit changed");
             }
-            let proof = active_apic_transaction::revalidate_retained_subtree(
-                &mut retained,
+            let pending = active_apic_transaction::revalidate_retained_subtree(
+                retained,
                 apic_mmio_candidate,
                 active,
                 direct_map,
                 active_page_table_frame_storage,
             )
             .map_err(|error| error.as_str())?;
+            let proof = pending.proof();
             serial::write_str("[APIC-RETAINED-PREFLIGHT] frames=");
             serial::write_dec_u64(live.allocated_frames());
             serial::write_str(" entries_checked=");
@@ -3497,39 +3496,72 @@ pub fn run(
             serial::write_dec_u64(proof.swap_rejected as u64);
             serial::write_str(" active_root_pte_writes=0 tlb_invalidations=0 status=passed\r\n");
 
+            // Deliberate cancellation exercises the complete pre-publication
+            // handoff. Any conflict stops boot before the first frame clear.
+            let slots = pending
+                .abort(
+                    apic_mmio_candidate,
+                    active,
+                    direct_map,
+                    active_page_table_frame_storage,
+                )
+                .map_err(|error| error.as_str())?;
             (
-                Some(retained.report()),
+                Some(report),
                 None,
-                retained.into_frame_slots(),
+                slots,
                 tokens_verified,
                 live.allocated_frames(),
                 live.free_frames(),
             )
         }
-        Err(error) => (
-            None,
-            Some(error.as_str()),
-            &mut active_transaction_frames[..required_active_table_frames],
-            false,
-            0,
-            0,
-        ),
+        Err(error) => {
+            let slots = &mut active_transaction_frames[..required_active_table_frames];
+            active_apic_transaction::audit_reclaim_frames(
+                active,
+                direct_map,
+                active_page_table_frame_storage,
+                active_transaction_plan,
+                slots,
+            )
+            .map_err(|failure| failure.as_str())?;
+            (None, Some(error.as_str()), slots, false, 0, 0)
+        }
     };
 
-    // Keep the 02b reclaim regression after successful read-only revalidation.
-    // No private table has been published by this experiment.
+    // Check capacity before scrubbing. Verify every word while the tokens
+    // remain exclusive, then release the batch through the 02b path.
+    let mut zero_entries = 0usize;
     let active_plan_frames_cleared = {
         let provider = KernelFrameProvider::new(&mut manager);
+        if !provider.has_release_capacity(frames_for_cleanup) {
+            return Err("insufficient Buddy release capacity before APIC cleanup");
+        }
+        let mut cleared = 0usize;
         for slot in frames_for_cleanup.iter_mut() {
             let frame = slot
                 .as_mut()
                 .ok_or("active APIC offline table-frame token disappeared before cleanup")?;
-            // SAFETY: the token is still owned by this manager and its HHDM
-            // alias was verified as exact RW/Supervisor/NX before construction.
+            // SAFETY: the fresh inventory excluded all tokens from the active
+            // hierarchy and confirmed their exact RW/Supervisor/NX mappings.
             unsafe { provider.zero_frame(direct_map, frame) }
                 .map_err(|_| "could not clear an offline APIC table frame before release")?;
+            // SAFETY: zero_frame closed its window. The same exclusive token
+            // remains owned until the entire batch passes volatile readback.
+            let view = unsafe { direct_map.view_frame(frame) }
+                .map_err(|_| "could not inspect a cleared APIC table frame")?;
+            for offset in (0..PAGE_BYTES as usize).step_by(core::mem::size_of::<u64>()) {
+                let value = view
+                    .read_u64(offset)
+                    .map_err(|_| "could not read a cleared APIC table entry")?;
+                if value != 0 {
+                    return Err("APIC table frame was not zero before release");
+                }
+                zero_entries += 1;
+            }
+            cleared += 1;
         }
-        required_active_table_frames
+        cleared
     };
     stack_checkpoint(
         "buddy_apic_offline_subtree_frames_cleared",
@@ -3567,6 +3599,20 @@ pub fn run(
         || final_accounting.largest_free_order() != Some(4)
     {
         return Err("Buddy experiment did not restore the complete 16-frame zone");
+    }
+    {
+        use crate::arch::x86_64::serial;
+
+        serial::write_str("[APIC-RETAINED-ABORT] frames_cleared=");
+        serial::write_dec_u64(active_plan_frames_cleared as u64);
+        serial::write_str(" zero_entries=");
+        serial::write_dec_u64(zero_entries as u64);
+        serial::write_str(" frames_released=");
+        serial::write_dec_u64(active_plan_frames_released as u64);
+        serial::write_str(" free_frames=");
+        serial::write_dec_u64(final_accounting.free_frames());
+        serial::write_str(" conflict_rejected=1 active_root_pte_writes=0 tlb_invalidations=0");
+        serial::write_str(" status=passed\r\n");
     }
     stack_checkpoint("buddy_final_audit_complete", stack_start, stack_end);
     #[cfg(feature = "qemu-runtime-memory-telemetry")]

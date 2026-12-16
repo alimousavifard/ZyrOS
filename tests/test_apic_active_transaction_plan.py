@@ -89,14 +89,17 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         releases = frames * (frames - 1) // 2
         events = levels + 1 + frames + releases
         return (
+            f"[APIC-RETAINED-PREFLIGHT] frames={frames} entries_checked={frames * 512} "
+            f"tlb_plans={plans} post_tlb_plans={plans} gap_rejected=1 swap_rejected=1 "
+            "active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
+            f"[APIC-RETAINED-ABORT] frames_cleared={frames} zero_entries={frames * 512} "
+            f"frames_released={frames} free_frames=16 conflict_rejected=1 "
+            "active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
             "[ALLOCATOR-TELEMETRY] backend=buddy scope=page_table_validation "
             "zones=1 total_frames=16 current_allocated_frames=0 current_allocated_blocks=0 "
             f"current_free_block_slots=1 peak_allocated_frames={levels + 1} "
             f"peak_allocated_blocks={levels + 1} allocations={events} releases={events} valid=1\n"
             "[ALLOCATOR-TELEMETRY] backend=buddy scope=page_table_validation zone=0\n"
-            f"[APIC-RETAINED-PREFLIGHT] frames={frames} entries_checked={frames * 512} "
-            f"tlb_plans={plans} post_tlb_plans={plans} gap_rejected=1 swap_rejected=1 "
-            "active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
             f"[APIC-RETAINED-OWNERSHIP] frames={frames} token_slots_verified=1 "
             f"buddy_allocated_frames={frames} buddy_free_frames={16 - frames} "
             f"abort_probes={frames} abort_releases={releases} "
@@ -173,7 +176,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             "post.swap(0, post_plans - 1)", "let swap_rejected = !covers_window(&post",
             "post.swap(0, post_plans - 1)", "!gap_rejected", "!swap_rejected",
             "!covers_window(&pre", "!covers_window(&post", "verify_cpu_state(",
-            "Ok(RetainedPreflightReport",
+            "Ok(UnpublishedApicTransaction", "retained,", "pre,", "post,", "proof: RetainedPreflightReport",
         )
         cursor = 0
         for token in steps:
@@ -185,10 +188,10 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
 
     def test_revalidation_precedes_guard_consumption_and_checks_every_offline_entry(self):
         buddy = (ROOT / "src/arch/x86_64/buddy_page_table.rs").read_text()
-        guard = buddy.split("Ok(retained) => {", 1)[1].split("Err(error) => (", 1)[0]
+        guard = buddy.split("Ok(retained) => {", 1)[1].split("Err(error) => {", 1)[0]
         order = [guard.index(step) for step in (
             "let live = manager", "audit_physical_aliases(", "aliases != nx_transition.post_alias_audit",
-            "revalidate_retained_subtree(", "[APIC-RETAINED-PREFLIGHT]", "retained.into_frame_slots()",
+            "revalidate_retained_subtree(", "[APIC-RETAINED-PREFLIGHT]", ".abort(",
         )]
         self.assertEqual(order, sorted(order))
         tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
@@ -206,6 +209,65 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         self.assertIn("child_address | PRESENT | WRITABLE | NX_BIT", tx)
         for token in ("write_u64", "execute_local", "map_mmio_4k", "write_volatile", "alloc::"):
             self.assertNotIn(token, audit + check)
+
+    def test_retained_abort_is_ordered_unique_and_complete(self):
+        log = self.ownership_log()
+        rows = log.splitlines(keepends=True)
+        abort = rows[1]
+        self.assertTrue(abort.startswith("[APIC-RETAINED-ABORT]"))
+        for bad in (
+            "", abort + abort, abort.replace("frames_cleared=3", "frames_cleared=2"),
+            abort.replace("zero_entries=1536", "zero_entries=1535"),
+            abort.replace("zero_entries=1536", "zero_entries=01536"),
+            abort.replace("frames_released=3", "frames_released=0"),
+            abort.replace("free_frames=16", "free_frames=15"),
+            abort.replace("conflict_rejected=1", "conflict_rejected=0"),
+            abort.replace("conflict_rejected=1", "frames_released=3"),
+            abort.replace("active_root_pte_writes=0", "active_root_pte_writes=1"),
+            abort.replace("tlb_invalidations=0", "tlb_invalidations=1"),
+            abort.replace("status=passed", "status=failed"),
+        ):
+            with self.subTest(bad=bad):
+                self.assertNotEqual(self.run_ownership_gate(log.replace(abort, bad)).returncode, 0)
+        for order in ((1, 0, 2, 3, 4), (0, 2, 1, 3, 4), (0, 1, 4, 2, 3), (0, 1, 2, 2, 3, 4)):
+            with self.subTest(order=order):
+                bad = "".join(rows[i] for i in order)
+                self.assertNotEqual(self.run_ownership_gate(bad).returncode, 0)
+
+    def test_abort_owns_both_sets_and_rejects_reachable_tables_before_cleanup(self):
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        self.assertNotIn("pub(crate) fn into_frame_slots", tx)
+        owner = tx.split("struct UnpublishedApicTransaction", 1)[1].split("impl OfflineBaseline", 1)[0]
+        cursor = 0
+        for step in (
+            "retained: RetainedOfflineApicSubtree", "pre: WindowPlans", "post: WindowPlans",
+            "fn abort(", "self,", "frame_tokens_complete()", "!covers_window(&self.pre",
+            "!covers_window(&self.post", "verify_cpu_state(", "audit_reclaim_frames(",
+            "inspect_active_apic_paths(", "!base.permits_abort(target, leading)",
+            "let mut conflict = target", "raw_entry |= PRESENT", "base.permits_abort(conflict, leading)",
+            "AbortConflictAccepted", "verify_cpu_state(", "Ok(self.retained.into_frame_slots())",
+        ):
+            cursor = owner.index(step, cursor) + len(step)
+        audit = tx.split("fn audit_reclaim_frames", 1)[1].split("fn revalidate_retained_subtree", 1)[0]
+        for token in ("inventory_table_frames(storage)", "audit_active_table_hhdm(",
+                      "OfflineFrameDuplicate", "validate_offline_mapping("):
+            self.assertIn(token, audit)
+        for forbidden in ("write_u64", "execute_local", "zero_frame(", "free_frame_workspace("):
+            self.assertNotIn(forbidden, owner + audit)
+
+    def test_abort_scrubs_and_reads_back_before_free_and_reports_after_baseline(self):
+        buddy = (ROOT / "src/arch/x86_64/buddy_page_table.rs").read_text()
+        segment = buddy.split("Ok(retained) => {", 1)[1]
+        cursor = 0
+        for step in (
+            "let pending =", "pending.proof()", ".abort(", "Err(error) => {",
+            "audit_reclaim_frames(", "has_release_capacity(frames_for_cleanup)",
+            "frames_for_cleanup.iter_mut()", "provider.zero_frame(", "direct_map.view_frame(",
+            ".read_u64(offset)", "if value != 0", "zero_entries += 1", "cleared += 1",
+            "release_apic_frames(&mut manager, frames_for_cleanup)", "final_accounting != apic_baseline",
+            "[APIC-RETAINED-ABORT]",
+        ):
+            cursor = segment.index(step, cursor) + len(step)
 
     def test_rejects_incomplete_or_contradictory_abort_and_buddy_proofs(self):
         log = self.ownership_log()
@@ -265,8 +327,8 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         source = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
         self.assertIn("token.start_address() != self.frame_addresses[index]", source)
         buddy = (ROOT / "src/arch/x86_64/buddy_page_table.rs").read_text()
-        guard = buddy.split("Ok(retained) => {", 1)[1].split("Err(error) => (", 1)[0]
-        self.assertLess(guard.index("let live = manager"), guard.index("retained.into_frame_slots()"))
+        guard = buddy.split("Ok(retained) => {", 1)[1].split("Err(error) => {", 1)[0]
+        self.assertLess(guard.index("let live = manager"), guard.index(".abort("))
         self.assertIn("live.allocated_frames() != required_active_table_frames as u64", guard)
         self.assertIn("apic_baseline.free_frames() - required_active_table_frames as u64", guard)
         self.assertIn("apic_baseline.is_quiescent()", buddy)
@@ -421,7 +483,9 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
 
         buddy = (ROOT / "src/arch/x86_64/buddy_page_table.rs").read_text()
         self.assertIn("retained.report()", buddy)
-        self.assertIn("retained.into_frame_slots()", buddy)
+        self.assertIn(".abort(", buddy)
+        self.assertNotIn(".into_frame_slots()", buddy)
+        self.assertIn("Ok(self.retained.into_frame_slots())", source)
         self.assertIn("retained.frame_tokens_complete()", buddy)
         self.assertIn("apic_retained_frame_tokens_verified", buddy)
         self.assertIn("frame_tokens_complete(&self)", source)

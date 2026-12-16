@@ -1,3 +1,14 @@
+## WP05 02c-1c — checked cancellation of an unpublished APIC transaction
+
+- `feat(apic): bind retained plans to frame ownership and verify abort`
+- Based on `604630fe94f33b2f8318aba8e6a22b8a3b45fb76`, Run `49891050203`.
+- Hold both TLB plan sets with the original guard until explicit cancellation.
+  Recheck the live hierarchy, reject a simulated parent conflict and verify
+  the contents of cleared frames before release. Require ordered CI evidence.
+- Candidate pending CI. No active APIC PTE write, TLB execution or MMIO.
+
+## History of earlier candidates
+
 ## WP05 02c-1b — paired TLB plans for retained APIC tables
 
 - `feat(apic): verify paired TLB plans under retained frame ownership`
@@ -7,8 +18,6 @@
   operation to the exact CPU snapshot and page address. Reject an absent
   target and reversed guards, then restore and recheck both sets.
 - Candidate pending CI. No TLB execution, active APIC PTE write or MMIO.
-
-## History of earlier candidates
 
 ## WP05 02c-1a — retained offline table revalidation
 
