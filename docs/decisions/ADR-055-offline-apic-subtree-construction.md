@@ -1,6 +1,6 @@
 # ADR-055: Offline APIC page-table subtree construction
 
-- **Status:** Proposed — WP05 Gate A.2.2.2-02b; exact-commit CI pending.
+- **Status:** Accepted — WP05 Gate A.2.2.2-02b; exact-commit CI Run `49718908271`, source commit `31239f9567c173fbb65660dafc5d5c9d4eb0c512`.
 - **Date:** 2026-12-16
 - **Scope:** QEMU-only construction and audit of a private APIC mapping suffix.
 - **Related:** ADR-031, ADR-049, ADR-050, ADR-051, ADR-052, ADR-053, ADR-054.
@@ -59,7 +59,7 @@ inspected and, on completion, cleared before they are returned to the allocator.
 
 ## Acceptance
 
-The exact pushed commit must pass all repository regressions, Project Metadata,
+The exact pushed commit passed all repository regressions, Project Metadata,
 both Rustfmt workspaces, dependency governance, Memory Core host/freestanding/
 telemetry, Hosted Platform, both Clippy jobs, Kernel Release, ELF/W^X, both ISO
 builds, resource reports and all nine QEMU profiles. The offline-subtree marker

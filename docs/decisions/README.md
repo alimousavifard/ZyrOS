@@ -50,4 +50,6 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [052](ADR-052-atomic-active-pte-updates.md) | Atomic compare-exchange updates for active x86-64 paging entries | Accepted for QEMU-only active NX publication/rollback by Run `49592809932` |
 | [053](ADR-053-active-apic-mmio-pte-publication.md) | Transactional publication of active-root APIC UC mappings | Proposed — WP05 Gate A.2.2.2 design; no active APIC PTE publication yet |
 | [054](ADR-054-active-apic-path-plan.md) | Read-only active APIC page-table path and CPU-state model | Accepted for read-only planning by exact-commit CI Run `49631331514` |
-| [055](ADR-055-offline-apic-subtree-construction.md) | WP05 offline APIC page-table suffix construction and ownership | Proposed — Gate A.2.2.2-02b; exact-commit CI pending |
+| [055](ADR-055-offline-apic-subtree-construction.md) | WP05 offline APIC page-table suffix construction and ownership | Accepted — exact-commit CI Run `49718908271` |
+
+| [056](ADR-056-controlled-active-apic-subtree-publication.md) | Controlled active APIC subtree publication | Proposed — Gate A.2.2.2-02c; implementation and exact-commit CI pending |

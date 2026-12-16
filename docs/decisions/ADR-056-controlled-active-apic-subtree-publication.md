@@ -1,0 +1,136 @@
+# ADR-056: Controlled active APIC subtree publication
+
+- **Status:** Proposed — WP05 Gate A.2.2.2-02c; implementation and exact-commit CI not yet accepted.
+- **Date:** 2026-12-16
+- **Scope:** QEMU-only, single-BSP, IF=0 publication of the already-audited APIC page-table suffix.
+- **Related:** ADR-031, ADR-049, ADR-050, ADR-051, ADR-052, ADR-053, ADR-054, ADR-055.
+
+## Context
+
+ADR-054 accepted the exact read-only target/guard path model. ADR-055 accepted
+construction and audit of the private APIC page-table suffix while it remains
+unreachable from the active root. Neither phase authorizes an active-root
+mutation. This ADR defines the smallest next increment: publish the already
+constructed and audited suffix, invalidate the complete local target/guard
+window, and prove the resulting translations and permissions.
+
+The offline subtree report is evidence about a particular prior observation.
+It is not a reusable mutation token. Every CPU, paging, PAT, APIC-base,
+active-table, alias and target/guard fact must be reacquired immediately
+before the first active PTE mutation.
+
+## Decision
+
+1. Keep the publisher behind the existing `qemu-buddy-page-table-test`
+   validation feature. Require one BSP, no online APs, IF=0, unchanged active
+   CR3/CR4, paging mode, CR0.WP, EFER.NXE and physical-address width. Do not
+   add a production mapping API or enable interrupts.
+2. Immediately before publication, recapture and validate `PagingCpuState`,
+   `TlbCpuState`, IF, PAT, IA32_APIC_BASE and the MADT/registry candidate.
+   Rebuild the complete active page-table inventory and HHDM permission audit.
+   Re-audit all physical aliases of each APIC target page and every new table
+   frame. Reject stale evidence, duplicate table frames, duplicate PTE slots,
+   large-page paths, unexpected nonzero slots, non-identity HHDM aliases,
+   writable/executable aliases, or any target page with a pre-existing alias.
+3. Rewalk the exact target and both guard paths from ADR-054. The first missing
+   parent slot must still be exactly zero and match the recorded level/index.
+   If the path now differs from the accepted offline plan, fail closed before
+   mutation. Confirm that each offline frame still has its retained Buddy
+   ownership token, remains identity-mapped RW/Supervisor/NX through HHDM and
+   contains the exact audited table contents.
+4. Rebuild fresh local TLB invalidation plans from the new `TlbCpuState` for
+   every target page plus both guards. Require `include_global=true` and
+   `InvlpgCurrentPage` for every address. Execute the complete invalidation set
+   before publication and again after publication. Do not reuse the 02a/02b
+   plan objects. No remote shootdown is claimed or needed in this single-BSP,
+   no-AP validation scope.
+5. Publish only the first missing active parent slot when the entire APIC
+   suffix is private and complete. Use an aligned `AtomicU64` strong
+   compare-exchange from exactly zero to the fully initialized child-table
+   pointer, with release ordering on success and acquire ordering on failure.
+   The child tables and target leaves must be completely initialized and
+   audited before this parent becomes reachable. If the accepted path instead
+   ends in an existing leaf PT, publish each target leaf with the same exact
+   zero-to-value CAS contract. Never overwrite nonzero or unexpected state.
+6. Apply ADR-052's active-PTE CAS contract: bounded strong-CAS retries; preserve
+   hardware-managed Accessed/Dirty bits if they can legitimately change; compare
+   all software-controlled bits exactly; reject any unexpected software state.
+   Do not use volatile read/modify/write or non-atomic access that races an
+   active atomic PTE reference. Do not silently fall back to a plain store.
+7. Parent entries must be Present, Writable and Supervisor. Newly created
+   private parents are NX. Do not change permissions on pre-existing shared
+   parents. Every APIC target leaf must be exactly 4 KiB, Present, Writable,
+   Supervisor, NX, non-global and use the UC PAT selector derived from the
+   freshly captured PAT snapshot. Do not hardcode a PAT index, use large pages,
+   or write PAT/MTRR MSRs.
+8. After the post-publication local invalidations, recapture CPU/paging state
+   and PAT/APIC-base evidence. Walk every target translation and prove the
+   exact registry physical page, 4 KiB leaf size, effective RW/Supervisor/NX
+   permissions and exact UC selector. Prove both guard pages remain unmapped.
+   Re-inventory the active hierarchy and physical aliases; require the newly
+   linked table frames to have no executable aliases and no unexpected aliases.
+9. Emit a dedicated marker that distinguishes `published` from `verified`.
+   Include target/guard counts, number and level of published entries, CAS
+   retry counts, pre/post invalidation counts, UC selector, post-map alias
+   counts, CPU-state invariance, and Stack headroom. Normal Boot must not emit
+   this marker. A marker is not proof of APIC device readiness.
+10. On any failure before the first active PTE publication, clear and release
+    the offline frames and prove Buddy accounting is restored. Once a parent
+    or leaf PTE is published, do not return any possibly reachable table frame.
+    If a post-publication audit fails, fail-stop and retain all possibly
+    reachable frames. Deterministic partial-publication rollback, unmap,
+    post-unmap alias proof and reclamation remain a separate A.2.2.3 gate.
+11. Do not dereference APIC/IOAPIC virtual addresses, access device registers,
+    enable interrupts, program a timer, route an IRQ, send an IPI, start an AP,
+    activate a new CR3 or claim SMP safety.
+
+## Resource and security constraints
+
+- No heap allocation, `Vec`, new permanent BSS, production allocator dependency,
+  or change to Normal Boot.
+- Use the existing bounded QEMU Buddy test zone and fixed-capacity stack-local
+  records only.
+- Do not reduce Buddy free-block capacity or its measured margin.
+- Every new checkpoint must retain at least 32 KiB Bootstrap Stack headroom.
+- Production ELF, Production BSS and Normal Boot behavior must remain unchanged.
+- Keep the publisher, fault injection and diagnostic path out of the Production
+  ELF through feature gating.
+
+## Acceptance
+
+The exact pushed commit must pass the complete CI pipeline, including all
+repository regressions, metadata, both Rustfmt workspaces, dependency
+governance, Memory Core host/freestanding/telemetry, Hosted Platform, both
+Clippy jobs, Production Kernel Release, ELF/W^X, both ISO builds, resource
+reports and all nine QEMU profiles.
+
+The publication marker must appear in all eight specialized profiles and be
+absent from Normal Boot. QEMU parsing must require:
+
+- exact fresh CPU/PAT/APIC-base evidence and IF=0;
+- complete active-table and physical-alias audit immediately before mutation;
+- exact-zero source PTE and correct target path before CAS;
+- one successful parent CAS for the missing suffix, or the exact target-leaf
+  CAS count when the leaf table already exists;
+- bounded CAS retry behavior and preservation of hardware A/D changes;
+- complete pre- and post-publication local invalidations for every target and
+  both guards;
+- exact UC, 4 KiB, RW/Supervisor/NX, non-global target translations;
+- both guard pages unmapped and all unrelated entries unchanged;
+- post-publication table-frame alias audit with no executable aliases;
+- no MMIO dereference, no APIC register access, no IF enablement and no
+  remote TLB operation;
+- at least 32 KiB Bootstrap Stack headroom;
+- unchanged Production ELF and permanent BSS.
+
+A.2.2.2-02c does not close deterministic partial-publication rollback or
+reclamation. Those remain blocked on A.2.2.3. Gate B, first volatile APIC
+access, IRQ routing, timer/IPI and SMP remain blocked.
+
+## Consequences
+
+This ADR authorizes implementation and QEMU validation of a narrowly scoped
+active-root APIC mapping publication transaction only after ADR-054 and
+ADR-055 have been accepted. It does not authorize APIC MMIO access or any
+production mapping API. The first publication implementation must be reviewed
+against ADR-052's atomicity contract before it is enabled in QEMU.

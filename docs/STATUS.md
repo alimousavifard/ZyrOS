@@ -8,9 +8,9 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49631331514`** · `4b30d24276947e436a1d7b9d401fa5fd74d9c7ef` | **SUCCESS** · complete workflow, both ISOs, all nine QEMU profiles and resource reports passed |
+| Latest exact-commit CI | **Run `49718908271`** · `31239f9567c173fbb65660dafc5d5c9d4eb0c512` | **SUCCESS** · complete workflow, both ISOs, all nine QEMU profiles and resource reports passed |
 | WP05 Gate A.2.2.2-02a | Run `49631331514` · `4b30d24276947e436a1d7b9d401fa5fd74d9c7ef` | **Accepted for read-only exact-path planning** · full parent-slot model, ordered missing levels, paging/NXE and APIC-base revalidation |
-| WP05 Gate A.2.2.2-02b | Local working candidate based on Run `49631331514` | **Pending exact-commit CI** · build and audit the private UC page-table suffix in Buddy-owned offline frames; no active-root publication |
+| WP05 Gate A.2.2.2-02b | Run `49718908271` · `31239f9567c173fbb65660dafc5d5c9d4eb0c512` | **Accepted** · offline suffix built, audited, cleared and released; active root unchanged |
 | WP05 Gate A.2.2.2-01 | Run `49611166261` · `7884c82c2aa1e131f5126c80fc27bf79eee622e1` | **Accepted for read-only scope** · four local INVLPG plans cover two targets and both guards; no PTE writes or TLB execution |
 | WP05 Gate A.1 | Run `49338123368` · `9106d521bcb634758a14c0f17290ef3313dfbbe9` | **Accepted** · pure APIC decoders and GSI topology |
 | WP05 Gate A.2.1 | Run `49361261614` | **Accepted** · active-root window/guards preflight and read-only CPU-state snapshot |
@@ -26,9 +26,45 @@
 | Validation ELF | Run `49631331514` | **652,856 B**; PT_LOAD memory 2,125,471 B; allocated NOBITS 1,609,728 B |
 | Bootstrap Stack | Run `49631331514` | High-water 23,736 B; minimum headroom 41,544 B across 747 observations and nine profiles |
 | Runtime allocator telemetry | Run `49631331514` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks; 58 peak occupied free-block slots |
+| WP05 Gate A.2.2.2-02c | Proposed ADR-056 | **Not implemented / NO-GO** · controlled active PTE publication requires fresh evidence and atomic CAS validation 
 | Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
 | APIC/IOAPIC register access | Current | **NO-GO** · Gate B requires separate first-volatile-access review |
 | Stable OS release | Current | **Not released** |
+
+## CI Run 49718908271 — WP05 Gate A.2.2.2-02b accepted
+
+Run `49718908271` tested exact source commit
+`31239f9567c173fbb65660dafc5d5c9d4eb0c512`, subject
+`fix(boot): audit APIC offline subtree stack headroom`. The complete workflow
+succeeded in 2m57s and produced both ISO/resource artifacts and the full
+source/platform-lock/boot-diagnostics artifacts. The GitHub Actions run reports
+six artifacts and a 1.48 MB normal ISO.
+
+All nine QEMU serial profiles were inspected. The
+`APIC-ACTIVE-SUBTREE` marker appeared in all eight specialized profiles and was
+absent from `qemu-normal-serial.log`. Each specialized profile reported
+`frames=3`, `frames_zeroed=3`, `frames_cleared=3`, `frames_released=3`,
+`intermediate_links=2`, `leaf_mappings=2`, two guard pages with zero guard
+slots, `active_parent_unchanged=1`, `active_root_pte_writes=0`,
+`tlb_invalidations=0`, `mmio_dereferences=0` and `status=passed`.
+The post-page-table-experiment Stack checkpoint reported 41,544 bytes of
+headroom in all eight specialized profiles, above the 32 KiB requirement.
+
+The baseline Production ELF remains 480,304 bytes, PT_LOAD memory
+1,807,743 bytes and allocated NOBITS 1,425,408 bytes. The feature-gated
+validation ELF is 662,048 bytes, PT_LOAD memory 2,126,191 bytes and allocated
+NOBITS 1,654,784 bytes. These are separate build profiles: the validation
+image growth must not be represented as Production ELF growth. The current
+artifacts do not establish steady-state workload memory or a minimum-RAM
+hardware support claim.
+
+A.2.2.2-02b is accepted for its offline construction, audit, cleanup and
+ownership scope only. It does not authorize active-root publication, APIC
+register access, interrupt enablement or SMP. The next design is ADR-056
+(A.2.2.2-02c), which remains Proposed until its atomic publication, local
+invalidation and post-publication audit implementation passes exact-commit CI.
+A.2.2.3 rollback/unmap/reclamation and Gate B first-volatile-access review
+remain separate mandatory gates.
 
 ## CI Run 49631331514 — WP05 Gate A.2.2.2-02a accepted
 
