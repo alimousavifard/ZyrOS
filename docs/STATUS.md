@@ -1,6 +1,6 @@
 # ZyrOS engineering status
 
-**Snapshot date:** 2026-12-15
+**Snapshot date:** 2026-12-16
 **Kernel package version:** `0.0.80`
 **Status:** experimental development; no stable or generally usable OS release.
 
@@ -8,30 +8,66 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49626052066`** · `1e237b0dc904316c3ec93b01bad68f0cf32378f2` | **FAILED at Kernel Rustfmt** · 451 Python tests and Project Metadata passed; Hosted Platform Rustfmt passed; one Kernel formatting hunk corrected in current candidate |
-| WP05 Gate A.2.2.2-DOC | Run `49601175481` · `109932d1d076b2a079919fe9a1eda6a99fd664c7` | **CI-validated design** · ADR-053 recorded; no active APIC PTE publication |
+| Latest exact-commit CI | **Run `49631331514`** · `4b30d24276947e436a1d7b9d401fa5fd74d9c7ef` | **SUCCESS** · complete workflow, both ISOs, all nine QEMU profiles and resource reports passed |
+| WP05 Gate A.2.2.2-02a | Run `49631331514` · `4b30d24276947e436a1d7b9d401fa5fd74d9c7ef` | **Accepted for read-only exact-path planning** · full parent-slot model, ordered missing levels, paging/NXE and APIC-base revalidation |
+| WP05 Gate A.2.2.2-02b | Local working candidate based on Run `49631331514` | **Pending exact-commit CI** · build and audit the private UC page-table suffix in Buddy-owned offline frames; no active-root publication |
 | WP05 Gate A.2.2.2-01 | Run `49611166261` · `7884c82c2aa1e131f5126c80fc27bf79eee622e1` | **Accepted for read-only scope** · four local INVLPG plans cover two targets and both guards; no PTE writes or TLB execution |
-| WP05 Gate A.2.2.2-02a | Current candidate | **Pending exact-commit CI** · exact parent-slot path model, full paging/NXE snapshot and fresh IA32_APIC_BASE verification |
 | WP05 Gate A.1 | Run `49338123368` · `9106d521bcb634758a14c0f17290ef3313dfbbe9` | **Accepted** · pure APIC decoders and GSI topology |
 | WP05 Gate A.2.1 | Run `49361261614` | **Accepted** · active-root window/guards preflight and read-only CPU-state snapshot |
 | WP05 Gate A.2.2.1 | Run `49592809932` · `1d5c093728f9d477a01f740ad494dfa809b77d2b` | **Accepted for QEMU-only scope** · active-table NX transaction, A/D-safe CAS, rollback and alias audit |
 | ADR-052 | Run `49592809932` | **Accepted** · deterministic A/D publication/rollback probe passed in all eight specialized profiles |
-| Python regressions | Run `49611166261` | **449 passed** |
-| Project Metadata | Run `49611166261` | **Passed** |
-| Rustfmt | Run `49611166261` | **Both Kernel and Hosted Platform passed** |
-| Dependency governance | Run `49611166261` | **86 packages inspected; zero policy failures** |
-| Memory Core / Hosted Platform | Run `49611166261` | Host 89 + compile-fail doc test; telemetry 90 + compile-fail doc test; freestanding check passed; Hosted Platform 33 passed |
-| Clippy / Kernel / ELF / W^X | Run `49611166261` | **All passed** |
-| ISO / QEMU | Run `49611166261` | **Both ISO builds and all nine QEMU profiles passed** |
-| Production ELF | Run `49611166261` | **480,304 B; bit-identical to prior production baseline**; PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B |
-| Validation ELF | Run `49611166261` | **647,776 B**; PT_LOAD memory 2,125,551 B; allocated NOBITS 1,609,728 B |
-| Bootstrap Stack | Run `49611166261` | High-water 23,736 B; minimum headroom 41,544 B across 747 observations and nine profiles |
-| Runtime allocator telemetry | Run `49611166261` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks; 58 peak occupied free-block slots |
+| Python regressions | Run `49631331514` | **451 passed** |
+| Project Metadata / Rustfmt | Run `49631331514` | **Passed** · both Rustfmt workspaces |
+| Dependency governance | Run `49631331514` | **86 packages inspected; zero policy failures** |
+| Memory Core / Hosted Platform | Run `49631331514` | Host 89 + compile-fail doc test; telemetry 90 + compile-fail doc test; freestanding check passed; Hosted Platform 33 passed |
+| Clippy / Kernel / ELF / W^X | Run `49631331514` | **All passed** |
+| ISO / QEMU | Run `49631331514` | **Both ISO builds and all nine QEMU profiles passed** |
+| Production ELF | Run `49631331514` | **480,304 B; bit-identical to prior production baseline**; PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B |
+| Validation ELF | Run `49631331514` | **652,856 B**; PT_LOAD memory 2,125,471 B; allocated NOBITS 1,609,728 B |
+| Bootstrap Stack | Run `49631331514` | High-water 23,736 B; minimum headroom 41,544 B across 747 observations and nine profiles |
+| Runtime allocator telemetry | Run `49631331514` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks; 58 peak occupied free-block slots |
 | Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
 | APIC/IOAPIC register access | Current | **NO-GO** · Gate B requires separate first-volatile-access review |
 | Stable OS release | Current | **Not released** |
 
-## CI Run 49626052066 — A.2.2.2-02a formatting-only blocker
+## CI Run 49631331514 — WP05 Gate A.2.2.2-02a accepted
+
+Run `49631331514` tested exact source commit
+`4b30d24276947e436a1d7b9d401fa5fd74d9c7ef`, subject
+`fix(apic): satisfy rustfmt for exact path plan`. The complete workflow succeeded:
+451 repository Python regressions, Project Metadata, both Rustfmt workspaces,
+dependency governance (86 packages, zero policy failures), Memory Core host
+(89 tests plus one compile-fail documentation test), QEMU telemetry (90 tests
+plus one compile-fail documentation test), the freestanding check, Hosted
+Platform (33 tests), both Clippy jobs, Kernel Release, ELF/W^X, both ISO builds,
+all nine QEMU profiles and the resource reports.
+
+The exact-path active APIC plan marker appeared in all eight specialized
+profiles and remained absent from Normal Boot. It reported two target pages,
+two guard pages, 11 active tables, exactly three missing intermediate tables,
+three zeroed/released temporary Buddy frames, zero pre-existing aliases, four
+local INVLPG plans and PAT UC index 3. The target path's first missing parent
+was level 4 / index 508; the leading guard was independently absent at index
+507. No active APIC PTE was written, no TLB invalidation was executed and no
+MMIO virtual address was dereferenced. This accepts A.2.2.2-02a only as a
+read-only exact-path and CPU-state planning gate.
+
+Production ELF remained 480,304 bytes with SHA-256
+`91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`,
+bit-identical to the prior production baseline. The QEMU validation ELF was
+652,856 bytes, with PT_LOAD memory 2,125,471 bytes and allocated NOBITS
+1,609,728 bytes. Bootstrap Stack high-water was 23,736 bytes and minimum
+headroom was 41,544 bytes across 747 observations and nine profiles. Runtime
+allocator peaks were 517 PMM frames and 15 Buddy frames / five blocks, with
+58 peak occupied free-block slots.
+
+The next local candidate is A.2.2.2-02b: construct and audit the exact missing
+APIC table suffix in Buddy-owned offline frames, keep the active root unchanged,
+then clear and release every token after the audit. This candidate has not yet
+been compiled or run by exact-commit CI. Gate A.2.2.2-02c publication and Gate B
+register access remain separate future approvals.
+
+## Historical CI Run 49626052066 — A.2.2.2-02a formatting-only blocker (superseded by Run 49631331514)
 
 Run `49626052066` checked out exact source commit
 `1e237b0dc904316c3ec93b01bad68f0cf32378f2`, whose subject combined the exact
@@ -56,7 +92,7 @@ mocks missing Cargo metadata; it is not an actual license-audit result.
 The full-source artifact contains 281 source files and identifies the same
 snapshot commit. Boot-diagnostics and ISO upload steps found no files because
 the build and boot stages had not run. No QEMU, runtime or resource acceptance
-is established by this run. A.2.2.2-02a remains pending exact-commit full CI.
+is established by this run. At that time A.2.2.2-02a remained pending; the formatting correction and full acceptance were subsequently completed by Run `49631331514`.
 
 ## CI Run 49611166261 — WP05 Gate A.2.2.2-01 accepted
 
@@ -93,33 +129,61 @@ execute INVLPG, dereference MMIO or authorize Gate B. The next candidate is
 A.2.2.2-02a: exact target/guard parent-path modeling, full CR0/CR3/CR4/EFER.NXE
 revalidation and fresh read-only IA32_APIC_BASE verification.
 
-## Current candidate — WP05 Gate A.2.2.2-02a exact active-root path model
+## Accepted implementation — WP05 Gate A.2.2.2-02a exact active-root path model
 
-The candidate is based on exact source commit
-`7884c82c2aa1e131f5126c80fc27bf79eee622e1`, accepted by Run `49611166261`.
-Its proposed subject is
-`refactor(apic): model exact active-root mapping path`.
+The exact-path model is based on source commit
+`4b30d24276947e436a1d7b9d401fa5fd74d9c7ef`, accepted by Run
+`49631331514`. Its implementation replaces the count-only target-path walk
+with fixed-capacity records for each parent slot: table physical address,
+architectural level, entry index and raw entry. It records the first missing
+parent and ordered child-table levels, inspects the leading guard's preceding
+2 MiB path independently, checks target/trailing-guard leaves, captures full
+`PagingCpuState` including CR0.WP and EFER.NXE, and re-reads IA32_APIC_BASE
+against the immutable MADT candidate before and after the walk.
 
-The code replaces the count-only target-path walk with fixed-capacity records
-for each parent slot: table physical address, level, index and raw entry. It
-records the first missing parent and ordered child-table levels, checks target
-and guard leaf slots, captures full `PagingCpuState` including CR0.WP and
-EFER.NXE, and re-reads IA32_APIC_BASE against the immutable MADT candidate
-before and after the walk. QEMU diagnostics and the shell parser now require
-paging-level, path-depth, missing-level-mask, parent-slot, leaf-index, NXE and
-APIC-base evidence.
+The exact-commit CI passed all required gates and all nine QEMU profiles. The
+active-path marker appeared in eight specialized profiles and remained absent
+from Normal Boot. This acceptance is strictly read-only: no Buddy frame
+allocation by the planner, active-root PTE write, INVLPG execution, CR3/CR4
+write, MSR write or MMIO dereference.
 
-Local validation completed:
-- Full repository Python regressions: **451 passed**.
-- Focused APIC active-transaction tests: **9 passed**.
-- Project Metadata: **passed**.
+## Current local candidate — WP05 Gate A.2.2.2-02b offline APIC subtree
+
+**Base:** exact source commit
+`4b30d24276947e436a1d7b9d401fa5fd74d9c7ef`, validated by Run
+`49631331514`.
+
+**Proposed subject:** `feat(apic): build audited UC mapping subtree offline`.
+
+The candidate now:
+- Re-runs the complete active-table inventory, HHDM permission audit, PAT
+  snapshot, APIC physical-alias audit, full paging-state capture and
+  IA32_APIC_BASE verification after Buddy frame allocation.
+- Allocates exactly the number of missing intermediate tables and retains each
+  Buddy ownership token while the table frames are built and audited.
+- Requires identity HHDM mappings with RW/Supervisor/NX permissions and
+  verifies every allocated table frame is completely zero before construction.
+- Builds intermediate links only in the token-backed offline frames and
+  populates only the exact 4 KiB APIC UC leaves using the fresh PAT selector.
+- Audits all 512 entries in every new table, including zero guard slots and
+  unused entries; rechecks that the active target and leading-guard paths,
+  PAT, APIC base and CPU paging state have not changed.
+- Clears all offline table frames and returns every Buddy token after the audit,
+  when build/audit fails and cleanup succeeds. The active root remains unchanged; no INVLPG or
+  MMIO dereference occurs.
+
+Local validation:
+- Full repository Python regressions: **452 passed**.
+- Focused APIC transaction tests: **10 passed**.
 - `bash -n scripts/test-qemu.sh`: **passed**.
-- `git diff --check`: **passed**.
+- Python source compilation: **passed**.
 
-The local environment does not contain Rustfmt, Cargo or rustc, so no local Rust
-format/build/Clippy/ELF/QEMU result is claimed. The candidate remains pending
-exact-commit CI. It is still read-only: no Buddy frame allocation, PTE write,
-INVLPG execution, CR3/CR4 write, MSR write or MMIO dereference.
+Rustfmt, Cargo/rustc, Kernel build, ELF/W^X, ISO and QEMU are not available in
+this local packaging environment. The candidate is therefore **not accepted**:
+exact-commit CI must compile it, validate the new offline-subtree marker in all
+eight specialized profiles, keep it absent from Normal Boot, preserve at least
+32 KiB Bootstrap Stack headroom and confirm no Production ELF or permanent
+BSS growth.
 
 ## Historical CI Run 49606360378 — A.2.2.2-01 candidate stopped at Kernel Rustfmt
 

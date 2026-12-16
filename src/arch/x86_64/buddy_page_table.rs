@@ -14,14 +14,16 @@ use crate::memory::{
     BuddyFreeBlockSlot, BuddyZoneClass, ClaimedBuddyZoneManager, FrameSize, MemoryRegion,
     MemoryRegionKind, MemoryRegionSource, MemoryReservationKind, MemoryReservationOwner,
     MemoryReservationSource, MemoryZoneClassPolicy, MemoryZonePlan, PageMapping, PagePermissions,
-    PageSize, PhysicalAddress, PhysicalFrameAllocator, PhysicalMemoryDomain,
-    PhysicalMemoryDomainOwner, VirtualAddress,
+    PageSize, PhysicalAddress, PhysicalFrameAllocator, PhysicalFrameReleaseFailure,
+    PhysicalMemoryDomain, PhysicalMemoryDomainOwner, VirtualAddress,
 };
 
 use super::activation;
 use super::direct_map::DirectMapView;
 use super::frame_provider::KernelFrameProvider;
-use super::interrupts::active_apic_transaction::{self, ActiveApicTransactionPlanReport};
+use super::interrupts::active_apic_transaction::{
+    self, ActiveApicOfflineSubtreeReport, ActiveApicTransactionPlanReport,
+};
 use super::interrupts::apic_mapping::{self, ApicMmioCandidate};
 use super::paging_build::{self, DetachedPageTable};
 use super::paging_inspect::{PageTableFrameRecord, PageTableInspector, PageTableLeafRecord};
@@ -165,7 +167,9 @@ pub struct BuddyPageTableExperimentReport {
     apic_mmio_pat_uc_index: u8,
     apic_mmio_fresh_alias_audit_verified: bool,
     apic_active_transaction_plan: ActiveApicTransactionPlanReport,
+    apic_offline_subtree_report: ActiveApicOfflineSubtreeReport,
     apic_active_plan_frames_zeroed: u8,
+    apic_active_plan_frames_cleared: u8,
     apic_active_plan_frames_released: u8,
 }
 
@@ -401,8 +405,16 @@ impl BuddyPageTableExperimentReport {
         self.apic_active_transaction_plan
     }
 
+    pub(crate) const fn apic_offline_subtree_report(self) -> ActiveApicOfflineSubtreeReport {
+        self.apic_offline_subtree_report
+    }
+
     pub(crate) const fn apic_active_plan_frames_zeroed(self) -> u8 {
         self.apic_active_plan_frames_zeroed
+    }
+
+    pub(crate) const fn apic_active_plan_frames_cleared(self) -> u8 {
+        self.apic_active_plan_frames_cleared
     }
 
     pub(crate) const fn apic_active_plan_frames_released(self) -> u8 {
@@ -3189,10 +3201,10 @@ pub fn run(
         stack_end,
     );
 
-    // Gate A.2.2.1: prepare the active APIC mapping transaction without
-    // publishing any APIC mapping PTE. The HHDM-only NX prerequisite above is
+    // Gate A.2.2.1 / A.2.2.2-02a: prepare the active APIC transaction without
+    // publishing any active-root PTE. The HHDM-only NX prerequisite above is
     // complete; this plan proves the live path, PAT/alias policy, exact
-    // missing-table count and local INVLPG strategy before A.2.2.2 writes.
+    // missing-table count and local INVLPG strategy before offline A.2.2.2-02b.
     let active_transaction_plan = match active_apic_transaction::prepare_active_transaction_plan(
         apic_mmio_candidate,
         active,
@@ -3277,20 +3289,73 @@ pub fn run(
         stack_end,
     );
 
+    // Gate A.2.2.2-02b: rebuild the read-only plan after allocation, then
+    // construct and audit only the missing suffix in these still-owned frames.
+    // The active root's first missing parent remains zero throughout.
+    let offline_subtree_result = active_apic_transaction::build_offline_apic_subtree(
+        apic_mmio_candidate,
+        active,
+        direct_map,
+        active_page_table_frame_storage,
+        active_transaction_plan,
+        &mut active_transaction_frames[..required_active_table_frames],
+    );
+    stack_checkpoint(
+        "buddy_apic_offline_subtree_build_attempted",
+        stack_start,
+        stack_end,
+    );
+
+    // Clear the offline tables before returning their ownership tokens to
+    // Buddy, regardless of whether the audit succeeded. This keeps failed
+    // partial construction unreachable and prevents stale paging entries from
+    // being recycled into another allocator client.
+    let active_plan_frames_cleared = {
+        let provider = KernelFrameProvider::new(&mut manager);
+        for slot in active_transaction_frames[..required_active_table_frames].iter_mut() {
+            let frame = slot
+                .as_mut()
+                .ok_or("active APIC offline table-frame token disappeared before cleanup")?;
+            // SAFETY: the token is still owned by this manager and its HHDM
+            // alias was verified as exact RW/Supervisor/NX before construction.
+            unsafe { provider.zero_frame(direct_map, frame) }
+                .map_err(|_| "could not clear an offline APIC table frame before release")?;
+        }
+        required_active_table_frames
+    };
+    stack_checkpoint(
+        "buddy_apic_offline_subtree_frames_cleared",
+        stack_start,
+        stack_end,
+    );
+
     let active_plan_frames_released = {
         let mut provider = KernelFrameProvider::new(&mut manager);
-        provider
+        match provider
             .free_frame_workspace(&mut active_transaction_frames[..required_active_table_frames])
-            .map_err(|_| "Buddy could not reclaim the unused active APIC table-frame plan")?
+        {
+            Ok(released) => released,
+            Err(failure) => {
+                let (index, rejected) = failure.into_parts();
+                if let Some(slot) = active_transaction_frames.get_mut(index) {
+                    *slot = Some(rejected.into_frame());
+                }
+                return Err("Buddy could not reclaim the audited offline APIC table frames");
+            }
+        }
     };
-    if active_plan_frames_released != required_active_table_frames {
-        return Err("active APIC transaction preflight did not return every temporary table frame");
+    if active_plan_frames_released != required_active_table_frames
+        || active_plan_frames_cleared != required_active_table_frames
+    {
+        return Err("offline APIC subtree cleanup did not clear and return every Buddy frame");
     }
     stack_checkpoint(
         "buddy_apic_active_plan_frames_released",
         stack_start,
         stack_end,
     );
+
+    let offline_subtree_report = offline_subtree_result.map_err(|error| error.as_str())?;
 
     let final_accounting = manager
         .audit()
@@ -3383,7 +3448,9 @@ pub fn run(
         apic_mmio_pat_uc_index: apic_mmio_report.pat_uc_index(),
         apic_mmio_fresh_alias_audit_verified: apic_mmio_report.fresh_alias_audit_verified(),
         apic_active_transaction_plan: active_transaction_plan,
+        apic_offline_subtree_report: offline_subtree_report,
         apic_active_plan_frames_zeroed: required_active_table_frames as u8,
+        apic_active_plan_frames_cleared: active_plan_frames_cleared as u8,
         apic_active_plan_frames_released: active_plan_frames_released as u8,
     })
 }

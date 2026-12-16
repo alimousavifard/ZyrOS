@@ -1944,7 +1944,7 @@ fix(apic): plan invalidations for target and guard pages
   QEMU profiles. The marker appeared in all eight specialized profiles and
   remained absent from Normal Boot.
 
-### Commit A2.2.2-02a — model exact active-root parent paths and CPU state (current candidate)
+### Commit A2.2.2-02a — model exact active-root parent paths and CPU state (accepted by CI Run 49631331514)
 
 **Proposed subject**
 
@@ -1953,7 +1953,9 @@ refactor(apic): model exact active-root mapping path
 ```
 
 **Base**: exact source snapshot from Run `49611166261`,
-`7884c82c2aa1e131f5126c80fc27bf79eee622e1`.
+`7884c82c2aa1e131f5126c80fc27bf79eee622e1`; the formatting correction was
+validated on exact commit `4b30d24276947e436a1d7b9d401fa5fd74d9c7ef` by Run
+`49631331514` (complete workflow passed).
 
 **Primary files**:
 `src/arch/x86_64/interrupts/active_apic_transaction.rs`,
@@ -1985,16 +1987,18 @@ refactor(apic): model exact active-root mapping path
 - No frame allocation/zeroing/release, PTE write, INVLPG execution, CR3/CR4
   write, MSR write, MMIO dereference, heap or permanent BSS.
 
-**Acceptance**: all repository regressions, metadata, both Rustfmt workspaces,
-dependency governance, Memory Core, Hosted Platform, both Clippy jobs, Kernel
-Release, ELF/W^X, both ISO builds, resource reports and all nine QEMU profiles.
-The marker must appear in all eight specialized profiles and remain absent
-from Normal Boot. The QEMU parser must verify exact target/guard leaf indices,
-first missing parent and suffix count, full paging/NXE state and APIC-base
-stability; `software_pte_writes=0` and `tlb_invalidations=0`; Stack headroom
-must remain at least 32 KiB; Production ELF and permanent BSS must not grow.
+**Acceptance — accepted by exact-commit CI Run `49631331514`**: 451 repository
+Python regressions, Project Metadata, both Rustfmt workspaces, dependency
+governance (86 packages, zero policy failures), Memory Core, Hosted Platform,
+both Clippy jobs, Kernel Release, ELF/W^X, both ISO builds, resource reports and
+all nine QEMU profiles passed. The marker appeared in all eight specialized
+profiles and remained absent from Normal Boot. The QEMU parser verified exact
+target/guard leaf indices, first missing parent and suffix count, full
+paging/NXE state and APIC-base stability; `software_pte_writes=0` and
+`tlb_invalidations=0`. Stack headroom remained 41,544 B; Production ELF stayed
+bit-identical and permanent BSS did not grow.
 
-### Commit A2.2.2-02b — construct the private APIC page-table suffix offline
+### Commit A2.2.2-02b — construct the private APIC page-table suffix offline (current local candidate)
 
 **Proposed subject**
 
@@ -2002,24 +2006,47 @@ must remain at least 32 KiB; Production ELF and permanent BSS must not grow.
 feat(apic): build audited UC mapping subtree offline
 ```
 
+**Base**: accepted exact source commit
+`4b30d24276947e436a1d7b9d401fa5fd74d9c7ef` (Run `49631331514`).
+
+**Primary files**:
+`src/arch/x86_64/interrupts/active_apic_transaction.rs`,
+`src/arch/x86_64/buddy_page_table.rs`,
+`src/boot/orchestrator/buddy_experiment.rs`, `scripts/test-qemu.sh`,
+`tests/test_apic_active_transaction_plan.py`,
+`docs/decisions/ADR-055-offline-apic-subtree-construction.md`,
+`docs/STATUS.md`, `docs/ROADMAP.md`, `docs/WORK_BREAKDOWN_STRUCTURE.md`,
+`docs/decisions/README.md`, `CHANGELOG.md`.
+
 **Scope**
 
-- Refresh the complete active inventory, HHDM NX audit, PAT and alias evidence.
-- Capture full CPU paging state and current IA32_APIC_BASE; require IF=0, BSP,
-  no online APs, NXE and unchanged active root.
+- Refresh the complete active-table inventory, HHDM NX audit, PAT and physical
+  alias evidence after Buddy allocation. Capture full paging state and current
+  IA32_APIC_BASE; require IF=0, BSP-only operation and NXE.
 - Allocate exactly the missing table frames from the bounded 16-frame Buddy
-  validation zone; retain each exact ownership token.
-- Verify identity HHDM translation and RW/Supervisor/NX permissions, zero each
-  table frame, then build the complete private suffix while unreachable from
-  the active root.
-- Populate only exact-UC 4 KiB APIC leaves and zero guard leaves. Derive PAT
-  selector from the fresh PAT snapshot; never hardcode index 3.
-- Do not publish any active parent/leaf PTE and do not execute INVLPG.
+  validation zone; retain every exact ownership token through construction and
+  the complete audit.
+- Verify each frame's identity HHDM translation and RW/Supervisor/NX
+  permissions; reject duplicate/active-table aliases and require all 512
+  entries in every frame to be zero before construction.
+- Build the ordered private suffix (`L-1` down to level 1) using writes only
+  through token-backed frame windows. Populate only exact-UC 4 KiB APIC leaves
+  using the fresh PAT selector; never hardcode index 3.
+- Audit all 512 entries of every new table, both guard slots and every unused
+  entry. Re-run the complete active plan and require unchanged parent paths,
+  PAT, APIC base and CPU paging state.
+- Clear every offline frame before returning its token to Buddy, including
+  after a failed build/audit. If cleanup itself fails, fail closed without
+  releasing that token.
+- Do not publish any active parent/leaf PTE, execute INVLPG, change CR3/CR4,
+  write an MSR or dereference MMIO.
 
-**Acceptance**: deterministic offline subtree inspection, exact frame-token
-accounting, PAT/permission/leaf encoding tests, all nine QEMU profiles,
-minimum 32 KiB Stack headroom, no BSS/Production ELF growth and zero active
-PTE writes.
+**Local validation**: 452 repository Python regressions, 10 focused APIC tests,
+Python source compilation and `bash -n scripts/test-qemu.sh` passed. Rustfmt,
+Cargo/rustc, Kernel build, ELF/W^X, ISO and QEMU are unavailable in the local
+packaging environment. This candidate is **not accepted** until exact-commit
+CI passes all gates, all nine QEMU profiles, the 32 KiB Stack reserve and
+Production ELF/BSS constraints.
 
 ### Commit A2.2.2-02c — publish and verify the active-root APIC mappings
 

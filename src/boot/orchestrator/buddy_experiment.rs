@@ -215,6 +215,45 @@ pub(super) fn run(
         " active_root_unchanged=1 interrupts_disabled=1 software_pte_writes=0 tlb_invalidations=0 status=passed\r\n",
     );
     debugcon_write_str("[DEBUG] ZYROS_APIC_ACTIVE_TRANSACTION_PLAN_PASSED\r\n");
+    let offline_subtree = buddy_page_table_report.apic_offline_subtree_report();
+    arch::x86_64::serial::write_str("[APIC-ACTIVE-SUBTREE] frames=");
+    arch::x86_64::serial::write_dec_u64(offline_subtree.frame_count() as u64);
+    arch::x86_64::serial::write_str(" frames_zeroed=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_active_plan_frames_zeroed() as u64,
+    );
+    arch::x86_64::serial::write_str(" frames_cleared=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_active_plan_frames_cleared() as u64,
+    );
+    arch::x86_64::serial::write_str(" frames_released=");
+    arch::x86_64::serial::write_dec_u64(
+        buddy_page_table_report.apic_active_plan_frames_released() as u64,
+    );
+    arch::x86_64::serial::write_str(" parent_level=");
+    arch::x86_64::serial::write_dec_u64(offline_subtree.parent_level() as u64);
+    arch::x86_64::serial::write_str(" parent_index=");
+    arch::x86_64::serial::write_dec_u64(offline_subtree.parent_index() as u64);
+    arch::x86_64::serial::write_str(" intermediate_links=");
+    arch::x86_64::serial::write_dec_u64(offline_subtree.intermediate_links() as u64);
+    arch::x86_64::serial::write_str(" leaf_mappings=");
+    arch::x86_64::serial::write_dec_u64(offline_subtree.leaf_mappings() as u64);
+    arch::x86_64::serial::write_str(" guard_pages=");
+    arch::x86_64::serial::write_dec_u64(offline_subtree.guard_pages() as u64);
+    arch::x86_64::serial::write_str(" guard_slots_zero=");
+    arch::x86_64::serial::write_dec_u64(offline_subtree.guard_slots_zero() as u64);
+    arch::x86_64::serial::write_str(" active_parent_unchanged=");
+    arch::x86_64::serial::write_dec_u64(offline_subtree.active_parent_unchanged() as u64);
+    arch::x86_64::serial::write_str(" pat_uc_index=");
+    arch::x86_64::serial::write_dec_u64(offline_subtree.pat_uc_index() as u64);
+    arch::x86_64::serial::write_str(" paging_state_verified=");
+    arch::x86_64::serial::write_dec_u64(offline_subtree.paging_state_verified() as u64);
+    arch::x86_64::serial::write_str(" apic_base_verified=");
+    arch::x86_64::serial::write_dec_u64(offline_subtree.apic_base_verified() as u64);
+    arch::x86_64::serial::write_str(
+        " active_root_pte_writes=0 tlb_invalidations=0 mmio_dereferences=0 status=passed\r\n",
+    );
+    debugcon_write_str("[DEBUG] ZYROS_APIC_OFFLINE_SUBTREE_PASSED\r\n");
     report_bootstrap_stack_checkpoint("post_page_table_experiments", stack_start, stack_end);
     arch::x86_64::serial::write_str("[BUDDY-HHDM-ACTIVE] pages=");
     arch::x86_64::serial::write_dec_u64(buddy_page_table_report.active_hhdm_pages_checked());

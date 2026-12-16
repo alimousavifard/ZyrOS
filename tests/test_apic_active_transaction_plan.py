@@ -153,11 +153,100 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         ):
             self.assertIn(expected, source)
 
+
+    def test_a22202b_builds_only_the_missing_offline_suffix(self):
+        source = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        for expected in (
+            "build_offline_apic_subtree",
+            "prepare_active_transaction(",
+            "OfflineFrameCountMismatch",
+            "OfflineFrameHhdmMismatch",
+            "OfflineFrameHhdmNotWritable",
+            "OfflineFrameHhdmUserAccessible",
+            "OfflineFrameHhdmExecutable",
+            "OfflineTableNotZero",
+            "first_missing_parent",
+            "missing_table_levels",
+            "audit.pat_index().leaf_flags_4k()",
+            "PatMemoryType::Uncacheable",
+            "PAGE_TABLE_ENTRY_COUNT",
+            "view.write_u64",
+            ".read_u64(",
+            "OfflineActivePathChanged",
+            "active_parent_unchanged: first_missing_parent.raw_entry == 0",
+        ):
+            self.assertIn(expected, source)
+
+        planner = source.split("fn prepare_active_transaction(", 1)[1].split(
+            "/// Prepare a bounded active-root transaction plan", 1
+        )[0]
+        for forbidden in (
+            r"write_u64",
+            r"write_volatile",
+            r"execute_local",
+            r"map_mmio_4k",
+            r"wrmsr",
+            r"asm!\s*\(",
+            r"alloc::",
+            r"\bVec\b",
+        ):
+            self.assertIsNone(re.search(forbidden, planner, re.IGNORECASE))
+
+        builder = source.split("pub(crate) fn build_offline_apic_subtree", 1)[1].split(
+            "fn page_table_index", 1
+        )[0]
+        self.assertIn("direct_map.view_frame(frame)", builder)
+        self.assertIn("view.write_u64", builder)
+        self.assertIn(".read_u64(", builder)
+        self.assertNotIn("mapped_page_entries", builder)
+        for forbidden in (
+            r"write_volatile",
+            r"execute_local",
+            r"map_mmio_4k",
+            r"rdmsr",
+            r"wrmsr",
+            r"asm!\s*\(",
+            r"alloc::",
+            r"\bVec\b",
+        ):
+            self.assertIsNone(re.search(forbidden, builder, re.IGNORECASE))
+
+        buddy = (ROOT / "src/arch/x86_64/buddy_page_table.rs").read_text()
+        for expected in (
+            "build_offline_apic_subtree(",
+            "buddy_apic_offline_subtree_build_attempted",
+            "buddy_apic_offline_subtree_frames_cleared",
+            "free_frame_workspace(",
+            "apic_active_plan_frames_cleared",
+        ):
+            self.assertIn(expected, buddy)
+
+        experiment = (ROOT / "src/boot/orchestrator/buddy_experiment.rs").read_text()
+        self.assertIn("[APIC-ACTIVE-SUBTREE]", experiment)
+        self.assertIn(
+            "active_root_pte_writes=0 tlb_invalidations=0 mmio_dereferences=0",
+            experiment,
+        )
+
+        script = (ROOT / "scripts/test-qemu.sh").read_text()
+        self.assertIn("ZYROS_APIC_OFFLINE_SUBTREE_PASSED", script)
+        self.assertIn("[APIC-ACTIVE-SUBTREE]", script)
+        self.assertIn("SUBTREE_FRAMES != ACTIVE_MISSING_TABLES", script)
+        self.assertIn("SUBTREE_PARENT_INDEX != TARGET_MISSING_PARENT_INDEX", script)
+        self.assertIn("SUBTREE_LEAVES != ACTIVE_PAGE_COUNT", script)
+        self.assertIn("SUBTREE_ACTIVE_WRITES != 0", script)
+        self.assertIn("Production QEMU profile unexpectedly included", script)
+
     def test_qemu_requires_plan_marker_and_forbids_it_in_normal_boot(self):
         script = (ROOT / "scripts/test-qemu.sh").read_text()
         self.assertIn("ZYROS_APIC_ACTIVE_TRANSACTION_PLAN_PASSED", script)
+        self.assertIn("ZYROS_APIC_OFFLINE_SUBTREE_PASSED", script)
         self.assertIn("[APIC-ACTIVE-TXN-PLAN]", script)
+        self.assertIn("[APIC-ACTIVE-SUBTREE]", script)
         self.assertIn("active_root_unchanged=1 interrupts_disabled=1 software_pte_writes=0 tlb_invalidations=0", script)
+        normal_branch = script.split("else\n  if grep", 1)[1].split("\n  fi", 1)[0]
+        self.assertIn("ZYROS_APIC_OFFLINE_SUBTREE_PASSED", normal_branch)
+        self.assertIn("[APIC-ACTIVE-SUBTREE]", normal_branch)
         self.assertIn("Production QEMU profile unexpectedly included", script)
 
 

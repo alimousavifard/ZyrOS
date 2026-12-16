@@ -1009,6 +1009,16 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
     exit 1
   fi
 
+  if ! grep -Fq '[DEBUG] ZYROS_APIC_OFFLINE_SUBTREE_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: offline APIC page-table subtree construction/audit marker is missing." >&2
+    exit 1
+  fi
+
+  if ! grep -Eq '\[APIC-ACTIVE-SUBTREE\] frames=[1-4] frames_zeroed=[1-4] frames_cleared=[1-4] frames_released=[1-4] parent_level=[2-5] parent_index=[0-9]+ intermediate_links=[0-3] leaf_mappings=[1-9] guard_pages=2 guard_slots_zero=1 active_parent_unchanged=1 pat_uc_index=[0-7] paging_state_verified=1 apic_base_verified=1 active_root_pte_writes=0 tlb_invalidations=0 mmio_dereferences=0 status=passed' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: offline APIC subtree, guard, PAT, cleanup, or no-active-root-mutation evidence is missing." >&2
+    exit 1
+  fi
+
   if ! grep -Eq '\[APIC-ACTIVE-TXN-PLAN\] pages=[1-9] guard_pages=2 active_tables=[1-9][0-9]* missing_tables=[0-4] frames_zeroed=[0-4] frames_released=[0-4] aliases=0 alias_storage_bytes=1792 tlb_plans=([3-9]|1[01]) pat_uc_index=[0-7] paging_levels=[45] target_path_entries=[1-4] target_first_missing_level=[0-5] target_missing_level_mask=[0-9]+ target_missing_parent_table=0x[0-9a-f]+ target_missing_parent_index=[0-9]+ target_leaf_table_present=[01] target_leaf_index_first=[0-9]+ target_leaf_index_last=[0-9]+ trailing_guard_leaf_index=[0-9]+ leading_guard_path_entries=[1-4] leading_guard_first_missing_level=[0-5] leading_guard_missing_level_mask=[0-9]+ leading_guard_missing_parent_table=0x[0-9a-f]+ leading_guard_missing_parent_index=[0-9]+ leading_guard_leaf_table_present=[01] leading_guard_leaf_index=[0-9]+ paging_state_verified=1 nxe_enabled=1 apic_base_verified=1 active_root_unchanged=1 interrupts_disabled=1 software_pte_writes=0 tlb_invalidations=0 status=passed' "$SERIAL_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: active-root APIC transaction plan, alias, table-frame, or INVLPG evidence is missing." >&2
     exit 1
@@ -1047,6 +1057,47 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
     exit 1
   fi
   read -r ACTIVE_MISSING_TABLES ACTIVE_PAGING_LEVELS TARGET_PATH_ENTRIES TARGET_FIRST_MISSING_LEVEL TARGET_MISSING_LEVEL_MASK TARGET_MISSING_PARENT_TABLE TARGET_MISSING_PARENT_INDEX TARGET_LEAF_TABLE_PRESENT TARGET_LEAF_INDEX_FIRST TARGET_LEAF_INDEX_LAST TRAILING_GUARD_LEAF_INDEX LEADING_GUARD_PATH_ENTRIES LEADING_GUARD_FIRST_MISSING_LEVEL LEADING_GUARD_MISSING_LEVEL_MASK LEADING_GUARD_MISSING_PARENT_TABLE LEADING_GUARD_MISSING_PARENT_INDEX LEADING_GUARD_LEAF_TABLE_PRESENT LEADING_GUARD_LEAF_INDEX <<< "$ACTIVE_PATH_FIELDS"
+
+  ACTIVE_SUBTREE_LINE="$(grep -E '^\[APIC-ACTIVE-SUBTREE\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
+  ACTIVE_SUBTREE_FIELDS="$(awk '{
+    for (i = 1; i <= NF; i++) {
+      split($i, pair, "=");
+      values[pair[1]] = pair[2];
+    }
+    printf "%s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s",
+      values["frames"], values["frames_zeroed"], values["frames_cleared"],
+      values["frames_released"], values["parent_level"], values["parent_index"],
+      values["intermediate_links"], values["leaf_mappings"], values["guard_pages"],
+      values["guard_slots_zero"], values["active_parent_unchanged"],
+      values["pat_uc_index"], values["paging_state_verified"], values["apic_base_verified"],
+      values["active_root_pte_writes"], values["tlb_invalidations"], values["mmio_dereferences"];
+  }' <<<"$ACTIVE_SUBTREE_LINE")"
+  if [[ -z "$ACTIVE_SUBTREE_FIELDS" ]]; then
+    echo "BOOT DIAGNOSIS: offline APIC subtree evidence could not be parsed." >&2
+    exit 1
+  fi
+  read -r SUBTREE_FRAMES SUBTREE_FRAMES_ZEROED SUBTREE_FRAMES_CLEARED SUBTREE_FRAMES_RELEASED SUBTREE_PARENT_LEVEL SUBTREE_PARENT_INDEX SUBTREE_LINKS SUBTREE_LEAVES SUBTREE_GUARD_PAGES SUBTREE_GUARD_ZERO SUBTREE_PARENT_UNCHANGED SUBTREE_PAT_INDEX SUBTREE_PAGING_VERIFIED SUBTREE_APIC_BASE_VERIFIED SUBTREE_ACTIVE_WRITES SUBTREE_TLB_INVALIDATIONS SUBTREE_MMIO_DEREFERENCES <<< "$ACTIVE_SUBTREE_FIELDS"
+  ACTIVE_PLAN_PAT_INDEX="$(sed -nE 's/.*\[APIC-ACTIVE-TXN-PLAN\].* pat_uc_index=([0-7]).*/\1/p' "$SERIAL_LOG" | tail -n 1)"
+  if (( SUBTREE_FRAMES != ACTIVE_MISSING_TABLES \
+      || SUBTREE_FRAMES_ZEROED != SUBTREE_FRAMES \
+      || SUBTREE_FRAMES_CLEARED != SUBTREE_FRAMES \
+      || SUBTREE_FRAMES_RELEASED != SUBTREE_FRAMES \
+      || SUBTREE_PARENT_LEVEL != TARGET_FIRST_MISSING_LEVEL \
+      || SUBTREE_PARENT_INDEX != TARGET_MISSING_PARENT_INDEX \
+      || SUBTREE_LINKS != SUBTREE_FRAMES - 1 \
+      || SUBTREE_LEAVES != ACTIVE_PAGE_COUNT \
+      || SUBTREE_GUARD_PAGES != 2 \
+      || SUBTREE_GUARD_ZERO != 1 \
+      || SUBTREE_PARENT_UNCHANGED != 1 \
+      || SUBTREE_PAT_INDEX != ACTIVE_PLAN_PAT_INDEX \
+      || SUBTREE_PAGING_VERIFIED != 1 \
+      || SUBTREE_APIC_BASE_VERIFIED != 1 \
+      || SUBTREE_ACTIVE_WRITES != 0 \
+      || SUBTREE_TLB_INVALIDATIONS != 0 \
+      || SUBTREE_MMIO_DEREFERENCES != 0 )); then
+    echo "BOOT DIAGNOSIS: offline APIC subtree does not reconcile with the exact active path plan." >&2
+    exit 1
+  fi
   if (( TARGET_LEAF_INDEX_FIRST != 0 \
       || TARGET_LEAF_INDEX_LAST != ACTIVE_PAGE_COUNT - 1 \
       || TRAILING_GUARD_LEAF_INDEX != ACTIVE_PAGE_COUNT \
@@ -1238,6 +1289,7 @@ else
     || grep -Fq '[DEBUG] ZYROS_APIC_ACTIVE_WINDOW_CONTRACT_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
     || grep -Fq '[DEBUG] ZYROS_APIC_ACTIVE_WINDOW_PREFLIGHT_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
     || grep -Fq '[DEBUG] ZYROS_APIC_ACTIVE_TRANSACTION_PLAN_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
+    || grep -Fq '[DEBUG] ZYROS_APIC_OFFLINE_SUBTREE_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
     || grep -Fq '[DEBUG] ZYROS_ACTIVE_TABLE_HHDM_NX_COMMIT_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
     || grep -Fq '[DEBUG] ZYROS_ACTIVE_TABLE_PTE_ATOMIC_UPDATE_PASSED' "$DEBUGCON_LOG" 2>/dev/null \
     || grep -Fq '[ACTIVE-PTE-ATOMIC-TEST]' "$SERIAL_LOG" 2>/dev/null \
@@ -1245,6 +1297,7 @@ else
     || grep -Fq '[APIC-ACTIVE-TABLE-HHDM-NX]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-ACTIVE-TABLE-NX-ROLLBACK-TEST]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-ACTIVE-TXN-PLAN]' "$SERIAL_LOG" 2>/dev/null \
+    || grep -Fq '[APIC-ACTIVE-SUBTREE]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[BUDDY-HHDM-ACTIVE]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[BUDDY-HHDM-NX-PREFLIGHT]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[BUDDY-PHYSICAL-ALIASES]' "$SERIAL_LOG" 2>/dev/null \

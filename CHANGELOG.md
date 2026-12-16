@@ -1,29 +1,64 @@
-## Unreleased — WP05 A.2.2.2-02a Rustfmt correction after CI Run 49626052066
+## Unreleased — WP05 A.2.2.2-02b offline APIC subtree candidate
 
-- Run `49626052066` checked exact source commit
-  `1e237b0dc904316c3ec93b01bad68f0cf32378f2`.
-- All **451 Python regressions** and Project Metadata passed; Hosted Platform
-  Rustfmt passed. Kernel Rustfmt stopped on one formatting-only hunk in the
-  leading-guard path call inside `inspect_active_apic_paths`.
-- Apply Rustfmt's exact two-line assignment / one-line call layout. No logic or
-  runtime behavior changes.
-- The workflow stopped before dependency governance, Rust builds, Clippy,
-  ELF/W^X, ISO, QEMU and resource-footprint validation. A.2.2.2-02a remains
-  pending a full exact-commit CI pass.
+- Starting from exact source commit `4b30d24276947e436a1d7b9d401fa5fd74d9c7ef`
+  accepted by CI Run `49631331514`, add a QEMU-only offline page-table suffix
+  builder for the active APIC mapping transaction.
+- Re-run active table inventory, HHDM RW/Supervisor/NX audit, PAT and APIC
+  physical-alias evidence, full paging-state validation and IA32_APIC_BASE
+  verification after Buddy frame allocation.
+- Require exactly the missing table-frame count, retain every Buddy ownership
+  token, verify identity HHDM permissions and zero each page before writing.
+- Build only the private intermediate links and exact-UC 4 KiB APIC leaves in
+  offline frames; audit all entries and both guard slots while the active root
+  remains unchanged.
+- Clear and release all tokens after audit. No active-root PTE publication,
+  INVLPG execution, MMIO dereference, production BSS or production-path change.
+- Local checks: **452 Python regressions**, **10 focused APIC tests**, Python
+  source compilation and `bash -n scripts/test-qemu.sh` passed. Rustfmt, Cargo,
+  rustc and QEMU are unavailable locally; exact-commit CI is pending.
 
-## Unreleased — WP05 A.2.2.2-02a exact active-root path model candidate
+## WP05 A.2.2.2-02a exact active-root path model accepted by CI Run 49631331514
 
-- Starting from exact source commit `7884c82c2aa1e131f5126c80fc27bf79eee622e1`
-  accepted by Run `49611166261`, add a fixed-capacity read-only model of target
-  and leading-guard page-table parent paths.
-- Record each parent table physical address, level, index and raw entry; report
-  the first missing parent and ordered missing child-table levels.
-- Revalidate full `PagingCpuState` including CR0.WP and EFER.NXE, plus a fresh
-  read-only IA32_APIC_BASE snapshot against the validated MADT candidate.
-- Extend QEMU diagnostics/parser to check paging levels, exact path depth,
-  missing-level masks, parent slots, leaf indices and CPU/APIC-base invariance.
-- No frame allocation, PTE write, INVLPG execution, MSR write or MMIO access is
-  introduced. Exact-commit CI is pending.
+- Exact source commit `4b30d24276947e436a1d7b9d401fa5fd74d9c7ef`
+  (`fix(apic): satisfy rustfmt for exact path plan`) passed the complete
+  workflow: 451 Python tests, Project Metadata, both Rustfmt workspaces,
+  86-package dependency audit, Memory Core, Hosted Platform (33 tests), both
+  Clippy jobs, Kernel Release, ELF/W^X, both ISO builds, all nine QEMU profiles
+  and resource reports.
+- All eight specialized profiles reported the exact parent-slot path, full
+  paging/NXE and APIC-base checks; Normal Boot remained free of the marker.
+- The read-only plan reported two APIC target pages, two guards, 11 active
+  tables, three missing tables, four local INVLPG plans, zero pre-existing
+  aliases and PAT UC index 3. No active APIC PTE write, TLB invalidation or
+  MMIO dereference occurred.
+- Production ELF remained 480,304 B and bit-identical to its baseline.
+  Validation ELF was 652,856 B; Bootstrap Stack high-water was 23,736 B with
+  41,544 B minimum headroom. A.2.2.2-02a is accepted only for read-only
+  exact-path and CPU-state planning.
+
+## Historical — WP05 A.2.2.2-02a formatting-only blocker (superseded)
+
+- Run `49626052066` checked source commit
+  `1e237b0dc904316c3ec93b01bad68f0cf32378f2`; 451 Python regressions and
+  Project Metadata passed, but Kernel Rustfmt stopped on one formatting-only
+  hunk. The correction was applied and the follow-up exact-commit Run
+  `49631331514` passed the complete workflow.
+- This earlier run did not establish runtime or resource acceptance; it is
+  superseded by the successful exact-commit result above.
+
+## Accepted — WP05 A.2.2.2-02a exact active-root path model
+
+- Replace the count-only target-path walk with fixed-capacity records for each
+  parent slot: table physical address, architectural level, entry index and raw
+  entry. Record the first missing parent and ordered missing child-table levels.
+- Inspect the leading guard's preceding 2 MiB path independently; verify target
+  leaves and trailing guard remain exactly zero when their leaf table exists.
+- Capture and revalidate full `PagingCpuState` including CR0.WP and EFER.NXE,
+  plus a fresh read-only IA32_APIC_BASE snapshot against the validated MADT
+  candidate.
+- Extend QEMU diagnostics/parser with exact parent-slot, missing-level,
+  leaf-index, NXE and APIC-base evidence. No active-root PTE writes, TLB
+  invalidations, CR3/CR4 writes, MSR writes or MMIO dereferences.
 
 ## Unreleased — WP05 Gate A.2.2.2-01 accepted by CI Run 49611166261
 

@@ -1,9 +1,9 @@
 # ADR-054: Read-only active APIC page-table path and CPU-state model
 
-- **Status:** Proposed — WP05 Gate A.2.2.2-02a; exact-commit CI pending.
-- **Date:** 2026-12-15
-- **Scope:** QEMU-only read-only planning for the active-root APIC mapping transaction.
-- **Related:** ADR-031, ADR-049, ADR-050, ADR-051, ADR-052, ADR-053.
+- **Status:** Accepted — WP05 Gate A.2.2.2-02a; exact-commit CI Run `49631331514`.
+- **Date:** 2026-12-16
+- **Scope:** QEMU-only read-only exact-path and CPU-state planning for the active-root APIC mapping transaction.
+- **Related:** ADR-031, ADR-049, ADR-050, ADR-051, ADR-052, ADR-053, ADR-055.
 
 ## Context
 
@@ -102,8 +102,13 @@ Normal Boot. The QEMU parser must verify:
 
 ## Consequences
 
-A.2.2.2-02a turns the existing count-only preflight into an exact, bounded
-read-only path model. A.2.2.2-02b must build its private subtree from a fresh
-path plan and retain allocator ownership tokens. A.2.2.2-02c must capture
+A.2.2.2-02a is accepted by exact-commit CI Run `49631331514` for its
+read-only scope. It turns the count-only preflight into an exact, bounded path
+model and proves the full paging/NXE and IA32_APIC_BASE invariants. It is
+diagnostic evidence, not a reusable mutation token.
+
+A.2.2.2-02b is separately specified by ADR-055. It may build only the private
+suffix in Buddy-owned offline frames and must retain the exact ownership
+tokens until the subtree has been audited and cleared. A.2.2.2-02c must capture
 fresh CPU/PAT/APIC-base/alias evidence again immediately before any active PTE
-publication; this plan is diagnostic evidence, not a reusable mutation token.
+publication.
