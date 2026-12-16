@@ -8,7 +8,7 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49718908271`** · `31239f9567c173fbb65660dafc5d5c9d4eb0c512` | **SUCCESS** · complete workflow, both ISOs, all nine QEMU profiles and resource reports passed |
+| Latest exact-commit CI | **Run `49730309904`** · `882c8ff553c1e8cd64f5d6889a110019476c2013` | **FAILURE** · metadata whitespace gate; no Rust build, ISO or QEMU validation ran |
 | WP05 Gate A.2.2.2-02a | Run `49631331514` · `4b30d24276947e436a1d7b9d401fa5fd74d9c7ef` | **Accepted for read-only exact-path planning** · full parent-slot model, ordered missing levels, paging/NXE and APIC-base revalidation |
 | WP05 Gate A.2.2.2-02b | Run `49718908271` · `31239f9567c173fbb65660dafc5d5c9d4eb0c512` | **Accepted** · offline suffix built, audited, cleared and released; active root unchanged |
 | WP05 Gate A.2.2.2-01 | Run `49611166261` · `7884c82c2aa1e131f5126c80fc27bf79eee622e1` | **Accepted for read-only scope** · four local INVLPG plans cover two targets and both guards; no PTE writes or TLB execution |
@@ -26,10 +26,35 @@
 | Validation ELF | Run `49631331514` | **652,856 B**; PT_LOAD memory 2,125,471 B; allocated NOBITS 1,609,728 B |
 | Bootstrap Stack | Run `49631331514` | High-water 23,736 B; minimum headroom 41,544 B across 747 observations and nine profiles |
 | Runtime allocator telemetry | Run `49631331514` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks; 58 peak occupied free-block slots |
-| WP05 Gate A.2.2.2-02c | Proposed ADR-056 | **Not implemented / NO-GO** · controlled active PTE publication requires fresh evidence and atomic CAS validation 
+| WP05 Gate A.2.2.2-02c | Proposed ADR-056 | **Not implemented / NO-GO** · controlled active PTE publication requires fresh evidence and atomic CAS validation |
 | Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
 | APIC/IOAPIC register access | Current | **NO-GO** · Gate B requires separate first-volatile-access review |
 | Stable OS release | Current | **Not released** |
+
+## CI Run 49730309904 — documentation whitespace blocker
+
+Run `49730309904` tested exact source commit
+`882c8ff553c1e8cd64f5d6889a110019476c2013`, subject
+`Accept offline APIC subtree construction`. The repository inventory regression
+suite passed **452 tests**. Project Metadata then stopped the workflow because
+`docs/STATUS.md:29` contained trailing whitespace. This is a documentation
+hygiene failure, not a Rust compilation or runtime failure.
+
+The workflow stopped at the metadata gate, approximately 12 seconds after
+checkout. Both Rustfmt workspaces, the actual Cargo dependency-license
+resolution, Memory Core, Hosted Platform, Clippy, Kernel Release, ELF/W^X,
+ISO generation, all nine QEMU profiles and resource-footprint measurements
+were not run. The `cargo metadata unavailable` line in the Python test output
+is a mocked diagnostic emitted by a regression test; it is not the actual
+dependency audit. The uploaded governance artifact contains only
+`platform/Cargo.lock`, so no dependency-policy acceptance can be inferred.
+
+The narrow correction is to remove the trailing space from the WP05
+A.2.2.2-02c status row. No Kernel source change is required for this failure.
+The next pushed commit must rerun the complete workflow before A.2.2.2-02b
+can be represented as accepted on this new exact commit. Its previous
+acceptance remains grounded in Run `49718908271`; this failed documentation
+follow-up does not invalidate that prior accepted implementation evidence.
 
 ## CI Run 49718908271 — WP05 Gate A.2.2.2-02b accepted
 
