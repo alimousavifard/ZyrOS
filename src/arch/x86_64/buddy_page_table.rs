@@ -3440,6 +3440,9 @@ pub fn run(
         retained_buddy_free_frames,
     ) = match offline_subtree_result {
         Ok(retained) => {
+            use crate::arch::x86_64::serial;
+
+            let mut retained = retained;
             let tokens_verified = retained.frame_tokens_complete();
             // Independently audit the issuing allocator while the guard still
             // holds the live tokens. A mismatch stops boot before reclamation.
@@ -3457,6 +3460,37 @@ pub fn run(
             {
                 return Err("live APIC retained tokens do not reconcile with Buddy accounting");
             }
+
+            // 02c-1a reuses the zone inventory while Buddy still owns every
+            // frame. If reachability or permissions are uncertain, stop here
+            // before clearing or recycling potentially live page tables.
+            let aliases = audit_physical_aliases(
+                active,
+                direct_map,
+                zone_base,
+                kernel_zone_virtual_base,
+                hhdm_virtual_base,
+                physical_alias_records,
+            )?;
+            if aliases != nx_transition.post_alias_audit || aliases.executable_entries != 0 {
+                return Err("retained APIC table zone alias audit changed");
+            }
+            let (checked, plans) = active_apic_transaction::revalidate_retained_subtree(
+                &mut retained,
+                apic_mmio_candidate,
+                active,
+                direct_map,
+                active_page_table_frame_storage,
+            )
+            .map_err(|error| error.as_str())?;
+            serial::write_str("[APIC-RETAINED-PREFLIGHT] frames=");
+            serial::write_dec_u64(live.allocated_frames());
+            serial::write_str(" entries_checked=");
+            serial::write_dec_u64(checked as u64);
+            serial::write_str(" tlb_plans=");
+            serial::write_dec_u64(plans as u64);
+            serial::write_str(" active_root_pte_writes=0 tlb_invalidations=0 status=passed\r\n");
+
             (
                 Some(retained.report()),
                 None,
@@ -3476,10 +3510,8 @@ pub fn run(
         ),
     };
 
-    // 02b deliberately exercises the abort/reclaim path. The retention guard
-    // is consumed only here, after the offline table audit has completed.
-    // The later 02c path will transfer this guard into preflight/publication
-    // instead of taking this cleanup branch.
+    // Keep the 02b reclaim regression after successful read-only revalidation.
+    // No private table has been published by this experiment.
     let active_plan_frames_cleared = {
         let provider = KernelFrameProvider::new(&mut manager);
         for slot in frames_for_cleanup.iter_mut() {

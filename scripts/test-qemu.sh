@@ -1060,13 +1060,17 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
 
   # Reconcile the prefix probes against the independent Buddy event counters.
   # The detached experiment also acquires one frame per paging level plus one backing frame.
-  if ! awk -v required="$ACTIVE_MISSING_TABLES" -v levels="$ACTIVE_PAGING_LEVELS" '
+  if ! awk -v required="$ACTIVE_MISSING_TABLES" -v levels="$ACTIVE_PAGING_LEVELS" -v plans="$ACTIVE_TLB_PLAN_COUNT" '
     function fields(out, i, pair) {
       sub(/\r$/, "")
       for (i = 2; i <= NF; i++) {
         if (split($i, pair, "=") != 2 || pair[1] in out) exit 1
         out[pair[1]] = pair[2]
       }
+    }
+    $1 == "[APIC-RETAINED-PREFLIGHT]" {
+      if (++preflights != 1 || NF != 7) exit 1
+      fields(preflight)
     }
     $1 == "[APIC-RETAINED-OWNERSHIP]" {
       if (++proofs != 1 || NF != 10) exit 1
@@ -1079,7 +1083,13 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
     }
     END {
       if (proofs != 1 || summaries != 1 || required !~ /^[1-4]$/ || levels !~ /^[45]$/) exit 1
-      if (required >= levels) exit 1
+      if (required >= levels || preflights != 1) exit 1
+      if (preflight["frames"] !~ /^[1-4]$/ || preflight["frames"] != required ||
+          preflight["entries_checked"] !~ /^[1-9][0-9]*$/ ||
+          preflight["entries_checked"] != required * 512 ||
+          preflight["tlb_plans"] !~ /^([3-9]|1[01])$/ || preflight["tlb_plans"] != plans ||
+          preflight["active_root_pte_writes"] !~ /^0$/ || preflight["tlb_invalidations"] !~ /^0$/ ||
+          preflight["status"] != "passed") exit 1
       releases = required * (required - 1) / 2
       events = levels + 1 + required + releases
       if (proof["frames"] !~ /^[1-4]$/ || proof["frames"] != required ||
@@ -1099,7 +1109,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
           buddy["releases"] !~ /^[1-9][0-9]*$/ || buddy["releases"] != events) exit 1
     }
   ' "$SERIAL_LOG"; then
-    echo "BOOT DIAGNOSIS: retained APIC ownership, abort probes or Buddy events did not reconcile." >&2
+    echo "BOOT DIAGNOSIS: retained APIC preflight, ownership, abort probes or Buddy events did not reconcile." >&2
     exit 1
   fi
 
@@ -1343,6 +1353,7 @@ else
     || grep -Fq '[APIC-ACTIVE-TABLE-NX-ROLLBACK-TEST]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-ACTIVE-TXN-PLAN]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-ACTIVE-SUBTREE]' "$SERIAL_LOG" 2>/dev/null \
+    || grep -Fq '[APIC-RETAINED-PREFLIGHT]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-RETAINED-OWNERSHIP]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[BUDDY-HHDM-ACTIVE]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[BUDDY-HHDM-NX-PREFLIGHT]' "$SERIAL_LOG" 2>/dev/null \

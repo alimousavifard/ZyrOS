@@ -176,6 +176,7 @@ pub(crate) struct RetainedOfflineApicSubtree<'frames, T: PhysicalFrameToken> {
     report: ActiveApicOfflineSubtreeReport,
     frames: &'frames mut [Option<T>],
     frame_addresses: [u64; MAX_PAGE_TABLE_PARENT_LEVELS],
+    baseline: OfflineBaseline,
 }
 
 impl<'frames, T: PhysicalFrameToken> RetainedOfflineApicSubtree<'frames, T> {
@@ -262,6 +263,34 @@ struct PreparedActiveApicTransaction {
     leading_guard_path: PageTablePathPlan,
     evidence: ApicMmioEvidence,
     paging_state: PagingCpuState,
+    tlb_state: TlbCpuState,
+}
+
+// Retain only comparable state. Alias evidence and local TLB
+// plans are refreshed on each pass using the original candidate.
+#[derive(PartialEq, Eq)]
+struct OfflineBaseline {
+    report: ActiveApicTransactionPlanReport,
+    window: ApicMmioWindow,
+    target_path: PageTablePathPlan,
+    leading_guard_path: PageTablePathPlan,
+    paging_state: PagingCpuState,
+    tlb_state: TlbCpuState,
+    pat: u64,
+}
+
+impl PreparedActiveApicTransaction {
+    fn baseline(&self) -> OfflineBaseline {
+        OfflineBaseline {
+            report: self.report,
+            window: self.window,
+            target_path: self.target_path,
+            leading_guard_path: self.leading_guard_path,
+            paging_state: self.paging_state,
+            tlb_state: self.tlb_state,
+            pat: self.evidence.pat_snapshot().raw(),
+        }
+    }
 }
 
 impl ActiveApicTransactionPlanReport {
@@ -516,12 +545,39 @@ impl ActiveApicTransactionPlanError {
                 "offline APIC subtree entries do not match the expected UC mapping hierarchy"
             }
             Self::OfflineActivePathChanged => {
-                "active APIC target or guard path changed while the offline subtree was built"
+                "active APIC state changed during offline construction or revalidation"
             }
             Self::ActiveWindow(error) => error.as_str(),
             Self::Evidence(error) => error.as_str(),
         }
     }
+}
+
+// Use the same end-of-walk checks after reading the retained frames.
+fn verify_cpu_state(
+    candidate: ApicMmioCandidate,
+    evidence: &ApicMmioEvidence,
+    paging_before: PagingCpuState,
+    cpu_before: TlbCpuState,
+) -> Result<(), ActiveApicTransactionPlanError> {
+    let pat_after = candidate
+        .capture_pat_snapshot()
+        .map_err(ActiveApicTransactionPlanError::Evidence)?;
+    if pat_after != evidence.pat_snapshot() {
+        return Err(ActiveApicTransactionPlanError::PatSnapshotChanged);
+    }
+    if activation::interrupts_enabled() || unsafe { TlbCpuState::capture() } != cpu_before {
+        return Err(ActiveApicTransactionPlanError::CpuStateChanged);
+    }
+    // SAFETY: the same BSP remains in CPL0. The complete paging snapshot also
+    // proves CR0.WP, paging mode, and EFER.NXE did not drift during the walk.
+    if unsafe { PagingCpuState::capture() } != paging_before {
+        return Err(ActiveApicTransactionPlanError::PagingCpuStateChanged);
+    }
+    if !candidate.current_apic_base_matches(paging_before.physical_address_bits()) {
+        return Err(ActiveApicTransactionPlanError::ApicBaseSnapshotChanged);
+    }
+    Ok(())
 }
 
 /// Prepare a bounded active-root transaction plan without mutating the root.
@@ -643,23 +699,7 @@ fn prepare_active_transaction(
         return Err(ActiveApicTransactionPlanError::TlbPlanFailed);
     }
 
-    let pat_after = candidate
-        .capture_pat_snapshot()
-        .map_err(ActiveApicTransactionPlanError::Evidence)?;
-    if pat_after != evidence.pat_snapshot() {
-        return Err(ActiveApicTransactionPlanError::PatSnapshotChanged);
-    }
-    if activation::interrupts_enabled() || unsafe { TlbCpuState::capture() } != cpu_before {
-        return Err(ActiveApicTransactionPlanError::CpuStateChanged);
-    }
-    // SAFETY: the same BSP remains in CPL0. The complete paging snapshot also
-    // proves CR0.WP, paging mode, and EFER.NXE did not drift during the walk.
-    if unsafe { PagingCpuState::capture() } != paging_before {
-        return Err(ActiveApicTransactionPlanError::PagingCpuStateChanged);
-    }
-    if !candidate.current_apic_base_matches(paging_before.physical_address_bits()) {
-        return Err(ActiveApicTransactionPlanError::ApicBaseSnapshotChanged);
-    }
+    verify_cpu_state(candidate, &evidence, paging_before, cpu_before)?;
 
     let target_missing_parent = target_path.first_missing_parent();
     let leading_missing_parent = leading_guard_path.first_missing_parent();
@@ -718,6 +758,7 @@ fn prepare_active_transaction(
         leading_guard_path,
         evidence,
         paging_state: paging_before,
+        tlb_state: cpu_before,
     })
 }
 
@@ -805,34 +846,12 @@ pub(crate) fn build_offline_apic_subtree<'frames, T: PhysicalFrameToken>(
         if frame_addresses[..index].contains(&physical_address) {
             return Err(ActiveApicTransactionPlanError::OfflineFrameDuplicate);
         }
-        if active_table_storage[..active_table_count]
-            .iter()
-            .any(|record| record.physical_address() == physical_address)
-        {
-            return Err(ActiveApicTransactionPlanError::OfflineFrameIsActiveTable);
-        }
-
-        let hhdm_virtual = direct_map
-            .offset()
-            .checked_add(physical_address)
-            .ok_or(ActiveApicTransactionPlanError::ArithmeticOverflow)?;
-        let translation = active
-            .translate(VirtualAddress::new(hhdm_virtual))
-            .map_err(|_| ActiveApicTransactionPlanError::OfflineFrameHhdmUnavailable)?
-            .ok_or(ActiveApicTransactionPlanError::OfflineFrameHhdmUnavailable)?;
-        if translation.physical_address().value() != physical_address {
-            return Err(ActiveApicTransactionPlanError::OfflineFrameHhdmMismatch);
-        }
-        let permissions = translation.permissions();
-        if !permissions.is_writable() {
-            return Err(ActiveApicTransactionPlanError::OfflineFrameHhdmNotWritable);
-        }
-        if permissions.is_user_accessible() {
-            return Err(ActiveApicTransactionPlanError::OfflineFrameHhdmUserAccessible);
-        }
-        if permissions.is_executable() {
-            return Err(ActiveApicTransactionPlanError::OfflineFrameHhdmExecutable);
-        }
+        validate_offline_mapping(
+            active,
+            direct_map,
+            &active_table_storage[..active_table_count],
+            physical_address,
+        )?;
 
         // SAFETY: the caller retains this unique Buddy token; the active HHDM
         // translation above proves exact identity and RW/Supervisor/NX access.
@@ -867,7 +886,7 @@ pub(crate) fn build_offline_apic_subtree<'frames, T: PhysicalFrameToken>(
         }
         let entry_index = page_table_index(prepared.window.base().value(), parent_level);
         let child_address = frame_addresses[index + 1];
-        let entry = child_address | PRESENT | WRITABLE;
+        let entry = child_address | PRESENT | WRITABLE | NX_BIT;
         let frame = frames[index]
             .as_mut()
             .ok_or(ActiveApicTransactionPlanError::OfflineFrameMissing)?;
@@ -942,6 +961,88 @@ pub(crate) fn build_offline_apic_subtree<'frames, T: PhysicalFrameToken>(
         }
     }
 
+    audit_offline_entries(&prepared, frames, &frame_addresses, direct_map)?;
+
+    // The target's missing parent and the independent leading-guard path must
+    // still be byte-for-byte identical to the read-only plan. A second complete
+    // preparation refreshes active inventory, HHDM permissions, PAT, APIC-base
+    // and the physical-alias evidence after offline construction.
+    let after = prepare_active_transaction(candidate, active, direct_map, active_table_storage)?;
+    let baseline = after.baseline();
+    if baseline != prepared.baseline()
+        || activation::interrupts_enabled()
+        || !candidate.current_apic_base_matches(prepared.paging_state.physical_address_bits())
+    {
+        return Err(ActiveApicTransactionPlanError::OfflineActivePathChanged);
+    }
+
+    let report = ActiveApicOfflineSubtreeReport {
+        frame_count: required_frames as u8,
+        parent_level: first_missing_parent.table_level,
+        parent_index: first_missing_parent.entry_index,
+        intermediate_links: required_frames.saturating_sub(1) as u8,
+        leaf_mappings: prepared.window.page_count() as u8,
+        guard_pages: APIC_GUARD_PAGE_COUNT as u8,
+        guard_slots_zero: true,
+        active_parent_unchanged: first_missing_parent.raw_entry == 0,
+        pat_uc_index: prepared.report.pat_uc_index,
+        paging_state_verified: true,
+        apic_base_verified: true,
+    };
+
+    Ok(RetainedOfflineApicSubtree {
+        report,
+        frames,
+        frame_addresses,
+        baseline,
+    })
+}
+
+fn validate_offline_mapping(
+    active: &PageTableInspector<'_>,
+    direct_map: &DirectMapView,
+    active_tables: &[PageTableFrameRecord],
+    physical_address: u64,
+) -> Result<(), ActiveApicTransactionPlanError> {
+    if active_tables
+        .iter()
+        .any(|record| record.physical_address() == physical_address)
+    {
+        return Err(ActiveApicTransactionPlanError::OfflineFrameIsActiveTable);
+    }
+
+    let hhdm_virtual = direct_map
+        .offset()
+        .checked_add(physical_address)
+        .ok_or(ActiveApicTransactionPlanError::ArithmeticOverflow)?;
+    let translation = active
+        .translate(VirtualAddress::new(hhdm_virtual))
+        .map_err(|_| ActiveApicTransactionPlanError::OfflineFrameHhdmUnavailable)?
+        .ok_or(ActiveApicTransactionPlanError::OfflineFrameHhdmUnavailable)?;
+    if translation.physical_address().value() != physical_address {
+        return Err(ActiveApicTransactionPlanError::OfflineFrameHhdmMismatch);
+    }
+    let permissions = translation.permissions();
+    if !permissions.is_writable() {
+        return Err(ActiveApicTransactionPlanError::OfflineFrameHhdmNotWritable);
+    }
+    if permissions.is_user_accessible() {
+        return Err(ActiveApicTransactionPlanError::OfflineFrameHhdmUserAccessible);
+    }
+    if permissions.is_executable() {
+        return Err(ActiveApicTransactionPlanError::OfflineFrameHhdmExecutable);
+    }
+    Ok(())
+}
+
+#[inline(never)]
+fn audit_offline_entries<T: PhysicalFrameToken>(
+    prepared: &PreparedActiveApicTransaction,
+    frames: &mut [Option<T>],
+    frame_addresses: &[u64; MAX_PAGE_TABLE_PARENT_LEVELS],
+    direct_map: &DirectMapView,
+) -> Result<usize, ActiveApicTransactionPlanError> {
+    let required_frames = frames.len();
     // Audit every entry in every offline table. Intermediate tables contain
     // exactly one child link; the final table contains only the exact PAT-bound
     // APIC leaves. Both guards and all unrelated entries must remain zero.
@@ -957,7 +1058,7 @@ pub(crate) fn build_offline_apic_subtree<'frames, T: PhysicalFrameToken>(
             if frame_index + 1 < required_frames {
                 let level = prepared.target_path.missing_table_levels[frame_index];
                 if entry_index == page_table_index(prepared.window.base().value(), level) {
-                    expected = frame_addresses[frame_index + 1] | PRESENT | WRITABLE;
+                    expected = frame_addresses[frame_index + 1] | PRESENT | WRITABLE | NX_BIT;
                 }
             } else {
                 for page_index in 0..prepared.window.page_count() {
@@ -986,42 +1087,49 @@ pub(crate) fn build_offline_apic_subtree<'frames, T: PhysicalFrameToken>(
             }
         }
     }
+    Ok(required_frames * PAGE_TABLE_ENTRY_COUNT)
+}
 
-    // The target's missing parent and the independent leading-guard path must
-    // still be byte-for-byte identical to the read-only plan. A second complete
-    // preparation refreshes active inventory, HHDM permissions, PAT, APIC-base
-    // and the physical-alias evidence after offline construction.
-    let after = prepare_active_transaction(candidate, active, direct_map, active_table_storage)?;
-    if after.report != prepared.report
-        || after.target_path != prepared.target_path
-        || after.leading_guard_path != prepared.leading_guard_path
-        || after.evidence.pat_snapshot() != prepared.evidence.pat_snapshot()
-        || after.paging_state != prepared.paging_state
-        || activation::interrupts_enabled()
-        || !candidate.current_apic_base_matches(prepared.paging_state.physical_address_bits())
+/// 02c-1a rechecks the private suffix under the original exclusive borrow.
+/// The caller audits all zone aliases first. No result authorizes publication.
+#[inline(never)]
+pub(crate) fn revalidate_retained_subtree<T: PhysicalFrameToken>(
+    retained: &mut RetainedOfflineApicSubtree<'_, T>,
+    candidate: ApicMmioCandidate,
+    active: &PageTableInspector<'_>,
+    direct_map: &DirectMapView,
+    active_table_storage: &mut [PageTableFrameRecord],
+) -> Result<(usize, u8), ActiveApicTransactionPlanError> {
+    if !retained.frame_tokens_complete() || direct_map.frame_size().bytes() != PAGE_BYTES {
+        return Err(ActiveApicTransactionPlanError::OfflineFrameInvalid);
+    }
+    let fresh = prepare_active_transaction(candidate, active, direct_map, active_table_storage)?;
+    if fresh.baseline() != retained.baseline
+        || fresh.target_path.first_missing_parent().is_none()
+        || fresh.target_path.missing_table_count as usize != retained.frames.len()
     {
         return Err(ActiveApicTransactionPlanError::OfflineActivePathChanged);
     }
 
-    let report = ActiveApicOfflineSubtreeReport {
-        frame_count: required_frames as u8,
-        parent_level: first_missing_parent.table_level,
-        parent_index: first_missing_parent.entry_index,
-        intermediate_links: required_frames.saturating_sub(1) as u8,
-        leaf_mappings: prepared.window.page_count() as u8,
-        guard_pages: APIC_GUARD_PAGE_COUNT as u8,
-        guard_slots_zero: true,
-        active_parent_unchanged: first_missing_parent.raw_entry == 0,
-        pat_uc_index: prepared.report.pat_uc_index,
-        paging_state_verified: true,
-        apic_base_verified: true,
-    };
-
-    Ok(RetainedOfflineApicSubtree {
-        report,
-        frames,
-        frame_addresses,
-    })
+    // The exact ordered addresses were unique at construction. Exclude every
+    // one from the refreshed inventory before opening even the first view.
+    let active_tables = &active_table_storage[..fresh.report.active_table_frame_count as usize];
+    for &address in &retained.frame_addresses[..retained.frames.len()] {
+        validate_offline_mapping(active, direct_map, active_tables, address)?;
+    }
+    let checked = audit_offline_entries(
+        &fresh,
+        &mut *retained.frames,
+        &retained.frame_addresses,
+        direct_map,
+    )?;
+    verify_cpu_state(
+        candidate,
+        &fresh.evidence,
+        fresh.paging_state,
+        fresh.tlb_state,
+    )?;
+    Ok((checked, fresh.report.tlb_plan_count()))
 }
 
 fn page_table_index(address: u64, level: u8) -> usize {

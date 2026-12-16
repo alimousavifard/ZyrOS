@@ -321,3 +321,28 @@ These probes simulate a cutoff without exhausting the physical pool.
 They do not inject corrupt allocator metadata, failed zeroing or rejected
 releases. The corresponding unsafe-to-continue paths still stop boot.
 No active publication or device access is authorized by this evidence.
+
+## 02c-1a candidate — retained offline state
+
+Run `49881028082` accepts live Buddy accounting and the incomplete
+allocation probes on `706f05e`. The next validation-only pass keeps
+the exclusive frame borrow until after a fresh audit. Retain the exact
+parent paths, window, plan summary, CPU snapshots and raw PAT in a
+bounded baseline. Reuse the alias and active table workspaces. The zone
+audit checks coverage and permissions against the post-NX summary. It
+does not establish byte-for-byte identity of individual alias records.
+
+The fresh walk must still find an empty window and the same zero parent.
+Exclude each ordered token from the refreshed active inventory, check its
+exact HHDM translation and read every private entry again. Both builder
+and auditor require NX on intermediate private links. Repeat the CPU,
+PAT and APIC-base checks after the reads. A failed retained audit stops
+boot before clearing frames whose safety is uncertain. Success still
+exercises full 02b cleanup and baseline restoration.
+
+The diagnostic counts one fresh set of local plans for the targets and
+guards. The plans are discarded without execution. Completion of 02c-1
+still requires separate pre/post plans, a transaction lifetime beyond
+the cleanup experiment, and tests for safe abort versus fail-stop.
+Keep publication disabled. Review stack high-water and both ELF reports
+on the exact candidate commit before accepting this increment.

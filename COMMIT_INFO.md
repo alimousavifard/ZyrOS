@@ -1,3 +1,15 @@
+## WP05 02c-1a — retained offline table revalidation
+
+- `feat(apic): revalidate retained offline tables before release`
+- Base commit `706f05eb67d428386ded65ffb6fcf4aa3e85e3e5` passed the
+  02c-0c and 02c-0d checks in Run `49881028082`.
+- Keep the guard live during fresh CPU, alias, path, frame and content
+  checks. Require NX on new private links and reconcile the preflight
+  evidence with the existing target and guard counts in QEMU.
+- Pending exact-commit CI. No active APIC mapping or device access.
+
+## History of earlier candidates
+
 ## WP05 02c-0d candidate — abort incomplete frame batches
 
 - Subject: `fix(apic): roll back incomplete Buddy frame batches before offline build`

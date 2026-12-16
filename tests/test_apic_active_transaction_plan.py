@@ -76,7 +76,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         )[0]
         harness = (
             "set -euo pipefail\nSERIAL_LOG=/dev/stdin\n"
-            "ACTIVE_MISSING_TABLES=$1\nACTIVE_PAGING_LEVELS=$2\n"
+            "ACTIVE_MISSING_TABLES=$1\nACTIVE_PAGING_LEVELS=$2\nACTIVE_TLB_PLAN_COUNT=4\n"
             + gate[gate.index("  if ! awk"):]
         )
         return subprocess.run(
@@ -94,6 +94,8 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             f"current_free_block_slots=1 peak_allocated_frames={levels + 1} "
             f"peak_allocated_blocks={levels + 1} allocations={events} releases={events} valid=1\n"
             "[ALLOCATOR-TELEMETRY] backend=buddy scope=page_table_validation zone=0\n"
+            f"[APIC-RETAINED-PREFLIGHT] frames={frames} entries_checked={frames * 512} "
+            "tlb_plans=4 active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
             f"[APIC-RETAINED-OWNERSHIP] frames={frames} token_slots_verified=1 "
             f"buddy_allocated_frames={frames} buddy_free_frames={16 - frames} "
             f"abort_probes={frames} abort_releases={releases} "
@@ -108,6 +110,46 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
                         log = self.ownership_log(frames, levels).replace("\n", newline)
                         result = self.run_ownership_gate(log, frames, levels)
                         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_rejects_missing_duplicate_or_inconsistent_retained_preflight(self):
+        log = self.ownership_log()
+        line = next(row for row in log.splitlines(True) if row.startswith("[APIC-RETAINED-PREFLIGHT]"))
+        for bad in (
+            "", line + line, line.replace("frames=3", "frames=2"),
+            line.replace("entries_checked=1536", "entries_checked=1535"),
+            line.replace("entries_checked=1536", "entries_checked=01536"),
+            line.replace("tlb_plans=4", "tlb_plans=3"),
+            line.replace("tlb_plans=4", "frames=3"),
+            line.replace("active_root_pte_writes=0", "active_root_pte_writes=1"),
+            line.replace("tlb_invalidations=0", "tlb_invalidations=1"),
+            line.replace("status=passed", "status=failed"),
+        ):
+            with self.subTest(bad=bad):
+                self.assertNotEqual(self.run_ownership_gate(log.replace(line, bad)).returncode, 0)
+
+    def test_revalidation_precedes_guard_consumption_and_checks_every_offline_entry(self):
+        buddy = (ROOT / "src/arch/x86_64/buddy_page_table.rs").read_text()
+        guard = buddy.split("Ok(retained) => {", 1)[1].split("Err(error) => (", 1)[0]
+        order = [guard.index(step) for step in (
+            "let live = manager", "audit_physical_aliases(", "aliases != nx_transition.post_alias_audit",
+            "revalidate_retained_subtree(", "[APIC-RETAINED-PREFLIGHT]", "retained.into_frame_slots()",
+        )]
+        self.assertEqual(order, sorted(order))
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        check = tx.split("fn revalidate_retained_subtree", 1)[1].split("fn page_table_index", 1)[0]
+        order = [check.index(step) for step in (
+            "frame_tokens_complete()", "prepare_active_transaction(", "fresh.baseline() != retained.baseline",
+            "first_missing_parent().is_none()", "validate_offline_mapping(", "audit_offline_entries(",
+            "verify_cpu_state(",
+        )]
+        self.assertEqual(order, sorted(order))
+        audit = tx.split("fn audit_offline_entries", 1)[1].split("fn revalidate_retained_subtree", 1)[0]
+        for token in ("0..required_frames", "0..PAGE_TABLE_ENTRY_COUNT", "observed != expected",
+                      "frame_addresses[frame_index + 1] | PRESENT | WRITABLE | NX_BIT"):
+            self.assertIn(token, audit)
+        self.assertIn("child_address | PRESENT | WRITABLE | NX_BIT", tx)
+        for token in ("write_u64", "execute_local", "map_mmio_4k", "write_volatile", "alloc::"):
+            self.assertNotIn(token, audit + check)
 
     def test_rejects_incomplete_or_contradictory_abort_and_buddy_proofs(self):
         log = self.ownership_log()
