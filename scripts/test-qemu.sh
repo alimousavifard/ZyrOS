@@ -1633,6 +1633,8 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
     buddy_apic_active_plan_prepared \
     buddy_apic_active_plan_frames_allocated \
     buddy_apic_active_plan_frames_zeroed \
+    buddy_apic_offline_subtree_build_attempted \
+    buddy_apic_offline_subtree_frames_cleared \
     buddy_apic_active_plan_frames_released; do
     headroom="${STACK_HEADROOM_BY_PHASE[$phase]:-}"
     if [[ -z "$headroom" || "$headroom" -lt 32768 ]]; then
