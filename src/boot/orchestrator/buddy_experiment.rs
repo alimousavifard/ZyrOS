@@ -220,15 +220,15 @@ pub(super) fn run(
     arch::x86_64::serial::write_dec_u64(offline_subtree.frame_count() as u64);
     arch::x86_64::serial::write_str(" frames_zeroed=");
     arch::x86_64::serial::write_dec_u64(
-        buddy_page_table_report.apic_active_plan_frames_zeroed() as u64,
+        buddy_page_table_report.apic_active_plan_frames_zeroed() as u64
     );
     arch::x86_64::serial::write_str(" frames_cleared=");
     arch::x86_64::serial::write_dec_u64(
-        buddy_page_table_report.apic_active_plan_frames_cleared() as u64,
+        buddy_page_table_report.apic_active_plan_frames_cleared() as u64
     );
     arch::x86_64::serial::write_str(" frames_released=");
     arch::x86_64::serial::write_dec_u64(
-        buddy_page_table_report.apic_active_plan_frames_released() as u64,
+        buddy_page_table_report.apic_active_plan_frames_released() as u64
     );
     arch::x86_64::serial::write_str(" parent_level=");
     arch::x86_64::serial::write_dec_u64(offline_subtree.parent_level() as u64);

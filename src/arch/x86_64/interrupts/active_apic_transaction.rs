@@ -744,8 +744,8 @@ pub(crate) fn build_offline_apic_subtree<T: PhysicalFrameToken>(
         return Err(ActiveApicTransactionPlanError::PageTableInventoryFailed);
     }
 
-    let physical_mask = ((1u64 << prepared.paging_state.physical_address_bits()) - 1)
-        & !(PAGE_BYTES - 1);
+    let physical_mask =
+        ((1u64 << prepared.paging_state.physical_address_bits()) - 1) & !(PAGE_BYTES - 1);
     let mut frame_addresses = [0u64; MAX_PAGE_TABLE_PARENT_LEVELS];
 
     for index in 0..required_frames {
@@ -868,11 +868,8 @@ pub(crate) fn build_offline_apic_subtree<T: PhysicalFrameToken>(
                 return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
             }
         }
-        let entry = physical_address
-            | PRESENT
-            | WRITABLE
-            | NX_BIT
-            | audit.pat_index().leaf_flags_4k();
+        let entry =
+            physical_address | PRESENT | WRITABLE | NX_BIT | audit.pat_index().leaf_flags_4k();
         if entry & (USER_ACCESSIBLE | GLOBAL) != 0 {
             return Err(ActiveApicTransactionPlanError::InvalidEvidence);
         }
