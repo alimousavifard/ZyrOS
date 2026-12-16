@@ -12,9 +12,6 @@ The kernel is deliberately independent of AI, networking, cloud services, RHELMA
 
 ## Current engineering status
 
-> **Current CI snapshot (2026-12-16):** the latest supplied exact-commit evidence is Run `49747867833`, commit `5c9383b379d9080f34af3821edfc0181079d75a8`. It passed 452 repository regressions, 86-package dependency governance with zero policy failures, both Rustfmt workspaces, Kernel/Hosted checks, ELF/W^X, ISO generation and all nine QEMU profiles. This validates the current boot/memory/APIC 02a/02b experiments only; 02c retained ownership/publication, operational IRQ/timer, scheduler, user mode, storage, networking and Intelligence runtime are not thereby implemented. See `docs/STATUS.md` for detailed evidence and `docs/DEVELOPMENT_PRIORITY_PLAN.md` for the ordered next steps.
-
-
 - **Kernel package version:** `0.0.80` (experimental development version; not a stable release).
 - **Latest accepted exact-commit CI:** GitHub Actions Run `49147003699`, commit `74d9eb8ffcb7497d8f3e4f59b3454fb0b4a81341`; K-04F3 and all nine QEMU profiles passed, including the test-only CR3 rollback and zero failure mask. Production CR3 remains NO-GO.
 - **Latest fully quantified validation report:** CI Run `49147003699` passed 351 Python repository regressions, 89 host memory-core tests plus one compile-fail documentation test, 90 QEMU telemetry memory-core tests plus one compile-fail documentation test, 33 hosted-platform tests, 86-package dependency governance with zero policy failures, both Rustfmt workspaces, both Clippy jobs, Kernel build, ELF/W^X audits, ISO creation and all nine QEMU profiles.
@@ -40,7 +37,7 @@ The kernel is deliberately independent of AI, networking, cloud services, RHELMA
 - **Production address-space activation:** `NO-GO`. The CR3 transition remains a test-only probe; its successful rollback/retention test does not authorize production activation.
 - **Release status:** experimental kernel and hosted contracts; not a generally usable desktop, mobile, or server operating system.
 
-The authoritative current state and validation boundary are in [docs/STATUS.md](docs/STATUS.md). The ordered execution priorities, proposed commit subjects and acceptance gates are in [docs/DEVELOPMENT_PRIORITY_PLAN.md](docs/DEVELOPMENT_PRIORITY_PLAN.md).
+The authoritative current state and validation boundary are in [docs/STATUS.md](docs/STATUS.md).
 
 ### Historical validation
 

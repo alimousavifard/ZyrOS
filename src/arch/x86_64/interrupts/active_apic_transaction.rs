@@ -166,6 +166,29 @@ pub(crate) struct ActiveApicOfflineSubtreeReport {
     apic_base_verified: bool,
 }
 
+/// Owns the exclusive borrow of the Buddy token slots for an audited offline
+/// APIC subtree. The borrow prevents the caller from releasing or reusing the
+/// frames until it explicitly consumes this guard with `into_frame_slots`.
+///
+/// This is an ownership-lifetime boundary only: it grants no active-root
+/// publication authority and performs no PTE mutation or TLB operation.
+pub(crate) struct RetainedOfflineApicSubtree<'frames, T: PhysicalFrameToken> {
+    report: ActiveApicOfflineSubtreeReport,
+    frames: &'frames mut [Option<T>],
+}
+
+impl<'frames, T: PhysicalFrameToken> RetainedOfflineApicSubtree<'frames, T> {
+    pub(crate) const fn report(&self) -> ActiveApicOfflineSubtreeReport {
+        self.report
+    }
+
+    /// Consume the retention guard only when the caller is ready to perform
+    /// explicit cleanup or transfer the still-owned tokens to a later gate.
+    pub(crate) fn into_frame_slots(self) -> &'frames mut [Option<T>] {
+        self.frames
+    }
+}
+
 impl ActiveApicOfflineSubtreeReport {
     pub(crate) const fn frame_count(self) -> u8 {
         self.frame_count
@@ -699,14 +722,14 @@ pub(crate) fn prepare_active_transaction_plan(
 /// never writes an active-root PTE, executes INVLPG, changes CPU state, or
 /// dereferences an APIC/IOAPIC virtual address.
 #[inline(never)]
-pub(crate) fn build_offline_apic_subtree<T: PhysicalFrameToken>(
+pub(crate) fn build_offline_apic_subtree<'frames, T: PhysicalFrameToken>(
     candidate: ApicMmioCandidate,
     active: &PageTableInspector<'_>,
     direct_map: &DirectMapView,
     active_table_storage: &mut [PageTableFrameRecord],
     expected_plan: ActiveApicTransactionPlanReport,
-    frames: &mut [Option<T>],
-) -> Result<ActiveApicOfflineSubtreeReport, ActiveApicTransactionPlanError> {
+    frames: &'frames mut [Option<T>],
+) -> Result<RetainedOfflineApicSubtree<'frames, T>, ActiveApicTransactionPlanError> {
     let prepared = prepare_active_transaction(candidate, active, direct_map, active_table_storage)?;
     if prepared.report != expected_plan {
         return Err(ActiveApicTransactionPlanError::OfflineActivePathChanged);
@@ -960,7 +983,7 @@ pub(crate) fn build_offline_apic_subtree<T: PhysicalFrameToken>(
         return Err(ActiveApicTransactionPlanError::OfflineActivePathChanged);
     }
 
-    Ok(ActiveApicOfflineSubtreeReport {
+    let report = ActiveApicOfflineSubtreeReport {
         frame_count: required_frames as u8,
         parent_level: first_missing_parent.table_level,
         parent_index: first_missing_parent.entry_index,
@@ -972,7 +995,9 @@ pub(crate) fn build_offline_apic_subtree<T: PhysicalFrameToken>(
         pat_uc_index: prepared.report.pat_uc_index,
         paging_state_verified: true,
         apic_base_verified: true,
-    })
+    };
+
+    Ok(RetainedOfflineApicSubtree { report, frames })
 }
 
 fn page_table_index(address: u64, level: u8) -> usize {

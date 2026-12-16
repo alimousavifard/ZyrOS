@@ -205,3 +205,30 @@ active-root APIC mapping publication transaction only after ADR-054 and
 ADR-055 have been accepted. It does not authorize APIC MMIO access or any
 production mapping API. The first publication implementation must be reviewed
 against ADR-052's atomicity contract before it is enabled in QEMU.
+
+
+## 02c-0 implementation candidate — explicit retained-token borrow
+
+The current implementation candidate introduces
+`RetainedOfflineApicSubtree<'frames, T>` as a typed guard around the mutable
+slice of Buddy-owned `Option<T>` frame tokens. A successful
+`build_offline_apic_subtree` now returns this guard together with the audited
+report. The caller must explicitly consume it with `into_frame_slots` before
+it can clear or release those tokens. This makes the ownership hand-off
+visible in the Rust type/lifetime boundary instead of returning a detached
+report while leaving the token slice independently accessible.
+
+The current QEMU 02b experiment consumes the guard immediately after the
+successful offline audit and deliberately follows the existing clear/release
+abort path. The failed-build path still clears and releases any partially
+constructed, unreachable frames. The existing 16-frame Buddy-zone quiescence
+assertion is preserved. This is a first ownership-boundary refactor, **not**
+a retained-across-publication implementation: no token is yet transferred to
+02c-1 preflight, no active PTE is written, and no TLB invalidation is executed.
+
+Local validation on the packaged source: 452 Python repository regressions
+passed, including 10 focused APIC transaction tests. Rustfmt, Cargo build,
+Clippy, ELF/W^X, ISO and QEMU were not available in this environment; the
+candidate is not accepted until exact-commit CI verifies borrow checking,
+formatting and all runtime profiles.
+

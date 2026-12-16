@@ -196,6 +196,9 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             "fn page_table_index", 1
         )[0]
         self.assertIn("direct_map.view_frame(frame)", builder)
+        self.assertIn("RetainedOfflineApicSubtree", source)
+        self.assertIn("into_frame_slots(self)", source)
+        self.assertIn("Ok(RetainedOfflineApicSubtree { report, frames })", builder)
         self.assertIn("view.write_u64", builder)
         self.assertIn(".read_u64(", builder)
         self.assertNotIn("mapped_page_entries", builder)
@@ -212,6 +215,9 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             self.assertIsNone(re.search(forbidden, builder, re.IGNORECASE))
 
         buddy = (ROOT / "src/arch/x86_64/buddy_page_table.rs").read_text()
+        self.assertIn("retained.report()", buddy)
+        self.assertIn("retained.into_frame_slots()", buddy)
+        self.assertIn("frames_for_cleanup", buddy)
         for expected in (
             "build_offline_apic_subtree(",
             "buddy_apic_offline_subtree_build_attempted",

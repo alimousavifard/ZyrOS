@@ -3306,13 +3306,32 @@ pub fn run(
         stack_end,
     );
 
-    // Clear the offline tables before returning their ownership tokens to
-    // Buddy, regardless of whether the audit succeeded. This keeps failed
-    // partial construction unreachable and prevents stale paging entries from
-    // being recycled into another allocator client.
+    // A successful build returns a retention guard that exclusively borrows
+    // the token slots. The caller must explicitly consume that guard before
+    // cleanup/release, making the ownership boundary visible in the type
+    // system. On build failure, the partially written but still-owned slots
+    // follow the same fail-closed clear-and-release path.
+    let (offline_subtree_report, offline_subtree_error, frames_for_cleanup) =
+        match offline_subtree_result {
+            Ok(retained) => (
+                Some(retained.report()),
+                None,
+                retained.into_frame_slots(),
+            ),
+            Err(error) => (
+                None,
+                Some(error.as_str()),
+                &mut active_transaction_frames[..required_active_table_frames],
+            ),
+        };
+
+    // 02b deliberately exercises the abort/reclaim path. The retention guard
+    // is consumed only here, after the offline table audit has completed.
+    // The later 02c path will transfer this guard into preflight/publication
+    // instead of taking this cleanup branch.
     let active_plan_frames_cleared = {
         let provider = KernelFrameProvider::new(&mut manager);
-        for slot in active_transaction_frames[..required_active_table_frames].iter_mut() {
+        for slot in frames_for_cleanup.iter_mut() {
             let frame = slot
                 .as_mut()
                 .ok_or("active APIC offline table-frame token disappeared before cleanup")?;
@@ -3331,8 +3350,7 @@ pub fn run(
 
     let active_plan_frames_released = {
         let mut provider = KernelFrameProvider::new(&mut manager);
-        match provider
-            .free_frame_workspace(&mut active_transaction_frames[..required_active_table_frames])
+        match provider.free_frame_workspace(frames_for_cleanup)
         {
             Ok(released) => released,
             Err(failure) => {
@@ -3355,7 +3373,8 @@ pub fn run(
         stack_end,
     );
 
-    let offline_subtree_report = offline_subtree_result.map_err(|error| error.as_str())?;
+    let offline_subtree_report = offline_subtree_report
+        .ok_or(offline_subtree_error.unwrap_or("offline APIC subtree construction failed"))?;
 
     let final_accounting = manager
         .audit()
