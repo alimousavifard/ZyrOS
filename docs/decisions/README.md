@@ -53,3 +53,6 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [055](ADR-055-offline-apic-subtree-construction.md) | WP05 offline APIC page-table suffix construction and ownership | Accepted — exact-commit CI Run `49718908271` |
 
 | [056](ADR-056-controlled-active-apic-subtree-publication.md) | Controlled active APIC subtree publication | Proposed — Gate A.2.2.2-02c; implementation and exact-commit CI pending |
+
+
+**WP05 next implementation increment:** ADR-056 02c-1 — non-mutating, fixed-capacity publication preflight. Active PTE mutation remains prohibited until later increments and exact-commit CI acceptance.

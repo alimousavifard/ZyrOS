@@ -84,6 +84,32 @@ before the first active PTE mutation.
     enable interrupts, program a timer, route an IRQ, send an IPI, start an AP,
     activate a new CR3 or claim SMP safety.
 
+## Implementation sequence
+
+The implementation is split into independently reviewable increments. A
+passing CI run for an earlier increment does not authorize a later one.
+
+- **02c-1 — publication preflight only:** introduce a fixed-capacity,
+  non-mutating publication plan derived from fresh evidence and the retained
+  offline-frame ownership tokens. Rewalk target and guard paths, verify exact
+  zero source slots, verify offline table contents and HHDM aliases, and
+  construct fresh pre/post local INVLPG plans. Emit no `published` marker and
+  perform no active PTE write.
+- **02c-2 — atomic publication:** add the narrowly scoped aligned atomic PTE
+  publication primitive and connect it to the validated plan. Keep it behind
+  the QEMU-only feature. Add deterministic contention/A-D tests before the
+  primitive is reachable from the boot experiment.
+- **02c-3 — post-publication proof:** execute pre/post invalidations, verify
+  target translations and guards, re-inventory active tables and aliases, and
+  emit separate `published` and `verified` diagnostics.
+- **02c-4 — exact-commit acceptance:** run the complete CI matrix and review
+  the exact source commit and artifacts before changing this ADR's status.
+
+Do not combine these increments into one large patch. In particular, do not
+write an active PTE as part of 02c-1. If the implementation cannot prove
+alignment and exclusive atomic access to the parent slot, stop before
+publication rather than substituting a volatile or plain store.
+
 ## Resource and security constraints
 
 - No heap allocation, `Vec`, new permanent BSS, production allocator dependency,

@@ -8,7 +8,7 @@
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49730309904`** · `882c8ff553c1e8cd64f5d6889a110019476c2013` | **FAILURE** · metadata whitespace gate; no Rust build, ISO or QEMU validation ran |
+| Latest exact-commit CI | **Run `49733491089`** · `24ef5996e258bbb9b75d90cd07b75b93bbd88d9f` | **SUCCESS** · full workflow, six artifacts, both ISO paths and nine QEMU profiles passed |
 | WP05 Gate A.2.2.2-02a | Run `49631331514` · `4b30d24276947e436a1d7b9d401fa5fd74d9c7ef` | **Accepted for read-only exact-path planning** · full parent-slot model, ordered missing levels, paging/NXE and APIC-base revalidation |
 | WP05 Gate A.2.2.2-02b | Run `49718908271` · `31239f9567c173fbb65660dafc5d5c9d4eb0c512` | **Accepted** · offline suffix built, audited, cleared and released; active root unchanged |
 | WP05 Gate A.2.2.2-01 | Run `49611166261` · `7884c82c2aa1e131f5126c80fc27bf79eee622e1` | **Accepted for read-only scope** · four local INVLPG plans cover two targets and both guards; no PTE writes or TLB execution |
@@ -16,12 +16,12 @@
 | WP05 Gate A.2.1 | Run `49361261614` | **Accepted** · active-root window/guards preflight and read-only CPU-state snapshot |
 | WP05 Gate A.2.2.1 | Run `49592809932` · `1d5c093728f9d477a01f740ad494dfa809b77d2b` | **Accepted for QEMU-only scope** · active-table NX transaction, A/D-safe CAS, rollback and alias audit |
 | ADR-052 | Run `49592809932` | **Accepted** · deterministic A/D publication/rollback probe passed in all eight specialized profiles |
-| Python regressions | Run `49631331514` | **451 passed** |
-| Project Metadata / Rustfmt | Run `49631331514` | **Passed** · both Rustfmt workspaces |
-| Dependency governance | Run `49631331514` | **86 packages inspected; zero policy failures** |
-| Memory Core / Hosted Platform | Run `49631331514` | Host 89 + compile-fail doc test; telemetry 90 + compile-fail doc test; freestanding check passed; Hosted Platform 33 passed |
-| Clippy / Kernel / ELF / W^X | Run `49631331514` | **All passed** |
-| ISO / QEMU | Run `49631331514` | **Both ISO builds and all nine QEMU profiles passed** |
+| Python regressions | Run `49733491089` | **452 passed** |
+| Project Metadata / Rustfmt | Run `49733491089` | **Passed** · metadata and both Rustfmt workspaces |
+| Dependency governance | Run `49733491089` | **86 packages inspected; zero policy failures** |
+| Memory Core / Hosted Platform | Run `49733491089` | Host 89 + compile-fail doc test; telemetry 90 + compile-fail doc test; freestanding check passed; Hosted Platform contracts passed |
+| Clippy / Kernel / ELF / W^X | Run `49733491089` | **All passed** |
+| ISO / QEMU | Run `49733491089` | **ISO builds and all nine QEMU profiles passed** |
 | Production ELF | Run `49631331514` | **480,304 B; bit-identical to prior production baseline**; PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B |
 | Validation ELF | Run `49631331514` | **652,856 B**; PT_LOAD memory 2,125,471 B; allocated NOBITS 1,609,728 B |
 | Bootstrap Stack | Run `49631331514` | High-water 23,736 B; minimum headroom 41,544 B across 747 observations and nine profiles |
@@ -30,6 +30,37 @@
 | Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
 | APIC/IOAPIC register access | Current | **NO-GO** · Gate B requires separate first-volatile-access review |
 | Stable OS release | Current | **Not released** |
+
+## CI Run 49733491089 — metadata correction accepted; 02b remains accepted
+
+Run `49733491089` tested exact source commit
+`24ef5996e258bbb9b75d90cd07b75b93bbd88d9f`, subject
+`Document CI metadata whitespace failure`. The workflow succeeded in 2m31s
+and produced six artifacts: the 1.48 MB normal ISO, boot diagnostics, full
+source with platform lock, dependency/license report, resource baseline and
+resource validation.
+
+Repository regressions passed **452 tests**. Project Metadata passed; both
+Kernel and Hosted Platform Rustfmt checks passed. Dependency governance
+inspected **86 packages with zero policy failures**. Memory Core host tests
+passed 89 tests plus one compile-fail documentation test; the freestanding
+check passed; QEMU allocator telemetry tests and Hosted Platform contract
+checks completed. Both Clippy jobs, Kernel Release, ELF/W^X, ISO generation
+and all nine QEMU profiles completed successfully. The normal QEMU boot smoke
+test passed. Bootstrap Stack minimum headroom remained **41,544 bytes**;
+allocator peaks remained PMM 517 frames and Buddy 15 frames.
+
+The Production ELF remains 480,304 bytes with SHA-256
+`91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`,
+PT_LOAD memory 1,807,743 bytes and allocated NOBITS 1,425,408 bytes. The
+feature-gated validation ELF is 662,048 bytes with PT_LOAD memory 2,126,191
+bytes and allocated NOBITS 1,654,784 bytes. This validation image is not the
+Production ELF and its size must not be presented as Production growth.
+
+The CI establishes that the metadata correction and the existing 02b
+validation remain healthy. It does **not** implement or validate ADR-056 /
+A.2.2.2-02c: no active APIC subtree publication, APIC register access, IRQ
+routing, timer/IPI or SMP is authorized. Those remain separate gates.
 
 ## CI Run 49730309904 — documentation whitespace blocker
 
