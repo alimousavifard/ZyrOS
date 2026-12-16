@@ -1058,27 +1058,48 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
   fi
   read -r ACTIVE_MISSING_TABLES ACTIVE_PAGING_LEVELS TARGET_PATH_ENTRIES TARGET_FIRST_MISSING_LEVEL TARGET_MISSING_LEVEL_MASK TARGET_MISSING_PARENT_TABLE TARGET_MISSING_PARENT_INDEX TARGET_LEAF_TABLE_PRESENT TARGET_LEAF_INDEX_FIRST TARGET_LEAF_INDEX_LAST TRAILING_GUARD_LEAF_INDEX LEADING_GUARD_PATH_ENTRIES LEADING_GUARD_FIRST_MISSING_LEVEL LEADING_GUARD_MISSING_LEVEL_MASK LEADING_GUARD_MISSING_PARENT_TABLE LEADING_GUARD_MISSING_PARENT_INDEX LEADING_GUARD_LEAF_TABLE_PRESENT LEADING_GUARD_LEAF_INDEX <<< "$ACTIVE_PATH_FIELDS"
 
-  RETAINED_OWNERSHIP_LINE="$(grep -E '^\[APIC-RETAINED-OWNERSHIP\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
-  RETAINED_OWNERSHIP_FIELDS="$(awk '{
-    for (i = 1; i <= NF; i++) {
-      gsub(/\r/, "", $i);
-      split($i, pair, "=");
-      values[pair[1]] = pair[2];
+  # Reconcile the prefix probes against the independent Buddy event counters.
+  # The detached experiment also acquires one frame per paging level plus one backing frame.
+  if ! awk -v required="$ACTIVE_MISSING_TABLES" -v levels="$ACTIVE_PAGING_LEVELS" '
+    function fields(out, i, pair) {
+      sub(/\r$/, "")
+      for (i = 2; i <= NF; i++) {
+        if (split($i, pair, "=") != 2 || pair[1] in out) exit 1
+        out[pair[1]] = pair[2]
+      }
     }
-    printf "%s %s %s %s %s",
-      values["frames"], values["token_slots_verified"],
-      values["active_root_pte_writes"], values["tlb_invalidations"], values["status"];
-  }' <<<"$RETAINED_OWNERSHIP_LINE")"
-  if [[ -z "$RETAINED_OWNERSHIP_FIELDS" ]]; then
-    echo "BOOT DIAGNOSIS: retained APIC frame ownership evidence could not be parsed." >&2
-    exit 1
-  fi
-  read -r RETAINED_FRAMES RETAINED_TOKENS_VERIFIED RETAINED_ACTIVE_WRITES RETAINED_TLB_INVALIDATIONS RETAINED_STATUS <<< "$RETAINED_OWNERSHIP_FIELDS"
-  if (( RETAINED_FRAMES != ACTIVE_MISSING_TABLES \
-      || RETAINED_TOKENS_VERIFIED != 1 \
-      || RETAINED_ACTIVE_WRITES != 0 \
-      || RETAINED_TLB_INVALIDATIONS != 0 )) || [[ "$RETAINED_STATUS" != "passed" ]]; then
-    echo "BOOT DIAGNOSIS: retained APIC frame-token ownership proof did not reconcile." >&2
+    $1 == "[APIC-RETAINED-OWNERSHIP]" {
+      if (++proofs != 1 || NF != 10) exit 1
+      fields(proof)
+    }
+    $1 == "[ALLOCATOR-TELEMETRY]" && $2 == "backend=buddy" &&
+        $3 == "scope=page_table_validation" && $4 ~ /^zones=/ {
+      if (++summaries != 1) exit 1
+      fields(buddy)
+    }
+    END {
+      if (proofs != 1 || summaries != 1 || required !~ /^[1-4]$/ || levels !~ /^[45]$/) exit 1
+      if (required >= levels) exit 1
+      releases = required * (required - 1) / 2
+      events = levels + 1 + required + releases
+      if (proof["frames"] !~ /^[1-4]$/ || proof["frames"] != required ||
+          proof["token_slots_verified"] !~ /^1$/ ||
+          proof["buddy_allocated_frames"] !~ /^[1-4]$/ || proof["buddy_allocated_frames"] != required ||
+          proof["buddy_free_frames"] !~ /^1[2-5]$/ || proof["buddy_free_frames"] != 16 - required ||
+          proof["abort_probes"] !~ /^[1-4]$/ || proof["abort_probes"] != required ||
+          proof["abort_releases"] !~ /^[0136]$/ || proof["abort_releases"] != releases ||
+          proof["active_root_pte_writes"] !~ /^0$/ || proof["tlb_invalidations"] !~ /^0$/ ||
+          proof["status"] != "passed") exit 1
+      if (buddy["valid"] !~ /^1$/ || buddy["zones"] !~ /^1$/ || buddy["total_frames"] !~ /^16$/ ||
+          buddy["current_allocated_frames"] !~ /^0$/ || buddy["current_allocated_blocks"] !~ /^0$/ ||
+          buddy["current_free_block_slots"] !~ /^1$/ ||
+          buddy["peak_allocated_frames"] !~ /^[56]$/ || buddy["peak_allocated_frames"] != levels + 1 ||
+          buddy["peak_allocated_blocks"] !~ /^[56]$/ || buddy["peak_allocated_blocks"] != levels + 1 ||
+          buddy["allocations"] !~ /^[1-9][0-9]*$/ || buddy["allocations"] != events ||
+          buddy["releases"] !~ /^[1-9][0-9]*$/ || buddy["releases"] != events) exit 1
+    }
+  ' "$SERIAL_LOG"; then
+    echo "BOOT DIAGNOSIS: retained APIC ownership, abort probes or Buddy events did not reconcile." >&2
     exit 1
   fi
 

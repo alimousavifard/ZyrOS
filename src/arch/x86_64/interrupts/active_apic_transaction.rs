@@ -175,6 +175,7 @@ pub(crate) struct ActiveApicOfflineSubtreeReport {
 pub(crate) struct RetainedOfflineApicSubtree<'frames, T: PhysicalFrameToken> {
     report: ActiveApicOfflineSubtreeReport,
     frames: &'frames mut [Option<T>],
+    frame_addresses: [u64; MAX_PAGE_TABLE_PARENT_LEVELS],
 }
 
 impl<'frames, T: PhysicalFrameToken> RetainedOfflineApicSubtree<'frames, T> {
@@ -182,11 +183,23 @@ impl<'frames, T: PhysicalFrameToken> RetainedOfflineApicSubtree<'frames, T> {
         self.report
     }
 
-    /// Verify that every frame slot remains populated while this guard holds
-    /// the exclusive borrow. This does not expose or transfer the tokens.
+    /// Verify that every live token still names the exact physical frame
+    /// audited by the offline builder, in the original order.
     pub(crate) fn frame_tokens_complete(&self) -> bool {
-        self.frames.len() == self.report.frame_count as usize
-            && self.frames.iter().all(|frame| frame.is_some())
+        if self.frames.len() != self.report.frame_count as usize
+            || self.frames.len() > self.frame_addresses.len()
+        {
+            return false;
+        }
+        for (index, frame) in self.frames.iter().enumerate() {
+            let Some(token) = frame.as_ref() else {
+                return false;
+            };
+            if token.start_address() != self.frame_addresses[index] {
+                return false;
+            }
+        }
+        true
     }
 
     /// Consume the retention guard only when the caller is ready to perform
@@ -1004,7 +1017,11 @@ pub(crate) fn build_offline_apic_subtree<'frames, T: PhysicalFrameToken>(
         apic_base_verified: true,
     };
 
-    Ok(RetainedOfflineApicSubtree { report, frames })
+    Ok(RetainedOfflineApicSubtree {
+        report,
+        frames,
+        frame_addresses,
+    })
 }
 
 fn page_table_index(address: u64, level: u8) -> usize {

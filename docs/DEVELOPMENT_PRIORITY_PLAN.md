@@ -33,9 +33,12 @@ storage, networking and Intelligence runtime are not implemented.
 
 **Why first:** current `buddy_page_table.rs` clears and releases all offline
 APIC table-frame tokens after `build_offline_apic_subtree`. This is correct
-for 02b but cannot support a later active mapping. The QEMU Buddy experiment
-uses a 16-frame zone and has observed a 15-frame peak, so retained ownership
-must be capacity-planned rather than added blindly.
+for 02b but cannot support a later active mapping. In the accepted run `49791045271`,
+the dedicated 16-frame `page_table_validation` zone peaked at five frames.
+The 15-frame peak belongs to `boot_manager`, a different allocator scope.
+The 02c-0d prefix probes reuse the same slots sequentially. Their expected
+cost on this fixture is three extra allocation/release pairs with no change
+to the five-frame peak. Verify both figures in the next CI run.
 
 **Implementation:**
 1. Preserve the accepted 02b build/clear/release/quiescence test unchanged.

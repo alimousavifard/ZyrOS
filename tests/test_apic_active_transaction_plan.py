@@ -1,5 +1,6 @@
 import pathlib
 import re
+import subprocess
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -68,13 +69,111 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             script,
         )
 
-    def test_retained_ownership_parser_normalizes_carriage_returns(self):
+    def run_ownership_gate(self, log, frames=3, levels=4):
         script = (ROOT / "scripts/test-qemu.sh").read_text()
-        self.assertIn('gsub(/\\r/, "", $i);', script)
-        self.assertNotIn('gsub(/\\\\r/, "", $i);', script)
-        normalize_at = script.index('gsub(/\\r/, "", $i);')
-        split_at = script.index("split($i, pair, \"=\");", normalize_at)
-        self.assertLess(normalize_at, split_at)
+        gate = script.split("  # Reconcile the prefix probes", 1)[1].split(
+            "  ACTIVE_SUBTREE_LINE=", 1
+        )[0]
+        harness = (
+            "set -euo pipefail\nSERIAL_LOG=/dev/stdin\n"
+            "ACTIVE_MISSING_TABLES=$1\nACTIVE_PAGING_LEVELS=$2\n"
+            + gate[gate.index("  if ! awk"):]
+        )
+        return subprocess.run(
+            ["bash", "-c", harness, "_", str(frames), str(levels)],
+            input=log.encode(), capture_output=True, timeout=5,
+        )
+
+    @staticmethod
+    def ownership_log(frames=3, levels=4):
+        releases = frames * (frames - 1) // 2
+        events = levels + 1 + frames + releases
+        return (
+            "[ALLOCATOR-TELEMETRY] backend=buddy scope=page_table_validation "
+            "zones=1 total_frames=16 current_allocated_frames=0 current_allocated_blocks=0 "
+            f"current_free_block_slots=1 peak_allocated_frames={levels + 1} "
+            f"peak_allocated_blocks={levels + 1} allocations={events} releases={events} valid=1\n"
+            "[ALLOCATOR-TELEMETRY] backend=buddy scope=page_table_validation zone=0\n"
+            f"[APIC-RETAINED-OWNERSHIP] frames={frames} token_slots_verified=1 "
+            f"buddy_allocated_frames={frames} buddy_free_frames={16 - frames} "
+            f"abort_probes={frames} abort_releases={releases} "
+            "active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
+        )
+
+    def test_retained_ownership_parser_normalizes_carriage_returns(self):
+        for levels in (4, 5):
+            for frames in range(1, levels):
+                for newline in ("\n", "\r\n"):
+                    with self.subTest(frames=frames, levels=levels, newline=newline):
+                        log = self.ownership_log(frames, levels).replace("\n", newline)
+                        result = self.run_ownership_gate(log, frames, levels)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_rejects_incomplete_or_contradictory_abort_and_buddy_proofs(self):
+        log = self.ownership_log()
+        for old, new in (
+            ("buddy_allocated_frames=3", "buddy_allocated_frames=2"),
+            ("buddy_free_frames=13", "buddy_free_frames=14"),
+            ("buddy_free_frames=13 ", ""),
+            ("active_root_pte_writes=0 ", ""),
+            ("tlb_invalidations=0", "tlb_invalidations=1"),
+            ("token_slots_verified=1", "token_slots_verified=0"),
+            ("abort_probes=3", "abort_probes=2"),
+            ("abort_releases=3", "abort_releases=1"),
+            ("abort_releases=3", "abort_releases=03"),
+            ("abort_probes=3", "abort_probes=3 abort_probes=3"),
+            ("status=passed", "status=failed"),
+            ("status=passed", "status=pas\rsed"),
+            ("allocations=11 releases=11", "allocations=8 releases=8"),
+            ("releases=11", "releases=10"),
+            ("current_allocated_frames=0", "current_allocated_frames=1"),
+            ("current_free_block_slots=1", "current_free_block_slots=2"),
+            ("peak_allocated_frames=5", "peak_allocated_frames=6"),
+            ("peak_allocated_blocks=5", "peak_allocated_blocks=7"),
+            ("valid=1", "valid=0"),
+            ("zones=1", "zones=1 zones=1"),
+        ):
+            with self.subTest(old=old, new=new):
+                self.assertIn(old, log)
+                self.assertNotEqual(self.run_ownership_gate(log.replace(old, new)).returncode, 0)
+        lines = log.splitlines(keepends=True)
+        for bad in ("", lines[0], lines[-1], log + lines[0], log + lines[-1]):
+            self.assertNotEqual(self.run_ownership_gate(bad).returncode, 0)
+        self.assertNotEqual(self.run_ownership_gate(log, frames=2).returncode, 0)
+        impossible = self.ownership_log(frames=4, levels=4)
+        self.assertNotEqual(self.run_ownership_gate(impossible, frames=4).returncode, 0)
+
+    def test_unpublished_allocation_prefix_reclaimed_before_retry(self):
+        source = (ROOT / "src/arch/x86_64/buddy_page_table.rs").read_text()
+        probe = source.split("let mut abort_probes", 1)[1].split(
+            '"buddy_apic_active_plan_frames_allocated"', 1
+        )[0]
+        order = [
+            "for limit in 0..=slots.len()", "if index == limit", "manager.allocate_frame(None)",
+            "partial.allocated_frames()", "release_apic_frames(&mut manager, &mut slots[..acquired])",
+            "restored != apic_baseline", "if backend_error", "if acquired != limit",
+            "abort_probes += 1", "abort_releases += released as u8",
+        ]
+        offsets = [probe.index(item) for item in order]
+        self.assertEqual(offsets, sorted(offsets))
+        for forbidden in ("view_frame(", "zero_frame(", "write_u64(", "unsafe {"):
+            self.assertNotIn(forbidden, probe)
+        release = source.split("fn release_apic_frames", 1)[1].split("pub fn run(", 1)[0]
+        self.assertLess(release.index("has_release_capacity"), release.index("free_frame_workspace"))
+        self.assertIn("frames[index] = Some(rejected.into_frame())", release)
+        self.assertIn("frames.iter().all(Option::is_none)", release)
+
+    def test_live_retention_reconciles_before_releasing_guard(self):
+        source = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        self.assertIn("token.start_address() != self.frame_addresses[index]", source)
+        buddy = (ROOT / "src/arch/x86_64/buddy_page_table.rs").read_text()
+        guard = buddy.split("Ok(retained) => {", 1)[1].split("Err(error) => (", 1)[0]
+        self.assertLess(guard.index("let live = manager"), guard.index("retained.into_frame_slots()"))
+        self.assertIn("live.allocated_frames() != required_active_table_frames as u64", guard)
+        self.assertIn("apic_baseline.free_frames() - required_active_table_frames as u64", guard)
+        self.assertIn("apic_baseline.is_quiescent()", buddy)
+        self.assertIn("final_accounting != apic_baseline", buddy)
+        self.assertIn("final_accounting.free_frames() != ZONE_FRAME_COUNT", buddy)
 
     def test_parent_path_and_leaf_slots_fail_closed(self):
         source = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
@@ -206,7 +305,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         self.assertIn("direct_map.view_frame(frame)", builder)
         self.assertIn("RetainedOfflineApicSubtree", source)
         self.assertIn("into_frame_slots(self)", source)
-        self.assertIn("Ok(RetainedOfflineApicSubtree { report, frames })", builder)
+        self.assertRegex(builder, r"Ok\(RetainedOfflineApicSubtree\s*\{\s*report,\s*frames,\s*frame_addresses,")
         self.assertIn("view.write_u64", builder)
         self.assertIn(".read_u64(", builder)
         self.assertNotIn("mapped_page_entries", builder)
@@ -248,7 +347,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
 
         script = (ROOT / "scripts/test-qemu.sh").read_text()
         self.assertIn("[APIC-RETAINED-OWNERSHIP]", script)
-        self.assertIn("RETAINED_TOKENS_VERIFIED != 1", script)
+        self.assertIn('proof["token_slots_verified"] !~ /^1$/', script)
         self.assertIn("ZYROS_APIC_OFFLINE_SUBTREE_PASSED", script)
         self.assertIn("[APIC-ACTIVE-SUBTREE]", script)
         self.assertIn("SUBTREE_FRAMES != ACTIVE_MISSING_TABLES", script)

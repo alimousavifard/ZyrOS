@@ -172,6 +172,10 @@ pub struct BuddyPageTableExperimentReport {
     apic_active_plan_frames_cleared: u8,
     apic_active_plan_frames_released: u8,
     apic_retained_frame_tokens_verified: bool,
+    apic_retained_buddy_allocated_frames: u64,
+    apic_retained_buddy_free_frames: u64,
+    apic_abort_probes: u8,
+    apic_abort_releases: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -424,6 +428,22 @@ impl BuddyPageTableExperimentReport {
 
     pub(crate) const fn apic_retained_frame_tokens_verified(self) -> bool {
         self.apic_retained_frame_tokens_verified
+    }
+
+    pub(crate) const fn apic_retained_buddy_allocated_frames(self) -> u64 {
+        self.apic_retained_buddy_allocated_frames
+    }
+
+    pub(crate) const fn apic_retained_buddy_free_frames(self) -> u64 {
+        self.apic_retained_buddy_free_frames
+    }
+
+    pub(crate) const fn apic_abort_probes(self) -> u8 {
+        self.apic_abort_probes
+    }
+
+    pub(crate) const fn apic_abort_releases(self) -> u8 {
+        self.apic_abort_releases
     }
 }
 
@@ -2775,6 +2795,31 @@ fn verify_backing_and_hhdm_mappings(
     Ok((physical_base, zone_base, active_hhdm_audit))
 }
 
+/// Only for untouched allocation prefixes or cleared, unpublished tables.
+/// Do not start a batch if the backend lacks release metadata. A rejection
+/// returns the token to its original slot before the caller stops boot.
+fn release_apic_frames<B: crate::memory::PhysicalFrameBackend>(
+    backend: &mut B,
+    frames: &mut [Option<B::FrameToken>],
+) -> Result<usize, &'static str> {
+    let mut provider = KernelFrameProvider::new(backend);
+    if !provider.has_release_capacity(frames) {
+        return Err("insufficient release capacity for the offline APIC workspace");
+    }
+    match provider.free_frame_workspace(frames) {
+        Ok(released) if released == frames.len() && frames.iter().all(Option::is_none) => {
+            Ok(released)
+        }
+        Ok(_) => Err("offline APIC frame release count or empty-slot audit failed"),
+        Err(failure) => {
+            let (index, rejected) = failure.into_parts();
+            // free_frame_workspace obtains this index by enumerating this slice.
+            frames[index] = Some(rejected.into_frame());
+            Err("Buddy rejected an offline APIC frame during release")
+        }
+    }
+}
+
 /// Run a real Buddy-backed detached page-table lifecycle experiment.
 ///
 /// The backing zone is a dedicated, kernel-reserved physical subrange. It is
@@ -3244,15 +3289,85 @@ pub fn run(
     if required_active_table_frames > MAX_ACTIVE_TRANSACTION_TABLE_FRAMES {
         return Err("active APIC transaction plan exceeds the bounded table-frame workspace");
     }
+    // The previous detached experiment must have returned every token before
+    // the retained APIC transaction claims its exact, bounded frame budget.
+    let apic_baseline = manager
+        .audit()
+        .map_err(|_| "pre-allocation APIC Buddy accounting audit failed")?;
+    if apic_baseline.zone_count() != 1
+        || apic_baseline.total_frames() != ZONE_FRAME_COUNT
+        || apic_baseline.free_frames() != ZONE_FRAME_COUNT
+        || !apic_baseline.is_quiescent()
+        || apic_baseline.largest_free_order() != Some(4)
+        || required_active_table_frames == 0
+        || required_active_table_frames as u64 >= apic_baseline.free_frames()
+    {
+        return Err("APIC retained-frame budget requires a quiescent Buddy zone with headroom");
+    }
     let mut active_transaction_frames: [Option<_>; MAX_ACTIVE_TRANSACTION_TABLE_FRAMES] =
         core::array::from_fn(|_| None);
-    for slot in active_transaction_frames[..required_active_table_frames].iter_mut() {
-        *slot = manager
-            .allocate_frame(None)
-            .map_err(|_| "Buddy failed to allocate an active APIC intermediate-table frame")?;
-        if slot.is_none() {
-            return Err("Buddy zone exhausted during active APIC table-frame preflight");
+    // 02c-0d: simulate exhaustion at each possible prefix, then perform
+    // one unrestricted allocation. All real requests use the same manager
+    // and the same slots. No table bytes have been touched at this point.
+    let mut abort_probes = 0u8;
+    let mut abort_releases = 0u8;
+    let slots = &mut active_transaction_frames[..required_active_table_frames];
+    for limit in 0..=slots.len() {
+        let mut backend_error = false;
+        let mut acquired = 0usize;
+        for (index, slot) in slots.iter_mut().enumerate() {
+            let request = if index == limit {
+                Ok(None)
+            } else {
+                manager.allocate_frame(None)
+            };
+            match request {
+                Ok(Some(frame)) => {
+                    *slot = Some(frame);
+                    acquired += 1;
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    backend_error = true;
+                    break;
+                }
+            }
         }
+        if acquired == slots.len() {
+            break;
+        }
+
+        let partial = manager
+            .audit()
+            .map_err(|_| "APIC partial allocation failed the Buddy metadata audit")?;
+        if partial.allocated_frames() != acquired as u64
+            || partial.allocated_blocks() != acquired as u64
+            || partial.free_frames() != apic_baseline.free_frames() - acquired as u64
+            || slots[..acquired].iter().any(Option::is_none)
+            || slots[acquired..].iter().any(Option::is_some)
+        {
+            return Err("APIC allocation prefix does not match live Buddy ownership");
+        }
+        let released = release_apic_frames(&mut manager, &mut slots[..acquired])?;
+        let restored = manager
+            .audit()
+            .map_err(|_| "APIC prefix rollback failed the Buddy metadata audit")?;
+        if restored != apic_baseline || slots.iter().any(Option::is_some) {
+            return Err("APIC prefix rollback did not restore the original Buddy zone");
+        }
+        // A genuine error or premature exhaustion is fatal even after a
+        // successful rollback. Only the planned cutoff counts as a probe.
+        if backend_error {
+            return Err("Buddy allocation failed during APIC table preparation");
+        }
+        if acquired != limit {
+            return Err("Buddy exhausted before the planned APIC allocation cutoff");
+        }
+        abort_probes += 1;
+        abort_releases += released as u8;
+    }
+    if abort_probes as usize != slots.len() || slots.iter().any(Option::is_none) {
+        return Err("APIC allocation did not complete every abort probe and final request");
     }
     stack_checkpoint(
         "buddy_apic_active_plan_frames_allocated",
@@ -3321,14 +3436,34 @@ pub fn run(
         offline_subtree_error,
         frames_for_cleanup,
         retained_frame_tokens_verified,
+        retained_buddy_allocated_frames,
+        retained_buddy_free_frames,
     ) = match offline_subtree_result {
         Ok(retained) => {
             let tokens_verified = retained.frame_tokens_complete();
+            // Independently audit the issuing allocator while the guard still
+            // holds the live tokens. A mismatch stops boot before reclamation.
+            let live = manager
+                .audit()
+                .map_err(|_| "live APIC retained Buddy accounting audit failed")?;
+            let expected_free = apic_baseline.free_frames() - required_active_table_frames as u64;
+            if !tokens_verified
+                || live.zone_count() != apic_baseline.zone_count()
+                || live.total_frames() != apic_baseline.total_frames()
+                || live.allocated_frames() != required_active_table_frames as u64
+                || live.allocated_blocks() != required_active_table_frames as u64
+                || live.free_frames() != expected_free
+                || live.is_quiescent()
+            {
+                return Err("live APIC retained tokens do not reconcile with Buddy accounting");
+            }
             (
                 Some(retained.report()),
                 None,
                 retained.into_frame_slots(),
                 tokens_verified,
+                live.allocated_frames(),
+                live.free_frames(),
             )
         }
         Err(error) => (
@@ -3336,6 +3471,8 @@ pub fn run(
             Some(error.as_str()),
             &mut active_transaction_frames[..required_active_table_frames],
             false,
+            0,
+            0,
         ),
     };
 
@@ -3362,19 +3499,7 @@ pub fn run(
         stack_end,
     );
 
-    let active_plan_frames_released = {
-        let mut provider = KernelFrameProvider::new(&mut manager);
-        match provider.free_frame_workspace(frames_for_cleanup) {
-            Ok(released) => released,
-            Err(failure) => {
-                let (index, rejected) = failure.into_parts();
-                if let Some(slot) = active_transaction_frames.get_mut(index) {
-                    *slot = Some(rejected.into_frame());
-                }
-                return Err("Buddy could not reclaim the audited offline APIC table frames");
-            }
-        }
-    };
+    let active_plan_frames_released = release_apic_frames(&mut manager, frames_for_cleanup)?;
     if active_plan_frames_released != required_active_table_frames
         || active_plan_frames_cleared != required_active_table_frames
     {
@@ -3396,6 +3521,7 @@ pub fn run(
         .audit()
         .map_err(|_| "final Buddy experiment metadata audit failed")?;
     if released_table_frames != table_frame_count
+        || final_accounting != apic_baseline
         || final_accounting.total_frames() != ZONE_FRAME_COUNT
         || final_accounting.free_frames() != ZONE_FRAME_COUNT
         || final_accounting.allocated_frames() != 0
@@ -3488,5 +3614,9 @@ pub fn run(
         apic_active_plan_frames_cleared: active_plan_frames_cleared as u8,
         apic_active_plan_frames_released: active_plan_frames_released as u8,
         apic_retained_frame_tokens_verified: retained_frame_tokens_verified,
+        apic_retained_buddy_allocated_frames: retained_buddy_allocated_frames,
+        apic_retained_buddy_free_frames: retained_buddy_free_frames,
+        apic_abort_probes: abort_probes,
+        apic_abort_releases: abort_releases,
     })
 }

@@ -1,9 +1,56 @@
+## WP05 02c-0d — local candidate, includes 02c-0c
+
+The candidate exercises every incomplete allocation prefix before building
+the offline APIC subtree. A failed request now rolls back its untouched
+prefix and verifies the original Buddy accounting. A real error still
+stops boot. Each injected cutoff must restore every slot before retry.
+The host checks the observed counters against the separate Buddy summary.
+
+On the four-level fixture, expect three probes, three prefix releases,
+11 allocations and 11 releases in `page_table_validation`, peak five
+frames and one final free block. These are acceptance targets. The last
+verified run below predates both 02c-0c and 02c-0d. Fresh preflight,
+publication and device access remain outside this increment.
+
+## CI Run 49791045271 — WP05 02c-0b accepted
+
+Exact upstream commit: `657d1400fa3b8c63488b959272accd75bbb39e3f`.
+GitHub Actions Run `49791045271` passed in 2m 46s; all nine QEMU
+profiles, 453 Python regressions, both Rustfmt workspaces, dependency
+governance (86 packages, zero policy failures), Kernel/ELF/W^X and ISO
+completed. The source, diagnostics, resource and license artifacts were
+matched to the displayed CI SHA-256 digests.
+
+Eight specialized profiles reported three retained tokens, verified slots,
+zero APIC active-root writes and zero TLB invalidations. All three frames
+were cleared and released by the 02b path. Normal Boot omitted the marker.
+This accepts **02c-0b only**, not retained-across-publication ownership.
+
+The 02c-0c candidate records the physical identity of each audited token
+and independently reconciles the issuing Buddy manager while the guard is
+still live. Require a fully free 16-frame zone before allocation, exactly
+three allocated / thirteen free frames on the observed x86-64 fixture, and
+exact baseline accounting after cleanup. A failed live audit fail-stops
+before reclamation. No new static or heap workspace, active PTE write,
+TLB invalidation, MMIO or publication authority is introduced. QEMU must
+verify the extended marker in all specialized profiles and normal boot must
+remain unaffected. The 02c-0d changes above extend this path with rollback of incomplete
+allocation batches.
+
+Accepted production ELF: 480,304 B, SHA-256
+`91558b10d31093afbe7ca84e83ff12de446d2264b33534d01352446567f6d5e1`;
+PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B. Validation ELF
+662,048 B. Stack headroom 41,544 B across 763 observations and nine profiles;
+PMM/Buddy peak 517/15 frames; peak Buddy free-block metadata occupancy 59.
+256 MiB is the tested guest configuration, not a minimum RAM claim.
+
 ## CI Run 49788707765 — CRLF parser fix was incorrectly escaped
 
-Run `49788707765` tested source commit `1243e312e4aaa933c8b691e73ecdbe38e499a575`.
-The workflow stopped at the committed-whitespace gate because ADR-056 had
-an extra blank line at EOF. Repository tests (452) and Project Metadata
-passed; Rustfmt, kernel build, QEMU and ISO steps were not reached.
+Run `49788707765` tested source commit
+`d3cb15121182ecb1ebfb7d379eded25a5575ba05`.
+The raw log shows 452 Python regressions passed, normal QEMU boot passed,
+and the exception profile stopped at the retained APIC frame-token ownership
+reconciliation. The earlier whitespace failure belonged to Run 49786928536.
 
 Source inspection found the earlier QEMU parser normalization was encoded as
 `gsub(/\\r/, "", $i)` (two backslashes in the AWK source), which matches a
@@ -164,7 +211,7 @@ result is claimed. Exact-commit CI remains the acceptance authority.
 
 | Evidence | Commit / run | Result |
 |---|---|---|
-| Latest exact-commit CI | **Run `49768560225`** · `06ac8aef8c6b2593102cbce65023e3044412c16f` | **FAILURE** · `git show --check` found an extra blank line at ADR-056 EOF; build and QEMU not reached |
+| Latest exact-commit CI | **Run `49791045271`** · `657d1400fa3b8c63488b959272accd75bbb39e3f` | **SUCCESS** · all nine QEMU profiles; 02c-0b accepted for token-slot integrity only |
 | WP05 Gate A.2.2.2-02a | Run `49631331514` · `4b30d24276947e436a1d7b9d401fa5fd74d9c7ef` | **Accepted for read-only exact-path planning** · full parent-slot model, ordered missing levels, paging/NXE and APIC-base revalidation |
 | WP05 Gate A.2.2.2-02b | Run `49718908271` · `31239f9567c173fbb65660dafc5d5c9d4eb0c512` | **Accepted** · offline suffix built, audited, cleared and released; active root unchanged |
 | WP05 Gate A.2.2.2-01 | Run `49611166261` · `7884c82c2aa1e131f5126c80fc27bf79eee622e1` | **Accepted for read-only scope** · four local INVLPG plans cover two targets and both guards; no PTE writes or TLB execution |
@@ -172,17 +219,17 @@ result is claimed. Exact-commit CI remains the acceptance authority.
 | WP05 Gate A.2.1 | Run `49361261614` | **Accepted** · active-root window/guards preflight and read-only CPU-state snapshot |
 | WP05 Gate A.2.2.1 | Run `49592809932` · `1d5c093728f9d477a01f740ad494dfa809b77d2b` | **Accepted for QEMU-only scope** · active-table NX transaction, A/D-safe CAS, rollback and alias audit |
 | ADR-052 | Run `49592809932` | **Accepted** · deterministic A/D publication/rollback probe passed in all eight specialized profiles |
-| Python regressions | Run `49733491089` | **452 passed** |
-| Project Metadata / Rustfmt | Run `49733491089` | **Passed** · metadata and both Rustfmt workspaces |
-| Dependency governance | Run `49733491089` | **86 packages inspected; zero policy failures** |
-| Memory Core / Hosted Platform | Run `49733491089` | Host 89 + compile-fail doc test; telemetry 90 + compile-fail doc test; freestanding check passed; Hosted Platform contracts passed |
-| Clippy / Kernel / ELF / W^X | Run `49733491089` | **All passed** |
-| ISO / QEMU | Run `49733491089` | **ISO builds and all nine QEMU profiles passed** |
-| Production ELF | Run `49631331514` | **480,304 B; bit-identical to prior production baseline**; PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B |
-| Validation ELF | Run `49631331514` | **652,856 B**; PT_LOAD memory 2,125,471 B; allocated NOBITS 1,609,728 B |
-| Bootstrap Stack | Run `49631331514` | High-water 23,736 B; minimum headroom 41,544 B across 747 observations and nine profiles |
-| Runtime allocator telemetry | Run `49631331514` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks; 58 peak occupied free-block slots |
-| WP05 Gate A.2.2.2-02c | Proposed ADR-056 | **Not implemented / NO-GO** · controlled active PTE publication requires fresh evidence and atomic CAS validation |
+| Python regressions | Run `49791045271` | **453 passed** |
+| Project Metadata / Rustfmt | Run `49791045271` | **Passed** · metadata and both Rustfmt workspaces |
+| Dependency governance | Run `49791045271` | **86 packages inspected; zero policy failures** |
+| Memory Core / Hosted Platform | Run `49791045271` | Host 89 + compile-fail doc test; telemetry 90 + compile-fail doc test; freestanding check passed; Hosted Platform 33 tests passed |
+| Clippy / Kernel / ELF / W^X | Run `49791045271` | **All passed** |
+| ISO / QEMU | Run `49791045271` | **ISO builds and all nine QEMU profiles passed** |
+| Production ELF | Run `49791045271` | **480,304 B; bit-identical to prior production baseline**; PT_LOAD memory 1,807,743 B; allocated NOBITS 1,425,408 B |
+| Validation ELF | Run `49791045271` | **662,048 B**; PT_LOAD memory 2,126,919 B; allocated NOBITS 1,609,728 B |
+| Bootstrap Stack | Run `49791045271` | High-water 23,736 B; minimum headroom 41,544 B across 763 observations and nine profiles |
+| Runtime allocator telemetry | Run `49791045271` | PMM peak 517 frames; Buddy peak 15 frames / 5 blocks; 59 peak occupied free-block slots |
+| WP05 Gate A.2.2.2-02c | Proposed ADR-056 | **02c-0b accepted**; 02c-0c and 02c-0d pending CI; publication NO-GO |
 | Production CR3 activation | Current | **NO-GO** · candidate-root activation remains test-only |
 | APIC/IOAPIC register access | Current | **NO-GO** · Gate B requires separate first-volatile-access review |
 | Stable OS release | Current | **Not released** |

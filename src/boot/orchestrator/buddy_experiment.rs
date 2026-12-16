@@ -222,6 +222,16 @@ pub(super) fn run(
     arch::x86_64::serial::write_dec_u64(
         buddy_page_table_report.apic_retained_frame_tokens_verified() as u64,
     );
+    let allocated = buddy_page_table_report.apic_retained_buddy_allocated_frames();
+    let free = buddy_page_table_report.apic_retained_buddy_free_frames();
+    arch::x86_64::serial::write_str(" buddy_allocated_frames=");
+    arch::x86_64::serial::write_dec_u64(allocated);
+    arch::x86_64::serial::write_str(" buddy_free_frames=");
+    arch::x86_64::serial::write_dec_u64(free);
+    arch::x86_64::serial::write_str(" abort_probes=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.apic_abort_probes() as u64);
+    arch::x86_64::serial::write_str(" abort_releases=");
+    arch::x86_64::serial::write_dec_u64(buddy_page_table_report.apic_abort_releases() as u64);
     arch::x86_64::serial::write_str(
         " active_root_pte_writes=0 tlb_invalidations=0 status=passed\r\n",
     );

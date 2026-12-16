@@ -1,3 +1,26 @@
+## WP05 02c-0d candidate — abort incomplete frame batches
+
+- Subject: `fix(apic): roll back incomplete Buddy frame batches before offline build`
+- Includes the local 02c-0c changes on upstream `657d1400fa3b8c63488b959272accd75bbb39e3f`.
+- Reuse the same bounded workspace for every prefix and check the live
+  allocation count, release capacity, empty slots and baseline restoration.
+- Cross-check the abort counters against the independent Buddy summary in
+  all eight specialized QEMU profiles. Normal Boot must omit the marker.
+- Acceptance pending exact-commit CI. No active APIC mapping or MMIO.
+
+## WP05 02c-0c candidate — live retained ownership accounting
+
+- Exact accepted base: `657d1400fa3b8c63488b959272accd75bbb39e3f` / Run `49791045271`.
+- Proposed subject: `feat(apic): reconcile retained frame identity and live buddy accounting`.
+- Comment: Prove exact ordered frame-token identity and live Buddy budget
+  before consuming the retention guard, then require complete baseline
+  restoration after offline cleanup. Extend CRLF-safe QEMU evidence and
+  exercise the actual parser with valid and rejected fixtures.
+- Scope: QEMU-only; no publication, MMIO, TLB execution or static workspace.
+- Acceptance: 9/9 QEMU, 3 retained frames / 13 free on current fixture,
+  exact reclaim baseline, unchanged production ELF/BSS, stack headroom >=
+  32 KiB. This candidate is not CI accepted.
+
 ## Exact-commit CI — WP05 A.2.2.2-02a accepted (Run 49631331514)
 
 - Exact checked-out source commit: `4b30d24276947e436a1d7b9d401fa5fd74d9c7ef`.

@@ -264,13 +264,60 @@ existing cleanup/reclaim path. 02c-0b therefore remains unaccepted.
 
 ## CI evidence — Run 49788707765 and parser correction
 
-Run `49788707765` did not reach Rustfmt, kernel build or QEMU because the
-committed-whitespace gate found an extra blank line at EOF in this ADR.
-The CRLF parser fix from the previous iteration was also incorrectly escaped:
-the AWK source contained two backslashes (`gsub(/\\r/, ...)`) and therefore
-did not match a carriage return. The correct source uses one backslash
-(`gsub(/\r/, ...)`). A regression test now asserts the exact source form and
-that normalization occurs before key/value splitting.
+Run `49788707765` reached QEMU normal boot successfully, but stopped at
+retained ownership reconciliation in the exception profile. The earlier
+whitespace blocker belonged to Run 49786928536. The correctly escaped CRLF
+parser subsequently passed Run `49791045271` on commit
+`657d1400fa3b8c63488b959272accd75bbb39e3f` in all nine QEMU profiles.
 
-No APIC publication behavior is changed by this correction. The retained
-transaction lifetime remains unimplemented and must not be marked accepted.
+02c-0b is accepted only for the live token-slot invariant and existing 02b
+cleanup. There is still no retained ownership spanning publication.
+
+## 02c-0c candidate — physical identity and live Buddy reconciliation
+
+Extend the existing exclusive retention guard with the exact bounded
+physical frame addresses audited by the offline builder. Compare every
+live slot's address against that recorded sequence, then audit the issuing
+Buddy manager before consuming the guard. The dedicated zone must be
+quiescent before allocation, and live allocated frames/blocks must match
+the required count with at least one free frame. An accounting failure
+halts before release. After abort/cleanup, require the complete Buddy
+accounting report to equal the pre-allocation baseline.
+
+Extend the retained-ownership marker with the observed live allocated and
+free frame counts. The host parser rejects missing/duplicate/malformed
+fields, CRLF is normalized, and the 16-frame budget is reconciled against
+the existing missing-table count. No additional frame allocation, static
+workspace, active-root write, TLB instruction or device access is added.
+Require all nine QEMU profiles, unchanged Production ELF/BSS and at least
+32 KiB Bootstrap Stack headroom on the next exact-commit CI run.
+
+This is still a pre-publication abort/reclaim rehearsal, not the complete
+02c-1 fresh publication preflight. Partial allocation and cleanup recovery,
+handoff to preflight and post-publication fail-stop are later increments.
+
+## 02c-0d candidate — rollback of incomplete allocation batches
+
+For a request of N offline frames (1 to 4), simulate exhaustion before
+each allocation index from 0 through N-1. Real Buddy tokens populate the
+prefix. No table contents are accessed during these probes. Audit the live
+prefix, check release capacity, release exactly the occupied slots and
+require the full accounting snapshot and empty workspace to match the
+baseline. If a release is rejected, restore its token to the slot and
+stop boot. An actual allocation error or early exhaustion cannot satisfy
+a probe. The last iteration has no injected cutoff and continues into
+the existing zero, build, audit and clear/release path.
+
+The host gate requires exactly one ownership record and one dedicated
+Buddy summary. The prefix release count is N(N-1)/2. The total event
+count for each direction includes that many prefix frames, N final
+frames, and one detached table per paging level plus one backing frame.
+The peak remains bounded by the detached phase. No extra slots, heap
+allocations or permanent buffers are required. On the four-level fixture,
+expect 3 probes, 3 prefix releases, 11 allocations, 11 releases and a
+5-frame peak in the 16-frame test zone.
+
+These probes simulate a cutoff without exhausting the physical pool.
+They do not inject corrupt allocator metadata, failed zeroing or rejected
+releases. The corresponding unsafe-to-continue paths still stop boot.
+No active publication or device access is authorized by this evidence.
