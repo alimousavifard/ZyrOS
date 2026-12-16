@@ -1,4 +1,4 @@
-## WP05 02c-0 local implementation candidate — exact CI pending
+## WP05 02c-0 local implementation candidate — Run331 Rustfmt fix prepared
 
 Based on the Run329 accepted source snapshot, the APIC offline-subtree builder
 now returns a `RetainedOfflineApicSubtree` guard that exclusively borrows the
@@ -7,11 +7,33 @@ consume the guard before cleanup/release. The 02b QEMU path still clears and
 releases all frames and preserves the full 16-frame Buddy-zone quiescence
 assertion; failed partial builds retain the existing clear-and-release path.
 
-Local checks: **452/452 Python repository tests passed**, including all ten
-focused APIC transaction tests. Rustfmt, Cargo/rustc build, Clippy, ELF/W^X,
-ISO and QEMU were unavailable locally. This is an unaccepted implementation
-candidate pending exact-commit CI; it does not yet retain frames across
+Run331 (`49770079619`, source commit `9df1d40679eb115658b1dbb20e39a04806eaea9f`)
+passed Repository Regression and Project Metadata, then failed Kernel Rustfmt
+on two formatting-only expressions in `buddy_page_table.rs`. Hosted Platform
+Rustfmt passed. Kernel Build, Clippy, ELF/W^X, ISO and QEMU were not reached.
+The two exact rustfmt changes are prepared in the follow-up candidate. Focused
+APIC tests passed locally (10 transaction-plan tests and 7 preflight tests),
+and Project Metadata passed locally. The full repository test discovery was
+interrupted by the local execution time limit; no full-suite pass is claimed.
+Rustfmt/Cargo are unavailable in the local environment. This remains an
+unaccepted implementation candidate: it does not retain frames across
 preflight/publication and performs no active PTE write or TLB invalidation.
+
+## CI Run 49770079619 — Kernel Rustfmt blocker
+
+The exact source commit `9df1d40679eb115658b1dbb20e39a04806eaea9f`
+passed repository inventory regressions and project metadata. Kernel Rustfmt
+reported two formatting differences in `src/arch/x86_64/buddy_page_table.rs`:
+the successful `Ok(retained)` tuple should be a single line, and the
+`free_frame_workspace` match opening brace should remain on the same line.
+Hosted Platform Rustfmt passed. The workflow stopped before Cargo build,
+Clippy, ELF/W^X, ISO and QEMU.
+
+The follow-up patch changes only these two formatting expressions and
+preserves the retained-token guard and 02b cleanup behavior. Focused local
+APIC tests passed (10 + 7), and project metadata passed. A full local Python
+test discovery did not finish within the execution limit, so no full-suite
+result is claimed. Exact-commit CI remains the acceptance authority.
 
 # ZyrOS engineering status
 

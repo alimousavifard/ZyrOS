@@ -3313,11 +3313,7 @@ pub fn run(
     // follow the same fail-closed clear-and-release path.
     let (offline_subtree_report, offline_subtree_error, frames_for_cleanup) =
         match offline_subtree_result {
-            Ok(retained) => (
-                Some(retained.report()),
-                None,
-                retained.into_frame_slots(),
-            ),
+            Ok(retained) => (Some(retained.report()), None, retained.into_frame_slots()),
             Err(error) => (
                 None,
                 Some(error.as_str()),
@@ -3350,8 +3346,7 @@ pub fn run(
 
     let active_plan_frames_released = {
         let mut provider = KernelFrameProvider::new(&mut manager);
-        match provider.free_frame_workspace(frames_for_cleanup)
-        {
+        match provider.free_frame_workspace(frames_for_cleanup) {
             Ok(released) => released,
             Err(failure) => {
                 let (index, rejected) = failure.into_parts();
