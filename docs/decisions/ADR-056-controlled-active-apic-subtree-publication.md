@@ -261,3 +261,16 @@ normalizes CRLF fields before comparing `status=passed`.
 This does not establish a retained transaction spanning preflight/publication.
 The current caller still consumes the guard into frame slots and executes the
 existing cleanup/reclaim path. 02c-0b therefore remains unaccepted.
+
+## CI evidence — Run 49788707765 and parser correction
+
+Run `49788707765` did not reach Rustfmt, kernel build or QEMU because the
+committed-whitespace gate found an extra blank line at EOF in this ADR.
+The CRLF parser fix from the previous iteration was also incorrectly escaped:
+the AWK source contained two backslashes (`gsub(/\\r/, ...)`) and therefore
+did not match a carriage return. The correct source uses one backslash
+(`gsub(/\r/, ...)`). A regression test now asserts the exact source form and
+that normalization occurs before key/value splitting.
+
+No APIC publication behavior is changed by this correction. The retained
+transaction lifetime remains unimplemented and must not be marked accepted.

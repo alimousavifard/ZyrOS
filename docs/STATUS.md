@@ -1,3 +1,18 @@
+## CI Run 49788707765 — CRLF parser fix was incorrectly escaped
+
+Run `49788707765` tested source commit `1243e312e4aaa933c8b691e73ecdbe38e499a575`.
+The workflow stopped at the committed-whitespace gate because ADR-056 had
+an extra blank line at EOF. Repository tests (452) and Project Metadata
+passed; Rustfmt, kernel build, QEMU and ISO steps were not reached.
+
+Source inspection found the earlier QEMU parser normalization was encoded as
+`gsub(/\\r/, "", $i)` (two backslashes in the AWK source), which matches a
+literal backslash-r sequence rather than a carriage-return character. The
+correct AWK source is `gsub(/\r/, "", $i)`. The follow-up now fixes the
+escaping and adds a Python regression assertion to prevent recurrence.
+This is a CI parser correction only; it does not change APIC or memory
+ownership behavior.
+
 ## CI Run 49786928536 — metadata whitespace gate
 
 Run `49786928536` checked out exact commit

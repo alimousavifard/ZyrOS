@@ -68,6 +68,14 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             script,
         )
 
+    def test_retained_ownership_parser_normalizes_carriage_returns(self):
+        script = (ROOT / "scripts/test-qemu.sh").read_text()
+        self.assertIn('gsub(/\\r/, "", $i);', script)
+        self.assertNotIn('gsub(/\\\\r/, "", $i);', script)
+        normalize_at = script.index('gsub(/\\r/, "", $i);')
+        split_at = script.index("split($i, pair, \"=\");", normalize_at)
+        self.assertLess(normalize_at, split_at)
+
     def test_parent_path_and_leaf_slots_fail_closed(self):
         source = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
         for expected in (
