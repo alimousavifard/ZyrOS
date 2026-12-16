@@ -3430,8 +3430,7 @@ pub fn run(
     // can return its slots. Failed construction needs its own reachability
     // check before attempting to clear partially written private tables.
     let (
-        offline_subtree_report,
-        offline_subtree_error,
+        offline_outcome,
         frames_for_cleanup,
         retained_frame_tokens_verified,
         retained_buddy_allocated_frames,
@@ -3473,7 +3472,7 @@ pub fn run(
             if aliases != nx_transition.post_alias_audit || aliases.executable_entries != 0 {
                 return Err("retained APIC table zone alias audit changed");
             }
-            let pending = active_apic_transaction::revalidate_retained_subtree(
+            let proof = active_apic_transaction::revalidate_retained_subtree(
                 retained,
                 apic_mmio_candidate,
                 active,
@@ -3481,7 +3480,7 @@ pub fn run(
                 active_page_table_frame_storage,
             )
             .map_err(|error| error.as_str())?;
-            let proof = pending.proof();
+            // Report the checked phases only after cancellation returns the slots.
             serial::write_str("[APIC-RETAINED-PREFLIGHT] frames=");
             serial::write_dec_u64(live.allocated_frames());
             serial::write_str(" entries_checked=");
@@ -3496,20 +3495,24 @@ pub fn run(
             serial::write_dec_u64(proof.swap_rejected as u64);
             serial::write_str(" active_root_pte_writes=0 tlb_invalidations=0 status=passed\r\n");
 
-            // Deliberate cancellation exercises the complete pre-publication
-            // handoff. Any conflict stops boot before the first frame clear.
-            let slots = pending
-                .abort(
-                    apic_mmio_candidate,
-                    active,
-                    direct_map,
-                    active_page_table_frame_storage,
-                )
-                .map_err(|error| error.as_str())?;
+            let outcome = match proof.cas_probe {
+                Ok(conflicts) => {
+                    serial::write_str("[APIC-PARENT-CAS-PROBE] parent_level=");
+                    serial::write_dec_u64(report.parent_level() as u64);
+                    serial::write_str(" parent_index=");
+                    serial::write_dec_u64(report.parent_index() as u64);
+                    serial::write_str(" conflicts_rejected=");
+                    serial::write_dec_u64(conflicts as u64);
+                    serial::write_str(" local_installs=1 active_root_pte_writes=0");
+                    serial::write_str(" tlb_invalidations=0");
+                    serial::write_str(" status=passed\r\n");
+                    Ok(report)
+                }
+                Err(error) => Err(error.as_str()),
+            };
             (
-                Some(report),
-                None,
-                slots,
+                outcome,
+                proof.slots,
                 tokens_verified,
                 live.allocated_frames(),
                 live.free_frames(),
@@ -3525,7 +3528,7 @@ pub fn run(
                 slots,
             )
             .map_err(|failure| failure.as_str())?;
-            (None, Some(error.as_str()), slots, false, 0, 0)
+            (Err(error.as_str()), slots, false, 0, 0)
         }
     };
 
@@ -3581,12 +3584,6 @@ pub fn run(
         stack_end,
     );
 
-    let offline_subtree_report = offline_subtree_report
-        .ok_or(offline_subtree_error.unwrap_or("offline APIC subtree construction failed"))?;
-    if !retained_frame_tokens_verified {
-        return Err("retained APIC subtree lost one or more Buddy frame tokens before cleanup");
-    }
-
     let final_accounting = manager
         .audit()
         .map_err(|_| "final Buddy experiment metadata audit failed")?;
@@ -3599,6 +3596,10 @@ pub fn run(
         || final_accounting.largest_free_order() != Some(4)
     {
         return Err("Buddy experiment did not restore the complete 16-frame zone");
+    }
+    let offline_subtree_report = offline_outcome?;
+    if !retained_frame_tokens_verified {
+        return Err("retained APIC subtree lost one or more Buddy frame tokens before cleanup");
     }
     {
         use crate::arch::x86_64::serial;

@@ -13,6 +13,8 @@
 //! evidence but never writes an active-root PTE, executes no TLB instruction,
 //! changes CR3, or dereferences an APIC/IOAPIC virtual address.
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use crate::arch::x86_64::{
     activation::{self, PagingCpuState},
     direct_map::DirectMapView,
@@ -409,6 +411,7 @@ pub(crate) enum ActiveApicTransactionPlanError {
     TlbPlanFailed,
     TlbPairAuditFailed,
     AbortConflictAccepted,
+    ParentCasProbeFailed,
     UnsupportedTlbStrategy,
     PatSnapshotChanged,
     InvalidEvidence,
@@ -491,6 +494,9 @@ impl ActiveApicTransactionPlanError {
             }
             Self::TargetLeafAlreadyOccupied => {
                 "active APIC window target or guard leaf is not exactly empty"
+            }
+            Self::ParentCasProbeFailed => {
+                "APIC parent CAS probe failed slot validation or exact-zero comparison"
             }
             Self::AbortConflictAccepted => {
                 "APIC abort accepted a conflicting parent in the local rejection probe"
@@ -1082,8 +1088,11 @@ fn audit_offline_entries<T: PhysicalFrameToken>(
     Ok(required_frames * PAGE_TABLE_ENTRY_COUNT)
 }
 
-/// Read-only diagnostics for the paired plans.
-pub(crate) struct RetainedPreflightReport {
+/// The outer Buddy experiment receives only the reclaimed borrow and
+/// diagnostics. Neither plan array crosses the call boundary.
+pub(crate) struct CheckedApicAbort<'frames, T: PhysicalFrameToken> {
+    pub(crate) slots: &'frames mut [Option<T>],
+    pub(crate) cas_probe: Result<u8, ActiveApicTransactionPlanError>,
     pub(crate) entries_checked: usize,
     pub(crate) pre_plans: usize,
     pub(crate) post_plans: usize,
@@ -1091,25 +1100,60 @@ pub(crate) struct RetainedPreflightReport {
     pub(crate) swap_rejected: bool,
 }
 
-/// 02c-1c keeps both local plan sets and the exclusive token borrow together.
-/// No automatic reclamation is safe when the active path is uncertain.
+// Keep the two arrays in the preflight stack frame. Their exclusive
+// borrows and the token guard share a single, private cancellation path.
 #[must_use = "abort the unpublished transaction explicitly or stop boot"]
-pub(crate) struct UnpublishedApicTransaction<'frames, T: PhysicalFrameToken> {
+struct UnpublishedApicTransaction<'frames, 'plans, T: PhysicalFrameToken> {
     retained: RetainedOfflineApicSubtree<'frames, T>,
-    pre: WindowPlans,
-    post: WindowPlans,
-    proof: RetainedPreflightReport,
+    pre: &'plans mut WindowPlans,
+    post: &'plans mut WindowPlans,
 }
 
-impl<'frames, T: PhysicalFrameToken> UnpublishedApicTransaction<'frames, T> {
-    pub(crate) fn proof(&self) -> &RetainedPreflightReport {
-        &self.proof
+impl<'frames, T: PhysicalFrameToken> UnpublishedApicTransaction<'frames, '_, T> {
+    // Only the address arithmetic uses the live parent. The probe never
+    // creates an atomic reference into an active page table.
+    fn probe_parent_cas(
+        &self,
+        direct_map: &DirectMapView,
+    ) -> Result<u8, ActiveApicTransactionPlanError> {
+        let base = &self.retained.baseline;
+        let parent = base
+            .target_path
+            .first_missing_parent()
+            .ok_or(ActiveApicTransactionPlanError::InvalidPageTablePath)?;
+        let index = parent.entry_index as usize;
+        let offset = index * PAGE_TABLE_ENTRY_BYTES;
+        let address = direct_map
+            .offset()
+            .checked_add(parent.table_physical_address)
+            .and_then(|table| table.checked_add(offset as u64))
+            .ok_or(ActiveApicTransactionPlanError::ArithmeticOverflow)?;
+        if !self.retained.frame_tokens_complete()
+            || parent.raw_entry != 0
+            || parent.table_level != self.retained.report.parent_level()
+            || parent.entry_index != self.retained.report.parent_index()
+            || !(2..=base.paging_state.paging_levels()).contains(&parent.table_level)
+            || index >= PAGE_TABLE_ENTRY_COUNT
+            || index != page_table_index(base.window.base().value(), parent.table_level)
+            || parent.table_physical_address % PAGE_BYTES != 0
+            || address % core::mem::align_of::<AtomicU64>() as u64 != 0
+        {
+            return Err(ActiveApicTransactionPlanError::ParentCasProbeFailed);
+        }
+
+        // The first token names the highest private table of the suffix.
+        let child = self.retained.frame_addresses[0];
+        let mask = ((1u64 << base.paging_state.physical_address_bits()) - 1) & !(PAGE_BYTES - 1);
+        if child == 0 || child & !mask != 0 || child == parent.table_physical_address {
+            return Err(ActiveApicTransactionPlanError::OfflineFrameInvalid);
+        }
+        probe_exact_zero_cas(child | PRESENT | WRITABLE | NX_BIT)
     }
 
     // The only transition out of this state is cancellation before publication.
     // A rejected check never hands the slots to the clear/release path.
     #[inline(never)]
-    pub(crate) fn abort(
+    fn abort(
         self,
         candidate: ApicMmioCandidate,
         active: &PageTableInspector<'_>,
@@ -1118,8 +1162,8 @@ impl<'frames, T: PhysicalFrameToken> UnpublishedApicTransaction<'frames, T> {
     ) -> Result<&'frames mut [Option<T>], ActiveApicTransactionPlanError> {
         let base = &self.retained.baseline;
         if !self.retained.frame_tokens_complete()
-            || !covers_window(&self.pre, base.window, base.tlb_state)
-            || !covers_window(&self.post, base.window, base.tlb_state)
+            || !covers_window(self.pre, base.window, base.tlb_state)
+            || !covers_window(self.post, base.window, base.tlb_state)
         {
             return Err(ActiveApicTransactionPlanError::InvalidEvidence);
         }
@@ -1147,6 +1191,55 @@ impl<'frames, T: PhysicalFrameToken> UnpublishedApicTransaction<'frames, T> {
         verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
         Ok(self.retained.into_frame_slots())
     }
+}
+
+// This type owns its storage. It cannot wrap a borrowed hardware slot.
+// For an absent parent there is no valid A/D transition to merge. A single
+// strong CAS rejects every nonzero value, even a duplicate installation.
+struct LocalParentSlot(AtomicU64);
+
+impl LocalParentSlot {
+    #[inline(never)]
+    fn try_install(&self, desired: u64) -> Result<u64, u64> {
+        let entry = &self.0;
+        entry.compare_exchange(0, desired, Ordering::AcqRel, Ordering::Acquire)
+    }
+
+    fn rejects_unchanged(&self, desired: u64, expected: u64) -> bool {
+        self.try_install(desired) == Err(expected) && self.0.load(Ordering::Acquire) == expected
+    }
+}
+
+#[inline(never)]
+fn probe_exact_zero_cas(desired: u64) -> Result<u8, ActiveApicTransactionPlanError> {
+    const ACCESSED: u64 = 1 << 5;
+    const DIRTY: u64 = 1 << 6;
+    const SOFTWARE: u64 = 1 << 9;
+
+    let slot = LocalParentSlot(AtomicU64::new(0));
+    if slot.try_install(desired) != Ok(0)
+        || slot.0.load(Ordering::Acquire) != desired
+        || !slot.rejects_unchanged(desired, desired)
+    {
+        return Err(ActiveApicTransactionPlanError::ParentCasProbeFailed);
+    }
+
+    let mut conflicts = 1u8;
+    for observed in [
+        ACCESSED,
+        DIRTY,
+        ACCESSED | DIRTY,
+        SOFTWARE,
+        desired & !NX_BIT,
+        desired | ACCESSED | DIRTY,
+    ] {
+        let occupied = LocalParentSlot(AtomicU64::new(observed));
+        if !occupied.rejects_unchanged(desired, observed) {
+            return Err(ActiveApicTransactionPlanError::ParentCasProbeFailed);
+        }
+        conflicts += 1;
+    }
+    Ok(conflicts)
 }
 
 impl OfflineBaseline {
@@ -1212,6 +1305,7 @@ pub(crate) fn audit_reclaim_frames<'a, T: PhysicalFrameToken>(
 
 /// 02c-1a rechecks the private suffix under the original exclusive borrow.
 /// 02c-1b independently plans both sides of a future publication.
+/// 02c-2a exercises only a stack-local atomic slot before checked abort.
 /// The caller audits all zone aliases first. No result authorizes publication.
 #[inline(never)]
 pub(crate) fn revalidate_retained_subtree<'frames, T: PhysicalFrameToken>(
@@ -1220,7 +1314,7 @@ pub(crate) fn revalidate_retained_subtree<'frames, T: PhysicalFrameToken>(
     active: &PageTableInspector<'_>,
     direct_map: &DirectMapView,
     active_table_storage: &mut [PageTableFrameRecord],
-) -> Result<UnpublishedApicTransaction<'frames, T>, ActiveApicTransactionPlanError> {
+) -> Result<CheckedApicAbort<'frames, T>, ActiveApicTransactionPlanError> {
     if !retained.frame_tokens_complete() || direct_map.frame_size().bytes() != PAGE_BYTES {
         return Err(ActiveApicTransactionPlanError::OfflineFrameInvalid);
     }
@@ -1287,17 +1381,23 @@ pub(crate) fn revalidate_retained_subtree<'frames, T: PhysicalFrameToken>(
         fresh.paging_state,
         fresh.tlb_state,
     )?;
-    Ok(UnpublishedApicTransaction {
+    let pending = UnpublishedApicTransaction {
         retained,
-        pre,
-        post,
-        proof: RetainedPreflightReport {
-            entries_checked: checked,
-            pre_plans,
-            post_plans,
-            gap_rejected,
-            swap_rejected,
-        },
+        pre: &mut pre,
+        post: &mut post,
+    };
+    // A local probe failure cannot publish anything. Defer its diagnostic
+    // through checked cleanup. An unsafe abort still stops immediately.
+    let cas_probe = pending.probe_parent_cas(direct_map);
+    let slots = pending.abort(candidate, active, direct_map, active_table_storage)?;
+    Ok(CheckedApicAbort {
+        slots,
+        cas_probe,
+        entries_checked: checked,
+        pre_plans,
+        post_plans,
+        gap_rejected,
+        swap_rejected,
     })
 }
 

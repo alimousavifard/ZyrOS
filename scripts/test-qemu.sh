@@ -1060,7 +1060,8 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
 
   # Reconcile the prefix probes against the independent Buddy event counters.
   # The detached experiment also acquires one frame per paging level plus one backing frame.
-  if ! awk -v required="$ACTIVE_MISSING_TABLES" -v levels="$ACTIVE_PAGING_LEVELS" -v plans="$ACTIVE_TLB_PLAN_COUNT" '
+  if ! awk -v required="$ACTIVE_MISSING_TABLES" -v levels="$ACTIVE_PAGING_LEVELS" -v plans="$ACTIVE_TLB_PLAN_COUNT" \
+      -v parent_level="$TARGET_FIRST_MISSING_LEVEL" -v parent_index="$TARGET_MISSING_PARENT_INDEX" '
     function fields(out, i, pair) {
       sub(/\r$/, "")
       for (i = 2; i <= NF; i++) {
@@ -1072,8 +1073,12 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
       if (++preflights != 1 || NF != 10) exit 1
       fields(preflight)
     }
+    $1 == "[APIC-PARENT-CAS-PROBE]" {
+      if (preflights != 1 || ++probes != 1 || NF != 8) exit 1
+      fields(cas)
+    }
     $1 == "[APIC-RETAINED-ABORT]" {
-      if (preflights != 1 || ++aborts != 1 || NF != 9) exit 1
+      if (probes != 1 || ++aborts != 1 || NF != 9) exit 1
       fields(reclaim)
     }
     $1 == "[APIC-RETAINED-OWNERSHIP]" {
@@ -1096,6 +1101,12 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
           preflight["gap_rejected"] !~ /^1$/ || preflight["swap_rejected"] !~ /^1$/ ||
           preflight["active_root_pte_writes"] !~ /^0$/ || preflight["tlb_invalidations"] !~ /^0$/ ||
           preflight["status"] != "passed") exit 1
+      if (probes != 1 || cas["parent_level"] !~ /^[2-5]$/ ||
+          cas["parent_level"] != parent_level || cas["parent_level"] != required + 1 ||
+          cas["parent_index"] !~ /^(0|[1-9][0-9]*)$/ || cas["parent_index"] > 511 ||
+          cas["parent_index"] != parent_index || cas["local_installs"] !~ /^1$/ ||
+          cas["conflicts_rejected"] !~ /^7$/ || cas["active_root_pte_writes"] !~ /^0$/ ||
+          cas["tlb_invalidations"] !~ /^0$/ || cas["status"] != "passed") exit 1
       if (aborts != 1 ||
           reclaim["frames_cleared"] !~ /^[1-4]$/ || reclaim["frames_cleared"] != required ||
           reclaim["zero_entries"] !~ /^[1-9][0-9]*$/ ||
@@ -1123,7 +1134,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
           buddy["releases"] !~ /^[1-9][0-9]*$/ || buddy["releases"] != events) exit 1
     }
   ' "$SERIAL_LOG"; then
-    echo "BOOT DIAGNOSIS: APIC preflight, paired plans, abort, Buddy accounting or ownership did not reconcile." >&2
+    echo "BOOT DIAGNOSIS: APIC preflight, parent CAS probe, abort, Buddy accounting or ownership did not reconcile." >&2
     exit 1
   fi
 
@@ -1368,6 +1379,7 @@ else
     || grep -Fq '[APIC-ACTIVE-TXN-PLAN]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-ACTIVE-SUBTREE]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-RETAINED-PREFLIGHT]' "$SERIAL_LOG" 2>/dev/null \
+    || grep -Fq '[APIC-PARENT-CAS-PROBE]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-RETAINED-ABORT]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-RETAINED-OWNERSHIP]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[BUDDY-HHDM-ACTIVE]' "$SERIAL_LOG" 2>/dev/null \

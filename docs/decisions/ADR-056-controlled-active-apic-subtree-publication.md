@@ -400,3 +400,34 @@ heap allocation or global plan buffer is required. Stack cost remains
 subject to the next CI measurement. This is a pre-publication exercise.
 Post-publication ownership, the aligned atomic access contract, contention
 tests and the fail-stop path for reachable tables remain separate work.
+
+## 02c-2a candidate — exact-zero CAS on private storage
+
+Run `49895734792` accepts the checked abort on `18c5c8b`. Before any
+active mutation, derive the proposed parent value from the first retained
+frame and Present, Writable and NX flags. Check its physical width and
+alignment, and match the recorded missing parent to the window index,
+table level and calculated aligned HHDM address. Do not convert the
+address into an atomic reference.
+
+Use an owned local AtomicU64. One strong compare-exchange from exact
+zero must succeed. Require the observed conflicting word and unchanged
+readback on each of seven failures. Exercise a duplicate installation,
+Accessed alone, Dirty alone, both bits, a software bit, a present child
+without NX and a present child with both A/D bits. An absent parent has
+no legitimate nonzero state to merge or retry. The existing ADR-052
+probe still covers preserving A/D during edits to present entries.
+These deterministic observations do not exercise concurrent CPUs.
+
+Keep the two fixed-capacity arrays in the retained preflight function.
+The private transaction holds exclusive borrows until it consumes the
+guard on cancellation. Return only the slots and diagnostics. If the
+local probe fails, still attempt the checked abort and propagate the
+error after the release and Buddy baseline audit. If reachability is
+uncertain, stop before touching the private frames.
+
+The next review must settle exclusive atomic access and the lifetime of
+reachable tables before connecting a live slot. In particular the current
+path walker uses volatile reads. The probe grants no authority to overlap
+those accesses with a live atomic reference. The new preflight, CAS and
+abort records are diagnostic evidence, never a publication marker.

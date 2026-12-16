@@ -1,3 +1,14 @@
+## WP05 02c-2a — exact-zero parent CAS rehearsal
+
+- `test(apic): probe exact-zero parent CAS and scope retained TLB buffers`
+- Based on `18c5c8b894dc8cade76353d55513bbdb71050e0b`, Run `49895734792`.
+- Verify the parent level, index and alignment. Exercise one installation
+  and seven conflicts on private atomic storage. Retain both plan buffers
+  inside preflight and propagate probe errors after checked cancellation.
+- Pending exact-commit CI. No publication, INVLPG execution or MMIO.
+
+## History of earlier candidates
+
 ## WP05 02c-1c — checked cancellation of an unpublished APIC transaction
 
 - `feat(apic): bind retained plans to frame ownership and verify abort`
@@ -6,8 +17,6 @@
   Recheck the live hierarchy, reject a simulated parent conflict and verify
   the contents of cleared frames before release. Require ordered CI evidence.
 - Candidate pending CI. No active APIC PTE write, TLB execution or MMIO.
-
-## History of earlier candidates
 
 ## WP05 02c-1b — paired TLB plans for retained APIC tables
 
