@@ -1,3 +1,27 @@
+## WP05 02c-0b retained-token integrity rehearsal — local candidate
+
+Based on the exact Run332 source commit `e4c3e77d68caa61fcdb1551532604c686e5c7d9f`,
+the next QEMU-only increment adds a read-only `frame_tokens_complete()` check
+to `RetainedOfflineApicSubtree`. The check verifies that the borrowed token
+slice has exactly the report's frame count and that every slot remains
+populated while the exclusive retention guard is still alive. The Buddy
+orchestrator records this proof before consuming the guard for the existing
+02b abort/reclaim path.
+
+A new `[APIC-RETAINED-OWNERSHIP]` serial marker reports the frame count,
+token-slot verification, zero active-root PTE writes and zero TLB invalidations.
+The QEMU parser requires the marker in specialized profiles and forbids it in
+Normal Boot. This is an ownership-integrity rehearsal plus explicit pre-release
+abort proof; it does **not** yet keep the tokens alive across a returned
+transaction, implement a publication preflight plan, or authorize active PTE
+publication.
+
+Local checks on this candidate: 452 repository Python tests passed; the 10
+focused APIC transaction tests passed; Project Metadata passed; `bash -n
+scripts/test-qemu.sh` passed. Rustfmt, Cargo build, Clippy, ISO and QEMU were
+not run locally because the Rust toolchain is unavailable in this environment.
+Exact-commit CI is required before acceptance.
+
 ## WP05 02c-0 local implementation candidate — Run331 Rustfmt fix prepared
 
 Based on the Run329 accepted source snapshot, the APIC offline-subtree builder

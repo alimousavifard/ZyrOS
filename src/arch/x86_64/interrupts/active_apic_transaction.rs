@@ -182,6 +182,13 @@ impl<'frames, T: PhysicalFrameToken> RetainedOfflineApicSubtree<'frames, T> {
         self.report
     }
 
+    /// Verify that every frame slot remains populated while this guard holds
+    /// the exclusive borrow. This does not expose or transfer the tokens.
+    pub(crate) fn frame_tokens_complete(&self) -> bool {
+        self.frames.len() == self.report.frame_count as usize
+            && self.frames.iter().all(|frame| frame.is_some())
+    }
+
     /// Consume the retention guard only when the caller is ready to perform
     /// explicit cleanup or transfer the still-owned tokens to a later gate.
     pub(crate) fn into_frame_slots(self) -> &'frames mut [Option<T>] {

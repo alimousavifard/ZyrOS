@@ -1058,6 +1058,29 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
   fi
   read -r ACTIVE_MISSING_TABLES ACTIVE_PAGING_LEVELS TARGET_PATH_ENTRIES TARGET_FIRST_MISSING_LEVEL TARGET_MISSING_LEVEL_MASK TARGET_MISSING_PARENT_TABLE TARGET_MISSING_PARENT_INDEX TARGET_LEAF_TABLE_PRESENT TARGET_LEAF_INDEX_FIRST TARGET_LEAF_INDEX_LAST TRAILING_GUARD_LEAF_INDEX LEADING_GUARD_PATH_ENTRIES LEADING_GUARD_FIRST_MISSING_LEVEL LEADING_GUARD_MISSING_LEVEL_MASK LEADING_GUARD_MISSING_PARENT_TABLE LEADING_GUARD_MISSING_PARENT_INDEX LEADING_GUARD_LEAF_TABLE_PRESENT LEADING_GUARD_LEAF_INDEX <<< "$ACTIVE_PATH_FIELDS"
 
+  RETAINED_OWNERSHIP_LINE="$(grep -E '^\[APIC-RETAINED-OWNERSHIP\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
+  RETAINED_OWNERSHIP_FIELDS="$(awk '{
+    for (i = 1; i <= NF; i++) {
+      split($i, pair, "=");
+      values[pair[1]] = pair[2];
+    }
+    printf "%s %s %s %s %s",
+      values["frames"], values["token_slots_verified"],
+      values["active_root_pte_writes"], values["tlb_invalidations"], values["status"];
+  }' <<<"$RETAINED_OWNERSHIP_LINE")"
+  if [[ -z "$RETAINED_OWNERSHIP_FIELDS" ]]; then
+    echo "BOOT DIAGNOSIS: retained APIC frame ownership evidence could not be parsed." >&2
+    exit 1
+  fi
+  read -r RETAINED_FRAMES RETAINED_TOKENS_VERIFIED RETAINED_ACTIVE_WRITES RETAINED_TLB_INVALIDATIONS RETAINED_STATUS <<< "$RETAINED_OWNERSHIP_FIELDS"
+  if (( RETAINED_FRAMES != ACTIVE_MISSING_TABLES \
+      || RETAINED_TOKENS_VERIFIED != 1 \
+      || RETAINED_ACTIVE_WRITES != 0 \
+      || RETAINED_TLB_INVALIDATIONS != 0 )) || [[ "$RETAINED_STATUS" != "passed" ]]; then
+    echo "BOOT DIAGNOSIS: retained APIC frame-token ownership proof did not reconcile." >&2
+    exit 1
+  fi
+
   ACTIVE_SUBTREE_LINE="$(grep -E '^\[APIC-ACTIVE-SUBTREE\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
   ACTIVE_SUBTREE_FIELDS="$(awk '{
     for (i = 1; i <= NF; i++) {
@@ -1298,6 +1321,7 @@ else
     || grep -Fq '[APIC-ACTIVE-TABLE-NX-ROLLBACK-TEST]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-ACTIVE-TXN-PLAN]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-ACTIVE-SUBTREE]' "$SERIAL_LOG" 2>/dev/null \
+    || grep -Fq '[APIC-RETAINED-OWNERSHIP]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[BUDDY-HHDM-ACTIVE]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[BUDDY-HHDM-NX-PREFLIGHT]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[BUDDY-PHYSICAL-ALIASES]' "$SERIAL_LOG" 2>/dev/null \

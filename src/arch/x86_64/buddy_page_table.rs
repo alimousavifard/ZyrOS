@@ -171,6 +171,7 @@ pub struct BuddyPageTableExperimentReport {
     apic_active_plan_frames_zeroed: u8,
     apic_active_plan_frames_cleared: u8,
     apic_active_plan_frames_released: u8,
+    apic_retained_frame_tokens_verified: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -419,6 +420,10 @@ impl BuddyPageTableExperimentReport {
 
     pub(crate) const fn apic_active_plan_frames_released(self) -> u8 {
         self.apic_active_plan_frames_released
+    }
+
+    pub(crate) const fn apic_retained_frame_tokens_verified(self) -> bool {
+        self.apic_retained_frame_tokens_verified
     }
 }
 
@@ -3311,15 +3316,28 @@ pub fn run(
     // cleanup/release, making the ownership boundary visible in the type
     // system. On build failure, the partially written but still-owned slots
     // follow the same fail-closed clear-and-release path.
-    let (offline_subtree_report, offline_subtree_error, frames_for_cleanup) =
-        match offline_subtree_result {
-            Ok(retained) => (Some(retained.report()), None, retained.into_frame_slots()),
-            Err(error) => (
+    let (
+        offline_subtree_report,
+        offline_subtree_error,
+        frames_for_cleanup,
+        retained_frame_tokens_verified,
+    ) = match offline_subtree_result {
+        Ok(retained) => {
+            let tokens_verified = retained.frame_tokens_complete();
+            (
+                Some(retained.report()),
                 None,
-                Some(error.as_str()),
-                &mut active_transaction_frames[..required_active_table_frames],
-            ),
-        };
+                retained.into_frame_slots(),
+                tokens_verified,
+            )
+        }
+        Err(error) => (
+            None,
+            Some(error.as_str()),
+            &mut active_transaction_frames[..required_active_table_frames],
+            false,
+        ),
+    };
 
     // 02b deliberately exercises the abort/reclaim path. The retention guard
     // is consumed only here, after the offline table audit has completed.
@@ -3370,6 +3388,9 @@ pub fn run(
 
     let offline_subtree_report = offline_subtree_report
         .ok_or(offline_subtree_error.unwrap_or("offline APIC subtree construction failed"))?;
+    if !retained_frame_tokens_verified {
+        return Err("retained APIC subtree lost one or more Buddy frame tokens before cleanup");
+    }
 
     let final_accounting = manager
         .audit()
@@ -3466,5 +3487,6 @@ pub fn run(
         apic_active_plan_frames_zeroed: required_active_table_frames as u8,
         apic_active_plan_frames_cleared: active_plan_frames_cleared as u8,
         apic_active_plan_frames_released: active_plan_frames_released as u8,
+        apic_retained_frame_tokens_verified: retained_frame_tokens_verified,
     })
 }

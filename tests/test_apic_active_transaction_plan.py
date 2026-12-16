@@ -217,6 +217,9 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         buddy = (ROOT / "src/arch/x86_64/buddy_page_table.rs").read_text()
         self.assertIn("retained.report()", buddy)
         self.assertIn("retained.into_frame_slots()", buddy)
+        self.assertIn("retained.frame_tokens_complete()", buddy)
+        self.assertIn("apic_retained_frame_tokens_verified", buddy)
+        self.assertIn("frame_tokens_complete(&self)", source)
         self.assertIn("frames_for_cleanup", buddy)
         for expected in (
             "build_offline_apic_subtree(",
@@ -229,12 +232,15 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
 
         experiment = (ROOT / "src/boot/orchestrator/buddy_experiment.rs").read_text()
         self.assertIn("[APIC-ACTIVE-SUBTREE]", experiment)
+        self.assertIn("[APIC-RETAINED-OWNERSHIP]", experiment)
         self.assertIn(
             "active_root_pte_writes=0 tlb_invalidations=0 mmio_dereferences=0",
             experiment,
         )
 
         script = (ROOT / "scripts/test-qemu.sh").read_text()
+        self.assertIn("[APIC-RETAINED-OWNERSHIP]", script)
+        self.assertIn("RETAINED_TOKENS_VERIFIED != 1", script)
         self.assertIn("ZYROS_APIC_OFFLINE_SUBTREE_PASSED", script)
         self.assertIn("[APIC-ACTIVE-SUBTREE]", script)
         self.assertIn("SUBTREE_FRAMES != ACTIVE_MISSING_TABLES", script)

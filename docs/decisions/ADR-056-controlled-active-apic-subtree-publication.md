@@ -231,3 +231,20 @@ passed, including 10 focused APIC transaction tests. Rustfmt, Cargo build,
 Clippy, ELF/W^X, ISO and QEMU were not available in this environment; the
 candidate is not accepted until exact-commit CI verifies borrow checking,
 formatting and all runtime profiles.
+
+
+## 02c-0b retained-token integrity rehearsal
+
+The first retained-ownership runtime increment is intentionally limited to a
+read-only proof while `RetainedOfflineApicSubtree` still holds its exclusive
+borrow. `frame_tokens_complete()` verifies that the borrowed slice length
+matches the audited report's frame count and that every token slot remains
+populated. The QEMU-only caller records this proof before explicitly consuming
+the guard into the existing pre-publication abort/reclaim path.
+
+This proves the ownership guard's live token-slot invariant and exercises
+cleanup after the guard is consumed. It does not yet transfer ownership into a
+longer-lived transaction object or retain frames across a separate preflight
+call. The next increment must introduce that transaction lifetime without
+weakening the 02b Buddy quiescence regression.
+
