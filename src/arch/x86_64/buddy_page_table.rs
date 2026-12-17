@@ -3513,6 +3513,8 @@ pub fn run(
                     serial::write_dec_u64(probe.linked_allocated);
                     serial::write_str(" linked_free=");
                     serial::write_dec_u64(probe.linked_free);
+                    serial::write_str(" linked_entries=");
+                    serial::write_dec_u64(probe.linked_entries as u64);
                     serial::write_str(" local_unlinks=1");
                     serial::write_str(" local_installs=1 active_root_pte_writes=0");
                     serial::write_str(" tlb_invalidations=0");

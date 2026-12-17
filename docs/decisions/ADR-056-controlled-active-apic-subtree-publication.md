@@ -518,3 +518,32 @@ A future live mapping still needs an owner for its success path, fresh
 pre/post invalidations and translation checks. A mapping cannot survive
 return from this stack-owned experiment without a separate lifetime
 design. No successful live publication or rollback is claimed here.
+
+## 02c-2e candidate — carry the private link across a successful call
+
+Run `50070179764` accepted the 02c-2d failure path. On the successful
+path, make the link a value that borrows the transaction exclusively.
+It carries the exact installed word and probe counts. The owner retains
+the actual tokens, both plan buffers and access to the issuing manager.
+The link cannot be used after its consuming check. Dropping a link
+performs no cleanup. A separate abort still requires a zero local word,
+a verified inventory and a fresh live-parent check.
+
+After the stale unlink attempt, check that the local word still names
+the intended child. Audit the issuing zone and read the full ordered
+suffix again using the held tokens and the same prepared evidence.
+Check intermediate links, PAT-bound leaves, guard slots and unused
+entries. Only an exact compare-exchange may detach the link. Halt on
+a missing or changed word, inconsistent ownership or a bad entry.
+Require the serial field `linked_entries` to equal the independent
+preflight count of 512 entries per frame. Reuse the existing walker
+and frame storage. This adds one bounded scan to specialized boots.
+
+This scoped ownership lasts until explicit private detach. The reader
+uses exclusive frame views, valid here because the local atomic is
+inaccessible to the CPU page walker. Never use this reader on live
+tables. Before the first live CAS, specify whether the successful
+mapping is temporary or persistent. A temporary mapping requires
+verified unlink, invalidation and absence before reclaim. A persistent
+mapping requires ownership beyond the stack experiment. Either choice
+requires hardware-safe observation, including a policy for A/D changes.

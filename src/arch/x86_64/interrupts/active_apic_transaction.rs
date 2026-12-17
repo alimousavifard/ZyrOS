@@ -1128,8 +1128,8 @@ struct UnpublishedApicTransaction<
     local_parent: LocalParentSlot,
 }
 
-impl<'frames, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
-    UnpublishedApicTransaction<'frames, '_, T, B>
+impl<'frames, 'plans, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
+    UnpublishedApicTransaction<'frames, 'plans, T, B>
 {
     // The caller's workspace stays empty while we hold the actual Buddy
     // tokens. Neither ending the borrow nor dropping this guard returns them.
@@ -1197,9 +1197,9 @@ impl<'frames, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
     // Only the address arithmetic uses the live parent. The probe never
     // creates an atomic reference into an active page table.
     fn probe_parent_cas(
-        &self,
+        &mut self,
         direct_map: &DirectMapView,
-    ) -> Result<ParentProbeReport, ActiveApicTransactionPlanError> {
+    ) -> Result<LinkedLocalSubtree<'_, 'frames, 'plans, T, B>, ActiveApicTransactionPlanError> {
         let base = &self.retained.baseline;
         let parent = base
             .target_path
@@ -1324,13 +1324,38 @@ pub(crate) struct ParentProbeReport {
     pub(crate) blocked_returns: u8,
     pub(crate) linked_allocated: u64,
     pub(crate) linked_free: u64,
+    pub(crate) linked_entries: usize,
+}
+
+// A successful install may cross a call boundary, but cannot outlive the
+// issuing zone, frame tokens or plan buffers. This owns no hardware mapping.
+// Dropping it does not unlink anything. Abort independently demands zero.
+#[must_use = "verify the private subtree and explicitly detach it"]
+struct LinkedLocalSubtree<
+    'link,
+    'frames,
+    'plans,
+    T: PhysicalFrameToken,
+    B: PhysicalFrameBackend<FrameToken = T>,
+> {
+    owner: &'link mut UnpublishedApicTransaction<'frames, 'plans, T, B>,
+    desired: u64,
+    conflicts: u8,
+    held_tokens: u8,
+    blocked_returns: u8,
 }
 
 #[inline(never)]
-fn probe_exact_zero_cas<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
-    owner: &UnpublishedApicTransaction<'_, '_, T, B>,
+fn probe_exact_zero_cas<
+    'link,
+    'frames,
+    'plans,
+    T: PhysicalFrameToken,
+    B: PhysicalFrameBackend<FrameToken = T>,
+>(
+    owner: &'link mut UnpublishedApicTransaction<'frames, 'plans, T, B>,
     desired: u64,
-) -> Result<ParentProbeReport, ActiveApicTransactionPlanError> {
+) -> Result<LinkedLocalSubtree<'link, 'frames, 'plans, T, B>, ActiveApicTransactionPlanError> {
     const ACCESSED: u64 = 1 << 5;
     const DIRTY: u64 = 1 << 6;
     const SOFTWARE: u64 = 1 << 9;
@@ -1374,22 +1399,61 @@ fn probe_exact_zero_cas<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToke
         return Err(ActiveApicTransactionPlanError::ParentCasProbeFailed);
     }
     blocked_returns += 1;
-    // Check the issuing manager while the link is still present, after
-    // the stale unlink attempt. Do not detach on an accounting failure.
-    let linked_zone = owner
-        .audit_zone()
-        .unwrap_or_else(|error| owner.halt_retained(error));
-    if slot.try_unlink(desired) != Ok(desired) {
-        return Err(ActiveApicTransactionPlanError::ParentCasProbeFailed);
-    }
-    owner.check_return()?;
-    Ok(ParentProbeReport {
+    Ok(LinkedLocalSubtree {
+        owner,
+        desired,
         conflicts,
         held_tokens,
         blocked_returns,
-        linked_allocated: linked_zone.allocated_frames(),
-        linked_free: linked_zone.available_frames(),
     })
+}
+
+impl<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
+    LinkedLocalSubtree<'_, '_, '_, T, B>
+{
+    // Reuse the exact offline audit while the local parent names the child.
+    // Exclusive frame views are valid only because the active root cannot
+    // reach these tables. A hardware publication needs a separate reader.
+    #[inline(never)]
+    fn verify_and_detach(
+        self,
+        fresh: &PreparedActiveApicTransaction,
+        direct_map: &DirectMapView,
+    ) -> Result<ParentProbeReport, ActiveApicTransactionPlanError> {
+        let Self {
+            owner,
+            desired,
+            conflicts,
+            held_tokens,
+            blocked_returns,
+        } = self;
+        let slot = &owner.local_parent;
+        if slot.0.load(Ordering::Acquire) != desired {
+            owner.halt_retained(ActiveApicTransactionPlanError::ParentCasProbeFailed);
+        }
+        let linked_zone = owner
+            .audit_zone()
+            .unwrap_or_else(|error| owner.halt_retained(error));
+        let linked_entries = audit_offline_entries(
+            fresh,
+            &mut owner.held[..owner.retained.frames.len()],
+            &owner.retained.frame_addresses,
+            direct_map,
+        )
+        .unwrap_or_else(|error| owner.halt_retained(error));
+        if slot.try_unlink(desired) != Ok(desired) {
+            owner.halt_retained(ActiveApicTransactionPlanError::ParentStillLinked);
+        }
+        owner.check_return()?;
+        Ok(ParentProbeReport {
+            conflicts,
+            held_tokens,
+            blocked_returns,
+            linked_allocated: linked_zone.allocated_frames(),
+            linked_free: linked_zone.available_frames(),
+            linked_entries,
+        })
+    }
 }
 
 impl OfflineBaseline {
@@ -1541,7 +1605,7 @@ pub(crate) fn revalidate_retained_subtree<
     // offline builder's result and the outer Buddy stack frame.
     let mut held = core::array::from_fn(|_| None);
     held[..retained.frames.len()].swap_with_slice(retained.frames);
-    let pending = UnpublishedApicTransaction {
+    let mut pending = UnpublishedApicTransaction {
         zone,
         zone_frames,
         retained,
@@ -1552,7 +1616,9 @@ pub(crate) fn revalidate_retained_subtree<
     };
     // Abort may return tokens only after both the live and local checks.
     // A stuck local link deliberately stops boot without returning tokens.
-    let cas_probe = pending.probe_parent_cas(direct_map);
+    let cas_probe = pending
+        .probe_parent_cas(direct_map)
+        .and_then(|link| link.verify_and_detach(&fresh, direct_map));
     let slots = pending.abort(candidate, active, direct_map, active_table_storage);
     Ok(CheckedApicAbort {
         slots,

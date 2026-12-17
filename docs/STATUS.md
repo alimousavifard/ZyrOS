@@ -1,4 +1,49 @@
-## WP05 02c-2d — keep the issuing zone alive on failure, pending CI
+## WP05 02c-2e — scoped local link and full table readback, pending CI
+
+A successful private install now returns a single-use link that exclusively
+borrows the transaction. Its consumer checks the parent, the issuing zone
+and every entry in the held frames before exact detach. The independent
+live-path check still precedes any return to Buddy.
+
+Local validation used Rust 1.100.1 and QEMU 10.0.13 on q35 with one CPU,
+256 MiB RAM and no network. QMP used stdio because this host denied Unix
+socket creation. The committed CI harness retains its Unix transport.
+
+- Nine profiles passed. Each of the eight specialized boots checked 1,536
+  entries before install and again while linked, with three held frames,
+  13 free and 16 free after cleanup. The allocator recorded 11 allocations
+  and 11 releases. Normal boot omitted the experiment.
+- Five isolated builds simulated premature loss of the local parent, a
+  nonzero unused leaf entry, failed unlink, wrong zone capacity and a
+  rejected path check. All halted with three held tokens and empty return
+  slots before any release. Two additional compile checks rejected early
+  abort during the borrow (E0505) and reuse of a consumed link (E0382).
+  No test mutations are present in the candidate.
+- The production ELF matches Run 345 byte for byte by SHA-256. Relative to
+  a local rebuild of 02c-2d the exception ELF grew by 776 bytes to 687,736
+  bytes. Exception BSS stayed at 1,609,728 bytes. Minimum bootstrap stack
+  headroom remained 41,544 bytes. The extra pass reads 512 entries per
+  held frame, with no additional frame allocation or permanent workspace.
+- Both memory-core configurations and all 37 APIC transaction tests passed.
+  Of 479 Python tests, 477 passed locally. The two QMP Unix socket tests
+  need regular CI. Full CI acceptance remains pending.
+
+The link is private to the experiment. No active APIC page-table writes,
+APIC TLB invalidations or device access were added. Before live publication,
+choose an owner that lasts through the entire reachable interval and a
+reader compatible with hardware page walks. See ADR-056.
+
+## CI Run 50070179764 — WP05 02c-2d passed CI
+
+Run 345 on main at `b6b52a47e389195df24f160915e20bb86fa6ee24` passed
+in 2m 13s. All 477 Python tests passed, including both QMP socket tests.
+The nine QEMU profiles met their gates. Each specialized trace reported
+three held tokens, two blocked returns, three allocated and 13 free
+frames while linked, followed by a full 16-frame recovery. All five
+uploaded artifact ZIP hashes match the run. The source manifest lists
+284 files matching the local 02c-2d snapshot.
+
+### Earlier local checks for 02c-2d
 
 The transaction now borrows the issuing Buddy manager exclusively. After
 the stale unlink fails, reconcile the held tokens with the live manager

@@ -95,7 +95,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             "active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
             f"[APIC-PARENT-CAS-PROBE] parent_level={frames + 1} parent_index=508 "
             f"conflicts_rejected=7 held_tokens={frames} blocked_returns=2 "
-            f"linked_allocated={frames} linked_free={16 - frames} local_unlinks=1 "
+            f"linked_allocated={frames} linked_free={16 - frames} linked_entries={frames * 512} local_unlinks=1 "
             "local_installs=1 active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
             f"[APIC-RETAINED-ABORT] frames_cleared={frames} zero_entries={frames * 512} "
             f"frames_released={frames} free_frames=16 conflict_rejected=1 atomic_parent_zero=1 bad_slots_rejected=2 "
@@ -181,8 +181,8 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             "post.swap(0, post_plans - 1)", "let swap_rejected = !covers_window(&post",
             "post.swap(0, post_plans - 1)", "!gap_rejected", "!swap_rejected",
             "!covers_window(&pre", "!covers_window(&post", "verify_cpu_state(",
-            "let pending = UnpublishedApicTransaction", "retained,", "pre: &mut pre,", "post: &mut post,",
-            "pending.probe_parent_cas(", "pending.abort(", "Ok(CheckedApicAbort",
+            "let mut pending = UnpublishedApicTransaction", "retained,", "pre: &mut pre,", "post: &mut post,",
+            ".probe_parent_cas(", "link.verify_and_detach(", "pending.abort(", "Ok(CheckedApicAbort",
         )
         cursor = 0
         for token in steps:
@@ -260,7 +260,8 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
 
     def test_probe_error_still_requires_checked_abort_before_cleanup(self):
         tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
-        self.assertIn("let cas_probe = pending.probe_parent_cas(direct_map);", tx)
+        self.assertIn("letcas_probe=pending.probe_parent_cas(direct_map)"
+                      ".and_then(|link|link.verify_and_detach(&fresh,direct_map));", "".join(tx.split()))
         self.assertIn("pending.abort(candidate, active, direct_map, active_table_storage);", tx)
         buddy = (ROOT / "src/arch/x86_64/buddy_page_table.rs").read_text()
         step = buddy.split("let outcome = match proof.cas_probe", 1)[1]
@@ -276,7 +277,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         cursor = 0
         for step in ("audit_offline_entries(", "verify_cpu_state(", "let mut held = core::array::from_fn",
                      "held[..retained.frames.len()].swap_with_slice(retained.frames)",
-                     "let pending = UnpublishedApicTransaction", "held,", "pending.probe_parent_cas(",
+                     "let mut pending = UnpublishedApicTransaction", "held,", ".probe_parent_cas(", "link.verify_and_detach(",
                      "pending.abort("):
             cursor = preflight.index(step, cursor) + len(step)
         owner = tx.split("struct UnpublishedApicTransaction", 1)[1].split("fn probe_parent_cas(", 1)[0]
@@ -334,6 +335,35 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
                 drift = log.replace(f"linked_allocated={frames} linked_free={16-frames}",
                                     "linked_allocated=2 linked_free=14")
                 self.assertNotEqual(self.run_ownership_gate(drift, frames, levels).returncode, 0)
+
+    def test_linked_audit_requires_a_second_complete_entry_count(self):
+        for levels, frames in ((4, 1), (4, 2), (4, 3), (5, 4)):
+            count = frames * 512
+            token = f"linked_entries={count}"
+            log = self.ownership_log(frames, levels)
+            self.assertEqual(self.run_ownership_gate(log, frames, levels).returncode, 0)
+            for bad in ("", token + " " + token, f"linked_entries=0{count}", "linked_entries=0",
+                        f"linked_entries={count-1}", f"linked_entries={count+1}", "linked_entries=512.0",
+                        f"linked_entries={count+512}", f"unrelated={count}"):
+                with self.subTest(frames=frames, bad=bad):
+                    self.assertNotEqual(self.run_ownership_gate(log.replace(token, bad), frames, levels).returncode, 0)
+
+    def test_local_link_exclusively_borrows_transaction_until_consuming_audit(self):
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        link = tx.split("struct LinkedLocalSubtree", 1)[1].split("impl OfflineBaseline", 1)[0]
+        cursor = 0
+        for step in ("owner: &'link mut UnpublishedApicTransaction", "slot.try_install(desired)",
+                     "slot.try_unlink(desired & !NX_BIT)", "Ok(LinkedLocalSubtree {",
+                     "fn verify_and_detach(", "self,", "slot.0.load(Ordering::Acquire) != desired",
+                     "owner.halt_retained(", ".audit_zone()", "audit_offline_entries(",
+                     "&mut owner.held[..owner.retained.frames.len()]", "&owner.retained.frame_addresses",
+                     "owner.halt_retained(error)", "slot.try_unlink(desired) != Ok(desired)",
+                     "owner.halt_retained(", "owner.check_return()?", "Ok(ParentProbeReport"):
+            cursor = link.index(step, cursor) + len(step)
+        for forbidden in ("swap_with_slice", "into_frame_slots", "release_apic_frames", "write_u64"):
+            self.assertNotIn(forbidden, link)
+        self.assertNotIn("pub(crate) struct LinkedLocalSubtree", tx)
+        self.assertNotIn("Drop for LinkedLocalSubtree", tx)
 
     def test_transaction_borrows_issuing_manager_and_audits_inside_link(self):
         tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()

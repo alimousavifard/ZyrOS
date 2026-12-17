@@ -1,3 +1,12 @@
+## WP05 02c-2e — verify private table contents before detach
+
+- `feat(apic): scope the local link and verify held tables before detach`
+- Based on `b6b52a47e389195df24f160915e20bb86fa6ee24`, Run `50070179764`.
+- Borrow the transaction across the successful local install. Require
+  exact readback, zone accounting and a complete linked entry audit.
+- Nine local profiles, five fault boots and two compile checks completed.
+  CI pending. Active APIC publication and device access remain disabled.
+
 ## WP05 02c-2d — keep Buddy ownership on uncertain detach
 
 - `feat(apic): retain the Buddy manager and halt on uncertain detach`
