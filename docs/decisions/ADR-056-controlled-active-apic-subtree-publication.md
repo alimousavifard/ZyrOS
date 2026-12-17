@@ -633,3 +633,33 @@ live eviction, safe reclamation of a formerly reachable subtree or a
 remote shootdown. Before opening publication, specify a recovery path
 that retains ownership on an uncertain CAS, failed invalidation or
 ambiguous readback. Require independent evidence for a live rollback.
+
+### 02c-3d — distinguish attempted installation from an untouched slot
+
+A failed operation followed by a zero parent does not establish how
+the slot became zero. Arm the retained owner before the private CAS.
+Keep the phase separate from the atomic word and from the probe result.
+
+| Phase | Evidence required | Permitted action |
+|---|---|---|
+| Unattempted | Probe rejected before arming | Audit cleanup |
+| InstallArmed | Exact unlink with expected retry and removed word | Record detach |
+| Detached | Final window invalidation completed in full | Record invalidation |
+| Invalidated | Successful probe result | Audit cleanup |
+| Verified | Fresh audit passed, parent still zero and tokens intact | Transfer all tokens once |
+
+Reject all other phase/result combinations on entry to the audit.
+Recheck the owner at handoff. On ambiguity stop with the zone borrowed
+and return slots empty. Three negative checks on a zero parent exercise
+the actual handoff predicate before CAS, after detach and after the last
+invalidation. Report them separately from the three linked rejections.
+
+An error before arming can propagate through the Buddy cleanup path
+after a successful audit. The orchestrator halts after reporting it.
+Treat both terminal failure markers as reasons to request QMP shutdown
+and always fail the boot check.
+
+This rehearsal does not authorize recycling formerly live frames.
+A live publication requires separate evidence for exclusive access,
+hardware-visible translations, aliases and post-publication ownership.
+The exact-commit acceptance step remains open.

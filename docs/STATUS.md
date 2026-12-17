@@ -1,4 +1,54 @@
-## WP05 02c-3c — local INVLPG around a private parent, pending CI
+## WP05 02c-3d — frame return after a private CAS attempt, pending CI
+
+A zero parent after a failed probe could previously enter the same
+cleanup audit as a failure before installation. The retained owner now
+records the attempt before CAS. Only an untouched pre-install error or
+a successful detach with complete invalidation can enter the independent
+audit. Check unreachability, CPU state, zone and tokens before allowing
+handoff. Preserve the owner on ambiguous results. This applies to the
+private QEMU slot. Active APIC page-table publication remains disabled.
+
+Local validation used Rust 1.100.1 and QEMU 10.0.13 on q35 with one
+CPU, 256 MiB, networking off and QMP over stdio. CI keeps Unix sockets.
+
+- Nine boot profiles passed. Each of eight specialized profiles rejected
+  three returns while linked and three while the parent was zero but
+  recovery was incomplete. All recovered 16 free frames after 11
+  allocations and 11 releases. Normal boot excluded the probe.
+- In 25 separate injected failures, all three tokens remained held
+  and all return slots stayed empty. Eight new cases exercise an armed
+  error, lost link, detached error, short final count, lost invalidation
+  state, failed report, missing permit and premature handoff.
+- A separate rejection before arming passed the cleanup audit, restored
+  16 free frames and reported the expected error. The harness now quits
+  promptly on this terminal Buddy marker. This local control took about
+  one second after the change versus a 30-second timeout before it.
+- The filtered exception trace confirmed twelve ordered local INVLPG
+  operations. Both compile-fail checks and both memory-core variants
+  passed. The host fixture checked ten recovery state/result pairs,
+  46,080 table mutations and 10,400 parent mutations.
+- All 49 APIC transaction tests passed. Of 491 Python tests, 489 passed.
+  Two QMP transport tests failed during setup because this host prevents
+  AF_UNIX socket creation. Both tests passed on Run 349 for the base.
+- Production ELF matched the 480,304-byte Run 349 binary by SHA-256.
+  Borrowing page-table paths reduced the exception ELF's combined
+  PT_LOAD file sizes from 488,751 to 488,431 bytes. Its full file size
+  increased from 688,912 to 689,552 bytes. Page-rounded coverage stayed
+  unchanged. Stack high-water was 23,736 bytes with 41,544 bytes spare.
+
+Next, verify the exact candidate in CI. Before attempting live publication,
+review exclusive atomic access to the real parent and the lifetime of
+the issuing zone under every post-publication failure. Reserve 02c-4 for
+exact-commit acceptance under ADR-056.
+
+## CI Run 50127236539 — WP05 02c-3c passed CI
+
+Run 349 at `25f4fb7e1e472b02cc461ffcf014866f4929e6f1` on main
+passed 488 Python tests and all nine QEMU profiles in a 2m 12s workflow.
+The five supplied artifact hashes matched GitHub. All 284 source files
+matched the local 02c-3c tree including the platform lock.
+
+### Earlier local checks for 02c-3c
 
 The retained QEMU experiment now executes three four-page batches on
 the BSP. Each batch covers the lower guard, two targets and upper guard

@@ -3509,6 +3509,8 @@ pub fn run(
                     serial::write_dec_u64(probe.held_tokens as u64);
                     serial::write_str(" blocked_returns=");
                     serial::write_dec_u64(probe.blocked_returns as u64);
+                    serial::write_str(" recovery_blocks=");
+                    serial::write_dec_u64(probe.recovery_blocks as u64);
                     serial::write_str(" linked_allocated=");
                     serial::write_dec_u64(probe.linked_allocated);
                     serial::write_str(" linked_free=");

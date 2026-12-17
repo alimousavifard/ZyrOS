@@ -1,3 +1,13 @@
+## WP05 02c-3d — require recovery evidence before frame return
+
+- `fix(apic): retain frames on ambiguous private parent recovery`
+- Based on `25f4fb7e1e472b02cc461ffcf014866f4929e6f1`, Run `50127236539`.
+- Block handoff across CAS, detach and invalidation until an independent
+  audit succeeds. Borrow path records and exit QEMU promptly when the
+  Buddy experiment halts. Preserve the failure diagnosis.
+- Nine local profiles, 25 retained failures and one pre-install cleanup
+  control checked. CI pending. No live APIC mapping or register access.
+
 ## WP05 02c-3c — local invalidation on an unmapped window
 
 - `feat(apic): execute local INVLPG around the private parent probe`

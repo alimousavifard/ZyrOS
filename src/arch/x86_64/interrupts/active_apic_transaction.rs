@@ -95,11 +95,11 @@ impl PageTablePathPlan {
         leaf_index: 0,
     };
 
-    const fn leaf_table_present(self) -> bool {
+    const fn leaf_table_present(&self) -> bool {
         self.leaf_table_physical_address != 0
     }
 
-    const fn missing_level_mask(self) -> u8 {
+    const fn missing_level_mask(&self) -> u8 {
         let mut mask = 0u8;
         let mut index = 0usize;
         while index < self.missing_table_count as usize {
@@ -109,7 +109,7 @@ impl PageTablePathPlan {
         mask
     }
 
-    const fn first_missing_parent(self) -> Option<PageTableParentSlot> {
+    const fn first_missing_parent(&self) -> Option<PageTableParentSlot> {
         if self.first_missing_level == 0 || self.parent_slot_count == 0 {
             None
         } else {
@@ -415,6 +415,7 @@ pub(crate) enum ActiveApicTransactionPlanError {
     TlbPlanFailed,
     TlbPairAuditFailed,
     WindowInvalidationFailed,
+    RecoveryIncomplete,
     AbortConflictAccepted,
     ParentCasProbeFailed,
     ParentStillLinked,
@@ -514,6 +515,7 @@ impl ActiveApicTransactionPlanError {
             Self::AbortConflictAccepted => {
                 "APIC abort accepted a conflicting parent in the local rejection probe"
             }
+            Self::RecoveryIncomplete => "APIC frame recovery proof incomplete",
             Self::WindowInvalidationFailed => "APIC window local INVLPG did not complete",
             Self::TlbPairAuditFailed => {
                 "retained APIC pre/post plans failed exact coverage or rejection probes"
@@ -1172,6 +1174,27 @@ pub(crate) struct CheckedApicAbort<'frames, T: PhysicalFrameToken> {
     pub(crate) swap_rejected: bool,
 }
 
+// A zero parent is ambiguous after a CAS attempt. Remember the attempt
+// even on an error path, independently of the value subsequently read.
+// These states concern the private probe only, never a live publication.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Recovery {
+    Unattempted,
+    InstallArmed,
+    Detached,
+    Invalidated,
+    Verified,
+}
+
+impl Recovery {
+    fn permits_audit(self, probe_succeeded: bool) -> bool {
+        matches!(
+            (self, probe_succeeded),
+            (Self::Unattempted, false) | (Self::Invalidated, true)
+        )
+    }
+}
+
 // Keep the two arrays in the preflight stack frame. Their exclusive
 // borrows and the token guard share a single, private cancellation path.
 #[must_use = "abort the unpublished transaction explicitly or stop boot"]
@@ -1190,6 +1213,7 @@ struct UnpublishedApicTransaction<
     post: &'plans mut WindowPlans,
     held: [Option<T>; MAX_PAGE_TABLE_PARENT_LEVELS],
     local_parent: LocalParentSlot,
+    recovery: Recovery,
 }
 
 impl<'frames, 'plans, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
@@ -1206,6 +1230,23 @@ impl<'frames, 'plans, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken 
     }
 
     fn check_return(&self) -> Result<(), ActiveApicTransactionPlanError> {
+        self.check_unlinked()?;
+        if self.recovery != Recovery::Verified {
+            return Err(ActiveApicTransactionPlanError::RecoveryIncomplete);
+        }
+        Ok(())
+    }
+
+    // Probe the actual return gate while the slot is zero. A different
+    // rejection (e.g. missing tokens) does not count as a recovery block.
+    fn blocked_recovery_return(&self) -> u8 {
+        if self.check_return() != Err(ActiveApicTransactionPlanError::RecoveryIncomplete) {
+            self.halt_retained(ActiveApicTransactionPlanError::AbortConflictAccepted);
+        }
+        1
+    }
+
+    fn check_unlinked(&self) -> Result<(), ActiveApicTransactionPlanError> {
         if !self.frame_tokens_complete() {
             return Err(ActiveApicTransactionPlanError::OfflineFrameInvalid);
         }
@@ -1302,15 +1343,22 @@ impl<'frames, 'plans, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken 
     // A rejected check never hands the slots to the clear/release path.
     #[inline(never)]
     fn abort(
-        self,
+        mut self,
+        probe: &Result<ParentProbeReport, ActiveApicTransactionPlanError>,
         candidate: ApicMmioCandidate,
         active: &PageTableInspector<'_>,
         direct_map: &DirectMapView,
         storage: &mut [PageTableFrameRecord],
     ) -> &'frames mut [Option<T>] {
+        // A pre-install error may still use audited cleanup. Once armed,
+        // even an error accompanied by a zero readback must retain ownership.
+        if !self.recovery.permits_audit(probe.is_ok()) {
+            self.halt_retained(ActiveApicTransactionPlanError::RecoveryIncomplete);
+        }
         if let Err(error) = self.verify_detached(candidate, active, direct_map, storage) {
             self.halt_retained(error);
         }
+        self.recovery = Recovery::Verified;
         self.into_frame_slots()
     }
 
@@ -1321,7 +1369,7 @@ impl<'frames, 'plans, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken 
         direct_map: &DirectMapView,
         storage: &mut [PageTableFrameRecord],
     ) -> Result<(), ActiveApicTransactionPlanError> {
-        self.check_return()?;
+        self.check_unlinked()?;
         self.audit_zone()?;
         let base = &self.retained.baseline;
         if !covers_window(self.pre, base.window, base.tlb_state)
@@ -1347,7 +1395,7 @@ impl<'frames, 'plans, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken 
         )?;
         let paths = inspect_active_apic_paths(active, direct_map, base.window, tables)?;
         let (target, leading) = paths;
-        if !base.permits_abort(target, leading) {
+        if !base.permits_abort(&target, &leading) {
             return Err(ActiveApicTransactionPlanError::OfflineActivePathChanged);
         }
 
@@ -1355,7 +1403,7 @@ impl<'frames, 'plans, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken 
         // never touched. The positive check above guarantees a parent exists.
         let mut conflict = target;
         conflict.parent_slots[target.parent_slot_count as usize - 1].raw_entry |= PRESENT;
-        if base.permits_abort(conflict, leading) {
+        if base.permits_abort(&conflict, &leading) {
             return Err(ActiveApicTransactionPlanError::AbortConflictAccepted);
         }
         verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
@@ -1443,6 +1491,7 @@ pub(crate) struct ParentProbeReport {
     pub(crate) conflicts: u8,
     pub(crate) held_tokens: u8,
     pub(crate) blocked_returns: u8,
+    pub(crate) recovery_blocks: u8,
     pub(crate) linked_allocated: u64,
     pub(crate) linked_free: u64,
     pub(crate) linked_entries: usize,
@@ -1469,6 +1518,7 @@ struct LinkedLocalSubtree<
     conflicts: u8,
     held_tokens: u8,
     blocked_returns: u8,
+    recovery_blocks: u8,
 }
 
 #[inline(never)]
@@ -1483,7 +1533,12 @@ fn probe_exact_zero_cas<
     desired: u64,
 ) -> Result<LinkedLocalSubtree<'link, 'frames, 'plans, T, B>, ActiveApicTransactionPlanError> {
     let slot = &owner.local_parent;
-    owner.check_return()?;
+    owner.check_unlinked()?;
+    if owner.recovery != Recovery::Unattempted {
+        owner.halt_retained(ActiveApicTransactionPlanError::RecoveryIncomplete);
+    }
+    owner.recovery = Recovery::InstallArmed;
+    let recovery_blocks = owner.blocked_recovery_return();
     if slot.try_install(desired) != Ok(0)
         || slot.0.load(Ordering::Acquire) != desired
         || !slot.rejects_unchanged(desired, desired)
@@ -1527,6 +1582,7 @@ fn probe_exact_zero_cas<
         conflicts,
         held_tokens,
         blocked_returns,
+        recovery_blocks,
     })
 }
 
@@ -1548,6 +1604,7 @@ impl<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
             conflicts,
             held_tokens,
             blocked_returns,
+            mut recovery_blocks,
         } = self;
         let slot = &owner.local_parent;
         if slot.0.load(Ordering::Acquire) != desired {
@@ -1588,9 +1645,11 @@ impl<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
         if removed != accessed || simulated_accessed_retries != 1 {
             owner.halt_retained(ActiveApicTransactionPlanError::ParentCasProbeFailed);
         }
-        if let Err(error) = owner.check_return() {
-            owner.halt_retained(error);
+        if owner.recovery != Recovery::InstallArmed {
+            owner.halt_retained(ActiveApicTransactionPlanError::RecoveryIncomplete);
         }
+        owner.recovery = Recovery::Detached;
+        recovery_blocks += owner.blocked_recovery_return();
 
         // The pre-link batch has finished. Reuse its storage, rebuilding
         // every operation for the post-detach pass without a third array.
@@ -1599,10 +1658,18 @@ impl<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
             .unwrap_or_else(|error| owner.halt_retained(error));
         let detached_invlpg = invalidate_private_window(candidate, base, owner.pre)
             .unwrap_or_else(|error| owner.halt_retained(error));
+        if owner.recovery != Recovery::Detached
+            || detached_invlpg != base.report.tlb_plan_count() as usize
+        {
+            owner.halt_retained(ActiveApicTransactionPlanError::RecoveryIncomplete);
+        }
+        owner.recovery = Recovery::Invalidated;
+        recovery_blocks += owner.blocked_recovery_return();
         Ok(ParentProbeReport {
             conflicts,
             held_tokens,
             blocked_returns,
+            recovery_blocks,
             linked_allocated: linked_zone.allocated_frames(),
             linked_free: linked_zone.available_frames(),
             linked_entries: linked_entries.entries,
@@ -1616,10 +1683,10 @@ impl<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
 }
 
 impl OfflineBaseline {
-    fn permits_abort(&self, target: PageTablePathPlan, leading: PageTablePathPlan) -> bool {
+    fn permits_abort(&self, target: &PageTablePathPlan, leading: &PageTablePathPlan) -> bool {
         target.first_missing_parent().is_some()
-            && target == self.target_path
-            && leading == self.leading_guard_path
+            && target == &self.target_path
+            && leading == &self.leading_guard_path
     }
 }
 
@@ -1772,6 +1839,7 @@ pub(crate) fn revalidate_retained_subtree<
         post: &mut post,
         held,
         local_parent: LocalParentSlot(AtomicU64::new(0)),
+        recovery: Recovery::Unattempted,
     };
     // Abort may return tokens only after both the live and local checks.
     // A stuck local link deliberately stops boot without returning tokens.
@@ -1780,7 +1848,13 @@ pub(crate) fn revalidate_retained_subtree<
     let cas_probe = pending
         .probe_parent_cas(direct_map)
         .and_then(|link| link.verify_and_detach(candidate, &fresh, direct_map));
-    let slots = pending.abort(candidate, active, direct_map, active_table_storage);
+    let slots = pending.abort(
+        &cas_probe,
+        candidate,
+        active,
+        direct_map,
+        active_table_storage,
+    );
     Ok(CheckedApicAbort {
         slots,
         cas_probe,

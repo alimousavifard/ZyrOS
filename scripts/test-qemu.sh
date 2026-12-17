@@ -189,10 +189,11 @@ set -e
 
 QEMU_DEADLINE=$((SECONDS + TIMEOUT_SECONDS))
 while (( SECONDS < QEMU_DEADLINE )); do
-  # A retained-transaction halt cannot reach the normal marker. Quit QEMU
-  # promptly and let the existing failure check reject the saved diagnostics.
+  # Both retained and pre-install Buddy failures halt permanently.
+  # Quit promptly. The common diagnosis below still rejects either boot.
   if grep -Fq "$COMPLETION_MARKER" "$COMPLETION_LOG" 2>/dev/null \
-      || grep -Fq '[DEBUG] ZYROS_APIC_RETAINED_TRANSACTION_FAILED' "$DEBUGCON_LOG" 2>/dev/null; then
+      || grep -Fq -e '[DEBUG] ZYROS_APIC_RETAINED_TRANSACTION_FAILED' \
+                   -e '[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_FAILED' "$DEBUGCON_LOG" 2>/dev/null; then
     if python3 scripts/qemu_qmp.py --socket "$QMP_SOCKET" --timeout 5; then
       QMP_QUIT_SENT=1
       echo "[QEMU] terminal kernel marker observed; graceful QMP shutdown requested."
@@ -1077,7 +1078,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
       fields(preflight)
     }
     $1 == "[APIC-PARENT-CAS-PROBE]" {
-      if (preflights != 1 || ++probes != 1 || NF != 21) exit 1
+      if (preflights != 1 || ++probes != 1 || NF != 22) exit 1
       fields(cas)
     }
     $1 == "[APIC-RETAINED-ABORT]" {
@@ -1115,7 +1116,8 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
           cas["linked_entries"] != preflight["entries_checked"] ||
           cas["atomic_leaves"] !~ /^[1-9]$/ || cas["atomic_leaves"] != plans - 2 ||
           cas["simulated_accessed_retries"] !~ /^1$/ || cas["detach_conflicts"] !~ /^8$/ ||
-          cas["blocked_returns"] !~ /^3$/ || cas["local_unlinks"] !~ /^1$/ ||
+          cas["blocked_returns"] !~ /^3$/ || cas["recovery_blocks"] !~ /^3$/ ||
+          cas["local_unlinks"] !~ /^1$/ ||
           cas["conflicts_rejected"] !~ /^7$/ || cas["active_root_pte_writes"] !~ /^0$/ ||
           cas["pre_invlpg"] !~ /^([3-9]|1[01])$/ || cas["pre_invlpg"] != plans ||
           cas["linked_invlpg"] !~ /^([3-9]|1[01])$/ || cas["linked_invlpg"] != plans ||
