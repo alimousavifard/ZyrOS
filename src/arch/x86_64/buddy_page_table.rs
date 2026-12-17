@@ -3612,7 +3612,8 @@ pub fn run(
         serial::write_dec_u64(active_plan_frames_released as u64);
         serial::write_str(" free_frames=");
         serial::write_dec_u64(final_accounting.free_frames());
-        serial::write_str(" conflict_rejected=1 active_root_pte_writes=0 tlb_invalidations=0");
+        serial::write_str(" conflict_rejected=1 atomic_parent_zero=1 bad_slots_rejected=2");
+        serial::write_str(" active_root_pte_writes=0 tlb_invalidations=0");
         serial::write_str(" status=passed\r\n");
     }
     stack_checkpoint("buddy_final_audit_complete", stack_start, stack_end);

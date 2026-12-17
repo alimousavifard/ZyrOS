@@ -199,7 +199,7 @@ boot contract.
 | `ZYR.02.01.02.001-WP02` | Complete active-root alias inventory for APIC pages | Accepted — exact-commit CI Run `49262902548`, commit `2c0d2572b37373f5941bac6a5b6c76935d516908` |
 | `ZYR.02.01.02.001-WP03` | Read-only APIC-base mode snapshot | Accepted — exact-commit CI Run `49281404088`, commit `e1b0646aa23f17ea579a9b8846f863e4a100e74b` |
 | `ZYR.02.01.02.001-WP04` | Detached test-only APIC UC mapping transaction | Accepted — exact-commit CI Run `49309782137`, commit `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc`; eight specialized QEMU profiles passed |
-| `ZYR.02.01.02.001-WP05` | xAPIC/IOAPIC discovery and safe initialization | Gate A.1/A.2.1/A.2.2.1 and read-only A.2.2.2-01 accepted; Run `49611166261` passed all nine QEMU profiles with four target-plus-guard plans; 02a, 02b and checked abort accepted through 02c-1c; active PTE publication, A.2.2.3 rollback and Gate B remain separately gated |
+| `ZYR.02.01.02.001-WP05` | xAPIC/IOAPIC discovery and safe initialization | Gate A.1/A.2.1/A.2.2.1 and read-only A.2.2.2-01 accepted; Run `49611166261` passed all nine QEMU profiles with four target-plus-guard plans; 02a, 02b, checked abort and local CAS accepted through 02c-2a; active PTE publication, A.2.2.3 rollback and Gate B remain separately gated |
 | `ZYR.02.01.02.001-WP06` | IRQ entry and dispatch contract | Normalized frame, register preservation, exception/IRQ separation, spurious-vector and EOI tests |
 
 **WP01 state:** Accepted by exact-commit CI Run `49253447815` on source
@@ -380,7 +380,7 @@ route may be enabled by WP05.
 | `ZYR.02.01.02.001-WP05-T004` | Active-root APIC mapping transaction: exact path model, offline subtree, publication and local invalidation | A.2.2.2 | A.2.2.2-01 accepted by Run `49611166261`; A.2.2.2-02a accepted by Run `49631331514`; 02b accepted by Run `49718908271`; no active-root PTE publication |
 | `ZYR.02.01.02.001-WP05-A2.2.2-02a` | Read-only exact parent-slot path model, ordered missing table levels, target/guard leaf slots, full paging/NXE and APIC-base revalidation | A.2.2.2-02a | **Accepted — Run `49631331514`**; exact parent paths and CPU/APIC state revalidated; no active-root PTE write or INVLPG execution |
 | `ZYR.02.01.02.001-WP05-A2.2.2-02b` | Build and audit the private APIC page-table suffix offline while retaining Buddy ownership tokens | A.2.2.2-02b | **Accepted in Run `49718908271`** · offline build, audit and reclaim |
-| `ZYR.02.01.02.001-WP05-A2.2.2-02c` | Atomic active-root parent/leaf publication, exact-UC leaves and local target-plus-guard INVLPG | A.2.2.2-02c | 02c-1c accepted in Run `49895734792` · 02c-2a local parent CAS pending CI · publication and Gate B blocked |
+| `ZYR.02.01.02.001-WP05-A2.2.2-02c` | Atomic active-root parent/leaf publication, exact-UC leaves and local target-plus-guard INVLPG | A.2.2.2-02c | 02c-2a accepted in Run `49900386636` · 02c-2b atomic path reads pending CI · publication and Gate B blocked |
 | `ZYR.02.01.02.001-WP05-T005` | Partial-failure rollback, IF/CR3/CR4 revalidation, unmap and post-unmap alias proof | A.2.2.3 | Not started; no SMP shootdown implied |
 | `ZYR.02.01.02.001-WP05-T006` | Local APIC Version and IOAPIC ID/Version register reads through reviewed volatile accessor | B | Blocked on Gate A acceptance and explicit first-volatile-access review |
 | `ZYR.02.01.02.001-WP05-T007` | Enumerate every IOAPIC RTE, set mask bit and verify read-back without changing vector/destination or writing high dwords | B | Blocked on T006 review and validation |

@@ -1,3 +1,12 @@
+## WP05 02c-2b — scoped atomic APIC path reads
+
+- `feat(apic): read audited path slots atomically before checked abort`
+- Based on `e03de157d818be578c16cce82de8c1421c11cbb8`, Run `49900386636`.
+- Validate the frame, level, index and alignment before an Acquire load.
+- Recheck the absent parent before returning tokens. Reject malformed
+  slot coordinates in the eight specialized QEMU profiles.
+- Pending CI. No active PTE write, APIC MMIO or TLB execution.
+
 ## WP05 02c-2a — exact-zero parent CAS rehearsal
 
 - `test(apic): probe exact-zero parent CAS and scope retained TLB buffers`

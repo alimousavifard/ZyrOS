@@ -1,17 +1,37 @@
-## WP05 02c-2a — local parent CAS probe, pending CI
+## WP05 02c-2b — atomic APIC path reads, pending exact-commit CI
 
-The private transaction borrows the two bounded TLB arrays exclusively
-inside preflight. Only the checked cleanup slots and diagnostics return to
-Buddy. Measure the resulting stack depth against Run 49895734792. Require
-at least 32 KiB of headroom, an identical production ELF and no added
-permanent workspace. A reduction in stack usage still needs measurement.
+The APIC path walker now uses a scoped Acquire load for each audited
+parent and leaf. Checked abort must reject a wrong table level and index
+512, then observe the original live parent at exactly zero before handing
+private frames to cleanup. Require `atomic_parent_zero=1` and
+`bad_slots_rejected=2` on the single abort record in every specialized
+profile. Keep the normal profile free of the experiment.
 
-In all eight specialized profiles require one `[APIC-PARENT-CAS-PROBE]`
-between the preflight and abort records. Match the parent level and index
-to the path walk. Require a single zero-to-child installation on a local
-atomic and seven unchanged conflicts. Keep the 11/11 validation balance
-and the five-frame peak. Normal Boot must omit the probe. No active APIC
-PTE write, TLB execution or device access is authorized.
+Local comparison used Rust 1.100.1 and QEMU 10.0.13 with q35, 256 MiB,
+one CPU and networking disabled. QMP used stdio because Unix sockets
+were unavailable. The transport adjustment was local only. All nine
+profile checks passed, with minimum headroom of 41,544 bytes and a
+byte-identical production ELF. The exception-test ELF grew by 4,776
+bytes to 685,400 bytes. Its text grew by 400 bytes and BSS stayed at
+1,609,728 bytes. Of 471 Python tests, 469 passed including all 29 APIC
+transaction tests. Two QMP tests could not create Unix sockets. Require
+the regular CI transport and full suite before accepting this candidate.
+
+## CI Run 49900386636 — WP05 02c-2a accepted
+
+Commit `e03de157d818be578c16cce82de8c1421c11cbb8` passed 468 Python
+tests and nine QEMU profiles. Five artifact SHA-256 digests matched the
+job log and API. All 284 manifest files matched the Git snapshot. The
+license report covered 86 packages without a policy failure.
+
+All eight specialized boots reported one local install and seven rejected
+conflicts. Each cleared three frames, verified 1,536 zero entries and
+restored all 16 Buddy frames. The local CAS did not publish any APIC PTE.
+Normal Boot omitted these records. Relative to Run 49895734792, minimum
+stack headroom recovered 3,152 bytes to 41,544 bytes. Peak high-water
+fell to 23,736 bytes across 763 phase observations. The production ELF
+remained identical at 480,304 bytes. The validation ELF grew by 768
+bytes to 680,624 bytes.
 
 ## CI Run 49895734792 — WP05 02c-1c accepted
 

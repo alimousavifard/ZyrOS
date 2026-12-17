@@ -431,3 +431,28 @@ reachable tables before connecting a live slot. In particular the current
 path walker uses volatile reads. The probe grants no authority to overlap
 those accesses with a live atomic reference. The new preflight, CAS and
 abort records are diagnostic evidence, never a publication marker.
+
+## 02c-2b candidate — scoped reads of live APIC path slots
+
+Run `49900386636` accepts the local CAS probe. For the single BSP with IF
+clear, finish the generic inventory and HHDM permission audit before the
+APIC walk. Check the physical frame and its exact table level against that
+inventory on every access. Verify the 4 KiB frame size, index below 512,
+canonical direct-map range and natural atomic alignment. Read one word
+with Acquire and return its value. No pointer or atomic reference escapes.
+This scope relies on the absence of concurrent software writers before AP
+startup. It does not provide a lock for a later SMP kernel.
+
+After checking both paths and CPU state, abort rejects a level-one lookup
+of the non-leaf parent and index 512. An independent load of the same
+parent must then observe zero. Any mismatch stops before the first clear.
+The abort marker appears only after checked readback, release and the
+complete Buddy baseline audit. The generic inventory still uses volatile
+reads outside these atomic borrows. The shared production inspector has
+not changed.
+
+Before publication, establish ownership of frames that become reachable,
+including fail-stop handling after a successful CAS and a separate
+rollback path. A prior zero load cannot authorize a store. An eventual
+publisher must compare-exchange from exactly zero after fresh validation.
+No TLB instruction or device access is introduced by this step.

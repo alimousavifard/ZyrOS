@@ -1078,7 +1078,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
       fields(cas)
     }
     $1 == "[APIC-RETAINED-ABORT]" {
-      if (probes != 1 || ++aborts != 1 || NF != 9) exit 1
+      if (probes != 1 || ++aborts != 1 || NF != 11) exit 1
       fields(reclaim)
     }
     $1 == "[APIC-RETAINED-OWNERSHIP]" {
@@ -1113,6 +1113,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
           reclaim["zero_entries"] != preflight["entries_checked"] ||
           reclaim["frames_released"] !~ /^[1-4]$/ || reclaim["frames_released"] != required ||
           reclaim["free_frames"] !~ /^16$/ || reclaim["conflict_rejected"] !~ /^1$/ ||
+          reclaim["atomic_parent_zero"] !~ /^1$/ || reclaim["bad_slots_rejected"] !~ /^2$/ ||
           reclaim["active_root_pte_writes"] !~ /^0$/ || reclaim["tlb_invalidations"] !~ /^0$/ ||
           reclaim["status"] != "passed") exit 1
       releases = required * (required - 1) / 2

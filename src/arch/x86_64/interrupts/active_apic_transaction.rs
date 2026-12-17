@@ -1189,6 +1189,11 @@ impl<'frames, T: PhysicalFrameToken> UnpublishedApicTransaction<'frames, '_, T> 
             return Err(ActiveApicTransactionPlanError::AbortConflictAccepted);
         }
         verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+        // Keep ownership until the final independent acquire observes zero.
+        let parent = target
+            .first_missing_parent()
+            .ok_or(ActiveApicTransactionPlanError::InvalidPageTablePath)?;
+        AuditedPathReader { direct_map, tables }.confirm_absent_parent(parent)?;
         Ok(self.retained.into_frame_slots())
     }
 }
@@ -1539,13 +1544,88 @@ fn audit_active_table_hhdm(
     Ok(())
 }
 
+// Only the APIC walker uses this view. The inventory and permission walk
+// finish before the first load. No atomic reference escapes a single load.
+struct AuditedPathReader<'a> {
+    direct_map: &'a DirectMapView,
+    tables: &'a [PageTableFrameRecord],
+}
+
+impl AuditedPathReader<'_> {
+    fn load(
+        &self,
+        table: u64,
+        level: u8,
+        index: usize,
+    ) -> Result<u64, ActiveApicTransactionPlanError> {
+        if index >= PAGE_TABLE_ENTRY_COUNT
+            || self.direct_map.frame_size().bytes() != PAGE_BYTES
+            || !self
+                .tables
+                .iter()
+                .any(|record| record.physical_address() == table && record.level() == level)
+        {
+            return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
+        }
+        // SAFETY: the current root inventory and HHDM audit cover this exact
+        // table page. The BSP keeps the hierarchy live with IF clear, before
+        // AP startup. No software writer runs during this read-only walk.
+        let entries = unsafe { self.direct_map.mapped_page_entries(table) }
+            .map_err(|_| ActiveApicTransactionPlanError::InvalidPageTablePath)?;
+        let slot = entries.as_ptr().wrapping_add(index);
+        if slot as usize % core::mem::align_of::<AtomicU64>() != 0 {
+            return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
+        }
+        // SAFETY: one aligned in-page word, identity RW/supervisor/NX alias.
+        // The generic volatile inspector is idle for the entire borrow.
+        Ok(unsafe { AtomicU64::from_ptr(slot) }.load(Ordering::Acquire))
+    }
+
+    fn verify_empty_leaf_slot(
+        &self,
+        table: u64,
+        address: VirtualAddress,
+    ) -> Result<(), ActiveApicTransactionPlanError> {
+        if self.load(table, 1, leaf_index(address) as usize)? != 0 {
+            return Err(ActiveApicTransactionPlanError::TargetLeafAlreadyOccupied);
+        }
+        Ok(())
+    }
+
+    fn confirm_absent_parent(
+        &self,
+        parent: PageTableParentSlot,
+    ) -> Result<(), ActiveApicTransactionPlanError> {
+        let table = parent.table_physical_address;
+        let level = parent.table_level;
+        let index = parent.entry_index as usize;
+        // The parent is above the leaf level. Neither malformed coordinate
+        // may reach a memory access. Exercise the same gate as the live walk.
+        let invalid = Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
+        if level < 2
+            || self.load(table, 1, index) != invalid
+            || self.load(table, level, PAGE_TABLE_ENTRY_COUNT) != invalid
+        {
+            return Err(ActiveApicTransactionPlanError::InvalidEvidence);
+        }
+        if parent.raw_entry != 0 || self.load(table, level, index)? != 0 {
+            return Err(ActiveApicTransactionPlanError::OfflineActivePathChanged);
+        }
+        Ok(())
+    }
+}
+
 fn inspect_active_apic_paths(
     active: &PageTableInspector<'_>,
     direct_map: &DirectMapView,
     window: ApicMmioWindow,
     active_tables: &[PageTableFrameRecord],
 ) -> Result<(PageTablePathPlan, PageTablePathPlan), ActiveApicTransactionPlanError> {
-    let target = inspect_page_table_path(active, direct_map, window.base(), active_tables)?;
+    let reader = AuditedPathReader {
+        direct_map,
+        tables: active_tables,
+    };
+    let target = inspect_page_table_path(active, &reader, window.base())?;
 
     // The 2 MiB-aligned base and bounded maximum window keep every target page
     // and the trailing guard in the same final-level table.
@@ -1554,29 +1634,24 @@ fn inspect_active_apic_paths(
             let address = window
                 .page_at(index)
                 .ok_or(ActiveApicTransactionPlanError::ArithmeticOverflow)?;
-            verify_empty_leaf_slot(direct_map, target.leaf_table_physical_address, address)?;
+            reader.verify_empty_leaf_slot(target.leaf_table_physical_address, address)?;
         }
-        verify_empty_leaf_slot(
-            direct_map,
-            target.leaf_table_physical_address,
-            window.trailing_guard(),
-        )?;
+        reader
+            .verify_empty_leaf_slot(target.leaf_table_physical_address, window.trailing_guard())?;
     }
 
     // The leading guard lies in the preceding 2 MiB span. It is never used to
     // allocate a table, but its existing path (if any) must be structurally
     // valid and its leaf slot must be exactly zero.
-    let leading =
-        inspect_page_table_path(active, direct_map, window.leading_guard(), active_tables)?;
+    let leading = inspect_page_table_path(active, &reader, window.leading_guard())?;
 
     Ok((target, leading))
 }
 
 fn inspect_page_table_path(
     active: &PageTableInspector<'_>,
-    direct_map: &DirectMapView,
+    reader: &AuditedPathReader<'_>,
     address: VirtualAddress,
-    active_tables: &[PageTableFrameRecord],
 ) -> Result<PageTablePathPlan, ActiveApicTransactionPlanError> {
     let physical_mask = ((1u64 << active.physical_address_bits()) - 1) & !(PAGE_BYTES - 1);
     let mut plan = PageTablePathPlan::EMPTY;
@@ -1586,9 +1661,7 @@ fn inspect_page_table_path(
     for level in (2..=active.levels()).rev() {
         let shift = 12 + 9 * (level as u32 - 1);
         let index = ((address.value() >> shift) & 0x1ff) as usize;
-        let entries = unsafe { direct_map.mapped_page_entries(table_physical) }
-            .map_err(|_| ActiveApicTransactionPlanError::InvalidPageTablePath)?;
-        let entry = unsafe { entries.as_ptr().add(index).read_volatile() };
+        let entry = reader.load(table_physical, level, index)?;
 
         let slot_index = plan.parent_slot_count as usize;
         let slot = plan
@@ -1647,33 +1720,13 @@ fn inspect_page_table_path(
         if child == 0 || child % PAGE_BYTES != 0 {
             return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
         }
-        if !active_tables
-            .iter()
-            .any(|record| record.physical_address() == child && record.level() == level - 1)
-        {
-            return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
-        }
+        // The next parent or leaf load verifies membership at its own level.
         table_physical = child;
     }
 
     plan.leaf_table_physical_address = table_physical;
-    verify_empty_leaf_slot(direct_map, table_physical, address)?;
+    reader.verify_empty_leaf_slot(table_physical, address)?;
     Ok(plan)
-}
-
-fn verify_empty_leaf_slot(
-    direct_map: &DirectMapView,
-    table_physical: u64,
-    address: VirtualAddress,
-) -> Result<(), ActiveApicTransactionPlanError> {
-    let entries = unsafe { direct_map.mapped_page_entries(table_physical) }
-        .map_err(|_| ActiveApicTransactionPlanError::InvalidPageTablePath)?;
-    let index = leaf_index(address) as usize;
-    let entry = unsafe { entries.as_ptr().add(index).read_volatile() };
-    if entry != 0 {
-        return Err(ActiveApicTransactionPlanError::TargetLeafAlreadyOccupied);
-    }
-    Ok(())
 }
 
 const fn leaf_index(address: VirtualAddress) -> u16 {

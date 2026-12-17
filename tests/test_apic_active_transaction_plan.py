@@ -96,7 +96,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             f"[APIC-PARENT-CAS-PROBE] parent_level={frames + 1} parent_index=508 "
             "conflicts_rejected=7 local_installs=1 active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
             f"[APIC-RETAINED-ABORT] frames_cleared={frames} zero_entries={frames * 512} "
-            f"frames_released={frames} free_frames=16 conflict_rejected=1 "
+            f"frames_released={frames} free_frames=16 conflict_rejected=1 atomic_parent_zero=1 bad_slots_rejected=2 "
             "active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
             "[ALLOCATOR-TELEMETRY] backend=buddy scope=page_table_validation "
             "zones=1 total_frames=16 current_allocated_frames=0 current_allocated_blocks=0 "
@@ -301,6 +301,49 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
                 bad = "".join(rows[i] for i in order)
                 self.assertNotEqual(self.run_ownership_gate(bad).returncode, 0)
 
+    def test_abort_requires_exact_atomic_parent_evidence(self):
+        log = self.ownership_log()
+        for ending in ("\n", "\r\n"):
+            valid = log.replace("\n", ending)
+            self.assertEqual(self.run_ownership_gate(valid).returncode, 0)
+            for key, value in (("atomic_parent_zero", 1), ("bad_slots_rejected", 2)):
+                token = f"{key}={value}"
+                for bad in ("", f"{key}=0", f"{key}=0{value}", f"{key}=3", token + " " + token,
+                            "wrong_" + token):
+                    with self.subTest(ending=ending, bad=bad):
+                        self.assertNotEqual(self.run_ownership_gate(valid.replace(token, bad)).returncode, 0)
+
+    def test_active_path_load_checks_inventory_and_bounds_before_atomic_borrow(self):
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        reader = tx.split("struct AuditedPathReader", 1)[1]
+        cursor = 0
+        for token in ("index >= PAGE_TABLE_ENTRY_COUNT", "frame_size().bytes() != PAGE_BYTES",
+                      "record.physical_address() == table && record.level() == level",
+                      "mapped_page_entries(table)", "wrapping_add(index)", "align_of::<AtomicU64>()",
+                      "AtomicU64::from_ptr(slot)", ".load(Ordering::Acquire)"):
+            cursor = reader.index(token, cursor) + len(token)
+        self.assertEqual(tx.count("AtomicU64::from_ptr("), 1)
+        self.assertIn("reader.load(table_physical, level, index)?", reader)
+        self.assertIn("self.load(table, 1, leaf_index(address) as usize)?", reader)
+        self.assertNotIn("read_volatile", tx)
+        for forbidden in ("compare_exchange", ".store(", "write_volatile", "-> &AtomicU64", "execute_local"):
+            self.assertNotIn(forbidden, reader)
+
+    def test_checked_abort_reloads_the_exact_parent_before_returning_tokens(self):
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        abort = tx.split("fn abort(", 1)[1].split("struct LocalParentSlot", 1)[0]
+        cursor = 0
+        for token in ("audit_reclaim_frames(", "inspect_active_apic_paths(", "!base.permits_abort(",
+                      "AbortConflictAccepted", "verify_cpu_state(", ".first_missing_parent()",
+                      ".confirm_absent_parent(parent)?", "into_frame_slots()"):
+            cursor = abort.index(token, cursor) + len(token)
+        check = tx.split("fn confirm_absent_parent(", 1)[1].split("fn inspect_active_apic_paths(", 1)[0]
+        for token in ("level < 2", "self.load(table, 1, index) != invalid",
+                      "self.load(table, level, PAGE_TABLE_ENTRY_COUNT) != invalid",
+                      "parent.raw_entry != 0 || self.load(table, level, index)? != 0",
+                      "OfflineActivePathChanged"):
+            self.assertIn(token, check)
+
     def test_abort_owns_both_sets_and_rejects_reachable_tables_before_cleanup(self):
         tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
         self.assertNotIn("pub(crate) fn into_frame_slots", tx)
@@ -411,7 +454,12 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             "entry & WRITABLE == 0",
             "entry & USER_ACCESSIBLE != 0",
             "TargetLeafAlreadyOccupied",
-            "record.level() == level - 1",
+            "record.physical_address() == table && record.level() == level",
+            "for level in (2..=active.levels()).rev()",
+            "reader.load(table_physical, level, index)?",
+            "table_physical = child",
+            "reader.verify_empty_leaf_slot(table_physical, address)?",
+            "self.load(table, 1, leaf_index(address) as usize)?",
         ):
             self.assertIn(expected, source)
 
