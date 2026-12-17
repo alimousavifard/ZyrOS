@@ -692,3 +692,35 @@ other software writer. They do not provide a lock or prove exclusion
 under SMP. Future live publication needs a reviewed owner that spans
 the atomic operation and the full lifetime of any reachable frames.
 Neither active APIC PTE publication nor register access is enabled here.
+
+### 02c-3f — bound the first live write to an absent parent
+
+Exercise the exact physical slot after the initial invalidation batch
+and before linking a private parent. The retained owner borrows both
+the issuing zone and all frame tokens. Take exclusive Rust borrows of
+the owner and inventory workspace during the operation. Check the
+unlinked state, token integrity and accounting. Finish the alias walk
+and CPU checks before forming an atomic reference. These borrows do
+not exclude other CPUs or raw pointers. The absence of other software
+writers, one BSP, IF clear and pre-AP execution remain prerequisites.
+
+The private primitive accepts only an audited absent parent at levels
+two through five. Bound the index and verify alignment before borrowing
+one mapped word. Use a strong AcqRel compare-exchange with expected and
+desired values both fixed at zero. A mismatch uses Acquire ordering and
+stops without retry. Require an independent Acquire readback of zero.
+End the atomic borrow before any generic walk resumes. Recheck CPU,
+PAT and APIC-base state before recording success. Require that evidence
+for the subsequent private probe and audited token handoff.
+
+The CAS marker counts one successful active-table RMW in
+`active_root_pte_writes`, one `live_zero_cas` and zero
+`active_publications`. Other stage counters retain their own scopes.
+The parent stays non-present. The three invalidation batches still
+exercise the private link. No TLB eviction of a live mapping is claimed.
+
+A future nonzero publisher must own its frames across hardware
+reachability. It cannot inherit the private probe's cleanup transition.
+Post-publication uncertainty must retain the owner in scope until a
+separately validated rollback and reclamation path exists. This step
+does not open Gate B, enable interrupts or grant device access.

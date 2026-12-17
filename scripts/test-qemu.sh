@@ -1078,7 +1078,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
       fields(preflight)
     }
     $1 == "[APIC-PARENT-CAS-PROBE]" {
-      if (preflights != 1 || ++probes != 1 || NF != 24) exit 1
+      if (preflights != 1 || ++probes != 1 || NF != 26) exit 1
       fields(cas)
     }
     $1 == "[APIC-RETAINED-ABORT]" {
@@ -1120,7 +1120,8 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
           cas["simulated_accessed_retries"] !~ /^1$/ || cas["detach_conflicts"] !~ /^8$/ ||
           cas["blocked_returns"] !~ /^3$/ || cas["recovery_blocks"] !~ /^3$/ ||
           cas["local_unlinks"] !~ /^1$/ ||
-          cas["conflicts_rejected"] !~ /^7$/ || cas["active_root_pte_writes"] !~ /^0$/ ||
+          cas["conflicts_rejected"] !~ /^7$/ || cas["live_zero_cas"] !~ /^1$/ ||
+          cas["active_root_pte_writes"] !~ /^1$/ || cas["active_publications"] !~ /^0$/ ||
           cas["pre_invlpg"] !~ /^([3-9]|1[01])$/ || cas["pre_invlpg"] != plans ||
           cas["linked_invlpg"] !~ /^([3-9]|1[01])$/ || cas["linked_invlpg"] != plans ||
           cas["detached_invlpg"] !~ /^([3-9]|1[01])$/ || cas["detached_invlpg"] != plans ||

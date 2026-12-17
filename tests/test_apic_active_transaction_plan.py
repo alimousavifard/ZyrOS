@@ -105,7 +105,8 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             f"conflicts_rejected=7 held_tokens={frames} blocked_returns=3 recovery_blocks=3 "
             f"linked_allocated={frames} linked_free={16 - frames} linked_entries={frames * 512} "
             f"atomic_leaves={plans - 2} simulated_accessed_retries=1 detach_conflicts=8 local_unlinks=1 "
-            f"local_installs=1 active_root_pte_writes=0 pre_invlpg={plans} linked_invlpg={plans} "
+            "local_installs=1 live_zero_cas=1 active_root_pte_writes=1 active_publications=0 "
+            f"pre_invlpg={plans} linked_invlpg={plans} "
             f"detached_invlpg={plans} window_unmapped=1 tlb_invalidations={3 * plans} status=passed\n"
             f"[APIC-RETAINED-ABORT] frames_cleared={frames} zero_entries={frames * 512} "
             f"frames_released={frames} free_frames=16 conflict_rejected=1 atomic_parent_zero=1 bad_slots_rejected=2 "
@@ -291,7 +292,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             row.replace("conflicts_rejected=7", "conflicts_rejected=6"),
             row.replace("conflicts_rejected=7", "local_installs=1"),
             row.replace("local_installs=1", "local_installs=2"),
-            row.replace("active_root_pte_writes=0", "active_root_pte_writes=1"),
+            row.replace("active_root_pte_writes=1", "active_root_pte_writes=0"),
             row.replace("tlb_invalidations=12", "tlb_invalidations=1"),
             row.replace("status=passed", "status=failed"),
         ):
@@ -320,8 +321,9 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         pre = tx.split("let pre_invlpg =", 1)[1].split("Ok(CheckedApicAbort", 1)[0]
         post = tx.split("fn verify_detached(", 1)[1].split("struct LocalParentSlot", 1)[0]
         for section, sequence in (
-            (pre, ("invalidate_private_window(", "tables: active_tables", ".parent_access(active, base)",
-                   "pending.halt_retained(error)", "verify_cpu_state(", ".probe_parent_cas(",
+            (pre, ("invalidate_private_window(", "pending.halt_retained(error)", "pending.probe_live_parent(",
+                   "&mut active_table_storage[..fresh.report.active_table_frame_count as usize]",
+                   "let live_zero_cas = pending.live_zero_cas", ".probe_parent_cas(",
                    "pending.abort(", "&cas_probe,", "&access,")),
             (post, ("audit_reclaim_frames(", "inspect_active_apic_paths(", "verify_cpu_state(",
                     "reader.parent_access(active, base)? != *access", "ParentAccessInvalid",
@@ -343,6 +345,56 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         result = tx.split("struct ParentAccess {", 1)[1].split("}", 1)[0]
         for item in ("&", "*", "NonNull", "AtomicU64"):
             self.assertNotIn(item, result)
+
+    def test_live_parent_probe_requires_ownership_and_fresh_evidence(self):
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        live = tx.split("fn probe_live_parent(", 1)[1].split("fn probe_parent_cas(", 1)[0]
+        cursor = 0
+        for item in ("&mut self", "tables: &mut [PageTableFrameRecord]", "-> ParentAccess",
+                     "self.live_zero_cas || self.recovery != Recovery::Unattempted", "self.halt_retained(",
+                     "self.check_unlinked()", "self.audit_zone()", "base.target_path.first_missing_parent()",
+                     "AuditedPathReader { direct_map, tables }", ".parent_access(active, base)",
+                     "self.halt_retained(error)", "verify_cpu_state(", "self.halt_retained(error)",
+                     "if !unsafe { compare_empty_parent(direct_map, parent) }",
+                     "self.halt_retained(ActiveApicTransactionPlanError::LiveParentCasFailed)",
+                     "verify_cpu_state(", "self.halt_retained(error)", "self.live_zero_cas = true;"):
+            cursor = live.index(item, cursor) + len(item)
+        self.assertEqual(tx.count("self.live_zero_cas = true;"), 1)
+        self.assertEqual(tx.count("pending.probe_live_parent("), 1)
+        abort = tx.split("fn abort(", 1)[1].split("fn verify_detached(", 1)[0]
+        self.assertLess(abort.index("if !self.live_zero_cas"), abort.index("self.verify_detached("))
+        self.assertNotIn("return Err", live)
+        self.assertNotIn("into_frame_slots", live)
+
+    def test_active_cas_only_accepts_and_writes_zero_once_then_reloads(self):
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        writer = tx.split("unsafe fn compare_empty_parent(", 1)[1].split("fn build_window_plans(", 1)[0]
+        cursor = 0
+        for item in ("parent: PageTableParentSlot) -> bool", "parent.raw_entry != 0",
+                     "!(2..=5).contains(&parent.table_level)", "index >= PAGE_TABLE_ENTRY_COUNT",
+                     "frame_size().bytes() != PAGE_BYTES", "mapped_page_entries(parent.table_physical_address)",
+                     "wrapping_add(index)", "align_of::<AtomicU64>()", "AtomicU64::from_ptr(slot)",
+                     "word.compare_exchange(0, 0, Ordering::AcqRel, Ordering::Acquire) == Ok(0)",
+                     "&& word.load(Ordering::Acquire) == 0"):
+            cursor = writer.index(item, cursor) + len(item)
+        self.assertEqual(writer.count("compare_exchange"), 1)
+        self.assertEqual(tx.count("compare_empty_parent("), 2)
+        for forbidden in (".store(", ".swap(", "fetch_", "volatile", "desired", "loop {", "while "):
+            self.assertNotIn(forbidden, writer)
+
+    def test_live_cas_counts_one_write_without_any_publication(self):
+        for ending in ("\n", "\r\n"):
+            log = self.ownership_log().replace("\n", ending)
+            row = log.splitlines(keepends=True)[1]
+            self.assertEqual(self.run_ownership_gate(log).returncode, 0)
+            for field, count in (("live_zero_cas", 1), ("active_root_pte_writes", 1),
+                                 ("active_publications", 0)):
+                token = f"{field}={count}"
+                for bad in ("", token + " " + token, f"{field}=0{count}", f"{field}={1 - count}",
+                            f"{field}=2", f"{field}=-1", "other_" + token):
+                    with self.subTest(ending=ending, field=field, bad=bad):
+                        altered = log.replace(row, row.replace(token, bad))
+                        self.assertNotEqual(self.run_ownership_gate(altered).returncode, 0)
 
     def test_shared_ancestor_detection_checks_every_incoming_edge(self):
         tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
@@ -715,7 +767,8 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
                       "mapped_page_entries(table)", "wrapping_add(index)", "align_of::<AtomicU64>()",
                       "AtomicU64::from_ptr(slot)", ".load(Ordering::Acquire)"):
             cursor = reader.index(token, cursor) + len(token)
-        self.assertEqual(tx.count("AtomicU64::from_ptr("), 1)
+        self.assertEqual(reader.count("AtomicU64::from_ptr("), 1)
+        self.assertEqual(tx.count("AtomicU64::from_ptr("), 2)
         self.assertIn("reader.load(table_physical, level, index)?", reader)
         self.assertIn("self.load(table, 1, leaf_index(address) as usize)?", reader)
         self.assertNotIn("read_volatile", tx)

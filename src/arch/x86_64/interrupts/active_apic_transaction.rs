@@ -13,7 +13,8 @@
 //! evidence but never writes an active-root PTE, executes no TLB instruction,
 //! changes CR3, or dereferences an APIC/IOAPIC virtual address.
 //! The separate retained experiment runs local INVLPG on the still-unmapped
-//! window around a private link. No hardware parent is installed.
+//! window around a private link. It also performs a single zero-to-zero
+//! CAS on the audited live parent. No hardware parent is installed.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -420,6 +421,7 @@ pub(crate) enum ActiveApicTransactionPlanError {
     WindowInvalidationFailed,
     RecoveryIncomplete,
     ParentAccessInvalid,
+    LiveParentCasFailed,
     AbortConflictAccepted,
     ParentCasProbeFailed,
     ParentStillLinked,
@@ -519,6 +521,7 @@ impl ActiveApicTransactionPlanError {
             Self::AbortConflictAccepted => {
                 "APIC abort accepted a conflicting parent in the local rejection probe"
             }
+            Self::LiveParentCasFailed => "APIC live parent zero CAS or readback failed",
             Self::ParentAccessInvalid => "APIC active parent path or HHDM access changed",
             Self::RecoveryIncomplete => "APIC frame recovery proof incomplete",
             Self::WindowInvalidationFailed => "APIC window local INVLPG did not complete",
@@ -1174,6 +1177,7 @@ pub(crate) struct CheckedApicAbort<'frames, T: PhysicalFrameToken> {
     pub(crate) entries_checked: usize,
     pub(crate) pre_plans: usize,
     pub(crate) pre_invlpg: usize,
+    pub(crate) live_zero_cas: bool,
     pub(crate) parent_aliases: u8,
     pub(crate) parent_edges: u8,
     pub(crate) post_plans: usize,
@@ -1221,6 +1225,7 @@ struct UnpublishedApicTransaction<
     held: [Option<T>; MAX_PAGE_TABLE_PARENT_LEVELS],
     local_parent: LocalParentSlot,
     recovery: Recovery,
+    live_zero_cas: bool,
 }
 
 impl<'frames, 'plans, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
@@ -1306,8 +1311,48 @@ impl<'frames, 'plans, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken 
         slots
     }
 
-    // Only the address arithmetic uses the live parent. The probe never
-    // creates an atomic reference into an active page table.
+    // Borrow the transaction and its inventory until the hardware slot
+    // is closed. The single-BSP, IF-clear boot contract excludes other
+    // software writers. Neither borrow is a global lock for SMP.
+    #[inline(never)]
+    fn probe_live_parent(
+        &mut self,
+        candidate: ApicMmioCandidate,
+        active: &PageTableInspector<'_>,
+        direct_map: &DirectMapView,
+        tables: &mut [PageTableFrameRecord],
+    ) -> ParentAccess {
+        if self.live_zero_cas || self.recovery != Recovery::Unattempted {
+            self.halt_retained(ActiveApicTransactionPlanError::LiveParentCasFailed);
+        }
+        self.check_unlinked()
+            .unwrap_or_else(|error| self.halt_retained(error));
+        self.audit_zone()
+            .unwrap_or_else(|error| self.halt_retained(error));
+        let base = &self.retained.baseline;
+        let parent = base.target_path.first_missing_parent().unwrap_or_else(|| {
+            self.halt_retained(ActiveApicTransactionPlanError::InvalidPageTablePath)
+        });
+        let access = AuditedPathReader { direct_map, tables }
+            .parent_access(active, base)
+            .unwrap_or_else(|error| self.halt_retained(error));
+        verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)
+            .unwrap_or_else(|error| self.halt_retained(error));
+
+        // SAFETY: parent_access just verified this exact table and index
+        // in the current inventory, the unique path and the sole RW/S/NX
+        // 4 KiB HHDM alias. All volatile walks have ended. No frame view
+        // overlaps this word. The owner holds every token across the CAS.
+        if !unsafe { compare_empty_parent(direct_map, parent) } {
+            self.halt_retained(ActiveApicTransactionPlanError::LiveParentCasFailed);
+        }
+        verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)
+            .unwrap_or_else(|error| self.halt_retained(error));
+        self.live_zero_cas = true;
+        access
+    }
+
+    // Child pointers are still installed only in the private slot.
     fn probe_parent_cas(
         &mut self,
         direct_map: &DirectMapView,
@@ -1324,7 +1369,8 @@ impl<'frames, 'plans, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken 
             .checked_add(parent.table_physical_address)
             .and_then(|table| table.checked_add(offset as u64))
             .ok_or(ActiveApicTransactionPlanError::ArithmeticOverflow)?;
-        if !self.frame_tokens_complete()
+        if !self.live_zero_cas
+            || !self.frame_tokens_complete()
             || parent.raw_entry != 0
             || parent.table_level != self.retained.report.parent_level()
             || parent.entry_index != self.retained.report.parent_index()
@@ -1360,6 +1406,9 @@ impl<'frames, 'plans, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken 
     ) -> &'frames mut [Option<T>] {
         // A pre-install error may still use audited cleanup. Once armed,
         // even an error accompanied by a zero readback must retain ownership.
+        if !self.live_zero_cas {
+            self.halt_retained(ActiveApicTransactionPlanError::LiveParentCasFailed);
+        }
         if !self.recovery.permits_audit(probe.is_ok()) {
             self.halt_retained(ActiveApicTransactionPlanError::RecoveryIncomplete);
         }
@@ -1854,22 +1903,19 @@ pub(crate) fn revalidate_retained_subtree<
         held,
         local_parent: LocalParentSlot(AtomicU64::new(0)),
         recovery: Recovery::Unattempted,
+        live_zero_cas: false,
     };
     // Abort may return tokens only after both the live and local checks.
     // A stuck local link deliberately stops boot without returning tokens.
     let pre_invlpg = invalidate_private_window(candidate, &pending.retained.baseline, pending.pre)
         .unwrap_or_else(|error| pending.halt_retained(error));
-    // Finish any volatile inventory reads before borrowing a live word
-    // for a single atomic load. Retain coordinates only across the probe.
-    let base = &pending.retained.baseline;
-    let access = AuditedPathReader {
+    let access = pending.probe_live_parent(
+        candidate,
+        active,
         direct_map,
-        tables: active_tables,
-    }
-    .parent_access(active, base)
-    .unwrap_or_else(|error| pending.halt_retained(error));
-    verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)
-        .unwrap_or_else(|error| pending.halt_retained(error));
+        &mut active_table_storage[..fresh.report.active_table_frame_count as usize],
+    );
+    let live_zero_cas = pending.live_zero_cas;
     let cas_probe = pending
         .probe_parent_cas(direct_map)
         .and_then(|link| link.verify_and_detach(candidate, &fresh, direct_map));
@@ -1887,6 +1933,7 @@ pub(crate) fn revalidate_retained_subtree<
         entries_checked: checked.entries,
         pre_plans,
         pre_invlpg,
+        live_zero_cas,
         parent_aliases: access.aliases,
         parent_edges: access.edges,
         post_plans,
@@ -1898,6 +1945,40 @@ pub(crate) fn revalidate_retained_subtree<
 fn page_table_index(address: u64, level: u8) -> usize {
     let shift = 12 + 9 * (level as u32 - 1);
     ((address >> shift) & 0x1ff) as usize
+}
+
+/// Exercise write access without making a child reachable. This is a
+/// real active-table RMW even though the paging word stays non-present.
+///
+/// # Safety
+/// The caller must just have validated the exact live parent in a unique
+/// writable HHDM mapping. Keep its page mapped, IF clear and all other
+/// software access excluded for the entire atomic borrow.
+#[inline(never)]
+unsafe fn compare_empty_parent(direct_map: &DirectMapView, parent: PageTableParentSlot) -> bool {
+    let index = parent.entry_index as usize;
+    if parent.raw_entry != 0
+        || !(2..=5).contains(&parent.table_level)
+        || index >= PAGE_TABLE_ENTRY_COUNT
+        || direct_map.frame_size().bytes() != PAGE_BYTES
+    {
+        return false;
+    }
+    // SAFETY: the caller audited this page. The direct map also checks
+    // the physical base, overflow and canonicality of the entire page.
+    let Ok(entries) = (unsafe { direct_map.mapped_page_entries(parent.table_physical_address) })
+    else {
+        return false;
+    };
+    let slot = entries.as_ptr().wrapping_add(index);
+    if slot as usize % core::mem::align_of::<AtomicU64>() != 0 {
+        return false;
+    }
+    // SAFETY: aligned, in-bounds, live RW word. The reference ends here.
+    // No caller-supplied replacement, retry, plain store or fallback.
+    let word = unsafe { AtomicU64::from_ptr(slot) };
+    word.compare_exchange(0, 0, Ordering::AcqRel, Ordering::Acquire) == Ok(0)
+        && word.load(Ordering::Acquire) == 0
 }
 
 fn build_window_plans(

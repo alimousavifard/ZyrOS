@@ -1,3 +1,13 @@
+## WP05 02c-3f — exercise the live parent without publication
+
+- `feat(apic): probe the live parent with one zero-to-zero CAS`
+- Based on `564aa162b88c6b0fe770a1e4b5abf4ee305a82a2`, Run `50132572445`.
+- Borrow the transaction and inventory exclusively, revalidate access
+  and CPU state, perform a fixed zero CAS and require zero readback.
+  Count one write and no APIC publications.
+- Nine local profiles, 40 retained failures and a separate cleanup
+  control checked. CI pending.
+
 ## WP05 02c-3e — verify the active parent path before handoff
 
 - `feat(apic): audit parent path uniqueness and HHDM alias stability`

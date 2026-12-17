@@ -3528,7 +3528,12 @@ pub fn run(
                     serial::write_str(" detach_conflicts=");
                     serial::write_dec_u64(probe.detach_conflicts as u64);
                     serial::write_str(" local_unlinks=1");
-                    serial::write_str(" local_installs=1 active_root_pte_writes=0");
+                    serial::write_str(" local_installs=1 live_zero_cas=");
+                    serial::write_dec_u64(proof.live_zero_cas as u64);
+                    // A successful zero-to-zero RMW counts as one write.
+                    serial::write_str(" active_root_pte_writes=");
+                    serial::write_dec_u64(proof.live_zero_cas as u64);
+                    serial::write_str(" active_publications=0");
                     // Counts span the retained experiment. The planner,
                     // ownership audit and cleanup have separate records.
                     serial::write_str(" pre_invlpg=");

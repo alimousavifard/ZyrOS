@@ -1,4 +1,52 @@
-## WP05 02c-3e — audit the actual parent access path, pending CI
+## WP05 02c-3f — zero-to-zero CAS on the live parent, pending CI
+
+The retained single-BSP probe now performs one strong compare-exchange
+on the actual missing parent. Both operands are fixed at zero. The probe
+counts one active-table write and zero publications. It cannot supply a
+child address. A conflict, uncertain readback, re-entry or missing proof
+stops boot with the owner in scope.
+
+Local validation used Rust 1.100.1 and QEMU 10.0.13, q35, one CPU,
+256 MiB, networking off and QMP over stdio. CI keeps Unix sockets.
+
+- All nine profiles passed. Each of the eight specialized profiles
+  recorded one live zero CAS, no APIC publication, 12 local INVLPG
+  operations and 16 free frames after cleanup. Normal boot excluded
+  the probe.
+- A separate single-instruction TCG trace on the exception image showed
+  one locked CMPXCHG at the HHDM address of CR3 slot 508. Both operands
+  were zero. ZF was set and the subsequent load returned zero. CPL was
+  zero and IF was clear. Another trace verified all 12 INVLPG addresses.
+- A host fixture exercised the candidate primitive on private memory.
+  All 2,048 empty slots across four parent levels passed. All 135,168
+  occupied slots kept their words. The fixture rejected 78 invalid inputs.
+- Forty injected failures stopped with three held tokens and empty
+  return slots. Seven new cases cover re-entry, lost evidence, index
+  overflow, a leaf level, a stale snapshot, an occupied shadow word and
+  a simulated nonzero readback. The separate pre-install control restored
+  16 free frames before propagating the expected private probe error.
+- Four compile-fail tests passed, including two overlapping borrow cases.
+  Both memory-core configurations and all 55 APIC transaction tests
+  passed. Of 497 Python tests, 495 passed. Two QMP tests could not create
+  AF_UNIX sockets here. Run 351 passed both on the previous source.
+- Production was byte-identical to the 480,304-byte Run 351 ELF. The
+  exception ELF grew by 584 bytes to 694,904 bytes. PT_LOAD file sizes
+  grew by 768 bytes in total with unchanged page-rounded coverage.
+  Stack high-water stayed at 23,784 bytes and minimum headroom at 41,496.
+
+This verifies access to the slot with unchanged contents. No new page
+translation or device access is enabled. Before a nonzero publication,
+bind ownership to the reachable subtree through verification and every
+failure path. Require separate review of rollback and reclamation.
+
+## CI Run 50132572445 — WP05 02c-3e passed CI
+
+Run 351 at `564aa162b88c6b0fe770a1e4b5abf4ee305a82a2` on main
+passed 494 Python tests and nine QEMU profiles in a 2m 46s workflow.
+The five supplied artifacts matched GitHub's SHA-256 digests. All 284
+files matched the local 02c-3e tree including the platform lock.
+
+### Earlier local checks for 02c-3e
 
 The QEMU transaction now checks the active parent before its private CAS
 and again before authorizing frame return. Require one 4 KiB HHDM mapping
