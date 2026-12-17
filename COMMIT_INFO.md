@@ -1,3 +1,12 @@
+## WP05 02c-3b — bounded detach on a private parent
+
+- `feat(apic): retry private parent detach once on Accessed-only drift`
+- Based on `07c4416bc2b83d1970b61270ccf1adf82c8f226e`, Run `50078692658`.
+- Retain tokens during the simulated race. Require the exact observed
+  word for the retry. Reject Dirty, software, address and NX conflicts.
+- Local matrix and twelve separate failure boots checked. CI pending.
+  No active-root APIC publication or register access.
+
 ## WP05 02c-3a — share atomic reads and index target leaves directly
 
 - `perf(apic): audit held tables atomically with one lookup per target`

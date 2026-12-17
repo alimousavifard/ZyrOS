@@ -580,3 +580,34 @@ within the borrowed transaction. Keep the manager, metadata, held frames
 and plans alive until verified removal and invalidation. If removal is
 unproven, halt in scope. Review the rollback and reclamation gate before
 enabling that path. Persistent mappings need a longer-lived owner.
+
+## 02c-3b candidate — one simulated Accessed transition on detach
+
+Run `50078692658` accepted the atomic reader. Keep installation from
+exact zero and full private table readback unchanged. Only the local
+non-leaf parent participates in this new test. Neither the actual live
+parent nor any leaf receives a simulated update.
+
+Start from the validated child pointer with Present, Writable and NX.
+After the linked scan, inject Accessed with a strong CAS on the exact
+private word. Confirm that the return gate still rejects the link.
+Try an exact unlink against the original installed word. Only a failure
+that returns exactly that word plus Accessed authorizes one more strong
+CAS against the value returned by the first attempt. A second mismatch
+is terminal. Record the removed word, including Accessed, and require
+the previously empty slot to be zero before ownership can move.
+
+For this non-leaf model reject Dirty even when Accessed is set. A Dirty
+change is outside the simulated contract. Also reject changes to NX,
+software state and child identity. Check all four changes with and
+without Accessed on private copies and require unchanged readback.
+Independently test the uncontended path. Require the serial gate to
+observe one simulated retry, eight rejected conflicts and three blocked
+returns. Keep simulated counts separate from active hardware telemetry.
+
+A successful local detach provides no evidence that a hardware walker
+has stopped using a table. Before enabling a temporary live mapping,
+specify the complete invalidation sequence and verify a fresh inventory
+and absent translations after unlink. Reclaim only after that proof.
+Post-publication failures must retain the owner in scope. The live
+publication and reclamation gates remain open.

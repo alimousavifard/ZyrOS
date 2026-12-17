@@ -3517,6 +3517,10 @@ pub fn run(
                     serial::write_dec_u64(probe.linked_entries as u64);
                     serial::write_str(" atomic_leaves=");
                     serial::write_dec_u64(probe.atomic_leaves as u64);
+                    serial::write_str(" simulated_accessed_retries=");
+                    serial::write_dec_u64(probe.simulated_accessed_retries as u64);
+                    serial::write_str(" detach_conflicts=");
+                    serial::write_dec_u64(probe.detach_conflicts as u64);
                     serial::write_str(" local_unlinks=1");
                     serial::write_str(" local_installs=1 active_root_pte_writes=0");
                     serial::write_str(" tlb_invalidations=0");

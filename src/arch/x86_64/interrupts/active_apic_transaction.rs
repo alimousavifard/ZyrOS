@@ -415,6 +415,7 @@ pub(crate) enum ActiveApicTransactionPlanError {
     AbortConflictAccepted,
     ParentCasProbeFailed,
     ParentStillLinked,
+    ParentDetachConflict,
     RetainedZoneMismatch,
     UnsupportedTlbStrategy,
     PatSnapshotChanged,
@@ -502,6 +503,7 @@ impl ActiveApicTransactionPlanError {
             Self::RetainedZoneMismatch => {
                 "APIC frame tokens do not reconcile with the issuing zone"
             }
+            Self::ParentDetachConflict => "APIC local parent changed during checked detach",
             Self::ParentStillLinked => "APIC token return blocked by a linked local parent",
             Self::ParentCasProbeFailed => {
                 "APIC parent CAS probe failed slot validation or exact-zero comparison"
@@ -1321,6 +1323,10 @@ impl<'frames, 'plans, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken 
 // strong CAS rejects every nonzero value, even a duplicate installation.
 struct LocalParentSlot(AtomicU64);
 
+const ACCESSED: u64 = 1 << 5;
+const DIRTY: u64 = 1 << 6;
+const SOFTWARE: u64 = 1 << 9;
+
 impl LocalParentSlot {
     #[inline(never)]
     fn try_install(&self, desired: u64) -> Result<u64, u64> {
@@ -1334,9 +1340,54 @@ impl LocalParentSlot {
             .compare_exchange(installed, 0, Ordering::AcqRel, Ordering::Acquire)
     }
 
+    // Only for an installed, initially unaccessed non-leaf. A single
+    // sticky 0 -> 1 transition is possible in this model. Preserve the
+    // removed word for inspection and restore the originally empty slot.
+    // A second mismatch (including a cleared A bit) is terminal.
+    fn detach_parent(&self, installed: u64) -> Result<(u64, u8), u64> {
+        // The caller has checked the child against the CPU address width.
+        // Never authorize a detach from an empty or pre-marked baseline.
+        let flags = PRESENT | WRITABLE | NX_BIT;
+        if installed & (LOW_ENTRY_FLAG_MASK | NX_BIT) != flags || installed == flags {
+            return Err(self.0.load(Ordering::Acquire));
+        }
+        match self.try_unlink(installed) {
+            Ok(removed) => Ok((removed, 0)),
+            Err(observed) if observed == (installed | ACCESSED) => {
+                self.try_unlink(observed).map(|removed| (removed, 1))
+            }
+            Err(conflict) => Err(conflict),
+        }
+    }
+
     fn rejects_unchanged(&self, desired: u64, expected: u64) -> bool {
         self.try_install(desired) == Err(expected) && self.0.load(Ordering::Acquire) == expected
     }
+}
+
+// These private copies never own frames. Exercise the uncontended
+// detach and reject drift both with and without a simulated Accessed bit.
+#[inline(never)]
+fn probe_detach_conflicts(desired: u64) -> Result<u8, ActiveApicTransactionPlanError> {
+    let clean = LocalParentSlot(AtomicU64::new(desired));
+    if clean.detach_parent(desired) != Ok((desired, 0)) || clean.0.load(Ordering::Acquire) != 0 {
+        return Err(ActiveApicTransactionPlanError::ParentCasProbeFailed);
+    }
+
+    let mut rejected = 0;
+    for delta in [DIRTY, SOFTWARE, NX_BIT, PAGE_BYTES] {
+        for accessed in [0, ACCESSED] {
+            let changed = (desired ^ delta) | accessed;
+            let copy = LocalParentSlot(AtomicU64::new(changed));
+            if copy.detach_parent(desired) != Err(changed)
+                || copy.0.load(Ordering::Acquire) != changed
+            {
+                return Err(ActiveApicTransactionPlanError::ParentCasProbeFailed);
+            }
+            rejected += 1;
+        }
+    }
+    Ok(rejected)
 }
 
 pub(crate) struct ParentProbeReport {
@@ -1347,6 +1398,8 @@ pub(crate) struct ParentProbeReport {
     pub(crate) linked_free: u64,
     pub(crate) linked_entries: usize,
     pub(crate) atomic_leaves: usize,
+    pub(crate) simulated_accessed_retries: u8,
+    pub(crate) detach_conflicts: u8,
 }
 
 // A successful install may cross a call boundary, but cannot outlive the
@@ -1378,10 +1431,6 @@ fn probe_exact_zero_cas<
     owner: &'link mut UnpublishedApicTransaction<'frames, 'plans, T, B>,
     desired: u64,
 ) -> Result<LinkedLocalSubtree<'link, 'frames, 'plans, T, B>, ActiveApicTransactionPlanError> {
-    const ACCESSED: u64 = 1 << 5;
-    const DIRTY: u64 = 1 << 6;
-    const SOFTWARE: u64 = 1 << 9;
-
     let slot = &owner.local_parent;
     owner.check_return()?;
     if slot.try_install(desired) != Ok(0)
@@ -1462,8 +1511,27 @@ impl<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
             direct_map,
         )
         .unwrap_or_else(|error| owner.halt_retained(error));
-        if slot.try_unlink(desired) != Ok(desired) {
-            owner.halt_retained(ActiveApicTransactionPlanError::ParentStillLinked);
+        let detach_conflicts =
+            probe_detach_conflicts(desired).unwrap_or_else(|error| owner.halt_retained(error));
+
+        // Inject a deterministic A transition on the private parent only.
+        // Never overwrite an unexpected word, even for fault simulation.
+        let accessed = desired | ACCESSED;
+        if slot
+            .0
+            .compare_exchange(desired, accessed, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+            || owner.check_return() != Err(ActiveApicTransactionPlanError::ParentStillLinked)
+        {
+            owner.halt_retained(ActiveApicTransactionPlanError::ParentCasProbeFailed);
+        }
+        let blocked_returns = blocked_returns + 1;
+        let (removed, simulated_accessed_retries) =
+            slot.detach_parent(desired).unwrap_or_else(|_| {
+                owner.halt_retained(ActiveApicTransactionPlanError::ParentDetachConflict)
+            });
+        if removed != accessed || simulated_accessed_retries != 1 {
+            owner.halt_retained(ActiveApicTransactionPlanError::ParentCasProbeFailed);
         }
         owner.check_return()?;
         Ok(ParentProbeReport {
@@ -1474,6 +1542,8 @@ impl<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
             linked_free: linked_zone.available_frames(),
             linked_entries: linked_entries.entries,
             atomic_leaves: linked_entries.leaves,
+            simulated_accessed_retries,
+            detach_conflicts,
         })
     }
 }

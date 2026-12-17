@@ -94,9 +94,9 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             f"tlb_plans={plans} post_tlb_plans={plans} gap_rejected=1 swap_rejected=1 "
             "active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
             f"[APIC-PARENT-CAS-PROBE] parent_level={frames + 1} parent_index=508 "
-            f"conflicts_rejected=7 held_tokens={frames} blocked_returns=2 "
+            f"conflicts_rejected=7 held_tokens={frames} blocked_returns=3 "
             f"linked_allocated={frames} linked_free={16 - frames} linked_entries={frames * 512} "
-            f"atomic_leaves={plans - 2} local_unlinks=1 "
+            f"atomic_leaves={plans - 2} simulated_accessed_retries=1 detach_conflicts=8 local_unlinks=1 "
             "local_installs=1 active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
             f"[APIC-RETAINED-ABORT] frames_cleared={frames} zero_entries={frames * 512} "
             f"frames_released={frames} free_frames=16 conflict_rejected=1 atomic_parent_zero=1 bad_slots_rejected=2 "
@@ -247,7 +247,10 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
                          "probe_exact_zero_cas(self, child | PRESENT | WRITABLE | NX_BIT)"):
             self.assertIn(required, probe)
         local = tx.split("struct LocalParentSlot(AtomicU64);", 1)[1].split("impl OfflineBaseline", 1)[0]
-        self.assertEqual(local.count(".compare_exchange("), 2)
+        primitives = local.split("fn probe_detach_conflicts", 1)[0]
+        self.assertEqual(primitives.count(".compare_exchange("), 2)
+        self.assertEqual(local.count(".compare_exchange("), 3)
+        self.assertIn("compare_exchange(desired, accessed, Ordering::AcqRel, Ordering::Acquire)", local)
         self.assertIn("compare_exchange(installed, 0, Ordering::AcqRel, Ordering::Acquire)", local)
         self.assertIn("local_parent: LocalParentSlot(AtomicU64::new(0))", tx)
         self.assertIn("compare_exchange(0, desired, Ordering::AcqRel, Ordering::Acquire)", local)
@@ -258,6 +261,48 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         for forbidden in ("from_ptr", "as *mut", "unsafe", "write_volatile", ".store(",
                           "compare_exchange_weak", "execute_local", "mapped_page_entries"):
             self.assertNotIn(forbidden, local + probe)
+
+    def test_detach_allows_only_one_exact_accessed_transition(self):
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        detach = tx.split("fn detach_parent(", 1)[1].split("fn rejects_unchanged", 1)[0]
+        cursor = 0
+        for token in ("PRESENT | WRITABLE | NX_BIT", "installed & (LOW_ENTRY_FLAG_MASK | NX_BIT) != flags",
+                      "installed == flags", "match self.try_unlink(installed)", "Ok((removed, 0))",
+                      "observed == (installed | ACCESSED)", "self.try_unlink(observed)",
+                      "(removed, 1)", "Err(conflict) => Err(conflict)"):
+            cursor = detach.index(token, cursor) + len(token)
+        self.assertEqual(detach.count("self.try_unlink("), 2)
+        for forbidden in ("loop {", "while ", "DIRTY", ".store(", ".fetch_", "observed &"):
+            self.assertNotIn(forbidden, detach)
+
+    def test_simulated_accessed_is_scoped_to_the_private_parent(self):
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        check = tx.split("fn verify_and_detach(", 1)[1].split("impl OfflineBaseline", 1)[0]
+        cursor = 0
+        for step in ("let slot = &owner.local_parent", "audit_offline_entries(", "probe_detach_conflicts(desired)",
+                     "let accessed = desired | ACCESSED", "compare_exchange(desired, accessed,",
+                     "owner.check_return() != Err(ActiveApicTransactionPlanError::ParentStillLinked)",
+                     "blocked_returns + 1", "slot.detach_parent(desired)", "ParentDetachConflict",
+                     "removed != accessed || simulated_accessed_retries != 1", "owner.check_return()?",
+                     "Ok(ParentProbeReport"):
+            cursor = check.index(step, cursor) + len(step)
+        self.assertNotIn("mapped_page_entries", check)
+        probe = tx.split("fn probe_detach_conflicts(", 1)[1].split("pub(crate) struct ParentProbeReport", 1)[0]
+        for token in ("Ok((desired, 0))", "[DIRTY, SOFTWARE, NX_BIT, PAGE_BYTES]", "[0, ACCESSED]",
+                      "copy.detach_parent(desired) != Err(changed)", "copy.0.load(Ordering::Acquire) != changed"):
+            self.assertIn(token, probe)
+
+    def test_detach_proof_rejects_missing_duplicate_or_stale_simulation_counts(self):
+        for ending in ("\n", "\r\n"):
+            log = self.ownership_log().replace("\n", ending)
+            self.assertEqual(self.run_ownership_gate(log).returncode, 0)
+            for key, count in (("blocked_returns", 3), ("simulated_accessed_retries", 1),
+                               ("detach_conflicts", 8)):
+                field = f"{key}={count}"
+                for change in ("", field + " " + field, f"{key}=0{count}", f"{key}={count-1}",
+                               f"{key}={count+1}", f"{key}=-1", "other_" + field):
+                    with self.subTest(change=change, key=key):
+                        self.assertNotEqual(self.run_ownership_gate(log.replace(field, change)).returncode, 0)
 
     def test_probe_error_still_requires_checked_abort_before_cleanup(self):
         tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
@@ -301,7 +346,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
                      "owner.check_return() != linked", "owner.held.iter().flatten().count()",
                      "slot.try_unlink(desired & !NX_BIT) != Err(desired)",
                      "slot.0.load(Ordering::Acquire) != desired", "owner.check_return() != linked",
-                     "slot.try_unlink(desired) != Ok(desired)", "owner.check_return()?", "Ok(ParentProbeReport"):
+                     "slot.detach_parent(desired)", "owner.check_return()?", "Ok(ParentProbeReport"):
             cursor = probe.index(step, cursor) + len(step)
         self.assertNotIn("into_frame_slots", probe)
         abort = tx.split("fn abort(", 1)[1].split("struct LocalParentSlot", 1)[0]
@@ -312,7 +357,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
     def test_rejects_false_token_counts_or_incomplete_detachment(self):
         for newline in ("\n", "\r\n"):
             log = self.ownership_log().replace("\n", newline)
-            for key, expected in (("held_tokens", 3), ("blocked_returns", 2), ("local_unlinks", 1)):
+            for key, expected in (("held_tokens", 3), ("blocked_returns", 3), ("local_unlinks", 1)):
                 token = f"{key}={expected}"
                 self.assertIn(token, log)
                 for bad in ("", token + " " + token, "other_" + token, f"{key}=0",
@@ -404,7 +449,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
                      "fn verify_and_detach(", "self,", "slot.0.load(Ordering::Acquire) != desired",
                      "owner.halt_retained(", ".audit_zone()", "audit_offline_entries(",
                      "&owner.held[..owner.retained.frames.len()]", "&owner.retained.frame_addresses",
-                     "owner.halt_retained(error)", "slot.try_unlink(desired) != Ok(desired)",
+                     "owner.halt_retained(error)", "slot.detach_parent(desired)",
                      "owner.halt_retained(", "owner.check_return()?", "Ok(ParentProbeReport"):
             cursor = link.index(step, cursor) + len(step)
         for forbidden in ("swap_with_slice", "into_frame_slots", "release_apic_frames", "write_u64"):
@@ -427,7 +472,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             self.assertIn(token, audit)
         probe = tx.split("fn probe_exact_zero_cas", 1)[1].split("impl OfflineBaseline", 1)[0]
         order = [probe.index(step) for step in ("slot.try_unlink(desired & !NX_BIT)", ".audit_zone()",
-                 "owner.halt_retained(error)", "slot.try_unlink(desired)", "linked_zone.available_frames()")]
+                 "owner.halt_retained(error)", "slot.detach_parent(desired)", "linked_zone.available_frames()")]
         self.assertEqual(order, sorted(order))
 
     def test_uncertain_ownership_halts_before_return_or_cleanup(self):

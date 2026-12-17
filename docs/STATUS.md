@@ -1,4 +1,51 @@
-## WP05 02c-3a — atomic subtree readback, pending CI
+## WP05 02c-3b — private parent detach with simulated Accessed, pending CI
+
+The local parent is eligible for one exact retry when its Accessed bit
+alone changes from zero to one. A dirty bit, changed address, permissions
+or software state, or a second mismatch blocks detach. The transaction
+holds all three Buddy tokens through the retry. Installation still
+requires zero. The private table contents still require exact equality.
+
+Local checks used Rust 1.100.1 and QEMU 10.0.13 on q35 with one CPU,
+256 MiB and networking off. QMP used stdio locally. The CI harness keeps
+its Unix socket transport.
+
+- All nine boot profiles passed. Each specialized profile recorded one
+  simulated Accessed retry, eight rejected detach conflicts and three
+  blocked token returns. Each recovered all 16 frames with 11 allocations
+  and 11 releases. Normal boot omitted the experiment.
+- Twelve separate fault builds halted with three held tokens and empty
+  return slots. New cases forced Dirty, a software bit change between
+  attempts and loss of the simulated Accessed bit before the retry.
+  No injected failure is present in this candidate.
+- A standalone Rust fixture exercised 10,400 single and double bit changes
+  across five synthetic addresses. Only the five Accessed-only changes
+  permitted a retry. The other 10,395 cases preserved the conflicting
+  word. Forty invalid baselines were rejected. The table scan also
+  rejected 46,080 mutations across 36 synthetic layouts. The borrow and
+  single-use compile checks both passed.
+- Production matched the Run 347 SHA-256 and 480,304-byte size. Exception
+  ELF grew by 792 bytes to 688,168 bytes with BSS fixed at 1,609,728
+  bytes. Minimum bootstrap stack headroom stayed at 41,544 bytes.
+- Both memory-core configurations and all 43 APIC transaction tests passed.
+  Of 485 Python tests, 483 passed. Two QMP tests could not create Unix
+  sockets locally. The candidate needs full CI on the pushed commit.
+
+No live parent was modified. The Accessed transition is a deterministic
+test on private atomic storage. A live mapping still needs pre/post
+invalidation and translation evidence, a separate post-removal audit
+and ownership through the end of that audit. See ADR-056.
+
+## CI Run 50078692658 — WP05 02c-3a passed CI
+
+Run 347 passed on main at `07c4416bc2b83d1970b61270ccf1adf82c8f226e`
+in 2m 34s. All 482 Python tests passed, including both QMP tests, and
+all nine QEMU profiles passed. All eight specialized traces showed
+1,536 linked entries and two atomic target leaves. All five uploaded
+artifact hashes matched GitHub. The 284 packaged files, platform lock
+and both ELF hashes matched the delivered candidate.
+
+### Earlier local checks for 02c-3a
 
 The active path and each private suffix audit now share one aligned
 Acquire load. Retained table scans no longer open an exclusive frame
