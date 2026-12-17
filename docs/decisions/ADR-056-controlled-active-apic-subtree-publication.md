@@ -724,3 +724,40 @@ reachability. It cannot inherit the private probe's cleanup transition.
 Post-publication uncertainty must retain the owner in scope until a
 separately validated rollback and reclamation path exists. This step
 does not open Gate B, enable interrupts or grant device access.
+
+### 02c-3g — verify a live mapping in a terminal image
+
+Only `qemu-apic-publication-test` selects the nonzero CAS. It depends
+on the Buddy validation feature. Build this image separately and use
+the CI step “Verify live APIC tables on a halted QEMU BSP” to reproduce
+the experiment. The release image and the nine prior profiles exclude
+the publisher. Keep the terminal logs out of the runtime-ready matrix.
+
+The supported case is one BSP before AP startup, four paging levels,
+an absent root slot and three complete, private child tables. Require
+the exact preflight, capacity for the expanded inventory, the two
+known writable supervisor NX write-back aliases of each frame, and
+the unique parent path. Publish only the first retained frame with
+Present, Writable and NX set. The strong CAS uses AcqRel on success
+and Acquire on failure. Never retry a nonzero observation.
+
+The experiment consumes the owner. Once the tokens transfer to this
+terminal path, even a pre-CAS audit failure stops with them held. This
+is a conservative exception to the pre-publication cleanup target in
+decision 10. It provides no general abort or reclamation API. A failed
+CAS cannot establish who owns a competing mapping.
+
+After publication invalidate both targets and guards locally, recheck
+the parent, inventory, table aliases, translations, unique target
+aliases, raw leaf permissions, PAT, accounting and CPU state. Only
+Accessed may vary on present entries. Dereferencing a target is out of
+scope. Emit separate publication and verification records with a stack
+checkpoint in between. The final halt keeps the owner and allocator in
+scope. On any uncertainty fail-stop without returning a frame.
+
+The external check reads the halted BSP's CR3 and four pages of table
+RAM. It validates root slots 507 and 508, all three suffix pages and
+the exact q35 LAPIC and IOAPIC leaves. It must never follow a leaf into
+device memory. No instruction reads an APIC device register through
+this window. This evidence covers page tables only. Exact CI review,
+unmap and reclamation, interrupt delivery and AP startup remain open.

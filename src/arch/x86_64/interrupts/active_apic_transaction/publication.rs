@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Single-BSP terminal experiment. There is deliberately no return path
+//! from the live installation to the unpublished transaction's abort.
+
+use super::*;
+use crate::arch::x86_64::{debugcon, halt_forever, serial};
+use ActiveApicTransactionPlanError as Error;
+
+const INVALID: Error = Error::PublishedWindowInvalid;
+const TEST_ZONE_FRAMES: u64 = 16;
+
+// Only this profile accepts the complete private four-level suffix.
+// Bound every alias of every held frame to its two known RW/S/NX WB views.
+fn audit_table_aliases(
+    active: &PageTableInspector<'_>,
+    direct: &DirectMapView,
+    pat: PatSnapshot,
+    zone: (u64, u64),
+    frames: &[u64],
+) -> Result<(), Error> {
+    for &physical in frames {
+        let offset = physical.checked_sub(zone.0).ok_or(INVALID)?;
+        if offset >= TEST_ZONE_FRAMES * PAGE_BYTES {
+            return Err(Error::OfflineFrameInvalid);
+        }
+        let hhdm = direct.offset().checked_add(physical).ok_or(INVALID)?;
+        let kernel = zone.1.checked_add(offset).ok_or(INVALID)?;
+        let mut aliases = [PageTableLeafRecord::EMPTY; 2];
+        if hhdm == kernel
+            || active
+                .collect_physical_aliases(physical, PAGE_BYTES, &mut aliases)
+                .map_err(|_| INVALID)?
+                != 2
+        {
+            return Err(INVALID);
+        }
+        for expected in [hhdm, kernel] {
+            let alias = aliases
+                .iter()
+                .find(|a| a.virtual_base() == expected)
+                .ok_or(INVALID)?;
+            let perm = alias.permissions();
+            if alias.page_size_bytes() != PAGE_BYTES
+                || alias.physical_base() != physical
+                || !perm.is_writable()
+                || perm.is_user_accessible()
+                || perm.is_executable()
+                || pat.entry_at(alias.pat_index()) != Some(PatMemoryType::WriteBack)
+            {
+                return Err(INVALID);
+            }
+        }
+    }
+    Ok(())
+}
+
+// SAFETY: the caller must keep the exact audited HHDM page and all three
+// children live, with IF clear, no other writers and no overlapping views.
+// A failed CAS is terminal. No retry can overwrite a competing publication.
+#[inline(never)]
+unsafe fn install(
+    direct: &DirectMapView,
+    parent: PageTableParentSlot,
+    child: u64,
+) -> Result<u64, Error> {
+    let index = parent.entry_index as usize;
+    if parent.raw_entry != 0
+        || parent.table_level != 4
+        || index >= PAGE_TABLE_ENTRY_COUNT
+        || child == 0
+        || child % PAGE_BYTES != 0
+        || direct.frame_size().bytes() != PAGE_BYTES
+    {
+        return Err(Error::PublicationFailed);
+    }
+    // SAFETY: parent_access proved the sole writable HHDM alias.
+    let entries = unsafe { direct.mapped_page_entries(parent.table_physical_address) }
+        .map_err(|_| Error::PublicationFailed)?;
+    let slot = entries.as_ptr().wrapping_add(index);
+    if slot as usize % core::mem::align_of::<AtomicU64>() != 0 {
+        return Err(Error::PublicationFailed);
+    }
+    let desired = child | PRESENT | WRITABLE | NX_BIT;
+    // SAFETY: aligned in-page word. End this borrow before any other walk.
+    let word = unsafe { AtomicU64::from_ptr(slot) };
+    word.compare_exchange(0, desired, Ordering::AcqRel, Ordering::Acquire)
+        .map_err(|_| Error::PublicationFailed)?;
+    Ok(desired)
+}
+
+fn audit_window(
+    active: &PageTableInspector<'_>,
+    fresh: &PreparedActiveApicTransaction,
+    reader: &AuditedPathReader<'_>,
+    frames: &[u64],
+) -> Result<(), Error> {
+    let window = fresh.window;
+    for guard in [window.leading_guard(), window.trailing_guard()] {
+        if active.translate(guard).map_err(|_| INVALID)?.is_some() {
+            return Err(INVALID);
+        }
+    }
+    reader.confirm_absent_parent(
+        fresh
+            .leading_guard_path
+            .first_missing_parent()
+            .ok_or(INVALID)?,
+    )?;
+    for (i, &physical) in frames.iter().enumerate() {
+        let level = (frames.len() - i) as u8;
+        if let Some(&next) = frames.get(i + 1) {
+            let index = page_table_index(window.base().value(), level);
+            if reader.load(physical, level, index)? & !ACCESSED
+                != next | PRESENT | WRITABLE | NX_BIT
+            {
+                return Err(INVALID);
+            }
+        } else if reader.load(physical, 1, window.page_count())? != 0 {
+            return Err(INVALID);
+        }
+    }
+    for i in 0..window.page_count() {
+        let va = window.page_at(i).ok_or(INVALID)?;
+        let (page, leaf) = fresh.evidence.page_at(i).ok_or(INVALID)?;
+        let pa = page.physical_base();
+        let tr = active.translate(va).map_err(|_| INVALID)?.ok_or(INVALID)?;
+        let perm = tr.permissions();
+        let mut aliases = [PageTableLeafRecord::EMPTY; 1];
+        let count = active
+            .collect_physical_aliases(pa, PAGE_BYTES, &mut aliases)
+            .map_err(|_| INVALID)?;
+        let alias = aliases[0];
+        let expected = pa | PRESENT | WRITABLE | NX_BIT | leaf.pat_index().leaf_flags_4k();
+        // Accessed may change on a page walk. Dirty is unexpected here.
+        if tr.physical_address().value() != pa
+            || tr.page_size_bytes() != PAGE_BYTES
+            || !perm.is_writable()
+            || perm.is_user_accessible()
+            || perm.is_executable()
+            || tr.pat_index() != leaf.pat_index().value()
+            || fresh.evidence.pat_snapshot().entry(leaf.pat_index()) != PatMemoryType::Uncacheable
+            || count != 1
+            || alias.virtual_base() != va.value()
+            || alias.physical_base() != pa
+            || alias.table_physical_address() != frames[frames.len() - 1]
+            || alias.entry_index() != i
+            || alias.raw_entry() & !ACCESSED != expected
+        {
+            return Err(INVALID);
+        }
+        serial::write_str("[APIC-LIVE-LEAF] va=");
+        serial::write_hex_u64(va.value());
+        serial::write_str(" pa=");
+        serial::write_hex_u64(pa);
+        serial::write_str(" pat_uc_index=");
+        serial::write_dec_u64(tr.pat_index() as u64);
+        serial::write_str(" bytes=4096 rw=1 supervisor=1 nx=1 global=0 aliases=1\r\n");
+    }
+    Ok(())
+}
+
+#[inline(never)]
+pub(super) fn run<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
+    owner: UnpublishedApicTransaction<'_, '_, T, B>,
+    candidate: ApicMmioCandidate,
+    active: &PageTableInspector<'_>,
+    direct: &DirectMapView,
+    storage: &mut [PageTableFrameRecord],
+    fresh: &PreparedActiveApicTransaction,
+    zone: (u64, u64),
+    entries: usize,
+    pre: usize,
+    checkpoint: impl FnOnce(),
+) -> ! {
+    let base = &owner.retained.baseline;
+    let n = owner.retained.frames.len();
+    let frames = &owner.retained.frame_addresses[..n];
+    let before = base.report.active_table_frame_count() as usize;
+    // Errors can escape this closure only to the fail-stop below. Even a
+    // conflict retains all tokens because the observed pointer is unknown.
+    let result = (|| -> Result<(), Error> {
+        owner.check_unlinked()?;
+        owner.audit_zone()?;
+        let parent = base
+            .target_path
+            .first_missing_parent()
+            .ok_or(Error::ParentAccessInvalid)?;
+        if owner.live_zero_cas
+            || owner.recovery != Recovery::Unattempted
+            || active.levels() != 4
+            || parent.table_physical_address != active.root_physical_address()
+            || owner.zone_frames != TEST_ZONE_FRAMES
+            || n != 3
+            || before + n > storage.len()
+            || entries != n * PAGE_TABLE_ENTRY_COUNT
+            || pre != base.window.page_count() + APIC_GUARD_PAGE_COUNT
+            || frames[0] >> active.physical_address_bits() != 0
+        {
+            return Err(Error::PublicationFailed);
+        }
+        audit_table_aliases(active, direct, base.pat, zone, frames)?;
+        let reader = AuditedPathReader {
+            direct_map: direct,
+            tables: &storage[..before],
+        };
+        reader.parent_access(active, base)?;
+        verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+        // SAFETY: fresh preflight verified the exact suffix and zero parent.
+        // No active access overlaps the CAS. The owner never returns.
+        let installed = unsafe { install(direct, parent, frames[0]) }?;
+        serial::write_str("[APIC-LIVE-PUBLISHED] parent_level=4 parent_index=");
+        serial::write_dec_u64(parent.entry_index as u64);
+        serial::write_str(" entry=");
+        serial::write_hex_u64(installed);
+        serial::write_str(" publications=1 retries=0 pre_invlpg=");
+        serial::write_dec_u64(pre as u64);
+        serial::write_str("\r\n");
+
+        let post = invalidate_private_window(candidate, base, owner.post)?;
+        if post != pre
+            || reader.load(
+                parent.table_physical_address,
+                4,
+                parent.entry_index as usize,
+            )? & !ACCESSED
+                != installed
+        {
+            return Err(INVALID);
+        }
+        let after = active
+            .inventory_table_frames(storage)
+            .map_err(|_| Error::PageTableInventoryFailed)?;
+        if after != before + n {
+            return Err(Error::PageTableInventoryFailed);
+        }
+        let tables = &storage[..after];
+        audit_active_table_hhdm(active, direct, tables)?;
+        audit_table_aliases(active, direct, base.pat, zone, frames)?;
+        audit_window(
+            active,
+            fresh,
+            &AuditedPathReader {
+                direct_map: direct,
+                tables,
+            },
+            frames,
+        )?;
+        let state = owner.audit_zone()?;
+        checkpoint();
+        verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+        serial::write_str("[APIC-LIVE-VERIFIED] targets=");
+        serial::write_dec_u64(base.window.page_count() as u64);
+        serial::write_str(" guards=2 post_invlpg=");
+        serial::write_dec_u64(post as u64);
+        serial::write_str(" tables_before=");
+        serial::write_dec_u64(before as u64);
+        serial::write_str(" tables_after=");
+        serial::write_dec_u64(after as u64);
+        serial::write_str(" held_tokens=");
+        serial::write_dec_u64(state.allocated_frames());
+        serial::write_str(" free_frames=");
+        serial::write_dec_u64(state.available_frames());
+        serial::write_str(" cpu_unchanged=1 mmio_dereferences=0 terminal=1\r\n");
+        Ok(())
+    })();
+    if let Err(error) = result {
+        owner.halt_retained(error);
+    }
+    debugcon::write_str("[DEBUG] ZYROS_APIC_LIVE_VERIFIED\r\n");
+    halt_forever()
+}

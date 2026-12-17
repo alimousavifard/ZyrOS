@@ -1,3 +1,12 @@
+## WP05 02c-3g — terminal APIC publication
+
+- `feat(apic): publish and verify a retained subtree in a terminal QEMU boot`
+- Based on `ff40e91f501969e83f4abd1f4b0fea5c2137a223`, Run `50135528891`.
+- Consume the owner before linking the suffix. Halt on success or
+  uncertainty. Independently inspect the halted CPU and tables over QMP.
+- Nine existing profiles and the new terminal test passed locally.
+  Nine negative boots retained every token. Exact-commit CI pending.
+
 ## WP05 02c-3f — exercise the live parent without publication
 
 - `feat(apic): probe the live parent with one zero-to-zero CAS`
@@ -6,7 +15,7 @@
   and CPU state, perform a fixed zero CAS and require zero readback.
   Count one write and no APIC publications.
 - Nine local profiles, 40 retained failures and a separate cleanup
-  control checked. CI pending.
+  control checked. Run 352 passed.
 
 ## WP05 02c-3e — verify the active parent path before handoff
 

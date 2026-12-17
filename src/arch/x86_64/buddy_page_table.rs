@@ -3480,6 +3480,10 @@ pub fn run(
                 active,
                 direct_map,
                 active_page_table_frame_storage,
+                #[cfg(feature = "qemu-apic-publication-test")]
+                (zone_base, kernel_zone_virtual_base),
+                #[cfg(feature = "qemu-apic-publication-test")]
+                || stack_checkpoint("buddy_apic_published", stack_start, stack_end),
             )
             .map_err(|error| error.as_str())?;
             // Report the checked phases only after cancellation returns the slots.

@@ -1,4 +1,44 @@
-## WP05 02c-3f — zero-to-zero CAS on the live parent, pending CI
+## WP05 02c-3g — terminal APIC publication pending CI
+
+The additional q35 test image installs one previously absent PML4 entry
+with a strong zero-to-child CAS. It checks two exact-UC 4 KiB mappings,
+both guards and all three retained table frames. The BSP halts with IF
+clear. A host check reads CR3 and walks the tables via QMP without
+following the MMIO leaves. The normal ISO and nine existing tests keep
+their earlier behavior.
+
+Local checks used Rust 1.100.1 and QEMU 10.0.13 with one CPU, 256 MiB
+and networking off. The production and exception ELFs matched Run 352
+byte for byte at 480,304 and 694,904 bytes respectively.
+
+- Nine existing profiles passed using QMP stdio. The new image passed
+  its separate terminal check. The active table count rose from 11 to
+  14. Three frames (12 KiB) remained allocated out of the existing 16.
+  Stack high-water was 23,736 bytes with 41,544 bytes of headroom.
+- A single-instruction TCG trace recorded four window INVLPG operations,
+  one successful locked CMPXCHG at root slot 508, then four more
+  window INVLPG operations. The independent QMP dump checked both
+  guards and all 1,536 words in the suffix.
+- Nine fault boots stopped with three held tokens and zero returned
+  slots. Two stopped before installation and seven after it. None
+  reported verification or reached reclamation.
+- All seven new host tests passed. The full Python run had two local
+  AF_UNIX socket creation errors. The same QMP protocol cases passed separately
+  with connected socket pairs. Filesystem socket coverage awaits CI.
+
+Review the exact CI commit and its terminal walk before accepting
+02c-4. A.2.2.3 must prove safe detach, invalidation and ownership
+recovery before any live frame can be recycled. Gate B is closed.
+
+## CI Run 50135528891 — WP05 02c-3f passed CI
+
+Run 352 at `ff40e91f501969e83f4abd1f4b0fea5c2137a223` on main
+passed 497 Python tests and nine QEMU profiles in 2m 23s. All five
+supplied artifact digests matched GitHub. All 284 manifest files
+matched the previous local snapshot including the platform lock.
+Eight specialized boots recorded one live zero CAS and no publication.
+
+### Earlier local checks for 02c-3f
 
 The retained single-BSP probe now performs one strong compare-exchange
 on the actual missing parent. Both operands are fixed at zero. The probe

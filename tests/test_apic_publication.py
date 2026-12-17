@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Host-side regressions for the independent terminal APIC check."""
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from check_apic_publication import ACCESSED, DONE, FLAGS, check_log, walk  # noqa: E402
+
+
+SERIAL = """[CPU-PAT] available=1 raw=0x0000010500070406 uc_index=3
+[APIC-LIVE-PUBLISHED] parent_level=4 parent_index=508 entry=0x8000000000200003 publications=1 retries=0 pre_invlpg=4
+[APIC-LIVE-LEAF] va=0xfffffe0000000000 pa=0x00000000fee00000 pat_uc_index=3 bytes=4096 rw=1 supervisor=1 nx=1 global=0 aliases=1
+[APIC-LIVE-LEAF] va=0xfffffe0000001000 pa=0x00000000fec00000 pat_uc_index=3 bytes=4096 rw=1 supervisor=1 nx=1 global=0 aliases=1
+[STACK-CHECKPOINT] phase=buddy_apic_published start=0x1 stack_bytes=65536 current_depth_bytes=1000 high_water_bytes=23736 headroom_bytes=41544 canary_bytes=256
+[APIC-LIVE-VERIFIED] targets=2 guards=2 post_invlpg=4 tables_before=11 tables_after=14 held_tokens=3 free_frames=13 cpu_unchanged=1 mmio_dereferences=0 terminal=1
+"""
+
+
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        self.pages = {i << 20: [0]*512 for i in range(1, 5)}
+        self.pages[1 << 20][508] = (2 << 20) | FLAGS
+        self.pages[2 << 20][0] = (3 << 20) | FLAGS
+        self.pages[3 << 20][0] = (4 << 20) | FLAGS
+        self.pages[4 << 20][:2] = [FLAGS | 0xfee00018, FLAGS | 0xfec00018]
+
+    def verify(self, serial=SERIAL):
+        walk(1 << 20, *check_log(serial, DONE), self.pages.__getitem__)
+
+    def test_crlf_and_hardware_accessed(self):
+        self.verify(SERIAL.replace("\n", "\r\n"))
+        for page in self.pages.values():
+            for i, value in enumerate(page):
+                if value:
+                    page[i] |= ACCESSED
+        self.verify()
+
+    def test_dynamic_pat_bit(self):
+        self.pages[4 << 20][:2] = [FLAGS | 0xfee00080, FLAGS | 0xfec00080]
+        self.verify(SERIAL.replace("uc_index=3", "uc_index=4").replace("05000704", "00050704"))
+
+    def test_guard_and_unused_entries(self):
+        for frame, slot in [(1, 507), (2, 1), (3, 511), (4, 2), (4, 511)]:
+            page = self.pages[frame << 20]
+            page[slot] = ACCESSED
+            with self.assertRaises(ValueError):
+                self.verify()
+            page[slot] = 0
+
+    def test_permissions_physical_address_and_dirty(self):
+        for frame, slot in [(1, 508), (2, 0), (3, 0), (4, 0), (4, 1)]:
+            for bit in (0, 1, 2, 3, 4, 6, 7, 8, 9, 63):
+                page = self.pages[frame << 20]
+                page[slot] ^= 1 << bit
+                with self.assertRaises(ValueError):
+                    self.verify()
+                page[slot] ^= 1 << bit
+        self.pages[4 << 20][1] ^= 4096
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_never_follow_mmio_cycle_or_short_read(self):
+        for address in (0xfee00000, 0xfec00000, 0, 1 << 20, 2 << 20):
+            self.pages[2 << 20][0] = address | FLAGS
+            with self.assertRaises(ValueError):
+                self.verify()
+        self.pages[1 << 20].pop()
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_ambiguous_or_incomplete_evidence(self):
+        rows = SERIAL.splitlines()
+        for lines in (rows[:-1], rows + [rows[-1]], rows[:2]+rows[2:4][::-1]+rows[4:],
+                      ["[FAIL]"] + rows, ["[APIC-RETAINED-ABORT]"] + rows):
+            with self.assertRaises(ValueError):
+                self.verify("\n".join(lines))
+        for debug in ("", DONE+"\n"+DONE, DONE+"\n[PANIC]"):
+            with self.assertRaises(ValueError):
+                check_log(SERIAL, debug)
+
+    def test_consistent_inventory_cpu_and_stack(self):
+        for old, new in (("14 held", "13 held"), ("held_tokens=3", "held_tokens=2"),
+                         ("41544", "41545"), ("23736 headroom_bytes=41544", "33280 headroom_bytes=32000"),
+                         ("05000704", "05010704"), ("unchanged=1", "unchanged=0"),
+                         ("pre_invlpg=4", "pre_invlpg=3"), ("post_invlpg=4", "post_invlpg=3")):
+            with self.assertRaises(ValueError):
+                self.verify(SERIAL.replace(old, new))

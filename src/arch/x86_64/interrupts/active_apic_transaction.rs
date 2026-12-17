@@ -14,7 +14,11 @@
 //! changes CR3, or dereferences an APIC/IOAPIC virtual address.
 //! The separate retained experiment runs local INVLPG on the still-unmapped
 //! window around a private link. It also performs a single zero-to-zero
-//! CAS on the audited live parent. No hardware parent is installed.
+//! CAS on the audited live parent. A separate terminal QEMU image instead
+//! installs one parent and never enters the private probe or reclamation.
+
+#[cfg(feature = "qemu-apic-publication-test")]
+mod publication;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -422,6 +426,10 @@ pub(crate) enum ActiveApicTransactionPlanError {
     RecoveryIncomplete,
     ParentAccessInvalid,
     LiveParentCasFailed,
+    #[cfg(feature = "qemu-apic-publication-test")]
+    PublicationFailed,
+    #[cfg(feature = "qemu-apic-publication-test")]
+    PublishedWindowInvalid,
     AbortConflictAccepted,
     ParentCasProbeFailed,
     ParentStillLinked,
@@ -521,6 +529,10 @@ impl ActiveApicTransactionPlanError {
             Self::AbortConflictAccepted => {
                 "APIC abort accepted a conflicting parent in the local rejection probe"
             }
+            #[cfg(feature = "qemu-apic-publication-test")]
+            Self::PublicationFailed => "APIC parent installation failed",
+            #[cfg(feature = "qemu-apic-publication-test")]
+            Self::PublishedWindowInvalid => "APIC published window audit failed",
             Self::LiveParentCasFailed => "APIC live parent zero CAS or readback failed",
             Self::ParentAccessInvalid => "APIC active parent path or HHDM access changed",
             Self::RecoveryIncomplete => "APIC frame recovery proof incomplete",
@@ -638,9 +650,9 @@ fn invalidate_private_window(
         let plan = slot
             .as_ref()
             .ok_or(ActiveApicTransactionPlanError::TlbPairAuditFailed)?;
-        // SAFETY: same CPL0 BSP before AP startup, IF clear. The reserved
-        // range stays unmapped. Only the private atomic slot changes, so
-        // code, stack and handlers stay mapped. execute_local rechecks CPU
+        // SAFETY: same CPL0 BSP before AP startup, IF clear. The isolated
+        // window excludes code, stack and handlers even in the terminal
+        // publication image. execute_local rechecks CPU
         // state and IF for each operation. No device address is loaded.
         if unsafe { tlb::execute_local(plan) } != Ok(TlbInvalidationStrategy::InvlpgCurrentPage) {
             return Err(ActiveApicTransactionPlanError::WindowInvalidationFailed);
@@ -1823,6 +1835,8 @@ pub(crate) fn revalidate_retained_subtree<
     active: &PageTableInspector<'_>,
     direct_map: &DirectMapView,
     active_table_storage: &mut [PageTableFrameRecord],
+    #[cfg(feature = "qemu-apic-publication-test")] zone_bases: (u64, u64),
+    #[cfg(feature = "qemu-apic-publication-test")] checkpoint: impl FnOnce(),
 ) -> Result<CheckedApicAbort<'frames, T>, ActiveApicTransactionPlanError> {
     if !retained.frame_tokens_complete() || direct_map.frame_size().bytes() != PAGE_BYTES {
         return Err(ActiveApicTransactionPlanError::OfflineFrameInvalid);
@@ -1894,6 +1908,7 @@ pub(crate) fn revalidate_retained_subtree<
     // offline builder's result and the outer Buddy stack frame.
     let mut held = core::array::from_fn(|_| None);
     held[..retained.frames.len()].swap_with_slice(retained.frames);
+    #[cfg_attr(feature = "qemu-apic-publication-test", allow(unused_mut))]
     let mut pending = UnpublishedApicTransaction {
         zone,
         zone_frames,
@@ -1909,37 +1924,56 @@ pub(crate) fn revalidate_retained_subtree<
     // A stuck local link deliberately stops boot without returning tokens.
     let pre_invlpg = invalidate_private_window(candidate, &pending.retained.baseline, pending.pre)
         .unwrap_or_else(|error| pending.halt_retained(error));
-    let access = pending.probe_live_parent(
-        candidate,
-        active,
-        direct_map,
-        &mut active_table_storage[..fresh.report.active_table_frame_count as usize],
-    );
-    let live_zero_cas = pending.live_zero_cas;
-    let cas_probe = pending
-        .probe_parent_cas(direct_map)
-        .and_then(|link| link.verify_and_detach(candidate, &fresh, direct_map));
-    let slots = pending.abort(
-        &cas_probe,
-        &access,
-        candidate,
-        active,
-        direct_map,
-        active_table_storage,
-    );
-    Ok(CheckedApicAbort {
-        slots,
-        cas_probe,
-        entries_checked: checked.entries,
-        pre_plans,
-        pre_invlpg,
-        live_zero_cas,
-        parent_aliases: access.aliases,
-        parent_edges: access.edges,
-        post_plans,
-        gap_rejected,
-        swap_rejected,
-    })
+    // The terminal image consumes the owner and cannot enter cleanup.
+    #[cfg(feature = "qemu-apic-publication-test")]
+    {
+        publication::run(
+            pending,
+            candidate,
+            active,
+            direct_map,
+            active_table_storage,
+            &fresh,
+            zone_bases,
+            checked.entries,
+            pre_invlpg,
+            checkpoint,
+        )
+    }
+    #[cfg(not(feature = "qemu-apic-publication-test"))]
+    {
+        let access = pending.probe_live_parent(
+            candidate,
+            active,
+            direct_map,
+            &mut active_table_storage[..fresh.report.active_table_frame_count as usize],
+        );
+        let live_zero_cas = pending.live_zero_cas;
+        let cas_probe = pending
+            .probe_parent_cas(direct_map)
+            .and_then(|link| link.verify_and_detach(candidate, &fresh, direct_map));
+        let slots = pending.abort(
+            &cas_probe,
+            &access,
+            candidate,
+            active,
+            direct_map,
+            active_table_storage,
+        );
+        Ok(CheckedApicAbort {
+            slots,
+            cas_probe,
+            entries_checked: checked.entries,
+            pre_plans,
+            pre_invlpg,
+            live_zero_cas,
+            parent_aliases: access.aliases,
+            parent_edges: access.edges,
+            post_plans,
+            gap_rejected,
+            swap_rejected,
+        })
+    }
 }
 
 fn page_table_index(address: u64, level: u8) -> usize {
