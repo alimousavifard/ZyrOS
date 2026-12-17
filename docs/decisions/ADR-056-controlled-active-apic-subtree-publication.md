@@ -611,3 +611,25 @@ specify the complete invalidation sequence and verify a fresh inventory
 and absent translations after unlink. Reclaim only after that proof.
 Post-publication failures must retain the owner in scope. The live
 publication and reclamation gates remain open.
+
+### 02c-3c — exercise local invalidation before live publication
+
+The retained private experiment executes a complete local batch before
+installing the private parent, a second after the successful install
+and a third after the exact detach. Validate all slots against the
+current window and the recorded CPU state before starting a batch.
+Only count completed INVLPG operations. Rebuild the final plans using
+the first array. Keep the owner in scope if any step fails, including
+partial execution. Never return a subset of the frames on this path.
+
+The parent probe reports twelve operations. Planning, offline building
+and the separate cleanup steps still report zero operations of their
+own. After the last batch walk the active window again and require all
+targets and guards absent, then repeat the inventory and exact parent
+checks before returning tokens.
+
+The private slot is never reachable from CR3. This test cannot establish
+live eviction, safe reclamation of a formerly reachable subtree or a
+remote shootdown. Before opening publication, specify a recovery path
+that retains ownership on an uncertain CAS, failed invalidation or
+ambiguous readback. Require independent evidence for a live rollback.

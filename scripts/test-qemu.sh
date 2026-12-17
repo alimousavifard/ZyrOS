@@ -1077,7 +1077,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
       fields(preflight)
     }
     $1 == "[APIC-PARENT-CAS-PROBE]" {
-      if (preflights != 1 || ++probes != 1 || NF != 17) exit 1
+      if (preflights != 1 || ++probes != 1 || NF != 21) exit 1
       fields(cas)
     }
     $1 == "[APIC-RETAINED-ABORT]" {
@@ -1117,7 +1117,11 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
           cas["simulated_accessed_retries"] !~ /^1$/ || cas["detach_conflicts"] !~ /^8$/ ||
           cas["blocked_returns"] !~ /^3$/ || cas["local_unlinks"] !~ /^1$/ ||
           cas["conflicts_rejected"] !~ /^7$/ || cas["active_root_pte_writes"] !~ /^0$/ ||
-          cas["tlb_invalidations"] !~ /^0$/ || cas["status"] != "passed") exit 1
+          cas["pre_invlpg"] !~ /^([3-9]|1[01])$/ || cas["pre_invlpg"] != plans ||
+          cas["linked_invlpg"] !~ /^([3-9]|1[01])$/ || cas["linked_invlpg"] != plans ||
+          cas["detached_invlpg"] !~ /^([3-9]|1[01])$/ || cas["detached_invlpg"] != plans ||
+          cas["window_unmapped"] !~ /^1$/ || cas["tlb_invalidations"] !~ /^[1-9][0-9]*$/ ||
+          cas["tlb_invalidations"] != 3 * plans || cas["status"] != "passed") exit 1
       if (aborts != 1 ||
           reclaim["frames_cleared"] !~ /^[1-4]$/ || reclaim["frames_cleared"] != required ||
           reclaim["zero_entries"] !~ /^[1-9][0-9]*$/ ||

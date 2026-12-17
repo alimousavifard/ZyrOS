@@ -3523,7 +3523,18 @@ pub fn run(
                     serial::write_dec_u64(probe.detach_conflicts as u64);
                     serial::write_str(" local_unlinks=1");
                     serial::write_str(" local_installs=1 active_root_pte_writes=0");
-                    serial::write_str(" tlb_invalidations=0");
+                    // Counts span the retained experiment. The planner,
+                    // ownership audit and cleanup have separate records.
+                    serial::write_str(" pre_invlpg=");
+                    serial::write_dec_u64(proof.pre_invlpg as u64);
+                    serial::write_str(" linked_invlpg=");
+                    serial::write_dec_u64(probe.linked_invlpg as u64);
+                    serial::write_str(" detached_invlpg=");
+                    serial::write_dec_u64(probe.detached_invlpg as u64);
+                    serial::write_str(" window_unmapped=1 tlb_invalidations=");
+                    serial::write_dec_u64(
+                        (proof.pre_invlpg + probe.linked_invlpg + probe.detached_invlpg) as u64,
+                    );
                     serial::write_str(" status=passed\r\n");
                     Ok(report)
                 }

@@ -1,4 +1,48 @@
-## WP05 02c-3b — private parent detach with simulated Accessed, pending CI
+## WP05 02c-3c — local INVLPG around a private parent, pending CI
+
+The retained QEMU experiment now executes three four-page batches on
+the BSP. Each batch covers the lower guard, two targets and upper guard
+in order. Check coverage and CPU state before execution. Repeat the CPU
+check after each batch. Reuse the first plan array after unlink. Require
+a fresh absence check of all four pages, the frame inventory and the
+zero parent before authorizing token return.
+
+Local validation used Rust 1.100.1 and QEMU 10.0.13, q35, one CPU,
+256 MiB, no network and QMP over stdio. CI retains Unix sockets.
+
+- All nine boot profiles passed. The eight specialized boots recorded
+  4 + 4 + 4 local invalidations, zero active-root APIC PTE writes and
+  three blocked early returns. Each recovered 16 free frames with
+  11 allocations and 11 releases. Normal boot excluded the probe.
+- A separate exception boot traced the instruction and sampled RAX
+  immediately after INVLPG at CPL0. The four reserved addresses appeared
+  in the expected order three times. The serial counters agree.
+- All 17 fault builds stopped with three held tokens and empty return
+  slots. Five additions cover incomplete pre-link and post-unlink
+  batches, reordered linked plans, interruption after two operations
+  and a failed absence check. No injection is enabled in the candidate.
+- All 46 transaction tests and both memory-core configurations passed.
+  Of 488 Python tests, 486 passed. Two QMP tests could not create
+  AF_UNIX sockets in this environment. The two compile-fail checks
+  passed. Synthetic checks rejected 46,080 table mutations and 10,395
+  parent conflicts, permitting only five Accessed-only retries.
+- Production ELF matched Run 348 byte for byte at 480,304 bytes. The
+  exception ELF grew by 744 bytes to 688,912 with BSS at 1,609,728
+  bytes. Both ELF segment checks passed.
+
+The private link is invisible to hardware page walks. These tests show
+instruction execution and continued absence. They cannot prove eviction
+of a previously live translation. Next, define and test ownership on
+each failure path after a live publication before enabling that path.
+Gate B, APIC register access and secondary CPUs remain out of scope.
+
+## CI Run 50082858163 — WP05 02c-3b passed CI
+
+Run 348 on main at `8d5a3de93916ea7d572a645668def94638773aba`
+passed 485 Python tests and nine boot profiles. All 284 source files
+matched the local 02c-3b tree including the platform lock.
+
+### Earlier local checks for 02c-3b
 
 The local parent is eligible for one exact retry when its Accessed bit
 alone changes from zero to one. A dirty bit, changed address, permissions
