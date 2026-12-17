@@ -1,21 +1,44 @@
-## WP05 02c-2b — atomic APIC path reads, pending exact-commit CI
+## WP05 02c-2c — retain Buddy tokens across a local link, pending CI
 
-The APIC path walker now uses a scoped Acquire load for each audited
-parent and leaf. Checked abort must reject a wrong table level and index
-512, then observe the original live parent at exactly zero before handing
-private frames to cleanup. Require `atomic_parent_zero=1` and
-`bad_slots_rejected=2` on the single abort record in every specialized
-profile. Keep the normal profile free of the experiment.
+After preflight, move the original tokens to a bounded transaction array
+and leave the caller's release slots empty. Reject token return with the
+local parent linked and again after a stale unlink fails. Require an exact
+unlink and a fresh live-hierarchy audit before handing back the tokens.
+No active mapping is published. The next step must address fail-stop
+ownership of the allocator and zone before a live parent can be linked.
 
-Local comparison used Rust 1.100.1 and QEMU 10.0.13 with q35, 256 MiB,
-one CPU and networking disabled. QMP used stdio because Unix sockets
-were unavailable. The transport adjustment was local only. All nine
-profile checks passed, with minimum headroom of 41,544 bytes and a
-byte-identical production ELF. The exception-test ELF grew by 4,776
-bytes to 685,400 bytes. Its text grew by 400 bytes and BSS stayed at
-1,609,728 bytes. Of 471 Python tests, 469 passed including all 29 APIC
-transaction tests. Two QMP tests could not create Unix sockets. Require
-the regular CI transport and full suite before accepting this candidate.
+Local Rust 1.100.1 and QEMU 10.0.13 results on q35, one CPU, 256 MiB
+and networking disabled follow. QMP used stdio locally. The checked-in
+workflow still requires the Unix-socket client.
+
+- All nine profiles passed. Each specialized boot reported three held
+  tokens, two blocked returns, one successful local unlink and the
+  original 11/11 Buddy balance. Normal Boot omitted these probes.
+- A separate fault build intentionally supplied the wrong expected word
+  on the final unlink. The kernel reported a linked parent and stopped
+  before the clear and release checkpoints. No fault is enabled here.
+- The production ELF was byte-identical to Run 50063575970. The exception
+  ELF grew by 1,216 bytes to 686,616 bytes with BSS fixed at 1,609,728
+  bytes. Minimum stack headroom was unchanged at 41,544 bytes.
+- Both memory-core test configurations and all 32 APIC transaction tests
+  passed. Of 474 Python tests, 472 passed. Two QMP tests could not create
+  Unix sockets in the local environment. Confirm all checks on the pushed
+  commit before accepting 02c-2c.
+
+## CI Run 50063575970 — WP05 02c-2b accepted
+
+Commit `d40ce6d78e2e61578a60d043ea7d8783824f497c` passed 471 Python
+tests and nine QEMU profiles. Five artifact digests matched the job log.
+All 284 source files matched the previous candidate, and 86 packages
+passed the license policy. The production and exception ELF hashes
+matched the local 02c-2b builds.
+
+All eight specialized profiles confirmed an absent parent by atomic
+load and rejected both invalid coordinates. Each cleared three frames,
+verified 1,536 zero entries and restored the complete 16-frame zone.
+Peak stack use was 23,736 bytes with 41,544 bytes of minimum headroom.
+The production ELF stayed at 480,304 bytes. The exception ELF grew
+by 4,776 bytes while its PT_LOAD memory sum fell by 3,696 bytes.
 
 ## CI Run 49900386636 — WP05 02c-2a accepted
 

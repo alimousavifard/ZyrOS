@@ -190,12 +190,17 @@ impl<'frames, T: PhysicalFrameToken> RetainedOfflineApicSubtree<'frames, T> {
     /// Verify that every live token still names the exact physical frame
     /// audited by the offline builder, in the original order.
     pub(crate) fn frame_tokens_complete(&self) -> bool {
-        if self.frames.len() != self.report.frame_count as usize
-            || self.frames.len() > self.frame_addresses.len()
+        self.tokens_match(self.frames)
+    }
+
+    fn tokens_match(&self, frames: &[Option<T>]) -> bool {
+        if frames.is_empty()
+            || frames.len() != self.report.frame_count as usize
+            || frames.len() > self.frame_addresses.len()
         {
             return false;
         }
-        for (index, frame) in self.frames.iter().enumerate() {
+        for (index, frame) in frames.iter().enumerate() {
             let Some(token) = frame.as_ref() else {
                 return false;
             };
@@ -204,11 +209,6 @@ impl<'frames, T: PhysicalFrameToken> RetainedOfflineApicSubtree<'frames, T> {
             }
         }
         true
-    }
-
-    // Only the checked abort below can recover the cleanup slots.
-    fn into_frame_slots(self) -> &'frames mut [Option<T>] {
-        self.frames
     }
 }
 
@@ -412,6 +412,7 @@ pub(crate) enum ActiveApicTransactionPlanError {
     TlbPairAuditFailed,
     AbortConflictAccepted,
     ParentCasProbeFailed,
+    ParentStillLinked,
     UnsupportedTlbStrategy,
     PatSnapshotChanged,
     InvalidEvidence,
@@ -495,6 +496,7 @@ impl ActiveApicTransactionPlanError {
             Self::TargetLeafAlreadyOccupied => {
                 "active APIC window target or guard leaf is not exactly empty"
             }
+            Self::ParentStillLinked => "APIC token return blocked by a linked local parent",
             Self::ParentCasProbeFailed => {
                 "APIC parent CAS probe failed slot validation or exact-zero comparison"
             }
@@ -1092,7 +1094,7 @@ fn audit_offline_entries<T: PhysicalFrameToken>(
 /// diagnostics. Neither plan array crosses the call boundary.
 pub(crate) struct CheckedApicAbort<'frames, T: PhysicalFrameToken> {
     pub(crate) slots: &'frames mut [Option<T>],
-    pub(crate) cas_probe: Result<u8, ActiveApicTransactionPlanError>,
+    pub(crate) cas_probe: Result<ParentProbeReport, ActiveApicTransactionPlanError>,
     pub(crate) entries_checked: usize,
     pub(crate) pre_plans: usize,
     pub(crate) post_plans: usize,
@@ -1107,15 +1109,47 @@ struct UnpublishedApicTransaction<'frames, 'plans, T: PhysicalFrameToken> {
     retained: RetainedOfflineApicSubtree<'frames, T>,
     pre: &'plans mut WindowPlans,
     post: &'plans mut WindowPlans,
+    held: [Option<T>; MAX_PAGE_TABLE_PARENT_LEVELS],
+    local_parent: LocalParentSlot,
 }
 
 impl<'frames, T: PhysicalFrameToken> UnpublishedApicTransaction<'frames, '_, T> {
+    // The caller's workspace stays empty while we hold the actual Buddy
+    // tokens. Neither ending the borrow nor dropping this guard returns them.
+    fn frame_tokens_complete(&self) -> bool {
+        let count = self.retained.frames.len();
+        count <= self.held.len()
+            && self.retained.frames.iter().all(Option::is_none)
+            && self.held[count..].iter().all(Option::is_none)
+            && self.retained.tokens_match(&self.held[..count])
+    }
+
+    fn check_return(&self) -> Result<(), ActiveApicTransactionPlanError> {
+        if !self.frame_tokens_complete() {
+            return Err(ActiveApicTransactionPlanError::OfflineFrameInvalid);
+        }
+        if self.local_parent.0.load(Ordering::Acquire) != 0 {
+            return Err(ActiveApicTransactionPlanError::ParentStillLinked);
+        }
+        Ok(())
+    }
+
+    // Called only after independent validation of the live parent in abort.
+    fn into_frame_slots(
+        mut self,
+    ) -> Result<&'frames mut [Option<T>], ActiveApicTransactionPlanError> {
+        self.check_return()?;
+        let slots = self.retained.frames;
+        slots.swap_with_slice(&mut self.held[..slots.len()]);
+        Ok(slots)
+    }
+
     // Only the address arithmetic uses the live parent. The probe never
     // creates an atomic reference into an active page table.
     fn probe_parent_cas(
         &self,
         direct_map: &DirectMapView,
-    ) -> Result<u8, ActiveApicTransactionPlanError> {
+    ) -> Result<ParentProbeReport, ActiveApicTransactionPlanError> {
         let base = &self.retained.baseline;
         let parent = base
             .target_path
@@ -1128,7 +1162,7 @@ impl<'frames, T: PhysicalFrameToken> UnpublishedApicTransaction<'frames, '_, T> 
             .checked_add(parent.table_physical_address)
             .and_then(|table| table.checked_add(offset as u64))
             .ok_or(ActiveApicTransactionPlanError::ArithmeticOverflow)?;
-        if !self.retained.frame_tokens_complete()
+        if !self.frame_tokens_complete()
             || parent.raw_entry != 0
             || parent.table_level != self.retained.report.parent_level()
             || parent.entry_index != self.retained.report.parent_index()
@@ -1147,7 +1181,7 @@ impl<'frames, T: PhysicalFrameToken> UnpublishedApicTransaction<'frames, '_, T> 
         if child == 0 || child & !mask != 0 || child == parent.table_physical_address {
             return Err(ActiveApicTransactionPlanError::OfflineFrameInvalid);
         }
-        probe_exact_zero_cas(child | PRESENT | WRITABLE | NX_BIT)
+        probe_exact_zero_cas(self, child | PRESENT | WRITABLE | NX_BIT)
     }
 
     // The only transition out of this state is cancellation before publication.
@@ -1161,7 +1195,7 @@ impl<'frames, T: PhysicalFrameToken> UnpublishedApicTransaction<'frames, '_, T> 
         storage: &mut [PageTableFrameRecord],
     ) -> Result<&'frames mut [Option<T>], ActiveApicTransactionPlanError> {
         let base = &self.retained.baseline;
-        if !self.retained.frame_tokens_complete()
+        if !self.frame_tokens_complete()
             || !covers_window(self.pre, base.window, base.tlb_state)
             || !covers_window(self.post, base.window, base.tlb_state)
         {
@@ -1173,7 +1207,7 @@ impl<'frames, T: PhysicalFrameToken> UnpublishedApicTransaction<'frames, '_, T> 
             direct_map,
             storage,
             base.report,
-            &*self.retained.frames,
+            &self.held[..self.retained.frames.len()],
         )?;
         let paths = inspect_active_apic_paths(active, direct_map, base.window, tables)?;
         let (target, leading) = paths;
@@ -1194,7 +1228,7 @@ impl<'frames, T: PhysicalFrameToken> UnpublishedApicTransaction<'frames, '_, T> 
             .first_missing_parent()
             .ok_or(ActiveApicTransactionPlanError::InvalidPageTablePath)?;
         AuditedPathReader { direct_map, tables }.confirm_absent_parent(parent)?;
-        Ok(self.retained.into_frame_slots())
+        self.into_frame_slots()
     }
 }
 
@@ -1210,18 +1244,34 @@ impl LocalParentSlot {
         entry.compare_exchange(0, desired, Ordering::AcqRel, Ordering::Acquire)
     }
 
+    #[inline(never)]
+    fn try_unlink(&self, installed: u64) -> Result<u64, u64> {
+        self.0
+            .compare_exchange(installed, 0, Ordering::AcqRel, Ordering::Acquire)
+    }
+
     fn rejects_unchanged(&self, desired: u64, expected: u64) -> bool {
         self.try_install(desired) == Err(expected) && self.0.load(Ordering::Acquire) == expected
     }
 }
 
+pub(crate) struct ParentProbeReport {
+    pub(crate) conflicts: u8,
+    pub(crate) held_tokens: u8,
+    pub(crate) blocked_returns: u8,
+}
+
 #[inline(never)]
-fn probe_exact_zero_cas(desired: u64) -> Result<u8, ActiveApicTransactionPlanError> {
+fn probe_exact_zero_cas<T: PhysicalFrameToken>(
+    owner: &UnpublishedApicTransaction<'_, '_, T>,
+    desired: u64,
+) -> Result<ParentProbeReport, ActiveApicTransactionPlanError> {
     const ACCESSED: u64 = 1 << 5;
     const DIRTY: u64 = 1 << 6;
     const SOFTWARE: u64 = 1 << 9;
 
-    let slot = LocalParentSlot(AtomicU64::new(0));
+    let slot = &owner.local_parent;
+    owner.check_return()?;
     if slot.try_install(desired) != Ok(0)
         || slot.0.load(Ordering::Acquire) != desired
         || !slot.rejects_unchanged(desired, desired)
@@ -1244,7 +1294,30 @@ fn probe_exact_zero_cas(desired: u64) -> Result<u8, ActiveApicTransactionPlanErr
         }
         conflicts += 1;
     }
-    Ok(conflicts)
+    // Exercise the same gate that actually hands tokens back. A mismatched
+    // unlink must leave the child word intact and the workspace empty.
+    let linked = Err(ActiveApicTransactionPlanError::ParentStillLinked);
+    if owner.check_return() != linked {
+        return Err(ActiveApicTransactionPlanError::AbortConflictAccepted);
+    }
+    let mut blocked_returns = 1;
+    let held_tokens = owner.held.iter().flatten().count() as u8;
+    if slot.try_unlink(desired & !NX_BIT) != Err(desired)
+        || slot.0.load(Ordering::Acquire) != desired
+        || owner.check_return() != linked
+    {
+        return Err(ActiveApicTransactionPlanError::ParentCasProbeFailed);
+    }
+    blocked_returns += 1;
+    if slot.try_unlink(desired) != Ok(desired) {
+        return Err(ActiveApicTransactionPlanError::ParentCasProbeFailed);
+    }
+    owner.check_return()?;
+    Ok(ParentProbeReport {
+        conflicts,
+        held_tokens,
+        blocked_returns,
+    })
 }
 
 impl OfflineBaseline {
@@ -1386,13 +1459,19 @@ pub(crate) fn revalidate_retained_subtree<'frames, T: PhysicalFrameToken>(
         fresh.paging_state,
         fresh.tlb_state,
     )?;
+    // Transfer only after preflight. Keep the bounded storage out of the
+    // offline builder's result and the outer Buddy stack frame.
+    let mut held = core::array::from_fn(|_| None);
+    held[..retained.frames.len()].swap_with_slice(retained.frames);
     let pending = UnpublishedApicTransaction {
         retained,
         pre: &mut pre,
         post: &mut post,
+        held,
+        local_parent: LocalParentSlot(AtomicU64::new(0)),
     };
-    // A local probe failure cannot publish anything. Defer its diagnostic
-    // through checked cleanup. An unsafe abort still stops immediately.
+    // Abort may return tokens only after both the live and local checks.
+    // A stuck local link deliberately stops boot without returning tokens.
     let cas_probe = pending.probe_parent_cas(direct_map);
     let slots = pending.abort(candidate, active, direct_map, active_table_storage)?;
     Ok(CheckedApicAbort {

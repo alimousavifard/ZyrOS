@@ -1,3 +1,12 @@
+## WP05 02c-2c — transaction-owned frame tokens
+
+- `feat(apic): hold Buddy tokens until checked local parent detach`
+- Based on `d40ce6d78e2e61578a60d043ea7d8783824f497c`, Run `50063575970`.
+- Move tokens after preflight. Block early return while linked, reject
+  a stale detach, then require an exact local unlink and live recheck.
+- Local matrix and separate stuck-link fault boot verified. CI pending.
+  Active APIC PTE writes, TLB execution and MMIO remain disabled.
+
 ## WP05 02c-2b — scoped atomic APIC path reads
 
 - `feat(apic): read audited path slots atomically before checked abort`

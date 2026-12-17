@@ -94,7 +94,8 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             f"tlb_plans={plans} post_tlb_plans={plans} gap_rejected=1 swap_rejected=1 "
             "active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
             f"[APIC-PARENT-CAS-PROBE] parent_level={frames + 1} parent_index=508 "
-            "conflicts_rejected=7 local_installs=1 active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
+            f"conflicts_rejected=7 held_tokens={frames} blocked_returns=2 local_unlinks=1 "
+            "local_installs=1 active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
             f"[APIC-RETAINED-ABORT] frames_cleared={frames} zero_entries={frames * 512} "
             f"frames_released={frames} free_frames=16 conflict_rejected=1 atomic_parent_zero=1 bad_slots_rejected=2 "
             "active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
@@ -236,17 +237,19 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             result = self.run_ownership_gate(altered, parent_index=index)
             self.assertEqual(result.returncode == 0, index < 512, result.stderr)
 
-    def test_zero_parent_probe_uses_owned_storage_and_a_single_strong_cas(self):
+    def test_zero_parent_probe_uses_one_strong_install_and_one_unlink_primitive(self):
         tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
         probe = tx.split("fn probe_parent_cas(", 1)[1].split("fn abort(", 1)[0]
         for required in ("first_missing_parent()", "parent.raw_entry != 0", "frame_tokens_complete()",
                          "page_table_index(", "align_of::<AtomicU64>()", "frame_addresses[0]",
-                         "probe_exact_zero_cas(child | PRESENT | WRITABLE | NX_BIT)"):
+                         "probe_exact_zero_cas(self, child | PRESENT | WRITABLE | NX_BIT)"):
             self.assertIn(required, probe)
         local = tx.split("struct LocalParentSlot(AtomicU64);", 1)[1].split("impl OfflineBaseline", 1)[0]
-        self.assertEqual(local.count(".compare_exchange("), 1)
+        self.assertEqual(local.count(".compare_exchange("), 2)
+        self.assertIn("compare_exchange(installed, 0, Ordering::AcqRel, Ordering::Acquire)", local)
+        self.assertIn("local_parent: LocalParentSlot(AtomicU64::new(0))", tx)
         self.assertIn("compare_exchange(0, desired, Ordering::AcqRel, Ordering::Acquire)", local)
-        for required in ("AtomicU64::new(0)", "!= Ok(0)", "rejects_unchanged(desired, desired)",
+        for required in ("let slot = &owner.local_parent", "!= Ok(0)", "rejects_unchanged(desired, desired)",
                          "== Err(expected)", "load(Ordering::Acquire) == expected", "ACCESSED | DIRTY",
                          "desired & !NX_BIT", "desired | ACCESSED | DIRTY", "SOFTWARE,"):
             self.assertIn(required, local)
@@ -254,7 +257,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
                           "compare_exchange_weak", "execute_local", "mapped_page_entries"):
             self.assertNotIn(forbidden, local + probe)
 
-    def test_local_probe_failure_still_runs_checked_cleanup(self):
+    def test_probe_error_still_requires_checked_abort_before_cleanup(self):
         tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
         self.assertIn("let cas_probe = pending.probe_parent_cas(direct_map);", tx)
         self.assertIn("pending.abort(candidate, active, direct_map, active_table_storage)?", tx)
@@ -265,6 +268,53 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
                       "release_apic_frames(", "final_accounting != apic_baseline", "offline_outcome?",
                       "[APIC-RETAINED-ABORT]"):
             cursor = step.index(token, cursor) + len(token)
+
+    def test_token_transfer_is_bounded_ordered_and_late(self):
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        preflight = tx.split("fn revalidate_retained_subtree", 1)[1].split("fn page_table_index", 1)[0]
+        cursor = 0
+        for step in ("audit_offline_entries(", "verify_cpu_state(", "let mut held = core::array::from_fn",
+                     "held[..retained.frames.len()].swap_with_slice(retained.frames)",
+                     "let pending = UnpublishedApicTransaction", "held,", "pending.probe_parent_cas(",
+                     "pending.abort("):
+            cursor = preflight.index(step, cursor) + len(step)
+        owner = tx.split("struct UnpublishedApicTransaction", 1)[1].split("fn probe_parent_cas(", 1)[0]
+        for step in ("held: [Option<T>; MAX_PAGE_TABLE_PARENT_LEVELS]",
+                     "self.retained.frames.iter().all(Option::is_none)",
+                     "self.held[count..].iter().all(Option::is_none)",
+                     "self.retained.tokens_match(&self.held[..count])",
+                     "self.local_parent.0.load(Ordering::Acquire) != 0", "ParentStillLinked"):
+            self.assertIn(step, owner)
+        restore = owner.split("fn into_frame_slots", 1)[1]
+        self.assertLess(restore.index("self.check_return()?"), restore.index("slots.swap_with_slice("))
+        self.assertEqual(tx.count(".swap_with_slice("), 2)
+        self.assertNotIn("Drop for UnpublishedApicTransaction", tx)
+
+    def test_stale_unlink_keeps_tokens_until_exact_detach(self):
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        probe = tx.split("fn probe_exact_zero_cas", 1)[1].split("impl OfflineBaseline", 1)[0]
+        cursor = 0
+        for step in ("owner.check_return()?", "slot.try_install(desired)", "ParentStillLinked",
+                     "owner.check_return() != linked", "owner.held.iter().flatten().count()",
+                     "slot.try_unlink(desired & !NX_BIT) != Err(desired)",
+                     "slot.0.load(Ordering::Acquire) != desired", "owner.check_return() != linked",
+                     "slot.try_unlink(desired) != Ok(desired)", "owner.check_return()?", "Ok(ParentProbeReport"):
+            cursor = probe.index(step, cursor) + len(step)
+        self.assertNotIn("into_frame_slots", probe)
+        abort = tx.split("fn abort(", 1)[1].split("struct LocalParentSlot", 1)[0]
+        self.assertIn("&self.held[..self.retained.frames.len()]", abort)
+        self.assertLess(abort.index("confirm_absent_parent(parent)?"), abort.index("self.into_frame_slots()"))
+
+    def test_rejects_false_token_counts_or_incomplete_detachment(self):
+        for newline in ("\n", "\r\n"):
+            log = self.ownership_log().replace("\n", newline)
+            for key, expected in (("held_tokens", 3), ("blocked_returns", 2), ("local_unlinks", 1)):
+                token = f"{key}={expected}"
+                self.assertIn(token, log)
+                for bad in ("", token + " " + token, "other_" + token, f"{key}=0",
+                            f"{key}=0{expected}", f"{key}={expected + 1}", f"{key}=-1"):
+                    with self.subTest(newline=newline, bad=bad):
+                        self.assertNotEqual(self.run_ownership_gate(log.replace(token, bad)).returncode, 0)
 
     def test_plan_buffers_do_not_escape_the_retained_experiment(self):
         tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
@@ -355,7 +405,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             "!covers_window(self.post", "verify_cpu_state(", "audit_reclaim_frames(",
             "inspect_active_apic_paths(", "!base.permits_abort(target, leading)",
             "let mut conflict = target", "raw_entry |= PRESENT", "base.permits_abort(conflict, leading)",
-            "AbortConflictAccepted", "verify_cpu_state(", "Ok(self.retained.into_frame_slots())",
+            "AbortConflictAccepted", "verify_cpu_state(", "self.into_frame_slots()",
         ):
             cursor = owner.index(step, cursor) + len(step)
         audit = tx.split("fn audit_reclaim_frames", 1)[1].split("fn revalidate_retained_subtree", 1)[0]
@@ -579,7 +629,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         )[0]
         self.assertIn("direct_map.view_frame(frame)", builder)
         self.assertIn("RetainedOfflineApicSubtree", source)
-        self.assertIn("into_frame_slots(self)", source)
+        self.assertRegex(source, r"fn into_frame_slots\(\s*mut self,?\s*\)")
         self.assertRegex(builder, r"Ok\(RetainedOfflineApicSubtree\s*\{\s*report,\s*frames,\s*frame_addresses,")
         self.assertIn("view.write_u64", builder)
         self.assertIn(".read_u64(", builder)
@@ -600,7 +650,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         self.assertIn("retained.report()", buddy)
         self.assertIn("pending.abort(", source)
         self.assertNotIn(".into_frame_slots()", buddy)
-        self.assertIn("Ok(self.retained.into_frame_slots())", source)
+        self.assertIn("self.into_frame_slots()", source)
         self.assertIn("retained.frame_tokens_complete()", buddy)
         self.assertIn("apic_retained_frame_tokens_verified", buddy)
         self.assertIn("frame_tokens_complete(&self)", source)

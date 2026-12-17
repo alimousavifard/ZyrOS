@@ -3496,13 +3496,18 @@ pub fn run(
             serial::write_str(" active_root_pte_writes=0 tlb_invalidations=0 status=passed\r\n");
 
             let outcome = match proof.cas_probe {
-                Ok(conflicts) => {
+                Ok(probe) => {
                     serial::write_str("[APIC-PARENT-CAS-PROBE] parent_level=");
                     serial::write_dec_u64(report.parent_level() as u64);
                     serial::write_str(" parent_index=");
                     serial::write_dec_u64(report.parent_index() as u64);
                     serial::write_str(" conflicts_rejected=");
-                    serial::write_dec_u64(conflicts as u64);
+                    serial::write_dec_u64(probe.conflicts as u64);
+                    serial::write_str(" held_tokens=");
+                    serial::write_dec_u64(probe.held_tokens as u64);
+                    serial::write_str(" blocked_returns=");
+                    serial::write_dec_u64(probe.blocked_returns as u64);
+                    serial::write_str(" local_unlinks=1");
                     serial::write_str(" local_installs=1 active_root_pte_writes=0");
                     serial::write_str(" tlb_invalidations=0");
                     serial::write_str(" status=passed\r\n");

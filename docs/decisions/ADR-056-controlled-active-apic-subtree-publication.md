@@ -456,3 +456,35 @@ including fail-stop handling after a successful CAS and a separate
 rollback path. A prior zero load cannot authorize a store. An eventual
 publisher must compare-exchange from exactly zero after fresh validation.
 No TLB instruction or device access is introduced by this step.
+
+## 02c-2c candidate — hold tokens through a local link and detach
+
+Run `50063575970` accepts the atomic read path. The original retained
+borrow alone ends when its guard goes out of scope. To keep the caller
+from regaining populated slots on an error, move the actual move-only
+Buddy tokens from those slots into the unpublished transaction. Use one
+fixed array with four slots, populated only in the final preflight phase.
+Earlier builder failures retain the existing checked cleanup path.
+
+Only the local atomic receives the proposed child pointer. Require the
+original count and ordered token identities, empty caller slots and an
+empty unused tail. The token return check must specifically reject the
+linked state. Attempt an unlink with an expected word missing NX. Require
+the original word on failure and unchanged readback, then reject token
+return again. One exact local unlink must restore zero. This rehearsal
+does not account for hardware A/D changes on a live mapping.
+
+The existing abort consumes the transaction. It checks the held tokens
+against a fresh inventory, rewalks both paths and observes the live parent
+at zero. Only then may the same return check authorize moving the tokens
+back for clearing, readback and explicit Buddy release. No destructor
+releases frames. A stuck link leaves the release slots empty and the
+experiment reports failure to the boot orchestrator, which halts.
+
+The CAS record must reconcile `held_tokens` with the actual suffix length,
+`blocked_returns=2` and `local_unlinks=1` in all specialized profiles.
+The local atomic never links a real table to CR3. Before implementing
+live publication, ensure the owner of the zone and its metadata cannot
+be dropped or reused on a post-CAS error. A live link requires a separate
+non-returning failure path and fresh TLB and alias proofs. This local
+unlink is not authorization to reclaim any hardware-reachable table.
