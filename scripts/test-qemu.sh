@@ -1077,7 +1077,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
       fields(preflight)
     }
     $1 == "[APIC-PARENT-CAS-PROBE]" {
-      if (preflights != 1 || ++probes != 1 || NF != 14) exit 1
+      if (preflights != 1 || ++probes != 1 || NF != 15) exit 1
       fields(cas)
     }
     $1 == "[APIC-RETAINED-ABORT]" {
@@ -1113,6 +1113,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
           cas["linked_free"] !~ /^1[2-5]$/ || cas["linked_free"] != 16 - required ||
           cas["linked_entries"] !~ /^[1-9][0-9]*$/ ||
           cas["linked_entries"] != preflight["entries_checked"] ||
+          cas["atomic_leaves"] !~ /^[1-9]$/ || cas["atomic_leaves"] != plans - 2 ||
           cas["blocked_returns"] !~ /^2$/ || cas["local_unlinks"] !~ /^1$/ ||
           cas["conflicts_rejected"] !~ /^7$/ || cas["active_root_pte_writes"] !~ /^0$/ ||
           cas["tlb_invalidations"] !~ /^0$/ || cas["status"] != "passed") exit 1

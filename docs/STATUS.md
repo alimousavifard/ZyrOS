@@ -1,4 +1,51 @@
-## WP05 02c-2e — scoped local link and full table readback, pending CI
+## WP05 02c-3a — atomic subtree readback, pending CI
+
+The active path and each private suffix audit now share one aligned
+Acquire load. Retained table scans no longer open an exclusive frame
+window. The builder still uses exclusive windows while initializing
+unreachable tables. An aligned window lets each target index address
+its evidence directly. The entire suffix is read and compared.
+
+Local validation used Rust 1.100.1 and QEMU 10.0.13 on q35 with one CPU,
+256 MiB RAM and networking disabled. QMP used stdio locally. CI still
+uses the original Unix socket transport.
+
+- All nine profiles passed. In eight specialized boots the linked scan
+  read 1,536 words, including two target leaves. Three tokens remained
+  held until checked detach. The 16-frame zone recovered in full with
+  11 allocations and 11 releases. Normal boot omitted the experiment.
+- Nine separate fault builds halted with three held tokens and zero
+  populated return slots. Cases covered a stale unlink, a lost parent,
+  wrong zone capacity, rejected path, unexpected final slot, trailing
+  guard, leaf A/D, PAT selector and intermediate NX changes.
+- Two compile-fail checks rejected early abort and link reuse. A separate
+  host fixture tested the Rust scan with synthetic table storage across
+  36 layouts (one to four frames and one to nine target pages). All
+  46,080 single-bit mutations were rejected. These fixtures do not
+  measure hardware A/D activity.
+- The production ELF matches the Run 346 SHA-256 at 480,304 bytes.
+  The exception ELF shrank from 687,736 to 687,376 bytes. Its BSS stayed
+  at 1,609,728 bytes. Minimum stack headroom remained 41,544 bytes.
+  With two targets, the leaf scan makes two evidence lookups instead of
+  1,024 in the source loop. No boot-time speedup was measured.
+- Both memory-core configurations and all 40 APIC tests passed. Of 482
+  Python tests, 480 passed. Two QMP tests could not create Unix sockets
+  on this host. Require full CI on the pushed commit.
+
+No active APIC publication, device access or TLB execution was added.
+The next review must cover the lifecycle of a reachable suffix, including
+hardware A/D transitions, invalidation and verified removal. See ADR-056.
+
+## CI Run 50073564205 — WP05 02c-2e passed CI
+
+Run 346 passed on main at `2650517c43b95244bd09fa1109b9991db407a833`
+in 2m 12s. All 479 Python tests passed, including both QMP tests.
+All nine QEMU profiles passed. The eight specialized logs recorded 1,536
+linked entries, three held tokens and full recovery of the zone. All five
+submitted artifact ZIP hashes matched GitHub. The 284 source files and
+the generated platform lock matched the delivered candidate.
+
+### Earlier local checks for 02c-2e
 
 A successful private install now returns a single-use link that exclusively
 borrows the transaction. Its consumer checks the parent, the issuing zone

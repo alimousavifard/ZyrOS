@@ -547,3 +547,36 @@ mapping is temporary or persistent. A temporary mapping requires
 verified unlink, invalidation and absence before reclaim. A persistent
 mapping requires ownership beyond the stack experiment. Either choice
 requires hardware-safe observation, including a policy for A/D changes.
+
+## 02c-3a candidate — shared atomic reads before publication
+
+Run `50073564205` accepted the scoped private link. The first part of
+02c-3 prepares a reader for the later proof. It does not authorize an
+active write or count as post-publication evidence.
+
+Keep the lifetime of each atomic reference to a single Acquire load.
+Check the 512-word bound before pointer arithmetic and the alignment
+before constructing the reference. The active reader must first match
+the physical frame and level against the audited inventory. The private
+reader must match every ordered token address, descending level and
+frame size after HHDM validation. No exclusive window may overlap these
+loads. The writer remains confined to offline construction.
+
+Require a window starting at leaf index zero, a nonempty target prefix
+and the trailing guard immediately after the last target in the same PT.
+Check each computed target index against its ordinal before writing.
+The reader can then resolve each target with one evidence lookup.
+Every intermediate, leaf, guard and unused slot is still compared.
+The leading guard remains on its own active walk. Require the logged
+atomic target count to match the plan count minus two guards.
+
+Require bit-exact private words, even for Accessed and Dirty bits. There
+is no hardware page walk through a private parent. A future live reader
+must distinguish hardware updates from software changes and reject
+unexpected accesses. Atomic loads alone cannot establish that policy.
+
+For the first live experiment, prefer a temporary BSP-only lifetime
+within the borrowed transaction. Keep the manager, metadata, held frames
+and plans alive until verified removal and invalidation. If removal is
+unproven, halt in scope. Review the rollback and reclamation gate before
+enabling that path. Persistent mappings need a longer-lived owner.

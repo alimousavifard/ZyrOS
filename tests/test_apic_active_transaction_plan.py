@@ -95,7 +95,8 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             "active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
             f"[APIC-PARENT-CAS-PROBE] parent_level={frames + 1} parent_index=508 "
             f"conflicts_rejected=7 held_tokens={frames} blocked_returns=2 "
-            f"linked_allocated={frames} linked_free={16 - frames} linked_entries={frames * 512} local_unlinks=1 "
+            f"linked_allocated={frames} linked_free={16 - frames} linked_entries={frames * 512} "
+            f"atomic_leaves={plans - 2} local_unlinks=1 "
             "local_installs=1 active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
             f"[APIC-RETAINED-ABORT] frames_cleared={frames} zero_entries={frames * 512} "
             f"frames_released={frames} free_frames=16 conflict_rejected=1 atomic_parent_zero=1 bad_slots_rejected=2 "
@@ -348,6 +349,52 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
                 with self.subTest(frames=frames, bad=bad):
                     self.assertNotEqual(self.run_ownership_gate(log.replace(token, bad), frames, levels).returncode, 0)
 
+    def test_atomic_leaf_count_must_match_targets_excluding_both_guards(self):
+        for pages in range(1, 10):
+            plans = pages + 2
+            log = self.ownership_log(plans=plans).replace("\n", "\r\n")
+            token = f"atomic_leaves={pages}"
+            self.assertIn(token, log)
+            self.assertEqual(self.run_ownership_gate(log, plans=plans).returncode, 0)
+            for bad in ("", token + " " + token, "atomic_leaves=0", f"atomic_leaves=0{pages}",
+                        f"atomic_leaves={pages + 1}", f"atomic_leaves={plans}", f"other={pages}"):
+                with self.subTest(pages=pages, bad=bad):
+                    result = self.run_ownership_gate(log.replace(token, bad), plans=plans)
+                    self.assertNotEqual(result.returncode, 0)
+
+    def test_atomic_suffix_audit_uses_the_bounded_word_reader_and_exact_private_bits(self):
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        audit = tx.split("fn audit_offline_entries", 1)[1].split("struct CheckedApicAbort", 1)[0]
+        cursor = 0
+        for token in ("frames: &[Option<T>]", "frame_size().bytes() != PAGE_BYTES",
+                      "validate_leaf_layout(prepared.window)?", "physical != frame_addresses[frame_index]",
+                      "level as usize != required_frames - frame_index", "mapped_page_entries(physical)",
+                      "0..PAGE_TABLE_ENTRY_COUNT", "entry_index < prepared.window.page_count()",
+                      ".page_at(entry_index)", "audit.leaves += 1", "load_table_word(entries, entry_index)",
+                      "observed != expected", "audit.entries += 1", "audit.leaves != prepared.evidence.page_count()"):
+            cursor = audit.index(token, cursor) + len(token)
+        for forbidden in ("view_frame(", "read_u64(", "for page_index", "observed &", "write_u64("):
+            self.assertNotIn(forbidden, audit)
+        reader = tx.split("unsafe fn load_table_word(", 1)[1].split("fn inspect_active_apic_paths", 1)[0]
+        checks = [reader.index(step) for step in ("index >= PAGE_TABLE_ENTRY_COUNT",
+                  "wrapping_add(index)", "align_of::<AtomicU64>()", "AtomicU64::from_ptr(slot)",
+                  ".load(Ordering::Acquire)")]
+        self.assertEqual(checks, sorted(checks))
+        self.assertIn("unsafe { load_table_word(entries, index) }", tx)
+
+    def test_linear_leaf_lookup_requires_an_aligned_prefix_with_a_guard(self):
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        layout = tx.split("fn validate_leaf_layout(", 1)[1].split("struct SubtreeAudit", 1)[0]
+        for token in ("leaf_index(window.base()) != 0", "window.page_count() == 0",
+                      "window.page_count() >= PAGE_TABLE_ENTRY_COUNT",
+                      "leaf_index(window.trailing_guard()) as usize != window.page_count()"):
+            self.assertIn(token, layout)
+        builder = tx.split("let leaf_frame_index =", 1)[1].split("audit_offline_entries(", 1)[0]
+        checks = [builder.index(step) for step in ("validate_leaf_layout(prepared.window)?",
+                  "for page_index", "entry_index != page_index", "view.write_u64(")]
+        self.assertEqual(checks, sorted(checks))
+        self.assertNotIn("for previous in", builder)
+
     def test_local_link_exclusively_borrows_transaction_until_consuming_audit(self):
         tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
         link = tx.split("struct LinkedLocalSubtree", 1)[1].split("impl OfflineBaseline", 1)[0]
@@ -356,7 +403,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
                      "slot.try_unlink(desired & !NX_BIT)", "Ok(LinkedLocalSubtree {",
                      "fn verify_and_detach(", "self,", "slot.0.load(Ordering::Acquire) != desired",
                      "owner.halt_retained(", ".audit_zone()", "audit_offline_entries(",
-                     "&mut owner.held[..owner.retained.frames.len()]", "&owner.retained.frame_addresses",
+                     "&owner.held[..owner.retained.frames.len()]", "&owner.retained.frame_addresses",
                      "owner.halt_retained(error)", "slot.try_unlink(desired) != Ok(desired)",
                      "owner.halt_retained(", "owner.check_return()?", "Ok(ParentProbeReport"):
             cursor = link.index(step, cursor) + len(step)
@@ -718,7 +765,8 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         self.assertRegex(builder, r"Ok\(RetainedOfflineApicSubtree\s*\{\s*report,\s*frames,\s*frame_addresses,")
         self.assertIn("view.write_u64", builder)
         self.assertIn(".read_u64(", builder)
-        self.assertNotIn("mapped_page_entries", builder)
+        self.assertNotIn("mapped_page_entries", builder.split("fn audit_offline_entries", 1)[0])
+        self.assertEqual(builder.count("mapped_page_entries("), 1)
         for forbidden in (
             r"write_volatile",
             r"execute_local",

@@ -908,6 +908,7 @@ pub(crate) fn build_offline_apic_subtree<'frames, T: PhysicalFrameToken>(
     // Populate only the APIC resource leaves. The trailing guard and every
     // unused slot remain zero in the previously cleared final-level table.
     let leaf_frame_index = required_frames - 1;
+    validate_leaf_layout(prepared.window)?;
     for page_index in 0..prepared.window.page_count() {
         let (page, audit) = prepared
             .evidence
@@ -927,14 +928,10 @@ pub(crate) fn build_offline_apic_subtree<'frames, T: PhysicalFrameToken>(
             .page_at(page_index)
             .ok_or(ActiveApicTransactionPlanError::ArithmeticOverflow)?;
         let entry_index = leaf_index(virtual_address) as usize;
-        for previous in 0..page_index {
-            let previous_address = prepared
-                .window
-                .page_at(previous)
-                .ok_or(ActiveApicTransactionPlanError::ArithmeticOverflow)?;
-            if leaf_index(previous_address) as usize == entry_index {
-                return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
-            }
+        // The aligned window starts at slot zero. Check the actual address
+        // against its unique ordinal before writing even one target leaf.
+        if entry_index != page_index {
+            return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
         }
         let entry =
             physical_address | PRESENT | WRITABLE | NX_BIT | audit.pat_index().leaf_flags_4k();
@@ -951,20 +948,6 @@ pub(crate) fn build_offline_apic_subtree<'frames, T: PhysicalFrameToken>(
             .map_err(|_| ActiveApicTransactionPlanError::OfflineTableAccessFailed)?;
         view.write_u64(entry_index * PAGE_TABLE_ENTRY_BYTES, entry)
             .map_err(|_| ActiveApicTransactionPlanError::OfflineTableWriteFailed)?;
-    }
-
-    let trailing_guard_index = leaf_index(prepared.window.trailing_guard()) as usize;
-    if trailing_guard_index >= PAGE_TABLE_ENTRY_COUNT {
-        return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
-    }
-    for page_index in 0..prepared.window.page_count() {
-        let address = prepared
-            .window
-            .page_at(page_index)
-            .ok_or(ActiveApicTransactionPlanError::ArithmeticOverflow)?;
-        if leaf_index(address) as usize == trailing_guard_index {
-            return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
-        }
     }
 
     audit_offline_entries(&prepared, frames, &frame_addresses, direct_map)?;
@@ -1041,59 +1024,97 @@ fn validate_offline_mapping(
     Ok(())
 }
 
+// The APIC window starts at a 2 MiB boundary. Targets occupy the
+// contiguous prefix of one PT. The trailing guard must fit in that PT.
+fn validate_leaf_layout(window: ApicMmioWindow) -> Result<(), ActiveApicTransactionPlanError> {
+    if leaf_index(window.base()) != 0
+        || window.page_count() == 0
+        || window.page_count() >= PAGE_TABLE_ENTRY_COUNT
+        || leaf_index(window.trailing_guard()) as usize != window.page_count()
+    {
+        return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
+    }
+    Ok(())
+}
+
+struct SubtreeAudit {
+    entries: usize,
+    leaves: usize,
+}
+
 #[inline(never)]
 fn audit_offline_entries<T: PhysicalFrameToken>(
     prepared: &PreparedActiveApicTransaction,
-    frames: &mut [Option<T>],
+    frames: &[Option<T>],
     frame_addresses: &[u64; MAX_PAGE_TABLE_PARENT_LEVELS],
     direct_map: &DirectMapView,
-) -> Result<usize, ActiveApicTransactionPlanError> {
+) -> Result<SubtreeAudit, ActiveApicTransactionPlanError> {
     let required_frames = frames.len();
-    // Audit every entry in every offline table. Intermediate tables contain
-    // exactly one child link; the final table contains only the exact PAT-bound
-    // APIC leaves. Both guards and all unrelated entries must remain zero.
+    if required_frames == 0
+        || required_frames > frame_addresses.len()
+        || required_frames != prepared.target_path.missing_table_count as usize
+        || direct_map.frame_size().bytes() != PAGE_BYTES
+    {
+        return Err(ActiveApicTransactionPlanError::OfflineFrameCountMismatch);
+    }
+    validate_leaf_layout(prepared.window)?;
+    let mut audit = SubtreeAudit {
+        entries: 0,
+        leaves: 0,
+    };
     for frame_index in 0..required_frames {
         let frame = frames[frame_index]
-            .as_mut()
+            .as_ref()
             .ok_or(ActiveApicTransactionPlanError::OfflineFrameMissing)?;
-        // SAFETY: the same exclusive token and audited HHDM contract apply.
-        let view = unsafe { direct_map.view_frame(frame) }
+        let physical = frame.start_address();
+        let level = prepared.target_path.missing_table_levels[frame_index];
+        if physical != frame_addresses[frame_index]
+            || level as usize != required_frames - frame_index
+        {
+            return Err(ActiveApicTransactionPlanError::OfflineFrameInvalid);
+        }
+        // SAFETY: the builder and preflight audited this ordered token's
+        // HHDM identity and RW/supervisor/NX permissions. No exclusive
+        // frame window survives the builder's writes. Tokens stay held.
+        let entries = unsafe { direct_map.mapped_page_entries(physical) }
             .map_err(|_| ActiveApicTransactionPlanError::OfflineTableAccessFailed)?;
+        let child_index = page_table_index(prepared.window.base().value(), level);
         for entry_index in 0..PAGE_TABLE_ENTRY_COUNT {
             let mut expected = 0u64;
             if frame_index + 1 < required_frames {
-                let level = prepared.target_path.missing_table_levels[frame_index];
-                if entry_index == page_table_index(prepared.window.base().value(), level) {
+                if entry_index == child_index {
                     expected = frame_addresses[frame_index + 1] | PRESENT | WRITABLE | NX_BIT;
                 }
-            } else {
-                for page_index in 0..prepared.window.page_count() {
-                    let (page, audit) = prepared
-                        .evidence
-                        .page_at(page_index)
-                        .ok_or(ActiveApicTransactionPlanError::InvalidEvidence)?;
-                    let virtual_address = prepared
-                        .window
-                        .page_at(page_index)
-                        .ok_or(ActiveApicTransactionPlanError::ArithmeticOverflow)?;
-                    if leaf_index(virtual_address) as usize == entry_index {
-                        expected = page.physical_base()
-                            | PRESENT
-                            | WRITABLE
-                            | NX_BIT
-                            | audit.pat_index().leaf_flags_4k();
-                    }
-                }
+            } else if entry_index < prepared.window.page_count() {
+                // One lookup per target. All other slots, including the
+                // trailing guard, still undergo the exact same zero check.
+                let (page, leaf) = prepared
+                    .evidence
+                    .page_at(entry_index)
+                    .ok_or(ActiveApicTransactionPlanError::InvalidEvidence)?;
+                expected = page.physical_base()
+                    | PRESENT
+                    | WRITABLE
+                    | NX_BIT
+                    | leaf.pat_index().leaf_flags_4k();
+                audit.leaves += 1;
             }
-            let observed = view
-                .read_u64(entry_index * PAGE_TABLE_ENTRY_BYTES)
-                .map_err(|_| ActiveApicTransactionPlanError::OfflineTableAccessFailed)?;
+            // SAFETY: the validated page remains owned through this load.
+            // A private table cannot acquire hardware A/D bits. Even those
+            // differences must fail here, including on present entries.
+            let observed = unsafe { load_table_word(entries, entry_index) }?;
             if observed != expected {
                 return Err(ActiveApicTransactionPlanError::OfflineTableAuditFailed);
             }
+            audit.entries += 1;
         }
     }
-    Ok(required_frames * PAGE_TABLE_ENTRY_COUNT)
+    if audit.leaves != prepared.evidence.page_count()
+        || audit.entries != required_frames * PAGE_TABLE_ENTRY_COUNT
+    {
+        return Err(ActiveApicTransactionPlanError::OfflineTableAuditFailed);
+    }
+    Ok(audit)
 }
 
 /// The outer Buddy experiment receives only the reclaimed borrow and
@@ -1325,6 +1346,7 @@ pub(crate) struct ParentProbeReport {
     pub(crate) linked_allocated: u64,
     pub(crate) linked_free: u64,
     pub(crate) linked_entries: usize,
+    pub(crate) atomic_leaves: usize,
 }
 
 // A successful install may cross a call boundary, but cannot outlive the
@@ -1411,9 +1433,8 @@ fn probe_exact_zero_cas<
 impl<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
     LinkedLocalSubtree<'_, '_, '_, T, B>
 {
-    // Reuse the exact offline audit while the local parent names the child.
-    // Exclusive frame views are valid only because the active root cannot
-    // reach these tables. A hardware publication needs a separate reader.
+    // The linked scan uses the same scoped atomic reads as the active
+    // path, but the private contents still require exact equality.
     #[inline(never)]
     fn verify_and_detach(
         self,
@@ -1436,7 +1457,7 @@ impl<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
             .unwrap_or_else(|error| owner.halt_retained(error));
         let linked_entries = audit_offline_entries(
             fresh,
-            &mut owner.held[..owner.retained.frames.len()],
+            &owner.held[..owner.retained.frames.len()],
             &owner.retained.frame_addresses,
             direct_map,
         )
@@ -1451,7 +1472,8 @@ impl<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
             blocked_returns,
             linked_allocated: linked_zone.allocated_frames(),
             linked_free: linked_zone.available_frames(),
-            linked_entries,
+            linked_entries: linked_entries.entries,
+            atomic_leaves: linked_entries.leaves,
         })
     }
 }
@@ -1561,7 +1583,7 @@ pub(crate) fn revalidate_retained_subtree<
     }
     let checked = audit_offline_entries(
         &fresh,
-        &mut *retained.frames,
+        retained.frames,
         &retained.frame_addresses,
         direct_map,
     )?;
@@ -1623,7 +1645,7 @@ pub(crate) fn revalidate_retained_subtree<
     Ok(CheckedApicAbort {
         slots,
         cas_probe,
-        entries_checked: checked,
+        entries_checked: checked.entries,
         pre_plans,
         post_plans,
         gap_rejected,
@@ -1797,13 +1819,8 @@ impl AuditedPathReader<'_> {
         // AP startup. No software writer runs during this read-only walk.
         let entries = unsafe { self.direct_map.mapped_page_entries(table) }
             .map_err(|_| ActiveApicTransactionPlanError::InvalidPageTablePath)?;
-        let slot = entries.as_ptr().wrapping_add(index);
-        if slot as usize % core::mem::align_of::<AtomicU64>() != 0 {
-            return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
-        }
-        // SAFETY: one aligned in-page word, identity RW/supervisor/NX alias.
-        // The generic volatile inspector is idle for the entire borrow.
-        Ok(unsafe { AtomicU64::from_ptr(slot) }.load(Ordering::Acquire))
+        // SAFETY: this table is still in the live audited inventory.
+        unsafe { load_table_word(entries, index) }
     }
 
     fn verify_empty_leaf_slot(
@@ -1838,6 +1855,27 @@ impl AuditedPathReader<'_> {
         }
         Ok(())
     }
+}
+
+/// # Safety
+/// The pointer must cover one live, audited 4 KiB HHDM page of table
+/// storage. Keep that page mapped and writable for the entire load. No
+/// simultaneous non-atomic write or exclusive frame window is permitted.
+#[inline]
+unsafe fn load_table_word(
+    entries: core::ptr::NonNull<u64>,
+    index: usize,
+) -> Result<u64, ActiveApicTransactionPlanError> {
+    if index >= PAGE_TABLE_ENTRY_COUNT {
+        return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
+    }
+    let slot = entries.as_ptr().wrapping_add(index);
+    if slot as usize % core::mem::align_of::<AtomicU64>() != 0 {
+        return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
+    }
+    // SAFETY: the caller proves the page lifetime and access contract.
+    // The aligned in-page reference lasts for this one Acquire load.
+    Ok(unsafe { AtomicU64::from_ptr(slot) }.load(Ordering::Acquire))
 }
 
 fn inspect_active_apic_paths(

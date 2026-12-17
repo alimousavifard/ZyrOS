@@ -1,3 +1,12 @@
+## WP05 02c-3a — share atomic reads and index target leaves directly
+
+- `perf(apic): audit held tables atomically with one lookup per target`
+- Based on `2650517c43b95244bd09fa1109b9991db407a833`, Run `50073564205`.
+- Check the target prefix and trailing guard before writing offline leaves.
+  Compare each word exactly, including private A/D bits. Reconcile atomic
+  leaf reads with the two guards and the independently planned page count.
+- Local matrix passed. Full CI pending. No active publication or MMIO.
+
 ## WP05 02c-2e — verify private table contents before detach
 
 - `feat(apic): scope the local link and verify held tables before detach`
