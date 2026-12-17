@@ -1,3 +1,12 @@
+## WP05 02c-3c — local invalidation on an unmapped window
+
+- `feat(apic): execute local INVLPG around the private parent probe`
+- Based on `8d5a3de93916ea7d572a645668def94638773aba`, Run `50082858163`.
+- Check both guards and both targets before link, while linked and
+  after unlink. Verify absence before releasing any token.
+- Nine local boot profiles and 17 fault boots checked. CI pending.
+  No active-root APIC publication or register access.
+
 ## WP05 02c-3b — bounded detach on a private parent
 
 - `feat(apic): retry private parent detach once on Accessed-only drift`

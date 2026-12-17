@@ -36,8 +36,14 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         self.assertIn("include_global: true", source)
         self.assertIn("TlbInvalidationStrategy::InvlpgCurrentPage", source)
         self.assertIn("let mut plans: [Option<TlbInvalidationPlan>; MAX_APIC_TLB_PLAN_COUNT]", source)
+        # The retained experiment has one separate executor. Planning
+        # and read-only path inspection remain free of instruction calls.
+        before, tail = source.split("fn invalidate_private_window(", 1)
+        executor, after = tail.split("fn prepare_once(", 1)
+        self.assertEqual(executor.count("tlb::execute_local("), 1)
+        self.assertNotIn("execute_local", before + after)
         for forbidden in (
-            r"write_volatile", r"execute_local", r"map_mmio_4k", r"rdmsr", r"wrmsr", r"asm!\s*\(", r"alloc::", r"\bVec\b",
+            r"write_volatile", r"map_mmio_4k", r"rdmsr", r"wrmsr", r"asm!\s*\(", r"alloc::", r"\bVec\b",
         ):
             self.assertIsNone(re.search(forbidden, source, re.IGNORECASE))
 
@@ -97,7 +103,8 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             f"conflicts_rejected=7 held_tokens={frames} blocked_returns=3 "
             f"linked_allocated={frames} linked_free={16 - frames} linked_entries={frames * 512} "
             f"atomic_leaves={plans - 2} simulated_accessed_retries=1 detach_conflicts=8 local_unlinks=1 "
-            "local_installs=1 active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
+            f"local_installs=1 active_root_pte_writes=0 pre_invlpg={plans} linked_invlpg={plans} "
+            f"detached_invlpg={plans} window_unmapped=1 tlb_invalidations={3 * plans} status=passed\n"
             f"[APIC-RETAINED-ABORT] frames_cleared={frames} zero_entries={frames * 512} "
             f"frames_released={frames} free_frames=16 conflict_rejected=1 atomic_parent_zero=1 bad_slots_rejected=2 "
             "active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
@@ -148,6 +155,60 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         for count in (0, 2, 12):
             log = self.ownership_log(plans=count)
             self.assertNotEqual(self.run_ownership_gate(log, plans=count).returncode, 0)
+
+    def test_each_invlpg_batch_covers_both_guards_and_all_targets(self):
+        for plans in range(3, 12):
+            log = self.ownership_log(plans=plans).replace("\n", "\r\n")
+            self.assertEqual(self.run_ownership_gate(log, plans=plans).returncode, 0)
+            for field, count in (("pre_invlpg", plans), ("linked_invlpg", plans),
+                                 ("detached_invlpg", plans), ("window_unmapped", 1),
+                                 ("tlb_invalidations", 3 * plans)):
+                token = f"{field}={count}"
+                self.assertIn(token, log)
+                for bad in ("", token + " " + token, f"{field}=0{count}", f"{field}={count-1}",
+                            f"{field}={count+1}", f"{field}=0", "other_" + token):
+                    with self.subTest(plans=plans, field=field, bad=bad):
+                        self.assertNotEqual(self.run_ownership_gate(log.replace(token, bad), plans=plans).returncode, 0)
+        # Keep the sum at 12 while shifting a page between phases.
+        drift = self.ownership_log().replace("pre_invlpg=4 linked_invlpg=4", "pre_invlpg=3 linked_invlpg=5")
+        self.assertNotEqual(self.run_ownership_gate(drift).returncode, 0)
+
+    def test_executor_validates_every_plan_before_counting_completed_invlpg(self):
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        run = tx.split("fn invalidate_private_window(", 1)[1].split("fn prepare_once(", 1)[0]
+        cursor = 0
+        for step in ("base.window.page_count() + APIC_GUARD_PAGE_COUNT", "!covers_window(",
+                     "count != base.report.tlb_plan_count()", "verify_cpu_state(", "for slot in &plans[..count]",
+                     "tlb::execute_local(plan)", "Ok(TlbInvalidationStrategy::InvlpgCurrentPage)",
+                     "WindowInvalidationFailed", "completed += 1", "completed != count",
+                     "verify_cpu_state(", "Ok(completed)"):
+            cursor = run.index(step, cursor) + len(step)
+        self.assertEqual(tx.count("tlb::execute_local("), 1)
+        for forbidden in ("flatten(", "filter_map(", "asm!(", "write_u64(", "compare_exchange("):
+            self.assertNotIn(forbidden, run)
+
+    def test_three_invalidation_passes_and_explicit_absence_before_token_return(self):
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        begin = tx.split("fn revalidate_retained_subtree", 1)[1].split("fn page_table_index", 1)[0]
+        linked = tx.split("fn verify_and_detach(", 1)[1].split("impl OfflineBaseline", 1)[0]
+        abort = tx.split("fn verify_detached(", 1)[1].split("struct LocalParentSlot", 1)[0]
+        for section, steps in (
+            (begin, ("let mut pending =", "invalidate_private_window(candidate, &pending.retained.baseline, pending.pre)",
+                     "pending.halt_retained(error)", ".probe_parent_cas(", "link.verify_and_detach(", "pending.abort(")),
+            (linked, ("slot.0.load(", "invalidate_private_window(candidate, base, owner.post)",
+                      "owner.halt_retained(error)", "audit_offline_entries(", "slot.detach_parent(desired)",
+                      "owner.check_return()", "owner.pre.fill_with(|| None)", "build_window_plans(owner.pre",
+                      "invalidate_private_window(candidate, base, owner.pre)", "owner.halt_retained(error)",
+                      "Ok(ParentProbeReport")),
+            (abort, ("verify_cpu_state(", "preflight_window(candidate, active)", "!= base.window",
+                     "audit_reclaim_frames(", "inspect_active_apic_paths(", "verify_cpu_state(",
+                     "confirm_absent_parent(parent)")),
+        ):
+            cursor = 0
+            for step in steps:
+                cursor = section.index(step, cursor) + len(step)
+        self.assertEqual(begin.count("WindowPlans = core::array::from_fn"), 2)
+        self.assertEqual(tx.count("invalidate_private_window("), 4)
 
     def test_pair_gate_requires_independent_counts_and_both_rejections(self):
         log = self.ownership_log()
@@ -229,7 +290,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             row.replace("conflicts_rejected=7", "local_installs=1"),
             row.replace("local_installs=1", "local_installs=2"),
             row.replace("active_root_pte_writes=0", "active_root_pte_writes=1"),
-            row.replace("tlb_invalidations=0", "tlb_invalidations=1"),
+            row.replace("tlb_invalidations=12", "tlb_invalidations=1"),
             row.replace("status=passed", "status=failed"),
         ):
             with self.subTest(bad=bad):
@@ -283,7 +344,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
                      "let accessed = desired | ACCESSED", "compare_exchange(desired, accessed,",
                      "owner.check_return() != Err(ActiveApicTransactionPlanError::ParentStillLinked)",
                      "blocked_returns + 1", "slot.detach_parent(desired)", "ParentDetachConflict",
-                     "removed != accessed || simulated_accessed_retries != 1", "owner.check_return()?",
+                     "removed != accessed || simulated_accessed_retries != 1", "if let Err(error) = owner.check_return()",
                      "Ok(ParentProbeReport"):
             cursor = check.index(step, cursor) + len(step)
         self.assertNotIn("mapped_page_entries", check)
@@ -307,7 +368,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
     def test_probe_error_still_requires_checked_abort_before_cleanup(self):
         tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
         self.assertIn("letcas_probe=pending.probe_parent_cas(direct_map)"
-                      ".and_then(|link|link.verify_and_detach(&fresh,direct_map));", "".join(tx.split()))
+                      ".and_then(|link|link.verify_and_detach(candidate,&fresh,direct_map));", "".join(tx.split()))
         self.assertIn("pending.abort(candidate, active, direct_map, active_table_storage);", tx)
         buddy = (ROOT / "src/arch/x86_64/buddy_page_table.rs").read_text()
         step = buddy.split("let outcome = match proof.cas_probe", 1)[1]
@@ -346,7 +407,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
                      "owner.check_return() != linked", "owner.held.iter().flatten().count()",
                      "slot.try_unlink(desired & !NX_BIT) != Err(desired)",
                      "slot.0.load(Ordering::Acquire) != desired", "owner.check_return() != linked",
-                     "slot.detach_parent(desired)", "owner.check_return()?", "Ok(ParentProbeReport"):
+                     "slot.detach_parent(desired)", "if let Err(error) = owner.check_return()", "Ok(ParentProbeReport"):
             cursor = probe.index(step, cursor) + len(step)
         self.assertNotIn("into_frame_slots", probe)
         abort = tx.split("fn abort(", 1)[1].split("struct LocalParentSlot", 1)[0]
@@ -450,7 +511,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
                      "owner.halt_retained(", ".audit_zone()", "audit_offline_entries(",
                      "&owner.held[..owner.retained.frames.len()]", "&owner.retained.frame_addresses",
                      "owner.halt_retained(error)", "slot.detach_parent(desired)",
-                     "owner.halt_retained(", "owner.check_return()?", "Ok(ParentProbeReport"):
+                     "owner.halt_retained(", "if let Err(error) = owner.check_return()", "Ok(ParentProbeReport"):
             cursor = link.index(step, cursor) + len(step)
         for forbidden in ("swap_with_slice", "into_frame_slots", "release_apic_frames", "write_u64"):
             self.assertNotIn(forbidden, link)
@@ -471,9 +532,11 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
                       "!self.frame_tokens_complete()", "RetainedZoneMismatch"):
             self.assertIn(token, audit)
         probe = tx.split("fn probe_exact_zero_cas", 1)[1].split("impl OfflineBaseline", 1)[0]
-        order = [probe.index(step) for step in ("slot.try_unlink(desired & !NX_BIT)", ".audit_zone()",
-                 "owner.halt_retained(error)", "slot.detach_parent(desired)", "linked_zone.available_frames()")]
-        self.assertEqual(order, sorted(order))
+        cursor = 0
+        for step in ("slot.try_unlink(desired & !NX_BIT)", "invalidate_private_window(candidate, base, owner.post)",
+                     "owner.halt_retained(error)", ".audit_zone()", "owner.halt_retained(error)",
+                     "audit_offline_entries(", "slot.detach_parent(desired)", "linked_zone.available_frames()"):
+            cursor = probe.index(step, cursor) + len(step)
 
     def test_uncertain_ownership_halts_before_return_or_cleanup(self):
         tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
@@ -719,8 +782,14 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         self.assertIn("ApicBaseSnapshot::capture", apic)
         self.assertIn("current_apic_base_matches", apic)
 
+        # The retained experiment has one separate executor. Planning
+        # and read-only path inspection remain free of instruction calls.
+        before, tail = source.split("fn invalidate_private_window(", 1)
+        executor, after = tail.split("fn prepare_once(", 1)
+        self.assertEqual(executor.count("tlb::execute_local("), 1)
+        self.assertNotIn("execute_local", before + after)
         for forbidden in (
-            r"write_volatile", r"execute_local", r"map_mmio_4k",
+            r"write_volatile", r"map_mmio_4k",
             r"rdmsr", r"wrmsr", r"asm!\s*\(", r"alloc::", r"\bVec\b",
         ):
             self.assertIsNone(re.search(forbidden, source, re.IGNORECASE))

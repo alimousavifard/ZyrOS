@@ -12,6 +12,8 @@
 //! and both unmapped guard pages. Offline construction uses the same fresh
 //! evidence but never writes an active-root PTE, executes no TLB instruction,
 //! changes CR3, or dereferences an APIC/IOAPIC virtual address.
+//! The separate retained experiment runs local INVLPG on the still-unmapped
+//! window around a private link. No hardware parent is installed.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -412,6 +414,7 @@ pub(crate) enum ActiveApicTransactionPlanError {
     TargetLeafAlreadyOccupied,
     TlbPlanFailed,
     TlbPairAuditFailed,
+    WindowInvalidationFailed,
     AbortConflictAccepted,
     ParentCasProbeFailed,
     ParentStillLinked,
@@ -511,6 +514,7 @@ impl ActiveApicTransactionPlanError {
             Self::AbortConflictAccepted => {
                 "APIC abort accepted a conflicting parent in the local rejection probe"
             }
+            Self::WindowInvalidationFailed => "APIC window local INVLPG did not complete",
             Self::TlbPairAuditFailed => {
                 "retained APIC pre/post plans failed exact coverage or rejection probes"
             }
@@ -602,6 +606,42 @@ fn verify_cpu_state(
         return Err(ActiveApicTransactionPlanError::ApicBaseSnapshotChanged);
     }
     Ok(())
+}
+
+// Execute only in the retained QEMU experiment. Verify the entire batch
+// before the first instruction so a gap or wrong strategy has no effect.
+#[inline(never)]
+fn invalidate_private_window(
+    candidate: ApicMmioCandidate,
+    base: &OfflineBaseline,
+    plans: &WindowPlans,
+) -> Result<usize, ActiveApicTransactionPlanError> {
+    let count = base.window.page_count() + APIC_GUARD_PAGE_COUNT;
+    if !covers_window(plans, base.window, base.tlb_state)
+        || count != base.report.tlb_plan_count() as usize
+    {
+        return Err(ActiveApicTransactionPlanError::TlbPairAuditFailed);
+    }
+    verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+    let mut completed = 0;
+    for slot in &plans[..count] {
+        let plan = slot
+            .as_ref()
+            .ok_or(ActiveApicTransactionPlanError::TlbPairAuditFailed)?;
+        // SAFETY: same CPL0 BSP before AP startup, IF clear. The reserved
+        // range stays unmapped. Only the private atomic slot changes, so
+        // code, stack and handlers stay mapped. execute_local rechecks CPU
+        // state and IF for each operation. No device address is loaded.
+        if unsafe { tlb::execute_local(plan) } != Ok(TlbInvalidationStrategy::InvlpgCurrentPage) {
+            return Err(ActiveApicTransactionPlanError::WindowInvalidationFailed);
+        }
+        completed += 1;
+    }
+    if completed != count {
+        return Err(ActiveApicTransactionPlanError::WindowInvalidationFailed);
+    }
+    verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+    Ok(completed)
 }
 
 // Earlier planning and offline construction discard their plans here.
@@ -1126,6 +1166,7 @@ pub(crate) struct CheckedApicAbort<'frames, T: PhysicalFrameToken> {
     pub(crate) cas_probe: Result<ParentProbeReport, ActiveApicTransactionPlanError>,
     pub(crate) entries_checked: usize,
     pub(crate) pre_plans: usize,
+    pub(crate) pre_invlpg: usize,
     pub(crate) post_plans: usize,
     pub(crate) gap_rejected: bool,
     pub(crate) swap_rejected: bool,
@@ -1289,6 +1330,14 @@ impl<'frames, 'plans, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken 
             return Err(ActiveApicTransactionPlanError::InvalidEvidence);
         }
         verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+        // Translate every target and both guards again after the final
+        // batch, before the fresh inventory and exact atomic parent check.
+        if preflight_window(candidate, active)
+            .map_err(ActiveApicTransactionPlanError::ActiveWindow)?
+            != base.window
+        {
+            return Err(ActiveApicTransactionPlanError::OfflineActivePathChanged);
+        }
         let tables = audit_reclaim_frames(
             active,
             direct_map,
@@ -1400,6 +1449,8 @@ pub(crate) struct ParentProbeReport {
     pub(crate) atomic_leaves: usize,
     pub(crate) simulated_accessed_retries: u8,
     pub(crate) detach_conflicts: u8,
+    pub(crate) linked_invlpg: usize,
+    pub(crate) detached_invlpg: usize,
 }
 
 // A successful install may cross a call boundary, but cannot outlive the
@@ -1487,6 +1538,7 @@ impl<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
     #[inline(never)]
     fn verify_and_detach(
         self,
+        candidate: ApicMmioCandidate,
         fresh: &PreparedActiveApicTransaction,
         direct_map: &DirectMapView,
     ) -> Result<ParentProbeReport, ActiveApicTransactionPlanError> {
@@ -1501,6 +1553,9 @@ impl<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
         if slot.0.load(Ordering::Acquire) != desired {
             owner.halt_retained(ActiveApicTransactionPlanError::ParentCasProbeFailed);
         }
+        let base = &owner.retained.baseline;
+        let linked_invlpg = invalidate_private_window(candidate, base, owner.post)
+            .unwrap_or_else(|error| owner.halt_retained(error));
         let linked_zone = owner
             .audit_zone()
             .unwrap_or_else(|error| owner.halt_retained(error));
@@ -1533,7 +1588,17 @@ impl<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
         if removed != accessed || simulated_accessed_retries != 1 {
             owner.halt_retained(ActiveApicTransactionPlanError::ParentCasProbeFailed);
         }
-        owner.check_return()?;
+        if let Err(error) = owner.check_return() {
+            owner.halt_retained(error);
+        }
+
+        // The pre-link batch has finished. Reuse its storage, rebuilding
+        // every operation for the post-detach pass without a third array.
+        owner.pre.fill_with(|| None);
+        build_window_plans(owner.pre, base.window, base.tlb_state)
+            .unwrap_or_else(|error| owner.halt_retained(error));
+        let detached_invlpg = invalidate_private_window(candidate, base, owner.pre)
+            .unwrap_or_else(|error| owner.halt_retained(error));
         Ok(ParentProbeReport {
             conflicts,
             held_tokens,
@@ -1544,6 +1609,8 @@ impl<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
             atomic_leaves: linked_entries.leaves,
             simulated_accessed_retries,
             detach_conflicts,
+            linked_invlpg,
+            detached_invlpg,
         })
     }
 }
@@ -1708,15 +1775,18 @@ pub(crate) fn revalidate_retained_subtree<
     };
     // Abort may return tokens only after both the live and local checks.
     // A stuck local link deliberately stops boot without returning tokens.
+    let pre_invlpg = invalidate_private_window(candidate, &pending.retained.baseline, pending.pre)
+        .unwrap_or_else(|error| pending.halt_retained(error));
     let cas_probe = pending
         .probe_parent_cas(direct_map)
-        .and_then(|link| link.verify_and_detach(&fresh, direct_map));
+        .and_then(|link| link.verify_and_detach(candidate, &fresh, direct_map));
     let slots = pending.abort(candidate, active, direct_map, active_table_storage);
     Ok(CheckedApicAbort {
         slots,
         cas_probe,
         entries_checked: checked.entries,
         pre_plans,
+        pre_invlpg,
         post_plans,
         gap_rejected,
         swap_rejected,
