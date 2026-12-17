@@ -1,3 +1,12 @@
+## WP05 02c-2d — keep Buddy ownership on uncertain detach
+
+- `feat(apic): retain the Buddy manager and halt on uncertain detach`
+- Based on `12afaef9f8676d2e282c67b6b2bec661f20646c4`, Run `50066929043`.
+- Audit the borrowed zone while linked and before token return. Halt in
+  scope on inconsistent accounting, stuck links or unsafe cancellation.
+- Local nine-profile matrix and three negative boots checked. CI pending.
+  No live mapping or device access.
+
 ## WP05 02c-2c — transaction-owned frame tokens
 
 - `feat(apic): hold Buddy tokens until checked local parent detach`

@@ -94,7 +94,8 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             f"tlb_plans={plans} post_tlb_plans={plans} gap_rejected=1 swap_rejected=1 "
             "active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
             f"[APIC-PARENT-CAS-PROBE] parent_level={frames + 1} parent_index=508 "
-            f"conflicts_rejected=7 held_tokens={frames} blocked_returns=2 local_unlinks=1 "
+            f"conflicts_rejected=7 held_tokens={frames} blocked_returns=2 "
+            f"linked_allocated={frames} linked_free={16 - frames} local_unlinks=1 "
             "local_installs=1 active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
             f"[APIC-RETAINED-ABORT] frames_cleared={frames} zero_entries={frames * 512} "
             f"frames_released={frames} free_frames=16 conflict_rejected=1 atomic_parent_zero=1 bad_slots_rejected=2 "
@@ -260,7 +261,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
     def test_probe_error_still_requires_checked_abort_before_cleanup(self):
         tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
         self.assertIn("let cas_probe = pending.probe_parent_cas(direct_map);", tx)
-        self.assertIn("pending.abort(candidate, active, direct_map, active_table_storage)?", tx)
+        self.assertIn("pending.abort(candidate, active, direct_map, active_table_storage);", tx)
         buddy = (ROOT / "src/arch/x86_64/buddy_page_table.rs").read_text()
         step = buddy.split("let outcome = match proof.cas_probe", 1)[1]
         cursor = 0
@@ -286,7 +287,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
                      "self.local_parent.0.load(Ordering::Acquire) != 0", "ParentStillLinked"):
             self.assertIn(step, owner)
         restore = owner.split("fn into_frame_slots", 1)[1]
-        self.assertLess(restore.index("self.check_return()?"), restore.index("slots.swap_with_slice("))
+        self.assertLess(restore.index("self.check_return()"), restore.index("slots.swap_with_slice("))
         self.assertEqual(tx.count(".swap_with_slice("), 2)
         self.assertNotIn("Drop for UnpublishedApicTransaction", tx)
 
@@ -303,7 +304,8 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         self.assertNotIn("into_frame_slots", probe)
         abort = tx.split("fn abort(", 1)[1].split("struct LocalParentSlot", 1)[0]
         self.assertIn("&self.held[..self.retained.frames.len()]", abort)
-        self.assertLess(abort.index("confirm_absent_parent(parent)?"), abort.index("self.into_frame_slots()"))
+        self.assertLess(abort.index("self.verify_detached("), abort.index("self.into_frame_slots()"))
+        self.assertIn("confirm_absent_parent(parent)", abort.split("fn verify_detached(", 1)[1])
 
     def test_rejects_false_token_counts_or_incomplete_detachment(self):
         for newline in ("\n", "\r\n"):
@@ -315,6 +317,55 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
                             f"{key}=0{expected}", f"{key}={expected + 1}", f"{key}=-1"):
                     with self.subTest(newline=newline, bad=bad):
                         self.assertNotEqual(self.run_ownership_gate(log.replace(token, bad)).returncode, 0)
+
+    def test_linked_zone_must_match_both_tokens_and_inventory(self):
+        for levels, frames in ((4, 1), (4, 3), (5, 4)):
+            for newline in ("\n", "\r\n"):
+                log = self.ownership_log(frames, levels).replace("\n", newline)
+                for key, expected in (("linked_allocated", frames), ("linked_free", 16 - frames)):
+                    token = f"{key}={expected}"
+                    self.assertIn(token, log)
+                    for bad in ("", token + " " + token, f"{key}=0{expected}", "unknown=" + str(expected),
+                                f"{key}={expected+1}", f"{key}={expected-1}", f"{key}=0"):
+                        with self.subTest(levels=levels, frames=frames, key=key, bad=bad):
+                            result = self.run_ownership_gate(log.replace(token, bad), frames, levels)
+                            self.assertNotEqual(result.returncode, 0)
+                # A different partition still sums to 16 but has the wrong owner count.
+                drift = log.replace(f"linked_allocated={frames} linked_free={16-frames}",
+                                    "linked_allocated=2 linked_free=14")
+                self.assertNotEqual(self.run_ownership_gate(drift, frames, levels).returncode, 0)
+
+    def test_transaction_borrows_issuing_manager_and_audits_inside_link(self):
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        buddy = (ROOT / "src/arch/x86_64/buddy_page_table.rs").read_text()
+        call = buddy.split("revalidate_retained_subtree(", 1)[1].split(")", 1)[0]
+        self.assertEqual(call.split()[:3], ["retained,", "&mut", "manager,"])
+        self.assertIn("ZONE_FRAME_COUNT,", call)
+        self.assertIn("zone: &'plans mut B", tx)
+        self.assertIn("B: PhysicalFrameBackend<FrameToken = T>", tx)
+        audit = tx.split("fn audit_zone(", 1)[1].split("fn halt_retained", 1)[0]
+        for token in (".audit()", "!state.is_consistent()", "state.frame_size().bytes() != PAGE_BYTES",
+                      "state.total_frames() != self.zone_frames", "state.allocated_frames() !=",
+                      "!self.frame_tokens_complete()", "RetainedZoneMismatch"):
+            self.assertIn(token, audit)
+        probe = tx.split("fn probe_exact_zero_cas", 1)[1].split("impl OfflineBaseline", 1)[0]
+        order = [probe.index(step) for step in ("slot.try_unlink(desired & !NX_BIT)", ".audit_zone()",
+                 "owner.halt_retained(error)", "slot.try_unlink(desired)", "linked_zone.available_frames()")]
+        self.assertEqual(order, sorted(order))
+
+    def test_uncertain_ownership_halts_before_return_or_cleanup(self):
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        stop = tx.split("fn halt_retained(", 1)[1].split("fn into_frame_slots", 1)[0]
+        for token in ("&self", "-> !", "held_tokens=", "return_slots_used=",
+                      "ZYROS_APIC_RETAINED_TRANSACTION_FAILED", "halt_forever()"):
+            self.assertIn(token, stop)
+        for forbidden in ("swap_with_slice", ".take()", "free_frame", "zero_frame", "return Err"):
+            self.assertNotIn(forbidden, stop)
+        release = tx.split("fn into_frame_slots(", 1)[1].split("fn probe_parent_cas(", 1)[0]
+        self.assertLess(release.index("self.halt_retained(error)"), release.index("slots.swap_with_slice("))
+        script = (ROOT / "scripts/test-qemu.sh").read_text()
+        self.assertLess(script.index("ZYROS_APIC_RETAINED_TRANSACTION_FAILED"), script.index("wait \"$QEMU_PID\""))
+        self.assertIn("BOOT DIAGNOSIS: kernel emitted failure marker", script)
 
     def test_plan_buffers_do_not_escape_the_retained_experiment(self):
         tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
@@ -383,9 +434,11 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
         abort = tx.split("fn abort(", 1)[1].split("struct LocalParentSlot", 1)[0]
         cursor = 0
-        for token in ("audit_reclaim_frames(", "inspect_active_apic_paths(", "!base.permits_abort(",
-                      "AbortConflictAccepted", "verify_cpu_state(", ".first_missing_parent()",
-                      ".confirm_absent_parent(parent)?", "into_frame_slots()"):
+        for token in ("if let Err(error) = self.verify_detached(", "self.halt_retained(error);",
+                      "self.into_frame_slots()", "fn verify_detached(", "self.check_return()?",
+                      "self.audit_zone()?", "audit_reclaim_frames(", "inspect_active_apic_paths(",
+                      "!base.permits_abort(", "AbortConflictAccepted", "verify_cpu_state(",
+                      ".first_missing_parent()", ".confirm_absent_parent(parent)"):
             cursor = abort.index(token, cursor) + len(token)
         check = tx.split("fn confirm_absent_parent(", 1)[1].split("fn inspect_active_apic_paths(", 1)[0]
         for token in ("level < 2", "self.load(table, 1, index) != invalid",
@@ -401,11 +454,13 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         cursor = 0
         for step in (
             "retained: RetainedOfflineApicSubtree", "pre: &'plans mut WindowPlans", "post: &'plans mut WindowPlans",
-            "fn abort(", "self,", "frame_tokens_complete()", "!covers_window(self.pre",
+            "fn abort(", "self,", "self.verify_detached(", "self.halt_retained(error)",
+            "self.into_frame_slots()", "fn verify_detached(", "self.check_return()?", "self.audit_zone()?",
+            "!covers_window(self.pre",
             "!covers_window(self.post", "verify_cpu_state(", "audit_reclaim_frames(",
             "inspect_active_apic_paths(", "!base.permits_abort(target, leading)",
             "let mut conflict = target", "raw_entry |= PRESENT", "base.permits_abort(conflict, leading)",
-            "AbortConflictAccepted", "verify_cpu_state(", "self.into_frame_slots()",
+            "AbortConflictAccepted", "verify_cpu_state(", "confirm_absent_parent(parent)",
         ):
             cursor = owner.index(step, cursor) + len(step)
         audit = tx.split("fn audit_reclaim_frames", 1)[1].split("fn revalidate_retained_subtree", 1)[0]

@@ -1,11 +1,43 @@
-## WP05 02c-2c — retain Buddy tokens across a local link, pending CI
+## WP05 02c-2d — keep the issuing zone alive on failure, pending CI
 
-After preflight, move the original tokens to a bounded transaction array
-and leave the caller's release slots empty. Reject token return with the
-local parent linked and again after a stale unlink fails. Require an exact
-unlink and a fresh live-hierarchy audit before handing back the tokens.
-No active mapping is published. The next step must address fail-stop
-ownership of the allocator and zone before a live parent can be linked.
+The transaction now borrows the issuing Buddy manager exclusively. After
+the stale unlink fails, reconcile the held tokens with the live manager
+before detaching the local parent. Repeat the zone audit before returning
+tokens. If reachability or ownership cannot be proven, halt inside the
+transaction before the manager, claim and metadata can leave scope.
+
+Local checks used Rust 1.100.1 and QEMU 10.0.13, q35, one CPU, 256 MiB
+and networking disabled. QMP ran over stdio. The workflow continues to
+use its standard Unix socket.
+
+- All nine profiles passed. Each specialized boot showed three allocated
+  frames and 13 free while locally linked. All 16 were free after cleanup.
+  Normal Boot omitted the experiment.
+- Three separate negative builds forced a stuck local parent, a wrong
+  zone capacity and a rejected path check. All three halted with the
+  original three tokens and zero populated return slots. The smoke test
+  rejected each boot through the debug marker without a watchdog timeout.
+  None of these injected changes are in the candidate.
+- Minimum stack headroom was 41,544 bytes. Production was byte-identical
+  to the local 02c-2c ELF and the Run 343 hash. Relative to local 02c-2c,
+  the exception ELF grew 344 bytes to 686,960 bytes. BSS stayed at
+  1,609,728 bytes.
+- Both memory-core configurations and all 35 APIC transaction tests passed.
+  Of 477 Python tests, 475 passed. Two QMP tests could not create local
+  Unix sockets. Require the complete regular CI matrix for acceptance.
+
+No active APIC publication, TLB execution or device access occurred.
+Plan the successful lifetime of a reachable mapping separately from
+this non-returning failure path.
+
+## CI Run 50066929043 — WP05 02c-2c passed CI
+
+GitHub reported success for all 70 steps on main at
+`12afaef9f8676d2e282c67b6b2bec661f20646c4`. Its Git tree
+`37a90d1927590408402dff653938a6116e51eab1` matches the prior local
+candidate. The repeated uploads were byte-identical to Run 50063575970.
+Run 50066929043 logs and artifact contents were unavailable for an
+independent resource comparison. The figures below are local only.
 
 Local Rust 1.100.1 and QEMU 10.0.13 results on q35, one CPU, 256 MiB
 and networking disabled follow. QMP used stdio locally. The checked-in
@@ -22,8 +54,7 @@ workflow still requires the Unix-socket client.
   bytes. Minimum stack headroom was unchanged at 41,544 bytes.
 - Both memory-core test configurations and all 32 APIC transaction tests
   passed. Of 474 Python tests, 472 passed. Two QMP tests could not create
-  Unix sockets in the local environment. Confirm all checks on the pushed
-  commit before accepting 02c-2c.
+  Unix sockets in the local environment.
 
 ## CI Run 50063575970 — WP05 02c-2b accepted
 

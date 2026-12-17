@@ -189,7 +189,10 @@ set -e
 
 QEMU_DEADLINE=$((SECONDS + TIMEOUT_SECONDS))
 while (( SECONDS < QEMU_DEADLINE )); do
-  if grep -Fq "$COMPLETION_MARKER" "$COMPLETION_LOG" 2>/dev/null; then
+  # A retained-transaction halt cannot reach the normal marker. Quit QEMU
+  # promptly and let the existing failure check reject the saved diagnostics.
+  if grep -Fq "$COMPLETION_MARKER" "$COMPLETION_LOG" 2>/dev/null \
+      || grep -Fq '[DEBUG] ZYROS_APIC_RETAINED_TRANSACTION_FAILED' "$DEBUGCON_LOG" 2>/dev/null; then
     if python3 scripts/qemu_qmp.py --socket "$QMP_SOCKET" --timeout 5; then
       QMP_QUIT_SENT=1
       echo "[QEMU] terminal kernel marker observed; graceful QMP shutdown requested."
@@ -1074,7 +1077,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
       fields(preflight)
     }
     $1 == "[APIC-PARENT-CAS-PROBE]" {
-      if (preflights != 1 || ++probes != 1 || NF != 11) exit 1
+      if (preflights != 1 || ++probes != 1 || NF != 13) exit 1
       fields(cas)
     }
     $1 == "[APIC-RETAINED-ABORT]" {
@@ -1106,6 +1109,8 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
           cas["parent_index"] !~ /^(0|[1-9][0-9]*)$/ || cas["parent_index"] > 511 ||
           cas["parent_index"] != parent_index || cas["local_installs"] !~ /^1$/ ||
           cas["held_tokens"] !~ /^[1-4]$/ || cas["held_tokens"] != required ||
+          cas["linked_allocated"] !~ /^[1-4]$/ || cas["linked_allocated"] != cas["held_tokens"] ||
+          cas["linked_free"] !~ /^1[2-5]$/ || cas["linked_free"] != 16 - required ||
           cas["blocked_returns"] !~ /^2$/ || cas["local_unlinks"] !~ /^1$/ ||
           cas["conflicts_rejected"] !~ /^7$/ || cas["active_root_pte_writes"] !~ /^0$/ ||
           cas["tlb_invalidations"] !~ /^0$/ || cas["status"] != "passed") exit 1

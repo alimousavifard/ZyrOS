@@ -23,7 +23,9 @@ use crate::arch::x86_64::{
         self, TlbCpuState, TlbInvalidationPlan, TlbInvalidationRequest, TlbInvalidationStrategy,
     },
 };
-use crate::memory::{PhysicalFrameToken, VirtualAddress};
+use crate::memory::{
+    PhysicalFrameBackend, PhysicalFrameBackendAccounting, PhysicalFrameToken, VirtualAddress,
+};
 
 use super::super::pat::{PatMemoryType, PatSnapshot};
 use super::{
@@ -413,6 +415,7 @@ pub(crate) enum ActiveApicTransactionPlanError {
     AbortConflictAccepted,
     ParentCasProbeFailed,
     ParentStillLinked,
+    RetainedZoneMismatch,
     UnsupportedTlbStrategy,
     PatSnapshotChanged,
     InvalidEvidence,
@@ -495,6 +498,9 @@ impl ActiveApicTransactionPlanError {
             }
             Self::TargetLeafAlreadyOccupied => {
                 "active APIC window target or guard leaf is not exactly empty"
+            }
+            Self::RetainedZoneMismatch => {
+                "APIC frame tokens do not reconcile with the issuing zone"
             }
             Self::ParentStillLinked => "APIC token return blocked by a linked local parent",
             Self::ParentCasProbeFailed => {
@@ -1105,7 +1111,16 @@ pub(crate) struct CheckedApicAbort<'frames, T: PhysicalFrameToken> {
 // Keep the two arrays in the preflight stack frame. Their exclusive
 // borrows and the token guard share a single, private cancellation path.
 #[must_use = "abort the unpublished transaction explicitly or stop boot"]
-struct UnpublishedApicTransaction<'frames, 'plans, T: PhysicalFrameToken> {
+struct UnpublishedApicTransaction<
+    'frames,
+    'plans,
+    T: PhysicalFrameToken,
+    B: PhysicalFrameBackend<FrameToken = T>,
+> {
+    // The same manager that issued these tokens borrows its zone metadata.
+    // Keep it exclusively borrowed until a checked handoff or a permanent halt.
+    zone: &'plans mut B,
+    zone_frames: u64,
     retained: RetainedOfflineApicSubtree<'frames, T>,
     pre: &'plans mut WindowPlans,
     post: &'plans mut WindowPlans,
@@ -1113,7 +1128,9 @@ struct UnpublishedApicTransaction<'frames, 'plans, T: PhysicalFrameToken> {
     local_parent: LocalParentSlot,
 }
 
-impl<'frames, T: PhysicalFrameToken> UnpublishedApicTransaction<'frames, '_, T> {
+impl<'frames, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>
+    UnpublishedApicTransaction<'frames, '_, T, B>
+{
     // The caller's workspace stays empty while we hold the actual Buddy
     // tokens. Neither ending the borrow nor dropping this guard returns them.
     fn frame_tokens_complete(&self) -> bool {
@@ -1134,14 +1151,47 @@ impl<'frames, T: PhysicalFrameToken> UnpublishedApicTransaction<'frames, '_, T> 
         Ok(())
     }
 
+    fn audit_zone(&self) -> Result<PhysicalFrameBackendAccounting, ActiveApicTransactionPlanError> {
+        let state = self
+            .zone
+            .audit()
+            .map_err(|_| ActiveApicTransactionPlanError::RetainedZoneMismatch)?;
+        if !state.is_consistent()
+            || state.frame_size().bytes() != PAGE_BYTES
+            || state.total_frames() != self.zone_frames
+            || state.allocated_frames() != self.retained.frames.len() as u64
+            || !self.frame_tokens_complete()
+        {
+            return Err(ActiveApicTransactionPlanError::RetainedZoneMismatch);
+        }
+        Ok(state)
+    }
+
+    // Do not propagate uncertain reachability to a caller that could drop
+    // the stack-owned zone. Stop with the transaction and manager in scope.
+    #[cold]
+    #[inline(never)]
+    fn halt_retained(&self, error: ActiveApicTransactionPlanError) -> ! {
+        use crate::arch::x86_64::{debugcon, halt_forever, serial};
+        serial::write_str("[FAIL] APIC retained transaction stopped: ");
+        serial::write_str(error.as_str());
+        serial::write_str(" held_tokens=");
+        serial::write_dec_u64(self.held.iter().flatten().count() as u64);
+        serial::write_str(" return_slots_used=");
+        serial::write_dec_u64(self.retained.frames.iter().flatten().count() as u64);
+        serial::write_str("\r\n");
+        debugcon::write_str("[DEBUG] ZYROS_APIC_RETAINED_TRANSACTION_FAILED\r\n");
+        halt_forever()
+    }
+
     // Called only after independent validation of the live parent in abort.
-    fn into_frame_slots(
-        mut self,
-    ) -> Result<&'frames mut [Option<T>], ActiveApicTransactionPlanError> {
-        self.check_return()?;
+    fn into_frame_slots(mut self) -> &'frames mut [Option<T>] {
+        if let Err(error) = self.check_return() {
+            self.halt_retained(error);
+        }
         let slots = self.retained.frames;
         slots.swap_with_slice(&mut self.held[..slots.len()]);
-        Ok(slots)
+        slots
     }
 
     // Only the address arithmetic uses the live parent. The probe never
@@ -1193,10 +1243,24 @@ impl<'frames, T: PhysicalFrameToken> UnpublishedApicTransaction<'frames, '_, T> 
         active: &PageTableInspector<'_>,
         direct_map: &DirectMapView,
         storage: &mut [PageTableFrameRecord],
-    ) -> Result<&'frames mut [Option<T>], ActiveApicTransactionPlanError> {
+    ) -> &'frames mut [Option<T>] {
+        if let Err(error) = self.verify_detached(candidate, active, direct_map, storage) {
+            self.halt_retained(error);
+        }
+        self.into_frame_slots()
+    }
+
+    fn verify_detached(
+        &self,
+        candidate: ApicMmioCandidate,
+        active: &PageTableInspector<'_>,
+        direct_map: &DirectMapView,
+        storage: &mut [PageTableFrameRecord],
+    ) -> Result<(), ActiveApicTransactionPlanError> {
+        self.check_return()?;
+        self.audit_zone()?;
         let base = &self.retained.baseline;
-        if !self.frame_tokens_complete()
-            || !covers_window(self.pre, base.window, base.tlb_state)
+        if !covers_window(self.pre, base.window, base.tlb_state)
             || !covers_window(self.post, base.window, base.tlb_state)
         {
             return Err(ActiveApicTransactionPlanError::InvalidEvidence);
@@ -1227,8 +1291,7 @@ impl<'frames, T: PhysicalFrameToken> UnpublishedApicTransaction<'frames, '_, T> 
         let parent = target
             .first_missing_parent()
             .ok_or(ActiveApicTransactionPlanError::InvalidPageTablePath)?;
-        AuditedPathReader { direct_map, tables }.confirm_absent_parent(parent)?;
-        self.into_frame_slots()
+        AuditedPathReader { direct_map, tables }.confirm_absent_parent(parent)
     }
 }
 
@@ -1259,11 +1322,13 @@ pub(crate) struct ParentProbeReport {
     pub(crate) conflicts: u8,
     pub(crate) held_tokens: u8,
     pub(crate) blocked_returns: u8,
+    pub(crate) linked_allocated: u64,
+    pub(crate) linked_free: u64,
 }
 
 #[inline(never)]
-fn probe_exact_zero_cas<T: PhysicalFrameToken>(
-    owner: &UnpublishedApicTransaction<'_, '_, T>,
+fn probe_exact_zero_cas<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
+    owner: &UnpublishedApicTransaction<'_, '_, T, B>,
     desired: u64,
 ) -> Result<ParentProbeReport, ActiveApicTransactionPlanError> {
     const ACCESSED: u64 = 1 << 5;
@@ -1309,6 +1374,11 @@ fn probe_exact_zero_cas<T: PhysicalFrameToken>(
         return Err(ActiveApicTransactionPlanError::ParentCasProbeFailed);
     }
     blocked_returns += 1;
+    // Check the issuing manager while the link is still present, after
+    // the stale unlink attempt. Do not detach on an accounting failure.
+    let linked_zone = owner
+        .audit_zone()
+        .unwrap_or_else(|error| owner.halt_retained(error));
     if slot.try_unlink(desired) != Ok(desired) {
         return Err(ActiveApicTransactionPlanError::ParentCasProbeFailed);
     }
@@ -1317,6 +1387,8 @@ fn probe_exact_zero_cas<T: PhysicalFrameToken>(
         conflicts,
         held_tokens,
         blocked_returns,
+        linked_allocated: linked_zone.allocated_frames(),
+        linked_free: linked_zone.available_frames(),
     })
 }
 
@@ -1386,8 +1458,14 @@ pub(crate) fn audit_reclaim_frames<'a, T: PhysicalFrameToken>(
 /// 02c-2a exercises only a stack-local atomic slot before checked abort.
 /// The caller audits all zone aliases first. No result authorizes publication.
 #[inline(never)]
-pub(crate) fn revalidate_retained_subtree<'frames, T: PhysicalFrameToken>(
+pub(crate) fn revalidate_retained_subtree<
+    'frames,
+    T: PhysicalFrameToken,
+    B: PhysicalFrameBackend<FrameToken = T>,
+>(
     retained: RetainedOfflineApicSubtree<'frames, T>,
+    zone: &mut B,
+    zone_frames: u64,
     candidate: ApicMmioCandidate,
     active: &PageTableInspector<'_>,
     direct_map: &DirectMapView,
@@ -1464,6 +1542,8 @@ pub(crate) fn revalidate_retained_subtree<'frames, T: PhysicalFrameToken>(
     let mut held = core::array::from_fn(|_| None);
     held[..retained.frames.len()].swap_with_slice(retained.frames);
     let pending = UnpublishedApicTransaction {
+        zone,
+        zone_frames,
         retained,
         pre: &mut pre,
         post: &mut post,
@@ -1473,7 +1553,7 @@ pub(crate) fn revalidate_retained_subtree<'frames, T: PhysicalFrameToken>(
     // Abort may return tokens only after both the live and local checks.
     // A stuck local link deliberately stops boot without returning tokens.
     let cas_probe = pending.probe_parent_cas(direct_map);
-    let slots = pending.abort(candidate, active, direct_map, active_table_storage)?;
+    let slots = pending.abort(candidate, active, direct_map, active_table_storage);
     Ok(CheckedApicAbort {
         slots,
         cas_probe,

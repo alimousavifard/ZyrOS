@@ -488,3 +488,33 @@ live publication, ensure the owner of the zone and its metadata cannot
 be dropped or reused on a post-CAS error. A live link requires a separate
 non-returning failure path and fresh TLB and alias proofs. This local
 unlink is not authorization to reclaim any hardware-reachable table.
+
+## 02c-2d candidate — stop with the issuing Buddy manager in scope
+
+The experiment previously returned an error to the outer boot phase
+before halting. That return ended the lifetime of the zone manager and
+its stack-owned metadata. Keep an exclusive borrow of the same manager
+that issued the held tokens until a checked handoff or an in-scope halt.
+Use the backend's associated token type. The concrete call site supplies
+the manager and fixed zone capacity. A token type alone cannot establish
+allocator identity.
+
+After the stale local unlink, audit the manager while the child is still
+linked. Require consistent accounting, 4 KiB frames, the dedicated zone
+capacity and exactly one allocated frame per ordered token. Recheck the
+zone after local detach, before the path walk and live atomic zero check.
+The CAS record includes the independently observed allocated and free
+counts. The serial gate ties both to the planned suffix and 16-frame pool.
+
+Uncertain ownership or reachability after token transfer must not return
+through Buddy. Report the error, held count and populated return slots,
+emit the failure marker and halt in the transaction. The QEMU harness
+can quit on this marker and must report failure. An ordinary local probe
+error with fully verified detachment still follows checked cleanup.
+
+The only successful exit continues to restore all tokens and all 16
+frames. This establishes failure handling for a private experiment.
+A future live mapping still needs an owner for its success path, fresh
+pre/post invalidations and translation checks. A mapping cannot survive
+return from this stack-owned experiment without a separate lifetime
+design. No successful live publication or rollback is claimed here.
