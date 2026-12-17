@@ -1,3 +1,12 @@
+## WP05 02c-3e — verify the active parent path before handoff
+
+- `feat(apic): audit parent path uniqueness and HHDM alias stability`
+- Based on `9a6561113ec61435b2ccaa40bfa3309a66590916`, Run `50129959975`.
+- Check incoming edges, identity, PAT, permissions and atomic readback
+  around the private link. Reject drift before transferring frame tokens.
+- Nine local profiles, 33 retained failures and one cleanup control
+  checked. CI pending. No live APIC mapping or device access.
+
 ## WP05 02c-3d — require recovery evidence before frame return
 
 - `fix(apic): retain frames on ambiguous private parent recovery`

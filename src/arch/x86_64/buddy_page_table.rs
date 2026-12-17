@@ -3503,6 +3503,10 @@ pub fn run(
                     serial::write_dec_u64(report.parent_level() as u64);
                     serial::write_str(" parent_index=");
                     serial::write_dec_u64(report.parent_index() as u64);
+                    serial::write_str(" parent_aliases=");
+                    serial::write_dec_u64(proof.parent_aliases as u64);
+                    serial::write_str(" parent_edges=");
+                    serial::write_dec_u64(proof.parent_edges as u64);
                     serial::write_str(" conflicts_rejected=");
                     serial::write_dec_u64(probe.conflicts as u64);
                     serial::write_str(" held_tokens=");

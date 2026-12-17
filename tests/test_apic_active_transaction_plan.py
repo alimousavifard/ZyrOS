@@ -101,6 +101,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             f"tlb_plans={plans} post_tlb_plans={plans} gap_rejected=1 swap_rejected=1 "
             "active_root_pte_writes=0 tlb_invalidations=0 status=passed\n"
             f"[APIC-PARENT-CAS-PROBE] parent_level={frames + 1} parent_index=508 "
+            f"parent_aliases=1 parent_edges={levels - frames - 1} "
             f"conflicts_rejected=7 held_tokens={frames} blocked_returns=3 recovery_blocks=3 "
             f"linked_allocated={frames} linked_free={16 - frames} linked_entries={frames * 512} "
             f"atomic_leaves={plans - 2} simulated_accessed_retries=1 detach_conflicts=8 local_unlinks=1 "
@@ -301,6 +302,62 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             result = self.run_ownership_gate(altered, parent_index=index)
             self.assertEqual(result.returncode == 0, index < 512, result.stderr)
 
+    def test_parent_alias_and_depth_must_match_the_live_walk(self):
+        for levels in (4, 5):
+            for frames in range(1, levels):
+                log = self.ownership_log(frames, levels).replace("\n", "\r\n")
+                self.assertEqual(self.run_ownership_gate(log, frames, levels).returncode, 0)
+                for field, count in (("parent_aliases", 1), ("parent_edges", levels - frames - 1)):
+                    token = f"{field}={count}"
+                    for bad in ("", f"{field}=0{count}", f"{field}={count + 1}",
+                                f"{field}={count - 1}", token + " " + token, "other_" + token):
+                        with self.subTest(levels=levels, frames=frames, bad=bad):
+                            result = self.run_ownership_gate(log.replace(token, bad), frames, levels)
+                            self.assertNotEqual(result.returncode, 0)
+
+    def test_parent_access_rechecked_before_return_and_bound_to_the_same_leaf(self):
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        pre = tx.split("let pre_invlpg =", 1)[1].split("Ok(CheckedApicAbort", 1)[0]
+        post = tx.split("fn verify_detached(", 1)[1].split("struct LocalParentSlot", 1)[0]
+        for section, sequence in (
+            (pre, ("invalidate_private_window(", "tables: active_tables", ".parent_access(active, base)",
+                   "pending.halt_retained(error)", "verify_cpu_state(", ".probe_parent_cas(",
+                   "pending.abort(", "&cas_probe,", "&access,")),
+            (post, ("audit_reclaim_frames(", "inspect_active_apic_paths(", "verify_cpu_state(",
+                    "reader.parent_access(active, base)? != *access", "ParentAccessInvalid",
+                    "verify_cpu_state(", "confirm_absent_parent(parent)")),
+        ):
+            cursor = 0
+            for item in sequence:
+                cursor = section.index(item, cursor) + len(item)
+        access = tx.split("fn parent_access(", 1)[1].split("fn verify_empty_leaf_slot(", 1)[0]
+        for item in ("active.root_physical_address()", "page_table_index(base.window.base().value(), level)",
+                     "[PageTableLeafRecord::EMPTY; 1]", "collect_physical_aliases(table, PAGE_BYTES, &mut leaf)",
+                     "aliases != 1", "alias.virtual_base() != address", "alias.physical_base() != table",
+                     "alias.page_size_bytes() != PAGE_BYTES", "!permissions.is_writable()",
+                     "permissions.is_user_accessible()", "permissions.is_executable()",
+                     "Some(PatMemoryType::WriteBack)", "self.unique_parent_edges(",
+                     "self.load(alias.table_physical_address(), 1, alias.entry_index())? != alias.raw_entry()",
+                     "self.load(table, level, index)? != 0", "alias.raw_entry() & !(ACCESSED | DIRTY)"):
+            self.assertIn(item, access)
+        result = tx.split("struct ParentAccess {", 1)[1].split("}", 1)[0]
+        for item in ("&", "*", "NonNull", "AtomicU64"):
+            self.assertNotIn(item, result)
+
+    def test_shared_ancestor_detection_checks_every_incoming_edge(self):
+        tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
+        walk = tx.split("fn unique_parent_edges(", 1)[1].split("fn parent_access(", 1)[0]
+        cursor = 0
+        for item in ("levels.checked_sub(parent.table_level)", "path.parent_slot_count != depth + 1",
+                     "if depth == 0", "for record in self.tables", "level <= parent.table_level",
+                     "levels.checked_sub(level)", "path.parent_slots[step + 1].table_physical_address",
+                     "for index in 0..PAGE_TABLE_ENTRY_COUNT", "load_table_word(entries, index)",
+                     "word & (PRESENT | HUGE_PAGE) != PRESENT", "word & mask != child",
+                     "seen & bit != 0", "source.table_level != level",
+                     "source.table_physical_address != table", "source.entry_index as usize != index",
+                     "source.raw_entry != word", "seen |= bit", "seen != (1u8 << depth) - 1"):
+            cursor = walk.index(item, cursor) + len(item)
+
     def test_zero_parent_probe_uses_one_strong_install_and_one_unlink_primitive(self):
         tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
         probe = tx.split("fn probe_parent_cas(", 1)[1].split("fn abort(", 1)[0]
@@ -403,7 +460,7 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
         self.assertIn("letcas_probe=pending.probe_parent_cas(direct_map)"
                       ".and_then(|link|link.verify_and_detach(candidate,&fresh,direct_map));", "".join(tx.split()))
-        self.assertIn("pending.abort(&cas_probe,candidate,active,direct_map,active_table_storage,);",
+        self.assertIn("pending.abort(&cas_probe,&access,candidate,active,direct_map,active_table_storage,);",
                       "".join(tx.split()))
         buddy = (ROOT / "src/arch/x86_64/buddy_page_table.rs").read_text()
         step = buddy.split("let outcome = match proof.cas_probe", 1)[1]

@@ -1078,7 +1078,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
       fields(preflight)
     }
     $1 == "[APIC-PARENT-CAS-PROBE]" {
-      if (preflights != 1 || ++probes != 1 || NF != 22) exit 1
+      if (preflights != 1 || ++probes != 1 || NF != 24) exit 1
       fields(cas)
     }
     $1 == "[APIC-RETAINED-ABORT]" {
@@ -1106,6 +1106,8 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
           preflight["active_root_pte_writes"] !~ /^0$/ || preflight["tlb_invalidations"] !~ /^0$/ ||
           preflight["status"] != "passed") exit 1
       if (probes != 1 || cas["parent_level"] !~ /^[2-5]$/ ||
+          cas["parent_aliases"] !~ /^1$/ || cas["parent_edges"] !~ /^[0-3]$/ ||
+          cas["parent_edges"] != levels - parent_level ||
           cas["parent_level"] != parent_level || cas["parent_level"] != required + 1 ||
           cas["parent_index"] !~ /^(0|[1-9][0-9]*)$/ || cas["parent_index"] > 511 ||
           cas["parent_index"] != parent_index || cas["local_installs"] !~ /^1$/ ||

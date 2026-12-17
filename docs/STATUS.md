@@ -1,4 +1,50 @@
-## WP05 02c-3d — frame return after a private CAS attempt, pending CI
+## WP05 02c-3e — audit the actual parent access path, pending CI
+
+The QEMU transaction now checks the active parent before its private CAS
+and again before authorizing frame return. Require one 4 KiB HHDM mapping
+of the parent frame with writable, supervisor-only, NX permissions and
+a write-back PAT selector. Reject a shared ancestor on the target path.
+Compare both observations, including the HHDM leaf slot and all bits
+except hardware Accessed and Dirty. Stop with the tokens on uncertainty.
+
+Local checks used Rust 1.100.1 and QEMU 10.0.13 on q35 with one CPU,
+256 MiB and no network. Local QMP used stdio. CI keeps Unix sockets.
+
+- All nine boots passed. Eight specialized profiles reported one parent
+  alias and zero incoming edges because the missing entry was in the
+  level-four root at index 508. Each recovered all 16 frames. Normal
+  boot excluded the experiment. A filtered trace verified twelve local
+  INVLPG operations in order on the exception build.
+- A host fixture executed the same path checker on 21 four- and five-level
+  layouts. It rejected 20,166 duplicate, missing, altered or malformed
+  cases. Deeper paths were tested synthetically only.
+- All 33 injected failures halted with three held tokens and empty return
+  slots. Eight new mutations change observed alias counts, virtual address,
+  PAT, leaf readback, leaf identity, software bits or parent readback.
+  The separate before-arm control restored 16 free frames and correctly
+  reported its injected failure. No injection is enabled in the source.
+- Both memory-core configurations, both compile-fail checks and all 52
+  APIC transaction tests passed. Of 494 Python tests, 492 passed. Two QMP
+  tests could not create AF_UNIX sockets here. Both passed in Run 350.
+- Production matched the 480,304-byte Run 350 binary by SHA-256. Exception
+  ELF size increased from 689,552 to 694,320 bytes. The sum of PT_LOAD
+  file sizes increased by 2,200 bytes. Zero-fill sections stayed at
+  1,609,728 bytes. Maximum stack use was 23,784 bytes, up 48 bytes,
+  leaving 41,496 bytes above the canary.
+
+The checks establish the observed mapping and path under the single-BSP
+boot contract. They grant no active write authority. After CI, review the
+lifetime of the active-slot writer and its owning zone through success and
+failure before allowing publication. Gate B remains closed.
+
+## CI Run 50129959975 — WP05 02c-3d passed CI
+
+Run 350 at `9a6561113ec61435b2ccaa40bfa3309a66590916` on main
+passed 491 Python tests and nine QEMU profiles in a 2m 02s workflow.
+All five supplied artifact hashes matched GitHub. All 284 files in the
+source snapshot matched the local 02c-3d tree, including the platform lock.
+
+### Earlier local checks for 02c-3d
 
 A zero parent after a failed probe could previously enter the same
 cleanup audit as a failure before installation. The retained owner now

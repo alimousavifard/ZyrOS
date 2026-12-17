@@ -110,7 +110,10 @@ impl PageTablePathPlan {
     }
 
     const fn first_missing_parent(&self) -> Option<PageTableParentSlot> {
-        if self.first_missing_level == 0 || self.parent_slot_count == 0 {
+        if self.first_missing_level == 0
+            || self.parent_slot_count == 0
+            || self.parent_slot_count as usize > self.parent_slots.len()
+        {
             None
         } else {
             let slot = self.parent_slots[self.parent_slot_count as usize - 1];
@@ -416,6 +419,7 @@ pub(crate) enum ActiveApicTransactionPlanError {
     TlbPairAuditFailed,
     WindowInvalidationFailed,
     RecoveryIncomplete,
+    ParentAccessInvalid,
     AbortConflictAccepted,
     ParentCasProbeFailed,
     ParentStillLinked,
@@ -515,6 +519,7 @@ impl ActiveApicTransactionPlanError {
             Self::AbortConflictAccepted => {
                 "APIC abort accepted a conflicting parent in the local rejection probe"
             }
+            Self::ParentAccessInvalid => "APIC active parent path or HHDM access changed",
             Self::RecoveryIncomplete => "APIC frame recovery proof incomplete",
             Self::WindowInvalidationFailed => "APIC window local INVLPG did not complete",
             Self::TlbPairAuditFailed => {
@@ -1169,6 +1174,8 @@ pub(crate) struct CheckedApicAbort<'frames, T: PhysicalFrameToken> {
     pub(crate) entries_checked: usize,
     pub(crate) pre_plans: usize,
     pub(crate) pre_invlpg: usize,
+    pub(crate) parent_aliases: u8,
+    pub(crate) parent_edges: u8,
     pub(crate) post_plans: usize,
     pub(crate) gap_rejected: bool,
     pub(crate) swap_rejected: bool,
@@ -1345,6 +1352,7 @@ impl<'frames, 'plans, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken 
     fn abort(
         mut self,
         probe: &Result<ParentProbeReport, ActiveApicTransactionPlanError>,
+        access: &ParentAccess,
         candidate: ApicMmioCandidate,
         active: &PageTableInspector<'_>,
         direct_map: &DirectMapView,
@@ -1355,7 +1363,7 @@ impl<'frames, 'plans, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken 
         if !self.recovery.permits_audit(probe.is_ok()) {
             self.halt_retained(ActiveApicTransactionPlanError::RecoveryIncomplete);
         }
-        if let Err(error) = self.verify_detached(candidate, active, direct_map, storage) {
+        if let Err(error) = self.verify_detached(access, candidate, active, direct_map, storage) {
             self.halt_retained(error);
         }
         self.recovery = Recovery::Verified;
@@ -1364,6 +1372,7 @@ impl<'frames, 'plans, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken 
 
     fn verify_detached(
         &self,
+        access: &ParentAccess,
         candidate: ApicMmioCandidate,
         active: &PageTableInspector<'_>,
         direct_map: &DirectMapView,
@@ -1407,11 +1416,16 @@ impl<'frames, 'plans, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken 
             return Err(ActiveApicTransactionPlanError::AbortConflictAccepted);
         }
         verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+        let reader = AuditedPathReader { direct_map, tables };
+        if reader.parent_access(active, base)? != *access {
+            return Err(ActiveApicTransactionPlanError::ParentAccessInvalid);
+        }
+        verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
         // Keep ownership until the final independent acquire observes zero.
         let parent = target
             .first_missing_parent()
             .ok_or(ActiveApicTransactionPlanError::InvalidPageTablePath)?;
-        AuditedPathReader { direct_map, tables }.confirm_absent_parent(parent)
+        reader.confirm_absent_parent(parent)
     }
 }
 
@@ -1845,11 +1859,23 @@ pub(crate) fn revalidate_retained_subtree<
     // A stuck local link deliberately stops boot without returning tokens.
     let pre_invlpg = invalidate_private_window(candidate, &pending.retained.baseline, pending.pre)
         .unwrap_or_else(|error| pending.halt_retained(error));
+    // Finish any volatile inventory reads before borrowing a live word
+    // for a single atomic load. Retain coordinates only across the probe.
+    let base = &pending.retained.baseline;
+    let access = AuditedPathReader {
+        direct_map,
+        tables: active_tables,
+    }
+    .parent_access(active, base)
+    .unwrap_or_else(|error| pending.halt_retained(error));
+    verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)
+        .unwrap_or_else(|error| pending.halt_retained(error));
     let cas_probe = pending
         .probe_parent_cas(direct_map)
         .and_then(|link| link.verify_and_detach(candidate, &fresh, direct_map));
     let slots = pending.abort(
         &cas_probe,
+        &access,
         candidate,
         active,
         direct_map,
@@ -1861,6 +1887,8 @@ pub(crate) fn revalidate_retained_subtree<
         entries_checked: checked.entries,
         pre_plans,
         pre_invlpg,
+        parent_aliases: access.aliases,
+        parent_edges: access.edges,
         post_plans,
         gap_rejected,
         swap_rejected,
@@ -2005,6 +2033,18 @@ fn audit_active_table_hhdm(
     Ok(())
 }
 
+// Identity of the sole 4 KiB HHDM leaf mapping the parent frame.
+// No raw pointer or permission to write survives the observation.
+#[derive(PartialEq, Eq)]
+struct ParentAccess {
+    leaf_table: u64,
+    leaf_bits: u64,
+    leaf_index: u16,
+    pat_index: u8,
+    aliases: u8,
+    edges: u8,
+}
+
 // Only the APIC walker uses this view. The inventory and permission walk
 // finish before the first load. No atomic reference escapes a single load.
 struct AuditedPathReader<'a> {
@@ -2035,6 +2075,125 @@ impl AuditedPathReader<'_> {
             .map_err(|_| ActiveApicTransactionPlanError::InvalidPageTablePath)?;
         // SAFETY: this table is still in the live audited inventory.
         unsafe { load_table_word(entries, index) }
+    }
+
+    // Inventory deduplicates shared tables. Reject a second incoming
+    // edge at ANY depth on the target path, including shared ancestors.
+    // The root named by CR3 has no incoming table edges.
+    #[inline(never)]
+    fn unique_parent_edges(
+        &self,
+        path: &PageTablePathPlan,
+        levels: u8,
+        mask: u64,
+    ) -> Result<u8, ActiveApicTransactionPlanError> {
+        let invalid = ActiveApicTransactionPlanError::ParentAccessInvalid;
+        let parent = path.first_missing_parent().ok_or(invalid)?;
+        let depth = levels.checked_sub(parent.table_level).ok_or(invalid)?;
+        if depth as usize >= MAX_PAGE_TABLE_PARENT_LEVELS || path.parent_slot_count != depth + 1 {
+            return Err(invalid);
+        }
+        if depth == 0 {
+            return Ok(0);
+        }
+        let mut seen = 0u8;
+        for record in self.tables {
+            let level = record.level();
+            if level <= parent.table_level {
+                continue;
+            }
+            let step = levels.checked_sub(level).ok_or(invalid)? as usize;
+            let source = path.parent_slots[step];
+            let child = path.parent_slots[step + 1].table_physical_address;
+            let table = record.physical_address();
+            // SAFETY: the fresh inventory and HHDM permission audit cover
+            // this page. The BSP is the sole software walker with IF clear.
+            let entries =
+                unsafe { self.direct_map.mapped_page_entries(table) }.map_err(|_| invalid)?;
+            for index in 0..PAGE_TABLE_ENTRY_COUNT {
+                // SAFETY: no mutable window or writer overlaps the load.
+                let word = unsafe { load_table_word(entries, index) }?;
+                if word & (PRESENT | HUGE_PAGE) != PRESENT || word & mask != child {
+                    continue;
+                }
+                let bit = 1u8 << step;
+                if seen & bit != 0
+                    || source.table_level != level
+                    || source.table_physical_address != table
+                    || source.entry_index as usize != index
+                    || source.raw_entry != word
+                {
+                    return Err(invalid);
+                }
+                seen |= bit;
+            }
+        }
+        if seen != (1u8 << depth) - 1 {
+            return Err(invalid);
+        }
+        Ok(depth)
+    }
+
+    #[inline(never)]
+    fn parent_access(
+        &self,
+        active: &PageTableInspector<'_>,
+        base: &OfflineBaseline,
+    ) -> Result<ParentAccess, ActiveApicTransactionPlanError> {
+        let invalid = ActiveApicTransactionPlanError::ParentAccessInvalid;
+        let path = &base.target_path;
+        let parent = path.first_missing_parent().ok_or(invalid)?;
+        let table = parent.table_physical_address;
+        let level = parent.table_level;
+        let index = parent.entry_index as usize;
+        if path.parent_slots[0].table_physical_address != active.root_physical_address()
+            || !(2..=active.levels()).contains(&level)
+            || index != page_table_index(base.window.base().value(), level)
+            || table != base.report.target_missing_parent_table()
+            || parent.entry_index != base.report.target_missing_parent_index()
+        {
+            return Err(invalid);
+        }
+
+        // One record suffices. A second alias overflows the inventory
+        // and rejects the entire observation, never accepting a prefix.
+        let mut leaf = [PageTableLeafRecord::EMPTY; 1];
+        let aliases = active
+            .collect_physical_aliases(table, PAGE_BYTES, &mut leaf)
+            .map_err(|_| invalid)?;
+        let alias = leaf[0];
+        let address = self.direct_map.offset().checked_add(table).ok_or(invalid)?;
+        let permissions = alias.permissions();
+        if aliases != 1
+            || alias.virtual_base() != address
+            || alias.physical_base() != table
+            || alias.page_size_bytes() != PAGE_BYTES
+            || !permissions.is_writable()
+            || permissions.is_user_accessible()
+            || permissions.is_executable()
+            || base.pat.entry_at(alias.pat_index()) != Some(PatMemoryType::WriteBack)
+            || alias.entry_index() != leaf_index(VirtualAddress::new(address)) as usize
+        {
+            return Err(invalid);
+        }
+        let mask = ((1u64 << active.physical_address_bits()) - 1) & !(PAGE_BYTES - 1);
+        let edges = self.unique_parent_edges(path, active.levels(), mask)?;
+        // Only after the volatile alias walk has ended. Recheck the HHDM
+        // leaf and the actual parent word using scoped Acquire loads.
+        if self.load(alias.table_physical_address(), 1, alias.entry_index())? != alias.raw_entry()
+            || self.load(table, level, index)? != 0
+        {
+            return Err(invalid);
+        }
+        Ok(ParentAccess {
+            leaf_table: alias.table_physical_address(),
+            // Only hardware A/D updates may differ between observations.
+            leaf_bits: alias.raw_entry() & !(ACCESSED | DIRTY),
+            leaf_index: alias.entry_index() as u16,
+            pat_index: alias.pat_index(),
+            aliases: aliases as u8,
+            edges,
+        })
     }
 
     fn verify_empty_leaf_slot(

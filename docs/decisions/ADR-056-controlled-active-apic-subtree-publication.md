@@ -663,3 +663,32 @@ This rehearsal does not authorize recycling formerly live frames.
 A live publication requires separate evidence for exclusive access,
 hardware-visible translations, aliases and post-publication ownership.
 The exact-commit acceptance step remains open.
+
+### 02c-3e — distinguish a unique frame from a unique path
+
+The active inventory deduplicates references to a table at the same
+level. A second path through a shared ancestor could expose a new
+mapping at another virtual address even if the physical table itself
+appears only once in the inventory.
+
+For each level above the first missing slot, scan all audited tables
+at that level. Every incoming non-leaf reference to the child on the
+target path must be the recorded source table, index and exact word.
+Require one match per level. The root has no incoming edge. A bit mask
+records the matched levels without allocating a second inventory.
+
+Independently collect aliases of the parent frame into a single record.
+An overflow rejects the observation. Require an exact 4 KiB HHDM leaf,
+effective writable supervisor NX permissions and the WB PAT selector.
+The APIC device leaves separately retain their UC requirement. Finish
+the volatile walk before performing the scoped Acquire loads of the
+alias leaf and zero parent. No live pointer escapes. Compare the leaf
+coordinates and software-controlled bits across the private probe.
+Report parent_aliases separately from APIC device aliases and require
+parent_edges to equal the paging depth minus the parent level.
+
+These observations rely on an unchanged CPU context, IF clear and no
+other software writer. They do not provide a lock or prove exclusion
+under SMP. Future live publication needs a reviewed owner that spans
+the atomic operation and the full lifetime of any reachable frames.
+Neither active APIC PTE publication nor register access is enabled here.
