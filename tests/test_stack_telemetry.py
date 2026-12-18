@@ -96,6 +96,7 @@ BUDDY_EXPERIMENT = (
     ("buddy_apic_active_plan_frames_allocated", 3176, "STACK-CHECKPOINT"),
     ("buddy_apic_active_plan_frames_zeroed", 3174, "STACK-CHECKPOINT"),
     ("buddy_apic_offline_subtree_build_attempted", 3174, "STACK-CHECKPOINT"),
+    ("buddy_apic_published", 3174, "STACK-CHECKPOINT"),
     ("buddy_apic_offline_subtree_frames_cleared", 3174, "STACK-CHECKPOINT"),
     ("buddy_apic_active_plan_frames_released", 3172, "STACK-CHECKPOINT"),
     ("buddy_final_audit_complete", 3170, "STACK-CHECKPOINT"),
@@ -459,6 +460,7 @@ class StackTelemetryTests(unittest.TestCase):
             "buddy_apic_active_plan_frames_allocated",
             "buddy_apic_active_plan_frames_zeroed",
             "buddy_apic_offline_subtree_build_attempted",
+            "buddy_apic_published",
             "buddy_apic_offline_subtree_frames_cleared",
             "buddy_apic_active_plan_frames_released",
             "buddy_final_audit_complete",
@@ -474,6 +476,7 @@ class StackTelemetryTests(unittest.TestCase):
             "buddy_apic_active_plan_frames_allocated",
             "buddy_apic_active_plan_frames_zeroed",
             "buddy_apic_offline_subtree_build_attempted",
+            "buddy_apic_published",
             "buddy_apic_offline_subtree_frames_cleared",
             "buddy_apic_active_plan_frames_released",
         )
@@ -486,6 +489,7 @@ class StackTelemetryTests(unittest.TestCase):
             "buddy_apic_active_plan_frames_allocated",
             "buddy_apic_active_plan_frames_zeroed",
             "buddy_apic_offline_subtree_build_attempted",
+            "buddy_apic_published",
             "buddy_apic_offline_subtree_frames_cleared",
             "buddy_apic_active_plan_frames_released",
         )
@@ -614,6 +618,7 @@ class StackTelemetryTests(unittest.TestCase):
             "buddy_apic_active_plan_frames_allocated",
             "buddy_apic_active_plan_frames_zeroed",
             "buddy_apic_offline_subtree_build_attempted",
+            "buddy_apic_published",
             "buddy_apic_offline_subtree_frames_cleared",
             "buddy_apic_active_plan_frames_released",
         ):

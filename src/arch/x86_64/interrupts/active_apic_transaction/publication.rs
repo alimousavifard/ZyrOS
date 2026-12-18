@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Single-BSP terminal experiment. There is deliberately no return path
-//! from the live installation to the unpublished transaction's abort.
+//! Single-BSP publication. The terminal profile holds every frame until
+//! halt. Other Buddy profiles must prove teardown before returning control.
 
 use super::*;
-use crate::arch::x86_64::{debugcon, halt_forever, serial};
+use crate::arch::x86_64::serial;
+#[cfg(feature = "qemu-apic-publication-test")]
+use crate::arch::x86_64::{debugcon, halt_forever};
+
+#[cfg(not(feature = "qemu-apic-publication-test"))]
+mod unmap;
+#[cfg(not(feature = "qemu-apic-publication-test"))]
+pub(super) use unmap::cycle;
 use ActiveApicTransactionPlanError as Error;
 
 const INVALID: Error = Error::PublishedWindowInvalid;
@@ -159,6 +166,7 @@ fn audit_window(
     Ok(())
 }
 
+#[cfg(feature = "qemu-apic-publication-test")]
 #[inline(never)]
 pub(super) fn run<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
     owner: UnpublishedApicTransaction<'_, '_, T, B>,
@@ -172,100 +180,131 @@ pub(super) fn run<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>
     pre: usize,
     checkpoint: impl FnOnce(),
 ) -> ! {
-    let base = &owner.retained.baseline;
-    let n = owner.retained.frames.len();
-    let frames = &owner.retained.frame_addresses[..n];
-    let before = base.report.active_table_frame_count() as usize;
-    // Errors can escape this closure only to the fail-stop below. Even a
-    // conflict retains all tokens because the observed pointer is unknown.
-    let result = (|| -> Result<(), Error> {
-        owner.check_unlinked()?;
-        owner.audit_zone()?;
-        let parent = base
-            .target_path
-            .first_missing_parent()
-            .ok_or(Error::ParentAccessInvalid)?;
-        if owner.live_zero_cas
-            || owner.recovery != Recovery::Unattempted
-            || active.levels() != 4
-            || parent.table_physical_address != active.root_physical_address()
-            || owner.zone_frames != TEST_ZONE_FRAMES
-            || n != 3
-            || before + n > storage.len()
-            || entries != n * PAGE_TABLE_ENTRY_COUNT
-            || pre != base.window.page_count() + APIC_GUARD_PAGE_COUNT
-            || frames[0] >> active.physical_address_bits() != 0
-        {
-            return Err(Error::PublicationFailed);
-        }
-        audit_table_aliases(active, direct, base.pat, zone, frames)?;
-        let reader = AuditedPathReader {
-            direct_map: direct,
-            tables: &storage[..before],
-        };
-        reader.parent_access(active, base)?;
-        verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
-        // SAFETY: fresh preflight verified the exact suffix and zero parent.
-        // No active access overlaps the CAS. The owner never returns.
-        let installed = unsafe { install(direct, parent, frames[0]) }?;
-        serial::write_str("[APIC-LIVE-PUBLISHED] parent_level=4 parent_index=");
-        serial::write_dec_u64(parent.entry_index as u64);
-        serial::write_str(" entry=");
-        serial::write_hex_u64(installed);
-        serial::write_str(" publications=1 retries=0 pre_invlpg=");
-        serial::write_dec_u64(pre as u64);
-        serial::write_str("\r\n");
-
-        let post = invalidate_private_window(candidate, base, owner.post)?;
-        if post != pre
-            || reader.load(
-                parent.table_physical_address,
-                4,
-                parent.entry_index as usize,
-            )? & !ACCESSED
-                != installed
-        {
-            return Err(INVALID);
-        }
-        let after = active
-            .inventory_table_frames(storage)
-            .map_err(|_| Error::PageTableInventoryFailed)?;
-        if after != before + n {
-            return Err(Error::PageTableInventoryFailed);
-        }
-        let tables = &storage[..after];
-        audit_active_table_hhdm(active, direct, tables)?;
-        audit_table_aliases(active, direct, base.pat, zone, frames)?;
-        audit_window(
-            active,
-            fresh,
-            &AuditedPathReader {
-                direct_map: direct,
-                tables,
-            },
-            frames,
-        )?;
-        let state = owner.audit_zone()?;
-        checkpoint();
-        verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
-        serial::write_str("[APIC-LIVE-VERIFIED] targets=");
-        serial::write_dec_u64(base.window.page_count() as u64);
-        serial::write_str(" guards=2 post_invlpg=");
-        serial::write_dec_u64(post as u64);
-        serial::write_str(" tables_before=");
-        serial::write_dec_u64(before as u64);
-        serial::write_str(" tables_after=");
-        serial::write_dec_u64(after as u64);
-        serial::write_str(" held_tokens=");
-        serial::write_dec_u64(state.allocated_frames());
-        serial::write_str(" free_frames=");
-        serial::write_dec_u64(state.available_frames());
-        serial::write_str(" cpu_unchanged=1 mmio_dereferences=0 terminal=1\r\n");
-        Ok(())
-    })();
-    if let Err(error) = result {
+    if let Err(error) = publish(
+        &owner, candidate, active, direct, storage, fresh, zone, entries, pre, checkpoint,
+    ) {
         owner.halt_retained(error);
     }
     debugcon::write_str("[DEBUG] ZYROS_APIC_LIVE_VERIFIED\r\n");
     halt_forever()
+}
+
+// This receipt is private and consumed once by the teardown path.
+#[cfg_attr(feature = "qemu-apic-publication-test", allow(dead_code))]
+struct Published {
+    access: ParentAccess,
+    installed: u64,
+    tables: usize,
+}
+
+#[inline(never)]
+fn publish<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
+    owner: &UnpublishedApicTransaction<'_, '_, T, B>,
+    candidate: ApicMmioCandidate,
+    active: &PageTableInspector<'_>,
+    direct: &DirectMapView,
+    storage: &mut [PageTableFrameRecord],
+    fresh: &PreparedActiveApicTransaction,
+    zone: (u64, u64),
+    entries: usize,
+    pre: usize,
+    checkpoint: impl FnOnce(),
+) -> Result<Published, Error> {
+    let base = &owner.retained.baseline;
+    let n = owner.retained.frames.len();
+    let frames = &owner.retained.frame_addresses[..n];
+    let before = base.report.active_table_frame_count() as usize;
+    owner.check_unlinked()?;
+    owner.audit_zone()?;
+    let parent = base
+        .target_path
+        .first_missing_parent()
+        .ok_or(Error::ParentAccessInvalid)?;
+    let ready = if cfg!(feature = "qemu-apic-publication-test") {
+        !owner.live_zero_cas && owner.recovery == Recovery::Unattempted
+    } else {
+        owner.live_zero_cas && owner.recovery == Recovery::Invalidated
+    };
+    if !ready
+        || active.levels() != 4
+        || parent.table_physical_address != active.root_physical_address()
+        || owner.zone_frames != TEST_ZONE_FRAMES
+        || n != 3
+        || before + n > storage.len()
+        || entries != n * PAGE_TABLE_ENTRY_COUNT
+        || pre != base.window.page_count() + APIC_GUARD_PAGE_COUNT
+        || frames[0] >> active.physical_address_bits() != 0
+    {
+        return Err(Error::PublicationFailed);
+    }
+    audit_table_aliases(active, direct, base.pat, zone, frames)?;
+    let reader = AuditedPathReader {
+        direct_map: direct,
+        tables: &storage[..before],
+    };
+    let access = reader.parent_access(active, base)?;
+    verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+    // SAFETY: fresh preflight verified the exact suffix and zero parent.
+    // No active access overlaps the CAS. The owner stays held until verified teardown or halt.
+    let installed = unsafe { install(direct, parent, frames[0]) }?;
+    serial::write_str("[APIC-LIVE-PUBLISHED] parent_level=4 parent_index=");
+    serial::write_dec_u64(parent.entry_index as u64);
+    serial::write_str(" entry=");
+    serial::write_hex_u64(installed);
+    serial::write_str(" publications=1 retries=0 pre_invlpg=");
+    serial::write_dec_u64(pre as u64);
+    serial::write_str("\r\n");
+
+    let post = invalidate_private_window(candidate, base, owner.post)?;
+    if post != pre
+        || reader.load(
+            parent.table_physical_address,
+            4,
+            parent.entry_index as usize,
+        )? & !ACCESSED
+            != installed
+    {
+        return Err(INVALID);
+    }
+    let after = active
+        .inventory_table_frames(storage)
+        .map_err(|_| Error::PageTableInventoryFailed)?;
+    if after != before + n {
+        return Err(Error::PageTableInventoryFailed);
+    }
+    let tables = &storage[..after];
+    audit_active_table_hhdm(active, direct, tables)?;
+    audit_table_aliases(active, direct, base.pat, zone, frames)?;
+    audit_window(
+        active,
+        fresh,
+        &AuditedPathReader {
+            direct_map: direct,
+            tables,
+        },
+        frames,
+    )?;
+    let state = owner.audit_zone()?;
+    checkpoint();
+    verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+    serial::write_str("[APIC-LIVE-VERIFIED] targets=");
+    serial::write_dec_u64(base.window.page_count() as u64);
+    serial::write_str(" guards=2 post_invlpg=");
+    serial::write_dec_u64(post as u64);
+    serial::write_str(" tables_before=");
+    serial::write_dec_u64(before as u64);
+    serial::write_str(" tables_after=");
+    serial::write_dec_u64(after as u64);
+    serial::write_str(" held_tokens=");
+    serial::write_dec_u64(state.allocated_frames());
+    serial::write_str(" free_frames=");
+    serial::write_dec_u64(state.available_frames());
+    serial::write_str(" cpu_unchanged=1 mmio_dereferences=0 terminal=");
+    serial::write_dec_u64(cfg!(feature = "qemu-apic-publication-test") as u64);
+    serial::write_str("\r\n");
+    Ok(Published {
+        access,
+        installed,
+        tables: after,
+    })
 }

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from check_apic_publication import ACCESSED, DONE, FLAGS, check_log, walk  # noqa: E402
+from check_apic_publication import ACCESSED, DONE, FLAGS, check_cycle, check_log, walk  # noqa: E402
 
 
 SERIAL = """[CPU-PAT] available=1 raw=0x0000010500070406 uc_index=3
@@ -87,3 +87,49 @@ class PublicationTests(unittest.TestCase):
                          ("pre_invlpg=4", "pre_invlpg=3"), ("post_invlpg=4", "post_invlpg=3")):
             with self.assertRaises(ValueError):
                 self.verify(SERIAL.replace(old, new))
+
+
+CYCLE = SERIAL.replace("terminal=1", "terminal=0") + """[APIC-LIVE-UNMAPPED] leaves=2 parents=3 zero_entries=1536 retries=0 unmap_invlpg=4 tables_restored=11 target_aliases=0 guards=2 held_tokens=3 root_zero=1 cpu_unchanged=1
+[STACK-CHECKPOINT] phase=buddy_apic_offline_subtree_frames_cleared start=0x1
+[STACK-CHECKPOINT] phase=buddy_apic_active_plan_frames_released start=0x1
+[APIC-RETAINED-ABORT] frames_cleared=3 zero_entries=1536 frames_released=3 free_frames=16 status=passed
+"""
+
+
+class LiveCycleTests(unittest.TestCase):
+    def test_reclaiming_and_terminal_profiles_are_distinct(self):
+        check_cycle(CYCLE.replace("\n", "\r\n"))
+        with self.assertRaises(ValueError):
+            check_cycle(SERIAL)
+        with self.assertRaises(ValueError):
+            check_log(CYCLE, DONE)
+
+    def test_rejects_missing_repeated_or_reordered_steps(self):
+        rows = CYCLE.splitlines()
+        for i in range(len(rows)):
+            for copy in ([], [rows[i]] * 2):
+                with self.subTest(index=i, count=len(copy)), self.assertRaises(ValueError):
+                    check_cycle("\n".join(rows[:i] + copy + rows[i+1:]))
+        for i in range(1, len(rows)-1):
+            swapped = rows.copy()
+            swapped[i], swapped[i+1] = swapped[i+1], swapped[i]
+            with self.subTest(index=i), self.assertRaises(ValueError):
+                check_cycle("\n".join(swapped))
+
+    def test_reclaim_requires_exact_accounting_and_absence(self):
+        for valid, bad in (("terminal=0", "terminal=1"), ("tables_restored=11", "tables_restored=14"),
+                           ("root_zero=1", "root_zero=0"), ("target_aliases=0", "target_aliases=1"),
+                           ("parents=3", "parents=2"), ("leaves=2", "leaves=1"),
+                           ("zero_entries=1536", "zero_entries=1535"), ("unmap_invlpg=4", "unmap_invlpg=3"),
+                           ("free_frames=16", "free_frames=15"), ("held_tokens=3", "held_tokens=2"),
+                           ("frames_released=3", "frames_released=0"), ("guards=2", "guards=1"),
+                           ("0x8000000000200003", "0x8000000000200007")):
+            with self.subTest(field=valid), self.assertRaises(ValueError):
+                check_cycle(CYCLE.replace(valid, bad))
+
+    def test_one_accessed_retry_per_slot_at_most(self):
+        for count in range(6):
+            check_cycle(CYCLE.replace("1536 retries=0", f"1536 retries={count}"))
+        for bad in ("6", "00", "-1", "0 retries=1"):
+            with self.assertRaises(ValueError):
+                check_cycle(CYCLE.replace("1536 retries=0", f"1536 retries={bad}"))

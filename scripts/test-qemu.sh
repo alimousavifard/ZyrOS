@@ -973,6 +973,7 @@ if ! grep -Fq '[DEBUG] ZYROS_BUDDY_ZONE_INVENTORY_REPORTED' "$DEBUGCON_LOG" 2>/d
 fi
 
 if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
+  python3 scripts/check_apic_publication.py --cycle-log "$SERIAL_LOG"
   if ! grep -Fq '[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: real Buddy-backed detached page-table experiment did not complete." >&2
     exit 1
@@ -1399,6 +1400,8 @@ else
     || grep -Fq '[APIC-ACTIVE-TABLE-NX-ROLLBACK-TEST]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-ACTIVE-TXN-PLAN]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-ACTIVE-SUBTREE]' "$SERIAL_LOG" 2>/dev/null \
+    || grep -Fq '[APIC-LIVE-' "$SERIAL_LOG" 2>/dev/null \
+    || grep -Fq 'phase=buddy_apic_published ' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-RETAINED-PREFLIGHT]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-PARENT-CAS-PROBE]' "$SERIAL_LOG" 2>/dev/null \
     || grep -Fq '[APIC-RETAINED-ABORT]' "$SERIAL_LOG" 2>/dev/null \
@@ -1739,6 +1742,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
     buddy_apic_active_plan_frames_allocated \
     buddy_apic_active_plan_frames_zeroed \
     buddy_apic_offline_subtree_build_attempted \
+    buddy_apic_published \
     buddy_apic_offline_subtree_frames_cleared \
     buddy_apic_active_plan_frames_released; do
     headroom="${STACK_HEADROOM_BY_PHASE[$phase]:-}"

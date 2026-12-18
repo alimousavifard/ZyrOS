@@ -12,12 +12,10 @@
 //! and both unmapped guard pages. Offline construction uses the same fresh
 //! evidence but never writes an active-root PTE, executes no TLB instruction,
 //! changes CR3, or dereferences an APIC/IOAPIC virtual address.
-//! The separate retained experiment runs local INVLPG on the still-unmapped
-//! window around a private link. It also performs a single zero-to-zero
-//! CAS on the audited live parent. A separate terminal QEMU image instead
-//! installs one parent and never enters the private probe or reclamation.
+//! In the Buddy QEMU profiles a private probe precedes a separately
+//! revalidated live mapping and bottom-up unmap. The terminal test image
+//! keeps the publication intact for independent inspection via QMP.
 
-#[cfg(feature = "qemu-apic-publication-test")]
 mod publication;
 
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -426,14 +424,13 @@ pub(crate) enum ActiveApicTransactionPlanError {
     RecoveryIncomplete,
     ParentAccessInvalid,
     LiveParentCasFailed,
-    #[cfg(feature = "qemu-apic-publication-test")]
     PublicationFailed,
-    #[cfg(feature = "qemu-apic-publication-test")]
     PublishedWindowInvalid,
     AbortConflictAccepted,
     ParentCasProbeFailed,
     ParentStillLinked,
     ParentDetachConflict,
+    LiveUnmapFailed,
     RetainedZoneMismatch,
     UnsupportedTlbStrategy,
     PatSnapshotChanged,
@@ -522,6 +519,7 @@ impl ActiveApicTransactionPlanError {
                 "APIC frame tokens do not reconcile with the issuing zone"
             }
             Self::ParentDetachConflict => "APIC local parent changed during checked detach",
+            Self::LiveUnmapFailed => "APIC live subtree teardown failed",
             Self::ParentStillLinked => "APIC token return blocked by a linked local parent",
             Self::ParentCasProbeFailed => {
                 "APIC parent CAS probe failed slot validation or exact-zero comparison"
@@ -529,9 +527,7 @@ impl ActiveApicTransactionPlanError {
             Self::AbortConflictAccepted => {
                 "APIC abort accepted a conflicting parent in the local rejection probe"
             }
-            #[cfg(feature = "qemu-apic-publication-test")]
             Self::PublicationFailed => "APIC parent installation failed",
-            #[cfg(feature = "qemu-apic-publication-test")]
             Self::PublishedWindowInvalid => "APIC published window audit failed",
             Self::LiveParentCasFailed => "APIC live parent zero CAS or readback failed",
             Self::ParentAccessInvalid => "APIC active parent path or HHDM access changed",
@@ -1404,7 +1400,7 @@ impl<'frames, 'plans, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken 
         probe_exact_zero_cas(self, child | PRESENT | WRITABLE | NX_BIT)
     }
 
-    // The only transition out of this state is cancellation before publication.
+    // Any live cycle must already have restored the absent path.
     // A rejected check never hands the slots to the clear/release path.
     #[inline(never)]
     fn abort(
@@ -1835,8 +1831,8 @@ pub(crate) fn revalidate_retained_subtree<
     active: &PageTableInspector<'_>,
     direct_map: &DirectMapView,
     active_table_storage: &mut [PageTableFrameRecord],
-    #[cfg(feature = "qemu-apic-publication-test")] zone_bases: (u64, u64),
-    #[cfg(feature = "qemu-apic-publication-test")] checkpoint: impl FnOnce(),
+    zone_bases: (u64, u64),
+    checkpoint: impl FnOnce(),
 ) -> Result<CheckedApicAbort<'frames, T>, ActiveApicTransactionPlanError> {
     if !retained.frame_tokens_complete() || direct_map.frame_size().bytes() != PAGE_BYTES {
         return Err(ActiveApicTransactionPlanError::OfflineFrameInvalid);
@@ -1952,6 +1948,23 @@ pub(crate) fn revalidate_retained_subtree<
         let cas_probe = pending
             .probe_parent_cas(direct_map)
             .and_then(|link| link.verify_and_detach(candidate, &fresh, direct_map));
+        // A failed private probe never authorizes a live write. On success
+        // move the entire owner into the live cycle. Only a verified unmap
+        // returns it for the independent final audit and slot handoff.
+        let pending = if cas_probe.is_ok() {
+            publication::cycle(
+                pending,
+                candidate,
+                active,
+                direct_map,
+                active_table_storage,
+                zone_bases,
+                &access,
+                checkpoint,
+            )
+        } else {
+            pending
+        };
         let slots = pending.abort(
             &cas_probe,
             &access,
@@ -2255,6 +2268,27 @@ impl AuditedPathReader<'_> {
         active: &PageTableInspector<'_>,
         base: &OfflineBaseline,
     ) -> Result<ParentAccess, ActiveApicTransactionPlanError> {
+        let access = self.parent_alias(active, base)?;
+        let parent = base
+            .target_path
+            .first_missing_parent()
+            .ok_or(ActiveApicTransactionPlanError::ParentAccessInvalid)?;
+        let table = parent.table_physical_address;
+        let level = parent.table_level;
+        let index = parent.entry_index as usize;
+        if self.load(table, level, index)? != 0 {
+            return Err(ActiveApicTransactionPlanError::ParentAccessInvalid);
+        }
+        Ok(access)
+    }
+
+    // A present parent also needs the same identity and exclusive path.
+    // The caller checks its current word separately for each transition.
+    fn parent_alias(
+        &self,
+        active: &PageTableInspector<'_>,
+        base: &OfflineBaseline,
+    ) -> Result<ParentAccess, ActiveApicTransactionPlanError> {
         let invalid = ActiveApicTransactionPlanError::ParentAccessInvalid;
         let path = &base.target_path;
         let parent = path.first_missing_parent().ok_or(invalid)?;
@@ -2294,10 +2328,8 @@ impl AuditedPathReader<'_> {
         let mask = ((1u64 << active.physical_address_bits()) - 1) & !(PAGE_BYTES - 1);
         let edges = self.unique_parent_edges(path, active.levels(), mask)?;
         // Only after the volatile alias walk has ended. Recheck the HHDM
-        // leaf and the actual parent word using scoped Acquire loads.
-        if self.load(alias.table_physical_address(), 1, alias.entry_index())? != alias.raw_entry()
-            || self.load(table, level, index)? != 0
-        {
+        // leaf using a scoped Acquire load.
+        if self.load(alias.table_physical_address(), 1, alias.entry_index())? != alias.raw_entry() {
             return Err(invalid);
         }
         Ok(ParentAccess {

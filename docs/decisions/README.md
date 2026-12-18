@@ -48,11 +48,9 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [050](ADR-050-active-page-table-hhdm-nx-precondition.md) | WP05 active page-table HHDM NX precondition | Proposed; CI #308 completed ten-frame topology; NX transaction is ADR-051 candidate |
 | [051](ADR-051-active-table-hhdm-nx-transaction.md) | Transactional NX hardening for active page-table HHDM aliases | Accepted for QEMU-only single-BSP path by Run `49592809932` |
 | [052](ADR-052-atomic-active-pte-updates.md) | Atomic compare-exchange updates for active x86-64 paging entries | Accepted for QEMU-only active NX publication/rollback by Run `49592809932` |
-| [053](ADR-053-active-apic-mmio-pte-publication.md) | Transactional publication of active-root APIC UC mappings | Proposed — WP05 Gate A.2.2.2 design; no active APIC PTE publication yet |
+| [053](ADR-053-active-apic-mmio-pte-publication.md) | Transactional publication of active-root APIC UC mappings | Terminal publication passed Run 353. Matrix acceptance pending |
 | [054](ADR-054-active-apic-path-plan.md) | Read-only active APIC page-table path and CPU-state model | Accepted for read-only planning by exact-commit CI Run `49631331514` |
 | [055](ADR-055-offline-apic-subtree-construction.md) | WP05 offline APIC page-table suffix construction and ownership | Accepted — exact-commit CI Run `49718908271` |
+| [056](ADR-056-controlled-active-apic-subtree-publication.md) | Controlled active APIC subtree publication | Proposed — 02c-3g passed Run 353. Matrix publication and unmap pending CI |
 
-| [056](ADR-056-controlled-active-apic-subtree-publication.md) | Controlled active APIC subtree publication | Proposed — Gate A.2.2.2-02c; implementation and exact-commit CI pending |
-
-
-**WP05 next implementation increment:** ADR-056 02c-1 — non-mutating, fixed-capacity publication preflight. Active PTE mutation remains prohibited until later increments and exact-commit CI acceptance.
+**WP05 next review** covers the eight live unmap cycles, followed by partial-failure recovery. Gate B remains closed.

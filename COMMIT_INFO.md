@@ -1,3 +1,12 @@
+## WP05 02c-3h and A.2.2.3-01 — unmap and reclaim
+
+- `feat(apic): verify bottom-up unmap before returning Buddy frames`
+- Based on `395455094c24ca8cfca10f5f567804836eba7cc4`, Run `50140332596`.
+- Publish and verify the live window in all eight specialized boots.
+  Clear the two leaves, unlink only empty children, invalidate the full
+  window and prove the original inventory before scrubbing or release.
+- Keep the independent terminal inspection image. Exact CI is pending.
+
 ## WP05 02c-3g — terminal APIC publication
 
 - `feat(apic): publish and verify a retained subtree in a terminal QEMU boot`
@@ -5,7 +14,7 @@
 - Consume the owner before linking the suffix. Halt on success or
   uncertainty. Independently inspect the halted CPU and tables over QMP.
 - Nine existing profiles and the new terminal test passed locally.
-  Nine negative boots retained every token. Exact-commit CI pending.
+  Nine negative boots retained every token. Run 353 passed.
 
 ## WP05 02c-3f — exercise the live parent without publication
 

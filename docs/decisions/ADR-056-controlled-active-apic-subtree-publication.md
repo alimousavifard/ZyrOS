@@ -1,6 +1,6 @@
 # ADR-056: Controlled active APIC subtree publication
 
-- **Status:** Proposed — WP05 Gate A.2.2.2-02c; implementation and exact-commit CI not yet accepted.
+- **Status:** Proposed — Run 353 verified terminal publication. Eight-profile acceptance is pending.
 - **Date:** 2026-12-16
 - **Scope:** QEMU-only, single-BSP, IF=0 publication of the already-audited APIC page-table suffix.
 - **Related:** ADR-031, ADR-049, ADR-050, ADR-051, ADR-052, ADR-053, ADR-054, ADR-055.
@@ -761,3 +761,37 @@ the exact q35 LAPIC and IOAPIC leaves. It must never follow a leaf into
 device memory. No instruction reads an APIC device register through
 this window. This evidence covers page tables only. Exact CI review,
 unmap and reclamation, interrupt delivery and AP startup remain open.
+
+### 02c-3h and A.2.2.3-01 — prove unmap before handoff
+
+Run 353 established publication in the terminal image. Keep that
+independent test and require a live cycle in every specialized Buddy
+profile. The private zero-CAS probe retains its own counters. Its
+`active_publications=0` applies only to that probe. The separate
+`APIC-LIVE` records account for the actual mapping and removal.
+
+Move the entire owner into the cycle. After the private probe, recheck
+the absent path and reconstruct both plan sets in their original
+buffers. Refresh the offline entries and the registry, CPU, PAT and
+alias evidence. Use the same publisher as the terminal test. The
+reclaiming profile requires exactly two leaves and three private frames.
+
+Recheck the writable root alias and count actual incoming links, since
+the inventory deduplicates physical frames. Require a unique path at
+each level. With IF clear on the BSP, use a strong CAS to clear each
+leaf. A single Accessed transition permits one retry. Reject Dirty,
+lost Accessed, changed addresses or any other mismatch during CAS.
+Read all 512 entries of each child as zero before clearing its parent.
+Only after removing the root entry execute a fresh four-page INVLPG
+batch. Retain all tokens across the entire operation.
+
+Rebuild the original plan and require no active physical alias of
+either target. Verify both guards, the original CPU state, table
+inventory, token exclusion and expected table-frame aliases. Require
+an independent final zero readback before the existing scrub, release
+and Buddy accounting checks. On any live-cycle error halt with the
+tokens held, even if the root entry already reads zero.
+
+This is a controlled unmap of a completely verified installation.
+Automatic recovery after a partial failure is still open. No MMIO
+access, AP startup, interrupt enable or remote shootdown is authorized.

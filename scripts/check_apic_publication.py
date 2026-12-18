@@ -32,9 +32,37 @@ def check_log(serial, debug):
     rows = [s for s in serial.splitlines() if s.startswith((
         "[APIC-LIVE-", "[STACK-CHECKPOINT] phase=buddy_apic_published "))]
     require(len(rows) == 5 and serial.splitlines()[-1] == rows[-1], "unexpected terminal sequence")
+    entry, index, _ = check_mapping(serial, rows, terminal=True)
+    return entry, index
+
+
+def check_cycle(serial):
+    """Require live proof, then unmap, then scrub and release in this order."""
+    stack = "[STACK-CHECKPOINT] phase=buddy_apic_"
+    clear = stack + "offline_subtree_frames_cleared "
+    release = stack + "active_plan_frames_released "
+    rows = [line for line in serial.splitlines() if line.startswith((
+        "[APIC-LIVE-", stack + "published ", clear, release, "[APIC-RETAINED-ABORT]"))]
+    require(len(rows) == 9 and "[FAIL]" not in serial, "missing or duplicate APIC cycle record")
+    _, _, before = check_mapping(serial, rows, terminal=False)
+    require(re.fullmatch(
+        r"\[APIC-LIVE-UNMAPPED\] leaves=2 parents=3 zero_entries=1536 retries=[0-5] "
+        rf"unmap_invlpg=4 tables_restored={before} target_aliases=0 guards=2 "
+        r"held_tokens=3 root_zero=1 cpu_unchanged=1", rows[5]), "bad teardown proof")
+    require(rows[6].startswith(clear) and rows[7].startswith(release)
+            and rows[8].startswith("[APIC-RETAINED-ABORT] frames_cleared=3 zero_entries=1536 "
+                                   "frames_released=3 free_frames=16 ")
+            and rows[8].endswith(" status=passed"), "out-of-order reclaim")
+
+
+def check_mapping(serial, rows, terminal):
     pub = re.fullmatch(r"\[APIC-LIVE-PUBLISHED\] parent_level=4 parent_index=508 "
                        r"entry=(0x[0-9a-f]{16}) publications=1 retries=0 pre_invlpg=4", rows[0])
     require(pub, "bad publication")
+    entry = int(pub[1], 16)
+    physical = entry & ~FLAGS
+    require(entry == physical | FLAGS and 0x100000 <= physical < 256 << 20
+            and physical % 4096 == 0, "invalid root child")
     pat = re.findall(r"^\[CPU-PAT\] available=1 raw=(0x[0-9a-f]+) uc_index=([0-7])\r?$",
                      serial, re.M)
     require(len(pat) == 1, "ambiguous PAT snapshot")
@@ -50,10 +78,10 @@ def check_log(serial, debug):
             "invalid terminal stack checkpoint")
     verified = re.fullmatch(r"\[APIC-LIVE-VERIFIED\] targets=2 guards=2 post_invlpg=4 "
                             r"tables_before=(\d+) tables_after=(\d+) held_tokens=3 free_frames=13 "
-                            r"cpu_unchanged=1 mmio_dereferences=0 terminal=1", rows[4])
+                            rf"cpu_unchanged=1 mmio_dereferences=0 terminal={int(terminal)}", rows[4])
     require(verified and int(verified[2]) == int(verified[1]) + 3 and int(verified[1]) > 0,
             "bad final inventory")
-    return int(pub[1], 16), index
+    return entry, index, int(verified[1])
 
 
 def walk(root, installed, index, read):
@@ -162,9 +190,14 @@ def timeout(*_):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("iso")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("iso", nargs="?")
+    mode.add_argument("--cycle-log", type=Path)
     parser.add_argument("--firmware", action="append", default=[])
     args = parser.parse_args()
     signal.signal(signal.SIGALRM, timeout)
     signal.alarm(45)
-    boot(args.iso, args.firmware)
+    if args.cycle_log:
+        check_cycle(args.cycle_log.read_text())
+    else:
+        boot(args.iso, args.firmware)

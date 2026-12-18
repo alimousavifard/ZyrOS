@@ -2795,7 +2795,7 @@ fn verify_backing_and_hhdm_mappings(
     Ok((physical_base, zone_base, active_hhdm_audit))
 }
 
-/// Only for untouched allocation prefixes or cleared, unpublished tables.
+/// Only for untouched prefixes or scrubbed tables proven unreachable.
 /// Do not start a batch if the backend lacks release metadata. A rejection
 /// returns the token to its original slot before the caller stops boot.
 fn release_apic_frames<B: crate::memory::PhysicalFrameBackend>(
@@ -3480,9 +3480,7 @@ pub fn run(
                 active,
                 direct_map,
                 active_page_table_frame_storage,
-                #[cfg(feature = "qemu-apic-publication-test")]
                 (zone_base, kernel_zone_virtual_base),
-                #[cfg(feature = "qemu-apic-publication-test")]
                 || stack_checkpoint("buddy_apic_published", stack_start, stack_end),
             )
             .map_err(|error| error.as_str())?;

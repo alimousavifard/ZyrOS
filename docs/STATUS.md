@@ -1,4 +1,50 @@
-## WP05 02c-3g — terminal APIC publication pending CI
+## WP05 02c-3h and A.2.2.3-01 — verified unmap pending CI
+
+Each of the eight specialized Buddy profiles now publishes two UC
+pages after its private probe. It removes both leaves and three
+parent entries before returning any tokens. Normal boot stays outside
+this experiment. The independent terminal image still halts with the
+mapping intact for a CR3 walk.
+
+Local results with Rust 1.100.1 and QEMU 10.0.13 on q35, one CPU,
+256 MiB, networking off and QMP stdio follow.
+
+- Nine standard boots and the terminal boot passed. Eight live cycles
+  went from 11 tables to 14 and back to 11. Each left zero APIC target
+  aliases and restored the complete 16-frame validation zone.
+- A TCG trace showed one install and five successful bottom-up clears.
+  The live cycle used 12 INVLPGs, four before publication, four after
+  it and four after unmap. The preceding private probe used 12 more.
+- Twelve mutated images halted with all three tokens and no handoff.
+  QMP readback in separate boots verified the expected removal prefix
+  from zero to five entries. In the unmodified exception image all five
+  words were zero after release. A host harness exercised 272 atomic
+  clear cases including Accessed drift and conflicting bits.
+- Production matched Run 353 at 480,304 bytes. The exception test ELF
+  grew from 694,904 to 711,232 bytes with unchanged BSS. Peak stack
+  use rose from 23,784 to 27,960 bytes. Minimum headroom was 37,320
+  bytes, 4,552 above the 32 KiB requirement.
+- Both Memory Core configurations passed host tests and freestanding
+  checks. Of 508 Python tests, 506 passed directly. Two AF_UNIX socket
+  fixtures hit EPERM during setup. Both protocol cases passed separately
+  over connected socket pairs. The normal CI socket path is unchanged.
+
+Next, review the eight ordered cycles and the independent terminal dump
+on the exact pushed commit. Resolve partial-failure recovery separately.
+Conflicting or uncertain state still halts with the owner in scope.
+Gate B, MMIO access and SMP remain closed.
+
+## CI Run 50140332596 — WP05 02c-3g passed its terminal test
+
+Run 353 on main at `395455094c24ca8cfca10f5f567804836eba7cc4`
+passed 504 Python tests, nine standard boots and a terminal publication
+boot in 2m 8s. The five supplied artifact hashes matched GitHub and
+all 287 source manifest files matched the previous local snapshot.
+Replay of the halted CR3 dump confirmed both guards and all 1,536
+suffix entries. The eight conventional profiles still ran only the
+private probe, leaving ADR-056 matrix acceptance open.
+
+### Earlier local checks for 02c-3g
 
 The additional q35 test image installs one previously absent PML4 entry
 with a strong zero-to-child CAS. It checks two exact-UC 4 KiB mappings,
