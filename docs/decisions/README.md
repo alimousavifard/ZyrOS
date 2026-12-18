@@ -53,6 +53,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [055](ADR-055-offline-apic-subtree-construction.md) | WP05 offline APIC page-table suffix construction and ownership | Accepted — exact-commit CI Run `49718908271` |
 | [056](ADR-056-controlled-active-apic-subtree-publication.md) | Controlled active APIC subtree publication | Accepted for q35 publication and clean unmap in Run 354. Run 355 accepted resume. Run 356 accepted endpoint cancellation. Run 357 accepted post-install cuts. Run 358 accepted final invalidation on single-BSP q35 |
 | [057](ADR-057-q35-local-apic-version-read.md) | One Local APIC Version read after verified publication | Accepted on q35 in Run 360 |
-| [058](ADR-058-q35-ioapic-discovery.md) | IOAPIC identity and GSI discovery | Isolated q35 test pending CI |
+| [058](ADR-058-q35-ioapic-discovery.md) | IOAPIC identity and GSI discovery | Accepted on q35 in Run 361 |
+| [059](ADR-059-q35-ioapic-masking.md) | IOAPIC masking and readback | Isolated q35 test pending CI |
 
-**WP05 next review** covers T007 masking after B.2–B.3 pass CI. Writes to IOWIN remain blocked.
+**WP05 next review** covers Gate B acceptance after B.4 passes CI. Unmasking and routing remain blocked.

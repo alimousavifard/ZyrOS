@@ -3,6 +3,9 @@
 
 use super::*;
 
+#[cfg(feature = "qemu-ioapic-mask-test")]
+mod mask;
+
 const FAILED: Error = Error::LiveUnmapFailed;
 
 // The ordinary path permits only a sticky Accessed transition. The
@@ -117,10 +120,10 @@ fn leaf_word(fresh: &PreparedActiveApicTransaction, i: usize) -> Result<u64, Err
     Ok(page.physical_base() | PRESENT | WRITABLE | NX_BIT | token.pat_index().leaf_flags_4k())
 }
 
-// ADR-058. The only writable device address is IOREGSEL. Never take
+// ADR-058. Discovery writes only IOREGSEL. Never take
 // a reference to MMIO or expose either pointer outside this transaction.
 #[cfg(feature = "qemu-ioapic-discovery-test")]
-unsafe fn sample_ioapic() -> Result<Option<(u32, u32)>, Error> {
+unsafe fn sample_ioapic() -> Result<(Option<(u32, u32)>, u32), Error> {
     use crate::arch::x86_64::interrupts::active_apic_mapping::APIC_MMIO_WINDOW_BASE;
     use core::ptr::{read_volatile, without_provenance, without_provenance_mut, write_volatile};
 
@@ -166,7 +169,7 @@ unsafe fn sample_ioapic() -> Result<Option<(u32, u32)>, Error> {
         serial::write_dec_u64(restored as u64);
         serial::write_str(" selector_writes=3 data_reads=2 data_writes=0\r\n");
     }
-    Ok(result)
+    Ok((result, saved))
 }
 
 #[cfg(feature = "qemu-ioapic-discovery-test")]
@@ -493,9 +496,17 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
             // window and guards are live, IF is clear, no AP is online,
             // and the owner still holds all three frames. No other code
             // touches this selector between the save and restore.
-            owner.ioapic_sample = unsafe { sample_ioapic() }?;
+            let (sample, _saved) = unsafe { sample_ioapic() }?;
+            owner.ioapic_sample = sample;
             progress.selector_written = true;
             verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+            #[cfg(feature = "qemu-ioapic-mask-test")]
+            if let Some(raw) = sample {
+                // SAFETY: the same verified UC alias and owner remain live.
+                // IOREGSEL was restored and no other CPU or IRQ can intervene.
+                unsafe { mask::run(registry, raw, _saved) }?;
+                verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+            }
         }
     }
     if let Drain::Paused = drain(&reader, &fresh, frames, parent, &mut progress, PAUSE_AFTER)? {

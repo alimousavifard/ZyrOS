@@ -470,6 +470,13 @@ class GateReplayTests(unittest.TestCase):
                 "[ OK ] ZyrOS is alive. CPU halted safely.\n")
             put("ioapic-discovery-debugcon", (d / "qemu-lapic-version-debugcon.log").read_text())
             self.assertEqual(cli("--require-ioapic").returncode, 0)
+            absent = cli("--require-mask")
+            self.assertNotEqual(absent.returncode, 0)
+            self.assertIn("qemu-ioapic-mask-serial.log", absent.stderr)
+            put("ioapic-mask-serial", IoApicMaskTests.sample() + "[ OK ] ZyrOS is alive. CPU halted safely.\n")
+            self.assertNotEqual(cli("--require-mask").returncode, 0)
+            put("ioapic-mask-debugcon", (d / "qemu-lapic-version-debugcon.log").read_text())
+            self.assertEqual(cli("--require-mask").returncode, 0)
             put("lapic-version-serial", FULL_CYCLE)
             with self.assertRaises(ValueError):
                 replay_directory(d)
@@ -590,3 +597,63 @@ class IoApicDiscoveryTests(unittest.TestCase):
             for altered in (rows, [marker] + rows, rows + [marker, marker]):
                 with self.assertRaises(ValueError):
                     check_cycle("\n".join(altered), self.profile)
+
+
+class IoApicMaskTests(unittest.TestCase):
+    profile = "qemu-ioapic-mask"
+
+    @staticmethod
+    def sample(version=0x170020, base=0):
+        # Include status and reserved bits, routed fields and unmasked examples.
+        discovery = IoApicDiscoveryTests.sample(raw_version=version, base=base)
+        lines = []
+        for i in range(24):
+            before = 0xfffe5000 | (i << 8) | i
+            write = (before & 0xafff) | 0x10000
+            lines.append(f"[APIC-LIVE-RTE] index={i} selector={16+2*i} "
+                         f"before={before:#018x} write={write:#018x} after={write | 0x1000:#018x}\n")
+        lines.append("[APIC-LIVE-RTE-RESTORED] selector=62\n")
+        return discovery.replace("[APIC-LIVE-UNMAPPED]", "".join(lines) + "[APIC-LIVE-UNMAPPED]") + (
+            "[APIC-LIVE-MASK-RESULT] verified=24 status=passed\n")
+
+    def test_mask_with_status_changes_and_crlf(self):
+        for version in (0x170011, 0x170020):
+            check_plan(self.sample(version).replace("\n", "\r\n"), self.profile)
+
+    def test_no_echo_of_nonwritable_bits_or_drift(self):
+        log = self.sample()
+        for name, word in (("write", 0x10000), ("after", 0x11000)):
+            old = f"{name}={word:#018x}"
+            self.assertIn(old, log)
+            for bit in range(32):
+                if name == "after" and not 0x1afff & (1 << bit):
+                    continue
+                new = f"{name}={word ^ (1 << bit):#018x}"
+                with self.subTest(field=name, bit=bit), self.assertRaises(ValueError):
+                    check_cycle(log.replace(old, new, 1), self.profile)
+
+    def test_missing_duplicate_reordered_and_high_half(self):
+        lines = self.sample().splitlines()
+        start = next(i for i, line in enumerate(lines) if line.startswith("[APIC-LIVE-RTE]"))
+        for i in range(start, start + 24):
+            for change in ([], [lines[i]] * 2, [lines[i].replace(f"selector={16+2*(i-start)}",
+                                                               f"selector={17+2*(i-start)}")]):
+                with self.assertRaises(ValueError):
+                    check_cycle("\n".join(lines[:i] + change + lines[i+1:]), self.profile)
+            swapped = lines.copy()
+            swapped[i], swapped[i+1] = swapped[i+1], swapped[i]
+            with self.assertRaises(ValueError):
+                check_cycle("\n".join(swapped), self.profile)
+
+    def test_restore_topology_and_completion_are_mandatory(self):
+        log = self.sample()
+        result = log.splitlines(keepends=True)[-1]
+        for invalid in (self.sample(base=1), self.sample(0x160020), self.sample(0x180020),
+                        log.replace("selector=62\n", "selector=63\n"),
+                        log.replace("verified=24", "verified=23"), log + result,
+                        log.replace(result, "").replace("[APIC-LIVE-UNMAPPED]", result + "[APIC-LIVE-UNMAPPED]"),
+                        log.replace("frames_released=3", "frames_released=2"), IoApicDiscoveryTests.sample()):
+            with self.assertRaises(ValueError):
+                check_cycle(invalid, self.profile)
+        with self.assertRaises(ValueError):
+            check_cycle(log, IoApicDiscoveryTests.profile)

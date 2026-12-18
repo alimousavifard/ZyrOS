@@ -3714,6 +3714,13 @@ pub fn run(
         serial::write_str(" gsi_last=");
         serial::write_dec_u64(range.last_inclusive() as u64);
         serial::write_str(" status=passed\r\n");
+        // A partial pass stops in the live owner and cannot reach release.
+        #[cfg(feature = "qemu-ioapic-mask-test")]
+        {
+            serial::write_str("[APIC-LIVE-MASK-RESULT] verified=");
+            serial::write_dec_u64(snapshot.version().redirection_entry_count() as u64);
+            serial::write_str(" status=passed\r\n");
+        }
     }
     stack_checkpoint("buddy_final_audit_complete", stack_start, stack_end);
     #[cfg(feature = "qemu-runtime-memory-telemetry")]

@@ -1,4 +1,55 @@
-## WP05 T006 B.2–B.3 — IOAPIC discovery pending CI
+## WP05 T007 B.4 — q35 IOAPIC masking pending CI
+
+[Run 361](https://github.com/alimousavifard/ZyrOS/actions/runs/50291974295)
+passed on main at `d22652b2425771338525d4c30bfdf5d502d66c64`.
+The five supplied artifact hashes matched GitHub. All 290 source files
+matched the T006 candidate. All 535 Python tests passed. Independent
+replay confirmed B.1, B.2 and B.3, including release and GSI 0–23.
+
+[ADR-059](decisions/ADR-059-q35-ioapic-masking.md) scopes the new
+`qemu-ioapic-mask-test` to one controller on single-BSP q35 with IF
+clear. Reconcile MADT identity and range before the first RTE access.
+Check the selector, write only each low word with bit 16 set and check
+all writable fields on readback. Restore the selector even on partial
+failure. Publish success only after reclamation. Keep discovery and
+Local APIC controls separate. No high-half writes, unmask, routing,
+IRQ dispatch, SMP or physical device support.
+
+### Local validation
+
+- Rust 1.100.1 and QEMU 10.0.13, q35 TCG, 256 MiB. Twelve smoke
+  profiles passed, plus three repeated terminal walks. Local QMP used
+  stdio. All 146 APIC tests passed. Of 539 Python tests, 537 passed
+  directly. Unix socket binds returned EPERM for two tests. Both passed
+  separately on connected pairs. CI keeps the original bind tests.
+- Three mask traces matched the discovery control plus exactly 171
+  events each, including 24 low writes and 48 data reads. Selectors
+  advanced by two from 0x10 to 0x3e and returned to 0x3e. Each input
+  was already masked (0x10000). Two Rust host tests checked the actual
+  bit policy, including all 65,536 low words with high bits clear or
+  set, changes in status and drift of each writable bit.
+- Seven fault injections stopped boot. A failed discovery selection
+  reclaimed the three frames. Bad ID, short range, selector mismatch
+  before a write, lost mask, changed vector and ambiguous restoration
+  retained all three without retry. Faults simulate corrupt inputs or
+  readbacks. No fault test deliberately unmasked a device. Nine
+  incompatible feature combinations were rejected at compile time.
+- Production and exception ELF hashes matched Run 361. Compared to
+  the current discovery control, B.4 added 1,040 text bytes with
+  unchanged data and BSS. Compared to the previous discovery build,
+  B.4 added 1,072 text bytes. Its stack peak stayed at 28,296 bytes
+  with 36,984 bytes of headroom. The current discovery control peaked
+  at 28,312 bytes. The nine-profile resource report remains separate.
+  Each successful mask boot restored 11 tables, zero target aliases
+  and 16 free frames after releasing all three held frames.
+
+Replay with `python3 scripts/check_apic_publication.py --replay-dir path/to/logs --require-mask`.
+Use `--require-ioapic` for Run 361. Device tracing and fault injection
+are local checks. The workflow adds host policy tests, one isolated
+build and boot, and ordered serial evidence validation. Review Gate B
+against exact-commit CI before moving to the WP06 IRQ entry contract.
+
+## WP05 T006 B.2–B.3 — IOAPIC discovery accepted in Run 361
 
 [Run 360](https://github.com/alimousavifard/ZyrOS/actions/runs/50289170214)
 passed on main at `b30dea70133cccd7a28f0cd561acdc008054b067`.
@@ -41,8 +92,8 @@ No IOWIN writes, routing, masking, SMP or physical device support.
 
 Replay with `python3 scripts/check_apic_publication.py --replay-dir path/to/logs --require-ioapic`.
 For Run 360 use `--require-lapic` instead. The independent trace comparison
-and fault injection are local checks. After CI acceptance review T007
-before changing any redirection entry.
+and fault injection are local checks. Run 361 accepted discovery. ADR-059
+reviews T007 for a separate test image.
 
 ## WP05 T006 B.1 — one Local APIC Version read, accepted in Run 360
 

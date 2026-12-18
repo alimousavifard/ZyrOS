@@ -34,7 +34,7 @@ a higher level until its dependencies and design are understood.
 | `ZYR.02.01.01.003` | MADT/FADT bounded snapshots | Accepted by exact-commit CI Run `49159012712`; legacy alias B2.0B.2 |
 | `ZYR.02.01.01.004` | PAT discovery and UC MMIO mapping | Accepted by exact-commit CI Run `49213185875` |
 | `ZYR.02.01.02` | Interrupt and timer architecture | Planned; requires MADT/FADT and PAT/MMIO |
-| `ZYR.02.01.02.001` | APIC resources, xAPIC/IOAPIC, IRQ vectoring and dispatch | In progress — WP01–WP04 and WP05 Gate A accepted in their QEMU scopes through Run 358. Run 359 confirmed replay. B.1 accepted in Run 360. B.2–B.3 pending CI |
+| `ZYR.02.01.02.001` | APIC resources, xAPIC/IOAPIC, IRQ vectoring and dispatch | In progress — WP01–WP04 and WP05 Gate A accepted in their QEMU scopes through Run 358. Run 359 confirmed replay. B.1 accepted in Run 360. B.2–B.3 accepted in Run 361. B.4 pending CI |
 | `ZYR.02.01.02.002` | Hardware timer calibration and one-shot timer | Planned; legacy alias B2.2 |
 | `ZYR.02.01.02.003` | Timer/IRQ QEMU proof and route enablement | Planned; legacy aliases B2.3/B2.4 |
 | `ZYR.02.02` | CPU execution and concurrency | Boot-time BSP only; SMP/threading/scheduling remain future work |
@@ -199,7 +199,7 @@ boot contract.
 | `ZYR.02.01.02.001-WP02` | Complete active-root alias inventory for APIC pages | Accepted — exact-commit CI Run `49262902548`, commit `2c0d2572b37373f5941bac6a5b6c76935d516908` |
 | `ZYR.02.01.02.001-WP03` | Read-only APIC-base mode snapshot | Accepted — exact-commit CI Run `49281404088`, commit `e1b0646aa23f17ea579a9b8846f863e4a100e74b` |
 | `ZYR.02.01.02.001-WP04` | Detached test-only APIC UC mapping transaction | Accepted — exact-commit CI Run `49309782137`, commit `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc`; eight specialized QEMU profiles passed |
-| `ZYR.02.01.02.001-WP05` | xAPIC/IOAPIC discovery and safe initialization | Gate A.1/A.2.1/A.2.2.1 and read-only A.2.2.2-01 accepted; Run `49611166261` passed all nine QEMU profiles with four target-plus-guard plans; 02a, 02b and local linked-token checks passed CI through 02c-2c; terminal publication passed Run 353. Run 354 accepted matrix publication and clean unmap. Run 355 accepted controlled resume. Run 356 accepted endpoint cancellation. Run 357 accepted post-install cuts. Run 358 accepted final invalidation on single-BSP q35. B.1 passed Run 360. B.2–B.3 pending CI on single-BSP q35 |
+| `ZYR.02.01.02.001-WP05` | xAPIC/IOAPIC discovery and safe initialization | Gate A.1/A.2.1/A.2.2.1 and read-only A.2.2.2-01 accepted; Run `49611166261` passed all nine QEMU profiles with four target-plus-guard plans; 02a, 02b and local linked-token checks passed CI through 02c-2c; terminal publication passed Run 353. Run 354 accepted matrix publication and clean unmap. Run 355 accepted controlled resume. Run 356 accepted endpoint cancellation. Run 357 accepted post-install cuts. Run 358 accepted final invalidation on single-BSP q35. B.1 passed Run 360. B.2–B.3 accepted in Run 361. B.4 pending CI on single-BSP q35 |
 | `ZYR.02.01.02.001-WP06` | IRQ entry and dispatch contract | Normalized frame, register preservation, exception/IRQ separation, spurious-vector and EOI tests |
 
 **WP01 state:** Accepted by exact-commit CI Run `49253447815` on source
@@ -382,9 +382,9 @@ route may be enabled by WP05.
 | `ZYR.02.01.02.001-WP05-A2.2.2-02b` | Build and audit the private APIC page-table suffix offline while retaining Buddy ownership tokens | A.2.2.2-02b | **Accepted in Run `49718908271`** · offline build, audit and reclaim |
 | `ZYR.02.01.02.001-WP05-A2.2.2-02c` | Atomic active-root parent/leaf publication, exact-UC leaves and local target-plus-guard INVLPG | A.2.2.2-02c | 02c-3g terminal publication passed Run `50140332596` · 02c-4 accepted eight-profile publication in Run `50238124140` |
 | `ZYR.02.01.02.001-WP05-T005` | Partial-failure rollback, IF/CR3/CR4 revalidation, unmap and post-unmap alias proof | A.2.2.3 | A.2.2.3-01 accepted in Run 354. Run 355 accepted A.2.2.3-02 single-pause resume. Run 356 accepted A.2.2.3-03 at both endpoints. Run 357 accepted A.2.2.3-04. Run 358 accepted A.2.2.3-05 on q35. Ambiguous failures retain tokens and halt |
-| `ZYR.02.01.02.001-WP05-T006` | Local APIC Version and IOAPIC ID/Version register reads through reviewed volatile accessor | B | B.1 accepted in Run 360. ADR-058 covers B.2–B.3 discovery on single-BSP q35, pending CI |
-| `ZYR.02.01.02.001-WP05-T007` | Enumerate every IOAPIC RTE, set mask bit and verify read-back without changing vector/destination or writing high dwords | B | Blocked on T006 review and validation |
-| `ZYR.02.01.02.001-WP05-T008` | Detach only transaction-owned empty tables, invalidate, reclaim frames and prove post-unmap alias absence | A.2.2.3 | Run 354 accepted bottom-up detach and reclamation on the verified path. B.1 passed Run 360. B.2–B.3 pending CI on single-BSP q35 |
+| `ZYR.02.01.02.001-WP05-T006` | Local APIC Version and IOAPIC ID/Version register reads through reviewed volatile accessor | B | B.1 accepted in Run 360. B.2–B.3 accepted in Run 361 on single-BSP q35 under ADR-058 |
+| `ZYR.02.01.02.001-WP05-T007` | Enumerate every IOAPIC RTE, set mask bit and verify read-back without changing vector/destination or writing high dwords | B | ADR-059 covers the single-BSP q35 B.4 candidate, pending CI |
+| `ZYR.02.01.02.001-WP05-T008` | Detach only transaction-owned empty tables, invalidate, reclaim frames and prove post-unmap alias absence | A.2.2.3 | Run 354 accepted bottom-up detach and reclamation on the verified path. B.1 passed Run 360. B.2–B.3 accepted in Run 361. B.4 pending CI on single-BSP q35 |
 
 **Gate A.1 implementation boundary:** `interrupts::apic_discovery` is compiled
 only with `qemu-buddy-page-table-test`. It contains allocation-free pure
@@ -429,7 +429,7 @@ local INVLPG, clean reclamation, post-unmap alias proof and controlled
 rollback on the single-BSP q35 profiles. ADR-048 records acceptance for
 this topology. Ambiguous instruction completion remains a halt condition.
 ADR-057 covers B.1. ADR-058 covers the isolated B.2–B.3 image.
-Masking and routing remain blocked.
+ADR-059 permits masking only in the B.4 image. Routing remains blocked.
 
 **Gate A.2 Definition of Done:** reserve and prove an unmapped canonical
 kernel window; use current active-table inventory, fresh PAT and complete
@@ -449,8 +449,10 @@ halts the WP05 path fail-closed. Reuse the accepted Gate A.2.2 mapping lifecycle
 for the volatile-read phase, then unmap, invalidate, reclaim transaction-owned
 frames and prove post-unmap alias absence before success.
 
-**WP05 acceptance evidence:** exact-commit CI must pass all nine QEMU profiles;
-all eight specialized profiles must report the relevant Gate A/B evidence.
+**WP05 acceptance evidence:** exact-commit CI must pass the original
+nine QEMU profiles, the terminal walk and three isolated device profiles.
+Require all eight reclaiming Gate A controls and separate B.1, B.2–B.3
+and B.4 transcripts. Only B.4 may write IOAPIC Data.
 Normal Boot remains unchanged and excludes the WP05 validation experiment.
 Production CR3 remains NO-GO and the current single-BSP/no-online-AP limitation
 remains explicit.

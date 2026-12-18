@@ -448,6 +448,8 @@ pub(crate) enum ActiveApicTransactionPlanError {
     ParentCasProbeFailed,
     ParentStillLinked,
     ParentDetachConflict,
+    #[cfg(feature = "qemu-ioapic-mask-test")]
+    IoApicMaskFailed,
     LiveUnmapFailed,
     RetainedZoneMismatch,
     UnsupportedTlbStrategy,
@@ -537,6 +539,8 @@ impl ActiveApicTransactionPlanError {
                 "APIC frame tokens do not reconcile with the issuing zone"
             }
             Self::ParentDetachConflict => "APIC local parent changed during checked detach",
+            #[cfg(feature = "qemu-ioapic-mask-test")]
+            Self::IoApicMaskFailed => "IOAPIC masking or selector verification failed",
             Self::LiveUnmapFailed => "APIC live subtree teardown failed",
             Self::ParentStillLinked => "APIC token return blocked by a linked local parent",
             Self::ParentCasProbeFailed => {

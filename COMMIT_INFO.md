@@ -1,11 +1,19 @@
+## WP05 T007 B.4 — q35 IOAPIC masking
+
+- `feat(apic): mask and verify all 24 q35 IOAPIC entries in isolation`
+- Based on Run `50291974295` at `d22652b2425771338525d4c30bfdf5d502d66c64`.
+- Validate identity and bounds before touching the table. Verify each
+  low word and restore the selector. Never unmask after a partial pass.
+- Test bit preservation on the host and require ordered mask evidence
+  and cleanup in CI. Gate B awaits exact-commit validation.
+
 ## WP05 T006 B.2–B.3 — q35 IOAPIC discovery
 
 - `feat(apic): verify IOAPIC identity and GSI bounds on q35`
 - Based on Run `50289170214` at `b30dea70133cccd7a28f0cd561acdc008054b067`.
 - ADR-058 limits writes to the selector. Verify its restoration, check
   the written leaf exactly and decode ID and Version after cleanup.
-- Keep B.1 independent, require both log pairs in CI and block T007
-  until discovery is accepted and masking is reviewed.
+- Run 361 accepted T006. ADR-059 covers T007.
 
 ## WP05 T006 B.1 — q35 Local APIC Version
 

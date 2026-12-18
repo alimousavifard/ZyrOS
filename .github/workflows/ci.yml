@@ -596,8 +596,34 @@ jobs:
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh
 
-      - name: Replay Gate A.2 and both APIC device tests
-        run: python3 scripts/check_apic_publication.py --replay-dir build --require-ioapic
+      - name: Exercise the IOAPIC low-word policy on the host
+        run: |
+          rustc --edition=2021 --test src/arch/x86_64/interrupts/active_apic_transaction/publication/unmap/mask.rs -o build/test-ioapic-mask
+          build/test-ioapic-mask
+
+      - name: Build isolated IOAPIC masking image
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: target/ioapic-mask
+          ISO_ROOT: build/iso-ioapic-mask
+          ISO_OUTPUT: build/zyros-ioapic-mask.iso
+        run: |
+          cargo build --locked --release --features qemu-ioapic-mask-test
+          ELF="$CARGO_TARGET_DIR/x86_64-unknown-none/release/zyros-kernel"
+          ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
+          KERNEL_PATH="$ELF" bash scripts/make-iso.sh
+
+      - name: Verify all q35 redirection masks and cleanup
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-ioapic-mask.iso
+          QEMU_TEST_LOG_PREFIX: qemu-ioapic-mask
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
+          QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
+        run: bash ./scripts/test-qemu.sh
+
+      - name: Replay Gate A.2 and all three APIC device tests
+        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask
 
       - name: Package full source with generated platform lockfile
         if: always() && hashFiles('platform/Cargo.lock') != ''
