@@ -135,6 +135,26 @@ class LiveCycleTests(unittest.TestCase):
                 check_cycle(CYCLE.replace("1536 retries=0", f"1536 retries={bad}"))
 
 
+# Independent q35 fixtures. The middle profiles also pause during teardown.
+BOUNDARIES = (
+    ("qemu-buddy-capacity-bitmap", "install", 0),
+    ("qemu-ist", "partial", 1),
+    ("qemu-cr3-rollback", "partial", 2),
+    ("qemu-hhdm-nx-rollback", "partial", 3),
+    ("qemu-buddy-capacity-prepared-descriptors", "flush", 4),
+)
+ROLLBACK = "[APIC-LIVE-ROLLBACK-ONLY] checked_words=1536"
+
+
+def with_cancellation(log, stage, count):
+    rows = log.replace("[APIC-LIVE-VERIFIED]", ROLLBACK).splitlines()
+    rows[2:2] = [
+        f"[APIC-LIVE-CANCELLED] after={stage} completed_invlpg={count} held_tokens=3",
+        f"[APIC-LIVE-FLUSH-COMPLETE] prefix={count} suffix={4-count} total=4 root_unchanged=1 held_tokens=3",
+    ]
+    return "\n".join(rows) + "\n"
+
+
 class ResumeTests(unittest.TestCase):
     cuts = (
         ("qemu-exception", 1, 14),
@@ -153,18 +173,23 @@ class ResumeTests(unittest.TestCase):
         for profile, cut, tables in self.cuts:
             marker = self.receipt(cut, tables)
             log = CYCLE.replace("[APIC-LIVE-UNMAPPED]", marker + "[APIC-LIVE-UNMAPPED]")
+            if 2 <= cut <= 4:
+                log = with_cancellation(log, "partial", cut - 1)
             check_cycle(log.replace("\n", "\r\n"), profile)
             for other, _, _ in self.cuts:
                 if profile != other:
                     with self.assertRaises(ValueError):
                         check_cycle(log, other)
-            for bad in (CYCLE, log.replace(marker, marker * 2), CYCLE + marker, marker + CYCLE):
+            plain = log.replace(marker, "")
+            for bad in (plain, log.replace(marker, marker * 2), plain + marker, marker + plain):
                 with self.assertRaises(ValueError):
                     check_cycle(bad, profile)
 
     def test_resume_rejects_inconsistent_or_incomplete_proof(self):
         marker = self.receipt(3, 13)
         log = CYCLE.replace("[APIC-LIVE-UNMAPPED]", marker + "[APIC-LIVE-UNMAPPED]")
+        log = with_cancellation(log, "partial", 2)
+        check_cycle(log, "qemu-cr3-rollback")
         for old, new in (("remaining=2", "remaining=3"), ("active_tables=13", "active_tables=14"),
                          ("checked_words=1536", "checked_words=1535"), ("attempts=1", "attempts=2"),
                          ("held_tokens=3", "held_tokens=2"), ("cleared=3", "cleared=03")):
@@ -181,18 +206,17 @@ class ResumeTests(unittest.TestCase):
 
 
 class CancellationTests(unittest.TestCase):
-    stages = (("qemu-buddy-capacity-bitmap", "install", 0),
-              ("qemu-buddy-capacity-prepared-descriptors", "flush", 4))
-    proof = "[APIC-LIVE-ROLLBACK-ONLY] checked_words=1536"
+    stages = BOUNDARIES
+    proof = ROLLBACK
 
     def cancelled(self, stage, count):
-        marker = (f"[APIC-LIVE-CANCELLED] after={stage} completed_invlpg={count} "
-                  "held_tokens=3")
-        rows = CYCLE.replace("[APIC-LIVE-VERIFIED]", self.proof).splitlines()
-        rows.insert(2, marker)
-        return rows
+        log = with_cancellation(CYCLE, stage, count)
+        if stage == "partial":
+            marker = ResumeTests.receipt(count + 1, 15 - count)
+            log = log.replace("[APIC-LIVE-UNMAPPED]", marker + "[APIC-LIVE-UNMAPPED]")
+        return log.splitlines()
 
-    def test_both_boundaries_require_exact_receipts(self):
+    def test_all_boundaries_require_exact_receipts(self):
         for profile, stage, count in self.stages:
             rows = self.cancelled(stage, count)
             log = "\r\n".join(rows)
@@ -213,7 +237,10 @@ class CancellationTests(unittest.TestCase):
             for old, new in ((self.proof, "[APIC-LIVE-VERIFIED]"),
                              ("checked_words=1536", "checked_words=1535"),
                              ("post_invlpg=4", "post_invlpg=8"),
-                             (f"completed_invlpg={count}", "completed_invlpg=3"),
+                             (f"completed_invlpg={count}", "completed_invlpg=5"),
+                             (f"prefix={count}", f"prefix={4-count}" if count != 2 else "prefix=1"),
+                             (f"suffix={4-count}", "suffix=5"), ("total=4", "total=8"),
+                             ("root_unchanged=1", "root_unchanged=0"),
                              (f"after={stage}", "after=unknown"),
                              ("held_tokens=3", "held_tokens=2"),
                              ("mmio_dereferences=0", "mmio_dereferences=1")):
@@ -232,3 +259,25 @@ class CancellationTests(unittest.TestCase):
                     swapped[2], swapped[i] = swapped[i], swapped[2]
                     with self.assertRaises(ValueError):
                         check_cycle("\n".join(swapped), profile)
+
+    def test_same_total_cannot_hide_skipped_or_repeated_pages(self):
+        for profile, stage, count in self.stages:
+            rows = self.cancelled(stage, count)
+            for shifted in range(5):
+                if count == shifted:
+                    continue
+                forged = rows.copy()
+                forged[3] = self.cancelled(stage, shifted)[3]
+                with self.assertRaises(ValueError):
+                    check_cycle("\n".join(forged), profile)
+
+    def test_missing_or_reordered_completion(self):
+        for profile, stage, count in self.stages:
+            rows = self.cancelled(stage, count)
+            for i in range(1, len(rows)):
+                if i == 3:
+                    continue
+                forged = rows.copy()
+                forged[3], forged[i] = forged[i], forged[3]
+                with self.assertRaises(ValueError):
+                    check_cycle("\n".join(forged), profile)

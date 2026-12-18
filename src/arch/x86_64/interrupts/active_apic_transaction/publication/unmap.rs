@@ -5,37 +5,6 @@ use super::*;
 
 const FAILED: Error = Error::LiveUnmapFailed;
 
-// Each variant describes a completed boundary, never an in-flight write.
-// Consume the cut so recovery cannot repeat the post-install invalidation.
-pub(super) enum Cut {
-    Installed,
-    Flushed(usize),
-}
-
-impl Cut {
-    pub(super) fn finish_flush(
-        self,
-        candidate: ApicMmioCandidate,
-        base: &OfflineBaseline,
-        plans: &WindowPlans,
-    ) -> Result<usize, Error> {
-        match self {
-            Self::Installed => {
-                serial::write_str(
-                    "[APIC-LIVE-CANCELLED] after=install completed_invlpg=0 held_tokens=3\r\n",
-                );
-                invalidate_private_window(candidate, base, plans)
-            }
-            Self::Flushed(count) => {
-                serial::write_str("[APIC-LIVE-CANCELLED] after=flush completed_invlpg=");
-                serial::write_dec_u64(count as u64);
-                serial::write_str(" held_tokens=3\r\n");
-                Ok(count)
-            }
-        }
-    }
-}
-
 // Only a sticky Accessed transition is legal. These pages are never
 // written through their APIC addresses, so a Dirty bit is a conflict.
 #[inline(never)]
@@ -127,8 +96,8 @@ fn audit_edges(
     Ok(())
 }
 
-// Spread the five cut points across existing single-BSP boots. The other
-// three profiles cover two post-install cancellations and one clean control.
+// The three interior flush cuts also exercise a later teardown pause.
+// The two endpoint cancellations and one clean control drain in one pass.
 const PAUSE_AFTER: usize = if cfg!(feature = "qemu-exception-test") {
     1
 } else if cfg!(feature = "qemu-ist-test") {

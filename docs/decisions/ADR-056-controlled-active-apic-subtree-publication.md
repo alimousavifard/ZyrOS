@@ -1,6 +1,6 @@
 # ADR-056: Controlled active APIC subtree publication
 
-- **Status:** Accepted for q35 publication and clean unmap in Run `50238124140`. Run 355 accepted controlled resume. Post-install cancellation awaits CI.
+- **Status:** Accepted for q35 publication and clean unmap in Run `50238124140`. Run 355 accepted controlled resume. Run 356 accepted cancellation at both endpoints. Interior cuts await CI.
 - **Date:** 2026-12-16
 - **Scope:** QEMU-only, single-BSP, IF=0 publication of the already-audited APIC page-table suffix.
 - **Related:** ADR-031, ADR-049, ADR-050, ADR-051, ADR-052, ADR-053, ADR-054, ADR-055.
@@ -868,3 +868,46 @@ with IF clear. A failed CAS, failed walk, partial invalidation or
 ambiguous ownership still halts with the tokens held. Gate B remains
 blocked. Test interruption inside the batch separately before extending
 the recovery contract.
+
+### A.2.2.3-03 — accepted in Run 356
+
+Run `50243779380` on `65432d0b723bc1555a915a69609472085fd0e966`
+confirmed rollback after root installation and after the full local
+batch. Both paths audited 1,536 words, returned to 11 active tables
+and restored the 16-frame zone. The five teardown pauses, uninterrupted
+control, normal boot and terminal inspection all passed.
+
+### A.2.2.3-04 — cancel between completed local invalidations
+
+The BSP executes a fixed plan in this order. It invalidates the leading
+guard, both target pages and the trailing guard. A private batch owns the
+completed count and borrows the original plans and baseline. It starts
+at zero. Only a successful current-page INVLPG advances the count. The
+executor consumes the batch on every call, including failure. It rejects
+a backward or out-of-bounds endpoint and validates the entire plan and
+CPU state on each leg.
+
+Cancellation after zero through four successful instructions keeps all
+tokens. Before consuming the remaining suffix, recheck ownership, the
+zone, CPU state, root alias and exact root entry allowing only Accessed.
+Once all four instructions complete, use the rollback-only path from
+A.2.2.3-03. Never retry a failed instruction or infer progress from
+telemetry. If a check fails, the owner halts before handing back frames.
+
+| Existing profile | Completed | Remaining | Later pause after clears |
+|---|---:|---:|---:|
+| Bitmap capacity | 0 | 4 | None |
+| IST | 1 | 3 | 2 |
+| CR3 rollback | 2 | 2 | 3 |
+| HHDM NX rollback | 3 | 1 | 4 |
+| Prepared descriptors | 4 | 0 | None |
+
+The host requires cancellation, exact prefix and suffix, rollback-only
+evidence and the assigned teardown pause in that order. Exception and
+free-block capacity retain their single pauses. Committed descriptors
+remain the uninterrupted control. No new image or table is required.
+
+This scope excludes asynchronous interruption, uncertain instruction
+completion, SMP, MMIO and production mappings. The next review covers
+the distinct invalidation batch after unlinking the root, before frame
+handoff. Gate B stays blocked.

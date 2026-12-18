@@ -51,6 +51,9 @@ CUTS = {
 
 CANCELLATIONS = {
     "qemu-buddy-capacity-bitmap": ("install", 0),
+    "qemu-ist": ("partial", 1),
+    "qemu-cr3-rollback": ("partial", 2),
+    "qemu-hhdm-nx-rollback": ("partial", 3),
     "qemu-buddy-capacity-prepared-descriptors": ("flush", 4),
 }
 
@@ -65,13 +68,16 @@ def check_cycle(serial, profile=None):
     require(profile is None or profile in CUTS, "unknown APIC cycle profile")
     cut = CUTS.get(profile, 0)
     cancel = CANCELLATIONS.get(profile)
-    require(len(rows) == 9 + bool(cut) + bool(cancel) and "[FAIL]" not in serial,
+    require(len(rows) == 9 + bool(cut) + 2 * bool(cancel) and "[FAIL]" not in serial,
             "missing or duplicate APIC cycle record")
     if cancel:
         stage, completed = cancel
         require(rows.pop(1) == f"[APIC-LIVE-CANCELLED] after={stage} "
                 f"completed_invlpg={completed} held_tokens=3",
                 "wrong cancellation boundary or incomplete TLB batch")
+        require(rows.pop(1) == f"[APIC-LIVE-FLUSH-COMPLETE] prefix={completed} "
+                f"suffix={4-completed} total=4 root_unchanged=1 held_tokens=3",
+                "wrong post-install invalidation suffix or missing root proof")
     _, _, before = check_mapping(serial, rows, terminal=False, rollback=bool(cancel))
     if cut:
         active = before + 3 - max(0, cut - 2)

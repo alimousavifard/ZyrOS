@@ -198,31 +198,23 @@ struct Published {
     tables: usize,
 }
 
-// A cancellation is a known caller decision after our CAS. Never turn
-// a failed CAS, a partial INVLPG batch or an audit error into a request
-// to reclaim potentially shared frames.
-enum PostInstall {
-    Continue(usize),
-    #[cfg(not(feature = "qemu-apic-publication-test"))]
-    Cancel(unmap::Cut),
-}
-
-fn post_install(
-    candidate: ApicMmioCandidate,
-    base: &OfflineBaseline,
-    plans: &WindowPlans,
-) -> Result<PostInstall, Error> {
-    #[cfg(not(feature = "qemu-apic-publication-test"))]
-    if cfg!(feature = "qemu-buddy-capacity-bitmap-test") {
-        return Ok(PostInstall::Cancel(unmap::Cut::Installed));
-    }
-    let post = invalidate_private_window(candidate, base, plans)?;
-    #[cfg(not(feature = "qemu-apic-publication-test"))]
-    if cfg!(feature = "qemu-buddy-capacity-prepared-descriptors-test") {
-        return Ok(PostInstall::Cancel(unmap::Cut::Flushed(post)));
-    }
-    Ok(PostInstall::Continue(post))
-}
+// Only completed instructions may trigger cancellation. The terminal
+// proof and the uninterrupted control always take the full batch.
+const CANCEL_AFTER: Option<usize> = if cfg!(feature = "qemu-apic-publication-test") {
+    None
+} else if cfg!(feature = "qemu-buddy-capacity-bitmap-test") {
+    Some(0)
+} else if cfg!(feature = "qemu-ist-test") {
+    Some(1)
+} else if cfg!(feature = "qemu-cr3-rollback-test") {
+    Some(2)
+} else if cfg!(feature = "qemu-hhdm-nx-rollback-test") {
+    Some(3)
+} else if cfg!(feature = "qemu-buddy-capacity-prepared-descriptors-test") {
+    Some(4)
+} else {
+    None
+};
 
 #[inline(never)]
 fn publish<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
@@ -282,17 +274,57 @@ fn publish<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
     serial::write_dec_u64(pre as u64);
     serial::write_str("\r\n");
 
-    let (post, rollback) = match post_install(candidate, base, owner.post)? {
-        PostInstall::Continue(count) => (count, false),
-        #[cfg(not(feature = "qemu-apic-publication-test"))]
-        PostInstall::Cancel(cut) => {
-            owner.check_unlinked()?;
-            owner.audit_zone()?;
-            verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
-            // Complete a missing flush exactly once. A completed batch
-            // is already checked by invalidate_private_window on return.
-            (cut.finish_flush(candidate, base, owner.post)?, true)
+    let (post, rollback) = if let Some(cut) = CANCEL_AFTER {
+        if pre != 4 || cut > pre {
+            return Err(INVALID);
         }
+        let batch = invalidation::Batch::new(candidate, base, owner.post).advance(cut)?;
+        let completed = batch.completed();
+        if completed != cut {
+            return Err(INVALID);
+        }
+        serial::write_str("[APIC-LIVE-CANCELLED] after=");
+        serial::write_str(match completed {
+            0 => "install",
+            4 => "flush",
+            _ => "partial",
+        });
+        serial::write_str(" completed_invlpg=");
+        serial::write_dec_u64(completed as u64);
+        serial::write_str(" held_tokens=3\r\n");
+
+        // The same BSP retains all frames throughout. Reconfirm ownership
+        // and the exact live root before resuming the original plan.
+        owner.check_unlinked()?;
+        owner.audit_zone()?;
+        verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+        if reader.parent_alias(active, base)? != access
+            || reader.load(
+                parent.table_physical_address,
+                4,
+                parent.entry_index as usize,
+            )? & !ACCESSED
+                != installed
+        {
+            return Err(INVALID);
+        }
+        let total = batch.finish()?;
+        if total != pre {
+            return Err(INVALID);
+        }
+        serial::write_str("[APIC-LIVE-FLUSH-COMPLETE] prefix=");
+        serial::write_dec_u64(completed as u64);
+        serial::write_str(" suffix=");
+        serial::write_dec_u64((total - completed) as u64);
+        serial::write_str(" total=");
+        serial::write_dec_u64(total as u64);
+        serial::write_str(" root_unchanged=1 held_tokens=3\r\n");
+        (total, true)
+    } else {
+        (
+            invalidate_private_window(candidate, base, owner.post)?,
+            false,
+        )
     };
     if post != pre
         || reader.load(

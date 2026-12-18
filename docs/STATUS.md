@@ -1,4 +1,55 @@
-## WP05 A.2.2.3-03 — controlled cancellation pending CI
+## WP05 A.2.2.3-04 — interior post-install cancellation pending CI
+
+The single-BSP QEMU profiles now test every cut in the four-address
+post-install batch. The owner can complete only the unexecuted suffix.
+A failed instruction, mismatched root or uncertain state halts the BSP
+with all three tokens held. No new boot or frame reservation was added.
+
+| Test profile | Completed before cancellation | Completed during rollback | Later teardown pause |
+|---|---:|---:|---:|
+| Bitmap capacity | 0 | 4 | None |
+| IST | 1 | 3 | 2 clears |
+| CR3 rollback | 2 | 2 | 3 clears |
+| HHDM NX rollback | 3 | 1 | 4 clears |
+| Prepared descriptors | 4 | 0 | None |
+
+Local validation used Rust 1.100.1, QEMU 10.0.13, one q35 BSP, 256 MiB,
+networking off and QMP over stdio.
+
+- All nine regular boots and the terminal inspection passed. All eight
+  reclaiming profiles restored 11 tables, zero APIC target aliases and
+  16 free frames. The normal profile had no live APIC markers.
+- Five instruction traces independently verified the split at batch
+  entry, the ordered addresses, a single installation and five clears.
+  Each boot executed 24 window INVLPGs including the private probe.
+  In five further boots, QMP found the root slot and all 1,536 words
+  zero at halt.
+- Nineteen mutated images retained the three tokens with no handoff.
+  A second boot of each image confirmed the exact removal prefix via
+  QMP. A host harness passed 272 atomic clear cases.
+- Production remained identical to Run 356 at 480,304 bytes. The
+  exception ELF grew from 711,968 to 716,296 bytes. Executable code
+  grew by 784 bytes and crossed a 4 KiB file alignment boundary. BSS
+  stayed constant. Peak stack use rose by 16 bytes to 28,008, leaving
+  37,272 bytes free, 4,504 bytes above the 32 KiB floor.
+- Both Memory Core configurations passed hosted and freestanding
+  checks. All 124 APIC Python tests passed. Of 517 Python tests, 515
+  passed directly. Two filesystem socket fixtures encountered EPERM
+  during setup. Both protocol cases passed on connected socket pairs.
+
+Review the five splits and three combined pauses in exact-commit CI.
+Next, test controlled cancellation during the final flush after root
+unlink. Gate B, MMIO and SMP remain outside this experiment.
+
+## CI Run 50243779380 — A.2.2.3-03 accepted
+
+Run 356 passed at `65432d0b723bc1555a915a69609472085fd0e966`.
+All 288 source files matched the local candidate. The 514 Python tests,
+nine regular boots and terminal inspection passed. Both endpoint
+cancellations returned all frames. Independent replay verified the
+terminal mapping with both guards and all three retained tables.
+
+## WP05 A.2.2.3-03 — controlled cancellation passed Run 356
 
 After a successful parent CAS, two existing capacity tests now cancel
 before verification. The bitmap test cancels before local invalidation.

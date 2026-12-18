@@ -1,3 +1,12 @@
+## WP05 A.2.2.3-04 — resume a partially completed local flush
+
+- `feat(apic): complete only the remaining INVLPGs after cancellation`
+- Based on Run `50243779380` at `65432d0b723bc1555a915a69609472085fd0e966`.
+- Carry the completed prefix with the borrowed plan. Check ownership
+  and the root again before completing the suffix. Test all five cuts
+  in existing profiles, including three combined teardown pauses.
+- Controlled cuts only. Exact-commit CI is pending.
+
 ## WP05 A.2.2.3-03 — cancel a live installation before verification
 
 - `feat(apic): roll back controlled cancellation after root installation`
@@ -5,7 +14,7 @@
 - Track the completed invalidation batch and audit the retained suffix
   before teardown. Test cancellation in two capacity profiles without
   adding a boot. Keep the terminal publication proof independent.
-- Exact-commit CI is pending.
+- Run 356 passed.
 
 ## WP05 A.2.2.3-02 — resume a paused APIC teardown
 

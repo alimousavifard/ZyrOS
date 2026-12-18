@@ -181,14 +181,30 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         run = tx.split("fn invalidate_private_window(", 1)[1].split("fn prepare_once(", 1)[0]
         cursor = 0
         for step in ("base.window.page_count() + APIC_GUARD_PAGE_COUNT", "!covers_window(",
-                     "count != base.report.tlb_plan_count()", "verify_cpu_state(", "for slot in &plans[..count]",
+                     "count != base.report.tlb_plan_count()", "self.completed > end", "end > count",
+                     "verify_cpu_state(", "for slot in &plans[self.completed..end]",
                      "tlb::execute_local(plan)", "Ok(TlbInvalidationStrategy::InvlpgCurrentPage)",
-                     "WindowInvalidationFailed", "completed += 1", "completed != count",
-                     "verify_cpu_state(", "Ok(completed)"):
+                     "WindowInvalidationFailed", "self.completed += 1", "self.completed != end",
+                     "verify_cpu_state(", "Ok(self)", "self.advance(count)?.completed()"):
             cursor = run.index(step, cursor) + len(step)
         self.assertEqual(tx.count("tlb::execute_local("), 1)
         for forbidden in ("flatten(", "filter_map(", "asm!(", "write_u64(", "compare_exchange("):
             self.assertNotIn(forbidden, run)
+
+    def test_invalidation_cursor_cannot_be_reconstructed_by_publication(self):
+        tx = ROOT / "src/arch/x86_64/interrupts/active_apic_transaction"
+        batch = tx.with_suffix(".rs").read_text().split("mod invalidation {", 1)[1].split("fn prepare_once(", 1)[0]
+        self.assertNotIn("derive(", batch)
+        self.assertIn("completed: 0,", batch)
+        self.assertNotIn("pub completed:", batch)
+        self.assertIn("advance(mut self, end: usize)", batch)
+        self.assertIn("finish(self)", batch)
+        live = (tx / "publication.rs").read_text().split("if let Some(cut) = CANCEL_AFTER", 1)[1]
+        pos = 0
+        for step in (".advance(cut)?", "completed != cut", "APIC-LIVE-CANCELLED", "check_unlinked()?",
+                     "audit_zone()?", "verify_cpu_state(", "reader.parent_alias(", "reader.load(",
+                     "batch.finish()?", "total != pre", "APIC-LIVE-FLUSH-COMPLETE"):
+            pos = live.index(step, pos) + len(step)
 
     def test_three_invalidation_passes_and_explicit_absence_before_token_return(self):
         tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()

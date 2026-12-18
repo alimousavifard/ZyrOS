@@ -634,32 +634,80 @@ fn invalidate_private_window(
     base: &OfflineBaseline,
     plans: &WindowPlans,
 ) -> Result<usize, ActiveApicTransactionPlanError> {
-    let count = base.window.page_count() + APIC_GUARD_PAGE_COUNT;
-    if !covers_window(plans, base.window, base.tlb_state)
-        || count != base.report.tlb_plan_count() as usize
-    {
-        return Err(ActiveApicTransactionPlanError::TlbPairAuditFailed);
+    invalidation::Batch::new(candidate, base, plans).finish()
+}
+
+// A single owner carries the exact plan and its completed prefix. No caller
+// can supply a starting offset, duplicate a receipt or recover one on error.
+mod invalidation {
+    use super::*;
+    use ActiveApicTransactionPlanError as Error;
+
+    pub(super) struct Batch<'a> {
+        candidate: ApicMmioCandidate,
+        base: &'a OfflineBaseline,
+        plans: &'a WindowPlans,
+        completed: usize,
     }
-    verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
-    let mut completed = 0;
-    for slot in &plans[..count] {
-        let plan = slot
-            .as_ref()
-            .ok_or(ActiveApicTransactionPlanError::TlbPairAuditFailed)?;
-        // SAFETY: same CPL0 BSP before AP startup, IF clear. The isolated
-        // window excludes code, stack and handlers even in the terminal
-        // publication image. execute_local rechecks CPU
-        // state and IF for each operation. No device address is loaded.
-        if unsafe { tlb::execute_local(plan) } != Ok(TlbInvalidationStrategy::InvlpgCurrentPage) {
-            return Err(ActiveApicTransactionPlanError::WindowInvalidationFailed);
+
+    impl<'a> Batch<'a> {
+        pub(super) fn new(
+            candidate: ApicMmioCandidate,
+            base: &'a OfflineBaseline,
+            plans: &'a WindowPlans,
+        ) -> Self {
+            Self {
+                candidate,
+                base,
+                plans,
+                completed: 0,
+            }
         }
-        completed += 1;
+
+        pub(super) fn completed(&self) -> usize {
+            self.completed
+        }
+
+        // Consume the batch even on error. Only a known, successful prefix
+        // can cross the cancellation boundary. Recheck the entire plan and
+        // CPU state before the first instruction of either leg.
+        #[inline(never)]
+        pub(super) fn advance(mut self, end: usize) -> Result<Self, Error> {
+            let base = self.base;
+            let plans = self.plans;
+            let count = base.window.page_count() + APIC_GUARD_PAGE_COUNT;
+            if !covers_window(plans, base.window, base.tlb_state)
+                || count != base.report.tlb_plan_count() as usize
+                || self.completed > end
+                || end > count
+            {
+                return Err(Error::TlbPairAuditFailed);
+            }
+            verify_cpu_state(self.candidate, base.pat, base.paging_state, base.tlb_state)?;
+            for slot in &plans[self.completed..end] {
+                let plan = slot.as_ref().ok_or(Error::TlbPairAuditFailed)?;
+                // SAFETY: same CPL0 BSP before AP startup with IF clear.
+                // Only the isolated targets and guards are invalidated.
+                // execute_local rechecks state and never accesses MMIO.
+                if unsafe { tlb::execute_local(plan) }
+                    != Ok(TlbInvalidationStrategy::InvlpgCurrentPage)
+                {
+                    return Err(Error::WindowInvalidationFailed);
+                }
+                self.completed += 1;
+            }
+            if self.completed != end {
+                return Err(Error::WindowInvalidationFailed);
+            }
+            verify_cpu_state(self.candidate, base.pat, base.paging_state, base.tlb_state)?;
+            Ok(self)
+        }
+
+        pub(super) fn finish(self) -> Result<usize, Error> {
+            let count = self.base.report.tlb_plan_count() as usize;
+            Ok(self.advance(count)?.completed())
+        }
     }
-    if completed != count {
-        return Err(ActiveApicTransactionPlanError::WindowInvalidationFailed);
-    }
-    verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
-    Ok(completed)
 }
 
 // Earlier planning and offline construction discard their plans here.
