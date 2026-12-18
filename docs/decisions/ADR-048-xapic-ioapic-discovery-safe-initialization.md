@@ -1,6 +1,6 @@
 # ADR-048: Staged xAPIC/IOAPIC discovery and fail-closed masking
 
-- **Status:** Partially accepted — Gate A.1 accepted by exact-commit CI Run `49338123368`; Gate A.2 and Gate B remain proposed and blocked by separate safety gates.
+- **Status:** Gate A.1 accepted by Run `49338123368`. Gate A.2 accepted for single-BSP q35 through Run `50282049498`. Gate B remains blocked on first-access review.
 - **Date:** 2026-12-14
 - **WBS:** `ZYR.02.01.02.001-WP05`
 - **Related:** ADR-043, ADR-045, ADR-046, ADR-047
@@ -225,13 +225,31 @@ an explicit QEMU validation feature until its own exact-commit CI acceptance.
     Memory Core, Hosted Platform, Clippy, Kernel Release, ELF/W^X, ISO, resource
     inventory and all nine QEMU profiles.
 
+## Gate A.2 review on 2026-12-18
+
+Run `50282049498` verified commit `dd264d83d23cfc17300a5594dc1525e2b1d2c83c`.
+Together with the controlled failure paths in ADR-056, this meets the
+mapping lifecycle criteria for the tested q35 configuration.
+
+| Criterion | Evidence and boundary |
+|---|---|
+| Ownership and topology | One BSP, no AP startup, four levels and IF clear. Two q35 pages and both guards have a fixed canonical window. The original inventory has 11 tables. |
+| Mapping | Kernel checks fresh PAT, CPU state and target aliases. The stopped terminal guest retains three owned frames. A host walk from CR3 checks both guard positions, exact UC, 4 KiB supervisor RW/NX leaves, and unused entries. |
+| Local invalidation | Four addresses per batch. The five cancellation profiles cover completed prefixes 0 through 4 independently after install and after unlink. No volatile access occurs. |
+| Recovery | Five unlink cuts cover the two leaves and three parents. All eight regular experimental boots return to 11 tables with no target aliases. The owner keeps three tokens until final invalidation and a fresh absence audit. |
+| Memory | All three tables are scrubbed and the free count returns to 16 in reclaiming profiles. Terminal inspection deliberately retains the frames. Production ELF matches Run 357. No permanent workspace was added. |
+
+Only controlled pauses with known progress resume. Ambiguous failures
+halt with ownership retained. There is no claim of arbitrary fault
+recovery, SMP shootdown, other paging modes or production device support.
+The new host replay is a follow-up check against the captured evidence.
+It was run locally on Run 358 and awaits its own CI execution.
+
 ## Consequences
 
-WP04 remains accepted and unchanged. The WP05 Gate A.1 pure-decoder/GSI
-candidate is implemented behind the QEMU validation feature. The IOAPIC
-bit-15 interpretation is version-aware: reserved for `0x11`, PCH Scratchpad
-in ID and PRQ in Version for `0x20`. The candidate remains unaccepted until
-exact-commit CI passes. Gate A.2 and Gate B remain blocked;
-no active-root MMIO mapper, volatile accessor, IOAPIC mask write or Local APIC
-register access is introduced by Gate A.1. The first volatile access requires
-Gate A acceptance and a separate safety review.
+Gate A is accepted within this scope. WP05 remains open. Before T006,
+review how a verified mapping owner bounds a register accessor, how
+cancellation and teardown exclude it, and how read errors lead to safe
+cleanup. The rollback-only and terminal test paths must never expose a
+usable device handle. No first volatile read or selector write is
+approved by this decision. T007 remains downstream of T006.

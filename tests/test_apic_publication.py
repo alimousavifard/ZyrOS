@@ -2,11 +2,14 @@
 """Host-side regressions for the independent terminal APIC check."""
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from check_apic_publication import ACCESSED, DONE, FLAGS, check_cycle, check_log, walk  # noqa: E402
+from check_apic_publication import (  # noqa: E402
+    ACCESSED, DONE, FLAGS, check_cycle, check_log, check_plan, inspect, replay_directory, replay_walk, walk,
+)
 
 
 SERIAL = """[CPU-PAT] available=1 raw=0x0000010500070406 uc_index=3
@@ -156,7 +159,8 @@ def final_flush(prefix):
 
 def with_cancellation(log, stage, count):
     rows = log.replace("[APIC-LIVE-VERIFIED]", ROLLBACK).splitlines()
-    rows[2:2] = [
+    pos = next(i for i, line in enumerate(rows) if line.startswith("[APIC-LIVE-PUBLISHED]")) + 1
+    rows[pos:pos] = [
         f"[APIC-LIVE-CANCELLED] after={stage} completed_invlpg={count} held_tokens=3",
         f"[APIC-LIVE-FLUSH-COMPLETE] prefix={count} suffix={4-count} total=4 root_unchanged=1 held_tokens=3",
     ]
@@ -333,3 +337,118 @@ class CancellationTests(unittest.TestCase):
                                    "\n[APIC-LIVE-UNMAPPED]")
             with self.assertRaises(ValueError):
                 check_cycle(forged, control)
+
+
+CPU = """[ACPI-MADT] available=1 processors=1 io_apics=1 local_apic=0x00000000fee00000 checksum=valid
+[APIC-BASE] mode=xapic physical_base=0x00000000fee00000 raw=0x00000000fee00900 bsp=1 madt_reconciliation=match
+[PAGING] levels=4 root=0x0000000000100000 physical_bits=40
+[CPU] CR0=0x0000000080010011 CR3=0x0000000000100000 CR4=0x0000000000000020 EFER=0x0000000000000d00
+"""
+REGS = "RFL=00000046 CPL=0 HLT=1\nCR0=80010011 CR3=00100000 CR4=00000020 EFER=00000d00"
+PLAN = """[APIC-ACTIVE-TXN-PLAN] pages=2 guard_pages=2 active_tables=11 missing_tables=3 frames_zeroed=3 frames_released=3 aliases=0 tlb_plans=4 pat_uc_index=3 paging_levels=4 target_missing_parent_table=0x0000000000100000 target_missing_parent_index=508 leading_guard_missing_parent_table=0x0000000000100000 leading_guard_missing_parent_index=507 paging_state_verified=1 nxe_enabled=1 apic_base_verified=1 active_root_unchanged=1 interrupts_disabled=1 status=passed
+"""
+FULL_CYCLE = CPU + CYCLE.replace(
+    "free_frames=16 ", "free_frames=16 conflict_rejected=1 atomic_parent_zero=1 bad_slots_rejected=2 "
+    "active_root_pte_writes=0 tlb_invalidations=0 ") + PLAN
+
+
+class GateReplayTests(unittest.TestCase):
+    def setUp(self):
+        pages = [[0]*512 for _ in range(4)]
+        pages[0][508] = FLAGS | 0x200000
+        pages[1][0] = FLAGS | 0x300000
+        pages[2][0] = FLAGS | 0x400000
+        pages[3][:2] = [FLAGS | 0xfee00018, FLAGS | 0xfec00018]
+        self.trace = "info registers\n" + REGS + "\n"
+        for i, page in enumerate(pages, 1):
+            start = i << 20
+            self.trace += f"xp /512gx {start:#x}\n"
+            self.trace += "".join(f"{start+j*8:016x}: {page[j]:#018x} {page[j+1]:#018x}\n"
+                                  for j in range(0, 512, 2))
+
+    def test_offline_walk_lf_and_crlf(self):
+        for newline in ("\n", "\r\n"):
+            replay_walk(CPU + SERIAL, DONE, self.trace.replace("\n", newline))
+
+    def test_state_mismatch_precedes_monitor_reads(self):
+        for old, new in (("46", "246"), ("CPL=0", "CPL=3"), ("HLT=1", "HLT=0"),
+                         ("80010011", "80000011"), ("00100000", "00100001"),
+                         ("CR4=00000020", "CR4=000000a0"), ("d00", "500"),
+                         ("CR3=", "CR3=00100000 CR3="), ("CR3=", "other=")):
+            calls = []
+
+            def monitor(command):
+                calls.append(command)
+                return REGS.replace(old, new)
+
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                inspect(monitor, CPU + SERIAL, DONE)
+            self.assertEqual(calls, ["info registers"])
+
+    def test_rejects_unbound_or_unsupported_root(self):
+        for cpu in (CPU*2, "", CPU.replace("levels=4", "levels=5"),
+                    CPU.replace("00100000", "00200000", 1),
+                    CPU.replace("0020 EFER", "1020 EFER"), CPU.replace("0d00", "0500"),
+                    CPU.replace("bsp=1", "bsp=0"), CPU.replace("processors=1", "processors=2"),
+                    CPU.replace("80010011", "80000011")):
+            with self.assertRaises(ValueError):
+                replay_walk(cpu + SERIAL, DONE, self.trace)
+
+    def test_rejects_malformed_or_extra_dump(self):
+        for old, new in (("xp /512gx 0x100000", "xp /512gx 0xfee00000"),
+                         ("0000000000100010:", "0000000000100020:"),
+                         ("0x80000000fee0001b", "0x80000000fee0001f"),
+                         ("0x0000000000000000", "0x10000000000000000")):
+            self.assertIn(old, self.trace)
+            with self.assertRaises(ValueError):
+                replay_walk(CPU + SERIAL, DONE, self.trace.replace(old, new, 1))
+        for trace in (self.trace[:-60], self.trace + "xp /512gx 0x100000\n"):
+            with self.assertRaises(ValueError):
+                replay_walk(CPU + SERIAL, DONE, trace)
+
+    def test_reclaim_plan_must_match_boot(self):
+        profile = "qemu-buddy-capacity-committed-descriptors"
+        check_plan(FULL_CYCLE, profile)
+        for old, new in (("active_tables=11", "active_tables=12"), ("pat_uc_index=3 paging", "pat_uc_index=4 paging"),
+                         ("parent_index=507", "parent_index=508"), ("atomic_parent_zero=1", "atomic_parent_zero=0"),
+                         ("missing_parent_table=0x0000000000100000", "missing_parent_table=0x0000000000200000"),
+                         ("interrupts_disabled=1", "interrupts_disabled=0"), ("pages=2 guard", "pages=2 pages=2 guard")):
+            self.assertIn(old, FULL_CYCLE)
+            with self.assertRaises(ValueError):
+                check_plan(FULL_CYCLE.replace(old, new), profile)
+        with self.assertRaises(ValueError):
+            check_plan(FULL_CYCLE + PLAN, profile)
+
+    def test_full_directory_missing_debug_and_normal_contamination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+
+            def put(name, data):
+                (d / f"qemu-{name}.log").write_text(data)
+
+            put("normal-serial", CPU)
+            put("normal-debugcon", "[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE\n")
+            put("apic-publication-serial", CPU + SERIAL)
+            put("apic-publication-debugcon", DONE)
+            put("apic-publication-walk", self.trace)
+            profiles = {"buddy-capacity-bitmap": with_cancellation(FULL_CYCLE, "install", 0),
+                        "buddy-capacity-prepared-descriptors": with_cancellation(FULL_CYCLE, "flush", 4),
+                        "buddy-capacity-committed-descriptors": FULL_CYCLE}
+            for name, cut, tables in ResumeTests.cuts:
+                marker = ResumeTests.receipt(cut, tables)
+                cycle = FULL_CYCLE.replace("[APIC-LIVE-UNMAPPED]", marker + "[APIC-LIVE-UNMAPPED]")
+                if 2 <= cut <= 4:
+                    cycle = with_cancellation(cycle, "partial", cut - 1)
+                profiles[name.removeprefix("qemu-")] = cycle
+            profiles["exception"] += "[EXCEPTION] vector=3 error=0\n[PANIC] ZyrOS halted after a CPU exception.\n"
+            for name, data in profiles.items():
+                put(name + "-serial", data)
+                put(name + "-debugcon", "[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED\n")
+            replay_directory(d)
+            put("normal-serial", CPU + SERIAL)
+            with self.assertRaises(ValueError):
+                replay_directory(d)
+            put("normal-serial", CPU)
+            put("ist-debugcon", "")
+            with self.assertRaises(ValueError):
+                replay_directory(d)

@@ -1,6 +1,6 @@
 # ADR-056: Controlled active APIC subtree publication
 
-- **Status:** Accepted for q35 publication and clean unmap in Run `50238124140`. Run 355 accepted controlled resume. Run 356 accepted cancellation at both endpoints. Run 357 accepted post-install cuts. Final invalidation awaits CI.
+- **Status:** Accepted for q35 publication and clean unmap in Run `50238124140`. Run 355 accepted controlled resume. Run 356 accepted cancellation at both endpoints. Run 357 accepted post-install cuts. Run 358 accepted final invalidation on single-BSP q35.
 - **Date:** 2026-12-16
 - **Scope:** QEMU-only, single-BSP, IF=0 publication of the already-audited APIC page-table suffix.
 - **Related:** ADR-031, ADR-049, ADR-050, ADR-051, ADR-052, ADR-053, ADR-054, ADR-055.
@@ -940,3 +940,11 @@ BSP with the owner retained. These controlled pauses assume completed
 instructions, stable CPU state and a single BSP. They do not establish
 recovery from asynchronous faults, remote TLB invalidation or MMIO
 safety. Gate A.2 review follows exact-commit CI.
+
+### Run 358 — final invalidation accepted
+
+Run `50282049498` passed all five final cuts, including the empty prefix
+and empty suffix. The five cuts after clearing entries still passed.
+See ADR-048 for the scope of Gate A acceptance. The follow-up host
+checker reuses the same walk for live and recorded QMP output and adds
+no guest code or extra boot to the workflow.

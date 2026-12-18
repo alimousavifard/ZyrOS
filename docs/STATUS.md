@@ -1,4 +1,48 @@
-## WP05 A.2.2.3-05 — final invalidation pending CI
+## WP05 Gate A.2 review — q35 lifecycle accepted, host replay pending CI
+
+[Run 358](https://github.com/alimousavifard/ZyrOS/actions/runs/50282049498)
+passed on main at `dd264d83d23cfc17300a5594dc1525e2b1d2c83c`.
+All 288 source files matched the A.2.2.3-05 candidate. The 520 Python
+tests included both QMP socket cases. Nine regular boots and the separate
+terminal inspection passed. All eight reclaiming paths returned to 11
+active tables, zero APIC target aliases and 16 free frames. The five final
+INVLPG boundaries and all five unlink boundaries were exercised.
+
+[ADR-048](decisions/ADR-048-xapic-ioapic-discovery-safe-initialization.md)
+records the review. Acceptance covers a four-level, single-BSP q35 guest
+with IF clear. Gate B still needs a separate first-access review.
+
+### Host validation candidate
+
+Run the same checks on an extracted boot diagnostics artifact.
+
+```sh
+python3 scripts/check_apic_publication.py --replay-dir path/to/diagnostics
+```
+
+The new CI step uses the existing logs. It adds no VM boot. The live
+and recorded walkers compare halted CR0, CR3, CR4 and EFER with the
+guest snapshot before reading any table. Each profile uses its own root.
+For example, Run 358 used 0xff91000 for prepared descriptors and
+0xff7d000 for the terminal walk. Replaying logs can catch inconsistent
+evidence. It cannot independently observe TLB contents or attest origin.
+
+Local checks used Rust 1.100.1 and QEMU 10.0.13, q35, one BSP, 256 MiB,
+network disabled and QMP over stdio.
+
+- Both the Run 358 and local diagnostic sets passed replay. All nine
+  local profiles, a live terminal inspection and three repeats passed.
+- All 133 APIC tests passed. The full suite passed 524 of 526 directly.
+  Two filesystem socket fixtures hit EPERM during bind. The protocol
+  tests passed separately over connected pairs.
+- Kernel sources and build flags are unchanged. Production and exception
+  ELF hashes match Run 358 at 480,304 and 716,296 bytes. Run 358 peak
+  bootstrap stack use was 28,264 bytes with 37,016 bytes remaining.
+
+Next, confirm host replay in CI and review the lifetime and failure paths
+of a proposed bounded register accessor before any volatile MMIO.
+
+## WP05 A.2.2.3-05 — final invalidation passed Run 358
 
 After removing both leaves and all three parents, the BSP starts a new
 four-address INVLPG batch. It keeps all three frames until invalidation
@@ -36,8 +80,7 @@ Local evidence uses Rust 1.100.1 and QEMU 10.0.13 with one q35 BSP,
   Headroom is 37,016 bytes, 4,248 above the 32 KiB floor. The new checks
   use existing profiles, frames and scratch storage.
 
-Check all five final splits in CI on the candidate commit, then review
-Gate A.2 against its acceptance criteria. Coverage is limited to controlled
+Run 358 confirmed all five final splits. Coverage is limited to controlled
 instruction boundaries on a single BSP with IF clear. Gate B remains
 blocked pending a separate first-access review. No MMIO was added.
 

@@ -1,3 +1,12 @@
+## WP05 Gate A.2 — q35 review and repeatable host checks
+
+- `test(apic): replay Gate A.2 and bind the halted walk to guest CPU state`
+- Based on Run `50282049498` at `dd264d83d23cfc17300a5594dc1525e2b1d2c83c`.
+- Cross-check the root, CPU state and transaction plan per boot.
+  Replay existing serial, debug and monitor logs with the live walker.
+- Gate A.2 accepted in the tested scope. New host checks await CI.
+  No kernel or MMIO changes.
+
 ## WP05 A.2.2.3-05 — resume the final local invalidation
 
 - `feat(apic): resume the final TLB flush before frame handoff`
@@ -5,7 +14,7 @@
 - Start a fresh batch after clearing the root slot. Recheck the detached
   tables and their aliases while retaining all three tokens. Execute
   only the remaining addresses and repeat the final absence audit.
-- Test all five cuts in existing profiles. Candidate CI is pending.
+- Test all five cuts in existing profiles. Run 358 passed.
 
 ## WP05 A.2.2.3-04 — resume a partially completed local flush
 

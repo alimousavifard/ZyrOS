@@ -553,6 +553,9 @@ jobs:
           KERNEL_PATH="$ELF" bash scripts/make-iso.sh
           python3 scripts/check_apic_publication.py "$ISO_OUTPUT"
 
+      - name: Replay Gate A.2 from the boot diagnostics
+        run: python3 scripts/check_apic_publication.py --replay-dir build
+
       - name: Package full source with generated platform lockfile
         if: always() && hashFiles('platform/Cargo.lock') != ''
         shell: bash

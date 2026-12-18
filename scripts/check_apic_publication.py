@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Boot the terminal q35 image and independently walk its halted page tables."""
+"""Check live q35 publication or replay the Gate A.2 boot diagnostics."""
 
 import argparse
 import json
@@ -89,7 +89,7 @@ def check_cycle(serial, profile=None):
         require(rows.pop(1) == f"[APIC-LIVE-FLUSH-COMPLETE] prefix={completed} "
                 f"suffix={4-completed} total=4 root_unchanged=1 held_tokens=3",
                 "wrong post-install invalidation suffix or missing root proof")
-    _, _, before = check_mapping(serial, rows, terminal=False, rollback=bool(cancel))
+    _, index, before = check_mapping(serial, rows, terminal=False, rollback=bool(cancel))
     if cut:
         active = before + 3 - max(0, cut - 2)
         require(rows.pop(5) == f"[APIC-LIVE-RESUMED] cleared={cut} remaining={5-cut} "
@@ -109,6 +109,7 @@ def check_cycle(serial, profile=None):
             and rows[8].startswith("[APIC-RETAINED-ABORT] frames_cleared=3 zero_entries=1536 "
                                    "frames_released=3 free_frames=16 ")
             and rows[8].endswith(" status=passed"), "out-of-order reclaim")
+    return index, before
 
 
 def check_mapping(serial, rows, terminal, rollback=False):
@@ -182,25 +183,126 @@ def qmp(proc, command, **arguments):
             return msg["return"]
 
 
-def inspect(proc, installed, index, log):
-    def monitor(command):
-        reply = qmp(proc, "human-monitor-command", **{"command-line": command})
-        print(command, reply, sep="\n", file=log, flush=True)
-        return reply
+def one_line(serial, prefix):
+    rows = [line for line in serial.splitlines() if line.startswith(prefix)]
+    require(len(rows) == 1, f"expected one {prefix} record")
+    return rows[0]
+
+
+def cpu_snapshot(serial):
+    # The allocator can place the root at different addresses across boots.
+    # Bind each walk to the CPU and paging records from that same boot.
+    madt = one_line(serial, "[ACPI-MADT] available=")
+    require(" processors=1 io_apics=1 " in madt and madt.endswith(
+        f" local_apic={PAGES[0]:#018x} checksum=valid"), "unexpected q35 topology")
+    require(one_line(serial, "[APIC-BASE]") ==
+            f"[APIC-BASE] mode=xapic physical_base={PAGES[0]:#018x} raw={PAGES[0] | 0x900:#018x} "
+            "bsp=1 madt_reconciliation=match", "expected xAPIC BSP")
+    cpu = re.fullmatch(r"\[CPU\] CR0=(0x[0-9a-f]{16}) CR3=(0x[0-9a-f]{16}) "
+                       r"CR4=(0x[0-9a-f]{16}) EFER=(0x[0-9a-f]{16})",
+                       one_line(serial, "[CPU] CR0="))
+    require(cpu, "invalid CPU snapshot")
+    state = {k: int(v, 16) for k, v in zip(("CR0", "CR3", "CR4", "EFER"), cpu.groups())}
+    root = state["CR3"] & ~4095
+    # CR0.PG/WP/PE, CR4.PAE without LA57 and EFER.LMA/NXE.
+    require(0x100000 <= root < 256 << 20 and state["CR0"] & 0x80010001 == 0x80010001
+            and state["CR4"] & (1 << 5) and not state["CR4"] & (1 << 12)
+            and state["EFER"] & 0xc00 == 0xc00, "expected four-level long mode with NX")
+    require(one_line(serial, "[PAGING] levels=").startswith(f"[PAGING] levels=4 root={root:#018x} "),
+            "paging root differs from CR3")
+    return state
+
+
+def inspect(monitor, serial, debug):
+    installed, index = check_log(serial, debug)
+    state = cpu_snapshot(serial)
+    regs = monitor("info registers")
+    for name, expected in {**state, "HLT": 1, "CPL": 0, "RFL": None}.items():
+        values = re.findall(rf"\b{name}=([^\s]+)", regs)
+        require(len(values) == 1 and re.fullmatch(r"[0-9a-fA-F]{1,16}", values[0]),
+                f"missing or ambiguous {name}")
+        value = int(values[0], 16)
+        if name == "RFL":
+            require(not value & 512, "expected IF clear")
+        else:
+            require(value == expected, f"unexpected halted {name}")
 
     def read(address):
         words = []
         for line in monitor(f"xp /512gx {address:#x}").splitlines():
             location, values = line.split(":", 1)
             require(int(location, 16) == address + len(words)*8, "discontinuous table dump")
+            require(re.fullmatch(r"(?:\s+0x[0-9a-fA-F]{1,16})+\s*", values), "invalid table words")
             words.extend(int(v, 16) for v in values.split())
         return words
 
-    regs = monitor("info registers")
-    fields = dict(re.findall(r"\b(CR3|HLT|CPL|RFL)=([0-9a-fA-F]+)", regs))
-    require(fields["HLT"] == "1" and fields["CPL"] == "0"
-            and not int(fields["RFL"], 16) & 512, "expected halted BSP with IF clear")
-    walk(int(fields["CR3"], 16) & ~4095, installed, index, read)
+    walk(state["CR3"] & ~4095, installed, index, read)
+
+
+def replay_walk(serial, debug, trace):
+    # The shared walker requests the next address. Never let a recorded
+    # command select a page or trigger a real monitor operation.
+    blocks = iter(re.split(r"(?=^xp )", trace.replace("\r\n", "\n"), flags=re.M))
+
+    def recorded(command):
+        block = next(blocks, "")
+        heading, _, reply = block.partition("\n")
+        require(heading == command, f"expected recorded {command}")
+        return reply.rstrip()
+
+    inspect(recorded, serial, debug)
+    require(next(blocks, None) is None, "unexpected extra table dump")
+
+
+def check_plan(serial, profile):
+    index, before = check_cycle(serial, profile)
+    root = cpu_snapshot(serial)["CR3"] & ~4095
+    # A self-consistent live cycle can still disagree with its source plan.
+    tokens = one_line(serial, "[APIC-ACTIVE-TXN-PLAN]").split()[1:]
+    plan = dict(token.split("=", 1) for token in tokens)
+    require(len(plan) == len(tokens), "duplicate plan field")
+    expected = dict(pages=2, guard_pages=2, active_tables=before, missing_tables=3,
+                    frames_zeroed=3, frames_released=3, aliases=0, tlb_plans=4,
+                    pat_uc_index=index, paging_levels=4, target_missing_parent_table=f"{root:#018x}",
+                    target_missing_parent_index=508, leading_guard_missing_parent_table=f"{root:#018x}",
+                    leading_guard_missing_parent_index=507, paging_state_verified=1, nxe_enabled=1,
+                    apic_base_verified=1, active_root_unchanged=1, interrupts_disabled=1, status="passed")
+    for key, value in expected.items():
+        require(plan.get(key) == str(value), f"{profile} inconsistent plan field {key}")
+    require(one_line(serial, "[APIC-RETAINED-ABORT]") ==
+            "[APIC-RETAINED-ABORT] frames_cleared=3 zero_entries=1536 frames_released=3 free_frames=16 "
+            "conflict_rejected=1 atomic_parent_zero=1 bad_slots_rejected=2 "
+            "active_root_pte_writes=0 tlb_invalidations=0 status=passed", "incomplete release proof")
+
+
+def replay_directory(directory):
+    def read(name):
+        return (directory / f"qemu-{name}.log").read_text()
+
+    normal = read("normal-serial")
+    cpu_snapshot(normal)
+    debug = read("normal-debugcon")
+    forbidden = ("[FAIL]", "[PANIC]", "_FAILED", "ZYROS_APIC_LIVE_", "[APIC-LIVE-",
+                 "[APIC-RETAINED-", "[APIC-ACTIVE-", "[APIC-PARENT-CAS-PROBE]")
+    require(debug.splitlines().count("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE") == 1
+            and not any(marker in normal + debug for marker in forbidden),
+            "missing normal boot or unexpected transaction")
+    for profile in CUTS:
+        serial = (directory / f"{profile}-serial.log").read_text()
+        debug = (directory / f"{profile}-debugcon.log").read_text()
+        require(debug.splitlines().count("[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED") == 1
+                and "_FAILED" not in debug and DONE not in debug, f"{profile} invalid debug evidence")
+        # Only the intentional INT3 profile ends in an exception.
+        if profile == "qemu-exception":
+            require(serial.count("[PANIC]") == 1 and "[EXCEPTION] vector=3 " in serial
+                    and serial.rstrip().endswith("[PANIC] ZyrOS halted after a CPU exception."),
+                    "expected controlled INT3")
+        else:
+            require("[PANIC]" not in serial, f"{profile} unexpected panic")
+        check_plan(serial, profile)
+    replay_walk(read("apic-publication-serial"), read("apic-publication-debugcon"),
+                read("apic-publication-walk"))
+    print("Gate A.2 q35 replay passed. Normal boot, eight reclaiming cycles and halted BSP verified.")
 
 
 def boot(iso, firmware):
@@ -232,9 +334,13 @@ def boot(iso, firmware):
                                          **{"command-line": "info registers"}):
                     time.sleep(0.01)
             qmp(proc, "stop")
-            installed, index = check_log(serial.read_text(), debug.read_text())
             with trace.open("w") as log:
-                inspect(proc, installed, index, log)
+                def monitor(command):
+                    reply = qmp(proc, "human-monitor-command", **{"command-line": command})
+                    print(command, reply, sep="\n", file=log, flush=True)
+                    return reply
+
+                inspect(monitor, serial.read_text(), debug.read_text())
             qmp(proc, "quit")
             require(proc.wait(timeout=5) == 0, "QEMU shutdown failed")
         finally:
@@ -252,12 +358,15 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("iso", nargs="?")
     mode.add_argument("--cycle-log", type=Path)
+    mode.add_argument("--replay-dir", type=Path, help="extracted zyros-boot-diagnostics directory")
     parser.add_argument("--firmware", action="append", default=[])
     parser.add_argument("--profile", choices=CUTS)
     args = parser.parse_args()
     signal.signal(signal.SIGALRM, timeout)
     signal.alarm(45)
-    if args.cycle_log:
+    if args.replay_dir:
+        replay_directory(args.replay_dir)
+    elif args.cycle_log:
         check_cycle(args.cycle_log.read_text(), args.profile or args.cycle_log.name.removesuffix("-serial.log"))
     else:
         boot(args.iso, args.firmware)

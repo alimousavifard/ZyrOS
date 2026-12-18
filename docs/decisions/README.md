@@ -43,7 +43,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [046](ADR-046-apic-base-mode-snapshot.md) | Read-only IA32_APIC_BASE mode snapshot | Proposed — WP03 exact-commit CI pending |
 
 | [047](ADR-047-detached-apic-mmio-mapping.md) | ADR-047: Detached test-only APIC UC mapping transaction | Accepted after exact-commit CI Run `49309782137` |
-| [048](ADR-048-xapic-ioapic-discovery-safe-initialization.md) | ADR-048: Staged xAPIC/IOAPIC discovery and fail-closed masking | Partially accepted — Gate A.1 accepted by CI #300; Gate A.2/B pending |
+| [048](ADR-048-xapic-ioapic-discovery-safe-initialization.md) | ADR-048: Staged xAPIC/IOAPIC discovery and fail-closed masking | Gate A.1 accepted by CI #300. Gate A.2 accepted on single-BSP q35 through Run 358. Gate B awaits review |
 | [049](ADR-049-wp05-active-root-apic-window-preflight.md) | WP05 active-root APIC window and transaction gates | A.2.1 accepted by CI #303; A.2.2.1 planning candidate |
 | [050](ADR-050-active-page-table-hhdm-nx-precondition.md) | WP05 active page-table HHDM NX precondition | Proposed; CI #308 completed ten-frame topology; NX transaction is ADR-051 candidate |
 | [051](ADR-051-active-table-hhdm-nx-transaction.md) | Transactional NX hardening for active page-table HHDM aliases | Accepted for QEMU-only single-BSP path by Run `49592809932` |
@@ -51,6 +51,6 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [053](ADR-053-active-apic-mmio-pte-publication.md) | Transactional publication of active-root APIC UC mappings | Accepted for the q35 publication path in Run 354 |
 | [054](ADR-054-active-apic-path-plan.md) | Read-only active APIC page-table path and CPU-state model | Accepted for read-only planning by exact-commit CI Run `49631331514` |
 | [055](ADR-055-offline-apic-subtree-construction.md) | WP05 offline APIC page-table suffix construction and ownership | Accepted — exact-commit CI Run `49718908271` |
-| [056](ADR-056-controlled-active-apic-subtree-publication.md) | Controlled active APIC subtree publication | Accepted for q35 publication and clean unmap in Run 354. Run 355 accepted resume. Run 356 accepted endpoint cancellation. Run 357 accepted post-install cuts. Final invalidation awaits CI |
+| [056](ADR-056-controlled-active-apic-subtree-publication.md) | Controlled active APIC subtree publication | Accepted for q35 publication and clean unmap in Run 354. Run 355 accepted resume. Run 356 accepted endpoint cancellation. Run 357 accepted post-install cuts. Run 358 accepted final invalidation on single-BSP q35 |
 
 **WP05 next review** covers the eight live unmap cycles, followed by partial-failure recovery. Gate B remains closed.
