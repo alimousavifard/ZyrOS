@@ -1,3 +1,12 @@
+## WP05 A.2.2.3-03 — cancel a live installation before verification
+
+- `feat(apic): roll back controlled cancellation after root installation`
+- Based on Run `50241336853` at `aeff67057b15766733fe842e5a374bd62148b455`.
+- Track the completed invalidation batch and audit the retained suffix
+  before teardown. Test cancellation in two capacity profiles without
+  adding a boot. Keep the terminal publication proof independent.
+- Exact-commit CI is pending.
+
 ## WP05 A.2.2.3-02 — resume a paused APIC teardown
 
 - `feat(apic): revalidate and resume a paused teardown on the BSP`
@@ -5,7 +14,7 @@
 - Reuse five specialized boots to test the five clear boundaries.
   Preserve three uninterrupted controls and the terminal inspection.
 - Resume only after a full retained-page and live-path audit. Keep
-  uncertain states terminal. Exact-commit CI is pending.
+  uncertain states terminal. Run 355 passed.
 
 ## WP05 02c-3h and A.2.2.3-01 — unmap and reclaim
 

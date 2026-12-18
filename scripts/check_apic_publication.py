@@ -49,6 +49,12 @@ CUTS = {
 }
 
 
+CANCELLATIONS = {
+    "qemu-buddy-capacity-bitmap": ("install", 0),
+    "qemu-buddy-capacity-prepared-descriptors": ("flush", 4),
+}
+
+
 def check_cycle(serial, profile=None):
     """Require live proof, then unmap, then scrub and release in this order."""
     stack = "[STACK-CHECKPOINT] phase=buddy_apic_"
@@ -58,9 +64,15 @@ def check_cycle(serial, profile=None):
         "[APIC-LIVE-", stack + "published ", clear, release, "[APIC-RETAINED-ABORT]"))]
     require(profile is None or profile in CUTS, "unknown APIC cycle profile")
     cut = CUTS.get(profile, 0)
-    require(len(rows) == 9 + bool(cut) and "[FAIL]" not in serial,
+    cancel = CANCELLATIONS.get(profile)
+    require(len(rows) == 9 + bool(cut) + bool(cancel) and "[FAIL]" not in serial,
             "missing or duplicate APIC cycle record")
-    _, _, before = check_mapping(serial, rows, terminal=False)
+    if cancel:
+        stage, completed = cancel
+        require(rows.pop(1) == f"[APIC-LIVE-CANCELLED] after={stage} "
+                f"completed_invlpg={completed} held_tokens=3",
+                "wrong cancellation boundary or incomplete TLB batch")
+    _, _, before = check_mapping(serial, rows, terminal=False, rollback=bool(cancel))
     if cut:
         active = before + 3 - max(0, cut - 2)
         require(rows.pop(5) == f"[APIC-LIVE-RESUMED] cleared={cut} remaining={5-cut} "
@@ -76,7 +88,7 @@ def check_cycle(serial, profile=None):
             and rows[8].endswith(" status=passed"), "out-of-order reclaim")
 
 
-def check_mapping(serial, rows, terminal):
+def check_mapping(serial, rows, terminal, rollback=False):
     pub = re.fullmatch(r"\[APIC-LIVE-PUBLISHED\] parent_level=4 parent_index=508 "
                        r"entry=(0x[0-9a-f]{16}) publications=1 retries=0 pre_invlpg=4", rows[0])
     require(pub, "bad publication")
@@ -97,7 +109,10 @@ def check_mapping(serial, rows, terminal):
                          r".+ high_water_bytes=(\d+) headroom_bytes=(\d+) canary_bytes=256", rows[3])
     require(stack and sum(map(int, stack.groups())) + 256 == 65536 and int(stack[2]) >= 32768,
             "invalid terminal stack checkpoint")
-    verified = re.fullmatch(r"\[APIC-LIVE-VERIFIED\] targets=2 guards=2 post_invlpg=4 "
+    require(not (terminal and rollback), "terminal image must hold a verified mapping")
+    proof = ("[APIC-LIVE-ROLLBACK-ONLY] checked_words=1536" if rollback
+             else "[APIC-LIVE-VERIFIED]")
+    verified = re.fullmatch(re.escape(proof) + r" targets=2 guards=2 post_invlpg=4 "
                             r"tables_before=(\d+) tables_after=(\d+) held_tokens=3 free_frames=13 "
                             rf"cpu_unchanged=1 mmio_dereferences=0 terminal={int(terminal)}", rows[4])
     require(verified and int(verified[2]) == int(verified[1]) + 3 and int(verified[1]) > 0,

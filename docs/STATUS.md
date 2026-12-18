@@ -1,4 +1,47 @@
-## WP05 A.2.2.3-02 — single-pause recovery pending CI
+## WP05 A.2.2.3-03 — controlled cancellation pending CI
+
+After a successful parent CAS, two existing capacity tests now cancel
+before verification. The bitmap test cancels before local invalidation.
+The prepared-descriptor test cancels after all four invalidations.
+Each must audit all 1,536 words and emit a rollback-only record. Five
+profiles retain their teardown pauses and one remains uninterrupted.
+
+Local validation used Rust 1.100.1 and QEMU 10.0.13 on q35 with one
+BSP, 256 MiB, networking off and QMP over stdio.
+
+- All nine standard boots and the terminal test passed. Eight cycles
+  returned from 14 tables to 11 with zero target aliases and all 16
+  frames free. The normal image had no live markers.
+- Both cancellation traces showed one installation, one four-address
+  batch after installation, five clears and one final four-address
+  batch. Including preflight and the private probe each used 24 INVLPGs.
+  Independent QMP reads after halt found the root slot and all 1,536
+  retained-page words zero in both profiles.
+- Sixteen separately mutated images halted with three tokens held and
+  no frame handoff. QMP readback verified each expected prefix of zero
+  through five removals. The atomic clear harness passed 272 cases.
+- The production ELF is identical to Run 355 at 480,304 bytes. The
+  exception ELF grew by 264 bytes to 711,968 with unchanged BSS.
+  Peak stack use stayed at 27,992 bytes, leaving 37,288 bytes free.
+- Both Memory Core configurations passed host and freestanding checks.
+  All 121 APIC Python tests passed. Of 514 Python tests, 512 passed
+  directly. Two filesystem socket fixtures hit EPERM at setup. Both
+  protocol cases passed separately with connected socket pairs.
+
+Next, review both cancellation records in CI. Exercise an interrupted
+invalidation batch before considering any extension to Gate A. Partial
+batches and uncertain ownership still halt. No MMIO or SMP is enabled.
+
+## CI Run 50241336853 — A.2.2.3-02 accepted
+
+Run 355 passed at `aeff67057b15766733fe842e5a374bd62148b455`.
+All 288 source files matched the candidate. All 511 Python tests,
+nine standard boots and the terminal inspection passed. The five
+pauses left 14, 14, 13, 12 and 11 active tables respectively. Each
+resumed once and recovered all frames. Three clean controls passed.
+The independent terminal dump confirmed both guards and the subtree.
+
+## WP05 A.2.2.3-02 — single-pause recovery passed Run 355
 
 The QEMU-only owner can resume once after a verified removal. The
 five cut points cover both leaves and all three parent links. A pause

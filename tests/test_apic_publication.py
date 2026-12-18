@@ -171,11 +171,64 @@ class ResumeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_cycle(log.replace(marker, marker.replace(old, new)), "qemu-cr3-rollback")
 
-    def test_controls_never_resume(self):
-        for suffix in ("bitmap", "prepared-descriptors", "committed-descriptors"):
-            profile = "qemu-buddy-capacity-" + suffix
-            check_cycle(CYCLE, profile)
-            with self.assertRaises(ValueError):
-                check_cycle(CYCLE + self.receipt(1, 14), profile)
+    def test_uninterrupted_control(self):
+        profile = "qemu-buddy-capacity-committed-descriptors"
+        check_cycle(CYCLE, profile)
+        with self.assertRaises(ValueError):
+            check_cycle(CYCLE + self.receipt(1, 14), profile)
         with self.assertRaises(ValueError):
             check_cycle(CYCLE, "qemu-unknown")
+
+
+class CancellationTests(unittest.TestCase):
+    stages = (("qemu-buddy-capacity-bitmap", "install", 0),
+              ("qemu-buddy-capacity-prepared-descriptors", "flush", 4))
+    proof = "[APIC-LIVE-ROLLBACK-ONLY] checked_words=1536"
+
+    def cancelled(self, stage, count):
+        marker = (f"[APIC-LIVE-CANCELLED] after={stage} completed_invlpg={count} "
+                  "held_tokens=3")
+        rows = CYCLE.replace("[APIC-LIVE-VERIFIED]", self.proof).splitlines()
+        rows.insert(2, marker)
+        return rows
+
+    def test_both_boundaries_require_exact_receipts(self):
+        for profile, stage, count in self.stages:
+            rows = self.cancelled(stage, count)
+            log = "\r\n".join(rows)
+            check_cycle(log, profile)
+            for wrong in (None, "qemu-buddy-capacity-committed-descriptors",
+                          "qemu-exception", next(p for p, _, _ in self.stages if p != profile)):
+                with self.assertRaises(ValueError):
+                    check_cycle(log, wrong)
+            with self.assertRaises(ValueError):
+                check_cycle(CYCLE, profile)
+            with self.assertRaises(ValueError):
+                check_log(log, DONE)
+
+    def test_reject_wrong_stage_counts_and_false_commit(self):
+        for profile, stage, count in self.stages:
+            rows = self.cancelled(stage, count)
+            log = "\n".join(rows)
+            for old, new in ((self.proof, "[APIC-LIVE-VERIFIED]"),
+                             ("checked_words=1536", "checked_words=1535"),
+                             ("post_invlpg=4", "post_invlpg=8"),
+                             (f"completed_invlpg={count}", "completed_invlpg=3"),
+                             (f"after={stage}", "after=unknown"),
+                             ("held_tokens=3", "held_tokens=2"),
+                             ("mmio_dereferences=0", "mmio_dereferences=1")):
+                with self.subTest(profile=profile, field=old), self.assertRaises(ValueError):
+                    check_cycle(log.replace(old, new, 1), profile)
+
+    def test_reject_missing_duplicate_or_late_cancellation(self):
+        for profile, stage, count in self.stages:
+            rows = self.cancelled(stage, count)
+            for i in range(1, len(rows)):
+                for replacement in ([], [rows[i], rows[i]]):
+                    with self.assertRaises(ValueError):
+                        check_cycle("\n".join(rows[:i] + replacement + rows[i+1:]), profile)
+                if i != 2:
+                    swapped = rows.copy()
+                    swapped[2], swapped[i] = swapped[i], swapped[2]
+                    with self.assertRaises(ValueError):
+                        check_cycle("\n".join(swapped), profile)

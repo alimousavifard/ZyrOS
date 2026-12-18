@@ -5,6 +5,37 @@ use super::*;
 
 const FAILED: Error = Error::LiveUnmapFailed;
 
+// Each variant describes a completed boundary, never an in-flight write.
+// Consume the cut so recovery cannot repeat the post-install invalidation.
+pub(super) enum Cut {
+    Installed,
+    Flushed(usize),
+}
+
+impl Cut {
+    pub(super) fn finish_flush(
+        self,
+        candidate: ApicMmioCandidate,
+        base: &OfflineBaseline,
+        plans: &WindowPlans,
+    ) -> Result<usize, Error> {
+        match self {
+            Self::Installed => {
+                serial::write_str(
+                    "[APIC-LIVE-CANCELLED] after=install completed_invlpg=0 held_tokens=3\r\n",
+                );
+                invalidate_private_window(candidate, base, plans)
+            }
+            Self::Flushed(count) => {
+                serial::write_str("[APIC-LIVE-CANCELLED] after=flush completed_invlpg=");
+                serial::write_dec_u64(count as u64);
+                serial::write_str(" held_tokens=3\r\n");
+                Ok(count)
+            }
+        }
+    }
+}
+
 // Only a sticky Accessed transition is legal. These pages are never
 // written through their APIC addresses, so a Dirty bit is a conflict.
 #[inline(never)]
@@ -97,7 +128,7 @@ fn audit_edges(
 }
 
 // Spread the five cut points across existing single-BSP boots. The other
-// three profiles exercise the uninterrupted path with the same code.
+// three profiles cover two post-install cancellations and one clean control.
 const PAUSE_AFTER: usize = if cfg!(feature = "qemu-exception-test") {
     1
 } else if cfg!(feature = "qemu-ist-test") {
@@ -214,6 +245,20 @@ fn audit_partial(
             return Err(FAILED);
         }
     }
+    audit_words(reader, fresh, frames, cleared, linked)
+}
+
+// Check all retained pages both on cancellation (zero clears) and when
+// resuming a partial teardown. An absent entry must be exactly zero.
+#[inline(never)]
+pub(super) fn audit_words(
+    reader: &AuditedPathReader<'_>,
+    fresh: &PreparedActiveApicTransaction,
+    frames: &[u64],
+    cleared: usize,
+    linked: usize,
+) -> Result<(), Error> {
+    let window = fresh.window;
     for (i, &pa) in frames.iter().enumerate() {
         let level = (3 - i) as u8;
         if reader

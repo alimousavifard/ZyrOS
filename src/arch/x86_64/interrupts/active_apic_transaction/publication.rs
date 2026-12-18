@@ -189,12 +189,39 @@ pub(super) fn run<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>
     halt_forever()
 }
 
-// This receipt is private and consumed once by the teardown path.
+// Evidence of a live path. Only the terminal image may retain it without
+// teardown. In every other profile this receipt authorizes removal only.
 #[cfg_attr(feature = "qemu-apic-publication-test", allow(dead_code))]
 struct Published {
     access: ParentAccess,
     installed: u64,
     tables: usize,
+}
+
+// A cancellation is a known caller decision after our CAS. Never turn
+// a failed CAS, a partial INVLPG batch or an audit error into a request
+// to reclaim potentially shared frames.
+enum PostInstall {
+    Continue(usize),
+    #[cfg(not(feature = "qemu-apic-publication-test"))]
+    Cancel(unmap::Cut),
+}
+
+fn post_install(
+    candidate: ApicMmioCandidate,
+    base: &OfflineBaseline,
+    plans: &WindowPlans,
+) -> Result<PostInstall, Error> {
+    #[cfg(not(feature = "qemu-apic-publication-test"))]
+    if cfg!(feature = "qemu-buddy-capacity-bitmap-test") {
+        return Ok(PostInstall::Cancel(unmap::Cut::Installed));
+    }
+    let post = invalidate_private_window(candidate, base, plans)?;
+    #[cfg(not(feature = "qemu-apic-publication-test"))]
+    if cfg!(feature = "qemu-buddy-capacity-prepared-descriptors-test") {
+        return Ok(PostInstall::Cancel(unmap::Cut::Flushed(post)));
+    }
+    Ok(PostInstall::Continue(post))
 }
 
 #[inline(never)]
@@ -255,7 +282,18 @@ fn publish<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
     serial::write_dec_u64(pre as u64);
     serial::write_str("\r\n");
 
-    let post = invalidate_private_window(candidate, base, owner.post)?;
+    let (post, rollback) = match post_install(candidate, base, owner.post)? {
+        PostInstall::Continue(count) => (count, false),
+        #[cfg(not(feature = "qemu-apic-publication-test"))]
+        PostInstall::Cancel(cut) => {
+            owner.check_unlinked()?;
+            owner.audit_zone()?;
+            verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+            // Complete a missing flush exactly once. A completed batch
+            // is already checked by invalidate_private_window on return.
+            (cut.finish_flush(candidate, base, owner.post)?, true)
+        }
+    };
     if post != pre
         || reader.load(
             parent.table_physical_address,
@@ -275,19 +313,25 @@ fn publish<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
     let tables = &storage[..after];
     audit_active_table_hhdm(active, direct, tables)?;
     audit_table_aliases(active, direct, base.pat, zone, frames)?;
-    audit_window(
-        active,
-        fresh,
-        &AuditedPathReader {
-            direct_map: direct,
-            tables,
-        },
-        frames,
-    )?;
+    let live = AuditedPathReader {
+        direct_map: direct,
+        tables,
+    };
+    #[cfg(not(feature = "qemu-apic-publication-test"))]
+    if rollback {
+        // An incomplete publication has no success receipt. Independently
+        // prove every word, including unused slots, before entering unmap.
+        unmap::audit_words(&live, fresh, frames, 0, n)?;
+    }
+    audit_window(active, fresh, &live, frames)?;
     let state = owner.audit_zone()?;
     checkpoint();
     verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
-    serial::write_str("[APIC-LIVE-VERIFIED] targets=");
+    if rollback {
+        serial::write_str("[APIC-LIVE-ROLLBACK-ONLY] checked_words=1536 targets=");
+    } else {
+        serial::write_str("[APIC-LIVE-VERIFIED] targets=");
+    }
     serial::write_dec_u64(base.window.page_count() as u64);
     serial::write_str(" guards=2 post_invlpg=");
     serial::write_dec_u64(post as u64);

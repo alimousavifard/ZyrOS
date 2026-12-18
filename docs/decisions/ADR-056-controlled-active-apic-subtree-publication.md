@@ -1,6 +1,6 @@
 # ADR-056: Controlled active APIC subtree publication
 
-- **Status:** Accepted for q35 publication and clean unmap in Run `50238124140`. The paused teardown extension awaits CI.
+- **Status:** Accepted for q35 publication and clean unmap in Run `50238124140`. Run 355 accepted controlled resume. Post-install cancellation awaits CI.
 - **Date:** 2026-12-16
 - **Scope:** QEMU-only, single-BSP, IF=0 publication of the already-audited APIC page-table suffix.
 - **Related:** ADR-031, ADR-049, ADR-050, ADR-051, ADR-052, ADR-053, ADR-054, ADR-055.
@@ -828,3 +828,43 @@ and halts. The pause never enables interrupts or leaves the call stack.
 The next separate review covers failure between publication and full
 verification. A resume after a verified clear gives no authority to
 release frames when publication itself is uncertain.
+
+### A.2.2.3-02 — accepted in Run 355
+
+Run `50241336853` on `aeff67057b15766733fe842e5a374bd62148b455`
+verified one resume at each of the five completed clear boundaries.
+Three uninterrupted controls also reclaimed their frames. The terminal
+boot retained its mapping for independent inspection.
+
+### A.2.2.3-03 — cancel before publication verification
+
+A successful root CAS makes the suffix reachable immediately. The BSP
+must keep ownership if the caller cancels before verification. Exercise
+two explicit cancellation points in existing capacity profiles.
+
+| Profile | Boundary | Post-install invalidations already done | Still owed |
+|---|---|---:|---:|
+| Bitmap | CAS completed | 0 | 4 |
+| Prepared descriptors | Full invalidation batch completed | 4 | 0 |
+
+A consumed cut records which boundary the owner reached. Recheck its
+tokens, zone and CPU state. Complete the batch once and verify its
+count. Re-read the root, re-inventory the active tree, verify the WB
+table aliases and compare all 1,536 retained entries with the intended
+subtree, including zero slots. Check the UC leaves and guards. Report
+`APIC-LIVE-ROLLBACK-ONLY` instead of granting a verified mapping.
+The common teardown still requires the unique incoming edges, clears
+all five entries bottom up and invalidates every target and guard
+before the independent absence and release checks.
+
+The host binds the expected branch to the profile. It rejects a
+success record after cancellation, swapped boundaries, incomplete
+flush counts and missing or reordered reclaim evidence. The committed
+descriptor profile remains uninterrupted. The five pause profiles
+and the independent terminal inspection keep their original roles.
+
+This decision covers controlled cancellation on a single q35 BSP
+with IF clear. A failed CAS, failed walk, partial invalidation or
+ambiguous ownership still halts with the tokens held. Gate B remains
+blocked. Test interruption inside the batch separately before extending
+the recovery contract.
