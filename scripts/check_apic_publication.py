@@ -36,15 +36,36 @@ def check_log(serial, debug):
     return entry, index
 
 
-def check_cycle(serial):
+# The host chooses the expected cut independently of guest output.
+CUTS = {
+    "qemu-exception": 1,
+    "qemu-ist": 2,
+    "qemu-cr3-rollback": 3,
+    "qemu-hhdm-nx-rollback": 4,
+    "qemu-buddy-capacity-free-blocks": 5,
+    "qemu-buddy-capacity-bitmap": 0,
+    "qemu-buddy-capacity-committed-descriptors": 0,
+    "qemu-buddy-capacity-prepared-descriptors": 0,
+}
+
+
+def check_cycle(serial, profile=None):
     """Require live proof, then unmap, then scrub and release in this order."""
     stack = "[STACK-CHECKPOINT] phase=buddy_apic_"
     clear = stack + "offline_subtree_frames_cleared "
     release = stack + "active_plan_frames_released "
     rows = [line for line in serial.splitlines() if line.startswith((
         "[APIC-LIVE-", stack + "published ", clear, release, "[APIC-RETAINED-ABORT]"))]
-    require(len(rows) == 9 and "[FAIL]" not in serial, "missing or duplicate APIC cycle record")
+    require(profile is None or profile in CUTS, "unknown APIC cycle profile")
+    cut = CUTS.get(profile, 0)
+    require(len(rows) == 9 + bool(cut) and "[FAIL]" not in serial,
+            "missing or duplicate APIC cycle record")
     _, _, before = check_mapping(serial, rows, terminal=False)
+    if cut:
+        active = before + 3 - max(0, cut - 2)
+        require(rows.pop(5) == f"[APIC-LIVE-RESUMED] cleared={cut} remaining={5-cut} "
+                f"active_tables={active} checked_words=1536 held_tokens=3 attempts=1",
+                "incorrect APIC resume position or inventory")
     require(re.fullmatch(
         r"\[APIC-LIVE-UNMAPPED\] leaves=2 parents=3 zero_entries=1536 retries=[0-5] "
         rf"unmap_invlpg=4 tables_restored={before} target_aliases=0 guards=2 "
@@ -194,10 +215,11 @@ if __name__ == "__main__":
     mode.add_argument("iso", nargs="?")
     mode.add_argument("--cycle-log", type=Path)
     parser.add_argument("--firmware", action="append", default=[])
+    parser.add_argument("--profile", choices=CUTS)
     args = parser.parse_args()
     signal.signal(signal.SIGALRM, timeout)
     signal.alarm(45)
     if args.cycle_log:
-        check_cycle(args.cycle_log.read_text())
+        check_cycle(args.cycle_log.read_text(), args.profile or args.cycle_log.name.removesuffix("-serial.log"))
     else:
         boot(args.iso, args.firmware)

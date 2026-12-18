@@ -1,4 +1,55 @@
-## WP05 02c-3h and A.2.2.3-01 — verified unmap pending CI
+## WP05 A.2.2.3-02 — single-pause recovery pending CI
+
+The QEMU-only owner can resume once after a verified removal. The
+five cut points cover both leaves and all three parent links. A pause
+after the last link still requires the final four invalidations. The
+other three specialized boots run uninterrupted. No extra profile,
+heap allocation or frame reservation is needed.
+
+Local results with Rust 1.100.1, QEMU 10.0.13, q35, 256 MiB, one
+BSP, networking off and QMP over stdio follow.
+
+| Profile | Confirmed clears at pause | Active tables at pause | Remaining clears |
+|---|---:|---:|---:|
+| Exception | 1 | 14 | 4 |
+| IST | 2 | 14 | 3 |
+| CR3 rollback | 3 | 13 | 2 |
+| HHDM NX rollback | 4 | 12 | 1 |
+| Free-block capacity | 5 | 11 | 0 |
+
+- All nine standard boots and the terminal test passed. All eight
+  reclaiming cycles restored 11 tables and 16 free frames with zero
+  target aliases. The normal boot had no live APIC markers.
+- The exception TCG trace showed one publication and exactly five
+  successful clears. The private probe and live cycle used 12 local
+  INVLPGs each. A host harness passed 272 atomic clear cases.
+- All 14 deliberately mutated images halted with three tokens held
+  and zero returns. In independent boots, QMP confirmed the expected
+  prefix in all 14 cases and five cleared words in the original image.
+- The production ELF matches Run 354 byte for byte at 480,304 bytes.
+  The exception ELF grew by 472 bytes to 711,704 with unchanged BSS.
+  Peak measured stack use grew by 32 bytes to 27,992. The lowest
+  headroom was 37,288 bytes, 4,520 bytes above the 32 KiB floor.
+- Both Memory Core configurations passed host tests and freestanding
+  checks. All 118 APIC Python tests passed. Of 511 Python tests, 509
+  passed directly. Two filesystem socket fixtures hit EPERM in setup.
+  Both protocol cases passed on connected pairs. CI retains the real
+  filesystem socket path.
+
+Review the five resume receipts and three controls on the pushed
+commit. Next, isolate errors after publication but before verification.
+Ambiguous failures retain ownership and halt. Gate B stays closed.
+
+## CI Run 50238124140 — WP05 02c-4 and A.2.2.3-01 accepted
+
+Run 354 passed at `71e34a909441667237748885f605b2ce093867f2`.
+The source archive matched all 288 files of the local 02c-3h tree.
+All 508 Python tests, nine standard boots and the terminal inspection
+passed. The eight live cycles each returned all three frames. The
+terminal dump independently confirmed both guards and 1,536 suffix
+entries. Acceptance is limited to the verified q35 single-BSP path.
+
+## WP05 02c-3h and A.2.2.3-01 — verified unmap passed Run 354
 
 Each of the eight specialized Buddy profiles now publishes two UC
 pages after its private probe. It removes both leaves and three
@@ -29,8 +80,7 @@ Local results with Rust 1.100.1 and QEMU 10.0.13 on q35, one CPU,
   fixtures hit EPERM during setup. Both protocol cases passed separately
   over connected socket pairs. The normal CI socket path is unchanged.
 
-Next, review the eight ordered cycles and the independent terminal dump
-on the exact pushed commit. Resolve partial-failure recovery separately.
+Run 354 verified the eight cycles and the independent terminal dump.
 Conflicting or uncertain state still halts with the owner in scope.
 Gate B, MMIO access and SMP remain closed.
 

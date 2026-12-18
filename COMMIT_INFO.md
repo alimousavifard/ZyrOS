@@ -1,3 +1,12 @@
+## WP05 A.2.2.3-02 — resume a paused APIC teardown
+
+- `feat(apic): revalidate and resume a paused teardown on the BSP`
+- Based on Run `50238124140` at `71e34a909441667237748885f605b2ce093867f2`.
+- Reuse five specialized boots to test the five clear boundaries.
+  Preserve three uninterrupted controls and the terminal inspection.
+- Resume only after a full retained-page and live-path audit. Keep
+  uncertain states terminal. Exact-commit CI is pending.
+
 ## WP05 02c-3h and A.2.2.3-01 — unmap and reclaim
 
 - `feat(apic): verify bottom-up unmap before returning Buddy frames`
@@ -5,7 +14,7 @@
 - Publish and verify the live window in all eight specialized boots.
   Clear the two leaves, unlink only empty children, invalidate the full
   window and prove the original inventory before scrubbing or release.
-- Keep the independent terminal inspection image. Exact CI is pending.
+- Keep the independent terminal inspection image. Run 354 passed.
 
 ## WP05 02c-3g — terminal APIC publication
 

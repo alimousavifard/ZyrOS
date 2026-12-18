@@ -1,6 +1,6 @@
 # ADR-053: Transactional publication of active-root APIC UC mappings
 
-- **Status:** Proposed — design for WP05 Gate A.2.2.2; ADR-053 design passed Run `49601175481`; guard-plan subgate A.2.2.2-01 accepted by Run `49611166261`; exact read-only path-model subgate A.2.2.2-02a is pending CI; no active APIC mapping PTE has been published.
+- **Status:** Accepted for the single-BSP q35 publication path in ADR-056, Run `50238124140`. Partial rollback and Gate B remain open.
 - **Date:** 2026-12-15
 - **Scope:** QEMU-only active-root mapping of the Local APIC and discovered IOAPIC pages into the reserved supervisor window.
 - **Related:** ADR-043, ADR-047, ADR-049, ADR-050, ADR-051, ADR-052, ADR-054.

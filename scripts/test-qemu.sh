@@ -973,7 +973,7 @@ if ! grep -Fq '[DEBUG] ZYROS_BUDDY_ZONE_INVENTORY_REPORTED' "$DEBUGCON_LOG" 2>/d
 fi
 
 if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
-  python3 scripts/check_apic_publication.py --cycle-log "$SERIAL_LOG"
+  python3 scripts/check_apic_publication.py --cycle-log "$SERIAL_LOG" --profile "$LOG_PREFIX"
   if ! grep -Fq '[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: real Buddy-backed detached page-table experiment did not complete." >&2
     exit 1

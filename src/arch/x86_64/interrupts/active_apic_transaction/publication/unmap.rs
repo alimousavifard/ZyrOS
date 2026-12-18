@@ -57,6 +57,7 @@ fn audit_edges(
     root: u64,
     base: u64,
     mask: u64,
+    linked: usize,
 ) -> Result<(), Error> {
     let mut seen = 0u8;
     for record in reader.tables {
@@ -89,50 +90,159 @@ fn audit_edges(
             seen |= 1 << i;
         }
     }
-    if seen != 0b111 {
+    if seen != (1 << linked) - 1 {
         return Err(FAILED);
     }
     Ok(())
 }
 
-// No table gets unlinked until every word of that child reads zero.
-// No frame is cleared through a mutable view during this operation.
+// Spread the five cut points across existing single-BSP boots. The other
+// three profiles exercise the uninterrupted path with the same code.
+const PAUSE_AFTER: usize = if cfg!(feature = "qemu-exception-test") {
+    1
+} else if cfg!(feature = "qemu-ist-test") {
+    2
+} else if cfg!(feature = "qemu-cr3-rollback-test") {
+    3
+} else if cfg!(feature = "qemu-hhdm-nx-rollback-test") {
+    4
+} else if cfg!(feature = "qemu-buddy-capacity-free-blocks-test") {
+    5
+} else {
+    0
+};
+
+fn leaf_word(fresh: &PreparedActiveApicTransaction, i: usize) -> Result<u64, Error> {
+    let (page, token) = fresh.evidence.page_at(i).ok_or(FAILED)?;
+    Ok(page.physical_base() | PRESENT | WRITABLE | NX_BIT | token.pat_index().leaf_flags_4k())
+}
+
+// The cursor is private to this owner and stack. Only a successful CAS
+// followed by an exact zero readback advances it. Never infer it from RAM.
+#[derive(Default)]
+struct Progress {
+    cleared: usize,
+    retries: u8,
+}
+
+enum Drain {
+    Paused,
+    Complete,
+}
+
 #[inline(never)]
 fn drain(
     reader: &AuditedPathReader<'_>,
     fresh: &PreparedActiveApicTransaction,
     frames: &[u64],
     parent: PageTableParentSlot,
-) -> Result<u8, Error> {
-    let mut retries = 0;
-    for i in 0..fresh.window.page_count() {
-        let (page, token) = fresh.evidence.page_at(i).ok_or(FAILED)?;
-        let expected =
-            page.physical_base() | PRESENT | WRITABLE | NX_BIT | token.pat_index().leaf_flags_4k();
-        retries += clear(reader, frames[2], 1, i, expected)?;
+    progress: &mut Progress,
+    pause_after: usize,
+) -> Result<Drain, Error> {
+    let leaves = fresh.window.page_count();
+    while progress.cleared < leaves + frames.len() {
+        let step = progress.cleared;
+        let retries = if step < leaves {
+            clear(reader, frames[2], 1, step, leaf_word(fresh, step)?)?
+        } else {
+            // Never unlink a table until its entire page reads zero.
+            let i = leaves + frames.len() - step - 1;
+            let level = (3 - i) as u8;
+            for index in 0..PAGE_TABLE_ENTRY_COUNT {
+                if reader.load(frames[i], level, index)? != 0 {
+                    return Err(FAILED);
+                }
+            }
+            let source = if i == 0 {
+                parent.table_physical_address
+            } else {
+                frames[i - 1]
+            };
+            let index = page_table_index(fresh.window.base().value(), level + 1);
+            clear(
+                reader,
+                source,
+                level + 1,
+                index,
+                frames[i] | PRESENT | WRITABLE | NX_BIT,
+            )?
+        };
+        progress.retries += retries;
+        progress.cleared += 1;
+        if progress.cleared == pause_after {
+            return Ok(Drain::Paused);
+        }
     }
-    for i in (0..3).rev() {
+    Ok(Drain::Complete)
+}
+
+// Recheck the *whole* prefix and suffix, including tables no longer in
+// the active inventory. Acquiring a second alias or a stray entry, even
+// outside the target slots, must prevent any further CAS or reclamation.
+#[inline(never)]
+fn audit_partial(
+    reader: &AuditedPathReader<'_>,
+    active: &PageTableInspector<'_>,
+    fresh: &PreparedActiveApicTransaction,
+    frames: &[u64],
+    cleared: usize,
+    linked: usize,
+) -> Result<(), Error> {
+    let window = fresh.window;
+    for guard in [window.leading_guard(), window.trailing_guard()] {
+        if active.translate(guard).map_err(|_| FAILED)?.is_some() {
+            return Err(FAILED);
+        }
+    }
+    for i in 0..window.page_count() {
+        let va = window.page_at(i).ok_or(FAILED)?;
+        let pa = fresh.evidence.page_at(i).ok_or(FAILED)?.0.physical_base();
+        let mut aliases = [PageTableLeafRecord::EMPTY; 1];
+        let n = active
+            .collect_physical_aliases(pa, PAGE_BYTES, &mut aliases)
+            .map_err(|_| FAILED)?;
+        if i < cleared {
+            if n != 0 || active.translate(va).map_err(|_| FAILED)?.is_some() {
+                return Err(FAILED);
+            }
+        } else if n != 1
+            || aliases[0].virtual_base() != va.value()
+            || aliases[0].table_physical_address() != frames[2]
+            || aliases[0].entry_index() != i
+            || aliases[0].raw_entry() & !ACCESSED != leaf_word(fresh, i)?
+        {
+            return Err(FAILED);
+        }
+    }
+    for (i, &pa) in frames.iter().enumerate() {
         let level = (3 - i) as u8;
-        for index in 0..PAGE_TABLE_ENTRY_COUNT {
-            if reader.load(frames[i], level, index)? != 0 {
+        if reader
+            .tables
+            .iter()
+            .any(|t| t.physical_address() == pa && t.level() == level)
+            != (i < linked)
+        {
+            return Err(FAILED);
+        }
+        // SAFETY: zone ownership and both WB aliases were just verified
+        // even for detached frames. No writer runs during this audit.
+        let entries = unsafe { reader.direct_map.mapped_page_entries(pa) }.map_err(|_| FAILED)?;
+        for slot in 0..PAGE_TABLE_ENTRY_COUNT {
+            let expected = if level == 1 && slot >= cleared && slot < window.page_count() {
+                leaf_word(fresh, slot)?
+            } else if i + 1 < linked && slot == page_table_index(window.base().value(), level) {
+                frames[i + 1] | PRESENT | WRITABLE | NX_BIT
+            } else {
+                0
+            };
+            // SAFETY: aligned, bounded loads from the same retained page.
+            let word = unsafe { load_table_word(entries, slot) }?;
+            if word != expected && (expected == 0 || word != expected | ACCESSED) {
                 return Err(FAILED);
             }
         }
-        let source = if i == 0 {
-            parent.table_physical_address
-        } else {
-            frames[i - 1]
-        };
-        let index = page_table_index(fresh.window.base().value(), level + 1);
-        retries += clear(
-            reader,
-            source,
-            level + 1,
-            index,
-            frames[i] | PRESENT | WRITABLE | NX_BIT,
-        )?;
     }
-    Ok(retries)
+    Ok(())
 }
 
 // Take the transaction by value. No error, even after a partial leaf
@@ -219,6 +329,7 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
         active.root_physical_address(),
         base.window.base().value(),
         mask,
+        frames.len(),
     )?;
     owner.audit_zone()?;
     verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
@@ -227,7 +338,70 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
     if count != pre || !covers_window(owner.pre, base.window, base.tlb_state) {
         return Err(FAILED);
     }
-    let retries = drain(&reader, &fresh, frames, parent)?;
+    let mut progress = Progress::default();
+    if let Drain::Paused = drain(&reader, &fresh, frames, parent, &mut progress, PAUSE_AFTER)? {
+        // Only the explicit pause is resumable. Any error here or in the
+        // second pass goes directly to halt_retained with all tokens.
+        let cleared = progress.cleared;
+        if !(1..=5).contains(&cleared) || cleared != PAUSE_AFTER {
+            return Err(FAILED);
+        }
+        let linked = frames.len() - cleared.saturating_sub(fresh.window.page_count());
+        owner.check_unlinked()?;
+        owner.audit_zone()?;
+        verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+        let n = active.inventory_table_frames(storage).map_err(|_| FAILED)?;
+        if n != live.tables - frames.len() + linked {
+            return Err(FAILED);
+        }
+        let tables = &storage[..n];
+        audit_active_table_hhdm(active, direct, tables)?;
+        audit_table_aliases(active, direct, base.pat, zone, frames)?;
+        let refreshed = AuditedPathReader {
+            direct_map: direct,
+            tables,
+        };
+        let root = active.root_physical_address();
+        if refreshed.parent_alias(active, base)? != live.access {
+            return Err(FAILED);
+        }
+        let entry = refreshed.load(root, 4, parent.entry_index as usize)?;
+        if (linked == 0 && entry != 0) || (linked != 0 && entry & !ACCESSED != live.installed) {
+            return Err(FAILED);
+        }
+        audit_edges(
+            &refreshed,
+            frames,
+            root,
+            base.window.base().value(),
+            mask,
+            linked,
+        )?;
+        audit_partial(&refreshed, active, &fresh, frames, cleared, linked)?;
+        owner.pre.fill_with(|| None);
+        if build_window_plans(owner.pre, base.window, base.tlb_state)? != count
+            || !covers_window(owner.pre, base.window, base.tlb_state)
+        {
+            return Err(FAILED);
+        }
+        verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+        if !matches!(
+            drain(&refreshed, &fresh, frames, parent, &mut progress, 0)?,
+            Drain::Complete
+        ) {
+            return Err(FAILED);
+        }
+        serial::write_str("[APIC-LIVE-RESUMED] cleared=");
+        serial::write_dec_u64(cleared as u64);
+        serial::write_str(" remaining=");
+        serial::write_dec_u64((progress.cleared - cleared) as u64);
+        serial::write_str(" active_tables=");
+        serial::write_dec_u64(n as u64);
+        serial::write_str(" checked_words=1536 held_tokens=3 attempts=1\r\n");
+    }
+    if progress.cleared != 5 {
+        return Err(FAILED);
+    }
     let invalidated = invalidate_private_window(candidate, base, owner.pre)?;
     if invalidated != count {
         return Err(FAILED);
@@ -242,7 +416,7 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
     audit_table_aliases(active, direct, base.pat, zone, frames)?;
     owner.verify_detached(access, candidate, active, direct, storage)?;
     serial::write_str("[APIC-LIVE-UNMAPPED] leaves=2 parents=3 zero_entries=1536 retries=");
-    serial::write_dec_u64(retries as u64);
+    serial::write_dec_u64(progress.retries as u64);
     serial::write_str(" unmap_invlpg=");
     serial::write_dec_u64(invalidated as u64);
     serial::write_str(" tables_restored=");

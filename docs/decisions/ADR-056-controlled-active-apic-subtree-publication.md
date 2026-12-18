@@ -1,6 +1,6 @@
 # ADR-056: Controlled active APIC subtree publication
 
-- **Status:** Proposed — Run 353 verified terminal publication. Eight-profile acceptance is pending.
+- **Status:** Accepted for q35 publication and clean unmap in Run `50238124140`. The paused teardown extension awaits CI.
 - **Date:** 2026-12-16
 - **Scope:** QEMU-only, single-BSP, IF=0 publication of the already-audited APIC page-table suffix.
 - **Related:** ADR-031, ADR-049, ADR-050, ADR-051, ADR-052, ADR-053, ADR-054, ADR-055.
@@ -795,3 +795,36 @@ tokens held, even if the root entry already reads zero.
 This is a controlled unmap of a completely verified installation.
 Automatic recovery after a partial failure is still open. No MMIO
 access, AP startup, interrupt enable or remote shootdown is authorized.
+
+### 02c-4 and A.2.2.3-01 — accepted in Run 354
+
+Run `50238124140` at `71e34a909441667237748885f605b2ce093867f2`
+verified the same 288 source files as the 02c-3h candidate. Eight
+specialized boots each published one subtree, verified both UC pages
+and guards, then returned from 14 active tables to 11 with zero target
+aliases. All three tokens returned to the original 16-frame zone.
+Normal boot had no live markers. The halted terminal image preserved
+its mapping for an independent four-table QMP walk. This acceptance
+covers four-level q35, one BSP with IF clear and no MMIO access.
+
+### A.2.2.3-02 — resume one controlled pause during teardown
+
+Exercise a single pause after each possible successful prefix without
+adding a boot. The exception and IST tests pause after leaf 1 and leaf
+2. The CR3 and HHDM NX rollback tests pause after unlinking the PT and
+PD. The free-block capacity test pauses after clearing the root slot,
+before the required final invalidation. The other three capacity tests
+run uninterrupted. The host requires the assigned profile and position.
+
+Keep the cursor on the owning stack. Advance it only after a successful
+atomic clear and zero readback. Before resuming, check ownership, CPU
+state, the exact root slot, the remaining links and all 1,536 words,
+including detached pages. Independently count target aliases, verify
+the guards and rebuild the four local invalidations. Apply only the
+remaining clears and require the same post-unmap checks in both paths.
+A second pause, failed CAS or any uncertain audit retains all tokens
+and halts. The pause never enables interrupts or leaves the call stack.
+
+The next separate review covers failure between publication and full
+verification. A resume after a verified clear gives no authority to
+release frames when publication itself is uncertain.

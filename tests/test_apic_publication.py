@@ -133,3 +133,49 @@ class LiveCycleTests(unittest.TestCase):
         for bad in ("6", "00", "-1", "0 retries=1"):
             with self.assertRaises(ValueError):
                 check_cycle(CYCLE.replace("1536 retries=0", f"1536 retries={bad}"))
+
+
+class ResumeTests(unittest.TestCase):
+    cuts = (
+        ("qemu-exception", 1, 14),
+        ("qemu-ist", 2, 14),
+        ("qemu-cr3-rollback", 3, 13),
+        ("qemu-hhdm-nx-rollback", 4, 12),
+        ("qemu-buddy-capacity-free-blocks", 5, 11),
+    )
+
+    @staticmethod
+    def receipt(cut, tables):
+        return (f"[APIC-LIVE-RESUMED] cleared={cut} remaining={5-cut} active_tables={tables} "
+                "checked_words=1536 held_tokens=3 attempts=1\n")
+
+    def test_each_profile_requires_its_own_cut(self):
+        for profile, cut, tables in self.cuts:
+            marker = self.receipt(cut, tables)
+            log = CYCLE.replace("[APIC-LIVE-UNMAPPED]", marker + "[APIC-LIVE-UNMAPPED]")
+            check_cycle(log.replace("\n", "\r\n"), profile)
+            for other, _, _ in self.cuts:
+                if profile != other:
+                    with self.assertRaises(ValueError):
+                        check_cycle(log, other)
+            for bad in (CYCLE, log.replace(marker, marker * 2), CYCLE + marker, marker + CYCLE):
+                with self.assertRaises(ValueError):
+                    check_cycle(bad, profile)
+
+    def test_resume_rejects_inconsistent_or_incomplete_proof(self):
+        marker = self.receipt(3, 13)
+        log = CYCLE.replace("[APIC-LIVE-UNMAPPED]", marker + "[APIC-LIVE-UNMAPPED]")
+        for old, new in (("remaining=2", "remaining=3"), ("active_tables=13", "active_tables=14"),
+                         ("checked_words=1536", "checked_words=1535"), ("attempts=1", "attempts=2"),
+                         ("held_tokens=3", "held_tokens=2"), ("cleared=3", "cleared=03")):
+            with self.assertRaises(ValueError):
+                check_cycle(log.replace(marker, marker.replace(old, new)), "qemu-cr3-rollback")
+
+    def test_controls_never_resume(self):
+        for suffix in ("bitmap", "prepared-descriptors", "committed-descriptors"):
+            profile = "qemu-buddy-capacity-" + suffix
+            check_cycle(CYCLE, profile)
+            with self.assertRaises(ValueError):
+                check_cycle(CYCLE + self.receipt(1, 14), profile)
+        with self.assertRaises(ValueError):
+            check_cycle(CYCLE, "qemu-unknown")
