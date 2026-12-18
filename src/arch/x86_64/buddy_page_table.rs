@@ -3431,6 +3431,8 @@ pub fn run(
     // check before attempting to clear partially written private tables.
     #[cfg(feature = "qemu-lapic-version-test")]
     let mut lapic_version = None;
+    #[cfg(feature = "qemu-ioapic-discovery-test")]
+    let mut ioapic_sample = None;
     let (
         offline_outcome,
         frames_for_cleanup,
@@ -3489,6 +3491,10 @@ pub fn run(
             #[cfg(feature = "qemu-lapic-version-test")]
             {
                 lapic_version = proof.lapic_version;
+            }
+            #[cfg(feature = "qemu-ioapic-discovery-test")]
+            {
+                ioapic_sample = proof.ioapic_sample;
             }
             // Report the checked phases only after cancellation returns the slots.
             serial::write_str("[APIC-RETAINED-PREFLIGHT] frames=");
@@ -3679,6 +3685,34 @@ pub fn run(
         serial::write_dec_u64(version.max_lvt_entry() as u64);
         serial::write_str(" eoi_suppression=");
         serial::write_dec_u64(version.eoi_broadcast_suppression_supported() as u64);
+        serial::write_str(" status=passed\r\n");
+    }
+    #[cfg(feature = "qemu-ioapic-discovery-test")]
+    {
+        use super::{
+            interrupts::apic_discovery::{derive_io_apic_gsi_ranges, IoApicRegisterSnapshot},
+            serial,
+        };
+
+        // No live mappings remain. Reuse the Gate A.1 version-specific
+        // decoder and checked MADT reconciliation instead of trusting a
+        // model-specific ID or treating the maximum as a count.
+        let (id, version) = ioapic_sample.ok_or("IOAPIC selector verification failed")?;
+        let snapshot = IoApicRegisterSnapshot::decode(id, version)
+            .map_err(|_| "invalid IOAPIC ID or Version")?;
+        let ranges = derive_io_apic_gsi_ranges(apic_mmio_candidate.registry(), &[snapshot])
+            .map_err(|_| "IOAPIC identity or GSI mismatch")?;
+        let range = ranges.get(0).ok_or("missing IOAPIC range")?;
+        serial::write_str("[APIC-LIVE-IOAPIC-RESULT] id=");
+        serial::write_dec_u64(snapshot.id() as u64);
+        serial::write_str(" version=");
+        serial::write_dec_u64(snapshot.version().version() as u64);
+        serial::write_str(" entries=");
+        serial::write_dec_u64(snapshot.version().redirection_entry_count() as u64);
+        serial::write_str(" gsi_first=");
+        serial::write_dec_u64(range.first() as u64);
+        serial::write_str(" gsi_last=");
+        serial::write_dec_u64(range.last_inclusive() as u64);
         serial::write_str(" status=passed\r\n");
     }
     stack_checkpoint("buddy_final_audit_complete", stack_start, stack_end);

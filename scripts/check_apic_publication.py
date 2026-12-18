@@ -37,6 +37,37 @@ def check_log(serial, debug):
 
 
 VERSION_PROFILE = "qemu-lapic-version"
+DISCOVERY_PROFILE = "qemu-ioapic-discovery"
+
+
+def check_ioapic(serial, rows):
+    # Match the second published page against the sole MADT resource.
+    resource = re.fullmatch(
+        r"\[APIC-IOAPIC\] index=0 id=([0-9]{1,2}) page=0x00000000fec00000 gsi_base=([0-9]{1,10})",
+        one_line(serial, "[APIC-IOAPIC]"))
+    require(resource, "missing q35 IOAPIC registry entry")
+    madt_id, first = map(int, resource.groups())
+    sample = re.fullmatch(
+        r"\[APIC-LIVE-IOAPIC-READ\] saved=([0-9]{1,3}) id_raw=0x00000000([0-9a-f]{8}) "
+        r"version_raw=0x00000000([0-9a-f]{8}) restored=([0-9]{1,3}) "
+        r"selector_writes=3 data_reads=2 data_writes=0", rows.pop(6))
+    require(sample and sample[1] == sample[4] and int(sample[1]) <= 255,
+            "missing IOAPIC sample or unrestored selector")
+    raw_id, raw_version = int(sample[2], 16), int(sample[3], 16)
+    version = raw_version & 0xff
+    maximum = (raw_version >> 16) & 0xff
+    require(version in (0x11, 0x20), "unsupported IOAPIC version")
+    extra = 0x8000 if version == 0x20 else 0
+    require(not raw_id & ~(0x0f000000 | extra) and raw_id >> 24 == madt_id,
+            "invalid or mismatched IOAPIC ID")
+    require(not raw_version & ~(0x00ff00ff | extra)
+            and maximum <= 119 and (version != 0x11 or maximum == 23),
+            "invalid IOAPIC version fields")
+    last = first + maximum
+    require(last <= 0xffffffff, "IOAPIC GSI overflow")
+    require(rows.pop() == f"[APIC-LIVE-IOAPIC-RESULT] id={madt_id} version={version} "
+            f"entries={maximum+1} gsi_first={first} gsi_last={last} status=passed",
+            "incorrect or premature IOAPIC topology result")
 
 
 def check_version(rows):
@@ -94,15 +125,18 @@ def check_cycle(serial, profile=None):
     release = stack + "active_plan_frames_released "
     rows = [line for line in serial.splitlines() if line.startswith((
         "[APIC-LIVE-", stack + "published ", clear, release, "[APIC-RETAINED-ABORT]"))]
-    version_test = profile == VERSION_PROFILE
+    discovery = profile == DISCOVERY_PROFILE
+    version_test = profile == VERSION_PROFILE or discovery
     require(profile is None or profile in CUTS or version_test, "unknown APIC cycle profile")
     cut = CUTS.get(profile, 0)
     cancel = CANCELLATIONS.get(profile)
     final_cut = FINAL_CUTS.get(profile)
-    expected = 9 + bool(cut) + 2 * bool(cancel) + 2 * (final_cut is not None) + 2 * version_test
+    expected = 9 + bool(cut) + 2 * bool(cancel) + 2 * (final_cut is not None) + 2 * version_test + 2 * discovery
     require(len(rows) == expected and "[FAIL]" not in serial, "missing or duplicate APIC cycle record")
     if version_test:
         require("[PANIC]" not in serial, "unexpected panic in Local APIC version test")
+        if discovery:
+            check_ioapic(serial, rows)
         check_version(rows)
     if cancel:
         stage, completed = cancel
@@ -298,7 +332,7 @@ def check_plan(serial, profile):
             "active_root_pte_writes=0 tlb_invalidations=0 status=passed", "incomplete release proof")
 
 
-def replay_directory(directory, require_lapic=False):
+def replay_directory(directory, require_lapic=False, require_ioapic=False):
     def read(name):
         return (directory / f"qemu-{name}.log").read_text()
 
@@ -313,8 +347,11 @@ def replay_directory(directory, require_lapic=False):
     # Run 359 and earlier Gate A artifacts have no device profile.
     # CI always requires both new logs, even if neither was produced.
     profiles = list(CUTS)
-    if require_lapic or any(directory.glob(f"{VERSION_PROFILE}-*.log")):
+    discovery = require_ioapic or any(directory.glob(f"{DISCOVERY_PROFILE}-*.log"))
+    if discovery or require_lapic or any(directory.glob(f"{VERSION_PROFILE}-*.log")):
         profiles.append(VERSION_PROFILE)
+    if discovery:
+        profiles.append(DISCOVERY_PROFILE)
     for profile in profiles:
         serial = (directory / f"{profile}-serial.log").read_text()
         debug = (directory / f"{profile}-debugcon.log").read_text()
@@ -328,7 +365,7 @@ def replay_directory(directory, require_lapic=False):
         else:
             require("[PANIC]" not in serial, f"{profile} unexpected panic")
         check_plan(serial, profile)
-        if profile == VERSION_PROFILE:
+        if profile in (VERSION_PROFILE, DISCOVERY_PROFILE):
             require(debug.splitlines().count("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE") == 1
                     and serial.rstrip().endswith("[ OK ] ZyrOS is alive. CPU halted safely."),
                     "Local APIC boot did not complete")
@@ -337,6 +374,8 @@ def replay_directory(directory, require_lapic=False):
     print("Gate A.2 q35 replay passed. Normal boot, eight reclaiming cycles and halted BSP verified.")
     if VERSION_PROFILE in profiles:
         print("B.1 q35 replay passed. Local APIC version decoded after frame release.")
+    if discovery:
+        print("B.2/B.3 q35 replay passed. IOAPIC selector restored and GSI bounds verified.")
 
 
 def boot(iso, firmware):
@@ -394,15 +433,16 @@ if __name__ == "__main__":
     mode.add_argument("--cycle-log", type=Path)
     mode.add_argument("--replay-dir", type=Path, help="extracted zyros-boot-diagnostics directory")
     parser.add_argument("--firmware", action="append", default=[])
-    parser.add_argument("--profile", choices=[*CUTS, VERSION_PROFILE])
+    parser.add_argument("--profile", choices=[*CUTS, VERSION_PROFILE, DISCOVERY_PROFILE])
     parser.add_argument("--require-lapic", action="store_true", help="require B.1 logs during replay")
+    parser.add_argument("--require-ioapic", action="store_true", help="require both device profiles")
     args = parser.parse_args()
-    if args.require_lapic and not args.replay_dir:
-        parser.error("--require-lapic needs --replay-dir")
+    if (args.require_lapic or args.require_ioapic) and not args.replay_dir:
+        parser.error("device profile requirements need --replay-dir")
     signal.signal(signal.SIGALRM, timeout)
     signal.alarm(45)
     if args.replay_dir:
-        replay_directory(args.replay_dir)
+        replay_directory(args.replay_dir, args.require_lapic, args.require_ioapic)
     elif args.cycle_log:
         check_cycle(args.cycle_log.read_text(), args.profile or args.cycle_log.name.removesuffix("-serial.log"))
     else:

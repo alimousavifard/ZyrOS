@@ -2,6 +2,7 @@
 """Host-side regressions for the independent terminal APIC check."""
 
 import sys
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -445,12 +446,30 @@ class GateReplayTests(unittest.TestCase):
                 put(name + "-serial", data)
                 put(name + "-debugcon", "[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED\n")
             replay_directory(d)
+
+            def cli(flag):
+                checker = Path(__file__).resolve().parents[1] / "scripts/check_apic_publication.py"
+                return subprocess.run([sys.executable, str(checker), "--replay-dir", str(d), flag],
+                                      capture_output=True, text=True)
+
+            # Exercise argument forwarding, including a completely missing profile.
+            absent = cli("--require-lapic")
+            self.assertNotEqual(absent.returncode, 0)
+            self.assertIn("qemu-lapic-version-serial.log", absent.stderr)
             with self.assertRaises(FileNotFoundError):
                 replay_directory(d, require_lapic=True)
             put("lapic-version-serial", LocalVersionTests.sample() + "[ OK ] ZyrOS is alive. CPU halted safely.\n")
             put("lapic-version-debugcon", "[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED\n"
                                          "[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE\n")
             replay_directory(d, require_lapic=True)
+            self.assertEqual(cli("--require-lapic").returncode, 0)
+            absent = cli("--require-ioapic")
+            self.assertNotEqual(absent.returncode, 0)
+            self.assertIn("qemu-ioapic-discovery-serial.log", absent.stderr)
+            put("ioapic-discovery-serial", IoApicDiscoveryTests.sample() +
+                "[ OK ] ZyrOS is alive. CPU halted safely.\n")
+            put("ioapic-discovery-debugcon", (d / "qemu-lapic-version-debugcon.log").read_text())
+            self.assertEqual(cli("--require-ioapic").returncode, 0)
             put("lapic-version-serial", FULL_CYCLE)
             with self.assertRaises(ValueError):
                 replay_directory(d)
@@ -513,3 +532,61 @@ class LocalVersionTests(unittest.TestCase):
             self.assertIn(old, self.sample())
             with self.subTest(field=old), self.assertRaises(ValueError):
                 check_cycle(self.sample().replace(old, new), self.profile)
+
+
+class IoApicDiscoveryTests(unittest.TestCase):
+    profile = "qemu-ioapic-discovery"
+
+    @staticmethod
+    def sample(raw_id=0, raw_version=0x170020, base=0):
+        number = (raw_id >> 24) & 15
+        maximum = (raw_version >> 16) & 255
+        registry = f"[APIC-IOAPIC] index=0 id={number} page=0x00000000fec00000 gsi_base={base}\n"
+        sample = (f"[APIC-LIVE-IOAPIC-READ] saved=62 id_raw={raw_id:#018x} version_raw={raw_version:#018x} "
+                  "restored=62 selector_writes=3 data_reads=2 data_writes=0\n")
+        result = (f"[APIC-LIVE-IOAPIC-RESULT] id={number} version={raw_version & 255} "
+                  f"entries={maximum+1} gsi_first={base} gsi_last={base+maximum} status=passed\n")
+        return registry + LocalVersionTests.sample().replace("[APIC-LIVE-UNMAPPED]", sample +
+                                                            "[APIC-LIVE-UNMAPPED]") + result
+
+    def test_versions_bit_15_and_last_inclusive(self):
+        for raw, version, base in ((0, 0x170020, 0), (0x03000000, 0x170011, 10),
+                                   (0x0f008000, 0x778020, 0xffffffff-119)):
+            check_plan(self.sample(raw, version, base).replace("\n", "\r\n"), self.profile)
+
+    def test_rejects_reserved_bits_unsupported_maxima_and_overflow(self):
+        for raw, version, base in ((0x8000, 0x170011, 0), (0, 0x178011, 0), (1, 0x170020, 0),
+                                   (0x10000000, 0x170020, 0), (0, 0x170021, 0), (0, 0x170120, 0),
+                                   (0, 0x780020, 0), (0, 0x160011, 0), (0, 0x170011, 0xffffffff-22)):
+            with self.subTest(raw=raw, version=version, base=base), self.assertRaises(ValueError):
+                check_cycle(self.sample(raw, version, base), self.profile)
+
+    def test_registry_selection_and_teardown(self):
+        log = self.sample()
+        for old, new in (("index=0 id=0", "index=0 id=1"), ("gsi_base=0", "gsi_base=1"),
+                         ("index=0", "index=1"), ("fec00000 gsi", "fee00000 gsi"),
+                         ("restored=62", "restored=0"), ("selector_writes=3", "selector_writes=2"),
+                         ("data_reads=2", "data_reads=1"), ("data_writes=0", "data_writes=1"),
+                         ("entries=24", "entries=23"), ("gsi_last=23", "gsi_last=24"),
+                         ("version=32", "version=17"), ("root_zero=1", "root_zero=0"),
+                         ("target_aliases=0", "target_aliases=1")):
+            self.assertIn(old, log)
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_cycle(log.replace(old, new), self.profile)
+        for invalid in (log.replace("=62 ", "=256 "), log.splitlines()[0] + "\n" + log):
+            with self.assertRaises(ValueError):
+                check_cycle(invalid, self.profile)
+
+    def test_isolation_and_order(self):
+        with self.assertRaises(ValueError):
+            check_cycle(LocalVersionTests.sample(), self.profile)
+        for profile in (None, "qemu-lapic-version", "qemu-buddy-capacity-committed-descriptors"):
+            with self.assertRaises(ValueError):
+                check_cycle(self.sample(), profile)
+        for tag in ("-IOAPIC-READ]", "-IOAPIC-RESULT]"):
+            rows = self.sample().splitlines()
+            marker = next(line for line in rows if tag in line)
+            rows.remove(marker)
+            for altered in (rows, [marker] + rows, rows + [marker, marker]):
+                with self.assertRaises(ValueError):
+                    check_cycle("\n".join(altered), self.profile)

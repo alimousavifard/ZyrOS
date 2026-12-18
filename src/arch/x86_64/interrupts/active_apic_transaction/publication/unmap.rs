@@ -5,8 +5,8 @@ use super::*;
 
 const FAILED: Error = Error::LiveUnmapFailed;
 
-// Only a sticky Accessed transition is legal. These pages are never
-// written through their APIC addresses, so a Dirty bit is a conflict.
+// The ordinary path permits only a sticky Accessed transition. The
+// selector leaf after an IOREGSEL write has a separate exact CAS.
 #[inline(never)]
 fn clear_word(word: &AtomicU64, expected: u64) -> Result<u8, Error> {
     if expected & (PRESENT | DIRTY) != PRESENT {
@@ -117,10 +117,89 @@ fn leaf_word(fresh: &PreparedActiveApicTransaction, i: usize) -> Result<u64, Err
     Ok(page.physical_base() | PRESENT | WRITABLE | NX_BIT | token.pat_index().leaf_flags_4k())
 }
 
+// ADR-058. The only writable device address is IOREGSEL. Never take
+// a reference to MMIO or expose either pointer outside this transaction.
+#[cfg(feature = "qemu-ioapic-discovery-test")]
+unsafe fn sample_ioapic() -> Result<Option<(u32, u32)>, Error> {
+    use crate::arch::x86_64::interrupts::active_apic_mapping::APIC_MMIO_WINDOW_BASE;
+    use core::ptr::{read_volatile, without_provenance, without_provenance_mut, write_volatile};
+
+    const IO: usize = (APIC_MMIO_WINDOW_BASE + PAGE_BYTES) as usize;
+    let selector = without_provenance_mut::<u32>(IO);
+    let data = without_provenance::<u32>(IO + 0x10);
+    // SAFETY: the caller has proved the unique UC q35 page and exclusive
+    // BSP access. IOREGSEL and IOWIN are aligned 32-bit registers outside
+    // Rust allocations. The selector is readable and contains eight bits.
+    let saved = unsafe { read_volatile(selector) };
+    if saved > 0xff {
+        return Err(FAILED);
+    }
+    // SAFETY: same mapping and ownership. No early exit after a write
+    // until we have attempted restoration. Never read a stale selection.
+    let (result, restored) = unsafe {
+        write_volatile(selector, 0);
+        let result = if read_volatile(selector) == 0 {
+            let id = read_volatile(data);
+            write_volatile(selector, 1);
+            if read_volatile(selector) == 1 {
+                Some((id, read_volatile(data)))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        write_volatile(selector, saved);
+        (result, read_volatile(selector))
+    };
+    if restored != saved {
+        return Err(FAILED);
+    }
+    if let Some((id, version)) = result {
+        serial::write_str("[APIC-LIVE-IOAPIC-READ] saved=");
+        serial::write_dec_u64(saved as u64);
+        serial::write_str(" id_raw=");
+        serial::write_hex_u64(id as u64);
+        serial::write_str(" version_raw=");
+        serial::write_hex_u64(version as u64);
+        serial::write_str(" restored=");
+        serial::write_dec_u64(restored as u64);
+        serial::write_str(" selector_writes=3 data_reads=2 data_writes=0\r\n");
+    }
+    Ok(result)
+}
+
+#[cfg(feature = "qemu-ioapic-discovery-test")]
+fn clear_selector_leaf(
+    reader: &AuditedPathReader<'_>,
+    table: u64,
+    fresh: &PreparedActiveApicTransaction,
+) -> Result<u8, Error> {
+    // Selector writes must have set A+D. No other page gets this
+    // exception and no permission, PAT or address bit may drift.
+    let expected = leaf_word(fresh, 1)? | ACCESSED | DIRTY;
+    if reader.load(table, 1, 1)? != expected {
+        return Err(FAILED);
+    }
+    // SAFETY: load proved the level, slot and alignment in the audited
+    // held table. The sole BSP retains the same writable HHDM mapping.
+    let page = unsafe { reader.direct_map.mapped_page_entries(table) }.map_err(|_| FAILED)?;
+    // SAFETY: the previous borrow ended, and slot one is in bounds.
+    let word = unsafe { AtomicU64::from_ptr(page.as_ptr().add(1)) };
+    word.compare_exchange(expected, 0, Ordering::AcqRel, Ordering::Acquire)
+        .map_err(|_| FAILED)?;
+    if word.load(Ordering::Acquire) != 0 {
+        return Err(FAILED);
+    }
+    Ok(0)
+}
+
 // The cursor is private to this owner and stack. Only a successful CAS
 // followed by an exact zero readback advances it. Never infer it from RAM.
 #[derive(Default)]
 struct Progress {
+    #[cfg(feature = "qemu-ioapic-discovery-test")]
+    selector_written: bool,
     cleared: usize,
     retries: u8,
 }
@@ -143,6 +222,15 @@ fn drain(
     while progress.cleared < leaves + frames.len() {
         let step = progress.cleared;
         let retries = if step < leaves {
+            #[cfg(feature = "qemu-ioapic-discovery-test")]
+            let written = step == 1 && progress.selector_written;
+            #[cfg(feature = "qemu-ioapic-discovery-test")]
+            if written {
+                clear_selector_leaf(reader, frames[2], fresh)?
+            } else {
+                clear(reader, frames[2], 1, step, leaf_word(fresh, step)?)?
+            }
+            #[cfg(not(feature = "qemu-ioapic-discovery-test"))]
             clear(reader, frames[2], 1, step, leaf_word(fresh, step)?)?
         } else {
             // Never unlink a table until its entire page reads zero.
@@ -382,6 +470,34 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
         serial::write_str("\r\n");
     }
     let mut progress = Progress::default();
+    #[cfg(feature = "qemu-ioapic-discovery-test")]
+    {
+        use crate::arch::x86_64::interrupts::apic_discovery::LocalApicVersion;
+
+        // Reject a bad B.1 result after normal cleanup without touching
+        // the IOAPIC. Only the uninterrupted profile can reach this site.
+        if LocalApicVersion::decode(owner.lapic_version.ok_or(FAILED)?).is_ok() {
+            let registry = candidate.registry();
+            let resource = registry.io_apic(0).ok_or(FAILED)?;
+            if registry.io_apic_count() != 1
+                || resource.page().physical_base() != 0xfec0_0000
+                || resource.id() > 15
+                || fresh.evidence.page_at(1).ok_or(FAILED)?.0 != resource.page()
+                || reader.load(frames[2], 1, 1)? & !ACCESSED != leaf_word(&fresh, 1)?
+                || owner.ioapic_sample.is_some()
+            {
+                return Err(FAILED);
+            }
+            verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+            // SAFETY: page one is the unique audited IOAPIC. The fixed
+            // window and guards are live, IF is clear, no AP is online,
+            // and the owner still holds all three frames. No other code
+            // touches this selector between the save and restore.
+            owner.ioapic_sample = unsafe { sample_ioapic() }?;
+            progress.selector_written = true;
+            verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+        }
+    }
     if let Drain::Paused = drain(&reader, &fresh, frames, parent, &mut progress, PAUSE_AFTER)? {
         // Only the explicit pause is resumable. Any error here or in the
         // second pass goes directly to halt_retained with all tokens.

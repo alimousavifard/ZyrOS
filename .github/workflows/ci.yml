@@ -575,8 +575,29 @@ jobs:
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh
 
-      - name: Replay Gate A.2 and B.1 from the boot diagnostics
-        run: python3 scripts/check_apic_publication.py --replay-dir build --require-lapic
+      - name: Build isolated IOAPIC discovery image
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: target/ioapic-discovery
+          ISO_ROOT: build/iso-ioapic-discovery
+          ISO_OUTPUT: build/zyros-ioapic-discovery.iso
+        run: |
+          cargo build --locked --release --features qemu-ioapic-discovery-test
+          ELF="$CARGO_TARGET_DIR/x86_64-unknown-none/release/zyros-kernel"
+          ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
+          KERNEL_PATH="$ELF" bash scripts/make-iso.sh
+
+      - name: Test IOAPIC identity, selector restoration and GSI bounds
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-ioapic-discovery.iso
+          QEMU_TEST_LOG_PREFIX: qemu-ioapic-discovery
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
+          QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
+        run: bash ./scripts/test-qemu.sh
+
+      - name: Replay Gate A.2 and both APIC device tests
+        run: python3 scripts/check_apic_publication.py --replay-dir build --require-ioapic
 
       - name: Package full source with generated platform lockfile
         if: always() && hashFiles('platform/Cargo.lock') != ''

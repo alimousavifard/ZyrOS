@@ -1249,6 +1249,8 @@ pub(crate) struct CheckedApicAbort<'frames, T: PhysicalFrameToken> {
     pub(crate) slots: &'frames mut [Option<T>],
     #[cfg(feature = "qemu-lapic-version-test")]
     pub(crate) lapic_version: Option<u32>,
+    #[cfg(feature = "qemu-ioapic-discovery-test")]
+    pub(crate) ioapic_sample: Option<(u32, u32)>,
     pub(crate) cas_probe: Result<ParentProbeReport, ActiveApicTransactionPlanError>,
     pub(crate) entries_checked: usize,
     pub(crate) pre_plans: usize,
@@ -1303,6 +1305,8 @@ struct UnpublishedApicTransaction<
     recovery: Recovery,
     #[cfg(feature = "qemu-lapic-version-test")]
     lapic_version: Option<u32>,
+    #[cfg(feature = "qemu-ioapic-discovery-test")]
+    ioapic_sample: Option<(u32, u32)>,
     live_zero_cas: bool,
 }
 
@@ -1987,6 +1991,8 @@ pub(crate) fn revalidate_retained_subtree<
         recovery: Recovery::Unattempted,
         #[cfg(feature = "qemu-lapic-version-test")]
         lapic_version: None,
+        #[cfg(feature = "qemu-ioapic-discovery-test")]
+        ioapic_sample: None,
         live_zero_cas: false,
     };
     // Abort may return tokens only after both the live and local checks.
@@ -2040,6 +2046,8 @@ pub(crate) fn revalidate_retained_subtree<
         };
         #[cfg(feature = "qemu-lapic-version-test")]
         let lapic_version = pending.lapic_version;
+        #[cfg(feature = "qemu-ioapic-discovery-test")]
+        let ioapic_sample = pending.ioapic_sample;
         let slots = pending.abort(
             &cas_probe,
             &access,
@@ -2051,6 +2059,8 @@ pub(crate) fn revalidate_retained_subtree<
         Ok(CheckedApicAbort {
             #[cfg(feature = "qemu-lapic-version-test")]
             lapic_version,
+            #[cfg(feature = "qemu-ioapic-discovery-test")]
+            ioapic_sample,
             slots,
             cas_probe,
             entries_checked: checked.entries,

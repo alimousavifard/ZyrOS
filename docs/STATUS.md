@@ -1,4 +1,50 @@
-## WP05 T006 B.1 — one Local APIC Version read, pending CI
+## WP05 T006 B.2–B.3 — IOAPIC discovery pending CI
+
+[Run 360](https://github.com/alimousavifard/ZyrOS/actions/runs/50289170214)
+passed on main at `b30dea70133cccd7a28f0cd561acdc008054b067`.
+All 289 source files matched B.1. The 531 Python tests passed.
+The supplied logs also passed strict off-runner replay including B.1.
+The previous CLI parsed `--require-lapic` but did not forward it.
+Both logs were present in Run 360. Regression tests now cover missing
+log pairs as well as malformed evidence.
+
+[ADR-058](decisions/ADR-058-q35-ioapic-discovery.md) scopes the new
+`qemu-ioapic-discovery-test` to one IOAPIC on single-BSP q35 with
+interrupts disabled. Keep B.1 as an independent control. Read ID and
+Version once each, restore IOREGSEL and verify the exact second leaf
+including its Accessed and Dirty bits. Reuse Gate A.1 to check the
+MADT identity and derive inclusive GSI bounds after reclamation.
+No IOWIN writes, routing, masking, SMP or physical device support.
+
+### Local validation
+
+- Rust 1.100.1 and QEMU 10.0.13, q35 TCG, 256 MiB. Eleven smoke
+  profiles and a separate terminal walk passed. Local QMP used stdio.
+  All 142 APIC tests passed. Of 535 Python tests, 533 passed directly.
+  Two Unix socket binds returned EPERM. Both protocol tests passed
+  separately on connected socket pairs. CI retains the real bind tests.
+- Against the B.1 trace, each of three discovery boots added exactly
+  nine IOAPIC events. Three selector writes selected 0, 1 and the saved
+  0x3e. ID 0 matched MADT. Version 0x00170020 gave 24 entries, GSI
+  0–23. Cleanup restored 11 tables, zero target aliases and 16 free
+  frames. No register result was published before all three releases.
+- Seven injected faults failed closed. Bad ID, reserved bits, bad
+  selection echo and invalid LAPIC version failed after reclamation.
+  Uncertain restoration, wrong target and unexpected Dirty state
+  retained all three frames. Nine incompatible feature sets failed
+  compilation as expected.
+- Production and exception ELF hashes matched Run 360. Compared with
+  B.1 the isolated image added 2,296 text bytes with unchanged data
+  and BSS. Peak measured stack grew 272 bytes to 28,296. Headroom
+  was 36,984 bytes, 4,216 above the 32 KiB floor. The two device
+  profiles remain separate from the nine-profile resource report.
+
+Replay with `python3 scripts/check_apic_publication.py --replay-dir path/to/logs --require-ioapic`.
+For Run 360 use `--require-lapic` instead. The independent trace comparison
+and fault injection are local checks. After CI acceptance review T007
+before changing any redirection entry.
+
+## WP05 T006 B.1 — one Local APIC Version read, accepted in Run 360
 
 [Run 359](https://github.com/alimousavifard/ZyrOS/actions/runs/50286120858)
 passed on main at `f0d2d00ef54ab7d5d0ea126f2b1d6e5628b76064`.
@@ -45,9 +91,8 @@ Omit `--require-lapic` for Run 359. Existing B.1 files always trigger
 validation. Recorded guest logs check ordering and decoded values.
 The independent device trace comparison is local evidence.
 
-Next, verify B.1 in CI. Review the IOAPIC selector write and readback
-contract separately before implementing B.2. No interrupt delivery,
-device masking or production MMIO was added.
+Run 360 verified B.1. ADR-058 covers the separate selector contract.
+B.1 added no interrupt delivery, masking or production MMIO.
 
 ## WP05 Gate A.2 review — q35 lifecycle accepted, host replay accepted in Run 359
 

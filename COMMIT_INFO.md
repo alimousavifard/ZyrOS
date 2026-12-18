@@ -1,10 +1,19 @@
+## WP05 T006 B.2–B.3 — q35 IOAPIC discovery
+
+- `feat(apic): verify IOAPIC identity and GSI bounds on q35`
+- Based on Run `50289170214` at `b30dea70133cccd7a28f0cd561acdc008054b067`.
+- ADR-058 limits writes to the selector. Verify its restoration, check
+  the written leaf exactly and decode ID and Version after cleanup.
+- Keep B.1 independent, require both log pairs in CI and block T007
+  until discovery is accepted and masking is reviewed.
+
 ## WP05 T006 B.1 — q35 Local APIC Version
 
 - `feat(apic): read Local APIC version once in an isolated q35 test`
 - Based on Run `50286120858` at `f0d2d00ef54ab7d5d0ea126f2b1d6e5628b76064`.
 - Review in ADR-057. Read the fixed 32-bit Version register after
   verified publication. Check the result only after teardown and release.
-- Keep device writes and IOAPIC access out of scope. B.1 awaits CI.
+- Keep device writes and IOAPIC access out of scope. B.1 passed Run 360.
 
 ## WP05 Gate A.2 — q35 review and repeatable host checks
 

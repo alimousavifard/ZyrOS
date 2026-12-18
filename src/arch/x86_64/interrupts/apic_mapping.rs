@@ -32,6 +32,11 @@ pub(crate) struct ApicMmioCandidate {
 }
 
 impl ApicMmioCandidate {
+    #[cfg(feature = "qemu-ioapic-discovery-test")]
+    pub(crate) fn registry(&self) -> &ApicResourceRegistry {
+        &self.registry
+    }
+
     pub(crate) const fn page_count(self) -> usize {
         1 + self.registry.io_apic_count()
     }
