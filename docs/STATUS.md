@@ -1,4 +1,56 @@
-## WP05 A.2.2.3-04 — interior post-install cancellation pending CI
+## WP05 A.2.2.3-05 — final invalidation pending CI
+
+After removing both leaves and all three parents, the BSP starts a new
+four-address INVLPG batch. It keeps all three frames until invalidation
+and the independent absence audit finish. Each test pauses at a different
+position from its post-install cut so a reused cursor is detectable.
+
+| Profile | Post-install prefix + suffix | Pause after clears | Final prefix + suffix |
+|---|---|---:|---|
+| Bitmap capacity | 0 + 4 | None | 2 + 2 |
+| IST | 1 + 3 | 2 | 3 + 1 |
+| CR3 rollback | 2 + 2 | 3 | 4 + 0 |
+| HHDM NX rollback | 3 + 1 | 4 | 0 + 4 |
+| Prepared descriptors | 4 + 0 | None | 1 + 3 |
+
+Local evidence uses Rust 1.100.1 and QEMU 10.0.13 with one q35 BSP,
+256 MiB, no network and QMP over stdio.
+
+- Nine boots and a separate terminal inspection passed. All eight
+  reclaiming paths restored 11 tables, zero target aliases and 16 free
+  frames. Normal boot emitted no live APIC records.
+- Five instruction traces confirmed one install, five clears and the
+  ordered batches of four addresses. Five further QMP inspections found
+  the parent slot and all 1,536 detached entries zero at halt.
+- All 27 fault variants stopped with three tokens and zero returns.
+  These include eight failures at the final pause. A second boot per
+  variant confirmed the clear count through guest memory reads.
+- All 127 APIC tests and 272 host atomic clear cases passed. Both
+  Memory Core configurations passed hosted and freestanding checks.
+  The Python suite passed 518 of 520 directly. Two QMP fixtures hit
+  EPERM while binding filesystem sockets. Both protocol tests passed
+  separately using connected socket pairs.
+- Production and exception ELFs match Run 357 byte for byte at 480,304
+  and 716,296 bytes. The HHDM NX test adds 928 text bytes with unchanged
+  data and BSS. Worst observed stack use rose by 256 bytes to 28,264.
+  Headroom is 37,016 bytes, 4,248 above the 32 KiB floor. The new checks
+  use existing profiles, frames and scratch storage.
+
+Check all five final splits in CI on the candidate commit, then review
+Gate A.2 against its acceptance criteria. Coverage is limited to controlled
+instruction boundaries on a single BSP with IF clear. Gate B remains
+blocked pending a separate first-access review. No MMIO was added.
+
+## CI Run 50246611325 — A.2.2.3-04 accepted
+
+[Run 357](https://github.com/alimousavifard/ZyrOS/actions/runs/50246611325)
+passed on main at `e3366ed6e4d30b3719e1b9789049a89f384a6907`.
+All 288 files matched the candidate. All 517 Python tests, nine regular
+boots and terminal inspection passed. The five post-install cuts and three
+combined pauses passed. Replay of the terminal walk confirmed both targets,
+both guards and the three retained tables on four-level q35.
+
+## WP05 A.2.2.3-04 — interior post-install cancellation passed Run 357
 
 The single-BSP QEMU profiles now test every cut in the four-address
 post-install batch. The owner can complete only the unexecuted suffix.

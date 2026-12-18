@@ -416,7 +416,46 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
     if progress.cleared != 5 {
         return Err(FAILED);
     }
-    let invalidated = invalidate_private_window(candidate, base, owner.pre)?;
+    // A zero root does not retire cached translations. Always start a
+    // fresh batch after the fifth clear and retain the owner through the
+    // independent absence checks below. Offset the two test cuts so that
+    // reusing the post-install cursor cannot accidentally pass a profile.
+    let invalidated = if let Some(install_cut) = CANCEL_AFTER {
+        if count != 4 || install_cut > count {
+            return Err(FAILED);
+        }
+        let cut = (install_cut + 2) % (count + 1);
+        let batch = invalidation::Batch::new(candidate, base, owner.pre).advance(cut)?;
+        let prefix = batch.completed();
+        if prefix != cut {
+            return Err(FAILED);
+        }
+        serial::write_str("[APIC-LIVE-UNMAP-PAUSED] cleared=5 prefix=");
+        serial::write_dec_u64(prefix as u64);
+        serial::write_str(" held_tokens=3\r\n");
+
+        // Walk RAM only. An absent software mapping is evidence for
+        // continuing invalidation, never permission to return frames.
+        owner.verify_detached(access, candidate, active, direct, storage)?;
+        audit_table_aliases(active, direct, base.pat, zone, frames)?;
+        let detached = AuditedPathReader {
+            direct_map: direct,
+            tables: &storage[..base.report.active_table_frame_count() as usize],
+        };
+        audit_partial(&detached, active, &fresh, frames, progress.cleared, 0)?;
+        let total = batch.finish()?;
+        if total != count {
+            return Err(FAILED);
+        }
+        serial::write_str("[APIC-LIVE-UNMAP-FLUSH] prefix=");
+        serial::write_dec_u64(prefix as u64);
+        serial::write_str(" suffix=");
+        serial::write_dec_u64((total - prefix) as u64);
+        serial::write_str(" total=4 root_zero=1 zero_entries=1536 held_tokens=3\r\n");
+        total
+    } else {
+        invalidate_private_window(candidate, base, owner.pre)?
+    };
     if invalidated != count {
         return Err(FAILED);
     }

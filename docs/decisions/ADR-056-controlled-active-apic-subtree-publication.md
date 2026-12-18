@@ -1,6 +1,6 @@
 # ADR-056: Controlled active APIC subtree publication
 
-- **Status:** Accepted for q35 publication and clean unmap in Run `50238124140`. Run 355 accepted controlled resume. Run 356 accepted cancellation at both endpoints. Interior cuts await CI.
+- **Status:** Accepted for q35 publication and clean unmap in Run `50238124140`. Run 355 accepted controlled resume. Run 356 accepted cancellation at both endpoints. Run 357 accepted post-install cuts. Final invalidation awaits CI.
 - **Date:** 2026-12-16
 - **Scope:** QEMU-only, single-BSP, IF=0 publication of the already-audited APIC page-table suffix.
 - **Related:** ADR-031, ADR-049, ADR-050, ADR-051, ADR-052, ADR-053, ADR-054, ADR-055.
@@ -911,3 +911,32 @@ This scope excludes asynchronous interruption, uncertain instruction
 completion, SMP, MMIO and production mappings. The next review covers
 the distinct invalidation batch after unlinking the root, before frame
 handoff. Gate B stays blocked.
+
+### Run 357 accepted A.2.2.3-04
+
+Run `50246611325` covered all five post-install boundaries. Three
+profiles also paused during teardown. All eight reclaiming profiles
+restored the original inventory and free count.
+
+### A.2.2.3-05 — validate the final flush before releasing frames
+
+A zero parent slot prevents a fresh software walk from reaching the
+subtree. Cached translations may still exist. Start a new batch after
+the fifth clear, using the teardown plan. Never access the window to
+test for absence. At the pause, recheck the execution state, zone,
+owner, parent slot, active inventory, WB table aliases, target aliases,
+guards and all 1,536 retained entries through RAM.
+
+Use all five existing cancellation profiles. Offset the final cut by two
+modulo five relative to the post-install cut. The host independently
+requires the assigned prefix and suffix for each profile, in order.
+The zero-prefix case must execute the full batch. The four-prefix case
+still performs the checks and issues no additional invalidations.
+Keep the two teardown-only profiles and the uninterrupted control.
+
+Consume the batch to finish the suffix. Repeat the final absence audit
+before scrubbing and handing back any frame. A failed check stops the
+BSP with the owner retained. These controlled pauses assume completed
+instructions, stable CPU state and a single BSP. They do not establish
+recovery from asynchronous faults, remote TLB invalidation or MMIO
+safety. Gate A.2 review follows exact-commit CI.

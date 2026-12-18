@@ -58,6 +58,16 @@ CANCELLATIONS = {
 }
 
 
+# Independent final-flush expectations. Each differs from the install cut.
+FINAL_CUTS = {
+    "qemu-buddy-capacity-bitmap": 2,
+    "qemu-ist": 3,
+    "qemu-cr3-rollback": 4,
+    "qemu-hhdm-nx-rollback": 0,
+    "qemu-buddy-capacity-prepared-descriptors": 1,
+}
+
+
 def check_cycle(serial, profile=None):
     """Require live proof, then unmap, then scrub and release in this order."""
     stack = "[STACK-CHECKPOINT] phase=buddy_apic_"
@@ -68,7 +78,8 @@ def check_cycle(serial, profile=None):
     require(profile is None or profile in CUTS, "unknown APIC cycle profile")
     cut = CUTS.get(profile, 0)
     cancel = CANCELLATIONS.get(profile)
-    require(len(rows) == 9 + bool(cut) + 2 * bool(cancel) and "[FAIL]" not in serial,
+    final_cut = FINAL_CUTS.get(profile)
+    require(len(rows) == 9 + bool(cut) + 2 * bool(cancel) + 2 * (final_cut is not None) and "[FAIL]" not in serial,
             "missing or duplicate APIC cycle record")
     if cancel:
         stage, completed = cancel
@@ -84,6 +95,12 @@ def check_cycle(serial, profile=None):
         require(rows.pop(5) == f"[APIC-LIVE-RESUMED] cleared={cut} remaining={5-cut} "
                 f"active_tables={active} checked_words=1536 held_tokens=3 attempts=1",
                 "incorrect APIC resume position or inventory")
+    if final_cut is not None:
+        require(rows.pop(5) == f"[APIC-LIVE-UNMAP-PAUSED] cleared=5 prefix={final_cut} held_tokens=3",
+                "missing final invalidation pause or wrong prefix")
+        require(rows.pop(5) == f"[APIC-LIVE-UNMAP-FLUSH] prefix={final_cut} suffix={4-final_cut} "
+                "total=4 root_zero=1 zero_entries=1536 held_tokens=3",
+                "incomplete final invalidation or detached-page proof")
     require(re.fullmatch(
         r"\[APIC-LIVE-UNMAPPED\] leaves=2 parents=3 zero_entries=1536 retries=[0-5] "
         rf"unmap_invlpg=4 tables_restored={before} target_aliases=0 guards=2 "

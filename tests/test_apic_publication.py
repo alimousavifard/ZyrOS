@@ -146,12 +146,22 @@ BOUNDARIES = (
 ROLLBACK = "[APIC-LIVE-ROLLBACK-ONLY] checked_words=1536"
 
 
+def final_flush(prefix):
+    return [
+        f"[APIC-LIVE-UNMAP-PAUSED] cleared=5 prefix={prefix} held_tokens=3",
+        f"[APIC-LIVE-UNMAP-FLUSH] prefix={prefix} suffix={4-prefix} total=4 "
+        "root_zero=1 zero_entries=1536 held_tokens=3",
+    ]
+
+
 def with_cancellation(log, stage, count):
     rows = log.replace("[APIC-LIVE-VERIFIED]", ROLLBACK).splitlines()
     rows[2:2] = [
         f"[APIC-LIVE-CANCELLED] after={stage} completed_invlpg={count} held_tokens=3",
         f"[APIC-LIVE-FLUSH-COMPLETE] prefix={count} suffix={4-count} total=4 root_unchanged=1 held_tokens=3",
     ]
+    end = next(i for i, line in enumerate(rows) if line.startswith("[APIC-LIVE-UNMAPPED]"))
+    rows[end:end] = final_flush((2, 3, 4, 0, 1)[count])
     return "\n".join(rows) + "\n"
 
 
@@ -213,7 +223,7 @@ class CancellationTests(unittest.TestCase):
         log = with_cancellation(CYCLE, stage, count)
         if stage == "partial":
             marker = ResumeTests.receipt(count + 1, 15 - count)
-            log = log.replace("[APIC-LIVE-UNMAPPED]", marker + "[APIC-LIVE-UNMAPPED]")
+            log = log.replace("[APIC-LIVE-UNMAP-PAUSED]", marker + "[APIC-LIVE-UNMAP-PAUSED]")
         return log.splitlines()
 
     def test_all_boundaries_require_exact_receipts(self):
@@ -281,3 +291,45 @@ class CancellationTests(unittest.TestCase):
                 forged[3], forged[i] = forged[i], forged[3]
                 with self.assertRaises(ValueError):
                     check_cycle("\n".join(forged), profile)
+
+    def test_final_batch_rejects_reused_or_shifted_cursor(self):
+        for profile, stage, count in self.stages:
+            rows = self.cancelled(stage, count)
+            pos = next(i for i, row in enumerate(rows) if row.startswith("[APIC-LIVE-UNMAP-PAUSED]"))
+            self.assertNotEqual(rows[pos:pos+2], final_flush(count))
+            for other in range(5):
+                if rows[pos:pos+2] == final_flush(other):
+                    continue
+                for offset, length in ((0, 1), (1, 1), (0, 2)):
+                    forged = rows.copy()
+                    forged[pos+offset:pos+offset+length] = final_flush(other)[offset:offset+length]
+                    with self.assertRaises(ValueError):
+                        check_cycle("\n".join(forged), profile)
+
+    def test_final_batch_requires_proof_before_unmap_and_reclaim(self):
+        for profile, stage, count in self.stages:
+            rows = self.cancelled(stage, count)
+            pos = next(i for i, row in enumerate(rows) if row.startswith("[APIC-LIVE-UNMAP-PAUSED]"))
+            for index in (pos, pos+1):
+                for dest in range(1, len(rows)):
+                    if index == dest:
+                        continue
+                    forged = rows.copy()
+                    forged.insert(dest, forged.pop(index))
+                    with self.assertRaises(ValueError):
+                        check_cycle("\n".join(forged), profile)
+            for offset, old, new in ((0, "cleared=5", "cleared=4"), (0, "held_tokens=3", "held_tokens=2"),
+                                     (1, "root_zero=1", "root_zero=0"), (1, "zero_entries=1536", "zero_entries=1535"),
+                                     (1, "held_tokens=3", "held_tokens=0"), (1, "total=4", "total=3")):
+                forged = rows.copy()
+                forged[pos+offset] = forged[pos+offset].replace(old, new)
+                with self.assertRaises(ValueError):
+                    check_cycle("\n".join(forged), profile)
+
+    def test_uninterrupted_control_rejects_final_pause(self):
+        control = "qemu-buddy-capacity-committed-descriptors"
+        for prefix in range(5):
+            forged = CYCLE.replace("[APIC-LIVE-UNMAPPED]", "\n".join(final_flush(prefix)) +
+                                   "\n[APIC-LIVE-UNMAPPED]")
+            with self.assertRaises(ValueError):
+                check_cycle(forged, control)

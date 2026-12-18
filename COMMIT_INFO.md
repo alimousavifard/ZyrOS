@@ -1,3 +1,12 @@
+## WP05 A.2.2.3-05 — resume the final local invalidation
+
+- `feat(apic): resume the final TLB flush before frame handoff`
+- Based on Run `50246611325` at `e3366ed6e4d30b3719e1b9789049a89f384a6907`.
+- Start a fresh batch after clearing the root slot. Recheck the detached
+  tables and their aliases while retaining all three tokens. Execute
+  only the remaining addresses and repeat the final absence audit.
+- Test all five cuts in existing profiles. Candidate CI is pending.
+
 ## WP05 A.2.2.3-04 — resume a partially completed local flush
 
 - `feat(apic): complete only the remaining INVLPGs after cancellation`
@@ -5,7 +14,7 @@
 - Carry the completed prefix with the borrowed plan. Check ownership
   and the root again before completing the suffix. Test all five cuts
   in existing profiles, including three combined teardown pauses.
-- Controlled cuts only. Exact-commit CI is pending.
+- Controlled cuts only. Run 357 passed.
 
 ## WP05 A.2.2.3-03 — cancel a live installation before verification
 

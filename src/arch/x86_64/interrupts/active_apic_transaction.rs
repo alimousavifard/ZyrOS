@@ -1492,8 +1492,9 @@ impl<'frames, 'plans, T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken 
             return Err(ActiveApicTransactionPlanError::InvalidEvidence);
         }
         verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
-        // Translate every target and both guards again after the final
-        // batch, before the fresh inventory and exact atomic parent check.
+        // Walk the software mappings before the fresh inventory and
+        // atomic parent check. During a pause the TLB may still contain
+        // translations, so never access either target through the window.
         if preflight_window(candidate, active)
             .map_err(ActiveApicTransactionPlanError::ActiveWindow)?
             != base.window
