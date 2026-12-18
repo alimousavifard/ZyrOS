@@ -553,8 +553,30 @@ jobs:
           KERNEL_PATH="$ELF" bash scripts/make-iso.sh
           python3 scripts/check_apic_publication.py "$ISO_OUTPUT"
 
-      - name: Replay Gate A.2 from the boot diagnostics
-        run: python3 scripts/check_apic_publication.py --replay-dir build
+      # Keep the first device read out of every Gate A control and ISO.
+      - name: Build isolated Local APIC version image
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: target/lapic-version
+          ISO_ROOT: build/iso-lapic-version
+          ISO_OUTPUT: build/zyros-lapic-version.iso
+        run: |
+          cargo build --locked --release --features qemu-lapic-version-test
+          ELF="$CARGO_TARGET_DIR/x86_64-unknown-none/release/zyros-kernel"
+          ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
+          KERNEL_PATH="$ELF" bash scripts/make-iso.sh
+
+      - name: Test one Local APIC version read and full teardown
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-lapic-version.iso
+          QEMU_TEST_LOG_PREFIX: qemu-lapic-version
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
+          QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
+        run: bash ./scripts/test-qemu.sh
+
+      - name: Replay Gate A.2 and B.1 from the boot diagnostics
+        run: python3 scripts/check_apic_publication.py --replay-dir build --require-lapic
 
       - name: Package full source with generated platform lockfile
         if: always() && hashFiles('platform/Cargo.lock') != ''

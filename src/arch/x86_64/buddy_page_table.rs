@@ -3429,6 +3429,8 @@ pub fn run(
     // Hand the guard to a one-shot transaction. Only a checked abort
     // can return its slots. Failed construction needs its own reachability
     // check before attempting to clear partially written private tables.
+    #[cfg(feature = "qemu-lapic-version-test")]
+    let mut lapic_version = None;
     let (
         offline_outcome,
         frames_for_cleanup,
@@ -3484,6 +3486,10 @@ pub fn run(
                 || stack_checkpoint("buddy_apic_published", stack_start, stack_end),
             )
             .map_err(|error| error.as_str())?;
+            #[cfg(feature = "qemu-lapic-version-test")]
+            {
+                lapic_version = proof.lapic_version;
+            }
             // Report the checked phases only after cancellation returns the slots.
             serial::write_str("[APIC-RETAINED-PREFLIGHT] frames=");
             serial::write_dec_u64(live.allocated_frames());
@@ -3657,6 +3663,22 @@ pub fn run(
         serial::write_dec_u64(final_accounting.free_frames());
         serial::write_str(" conflict_rejected=1 atomic_parent_zero=1 bad_slots_rejected=2");
         serial::write_str(" active_root_pte_writes=0 tlb_invalidations=0");
+        serial::write_str(" status=passed\r\n");
+    }
+    #[cfg(feature = "qemu-lapic-version-test")]
+    {
+        use super::{interrupts::apic_discovery::LocalApicVersion, serial};
+
+        // Decode only after the unmap and Buddy audits. Even an invalid
+        // device response must pass through the complete cleanup path.
+        let raw = lapic_version.ok_or("missing Local APIC Version read")?;
+        let version = LocalApicVersion::decode(raw).map_err(|_| "invalid Local APIC Version")?;
+        serial::write_str("[APIC-LIVE-VERSION-RESULT] version=");
+        serial::write_dec_u64(version.version() as u64);
+        serial::write_str(" max_lvt=");
+        serial::write_dec_u64(version.max_lvt_entry() as u64);
+        serial::write_str(" eoi_suppression=");
+        serial::write_dec_u64(version.eoi_broadcast_suppression_supported() as u64);
         serial::write_str(" status=passed\r\n");
     }
     stack_checkpoint("buddy_final_audit_complete", stack_start, stack_end);

@@ -1,10 +1,18 @@
+## WP05 T006 B.1 — q35 Local APIC Version
+
+- `feat(apic): read Local APIC version once in an isolated q35 test`
+- Based on Run `50286120858` at `f0d2d00ef54ab7d5d0ea126f2b1d6e5628b76064`.
+- Review in ADR-057. Read the fixed 32-bit Version register after
+  verified publication. Check the result only after teardown and release.
+- Keep device writes and IOAPIC access out of scope. B.1 awaits CI.
+
 ## WP05 Gate A.2 — q35 review and repeatable host checks
 
 - `test(apic): replay Gate A.2 and bind the halted walk to guest CPU state`
 - Based on Run `50282049498` at `dd264d83d23cfc17300a5594dc1525e2b1d2c83c`.
 - Cross-check the root, CPU state and transaction plan per boot.
   Replay existing serial, debug and monitor logs with the live walker.
-- Gate A.2 accepted in the tested scope. New host checks await CI.
+- Gate A.2 accepted in the tested scope. Host checks passed Run 359.
   No kernel or MMIO changes.
 
 ## WP05 A.2.2.3-05 — resume the final local invalidation

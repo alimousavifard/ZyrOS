@@ -352,6 +352,35 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
     if count != pre || !covers_window(owner.pre, base.window, base.tlb_state) {
         return Err(FAILED);
     }
+    #[cfg(feature = "qemu-lapic-version-test")]
+    {
+        use crate::arch::x86_64::interrupts::active_apic_mapping::APIC_MMIO_WINDOW_BASE;
+
+        // ADR-057. Page zero must still describe the q35 Local APIC.
+        // Only the scalar may survive unmap. Never retry a device read.
+        let (local, _) = fresh.evidence.page_at(0).ok_or(FAILED)?;
+        if CANCEL_AFTER.is_some()
+            || PAUSE_AFTER != 0
+            || owner.lapic_version.is_some()
+            || fresh.window.base().value() != APIC_MMIO_WINDOW_BASE
+            || local.physical_base() != 0xfee0_0000
+        {
+            return Err(FAILED);
+        }
+        verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+        const VERSION: usize = APIC_MMIO_WINDOW_BASE as usize + 0x30;
+        // SAFETY: publish audited this exact UC alias and both guards,
+        // then completed the live proof. The BSP has IF clear and retains
+        // every table. q35 implements this aligned read-only u32 register
+        // outside Rust allocations. No reference or device handle escapes.
+        let raw =
+            unsafe { core::ptr::read_volatile(core::ptr::without_provenance::<u32>(VERSION)) };
+        owner.lapic_version = Some(raw);
+        verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+        serial::write_str("[APIC-LIVE-VERSION-READ] offset=0x30 bytes=4 reads=1 writes=0 raw=");
+        serial::write_hex_u64(raw as u64);
+        serial::write_str("\r\n");
+    }
     let mut progress = Progress::default();
     if let Drain::Paused = drain(&reader, &fresh, frames, parent, &mut progress, PAUSE_AFTER)? {
         // Only the explicit pause is resumable. Any error here or in the

@@ -36,6 +36,25 @@ def check_log(serial, debug):
     return entry, index
 
 
+VERSION_PROFILE = "qemu-lapic-version"
+
+
+def check_version(rows):
+    # Remove only the two expected records. The original Gate A shape
+    # and order must still match, including the complete release proof.
+    sample = re.fullmatch(
+        r"\[APIC-LIVE-VERSION-READ\] offset=0x30 bytes=4 reads=1 writes=0 raw=0x00000000([0-9a-f]{8})",
+        rows.pop(5))
+    require(sample, "missing or misplaced Local APIC version read")
+    raw = int(sample[1], 16)
+    version = raw & 0xff
+    require(0x10 <= version <= 0x15 and not raw & ~0x01ff00ff,
+            "unsupported Local APIC version or reserved bits")
+    require(rows.pop() == f"[APIC-LIVE-VERSION-RESULT] version={version} "
+            f"max_lvt={(raw >> 16) & 0xff} eoi_suppression={raw >> 24} status=passed",
+            "missing, premature or inconsistent Local APIC result")
+
+
 # The host chooses the expected cut independently of guest output.
 CUTS = {
     "qemu-exception": 1,
@@ -75,12 +94,16 @@ def check_cycle(serial, profile=None):
     release = stack + "active_plan_frames_released "
     rows = [line for line in serial.splitlines() if line.startswith((
         "[APIC-LIVE-", stack + "published ", clear, release, "[APIC-RETAINED-ABORT]"))]
-    require(profile is None or profile in CUTS, "unknown APIC cycle profile")
+    version_test = profile == VERSION_PROFILE
+    require(profile is None or profile in CUTS or version_test, "unknown APIC cycle profile")
     cut = CUTS.get(profile, 0)
     cancel = CANCELLATIONS.get(profile)
     final_cut = FINAL_CUTS.get(profile)
-    require(len(rows) == 9 + bool(cut) + 2 * bool(cancel) + 2 * (final_cut is not None) and "[FAIL]" not in serial,
-            "missing or duplicate APIC cycle record")
+    expected = 9 + bool(cut) + 2 * bool(cancel) + 2 * (final_cut is not None) + 2 * version_test
+    require(len(rows) == expected and "[FAIL]" not in serial, "missing or duplicate APIC cycle record")
+    if version_test:
+        require("[PANIC]" not in serial, "unexpected panic in Local APIC version test")
+        check_version(rows)
     if cancel:
         stage, completed = cancel
         require(rows.pop(1) == f"[APIC-LIVE-CANCELLED] after={stage} "
@@ -275,7 +298,7 @@ def check_plan(serial, profile):
             "active_root_pte_writes=0 tlb_invalidations=0 status=passed", "incomplete release proof")
 
 
-def replay_directory(directory):
+def replay_directory(directory, require_lapic=False):
     def read(name):
         return (directory / f"qemu-{name}.log").read_text()
 
@@ -287,7 +310,12 @@ def replay_directory(directory):
     require(debug.splitlines().count("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE") == 1
             and not any(marker in normal + debug for marker in forbidden),
             "missing normal boot or unexpected transaction")
-    for profile in CUTS:
+    # Run 359 and earlier Gate A artifacts have no device profile.
+    # CI always requires both new logs, even if neither was produced.
+    profiles = list(CUTS)
+    if require_lapic or any(directory.glob(f"{VERSION_PROFILE}-*.log")):
+        profiles.append(VERSION_PROFILE)
+    for profile in profiles:
         serial = (directory / f"{profile}-serial.log").read_text()
         debug = (directory / f"{profile}-debugcon.log").read_text()
         require(debug.splitlines().count("[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED") == 1
@@ -300,9 +328,15 @@ def replay_directory(directory):
         else:
             require("[PANIC]" not in serial, f"{profile} unexpected panic")
         check_plan(serial, profile)
+        if profile == VERSION_PROFILE:
+            require(debug.splitlines().count("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE") == 1
+                    and serial.rstrip().endswith("[ OK ] ZyrOS is alive. CPU halted safely."),
+                    "Local APIC boot did not complete")
     replay_walk(read("apic-publication-serial"), read("apic-publication-debugcon"),
                 read("apic-publication-walk"))
     print("Gate A.2 q35 replay passed. Normal boot, eight reclaiming cycles and halted BSP verified.")
+    if VERSION_PROFILE in profiles:
+        print("B.1 q35 replay passed. Local APIC version decoded after frame release.")
 
 
 def boot(iso, firmware):
@@ -360,8 +394,11 @@ if __name__ == "__main__":
     mode.add_argument("--cycle-log", type=Path)
     mode.add_argument("--replay-dir", type=Path, help="extracted zyros-boot-diagnostics directory")
     parser.add_argument("--firmware", action="append", default=[])
-    parser.add_argument("--profile", choices=CUTS)
+    parser.add_argument("--profile", choices=[*CUTS, VERSION_PROFILE])
+    parser.add_argument("--require-lapic", action="store_true", help="require B.1 logs during replay")
     args = parser.parse_args()
+    if args.require_lapic and not args.replay_dir:
+        parser.error("--require-lapic needs --replay-dir")
     signal.signal(signal.SIGALRM, timeout)
     signal.alarm(45)
     if args.replay_dir:

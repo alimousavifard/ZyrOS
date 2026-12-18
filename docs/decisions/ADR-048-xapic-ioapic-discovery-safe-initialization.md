@@ -1,6 +1,6 @@
 # ADR-048: Staged xAPIC/IOAPIC discovery and fail-closed masking
 
-- **Status:** Gate A.1 accepted by Run `49338123368`. Gate A.2 accepted for single-BSP q35 through Run `50282049498`. Gate B remains blocked on first-access review.
+- **Status:** Gate A.1 accepted by Run `49338123368`. Gate A.2 accepted for single-BSP q35 through Run `50282049498`. ADR-057 reviews the B.1 read only. IOAPIC access remains blocked.
 - **Date:** 2026-12-14
 - **WBS:** `ZYR.02.01.02.001-WP05`
 - **Related:** ADR-043, ADR-045, ADR-046, ADR-047
@@ -243,12 +243,12 @@ Only controlled pauses with known progress resume. Ambiguous failures
 halt with ownership retained. There is no claim of arbitrary fault
 recovery, SMP shootdown, other paging modes or production device support.
 The new host replay is a follow-up check against the captured evidence.
-It was run locally on Run 358 and awaits its own CI execution.
+It was run locally on Run 358 and passed CI in Run 359.
 
 ## Consequences
 
-Gate A is accepted within this scope. WP05 remains open. Before T006,
-review how a verified mapping owner bounds a register accessor, how
+Gate A is accepted within this scope. WP05 remains open. The separate ADR-057 review for T006
+covers how a verified mapping owner bounds a register accessor, how
 cancellation and teardown exclude it, and how read errors lead to safe
 cleanup. The rollback-only and terminal test paths must never expose a
 usable device handle. No first volatile read or selector write is

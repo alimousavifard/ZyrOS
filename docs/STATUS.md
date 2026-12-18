@@ -1,4 +1,55 @@
-## WP05 Gate A.2 review — q35 lifecycle accepted, host replay pending CI
+## WP05 T006 B.1 — one Local APIC Version read, pending CI
+
+[Run 359](https://github.com/alimousavifard/ZyrOS/actions/runs/50286120858)
+passed on main at `f0d2d00ef54ab7d5d0ea126f2b1d6e5628b76064`.
+All 288 source files matched the Gate A.2 candidate. All 526 Python
+tests, nine regular QEMU profiles, terminal walk and replay passed.
+
+[ADR-057](decisions/ADR-057-q35-local-apic-version-read.md) limits
+the new `qemu-lapic-version-test` image to a single xAPIC Version read.
+It adds one build and boot to CI. Production, the nine original profiles
+and the terminal image retain their access policy. CI checks the new
+profile separately from the existing nine-profile resource comparison.
+
+### Local validation
+
+- Rust 1.100.1 and QEMU 10.0.13 on q35 with one BSP, IF clear, 256 MiB,
+  no network and QMP over stdio. All ten regular profiles and the
+  separate terminal inspection passed. The Run 359 logs also replayed.
+- Three QEMU device traces matched the Buddy-only control plus one Local
+  APIC register read each. Raw `0x00050014` decodes to version `0x14`,
+  maximum LVT index 5 and no EOI broadcast suppression. No extra Local
+  APIC write or IOAPIC event occurred. All cases restored 11 active
+  tables, zero target aliases and 16 free frames before the result.
+- A mismatched physical target stopped before access with three tokens
+  retained. Injecting a reserved bit into the saved value failed after
+  full reclamation. All nine conflicting feature combinations failed
+  compilation at the isolation guard.
+- Production and exception ELFs match Run 359 byte for byte. Compared
+  with the plain Buddy test, B.1 adds 832 text bytes and 48 observed
+  stack bytes. Data and BSS are unchanged. The B.1 stack peaked at
+  28,024 bytes, leaving 37,256 bytes above the canary.
+- All 138 APIC tests passed. The full Python suite passed 529 of 531
+  directly. Two QMP fixtures hit EPERM during filesystem socket bind.
+  Both protocol tests passed separately over connected socket pairs.
+
+### Replay
+
+Extract the boot diagnostics and run the host check from the repository.
+
+```sh
+python3 scripts/check_apic_publication.py --replay-dir path/to/logs --require-lapic
+```
+
+Omit `--require-lapic` for Run 359. Existing B.1 files always trigger
+validation. Recorded guest logs check ordering and decoded values.
+The independent device trace comparison is local evidence.
+
+Next, verify B.1 in CI. Review the IOAPIC selector write and readback
+contract separately before implementing B.2. No interrupt delivery,
+device masking or production MMIO was added.
+
+## WP05 Gate A.2 review — q35 lifecycle accepted, host replay accepted in Run 359
 
 [Run 358](https://github.com/alimousavifard/ZyrOS/actions/runs/50282049498)
 passed on main at `dd264d83d23cfc17300a5594dc1525e2b1d2c83c`.
@@ -10,7 +61,7 @@ INVLPG boundaries and all five unlink boundaries were exercised.
 
 [ADR-048](decisions/ADR-048-xapic-ioapic-discovery-safe-initialization.md)
 records the review. Acceptance covers a four-level, single-BSP q35 guest
-with IF clear. Gate B still needs a separate first-access review.
+with IF clear. ADR-057 subsequently reviewed the first Local APIC read.
 
 ### Host validation candidate
 
@@ -39,8 +90,7 @@ network disabled and QMP over stdio.
   ELF hashes match Run 358 at 480,304 and 716,296 bytes. Run 358 peak
   bootstrap stack use was 28,264 bytes with 37,016 bytes remaining.
 
-Next, confirm host replay in CI and review the lifetime and failure paths
-of a proposed bounded register accessor before any volatile MMIO.
+Run 359 confirmed the host replay. The first-access review is recorded in ADR-057.
 
 ## WP05 A.2.2.3-05 — final invalidation passed Run 358
 

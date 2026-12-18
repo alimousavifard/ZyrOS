@@ -445,6 +445,15 @@ class GateReplayTests(unittest.TestCase):
                 put(name + "-serial", data)
                 put(name + "-debugcon", "[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED\n")
             replay_directory(d)
+            with self.assertRaises(FileNotFoundError):
+                replay_directory(d, require_lapic=True)
+            put("lapic-version-serial", LocalVersionTests.sample() + "[ OK ] ZyrOS is alive. CPU halted safely.\n")
+            put("lapic-version-debugcon", "[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_PASSED\n"
+                                         "[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE\n")
+            replay_directory(d, require_lapic=True)
+            put("lapic-version-serial", FULL_CYCLE)
+            with self.assertRaises(ValueError):
+                replay_directory(d)
             put("normal-serial", CPU + SERIAL)
             with self.assertRaises(ValueError):
                 replay_directory(d)
@@ -452,3 +461,55 @@ class GateReplayTests(unittest.TestCase):
             put("ist-debugcon", "")
             with self.assertRaises(ValueError):
                 replay_directory(d)
+
+
+class LocalVersionTests(unittest.TestCase):
+    profile = "qemu-lapic-version"
+
+    @staticmethod
+    def sample(raw=0x50014):
+        read = f"[APIC-LIVE-VERSION-READ] offset=0x30 bytes=4 reads=1 writes=0 raw={raw:#018x}\n"
+        result = (f"[APIC-LIVE-VERSION-RESULT] version={raw & 255} max_lvt={(raw >> 16) & 255} "
+                  f"eoi_suppression={raw >> 24} status=passed\n")
+        return FULL_CYCLE.replace("[APIC-LIVE-UNMAPPED]", read + "[APIC-LIVE-UNMAPPED]") + result
+
+    def test_independent_decode_at_supported_boundaries(self):
+        for raw in (0x10, 0x50014, 0x01ff0015):
+            check_plan(self.sample(raw).replace("\n", "\r\n"), self.profile)
+
+    def test_reserved_bits_and_unsupported_versions(self):
+        for raw in (0, 0x0f, 0x16, 0xff, 0xffffffff, *(0x14 | 1 << n for n in (*range(8, 16), *range(25, 32)))):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                check_cycle(self.sample(raw), self.profile)
+
+    def test_read_and_result_must_straddle_teardown(self):
+        lines = self.sample().splitlines()
+        for tag in ("VERSION-READ", "VERSION-RESULT"):
+            row = next(line for line in lines if tag in line)
+            missing = [s for s in lines if s != row]
+            for mutated in (missing, lines + [row], [row] + missing):
+                with self.assertRaises(ValueError):
+                    check_cycle("\n".join(mutated), self.profile)
+        result = lines.pop()
+        lines.insert(next(i for i, s in enumerate(lines) if "[APIC-RETAINED-ABORT]" in s), result)
+        with self.assertRaises(ValueError):
+            check_cycle("\n".join(lines), self.profile)
+
+    def test_version_evidence_excluded_from_controls(self):
+        for profile in (None, "qemu-buddy-capacity-committed-descriptors", "qemu-exception", "qemu-ist"):
+            with self.assertRaises(ValueError):
+                check_cycle(self.sample(), profile)
+        with self.assertRaises(ValueError):
+            check_cycle(FULL_CYCLE, self.profile)
+        with self.assertRaises(ValueError):
+            check_log(SERIAL + self.sample().splitlines()[-1], DONE)
+
+    def test_rejects_mismatched_fields_and_bad_cleanup(self):
+        for old, new in (("0x30 ", "0x20 "), ("bytes=4 ", "bytes=8 "), ("reads=1", "reads=2"),
+                         ("writes=0 raw", "writes=1 raw"), ("version=20", "version=19"),
+                         ("max_lvt=5", "max_lvt=6"), ("eoi_suppression=0", "eoi_suppression=1"),
+                         ("root_zero=1", "root_zero=0"), ("frames_released=3", "frames_released=2"),
+                         ("0x0000000000050014", "0x0000000100050014")):
+            self.assertIn(old, self.sample())
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_cycle(self.sample().replace(old, new), self.profile)

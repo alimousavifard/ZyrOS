@@ -16,6 +16,24 @@
 //! revalidated live mapping and bottom-up unmap. The terminal test image
 //! keeps the publication intact for independent inspection via QMP.
 
+// The first device read has a single uninterrupted, reclaiming image.
+// Feature unification must never turn a control into a device test.
+#[cfg(all(
+    feature = "qemu-lapic-version-test",
+    any(
+        feature = "qemu-apic-publication-test",
+        feature = "qemu-exception-test",
+        feature = "qemu-ist-test",
+        feature = "qemu-cr3-rollback-test",
+        feature = "qemu-hhdm-nx-rollback-test",
+        feature = "qemu-buddy-capacity-bitmap-test",
+        feature = "qemu-buddy-capacity-free-blocks-test",
+        feature = "qemu-buddy-capacity-prepared-descriptors-test",
+        feature = "qemu-buddy-capacity-committed-descriptors-test",
+    )
+))]
+compile_error!("the LAPIC version test requires an isolated QEMU image");
+
 mod publication;
 
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -1229,6 +1247,8 @@ fn audit_offline_entries<T: PhysicalFrameToken>(
 /// diagnostics. Neither plan array crosses the call boundary.
 pub(crate) struct CheckedApicAbort<'frames, T: PhysicalFrameToken> {
     pub(crate) slots: &'frames mut [Option<T>],
+    #[cfg(feature = "qemu-lapic-version-test")]
+    pub(crate) lapic_version: Option<u32>,
     pub(crate) cas_probe: Result<ParentProbeReport, ActiveApicTransactionPlanError>,
     pub(crate) entries_checked: usize,
     pub(crate) pre_plans: usize,
@@ -1281,6 +1301,8 @@ struct UnpublishedApicTransaction<
     held: [Option<T>; MAX_PAGE_TABLE_PARENT_LEVELS],
     local_parent: LocalParentSlot,
     recovery: Recovery,
+    #[cfg(feature = "qemu-lapic-version-test")]
+    lapic_version: Option<u32>,
     live_zero_cas: bool,
 }
 
@@ -1963,6 +1985,8 @@ pub(crate) fn revalidate_retained_subtree<
         held,
         local_parent: LocalParentSlot(AtomicU64::new(0)),
         recovery: Recovery::Unattempted,
+        #[cfg(feature = "qemu-lapic-version-test")]
+        lapic_version: None,
         live_zero_cas: false,
     };
     // Abort may return tokens only after both the live and local checks.
@@ -2014,6 +2038,8 @@ pub(crate) fn revalidate_retained_subtree<
         } else {
             pending
         };
+        #[cfg(feature = "qemu-lapic-version-test")]
+        let lapic_version = pending.lapic_version;
         let slots = pending.abort(
             &cas_probe,
             &access,
@@ -2023,6 +2049,8 @@ pub(crate) fn revalidate_retained_subtree<
             active_table_storage,
         );
         Ok(CheckedApicAbort {
+            #[cfg(feature = "qemu-lapic-version-test")]
+            lapic_version,
             slots,
             cas_probe,
             entries_checked: checked.entries,
