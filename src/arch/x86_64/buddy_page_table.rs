@@ -3433,6 +3433,8 @@ pub fn run(
     let mut lapic_version = None;
     #[cfg(feature = "qemu-lapic-isr-test")]
     let mut lapic_isr = None;
+    #[cfg(feature = "qemu-lapic-isr-test")]
+    let mut lapic_timer = None;
     #[cfg(feature = "qemu-ioapic-discovery-test")]
     let mut ioapic_sample = None;
     let (
@@ -3497,6 +3499,7 @@ pub fn run(
             #[cfg(feature = "qemu-lapic-isr-test")]
             {
                 lapic_isr = proof.lapic_isr;
+                lapic_timer = proof.lapic_timer;
             }
             #[cfg(feature = "qemu-ioapic-discovery-test")]
             {
@@ -3710,6 +3713,18 @@ pub fn run(
             }
             InService::Multiple => return Err("multiple Local APIC in-service vectors"),
         }
+
+        use super::interrupts::active_apic_transaction::timer::State;
+        let divisor = match lapic_timer.ok_or("missing LAPIC timer sample")? {
+            State::Idle(divisor) => divisor,
+            State::UnexpectedLvt => return Err("unexpected LAPIC timer LVT"),
+            State::Running => return Err("nonzero LAPIC timer count"),
+            State::InvalidDivider => return Err("invalid LAPIC timer divider"),
+            State::Pending => return Err("pending LAPIC request"),
+        };
+        serial::write_str("[APIC-LIVE-TIMER-RESULT] masked=1 initial=0 current=0 divisor=");
+        serial::write_dec_u64(divisor as u64);
+        serial::write_str(" pending=0 hardware_eoi=0 status=passed\r\n");
     }
     #[cfg(feature = "qemu-ioapic-discovery-test")]
     {

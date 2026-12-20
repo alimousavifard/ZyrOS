@@ -1,17 +1,17 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline** — [Run 364](https://github.com/alimousavifard/ZyrOS/actions/runs/50617100472),
-`ecdf1808bfa280c6e56ff91170776c952544d401`, 2026-12-20.
+**Assessment baseline** — [Run 365](https://github.com/alimousavifard/ZyrOS/actions/runs/50628123850),
+`d7e380ac41b1c9913b5cb0480210ec0325ca794e`, 2026-12-20.
 **Kernel package** — experimental 0.0.80.
 
-## APIC progress through Run 364
+## APIC progress through Run 365
 
 Five of six B2.1 work packages have passed their defined QEMU scopes
 (83.3% by count). This fraction measures APIC packages only. WP06 is
 open. Run 363 accepted software INT 0xff entry and return. Run 364
-accepted INT 0x40 with one tick and one mock EOI. WP06-03 adds a
-read-only idle ISR check pending CI. Hardware
-interrupts, device acknowledgement and scheduling are still outstanding.
+accepted INT 0x40 with one tick and one mock EOI. Run 365 accepted the
+idle ISR check. WP06-04 adds a read-only timer and IRR snapshot pending
+CI. Hardware delivery, device acknowledgement and scheduling remain open.
 
 The 480,304-byte production ELF has 1,425,408 allocated NOBITS bytes.
 The nine-profile report recorded 771 observations and 37,016 bytes of
@@ -119,7 +119,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 1. Maintain K-04F3 rollback validation and the production CR3 NO-GO boundary.
 2. Preserve production memory limits and track allocator and stack peaks.
 3. Keep APIC WP01–WP05 controls independent from IRQ testing.
-4. Validate WP06-03 on CI, then inspect masked timer and pending interrupt state.
+4. Validate WP06-04 on CI, then model timer cancellation and drain on the host.
 5. Require a separately reviewed mapping lifetime and one-shot timer proof
    before considering external interrupt routes.
 6. K-06 through K-09: heap, threads, scheduler, processes, user mode and

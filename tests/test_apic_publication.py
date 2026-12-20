@@ -485,6 +485,13 @@ class GateReplayTests(unittest.TestCase):
                 replay_directory(d)
             put("lapic-isr-debugcon", (d / "qemu-lapic-version-debugcon.log").read_text())
             self.assertEqual(cli("--require-isr").returncode, 0)
+            self.assertNotEqual(cli("--require-timer-state").returncode, 0)
+            put("lapic-isr-serial", TimerStateTests.sample() + "[ OK ] ZyrOS is alive. CPU halted safely.\n")
+            self.assertEqual(cli("--require-timer-state").returncode, 0)
+            put("irq-timer-debugcon", "[APIC-LIVE-TIMER-READ] unexpected")
+            with self.assertRaises(ValueError):
+                replay_directory(d)
+
             put("irq-timer-debugcon", "[APIC-LIVE-ISR-READ] unexpected")
             with self.assertRaises(ValueError):
                 replay_directory(d)
@@ -711,3 +718,49 @@ class IsrTests(unittest.TestCase):
             check_cycle(self.sample(), LocalVersionTests.profile)
         with self.assertRaises(ValueError):
             check_cycle(LocalVersionTests.sample(), self.profile)
+
+
+class TimerStateTests(unittest.TestCase):
+    profile = "qemu-lapic-isr"
+
+    @staticmethod
+    def sample(lvt=0x10000, initial=0, current=0, divider=0, divisor=2, pending=0):
+        offsets = (0x320, 0x380, 0x390, 0x3e0, *range(0x200, 0x280, 16))
+        words = (lvt, initial, current, divider, *((pending >> (i*32)) & 0xffffffff for i in range(8)))
+        reads = "".join(f"[APIC-LIVE-TIMER-READ] offset={offset:#018x} bytes=4 reads=1 writes=0 "
+                        f"raw={value:#018x}\n" for offset, value in zip(offsets, words))
+        result = (f"[APIC-LIVE-TIMER-RESULT] masked=1 initial=0 current=0 divisor={divisor} "
+                  "pending=0 hardware_eoi=0 status=passed\n")
+        return IsrTests.sample().replace("[APIC-LIVE-UNMAPPED]", reads + "[APIC-LIVE-UNMAPPED]") + result
+
+    def test_supported_divisors_and_bad_fields(self):
+        for code, divisor in ((0, 2), (1, 4), (2, 8), (3, 16), (8, 32), (9, 64), (10, 128), (11, 1)):
+            check_plan(self.sample(divider=code, divisor=divisor).replace("\n", "\r\n"), self.profile)
+        for args in (dict(lvt=0), dict(lvt=0x30000), dict(lvt=0x10040), dict(initial=1),
+                     dict(current=2), dict(divider=4), dict(divider=0x80000000), dict(divisor=1)):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                check_cycle(self.sample(**args), self.profile)
+
+    def test_each_pending_bit_rejected(self):
+        for vector in range(256):
+            with self.subTest(vector=vector), self.assertRaises(ValueError):
+                check_cycle(self.sample(pending=1 << vector), self.profile)
+
+    def test_read_order_width_and_release(self):
+        lines = self.sample().splitlines()
+        for i, line in enumerate(lines):
+            if "APIC-LIVE-TIMER-" not in line:
+                continue
+            rest = lines[:i] + lines[i+1:]
+            for bad in (rest, lines + [line], rest[:i-1] + [line] + rest[i-1:]):
+                with self.assertRaises(ValueError):
+                    check_cycle("\n".join(bad), self.profile)
+        for old, new in (("bytes=4", "bytes=8"), ("reads=1", "reads=0"), ("writes=0", "writes=1"),
+                         ("pending=0", "pending=1"), ("hardware_eoi=0", "hardware_eoi=1"),
+                         ("frames_released=3", "frames_released=2"), ("00000270", "00000260")):
+            head, tail = self.sample().split("[APIC-LIVE-TIMER-READ]", 1)
+            self.assertIn(old, tail)
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_cycle(head + "[APIC-LIVE-TIMER-READ]" + tail.replace(old, new), self.profile)
+        with self.assertRaises(ValueError):
+            check_cycle(self.sample(), LocalVersionTests.profile)

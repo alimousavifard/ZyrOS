@@ -476,7 +476,10 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
     {
         use crate::arch::x86_64::interrupts::{
             active_apic_mapping::APIC_MMIO_WINDOW_BASE,
-            active_apic_transaction::isr::{InService, OFFSETS},
+            active_apic_transaction::{
+                isr::{InService, OFFSETS},
+                timer,
+            },
             apic_discovery::LocalApicVersion,
         };
 
@@ -502,6 +505,33 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                 serial::write_str(" bytes=4 reads=1 writes=0 raw=");
                 serial::write_hex_u64(word as u64);
                 serial::write_str("\r\n");
+            }
+
+            // ADR-063. Reuse the live window only for an idle ISR. Defer
+            // rejection of device data until ordinary cleanup has finished.
+            if owner.lapic_isr == Some(InService::Idle) {
+                if owner.lapic_timer.is_some() || !owner.frame_tokens_complete() {
+                    return Err(FAILED);
+                }
+                verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+                let sample = timer::OFFSETS.map(|offset| {
+                    let address = APIC_MMIO_WINDOW_BASE as usize + offset;
+                    // SAFETY: fixed, aligned 32-bit timer and IRR registers
+                    // on the same audited UC page. IF is clear on the only
+                    // BSP and the mapping owner retains every frame.
+                    unsafe {
+                        core::ptr::read_volatile(core::ptr::without_provenance::<u32>(address))
+                    }
+                });
+                verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+                owner.lapic_timer = Some(timer::decode(&sample));
+                for (offset, raw) in timer::OFFSETS.into_iter().zip(sample) {
+                    serial::write_str("[APIC-LIVE-TIMER-READ] offset=");
+                    serial::write_hex_u64(offset as u64);
+                    serial::write_str(" bytes=4 reads=1 writes=0 raw=");
+                    serial::write_hex_u64(raw as u64);
+                    serial::write_str("\r\n");
+                }
             }
         }
     }

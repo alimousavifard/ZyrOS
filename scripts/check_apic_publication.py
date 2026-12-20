@@ -94,6 +94,27 @@ def check_ioapic(serial, rows, masking):
             "incorrect or premature IOAPIC topology result")
 
 
+def check_timer_state(rows):
+    # Eight ISR reads precede this sample. Remove the twelve timer/IRR
+    # records only after checking each address, width and observed value.
+    divisor = None
+    for offset in (0x320, 0x380, 0x390, 0x3e0, *range(0x200, 0x280, 16)):
+        sample = re.fullmatch(
+            rf"\[APIC-LIVE-TIMER-READ\] offset={offset:#018x} bytes=4 reads=1 writes=0 "
+            r"raw=0x00000000([0-9a-f]{8})", rows.pop(14))
+        require(sample, f"missing or misplaced timer/IRR register {offset:#x}")
+        value = int(sample[1], 16)
+        if offset == 0x3e0:
+            require(value & ~0xb == 0, "invalid timer divider bits")
+            code = (value & 3) | ((value & 8) >> 1)
+            divisor = 1 << ((code + 1) % 8)
+        else:
+            require(value == (0x10000 if offset == 0x320 else 0),
+                    f"unexpected timer/IRR state at {offset:#x}")
+    require(rows.pop() == f"[APIC-LIVE-TIMER-RESULT] masked=1 initial=0 current=0 divisor={divisor} "
+            "pending=0 hardware_eoi=0 status=passed", "incorrect or premature timer result")
+
+
 def check_isr(rows):
     # The eight reads follow the version read and precede unmap. The
     # classification must come last, after release and version validation.
@@ -163,6 +184,9 @@ def check_cycle(serial, profile=None):
     masking = profile == MASK_PROFILE
     discovery = masking or profile == DISCOVERY_PROFILE
     isr = profile == ISR_PROFILE
+    # Earlier ISR archives have no timer records. A partial set is invalid.
+    timer = "[APIC-LIVE-TIMER-" in serial
+    require(not timer or isr, "timer evidence outside ISR probe")
     version_test = profile == VERSION_PROFILE or discovery or isr
     require(profile is None or profile in CUTS or version_test, "unknown APIC cycle profile")
     cut = CUTS.get(profile, 0)
@@ -170,7 +194,7 @@ def check_cycle(serial, profile=None):
     final_cut = FINAL_CUTS.get(profile)
     expected = 9 + bool(cut) + 2 * bool(cancel) + 2 * (final_cut is not None) + 2 * version_test + 2 * discovery
     if isr:
-        expected += 9
+        expected += 9 + 13 * timer
     if masking:
         expected += Q35_ENTRIES + 2
     require(len(rows) == expected and "[FAIL]" not in serial, "missing or duplicate APIC cycle record")
@@ -179,6 +203,8 @@ def check_cycle(serial, profile=None):
         if discovery:
             check_ioapic(serial, rows, masking)
         if isr:
+            if timer:
+                check_timer_state(rows)
             check_isr(rows)
         check_version(rows)
     if cancel:
@@ -375,7 +401,8 @@ def check_plan(serial, profile):
             "active_root_pte_writes=0 tlb_invalidations=0 status=passed", "incomplete release proof")
 
 
-def replay_directory(directory, require_lapic=False, require_ioapic=False, require_mask=False, require_isr=False):
+def replay_directory(directory, require_lapic=False, require_ioapic=False, require_mask=False,
+                     require_isr=False, require_timer_state=False):
     def read(name):
         return (directory / f"qemu-{name}.log").read_text()
 
@@ -390,7 +417,7 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
     # Run 359 and earlier Gate A artifacts have no device profile.
     # Require every prior control even if both of its logs are missing.
     profiles = list(CUTS)
-    isr = require_isr or any(directory.glob(f"{ISR_PROFILE}-*.log"))
+    isr = require_timer_state or require_isr or any(directory.glob(f"{ISR_PROFILE}-*.log"))
     masking = isr or require_mask or any(directory.glob(f"{MASK_PROFILE}-*.log"))
     discovery = masking or require_ioapic or any(directory.glob(f"{DISCOVERY_PROFILE}-*.log"))
     if discovery or require_lapic or any(directory.glob(f"{VERSION_PROFILE}-*.log")):
@@ -403,7 +430,9 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
         profiles.append(ISR_PROFILE)
     for path in directory.glob("qemu-*.log"):
         if path.name != f"{ISR_PROFILE}-serial.log" and path.name.endswith(("-debugcon.log", "-serial.log")):
-            require("[APIC-LIVE-ISR-" not in path.read_text(), f"ISR records outside probe in {path.name}")
+            data = path.read_text()
+            require("[APIC-LIVE-ISR-" not in data and "[APIC-LIVE-TIMER-" not in data,
+                    f"ISR or timer records outside probe in {path.name}")
     for profile in profiles:
         serial = (directory / f"{profile}-serial.log").read_text()
         debug = (directory / f"{profile}-debugcon.log").read_text()
@@ -416,6 +445,8 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
                     "expected controlled INT3")
         else:
             require("[PANIC]" not in serial, f"{profile} unexpected panic")
+        if profile == ISR_PROFILE and require_timer_state:
+            require("[APIC-LIVE-TIMER-RESULT]" in serial, "missing timer and IRR evidence")
         check_plan(serial, profile)
         if profile in (VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE, ISR_PROFILE):
             require(debug.splitlines().count("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE") == 1
@@ -432,6 +463,8 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
         print("B.4 q35 replay passed. All 24 low words and selector restoration verified.")
     if isr:
         print("WP06-03 q35 replay passed. Eight idle ISR banks and frame release verified.")
+    if require_timer_state:
+        print("WP06-04 q35 replay passed. Masked timer, zero counts and idle IRR verified.")
 
 
 def boot(iso, firmware):
@@ -494,13 +527,16 @@ if __name__ == "__main__":
     parser.add_argument("--require-ioapic", action="store_true", help="require both device profiles")
     parser.add_argument("--require-mask", action="store_true", help="require all three device profiles")
     parser.add_argument("--require-isr", action="store_true", help="require the ISR probe and all APIC controls")
+    parser.add_argument("--require-timer-state", action="store_true",
+                        help="require the timer and IRR snapshot in the ISR profile")
     args = parser.parse_args()
-    if (args.require_lapic or args.require_ioapic or args.require_mask or args.require_isr) and not args.replay_dir:
+    if (args.require_lapic or args.require_ioapic or args.require_mask or args.require_isr or args.require_timer_state) and not args.replay_dir:
         parser.error("device profile requirements need --replay-dir")
     signal.signal(signal.SIGALRM, timeout)
     signal.alarm(45)
     if args.replay_dir:
-        replay_directory(args.replay_dir, args.require_lapic, args.require_ioapic, args.require_mask, args.require_isr)
+        replay_directory(args.replay_dir, args.require_lapic, args.require_ioapic, args.require_mask,
+                         args.require_isr, args.require_timer_state)
     elif args.cycle_log:
         check_cycle(args.cycle_log.read_text(), args.profile or args.cycle_log.name.removesuffix("-serial.log"))
     else:

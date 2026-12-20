@@ -1,4 +1,58 @@
-## WP06-03 — read-only LAPIC in-service check pending CI
+## WP06-04 — masked LAPIC timer and pending requests pending CI
+
+[Run 365](https://github.com/alimousavifard/ZyrOS/actions/runs/50628123850)
+passed at `d7e380ac41b1c9913b5cb0480210ec0325ca794e`. The five supplied
+artifact digests matched GitHub. The source manifest verified 301 files.
+CI passed 550 Python tests, both ISR tests, the four software IRQ tests,
+and the APIC and IRQ replays. Accept WP06-03 for idle ISR detection
+and verified teardown on q35 with one BSP. The CI snapshot predates the
+timer and IRR reads.
+
+[ADR-063](decisions/ADR-063-lapic-timer-state.md) extends the isolated
+ISR image. Reusing the same audited mapping avoids a new kernel build,
+boot and frame transaction in CI. The timer probe requires a valid
+version, idle ISR, live ownership and IF clear. It reads four timer
+registers and all eight IRR banks. It makes no writes to the LAPIC.
+
+### Local validation
+
+- Rust 1.100.1, QEMU 10.0.13, TCG q35, 256 MiB, one BSP and QMP over
+  stdio. All 15 smoke profiles and three terminal publication walks
+  passed. The previous ISR image was also built and traced as a control.
+- Three independent traces added exactly 12 device reads and zero
+  writes relative to that control. QMP confirmed a masked one-shot,
+  divisor 2, both counts zero, ISR and IRR empty, IF clear, unchanged
+  CR3 and empty root slots 507 and 508.
+- Eight private fault builds changed sampled data or dropped a result.
+  Unmasked LVT, nonzero initial count, nonzero current count, reserved
+  divider bit, pending vectors 64 and 255, busy ISR and missing sample
+  all failed after release of three frames. Busy ISR skipped all timer
+  and IRR reads. Thirteen incompatible feature pairs were rejected.
+- Nine IRQ, ISR and timer Rust tests passed. Of 553 Python tests, 551
+  passed directly. Two filesystem socket binds returned EPERM. Both
+  QMP protocol tests passed on connected socket pairs. The original
+  socket tests remain in CI.
+- Production and exception ELF hashes matched Run 365. The isolated
+  image added 1,120 text bytes and 48 peak stack bytes compared with
+  the previous ISR image. Data and BSS section sizes matched. The peak
+  reached 28,120 bytes with 37,160 bytes of headroom. Keep these figures
+  separate from the nine-profile resource report.
+
+### Acceptance and next priority
+
+Run `python3 scripts/check_apic_publication.py --replay-dir path/to/logs --require-timer-state`
+to require all prior controls and the full timer snapshot. For Run 365
+archives use `--require-isr`. Device traces, fault injection and QMP
+root inspection were local checks. Require a green workflow for the
+new source before accepting WP06-04.
+
+WP06 remains open. Next model masked setup, bounded waiting, cancellation,
+late delivery and drain on the host. Preserve ownership until the device
+is quiescent. An idle snapshot cannot prove delivery or future quiescence.
+Hardware timer programming, STI, live EOI, scheduling and production CR3
+changes remain outside this experiment.
+
+## WP06-03 — read-only LAPIC in-service check accepted in Run 365
 
 [Run 364](https://github.com/alimousavifard/ZyrOS/actions/runs/50617100472)
 passed on main at `ecdf1808bfa280c6e56ff91170776c952544d401`.

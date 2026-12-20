@@ -575,10 +575,12 @@ jobs:
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh
 
-      - name: Test all ISR vectors and pairs without device access
+      - name: Test ISR vectors, timer configuration and pending requests on the host
         run: |
           rustc --edition=2021 --test src/arch/x86_64/interrupts/active_apic_transaction/isr.rs -o build/test-isr
           build/test-isr
+          rustc --edition=2021 --test src/arch/x86_64/interrupts/active_apic_transaction/timer.rs -o build/test-timer
+          build/test-timer
 
       - name: Build isolated Local APIC ISR image
         shell: bash
@@ -592,7 +594,7 @@ jobs:
           ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
           KERNEL_PATH="$ELF" bash scripts/make-iso.sh
 
-      - name: Test eight ISR reads and full teardown
+      - name: Test idle ISR, masked timer, pending requests and full teardown
         shell: bash
         env:
           QEMU_TEST_ISO: build/zyros-lapic-isr.iso
@@ -649,7 +651,7 @@ jobs:
         run: bash ./scripts/test-qemu.sh
 
       - name: Replay Gate A.2 and all four APIC device tests
-        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr
+        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr --require-timer-state
 
       # A software interrupt exercises the CPU entry ABI without a live APIC.
       - name: Test IRQ vector partition and reject corrupt frames

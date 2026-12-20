@@ -1,3 +1,12 @@
+## WP06-04 — masked timer and pending requests
+
+- `docs(irq): accept Run 365 and define the masked timer baseline`
+- `feat(irq): verify masked LAPIC timer and idle IRR before teardown`
+- Based on Run `50628123850` at `d7e380ac41b1c9913b5cb0480210ec0325ca794e`.
+- Extend the isolated ISR image with twelve reads. Reject active state
+  after release. Require complete timer evidence in CI and preserve
+  independent replay of older runs.
+
 ## WP06-03 — read-only LAPIC in-service check
 
 - `docs(irq): accept Run 364 and scope read-only LAPIC inspection`
