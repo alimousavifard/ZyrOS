@@ -1,4 +1,63 @@
-## WP06-05 and WP06-06 — host lifecycle and rollback pending CI
+## WP06-07 — masked LAPIC rollback and parallel validation builds
+
+[Run 367](https://github.com/alimousavifard/ZyrOS/actions/runs/50641988278)
+at `2eab87089bd3870c2fa23efa4312166c422e0bed` passed WP06-05 and
+WP06-06 on the host. The five supplied artifact digests matched the job
+log. The 307 source files matched the prior candidate. WP06-07 and the
+workflow change await CI. See [ADR-066](decisions/ADR-066-masked-lapic-restore.md).
+
+### Local evidence
+
+- On q35 TCG with QEMU 10.0.13, one BSP and 256 MiB, 16 boot profiles
+  passed, plus three independent walks of the halted APIC image. Three
+  device traces showed LVTT changing from 0x10000 to 0x10040 and back,
+  with no count write, unmask or EOI. Two additional builds perturbed a
+  readback. Both stopped with all three tokens held after restoration.
+- All 20 host timer tests passed, including 672 one-bit readback faults.
+  The Python suite passed 556 of 558 directly. Two QMP socket tests
+  encountered EPERM locally. Both passed with connected socket pairs.
+  The VM harness used QMP stdio. CI retains its original socket tests.
+- Production and exception ELF digests matched Run 367. The production
+  file was 480,304 bytes. Nine-profile allocator peaks remained at
+  517 PMM and 15 Buddy frames. The separate restore image reported
+  37,208 bytes of final stack headroom. This is a validation image only.
+
+### Build timing and acceptance
+
+Run 367 spent about 92 seconds from start of each of 14 independent
+build steps to the corresponding Cargo release completion, summed from
+the supplied logs. The new batch includes one additional restore image.
+One local cold-target comparison on the same 15 profiles took 124.70 s
+with one worker and 67.15 s with two. All 15 ELFs matched byte for byte.
+This measures compilation only. Track the new batch and total duration
+separately on GitHub before drawing a conclusion about end-to-end CI.
+
+Each worker owns a Cargo target and a linker map, runs one build job at
+a time and snapshots each ELF before reuse. Production and resource
+inventories run first. VM boots and summaries remain sequential. Use
+`python3 scripts/build_qemu_profiles.py --workers 1` to diagnose the
+batch serially with Python 3.11 or later. No additional runner is used.
+
+### Fast checks during development
+
+```sh
+MODEL=src/arch/x86_64/interrupts/active_apic_transaction/timer_lifecycle.rs
+mkdir -p build
+rustfmt --edition 2021 --check "$MODEL"
+rustc --edition 2021 --test -D warnings "$MODEL" -o build/test-timer-lifecycle
+build/test-timer-lifecycle --nocapture
+python3 -m unittest discover -s tests -p 'test_apic*.py'
+python3 -m unittest discover -s tests -p 'test_qemu_profile_builds.py'
+```
+
+Require all 16 QEMU boots and the separate publication walk, strict
+`--require-restore` replay, both IRQ controls and normal resource audits.
+Next resolve delivery closure before any live timer. In parallel, work
+on the hosted tick-consumer contract with synthetic events only.
+
+## Earlier evidence before Run 367
+
+### WP06-05 and WP06-06 — original host candidate
 
 This cumulative candidate starts at [Run 366](https://github.com/alimousavifard/ZyrOS/actions/runs/50630829960)
 on `e8b09d5118f9640fd75eb20e20853b236435f822`. Run 366 accepted

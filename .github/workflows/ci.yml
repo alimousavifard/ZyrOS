@@ -331,14 +331,15 @@ jobs:
           QEMU_EXPECT_EXCEPTION_TEST: "1"
         run: bash ./scripts/test-qemu.sh
 
-      - name: Build IST1-test kernel
-        shell: bash
-        run: cargo build --locked --release --features qemu-ist-test
+      # Snapshot production and exception resources before parallel linking.
+      # All boots and replay checks below still run in deterministic order.
+      - name: Compile isolated validation kernels in two workers
+        run: python3 scripts/build_qemu_profiles.py --workers 2
 
       - name: Build IST1-test ISO
         shell: bash
         env:
-          KERNEL_PATH: target/x86_64-unknown-none/release/zyros-kernel
+          KERNEL_PATH: build/qemu-kernels/ist
           ISO_ROOT: build/iso-root-ist
           ISO_OUTPUT: build/zyros-ist-test.iso
         run: bash ./scripts/make-iso.sh
@@ -353,14 +354,10 @@ jobs:
           QEMU_EXPECT_IST_TEST: "1"
         run: bash ./scripts/test-qemu.sh
 
-      - name: Build CR3 rollback-test kernel
-        shell: bash
-        run: cargo build --locked --release --features qemu-cr3-rollback-test
-
       - name: Build CR3 rollback-test ISO
         shell: bash
         env:
-          KERNEL_PATH: target/x86_64-unknown-none/release/zyros-kernel
+          KERNEL_PATH: build/qemu-kernels/cr3-rollback
           ISO_ROOT: build/iso-root-cr3-rollback
           ISO_OUTPUT: build/zyros-cr3-rollback-test.iso
         run: bash ./scripts/make-iso.sh
@@ -375,14 +372,10 @@ jobs:
           QEMU_EXPECT_CR3_ROLLBACK_TEST: "1"
         run: bash ./scripts/test-qemu.sh
 
-      - name: Build HHDM NX rollback-test kernel
-        shell: bash
-        run: cargo build --locked --release --features qemu-hhdm-nx-rollback-test
-
       - name: Build HHDM NX rollback-test ISO
         shell: bash
         env:
-          KERNEL_PATH: target/x86_64-unknown-none/release/zyros-kernel
+          KERNEL_PATH: build/qemu-kernels/hhdm-nx-rollback
           ISO_ROOT: build/iso-root-hhdm-nx-rollback
           ISO_OUTPUT: build/zyros-hhdm-nx-rollback-test.iso
         run: bash ./scripts/make-iso.sh
@@ -397,14 +390,10 @@ jobs:
           QEMU_EXPECT_HHDM_NX_ROLLBACK_TEST: "1"
         run: bash ./scripts/test-qemu.sh
 
-      - name: Build Buddy free-block capacity fallback kernel
-        shell: bash
-        run: cargo build --locked --release --features qemu-buddy-capacity-free-blocks-test
-
       - name: Build Buddy free-block capacity fallback ISO
         shell: bash
         env:
-          KERNEL_PATH: target/x86_64-unknown-none/release/zyros-kernel
+          KERNEL_PATH: build/qemu-kernels/buddy-capacity-free-blocks
           ISO_ROOT: build/iso-root-buddy-capacity-free-blocks
           ISO_OUTPUT: build/zyros-buddy-capacity-free-blocks.iso
         run: bash ./scripts/make-iso.sh
@@ -419,14 +408,10 @@ jobs:
           QEMU_EXPECT_BUDDY_CAPACITY_FALLBACK: free-blocks
         run: bash ./scripts/test-qemu.sh
 
-      - name: Build Buddy bitmap capacity fallback kernel
-        shell: bash
-        run: cargo build --locked --release --features qemu-buddy-capacity-bitmap-test
-
       - name: Build Buddy bitmap capacity fallback ISO
         shell: bash
         env:
-          KERNEL_PATH: target/x86_64-unknown-none/release/zyros-kernel
+          KERNEL_PATH: build/qemu-kernels/buddy-capacity-bitmap
           ISO_ROOT: build/iso-root-buddy-capacity-bitmap
           ISO_OUTPUT: build/zyros-buddy-capacity-bitmap.iso
         run: bash ./scripts/make-iso.sh
@@ -441,14 +426,10 @@ jobs:
           QEMU_EXPECT_BUDDY_CAPACITY_FALLBACK: bitmap
         run: bash ./scripts/test-qemu.sh
 
-      - name: Build Buddy prepared-descriptor capacity fallback kernel
-        shell: bash
-        run: cargo build --locked --release --features qemu-buddy-capacity-prepared-descriptors-test
-
       - name: Build Buddy prepared-descriptor capacity fallback ISO
         shell: bash
         env:
-          KERNEL_PATH: target/x86_64-unknown-none/release/zyros-kernel
+          KERNEL_PATH: build/qemu-kernels/buddy-capacity-prepared-descriptors
           ISO_ROOT: build/iso-root-buddy-capacity-prepared-descriptors
           ISO_OUTPUT: build/zyros-buddy-capacity-prepared-descriptors.iso
         run: bash ./scripts/make-iso.sh
@@ -463,14 +444,10 @@ jobs:
           QEMU_EXPECT_BUDDY_CAPACITY_FALLBACK: prepared-descriptors
         run: bash ./scripts/test-qemu.sh
 
-      - name: Build Buddy committed-descriptor capacity fallback kernel
-        shell: bash
-        run: cargo build --locked --release --features qemu-buddy-capacity-committed-descriptors-test
-
       - name: Build Buddy committed-descriptor capacity fallback ISO
         shell: bash
         env:
-          KERNEL_PATH: target/x86_64-unknown-none/release/zyros-kernel
+          KERNEL_PATH: build/qemu-kernels/buddy-capacity-committed-descriptors
           ISO_ROOT: build/iso-root-buddy-capacity-committed-descriptors
           ISO_OUTPUT: build/zyros-buddy-capacity-committed-descriptors.iso
         run: bash ./scripts/make-iso.sh
@@ -552,12 +529,10 @@ jobs:
       - name: Verify live APIC tables on a halted QEMU BSP
         shell: bash
         env:
-          CARGO_TARGET_DIR: target/apic-publication
           ISO_ROOT: build/iso-apic-publication
           ISO_OUTPUT: build/zyros-apic-publication.iso
         run: |
-          cargo build --locked --release --features qemu-apic-publication-test
-          ELF="$CARGO_TARGET_DIR/x86_64-unknown-none/release/zyros-kernel"
+          ELF="build/qemu-kernels/apic-publication"
           ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
           KERNEL_PATH="$ELF" bash scripts/make-iso.sh
           python3 scripts/check_apic_publication.py "$ISO_OUTPUT"
@@ -566,12 +541,10 @@ jobs:
       - name: Build isolated Local APIC version image
         shell: bash
         env:
-          CARGO_TARGET_DIR: target/lapic-version
           ISO_ROOT: build/iso-lapic-version
           ISO_OUTPUT: build/zyros-lapic-version.iso
         run: |
-          cargo build --locked --release --features qemu-lapic-version-test
-          ELF="$CARGO_TARGET_DIR/x86_64-unknown-none/release/zyros-kernel"
+          ELF="build/qemu-kernels/lapic-version"
           ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
           KERNEL_PATH="$ELF" bash scripts/make-iso.sh
 
@@ -587,12 +560,10 @@ jobs:
       - name: Build isolated Local APIC ISR image
         shell: bash
         env:
-          CARGO_TARGET_DIR: target/lapic-isr
           ISO_ROOT: build/iso-lapic-isr
           ISO_OUTPUT: build/zyros-lapic-isr.iso
         run: |
-          cargo build --locked --release --features qemu-lapic-isr-test
-          ELF="$CARGO_TARGET_DIR/x86_64-unknown-none/release/zyros-kernel"
+          ELF="build/qemu-kernels/lapic-isr"
           ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
           KERNEL_PATH="$ELF" bash scripts/make-iso.sh
 
@@ -605,15 +576,32 @@ jobs:
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh
 
+      - name: Build isolated masked LAPIC rollback image
+        shell: bash
+        env:
+          ISO_ROOT: build/iso-lapic-restore
+          ISO_OUTPUT: build/zyros-lapic-restore.iso
+        run: |
+          ELF="build/qemu-kernels/lapic-restore"
+          ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
+          KERNEL_PATH="$ELF" bash scripts/make-iso.sh
+
+      - name: Stage and restore a masked LAPIC vector before teardown
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-lapic-restore.iso
+          QEMU_TEST_LOG_PREFIX: qemu-lapic-restore
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
+          QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
+        run: bash ./scripts/test-qemu.sh
+
       - name: Build isolated IOAPIC discovery image
         shell: bash
         env:
-          CARGO_TARGET_DIR: target/ioapic-discovery
           ISO_ROOT: build/iso-ioapic-discovery
           ISO_OUTPUT: build/zyros-ioapic-discovery.iso
         run: |
-          cargo build --locked --release --features qemu-ioapic-discovery-test
-          ELF="$CARGO_TARGET_DIR/x86_64-unknown-none/release/zyros-kernel"
+          ELF="build/qemu-kernels/ioapic-discovery"
           ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
           KERNEL_PATH="$ELF" bash scripts/make-iso.sh
 
@@ -634,12 +622,10 @@ jobs:
       - name: Build isolated IOAPIC masking image
         shell: bash
         env:
-          CARGO_TARGET_DIR: target/ioapic-mask
           ISO_ROOT: build/iso-ioapic-mask
           ISO_OUTPUT: build/zyros-ioapic-mask.iso
         run: |
-          cargo build --locked --release --features qemu-ioapic-mask-test
-          ELF="$CARGO_TARGET_DIR/x86_64-unknown-none/release/zyros-kernel"
+          ELF="build/qemu-kernels/ioapic-mask"
           ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
           KERNEL_PATH="$ELF" bash scripts/make-iso.sh
 
@@ -652,9 +638,6 @@ jobs:
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh
 
-      - name: Replay Gate A.2 and all four APIC device tests
-        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr --require-timer-state
-
       # A software interrupt exercises the CPU entry ABI without a live APIC.
       - name: Test IRQ vector partition and reject corrupt frames
         run: |
@@ -664,12 +647,10 @@ jobs:
       - name: Build isolated software IRQ entry image
         shell: bash
         env:
-          CARGO_TARGET_DIR: target/irq-entry
           ISO_ROOT: build/iso-irq-entry
           ISO_OUTPUT: build/zyros-irq-entry.iso
         run: |
-          cargo build --locked --release --features qemu-irq-entry-test
-          ELF="$CARGO_TARGET_DIR/x86_64-unknown-none/release/zyros-kernel"
+          ELF="build/qemu-kernels/irq-entry"
           bash scripts/check-elf-segments.sh "$ELF"
           KERNEL_PATH="$ELF" bash scripts/make-iso.sh
 
@@ -688,12 +669,10 @@ jobs:
       - name: Build isolated software timer accounting image
         shell: bash
         env:
-          CARGO_TARGET_DIR: target/irq-timer
           ISO_ROOT: build/iso-irq-timer
           ISO_OUTPUT: build/zyros-irq-timer.iso
         run: |
-          cargo build --locked --release --features qemu-irq-timer-test
-          ELF="$CARGO_TARGET_DIR/x86_64-unknown-none/release/zyros-kernel"
+          ELF="build/qemu-kernels/irq-timer"
           bash scripts/check-elf-segments.sh "$ELF"
           KERNEL_PATH="$ELF" bash scripts/make-iso.sh
 
@@ -708,6 +687,9 @@ jobs:
           QEMU_EXPECT_ACPI_ROOT_TABLE: "1"
           QEMU_EXPECT_ACPI_PLATFORM_TABLES: "1"
         run: bash ./scripts/test-qemu.sh
+
+      - name: Replay Gate A.2 and all five APIC device tests
+        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr --require-timer-state --require-restore
 
       - name: Replay both IRQ probes and verify isolation from all controls
         run: python3 scripts/check_irq_entry.py --replay-dir build --require-timer

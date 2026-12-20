@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod isr;
+mod masked_restore;
 mod timer;
 
 use isr::InService;

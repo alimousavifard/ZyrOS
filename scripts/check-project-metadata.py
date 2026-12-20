@@ -968,7 +968,11 @@ require("default = []" in cargo
         and "ZYROS_BUDDY_HHDM_NX_ROLLBACK_TEST_PASSED" in buddy_experiment
         and "QEMU_EXPECT_HHDM_NX_ROLLBACK_TEST" in qemu_test
         and "ZYROS_BUDDY_HHDM_NX_ROLLBACK_TEST_PASSED" in qemu_test
-        and "qemu-hhdm-nx-rollback-test" in read(".github/workflows/ci.yml")
+        and "python3 scripts/build_qemu_profiles.py" in workflow
+        and '"hhdm-nx-rollback"' in read("scripts/build_qemu_profiles.py")
+        and 'f"qemu-{profile}-test"' in read("scripts/build_qemu_profiles.py")
+        and "KERNEL_PATH: build/qemu-kernels/hhdm-nx-rollback" in workflow
+        and 'QEMU_EXPECT_HHDM_NX_ROLLBACK_TEST: "1"' in workflow
         and "ADR-026-hhdm-nx-rollback-fault-injection.md" in "\n".join(
             str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md")),
         "C1.3.4 must inject a partial NX-commit failure, verify rollback, and gate a dedicated QEMU profile")

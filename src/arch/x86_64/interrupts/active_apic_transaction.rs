@@ -42,6 +42,8 @@ compile_error!("the LAPIC ISR test excludes IOAPIC access");
 
 #[cfg(feature = "qemu-lapic-isr-test")]
 pub(crate) mod isr;
+#[cfg(feature = "qemu-lapic-restore-test")]
+mod masked_restore;
 mod publication;
 #[cfg(feature = "qemu-lapic-isr-test")]
 pub(crate) mod timer;

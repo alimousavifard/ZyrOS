@@ -9,7 +9,7 @@ mod mask;
 const FAILED: Error = Error::LiveUnmapFailed;
 
 // The ordinary path permits only a sticky Accessed transition. The
-// selector leaf after an IOREGSEL write has a separate exact CAS.
+// one written leaf of an isolated device probe requires exact A+D.
 #[inline(never)]
 fn clear_word(word: &AtomicU64, expected: u64) -> Result<u8, Error> {
     if expected & (PRESENT | DIRTY) != PRESENT {
@@ -172,23 +172,30 @@ unsafe fn sample_ioapic() -> Result<(Option<(u32, u32)>, u32), Error> {
     Ok((result, saved))
 }
 
-#[cfg(feature = "qemu-ioapic-discovery-test")]
-fn clear_selector_leaf(
+#[cfg(any(
+    feature = "qemu-ioapic-discovery-test",
+    feature = "qemu-lapic-restore-test"
+))]
+fn clear_written_leaf(
     reader: &AuditedPathReader<'_>,
     table: u64,
     fresh: &PreparedActiveApicTransaction,
 ) -> Result<u8, Error> {
-    // Selector writes must have set A+D. No other page gets this
-    // exception and no permission, PAT or address bit may drift.
-    let expected = leaf_word(fresh, 1)? | ACCESSED | DIRTY;
-    if reader.load(table, 1, 1)? != expected {
+    // This constant is fixed at compile time. The two images are mutually exclusive.
+    const SLOT: usize = if cfg!(feature = "qemu-lapic-restore-test") {
+        0
+    } else {
+        1
+    };
+    let expected = leaf_word(fresh, SLOT)? | ACCESSED | DIRTY;
+    if reader.load(table, 1, SLOT)? != expected {
         return Err(FAILED);
     }
     // SAFETY: load proved the level, slot and alignment in the audited
     // held table. The sole BSP retains the same writable HHDM mapping.
     let page = unsafe { reader.direct_map.mapped_page_entries(table) }.map_err(|_| FAILED)?;
-    // SAFETY: the previous borrow ended, and slot one is in bounds.
-    let word = unsafe { AtomicU64::from_ptr(page.as_ptr().add(1)) };
+    // SAFETY: the previous borrow ended, and the checked slot is in bounds.
+    let word = unsafe { AtomicU64::from_ptr(page.as_ptr().add(SLOT)) };
     word.compare_exchange(expected, 0, Ordering::AcqRel, Ordering::Acquire)
         .map_err(|_| FAILED)?;
     if word.load(Ordering::Acquire) != 0 {
@@ -203,6 +210,8 @@ fn clear_selector_leaf(
 struct Progress {
     #[cfg(feature = "qemu-ioapic-discovery-test")]
     selector_written: bool,
+    #[cfg(feature = "qemu-lapic-restore-test")]
+    timer_written: bool,
     cleared: usize,
     retries: u8,
 }
@@ -227,13 +236,21 @@ fn drain(
         let retries = if step < leaves {
             #[cfg(feature = "qemu-ioapic-discovery-test")]
             let written = step == 1 && progress.selector_written;
-            #[cfg(feature = "qemu-ioapic-discovery-test")]
+            #[cfg(feature = "qemu-lapic-restore-test")]
+            let written = step == 0 && progress.timer_written;
+            #[cfg(any(
+                feature = "qemu-ioapic-discovery-test",
+                feature = "qemu-lapic-restore-test"
+            ))]
             if written {
-                clear_selector_leaf(reader, frames[2], fresh)?
+                clear_written_leaf(reader, frames[2], fresh)?
             } else {
                 clear(reader, frames[2], 1, step, leaf_word(fresh, step)?)?
             }
-            #[cfg(not(feature = "qemu-ioapic-discovery-test"))]
+            #[cfg(not(any(
+                feature = "qemu-ioapic-discovery-test",
+                feature = "qemu-lapic-restore-test"
+            )))]
             clear(reader, frames[2], 1, step, leaf_word(fresh, step)?)?
         } else {
             // Never unlink a table until its entire page reads zero.
@@ -472,6 +489,7 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
         serial::write_hex_u64(raw as u64);
         serial::write_str("\r\n");
     }
+    let mut progress = Progress::default();
     #[cfg(feature = "qemu-lapic-isr-test")]
     {
         use crate::arch::x86_64::interrupts::{
@@ -525,6 +543,29 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                 });
                 verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
                 owner.lapic_timer = Some(timer::decode(&sample));
+                #[cfg(feature = "qemu-lapic-restore-test")]
+                {
+                    use crate::arch::x86_64::interrupts::active_apic_transaction::masked_restore;
+                    use core::ptr::{
+                        read_volatile, without_provenance, without_provenance_mut, write_volatile,
+                    };
+                    const BASE: usize = APIC_MMIO_WINDOW_BASE as usize;
+                    // SAFETY: the same live UC page and held frames cover all offsets.
+                    // Only LVTT can be written. Both values keep delivery masked.
+                    // Any failed readback halts with the mapping and tokens retained.
+                    if !masked_restore::probe(
+                        &sample,
+                        &words,
+                        |offset| unsafe { read_volatile(without_provenance::<u32>(BASE + offset)) },
+                        |value| unsafe {
+                            write_volatile(without_provenance_mut::<u32>(BASE + 0x320), value)
+                        },
+                    ) {
+                        return Err(FAILED);
+                    }
+                    progress.timer_written = true;
+                    verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+                }
                 for (offset, raw) in timer::OFFSETS.into_iter().zip(sample) {
                     serial::write_str("[APIC-LIVE-TIMER-READ] offset=");
                     serial::write_hex_u64(offset as u64);
@@ -535,7 +576,13 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
             }
         }
     }
-    let mut progress = Progress::default();
+    #[cfg(feature = "qemu-lapic-restore-test")]
+    {
+        if !progress.timer_written {
+            return Err(FAILED);
+        }
+        serial::write_str("[APIC-LIVE-RESTORE] lvtt=0x10040 restored=0x10000 writes=2 readbacks=21 armed=0 hardware_eoi=0\r\n");
+    }
     #[cfg(feature = "qemu-ioapic-discovery-test")]
     {
         use crate::arch::x86_64::interrupts::apic_discovery::LocalApicVersion;

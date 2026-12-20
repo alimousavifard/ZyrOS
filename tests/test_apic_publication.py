@@ -488,6 +488,14 @@ class GateReplayTests(unittest.TestCase):
             self.assertNotEqual(cli("--require-timer-state").returncode, 0)
             put("lapic-isr-serial", TimerStateTests.sample() + "[ OK ] ZyrOS is alive. CPU halted safely.\n")
             self.assertEqual(cli("--require-timer-state").returncode, 0)
+            self.assertNotEqual(cli("--require-restore").returncode, 0)
+            put("lapic-restore-serial", RestoreTests.sample() + "[ OK ] ZyrOS is alive. CPU halted safely.\n")
+            self.assertNotEqual(cli("--require-restore").returncode, 0)
+            put("lapic-restore-debugcon", (d / "qemu-lapic-isr-debugcon.log").read_text())
+            self.assertEqual(cli("--require-restore").returncode, 0)
+            put("irq-timer-debugcon", RestoreTests.marker)
+            with self.assertRaises(ValueError):
+                replay_directory(d)
             put("irq-timer-debugcon", "[APIC-LIVE-TIMER-READ] unexpected")
             with self.assertRaises(ValueError):
                 replay_directory(d)
@@ -764,3 +772,30 @@ class TimerStateTests(unittest.TestCase):
                 check_cycle(head + "[APIC-LIVE-TIMER-READ]" + tail.replace(old, new), self.profile)
         with self.assertRaises(ValueError):
             check_cycle(self.sample(), LocalVersionTests.profile)
+
+
+class RestoreTests(unittest.TestCase):
+    profile = "qemu-lapic-restore"
+    marker = "[APIC-LIVE-RESTORE] lvtt=0x10040 restored=0x10000 writes=2 readbacks=21 armed=0 hardware_eoi=0"
+
+    @classmethod
+    def sample(cls):
+        return TimerStateTests.sample().replace("[APIC-LIVE-UNMAPPED]", cls.marker + "\n[APIC-LIVE-UNMAPPED]")
+
+    def test_restore_requires_distinct_profile_and_baseline(self):
+        check_plan(self.sample().replace("\n", "\r\n"), self.profile)
+        with self.assertRaises(ValueError):
+            check_cycle(self.sample(), TimerStateTests.profile)
+        for sample in (TimerStateTests.sample(), IsrTests.sample() + self.marker + "\n",
+                       self.sample() + self.marker, self.marker + "\n" + TimerStateTests.sample()):
+            with self.assertRaises(ValueError):
+                check_cycle(sample, self.profile)
+
+    def test_restore_rejects_drift_and_premature_release(self):
+        for old, new in (("0x10040", "0x40"), ("0x10000 ", "0x10040 "), ("writes=2", "writes=1"),
+                         ("readbacks=21", "readbacks=20"), ("armed=0", "armed=1"),
+                         ("hardware_eoi=0", "hardware_eoi=1")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                check_cycle(self.sample().replace(self.marker, self.marker.replace(old, new)), self.profile)
+        with self.assertRaises(ValueError):
+            check_cycle(TimerStateTests.sample() + self.marker + "\n", self.profile)

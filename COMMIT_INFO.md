@@ -1,3 +1,11 @@
+## WP06-07 — masked rollback and faster QEMU builds
+
+- `feat(irq): verify masked LAPIC rollback and parallelize validation builds`
+- Based on Run 367, commit `2eab87089bd3870c2fa23efa4312166c422e0bed`.
+- Keep the ISR control read-only. Test the masked vector in a separate
+  image, restore before teardown and reject readback drift.
+- Use two private build directories and maps. Keep serial boot checks.
+
 ## WP06-06 — verify masked timer rollback
 
 - `test(irq): require masked timer restoration before releasing ownership`

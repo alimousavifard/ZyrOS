@@ -13,8 +13,10 @@ The kernel is deliberately independent of AI, networking, cloud services, RHELMA
 ## Current engineering status
 
 - **Kernel package version:** `0.0.80` (experimental development version; not a stable release).
-- **Latest accepted exact-commit CI:** GitHub Actions Run `49147003699`, commit `74d9eb8ffcb7497d8f3e4f59b3454fb0b4a81341`; K-04F3 and all nine QEMU profiles passed, including the test-only CR3 rollback and zero failure mask. Production CR3 remains NO-GO.
-- **Latest fully quantified validation report:** CI Run `49147003699` passed 351 Python repository regressions, 89 host memory-core tests plus one compile-fail documentation test, 90 QEMU telemetry memory-core tests plus one compile-fail documentation test, 33 hosted-platform tests, 86-package dependency governance with zero policy failures, both Rustfmt workspaces, both Clippy jobs, Kernel build, ELF/W^X audits, ISO creation and all nine QEMU profiles.
+- [Run 367](https://github.com/alimousavifard/ZyrOS/actions/runs/50641988278) passed at `2eab870`, including 553 Python tests, 17 timer tests, 15 QEMU smoke profiles and the APIC publication walk. The 86-package license report had zero policy failures. See [current evidence](docs/STATUS.md) for pending changes.
+
+### Earlier engineering checkpoints
+
 - **K-03 / K-03A:** accepted by CI #199 and retained by #203. All four Buddy capacity-only fault injections prove PMM restoration and a real allocation/release probe. The bounded ACPI root-table catalog is stored in the reserved BootInfo BSS object; `BootInfoSnapshot` has a compile-time 32-byte size guard.
 - **K-03B:** accepted by CI #201 and retained by #203. The output `.bss` is 64 KiB aligned; ELF audit found `BUDDY_PAGE_TABLE_TEST_MEMORY` at `0xffffffff80230000`; all four PT_LOAD segments passed W^X validation. The pool remains in the #243 default ELF; ADR-040 now gates it to specialized QEMU validation builds pending CI #244.
 - **Bootstrap Stack boundary:** CI Run `49147003699` reports a 16,248-byte maximum observed high-water and 49,032-byte minimum headroom across all nine profiles. The 16 KiB engineering target and 2 KiB hard minimum are met; the 64 KiB Stack and 256-byte canary are unchanged.
@@ -52,7 +54,7 @@ The authoritative current state and validation boundary are in [docs/STATUS.md](
 
 | Plane | Responsibility | Current state |
 |---|---|---|
-| Kernel & hardware | Boot, CPU, memory, page tables, interrupts, scheduling, drivers | Early x86-64 foundation; APIC WP01–WP04 accepted; WP05 Gate A accepted on single-BSP q35. B.1 accepted in Run 360. B.2–B.3 accepted in Run 361. B.4 accepted on q35 in Run 362. WP06-01 software INT accepted in Run 363. WP06-02 mock EOI accepted in Run 364. WP06-03 idle ISR accepted in Run 365. WP06-04 timer and IRR accepted in Run 366. WP06-05 lifecycle and WP06-06 masked rollback pending CI |
+| Kernel & hardware | Boot, CPU, memory, page tables, interrupts, scheduling, drivers | Early x86-64 foundation; APIC WP01–WP04 accepted; WP05 Gate A accepted on single-BSP q35. B.1 accepted in Run 360. B.2–B.3 accepted in Run 361. B.4 accepted on q35 in Run 362. WP06-01 software INT accepted in Run 363. WP06-02 mock EOI accepted in Run 364. WP06-03 idle ISR accepted in Run 365. WP06-04 timer and IRR accepted in Run 366. WP06-05 and WP06-06 accepted on the host in Run 367. WP06-07 masked LAPIC restoration pending CI |
 | System platform | System API, services, storage, networking, security, observability | Architecture and contracts |
 | Intelligence Core | Model routing, context, planning, agents, policy, execution and verification | Hosted contracts; runtime not yet implemented |
 | Device Fabric | Node identity, device inventory, capability exchange and controlled cross-device work | Protocol contracts and proposed Device Model; Registry, transport and runtime not yet implemented |
@@ -122,4 +124,4 @@ Project-authored ZyrOS code and documentation are dual-licensed under **MIT OR A
 - **C1.3.15:** documentation and IRQ architecture plan accepted by CI #153.
 - **C1.3.16/C1.3.17:** B2.0A ACPI RSDP discovery and unaligned root-header correction accepted by CI #157.
 - **C1.3.18:** B2.0B.1 RSDT/XSDT root-table catalog accepted; read-only, bounded and fail-closed. B2.0B.2 MADT/FADT snapshots are the next ACPI work package; APIC, MMIO and interrupts remain disabled.
-- **Next kernel milestones:** validate host lifecycle and rollback in CI, then define the hardware proof required to rule out late delivery. Normal boot keeps interrupts disabled. See [current status](docs/STATUS.md) and [ADR-065](docs/decisions/ADR-065-timer-restore.md).
+- **Next kernel milestones:** verify masked LAPIC restoration and two-worker builds in CI, then define the hardware proof required to rule out late delivery. Normal boot keeps interrupts disabled. See [current status](docs/STATUS.md) and [ADR-066](docs/decisions/ADR-066-masked-lapic-restore.md).
