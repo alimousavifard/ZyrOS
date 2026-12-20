@@ -143,6 +143,15 @@ jobs:
         shell: bash
         run: bash scripts/format-rust-workspaces.sh --check
 
+      # Fail on lifecycle regressions before building the QEMU images.
+      - name: Test LAPIC decoders and one-shot ownership on the host
+        run: |
+          MODEL=src/arch/x86_64/interrupts/active_apic_transaction/timer_lifecycle.rs
+          mkdir -p build
+          rustfmt --edition 2021 --check "$MODEL"
+          rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-timer-lifecycle
+          build/test-timer-lifecycle
+
       - name: Audit resolved dependency licenses
         shell: bash
         run: python3 scripts/check_cargo_licenses.py
@@ -574,13 +583,6 @@ jobs:
           QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh
-
-      - name: Test ISR vectors, timer configuration and pending requests on the host
-        run: |
-          rustc --edition=2021 --test src/arch/x86_64/interrupts/active_apic_transaction/isr.rs -o build/test-isr
-          build/test-isr
-          rustc --edition=2021 --test src/arch/x86_64/interrupts/active_apic_transaction/timer.rs -o build/test-timer
-          build/test-timer
 
       - name: Build isolated Local APIC ISR image
         shell: bash

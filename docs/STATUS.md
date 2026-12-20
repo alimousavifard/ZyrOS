@@ -1,4 +1,111 @@
-## WP06-04 — masked LAPIC timer and pending requests pending CI
+## WP06-05 and WP06-06 — host lifecycle and rollback pending CI
+
+This cumulative candidate starts at [Run 366](https://github.com/alimousavifard/ZyrOS/actions/runs/50630829960)
+on `e8b09d5118f9640fd75eb20e20853b236435f822`. Run 366 accepted
+WP06-04. Both host changes still require CI on this source.
+
+[ADR-064](decisions/ADR-064-timer-lifecycle.md) covers cancellation,
+timeouts and late delivery. [ADR-065](decisions/ADR-065-timer-restore.md)
+adds rollback before arming and exact restoration after shutdown.
+The mock token stays owned until the original configuration is verified.
+A queued request survives an empty IRR sample. A late entry can receive
+one mock EOI while preserving the cancellation or timeout with no tick.
+
+### Current local checks
+
+- The standalone Rust suite passed 17 tests including all five existing
+  decoder tests. For wait budget 2 and drain budget 4, traversal of the
+  13-event alphabet after arming covered 4,813 terminal traces. Release
+  followed 15 fired, 28 cancelled and 16 timed-out traces. The other
+  4,754 retained ownership. These are synthetic cases, not probabilities.
+- Separate tests covered all eight original divider encodings and 640
+  single-bit changes across the final 20 register words. Sixteen deliberate
+  faults in isolated source copies were detected.
+- Fifteen QEMU smoke profiles and three terminal walks passed with QMP
+  stdio. Seven local kernel binaries matched the WP06-04 builds byte for
+  byte. The production and exception ELF hashes matched Run 366.
+  QEMU checks the existing kernel controls. The new model runs only
+  on the host and adds no kernel code or storage.
+- Of 553 Python tests, 551 passed directly. Two filesystem socket binds
+  returned EPERM. The protocol tests passed with connected socket pairs.
+  The original bind tests remain in CI.
+
+### Reproduce the host check
+
+```sh
+MODEL=src/arch/x86_64/interrupts/active_apic_transaction/timer_lifecycle.rs
+mkdir -p build
+rustfmt --edition 2021 --check "$MODEL"
+rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-timer-lifecycle
+build/test-timer-lifecycle --nocapture --test-threads=1
+```
+
+Next specify hardware evidence for delivery closure and review the
+masked-only rollback path. Event budgets represent observations, not
+elapsed time. No hardware timer was armed. Physical delivery, device
+EOI, STI, scheduling and production CR3 changes remain closed.
+
+## WP06-05 — earlier standalone host candidate before rollback
+
+[Run 366](https://github.com/alimousavifard/ZyrOS/actions/runs/50630829960)
+passed at `e8b09d5118f9640fd75eb20e20853b236435f822`. All five supplied
+artifact digests matched GitHub and all 303 files matched the manifest.
+CI passed 553 Python tests and the IRQ and APIC replays. The timer was
+masked with zero counts, divisor two and no pending requests. Accept
+WP06-04 for this read-only q35 snapshot.
+
+[ADR-064](decisions/ADR-064-timer-lifecycle.md) introduces a standalone
+Rust host model. One test binary includes the existing ISR and timer
+decoders. CI runs it after formatting and before kernel builds.
+An armed attempt holds a mock token until stop readback and independent
+delivery closure. A late interrupt may receive one mock EOI while the
+original cancellation or timeout remains in force. No late tick is
+counted. An unresolved request or bad transition retains ownership.
+
+### Local validation
+
+- Rust 1.100.1 passed all 13 host tests including the five existing
+  decoder tests. The model checked all 255 nonzero wait budgets and
+  drain budgets 2 through 255. For wait 2 and drain 4, exhaustive
+  traversal of the nine-event test alphabet after arming reached 897
+  terminal traces. Six fired, 14 cancelled and seven timed out with
+  release. The other 870 retained ownership. These are synthetic cases,
+  with no statistical interpretation.
+- Ten deliberate changes to private copies were detected, including a
+  second acknowledgement, an extra late tick and a lost pending request.
+  Four software IRQ tests also passed. Of 553 Python tests, 551 passed
+  directly. Two filesystem socket binds returned EPERM. Both protocol
+  cases passed separately on connected socket pairs. CI still tests bind.
+- All 15 smoke profiles and three terminal publication walks passed
+  under QEMU 10.0.13, q35 TCG, one BSP, 256 MiB, QMP stdio. Three
+  independent traces confirmed the existing read-only LAPIC sequence.
+  These checks cover the kernel controls. The lifecycle model runs on
+  the host only.
+- Production and exception ELF hashes matched Run 366. Seven compared
+  kernel images were byte-identical to the local WP06-04 builds.
+  The ISR image retained 37,160 bytes of stack headroom. No additional
+  kernel storage, boot or ISO build is required for the model.
+
+### Acceptance and next priority
+
+From the source root run the following commands.
+
+```sh
+MODEL=src/arch/x86_64/interrupts/active_apic_transaction/timer_lifecycle.rs
+mkdir -p build
+rustfmt --edition 2021 --check "$MODEL"
+rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-timer-lifecycle
+build/test-timer-lifecycle --nocapture --test-threads=1
+```
+
+Require a successful workflow on the new source before accepting WP06-05.
+WP06 remains open. The finite model assumes an external guarantee that
+delivery has ceased. Next specify how to obtain that guarantee and how
+to roll back masked setup on failure. A finite number of empty samples
+cannot establish it. Keep device programming, STI, live EOI, scheduling
+and production CR3 changes outside this model.
+
+## WP06-04 — masked LAPIC timer and pending requests accepted in Run 366
 
 [Run 365](https://github.com/alimousavifard/ZyrOS/actions/runs/50628123850)
 passed at `d7e380ac41b1c9913b5cb0480210ec0325ca794e`. The five supplied

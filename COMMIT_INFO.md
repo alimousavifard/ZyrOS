@@ -1,3 +1,18 @@
+## WP06-06 — verify masked timer rollback
+
+- `test(irq): require masked timer restoration before releasing ownership`
+- Cumulative baseline is Run 366 at `e8b09d5118f9640fd75eb20e20853b236435f822`.
+- Remember queued delivery through empty IRR samples. Separate stop,
+  delivery closure and restoration. Retain the token on readback drift.
+
+## WP06-05 — bounded one-shot lifecycle on the host
+
+- `docs(irq): accept Run 366 and define one-shot ownership rules`
+- `test(irq): model timer cancellation, late delivery and bounded drain`
+- Based on Run `50630829960` at `e8b09d5118f9640fd75eb20e20853b236435f822`.
+- Exercise the existing decoders, finite wait and shutdown budgets and
+  token retention before the QEMU builds. Keep the model host-only.
+
 ## WP06-04 — masked timer and pending requests
 
 - `docs(irq): accept Run 365 and define the masked timer baseline`

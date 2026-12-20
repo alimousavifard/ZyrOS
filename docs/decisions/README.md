@@ -58,6 +58,8 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [060](ADR-060-q35-irq-entry.md) | WP05 acceptance and software spurious-vector entry | WP06-01 accepted in Run 363 |
 | [061](ADR-061-q35-timer-accounting.md) | One software timer tick with a mock EOI | WP06-02 accepted in Run 364 |
 | [062](ADR-062-lapic-isr-snapshot.md) | Read-only LAPIC in-service snapshot | WP06-03 accepted in Run 365 |
-| [063](ADR-063-lapic-timer-state.md) | Masked LAPIC timer and pending requests | WP06-04 pending CI |
+| [063](ADR-063-lapic-timer-state.md) | Masked LAPIC timer and pending requests | WP06-04 accepted in Run 366 |
+| [064](ADR-064-timer-lifecycle.md) | Bounded timer lifecycle on the host | WP06-05 pending CI |
+| [065](ADR-065-timer-restore.md) | Verify masked rollback and final readback | WP06-06 pending CI |
 
-**WP06 next review** covers bounded waiting, cancellation and drain after the timer snapshot passes CI. Live routing remains blocked.
+**WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.
