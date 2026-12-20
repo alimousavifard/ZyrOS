@@ -22,7 +22,10 @@ pub mod memory_inventory;
 pub mod paging_build;
 pub mod paging_inspect;
 pub mod pat;
-#[cfg(feature = "qemu-pm-clock-test")]
+#[cfg(any(
+    feature = "qemu-pm-clock-test",
+    feature = "qemu-lapic-calibration-test"
+))]
 pub mod pm_clock;
 pub mod serial;
 pub mod stack;

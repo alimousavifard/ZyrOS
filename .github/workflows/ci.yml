@@ -621,6 +621,25 @@ jobs:
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh
 
+      - name: Build isolated masked LAPIC calibration image
+        shell: bash
+        env:
+          ISO_ROOT: build/iso-lapic-calibration
+          ISO_OUTPUT: build/zyros-lapic-calibration.iso
+        run: |
+          ELF="build/qemu-kernels/lapic-calibration"
+          ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
+          KERNEL_PATH="$ELF" bash scripts/make-iso.sh
+
+      - name: Bound masked LAPIC rate with ACPI PM samples and verify stop
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-lapic-calibration.iso
+          QEMU_TEST_LOG_PREFIX: qemu-lapic-calibration
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
+          QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
+        run: bash ./scripts/test-qemu.sh
+
       - name: Build isolated IOAPIC discovery image
         shell: bash
         env:
@@ -737,7 +756,7 @@ jobs:
         run: bash ./scripts/test-qemu.sh
 
       - name: Replay Gate A.2 and all six APIC device tests
-        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr --require-timer-state --require-restore --require-countdown
+        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr --require-timer-state --require-restore --require-countdown --require-calibration
 
       - name: Replay both IRQ probes and verify isolation from all controls
         run: python3 scripts/check_irq_entry.py --replay-dir build --require-timer

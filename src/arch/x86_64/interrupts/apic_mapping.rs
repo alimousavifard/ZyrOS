@@ -26,6 +26,8 @@ const PAGE_BYTES: u64 = 4096;
 /// before the detached mapping transaction.
 #[derive(Clone, Copy)]
 pub(crate) struct ApicMmioCandidate {
+    #[cfg(feature = "qemu-lapic-calibration-test")]
+    pub(super) clock: super::super::pm_clock::Clock,
     apic_base: ApicBaseSnapshot,
     registry: ApicResourceRegistry,
     cpu_features: CpuFeatures,
@@ -105,6 +107,7 @@ impl ApicMmioCandidate {
         apic_base: ApicBaseSnapshot,
         registry: ApicResourceRegistry,
         cpu_features: CpuFeatures,
+        #[cfg(feature = "qemu-lapic-calibration-test")] clock: super::super::pm_clock::Clock,
     ) -> Option<Self> {
         if apic_base.mode() != ApicBaseMode::XApic
             || !apic_base.is_bootstrap_processor()
@@ -115,6 +118,8 @@ impl ApicMmioCandidate {
         }
 
         Some(Self {
+            #[cfg(feature = "qemu-lapic-calibration-test")]
+            clock,
             apic_base,
             registry,
             cpu_features,

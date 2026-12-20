@@ -49,6 +49,16 @@ pub(crate) mod isr;
 compile_error!("the masked countdown and LVTT restore controls require separate images");
 #[cfg(feature = "qemu-lapic-countdown-test")]
 mod masked_countdown;
+#[cfg(all(
+    feature = "qemu-lapic-calibration-test",
+    any(
+        feature = "qemu-lapic-countdown-test",
+        feature = "qemu-lapic-restore-test"
+    )
+))]
+compile_error!("calibration must be isolated from timer controls");
+#[cfg(feature = "qemu-lapic-calibration-test")]
+mod calibration;
 #[cfg(feature = "qemu-lapic-restore-test")]
 mod masked_restore;
 mod publication;

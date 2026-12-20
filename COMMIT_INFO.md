@@ -1,3 +1,10 @@
+## WP06-10 — masked LAPIC calibration
+
+- `feat(timer): bound masked LAPIC rate against the ACPI PM clock`
+- Based on Run 370 at `b8ce32b0b8413c4eeef61b6116dbce1c5d71c228`.
+- Require overlapping measurements, unconditional stop, full register
+  restoration and independent replay in an isolated q35 image.
+
 ## WP06-09 — validate the ACPI PM clock
 
 - `feat(timer): validate bounded ACPI PM clock reads on q35`

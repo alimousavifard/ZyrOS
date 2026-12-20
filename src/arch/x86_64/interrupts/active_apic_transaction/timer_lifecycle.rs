@@ -3,9 +3,12 @@
 //! No kernel linkage, device access or elapsed-time assumptions.
 #![forbid(unsafe_code)]
 
+mod calibration;
 mod isr;
 mod masked_countdown;
 mod masked_restore;
+#[path = "../../pm_clock.rs"]
+mod pm_clock;
 mod tick_budget;
 mod timer;
 

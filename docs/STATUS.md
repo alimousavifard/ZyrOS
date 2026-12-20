@@ -1,4 +1,62 @@
-## WP06-09 — isolated ACPI PM clock pending CI
+## WP06-10 — masked LAPIC calibration pending CI
+
+[Run 370](https://github.com/alimousavifard/ZyrOS/actions/runs/50650831668)
+passed on main at `b8ce32b0b8413c4eeef61b6116dbce1c5d71c228`.
+All five supplied artifact digests matched the job log. The 320 files
+matched WP06-09. Its q35 PM timer completed two 3,580-tick windows.
+All 565 Python tests passed in CI. The APIC, IRQ and PM replays passed.
+
+### Timing and coverage
+
+| CI run | Total | Batched validation build | Smoke profiles |
+| --- | ---: | ---: | ---: |
+| 368 | 155 s | 15 kernels in 53.87 s | 16 |
+| 369 | 176 s | 16 kernels in 68.59 s | 17 |
+| 370 | 202 s | 17 kernels in 54.34 s | 18 |
+
+The last batch was 14.25 seconds faster while the whole run took
+26 seconds longer. The host tools step rose from about 18 to 31
+seconds. Individual runners and network costs vary. WP06-10 keeps
+two workers and splits the three lighter profiles across the lanes.
+Measure the new 18-kernel batch in CI.
+
+### WP06-10 local evidence
+
+- [ADR-069](decisions/ADR-069-lapic-calibration.md) documents the
+  isolated experiment. All 19 smoke profiles passed in QEMU 10.0.13
+  TCG on q35 with 256 MiB and one BSP. Three independent halted
+  publication walks passed. The calibration profile had 37,128 bytes
+  of stack headroom. The countdown control had 37,208 bytes.
+- The smoke sample bounded the observed LAPIC countdown rate between
+  995,353,257 and 1,000,972,925 counts/s. Twenty additional cold boots
+  passed. Their widest relative interval was under 0.76%. Three traced
+  boots verified the register order against PM and APIC device events.
+  Four disposable builds perturbed load readback, clock progress, rate
+  and final readback. All four stopped and retained the three tokens.
+- Production (480,304-byte ELF) and exception images matched their
+  Run 370 SHA-256 digests. The local model passed 35 tests including
+  five PM tests and four new calibration tests. Memory-core tests
+  passed in both configurations. Of 568 Python tests, 566 passed
+  directly. Two QMP tests could not open filesystem sockets here and
+  passed separately on connected socket pairs. Local boots used QMP
+  stdio. CI retains its socket tests and hosted dependency checks.
+- Require exact-commit CI, all controls and the new calibration replay
+  before accepting WP06-10. Live delivery and scheduling remain open.
+
+### Quick checks from the source root
+
+```sh
+MODEL=src/arch/x86_64/interrupts/active_apic_transaction/timer_lifecycle.rs
+rustc --edition=2021 --test -D warnings "$MODEL" -o /tmp/zyros-model
+/tmp/zyros-model
+python3 -m unittest discover -s tests -p 'test_apic*.py'
+python3 scripts/check_apic_publication.py --replay-dir build --require-calibration
+python3 scripts/check_pm_clock.py build
+```
+
+The last two checks consume the full boot diagnostics directory.
+
+## Historical WP06-09 candidate before Run 370
 
 [Run 369](https://github.com/alimousavifard/ZyrOS/actions/runs/50647834807)
 passed at `176b9107cd103ed0fb7b9a3e77cc2d7eb7af91e9` on main.

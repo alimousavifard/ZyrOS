@@ -39,6 +39,7 @@ def check_log(serial, debug):
 VERSION_PROFILE = "qemu-lapic-version"
 ISR_PROFILE = "qemu-lapic-isr"
 RESTORE_PROFILE = "qemu-lapic-restore"
+CAL_PROFILE = "qemu-lapic-calibration"
 COUNTDOWN_PROFILE = "qemu-lapic-countdown"
 DISCOVERY_PROFILE = "qemu-ioapic-discovery"
 MASK_PROFILE = "qemu-ioapic-mask"
@@ -94,6 +95,42 @@ def check_ioapic(serial, rows, masking):
     require(rows.pop() == f"[APIC-LIVE-IOAPIC-RESULT] id={madt_id} version={version} "
             f"entries={maximum+1} gsi_first={first} gsi_last={last} status=passed",
             "incorrect or premature IOAPIC topology result")
+
+
+def check_calibration(serial, records):
+    """Recompute both current-count rate intervals from PM brackets."""
+    tables = re.findall(
+        r"^\[ACPI-FADT\] available=1 physical=0x[0-9a-f]{16} revision=[0-9]+ length=([0-9]+) "
+        r"pm_timer_width=(24|32) pm_timer_available=1 hw_reduced=0 checksum=valid\r?$",
+        serial, re.M)
+    require(len(tables) == serial.count("[ACPI-FADT]") == 1 and
+            serial.index("[ACPI-FADT]") < serial.index("[APIC-LIVE-") and
+            116 <= int(tables[0][0]) <= 4096 and not 208 < int(tables[0][0]) < 220,
+            "calibration requires a validated FADT")
+    mask = (1 << int(tables[0][1])) - 1
+    samples = []
+    for i, row in enumerate(records[:3]):
+        match = re.fullmatch(
+            rf"\[APIC-LIVE-CAL-SAMPLE\] index={i} before=([0-9]{{1,10}}) count=([0-9]{{1,10}}) "
+            r"after=([0-9]{1,10}) polls=([0-9]{1,6})", row)
+        require(match, "missing or reordered LAPIC sample")
+        before, count, after, polls = map(int, match.groups())
+        require(0 < count <= 0x7fffffff and max(before, after) <= mask and
+                (polls == 0 if i == 0 else 1 <= polls <= 131072), "invalid calibration sample")
+        samples.append((before, count, after))
+    low, high = 0, 1 << 64
+    for (a, first, b), (c, last, d) in zip(samples, samples[1:]):
+        gap, left, right = (c - b) & mask, (b - a) & mask, (d - c) & mask
+        n = first - last
+        require(14320 <= gap <= 357954 and 20 * max(left, right) <= gap and n >= 2,
+                "invalid bracket or countdown")
+        low = max(low, (n - 1) * 3579545 // (gap + left + right + 1))
+        high = min(high, -(-((n + 1) * 3579545) // (gap - 1)))
+    require(0 < low <= high and high * 100 <= low * 103, "inconsistent or imprecise clock")
+    require(records[3] == "[APIC-LIVE-CAL-RATE] masked=1 initial=2147483647 reference_hz=3579545 "
+            f"min_hz={low} max_hz={high} writes=2 stopped=1 restored=1 hardware_eoi=0",
+            "incorrect LAPIC rate or cleanup evidence")
+    return low, high
 
 
 def check_countdown(row):
@@ -198,10 +235,12 @@ def check_cycle(serial, profile=None):
     discovery = masking or profile == DISCOVERY_PROFILE
     restore = profile == RESTORE_PROFILE
     countdown = profile == COUNTDOWN_PROFILE
-    isr = restore or countdown or profile == ISR_PROFILE
+    calibration = profile == CAL_PROFILE
+    isr = restore or countdown or calibration or profile == ISR_PROFILE
     # Earlier ISR archives have no timer records. A partial set is invalid.
     timer = "[APIC-LIVE-TIMER-" in serial
-    require(not (restore or countdown) or timer, "timer probe needs an idle baseline")
+    require(not (restore or countdown or calibration) or timer, "timer probe needs an idle baseline")
+    require(serial.count("[APIC-LIVE-CAL") == 4 * calibration, "wrong calibration evidence count")
     require(serial.count("[APIC-LIVE-COUNTDOWN") == int(countdown), "wrong countdown evidence count")
     require(serial.count("[APIC-LIVE-RESTORE") == int(restore), "wrong restore evidence count")
     require(not timer or isr, "timer evidence outside ISR probe")
@@ -212,7 +251,7 @@ def check_cycle(serial, profile=None):
     final_cut = FINAL_CUTS.get(profile)
     expected = 9 + bool(cut) + 2 * bool(cancel) + 2 * (final_cut is not None) + 2 * version_test + 2 * discovery
     if isr:
-        expected += 9 + 13 * timer + restore + countdown
+        expected += 9 + 13 * timer + restore + countdown + 4 * calibration
     if masking:
         expected += Q35_ENTRIES + 2
     require(len(rows) == expected and "[FAIL]" not in serial, "missing or duplicate APIC cycle record")
@@ -220,6 +259,9 @@ def check_cycle(serial, profile=None):
         require("[PANIC]" not in serial, "unexpected panic in Local APIC version test")
         if discovery:
             check_ioapic(serial, rows, masking)
+        if calibration:
+            check_calibration(serial, rows[26:30])
+            del rows[26:30]
         if countdown:
             check_countdown(rows.pop(26))
         if restore:
@@ -426,7 +468,8 @@ def check_plan(serial, profile):
 
 
 def replay_directory(directory, require_lapic=False, require_ioapic=False, require_mask=False,
-                     require_isr=False, require_timer_state=False, require_restore=False, require_countdown=False):
+                     require_isr=False, require_timer_state=False, require_restore=False, require_countdown=False,
+                     require_calibration=False):
     def read(name):
         return (directory / f"qemu-{name}.log").read_text()
 
@@ -441,7 +484,8 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
     # Run 359 and earlier Gate A artifacts have no device profile.
     # Require every prior control even if both of its logs are missing.
     profiles = list(CUTS)
-    countdown = require_countdown or any(directory.glob(f"{COUNTDOWN_PROFILE}-*.log"))
+    calibration = require_calibration or any(directory.glob(f"{CAL_PROFILE}-*.log"))
+    countdown = calibration or require_countdown or any(directory.glob(f"{COUNTDOWN_PROFILE}-*.log"))
     restore = countdown or require_restore or any(directory.glob(f"{RESTORE_PROFILE}-*.log"))
     isr = restore or require_timer_state or require_isr or any(directory.glob(f"{ISR_PROFILE}-*.log"))
     masking = isr or require_mask or any(directory.glob(f"{MASK_PROFILE}-*.log"))
@@ -458,15 +502,19 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
         profiles.append(RESTORE_PROFILE)
     if countdown:
         profiles.append(COUNTDOWN_PROFILE)
+    if calibration:
+        profiles.append(CAL_PROFILE)
     for path in directory.glob("qemu-*.log"):
         if not path.name.endswith(("-debugcon.log", "-serial.log")):
             continue
         data = path.read_text()
+        if path.name != f"{CAL_PROFILE}-serial.log":
+            require("[APIC-LIVE-CAL" not in data, f"calibration outside probe in {path.name}")
         if path.name != f"{COUNTDOWN_PROFILE}-serial.log":
             require("[APIC-LIVE-COUNTDOWN" not in data, f"countdown outside probe in {path.name}")
         if path.name != f"{RESTORE_PROFILE}-serial.log":
             require("[APIC-LIVE-RESTORE" not in data, f"restore outside probe in {path.name}")
-        if path.name not in {f"{p}-serial.log" for p in (ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE)}:
+        if path.name not in {f"{p}-serial.log" for p in (ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE, CAL_PROFILE)}:
             require("[APIC-LIVE-ISR-" not in data and "[APIC-LIVE-TIMER-" not in data,
                     f"ISR or timer records outside probe in {path.name}")
     for profile in profiles:
@@ -484,7 +532,7 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
         if profile == ISR_PROFILE and (require_timer_state or restore):
             require("[APIC-LIVE-TIMER-RESULT]" in serial, "missing timer and IRR evidence")
         check_plan(serial, profile)
-        if profile in (VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE, ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE):
+        if profile in (VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE, ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE, CAL_PROFILE):
             require(debug.splitlines().count("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE") == 1
                     and serial.rstrip().endswith("[ OK ] ZyrOS is alive. CPU halted safely."),
                     "APIC device boot did not complete")
@@ -505,6 +553,8 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
         print("WP06-07 q35 replay passed. Masked LVTT restored before unmap.")
     if countdown:
         print("WP06-08 q35 replay passed. Masked count decreased and stopped before unmap.")
+    if calibration:
+        print("WP06-10 q35 replay passed. Two masked LAPIC rate intervals and stop verified.")
 
 
 def boot(iso, firmware):
@@ -562,7 +612,7 @@ if __name__ == "__main__":
     mode.add_argument("--cycle-log", type=Path)
     mode.add_argument("--replay-dir", type=Path, help="extracted zyros-boot-diagnostics directory")
     parser.add_argument("--firmware", action="append", default=[])
-    parser.add_argument("--profile", choices=[*CUTS, VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE, ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE])
+    parser.add_argument("--profile", choices=[*CUTS, VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE, ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE, CAL_PROFILE])
     parser.add_argument("--require-lapic", action="store_true", help="require B.1 logs during replay")
     parser.add_argument("--require-ioapic", action="store_true", help="require both device profiles")
     parser.add_argument("--require-mask", action="store_true", help="require all three device profiles")
@@ -570,15 +620,17 @@ if __name__ == "__main__":
     parser.add_argument("--require-timer-state", action="store_true",
                         help="require the timer and IRR snapshot in the ISR profile")
     parser.add_argument("--require-restore", action="store_true", help="require masked restoration and all controls")
+    parser.add_argument("--require-calibration", action="store_true", help="require PM-bracketed samples and controls")
     parser.add_argument("--require-countdown", action="store_true", help="require masked countdown and controls")
     args = parser.parse_args()
-    if (args.require_lapic or args.require_ioapic or args.require_mask or args.require_isr or args.require_timer_state or args.require_restore or args.require_countdown) and not args.replay_dir:
+    if (args.require_lapic or args.require_ioapic or args.require_mask or args.require_isr or args.require_timer_state or args.require_restore or args.require_countdown or args.require_calibration) and not args.replay_dir:
         parser.error("device profile requirements need --replay-dir")
     signal.signal(signal.SIGALRM, timeout)
     signal.alarm(45)
     if args.replay_dir:
         replay_directory(args.replay_dir, args.require_lapic, args.require_ioapic, args.require_mask,
-                         args.require_isr, args.require_timer_state, args.require_restore, args.require_countdown)
+                         args.require_isr, args.require_timer_state, args.require_restore, args.require_countdown,
+                         args.require_calibration)
     elif args.cycle_log:
         check_cycle(args.cycle_log.read_text(), args.profile or args.cycle_log.name.removesuffix("-serial.log"))
     else:

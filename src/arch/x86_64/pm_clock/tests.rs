@@ -9,7 +9,7 @@ const GAS: Gas = Gas {
     address: 0x608,
 };
 
-fn clock(width: u8) -> Clock {
+pub(crate) fn clock(width: u8) -> Clock {
     Clock::select(false, width, 0x608, 4, Some(GAS)).unwrap()
 }
 
@@ -83,8 +83,8 @@ fn every_wrap_position_in_both_windows() {
             let start = modulus - distance;
             let mut next = start;
             let (a, b, c) = clock
-                .sample(|port| {
-                    assert_eq!(port, 0x608);
+                .sample(|resource| {
+                    assert_eq!(resource.port, 0x608);
                     let raw = next % modulus;
                     next += 3580;
                     raw as u32

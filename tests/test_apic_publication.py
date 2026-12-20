@@ -498,6 +498,14 @@ class GateReplayTests(unittest.TestCase):
             self.assertNotEqual(cli("--require-countdown").returncode, 0)
             put("lapic-countdown-debugcon", (d / "qemu-lapic-isr-debugcon.log").read_text())
             self.assertEqual(cli("--require-countdown").returncode, 0)
+            self.assertNotEqual(cli("--require-calibration").returncode, 0)
+            put("lapic-calibration-serial", CalibrationTests.sample() + "[ OK ] ZyrOS is alive. CPU halted safely.\n")
+            self.assertNotEqual(cli("--require-calibration").returncode, 0)
+            put("lapic-calibration-debugcon", (d / "qemu-lapic-isr-debugcon.log").read_text())
+            self.assertEqual(cli("--require-calibration").returncode, 0)
+            put("irq-timer-debugcon", CalibrationTests.rate)
+            with self.assertRaises(ValueError):
+                replay_directory(d)
             put("irq-timer-debugcon", CountdownTests.marker)
             with self.assertRaises(ValueError):
                 replay_directory(d)
@@ -841,3 +849,48 @@ class CountdownTests(unittest.TestCase):
                        TimerStateTests.sample() + self.marker + "\n", self.marker + "\n" + IsrTests.sample()):
             with self.assertRaises(ValueError):
                 check_cycle(sample, self.profile)
+
+
+class CalibrationTests(unittest.TestCase):
+    profile = "qemu-lapic-calibration"
+    table = ("[ACPI-FADT] available=1 physical=0x000000000ffe2106 revision=3 length=244 "
+             "pm_timer_width=24 pm_timer_available=1 hw_reduced=0 checksum=valid\n")
+    rate = ("[APIC-LIVE-CAL-RATE] masked=1 initial=2147483647 reference_hz=3579545 "
+            "min_hz=999773540 max_hz=1000192970 writes=2 stopped=1 restored=1 hardware_eoi=0")
+
+    @classmethod
+    def sample(cls, width=24, shift=0):
+        rows = []
+        for i in range(3):
+            start = (14322 * i - shift) % (1 << width)
+            end = (start + 2) % (1 << width)
+            rows.append(f"[APIC-LIVE-CAL-SAMPLE] index={i} before={start} count={10000000-4001000*i} "
+                        f"after={end} polls={i}")
+        table = cls.table.replace("width=24", f"width={width}")
+        return table + RestoreTests.sample().replace(RestoreTests.marker, "\n".join(rows + [cls.rate]))
+
+    def test_bounds_round_outward_across_pm_wrap(self):
+        for width in (24, 32):
+            for shift in (0, 1, 14000, 14323, 28645):
+                check_plan(self.sample(width, shift).replace("\n", "\r\n"), self.profile)
+
+    def test_reject_partial_unsafe_or_inconsistent_evidence(self):
+        for old, new in (("checksum=valid", "checksum=bad"), ("index=2", "index=1"),
+                         ("before=14322", "before=14321"), ("after=2 ", "after=16777216 "),
+                         ("count=5999000", "count=6009000"), ("polls=2", "polls=131073"),
+                         ("polls=0", "polls=1"), ("min_hz=999773540", "min_hz=999773541"),
+                         ("max_hz=1000192970", "max_hz=1000192969"), ("stopped=1", "stopped=0"),
+                         ("masked=1", "masked=0"), ("restored=1", "restored=0"),
+                         ("writes=2", "writes=3"), ("hardware_eoi=0", "hardware_eoi=1")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                check_cycle(self.sample().replace(old, new), self.profile)
+
+    def test_require_order_and_isolation(self):
+        good = self.sample()
+        for data in (good + self.rate, self.table + good, good.replace(self.rate, "") + self.rate,
+                     CountdownTests.sample()):
+            with self.assertRaises(ValueError):
+                check_cycle(data, self.profile)
+        for other in (RestoreTests.profile, CountdownTests.profile, TimerStateTests.profile):
+            with self.assertRaises(ValueError):
+                check_cycle(good, other)

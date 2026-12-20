@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! WP06-09. Independent, read-only q35 reference counter experiment.
-#[cfg(any(
-    feature = "qemu-buddy-page-table-test",
-    feature = "qemu-irq-entry-test"
+#[cfg(all(
+    feature = "qemu-pm-clock-test",
+    any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test"
+    )
 ))]
 compile_error!("the PM clock requires an isolated QEMU image");
 
 #[cfg(not(test))]
+#[path = "pm_clock/live.rs"]
 mod live;
-#[cfg(not(test))]
+#[cfg(feature = "qemu-pm-clock-test")]
 pub(crate) use live::run;
 
-const HZ: u32 = 3_579_545;
+pub(crate) const HZ: u32 = 3_579_545;
 const MIN_TICKS: u32 = HZ.div_ceil(1000);
 const MAX_TICKS: u32 = HZ / 10;
 const MAX_POLLS: u32 = 32_768;
@@ -26,19 +30,23 @@ struct Gas {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Clock {
+pub(crate) struct Clock {
     port: u16,
     mask: u32,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct Window {
-    end: u32,
+pub(crate) struct Window {
+    pub(crate) end: u32,
     ticks: u32,
-    polls: u32,
+    pub(crate) polls: u32,
 }
 
 impl Clock {
+    pub(crate) fn mask(self) -> u32 {
+        self.mask
+    }
+
     // Permit only the observed q35 System I/O resource. The port is
     // derived from the checked FADT and never substituted on mismatch.
     fn select(
@@ -72,18 +80,32 @@ impl Clock {
         })
     }
 
+    pub(crate) fn read(self, read: &mut impl FnMut(Clock) -> u32) -> u32 {
+        read(self) & self.mask()
+    }
+
     // Sum individual modular deltas so a backwards sample cannot be
     // hidden by a later recovery. A whole missed period is unobservable.
-    fn window(self, mut previous: u32, read: &mut impl FnMut(u16) -> u32) -> Option<Window> {
+    #[cfg(any(test, feature = "qemu-pm-clock-test"))]
+    fn window(self, previous: u32, read: &mut impl FnMut(Clock) -> u32) -> Option<Window> {
+        self.wait::<1>(previous, read)
+    }
+
+    pub(crate) fn wait<const MILLIS: u32>(
+        self,
+        mut previous: u32,
+        read: &mut impl FnMut(Clock) -> u32,
+    ) -> Option<Window> {
+        const { assert!(MILLIS == 1 || MILLIS == 4) }
         let mut ticks = 0u32;
-        for polls in 1..=MAX_POLLS {
-            let end = read(self.port) & self.mask;
+        for polls in 1..=MAX_POLLS * MILLIS {
+            let end = self.read(read);
             let delta = end.wrapping_sub(previous) & self.mask;
             ticks = ticks.checked_add(delta)?;
             if ticks > MAX_TICKS {
                 return None;
             }
-            if ticks >= MIN_TICKS {
+            if ticks >= MIN_TICKS * MILLIS {
                 return Some(Window { end, ticks, polls });
             }
             previous = end;
@@ -92,8 +114,9 @@ impl Clock {
         None
     }
 
-    fn sample(self, mut read: impl FnMut(u16) -> u32) -> Option<(u32, Window, Window)> {
-        let start = read(self.port) & self.mask;
+    #[cfg(any(test, feature = "qemu-pm-clock-test"))]
+    fn sample(self, mut read: impl FnMut(Clock) -> u32) -> Option<(u32, Window, Window)> {
+        let start = self.read(&mut read);
         let first = self.window(start, &mut read)?;
         let second = self.window(first.end, &mut read)?;
         Some((start, first, second))
@@ -102,4 +125,4 @@ impl Clock {
 
 #[cfg(test)]
 #[path = "pm_clock/tests.rs"]
-mod tests;
+pub(crate) mod tests;
