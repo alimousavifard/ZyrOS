@@ -1,4 +1,50 @@
-## WP06-07 — masked LAPIC rollback and parallel validation builds
+## WP06-08 — masked countdown and host tick accounting pending CI
+
+[Run 368](https://github.com/alimousavifard/ZyrOS/actions/runs/50645951807)
+passed at `9369a05efd88a32651c4584a241bee3e66a53e49`. It accepted
+WP06-07 and the two-worker workflow. The five supplied artifact
+digests matched the job log. All 311 source files matched the
+previous candidate. The new [ADR-067](decisions/ADR-067-masked-countdown.md)
+describes WP06-08. It has only local evidence so far.
+
+### Measured CI performance
+
+| GitHub run | Total duration | Validation builds | Boot profiles |
+| --- | ---: | ---: | ---: |
+| [367](https://github.com/alimousavifard/ZyrOS/actions/runs/50641988278) | 225 s | 14 serial, about 92.04 s | 15 |
+| 368 | 155 s | 15 in two workers, 53.87 s | 16 |
+
+The full workflow took 70 s less (31.1%). Run 367 uses the sum from
+each build step start through its Cargo release completion. Run 368
+reports the whole batch. These runs differ in profile count and
+environment timings. Host tool installation alone went from 26.69 s
+to 14.62 s. This pair cannot isolate the effect of parallelism.
+
+### Local candidate
+
+- On q35 TCG with QEMU 10.0.13, one BSP and 256 MiB, all 17 smoke
+  tests passed plus three publication walks. The new profile writes
+  only the initial count, observes a strict decrease and stops the
+  timer before teardown. Three independent traces verify both writes
+  and every read against the control. Injected load mismatch, stalled
+  observation and final divider mismatch all stopped with three
+  tokens retained and zero returned. No interrupt was enabled.
+- The production and exception ELF hashes match Run 368. Production
+  remains 480,304 bytes on disk. The isolated countdown image
+  reported 37,208 bytes of final stack headroom. No minimum RAM or
+  timer frequency is inferred.
+- All 26 timer tests passed on the host. A synthetic consumer exercised
+  255 successive releases and cancellation, late entry, timeout,
+  rejected restoration and setup abort. No scheduler is linked.
+- Of 561 Python tests, 559 passed directly. Two QMP socket tests hit
+  EPERM here and passed separately using connected socket pairs.
+  QEMU used QMP stdio. CI keeps the original Unix socket tests.
+- CI acceptance requires the full profile set and strict replay with
+  `python3 scripts/check_apic_publication.py --replay-dir build --require-countdown`.
+  Keep unmasked IRQ delivery, EOI and production CR3 changes closed.
+  The next independent step is a reference-clock and wraparound check.
+
+## Historical WP06-07 candidate before Run 368
 
 [Run 367](https://github.com/alimousavifard/ZyrOS/actions/runs/50641988278)
 at `2eab87089bd3870c2fa23efa4312166c422e0bed` passed WP06-05 and

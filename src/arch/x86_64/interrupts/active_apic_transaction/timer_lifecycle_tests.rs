@@ -376,3 +376,65 @@ fn in_flight_request_survives_empty_irr_and_stop() {
     assert_eq!(a.step(Queued), Wait);
     retained(a, Queued);
 }
+
+#[test]
+fn only_released_firings_can_consume_a_tick_budget() {
+    use tick_budget::{Budget, Decision};
+    assert!(Budget::new(0).is_none());
+    let mut remaining = Budget::new(255).unwrap();
+    for left in (1..=255).rev() {
+        let mut attempt = Attempt::new(remaining, BASE, 1, 2);
+        for event in [Arm(STOP), HIT, Readback(STOP), CLOSED] {
+            assert!(attempt.step(event).settle().is_err());
+        }
+        let decision = attempt.step(Restored(BASE)).settle().unwrap();
+        assert_eq!(attempt.step(Restored(BASE)).settle(), Err(Finished));
+        if left == 1 {
+            assert_eq!(decision, Decision::Exhausted);
+            return;
+        }
+        let Decision::Continue(next) = decision else {
+            panic!("early exhaustion")
+        };
+        assert_eq!(next, Budget::new(left - 1).unwrap());
+        remaining = next;
+    }
+    panic!("missing exhaustion");
+}
+
+#[test]
+fn late_entry_or_abort_does_not_spend_a_tick() {
+    use tick_budget::{Budget, Decision};
+    for start in [Cancel, Poll, AbortSetup(STOP)] {
+        let mut attempt = Attempt::new(Budget::new(1).unwrap(), BASE, 1, 4);
+        if matches!(start, AbortSetup(_)) {
+            assert_eq!(attempt.step(start), RestoreMasked);
+        } else {
+            for event in [Arm(STOP), start, HIT, Readback(STOP), CLOSED] {
+                assert!(attempt.step(event).settle().is_err());
+            }
+        }
+        assert_eq!(
+            attempt.step(Restored(BASE)).settle(),
+            Ok(Decision::Continue(Budget::new(1).unwrap()))
+        );
+    }
+}
+
+#[test]
+fn retained_attempt_cannot_reissue_its_budget() {
+    use tick_budget::Budget;
+    let mut attempt = Attempt::new(Budget::new(2).unwrap(), BASE, 1, 2);
+    for event in [
+        Arm(STOP),
+        HIT,
+        Readback(STOP),
+        CLOSED,
+        Restored(STOP),
+        Restored(BASE),
+    ] {
+        assert!(attempt.step(event).settle().is_err());
+    }
+    assert_eq!(attempt.phase, Phase::Retained);
+    assert_eq!(attempt.token, Budget::new(2));
+}

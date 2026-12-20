@@ -493,6 +493,14 @@ class GateReplayTests(unittest.TestCase):
             self.assertNotEqual(cli("--require-restore").returncode, 0)
             put("lapic-restore-debugcon", (d / "qemu-lapic-isr-debugcon.log").read_text())
             self.assertEqual(cli("--require-restore").returncode, 0)
+            self.assertNotEqual(cli("--require-countdown").returncode, 0)
+            put("lapic-countdown-serial", CountdownTests.sample() + "[ OK ] ZyrOS is alive. CPU halted safely.\n")
+            self.assertNotEqual(cli("--require-countdown").returncode, 0)
+            put("lapic-countdown-debugcon", (d / "qemu-lapic-isr-debugcon.log").read_text())
+            self.assertEqual(cli("--require-countdown").returncode, 0)
+            put("irq-timer-debugcon", CountdownTests.marker)
+            with self.assertRaises(ValueError):
+                replay_directory(d)
             put("irq-timer-debugcon", RestoreTests.marker)
             with self.assertRaises(ValueError):
                 replay_directory(d)
@@ -799,3 +807,37 @@ class RestoreTests(unittest.TestCase):
                 check_cycle(self.sample().replace(self.marker, self.marker.replace(old, new)), self.profile)
         with self.assertRaises(ValueError):
             check_cycle(TimerStateTests.sample() + self.marker + "\n", self.profile)
+
+
+class CountdownTests(unittest.TestCase):
+    profile = "qemu-lapic-countdown"
+    marker = ("[APIC-LIVE-COUNTDOWN] masked=1 initial=2147483647 first=101 last=99 "
+              "samples=2 writes=2 stopped=1 restored=1 hardware_eoi=0")
+
+    @classmethod
+    def sample(cls):
+        return RestoreTests.sample().replace(RestoreTests.marker, cls.marker)
+
+    def test_countdown_at_both_observation_limits(self):
+        for n in (2, 64):
+            data = self.sample().replace("samples=2", f"samples={n}")
+            check_plan(data.replace("\n", "\r\n"), self.profile)
+
+    def test_reject_bad_progress_or_partial_cleanup(self):
+        for old, new in (("masked=1", "masked=0"), ("first=101", "first=2147483648"),
+                         ("initial=2147483647", "initial=0"), ("last=99", "last=101"),
+                         ("last=99", "last=102"), ("last=99", "last=0"),
+                         ("samples=2", "samples=1"), ("samples=2", "samples=65"),
+                         ("stopped=1", "stopped=0"), ("writes=2", "writes=3"),
+                         ("restored=1", "restored=0"), ("hardware_eoi=0", "hardware_eoi=1")):
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                check_cycle(self.sample().replace(self.marker, self.marker.replace(old, new)), self.profile)
+
+    def test_require_unique_marker_before_unmap_in_its_own_profile(self):
+        for profile in (RestoreTests.profile, TimerStateTests.profile, LocalVersionTests.profile):
+            with self.assertRaises(ValueError):
+                check_cycle(self.sample(), profile)
+        for sample in (RestoreTests.sample(), TimerStateTests.sample(), self.sample() + self.marker,
+                       TimerStateTests.sample() + self.marker + "\n", self.marker + "\n" + IsrTests.sample()):
+            with self.assertRaises(ValueError):
+                check_cycle(sample, self.profile)

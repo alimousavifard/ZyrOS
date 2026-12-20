@@ -42,6 +42,13 @@ compile_error!("the LAPIC ISR test excludes IOAPIC access");
 
 #[cfg(feature = "qemu-lapic-isr-test")]
 pub(crate) mod isr;
+#[cfg(all(
+    feature = "qemu-lapic-restore-test",
+    feature = "qemu-lapic-countdown-test"
+))]
+compile_error!("the masked countdown and LVTT restore controls require separate images");
+#[cfg(feature = "qemu-lapic-countdown-test")]
+mod masked_countdown;
 #[cfg(feature = "qemu-lapic-restore-test")]
 mod masked_restore;
 mod publication;

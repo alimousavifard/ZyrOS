@@ -595,6 +595,25 @@ jobs:
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh
 
+      - name: Build isolated masked LAPIC countdown image
+        shell: bash
+        env:
+          ISO_ROOT: build/iso-lapic-countdown
+          ISO_OUTPUT: build/zyros-lapic-countdown.iso
+        run: |
+          ELF="build/qemu-kernels/lapic-countdown"
+          ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
+          KERNEL_PATH="$ELF" bash scripts/make-iso.sh
+
+      - name: Observe a decreasing masked count and verify stop before teardown
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-lapic-countdown.iso
+          QEMU_TEST_LOG_PREFIX: qemu-lapic-countdown
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
+          QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
+        run: bash ./scripts/test-qemu.sh
+
       - name: Build isolated IOAPIC discovery image
         shell: bash
         env:
@@ -688,8 +707,8 @@ jobs:
           QEMU_EXPECT_ACPI_PLATFORM_TABLES: "1"
         run: bash ./scripts/test-qemu.sh
 
-      - name: Replay Gate A.2 and all five APIC device tests
-        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr --require-timer-state --require-restore
+      - name: Replay Gate A.2 and all six APIC device tests
+        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr --require-timer-state --require-restore --require-countdown
 
       - name: Replay both IRQ probes and verify isolation from all controls
         run: python3 scripts/check_irq_entry.py --replay-dir build --require-timer

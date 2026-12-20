@@ -1,3 +1,11 @@
+## WP06-08 — masked countdown and host tick budget
+
+- `feat(irq): verify masked LAPIC countdown and model tick consumption`
+- Based on successful Run 368 at `9369a05efd88a32651c4584a241bee3e66a53e49`.
+- Require a decreasing counter, unconditional stop after load, full
+  readback and normal teardown in a new isolated QEMU image.
+- Charge one synthetic tick only after a verified firing and release.
+
 ## WP06-07 — masked rollback and faster QEMU builds
 
 - `feat(irq): verify masked LAPIC rollback and parallelize validation builds`

@@ -61,6 +61,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [063](ADR-063-lapic-timer-state.md) | Masked LAPIC timer and pending requests | WP06-04 accepted in Run 366 |
 | [064](ADR-064-timer-lifecycle.md) | Bounded timer lifecycle on the host | WP06-05 accepted in Run 367 |
 | [065](ADR-065-timer-restore.md) | Verify masked rollback and final readback | WP06-06 accepted in Run 367 |
-| [066](ADR-066-masked-lapic-restore.md) | Isolated masked LAPIC rollback | WP06-07 pending CI |
+| [066](ADR-066-masked-lapic-restore.md) | Isolated masked LAPIC rollback | WP06-07 accepted in Run 368 |
+| [067](ADR-067-masked-countdown.md) | Masked countdown and synthetic tick budget | WP06-08 pending CI |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.

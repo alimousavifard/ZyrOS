@@ -18,7 +18,7 @@ PROFILES = (
     "ist", "cr3-rollback", "hhdm-nx-rollback",
     "buddy-capacity-free-blocks", "buddy-capacity-bitmap",
     "buddy-capacity-prepared-descriptors", "buddy-capacity-committed-descriptors",
-    "apic-publication", "lapic-version", "lapic-isr", "lapic-restore",
+    "apic-publication", "lapic-version", "lapic-isr", "lapic-restore", "lapic-countdown",
     "ioapic-discovery", "ioapic-mask", "irq-entry", "irq-timer",
 )
 
