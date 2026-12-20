@@ -472,6 +472,39 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
         serial::write_hex_u64(raw as u64);
         serial::write_str("\r\n");
     }
+    #[cfg(feature = "qemu-lapic-isr-test")]
+    {
+        use crate::arch::x86_64::interrupts::{
+            active_apic_mapping::APIC_MMIO_WINDOW_BASE,
+            active_apic_transaction::isr::{InService, OFFSETS},
+            apic_discovery::LocalApicVersion,
+        };
+
+        // ADR-062. B.1 just verified this page and the uninterrupted owner.
+        // An unsupported version skips the reads and follows normal teardown.
+        if LocalApicVersion::decode(owner.lapic_version.ok_or(FAILED)?).is_ok() {
+            if owner.lapic_isr.is_some() || !owner.frame_tokens_complete() {
+                return Err(FAILED);
+            }
+            verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+            let words = OFFSETS.map(|offset| {
+                let address = APIC_MMIO_WINDOW_BASE as usize + offset;
+                // SAFETY: these eight aligned u32 ISR registers lie inside
+                // the live UC page. Only the BSP runs, with IF clear. No
+                // pointer escapes this read. No device register is written.
+                unsafe { core::ptr::read_volatile(core::ptr::without_provenance::<u32>(address)) }
+            });
+            verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
+            owner.lapic_isr = Some(InService::decode(&words));
+            for (offset, word) in OFFSETS.into_iter().zip(words) {
+                serial::write_str("[APIC-LIVE-ISR-READ] offset=");
+                serial::write_hex_u64(offset as u64);
+                serial::write_str(" bytes=4 reads=1 writes=0 raw=");
+                serial::write_hex_u64(word as u64);
+                serial::write_str("\r\n");
+            }
+        }
+    }
     let mut progress = Progress::default();
     #[cfg(feature = "qemu-ioapic-discovery-test")]
     {

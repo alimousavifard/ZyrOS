@@ -477,6 +477,18 @@ class GateReplayTests(unittest.TestCase):
             self.assertNotEqual(cli("--require-mask").returncode, 0)
             put("ioapic-mask-debugcon", (d / "qemu-lapic-version-debugcon.log").read_text())
             self.assertEqual(cli("--require-mask").returncode, 0)
+            absent = cli("--require-isr")
+            self.assertNotEqual(absent.returncode, 0)
+            self.assertIn("qemu-lapic-isr-serial.log", absent.stderr)
+            put("lapic-isr-serial", IsrTests.sample() + "[ OK ] ZyrOS is alive. CPU halted safely.\n")
+            with self.assertRaises(FileNotFoundError):
+                replay_directory(d)
+            put("lapic-isr-debugcon", (d / "qemu-lapic-version-debugcon.log").read_text())
+            self.assertEqual(cli("--require-isr").returncode, 0)
+            put("irq-timer-debugcon", "[APIC-LIVE-ISR-READ] unexpected")
+            with self.assertRaises(ValueError):
+                replay_directory(d)
+            (d / "qemu-irq-timer-debugcon.log").unlink()
             put("lapic-version-serial", FULL_CYCLE)
             with self.assertRaises(ValueError):
                 replay_directory(d)
@@ -657,3 +669,45 @@ class IoApicMaskTests(unittest.TestCase):
                 check_cycle(invalid, self.profile)
         with self.assertRaises(ValueError):
             check_cycle(log, IoApicDiscoveryTests.profile)
+
+
+class IsrTests(unittest.TestCase):
+    profile = "qemu-lapic-isr"
+
+    @staticmethod
+    def sample(active=0):
+        reads = "".join(f"[APIC-LIVE-ISR-READ] offset={0x100+16*i:#018x} bytes=4 reads=1 writes=0 "
+                        f"raw={(active >> (32*i)) & 0xffffffff:#018x}\n" for i in range(8))
+        result = "[APIC-LIVE-ISR-RESULT] banks=8 active=0 hardware_eoi=0 status=passed\n"
+        return LocalVersionTests.sample().replace("[APIC-LIVE-UNMAPPED]", reads + "[APIC-LIVE-UNMAPPED]") + result
+
+    def test_only_idle_is_accepted(self):
+        check_plan(self.sample().replace("\n", "\r\n"), self.profile)
+        for vector in range(256):
+            with self.subTest(vector=vector), self.assertRaises(ValueError):
+                check_cycle(self.sample(1 << vector), self.profile)
+
+    def test_read_order_and_release(self):
+        lines = self.sample().splitlines()
+        for i, line in enumerate(lines):
+            if "ISR-" not in line:
+                continue
+            rest = lines[:i] + lines[i+1:]
+            for bad in (rest, lines + [line], rest[:i-1] + [line] + rest[i-1:]):
+                with self.assertRaises(ValueError):
+                    check_cycle("\n".join(bad), self.profile)
+        with self.assertRaises(ValueError):
+            check_cycle(self.sample().replace("frames_released=3", "frames_released=2"), self.profile)
+
+    def test_no_device_writes_or_cross_profile_evidence(self):
+        for old, new in (("bytes=4", "bytes=8"), ("reads=1", "reads=2"), ("writes=0", "writes=1"),
+                         ("hardware_eoi=0", "hardware_eoi=1"), ("banks=8", "banks=7"),
+                         ("active=0", "active=1"), ("00000170", "00000160")):
+            first, tail = self.sample().split("[APIC-LIVE-ISR-READ]", 1)
+            self.assertIn(old, tail)
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                check_cycle(first + "[APIC-LIVE-ISR-READ]" + tail.replace(old, new, 1), self.profile)
+        with self.assertRaises(ValueError):
+            check_cycle(self.sample(), LocalVersionTests.profile)
+        with self.assertRaises(ValueError):
+            check_cycle(LocalVersionTests.sample(), self.profile)

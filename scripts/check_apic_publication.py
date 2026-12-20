@@ -37,6 +37,7 @@ def check_log(serial, debug):
 
 
 VERSION_PROFILE = "qemu-lapic-version"
+ISR_PROFILE = "qemu-lapic-isr"
 DISCOVERY_PROFILE = "qemu-ioapic-discovery"
 MASK_PROFILE = "qemu-ioapic-mask"
 Q35_ENTRIES = 24
@@ -91,6 +92,17 @@ def check_ioapic(serial, rows, masking):
     require(rows.pop() == f"[APIC-LIVE-IOAPIC-RESULT] id={madt_id} version={version} "
             f"entries={maximum+1} gsi_first={first} gsi_last={last} status=passed",
             "incorrect or premature IOAPIC topology result")
+
+
+def check_isr(rows):
+    # The eight reads follow the version read and precede unmap. The
+    # classification must come last, after release and version validation.
+    for offset in range(0x100, 0x180, 16):
+        require(rows.pop(6) == f"[APIC-LIVE-ISR-READ] offset={offset:#018x} "
+                "bytes=4 reads=1 writes=0 raw=0x0000000000000000",
+                f"missing, active or out-of-order ISR bank at {offset:#x}")
+    require(rows.pop() == "[APIC-LIVE-ISR-RESULT] banks=8 active=0 hardware_eoi=0 status=passed",
+            "incorrect or premature ISR result")
 
 
 def check_version(rows):
@@ -150,12 +162,15 @@ def check_cycle(serial, profile=None):
         "[APIC-LIVE-", stack + "published ", clear, release, "[APIC-RETAINED-ABORT]"))]
     masking = profile == MASK_PROFILE
     discovery = masking or profile == DISCOVERY_PROFILE
-    version_test = profile == VERSION_PROFILE or discovery
+    isr = profile == ISR_PROFILE
+    version_test = profile == VERSION_PROFILE or discovery or isr
     require(profile is None or profile in CUTS or version_test, "unknown APIC cycle profile")
     cut = CUTS.get(profile, 0)
     cancel = CANCELLATIONS.get(profile)
     final_cut = FINAL_CUTS.get(profile)
     expected = 9 + bool(cut) + 2 * bool(cancel) + 2 * (final_cut is not None) + 2 * version_test + 2 * discovery
+    if isr:
+        expected += 9
     if masking:
         expected += Q35_ENTRIES + 2
     require(len(rows) == expected and "[FAIL]" not in serial, "missing or duplicate APIC cycle record")
@@ -163,6 +178,8 @@ def check_cycle(serial, profile=None):
         require("[PANIC]" not in serial, "unexpected panic in Local APIC version test")
         if discovery:
             check_ioapic(serial, rows, masking)
+        if isr:
+            check_isr(rows)
         check_version(rows)
     if cancel:
         stage, completed = cancel
@@ -358,7 +375,7 @@ def check_plan(serial, profile):
             "active_root_pte_writes=0 tlb_invalidations=0 status=passed", "incomplete release proof")
 
 
-def replay_directory(directory, require_lapic=False, require_ioapic=False, require_mask=False):
+def replay_directory(directory, require_lapic=False, require_ioapic=False, require_mask=False, require_isr=False):
     def read(name):
         return (directory / f"qemu-{name}.log").read_text()
 
@@ -373,7 +390,8 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
     # Run 359 and earlier Gate A artifacts have no device profile.
     # Require every prior control even if both of its logs are missing.
     profiles = list(CUTS)
-    masking = require_mask or any(directory.glob(f"{MASK_PROFILE}-*.log"))
+    isr = require_isr or any(directory.glob(f"{ISR_PROFILE}-*.log"))
+    masking = isr or require_mask or any(directory.glob(f"{MASK_PROFILE}-*.log"))
     discovery = masking or require_ioapic or any(directory.glob(f"{DISCOVERY_PROFILE}-*.log"))
     if discovery or require_lapic or any(directory.glob(f"{VERSION_PROFILE}-*.log")):
         profiles.append(VERSION_PROFILE)
@@ -381,6 +399,11 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
         profiles.append(DISCOVERY_PROFILE)
     if masking:
         profiles.append(MASK_PROFILE)
+    if isr:
+        profiles.append(ISR_PROFILE)
+    for path in directory.glob("qemu-*.log"):
+        if path.name != f"{ISR_PROFILE}-serial.log" and path.name.endswith(("-debugcon.log", "-serial.log")):
+            require("[APIC-LIVE-ISR-" not in path.read_text(), f"ISR records outside probe in {path.name}")
     for profile in profiles:
         serial = (directory / f"{profile}-serial.log").read_text()
         debug = (directory / f"{profile}-debugcon.log").read_text()
@@ -394,7 +417,7 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
         else:
             require("[PANIC]" not in serial, f"{profile} unexpected panic")
         check_plan(serial, profile)
-        if profile in (VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE):
+        if profile in (VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE, ISR_PROFILE):
             require(debug.splitlines().count("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE") == 1
                     and serial.rstrip().endswith("[ OK ] ZyrOS is alive. CPU halted safely."),
                     "APIC device boot did not complete")
@@ -407,6 +430,8 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
         print("B.2/B.3 q35 replay passed. IOAPIC selector restored and GSI bounds verified.")
     if masking:
         print("B.4 q35 replay passed. All 24 low words and selector restoration verified.")
+    if isr:
+        print("WP06-03 q35 replay passed. Eight idle ISR banks and frame release verified.")
 
 
 def boot(iso, firmware):
@@ -464,17 +489,18 @@ if __name__ == "__main__":
     mode.add_argument("--cycle-log", type=Path)
     mode.add_argument("--replay-dir", type=Path, help="extracted zyros-boot-diagnostics directory")
     parser.add_argument("--firmware", action="append", default=[])
-    parser.add_argument("--profile", choices=[*CUTS, VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE])
+    parser.add_argument("--profile", choices=[*CUTS, VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE, ISR_PROFILE])
     parser.add_argument("--require-lapic", action="store_true", help="require B.1 logs during replay")
     parser.add_argument("--require-ioapic", action="store_true", help="require both device profiles")
     parser.add_argument("--require-mask", action="store_true", help="require all three device profiles")
+    parser.add_argument("--require-isr", action="store_true", help="require the ISR probe and all APIC controls")
     args = parser.parse_args()
-    if (args.require_lapic or args.require_ioapic or args.require_mask) and not args.replay_dir:
+    if (args.require_lapic or args.require_ioapic or args.require_mask or args.require_isr) and not args.replay_dir:
         parser.error("device profile requirements need --replay-dir")
     signal.signal(signal.SIGALRM, timeout)
     signal.alarm(45)
     if args.replay_dir:
-        replay_directory(args.replay_dir, args.require_lapic, args.require_ioapic, args.require_mask)
+        replay_directory(args.replay_dir, args.require_lapic, args.require_ioapic, args.require_mask, args.require_isr)
     elif args.cycle_log:
         check_cycle(args.cycle_log.read_text(), args.profile or args.cycle_log.name.removesuffix("-serial.log"))
     else:

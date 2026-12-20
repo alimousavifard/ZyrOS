@@ -1,4 +1,56 @@
-## WP06-02 — one software tick and one mock EOI pending CI
+## WP06-03 — read-only LAPIC in-service check pending CI
+
+[Run 364](https://github.com/alimousavifard/ZyrOS/actions/runs/50617100472)
+passed on main at `ecdf1808bfa280c6e56ff91170776c952544d401`.
+All five artifact hashes matched the job and 299 source files matched
+the manifest. CI passed 547 Python tests, four IRQ host tests, the APIC
+controls and the two software IRQ probes. Accept WP06-02 for one
+software tick and one mock EOI on the IF-clear BSP. The Run 364 image
+predates the ISR probe.
+
+[ADR-062](decisions/ADR-062-lapic-isr-snapshot.md) limits the
+`qemu-lapic-isr-test` image to the audited xAPIC window. A supported
+version and retained frame ownership precede eight aligned ISR reads.
+The guest reports success only after release and an idle classification.
+A nonempty sample diagnoses unexpected in-service state. The guest
+issues no EOI and leaves the timer and interrupt routing unchanged.
+
+### Local checks on the candidate
+
+- QEMU 10.0.13, TCG q35, 256 MiB, one BSP and QMP over stdio. Fifteen
+  smoke profiles and three terminal publication walks passed.
+- Three independent ISR traces added exactly eight reads to the
+  version-only control. All eight returned zero. No extra APIC writes
+  or IOAPIC operations occurred. QMP confirmed a halted CPL0 CPU,
+  IF clear, unchanged CR3 and empty root slots 507 and 508.
+- Rust 1.100.1 host tests covered the idle state, all 256 single bits
+  and 32,640 distinct pairs. Fault builds injected vector 64, vector
+  255, two vectors, a missing result and an invalid version. All five
+  rejected after unmap and recovery of three frames. The invalid version
+  skipped ISR reads. Thirteen incompatible builds failed as intended.
+- Of 550 Python tests, 548 passed directly. Two filesystem socket binds
+  returned EPERM. Both protocol tests passed separately with connected
+  socket pairs. Keep the original filesystem socket tests in CI.
+- Production and exception ELF hashes matched Run 364. Relative to the
+  version-only image the ISR test added 1,072 text bytes and 48 bytes of
+  peak stack. Data and BSS section sizes matched. The ISR image had
+  37,208 bytes of stack headroom. The nine-profile allocator baseline
+  remains distinct from this test.
+
+### Acceptance and priority
+
+Replay with `python3 scripts/check_apic_publication.py --replay-dir path/to/logs --require-isr`.
+This requires the earlier controls and rejects absent, reordered or active
+ISR banks and premature success. Use `--require-mask` for Run 364 archives.
+Device traces, QMP root checks and fault injection were local checks.
+
+Require a successful CI run on the candidate before accepting WP06-03.
+Next inspect masked timer configuration and pending state without writes.
+Review ownership across asynchronous delivery, bounded waiting and drain
+before a hardware test. Live EOI, STI, scheduling, production CR3 changes
+and physical interrupt delivery remain outside this scope.
+
+## WP06-02 — one software tick and one mock EOI accepted in Run 364
 
 [Run 363](https://github.com/alimousavifard/ZyrOS/actions/runs/50614650622)
 passed on main at `2151d390501d79b8234fb0f43e61c5082bd888e6`.

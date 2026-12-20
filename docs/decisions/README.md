@@ -56,6 +56,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [058](ADR-058-q35-ioapic-discovery.md) | IOAPIC identity and GSI discovery | Accepted on q35 in Run 361 |
 | [059](ADR-059-q35-ioapic-masking.md) | IOAPIC masking and readback | Accepted on q35 in Run 362 |
 | [060](ADR-060-q35-irq-entry.md) | WP05 acceptance and software spurious-vector entry | WP06-01 accepted in Run 363 |
-| [061](ADR-061-q35-timer-accounting.md) | One software timer tick with a mock EOI | WP06-02 pending CI |
+| [061](ADR-061-q35-timer-accounting.md) | One software timer tick with a mock EOI | WP06-02 accepted in Run 364 |
+| [062](ADR-062-lapic-isr-snapshot.md) | Read-only LAPIC in-service snapshot | WP06-03 pending CI |
 
-**WP06 next review** covers mapping lifetime and in-service checks after the mock timer passes CI. Live routing remains blocked.
+**WP06 next review** covers masked timer configuration and pending requests after the ISR probe passes CI. Live routing remains blocked.

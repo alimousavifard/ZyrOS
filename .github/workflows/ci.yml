@@ -575,6 +575,32 @@ jobs:
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh
 
+      - name: Test all ISR vectors and pairs without device access
+        run: |
+          rustc --edition=2021 --test src/arch/x86_64/interrupts/active_apic_transaction/isr.rs -o build/test-isr
+          build/test-isr
+
+      - name: Build isolated Local APIC ISR image
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: target/lapic-isr
+          ISO_ROOT: build/iso-lapic-isr
+          ISO_OUTPUT: build/zyros-lapic-isr.iso
+        run: |
+          cargo build --locked --release --features qemu-lapic-isr-test
+          ELF="$CARGO_TARGET_DIR/x86_64-unknown-none/release/zyros-kernel"
+          ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
+          KERNEL_PATH="$ELF" bash scripts/make-iso.sh
+
+      - name: Test eight ISR reads and full teardown
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-lapic-isr.iso
+          QEMU_TEST_LOG_PREFIX: qemu-lapic-isr
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
+          QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
+        run: bash ./scripts/test-qemu.sh
+
       - name: Build isolated IOAPIC discovery image
         shell: bash
         env:
@@ -622,8 +648,8 @@ jobs:
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh
 
-      - name: Replay Gate A.2 and all three APIC device tests
-        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask
+      - name: Replay Gate A.2 and all four APIC device tests
+        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr
 
       # A software interrupt exercises the CPU entry ABI without a live APIC.
       - name: Test IRQ vector partition and reject corrupt frames

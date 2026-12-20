@@ -1,3 +1,12 @@
+## WP06-03 — read-only LAPIC in-service check
+
+- `docs(irq): accept Run 364 and scope read-only LAPIC inspection`
+- `feat(irq): verify idle LAPIC ISR banks before releasing the q35 window`
+- Based on Run `50617100472` at `ecdf1808bfa280c6e56ff91170776c952544d401`.
+- Read all eight banks while the transaction owns the mapping.
+  Reject an unexpected vector after cleanup and require the independent
+  replay to verify the ordering and the version-only control.
+
 ## WP06-02 — software timer accounting
 
 - `docs(irq): accept Run 363 software entry and scope timer accounting`

@@ -34,6 +34,14 @@
 ))]
 compile_error!("the LAPIC version test requires an isolated QEMU image");
 
+#[cfg(all(
+    feature = "qemu-lapic-isr-test",
+    feature = "qemu-ioapic-discovery-test"
+))]
+compile_error!("the LAPIC ISR test excludes IOAPIC access");
+
+#[cfg(feature = "qemu-lapic-isr-test")]
+pub(crate) mod isr;
 mod publication;
 
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -1253,6 +1261,8 @@ pub(crate) struct CheckedApicAbort<'frames, T: PhysicalFrameToken> {
     pub(crate) slots: &'frames mut [Option<T>],
     #[cfg(feature = "qemu-lapic-version-test")]
     pub(crate) lapic_version: Option<u32>,
+    #[cfg(feature = "qemu-lapic-isr-test")]
+    pub(crate) lapic_isr: Option<isr::InService>,
     #[cfg(feature = "qemu-ioapic-discovery-test")]
     pub(crate) ioapic_sample: Option<(u32, u32)>,
     pub(crate) cas_probe: Result<ParentProbeReport, ActiveApicTransactionPlanError>,
@@ -1309,6 +1319,8 @@ struct UnpublishedApicTransaction<
     recovery: Recovery,
     #[cfg(feature = "qemu-lapic-version-test")]
     lapic_version: Option<u32>,
+    #[cfg(feature = "qemu-lapic-isr-test")]
+    lapic_isr: Option<isr::InService>,
     #[cfg(feature = "qemu-ioapic-discovery-test")]
     ioapic_sample: Option<(u32, u32)>,
     live_zero_cas: bool,
@@ -1995,6 +2007,8 @@ pub(crate) fn revalidate_retained_subtree<
         recovery: Recovery::Unattempted,
         #[cfg(feature = "qemu-lapic-version-test")]
         lapic_version: None,
+        #[cfg(feature = "qemu-lapic-isr-test")]
+        lapic_isr: None,
         #[cfg(feature = "qemu-ioapic-discovery-test")]
         ioapic_sample: None,
         live_zero_cas: false,
@@ -2050,6 +2064,8 @@ pub(crate) fn revalidate_retained_subtree<
         };
         #[cfg(feature = "qemu-lapic-version-test")]
         let lapic_version = pending.lapic_version;
+        #[cfg(feature = "qemu-lapic-isr-test")]
+        let lapic_isr = pending.lapic_isr;
         #[cfg(feature = "qemu-ioapic-discovery-test")]
         let ioapic_sample = pending.ioapic_sample;
         let slots = pending.abort(
@@ -2063,6 +2079,8 @@ pub(crate) fn revalidate_retained_subtree<
         Ok(CheckedApicAbort {
             #[cfg(feature = "qemu-lapic-version-test")]
             lapic_version,
+            #[cfg(feature = "qemu-lapic-isr-test")]
+            lapic_isr,
             #[cfg(feature = "qemu-ioapic-discovery-test")]
             ioapic_sample,
             slots,

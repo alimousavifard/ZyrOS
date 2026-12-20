@@ -3431,6 +3431,8 @@ pub fn run(
     // check before attempting to clear partially written private tables.
     #[cfg(feature = "qemu-lapic-version-test")]
     let mut lapic_version = None;
+    #[cfg(feature = "qemu-lapic-isr-test")]
+    let mut lapic_isr = None;
     #[cfg(feature = "qemu-ioapic-discovery-test")]
     let mut ioapic_sample = None;
     let (
@@ -3491,6 +3493,10 @@ pub fn run(
             #[cfg(feature = "qemu-lapic-version-test")]
             {
                 lapic_version = proof.lapic_version;
+            }
+            #[cfg(feature = "qemu-lapic-isr-test")]
+            {
+                lapic_isr = proof.lapic_isr;
             }
             #[cfg(feature = "qemu-ioapic-discovery-test")]
             {
@@ -3686,6 +3692,24 @@ pub fn run(
         serial::write_str(" eoi_suppression=");
         serial::write_dec_u64(version.eoi_broadcast_suppression_supported() as u64);
         serial::write_str(" status=passed\r\n");
+    }
+    #[cfg(feature = "qemu-lapic-isr-test")]
+    {
+        use super::{interrupts::active_apic_transaction::isr::InService, serial};
+
+        // A nonempty ISR must never bypass the preceding frame release.
+        match lapic_isr.ok_or("missing Local APIC ISR sample")? {
+            InService::Idle => serial::write_str(
+                "[APIC-LIVE-ISR-RESULT] banks=8 active=0 hardware_eoi=0 status=passed\r\n",
+            ),
+            InService::Single(vector) => {
+                serial::write_str("[APIC-LIVE-ISR-REJECT] vector=");
+                serial::write_dec_u64(vector as u64);
+                serial::write_str("\r\n");
+                return Err("unexpected Local APIC in-service vector");
+            }
+            InService::Multiple => return Err("multiple Local APIC in-service vectors"),
+        }
     }
     #[cfg(feature = "qemu-ioapic-discovery-test")]
     {
