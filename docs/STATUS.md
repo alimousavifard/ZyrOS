@@ -1,4 +1,59 @@
-## WP06-08 — masked countdown and host tick accounting pending CI
+## WP06-09 — isolated ACPI PM clock pending CI
+
+[Run 369](https://github.com/alimousavifard/ZyrOS/actions/runs/50647834807)
+passed at `176b9107cd103ed0fb7b9a3e77cc2d7eb7af91e9` on main.
+The five supplied artifact digests matched the job log. The 314 files
+matched the prior WP06-08 candidate. Its masked countdown and synthetic
+tick budget are now accepted. WP06-09 has local evidence only.
+See [ADR-068](decisions/ADR-068-pm-clock.md).
+
+### Development speed
+
+| Run | Total | Validation builds | Smoke profiles |
+| --- | ---: | ---: | ---: |
+| 367 | 225 s | 14 serial, about 92.04 s | 15 |
+| 368 | 155 s | 15 in two workers, 53.87 s | 16 |
+| 369 | 176 s | 16 in two workers, 68.59 s | 17 |
+
+Run 369 took 21 s longer than 368 and 49 s less than 367. These
+measurements include changes in runner performance and test coverage.
+The 367 estimate uses the sum through each Cargo release completion.
+The next workflow keeps two workers and places the three lighter
+non-Buddy builds on the longer lane. Measure that change in CI.
+
+### WP06-09 local acceptance
+
+- All 18 smoke profiles passed with QEMU 10.0.13 TCG, q35, one BSP
+  and 256 MiB. The separate publication walk passed three times.
+  The PM profile read two consecutive intervals of 3,580 ticks each
+  during the smoke test. Three independent device traces verified
+  the serial endpoints and read counts. The observed FADT is 24-bit.
+- Host tests exercised 14,320 synthetic wrap positions across both
+  counter widths. The negative VM experiments changed the observed
+  firmware port, froze readings or simulated a reversal. All three
+  halted before handoff. Incorrect port metadata caused zero PM reads.
+- Production and exception ELF hashes match Run 369. The production
+  file remains 480,304 bytes. The test adds no production clock code.
+  PM profile final stack headroom was 41,544 bytes.
+- Five new PM tests and 26 existing timer tests passed. Of 565 Python
+  tests, 563 passed directly. Two local QMP socket tests encountered
+  EPERM. Both passed with socket pairs. Local VMs used QMP stdio.
+  CI retains the original socket tests.
+
+### Fast checks from the source root
+
+```sh
+mkdir -p build
+rustc --edition=2021 --test -D warnings src/arch/x86_64/pm_clock.rs -o build/test-pm-clock
+build/test-pm-clock
+python3 -m unittest discover -s tests -p 'test_pm_clock.py'
+```
+
+After booting all profiles, run `python3 scripts/check_pm_clock.py build`.
+Next measure the masked LAPIC against the reference with explicit
+bounds on sampling error. This step does not enable IRQs or scheduling.
+
+## Historical WP06-08 candidate before Run 369
 
 [Run 368](https://github.com/alimousavifard/ZyrOS/actions/runs/50645951807)
 passed at `9369a05efd88a32651c4584a241bee3e66a53e49`. It accepted

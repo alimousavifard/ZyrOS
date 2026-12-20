@@ -152,6 +152,13 @@ jobs:
           rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-timer-lifecycle
           build/test-timer-lifecycle
 
+      - name: Test PM clock selection, wraparound and read limits
+        run: |
+          CLOCK=src/arch/x86_64/pm_clock.rs
+          rustfmt --edition 2021 --check "$CLOCK"
+          rustc --edition=2021 --test -D warnings "$CLOCK" -o build/test-pm-clock
+          build/test-pm-clock
+
       - name: Audit resolved dependency licenses
         shell: bash
         run: python3 scripts/check_cargo_licenses.py
@@ -707,11 +714,36 @@ jobs:
           QEMU_EXPECT_ACPI_PLATFORM_TABLES: "1"
         run: bash ./scripts/test-qemu.sh
 
+      - name: Build isolated read-only ACPI PM clock image
+        shell: bash
+        env:
+          ISO_ROOT: build/iso-pm-clock
+          ISO_OUTPUT: build/zyros-pm-clock.iso
+        run: |
+          ELF="build/qemu-kernels/pm-clock"
+          bash scripts/check-elf-segments.sh "$ELF"
+          KERNEL_PATH="$ELF" bash scripts/make-iso.sh
+
+      - name: Verify two bounded reference clock windows in QEMU
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-pm-clock.iso
+          QEMU_TEST_LOG_PREFIX: qemu-pm-clock
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "0"
+          QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
+          QEMU_EXPECT_ACPI_RSDP: "1"
+          QEMU_EXPECT_ACPI_ROOT_TABLE: "1"
+          QEMU_EXPECT_ACPI_PLATFORM_TABLES: "1"
+        run: bash ./scripts/test-qemu.sh
+
       - name: Replay Gate A.2 and all six APIC device tests
         run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr --require-timer-state --require-restore --require-countdown
 
       - name: Replay both IRQ probes and verify isolation from all controls
         run: python3 scripts/check_irq_entry.py --replay-dir build --require-timer
+
+      - name: Replay PM clock evidence and check profile isolation
+        run: python3 scripts/check_pm_clock.py build
 
       - name: Package full source with generated platform lockfile
         if: always() && hashFiles('platform/Cargo.lock') != ''

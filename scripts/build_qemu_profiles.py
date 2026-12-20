@@ -19,7 +19,8 @@ PROFILES = (
     "buddy-capacity-free-blocks", "buddy-capacity-bitmap",
     "buddy-capacity-prepared-descriptors", "buddy-capacity-committed-descriptors",
     "apic-publication", "lapic-version", "lapic-isr", "lapic-restore", "lapic-countdown",
-    "ioapic-discovery", "ioapic-mask", "irq-entry", "irq-timer",
+    # Put the three lighter non-Buddy builds on the longer lane.
+    "irq-entry", "ioapic-discovery", "irq-timer", "ioapic-mask", "pm-clock",
 )
 
 

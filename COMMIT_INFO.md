@@ -1,3 +1,10 @@
+## WP06-09 — validate the ACPI PM clock
+
+- `feat(timer): validate bounded ACPI PM clock reads on q35`
+- Based on Run 369 at `176b9107cd103ed0fb7b9a3e77cc2d7eb7af91e9`.
+- Gate port reads on validated firmware, bound both windows and
+  replay observations independently of the existing LAPIC profiles.
+
 ## WP06-08 — masked countdown and host tick budget
 
 - `feat(irq): verify masked LAPIC countdown and model tick consumption`

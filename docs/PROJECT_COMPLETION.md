@@ -1,10 +1,10 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline** — [Run 368](https://github.com/alimousavifard/ZyrOS/actions/runs/50645951807),
-`9369a05efd88a32651c4584a241bee3e66a53e49`, 2026-12-20.
+**Assessment baseline** — [Run 369](https://github.com/alimousavifard/ZyrOS/actions/runs/50647834807),
+`176b9107cd103ed0fb7b9a3e77cc2d7eb7af91e9`, 2026-12-20.
 **Kernel package** — experimental 0.0.80.
 
-## APIC progress through Run 368
+## APIC progress through Run 369
 
 Five of six B2.1 work packages have passed their defined QEMU scopes
 (83.3% by count). This fraction measures APIC packages only. WP06 is
@@ -12,8 +12,9 @@ open. Run 363 accepted software INT 0xff entry and return. Run 364
 accepted INT 0x40 with one tick and one mock EOI. Run 365 accepted the
 idle ISR check. Run 366 accepted the masked timer and idle IRR snapshot.
 Run 367 accepted WP06-05 and WP06-06 on the host. Run 368 accepted the
-WP06-07 masked vector round trip on q35. WP06-08 adds a masked countdown
-and a host tick budget pending CI.
+WP06-07 masked vector round trip on q35. Run 369 accepted the WP06-08 masked
+countdown and host tick budget. WP06-09 tests an isolated ACPI PM
+reference clock pending CI.
 Hardware delivery, device acknowledgement and scheduling remain open.
 
 The 480,304-byte production ELF has 1,425,408 allocated NOBITS bytes.

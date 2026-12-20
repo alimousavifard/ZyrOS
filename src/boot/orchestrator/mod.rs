@@ -184,6 +184,8 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     // is retained separately because BootInfoSnapshot moves into reclaim/PMM.
     let boot_memory_regions = boot_info.memory_regions();
     let apic_candidate_resources = apic_resources::capture_candidate_registry(&boot_info);
+    #[cfg(feature = "qemu-pm-clock-test")]
+    arch::x86_64::pm_clock::run(&boot_info);
 
     report_bootstrap_stack_checkpoint(
         "post_boot_info_phase_handoff",
