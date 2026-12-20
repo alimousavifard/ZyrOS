@@ -625,6 +625,39 @@ jobs:
       - name: Replay Gate A.2 and all three APIC device tests
         run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask
 
+      # A software interrupt exercises the CPU entry ABI without a live APIC.
+      - name: Test IRQ vector partition and reject corrupt frames
+        run: |
+          rustc --edition=2021 --test src/arch/x86_64/exceptions/irq.rs -o build/test-irq
+          build/test-irq
+
+      - name: Build isolated software IRQ entry image
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: target/irq-entry
+          ISO_ROOT: build/iso-irq-entry
+          ISO_OUTPUT: build/zyros-irq-entry.iso
+        run: |
+          cargo build --locked --release --features qemu-irq-entry-test
+          ELF="$CARGO_TARGET_DIR/x86_64-unknown-none/release/zyros-kernel"
+          bash scripts/check-elf-segments.sh "$ELF"
+          KERNEL_PATH="$ELF" bash scripts/make-iso.sh
+
+      - name: Exercise software interrupt entry and IRETQ in QEMU
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-irq-entry.iso
+          QEMU_TEST_LOG_PREFIX: qemu-irq-entry
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "0"
+          QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
+          QEMU_EXPECT_ACPI_RSDP: "1"
+          QEMU_EXPECT_ACPI_ROOT_TABLE: "1"
+          QEMU_EXPECT_ACPI_PLATFORM_TABLES: "1"
+        run: bash ./scripts/test-qemu.sh
+
+      - name: Replay the IRQ probe and verify isolation from all controls
+        run: python3 scripts/check_irq_entry.py --replay-dir build
+
       - name: Package full source with generated platform lockfile
         if: always() && hashFiles('platform/Cargo.lock') != ''
         shell: bash

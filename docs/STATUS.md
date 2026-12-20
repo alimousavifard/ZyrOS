@@ -1,4 +1,49 @@
-## WP05 T007 B.4 — q35 IOAPIC masking pending CI
+## WP06-01 — software IRQ entry and return pending CI
+
+[Run 362](https://github.com/alimousavifard/ZyrOS/actions/runs/50295337877)
+passed on main at `7d6a1c884c89c2d24ea1d91f19d6d5b00b27bd1f`.
+All five supplied artifact hashes matched GitHub. The 292 source files,
+539 Python tests, two mask-policy tests and strict APIC replay verified
+the B.4 candidate. Gate B and WP05 are accepted on single-BSP q35.
+The 24 inputs were already masked. No hardware delivery was exercised.
+
+[ADR-060](decisions/ADR-060-q35-irq-entry.md) limits the new
+`qemu-irq-entry-test` image to one software INT 0xff with IF clear.
+A temporary DPL0 gate enters a separate assembly stub. A 168-byte frame
+carries 15 full-width registers, the vector and five CPU return words.
+The handler checks the interrupted state, DF and call alignment.
+IRETQ restores the caller, which checks all registers, flags and RSP.
+A one-byte atomic records successful dispatch. Only the caller restores
+the vacant gate and logs success. The handler has no EOI or MMIO path.
+
+### Local validation
+
+- Rust 1.100.1, QEMU 10.0.13, q35 TCG, one BSP, 256 MiB. Thirteen
+  smoke profiles and three terminal walks passed. QMP used stdio.
+  Two Rust host tests exercised all 256 vector slots, oversized vectors
+  and malformed frames. Of 544 Python tests, 542 passed directly.
+  Two filesystem socket binds returned EPERM. Both protocol tests
+  passed separately on connected pairs. CI retains real bind tests.
+- In three independent traces QEMU recorded one ring-zero INT 0xff.
+  The APIC/IOAPIC event stream matched normal boot exactly. At halt,
+  QMP showed IF clear and two zero words at IDT base plus 255 times 16.
+- Wrong vector, bad register, incorrect saved flags, post-return drift
+  and omitted entry all stopped before boot completion. Thirteen
+  incompatible feature sets failed to compile as intended.
+- Production and exception ELF hashes matched Run 362. The IRQ test
+  added 1,448 text bytes versus normal telemetry. Data and BSS section
+  sizes were unchanged. Both measured 23,736 stack bytes at peak,
+  leaving 41,544 bytes of headroom. The nine-profile resource baseline
+  remains separate from the software entry test.
+
+Replay with `python3 scripts/check_irq_entry.py --replay-dir path/to/logs`.
+CI checks ordered serial and debug records and rejects leaks into other
+profiles. Device traces, QMP memory inspection and faults are local.
+Next review the bounded timer counter and exactly-once EOI with a
+test sink. Physical IRQ delivery, live EOI, timer programming, SMP
+and production CR3 remain outside this probe.
+
+## WP05 T007 B.4 — q35 IOAPIC masking accepted in Run 362
 
 [Run 361](https://github.com/alimousavifard/ZyrOS/actions/runs/50291974295)
 passed on main at `d22652b2425771338525d4c30bfdf5d502d66c64`.
@@ -46,8 +91,8 @@ IRQ dispatch, SMP or physical device support.
 Replay with `python3 scripts/check_apic_publication.py --replay-dir path/to/logs --require-mask`.
 Use `--require-ioapic` for Run 361. Device tracing and fault injection
 are local checks. The workflow adds host policy tests, one isolated
-build and boot, and ordered serial evidence validation. Review Gate B
-against exact-commit CI before moving to the WP06 IRQ entry contract.
+build and boot, and ordered serial evidence validation. ADR-060 records the Gate B
+review following Run 362.
 
 ## WP05 T006 B.2–B.3 — IOAPIC discovery accepted in Run 361
 

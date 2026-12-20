@@ -1,10 +1,23 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline:** latest accepted exact-commit CI Run `49309782137`, commit `91f0c2a3052fd00a7f20c52a6d3d6d5eaf522bcc`, 2026-12-14.
-**Kernel package:** `0.0.80` experimental.
-**Release status:** no stable or generally usable OS release.
+**Assessment baseline** — [Run 362](https://github.com/alimousavifard/ZyrOS/actions/runs/50295337877),
+`7d6a1c884c89c2d24ea1d91f19d6d5b00b27bd1f`, 2026-12-18.
+**Kernel package** — experimental 0.0.80.
 
-## Latest assessment update — 2026-12-14, CI #296
+## APIC progress through Run 362
+
+Five of six B2.1 work packages have passed their defined QEMU scopes
+(83.3% by count). This fraction measures APIC packages only. WP06 is
+open. Its first candidate tests a software entry and return. Hardware
+interrupts, timer acknowledgement and scheduling are still outstanding.
+
+The 480,304-byte production ELF has 1,425,408 allocated NOBITS bytes.
+The nine-profile report recorded 771 observations and 37,016 bytes of
+minimum stack headroom. The separate B.4 image had 36,984 bytes left.
+Allocator peaks were 517 PMM frames and 15 Buddy frames. These figures
+describe a 256 MiB guest and do not establish a minimum RAM requirement.
+
+## Historical assessment through CI 300
 
 - WP01, WP02, WP03 and WP04 of the B2.1 APIC workstream are accepted. This is
   **4 of 6 defined APIC work packages (66.7% by package count)**, not a
@@ -92,7 +105,7 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 | Resource efficiency | Expanded policy proposed in ADR-038; R-01A/B/C/D1/D2A/D3/D4/D5 accepted through exact-commit CI Run `49028232128` | R-02 constrained-RAM validation, runtime budget enforcement, pressure/fairness controls and cross-device benchmarks |
 | Boot and CPU | Early implementation; K-04A through K-04F3 accepted by exact-commit CI Run `49147003699` | Hardware IRQ entry, interrupt-controller runtime, SMP and scheduling |
 | Memory management | Advanced early implementation | Production address-space activation; runtime heap and system-wide allocator service; resource baseline and constrained-RAM matrix |
-| ACPI and hardware | ACPI/MADT/FADT, PAT/UC, APIC WP01–WP04 and WP05 Gate A.1 accepted | WP05 Gate A.2 active-root mapping/TLB; Gate B volatile register discovery/masking; IRQ dispatch and hardware timer |
+| ACPI and hardware | ACPI/MADT/FADT, PAT/UC and APIC WP01–WP05 accepted in their test scopes | WP06 entry and dispatch, timer and external routes |
 | Kernel execution | Boot-time execution only | Heap, kernel threads, scheduler, process isolation, user mode, syscall ABI and IPC |
 | System platform | Four hosted contract crates | Native persistent services, storage, filesystem, networking and System API runtime |
 | Intelligence Core | Hosted model-router/profile contracts | Provider execution, policy runtime, context/memory, planner, agent runtime, broker and verification |
@@ -101,22 +114,12 @@ kernel, system-platform, intelligence, device-fabric and experience workstreams.
 
 ## Dependency-aware next sequence
 
-1. Continue K-04E2, K-04E3 and K-04F after accepted K-04E1, preserving all
-   nine QEMU behaviors and the production CR3 NO-GO boundary.
-2. R-01D3 compact Buddy slots was accepted by CI #243, saving 512 KiB
-   without reducing capacity or weakening PMM fallback. The immediate resource
-   follow-up is R-01D4: keep the 136 KiB one-shot Buddy page-table validation
-   workspaces out of the default build while retaining them in all specialized
-   QEMU profiles. Then consider allocator peak-concurrent counters as a
-   separately reviewed follow-up and proceed to R-02 constrained-memory
-   validation only after the resource baseline is trustworthy.
-3. B2.0B.2, B2.0C and B2.1 WP01–WP04 are accepted at exact-commit CI.
-4. WP05 Gate A.1 is accepted by CI #300. Complete Gate A.2.1 read-only
-   active-window preflight, then Gate A.2.2 active-root mapping/local TLB
-   transaction; only then consider Gate B register discovery after a separate
-   volatile-access review.
-5. Implement WP06 IRQ entry/dispatch only after WP05; follow with hardware timer
-   proof and later external routes under independent acceptance gates.
+1. Maintain K-04F3 rollback validation and the production CR3 NO-GO boundary.
+2. Preserve production memory limits and track allocator and stack peaks.
+3. Keep APIC WP01–WP05 controls independent from IRQ testing.
+4. Validate WP06-01 on CI, then review bounded tick and exactly-once EOI accounting.
+5. Require a separately reviewed mapping lifetime and one-shot timer proof
+   before considering external interrupt routes.
 6. K-06 through K-09: heap, threads, scheduler, processes, user mode and
    syscall/IPC.
 7. S-01, I-01, D-01, D-02 and F-01: native services and hosted Intelligence/

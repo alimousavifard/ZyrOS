@@ -54,6 +54,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [056](ADR-056-controlled-active-apic-subtree-publication.md) | Controlled active APIC subtree publication | Accepted for q35 publication and clean unmap in Run 354. Run 355 accepted resume. Run 356 accepted endpoint cancellation. Run 357 accepted post-install cuts. Run 358 accepted final invalidation on single-BSP q35 |
 | [057](ADR-057-q35-local-apic-version-read.md) | One Local APIC Version read after verified publication | Accepted on q35 in Run 360 |
 | [058](ADR-058-q35-ioapic-discovery.md) | IOAPIC identity and GSI discovery | Accepted on q35 in Run 361 |
-| [059](ADR-059-q35-ioapic-masking.md) | IOAPIC masking and readback | Isolated q35 test pending CI |
+| [059](ADR-059-q35-ioapic-masking.md) | IOAPIC masking and readback | Accepted on q35 in Run 362 |
+| [060](ADR-060-q35-irq-entry.md) | WP05 acceptance and software spurious-vector entry | WP06-01 pending CI |
 
-**WP05 next review** covers Gate B acceptance after B.4 passes CI. Unmasking and routing remain blocked.
+**WP06 next review** covers timer accounting and EOI semantics after software entry passes CI. Live routing remains blocked.

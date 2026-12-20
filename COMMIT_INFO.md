@@ -1,3 +1,11 @@
+## WP06-01 — software spurious-vector entry
+
+- `feat(irq): verify isolated x86-64 software interrupt entry and IRETQ`
+- Based on Run `50295337877` at `7d6a1c884c89c2d24ea1d91f19d6d5b00b27bd1f`.
+- Check saved and restored registers, stack alignment, flags and gate
+  teardown. Keep hardware interrupts disabled and avoid controller writes.
+- Add Rust vector/frame tests and replay the IRQ probe against controls.
+
 ## WP05 T007 B.4 — q35 IOAPIC masking
 
 - `feat(apic): mask and verify all 24 q35 IOAPIC entries in isolation`
@@ -5,7 +13,7 @@
 - Validate identity and bounds before touching the table. Verify each
   low word and restore the selector. Never unmask after a partial pass.
 - Test bit preservation on the host and require ordered mask evidence
-  and cleanup in CI. Gate B awaits exact-commit validation.
+  and cleanup in CI. Run 362 accepted Gate B on single-BSP q35.
 
 ## WP05 T006 B.2–B.3 — q35 IOAPIC discovery
 

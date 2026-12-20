@@ -1,6 +1,6 @@
 # ADR-048: Staged xAPIC/IOAPIC discovery and fail-closed masking
 
-- **Status:** Gate A.1 accepted by Run `49338123368`. Gate A.2 accepted for single-BSP q35 through Run `50282049498`. B.1 passed Run 360 under ADR-057. B.2–B.3 passed Run 361 under ADR-058. ADR-059 scopes B.4 to isolated q35 masking.
+- **Status:** Gate A.1 accepted by Run `49338123368`. Gate A.2 accepted for single-BSP q35 through Run `50282049498`. B.1 passed Run 360 under ADR-057. B.2–B.3 passed Run 361 under ADR-058. B.4 passed Run 362. ADR-060 records WP05 acceptance for single-BSP q35.
 - **Date:** 2026-12-14
 - **WBS:** `ZYR.02.01.02.001-WP05`
 - **Related:** ADR-043, ADR-045, ADR-046, ADR-047

@@ -14,6 +14,7 @@ use crate::memory::VirtualAddress;
 
 #[repr(C, packed)]
 #[derive(Clone, Copy)]
+#[cfg_attr(feature = "qemu-irq-entry-test", derive(PartialEq, Eq))]
 struct IdtEntry {
     offset_low: u16,
     selector: u16,
@@ -739,3 +740,7 @@ zyros_isr_common:
         iretq
     "#
 );
+
+// Keep IDT storage private. This separate test path borrows only slot 255.
+#[cfg(feature = "qemu-irq-entry-test")]
+pub(crate) mod irq;

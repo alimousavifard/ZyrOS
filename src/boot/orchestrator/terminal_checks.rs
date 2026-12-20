@@ -12,6 +12,9 @@ use crate::boot::diagnostics::report_bootstrap_stack_audit_failure;
 /// audit before this function is called.
 #[inline(never)]
 pub(crate) fn finalize_bootstrap(stack_start: u64, stack_end: u64) -> ! {
+    #[cfg(feature = "qemu-irq-entry-test")]
+    arch::x86_64::exceptions::irq::run();
+
     let final_stack_report =
         match arch::x86_64::stack::audit_bootstrap_stack(stack_start, stack_end) {
             Ok(report) => report,
