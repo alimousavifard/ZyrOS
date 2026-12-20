@@ -1,4 +1,55 @@
-## WP06-01 — software IRQ entry and return pending CI
+## WP06-02 — one software tick and one mock EOI pending CI
+
+[Run 363](https://github.com/alimousavifard/ZyrOS/actions/runs/50614650622)
+passed on main at `2151d390501d79b8234fb0f43e61c5082bd888e6`.
+The five artifact hashes matched GitHub. All 297 files matched the
+manifest. The job passed 544 Python tests, both IRQ host tests and
+the APIC and software INT 0xff replays. Accept WP06-01 on one BSP
+under q35. The CI image for Run 363 predates the timer experiment.
+
+[ADR-061](decisions/ADR-061-q35-timer-accounting.md) limits the
+new `qemu-irq-timer-test` image to one synchronous INT 0x40. A valid
+frame consumes one tick, then records one mock EOI. Both transitions
+are bounded. The caller rechecks the counts after IRETQ and IDT
+restoration. A software INT never authorizes a LAPIC write.
+
+### Local checks on the candidate
+
+- Rust 1.100.1 and QEMU 10.0.13, TCG q35, 256 MiB, one BSP.
+  Fourteen smoke profiles and three terminal walks passed using QMP
+  over stdio. Four host IRQ tests passed. Of 547 Python tests, 545
+  passed directly. Two filesystem socket binds returned EPERM. Both
+  QMP protocol cases passed separately with connected socket pairs.
+  GitHub CI retains the original socket tests.
+- Three independent timer traces each showed one CPL0 software INT
+  0x40, one tick and one mock EOI. The 219 APIC and IOAPIC events
+  matched the normal control in order. QMP found IF clear, the CPU
+  halted and both words of IDT slot 64 zero after return.
+- Wrong vector, corrupt register, incorrect flags, omitted entry,
+  changed return register, repeated accounting and missing mock EOI
+  all stopped before boot success. Thirteen incompatible feature
+  combinations failed at compile time.
+- Production and exception ELF hashes matched Run 363. GNU size
+  reported 272 more text bytes in the timer image than in the
+  spurious image. Data and BSS section sizes matched. Both probes
+  and normal telemetry measured 23,736 stack bytes at peak, leaving
+  41,544 bytes. Keep these tests separate from the nine-profile
+  resource baseline.
+
+### Acceptance and next work
+
+Run `python3 scripts/check_irq_entry.py --replay-dir path/to/logs --require-timer`
+with normal, spurious and timer logs. CI requires all three pairs,
+ordered markers, exactly one tick and one mock EOI, and no leakage.
+For Run 363 archives omit `--require-timer`. Trace inspection and fault
+injection were local checks. Require a green workflow on the new
+source before accepting WP06-02.
+
+WP06 stays open. Next review LAPIC mapping ownership, in-service
+vector verification and teardown on failure. Physical timer delivery,
+live EOI, STI, scheduling and production CR3 changes remain closed.
+
+## WP06-01 — software IRQ entry and return accepted in Run 363
 
 [Run 362](https://github.com/alimousavifard/ZyrOS/actions/runs/50295337877)
 passed on main at `7d6a1c884c89c2d24ea1d91f19d6d5b00b27bd1f`.

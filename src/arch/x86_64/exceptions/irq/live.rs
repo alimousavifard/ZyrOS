@@ -2,10 +2,19 @@
 //! One synchronous, ring-zero software INT. No active APIC window.
 
 use super::super::{IdtEntry, IdtTable, IDT};
-use super::{Frame, DF, IF, SPURIOUS};
+use super::{Frame, DF, IF};
 use crate::arch::x86_64::{activation, debugcon, halt_forever, serial};
+#[cfg(not(feature = "qemu-irq-timer-test"))]
 use core::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(feature = "qemu-irq-timer-test")]
+const SLOT: u64 = super::TIMER;
+#[cfg(feature = "qemu-irq-timer-test")]
+static PROBE: super::accounting::OneShot = super::accounting::OneShot::new();
+
+#[cfg(not(feature = "qemu-irq-timer-test"))]
+const SLOT: u64 = super::SPURIOUS;
+#[cfg(not(feature = "qemu-irq-timer-test"))]
 static SEEN: AtomicBool = AtomicBool::new(false);
 
 extern "C" {
@@ -14,7 +23,7 @@ extern "C" {
     fn zyros_irq_resume();
 }
 
-// This path accepts a single spurious-vector probe only. It has no EOI,
+// Only the selected slot may enter. There is no hardware EOI,
 // logging, allocation, scheduling or lock acquisition. Never resume a
 // malformed frame. The failure branch in assembly halts with IF clear.
 extern "C" fn dispatch(frame: &Frame, call_rsp: u64, flags: u64) -> u32 {
@@ -33,16 +42,25 @@ extern "C" fn dispatch(frame: &Frame, call_rsp: u64, flags: u64) -> u32 {
             cs as u64,
             ss as u64,
             base + size_of::<Frame>() as u64,
+            SLOT,
         );
-    u32::from(valid && !SEEN.swap(true, Ordering::Relaxed))
+    #[cfg(feature = "qemu-irq-timer-test")]
+    let accepted = valid && PROBE.record(frame.vector);
+    #[cfg(not(feature = "qemu-irq-timer-test"))]
+    let accepted = valid && !SEEN.swap(true, Ordering::Relaxed);
+    u32::from(accepted)
 }
 
 fn probe() -> bool {
-    if activation::interrupts_enabled() || SEEN.load(Ordering::Relaxed) {
+    #[cfg(feature = "qemu-irq-timer-test")]
+    let unused = PROBE.counts() == (0, 0);
+    #[cfg(not(feature = "qemu-irq-timer-test"))]
+    let unused = !SEEN.load(Ordering::Relaxed);
+    if activation::interrupts_enabled() || !unused {
         return false;
     }
     // SAFETY: the final IDT belongs exclusively to the BSP with IF clear.
-    // Slot 255 is unused and no other CPU or handler can access that slot.
+    // The selected slot is unused and no other CPU or handler can access that slot.
     // The only caller runs before the final stack audit, after GDT/TSS setup.
     unsafe {
         let table = core::ptr::addr_of_mut!(IDT.entries).cast::<IdtEntry>();
@@ -55,7 +73,7 @@ fn probe() -> bool {
         {
             return false;
         }
-        let slot = table.add(SPURIOUS as usize);
+        let slot = table.add(SLOT as usize);
         if slot.read_volatile() != IdtEntry::MISSING {
             return false;
         }
@@ -64,10 +82,14 @@ fn probe() -> bool {
         let returned = slot.read_volatile() == gate && zyros_irq_invoke() == 1;
         let intact = slot.read_volatile() == gate;
         slot.write_volatile(IdtEntry::MISSING);
+        #[cfg(feature = "qemu-irq-timer-test")]
+        let complete = PROBE.counts() == (1, 1);
+        #[cfg(not(feature = "qemu-irq-timer-test"))]
+        let complete = SEEN.load(Ordering::Relaxed);
         slot.read_volatile() == IdtEntry::MISSING
             && returned
             && intact
-            && SEEN.load(Ordering::Relaxed)
+            && complete
             && !activation::interrupts_enabled()
     }
 }
@@ -78,7 +100,20 @@ pub(crate) fn run() {
         debugcon::write_str("[DEBUG] ZYROS_IRQ_ENTRY_FAILED\r\n");
         halt_forever();
     }
-    serial::write_str("[IRQ-PROBE] source=software vector=255 frame_bytes=168 gprs=15 rsp_restored=1 flags_restored=1 df_clear_on_call=1 if=0 eoi=0 gate_restored=1 status=passed\r\n");
+    serial::write_str("[IRQ-PROBE] source=software vector=");
+    serial::write_dec_u64(SLOT);
+    serial::write_str(" frame_bytes=168 gprs=15 rsp_restored=1 flags_restored=1 df_clear_on_call=1 if=0 eoi=0 gate_restored=1 status=passed\r\n");
+    #[cfg(feature = "qemu-irq-timer-test")]
+    {
+        let (ticks, eois) = PROBE.counts();
+        serial::write_str("[IRQ-TIMER] source=software ticks=");
+        serial::write_dec_u64(ticks.into());
+        serial::write_str(" mock_eoi=");
+        serial::write_dec_u64(eois.into());
+        serial::write_str(" hardware_eoi=0 if=0 status=passed\r\n");
+        debugcon::write_str("[DEBUG] ZYROS_IRQ_TIMER_PASSED\r\n");
+    }
+    #[cfg(not(feature = "qemu-irq-timer-test"))]
     debugcon::write_str("[DEBUG] ZYROS_IRQ_ENTRY_PASSED\r\n");
 }
 
@@ -225,6 +260,6 @@ zyros_irq_resume:
     ret
     .size zyros_irq_invoke, .-zyros_irq_invoke
     "#,
-    vector = const SPURIOUS,
+    vector = const SLOT,
     handler = sym dispatch,
 );

@@ -72,3 +72,56 @@ class IrqEntryTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     replay(folder)
                 path.unlink()
+
+
+TIMER_FRAME = PROBE.replace("vector=255", "vector=64")
+TICK = "[IRQ-TIMER] source=software ticks=1 mock_eoi=1 hardware_eoi=0 if=0 status=passed\n"
+TIMER_MARKER = "[DEBUG] ZYROS_IRQ_TIMER_PASSED\n"
+
+
+class TimerTests(unittest.TestCase):
+    def check_timer(self, records, debug=TIMER_MARKER):
+        check_boot(BOOT + records + END, debug + DONE, True, timer=True)
+
+    def test_timer_fields_and_delivery_source(self):
+        self.check_timer(TIMER_FRAME + TICK)
+        for record in (TIMER_FRAME, TICK):
+            for field in record.split()[1:]:
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    self.check_timer((TIMER_FRAME + TICK).replace(field, field + "0"))
+        for counts in ("ticks=0 mock_eoi=1", "ticks=1 mock_eoi=0", "ticks=2 mock_eoi=2",
+                       "ticks=1 mock_eoi=2", "ticks=2 mock_eoi=1"):
+            with self.assertRaises(ValueError):
+                self.check_timer(TIMER_FRAME + TICK.replace("ticks=1 mock_eoi=1", counts))
+
+    def test_timer_order_and_control_isolation(self):
+        for records in (PROBE + TICK, TIMER_FRAME, TICK, TICK + TIMER_FRAME,
+                        TIMER_FRAME + TICK * 2, TIMER_FRAME * 2 + TICK, TICK + TIMER_FRAME + TICK):
+            with self.assertRaises(ValueError):
+                self.check_timer(records)
+        for marker in ("", MARKER, TIMER_MARKER * 2, TICK + TIMER_MARKER):
+            with self.assertRaises(ValueError):
+                self.check_timer(TIMER_FRAME + TICK, marker)
+        for probe in (False, True):
+            with self.assertRaises(ValueError):
+                check_boot(BOOT + TIMER_FRAME + TICK + END, TIMER_MARKER + DONE, probe)
+
+    def test_timer_pair_required_by_ci_and_partial_archive_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            for name, records, marker in (("normal", "", ""), ("irq-entry", PROBE, MARKER)):
+                (folder / f"qemu-{name}-serial.log").write_text(BOOT + records + END)
+                (folder / f"qemu-{name}-debugcon.log").write_text(marker + DONE)
+            self.assertFalse(replay(folder))
+            with self.assertRaises(FileNotFoundError):
+                replay(folder, require_timer=True)
+            serial = folder / "qemu-irq-timer-serial.log"
+            debug = folder / "qemu-irq-timer-debugcon.log"
+            serial.write_text((BOOT + TIMER_FRAME + TICK + END).replace("\n", "\r\n"))
+            with self.assertRaises(FileNotFoundError):
+                replay(folder)
+            debug.write_text(TIMER_MARKER + DONE)
+            self.assertTrue(replay(folder, require_timer=True))
+            serial.unlink()
+            with self.assertRaises(FileNotFoundError):
+                replay(folder)

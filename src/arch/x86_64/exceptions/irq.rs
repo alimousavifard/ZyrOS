@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! WP06-01. Separate entry for the software spurious-vector test only.
+//! WP06. Isolated software entries for the spurious and timer vectors.
 
 #[cfg(feature = "qemu-buddy-page-table-test")]
 compile_error!("IRQ entry requires an isolated image without Buddy/APIC tests");
 
+#[cfg(any(test, feature = "qemu-irq-timer-test"))]
+#[path = "irq/accounting.rs"]
+mod accounting;
 #[cfg(not(test))]
 mod live;
 #[cfg(not(test))]
 pub(crate) use live::run;
 
+const TIMER: u64 = 0x40;
 const SPURIOUS: u64 = 0xff;
 const IF: u64 = 1 << 9;
 const DF: u64 = 1 << 10;
@@ -32,7 +36,7 @@ fn classify(vector: u64) -> Vector {
     match vector {
         0..=31 => Vector::Exception,
         0x20..=0x2f => Vector::LegacyPic,
-        0x40 => Vector::Timer,
+        TIMER => Vector::Timer,
         0x41..=0x4f => Vector::Local,
         0x50..=0xdf => Vector::External,
         0xf0 => Vector::Reschedule,
@@ -61,8 +65,16 @@ const _: () = assert!(core::mem::size_of::<Frame>() == 168);
 const _: () = assert!(core::mem::offset_of!(Frame, vector) == 120);
 
 impl Frame {
-    fn accepts_probe(&self, resume: u64, cs: u64, ss: u64, expected_rsp: u64) -> bool {
-        classify(self.vector) == Vector::Spurious
+    fn accepts_probe(
+        &self,
+        resume: u64,
+        cs: u64,
+        ss: u64,
+        expected_rsp: u64,
+        expected_vector: u64,
+    ) -> bool {
+        self.vector == expected_vector
+            && matches!(classify(self.vector), Vector::Spurious | Vector::Timer)
             && self.rip == resume
             && self.cs == cs
             && cs != 0
@@ -109,7 +121,7 @@ mod tests {
         ss: 16,
     };
     fn accepts(frame: Frame) -> bool {
-        frame.accepts_probe(0x1234, 8, 16, 0x8000)
+        frame.accepts_probe(0x1234, 8, 16, 0x8000, SPURIOUS)
     }
 
     #[test]
@@ -130,9 +142,18 @@ mod tests {
             for vector in range {
                 assert_eq!(classify(vector), kind);
                 assert_eq!(accepts(Frame { vector, ..GOOD }), vector == 255);
+                let frame = Frame { vector, ..GOOD };
+                assert_eq!(
+                    frame.accepts_probe(0x1234, 8, 16, 0x8000, TIMER),
+                    vector == 64
+                );
+                assert_eq!(
+                    frame.accepts_probe(0x1234, 8, 16, 0x8000, vector),
+                    matches!(vector, 64 | 255)
+                );
             }
         }
-        for vector in [256, 511, u64::MAX] {
+        for vector in [256, 0x140, 511, u64::MAX] {
             assert_eq!(classify(vector), Invalid);
             assert!(!accepts(Frame { vector, ..GOOD }));
         }
@@ -165,6 +186,6 @@ mod tests {
         ] {
             assert!(!accepts(frame));
         }
-        assert!(!Frame { cs: 11, ..GOOD }.accepts_probe(0x1234, 11, 16, 0x8000));
+        assert!(!Frame { cs: 11, ..GOOD }.accepts_probe(0x1234, 11, 16, 0x8000, SPURIOUS));
     }
 }

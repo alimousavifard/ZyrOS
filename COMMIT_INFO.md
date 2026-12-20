@@ -1,3 +1,12 @@
+## WP06-02 — software timer accounting
+
+- `docs(irq): accept Run 363 software entry and scope timer accounting`
+- `feat(irq): verify a single timer tick and mock EOI in QEMU`
+- Based on Run `50614650622` at `2151d390501d79b8234fb0f43e61c5082bd888e6`.
+- Reuse the synchronous entry stub. Reject wrong vectors, repeated
+  ticks and inconsistent acknowledgements. Verify a separate timer
+  image against normal and spurious controls. Keep IF clear.
+
 ## WP06-01 — software spurious-vector entry
 
 - `feat(irq): verify isolated x86-64 software interrupt entry and IRETQ`

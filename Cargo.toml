@@ -12,6 +12,7 @@ readme = "README.md"
 default = []
 qemu-runtime-memory-telemetry = ["zyros-memory-core/qemu-runtime-memory-telemetry"]
 qemu-irq-entry-test = ["qemu-runtime-memory-telemetry"]
+qemu-irq-timer-test = ["qemu-irq-entry-test"]
 qemu-buddy-page-table-test = ["qemu-runtime-memory-telemetry"]
 qemu-apic-publication-test = ["qemu-buddy-page-table-test"]
 qemu-lapic-version-test = ["qemu-buddy-page-table-test"]
