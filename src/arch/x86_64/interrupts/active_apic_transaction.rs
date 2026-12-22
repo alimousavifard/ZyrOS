@@ -50,15 +50,42 @@ compile_error!("the masked countdown and LVTT restore controls require separate 
 #[cfg(feature = "qemu-lapic-countdown-test")]
 mod masked_countdown;
 #[cfg(all(
-    feature = "qemu-lapic-calibration-test",
+    any(
+        feature = "qemu-lapic-calibration-test",
+        feature = "qemu-lapic-prediction-test",
+        feature = "qemu-lapic-expiry-test"
+    ),
     any(
         feature = "qemu-lapic-countdown-test",
         feature = "qemu-lapic-restore-test"
     )
 ))]
-compile_error!("calibration must be isolated from timer controls");
-#[cfg(feature = "qemu-lapic-calibration-test")]
+compile_error!("calibration, prediction and expiry must be isolated from timer controls");
+#[cfg(any(
+    all(
+        feature = "qemu-lapic-calibration-test",
+        feature = "qemu-lapic-prediction-test"
+    ),
+    all(
+        feature = "qemu-lapic-calibration-test",
+        feature = "qemu-lapic-expiry-test"
+    ),
+    all(
+        feature = "qemu-lapic-prediction-test",
+        feature = "qemu-lapic-expiry-test"
+    )
+))]
+compile_error!("calibration, prediction and expiry controls require separate images");
+#[cfg(any(
+    feature = "qemu-lapic-calibration-test",
+    feature = "qemu-lapic-prediction-test",
+    feature = "qemu-lapic-expiry-test"
+))]
 mod calibration;
+#[cfg(feature = "qemu-lapic-prediction-test")]
+mod prediction;
+#[cfg(feature = "qemu-lapic-expiry-test")]
+mod expiry;
 #[cfg(feature = "qemu-lapic-restore-test")]
 mod masked_restore;
 mod publication;

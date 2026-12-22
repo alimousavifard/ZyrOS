@@ -7,6 +7,8 @@ mod calibration;
 mod isr;
 mod masked_countdown;
 mod masked_restore;
+mod expiry;
+mod prediction;
 #[path = "../../pm_clock.rs"]
 mod pm_clock;
 mod tick_budget;

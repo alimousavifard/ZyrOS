@@ -13,7 +13,7 @@ The kernel is deliberately independent of AI, networking, cloud services, RHELMA
 ## Current engineering status
 
 - **Kernel package version:** `0.0.80` (experimental development version; not a stable release).
-- [Run 369](https://github.com/alimousavifard/ZyrOS/actions/runs/50647834807) passed at `176b910`, including 561 Python tests, 26 timer tests, 17 QEMU smoke profiles and the APIC publication walk. The 86-package license report had zero policy failures. See [current evidence](docs/STATUS.md) for pending changes.
+- [Run 371](https://github.com/alimousavifard/ZyrOS/actions/runs/50653516581) passed at `37415ea`; its `Build kernel and boot-test in QEMU` job completed successfully. See [current evidence](docs/STATUS.md) for pending changes.
 
 ### Earlier engineering checkpoints
 
@@ -54,7 +54,7 @@ The authoritative current state and validation boundary are in [docs/STATUS.md](
 
 | Plane | Responsibility | Current state |
 |---|---|---|
-| Kernel & hardware | Boot, CPU, memory, page tables, interrupts, scheduling, drivers | Early x86-64 foundation; APIC WP01–WP04 accepted; WP05 Gate A accepted on single-BSP q35. B.1 accepted in Run 360. B.2–B.3 accepted in Run 361. B.4 accepted on q35 in Run 362. WP06-01 software INT accepted in Run 363. WP06-02 mock EOI accepted in Run 364. WP06-03 idle ISR accepted in Run 365. WP06-04 timer and IRR accepted in Run 366. WP06-05 and WP06-06 accepted on the host in Run 367. WP06-07 masked LAPIC restoration accepted in Run 368. WP06-08 masked countdown and host tick budget accepted in Run 369. WP06-09 PM clock accepted in Run 370. WP06-10 masked calibration pending CI |
+| Kernel & hardware | Boot, CPU, memory, page tables, interrupts, scheduling, drivers | Early x86-64 foundation; APIC WP01–WP04 accepted; WP05 Gate A accepted on single-BSP q35. B.1 accepted in Run 360. B.2–B.3 accepted in Run 361. B.4 accepted on q35 in Run 362. WP06-01 software INT accepted in Run 363. WP06-02 mock EOI accepted in Run 364. WP06-03 idle ISR accepted in Run 365. WP06-04 timer and IRR accepted in Run 366. WP06-05 and WP06-06 accepted on the host in Run 367. WP06-07 masked LAPIC restoration accepted in Run 368. WP06-08 masked countdown and host tick budget accepted in Run 369. WP06-09 PM clock accepted in Run 370. WP06-10 masked calibration accepted in Run 371. WP06-11 masked one-shot prediction and expiry pending CI |
 | System platform | System API, services, storage, networking, security, observability | Architecture and contracts |
 | Intelligence Core | Model routing, context, planning, agents, policy, execution and verification | Hosted contracts; runtime not yet implemented |
 | Device Fabric | Node identity, device inventory, capability exchange and controlled cross-device work | Protocol contracts and proposed Device Model; Registry, transport and runtime not yet implemented |
@@ -124,4 +124,4 @@ Project-authored ZyrOS code and documentation are dual-licensed under **MIT OR A
 - **C1.3.15:** documentation and IRQ architecture plan accepted by CI #153.
 - **C1.3.16/C1.3.17:** B2.0A ACPI RSDP discovery and unaligned root-header correction accepted by CI #157.
 - **C1.3.18:** B2.0B.1 RSDT/XSDT root-table catalog accepted; read-only, bounded and fail-closed. B2.0B.2 MADT/FADT snapshots are the next ACPI work package; APIC, MMIO and interrupts remain disabled.
-- **Next kernel milestones:** verify the PM clock in CI, bound masked LAPIC calibration error and define the hardware proof required to rule out late delivery. Normal boot keeps interrupts disabled. See [current status](docs/STATUS.md) and [ADR-068](docs/decisions/ADR-068-pm-clock.md).
+- **Next kernel milestones:** verify the masked one-shot prediction and expiry windows in CI and define the hardware proof required to rule out late delivery. Normal boot keeps interrupts disabled. See [current status](docs/STATUS.md) and [ADR-070](docs/decisions/ADR-070-masked-one-shot-prediction.md).

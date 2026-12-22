@@ -21,6 +21,8 @@ PROFILES = (
     "apic-publication", "lapic-version", "lapic-isr", "lapic-restore", "lapic-countdown",
     # Split the lighter non-Buddy images across the two build lanes.
     "irq-entry", "ioapic-discovery", "ioapic-mask", "irq-timer", "pm-clock", "lapic-calibration",
+    "lapic-prediction",
+    "lapic-expiry",
 )
 
 

@@ -64,6 +64,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [066](ADR-066-masked-lapic-restore.md) | Isolated masked LAPIC rollback | WP06-07 accepted in Run 368 |
 | [067](ADR-067-masked-countdown.md) | Masked countdown and synthetic tick budget | WP06-08 accepted in Run 369 |
 | [068](ADR-068-pm-clock.md) | Isolated ACPI PM reference clock | WP06-09 accepted in Run 370 |
-| [069](ADR-069-lapic-calibration.md) | Bracket masked LAPIC counts against the PM clock | WP06-10 pending CI |
+| [069](ADR-069-lapic-calibration.md) | Bracket masked LAPIC counts against the PM clock | WP06-10 accepted in Run 371 |
+| [070](ADR-070-masked-one-shot-prediction.md) | Check masked one-shot prediction and expiry against the calibrated rate | WP06-11 pending CI |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.

@@ -24,7 +24,9 @@ pub mod paging_inspect;
 pub mod pat;
 #[cfg(any(
     feature = "qemu-pm-clock-test",
-    feature = "qemu-lapic-calibration-test"
+    feature = "qemu-lapic-calibration-test",
+    feature = "qemu-lapic-prediction-test",
+    feature = "qemu-lapic-expiry-test"
 ))]
 pub mod pm_clock;
 pub mod serial;

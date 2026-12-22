@@ -1,10 +1,10 @@
 # ZyrOS project completion assessment
 
-**Assessment baseline** — [Run 370](https://github.com/alimousavifard/ZyrOS/actions/runs/50650831668),
-`b8ce32b0b8413c4eeef61b6116dbce1c5d71c228`, 2026-12-20.
+**Assessment baseline** — [Run 371](https://github.com/alimousavifard/ZyrOS/actions/runs/50653516581),
+`37415ea299afbfcce2a3b2866e9970b1f10fa748`, 2026-12-20.
 **Kernel package** — experimental 0.0.80.
 
-## APIC progress through Run 370
+## APIC progress through Run 371
 
 Five of six B2.1 work packages have passed their defined QEMU scopes
 (83.3% by count). This fraction measures APIC packages only. WP06 is
@@ -14,11 +14,14 @@ idle ISR check. Run 366 accepted the masked timer and idle IRR snapshot.
 Run 367 accepted WP06-05 and WP06-06 on the host. Run 368 accepted the
 WP06-07 masked vector round trip on q35. Run 369 accepted the WP06-08 masked
 countdown and host tick budget. Run 370 accepted WP06-09 on the isolated
-ACPI PM reference clock. WP06-10 estimates the masked LAPIC count
-rate against that clock and awaits CI.
+ACPI PM reference clock. Run 371 accepted WP06-10, which bounds the
+masked LAPIC count rate against that clock. WP06-11 checks an
+independent masked one-shot window and real masked expiry to zero
+against that rate and awaits CI.
 Hardware delivery, device acknowledgement and scheduling remain open.
 
-The 480,304-byte production ELF has 1,425,408 allocated NOBITS bytes.
+At the Run 370 baseline, the 480,304-byte production ELF had
+1,425,408 allocated NOBITS bytes.
 The nine-profile report recorded 771 observations and 37,016 bytes of
 minimum stack headroom. The separate B.4 image had 36,984 bytes left.
 Allocator peaks were 517 PMM frames and 15 Buddy frames. These figures

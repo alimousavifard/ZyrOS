@@ -176,7 +176,9 @@ unsafe fn sample_ioapic() -> Result<(Option<(u32, u32)>, u32), Error> {
     feature = "qemu-ioapic-discovery-test",
     feature = "qemu-lapic-restore-test",
     feature = "qemu-lapic-countdown-test",
-    feature = "qemu-lapic-calibration-test"
+    feature = "qemu-lapic-calibration-test",
+    feature = "qemu-lapic-prediction-test",
+    feature = "qemu-lapic-expiry-test"
 ))]
 fn clear_written_leaf(
     reader: &AuditedPathReader<'_>,
@@ -187,7 +189,9 @@ fn clear_written_leaf(
     const SLOT: usize = if cfg!(any(
         feature = "qemu-lapic-restore-test",
         feature = "qemu-lapic-countdown-test",
-        feature = "qemu-lapic-calibration-test"
+        feature = "qemu-lapic-calibration-test",
+        feature = "qemu-lapic-prediction-test",
+        feature = "qemu-lapic-expiry-test"
     )) {
         0
     } else {
@@ -219,7 +223,9 @@ struct Progress {
     #[cfg(any(
         feature = "qemu-lapic-restore-test",
         feature = "qemu-lapic-countdown-test",
-        feature = "qemu-lapic-calibration-test"
+        feature = "qemu-lapic-calibration-test",
+        feature = "qemu-lapic-prediction-test",
+        feature = "qemu-lapic-expiry-test"
     ))]
     timer_written: bool,
     cleared: usize,
@@ -249,14 +255,18 @@ fn drain(
             #[cfg(any(
                 feature = "qemu-lapic-restore-test",
                 feature = "qemu-lapic-countdown-test",
-                feature = "qemu-lapic-calibration-test"
+                feature = "qemu-lapic-calibration-test",
+                feature = "qemu-lapic-prediction-test",
+                feature = "qemu-lapic-expiry-test"
             ))]
             let written = step == 0 && progress.timer_written;
             #[cfg(any(
                 feature = "qemu-ioapic-discovery-test",
                 feature = "qemu-lapic-restore-test",
                 feature = "qemu-lapic-countdown-test",
-                feature = "qemu-lapic-calibration-test"
+                feature = "qemu-lapic-calibration-test",
+                feature = "qemu-lapic-prediction-test",
+                feature = "qemu-lapic-expiry-test"
             ))]
             if written {
                 clear_written_leaf(reader, frames[2], fresh)?
@@ -267,7 +277,9 @@ fn drain(
                 feature = "qemu-ioapic-discovery-test",
                 feature = "qemu-lapic-restore-test",
                 feature = "qemu-lapic-countdown-test",
-                feature = "qemu-lapic-calibration-test"
+                feature = "qemu-lapic-calibration-test",
+                feature = "qemu-lapic-prediction-test",
+                feature = "qemu-lapic-expiry-test"
             )))]
             clear(reader, frames[2], 1, step, leaf_word(fresh, step)?)?
         } else {
@@ -586,11 +598,17 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                 }
                 #[cfg(any(
                     feature = "qemu-lapic-countdown-test",
-                    feature = "qemu-lapic-calibration-test"
+                    feature = "qemu-lapic-calibration-test",
+                    feature = "qemu-lapic-prediction-test",
+                    feature = "qemu-lapic-expiry-test"
                 ))]
                 let measured = {
                     #[cfg(feature = "qemu-lapic-calibration-test")]
                     use crate::arch::x86_64::interrupts::active_apic_transaction::calibration as probe;
+                    #[cfg(feature = "qemu-lapic-prediction-test")]
+                    use crate::arch::x86_64::interrupts::active_apic_transaction::prediction as probe;
+                    #[cfg(feature = "qemu-lapic-expiry-test")]
+                    use crate::arch::x86_64::interrupts::active_apic_transaction::expiry as probe;
                     #[cfg(feature = "qemu-lapic-countdown-test")]
                     use crate::arch::x86_64::interrupts::active_apic_transaction::masked_countdown as probe;
                     use core::ptr::{
@@ -599,17 +617,30 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                     const BASE: usize = APIC_MMIO_WINDOW_BASE as usize;
                     // SAFETY: same audited UC mapping, held tokens, IF clear and sole BSP.
                     // The private probe reads aligned registers and its only write
-                    // capability is the initial count. The LVT remains masked.
+                    // capabilities are the initial count and, for expiry, LVTT
+                    // values that both keep the mask set.
                     let result = probe::probe(
-                        #[cfg(feature = "qemu-lapic-calibration-test")]
+                        #[cfg(any(
+                            feature = "qemu-lapic-calibration-test",
+                            feature = "qemu-lapic-prediction-test",
+                            feature = "qemu-lapic-expiry-test"
+                        ))]
                         candidate.clock,
-                        #[cfg(feature = "qemu-lapic-calibration-test")]
+                        #[cfg(any(
+                            feature = "qemu-lapic-calibration-test",
+                            feature = "qemu-lapic-prediction-test",
+                            feature = "qemu-lapic-expiry-test"
+                        ))]
                         crate::arch::x86_64::pm_clock::Clock::read_port,
                         &sample,
                         &words,
                         |offset| unsafe { read_volatile(without_provenance::<u32>(BASE + offset)) },
                         |value| unsafe {
                             write_volatile(without_provenance_mut::<u32>(BASE + 0x380), value)
+                        },
+                        #[cfg(feature = "qemu-lapic-expiry-test")]
+                        |value| unsafe {
+                            write_volatile(without_provenance_mut::<u32>(BASE + 0x320), value)
                         },
                     )
                     .ok_or(FAILED)?;
@@ -624,7 +655,11 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                     serial::write_hex_u64(raw as u64);
                     serial::write_str("\r\n");
                 }
-                #[cfg(feature = "qemu-lapic-calibration-test")]
+                #[cfg(any(
+                    feature = "qemu-lapic-calibration-test",
+                    feature = "qemu-lapic-prediction-test",
+                    feature = "qemu-lapic-expiry-test"
+                ))]
                 measured.report();
                 #[cfg(feature = "qemu-lapic-countdown-test")]
                 {
@@ -641,7 +676,9 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
     }
     #[cfg(any(
         feature = "qemu-lapic-countdown-test",
-        feature = "qemu-lapic-calibration-test"
+        feature = "qemu-lapic-calibration-test",
+        feature = "qemu-lapic-prediction-test",
+        feature = "qemu-lapic-expiry-test"
     ))]
     if !progress.timer_written {
         return Err(FAILED);

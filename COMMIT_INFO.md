@@ -1,3 +1,12 @@
+## WP06-11 — masked one-shot prediction and expiry
+
+- `feat(timer): check masked one-shot prediction and expiry against calibrated rate`
+- Based on Run 371 at `37415ea299afbfcce2a3b2866e9970b1f10fa748`.
+- Require a holdout masked window and real masked expiry to zero,
+  explicit integer rounding, unconditional stop and LVTT restore,
+  full register restoration and independent replay in isolated q35
+  images. A latched IRR bit fails retained; no EOI or unmasking.
+
 ## WP06-10 — masked LAPIC calibration
 
 - `feat(timer): bound masked LAPIC rate against the ACPI PM clock`
