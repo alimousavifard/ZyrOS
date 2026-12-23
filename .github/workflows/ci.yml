@@ -160,6 +160,14 @@ jobs:
           rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-kernel-heap
           build/test-kernel-heap
 
+      - name: Test cooperative kernel threads state machine on the host
+        run: |
+          MODEL=src/thread.rs
+          mkdir -p build
+          rustfmt --edition 2021 --check "$MODEL"
+          rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-kernel-threads
+          build/test-kernel-threads
+
       - name: Test PM clock selection, wraparound and read limits
         run: |
           CLOCK=src/arch/x86_64/pm_clock.rs
@@ -743,6 +751,25 @@ jobs:
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh
 
+      - name: Build isolated kernel threads image
+        shell: bash
+        env:
+          ISO_ROOT: build/iso-kernel-threads
+          ISO_OUTPUT: build/zyros-kernel-threads.iso
+        run: |
+          ELF="build/qemu-kernels/kernel-threads"
+          ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
+          KERNEL_PATH="$ELF" bash scripts/make-iso.sh
+
+      - name: Exercise cooperative kernel threads in QEMU
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-kernel-threads.iso
+          QEMU_TEST_LOG_PREFIX: qemu-kernel-threads
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
+          QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
+        run: bash ./scripts/test-qemu.sh
+
       - name: Build isolated IOAPIC discovery image
         shell: bash
         env:
@@ -863,6 +890,9 @@ jobs:
 
       - name: Replay kernel heap evidence and verify profile isolation
         run: python3 scripts/check_kernel_heap.py --replay-dir build --require-heap
+
+      - name: Replay kernel threads evidence and verify profile isolation
+        run: python3 scripts/check_kernel_threads.py --replay-dir build --require-threads
 
       - name: Replay both IRQ probes and verify isolation from all controls
         run: python3 scripts/check_irq_entry.py --replay-dir build --require-timer
