@@ -1,4 +1,50 @@
-## KS-01b — scheduler policy and KH-02 locks pending CI
+## CR3-01 — sustained candidate-root operation pending CI
+
+Exact-commit CI run
+[51415155561](https://github.com/alimousavifard/ZyrOS/actions/runs/51415155561)
+(#389) passed on 2026-12-23 for PR #12 head
+`d4910e383609b3a42cf0efd28a0dd4f129ef2948` in 4m20s total (job
+4m17s) with all 28 smoke profiles. Accept KS-01b for the ADR-077
+scope; it was squash-merged to `main` as
+`87be57d27cd846851cafcd7b8e8531080eb0510a`. The scheduler is
+complete in isolation; the CR3 gate is the next stage.
+
+[ADR-078](decisions/ADR-078-sustained-candidate-root.md)
+documents the CR3-01 candidate (`ZYR.03.03`). A separate
+`cr3-sustained` image (29th profile, `[CR3S-` records) audits the
+21-blocker readiness mask in-boot and requires it to equal exactly
+the production NO-GO blocker (`RollbackMechanismNotVerified`),
+switches to the detached candidate root with IF=0, runs a
+deterministic workload under it (serial record, HHDM root-entry
+readback, 16-frame Buddy arena, 64 heap blocks with pattern
+verification and double-free rejection, 8 Buddy claim/return
+pairs), recovers exactly one authorized guard `#PF` (exact
+vector/error/CR2/RIP/CPL/CR3 match, one-shot, no transition
+rollback armed), switches back to the exact old root, and returns
+to the normal flow, which zero-fills and returns all candidate
+table frames (`root_was_active_sustained=1`). SMEP/SMAP are
+enabled only when CPUID advertises them and CR4 is restored
+exactly; on the q35 default CPU neither is advertised. The host
+transition model and replay checker recompute the accounting and
+join the reclaim record. Production activation remains NO-GO and
+the default boot is unchanged.
+
+Require exact-commit CI with all 29 smoke profiles, all controls
+and the CR3 sustained replay before accepting CR3-01.
+
+### Quick checks from the source root
+
+```sh
+MODEL=src/cr3s.rs
+rustc --edition=2021 --test -D warnings "$MODEL" -o /tmp/zyros-model
+/tmp/zyros-model
+python3 -m unittest discover -s tests -p 'test_cr3_sustained.py'
+python3 scripts/check_cr3_sustained.py --replay-dir build --require-cr3-sustained
+```
+
+The last check consumes the full boot diagnostics directory.
+
+## Historical KS-01b candidate before CI run 51415155561
 
 Exact-commit CI run
 [51408585145](https://github.com/alimousavifard/ZyrOS/actions/runs/51408585145)

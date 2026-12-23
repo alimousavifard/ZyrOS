@@ -19,6 +19,8 @@ mod candidate_page_table;
 mod cr3_retention_audit;
 #[cfg(feature = "qemu-cr3-rollback-test")]
 mod cr3_rollback;
+#[cfg(feature = "qemu-cr3-sustained-test")]
+mod cr3_sustained;
 mod critical_mapping_inventory;
 mod descriptor_state;
 mod detached_lifecycle;
@@ -4492,6 +4494,20 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         bootstrap_stack.end(),
     );
 
+    // CR3-01: sustained candidate-root operation in isolation. Returns
+    // with the original root restored; the normal reclaim path below then
+    // returns the candidate frames with exact accounting.
+    #[cfg(feature = "qemu-cr3-sustained-test")]
+    cr3_sustained::run(cr3_sustained::Cr3SustainedInputs {
+        frame_allocator: &frame_allocator,
+        handoff_claim_words: &handoff_claim_words[..],
+        cpu_paging_state,
+        readiness,
+        critical_page_table: &mut critical_page_table,
+        page_table_inspector: &page_table_inspector,
+        hhdm_offset,
+    });
+
     // Capture candidate workspace geometry before its lifetime ends. In the
     // normal/IST/exception profiles the detached root has never been loaded
     // into CR3, so it can be destroyed and all 512 allocator tokens returned.
@@ -4595,6 +4611,11 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         arch::x86_64::serial::write_dec_u64(critical_table_frames_returned as u64);
         arch::x86_64::serial::write_str(" returned=");
         arch::x86_64::serial::write_dec_u64(critical_table_frames_returned as u64);
+        #[cfg(feature = "qemu-cr3-sustained-test")]
+        arch::x86_64::serial::write_str(
+            " root_was_active_sustained=1 returned_after_switch_back=1\r\n",
+        );
+        #[cfg(not(feature = "qemu-cr3-sustained-test"))]
         arch::x86_64::serial::write_str(" root_never_active=1\r\n");
         debugcon_write_str("[DEBUG] ZYROS_CRITICAL_TABLE_FRAMES_RECLAIMED\r\n");
         report_bootstrap_stack_checkpoint(

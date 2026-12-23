@@ -1,7 +1,9 @@
 # ADR-077 — Scheduler policy and KH-02 lock discipline
 
-Status: KS-01b candidate, pending exact-commit CI with all 28 smoke
-profiles. WBS `ZYR.02.02` (CPU execution and concurrency) and
+Status: KS-01b accepted in exact-commit CI run 51415155561 (#389)
+on 2026-12-23 (PR #12, head `d4910e383609b3a42cf0efd28a0dd4f129ef2948`,
+4m20s total, job 4m17s, all 28 smoke profiles; squash-merged to
+`main` as `87be57d27cd846851cafcd7b8e8531080eb0510a`). WBS `ZYR.02.02` (CPU execution and concurrency) and
 `ZYR.03.04` (runtime memory service): this package adds the policy
 variables KS-01a deferred — run queue, quantum above one tick,
 yield, blocked/sleep, idle, and KH-02 lock discipline.

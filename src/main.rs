@@ -6,6 +6,8 @@ use core::panic::PanicInfo;
 
 mod arch;
 mod boot;
+#[cfg(feature = "qemu-cr3-sustained-test")]
+mod cr3s;
 mod memory;
 #[cfg(feature = "qemu-kernel-sched-test")]
 mod sched;

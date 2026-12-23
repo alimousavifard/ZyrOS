@@ -14,7 +14,10 @@ use core::arch::{
     asm,
     x86_64::{__cpuid, __cpuid_count},
 };
-#[cfg(feature = "qemu-cr3-rollback-test")]
+#[cfg(any(
+    feature = "qemu-cr3-rollback-test",
+    feature = "qemu-cr3-sustained-test"
+))]
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
@@ -1916,4 +1919,190 @@ pub unsafe fn switch_to_candidate_then_raise_ud(candidate_cr3: u64) -> bool {
     }
 
     cr3_rollback_probe_recovered()
+}
+
+// ---------------------------------------------------------------------------
+// CR3-01 sustained candidate-root operation (ADR-078, profile-only).
+//
+// Unlike the ADR-027 rollback probe, the transition rollback is NOT armed
+// here: the kernel deliberately lives on the candidate root, runs a
+// deterministic workload, and recovers exactly one authorized guard #PF
+// while the candidate is still active. Authorization is exact: vector 14,
+// supervisor read of a not-present page (error code 0), CR2 equal to the
+// armed guard address, saved RIP equal to the probe instruction, candidate
+// CR3 observed active. Anything else falls through to the non-returning
+// diagnostic halt. Production activation remains NO-GO.
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "qemu-cr3-sustained-test")]
+static SUSTAINED_FAULT_ARMED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "qemu-cr3-sustained-test")]
+static SUSTAINED_FAULT_RECOVERED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "qemu-cr3-sustained-test")]
+static SUSTAINED_CANDIDATE_CR3: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "qemu-cr3-sustained-test")]
+static SUSTAINED_GUARD_ADDRESS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "qemu-cr3-sustained-test")]
+static SUSTAINED_PROBE_RIP: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "qemu-cr3-sustained-test")]
+static SUSTAINED_FAULT_CR2: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "qemu-cr3-sustained-test")]
+static SUSTAINED_FAULT_ERROR: AtomicU64 = AtomicU64::new(u64::MAX);
+
+#[cfg(feature = "qemu-cr3-sustained-test")]
+extern "C" {
+    fn zyros_cr3_sustained_guard_probe(address: u64) -> u64;
+}
+
+/// SMEP/SMAP advertisement from CPUID leaf 7 EBX (bits 7 and 20).
+#[cfg(feature = "qemu-cr3-sustained-test")]
+pub fn smep_smap_advertised() -> (bool, bool) {
+    let maximum_leaf = __cpuid(0).eax;
+    if maximum_leaf < 7 {
+        return (false, false);
+    }
+    let ebx = __cpuid_count(7, 0).ebx;
+    (ebx & (1 << 7) != 0, ebx & (1 << 20) != 0)
+}
+
+/// Enable SMEP/SMAP in CR4 when advertised; returns the prior CR4 so the
+/// caller can restore it exactly after switching back. No-op bits that
+/// are not advertised are never set.
+///
+/// # Safety
+/// CPL 0, single BSP, interrupts disabled. Enabling SMAP faults on
+/// supervisor access to user pages; the caller must not touch user
+/// mappings while enabled (none exist in this profile).
+#[cfg(feature = "qemu-cr3-sustained-test")]
+pub unsafe fn enable_smep_smap_if_advertised() -> u64 {
+    let (smep, smap) = smep_smap_advertised();
+    let prior = unsafe { read_current_cr4() };
+    let mut next = prior;
+    if smep {
+        next |= CR4_SMEP;
+    }
+    if smap {
+        next |= CR4_SMAP;
+    }
+    if next != prior {
+        unsafe { write_current_cr4(next) };
+    }
+    prior
+}
+
+/// Restore CR4 exactly after the sustained window.
+///
+/// # Safety
+/// Same contract as `enable_smep_smap_if_advertised`; `prior` must be the
+/// value it returned.
+#[cfg(feature = "qemu-cr3-sustained-test")]
+pub unsafe fn restore_cr4(prior: u64) {
+    if unsafe { read_current_cr4() } != prior {
+        unsafe { write_current_cr4(prior) };
+    }
+}
+
+/// Current CR4 value for audit records.
+#[cfg(feature = "qemu-cr3-sustained-test")]
+pub fn current_cr4() -> u64 {
+    unsafe { read_current_cr4() }
+}
+
+/// Load a paging root with the audited flush policy. Used for both the
+/// switch to the candidate and the switch back in the sustained profile.
+///
+/// # Safety
+/// Caller must have completed the 21-blocker audit, disabled interrupts,
+/// and proven the target root preserves kernel text/data, current stack,
+/// IDT/GDT/TSS, serial path and both roots' frames.
+#[cfg(feature = "qemu-cr3-sustained-test")]
+pub unsafe fn load_cr3_sustained(value: u64) {
+    unsafe { write_cr3_and_flush(value) }
+}
+
+/// Observed CR3 with the write-only no-flush bit cleared.
+#[cfg(feature = "qemu-cr3-sustained-test")]
+pub fn observed_cr3() -> u64 {
+    (unsafe { read_current_cr3() }) & !CR3_NO_FLUSH
+}
+
+/// Arm the one-shot guard-fault authorization for the sustained profile.
+#[cfg(feature = "qemu-cr3-sustained-test")]
+pub fn arm_sustained_guard_fault(candidate_cr3: u64, guard_address: u64) -> bool {
+    if candidate_cr3 == 0 || guard_address == 0 {
+        return false;
+    }
+    if SUSTAINED_FAULT_ARMED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
+    SUSTAINED_CANDIDATE_CR3.store(candidate_cr3 & !CR3_NO_FLUSH, Ordering::Release);
+    SUSTAINED_GUARD_ADDRESS.store(guard_address, Ordering::Release);
+    SUSTAINED_PROBE_RIP.store(
+        zyros_cr3_sustained_guard_probe as *const () as usize as u64,
+        Ordering::Release,
+    );
+    true
+}
+
+/// Consume the guard-fault authorization from the exception dispatcher.
+/// Returns the resume RIP only on an exact match of every field; the
+/// candidate root must still be active (no rollback is armed).
+#[cfg(feature = "qemu-cr3-sustained-test")]
+pub(super) fn authorize_sustained_guard_fault(
+    vector: u64,
+    error_code: u64,
+    fault_rip: u64,
+    fault_address: u64,
+    cs: u64,
+) -> Option<u64> {
+    if vector != 14
+        || error_code != 0
+        || cs & 0x3 != 0
+        || fault_address != SUSTAINED_GUARD_ADDRESS.load(Ordering::Acquire)
+        || fault_rip != SUSTAINED_PROBE_RIP.load(Ordering::Acquire)
+        || observed_cr3() != SUSTAINED_CANDIDATE_CR3.load(Ordering::Acquire)
+    {
+        return None;
+    }
+    if SUSTAINED_FAULT_ARMED
+        .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return None;
+    }
+    SUSTAINED_FAULT_CR2.store(fault_address, Ordering::Release);
+    SUSTAINED_FAULT_ERROR.store(error_code, Ordering::Release);
+    SUSTAINED_FAULT_RECOVERED.store(true, Ordering::Release);
+    // The probe is exactly `mov rax, [rdi]` (3 bytes) then `ret`.
+    fault_rip.checked_add(3)
+}
+
+#[cfg(feature = "qemu-cr3-sustained-test")]
+pub fn sustained_guard_fault_recovered() -> bool {
+    SUSTAINED_FAULT_RECOVERED.load(Ordering::Acquire)
+}
+
+#[cfg(feature = "qemu-cr3-sustained-test")]
+pub fn sustained_fault_evidence() -> (u64, u64) {
+    (
+        SUSTAINED_FAULT_CR2.load(Ordering::Acquire),
+        SUSTAINED_FAULT_ERROR.load(Ordering::Acquire),
+    )
+}
+
+/// Execute the guard probe read. Faults exactly once when the guard
+/// address is unmapped in the active (candidate) root; the dispatcher
+/// resumes at the following `ret` only under the armed authorization.
+///
+/// # Safety
+/// Authorization must be armed for this exact address and candidate CR3,
+/// interrupts disabled, candidate root active.
+#[cfg(feature = "qemu-cr3-sustained-test")]
+pub unsafe fn run_sustained_guard_probe(guard_address: u64) {
+    unsafe {
+        zyros_cr3_sustained_guard_probe(guard_address);
+    }
 }

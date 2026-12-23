@@ -541,6 +541,38 @@ pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionFrame) -> 
     // The assembly entry preserves all GPRs and passes a pointer to the frame.
     let frame = unsafe { core::ptr::read_unaligned(frame_ptr) };
 
+    // CR3-01 sustained profile: exactly one authorized guard #PF resumes
+    // while the candidate root is still active. No transition rollback is
+    // armed in this profile, so `rollback_outcome` is None here; any
+    // field mismatch falls through to the non-returning diagnostic halt.
+    #[cfg(feature = "qemu-cr3-sustained-test")]
+    if frame.vector == 14 {
+        let fault_address: u64;
+        unsafe {
+            asm!(
+                "mov {address}, cr2",
+                address = out(reg) fault_address,
+                options(nomem, nostack, preserves_flags)
+            );
+        }
+        if let Some(resume_rip) = super::activation::authorize_sustained_guard_fault(
+            frame.vector,
+            frame.error_code,
+            frame.rip,
+            fault_address,
+            frame.cs,
+        ) {
+            let frame_mut = frame_ptr as *mut ExceptionFrame;
+            unsafe {
+                core::ptr::addr_of_mut!((*frame_mut).rip).write_unaligned(resume_rip);
+            }
+            serial::write_str("[CR3S-FAULT] vector=14 error=0 cr2=");
+            serial::write_hex_u64(fault_address);
+            serial::write_str(" candidate_active=1 authorized=1 status=resume\r\n");
+            return 1;
+        }
+    }
+
     #[cfg(feature = "qemu-cr3-rollback-test")]
     if frame.vector == 6 {
         if let Some(outcome) = rollback_outcome {
@@ -638,6 +670,20 @@ zyros_cr3_rollback_ud2_probe:
         ud2
         ret
     .size zyros_cr3_rollback_ud2_probe, .-zyros_cr3_rollback_ud2_probe
+    .previous
+    "#
+);
+
+#[cfg(feature = "qemu-cr3-sustained-test")]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_cr3_sustained_probe,"ax"
+    .global zyros_cr3_sustained_guard_probe
+    .type zyros_cr3_sustained_guard_probe, @function
+zyros_cr3_sustained_guard_probe:
+        mov rax, qword ptr [rdi]
+        ret
+    .size zyros_cr3_sustained_guard_probe, .-zyros_cr3_sustained_guard_probe
     .previous
     "#
 );
