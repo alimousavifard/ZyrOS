@@ -176,6 +176,14 @@ jobs:
           rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-kernel-sched-policy
           build/test-kernel-sched-policy
 
+      - name: Test sustained candidate-root transition state machine on the host
+        run: |
+          MODEL=src/cr3s.rs
+          mkdir -p build
+          rustfmt --edition 2021 --check "$MODEL"
+          rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-cr3-sustained
+          build/test-cr3-sustained
+
       - name: Test cooperative kernel threads state machine on the host
         run: |
           MODEL=src/thread.rs
@@ -843,6 +851,25 @@ jobs:
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh
 
+      - name: Build isolated CR3 sustained image
+        shell: bash
+        env:
+          ISO_ROOT: build/iso-cr3-sustained
+          ISO_OUTPUT: build/zyros-cr3-sustained.iso
+        run: |
+          ELF="build/qemu-kernels/cr3-sustained"
+          ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
+          KERNEL_PATH="$ELF" bash scripts/make-iso.sh
+
+      - name: Live on the candidate root, recover guard fault, switch back in QEMU
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-cr3-sustained.iso
+          QEMU_TEST_LOG_PREFIX: qemu-cr3-sustained
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
+          QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
+        run: bash ./scripts/test-qemu.sh
+
       - name: Build isolated IOAPIC discovery image
         shell: bash
         env:
@@ -972,6 +999,9 @@ jobs:
 
       - name: Replay kernel scheduler policy evidence and verify profile isolation
         run: python3 scripts/check_kernel_sched_policy.py --replay-dir build --require-sched-policy
+
+      - name: Replay CR3 sustained evidence and verify profile isolation
+        run: python3 scripts/check_cr3_sustained.py --replay-dir build --require-cr3-sustained
 
       - name: Replay both IRQ probes and verify isolation from all controls
         run: python3 scripts/check_irq_entry.py --replay-dir build --require-timer
