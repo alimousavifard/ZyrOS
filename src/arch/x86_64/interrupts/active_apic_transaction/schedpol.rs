@@ -1071,6 +1071,7 @@ mod tests {
             max_watermark: 1024,
             min_headroom: 15360,
             abort: 0,
+            ..Snapshot::default()
         }
     }
 

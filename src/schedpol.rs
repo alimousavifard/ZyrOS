@@ -473,6 +473,7 @@ impl SchedTable {
         self.kills
     }
 
+    #[allow(dead_code)]
     pub fn victim_enabled(&self) -> bool {
         self.victim_enabled
     }
