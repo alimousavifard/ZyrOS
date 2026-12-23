@@ -44,6 +44,7 @@ PRED_PROFILE = "qemu-lapic-prediction"
 EXPIRY_PROFILE = "qemu-lapic-expiry"
 PREP_PROFILE = "qemu-lapic-delivery-prep"
 DELIVERY_PROFILE = "qemu-lapic-delivery"
+PERIODIC_PROFILE = "qemu-lapic-periodic"
 HEAP_PROFILE = "qemu-kernel-heap"
 THREADS_PROFILE = "qemu-kernel-threads"
 COUNTDOWN_PROFILE = "qemu-lapic-countdown"
@@ -315,6 +316,81 @@ def check_delivery(serial, records):
             "delivery outside the predicted interval or cleanup evidence incorrect")
 
 
+
+def check_periodic(serial, records):
+    """Recompute periodic tick timing and exactly-N evidence."""
+    low, high, mask = check_calibration(serial, records[:4])
+    initial = low * 3580 // 3579545
+    require(100000 <= initial <= 10000000, "periodic load outside bounded range")
+    pred_min = -(-(3579545 * initial) // high) - 1
+    pred_max = 3579545 * initial // low + 1
+    ticks = 16
+    base = re.fullmatch(
+        r"\[APIC-PERIODIC-BASE\] svr=0x00000000([0-9a-f]{8}) tpr=0x00000000([0-9a-f]{8}) "
+        r"lvt_thermal=0x00000000([0-9a-f]{8}) lvt_perf=0x00000000([0-9a-f]{8}) "
+        r"lvt_lint0=0x00000000([0-9a-f]{8}) lvt_lint1=0x00000000([0-9a-f]{8}) "
+        r"lvt_error=0x00000000([0-9a-f]{8}) lvtt=65536 unmasked_lvt=([0-9]) "
+        r"irr_idle=1 isr_idle=1", records[4])
+    require(base, "missing or reordered periodic audit")
+    svr, tpr, *lvt = (int(raw, 16) for raw in base.groups()[:7])
+    unmasked = int(base[8])
+    require(not svr & ~0x1bff and not tpr & ~0xff and tpr < 0x40,
+            "reserved or delivery-blocking SVR/TPR in periodic audit")
+    require(not svr & 0x100 or svr & 0xff == 0xff,
+            "enabled SVR names a spurious vector without a gate")
+    counted = 0
+    for index, entry in enumerate(lvt):
+        defined = 0x1f7ff if index in (2, 3) else 0x117ff
+        require(not entry & ~defined, "reserved LVT bits in periodic audit")
+        if not entry & 0x10000:
+            require(entry & 0xff >= 0x10,
+                    "unmasked LVT with undeliverable vector in periodic audit")
+            counted += 1
+    require(unmasked == counted, "incorrect unmasked LVT count in periodic audit")
+    load = re.fullmatch(
+        r"\[APIC-PERIODIC-LOAD\] lvtt=131136 staged_lvtt=196672 initial=([0-9]{1,10}) "
+        r"before=([0-9]{1,10}) after=([0-9]{1,10}) "
+        r"pred_min_pm=([0-9]{1,10}) pred_max_pm=([0-9]{1,10})", records[5])
+    require(load, "missing or reordered periodic load")
+    load_initial, load_before, load_after, load_min, load_max = map(int, load.groups())
+    # The load bracket (write plus readback) bounds load-instant
+    # uncertainty. Delivery bounds it to pred_min // 20 for its
+    # single period; over this cumulative 16-period window
+    # pred_min // 10 keeps uncertainty under 1% of the measured
+    # interval while staying well inside the entry allowance.
+    require(load_initial == initial and (load_min, load_max) == (pred_min, pred_max)
+            and max(load_before, load_after) <= mask
+            and (load_after - load_before) & mask <= pred_min // 10,
+            "incorrect periodic load or prediction")
+    result = re.fullmatch(
+        r"\[APIC-PERIODIC-RESULT\] masked=0 periodic=1 vector=64 ticks=16 hardware_eoi=16 "
+        r"spurious=0 isr_evidence=16 need_resched=1 irr_pending=0 isr_active=0 if=0 "
+        r"gates_restored=1 initial=([0-9]{1,10}) elapsed_min_pm=([0-9]{1,10}) "
+        r"elapsed_max_pm=([0-9]{1,10}) pred_min_pm=([0-9]{1,10}) pred_max_pm=([0-9]{1,10}) "
+        r"interval_min_pm=([0-9]{1,10}) interval_max_pm=([0-9]{1,10}) "
+        r"coalesced=([0-9]{1,2}) max_jump=([0-9]) polls=([0-9]{1,7}) "
+        r"masked_lvt=([0-9]) svr_writes=([0-9]) count_writes=5 lvtt_writes=3 "
+        r"stopped=1 restored=1", records[6])
+    require(result, "missing or incorrect periodic result")
+    (r_initial, elapsed_min, elapsed_max, r_min, r_max, interval_min, interval_max,
+     coalesced, max_jump, polls, masked_lvt, svr_writes) = map(int, result.groups())
+    require(r_initial == initial and (r_min, r_max) == (pred_min, pred_max)
+            and 0 < pred_min <= pred_max
+            and (pred_max - pred_min) * 100 <= pred_min * 15
+            and elapsed_min <= elapsed_max
+            and elapsed_max >= ticks * pred_min
+            and elapsed_min <= ticks * pred_max + 716
+            and elapsed_max <= ticks * pred_max + 3580 + 64
+            and interval_min <= interval_max
+            and interval_max <= 2 * pred_max + 716
+            and coalesced <= ticks - 1
+            and max_jump == (2 if coalesced else 1)
+            and polls <= ticks * 131072
+            and masked_lvt == unmasked
+            and svr_writes == (0 if svr & 0x100 else 2),
+            "periodic ticks outside the cumulative interval or cleanup evidence incorrect")
+
+
 def check_countdown(row):
     match = re.fullmatch(
         r"\[APIC-LIVE-COUNTDOWN\] masked=1 initial=2147483647 first=([1-9][0-9]{0,9}) "
@@ -412,7 +488,8 @@ def check_cycle(serial, profile=None):
     clear = stack + "offline_subtree_frames_cleared "
     release = stack + "active_plan_frames_released "
     rows = [line for line in serial.splitlines() if line.startswith((
-        "[APIC-LIVE-", stack + "published ", clear, release, "[APIC-RETAINED-ABORT]"))]
+        "[APIC-LIVE-", "[APIC-PERIODIC-", stack + "published ", clear, release,
+        "[APIC-RETAINED-ABORT]"))]
     masking = profile == MASK_PROFILE
     discovery = masking or profile == DISCOVERY_PROFILE
     restore = profile == RESTORE_PROFILE
@@ -422,15 +499,17 @@ def check_cycle(serial, profile=None):
     expiry = profile == EXPIRY_PROFILE
     prep = profile == PREP_PROFILE
     delivery = profile == DELIVERY_PROFILE
-    isr = restore or countdown or calibration or prediction or expiry or prep or delivery or profile == ISR_PROFILE
+    periodic = profile == PERIODIC_PROFILE
+    isr = restore or countdown or calibration or prediction or expiry or prep or delivery or periodic or profile == ISR_PROFILE
     # Earlier ISR archives have no timer records. A partial set is invalid.
     timer = "[APIC-LIVE-TIMER-" in serial
-    require(not (restore or countdown or calibration or prediction or expiry or prep or delivery) or timer, "timer probe needs an idle baseline")
-    require(serial.count("[APIC-LIVE-CAL") == 4 * (calibration or prediction or expiry or prep or delivery), "wrong calibration evidence count")
+    require(not (restore or countdown or calibration or prediction or expiry or prep or delivery or periodic) or timer, "timer probe needs an idle baseline")
+    require(serial.count("[APIC-LIVE-CAL") == 4 * (calibration or prediction or expiry or prep or delivery or periodic), "wrong calibration evidence count")
     require(serial.count("[APIC-LIVE-PRED") == 3 * prediction, "wrong prediction evidence count")
     require(serial.count("[APIC-LIVE-EXPIRY") == 5 * expiry, "wrong expiry evidence count")
     require(serial.count("[APIC-LIVE-PREP") == 2 * prep, "wrong delivery-prep evidence count")
     require(serial.count("[APIC-LIVE-DELIVERY") == 3 * delivery, "wrong delivery evidence count")
+    require(serial.count("[APIC-PERIODIC-") == 3 * periodic, "wrong periodic evidence count")
     require(serial.count("[APIC-LIVE-COUNTDOWN") == int(countdown), "wrong countdown evidence count")
     require(serial.count("[APIC-LIVE-RESTORE") == int(restore), "wrong restore evidence count")
     require(not timer or isr, "timer evidence outside ISR probe")
@@ -441,7 +520,7 @@ def check_cycle(serial, profile=None):
     final_cut = FINAL_CUTS.get(profile)
     expected = 9 + bool(cut) + 2 * bool(cancel) + 2 * (final_cut is not None) + 2 * version_test + 2 * discovery
     if isr:
-        expected += 9 + 13 * timer + restore + countdown + 4 * calibration + 7 * prediction + 9 * expiry + 6 * prep + 7 * delivery
+        expected += 9 + 13 * timer + restore + countdown + 4 * calibration + 7 * prediction + 9 * expiry + 6 * prep + 7 * delivery + 7 * periodic
     if masking:
         expected += Q35_ENTRIES + 2
     require(len(rows) == expected and "[FAIL]" not in serial, "missing or duplicate APIC cycle record")
@@ -449,6 +528,9 @@ def check_cycle(serial, profile=None):
         require("[PANIC]" not in serial, "unexpected panic in Local APIC version test")
         if discovery:
             check_ioapic(serial, rows, masking)
+        if periodic:
+            check_periodic(serial, rows[26:33])
+            del rows[26:33]
         if delivery:
             check_delivery(serial, rows[26:33])
             del rows[26:33]
@@ -671,14 +753,14 @@ def check_plan(serial, profile):
 
 def replay_directory(directory, require_lapic=False, require_ioapic=False, require_mask=False,
                      require_isr=False, require_timer_state=False, require_restore=False, require_countdown=False,
-                     require_calibration=False, require_prediction=False, require_expiry=False, require_delivery_prep=False, require_delivery=False):
+                     require_calibration=False, require_prediction=False, require_expiry=False, require_delivery_prep=False, require_delivery=False, require_periodic=False):
     def read(name):
         return (directory / f"qemu-{name}.log").read_text()
 
     normal = read("normal-serial")
     cpu_snapshot(normal)
     debug = read("normal-debugcon")
-    forbidden = ("[FAIL]", "[PANIC]", "_FAILED", "ZYROS_APIC_LIVE_", "[APIC-LIVE-",
+    forbidden = ("[FAIL]", "[PANIC]", "_FAILED", "ZYROS_APIC_LIVE_", "[APIC-LIVE-", "[APIC-PERIODIC-",
                  "[APIC-RETAINED-", "[APIC-ACTIVE-", "[APIC-PARENT-CAS-PROBE]")
     require(debug.splitlines().count("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE") == 1
             and not any(marker in normal + debug for marker in forbidden),
@@ -686,7 +768,8 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
     # Run 359 and earlier Gate A artifacts have no device profile.
     # Require every prior control even if both of its logs are missing.
     profiles = list(CUTS)
-    delivery = require_delivery or (directory / f"{DELIVERY_PROFILE}-serial.log").exists()
+    periodic = require_periodic or (directory / f"{PERIODIC_PROFILE}-serial.log").exists()
+    delivery = periodic or require_delivery or (directory / f"{DELIVERY_PROFILE}-serial.log").exists()
     prep = delivery or require_delivery_prep or any(directory.glob(f"{PREP_PROFILE}-*.log"))
     expiry = prep or require_expiry or any(directory.glob(f"{EXPIRY_PROFILE}-*.log"))
     prediction = expiry or require_prediction or any(directory.glob(f"{PRED_PROFILE}-*.log"))
@@ -718,6 +801,8 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
         profiles.append(PREP_PROFILE)
     if delivery:
         profiles.append(DELIVERY_PROFILE)
+    if periodic:
+        profiles.append(PERIODIC_PROFILE)
     if (directory / f"{HEAP_PROFILE}-serial.log").exists():
         profiles.append(HEAP_PROFILE)
     if (directory / f"{THREADS_PROFILE}-serial.log").exists():
@@ -726,7 +811,7 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
         if not path.name.endswith(("-debugcon.log", "-serial.log")):
             continue
         data = path.read_text()
-        if path.name not in {f"{CAL_PROFILE}-serial.log", f"{PRED_PROFILE}-serial.log", f"{EXPIRY_PROFILE}-serial.log", f"{PREP_PROFILE}-serial.log", f"{DELIVERY_PROFILE}-serial.log"}:
+        if path.name not in {f"{CAL_PROFILE}-serial.log", f"{PRED_PROFILE}-serial.log", f"{EXPIRY_PROFILE}-serial.log", f"{PREP_PROFILE}-serial.log", f"{DELIVERY_PROFILE}-serial.log", f"{PERIODIC_PROFILE}-serial.log"}:
             require("[APIC-LIVE-CAL" not in data, f"calibration outside probe in {path.name}")
         if path.name != f"{PRED_PROFILE}-serial.log":
             require("[APIC-LIVE-PRED" not in data, f"prediction outside probe in {path.name}")
@@ -736,11 +821,13 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
             require("[APIC-LIVE-PREP" not in data, f"delivery-prep outside probe in {path.name}")
         if path.name != f"{DELIVERY_PROFILE}-serial.log":
             require("[APIC-LIVE-DELIVERY" not in data, f"delivery outside probe in {path.name}")
+        if path.name != f"{PERIODIC_PROFILE}-serial.log":
+            require("[APIC-PERIODIC-" not in data, f"periodic outside probe in {path.name}")
         if path.name != f"{COUNTDOWN_PROFILE}-serial.log":
             require("[APIC-LIVE-COUNTDOWN" not in data, f"countdown outside probe in {path.name}")
         if path.name != f"{RESTORE_PROFILE}-serial.log":
             require("[APIC-LIVE-RESTORE" not in data, f"restore outside probe in {path.name}")
-        if path.name not in {f"{p}-serial.log" for p in (ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE, CAL_PROFILE, PRED_PROFILE, EXPIRY_PROFILE, PREP_PROFILE, DELIVERY_PROFILE)}:
+        if path.name not in {f"{p}-serial.log" for p in (ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE, CAL_PROFILE, PRED_PROFILE, EXPIRY_PROFILE, PREP_PROFILE, DELIVERY_PROFILE, PERIODIC_PROFILE)}:
             require("[APIC-LIVE-ISR-" not in data and "[APIC-LIVE-TIMER-" not in data,
                     f"ISR or timer records outside probe in {path.name}")
     for profile in profiles:
@@ -758,7 +845,7 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
         if profile == ISR_PROFILE and (require_timer_state or restore):
             require("[APIC-LIVE-TIMER-RESULT]" in serial, "missing timer and IRR evidence")
         check_plan(serial, profile)
-        if profile in (VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE, ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE, CAL_PROFILE, PRED_PROFILE, EXPIRY_PROFILE, PREP_PROFILE, DELIVERY_PROFILE, HEAP_PROFILE, THREADS_PROFILE):
+        if profile in (VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE, ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE, CAL_PROFILE, PRED_PROFILE, EXPIRY_PROFILE, PREP_PROFILE, DELIVERY_PROFILE, PERIODIC_PROFILE, HEAP_PROFILE, THREADS_PROFILE):
             require(debug.splitlines().count("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE") == 1
                     and serial.rstrip().endswith("[ OK ] ZyrOS is alive. CPU halted safely."),
                     "APIC device boot did not complete")
@@ -789,6 +876,8 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
         print("WP06-12 q35 replay passed. Delivery registers audited and gates restored without delivery.")
     if delivery:
         print("WP06-13 q35 replay passed. One live delivery, one EOI and exact baseline restoration verified.")
+    if periodic:
+        print("TM-01 q35 replay passed. Sixteen periodic ticks, sixteen EOIs and exact baseline restoration verified.")
 
 
 def boot(iso, firmware):
@@ -846,7 +935,7 @@ if __name__ == "__main__":
     mode.add_argument("--cycle-log", type=Path)
     mode.add_argument("--replay-dir", type=Path, help="extracted zyros-boot-diagnostics directory")
     parser.add_argument("--firmware", action="append", default=[])
-    parser.add_argument("--profile", choices=[*CUTS, VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE, ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE, CAL_PROFILE, PRED_PROFILE, EXPIRY_PROFILE, PREP_PROFILE, DELIVERY_PROFILE, HEAP_PROFILE, THREADS_PROFILE])
+    parser.add_argument("--profile", choices=[*CUTS, VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE, ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE, CAL_PROFILE, PRED_PROFILE, EXPIRY_PROFILE, PREP_PROFILE, DELIVERY_PROFILE, PERIODIC_PROFILE, HEAP_PROFILE, THREADS_PROFILE])
     parser.add_argument("--require-lapic", action="store_true", help="require B.1 logs during replay")
     parser.add_argument("--require-ioapic", action="store_true", help="require both device profiles")
     parser.add_argument("--require-mask", action="store_true", help="require all three device profiles")
@@ -859,16 +948,17 @@ if __name__ == "__main__":
     parser.add_argument("--require-expiry", action="store_true", help="require masked expiry samples and controls")
     parser.add_argument("--require-delivery-prep", action="store_true", help="require delivery-prep audit and controls")
     parser.add_argument("--require-delivery", action="store_true", help="require live delivery and controls")
+    parser.add_argument("--require-periodic", action="store_true", help="require periodic tick and controls")
     parser.add_argument("--require-countdown", action="store_true", help="require masked countdown and controls")
     args = parser.parse_args()
-    if (args.require_lapic or args.require_ioapic or args.require_mask or args.require_isr or args.require_timer_state or args.require_restore or args.require_countdown or args.require_calibration or args.require_prediction or args.require_expiry or args.require_delivery_prep or args.require_delivery) and not args.replay_dir:
+    if (args.require_lapic or args.require_ioapic or args.require_mask or args.require_isr or args.require_timer_state or args.require_restore or args.require_countdown or args.require_calibration or args.require_prediction or args.require_expiry or args.require_delivery_prep or args.require_delivery or args.require_periodic) and not args.replay_dir:
         parser.error("device profile requirements need --replay-dir")
     signal.signal(signal.SIGALRM, timeout)
     signal.alarm(45)
     if args.replay_dir:
         replay_directory(args.replay_dir, args.require_lapic, args.require_ioapic, args.require_mask,
                          args.require_isr, args.require_timer_state, args.require_restore, args.require_countdown,
-                         args.require_calibration, args.require_prediction, args.require_expiry, args.require_delivery_prep, args.require_delivery)
+                         args.require_calibration, args.require_prediction, args.require_expiry, args.require_delivery_prep, args.require_delivery, args.require_periodic)
     elif args.cycle_log:
         check_cycle(args.cycle_log.read_text(), args.profile or args.cycle_log.name.removesuffix("-serial.log"))
     else:

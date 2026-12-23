@@ -1,3 +1,23 @@
+## TM-01 — periodic LAPIC tick
+
+- `feat(timer): prove periodic LAPIC tick with controlled stop`
+- Based on `79485b7e1a34dacb222b08f23a8c27afbc7fcc3a` on `main`.
+  KT-01 was accepted in exact-commit CI run `51377921106` (#383)
+  on 2026-12-23 (PR #9, head `0596ed5`, 4m22s total, job 4m18s,
+  all 25 profiles) and squash-merged as that commit. Acceptance is
+  recorded in STATUS, README, PROJECT_COMPLETION, WBS, ADR-074 and
+  the decisions index.
+- Require exactly 16 hardware-periodic LAPIC deliveries on vector
+  0x40 at the calibrated nominal 1 ms period in an isolated q35
+  image (26th profile): staged masked `0x30040`, unmasked
+  `0x20040`, ownership cycles per tick, exactly one EOI and ISR
+  evidence per tick, spurious zero, cumulative PM bounds with one
+  entry-latency allowance, coalesced-observation accounting,
+  handler controlled stop on the final tick, tick cell and
+  need-resched seam for KS-01, exact baseline restoration and
+  independent replay. No scheduler, thread interaction, heap,
+  IOAPIC routing, production-boot or CR3 change.
+
 ## KT-01 — cooperative kernel threads
 
 - `feat(threads): prove cooperative kernel threads in isolation`

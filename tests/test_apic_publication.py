@@ -523,6 +523,14 @@ class GateReplayTests(unittest.TestCase):
             self.assertNotEqual(cli("--require-delivery").returncode, 0)
             put("lapic-delivery-debugcon", (d / "qemu-lapic-isr-debugcon.log").read_text())
             self.assertEqual(cli("--require-delivery").returncode, 0)
+            self.assertNotEqual(cli("--require-periodic").returncode, 0)
+            put("lapic-periodic-serial", PeriodicTests.sample() + "[ OK ] ZyrOS is alive. CPU halted safely.\n")
+            self.assertNotEqual(cli("--require-periodic").returncode, 0)
+            put("lapic-periodic-debugcon", (d / "qemu-lapic-isr-debugcon.log").read_text())
+            self.assertEqual(cli("--require-periodic").returncode, 0)
+            put("irq-timer-debugcon", PeriodicTests.result)
+            with self.assertRaises(ValueError):
+                replay_directory(d)
             put("irq-timer-debugcon", DeliveryTests.result)
             with self.assertRaises(ValueError):
                 replay_directory(d)
@@ -1174,5 +1182,127 @@ class DeliveryTests(unittest.TestCase):
         for other in (CalibrationTests.profile, PredictionTests.profile,
                       ExpiryTests.profile, DeliveryPrepTests.profile,
                       CountdownTests.profile, TimerStateTests.profile):
+            with self.assertRaises(ValueError):
+                check_cycle(good, other)
+
+
+class PeriodicTests(unittest.TestCase):
+    profile = "qemu-lapic-periodic"
+    base = ("[APIC-PERIODIC-BASE] svr=0x00000000000001ff tpr=0x0000000000000000 "
+            "lvt_thermal=0x0000000000010000 lvt_perf=0x0000000000010000 "
+            "lvt_lint0=0x0000000000010000 lvt_lint1=0x0000000000010000 "
+            "lvt_error=0x0000000000010000 lvtt=65536 unmasked_lvt=0 "
+            "irr_idle=1 isr_idle=1")
+    result = ("[APIC-PERIODIC-RESULT] masked=0 periodic=1 vector=64 ticks=16 "
+              "hardware_eoi=16 spurious=0 isr_evidence=16 need_resched=1 "
+              "irr_pending=0 isr_active=0 if=0 gates_restored=1 initial=999900 "
+              "elapsed_min_pm=57260 elapsed_max_pm=57270 pred_min_pm=3578 "
+              "pred_max_pm=3580 interval_min_pm=3570 interval_max_pm=3590 "
+              "coalesced=0 max_jump=1 polls=57000 masked_lvt=0 svr_writes=0 "
+              "count_writes=5 lvtt_writes=3 stopped=1 restored=1")
+
+    @classmethod
+    def sample(cls, width=24, shift=0):
+        at = lambda value: (value - shift) % (1 << width)
+        load = (f"[APIC-PERIODIC-LOAD] lvtt=131136 staged_lvtt=196672 "
+                f"initial=999900 before={at(28648)} after={at(28650)} "
+                f"pred_min_pm=3578 pred_max_pm=3580")
+        return CalibrationTests.sample(width, shift).replace(
+            CalibrationTests.rate,
+            "\n".join([CalibrationTests.rate, cls.base, load, cls.result]))
+
+    def test_periodic_ticks_across_pm_wrap(self):
+        for width in (24, 32):
+            for shift in (0, 1, 28646, 32234):
+                check_plan(self.sample(width, shift).replace("\n", "\r\n"), self.profile)
+
+    def test_svr_disabled_and_unmasked_lvt_recomputed(self):
+        good = self.sample().replace(
+            "svr=0x00000000000001ff", "svr=0x00000000000000ff").replace(
+            "svr_writes=0", "svr_writes=2").replace(
+            "lvt_lint0=0x0000000000010000", "lvt_lint0=0x0000000000000040").replace(
+            "unmasked_lvt=0", "unmasked_lvt=1").replace(
+            "masked_lvt=0", "masked_lvt=1")
+        check_cycle(good, self.profile)
+        with self.assertRaises(ValueError):
+            check_cycle(good.replace("svr_writes=2", "svr_writes=0"), self.profile)
+        with self.assertRaises(ValueError):
+            check_cycle(good.replace("masked_lvt=1", "masked_lvt=0"), self.profile)
+
+    def test_cumulative_bounds_at_bound_passes_one_past_rejects(self):
+        # Early bound: elapsed_max >= 16 * pred_min = 57248.
+        good = self.sample().replace(
+            "elapsed_min_pm=57260 elapsed_max_pm=57270",
+            "elapsed_min_pm=57240 elapsed_max_pm=57248")
+        check_cycle(good, self.profile)
+        with self.assertRaises(ValueError):
+            check_cycle(good.replace("elapsed_max_pm=57248",
+                                     "elapsed_max_pm=57247"), self.profile)
+        # Late bound: elapsed_min <= 16 * pred_max + 716 = 57996,
+        # one entry-latency allowance for the whole run.
+        good = self.sample().replace(
+            "elapsed_min_pm=57260 elapsed_max_pm=57270",
+            "elapsed_min_pm=57996 elapsed_max_pm=58000")
+        check_cycle(good, self.profile)
+        with self.assertRaises(ValueError):
+            check_cycle(good.replace("elapsed_min_pm=57996",
+                                     "elapsed_min_pm=57997"), self.profile)
+        # Load bracket bound: pred_min // 10 = 357 PM ticks.
+        good = self.sample().replace("after=28650", "after=29005")
+        check_cycle(good, self.profile)
+        with self.assertRaises(ValueError):
+            check_cycle(good.replace("after=29005", "after=29006"), self.profile)
+        # Interval bound: at most two periods plus the allowance.
+        good = self.sample().replace("interval_max_pm=3590",
+                                     "interval_max_pm=7876")
+        check_cycle(good, self.profile)
+        with self.assertRaises(ValueError):
+            check_cycle(good.replace("interval_max_pm=7876",
+                                     "interval_max_pm=7877"), self.profile)
+
+    def test_coalescing_counted_and_bounded(self):
+        good = self.sample().replace("coalesced=0 max_jump=1",
+                                     "coalesced=1 max_jump=2")
+        check_cycle(good, self.profile)
+        for old, new in (("coalesced=1 max_jump=2", "coalesced=1 max_jump=1"),
+                         ("coalesced=1 max_jump=2", "coalesced=0 max_jump=2"),
+                         ("coalesced=1 max_jump=2", "coalesced=1 max_jump=3"),
+                         ("coalesced=1 max_jump=2", "coalesced=16 max_jump=2")):
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                check_cycle(good.replace(old, new), self.profile)
+
+    def test_reject_partial_unsafe_or_inconsistent_evidence(self):
+        for old, new in (("ticks=16", "ticks=15"), ("ticks=16", "ticks=17"),
+                         ("hardware_eoi=16", "hardware_eoi=15"),
+                         ("spurious=0", "spurious=1"),
+                         ("isr_evidence=16", "isr_evidence=15"),
+                         ("need_resched=1", "need_resched=0"),
+                         ("periodic=1", "periodic=0"),
+                         ("irr_pending=0", "irr_pending=1"),
+                         ("isr_active=0", "isr_active=1"), ("if=0", "if=1"),
+                         ("gates_restored=1", "gates_restored=0"),
+                         ("tpr=0x0000000000000000", "tpr=0x0000000000000040"),
+                         ("svr=0x00000000000001ff", "svr=0x00000000000001fe"),
+                         ("lvtt=131136", "lvtt=64"),
+                         ("staged_lvtt=196672", "staged_lvtt=65536"),
+                         ("initial=999900 before", "initial=999901 before"),
+                         ("polls=57000", "polls=2097153"),
+                         ("count_writes=5", "count_writes=4"),
+                         ("lvtt_writes=3", "lvtt_writes=2"),
+                         ("stopped=1", "stopped=0"), ("restored=1", "restored=0")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                check_cycle(self.sample().replace(old, new), self.profile)
+
+    def test_require_order_and_isolation(self):
+        good = self.sample()
+        for data in (good + self.result, good.replace(self.result, "") + self.result,
+                     CalibrationTests.sample(), DeliveryTests.sample(),
+                     DeliveryPrepTests.sample(), ExpiryTests.sample()):
+            with self.assertRaises(ValueError):
+                check_cycle(data, self.profile)
+        for other in (CalibrationTests.profile, PredictionTests.profile,
+                      ExpiryTests.profile, DeliveryPrepTests.profile,
+                      DeliveryTests.profile, CountdownTests.profile,
+                      TimerStateTests.profile):
             with self.assertRaises(ValueError):
                 check_cycle(good, other)

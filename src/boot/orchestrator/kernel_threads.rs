@@ -16,6 +16,7 @@
     feature = "qemu-lapic-expiry-test",
     feature = "qemu-lapic-delivery-prep-test",
     feature = "qemu-lapic-delivery-test",
+    feature = "qemu-lapic-periodic-test",
     feature = "qemu-lapic-countdown-test",
     feature = "qemu-irq-entry-test",
     feature = "qemu-pm-clock-test",

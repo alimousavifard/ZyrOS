@@ -16,9 +16,18 @@
 //! the run and the caller retains the mapping and tokens.
 #[cfg(test)]
 use super::pm_clock::Clock;
-#[cfg(not(feature = "qemu-lapic-delivery-test"))]
+#[cfg(not(any(
+    feature = "qemu-lapic-delivery-test",
+    feature = "qemu-lapic-periodic-test"
+)))]
 use super::{calibration, isr, timer};
-#[cfg(all(not(test), not(feature = "qemu-lapic-delivery-test")))]
+#[cfg(all(
+    not(test),
+    not(any(
+        feature = "qemu-lapic-delivery-test",
+        feature = "qemu-lapic-periodic-test"
+    ))
+))]
 use crate::arch::x86_64::pm_clock::Clock;
 
 // SVR (0xF0), TPR (0x80), then LVT thermal, performance, LINT0,
@@ -165,14 +174,20 @@ impl Ownership {
     }
 }
 
-#[cfg(not(feature = "qemu-lapic-delivery-test"))]
+#[cfg(not(any(
+    feature = "qemu-lapic-delivery-test",
+    feature = "qemu-lapic-periodic-test"
+)))]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Prep {
     calibration: calibration::Measurement,
     audit: Audit,
 }
 
-#[cfg(not(feature = "qemu-lapic-delivery-test"))]
+#[cfg(not(any(
+    feature = "qemu-lapic-delivery-test",
+    feature = "qemu-lapic-periodic-test"
+)))]
 #[inline(never)]
 pub(super) fn probe(
     clock: Clock,
@@ -211,7 +226,13 @@ pub(super) fn probe(
     Some(Prep { calibration, audit })
 }
 
-#[cfg(all(not(test), not(feature = "qemu-lapic-delivery-test")))]
+#[cfg(all(
+    not(test),
+    not(any(
+        feature = "qemu-lapic-delivery-test",
+        feature = "qemu-lapic-periodic-test"
+    ))
+))]
 impl Prep {
     pub(super) fn report(&self) {
         use crate::arch::x86_64::serial;

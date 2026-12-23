@@ -69,6 +69,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [071](ADR-071-delivery-preparation.md) | Audit delivery registers and gate lifetime before live delivery | WP06-12 accepted in CI run 51282631768 (PR #6, merged a3fe51f) |
 | [072](ADR-072-live-delivery.md) | One live unmasked one-shot delivery with a real EOI | WP06-13 accepted in CI run 51356611838 (PR #7, merged b18adc7) |
 | [073](ADR-073-kernel-heap.md) | Bounded kernel heap core | KH-01 accepted in CI run 51364507606 (PR #8, merged c8a9c5a) |
-| [074](ADR-074-cooperative-kernel-threads.md) | Cooperative kernel threads | KT-01 pending CI |
+| [074](ADR-074-cooperative-kernel-threads.md) | Cooperative kernel threads | KT-01 accepted in CI run 51377921106 (PR #9, merged 79485b7) |
+| [075](ADR-075-periodic-lapic-tick.md) | Periodic LAPIC tick with exactly-N delivery and controlled stop | TM-01 pending CI |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.

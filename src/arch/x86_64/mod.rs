@@ -28,7 +28,8 @@ pub mod pat;
     feature = "qemu-lapic-prediction-test",
     feature = "qemu-lapic-expiry-test",
     feature = "qemu-lapic-delivery-prep-test",
-    feature = "qemu-lapic-delivery-test"
+    feature = "qemu-lapic-delivery-test",
+    feature = "qemu-lapic-periodic-test"
 ))]
 pub mod pm_clock;
 pub mod serial;

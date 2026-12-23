@@ -34,9 +34,12 @@ itself. WP06 is closed. KH-01 (bounded kernel heap core,
 `ZYR.03.04`) was accepted in exact-commit CI run 51364507606
 (#381) on 2026-12-23 (PR #8, head `a8e4b51`, 4m6s total, job
 4m3s, all 24 smoke profiles; squash-merged to `main` as
-`c8a9c5a`). KT-01 (cooperative kernel threads, `ZYR.02.02`) is the
-next candidate in a 25th profile and awaits CI. Scheduling remains
-open.
+`c8a9c5a`). KT-01 (cooperative kernel threads, `ZYR.02.02`) was
+accepted in exact-commit CI run 51377921106 (#383) on 2026-12-23
+(PR #9, head `0596ed5`, 4m22s total, job 4m18s, all 25 smoke
+profiles; squash-merged to `main` as `79485b7`). TM-01 (periodic
+LAPIC tick, `ZYR.02.01.02.002`, ADR-075) is the next candidate in
+a 26th profile and awaits CI. Scheduling remains open.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.
