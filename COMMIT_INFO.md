@@ -1,3 +1,27 @@
+## CR3-02 — scheduler under candidate root with guard pages
+
+- `feat(cr3): prove scheduler under candidate root with guard pages in isolation`
+- Based on `e6b42450ce47c90561d4088e788150081d3a8b81` on `main`.
+  CR3-01 was accepted in exact-commit CI run `51450276350` (#391)
+  on 2026-12-24 (PR #13, head `a4a2611`, 4m17s total, job 4m14s,
+  all 29 profiles) and squash-merged as that commit. Acceptance is
+  recorded in STATUS, README, PROJECT_COMPLETION, WBS, ADR-078 and
+  the decisions index.
+- Require the scheduler under the candidate root in an isolated
+  q35 image (30th profile): full KS-01b script plus a sacrificial
+  victim worker, candidate-only guarded stack window (guard page
+  below each 16 KiB stack, trailing guard), exact-UC APIC alias
+  mirrored into the candidate, in-boot 21-blocker audit with mask
+  exactly the production NO-GO bit, both CR3 switches with IF=0
+  and the timer masked, timer armed under the candidate, exactly
+  one authorized guard kill with exact accounting, teardown under
+  the candidate, exact switch-back, candidate additions removed
+  with counts restored, and full candidate-frame reclamation, with
+  host transition-model tests and independent replay. SMEP/SMAP
+  enabled only if advertised, CR4 restored exactly. No production
+  activation, user mappings, ring-3 entry, or production-boot
+  change; the NO-GO boundary is unchanged.
+
 ## CR3-01 — sustained candidate-root operation
 
 - `feat(cr3): prove sustained candidate-root operation in isolation`

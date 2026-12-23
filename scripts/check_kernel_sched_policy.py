@@ -146,6 +146,8 @@ def check_schedpol(serial):
     require("[SCHEDPOL-FAIL]" not in serial, "scheduler failure record present")
     require("[SCHED-" not in serial,
             "KS-01a scheduler records inside the policy profile")
+    require("[CR3G-" not in serial,
+            "CR3-02 records inside the policy profile")
     for marker in ("[SCHEDPOL-BASE]", "[SCHEDPOL-LOAD]", "[SCHEDPOL-RESULT]"):
         require(serial.count(marker) == 1, f"wrong {marker} count")
     require(serial.index("[SCHEDPOL-BASE]") < serial.index("[SCHEDPOL-LOAD]")
@@ -329,6 +331,8 @@ def replay(directory, require_schedpol):
         if path.name != schedpol_log.name:
             require("[SCHEDPOL-" not in data,
                     f"scheduler policy records outside probe in {path.name}")
+            require("[CR3G-" not in data or path.name == "qemu-cr3-scheduler-serial.log",
+                    f"cr3-scheduler records outside probe in {path.name}")
     if require_schedpol or schedpol_log.exists():
         require(schedpol_log.exists(),
                 "kernel-sched-policy serial log missing")

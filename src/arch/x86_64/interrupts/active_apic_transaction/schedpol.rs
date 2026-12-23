@@ -117,6 +117,34 @@ pub(super) struct Snapshot {
     pub(super) max_watermark: u64,
     pub(super) min_headroom: u64,
     pub(super) abort: u64,
+    pub(super) kills: u64,
+    pub(super) victim_preemptions: u64,
+    pub(super) victim_runs: u64,
+    pub(super) victim_watermark: u64,
+    pub(super) victim_headroom: u64,
+    pub(super) blocker_mask: u64,
+    pub(super) old_cr3: u64,
+    pub(super) candidate_cr3: u64,
+    pub(super) mappings_before: u64,
+    pub(super) mappings_after: u64,
+    pub(super) mappings_final: u64,
+    pub(super) guards_before: u64,
+    pub(super) guards_after: u64,
+    pub(super) guards_final: u64,
+    pub(super) used_before: u64,
+    pub(super) used_after: u64,
+    pub(super) used_final: u64,
+    pub(super) candidate_capacity: u64,
+    pub(super) apic_phys: u64,
+    pub(super) apic_aliases: u64,
+    pub(super) kill_cr2: u64,
+    pub(super) kill_tick: u64,
+    pub(super) smep_advertised: u64,
+    pub(super) smap_advertised: u64,
+    pub(super) smep_enabled: u64,
+    pub(super) smap_enabled: u64,
+    pub(super) additions_removed: u64,
+    pub(super) switch_back_verified: u64,
 }
 
 /// The gate, handler and engine lifetime, implemented by the
@@ -260,11 +288,14 @@ fn accounting_ok(snapshot: &Snapshot) -> bool {
         sequence /= 10;
         digits += 1;
     }
+    // CR3-02 adds exactly one killed victim; KS-01b has none.
+    let kills = snapshot.kills;
     model::QUANTUM_TICKS == 4
+        && kills <= 1
         && snapshot.stop_ticks == 0
         && snapshot.abort == 0
         && snapshot.exits == workers
-        && snapshot.first_runs == workers
+        && snapshot.first_runs == workers + kills
         && snapshot.boot_dispatches >= 1
         && snapshot.idle_dispatches >= 1
         && snapshot.idle_entries >= 1
@@ -274,6 +305,7 @@ fn accounting_ok(snapshot: &Snapshot) -> bool {
                 + snapshot.yields
                 + snapshot.sleep_switches
                 + snapshot.exits
+                + kills
                 + snapshot.boot_dispatches
                 + snapshot.idle_dispatches
         && u64::from(snapshot.ticks)
@@ -298,7 +330,7 @@ fn accounting_ok(snapshot: &Snapshot) -> bool {
         && snapshot.sleep_min_slack != u64::MAX
         && snapshot.sleep_max_slack >= snapshot.sleep_min_slack
         && snapshot.queue_final_len == 0
-        && snapshot.queue_max_len == workers - 1
+        && snapshot.queue_max_len == workers - 1 + kills
         && snapshot.lock_acquisitions == snapshot.lock_releases
         && snapshot.lock_acquisitions
             == 2 * model::CAPACITY as u64 + 2 * workers * model::HEAP_BLOCKS_PER_WORKER
@@ -306,7 +338,24 @@ fn accounting_ok(snapshot: &Snapshot) -> bool {
         && snapshot.lock_final_depth == 0
         && snapshot.worker_heap_allocs == workers * model::HEAP_BLOCKS_PER_WORKER
         && snapshot.worker_heap_frees == snapshot.worker_heap_allocs
-        && snapshot.preempt_sum == snapshot.preemptions
+        && snapshot.preempt_sum + snapshot.victim_preemptions == snapshot.preemptions
+        && (kills == 0
+            || (snapshot.victim_runs == snapshot.victim_preemptions + 1
+                && snapshot.blocker_mask == 1 << 19
+                && snapshot.mappings_after == snapshot.mappings_before + 21
+                && snapshot.guards_after == snapshot.guards_before + 6
+                && snapshot.mappings_final == snapshot.mappings_before
+                && snapshot.guards_final == snapshot.guards_before
+                && snapshot.used_final == snapshot.used_before
+                && snapshot.used_after >= snapshot.used_before
+                && snapshot.candidate_capacity > 0
+                && snapshot.apic_aliases >= 2
+                && snapshot.kill_cr2 != 0
+                && snapshot.additions_removed == 1
+                && snapshot.switch_back_verified == 1
+                && snapshot.victim_watermark > 0
+                && snapshot.victim_watermark < STACK_BYTES - STACK_CANARY_BYTES
+                && snapshot.victim_headroom >= STACK_CANARY_BYTES + MIN_STACK_HEADROOM_BYTES))
         && snapshot.preempt_min >= model::MIN_PREEMPTIONS
         && snapshot.preempt_max >= snapshot.preempt_min
         && snapshot
@@ -633,56 +682,64 @@ impl Schedpol {
     pub(super) fn report(&self) {
         use crate::arch::x86_64::{debugcon, serial};
         self.calibration.report();
-        serial::write_str("[SCHEDPOL-BASE]");
-        for (key, value) in [
-            (" svr=", self.audit.words[0]),
-            (" tpr=", self.audit.words[1]),
-            (" lvt_thermal=", self.audit.words[2]),
-            (" lvt_perf=", self.audit.words[3]),
-            (" lvt_lint0=", self.audit.words[4]),
-            (" lvt_lint1=", self.audit.words[5]),
-            (" lvt_error=", self.audit.words[6]),
-        ] {
-            serial::write_str(key);
-            serial::write_hex_u64(u64::from(value));
+        // KS-01b BASE/LOAD records; CR3-02 prints [CR3G-BASE] and
+        // [CR3G-LOAD] from the engine, in run order, instead.
+        #[cfg(not(feature = "qemu-cr3-scheduler-test"))]
+        {
+            serial::write_str("[SCHEDPOL-BASE]");
+            for (key, value) in [
+                (" svr=", self.audit.words[0]),
+                (" tpr=", self.audit.words[1]),
+                (" lvt_thermal=", self.audit.words[2]),
+                (" lvt_perf=", self.audit.words[3]),
+                (" lvt_lint0=", self.audit.words[4]),
+                (" lvt_lint1=", self.audit.words[5]),
+                (" lvt_error=", self.audit.words[6]),
+            ] {
+                serial::write_str(key);
+                serial::write_hex_u64(u64::from(value));
+            }
+            serial::write_str(" lvtt=65536 unmasked_lvt=");
+            serial::write_dec_u64(u64::from(self.audit.unmasked_lvt));
+            serial::write_str(" irr_idle=1 isr_idle=1 workers=");
+            serial::write_dec_u64(model::WORKERS as u64);
+            serial::write_str(" capacity=");
+            serial::write_dec_u64(model::CAPACITY as u64);
+            serial::write_str(" quantum=");
+            serial::write_dec_u64(model::QUANTUM_TICKS);
+            serial::write_str(" min_preemptions=");
+            serial::write_dec_u64(model::MIN_PREEMPTIONS);
+            serial::write_str(" work_units=");
+            serial::write_dec_u64(model::WORK_UNITS);
+            serial::write_str(" yields_per_worker=");
+            serial::write_dec_u64(model::YIELDS_PER_WORKER);
+            serial::write_str(" sleeps_per_worker=");
+            serial::write_dec_u64(model::SLEEPS_PER_WORKER);
+            serial::write_str(" heap_blocks_per_worker=");
+            serial::write_dec_u64(model::HEAP_BLOCKS_PER_WORKER);
+            serial::write_str(" tick_cap=");
+            serial::write_dec_u64(model::TICK_CAP);
+            serial::write_str(" stack_bytes=");
+            serial::write_dec_u64(STACK_BYTES);
+            serial::write_str(" buddy_free_before=");
+            serial::write_dec_u64(self.snapshot.buddy_free_before);
+            serial::write_str(" buddy_alloc_before=0\r\n");
+            serial::write_str("[SCHEDPOL-LOAD] lvtt=131136 staged_lvtt=196672 initial=");
+            serial::write_dec_u64(u64::from(self.initial));
+            for (key, value) in [(" before=", self.load_before), (" after=", self.load_after)] {
+                serial::write_str(key);
+                serial::write_dec_u64(u64::from(value));
+            }
+            serial::write_str(" pred_min_pm=");
+            serial::write_dec_u64(self.pred_min);
+            serial::write_str(" pred_max_pm=");
+            serial::write_dec_u64(self.pred_max);
+            serial::write_str("\r\n");
         }
-        serial::write_str(" lvtt=65536 unmasked_lvt=");
-        serial::write_dec_u64(u64::from(self.audit.unmasked_lvt));
-        serial::write_str(" irr_idle=1 isr_idle=1 workers=");
-        serial::write_dec_u64(model::WORKERS as u64);
-        serial::write_str(" capacity=");
-        serial::write_dec_u64(model::CAPACITY as u64);
-        serial::write_str(" quantum=");
-        serial::write_dec_u64(model::QUANTUM_TICKS);
-        serial::write_str(" min_preemptions=");
-        serial::write_dec_u64(model::MIN_PREEMPTIONS);
-        serial::write_str(" work_units=");
-        serial::write_dec_u64(model::WORK_UNITS);
-        serial::write_str(" yields_per_worker=");
-        serial::write_dec_u64(model::YIELDS_PER_WORKER);
-        serial::write_str(" sleeps_per_worker=");
-        serial::write_dec_u64(model::SLEEPS_PER_WORKER);
-        serial::write_str(" heap_blocks_per_worker=");
-        serial::write_dec_u64(model::HEAP_BLOCKS_PER_WORKER);
-        serial::write_str(" tick_cap=");
-        serial::write_dec_u64(model::TICK_CAP);
-        serial::write_str(" stack_bytes=");
-        serial::write_dec_u64(STACK_BYTES);
-        serial::write_str(" buddy_free_before=");
-        serial::write_dec_u64(self.snapshot.buddy_free_before);
-        serial::write_str(" buddy_alloc_before=0\r\n");
-        serial::write_str("[SCHEDPOL-LOAD] lvtt=131136 staged_lvtt=196672 initial=");
-        serial::write_dec_u64(u64::from(self.initial));
-        for (key, value) in [(" before=", self.load_before), (" after=", self.load_after)] {
-            serial::write_str(key);
-            serial::write_dec_u64(u64::from(value));
-        }
-        serial::write_str(" pred_min_pm=");
-        serial::write_dec_u64(self.pred_min);
-        serial::write_str(" pred_max_pm=");
-        serial::write_dec_u64(self.pred_max);
-        serial::write_str("\r\n");
         let snap = &self.snapshot;
+        #[cfg(feature = "qemu-cr3-scheduler-test")]
+        serial::write_str("[CR3G-RESULT] masked=0 periodic=1 vector=64 ticks=");
+        #[cfg(not(feature = "qemu-cr3-scheduler-test"))]
         serial::write_str("[SCHEDPOL-RESULT] masked=0 periodic=1 vector=64 ticks=");
         serial::write_dec_u64(u64::from(snap.ticks));
         serial::write_str(" hardware_eoi=");
@@ -788,11 +845,62 @@ impl Schedpol {
         serial::write_dec_u64(u64::from(self.masked_lvt));
         serial::write_str(" svr_writes=");
         serial::write_dec_u64(u64::from(self.svr_writes));
+        #[cfg(feature = "qemu-cr3-scheduler-test")]
+        {
+            for (key, value) in [
+                (" kills=", snap.kills),
+                (" victim_preemptions=", snap.victim_preemptions),
+                (" victim_runs=", snap.victim_runs),
+                (" victim_watermark=", snap.victim_watermark),
+                (" victim_headroom=", snap.victim_headroom),
+                (" blocker_mask=", snap.blocker_mask),
+                (" candidate_capacity=", snap.candidate_capacity),
+                (" mappings_before=", snap.mappings_before),
+                (" mappings_after=", snap.mappings_after),
+                (" mappings_final=", snap.mappings_final),
+                (" guards_before=", snap.guards_before),
+                (" guards_after=", snap.guards_after),
+                (" guards_final=", snap.guards_final),
+                (" used_before=", snap.used_before),
+                (" used_after=", snap.used_after),
+                (" used_final=", snap.used_final),
+                (" apic_aliases=", snap.apic_aliases),
+                (" kill_tick=", snap.kill_tick),
+                (" smep_advertised=", snap.smep_advertised),
+                (" smap_advertised=", snap.smap_advertised),
+                (" smep_enabled=", snap.smep_enabled),
+                (" smap_enabled=", snap.smap_enabled),
+                (" additions_removed=", snap.additions_removed),
+                (" switch_back_verified=", snap.switch_back_verified),
+            ] {
+                serial::write_str(key);
+                serial::write_dec_u64(value);
+            }
+            serial::write_str(" kill_cr2=");
+            serial::write_hex_u64(snap.kill_cr2);
+            serial::write_str(" candidate_cr3=");
+            serial::write_hex_u64(snap.candidate_cr3);
+            serial::write_str(" old_cr3=");
+            serial::write_hex_u64(snap.old_cr3);
+            serial::write_str(" apic_phys=");
+            serial::write_hex_u64(snap.apic_phys);
+            serial::write_str(" production_no_go=1");
+        }
         // Count writes: calibration load/stop, scheduler load,
         // closure stop. LVTT writes: stage, unmask, closure mask.
         serial::write_str(" count_writes=4 lvtt_writes=3 stopped=1 restored=1\r\n");
-        serial::write_str("[ OK ] Scheduler policy, yield, sleep, idle and locked heap passed\r\n");
-        debugcon::write_str("[DEBUG] ZYROS_KERNEL_SCHEDPOL_PASSED\r\n");
+        #[cfg(feature = "qemu-cr3-scheduler-test")]
+        {
+            serial::write_str("[ OK ] Scheduler under candidate root with guard kill passed\r\n");
+            debugcon::write_str("[DEBUG] ZYROS_CR3_SCHEDULER_PASSED\r\n");
+        }
+        #[cfg(not(feature = "qemu-cr3-scheduler-test"))]
+        {
+            serial::write_str(
+                "[ OK ] Scheduler policy, yield, sleep, idle and locked heap passed\r\n",
+            );
+            debugcon::write_str("[DEBUG] ZYROS_KERNEL_SCHEDPOL_PASSED\r\n");
+        }
     }
 }
 
@@ -800,6 +908,9 @@ impl Schedpol {
 impl Failure {
     pub(super) fn report(&self) {
         use crate::arch::x86_64::serial;
+        #[cfg(feature = "qemu-cr3-scheduler-test")]
+        serial::write_str("[CR3G-FAIL] class=");
+        #[cfg(not(feature = "qemu-cr3-scheduler-test"))]
         serial::write_str("[SCHEDPOL-FAIL] class=");
         serial::write_str(self.class.name());
         for (key, value) in [
@@ -850,6 +961,7 @@ impl Failure {
             (" yield_sum=", self.snapshot.yield_sum),
             (" sleep_sum=", self.snapshot.sleep_sum),
             (" exits=", self.snapshot.exits),
+            (" kills=", self.snapshot.kills),
             (" current_id=", self.snapshot.current),
             (" preempt_min=", self.snapshot.preempt_min),
             (" preempt_max=", self.snapshot.preempt_max),
@@ -959,6 +1071,7 @@ mod tests {
             max_watermark: 1024,
             min_headroom: 15360,
             abort: 0,
+            ..Snapshot::default()
         }
     }
 

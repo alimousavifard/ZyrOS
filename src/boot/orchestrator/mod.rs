@@ -4480,6 +4480,28 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         .as_ref()
         .and_then(|candidate| candidate.mmio_mapping_candidate());
 
+    // CR3-02 (ADR-079): install the one-shot candidate context for
+    // the scheduler engine inside the APIC transaction. The erased
+    // pointers name orchestrator-frame locals that stay alive for
+    // exactly this window; the engine consumes the cell once,
+    // extends the candidate, switches to it, and switches back
+    // before returning. Production activation remains NO-GO.
+    #[cfg(feature = "qemu-cr3-scheduler-test")]
+    if !crate::cr3sched::context::install(crate::cr3sched::context::Context {
+        candidate_table: core::ptr::addr_of_mut!(critical_page_table) as u64,
+        inspector: core::ptr::addr_of!(page_table_inspector) as u64,
+        old_cr3: cpu_paging_state.raw_cr3() & !(1u64 << 63),
+        candidate_cr3: readiness.report.candidate_cr3_value(),
+        blocker_mask: readiness.report.blockers(),
+        hhdm_offset,
+    }) {
+        arch::x86_64::serial::write_str(
+            "[CR3G-FAIL] class=candidate-audit detail=0 retained=1\r\n",
+        );
+        debugcon_write_str("[DEBUG] ZYROS_CR3_SCHEDULER_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
     // Keep the one-shot Buddy page-table experiment out of the default boot path.
     #[cfg(feature = "qemu-buddy-page-table-test")]
     buddy_experiment::run(
@@ -4493,6 +4515,15 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         bootstrap_stack.start(),
         bootstrap_stack.end(),
     );
+
+    #[cfg(feature = "qemu-cr3-scheduler-test")]
+    if !crate::cr3sched::context::clear_verify() {
+        arch::x86_64::serial::write_str(
+            "[CR3G-FAIL] class=candidate-audit detail=1 retained=1\r\n",
+        );
+        debugcon_write_str("[DEBUG] ZYROS_CR3_SCHEDULER_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
 
     // CR3-01: sustained candidate-root operation in isolation. Returns
     // with the original root restored; the normal reclaim path below then
@@ -4615,7 +4646,14 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         arch::x86_64::serial::write_str(
             " root_was_active_sustained=1 returned_after_switch_back=1\r\n",
         );
-        #[cfg(not(feature = "qemu-cr3-sustained-test"))]
+        #[cfg(feature = "qemu-cr3-scheduler-test")]
+        arch::x86_64::serial::write_str(
+            " root_was_active_sched=1 returned_after_switch_back=1 additions_removed=1\r\n",
+        );
+        #[cfg(not(any(
+            feature = "qemu-cr3-sustained-test",
+            feature = "qemu-cr3-scheduler-test"
+        )))]
         arch::x86_64::serial::write_str(" root_never_active=1\r\n");
         debugcon_write_str("[DEBUG] ZYROS_CRITICAL_TABLE_FRAMES_RECLAIMED\r\n");
         report_bootstrap_stack_checkpoint(

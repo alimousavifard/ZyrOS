@@ -16,7 +16,8 @@ use core::arch::{
 };
 #[cfg(any(
     feature = "qemu-cr3-rollback-test",
-    feature = "qemu-cr3-sustained-test"
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
 ))]
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
@@ -1934,28 +1935,55 @@ pub unsafe fn switch_to_candidate_then_raise_ud(candidate_cr3: u64) -> bool {
 // diagnostic halt. Production activation remains NO-GO.
 // ---------------------------------------------------------------------------
 
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 static SUSTAINED_FAULT_ARMED: AtomicBool = AtomicBool::new(false);
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 static SUSTAINED_FAULT_RECOVERED: AtomicBool = AtomicBool::new(false);
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 static SUSTAINED_CANDIDATE_CR3: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 static SUSTAINED_GUARD_ADDRESS: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 static SUSTAINED_PROBE_RIP: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 static SUSTAINED_FAULT_CR2: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 static SUSTAINED_FAULT_ERROR: AtomicU64 = AtomicU64::new(u64::MAX);
 
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 extern "C" {
     fn zyros_cr3_sustained_guard_probe(address: u64) -> u64;
 }
 
 /// SMEP/SMAP advertisement from CPUID leaf 7 EBX (bits 7 and 20).
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 pub fn smep_smap_advertised() -> (bool, bool) {
     let maximum_leaf = __cpuid(0).eax;
     if maximum_leaf < 7 {
@@ -1973,7 +2001,10 @@ pub fn smep_smap_advertised() -> (bool, bool) {
 /// CPL 0, single BSP, interrupts disabled. Enabling SMAP faults on
 /// supervisor access to user pages; the caller must not touch user
 /// mappings while enabled (none exist in this profile).
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 pub unsafe fn enable_smep_smap_if_advertised() -> u64 {
     let (smep, smap) = smep_smap_advertised();
     let prior = unsafe { read_current_cr4() };
@@ -1995,7 +2026,10 @@ pub unsafe fn enable_smep_smap_if_advertised() -> u64 {
 /// # Safety
 /// Same contract as `enable_smep_smap_if_advertised`; `prior` must be the
 /// value it returned.
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 pub unsafe fn restore_cr4(prior: u64) {
     if unsafe { read_current_cr4() } != prior {
         unsafe { write_current_cr4(prior) };
@@ -2003,7 +2037,10 @@ pub unsafe fn restore_cr4(prior: u64) {
 }
 
 /// Current CR4 value for audit records.
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 pub fn current_cr4() -> u64 {
     unsafe { read_current_cr4() }
 }
@@ -2015,19 +2052,28 @@ pub fn current_cr4() -> u64 {
 /// Caller must have completed the 21-blocker audit, disabled interrupts,
 /// and proven the target root preserves kernel text/data, current stack,
 /// IDT/GDT/TSS, serial path and both roots' frames.
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 pub unsafe fn load_cr3_sustained(value: u64) {
     unsafe { write_cr3_and_flush(value) }
 }
 
 /// Observed CR3 with the write-only no-flush bit cleared.
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 pub fn observed_cr3() -> u64 {
     (unsafe { read_current_cr3() }) & !CR3_NO_FLUSH
 }
 
 /// Arm the one-shot guard-fault authorization for the sustained profile.
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 pub fn arm_sustained_guard_fault(candidate_cr3: u64, guard_address: u64) -> bool {
     if candidate_cr3 == 0 || guard_address == 0 {
         return false;
@@ -2050,7 +2096,10 @@ pub fn arm_sustained_guard_fault(candidate_cr3: u64, guard_address: u64) -> bool
 /// Consume the guard-fault authorization from the exception dispatcher.
 /// Returns the resume RIP only on an exact match of every field; the
 /// candidate root must still be active (no rollback is armed).
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 pub(super) fn authorize_sustained_guard_fault(
     vector: u64,
     error_code: u64,
@@ -2080,12 +2129,18 @@ pub(super) fn authorize_sustained_guard_fault(
     fault_rip.checked_add(3)
 }
 
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 pub fn sustained_guard_fault_recovered() -> bool {
     SUSTAINED_FAULT_RECOVERED.load(Ordering::Acquire)
 }
 
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 pub fn sustained_fault_evidence() -> (u64, u64) {
     (
         SUSTAINED_FAULT_CR2.load(Ordering::Acquire),
@@ -2100,8 +2155,51 @@ pub fn sustained_fault_evidence() -> (u64, u64) {
 /// # Safety
 /// Authorization must be armed for this exact address and candidate CR3,
 /// interrupts disabled, candidate root active.
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 pub unsafe fn run_sustained_guard_probe(guard_address: u64) {
+    unsafe {
+        zyros_cr3_sustained_guard_probe(guard_address);
+    }
+}
+
+/// CR3-02 (ADR-079): consume the one-shot guard authorization for a
+/// kill instead of a resume. Same exact field match as the sustained
+/// resume path (vector, error code, CPL, CR2, probe RIP, candidate
+/// CR3 observed active, one-shot CAS), plus the probe argument
+/// register must name the guard page. Returns true only on an exact
+/// match; the caller (scheduler engine) has already verified its own
+/// state (victim current/Running, lock depth zero, not in IRQ, tick
+/// ownership armed, frame inside the victim stack window) and never
+/// resumes the faulting context.
+#[cfg(feature = "qemu-cr3-scheduler-test")]
+pub(crate) fn authorize_guard_kill(
+    vector: u64,
+    error_code: u64,
+    fault_rip: u64,
+    fault_address: u64,
+    cs: u64,
+    argument: u64,
+) -> bool {
+    if argument != fault_address {
+        return false;
+    }
+    authorize_sustained_guard_fault(vector, error_code, fault_rip, fault_address, cs).is_some()
+}
+
+/// CR3-02: execute the guard probe read from the victim worker. The
+/// read faults on the candidate-only guard page; the dispatcher
+/// kills the victim under the armed authorization and never returns
+/// here. A return means the guard was mapped, which the victim
+/// reports as the retained `guard-mapped` failure.
+///
+/// # Safety
+/// Authorization must be armed for this exact address and candidate
+/// CR3, candidate root active, caller is the victim worker.
+#[cfg(feature = "qemu-cr3-scheduler-test")]
+pub unsafe fn run_guard_probe(guard_address: u64) {
     unsafe {
         zyros_cr3_sustained_guard_probe(guard_address);
     }

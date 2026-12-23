@@ -64,6 +64,8 @@ def require(condition, message):
 
 def check_sustained(serial):
     require("[CR3S-FAIL]" not in serial, "sustained failure record present")
+    require("[CR3G-" not in serial,
+            "CR3-02 records inside the sustained profile")
     for prefix in ("[CR3S-BASE]", "[CR3S-LOAD]", "[CR3S-UNDER]",
                    "[CR3S-FAULT]", "[CR3S-RESULT]"):
         require(serial.count(prefix) == 1, f"wrong {prefix} count")
@@ -133,6 +135,8 @@ def replay(directory, require_sustained):
         if path.name != profile_log.name:
             require("[CR3S-" not in data,
                     f"sustained records outside probe in {path.name}")
+            require("[CR3G-" not in data or path.name == "qemu-cr3-scheduler-serial.log",
+                    f"cr3-scheduler records outside probe in {path.name}")
     if require_sustained or profile_log.exists():
         require(profile_log.exists(), "cr3-sustained serial log missing")
         evidence = check_sustained(
