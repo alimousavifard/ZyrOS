@@ -7,6 +7,8 @@ use core::panic::PanicInfo;
 mod arch;
 mod boot;
 mod memory;
+#[cfg(feature = "qemu-kernel-threads-test")]
+mod thread;
 
 /// Stable assembly-to-Rust kernel entry symbol.
 #[no_mangle]

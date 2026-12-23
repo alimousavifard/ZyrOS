@@ -26,6 +26,8 @@ mod final_allocator_handoff;
 mod frame_smoke_test;
 #[cfg(feature = "qemu-kernel-heap-test")]
 mod kernel_heap;
+#[cfg(feature = "qemu-kernel-threads-test")]
+mod kernel_threads;
 mod machine_inventory;
 mod pmm_preparation;
 mod reservation_build;
@@ -4753,6 +4755,8 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
                 // this phase proves ownership and basic runtime allocation only.
                 #[cfg(feature = "qemu-kernel-heap-test")]
                 kernel_heap::run(&mut boot_buddy_manager, hhdm_offset);
+                #[cfg(feature = "qemu-kernel-threads-test")]
+                kernel_threads::run(&mut boot_buddy_manager, hhdm_offset);
                 core::hint::black_box(&boot_buddy_manager);
                 core::hint::black_box(&final_handoff_domain);
                 core::hint::black_box(&final_claim_set);

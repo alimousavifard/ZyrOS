@@ -8,6 +8,7 @@
 //! there is no retry and no production-boot change.
 
 #[cfg(any(
+    feature = "qemu-kernel-threads-test",
     feature = "qemu-lapic-calibration-test",
     feature = "qemu-lapic-prediction-test",
     feature = "qemu-lapic-expiry-test",

@@ -1,4 +1,44 @@
-## KH-01 — bounded kernel heap core pending CI
+## KT-01 — cooperative kernel threads pending CI
+
+Exact-commit CI run
+[51364507606](https://github.com/alimousavifard/ZyrOS/actions/runs/51364507606)
+(#381) passed on 2026-12-23 for PR #8 head
+`a8e4b51efe6a07575f143c46f103dcffeb937a1d` in 4m6s total (job
+4m3s) with all 24 smoke profiles. Accept KH-01 for the ADR-073
+scope; it was squash-merged to `main` as
+`c8a9c5abf53dd6304b629a880e1383d64d82c07f`.
+
+[ADR-074](decisions/ADR-074-cooperative-kernel-threads.md)
+documents the KT-01 candidate (`ZYR.02.02`, first package under
+that row). A separate `kernel-threads` image allocates TCBs from a
+KH-01 heap over a 64-frame Buddy arena, claims one 16 KiB Buddy
+stack per worker (canary zone, painted watermark, no guard page),
+and runs a fixed round-robin script: 4 workers x 64 yields with
+per-thread stack pattern verification, clean exit, capacity and
+misuse rejection, exact heap accounting back to zero and exact
+Buddy accounting equality at teardown. The switch saves only
+callee-saved registers and rsp with IF clear; there is no
+preemption, timer, scheduler policy, `GlobalAlloc`, production-boot
+or CR3 change. KH-02 service wiring is deferred until preemption
+(KS-01). Any mismatch retains every claim with a classed failure
+record.
+
+Require exact-commit CI with all 25 smoke profiles, all controls
+and the threads replay before accepting KT-01.
+
+### Quick checks from the source root
+
+```sh
+rustc --edition=2021 --test -D warnings src/thread.rs -o /tmp/zyros-threads
+/tmp/zyros-threads
+python3 -m unittest discover -s tests -p 'test_kernel_threads.py'
+python3 scripts/check_kernel_threads.py --replay-dir build --require-threads
+```
+
+The last check consumes the full boot diagnostics directory.
+
+## Historical KH-01 candidate before CI run 51364507606
+
 
 Exact-commit CI run
 [51356611838](https://github.com/alimousavifard/ZyrOS/actions/runs/51356611838)
@@ -26,17 +66,6 @@ introduced. Threads and scheduling remain open.
 
 Require exact-commit CI with all 24 smoke profiles, all controls
 and the heap replay before accepting KH-01.
-
-### Quick checks from the source root
-
-```sh
-rustc --edition=2021 --test -D warnings src/memory/heap.rs -o /tmp/zyros-heap
-/tmp/zyros-heap
-python3 -m unittest discover -s tests -p 'test_kernel_heap.py'
-python3 scripts/check_kernel_heap.py --replay-dir build --require-heap
-```
-
-The last check consumes the full boot diagnostics directory.
 
 ## Historical WP06-13 candidate before CI run 51356611838
 

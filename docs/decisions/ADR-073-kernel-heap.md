@@ -1,7 +1,9 @@
 # ADR-073: Bounded kernel heap core (KH-01)
 
-Status: KH-01 candidate, pending exact-commit CI with all 24 smoke
-profiles. WBS `ZYR.03.04` (Runtime memory service and Kernel Heap),
+Status: KH-01 accepted in exact-commit CI run 51364507606 (#381) on
+2026-12-23 (PR #8, head `a8e4b51efe6a07575f143c46f103dcffeb937a1d`,
+4m6s total, job 4m3s, all 24 smoke profiles); squash-merged to
+`main` as `c8a9c5abf53dd6304b629a880e1383d64d82c07f`. WBS `ZYR.03.04` (Runtime memory service and Kernel Heap),
 whose stated precondition — the ACPI/IRQ baseline — was met when WP06
 closed with live LAPIC delivery (ADR-072).
 
