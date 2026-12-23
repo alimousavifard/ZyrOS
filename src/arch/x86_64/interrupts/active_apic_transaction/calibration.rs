@@ -56,6 +56,36 @@ fn bounds(samples: [Sample; 3], mask: u32) -> Option<Measurement> {
     })
 }
 
+// Derive a one-shot load predicted to expire after about one nominal
+// millisecond (3,580 PM ticks) from the calibrated rate interval.
+// The load comes from the lower endpoint; the predicted interval
+// inverts the rate interval with outward integer rounding and one PM
+// tick of quantization at either end. Shared by masked expiry
+// (WP06-11) and live delivery (WP06-13) so both use identical math.
+pub(super) fn plan_one_ms(lower: u64, upper: u64) -> Option<(u32, u64, u64)> {
+    const TARGET_TICKS: u64 = 3_580;
+    if lower == 0 || upper < lower || (upper - lower).checked_mul(100)? > lower.checked_mul(3)? {
+        return None;
+    }
+    let hz = u64::from(HZ);
+    let initial = lower.checked_mul(TARGET_TICKS)?.checked_div(hz)?;
+    if !(100_000..=10_000_000).contains(&initial) {
+        return None;
+    }
+    let pred_min = hz.checked_mul(initial)?.div_ceil(upper).checked_sub(1)?;
+    let pred_max = hz
+        .checked_mul(initial)?
+        .checked_div(lower)?
+        .checked_add(1)?;
+    if pred_min == 0
+        || pred_max < pred_min
+        || (pred_max - pred_min).checked_mul(100)? > pred_min.checked_mul(15)?
+    {
+        return None;
+    }
+    Some((u32::try_from(initial).ok()?, pred_min, pred_max))
+}
+
 #[inline(never)]
 pub(super) fn capture<const N: usize>(
     clock: Clock,

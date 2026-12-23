@@ -518,6 +518,14 @@ class GateReplayTests(unittest.TestCase):
             self.assertNotEqual(cli("--require-delivery-prep").returncode, 0)
             put("lapic-delivery-prep-debugcon", (d / "qemu-lapic-isr-debugcon.log").read_text())
             self.assertEqual(cli("--require-delivery-prep").returncode, 0)
+            self.assertNotEqual(cli("--require-delivery").returncode, 0)
+            put("lapic-delivery-serial", DeliveryTests.sample() + "[ OK ] ZyrOS is alive. CPU halted safely.\n")
+            self.assertNotEqual(cli("--require-delivery").returncode, 0)
+            put("lapic-delivery-debugcon", (d / "qemu-lapic-isr-debugcon.log").read_text())
+            self.assertEqual(cli("--require-delivery").returncode, 0)
+            put("irq-timer-debugcon", DeliveryTests.result)
+            with self.assertRaises(ValueError):
+                replay_directory(d)
             put("irq-timer-debugcon", DeliveryPrepTests.result)
             with self.assertRaises(ValueError):
                 replay_directory(d)
@@ -1078,5 +1086,82 @@ class DeliveryPrepTests(unittest.TestCase):
                 check_cycle(data, self.profile)
         for other in (CalibrationTests.profile, PredictionTests.profile,
                       ExpiryTests.profile, CountdownTests.profile, TimerStateTests.profile):
+            with self.assertRaises(ValueError):
+                check_cycle(good, other)
+
+
+class DeliveryTests(unittest.TestCase):
+    profile = "qemu-lapic-delivery"
+    base = ("[APIC-LIVE-DELIVERY-BASE] svr=0x00000000000001ff tpr=0x0000000000000000 "
+            "lvt_thermal=0x0000000000010000 lvt_perf=0x0000000000010000 "
+            "lvt_lint0=0x0000000000010000 lvt_lint1=0x0000000000010000 "
+            "lvt_error=0x0000000000010000 lvtt=65536 unmasked_lvt=0 "
+            "irr_idle=1 isr_idle=1")
+    result = ("[APIC-LIVE-DELIVERY-RESULT] masked=0 vector=64 ticks=1 hardware_eoi=1 "
+              "spurious=0 isr_evidence=1 irr_pending=0 isr_active=0 if=0 "
+              "gates_restored=1 initial=999900 elapsed_min_pm=3575 "
+              "elapsed_max_pm=3580 pred_min_pm=3578 pred_max_pm=3580 polls=3577 "
+              "masked_lvt=0 svr_writes=0 count_writes=4 lvtt_writes=3 "
+              "stopped=1 restored=1")
+
+    @classmethod
+    def sample(cls, width=24, shift=0):
+        at = lambda value: (value - shift) % (1 << width)
+        load = (f"[APIC-LIVE-DELIVERY-LOAD] lvtt=64 initial=999900 "
+                f"before={at(28648)} after={at(28650)} "
+                f"pred_min_pm=3578 pred_max_pm=3580")
+        return CalibrationTests.sample(width, shift).replace(
+            CalibrationTests.rate,
+            "\n".join([CalibrationTests.rate, cls.base, load, cls.result]))
+
+    def test_live_delivery_across_pm_wrap(self):
+        for width in (24, 32):
+            for shift in (0, 1, 28646, 32234):
+                check_plan(self.sample(width, shift).replace("\n", "\r\n"), self.profile)
+
+    def test_svr_disabled_and_unmasked_lvt_recomputed(self):
+        good = self.sample().replace(
+            "svr=0x00000000000001ff", "svr=0x00000000000000ff").replace(
+            "svr_writes=0", "svr_writes=2").replace(
+            "lvt_lint0=0x0000000000010000", "lvt_lint0=0x0000000000000040").replace(
+            "unmasked_lvt=0", "unmasked_lvt=1").replace(
+            "masked_lvt=0", "masked_lvt=1")
+        check_cycle(good, self.profile)
+        with self.assertRaises(ValueError):
+            check_cycle(good.replace("svr_writes=2", "svr_writes=0"), self.profile)
+        with self.assertRaises(ValueError):
+            check_cycle(good.replace("masked_lvt=1", "masked_lvt=0"), self.profile)
+
+    def test_reject_partial_unsafe_or_inconsistent_evidence(self):
+        for old, new in (("ticks=1", "ticks=0"), ("ticks=1", "ticks=2"),
+                         ("hardware_eoi=1", "hardware_eoi=0"),
+                         ("spurious=0", "spurious=1"),
+                         ("isr_evidence=1", "isr_evidence=0"),
+                         ("irr_pending=0", "irr_pending=1"),
+                         ("isr_active=0", "isr_active=1"), ("if=0", "if=1"),
+                         ("gates_restored=1", "gates_restored=0"),
+                         ("tpr=0x0000000000000000", "tpr=0x0000000000000040"),
+                         ("svr=0x00000000000001ff", "svr=0x00000000000001fe"),
+                         ("lvtt=64", "lvtt=65536"),
+                         ("initial=999900 before", "initial=999901 before"),
+                         ("elapsed_max_pm=3580", "elapsed_max_pm=3577"),
+                         ("elapsed_min_pm=3575", "elapsed_min_pm=3581"),
+                         ("polls=3577", "polls=131073"),
+                         ("count_writes=4", "count_writes=3"),
+                         ("lvtt_writes=3", "lvtt_writes=2"),
+                         ("stopped=1", "stopped=0"), ("restored=1", "restored=0")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                check_cycle(self.sample().replace(old, new), self.profile)
+
+    def test_require_order_and_isolation(self):
+        good = self.sample()
+        for data in (good + self.result, good.replace(self.result, "") + self.result,
+                     CalibrationTests.sample(), DeliveryPrepTests.sample(),
+                     ExpiryTests.sample()):
+            with self.assertRaises(ValueError):
+                check_cycle(data, self.profile)
+        for other in (CalibrationTests.profile, PredictionTests.profile,
+                      ExpiryTests.profile, DeliveryPrepTests.profile,
+                      CountdownTests.profile, TimerStateTests.profile):
             with self.assertRaises(ValueError):
                 check_cycle(good, other)

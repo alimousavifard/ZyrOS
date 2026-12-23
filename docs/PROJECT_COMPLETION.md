@@ -20,9 +20,13 @@ independent masked one-shot window and real masked expiry to zero
 against that rate and was accepted in exact-commit CI run
 51276198068 on 2026-12-23 (PR #5, head `f1599cd`, job 3m37s, all
 21 smoke profiles; squash-merged to `main` as `95c4b27`). WP06-12
-audits the delivery registers and IDT gate lifetime in a 22nd
-profile and awaits CI.
-Hardware delivery, device acknowledgement and scheduling remain open.
+audited the delivery registers and IDT gate lifetime in a 22nd
+profile and was accepted in exact-commit CI run 51282631768
+(#376) on 2026-12-23 (PR #6, head `30b9bb1`, 3m31s total, job
+3m27s, all 22 smoke profiles; squash-merged to `main` as
+`a3fe51f`). WP06-13 attempts one live unmasked one-shot delivery
+with a real EOI in a 23rd profile and awaits CI.
+Scheduling remains open.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

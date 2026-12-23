@@ -17,7 +17,8 @@ use crate::memory::VirtualAddress;
 #[cfg_attr(
     any(
         feature = "qemu-irq-entry-test",
-        feature = "qemu-lapic-delivery-prep-test"
+        feature = "qemu-lapic-delivery-prep-test",
+        feature = "qemu-lapic-delivery-test"
     ),
     derive(PartialEq, Eq)
 )]
@@ -830,3 +831,297 @@ zyros_delivery_prep_spurious_entry:
     .size zyros_delivery_prep_spurious_entry, .-zyros_delivery_prep_spurious_entry
     "#
 );
+
+// WP06-13. Live delivery gates and handler. The timer handler may
+// only claim ownership exactly once, tick exactly once, read ISR
+// bank 2 as in-service evidence and write exactly one EOI through
+// the published cell; it never logs, allocates, locks or
+// re-enables IF. The spurious handler counts and never
+// acknowledges (ADR-034). A duplicate or out-of-window timer entry
+// halts with IF clear and no EOI: retained failure, never acked.
+// The EOI cell is zero outside the installed window, so a stray
+// entry cannot touch the device.
+#[cfg(feature = "qemu-lapic-delivery-test")]
+pub(crate) mod delivery {
+    use super::{IdtEntry, IdtTable, IDT};
+    use crate::arch::x86_64::activation;
+    use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
+
+    // Ownership states mirror the host model in delivery_prep.rs.
+    const IDLE: u8 = 0;
+    const ARMED: u8 = 1;
+    const IN_SERVICE: u8 = 2;
+    const ACKED: u8 = 3;
+    const CLOSED: u8 = 4;
+    const RETAINED: u8 = 5;
+
+    static STATE: AtomicU8 = AtomicU8::new(IDLE);
+    static TICKS: AtomicU32 = AtomicU32::new(0);
+    static EOIS: AtomicU32 = AtomicU32::new(0);
+    static SPURIOUS: AtomicU32 = AtomicU32::new(0);
+    static ISR_EVIDENCE: AtomicU32 = AtomicU32::new(0);
+    static BASE: AtomicU64 = AtomicU64::new(0);
+
+    extern "C" {
+        fn zyros_delivery_timer_entry();
+        fn zyros_delivery_spurious_entry();
+    }
+
+    // Returns 1 to resume, 0 to halt with IF clear.
+    extern "C" fn dispatch(vector: u64) -> u32 {
+        if vector == 0xff {
+            SPURIOUS.fetch_add(1, Ordering::SeqCst);
+            return 1;
+        }
+        if vector != 0x40
+            || STATE
+                .compare_exchange(ARMED, IN_SERVICE, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            || TICKS
+                .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            return 0;
+        }
+        let base = BASE.load(Ordering::SeqCst);
+        if base == 0 {
+            return 0;
+        }
+        // SAFETY: base is the audited UC APIC window published by
+        // install while the mapping owner holds every frame; the
+        // offsets are the aligned ISR bank 2 and EOI registers.
+        unsafe {
+            let isr = core::ptr::read_volatile(core::ptr::without_provenance::<u32>(
+                (base + 0x120) as usize,
+            ));
+            if isr & (1 << (0x40 % 32)) != 0 {
+                ISR_EVIDENCE.store(1, Ordering::SeqCst);
+            }
+            if EOIS
+                .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return 0;
+            }
+            core::ptr::write_volatile(
+                core::ptr::without_provenance_mut::<u32>((base + 0xb0) as usize),
+                0,
+            );
+        }
+        let _ = STATE.compare_exchange(IN_SERVICE, ACKED, Ordering::SeqCst, Ordering::SeqCst);
+        1
+    }
+
+    fn slots() -> Option<(*mut IdtEntry, *mut IdtEntry, u16)> {
+        // SAFETY: the final IDT belongs exclusively to the BSP with
+        // IF clear and no other CPU is online.
+        unsafe {
+            let table = core::ptr::addr_of_mut!(IDT.entries).cast::<IdtEntry>();
+            let idtr = activation::read_current_idtr();
+            let cs = activation::read_current_cs_selector();
+            if idtr.base() != table as u64
+                || idtr.limit() as usize + 1 != size_of::<IdtTable>()
+                || cs == 0
+                || cs & 7 != 0
+            {
+                return None;
+            }
+            Some((table.add(0x40), table.add(0xff), cs))
+        }
+    }
+
+    pub(crate) fn install(base: u64) -> bool {
+        if activation::interrupts_enabled()
+            || STATE.load(Ordering::SeqCst) != IDLE
+            || TICKS.load(Ordering::SeqCst) != 0
+            || EOIS.load(Ordering::SeqCst) != 0
+            || SPURIOUS.load(Ordering::SeqCst) != 0
+            || BASE.load(Ordering::SeqCst) != 0
+            || base == 0
+        {
+            return false;
+        }
+        let Some((timer, spurious, cs)) = slots() else {
+            return false;
+        };
+        // SAFETY: both slots must be vacant before either is
+        // borrowed; IF is clear and the caller retains the mapping
+        // until remove or retained failure.
+        unsafe {
+            if timer.read_volatile() != IdtEntry::MISSING
+                || spurious.read_volatile() != IdtEntry::MISSING
+            {
+                return false;
+            }
+            let timer_gate =
+                IdtEntry::interrupt_gate(zyros_delivery_timer_entry as *const () as u64, cs, 0);
+            let spurious_gate =
+                IdtEntry::interrupt_gate(zyros_delivery_spurious_entry as *const () as u64, cs, 0);
+            timer.write_volatile(timer_gate);
+            spurious.write_volatile(spurious_gate);
+            let installed =
+                timer.read_volatile() == timer_gate && spurious.read_volatile() == spurious_gate;
+            if installed {
+                BASE.store(base, Ordering::SeqCst);
+            }
+            installed && !activation::interrupts_enabled()
+        }
+    }
+
+    pub(crate) fn arm() -> bool {
+        !activation::interrupts_enabled()
+            && STATE
+                .compare_exchange(IDLE, ARMED, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+    }
+
+    pub(crate) struct Window {
+        pub(crate) polls: u32,
+        pub(crate) tick_seen: bool,
+        pub(crate) if_clear: bool,
+        pub(crate) last_zero_pm: u32,
+        pub(crate) end_pm: u32,
+    }
+
+    // The one bounded STI window: poll the tick cell with `pause`
+    // until delivery, the PM budget or the poll cap, then `cli`
+    // on every path and verify IF clear.
+    pub(crate) fn window(pm: &mut dyn FnMut() -> u32, budget_pm: u64, mask: u32) -> Window {
+        let start = pm();
+        let mut last_zero_pm = start;
+        let mut polls = 0u32;
+        let mut tick_seen = false;
+        // SAFETY: gates are installed, ownership is armed, the
+        // producer is the one masked-then-unmasked one-shot timer
+        // and every other LVT entry is masked; IF is cleared again
+        // below before returning on every path.
+        unsafe {
+            core::arch::asm!("sti", options(nomem, nostack));
+            loop {
+                if TICKS.load(Ordering::SeqCst) != 0 {
+                    tick_seen = true;
+                    break;
+                }
+                last_zero_pm = pm();
+                polls += 1;
+                if polls >= 131_072
+                    || u64::from(last_zero_pm.wrapping_sub(start) & mask) > budget_pm
+                {
+                    break;
+                }
+                core::arch::asm!("pause", options(nomem, nostack));
+            }
+            core::arch::asm!("cli", options(nomem, nostack));
+        }
+        Window {
+            polls,
+            tick_seen,
+            if_clear: !activation::interrupts_enabled(),
+            last_zero_pm,
+            end_pm: pm(),
+        }
+    }
+
+    pub(crate) fn snapshot() -> (u32, u32, u32, u32) {
+        (
+            TICKS.load(Ordering::SeqCst),
+            EOIS.load(Ordering::SeqCst),
+            SPURIOUS.load(Ordering::SeqCst),
+            ISR_EVIDENCE.load(Ordering::SeqCst),
+        )
+    }
+
+    pub(crate) fn remove() -> bool {
+        if activation::interrupts_enabled()
+            || STATE
+                .compare_exchange(ACKED, CLOSED, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            return false;
+        }
+        let Some((timer, spurious, _)) = slots() else {
+            return false;
+        };
+        // SAFETY: closure already proved the producer stopped and
+        // IRR/ISR idle with IF clear; no entry can arrive while
+        // the slots are restored.
+        unsafe {
+            spurious.write_volatile(IdtEntry::MISSING);
+            timer.write_volatile(IdtEntry::MISSING);
+            let vacant = timer.read_volatile() == IdtEntry::MISSING
+                && spurious.read_volatile() == IdtEntry::MISSING;
+            if vacant {
+                BASE.store(0, Ordering::SeqCst);
+            }
+            vacant && !activation::interrupts_enabled()
+        }
+    }
+
+    pub(crate) fn retain() {
+        // SAFETY: clearing IF is always safe; gates, mapping and
+        // ownership stay retained for diagnosis.
+        unsafe {
+            core::arch::asm!("cli", options(nomem, nostack));
+        }
+        STATE.store(RETAINED, Ordering::SeqCst);
+    }
+
+    core::arch::global_asm!(
+        r#"
+        .section .text.delivery,"ax"
+        .macro DELIVERY_ENTRY name, vector
+        .global \name
+        .type \name,@function
+        \name:
+            cld
+            push \vector
+            push rax
+            push rbx
+            push rcx
+            push rdx
+            push rsi
+            push rdi
+            push rbp
+            push r8
+            push r9
+            push r10
+            push r11
+            push r12
+            push r13
+            push r14
+            push r15
+            mov r12, rsp
+            mov rdi, [rsp + 120]
+            and rsp, -16
+            call {handler}
+            cmp eax, 1
+            jne .Ldelivery_halt
+            mov rsp, r12
+            pop r15
+            pop r14
+            pop r13
+            pop r12
+            pop r11
+            pop r10
+            pop r9
+            pop r8
+            pop rbp
+            pop rdi
+            pop rsi
+            pop rdx
+            pop rcx
+            pop rbx
+            pop rax
+            add rsp, 8
+            iretq
+        .endm
+        DELIVERY_ENTRY zyros_delivery_timer_entry, 64
+        DELIVERY_ENTRY zyros_delivery_spurious_entry, 255
+        .Ldelivery_halt:
+            cli
+            hlt
+            jmp .Ldelivery_halt
+        "#,
+        handler = sym dispatch,
+    );
+}

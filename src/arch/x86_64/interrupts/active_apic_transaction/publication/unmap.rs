@@ -8,6 +8,53 @@ mod mask;
 
 const FAILED: Error = Error::LiveUnmapFailed;
 
+// WP06-13 gate lifetime adapter: the exceptions module owns the
+// IDT slots, handler atomics and the one bounded STI window.
+#[cfg(feature = "qemu-lapic-delivery-test")]
+struct DeliveryGates;
+
+#[cfg(feature = "qemu-lapic-delivery-test")]
+impl super::super::delivery::Gates for DeliveryGates {
+    fn install(&mut self) -> bool {
+        use crate::arch::x86_64::interrupts::active_apic_mapping::APIC_MMIO_WINDOW_BASE;
+        crate::arch::x86_64::exceptions::delivery::install(APIC_MMIO_WINDOW_BASE)
+    }
+    fn arm(&mut self) -> bool {
+        crate::arch::x86_64::exceptions::delivery::arm()
+    }
+    fn window(
+        &mut self,
+        pm: &mut dyn FnMut() -> u32,
+        budget_pm: u64,
+        mask: u32,
+    ) -> super::super::delivery::Window {
+        let window = crate::arch::x86_64::exceptions::delivery::window(pm, budget_pm, mask);
+        super::super::delivery::Window {
+            polls: window.polls,
+            tick_seen: window.tick_seen,
+            if_clear: window.if_clear,
+            last_zero_pm: window.last_zero_pm,
+            end_pm: window.end_pm,
+        }
+    }
+    fn snapshot(&mut self) -> super::super::delivery::Snapshot {
+        let (ticks, eois, spurious, isr_evidence) =
+            crate::arch::x86_64::exceptions::delivery::snapshot();
+        super::super::delivery::Snapshot {
+            ticks,
+            eois,
+            spurious,
+            isr_evidence,
+        }
+    }
+    fn remove(&mut self) -> bool {
+        crate::arch::x86_64::exceptions::delivery::remove()
+    }
+    fn retain(&mut self) {
+        crate::arch::x86_64::exceptions::delivery::retain()
+    }
+}
+
 // The ordinary path permits only a sticky Accessed transition. The
 // one written leaf of an isolated device probe requires exact A+D.
 #[inline(never)]
@@ -179,7 +226,8 @@ unsafe fn sample_ioapic() -> Result<(Option<(u32, u32)>, u32), Error> {
     feature = "qemu-lapic-calibration-test",
     feature = "qemu-lapic-prediction-test",
     feature = "qemu-lapic-expiry-test",
-    feature = "qemu-lapic-delivery-prep-test"
+    feature = "qemu-lapic-delivery-prep-test",
+    feature = "qemu-lapic-delivery-test"
 ))]
 fn clear_written_leaf(
     reader: &AuditedPathReader<'_>,
@@ -193,7 +241,8 @@ fn clear_written_leaf(
         feature = "qemu-lapic-calibration-test",
         feature = "qemu-lapic-prediction-test",
         feature = "qemu-lapic-expiry-test",
-        feature = "qemu-lapic-delivery-prep-test"
+        feature = "qemu-lapic-delivery-prep-test",
+        feature = "qemu-lapic-delivery-test"
     )) {
         0
     } else {
@@ -228,7 +277,8 @@ struct Progress {
         feature = "qemu-lapic-calibration-test",
         feature = "qemu-lapic-prediction-test",
         feature = "qemu-lapic-expiry-test",
-        feature = "qemu-lapic-delivery-prep-test"
+        feature = "qemu-lapic-delivery-prep-test",
+        feature = "qemu-lapic-delivery-test"
     ))]
     timer_written: bool,
     cleared: usize,
@@ -261,7 +311,8 @@ fn drain(
                 feature = "qemu-lapic-calibration-test",
                 feature = "qemu-lapic-prediction-test",
                 feature = "qemu-lapic-expiry-test",
-                feature = "qemu-lapic-delivery-prep-test"
+                feature = "qemu-lapic-delivery-prep-test",
+                feature = "qemu-lapic-delivery-test"
             ))]
             let written = step == 0 && progress.timer_written;
             #[cfg(any(
@@ -271,7 +322,8 @@ fn drain(
                 feature = "qemu-lapic-calibration-test",
                 feature = "qemu-lapic-prediction-test",
                 feature = "qemu-lapic-expiry-test",
-                feature = "qemu-lapic-delivery-prep-test"
+                feature = "qemu-lapic-delivery-prep-test",
+                feature = "qemu-lapic-delivery-test"
             ))]
             if written {
                 clear_written_leaf(reader, frames[2], fresh)?
@@ -285,7 +337,8 @@ fn drain(
                 feature = "qemu-lapic-calibration-test",
                 feature = "qemu-lapic-prediction-test",
                 feature = "qemu-lapic-expiry-test",
-                feature = "qemu-lapic-delivery-prep-test"
+                feature = "qemu-lapic-delivery-prep-test",
+                feature = "qemu-lapic-delivery-test"
             )))]
             clear(reader, frames[2], 1, step, leaf_word(fresh, step)?)?
         } else {
@@ -607,11 +660,14 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                     feature = "qemu-lapic-calibration-test",
                     feature = "qemu-lapic-prediction-test",
                     feature = "qemu-lapic-expiry-test",
-                    feature = "qemu-lapic-delivery-prep-test"
+                    feature = "qemu-lapic-delivery-prep-test",
+                    feature = "qemu-lapic-delivery-test"
                 ))]
                 let measured = {
                     #[cfg(feature = "qemu-lapic-calibration-test")]
                     use crate::arch::x86_64::interrupts::active_apic_transaction::calibration as probe;
+                    #[cfg(feature = "qemu-lapic-delivery-test")]
+                    use crate::arch::x86_64::interrupts::active_apic_transaction::delivery as probe;
                     #[cfg(feature = "qemu-lapic-delivery-prep-test")]
                     use crate::arch::x86_64::interrupts::active_apic_transaction::delivery_prep as probe;
                     #[cfg(feature = "qemu-lapic-expiry-test")]
@@ -627,27 +683,36 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                     // SAFETY: same audited UC mapping, held tokens, IF clear and sole BSP.
                     // The private probe reads aligned registers and its only write
                     // capabilities are the initial count and, for expiry, LVTT
-                    // values that both keep the mask set.
+                    // values that both keep the mask set. Delivery (WP06-13)
+                    // additionally writes SVR/LVT/LVTT inside its armed window
+                    // and restores every value before returning.
                     let result = probe::probe(
                         #[cfg(any(
                             feature = "qemu-lapic-calibration-test",
                             feature = "qemu-lapic-prediction-test",
                             feature = "qemu-lapic-expiry-test",
-                            feature = "qemu-lapic-delivery-prep-test"
+                            feature = "qemu-lapic-delivery-prep-test",
+                            feature = "qemu-lapic-delivery-test"
                         ))]
                         candidate.clock,
                         #[cfg(any(
                             feature = "qemu-lapic-calibration-test",
                             feature = "qemu-lapic-prediction-test",
                             feature = "qemu-lapic-expiry-test",
-                            feature = "qemu-lapic-delivery-prep-test"
+                            feature = "qemu-lapic-delivery-prep-test",
+                            feature = "qemu-lapic-delivery-test"
                         ))]
                         crate::arch::x86_64::pm_clock::Clock::read_port,
                         &sample,
                         &words,
                         |offset| unsafe { read_volatile(without_provenance::<u32>(BASE + offset)) },
+                        #[cfg(not(feature = "qemu-lapic-delivery-test"))]
                         |value| unsafe {
                             write_volatile(without_provenance_mut::<u32>(BASE + 0x380), value)
+                        },
+                        #[cfg(feature = "qemu-lapic-delivery-test")]
+                        |offset, value| unsafe {
+                            write_volatile(without_provenance_mut::<u32>(BASE + offset), value)
                         },
                         #[cfg(feature = "qemu-lapic-expiry-test")]
                         |value| unsafe {
@@ -655,8 +720,16 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                         },
                         #[cfg(feature = "qemu-lapic-delivery-prep-test")]
                         crate::arch::x86_64::exceptions::probe_delivery_gates,
-                    )
-                    .ok_or(FAILED)?;
+                        #[cfg(feature = "qemu-lapic-delivery-test")]
+                        &mut DeliveryGates,
+                    );
+                    #[cfg(feature = "qemu-lapic-delivery-test")]
+                    let result = result.map_err(|failure| {
+                        failure.report();
+                        FAILED
+                    })?;
+                    #[cfg(not(feature = "qemu-lapic-delivery-test"))]
+                    let result = result.ok_or(FAILED)?;
                     progress.timer_written = true;
                     verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
                     result
@@ -672,7 +745,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                     feature = "qemu-lapic-calibration-test",
                     feature = "qemu-lapic-prediction-test",
                     feature = "qemu-lapic-expiry-test",
-                    feature = "qemu-lapic-delivery-prep-test"
+                    feature = "qemu-lapic-delivery-prep-test",
+                    feature = "qemu-lapic-delivery-test"
                 ))]
                 measured.report();
                 #[cfg(feature = "qemu-lapic-countdown-test")]
@@ -693,7 +767,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
         feature = "qemu-lapic-calibration-test",
         feature = "qemu-lapic-prediction-test",
         feature = "qemu-lapic-expiry-test",
-        feature = "qemu-lapic-delivery-prep-test"
+        feature = "qemu-lapic-delivery-prep-test",
+        feature = "qemu-lapic-delivery-test"
     ))]
     if !progress.timer_written {
         return Err(FAILED);
