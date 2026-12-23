@@ -13,7 +13,8 @@ pub mod frame;
     feature = "qemu-kernel-heap-test",
     feature = "qemu-kernel-threads-test",
     feature = "qemu-kernel-sched-test",
-    feature = "qemu-kernel-sched-policy-test"
+    feature = "qemu-kernel-sched-policy-test",
+    feature = "qemu-cr3-sustained-test"
 ))]
 pub mod heap;
 pub mod map;

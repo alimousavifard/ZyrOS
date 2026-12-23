@@ -47,8 +47,12 @@ accepted in exact-commit CI run 51408585145 (#387) on 2026-12-23
 (PR #11, head `7d68627`, 3m51s total, job 3m47s, all 27 smoke
 profiles; squash-merged to `main` as `10dafd2`). KS-01b
 (scheduler policy and KH-02 lock discipline, `ZYR.02.02` and
-`ZYR.03.04`, ADR-077) is the next candidate in a 28th profile and
-awaits CI.
+`ZYR.03.04`, ADR-077) was accepted in exact-commit CI run
+51415155561 (#389) on 2026-12-23 (PR #12, head `d4910e3`, 4m20s
+total, job 4m17s, all 28 smoke profiles; squash-merged to `main`
+as `87be57d`). CR3-01 (sustained candidate-root operation,
+`ZYR.03.03`, ADR-078) is the next candidate in a 29th profile and
+awaits CI; production CR3 activation remains NO-GO.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

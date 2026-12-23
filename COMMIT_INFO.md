@@ -1,3 +1,24 @@
+## CR3-01 — sustained candidate-root operation
+
+- `feat(cr3): prove sustained candidate-root operation in isolation`
+- Based on `87be57d27cd846851cafcd7b8e8531080eb0510a` on `main`.
+  KS-01b was accepted in exact-commit CI run `51415155561` (#389)
+  on 2026-12-23 (PR #12, head `d4910e3`, 4m20s total, job 4m17s,
+  all 28 profiles) and squash-merged as that commit. Acceptance is
+  recorded in STATUS, README, PROJECT_COMPLETION, WBS, ADR-077 and
+  the decisions index.
+- Require sustained candidate-root operation in an isolated q35
+  image (29th profile): in-boot 21-blocker audit with mask exactly
+  the production NO-GO bit, CR3 switch with IF=0, deterministic
+  heap/Buddy/serial/HHDM workload under the candidate, exactly one
+  authorized guard `#PF` recovered under the candidate, exact
+  switch-back, and full candidate-frame reclamation through the
+  normal reclaim path, with host transition-model tests and
+  independent replay. SMEP/SMAP enabled only if advertised, CR4
+  restored exactly. No production activation, scheduler-under-
+  candidate, user mappings, or production-boot change; the NO-GO
+  boundary is unchanged.
+
 ## KS-01b — scheduler policy and KH-02 locks
 
 - `feat(sched): prove scheduler policy and KH-02 lock discipline in isolation`

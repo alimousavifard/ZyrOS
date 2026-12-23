@@ -794,7 +794,7 @@ else
     echo "BOOT DIAGNOSIS: detached critical page-table frames were not reclaimed after the read-only audit." >&2
     exit 1
   fi
-  if ! grep -Eq '\[PMM-CRITICAL-TABLES-RECLAIMED\] capacity=[1-9][0-9]* used=[1-9][0-9]* zeroed=[1-9][0-9]* returned=[1-9][0-9]* root_never_active=1' "$SERIAL_LOG" 2>/dev/null; then
+  if ! grep -Eq '\[PMM-CRITICAL-TABLES-RECLAIMED\] capacity=[1-9][0-9]* used=[1-9][0-9]* zeroed=[1-9][0-9]* returned=[1-9][0-9]* (root_never_active=1|root_was_active_sustained=1 returned_after_switch_back=1)' "$SERIAL_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: critical page-table frame reclamation report is missing or inconsistent." >&2
     exit 1
   fi

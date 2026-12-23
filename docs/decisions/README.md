@@ -72,6 +72,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [074](ADR-074-cooperative-kernel-threads.md) | Cooperative kernel threads | KT-01 accepted in CI run 51377921106 (PR #9, merged 79485b7) |
 | [075](ADR-075-periodic-lapic-tick.md) | Periodic LAPIC tick with exactly-N delivery and controlled stop | TM-01 accepted in CI run 51390568106 (PR #10, merged dab0fcc) |
 | [076](ADR-076-preemptive-kernel-scheduling.md) | Preemptive kernel-thread scheduling mechanism | KS-01a accepted in CI run 51408585145 (PR #11, merged 10dafd2) |
-| [077](ADR-077-scheduler-policy-kh02-locks.md) | Scheduler policy and KH-02 lock discipline | KS-01b pending CI |
+| [077](ADR-077-scheduler-policy-kh02-locks.md) | Scheduler policy and KH-02 lock discipline | KS-01b accepted in CI run 51415155561 (PR #12, merged 87be57d) |
+| [078](ADR-078-sustained-candidate-root.md) | Sustained candidate-root operation in isolation | CR3-01 pending CI |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.
