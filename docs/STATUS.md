@@ -1,4 +1,61 @@
-## KS-01a — preemptive kernel-thread scheduling pending CI
+## KS-01b — scheduler policy and KH-02 locks pending CI
+
+Exact-commit CI run
+[51408585145](https://github.com/alimousavifard/ZyrOS/actions/runs/51408585145)
+(#387) passed on 2026-12-23 for PR #11 head
+`7d686270f07557a23ff0c6c52a42a72ee8e312c4` in 3m51s total (job
+3m47s) with all 27 smoke profiles. Accept KS-01a for the ADR-076
+scope; it was squash-merged to `main` as
+`10dafd272029b1e8a6be0ed9fcbcbf72ae9460a7`. The preemption
+mechanism is proven; policy and KH-02 are the next package.
+
+[ADR-077](decisions/ADR-077-scheduler-policy-kh02-locks.md)
+documents the KS-01b candidate (`ZYR.02.02` and `ZYR.03.04`). A
+separate `kernel-sched-policy` image (28th profile, `[SCHEDPOL-`
+records distinct from the KS-01a `[SCHED-` prefix, contamination
+checked both ways) repeats the calibration and read-only audit
+in-boot and runs four script workers on a bounded FIFO run queue
+with quantum 4 ticks (reset on dispatch, leftover never banked),
+exactly 8 yields and two staggered sleeps (4/8/12/16 ticks) per
+worker, the boot context as idle waiting with `sti; hlt` while
+every live worker is blocked, level-triggered exactly-once wake,
+and 16 locked heap blocks per worker under KH-02 IRQ-save lock
+discipline (save IF, clear IF, depth counter, exact IF restore,
+deferred-preemption check at unlock, no allocation in IRQ
+context, lock never held across a switch; single-BSP IF
+discipline, not an SMP spinlock, `GlobalAlloc` deferred). Tick
+classification (preempt, quantum, solo, idle, stop) and
+switch-cause accounting (preemptions, yields, sleep switches,
+exits, boot dispatches, idle dispatches) are exact identities
+recomputed by the replay checker; sleep duration is
+lower-bounded only, the 512-tick cap aborts classed, PM elapsed
+bounds are loose and stall-tolerant, and closure requires heap
+zero, Buddy equality and APIC baseline equality except the one
+named KS-01a closure IRR bit. Resources come from the inherited
+profile-only Buddy zone and 8-frame heap arena. No priorities,
+SMP locking, `GlobalAlloc`, IOAPIC routing, production-boot or
+CR3 change is introduced.
+
+Require exact-commit CI with all 28 smoke profiles, all controls
+and the scheduler-policy replay before accepting KS-01b.
+
+### Quick checks from the source root
+
+```sh
+MODEL=src/schedpol.rs
+rustc --edition=2021 --test -D warnings "$MODEL" -o /tmp/zyros-model
+/tmp/zyros-model
+MODEL=src/arch/x86_64/interrupts/active_apic_transaction/timer_lifecycle.rs
+rustc --edition=2021 --test -D warnings "$MODEL" -o /tmp/zyros-model
+/tmp/zyros-model
+python3 -m unittest discover -s tests -p 'test_kernel_sched_policy.py'
+python3 scripts/check_kernel_sched_policy.py --replay-dir build --require-sched-policy
+python3 scripts/check_apic_publication.py --replay-dir build --require-calibration --require-prediction --require-expiry --require-delivery-prep --require-delivery --require-periodic --require-sched --require-sched-policy
+```
+
+The last two checks consume the full boot diagnostics directory.
+
+## Historical KS-01a candidate before CI run 51408585145
 
 Exact-commit CI run
 [51390568106](https://github.com/alimousavifard/ZyrOS/actions/runs/51390568106)

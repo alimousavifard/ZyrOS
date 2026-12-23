@@ -9,9 +9,12 @@ mod boot;
 mod memory;
 #[cfg(feature = "qemu-kernel-sched-test")]
 mod sched;
+#[cfg(feature = "qemu-kernel-sched-policy-test")]
+mod schedpol;
 #[cfg(any(
     feature = "qemu-kernel-threads-test",
-    feature = "qemu-kernel-sched-test"
+    feature = "qemu-kernel-sched-test",
+    feature = "qemu-kernel-sched-policy-test"
 ))]
 mod thread;
 

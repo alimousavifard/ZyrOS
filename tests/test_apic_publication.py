@@ -1357,3 +1357,64 @@ class SchedTests(unittest.TestCase):
                       DeliveryTests.profile, CountdownTests.profile):
             with self.assertRaises(ValueError):
                 check_cycle(good, other)
+
+
+class SchedpolTests(unittest.TestCase):
+    profile = "qemu-kernel-sched-policy"
+    records = (
+        "[SCHEDPOL-BASE] svr=0x00000000000001ff tpr=0x0000000000000000 "
+        "lvt_thermal=0x0000000000010000 lvt_perf=0x0000000000010000 "
+        "lvt_lint0=0x0000000000018700 lvt_lint1=0x0000000000010400 "
+        "lvt_error=0x0000000000010000 lvtt=65536 unmasked_lvt=0 "
+        "irr_idle=1 isr_idle=1 workers=4 capacity=8 quantum=4 "
+        "min_preemptions=4 work_units=6000000 yields_per_worker=8 "
+        "sleeps_per_worker=2 heap_blocks_per_worker=16 tick_cap=512 "
+        "stack_bytes=16384 buddy_free_before=32 buddy_alloc_before=0\n"
+        "[SCHEDPOL-LOAD] lvtt=131136 staged_lvtt=196672 initial=999900 "
+        "before=28648 after=28650 pred_min_pm=3578 pred_max_pm=3580\n"
+        "[SCHEDPOL-RESULT] masked=0 periodic=1 vector=64 ticks=153 "
+        "hardware_eoi=153 spurious=0 isr_evidence=153 need_resched=0 "
+        "switches=81 preemptions=28 deferred_preemptions=0 "
+        "quantum_ticks=93 solo_ticks=0 idle_ticks=32 stop_ticks=0 "
+        "yields=32 yield_to_boot=0 sleep_switches=8 sleep_to_boot=5 "
+        "exits=4 boot_dispatches=3 idle_dispatches=6 idle_entries=32 "
+        "first_runs=4 work_total=24000000 preempt_min=7 preempt_max=7 "
+        "preempt1=7 preempt2=7 preempt3=7 preempt4=7 runs1=18 runs2=18 "
+        "runs3=18 runs4=18 run_sum=72 yield_sum=32 sleep_sum=8 "
+        "wake_sum=8 wake_sequence=11232434 sleep_min_slack=0 "
+        "sleep_max_slack=0 queue_max_len=3 queue_final_len=0 "
+        "lock_acquisitions=144 lock_releases=144 lock_max_depth=1 "
+        "lock_final_depth=0 worker_heap_allocs=64 worker_heap_frees=64 "
+        "results_sum=42973672960 capacity_rejected=1 misuse_rejected=1 "
+        "heap_allocs=72 heap_frees=72 heap_live=0 buddy_free_after=32 "
+        "max_watermark=776 min_headroom=15608 closure_latched=0 "
+        "irr_pending=0 isr_active=0 if=0 gates_restored=1 "
+        "initial=999900 elapsed_min_pm=546103 elapsed_max_pm=546282 "
+        "pred_min_pm=3578 pred_max_pm=3580 masked_lvt=0 svr_writes=0 "
+        "count_writes=4 lvtt_writes=3 stopped=1 restored=1"
+    )
+
+    @classmethod
+    def sample(cls):
+        return CalibrationTests.sample().replace(
+            CalibrationTests.rate,
+            CalibrationTests.rate + "\n" + cls.records)
+
+    def test_schedpol_cycle_accepted(self):
+        check_plan(self.sample().replace("\n", "\r\n"), self.profile)
+
+    def test_require_exact_schedpol_evidence_and_isolation(self):
+        good = self.sample()
+        result = self.records.splitlines()[-1]
+        for data in (good + result,
+                     good.replace(result, ""),
+                     CalibrationTests.sample(),
+                     PeriodicTests.sample(),
+                     SchedTests.sample()):
+            with self.assertRaises(ValueError):
+                check_cycle(data, self.profile)
+        for other in (CalibrationTests.profile, PeriodicTests.profile,
+                      SchedTests.profile, DeliveryTests.profile,
+                      CountdownTests.profile):
+            with self.assertRaises(ValueError):
+                check_cycle(good, other)

@@ -12,7 +12,8 @@ pub mod frame;
 #[cfg(any(
     feature = "qemu-kernel-heap-test",
     feature = "qemu-kernel-threads-test",
-    feature = "qemu-kernel-sched-test"
+    feature = "qemu-kernel-sched-test",
+    feature = "qemu-kernel-sched-policy-test"
 ))]
 pub mod heap;
 pub mod map;

@@ -1,3 +1,31 @@
+## KS-01b — scheduler policy and KH-02 locks
+
+- `feat(sched): prove scheduler policy and KH-02 lock discipline in isolation`
+- Based on `10dafd272029b1e8a6be0ed9fcbcbf72ae9460a7` on `main`.
+  KS-01a was accepted in exact-commit CI run `51408585145` (#387)
+  on 2026-12-23 (PR #11, head `7d68627`, 3m51s total, job 3m47s,
+  all 27 profiles) and squash-merged as that commit. Acceptance is
+  recorded in STATUS, README, PROJECT_COMPLETION, WBS, ADR-076 and
+  the decisions index.
+- Require scheduler policy in an isolated q35 image (28th
+  profile): bounded FIFO run queue with invariants checked at
+  every schedule, quantum 4 ticks with reset on dispatch,
+  exactly 8 yields and two staggered sleeps (4/8/12/16 ticks) per
+  worker, boot context as idle with `sti; hlt`, level-triggered
+  exactly-once wake, 16 locked heap blocks per worker under
+  KH-02 IRQ-save lock discipline (save IF, clear IF, depth
+  counter, exact IF restore, deferred-preemption check at
+  unlock, no allocation in IRQ context, lock never held across
+  a switch), exact tick-classification and switch-cause
+  accounting, 512-tick cap with handler stop and abort, heap
+  zero, Buddy and APIC baseline equality with the one named
+  KS-01a closure IRR-bit allowance, host state-machine tests and
+  independent replay with `[SCHEDPOL-` contamination checked
+  both ways against the KS-01a `[SCHED-` records. Resources
+  come from the inherited profile-only Buddy zone and 8-frame
+  arena. No priorities, SMP locking, `GlobalAlloc`, IOAPIC
+  routing, production-boot or CR3 change.
+
 ## KS-01a — preemptive kernel-thread scheduling
 
 - `feat(sched): prove preemptive kernel-thread scheduling in isolation`
