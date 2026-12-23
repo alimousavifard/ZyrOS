@@ -1041,7 +1041,15 @@ require(all(marker in cr3_retention_audit for marker in (
 paging_build = read("src/arch/x86_64/paging_build.rs")
 require("const ACCESSED: u64 = 1 << 5" in paging_build
         and "is_valid_intermediate_entry" in paging_build
-        and paging_build.count("is_valid_intermediate_entry(entry, child_physical_address)") >= 7
+        and "is_valid_user_intermediate_entry" in paging_build
+        and "is_valid_any_intermediate_entry" in paging_build
+        and "(entry & !ACCESSED) == (child_physical_address | PRESENT | WRITABLE)"
+            in paging_build
+        and "(entry & !ACCESSED) == (child_physical_address | PRESENT | WRITABLE | USER_ACCESSIBLE)"
+            in paging_build
+        and paging_build.count("is_valid_intermediate_entry(entry, child_physical_address)")
+            + paging_build.count(
+                "is_valid_any_intermediate_entry(entry, child_physical_address)") >= 7
         and "entry != (child_physical_address | PRESENT | WRITABLE)" not in paging_build,
         "intermediate page-table validation must accept only the hardware Accessed bit")
 require("test_intermediate_page_table_accessed_bit_policy" in contract_tests

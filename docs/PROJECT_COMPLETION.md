@@ -55,9 +55,12 @@ as `87be57d`). CR3-01 (sustained candidate-root operation,
 51450276350 (#391) on 2026-12-24 (PR #13, head `a4a2611`, 4m17s
 total, job 4m14s, all 29 smoke profiles; squash-merged to `main`
 as `e6b4245`). CR3-02 (scheduler under candidate root with guard
-pages, `ZYR.03.03` and `ZYR.02.02`, ADR-079) is the next candidate
-in a 30th profile and awaits CI; production CR3 activation remains
-NO-GO.
+pages, `ZYR.03.03` and `ZYR.02.02`, ADR-079) was accepted in
+exact-commit CI run 51457931590 (#394) on 2026-12-24 (PR #14, head
+`0895faa`, 3m18s total, job 3m14s, all 30 smoke profiles;
+squash-merged to `main` as `cec4166`). UM-01 (ring-3 entry/exit,
+`ZYR.02.03`, ADR-080) is the next candidate in a 31st profile and
+awaits CI; production CR3 activation remains NO-GO.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

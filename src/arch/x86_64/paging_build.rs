@@ -34,6 +34,18 @@ const HUGE_PAGE: u64 = 1 << 7;
 // remain architecturally non-present and are recognized only by this walker.
 const GUARD_PAGE_MARKER: u64 = 1 << 9;
 
+/// Which intermediate-entry shape a 4 KiB leaf install requires.
+/// Supervisor and user installs are branch-consistent; a guard may
+/// join either existing branch (its leaf is non-present either way)
+/// and creates supervisor intermediates when it creates the branch.
+#[cfg(feature = "qemu-user-mode-test")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeafBranch {
+    Supervisor,
+    User,
+    Guard,
+}
+
 /// Validate an intermediate page-table entry while accounting for the
 /// architecturally mutable Accessed bit.
 ///
@@ -43,6 +55,36 @@ const GUARD_PAGE_MARKER: u64 = 1 << 9;
 #[inline]
 const fn is_valid_intermediate_entry(entry: u64, child_physical_address: u64) -> bool {
     (entry & !ACCESSED) == (child_physical_address | PRESENT | WRITABLE)
+}
+
+/// User-branch intermediate entry (UM-01, ADR-080): identical to the
+/// supervisor shape plus U/S. Effective permission is the AND across
+/// levels, so a U/S intermediate above supervisor leaves exposes
+/// nothing; install paths additionally enforce branch consistency so
+/// a user leaf can never sit under a supervisor intermediate (which
+/// would silently make it unreachable) and a supervisor leaf can
+/// never sit under a user intermediate.
+#[inline]
+const fn is_valid_user_intermediate_entry(entry: u64, child_physical_address: u64) -> bool {
+    (entry & !ACCESSED) == (child_physical_address | PRESENT | WRITABLE | USER_ACCESSIBLE)
+}
+
+/// Either exact intermediate shape. Walkers that only observe or
+/// remove (translate/unmap/release) accept both; install paths use
+/// the branch-specific validators above.
+#[inline]
+const fn is_valid_any_intermediate_entry(entry: u64, child_physical_address: u64) -> bool {
+    // Outside the user-mode profile no user branch can exist, so this
+    // is exactly the supervisor validator (default ELF unchanged).
+    #[cfg(feature = "qemu-user-mode-test")]
+    {
+        is_valid_intermediate_entry(entry, child_physical_address)
+            || is_valid_user_intermediate_entry(entry, child_physical_address)
+    }
+    #[cfg(not(feature = "qemu-user-mode-test"))]
+    {
+        is_valid_intermediate_entry(entry, child_physical_address)
+    }
 }
 
 /// Deterministic contract probe for the intermediate-entry flag policy.
@@ -64,6 +106,27 @@ pub(crate) fn test_intermediate_entry_accessed_bit_policy() -> bool {
         && !is_valid_intermediate_entry(expected | (1 << 9), child)
         && !is_valid_intermediate_entry(expected | (1 << 10), child)
         && !is_valid_intermediate_entry(expected | (1 << 11), child)
+        && user_intermediate_entry_policy_probe(expected, child)
+}
+
+/// UM-01 user-branch validator probe; constant true outside the
+/// profile so the default boot contract is unchanged.
+const fn user_intermediate_entry_policy_probe(expected: u64, child: u64) -> bool {
+    #[cfg(feature = "qemu-user-mode-test")]
+    {
+        is_valid_user_intermediate_entry(expected | USER_ACCESSIBLE, child)
+            && is_valid_user_intermediate_entry(expected | USER_ACCESSIBLE | ACCESSED, child)
+            && !is_valid_user_intermediate_entry(expected, child)
+            && !is_valid_user_intermediate_entry(expected | USER_ACCESSIBLE | NO_EXECUTE, child)
+            && is_valid_any_intermediate_entry(expected, child)
+            && is_valid_any_intermediate_entry(expected | USER_ACCESSIBLE, child)
+            && !is_valid_any_intermediate_entry(expected | (1 << 3), child)
+    }
+    #[cfg(not(feature = "qemu-user-mode-test"))]
+    {
+        let _ = (expected, child);
+        true
+    }
 }
 
 /// Errors returned by the detached page-table builder.
@@ -346,6 +409,26 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         self.map_4k_at_physical(mapping)
     }
 
+    /// Install one user-accessible 4 KiB leaf mapping (UM-01, ADR-080).
+    ///
+    /// Narrow API: ordinary RAM only, cache flags always zero (never
+    /// MMIO), W^X still enforced by `PagePermissions` construction.
+    /// Intermediates on the branch must be (or are created as) the
+    /// exact user shape; a supervisor intermediate above the leaf is
+    /// rejected at map time instead of silently making the leaf
+    /// unreachable from CPL3. The token remains owned by the caller.
+    #[cfg(feature = "qemu-user-mode-test")]
+    pub fn map_user_4k<F: PhysicalFrameToken + ?Sized>(
+        &mut self,
+        mapping: PageMapping,
+        backing_frame: &F,
+    ) -> Result<(), PageTableBuildError> {
+        if mapping.physical_start().value() != backing_frame.start_address() {
+            return Err(PageTableBuildError::BackingFrameMismatch);
+        }
+        self.map_4k_at_physical_with_leaf_flags::<true>(mapping, 0)
+    }
+
     /// Install one 4 KiB leaf mapping backed by a borrowed active physical page.
     ///
     /// Requested writable or executable access may not exceed the effective
@@ -412,7 +495,20 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             return Err(PageTableBuildError::MmioPatSnapshotMismatch);
         }
 
-        self.map_4k_at_physical_with_leaf_flags(mapping, alias_audit.pat_index().leaf_flags_4k())
+        #[cfg(feature = "qemu-user-mode-test")]
+        {
+            self.map_4k_at_physical_with_leaf_flags::<false>(
+                mapping,
+                alias_audit.pat_index().leaf_flags_4k(),
+            )
+        }
+        #[cfg(not(feature = "qemu-user-mode-test"))]
+        {
+            self.map_4k_at_physical_with_leaf_flags(
+                mapping,
+                alias_audit.pat_index().leaf_flags_4k(),
+            )
+        }
     }
 
     /// Install one borrowed 2 MiB leaf mapping. The caller supplies the
@@ -623,10 +719,12 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         Ok(())
     }
 
+    #[cfg(not(feature = "qemu-user-mode-test"))]
     fn map_4k_at_physical(&mut self, mapping: PageMapping) -> Result<(), PageTableBuildError> {
         self.map_4k_at_physical_with_leaf_flags(mapping, 0)
     }
 
+    #[cfg(not(feature = "qemu-user-mode-test"))]
     fn map_4k_at_physical_with_leaf_flags(
         &mut self,
         mapping: PageMapping,
@@ -673,6 +771,74 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         self.install_4k_leaf(virtual_address, physical_address | leaf_flags, false)
     }
 
+    #[cfg(feature = "qemu-user-mode-test")]
+    fn map_4k_at_physical(&mut self, mapping: PageMapping) -> Result<(), PageTableBuildError> {
+        self.map_4k_at_physical_with_leaf_flags::<false>(mapping, 0)
+    }
+
+    #[cfg(feature = "qemu-user-mode-test")]
+    fn map_4k_at_physical_with_leaf_flags<const USER: bool>(
+        &mut self,
+        mapping: PageMapping,
+        cache_flags: u64,
+    ) -> Result<(), PageTableBuildError> {
+        const ALLOWED_CACHE_FLAGS: u64 = (1 << 3) | (1 << 4) | (1 << 7);
+        if cache_flags & !ALLOWED_CACHE_FLAGS != 0 {
+            return Err(PageTableBuildError::InvalidConstructedEntry);
+        }
+        if mapping.page_size().bytes() != PAGE_BYTES {
+            return Err(PageTableBuildError::UnsupportedPageSize);
+        }
+        if !mapping.permissions().is_readable() {
+            return Err(PageTableBuildError::ReadPermissionRequired);
+        }
+
+        let virtual_address = mapping.virtual_start().value();
+        if !is_canonical(virtual_address, self.linear_address_bits) {
+            return Err(PageTableBuildError::NonCanonicalVirtualAddress);
+        }
+
+        let physical_address = mapping.physical_start().value();
+        if physical_address == 0 || physical_address % PAGE_BYTES != 0 {
+            return Err(PageTableBuildError::BackingFrameMismatch);
+        }
+        if physical_address & !self.physical_address_mask != 0 {
+            return Err(PageTableBuildError::PhysicalAddressOutOfRange);
+        }
+
+        let executable = mapping.permissions().is_executable();
+        if !executable && !nx_is_enabled() {
+            return Err(PageTableBuildError::NoExecuteUnavailable);
+        }
+
+        let leaf_flags = PRESENT
+            | cache_flags
+            | (if USER { USER_ACCESSIBLE } else { 0 })
+            | (if mapping.permissions().is_writable() {
+                WRITABLE
+            } else {
+                0
+            })
+            | (if executable { 0 } else { NO_EXECUTE });
+
+        if USER {
+            #[cfg(feature = "qemu-user-mode-test")]
+            {
+                self.install_4k_leaf_branch(
+                    virtual_address,
+                    physical_address | leaf_flags,
+                    LeafBranch::User,
+                )
+            }
+            #[cfg(not(feature = "qemu-user-mode-test"))]
+            {
+                unreachable!()
+            }
+        } else {
+            self.install_4k_leaf(virtual_address, physical_address | leaf_flags, false)
+        }
+    }
+
     /// Reserve one canonical, page-aligned 4 KiB virtual page as a guard.
     ///
     /// The leaf entry remains non-present. Bit 9 is used only as a software
@@ -700,9 +866,31 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         self.install_4k_leaf(address, GUARD_PAGE_MARKER, true)
     }
 
+    /// Supervisor/guard install entry. Outside the user-mode profile
+    /// this is the original implementation verbatim (default ELF
+    /// unchanged); inside it delegates to the branch-aware version.
+    #[cfg(feature = "qemu-user-mode-test")]
+    fn install_4k_leaf(
+        &mut self,
+        virtual_address: u64,
+        leaf_value: u64,
+        is_guard: bool,
+    ) -> Result<(), PageTableBuildError> {
+        self.install_4k_leaf_branch(
+            virtual_address,
+            leaf_value,
+            if is_guard {
+                LeafBranch::Guard
+            } else {
+                LeafBranch::Supervisor
+            },
+        )
+    }
+
     /// Install a present mapping or a non-present guard marker into a 4 KiB
     /// leaf. Missing intermediate tables are prepared privately and linked
     /// into the detached hierarchy only after the leaf is initialized.
+    #[cfg(not(feature = "qemu-user-mode-test"))]
     fn install_4k_leaf(
         &mut self,
         virtual_address: u64,
@@ -880,6 +1068,213 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
     /// A 2 MiB leaf is rejected rather than partially changing its permissions.
     /// No TLB invalidation is performed: this API is for detached page tables
     /// that are not loaded in CR3.
+
+    /// Install a present mapping or a non-present guard marker into a 4 KiB
+    /// leaf. Missing intermediate tables are prepared privately and linked
+    /// into the detached hierarchy only after the leaf is initialized.
+    #[cfg(feature = "qemu-user-mode-test")]
+    fn install_4k_leaf_branch(
+        &mut self,
+        virtual_address: u64,
+        leaf_value: u64,
+        branch: LeafBranch,
+    ) -> Result<(), PageTableBuildError> {
+        let is_guard = branch == LeafBranch::Guard;
+        if is_guard {
+            if self.guard_count == usize::MAX {
+                return Err(PageTableBuildError::GuardPageCountOverflow);
+            }
+        } else if self.mapping_count == usize::MAX {
+            return Err(PageTableBuildError::MappingCountOverflow);
+        }
+
+        let mut indices = [0usize; 5];
+        for depth in 0..self.levels as usize {
+            indices[depth] = page_table_index(virtual_address, self.levels, depth);
+        }
+
+        let leaf_depth = self.levels as usize - 1;
+        let mut path_frames = [usize::MAX; 5];
+        path_frames[0] = 0;
+        let mut current_frame_index = 0usize;
+        let mut missing_parent_depth = None;
+
+        // Inspect the existing branch before changing any entry.
+        for depth in 0..leaf_depth {
+            let entry = self.read_entry(current_frame_index, indices[depth])?;
+            if entry == 0 {
+                missing_parent_depth = Some(depth);
+                break;
+            }
+            if entry & PRESENT == 0 {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+            if entry & HUGE_PAGE != 0 {
+                return Err(if is_guard {
+                    PageTableBuildError::GuardPageConflictsWithLargeMapping
+                } else {
+                    PageTableBuildError::InvalidConstructedEntry
+                });
+            }
+
+            let child_physical_address = entry & self.physical_address_mask;
+            let child_frame_index = self
+                .find_used_table_frame(child_physical_address)
+                .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
+            let branch_valid = match branch {
+                LeafBranch::Supervisor => {
+                    is_valid_intermediate_entry(entry, child_physical_address)
+                }
+                #[cfg(feature = "qemu-user-mode-test")]
+                LeafBranch::User => is_valid_user_intermediate_entry(entry, child_physical_address),
+                LeafBranch::Guard => is_valid_any_intermediate_entry(entry, child_physical_address),
+            };
+            if !branch_valid {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+
+            path_frames[depth + 1] = child_frame_index;
+            current_frame_index = child_frame_index;
+        }
+
+        let additional_frames = missing_parent_depth
+            .map(|depth| leaf_depth - depth)
+            .unwrap_or(0);
+        let mut new_frame_indices = [usize::MAX; 5];
+
+        // Preflight a distinct set of inactive frame slots. Do not mutate the
+        // activity bitmap until the complete branch has been reserved.
+        for selected in 0..additional_frames {
+            let candidate = (0..self.table_frames.len()).find(|index| {
+                !self.table_frame_active[*index]
+                    && !new_frame_indices[..selected].contains(index)
+                    && self.table_frames[*index].is_some()
+            });
+            new_frame_indices[selected] =
+                candidate.ok_or(PageTableBuildError::TableWorkspaceExhausted)?;
+        }
+
+        let leaf_frame_index = if additional_frames > 0 {
+            new_frame_indices[additional_frames - 1]
+        } else {
+            path_frames[leaf_depth]
+        };
+
+        let existing_leaf = self.read_entry(leaf_frame_index, indices[leaf_depth])?;
+        if existing_leaf == GUARD_PAGE_MARKER {
+            return Err(if is_guard {
+                PageTableBuildError::GuardPageAlreadyReserved
+            } else {
+                PageTableBuildError::GuardPageReserved
+            });
+        }
+        if existing_leaf != 0 {
+            return if existing_leaf & PRESENT != 0 {
+                Err(PageTableBuildError::EntryAlreadyOccupied)
+            } else {
+                Err(PageTableBuildError::InvalidConstructedEntry)
+            };
+        }
+
+        let new_used_count = self
+            .used_table_frames
+            .checked_add(additional_frames)
+            .ok_or(PageTableBuildError::TableWorkspaceExhausted)?;
+        if new_used_count > self.table_frames.len() {
+            return Err(PageTableBuildError::TableWorkspaceExhausted);
+        }
+
+        // An inactive table must be empty before it is reused. This also
+        // validates the invariant established by unmap/release reclamation.
+        for frame_index in &new_frame_indices[..additional_frames] {
+            if !self.table_is_empty(*frame_index)? {
+                return Err(PageTableBuildError::InvalidConstructedEntry);
+            }
+        }
+
+        // Reserve selected frames in metadata before publishing any parent
+        // entry. All selected frames are owned by this hierarchy's workspace.
+        for frame_index in &new_frame_indices[..additional_frames] {
+            self.table_frame_active[*frame_index] = true;
+        }
+        self.used_table_frames = new_used_count;
+
+        // Build from the leaf upward. The link into the existing hierarchy is
+        // written last, so an incomplete new branch is never root-reachable.
+        let commit_result = (|| {
+            self.write_entry(leaf_frame_index, indices[leaf_depth], leaf_value)?;
+
+            if let Some(depth) = missing_parent_depth {
+                for child_offset in (1..additional_frames).rev() {
+                    let parent_frame_index = new_frame_indices[child_offset - 1];
+                    let child_frame_index = new_frame_indices[child_offset];
+                    let parent_depth = depth + child_offset;
+                    let child_address = self.table_frame_address(child_frame_index)?;
+                    self.write_entry(
+                        parent_frame_index,
+                        indices[parent_depth],
+                        child_address
+                            | PRESENT
+                            | WRITABLE
+                            | (if cfg!(feature = "qemu-user-mode-test")
+                                && branch == LeafBranch::User
+                            {
+                                USER_ACCESSIBLE
+                            } else {
+                                0
+                            }),
+                    )?;
+                }
+
+                let first_child_address = self.table_frame_address(new_frame_indices[0])?;
+                self.write_entry(
+                    path_frames[depth],
+                    indices[depth],
+                    first_child_address
+                        | PRESENT
+                        | WRITABLE
+                        | (if branch == LeafBranch::User {
+                            USER_ACCESSIBLE
+                        } else {
+                            0
+                        }),
+                )?;
+            }
+            Ok(())
+        })();
+
+        if let Err(error) = commit_result {
+            // The parent link is the final write. If it fails, the new branch
+            // is still unreachable; retain any frame whose clearing fails.
+            for frame_index in &new_frame_indices[..additional_frames] {
+                if self.clear_table_frame(*frame_index).is_ok() {
+                    self.table_frame_active[*frame_index] = false;
+                    self.used_table_frames -= 1;
+                }
+            }
+            return Err(error);
+        }
+
+        if is_guard {
+            self.guard_count += 1;
+        } else {
+            self.mapping_count += 1;
+        }
+        Ok(())
+    }
+
+    /// Change the effective permissions of one existing 4 KiB leaf in this
+    /// detached hierarchy. The physical backing and mapping count are unchanged.
+    ///
+    /// The operation changes only the leaf's writable and NX bits, preserving
+    /// the physical address and all other leaf flags. Intermediate entries in
+    /// hierarchies built by this type are supervisor, writable, and executable,
+    /// so the leaf controls the effective W/X policy.
+    ///
+    /// Returns the previous translation, or `Ok(None)` when the page is absent.
+    /// A 2 MiB leaf is rejected rather than partially changing its permissions.
+    /// No TLB invalidation is performed: this API is for detached page tables
+    /// that are not loaded in CR3.
     pub fn protect_4k(
         &mut self,
         virtual_address: VirtualAddress,
@@ -921,7 +1316,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             let child_frame_index = self
                 .find_used_table_frame(child_physical_address)
                 .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
-            if !is_valid_intermediate_entry(entry, child_physical_address) {
+            if !is_valid_any_intermediate_entry(entry, child_physical_address) {
                 return Err(PageTableBuildError::InvalidConstructedEntry);
             }
             current_frame_index = child_frame_index;
@@ -1046,7 +1441,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             let child_frame_index = self
                 .find_used_table_frame(child_physical_address)
                 .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
-            if !is_valid_intermediate_entry(entry, child_physical_address) {
+            if !is_valid_any_intermediate_entry(entry, child_physical_address) {
                 return Err(PageTableBuildError::InvalidConstructedEntry);
             }
 
@@ -1156,7 +1551,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             let child_frame_index = self
                 .find_used_table_frame(child_physical_address)
                 .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
-            if !is_valid_intermediate_entry(entry, child_physical_address) {
+            if !is_valid_any_intermediate_entry(entry, child_physical_address) {
                 return Err(PageTableBuildError::InvalidConstructedEntry);
             }
 
@@ -1307,7 +1702,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             let child_frame_index = self
                 .find_used_table_frame(child_physical_address)
                 .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
-            if !is_valid_intermediate_entry(entry, child_physical_address) {
+            if !is_valid_any_intermediate_entry(entry, child_physical_address) {
                 return Err(PageTableBuildError::InvalidConstructedEntry);
             }
             path_frames[depth + 1] = child_frame_index;
@@ -1405,7 +1800,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             let child_frame_index = self
                 .find_used_table_frame(child_physical_address)
                 .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
-            if !is_valid_intermediate_entry(entry, child_physical_address) {
+            if !is_valid_any_intermediate_entry(entry, child_physical_address) {
                 return Err(PageTableBuildError::InvalidConstructedEntry);
             }
             current_frame_index = child_frame_index;
@@ -1441,6 +1836,56 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         }
 
         Ok(())
+    }
+
+    /// Count present leaves whose effective permission is
+    /// user-accessible (U/S set at every level). UM-01 isolation
+    /// invariant: exactly the intended window leaves, nothing else
+    /// in the whole candidate. The walk validates every intermediate
+    /// against the two exact shapes and rejects anything else.
+    #[cfg(feature = "qemu-user-mode-test")]
+    pub fn count_user_mappings(&mut self) -> Result<usize, PageTableBuildError> {
+        // Bounded explicit stack: (frame index, depth, user-so-far).
+        // Depth is at most 5 and branching is pruned by active frames;
+        // 512 entries cover any hierarchy this builder can hold
+        // because each stack entry names a distinct active table.
+        let mut stack = [(0usize, 0usize, true); 1024];
+        let mut stack_len = 1usize;
+        let mut count = 0usize;
+        while stack_len > 0 {
+            stack_len -= 1;
+            let (frame_index, depth, user_so_far) = stack[stack_len];
+            let is_leaf_level = depth + 1 == self.levels as usize;
+            for entry_index in 0..ENTRY_COUNT {
+                let entry = self.read_entry(frame_index, entry_index)?;
+                if entry == 0 || entry == GUARD_PAGE_MARKER {
+                    continue;
+                }
+                if entry & PRESENT == 0 {
+                    return Err(PageTableBuildError::InvalidConstructedEntry);
+                }
+                let user_here = user_so_far && entry & USER_ACCESSIBLE != 0;
+                if is_leaf_level || entry & HUGE_PAGE != 0 {
+                    if user_here {
+                        count += 1;
+                    }
+                    continue;
+                }
+                let child_physical_address = entry & self.physical_address_mask;
+                if !is_valid_any_intermediate_entry(entry, child_physical_address) {
+                    return Err(PageTableBuildError::InvalidConstructedEntry);
+                }
+                let child_frame_index = self
+                    .find_used_table_frame(child_physical_address)
+                    .ok_or(PageTableBuildError::InvalidConstructedEntry)?;
+                if stack_len >= stack.len() {
+                    return Err(PageTableBuildError::InvalidConstructedEntry);
+                }
+                stack[stack_len] = (child_frame_index, depth + 1, user_here);
+                stack_len += 1;
+            }
+        }
+        Ok(count)
     }
 
     fn read_entry(

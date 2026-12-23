@@ -1,7 +1,13 @@
 # ADR-079 — Scheduler under candidate root with guard pages
 
-Status: CR3-02 candidate, pending exact-commit CI with all 30 smoke
-profiles. WBS `ZYR.03.03` (virtual memory and address-space
+Status: CR3-02 accepted in exact-commit CI run 51457931590 (#394)
+on 2026-12-24 for PR #14 head
+`0895faa2ad5aa187e120c3a25a5806afdfff041e` in 3m18s total (job
+3m14s) with all 30 smoke profiles; squash-merged to `main` as
+`cec416652112a7a1bc609056fec68c345429324e`. The first run #393
+(51457123335) failed the host timer test on an incomplete
+`Snapshot` initializer; fixed in `0895faa` before the green run.
+Acceptance recorded with UM-01 (ADR-080). WBS `ZYR.03.03` (virtual memory and address-space
 lifecycle) and `ZYR.02.02` (scheduler). Production CR3 activation
 remains NO-GO; this package does not change the production boot or
 set `rollback_mechanism_verified`.

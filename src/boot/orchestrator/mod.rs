@@ -35,6 +35,8 @@ mod pmm_preparation;
 mod reservation_build;
 mod reservation_state;
 mod terminal_checks;
+#[cfg(feature = "qemu-user-mode-test")]
+pub(crate) mod user_mode;
 
 use self::buddy_rehearsal::BuddyBatchOutcome;
 use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
@@ -4539,6 +4541,20 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         hhdm_offset,
     });
 
+    // UM-01: ring-3 entry/exit in isolation. Returns with the
+    // original root, descriptors, gate and accounting restored; the
+    // normal reclaim path below then returns the candidate frames.
+    #[cfg(feature = "qemu-user-mode-test")]
+    user_mode::run(user_mode::UserModeInputs {
+        frame_allocator: &mut frame_allocator,
+        handoff_claim_words: &handoff_claim_words[..],
+        cpu_paging_state,
+        readiness,
+        critical_page_table: &mut critical_page_table,
+        page_table_inspector: &page_table_inspector,
+        hhdm_offset,
+    });
+
     // Capture candidate workspace geometry before its lifetime ends. In the
     // normal/IST/exception profiles the detached root has never been loaded
     // into CR3, so it can be destroyed and all 512 allocator tokens returned.
@@ -4650,9 +4666,14 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         arch::x86_64::serial::write_str(
             " root_was_active_sched=1 returned_after_switch_back=1 additions_removed=1\r\n",
         );
+        #[cfg(feature = "qemu-user-mode-test")]
+        arch::x86_64::serial::write_str(
+            " root_was_active_user=1 returned_after_switch_back=1 additions_removed=1\r\n",
+        );
         #[cfg(not(any(
             feature = "qemu-cr3-sustained-test",
-            feature = "qemu-cr3-scheduler-test"
+            feature = "qemu-cr3-scheduler-test",
+            feature = "qemu-user-mode-test"
         )))]
         arch::x86_64::serial::write_str(" root_never_active=1\r\n");
         debugcon_write_str("[DEBUG] ZYROS_CRITICAL_TABLE_FRAMES_RECLAIMED\r\n");

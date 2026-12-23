@@ -1,3 +1,30 @@
+## UM-01 — ring-3 entry/exit
+
+- `feat(user): prove ring-3 entry and exit in isolation`
+- Based on `cec416652112a7a1bc609056fec68c345429324e` on `main`.
+  CR3-02 was accepted in exact-commit CI run `51457931590` (#394)
+  on 2026-12-24 (PR #14, head `0895faa`, 3m18s total, job 3m14s,
+  all 30 profiles) and squash-merged as that commit; the first run
+  #393 failed the host timer test on an incomplete `Snapshot`
+  initializer, fixed in `0895faa`. Acceptance is recorded in
+  STATUS, README, PROJECT_COMPLETION, WBS, ADR-079 and the
+  decisions index.
+- Require ring-3 entry/exit in an isolated q35 image (31st
+  profile): candidate extended with exactly six user leaves (blob
+  code RX, data RW/NX, 4-page stack RW/NX) plus one guard via a
+  narrow branch-consistent `map_user_4k` builder API, DPL3 user
+  descriptors appended after the TSS, dedicated rsp0 entry stack,
+  DPL3 `int 0x80` exit gate, in-boot 21-blocker audit with mask
+  exactly the production NO-GO bit, two CPL3 entries with IF=0
+  (clean compute + exit, then kernel-page probe killed by the
+  authorized `#PF`, never resumed), exact conjunctive
+  authorization, teardown restoring gate/descriptors/rsp0/
+  additions/frames exactly, and full candidate-frame reclamation,
+  with host transition-model tests and independent replay.
+  SMEP/SMAP enabled only if advertised, CR4 restored exactly. No
+  production activation, syscall ABI, scheduler integration, or
+  production-boot change; the NO-GO boundary is unchanged.
+
 ## CR3-02 — scheduler under candidate root with guard pages
 
 - `feat(cr3): prove scheduler under candidate root with guard pages in isolation`

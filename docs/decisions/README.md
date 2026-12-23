@@ -74,6 +74,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [076](ADR-076-preemptive-kernel-scheduling.md) | Preemptive kernel-thread scheduling mechanism | KS-01a accepted in CI run 51408585145 (PR #11, merged 10dafd2) |
 | [077](ADR-077-scheduler-policy-kh02-locks.md) | Scheduler policy and KH-02 lock discipline | KS-01b accepted in CI run 51415155561 (PR #12, merged 87be57d) |
 | [078](ADR-078-sustained-candidate-root.md) | Sustained candidate-root operation in isolation | CR3-01 accepted in CI run 51450276350 (PR #13, merged e6b4245) |
-| [079](ADR-079-scheduler-under-candidate-root.md) | Scheduler under candidate root with guard pages | CR3-02 pending CI |
+| [079](ADR-079-scheduler-under-candidate-root.md) | Scheduler under candidate root with guard pages | CR3-02 accepted in CI run 51457931590 (PR #14, merged cec4166) |
+| [080](ADR-080-ring3-entry-exit.md) | Ring-3 entry/exit proof | UM-01 pending CI |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.

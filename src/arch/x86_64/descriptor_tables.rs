@@ -11,6 +11,8 @@
 
 use core::arch::asm;
 use core::mem::size_of;
+#[cfg(feature = "qemu-user-mode-test")]
+use core::sync::atomic::AtomicU64;
 use core::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
 use super::activation;
@@ -77,6 +79,12 @@ static KERNEL_CS_SELECTOR: AtomicU16 = AtomicU16::new(0);
 static KERNEL_SS_SELECTOR: AtomicU16 = AtomicU16::new(0);
 static GDT_USED_ENTRIES: AtomicU16 = AtomicU16::new(0);
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
+/// UM-01 (ADR-080): user descriptors appended after the TSS descriptor
+/// inside the isolated profile window only.
+#[cfg(feature = "qemu-user-mode-test")]
+static USER_DESCRIPTORS_INSTALLED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "qemu-user-mode-test")]
+static USER_ENTRY_RSP0: AtomicU64 = AtomicU64::new(0);
 
 extern "C" {
     static __zyros_bootstrap_stack_top: u8;
@@ -328,7 +336,15 @@ pub fn active_contract_valid() -> bool {
     let ss = unsafe { activation::read_current_ss_selector() };
     let tr = unsafe { activation::read_current_tr_selector() };
     let ldtr = unsafe { activation::read_current_ldtr_selector() };
-    let expected_limit = match used_entries
+    #[cfg(feature = "qemu-user-mode-test")]
+    let limit_entries = if USER_DESCRIPTORS_INSTALLED.load(Ordering::Acquire) {
+        used_entries + 2
+    } else {
+        used_entries
+    };
+    #[cfg(not(feature = "qemu-user-mode-test"))]
+    let limit_entries = used_entries;
+    let expected_limit = match limit_entries
         .checked_mul(8)
         .and_then(|bytes| bytes.checked_sub(1))
     {
@@ -383,13 +399,162 @@ pub fn active_contract_valid() -> bool {
     let rsp0 = unsafe { core::ptr::addr_of!((*tss_ptr).rsp[0]).read_unaligned() };
     let ist1 = unsafe { core::ptr::addr_of!((*tss_ptr).ist[0]).read_unaligned() };
     let iomap_base = unsafe { core::ptr::addr_of!((*tss_ptr).iomap_base).read_unaligned() };
+    #[cfg(feature = "qemu-user-mode-test")]
+    let expected_rsp0 = if USER_DESCRIPTORS_INSTALLED.load(Ordering::Acquire) {
+        USER_ENTRY_RSP0.load(Ordering::Acquire)
+    } else {
+        core::ptr::addr_of!(__zyros_bootstrap_stack_top) as u64
+    };
+    #[cfg(not(feature = "qemu-user-mode-test"))]
     let expected_rsp0 = core::ptr::addr_of!(__zyros_bootstrap_stack_top) as u64;
+    #[cfg(feature = "qemu-user-mode-test")]
+    if USER_DESCRIPTORS_INSTALLED.load(Ordering::Acquire) {
+        // Window state: exact user descriptors after the TSS descriptor.
+        let user_code = unsafe { gdt_ptr.add(used_entries).read_volatile() };
+        let user_data = unsafe { gdt_ptr.add(used_entries + 1).read_volatile() };
+        if user_code != crate::usermode::USER_CODE_DESCRIPTOR
+            || user_data != crate::usermode::USER_DATA_DESCRIPTOR
+            || expected_rsp0 == 0
+        {
+            return false;
+        }
+    }
     let (_, expected_ist1) = double_fault_ist_stack_range();
 
     size_of::<Tss64>() as u64 == TSS_BYTES
         && rsp0 == expected_rsp0
         && ist1 == expected_ist1
         && iomap_base as u64 == TSS_BYTES
+}
+
+/// UM-01 (ADR-080): append user code/data descriptors (DPL3) after
+/// the TSS descriptor and reload GDTR with the extended limit.
+/// Existing selector indices are preserved; no CS/SS reload is needed
+/// because only the limit grows. Returns the selectors with RPL 3.
+/// Caller: IF=0, single BSP, baseline contract valid.
+#[cfg(feature = "qemu-user-mode-test")]
+pub fn install_user_descriptors(entry_rsp0: u64) -> Option<(u16, u16)> {
+    if entry_rsp0 == 0 || entry_rsp0 & 0xf != 0 {
+        return None;
+    }
+    if !INITIALIZED.load(Ordering::Acquire)
+        || USER_DESCRIPTORS_INSTALLED.load(Ordering::Acquire)
+        || !active_contract_valid()
+    {
+        return None;
+    }
+    let used_entries = GDT_USED_ENTRIES.load(Ordering::Acquire) as usize;
+    if used_entries + 2 > GDT_CAPACITY_ENTRIES {
+        return None;
+    }
+    let gdt_ptr = unsafe { core::ptr::addr_of_mut!(ZYROS_GDT.0).cast::<u64>() };
+    // Slots beyond the original limit must still be zero.
+    let code_slot = unsafe { gdt_ptr.add(used_entries).read_volatile() };
+    let data_slot = unsafe { gdt_ptr.add(used_entries + 1).read_volatile() };
+    if code_slot != 0 || data_slot != 0 {
+        return None;
+    }
+    unsafe {
+        gdt_ptr
+            .add(used_entries)
+            .write_volatile(crate::usermode::USER_CODE_DESCRIPTOR);
+        gdt_ptr
+            .add(used_entries + 1)
+            .write_volatile(crate::usermode::USER_DATA_DESCRIPTOR);
+    }
+    let gdtr = DescriptorTablePointer {
+        limit: ((used_entries + 2) * 8 - 1) as u16,
+        base: gdt_ptr as u64,
+    };
+    unsafe {
+        asm!(
+            "lgdt [{gdtr}]",
+            gdtr = in(reg) &gdtr,
+            options(readonly, nostack, preserves_flags)
+        );
+    }
+    // Point rsp0 at the dedicated entry stack before publishing the
+    // window state, so the contract never observes a half-installed
+    // window. The bootstrap stack stays live underneath and must not
+    // be overwritten by CPL3-to-CPL0 entry pushes.
+    let tss_ptr = unsafe { core::ptr::addr_of_mut!(ZYROS_TSS.0) };
+    unsafe {
+        core::ptr::addr_of_mut!((*tss_ptr).rsp[0]).write_unaligned(entry_rsp0);
+    }
+    USER_ENTRY_RSP0.store(entry_rsp0, Ordering::Release);
+    USER_DESCRIPTORS_INSTALLED.store(true, Ordering::Release);
+    let readback_code = unsafe { gdt_ptr.add(used_entries).read_volatile() };
+    let readback_data = unsafe { gdt_ptr.add(used_entries + 1).read_volatile() };
+    let live_gdtr = unsafe { activation::read_current_gdtr() };
+    if readback_code != crate::usermode::USER_CODE_DESCRIPTOR
+        || readback_data != crate::usermode::USER_DATA_DESCRIPTOR
+        || live_gdtr.limit() != gdtr.limit
+        || live_gdtr.base() != gdtr.base
+        || rsp0() != entry_rsp0
+        || !active_contract_valid()
+    {
+        return None;
+    }
+    Some((
+        (used_entries * 8) as u16 | 0x3,
+        ((used_entries + 1) * 8) as u16 | 0x3,
+    ))
+}
+
+/// UM-01: zero the user descriptor slots and restore the original
+/// GDTR limit. The user context must already be dead; the selectors
+/// were never loaded at CPL0.
+#[cfg(feature = "qemu-user-mode-test")]
+pub fn remove_user_descriptors() -> bool {
+    if !USER_DESCRIPTORS_INSTALLED.load(Ordering::Acquire) {
+        return false;
+    }
+    let used_entries = GDT_USED_ENTRIES.load(Ordering::Acquire) as usize;
+    let gdt_ptr = unsafe { core::ptr::addr_of_mut!(ZYROS_GDT.0).cast::<u64>() };
+    // Restore rsp0 to the bootstrap top while the window state is
+    // still published, then zero slots and shrink the limit.
+    let tss_ptr = unsafe { core::ptr::addr_of_mut!(ZYROS_TSS.0) };
+    unsafe {
+        core::ptr::addr_of_mut!((*tss_ptr).rsp[0])
+            .write_unaligned(core::ptr::addr_of!(__zyros_bootstrap_stack_top) as u64);
+    }
+    unsafe {
+        gdt_ptr.add(used_entries).write_volatile(0);
+        gdt_ptr.add(used_entries + 1).write_volatile(0);
+    }
+    let gdtr = DescriptorTablePointer {
+        limit: (used_entries * 8 - 1) as u16,
+        base: gdt_ptr as u64,
+    };
+    unsafe {
+        asm!(
+            "lgdt [{gdtr}]",
+            gdtr = in(reg) &gdtr,
+            options(readonly, nostack, preserves_flags)
+        );
+    }
+    USER_DESCRIPTORS_INSTALLED.store(false, Ordering::Release);
+    USER_ENTRY_RSP0.store(0, Ordering::Release);
+    let live_gdtr = unsafe { activation::read_current_gdtr() };
+    live_gdtr.limit() == gdtr.limit
+        && live_gdtr.base() == gdtr.base
+        && unsafe { gdt_ptr.add(used_entries).read_volatile() } == 0
+        && unsafe { gdt_ptr.add(used_entries + 1).read_volatile() } == 0
+        && rsp0() == bootstrap_rsp0()
+        && active_contract_valid()
+}
+
+/// UM-01: current TSS rsp0.
+#[cfg(feature = "qemu-user-mode-test")]
+pub fn rsp0() -> u64 {
+    let tss_ptr = unsafe { core::ptr::addr_of!(ZYROS_TSS.0) };
+    unsafe { core::ptr::addr_of!((*tss_ptr).rsp[0]).read_unaligned() }
+}
+
+/// UM-01: bootstrap stack top (baseline rsp0).
+#[cfg(feature = "qemu-user-mode-test")]
+pub fn bootstrap_rsp0() -> u64 {
+    core::ptr::addr_of!(__zyros_bootstrap_stack_top) as u64
 }
 
 /// Audit the active-root backing for the live IDT, GDT, TSS, and IST1 stack
