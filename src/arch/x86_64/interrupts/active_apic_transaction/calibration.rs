@@ -6,21 +6,21 @@ use super::{isr, timer};
 #[cfg(not(test))]
 use crate::arch::x86_64::pm_clock::{Clock, HZ};
 
-const LOAD: u32 = 0x7fff_ffff;
+pub(super) const LOAD: u32 = 0x7fff_ffff;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Sample {
-    before: u32,
-    count: u32,
-    after: u32,
-    polls: u32,
+pub(super) struct Sample {
+    pub(super) before: u32,
+    pub(super) count: u32,
+    pub(super) after: u32,
+    pub(super) polls: u32,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Measurement {
-    samples: [Sample; 3],
-    lower: u64,
-    upper: u64,
+    pub(super) samples: [Sample; 3],
+    pub(super) lower: u64,
+    pub(super) upper: u64,
 }
 
 fn bounds(samples: [Sample; 3], mask: u32) -> Option<Measurement> {
@@ -57,12 +57,12 @@ fn bounds(samples: [Sample; 3], mask: u32) -> Option<Measurement> {
 }
 
 #[inline(never)]
-fn capture(
+pub(super) fn capture<const N: usize>(
     clock: Clock,
     mut pm: impl FnMut(Clock) -> u32,
     mut read: impl FnMut(usize) -> u32,
-) -> Option<[Sample; 3]> {
-    let mut samples = [Sample::default(); 3];
+) -> Option<[Sample; N]> {
+    let mut samples = [Sample::default(); N];
     let mut previous = clock.read(&mut pm);
     for (i, sample) in samples.iter_mut().enumerate() {
         if i != 0 {
@@ -100,7 +100,7 @@ pub(super) fn probe(
     // Do no division, logging, or error propagation while armed.
     write_count(LOAD);
     let samples = if read(0x380) == LOAD {
-        capture(clock, pm, &mut read)
+        capture::<3>(clock, pm, &mut read)
     } else {
         None
     };

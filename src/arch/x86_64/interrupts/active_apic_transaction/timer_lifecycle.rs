@@ -4,11 +4,13 @@
 #![forbid(unsafe_code)]
 
 mod calibration;
+mod expiry;
 mod isr;
 mod masked_countdown;
 mod masked_restore;
 #[path = "../../pm_clock.rs"]
 mod pm_clock;
+mod prediction;
 mod tick_budget;
 mod timer;
 

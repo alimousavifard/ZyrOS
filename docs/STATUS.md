@@ -1,4 +1,53 @@
-## WP06-10 — masked LAPIC calibration pending CI
+## WP06-11 — masked one-shot prediction and expiry pending CI
+
+[Run 371](https://github.com/alimousavifard/ZyrOS/actions/runs/50653516581)
+passed on main at `37415ea299afbfcce2a3b2866e9970b1f10fa748` on
+2026-12-20. Its `Build kernel and boot-test in QEMU` job completed
+successfully in 3m 5s; the whole run took 3m 8s. Accept WP06-10 for
+the masked LAPIC calibration scope in ADR-069.
+
+[ADR-070](decisions/ADR-070-masked-one-shot-prediction.md) documents
+the WP06-11 candidate. A separate `lapic-prediction` image repeats
+the calibration, then loads the masked timer once more and compares
+the elapsed counts in an independent four-millisecond PM window with
+the interval predicted from the fitted rate. A separate
+`lapic-expiry` image repeats the calibration, stages the masked
+timer vector, loads a calibration-derived count, polls it to zero,
+confirms it stays zero, and requires IRR/ISR to remain idle through
+stop and LVTT restoration; a latched IRR bit has no authorized
+cleanup and fails retained. Both record sets are replayed on the
+host from the logged PM brackets. No unmasked delivery, EOI, divider
+change or production-boot change is introduced. Live delivery and
+scheduling remain open.
+
+Require exact-commit CI with all 21 smoke profiles, all controls and
+the new prediction and expiry replays before accepting WP06-11.
+
+### WP06-11 local evidence
+
+- All 574 Python tests passed, including 166 APIC tests and six new
+  prediction and expiry replay tests covering PM wraparound, record
+  mutation and control isolation.
+- The project metadata check passed for baseline 0.0.80, and the CI
+  workflow parsed as valid YAML.
+- The Rust host-model tests were added but not run in this
+  environment, where `rustc`, Cargo and QEMU are unavailable. QEMU
+  and exact-commit CI evidence remain pending.
+
+### Quick checks from the source root
+
+```sh
+MODEL=src/arch/x86_64/interrupts/active_apic_transaction/timer_lifecycle.rs
+rustc --edition=2021 --test -D warnings "$MODEL" -o /tmp/zyros-model
+/tmp/zyros-model
+python3 -m unittest discover -s tests -p 'test_apic*.py'
+python3 scripts/check_apic_publication.py --replay-dir build --require-calibration --require-prediction --require-expiry
+python3 scripts/check_pm_clock.py build
+```
+
+The last two checks consume the full boot diagnostics directory.
+
+## Historical WP06-10 candidate before Run 371
 
 [Run 370](https://github.com/alimousavifard/ZyrOS/actions/runs/50650831668)
 passed on main at `b8ce32b0b8413c4eeef61b6116dbce1c5d71c228`.

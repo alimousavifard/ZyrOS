@@ -16,7 +16,11 @@ use crate::boot::BootInfoSnapshot;
 /// CPU facts and the bounded MADT-derived resource registry captured on the BSP.
 #[derive(Clone, Copy)]
 pub(super) struct CandidateResources {
-    #[cfg(feature = "qemu-lapic-calibration-test")]
+    #[cfg(any(
+        feature = "qemu-lapic-calibration-test",
+        feature = "qemu-lapic-prediction-test",
+        feature = "qemu-lapic-expiry-test"
+    ))]
     clock: x86_64::pm_clock::Clock,
     registry: ApicResourceRegistry,
     cpu_features: CpuFeatures,
@@ -35,7 +39,11 @@ impl CandidateResources {
             apic_base,
             self.registry,
             self.cpu_features,
-            #[cfg(feature = "qemu-lapic-calibration-test")]
+            #[cfg(any(
+                feature = "qemu-lapic-calibration-test",
+                feature = "qemu-lapic-prediction-test",
+                feature = "qemu-lapic-expiry-test"
+            ))]
             self.clock,
         )
     }
@@ -120,7 +128,11 @@ pub(super) fn capture_candidate_registry(
                 }
             };
             Some(CandidateResources {
-                #[cfg(feature = "qemu-lapic-calibration-test")]
+                #[cfg(any(
+                    feature = "qemu-lapic-calibration-test",
+                    feature = "qemu-lapic-prediction-test",
+                    feature = "qemu-lapic-expiry-test"
+                ))]
                 clock: x86_64::pm_clock::Clock::from_boot(boot_info)?,
                 registry,
                 cpu_features,

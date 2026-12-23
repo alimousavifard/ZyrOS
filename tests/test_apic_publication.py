@@ -503,6 +503,22 @@ class GateReplayTests(unittest.TestCase):
             self.assertNotEqual(cli("--require-calibration").returncode, 0)
             put("lapic-calibration-debugcon", (d / "qemu-lapic-isr-debugcon.log").read_text())
             self.assertEqual(cli("--require-calibration").returncode, 0)
+            self.assertNotEqual(cli("--require-prediction").returncode, 0)
+            put("lapic-prediction-serial", PredictionTests.sample() + "[ OK ] ZyrOS is alive. CPU halted safely.\n")
+            self.assertNotEqual(cli("--require-prediction").returncode, 0)
+            put("lapic-prediction-debugcon", (d / "qemu-lapic-isr-debugcon.log").read_text())
+            self.assertEqual(cli("--require-prediction").returncode, 0)
+            self.assertNotEqual(cli("--require-expiry").returncode, 0)
+            put("lapic-expiry-serial", ExpiryTests.sample() + "[ OK ] ZyrOS is alive. CPU halted safely.\n")
+            self.assertNotEqual(cli("--require-expiry").returncode, 0)
+            put("lapic-expiry-debugcon", (d / "qemu-lapic-isr-debugcon.log").read_text())
+            self.assertEqual(cli("--require-expiry").returncode, 0)
+            put("irq-timer-debugcon", ExpiryTests.result)
+            with self.assertRaises(ValueError):
+                replay_directory(d)
+            put("irq-timer-debugcon", PredictionTests.result)
+            with self.assertRaises(ValueError):
+                replay_directory(d)
             put("irq-timer-debugcon", CalibrationTests.rate)
             with self.assertRaises(ValueError):
                 replay_directory(d)
@@ -892,5 +908,110 @@ class CalibrationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_cycle(data, self.profile)
         for other in (RestoreTests.profile, CountdownTests.profile, TimerStateTests.profile):
+            with self.assertRaises(ValueError):
+                check_cycle(good, other)
+
+
+class PredictionTests(unittest.TestCase):
+    profile = "qemu-lapic-prediction"
+    result = ("[APIC-LIVE-PRED-RESULT] masked=1 initial=2147483647 reference_hz=3579545 "
+              "observed=4001000 pred_min=3999322 pred_max=4002679 phase_writes=2 "
+              "total_writes=4 stopped=1 restored=1 hardware_eoi=0")
+
+    @classmethod
+    def sample(cls, width=24, shift=0):
+        rows = []
+        for i in range(2):
+            start = (28646 + 14322 * i - shift) % (1 << width)
+            end = (start + 2) % (1 << width)
+            rows.append(f"[APIC-LIVE-PRED-SAMPLE] index={i} before={start} "
+                        f"count={10000000-4001000*i} after={end} polls={i}")
+        return CalibrationTests.sample(width, shift).replace(
+            CalibrationTests.rate, "\n".join([CalibrationTests.rate, *rows, cls.result]))
+
+    def test_holdout_prediction_across_pm_wrap(self):
+        for width in (24, 32):
+            for shift in (0, 1, 14000, 28645, 42969):
+                check_plan(self.sample(width, shift).replace("\n", "\r\n"), self.profile)
+
+    def test_reject_partial_unsafe_or_outside_prediction(self):
+        for old, new in (("index=1", "index=0"), ("before=42968", "before=42967"),
+                         ("count=5999000", "count=4999000"), ("polls=1", "polls=131073"),
+                         ("polls=0", "polls=1"), ("observed=4001000", "observed=4001001"),
+                         ("pred_min=3999322", "pred_min=3999323"),
+                         ("pred_max=4002679", "pred_max=4002678"),
+                         ("phase_writes=2", "phase_writes=1"),
+                         ("total_writes=4", "total_writes=2"), ("stopped=1", "stopped=0"),
+                         ("masked=1", "masked=0"), ("restored=1", "restored=0"),
+                         ("hardware_eoi=0", "hardware_eoi=1")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                check_cycle(self.sample().replace(old, new), self.profile)
+
+    def test_require_order_and_isolation(self):
+        good = self.sample()
+        for data in (good + self.result, good.replace(self.result, "") + self.result,
+                     CalibrationTests.sample()):
+            with self.assertRaises(ValueError):
+                check_cycle(data, self.profile)
+        for other in (CalibrationTests.profile, CountdownTests.profile, TimerStateTests.profile):
+            with self.assertRaises(ValueError):
+                check_cycle(good, other)
+
+
+class ExpiryTests(unittest.TestCase):
+    profile = "qemu-lapic-expiry"
+    result = ("[APIC-LIVE-EXPIRY-RESULT] masked=1 vector=64 initial=999900 "
+              "reference_hz=3579545 elapsed_min_pm=3577 elapsed_max_pm=3587 "
+              "pred_min_pm=3578 pred_max_pm=3580 polls=3 count_writes=4 "
+              "lvtt_writes=2 stopped=1 restored=1 irr_pending=0 isr_active=0 "
+              "hardware_eoi=0")
+
+    @classmethod
+    def sample(cls, width=24, shift=0):
+        at = lambda value: (value - shift) % (1 << width)
+        rows = [
+            f"[APIC-LIVE-EXPIRY-LOAD] lvtt=0x10040 initial=999900 before={at(28648)} "
+            f"after={at(28650)} pred_min_pm=3578 pred_max_pm=3580",
+            f"[APIC-LIVE-EXPIRY-SAMPLE] index=0 before={at(32228)} count=100 "
+            f"after={at(32230)} polls=2",
+            f"[APIC-LIVE-EXPIRY-SAMPLE] index=1 before={at(32232)} count=0 "
+            f"after={at(32234)} polls=3",
+            f"[APIC-LIVE-EXPIRY-SAMPLE] index=2 before={at(35814)} count=0 "
+            f"after={at(35816)} polls=1",
+        ]
+        return CalibrationTests.sample(width, shift).replace(
+            CalibrationTests.rate, "\n".join([CalibrationTests.rate, *rows, cls.result]))
+
+    def test_masked_expiry_across_pm_wrap(self):
+        for width in (24, 32):
+            for shift in (0, 1, 28646, 32234, 35816):
+                check_plan(self.sample(width, shift).replace("\n", "\r\n"), self.profile)
+
+    def test_reject_partial_unsafe_or_outside_expiry(self):
+        for old, new in (("index=1", "index=0"), ("lvtt=0x10040", "lvtt=0x00040"),
+                         ("initial=999900 before", "initial=999901 before"),
+                         ("count=100", "count=0"), ("index=1 before=32232 count=0",
+                         "index=1 before=32232 count=1"),
+                         ("index=2 before=35814 count=0", "index=2 before=35814 count=1"),
+                         ("polls=3 count_writes", "polls=131073 count_writes"),
+                         ("elapsed_min_pm=3577", "elapsed_min_pm=3578"),
+                         ("elapsed_max_pm=3587", "elapsed_max_pm=3588"),
+                         ("pred_min_pm=3578 pred_max_pm=3580 polls", "pred_min_pm=3579 pred_max_pm=3580 polls"),
+                         ("count_writes=4", "count_writes=3"), ("lvtt_writes=2", "lvtt_writes=1"),
+                         ("stopped=1", "stopped=0"), ("masked=1", "masked=0"),
+                         ("vector=64", "vector=0"), ("restored=1", "restored=0"),
+                         ("irr_pending=0", "irr_pending=1"), ("isr_active=0", "isr_active=1"),
+                         ("hardware_eoi=0", "hardware_eoi=1")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                check_cycle(self.sample().replace(old, new), self.profile)
+
+    def test_require_order_and_isolation(self):
+        good = self.sample()
+        for data in (good + self.result, good.replace(self.result, "") + self.result,
+                     CalibrationTests.sample(), PredictionTests.sample()):
+            with self.assertRaises(ValueError):
+                check_cycle(data, self.profile)
+        for other in (CalibrationTests.profile, PredictionTests.profile,
+                      CountdownTests.profile, TimerStateTests.profile):
             with self.assertRaises(ValueError):
                 check_cycle(good, other)

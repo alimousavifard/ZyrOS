@@ -640,6 +640,44 @@ jobs:
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh
 
+      - name: Build isolated masked LAPIC prediction image
+        shell: bash
+        env:
+          ISO_ROOT: build/iso-lapic-prediction
+          ISO_OUTPUT: build/zyros-lapic-prediction.iso
+        run: |
+          ELF="build/qemu-kernels/lapic-prediction"
+          ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
+          KERNEL_PATH="$ELF" bash scripts/make-iso.sh
+
+      - name: Check holdout masked window against the calibrated LAPIC rate
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-lapic-prediction.iso
+          QEMU_TEST_LOG_PREFIX: qemu-lapic-prediction
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
+          QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
+        run: bash ./scripts/test-qemu.sh
+
+      - name: Build isolated masked LAPIC expiry image
+        shell: bash
+        env:
+          ISO_ROOT: build/iso-lapic-expiry
+          ISO_OUTPUT: build/zyros-lapic-expiry.iso
+        run: |
+          ELF="build/qemu-kernels/lapic-expiry"
+          ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
+          KERNEL_PATH="$ELF" bash scripts/make-iso.sh
+
+      - name: Check masked LAPIC expiry against the calibrated rate
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-lapic-expiry.iso
+          QEMU_TEST_LOG_PREFIX: qemu-lapic-expiry
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
+          QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
+        run: bash ./scripts/test-qemu.sh
+
       - name: Build isolated IOAPIC discovery image
         shell: bash
         env:
@@ -755,8 +793,8 @@ jobs:
           QEMU_EXPECT_ACPI_PLATFORM_TABLES: "1"
         run: bash ./scripts/test-qemu.sh
 
-      - name: Replay Gate A.2 and all six APIC device tests
-        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr --require-timer-state --require-restore --require-countdown --require-calibration
+      - name: Replay Gate A.2 and all seven APIC device tests
+        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr --require-timer-state --require-restore --require-countdown --require-calibration --require-prediction --require-expiry
 
       - name: Replay both IRQ probes and verify isolation from all controls
         run: python3 scripts/check_irq_entry.py --replay-dir build --require-timer
