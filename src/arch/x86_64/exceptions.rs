@@ -998,11 +998,16 @@ pub(crate) mod delivery {
         unsafe {
             core::arch::asm!("sti", options(nomem, nostack));
             loop {
+                // Sample PM before the tick cell: if the tick is
+                // still zero after the sample, delivery is after
+                // it, so last_zero_pm is a valid lower bound. The
+                // reverse order could stamp a time after delivery.
+                let now = pm();
                 if TICKS.load(Ordering::SeqCst) != 0 {
                     tick_seen = true;
                     break;
                 }
-                last_zero_pm = pm();
+                last_zero_pm = now;
                 polls += 1;
                 if polls >= 131_072
                     || u64::from(last_zero_pm.wrapping_sub(start) & mask) > budget_pm

@@ -38,6 +38,16 @@ const MAX_POLLS: u32 = 131_072;
 // One nominal millisecond of PM ticks beyond the predicted expiry
 // bounds the STI window, mirroring the ADR-070 budget style.
 const WINDOW_SLACK: u64 = 3_580;
+// The calibrated prediction bounds timer expiry, not interrupt
+// entry: delivery, handler entry and host scheduling under TCG
+// add latency the masked profiles never observe. Local QEMU
+// reproduction of the CI failure measured the tick landing
+// 8..=190 PM ticks past pred_max with ticks/EOI/ISR evidence
+// exact, while pred_max - pred_min was only ~13 ticks. Allow a
+// bounded 200 us (716 PM ticks, 20% of the nominal millisecond)
+// of entry latency past pred_max; anything beyond is still
+// `late`, and the early bound is unchanged.
+const ENTRY_LATENCY_PM: u64 = 716;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Snapshot {
@@ -136,6 +146,7 @@ pub(super) struct Failure {
     isr: [u32; 8],
     snapshot: Snapshot,
     polls: u32,
+    timing: [u64; 4],
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -163,6 +174,7 @@ struct State<'a, R, W> {
     masked_lvt: [bool; 5],
     svr_written: bool,
     svr_writes: u32,
+    timing: [u64; 4],
 }
 
 impl<R: FnMut(usize) -> u32, W: FnMut(usize, u32)> State<'_, R, W> {
@@ -174,6 +186,7 @@ impl<R: FnMut(usize) -> u32, W: FnMut(usize, u32)> State<'_, R, W> {
             isr: isr::OFFSETS.map(&mut *self.read),
             snapshot,
             polls,
+            timing: self.timing,
         }
     }
 
@@ -220,6 +233,7 @@ pub(super) fn probe(
         masked_lvt: [false; 5],
         svr_written: false,
         svr_writes: 0,
+        timing: [0; 4],
     };
     let zero = Snapshot::default();
     // A failed calibration must not audit, arm or touch the IDT.
@@ -337,6 +351,7 @@ pub(super) fn probe(
     let delta = |a: u32, b: u32| u64::from(b.wrapping_sub(a) & mask);
     let elapsed_min = delta(load_after, window.last_zero_pm).saturating_sub(1);
     let elapsed_max = delta(load_before, window.end_pm) + 1;
+    state.timing = [elapsed_min, elapsed_max, pred_min, pred_max];
     let class = if !window.if_clear {
         Some(Class::IfLeftSet)
     } else if snapshot.spurious != 0 {
@@ -349,7 +364,7 @@ pub(super) fn probe(
         Some(Class::IsrEvidence)
     } else if elapsed_max < pred_min {
         Some(Class::Early)
-    } else if elapsed_min > pred_max || elapsed_max > budget + 64 {
+    } else if elapsed_min > pred_max + ENTRY_LATENCY_PM || elapsed_max > budget + 64 {
         Some(Class::Late)
     } else if !equal {
         Some(Class::Baseline)
@@ -471,6 +486,15 @@ impl Failure {
         ] {
             serial::write_str(key);
             serial::write_dec_u64(u64::from(value));
+        }
+        for (key, value) in [
+            (" elapsed_min_pm=", self.timing[0]),
+            (" elapsed_max_pm=", self.timing[1]),
+            (" pred_min_pm=", self.timing[2]),
+            (" pred_max_pm=", self.timing[3]),
+        ] {
+            serial::write_str(key);
+            serial::write_dec_u64(value);
         }
         serial::write_str(" retained=1\r\n");
     }
@@ -697,6 +721,28 @@ mod tests {
         mock.snapshot.spurious = 1;
         let (value, mock, _) = exercise(AUDIT, mock, &pm_tail());
         assert_eq!(value.unwrap_err().class, Class::Spurious);
+        assert!(mock.retained);
+    }
+
+    #[test]
+    fn entry_latency_within_allowance_passes() {
+        let mut mock = good_mock();
+        mock.deliver_at = Some(28648 + 3579 + 500);
+        let mut pm = vec![28648, 28650];
+        pm.extend(28651..=28648 + 3579 + 500);
+        let (value, mock, _) = exercise(AUDIT, mock, &pm);
+        assert!(value.is_ok());
+        assert!(!mock.retained);
+    }
+
+    #[test]
+    fn late_delivery_beyond_allowance_rejects() {
+        let mut mock = good_mock();
+        mock.deliver_at = Some(28648 + 3579 + 1000);
+        let mut pm = vec![28648, 28650];
+        pm.extend(28651..=28648 + 3579 + 1000);
+        let (value, mock, _) = exercise(AUDIT, mock, &pm);
+        assert_eq!(value.unwrap_err().class, Class::Late);
         assert!(mock.retained);
     }
 

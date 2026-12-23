@@ -305,7 +305,7 @@ def check_delivery(serial, records):
             and 0 < pred_min <= pred_max
             and (pred_max - pred_min) * 100 <= pred_min * 15
             and elapsed_min <= elapsed_max
-            and elapsed_max >= pred_min and elapsed_min <= pred_max
+            and elapsed_max >= pred_min and elapsed_min <= pred_max + 716
             and elapsed_max <= pred_max + 3580 + 64
             and polls <= 131072
             and masked_lvt == unmasked

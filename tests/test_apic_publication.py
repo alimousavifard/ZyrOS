@@ -1132,6 +1132,17 @@ class DeliveryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_cycle(good.replace("masked_lvt=1", "masked_lvt=0"), self.profile)
 
+    def test_entry_latency_allowance_bounded(self):
+        # elapsed_min may exceed pred_max by the 716-tick entry
+        # latency allowance, but not beyond it.
+        good = self.sample().replace(
+            "elapsed_min_pm=3575 elapsed_max_pm=3580",
+            "elapsed_min_pm=4296 elapsed_max_pm=4400")
+        check_cycle(good, self.profile)
+        with self.assertRaises(ValueError):
+            check_cycle(good.replace("elapsed_min_pm=4296",
+                                     "elapsed_min_pm=4297"), self.profile)
+
     def test_reject_partial_unsafe_or_inconsistent_evidence(self):
         for old, new in (("ticks=1", "ticks=0"), ("ticks=1", "ticks=2"),
                          ("hardware_eoi=1", "hardware_eoi=0"),

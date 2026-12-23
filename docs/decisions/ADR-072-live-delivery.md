@@ -74,7 +74,7 @@ drain-by-unmask, no blind re-EOI and no retry. A failure record
 carries the class (`no-delivery`, `duplicate`, `spurious`,
 `isr-evidence`, `early`, `late`, `baseline`, and the arming
 classes) plus the audited registers, LVTT, counts, IRR/ISR bank 2
-and the handler snapshot, so CI can distinguish the sub-cases —
+the handler snapshot and the elapsed/predicted PM timing, so CI can distinguish the sub-cases —
 for example IRR latched without entry versus expiry without a
 request versus a stalled counter — from the serial log alone.
 
@@ -88,7 +88,13 @@ EOI, ISR evidence, zero spurious and restored gates.
 
 It would prove, in the isolated single-BSP q35 image only: one
 unmasked one-shot expiry delivered vector 0x40 through the LAPIC
-inside the predicted PM interval; the handler ran exactly once,
+inside the predicted PM interval plus a bounded 200 us entry
+latency allowance (716 PM ticks past pred_max: the calibrated
+prediction bounds expiry, not interrupt entry, and local QEMU
+reproduction measured the tick landing 8..=190 PM ticks past a
+pred_max only ~13 ticks above pred_min, with exactly-once tick,
+EOI and ISR evidence exact; the early bound is unchanged and
+anything past the allowance is still `late`); the handler ran exactly once,
 ticked once, observed itself in service and EOI'd once; ISR
 cleared and IRR stayed idle through stop, mask and restore; every
 register and gate returned to the exact in-boot baseline; and all
