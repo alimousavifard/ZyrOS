@@ -9,7 +9,10 @@
 pub mod address_space;
 pub mod buddy;
 pub mod frame;
-#[cfg(feature = "qemu-kernel-heap-test")]
+#[cfg(any(
+    feature = "qemu-kernel-heap-test",
+    feature = "qemu-kernel-threads-test"
+))]
 pub mod heap;
 pub mod map;
 pub mod reclaim;

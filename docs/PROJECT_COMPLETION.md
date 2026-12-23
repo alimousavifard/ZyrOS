@@ -31,8 +31,12 @@ run 51356611838 (#379) on 2026-12-23 (PR #7, head `888c6ec`,
 `main` as `b18adc7`). The first run #378 failed at the delivery
 step on an entry-latency acceptance bound, not on delivery
 itself. WP06 is closed. KH-01 (bounded kernel heap core,
-`ZYR.03.04`) is the next candidate in a 24th profile and awaits
-CI. Scheduling remains open.
+`ZYR.03.04`) was accepted in exact-commit CI run 51364507606
+(#381) on 2026-12-23 (PR #8, head `a8e4b51`, 4m6s total, job
+4m3s, all 24 smoke profiles; squash-merged to `main` as
+`c8a9c5a`). KT-01 (cooperative kernel threads, `ZYR.02.02`) is the
+next candidate in a 25th profile and awaits CI. Scheduling remains
+open.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

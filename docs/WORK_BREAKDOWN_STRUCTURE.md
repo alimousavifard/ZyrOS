@@ -37,7 +37,7 @@ a higher level until its dependencies and design are understood.
 | `ZYR.02.01.02.001` | APIC resources, xAPIC/IOAPIC, IRQ vectoring and dispatch | In progress — WP01–WP04 and WP05 Gate A accepted in their QEMU scopes through Run 358. Run 359 confirmed replay. B.1 accepted in Run 360. B.2–B.3 accepted in Run 361. B.4 accepted in Run 362. WP06-01 accepted in Run 363. WP06-02 accepted in Run 364. WP06-03 accepted in Run 365. WP06-04 accepted in Run 366. WP06-05 and WP06-06 accepted on the host in Run 367. WP06-07 masked LAPIC restoration accepted in Run 368. WP06-08 masked countdown and host tick budget accepted in Run 369. WP06-09 PM clock accepted in Run 370. WP06-10 masked calibration accepted in Run 371. WP06-11 masked one-shot prediction and expiry accepted in CI run 51276198068 (PR #5, squash-merged to main as 95c4b27). WP06-12 delivery preparation accepted in CI run 51282631768 (PR #6, squash-merged to main as a3fe51f). WP06-13 live delivery accepted in CI run 51356611838 (PR #7, squash-merged to main as b18adc7); WP06 closed |
 | `ZYR.02.01.02.002` | Hardware timer calibration and one-shot timer | Calibration/one-shot substance accepted via WP06-10…13; periodic mode remains future (legacy alias B2.2) |
 | `ZYR.02.01.02.003` | Timer/IRQ QEMU proof and route enablement | QEMU proof accepted via WP06-10…13; route enablement (IOAPIC device routing, production-boot interrupts) remains future (legacy aliases B2.3/B2.4) |
-| `ZYR.02.02` | CPU execution and concurrency | Boot-time BSP only; SMP/threading/scheduling remain future work |
+| `ZYR.02.02` | CPU execution and concurrency | KT-01 cooperative kernel threads candidate pending CI (ADR-074), first package under this row; SMP/scheduling remain future work |
 | `ZYR.02.03` | Process, address-space and syscall architecture | Experimental address-space mechanisms; production user-mode isolation not accepted |
 
 ## 3. Memory and resource management — `ZYR.03`
@@ -47,7 +47,7 @@ a higher level until its dependencies and design are understood.
 | `ZYR.03.01` | Physical memory discovery and PMM | Early implementation and CI contracts accepted |
 | `ZYR.03.02` | Buddy allocator and metadata lifecycle | Bounded implementation with capacity fallback |
 | `ZYR.03.03` | Virtual memory and address-space lifecycle | Construction and test paths exist; production CR3 remains NO-GO |
-| `ZYR.03.04` | Runtime memory service and Kernel Heap | KH-01 bounded heap core candidate pending CI (ADR-073); ACPI/IRQ baseline precondition met by WP06 closure |
+| `ZYR.03.04` | Runtime memory service and Kernel Heap | KH-01 bounded heap core accepted in CI run 51364507606 (PR #8, merged c8a9c5a, ADR-073); KH-02 service wiring deferred until preemption (KS-01) |
 | `ZYR.03.05` | Resource budgets, pressure and recovery | Policy and measurement foundations; runtime enforcement future work |
 
 ## 4. Native system platform — `ZYR.04`

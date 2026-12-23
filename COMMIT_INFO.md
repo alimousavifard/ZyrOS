@@ -1,3 +1,20 @@
+## KT-01 — cooperative kernel threads
+
+- `feat(threads): prove cooperative kernel threads in isolation`
+- Based on `c8a9c5abf53dd6304b629a880e1383d64d82c07f` on `main`.
+  KH-01 was accepted in exact-commit CI run `51364507606` (#381)
+  on 2026-12-23 (PR #8, head `a8e4b51`, 4m6s total, job 4m3s, all
+  24 profiles) and squash-merged as that commit. Acceptance is
+  recorded in STATUS, README, PROJECT_COMPLETION, WBS, ADR-073 and
+  the decisions index.
+- Require cooperative kernel threads with host state-machine tests
+  and an isolated q35 script (25th profile): heap-allocated TCBs,
+  16 KiB Buddy stacks with canary/watermark, 4 workers x 64 yields,
+  exactly-once handoff, clean exit, capacity/misuse rejection,
+  exact heap and Buddy equality, independent replay. No
+  preemption, timer, scheduler policy, `GlobalAlloc`,
+  production-boot or CR3 change. KH-02 deferred until KS-01.
+
 ## KH-01 — bounded kernel heap core
 
 - `feat(heap): prove bounded size-class kernel heap core in isolation`
