@@ -144,7 +144,7 @@ jobs:
         run: bash scripts/format-rust-workspaces.sh --check
 
       # Fail on lifecycle regressions before building the QEMU images.
-      - name: Test LAPIC decoders and one-shot ownership on the host
+      - name: Test LAPIC decoders, one-shot and periodic ownership on the host
         run: |
           MODEL=src/arch/x86_64/interrupts/active_apic_transaction/timer_lifecycle.rs
           mkdir -p build
@@ -770,6 +770,25 @@ jobs:
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh
 
+      - name: Build isolated LAPIC periodic image
+        shell: bash
+        env:
+          ISO_ROOT: build/iso-lapic-periodic
+          ISO_OUTPUT: build/zyros-lapic-periodic.iso
+        run: |
+          ELF="build/qemu-kernels/lapic-periodic"
+          ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
+          KERNEL_PATH="$ELF" bash scripts/make-iso.sh
+
+      - name: Deliver sixteen periodic LAPIC ticks with controlled stop
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-lapic-periodic.iso
+          QEMU_TEST_LOG_PREFIX: qemu-lapic-periodic
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
+          QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
+        run: bash ./scripts/test-qemu.sh
+
       - name: Build isolated IOAPIC discovery image
         shell: bash
         env:
@@ -885,8 +904,8 @@ jobs:
           QEMU_EXPECT_ACPI_PLATFORM_TABLES: "1"
         run: bash ./scripts/test-qemu.sh
 
-      - name: Replay Gate A.2 and all nine APIC device tests
-        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr --require-timer-state --require-restore --require-countdown --require-calibration --require-prediction --require-expiry --require-delivery-prep --require-delivery
+      - name: Replay Gate A.2 and all APIC device tests
+        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr --require-timer-state --require-restore --require-countdown --require-calibration --require-prediction --require-expiry --require-delivery-prep --require-delivery --require-periodic
 
       - name: Replay kernel heap evidence and verify profile isolation
         run: python3 scripts/check_kernel_heap.py --replay-dir build --require-heap
