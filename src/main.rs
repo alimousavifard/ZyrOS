@@ -7,7 +7,12 @@ use core::panic::PanicInfo;
 mod arch;
 mod boot;
 mod memory;
-#[cfg(feature = "qemu-kernel-threads-test")]
+#[cfg(feature = "qemu-kernel-sched-test")]
+mod sched;
+#[cfg(any(
+    feature = "qemu-kernel-threads-test",
+    feature = "qemu-kernel-sched-test"
+))]
 mod thread;
 
 /// Stable assembly-to-Rust kernel entry symbol.

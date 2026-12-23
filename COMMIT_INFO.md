@@ -1,3 +1,27 @@
+## KS-01a — preemptive kernel-thread scheduling
+
+- `feat(sched): prove preemptive kernel-thread scheduling in isolation`
+- Based on `dab0fcc807295349feb566644cbf33c533abae85` on `main`.
+  TM-01 was accepted in exact-commit CI run `51390568106` (#385)
+  on 2026-12-23 (PR #10, head `86a5208`, 4m4s total, job 4m0s,
+  all 26 profiles) and squash-merged as that commit. Acceptance is
+  recorded in STATUS, README, PROJECT_COMPLETION, WBS, ADR-075 and
+  the decisions index.
+- Require tick-preempted kernel workers in an isolated q35 image
+  (27th profile): fixed rotation, quantum one tick, dispatch in
+  the IRQ handler after CAS claim, tick increment, ISR evidence
+  and exactly one EOI, KT-01 context switch reused with the
+  outgoing saved rsp in the IRQ frame, workers IF=1 and
+  handler/schedule/switch IF=0, exactly 6,000,000 work units and
+  at least 4 preemptions per worker, 512-tick cap with handler
+  stop and abort, exact switch/tick accounting, heap zero, Buddy
+  and APIC baseline equality with one named closure IRR-bit
+  allowance, host state-machine tests and independent replay.
+  Resources come from a dedicated profile-only Buddy zone because
+  the APIC mapping lifetime does not overlap the final Buddy
+  manager. No scheduling policy, run queue, blocked state, KH-02,
+  `GlobalAlloc`, IOAPIC routing, production-boot or CR3 change.
+
 ## TM-01 — periodic LAPIC tick
 
 - `feat(timer): prove periodic LAPIC tick with controlled stop`

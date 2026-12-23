@@ -30,7 +30,7 @@ fi
 # The one-shot Buddy page-table experiment is compiled only into explicit
 # QEMU validation builds. The default production ELF must not reserve its
 # 128 KiB test pool; validation ELFs must retain the exact 64 KiB alignment.
-buddy_pool_address="$("$nm_bin" -C -n "$elf_path" | awk 'index($0, "BUDDY_PAGE_TABLE_TEST_MEMORY") { print $1; exit }')"
+buddy_pool_address="$("$nm_bin" -C -n "$elf_path" | awk '!found && index($0, "BUDDY_PAGE_TABLE_TEST_MEMORY") { print $1; found = 1 }')"
 if [[ "$expect_buddy_validation" == "1" ]]; then
     if [[ -z "$buddy_pool_address" ]]; then
         echo "[FAIL] 64 KiB Buddy page-table validation pool symbol is missing from the validation ELF" >&2

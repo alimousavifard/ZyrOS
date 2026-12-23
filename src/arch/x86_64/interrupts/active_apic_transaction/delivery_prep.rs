@@ -18,14 +18,16 @@
 use super::pm_clock::Clock;
 #[cfg(not(any(
     feature = "qemu-lapic-delivery-test",
-    feature = "qemu-lapic-periodic-test"
+    feature = "qemu-lapic-periodic-test",
+    feature = "qemu-kernel-sched-test"
 )))]
 use super::{calibration, isr, timer};
 #[cfg(all(
     not(test),
     not(any(
         feature = "qemu-lapic-delivery-test",
-        feature = "qemu-lapic-periodic-test"
+        feature = "qemu-lapic-periodic-test",
+        feature = "qemu-kernel-sched-test"
     ))
 ))]
 use crate::arch::x86_64::pm_clock::Clock;
@@ -176,7 +178,8 @@ impl Ownership {
 
 #[cfg(not(any(
     feature = "qemu-lapic-delivery-test",
-    feature = "qemu-lapic-periodic-test"
+    feature = "qemu-lapic-periodic-test",
+    feature = "qemu-kernel-sched-test"
 )))]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Prep {
@@ -186,7 +189,8 @@ pub(super) struct Prep {
 
 #[cfg(not(any(
     feature = "qemu-lapic-delivery-test",
-    feature = "qemu-lapic-periodic-test"
+    feature = "qemu-lapic-periodic-test",
+    feature = "qemu-kernel-sched-test"
 )))]
 #[inline(never)]
 pub(super) fn probe(
@@ -230,7 +234,8 @@ pub(super) fn probe(
     not(test),
     not(any(
         feature = "qemu-lapic-delivery-test",
-        feature = "qemu-lapic-periodic-test"
+        feature = "qemu-lapic-periodic-test",
+        feature = "qemu-kernel-sched-test"
     ))
 ))]
 impl Prep {

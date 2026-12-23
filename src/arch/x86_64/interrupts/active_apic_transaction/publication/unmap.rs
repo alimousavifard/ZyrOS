@@ -107,6 +107,96 @@ impl super::super::periodic::Gates for PeriodicGates {
     }
 }
 
+// KS-01a gate/engine adapter: the exceptions module owns the IDT
+// slots and handler atomics; the sched engine owns the dedicated
+// Buddy zone, heap TCBs, worker stacks and dispatch loop. The
+// buffer physical base was verified against the active tables by
+// the caller; zero fails retained inside the engine.
+#[cfg(feature = "qemu-kernel-sched-test")]
+struct SchedGates {
+    hhdm_offset: u64,
+    buffer_physical_base: u64,
+}
+
+#[cfg(feature = "qemu-kernel-sched-test")]
+impl SchedGates {
+    fn snapshot_with(engine: crate::sched::EngineSnapshot) -> super::super::sched::Snapshot {
+        let (ticks, eois, spurious, isr_evidence, need_resched) =
+            crate::arch::x86_64::exceptions::sched::snapshot();
+        super::super::sched::Snapshot {
+            ticks,
+            eois,
+            spurious,
+            isr_evidence,
+            need_resched,
+            switches: engine.switches,
+            preemptions: engine.preemptions,
+            solo_ticks: engine.solo_ticks,
+            stop_ticks: engine.stop_ticks,
+            exits: engine.exits,
+            boot_dispatches: engine.boot_dispatches,
+            first_runs: engine.first_runs,
+            current: engine.current,
+            work_total: engine.work_total,
+            preempt_min: engine.preempt_min,
+            preempt_max: engine.preempt_max,
+            preempts: engine.preempts,
+            preempt_sum: engine.preempt_sum,
+            run_sum: engine.run_sum,
+            results_sum: engine.results_sum,
+            pattern_errors: engine.pattern_errors,
+            capacity_rejected: engine.capacity_rejected,
+            misuse_rejected: engine.misuse_rejected,
+            heap_allocs: engine.heap_allocs,
+            heap_frees: engine.heap_frees,
+            heap_live_blocks: engine.heap_live_blocks,
+            heap_live_bytes: engine.heap_live_bytes,
+            buddy_free_before: engine.buddy_free_before,
+            buddy_free_after: engine.buddy_free_after,
+            buddy_alloc_after: engine.buddy_alloc_after,
+            max_watermark: engine.max_watermark,
+            min_headroom: engine.min_headroom,
+            abort: engine.abort,
+        }
+    }
+}
+
+#[cfg(feature = "qemu-kernel-sched-test")]
+impl super::super::sched::Gates for SchedGates {
+    fn install(&mut self) -> bool {
+        use crate::arch::x86_64::interrupts::active_apic_mapping::APIC_MMIO_WINDOW_BASE;
+        crate::arch::x86_64::exceptions::sched::install(APIC_MMIO_WINDOW_BASE)
+    }
+    fn arm(&mut self) -> bool {
+        crate::arch::x86_64::exceptions::sched::arm()
+    }
+    fn execute(
+        &mut self,
+        arm_timer: &mut dyn FnMut() -> bool,
+        close_timer: &mut dyn FnMut() -> bool,
+    ) -> super::super::sched::Snapshot {
+        let engine = crate::sched::execute(
+            self.hhdm_offset,
+            self.buffer_physical_base,
+            arm_timer,
+            close_timer,
+        );
+        Self::snapshot_with(engine)
+    }
+    fn snapshot(&mut self) -> super::super::sched::Snapshot {
+        Self::snapshot_with(crate::sched::EngineSnapshot::default())
+    }
+    fn close(&mut self) -> bool {
+        crate::arch::x86_64::exceptions::sched::close()
+    }
+    fn remove(&mut self) -> bool {
+        crate::arch::x86_64::exceptions::sched::remove()
+    }
+    fn retain(&mut self) {
+        crate::arch::x86_64::exceptions::sched::retain()
+    }
+}
+
 // The ordinary path permits only a sticky Accessed transition. The
 // one written leaf of an isolated device probe requires exact A+D.
 #[inline(never)]
@@ -280,7 +370,8 @@ unsafe fn sample_ioapic() -> Result<(Option<(u32, u32)>, u32), Error> {
     feature = "qemu-lapic-expiry-test",
     feature = "qemu-lapic-delivery-prep-test",
     feature = "qemu-lapic-delivery-test",
-    feature = "qemu-lapic-periodic-test"
+    feature = "qemu-lapic-periodic-test",
+    feature = "qemu-kernel-sched-test"
 ))]
 fn clear_written_leaf(
     reader: &AuditedPathReader<'_>,
@@ -296,7 +387,8 @@ fn clear_written_leaf(
         feature = "qemu-lapic-expiry-test",
         feature = "qemu-lapic-delivery-prep-test",
         feature = "qemu-lapic-delivery-test",
-        feature = "qemu-lapic-periodic-test"
+        feature = "qemu-lapic-periodic-test",
+        feature = "qemu-kernel-sched-test"
     )) {
         0
     } else {
@@ -333,7 +425,8 @@ struct Progress {
         feature = "qemu-lapic-expiry-test",
         feature = "qemu-lapic-delivery-prep-test",
         feature = "qemu-lapic-delivery-test",
-        feature = "qemu-lapic-periodic-test"
+        feature = "qemu-lapic-periodic-test",
+        feature = "qemu-kernel-sched-test"
     ))]
     timer_written: bool,
     cleared: usize,
@@ -368,7 +461,8 @@ fn drain(
                 feature = "qemu-lapic-expiry-test",
                 feature = "qemu-lapic-delivery-prep-test",
                 feature = "qemu-lapic-delivery-test",
-                feature = "qemu-lapic-periodic-test"
+                feature = "qemu-lapic-periodic-test",
+                feature = "qemu-kernel-sched-test"
             ))]
             let written = step == 0 && progress.timer_written;
             #[cfg(any(
@@ -380,7 +474,8 @@ fn drain(
                 feature = "qemu-lapic-expiry-test",
                 feature = "qemu-lapic-delivery-prep-test",
                 feature = "qemu-lapic-delivery-test",
-                feature = "qemu-lapic-periodic-test"
+                feature = "qemu-lapic-periodic-test",
+                feature = "qemu-kernel-sched-test"
             ))]
             if written {
                 clear_written_leaf(reader, frames[2], fresh)?
@@ -396,7 +491,8 @@ fn drain(
                 feature = "qemu-lapic-expiry-test",
                 feature = "qemu-lapic-delivery-prep-test",
                 feature = "qemu-lapic-delivery-test",
-                feature = "qemu-lapic-periodic-test"
+                feature = "qemu-lapic-periodic-test",
+                feature = "qemu-kernel-sched-test"
             )))]
             clear(reader, frames[2], 1, step, leaf_word(fresh, step)?)?
         } else {
@@ -720,7 +816,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                     feature = "qemu-lapic-expiry-test",
                     feature = "qemu-lapic-delivery-prep-test",
                     feature = "qemu-lapic-delivery-test",
-                    feature = "qemu-lapic-periodic-test"
+                    feature = "qemu-lapic-periodic-test",
+                    feature = "qemu-kernel-sched-test"
                 ))]
                 let measured = {
                     #[cfg(feature = "qemu-lapic-calibration-test")]
@@ -737,6 +834,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                     use crate::arch::x86_64::interrupts::active_apic_transaction::periodic as probe;
                     #[cfg(feature = "qemu-lapic-prediction-test")]
                     use crate::arch::x86_64::interrupts::active_apic_transaction::prediction as probe;
+                    #[cfg(feature = "qemu-kernel-sched-test")]
+                    use crate::arch::x86_64::interrupts::active_apic_transaction::sched as probe;
                     use core::ptr::{
                         read_volatile, without_provenance, without_provenance_mut, write_volatile,
                     };
@@ -745,7 +844,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                     // The private probe reads aligned registers and its only write
                     // capabilities are the initial count and, for expiry, LVTT
                     // values that both keep the mask set. Delivery (WP06-13)
-                    // and periodic (TM-01) additionally write SVR/LVT/LVTT
+                    // periodic (TM-01) and sched (KS-01a) additionally
+                    // write SVR/LVT/LVTT
                     // inside their armed windows and restore every value
                     // before returning.
                     let result = probe::probe(
@@ -755,7 +855,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                             feature = "qemu-lapic-expiry-test",
                             feature = "qemu-lapic-delivery-prep-test",
                             feature = "qemu-lapic-delivery-test",
-                            feature = "qemu-lapic-periodic-test"
+                            feature = "qemu-lapic-periodic-test",
+                            feature = "qemu-kernel-sched-test"
                         ))]
                         candidate.clock,
                         #[cfg(any(
@@ -764,7 +865,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                             feature = "qemu-lapic-expiry-test",
                             feature = "qemu-lapic-delivery-prep-test",
                             feature = "qemu-lapic-delivery-test",
-                            feature = "qemu-lapic-periodic-test"
+                            feature = "qemu-lapic-periodic-test",
+                            feature = "qemu-kernel-sched-test"
                         ))]
                         crate::arch::x86_64::pm_clock::Clock::read_port,
                         &sample,
@@ -772,14 +874,16 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                         |offset| unsafe { read_volatile(without_provenance::<u32>(BASE + offset)) },
                         #[cfg(not(any(
                             feature = "qemu-lapic-delivery-test",
-                            feature = "qemu-lapic-periodic-test"
+                            feature = "qemu-lapic-periodic-test",
+                            feature = "qemu-kernel-sched-test"
                         )))]
                         |value| unsafe {
                             write_volatile(without_provenance_mut::<u32>(BASE + 0x380), value)
                         },
                         #[cfg(any(
                             feature = "qemu-lapic-delivery-test",
-                            feature = "qemu-lapic-periodic-test"
+                            feature = "qemu-lapic-periodic-test",
+                            feature = "qemu-kernel-sched-test"
                         ))]
                         |offset, value| unsafe {
                             write_volatile(without_provenance_mut::<u32>(BASE + offset), value)
@@ -794,10 +898,20 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                         &mut DeliveryGates,
                         #[cfg(feature = "qemu-lapic-periodic-test")]
                         &mut PeriodicGates,
+                        #[cfg(feature = "qemu-kernel-sched-test")]
+                        &mut SchedGates {
+                            hhdm_offset: direct.offset(),
+                            buffer_physical_base: crate::sched::verify_buffer(
+                                active,
+                                direct.offset(),
+                            )
+                            .unwrap_or(0),
+                        },
                     );
                     #[cfg(any(
                         feature = "qemu-lapic-delivery-test",
-                        feature = "qemu-lapic-periodic-test"
+                        feature = "qemu-lapic-periodic-test",
+                        feature = "qemu-kernel-sched-test"
                     ))]
                     let result = result.map_err(|failure| {
                         failure.report();
@@ -805,7 +919,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                     })?;
                     #[cfg(not(any(
                         feature = "qemu-lapic-delivery-test",
-                        feature = "qemu-lapic-periodic-test"
+                        feature = "qemu-lapic-periodic-test",
+                        feature = "qemu-kernel-sched-test"
                     )))]
                     let result = result.ok_or(FAILED)?;
                     progress.timer_written = true;
@@ -825,7 +940,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                     feature = "qemu-lapic-expiry-test",
                     feature = "qemu-lapic-delivery-prep-test",
                     feature = "qemu-lapic-delivery-test",
-                    feature = "qemu-lapic-periodic-test"
+                    feature = "qemu-lapic-periodic-test",
+                    feature = "qemu-kernel-sched-test"
                 ))]
                 measured.report();
                 #[cfg(feature = "qemu-lapic-countdown-test")]
@@ -848,7 +964,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
         feature = "qemu-lapic-expiry-test",
         feature = "qemu-lapic-delivery-prep-test",
         feature = "qemu-lapic-delivery-test",
-        feature = "qemu-lapic-periodic-test"
+        feature = "qemu-lapic-periodic-test",
+        feature = "qemu-kernel-sched-test"
     ))]
     if !progress.timer_written {
         return Err(FAILED);

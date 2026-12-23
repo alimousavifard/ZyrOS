@@ -19,7 +19,8 @@ use crate::memory::VirtualAddress;
         feature = "qemu-irq-entry-test",
         feature = "qemu-lapic-delivery-prep-test",
         feature = "qemu-lapic-delivery-test",
-        feature = "qemu-lapic-periodic-test"
+        feature = "qemu-lapic-periodic-test",
+        feature = "qemu-kernel-sched-test"
     ),
     derive(PartialEq, Eq)
 )]
@@ -1487,6 +1488,317 @@ pub(crate) mod periodic {
             cli
             hlt
             jmp .Lperiodic_halt
+        "#,
+        handler = sym dispatch,
+    );
+}
+
+// KS-01a. Preemptive scheduler gates and handler. The timer handler
+// follows TM-01 discipline exactly, in order: CAS ownership claim,
+// tick cell +1 exactly once, need-resched set, ISR bank-2 evidence,
+// stop-write on the tick-cap tick, exactly one EOI, ownership
+// re-arm (or close at the cap), need-resched clear, and only then
+// schedule() on the IRQ exit path. EOI before switch is what makes
+// the next period deliverable to the incoming worker. The full
+// interrupted frame is on the outgoing worker's own stack (gate IST
+// index 0); schedule switches callee-saved state with the KT-01
+// routine and the incoming worker resumes through its own IRQ exit
+// (iretq, IF=1) or its first-run trampoline (sti). The handler
+// never logs (except retained failure inside schedule), allocates,
+// locks or re-enables IF. Spurious counts and never acknowledges
+// or switches. A duplicate or out-of-window entry halts with IF
+// clear and no EOI: retained failure, never acked.
+#[cfg(feature = "qemu-kernel-sched-test")]
+pub(crate) mod sched {
+    use super::{IdtEntry, IdtTable, IDT};
+    use crate::arch::x86_64::activation;
+    use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
+
+    // Ownership states mirror the host cycle model in sched.rs.
+    const IDLE: u8 = 0;
+    const ARMED: u8 = 1;
+    const IN_SERVICE: u8 = 2;
+    const ACKED: u8 = 3;
+    const CLOSED: u8 = 4;
+    const RETAINED: u8 = 5;
+    const TICK_CAP: u32 = crate::sched::TICK_CAP as u32;
+
+    static STATE: AtomicU8 = AtomicU8::new(IDLE);
+    static TICK_CELL: AtomicU32 = AtomicU32::new(0);
+    static EOIS: AtomicU32 = AtomicU32::new(0);
+    static SPURIOUS: AtomicU32 = AtomicU32::new(0);
+    static ISR_EVIDENCE: AtomicU32 = AtomicU32::new(0);
+    static NEED_RESCHED: AtomicU32 = AtomicU32::new(0);
+    static BASE: AtomicU64 = AtomicU64::new(0);
+
+    extern "C" {
+        fn zyros_sched_timer_entry();
+        fn zyros_sched_spurious_entry();
+    }
+
+    // Returns 1 to resume through iretq, 0 to halt with IF clear.
+    // A preempting tick switches stacks inside schedule(); this
+    // dispatch frame then returns only when the outgoing worker is
+    // dispatched again, and its saved r12 still names its IRQ frame.
+    extern "C" fn dispatch(vector: u64) -> u32 {
+        if vector == 0xff {
+            SPURIOUS.fetch_add(1, Ordering::SeqCst);
+            return 1;
+        }
+        if vector != 0x40
+            || STATE
+                .compare_exchange(ARMED, IN_SERVICE, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            return 0;
+        }
+        let tick = TICK_CELL.load(Ordering::SeqCst);
+        if tick >= TICK_CAP
+            || TICK_CELL
+                .compare_exchange(tick, tick + 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            return 0;
+        }
+        let base = BASE.load(Ordering::SeqCst);
+        if base == 0 {
+            return 0;
+        }
+        NEED_RESCHED.store(1, Ordering::SeqCst);
+        let stop = tick + 1 == TICK_CAP;
+        // SAFETY: base is the audited UC APIC window published by
+        // install while the mapping owner holds every frame; the
+        // offsets are the aligned ISR bank 2, initial-count and
+        // EOI registers.
+        unsafe {
+            let isr = core::ptr::read_volatile(core::ptr::without_provenance::<u32>(
+                (base + 0x120) as usize,
+            ));
+            if isr & (1 << (0x40 % 32)) != 0 {
+                ISR_EVIDENCE.fetch_add(1, Ordering::SeqCst);
+            }
+            if stop {
+                // Tick-cap controlled stop, exactly once, before
+                // the EOI: no further expiry can form while boot
+                // reports the retained failure.
+                core::ptr::write_volatile(
+                    core::ptr::without_provenance_mut::<u32>((base + 0x380) as usize),
+                    0,
+                );
+            }
+            if EOIS
+                .compare_exchange(tick, tick + 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return 0;
+            }
+            core::ptr::write_volatile(
+                core::ptr::without_provenance_mut::<u32>((base + 0xb0) as usize),
+                0,
+            );
+        }
+        // Acked is transient inside the handler: re-arm for the
+        // next period before switching, or close at the cap, so the
+        // incoming worker's first tick claims cleanly.
+        let next = if stop { CLOSED } else { ARMED };
+        if STATE
+            .compare_exchange(IN_SERVICE, ACKED, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+            || STATE
+                .compare_exchange(ACKED, next, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            return 0;
+        }
+        // Schedule acts on need-resched and clears it; a tick
+        // latched during the switch delivers after iretq and sets
+        // it again against the incoming worker.
+        NEED_RESCHED.store(0, Ordering::SeqCst);
+        if crate::sched::on_tick(stop) {
+            1
+        } else {
+            0
+        }
+    }
+
+    fn slots() -> Option<(*mut IdtEntry, *mut IdtEntry, u16)> {
+        // SAFETY: the final IDT belongs exclusively to the BSP with
+        // IF clear and no other CPU is online.
+        unsafe {
+            let table = core::ptr::addr_of_mut!(IDT.entries).cast::<IdtEntry>();
+            let idtr = activation::read_current_idtr();
+            let cs = activation::read_current_cs_selector();
+            if idtr.base() != table as u64
+                || idtr.limit() as usize + 1 != size_of::<IdtTable>()
+                || cs == 0
+                || cs & 7 != 0
+            {
+                return None;
+            }
+            Some((table.add(0x40), table.add(0xff), cs))
+        }
+    }
+
+    pub(crate) fn install(base: u64) -> bool {
+        if activation::interrupts_enabled()
+            || STATE.load(Ordering::SeqCst) != IDLE
+            || TICK_CELL.load(Ordering::SeqCst) != 0
+            || EOIS.load(Ordering::SeqCst) != 0
+            || SPURIOUS.load(Ordering::SeqCst) != 0
+            || ISR_EVIDENCE.load(Ordering::SeqCst) != 0
+            || NEED_RESCHED.load(Ordering::SeqCst) != 0
+            || BASE.load(Ordering::SeqCst) != 0
+            || base == 0
+        {
+            return false;
+        }
+        let Some((timer, spurious, cs)) = slots() else {
+            return false;
+        };
+        // SAFETY: both slots must be vacant before either is
+        // borrowed; IF is clear and the caller retains the mapping
+        // until remove or retained failure.
+        unsafe {
+            if timer.read_volatile() != IdtEntry::MISSING
+                || spurious.read_volatile() != IdtEntry::MISSING
+            {
+                return false;
+            }
+            let timer_gate =
+                IdtEntry::interrupt_gate(zyros_sched_timer_entry as *const () as u64, cs, 0);
+            let spurious_gate =
+                IdtEntry::interrupt_gate(zyros_sched_spurious_entry as *const () as u64, cs, 0);
+            timer.write_volatile(timer_gate);
+            spurious.write_volatile(spurious_gate);
+            let installed =
+                timer.read_volatile() == timer_gate && spurious.read_volatile() == spurious_gate;
+            if installed {
+                BASE.store(base, Ordering::SeqCst);
+            }
+            installed && !activation::interrupts_enabled()
+        }
+    }
+
+    pub(crate) fn arm() -> bool {
+        !activation::interrupts_enabled()
+            && STATE
+                .compare_exchange(IDLE, ARMED, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+    }
+
+    /// Normal closure after the last exit: boot has stopped and
+    /// masked the timer with IF clear, so no entry can arrive.
+    /// Already closed at the tick cap is also accepted.
+    pub(crate) fn close() -> bool {
+        if activation::interrupts_enabled() {
+            return false;
+        }
+        match STATE.load(Ordering::SeqCst) {
+            CLOSED => true,
+            ARMED => STATE
+                .compare_exchange(ARMED, CLOSED, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn snapshot() -> (u32, u32, u32, u32, u32) {
+        (
+            TICK_CELL.load(Ordering::SeqCst),
+            EOIS.load(Ordering::SeqCst),
+            SPURIOUS.load(Ordering::SeqCst),
+            ISR_EVIDENCE.load(Ordering::SeqCst),
+            NEED_RESCHED.load(Ordering::SeqCst),
+        )
+    }
+
+    pub(crate) fn remove() -> bool {
+        if activation::interrupts_enabled() || STATE.load(Ordering::SeqCst) != CLOSED {
+            return false;
+        }
+        let Some((timer, spurious, _)) = slots() else {
+            return false;
+        };
+        // SAFETY: closure already proved the producer stopped and
+        // ISR idle with IF clear (one named IRR bit may stay
+        // latched, which cannot deliver with IF clear and the
+        // timer masked); no entry can arrive while slots restore.
+        unsafe {
+            spurious.write_volatile(IdtEntry::MISSING);
+            timer.write_volatile(IdtEntry::MISSING);
+            let vacant = timer.read_volatile() == IdtEntry::MISSING
+                && spurious.read_volatile() == IdtEntry::MISSING;
+            if vacant {
+                BASE.store(0, Ordering::SeqCst);
+            }
+            vacant && !activation::interrupts_enabled()
+        }
+    }
+
+    pub(crate) fn retain() {
+        // SAFETY: clearing IF is always safe; gates, mapping and
+        // ownership stay retained for diagnosis.
+        unsafe {
+            core::arch::asm!("cli", options(nomem, nostack));
+        }
+        STATE.store(RETAINED, Ordering::SeqCst);
+    }
+
+    core::arch::global_asm!(
+        r#"
+        .section .text.sched,"ax"
+        .macro SCHED_ENTRY name, vector
+        .global \name
+        .type \name,@function
+        \name:
+            cld
+            push \vector
+            push rax
+            push rbx
+            push rcx
+            push rdx
+            push rsi
+            push rdi
+            push rbp
+            push r8
+            push r9
+            push r10
+            push r11
+            push r12
+            push r13
+            push r14
+            push r15
+            mov r12, rsp
+            mov rdi, [rsp + 120]
+            and rsp, -16
+            call {handler}
+            cmp eax, 1
+            jne .Lsched_halt
+            mov rsp, r12
+            pop r15
+            pop r14
+            pop r13
+            pop r12
+            pop r11
+            pop r10
+            pop r9
+            pop r8
+            pop rbp
+            pop rdi
+            pop rsi
+            pop rdx
+            pop rcx
+            pop rbx
+            pop rax
+            add rsp, 8
+            iretq
+        .endm
+        SCHED_ENTRY zyros_sched_timer_entry, 64
+        SCHED_ENTRY zyros_sched_spurious_entry, 255
+        .Lsched_halt:
+            cli
+            hlt
+            jmp .Lsched_halt
         "#,
         handler = sym dispatch,
     );

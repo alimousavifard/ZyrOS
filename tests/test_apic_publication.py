@@ -1306,3 +1306,54 @@ class PeriodicTests(unittest.TestCase):
                       TimerStateTests.profile):
             with self.assertRaises(ValueError):
                 check_cycle(good, other)
+
+
+class SchedTests(unittest.TestCase):
+    profile = "qemu-kernel-sched"
+    records = (
+        "[SCHED-BASE] svr=0x00000000000001ff tpr=0x0000000000000000 "
+        "lvt_thermal=0x0000000000010000 lvt_perf=0x0000000000010000 "
+        "lvt_lint0=0x0000000000018700 lvt_lint1=0x0000000000010400 "
+        "lvt_error=0x0000000000010000 lvtt=65536 unmasked_lvt=0 "
+        "irr_idle=1 isr_idle=1 workers=4 capacity=8 quantum=1 "
+        "min_preemptions=4 work_units=6000000 tick_cap=512 "
+        "stack_bytes=16384 buddy_free_before=32 buddy_alloc_before=0\n"
+        "[SCHED-LOAD] lvtt=131136 staged_lvtt=196672 initial=999900 "
+        "before=28648 after=28650 pred_min_pm=3578 pred_max_pm=3580\n"
+        "[SCHED-RESULT] masked=0 periodic=1 vector=64 ticks=104 "
+        "hardware_eoi=104 spurious=0 isr_evidence=104 need_resched=0 "
+        "switches=112 preemptions=104 solo_ticks=0 stop_ticks=0 exits=4 "
+        "boot_dispatches=4 first_runs=4 work_total=24000000 "
+        "preempt_min=25 preempt_max=27 preempt1=26 preempt2=27 "
+        "preempt3=26 preempt4=25 run_sum=108 results_sum=42973672960 "
+        "capacity_rejected=1 misuse_rejected=1 heap_allocs=8 "
+        "heap_frees=8 heap_live=0 buddy_free_after=32 max_watermark=504 "
+        "min_headroom=15880 closure_latched=0 irr_pending=0 isr_active=0 "
+        "if=0 gates_restored=1 initial=999900 elapsed_min_pm=372323 "
+        "elapsed_max_pm=372613 pred_min_pm=3578 pred_max_pm=3580 "
+        "masked_lvt=0 svr_writes=0 count_writes=4 lvtt_writes=3 "
+        "stopped=1 restored=1"
+    )
+
+    @classmethod
+    def sample(cls):
+        return CalibrationTests.sample().replace(
+            CalibrationTests.rate,
+            CalibrationTests.rate + "\n" + cls.records)
+
+    def test_sched_cycle_accepted(self):
+        check_plan(self.sample().replace("\n", "\r\n"), self.profile)
+
+    def test_require_exact_sched_evidence_and_isolation(self):
+        good = self.sample()
+        result = self.records.splitlines()[-1]
+        for data in (good + result,
+                     good.replace(result, ""),
+                     CalibrationTests.sample(),
+                     PeriodicTests.sample()):
+            with self.assertRaises(ValueError):
+                check_cycle(data, self.profile)
+        for other in (CalibrationTests.profile, PeriodicTests.profile,
+                      DeliveryTests.profile, CountdownTests.profile):
+            with self.assertRaises(ValueError):
+                check_cycle(good, other)
