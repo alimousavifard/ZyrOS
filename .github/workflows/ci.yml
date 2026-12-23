@@ -160,6 +160,14 @@ jobs:
           rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-kernel-heap
           build/test-kernel-heap
 
+      - name: Test preemptive kernel scheduler state machine on the host
+        run: |
+          MODEL=src/sched.rs
+          mkdir -p build
+          rustfmt --edition 2021 --check "$MODEL"
+          rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-kernel-sched
+          build/test-kernel-sched
+
       - name: Test cooperative kernel threads state machine on the host
         run: |
           MODEL=src/thread.rs
@@ -789,6 +797,25 @@ jobs:
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh
 
+      - name: Build isolated kernel scheduler image
+        shell: bash
+        env:
+          ISO_ROOT: build/iso-kernel-sched
+          ISO_OUTPUT: build/zyros-kernel-sched.iso
+        run: |
+          ELF="build/qemu-kernels/kernel-sched"
+          ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
+          KERNEL_PATH="$ELF" bash scripts/make-iso.sh
+
+      - name: Preempt kernel threads on the periodic tick in QEMU
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-kernel-sched.iso
+          QEMU_TEST_LOG_PREFIX: qemu-kernel-sched
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
+          QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
+        run: bash ./scripts/test-qemu.sh
+
       - name: Build isolated IOAPIC discovery image
         shell: bash
         env:
@@ -905,13 +932,16 @@ jobs:
         run: bash ./scripts/test-qemu.sh
 
       - name: Replay Gate A.2 and all APIC device tests
-        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr --require-timer-state --require-restore --require-countdown --require-calibration --require-prediction --require-expiry --require-delivery-prep --require-delivery --require-periodic
+        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr --require-timer-state --require-restore --require-countdown --require-calibration --require-prediction --require-expiry --require-delivery-prep --require-delivery --require-periodic --require-sched
 
       - name: Replay kernel heap evidence and verify profile isolation
         run: python3 scripts/check_kernel_heap.py --replay-dir build --require-heap
 
       - name: Replay kernel threads evidence and verify profile isolation
         run: python3 scripts/check_kernel_threads.py --replay-dir build --require-threads
+
+      - name: Replay kernel scheduler evidence and verify profile isolation
+        run: python3 scripts/check_kernel_sched.py --replay-dir build --require-sched
 
       - name: Replay both IRQ probes and verify isolation from all controls
         run: python3 scripts/check_irq_entry.py --replay-dir build --require-timer
