@@ -29,7 +29,8 @@ pub(crate) struct ApicMmioCandidate {
     #[cfg(any(
         feature = "qemu-lapic-calibration-test",
         feature = "qemu-lapic-prediction-test",
-        feature = "qemu-lapic-expiry-test"
+        feature = "qemu-lapic-expiry-test",
+        feature = "qemu-lapic-delivery-prep-test"
     ))]
     pub(super) clock: super::super::pm_clock::Clock,
     apic_base: ApicBaseSnapshot,
@@ -114,7 +115,8 @@ impl ApicMmioCandidate {
         #[cfg(any(
             feature = "qemu-lapic-calibration-test",
             feature = "qemu-lapic-prediction-test",
-            feature = "qemu-lapic-expiry-test"
+            feature = "qemu-lapic-expiry-test",
+            feature = "qemu-lapic-delivery-prep-test"
         ))]
         clock: super::super::pm_clock::Clock,
     ) -> Option<Self> {
@@ -130,7 +132,8 @@ impl ApicMmioCandidate {
             #[cfg(any(
                 feature = "qemu-lapic-calibration-test",
                 feature = "qemu-lapic-prediction-test",
-                feature = "qemu-lapic-expiry-test"
+                feature = "qemu-lapic-expiry-test",
+                feature = "qemu-lapic-delivery-prep-test"
             ))]
             clock,
             apic_base,

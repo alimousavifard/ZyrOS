@@ -513,6 +513,14 @@ class GateReplayTests(unittest.TestCase):
             self.assertNotEqual(cli("--require-expiry").returncode, 0)
             put("lapic-expiry-debugcon", (d / "qemu-lapic-isr-debugcon.log").read_text())
             self.assertEqual(cli("--require-expiry").returncode, 0)
+            self.assertNotEqual(cli("--require-delivery-prep").returncode, 0)
+            put("lapic-delivery-prep-serial", DeliveryPrepTests.sample() + "[ OK ] ZyrOS is alive. CPU halted safely.\n")
+            self.assertNotEqual(cli("--require-delivery-prep").returncode, 0)
+            put("lapic-delivery-prep-debugcon", (d / "qemu-lapic-isr-debugcon.log").read_text())
+            self.assertEqual(cli("--require-delivery-prep").returncode, 0)
+            put("irq-timer-debugcon", DeliveryPrepTests.result)
+            with self.assertRaises(ValueError):
+                replay_directory(d)
             put("irq-timer-debugcon", ExpiryTests.result)
             with self.assertRaises(ValueError):
                 replay_directory(d)
@@ -1013,5 +1021,62 @@ class ExpiryTests(unittest.TestCase):
                 check_cycle(data, self.profile)
         for other in (CalibrationTests.profile, PredictionTests.profile,
                       CountdownTests.profile, TimerStateTests.profile):
+            with self.assertRaises(ValueError):
+                check_cycle(good, other)
+
+
+class DeliveryPrepTests(unittest.TestCase):
+    profile = "qemu-lapic-delivery-prep"
+    base = ("[APIC-LIVE-PREP-BASE] svr=0x00000000000001ff tpr=0x0000000000000000 "
+            "lvt_thermal=0x0000000000010000 lvt_perf=0x0000000000010000 "
+            "lvt_lint0=0x0000000000010000 lvt_lint1=0x0000000000010000 "
+            "lvt_error=0x0000000000010000 lvtt=65536 unmasked_lvt=0 "
+            "irr_idle=1 isr_idle=1")
+    result = ("[APIC-LIVE-PREP-RESULT] masked=1 vector=64 gates_installed=2 "
+              "gates_restored=1 audit_equal=1 svr_writes=0 unmasked=0 sti=0 "
+              "hardware_eoi=0")
+
+    @classmethod
+    def sample(cls, width=24, shift=0):
+        return CalibrationTests.sample(width, shift).replace(
+            CalibrationTests.rate, "\n".join([CalibrationTests.rate, cls.base, cls.result]))
+
+    def test_delivery_prep_across_pm_wrap(self):
+        for width in (24, 32):
+            for shift in (0, 1, 28646):
+                check_plan(self.sample(width, shift).replace("\n", "\r\n"), self.profile)
+
+    def test_recorded_unmasked_lvt_is_recomputed(self):
+        good = self.sample().replace(
+            "lvt_lint0=0x0000000000010000", "lvt_lint0=0x0000000000000040").replace(
+            "unmasked_lvt=0", "unmasked_lvt=1")
+        check_cycle(good, self.profile)
+        with self.assertRaises(ValueError):
+            check_cycle(good.replace("unmasked_lvt=1", "unmasked_lvt=0"), self.profile)
+
+    def test_reject_partial_unsafe_or_inconsistent_evidence(self):
+        for old, new in (("svr=0x00000000000001ff", "svr=0x00000000000005ff"),
+                         ("tpr=0x0000000000000000", "tpr=0x0000000000000100"),
+                         ("lvt_error=0x0000000000010000", "lvt_error=0x0000000000020000"),
+                         ("lvt_lint1=0x0000000000010000", "lvt_lint1=0x0000000000210000"),
+                         ("lvt_thermal=0x0000000000010000", "lvt_thermal=0x000000000000000f"),
+                         ("lvtt=65536", "lvtt=64"), ("irr_idle=1", "irr_idle=0"),
+                         ("isr_idle=1", "isr_idle=0"), ("masked=1", "masked=0"),
+                         ("vector=64", "vector=0"), ("gates_installed=2", "gates_installed=1"),
+                         ("gates_restored=1", "gates_restored=0"),
+                         ("audit_equal=1", "audit_equal=0"), ("svr_writes=0", "svr_writes=1"),
+                         ("unmasked=0", "unmasked=1"), ("sti=0", "sti=1"),
+                         ("hardware_eoi=0", "hardware_eoi=1")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                check_cycle(self.sample().replace(old, new), self.profile)
+
+    def test_require_order_and_isolation(self):
+        good = self.sample()
+        for data in (good + self.result, good.replace(self.result, "") + self.result,
+                     CalibrationTests.sample(), ExpiryTests.sample()):
+            with self.assertRaises(ValueError):
+                check_cycle(data, self.profile)
+        for other in (CalibrationTests.profile, PredictionTests.profile,
+                      ExpiryTests.profile, CountdownTests.profile, TimerStateTests.profile):
             with self.assertRaises(ValueError):
                 check_cycle(good, other)

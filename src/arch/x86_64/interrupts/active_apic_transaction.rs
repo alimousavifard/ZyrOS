@@ -53,14 +53,17 @@ mod masked_countdown;
     any(
         feature = "qemu-lapic-calibration-test",
         feature = "qemu-lapic-prediction-test",
-        feature = "qemu-lapic-expiry-test"
+        feature = "qemu-lapic-expiry-test",
+        feature = "qemu-lapic-delivery-prep-test"
     ),
     any(
         feature = "qemu-lapic-countdown-test",
         feature = "qemu-lapic-restore-test"
     )
 ))]
-compile_error!("calibration, prediction and expiry must be isolated from timer controls");
+compile_error!(
+    "calibration, prediction, expiry and delivery prep must be isolated from timer controls"
+);
 #[cfg(any(
     all(
         feature = "qemu-lapic-calibration-test",
@@ -73,15 +76,32 @@ compile_error!("calibration, prediction and expiry must be isolated from timer c
     all(
         feature = "qemu-lapic-prediction-test",
         feature = "qemu-lapic-expiry-test"
+    ),
+    all(
+        feature = "qemu-lapic-calibration-test",
+        feature = "qemu-lapic-delivery-prep-test"
+    ),
+    all(
+        feature = "qemu-lapic-prediction-test",
+        feature = "qemu-lapic-delivery-prep-test"
+    ),
+    all(
+        feature = "qemu-lapic-expiry-test",
+        feature = "qemu-lapic-delivery-prep-test"
     )
 ))]
-compile_error!("calibration, prediction and expiry controls require separate images");
+compile_error!(
+    "calibration, prediction, expiry and delivery prep controls require separate images"
+);
 #[cfg(any(
     feature = "qemu-lapic-calibration-test",
     feature = "qemu-lapic-prediction-test",
-    feature = "qemu-lapic-expiry-test"
+    feature = "qemu-lapic-expiry-test",
+    feature = "qemu-lapic-delivery-prep-test"
 ))]
 mod calibration;
+#[cfg(feature = "qemu-lapic-delivery-prep-test")]
+mod delivery_prep;
 #[cfg(feature = "qemu-lapic-expiry-test")]
 mod expiry;
 #[cfg(feature = "qemu-lapic-restore-test")]

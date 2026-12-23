@@ -1,3 +1,17 @@
+## WP06-12 — delivery preparation
+
+- `feat(timer): audit delivery registers and gate lifetime before live delivery`
+- Based on `95c4b27ea9ccfadf83ad37b2660a8a8f0dc42ae7` on `main`.
+  WP06-11 was accepted in exact-commit CI run `51276198068` on
+  2026-12-23 (PR #5, head `f1599cd`, job 3m37s, all 21 profiles)
+  and squash-merged as that commit; acceptance is recorded in
+  STATUS, README, PROJECT_COMPLETION, WBS and the decisions index.
+- Require a read-only SVR/TPR/LVT audit with reserved-bit
+  rejection, IDT gate install/restore inside the APIC transaction
+  with IF clear, exact register restoration and independent replay
+  in an isolated q35 image (22nd profile). No SVR write, unmask,
+  STI or EOI; live delivery is WP06-13.
+
 ## WP06-11 — masked one-shot prediction and expiry
 
 - `feat(timer): check masked one-shot prediction and expiry against calibrated rate`

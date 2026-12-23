@@ -178,7 +178,8 @@ unsafe fn sample_ioapic() -> Result<(Option<(u32, u32)>, u32), Error> {
     feature = "qemu-lapic-countdown-test",
     feature = "qemu-lapic-calibration-test",
     feature = "qemu-lapic-prediction-test",
-    feature = "qemu-lapic-expiry-test"
+    feature = "qemu-lapic-expiry-test",
+    feature = "qemu-lapic-delivery-prep-test"
 ))]
 fn clear_written_leaf(
     reader: &AuditedPathReader<'_>,
@@ -191,7 +192,8 @@ fn clear_written_leaf(
         feature = "qemu-lapic-countdown-test",
         feature = "qemu-lapic-calibration-test",
         feature = "qemu-lapic-prediction-test",
-        feature = "qemu-lapic-expiry-test"
+        feature = "qemu-lapic-expiry-test",
+        feature = "qemu-lapic-delivery-prep-test"
     )) {
         0
     } else {
@@ -225,7 +227,8 @@ struct Progress {
         feature = "qemu-lapic-countdown-test",
         feature = "qemu-lapic-calibration-test",
         feature = "qemu-lapic-prediction-test",
-        feature = "qemu-lapic-expiry-test"
+        feature = "qemu-lapic-expiry-test",
+        feature = "qemu-lapic-delivery-prep-test"
     ))]
     timer_written: bool,
     cleared: usize,
@@ -257,7 +260,8 @@ fn drain(
                 feature = "qemu-lapic-countdown-test",
                 feature = "qemu-lapic-calibration-test",
                 feature = "qemu-lapic-prediction-test",
-                feature = "qemu-lapic-expiry-test"
+                feature = "qemu-lapic-expiry-test",
+                feature = "qemu-lapic-delivery-prep-test"
             ))]
             let written = step == 0 && progress.timer_written;
             #[cfg(any(
@@ -266,7 +270,8 @@ fn drain(
                 feature = "qemu-lapic-countdown-test",
                 feature = "qemu-lapic-calibration-test",
                 feature = "qemu-lapic-prediction-test",
-                feature = "qemu-lapic-expiry-test"
+                feature = "qemu-lapic-expiry-test",
+                feature = "qemu-lapic-delivery-prep-test"
             ))]
             if written {
                 clear_written_leaf(reader, frames[2], fresh)?
@@ -279,7 +284,8 @@ fn drain(
                 feature = "qemu-lapic-countdown-test",
                 feature = "qemu-lapic-calibration-test",
                 feature = "qemu-lapic-prediction-test",
-                feature = "qemu-lapic-expiry-test"
+                feature = "qemu-lapic-expiry-test",
+                feature = "qemu-lapic-delivery-prep-test"
             )))]
             clear(reader, frames[2], 1, step, leaf_word(fresh, step)?)?
         } else {
@@ -600,11 +606,14 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                     feature = "qemu-lapic-countdown-test",
                     feature = "qemu-lapic-calibration-test",
                     feature = "qemu-lapic-prediction-test",
-                    feature = "qemu-lapic-expiry-test"
+                    feature = "qemu-lapic-expiry-test",
+                    feature = "qemu-lapic-delivery-prep-test"
                 ))]
                 let measured = {
                     #[cfg(feature = "qemu-lapic-calibration-test")]
                     use crate::arch::x86_64::interrupts::active_apic_transaction::calibration as probe;
+                    #[cfg(feature = "qemu-lapic-delivery-prep-test")]
+                    use crate::arch::x86_64::interrupts::active_apic_transaction::delivery_prep as probe;
                     #[cfg(feature = "qemu-lapic-expiry-test")]
                     use crate::arch::x86_64::interrupts::active_apic_transaction::expiry as probe;
                     #[cfg(feature = "qemu-lapic-countdown-test")]
@@ -623,13 +632,15 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                         #[cfg(any(
                             feature = "qemu-lapic-calibration-test",
                             feature = "qemu-lapic-prediction-test",
-                            feature = "qemu-lapic-expiry-test"
+                            feature = "qemu-lapic-expiry-test",
+                            feature = "qemu-lapic-delivery-prep-test"
                         ))]
                         candidate.clock,
                         #[cfg(any(
                             feature = "qemu-lapic-calibration-test",
                             feature = "qemu-lapic-prediction-test",
-                            feature = "qemu-lapic-expiry-test"
+                            feature = "qemu-lapic-expiry-test",
+                            feature = "qemu-lapic-delivery-prep-test"
                         ))]
                         crate::arch::x86_64::pm_clock::Clock::read_port,
                         &sample,
@@ -642,6 +653,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                         |value| unsafe {
                             write_volatile(without_provenance_mut::<u32>(BASE + 0x320), value)
                         },
+                        #[cfg(feature = "qemu-lapic-delivery-prep-test")]
+                        crate::arch::x86_64::exceptions::probe_delivery_gates,
                     )
                     .ok_or(FAILED)?;
                     progress.timer_written = true;
@@ -658,7 +671,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                 #[cfg(any(
                     feature = "qemu-lapic-calibration-test",
                     feature = "qemu-lapic-prediction-test",
-                    feature = "qemu-lapic-expiry-test"
+                    feature = "qemu-lapic-expiry-test",
+                    feature = "qemu-lapic-delivery-prep-test"
                 ))]
                 measured.report();
                 #[cfg(feature = "qemu-lapic-countdown-test")]
@@ -678,7 +692,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
         feature = "qemu-lapic-countdown-test",
         feature = "qemu-lapic-calibration-test",
         feature = "qemu-lapic-prediction-test",
-        feature = "qemu-lapic-expiry-test"
+        feature = "qemu-lapic-expiry-test",
+        feature = "qemu-lapic-delivery-prep-test"
     ))]
     if !progress.timer_written {
         return Err(FAILED);

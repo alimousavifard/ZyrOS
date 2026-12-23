@@ -14,7 +14,13 @@ use crate::memory::VirtualAddress;
 
 #[repr(C, packed)]
 #[derive(Clone, Copy)]
-#[cfg_attr(feature = "qemu-irq-entry-test", derive(PartialEq, Eq))]
+#[cfg_attr(
+    any(
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-lapic-delivery-prep-test"
+    ),
+    derive(PartialEq, Eq)
+)]
 struct IdtEntry {
     offset_low: u16,
     selector: u16,
@@ -744,3 +750,83 @@ zyros_isr_common:
 // Keep IDT storage private. This separate test path borrows only slot 255.
 #[cfg(feature = "qemu-irq-entry-test")]
 pub(crate) mod irq;
+
+// WP06-12. Install, verify and remove the timer (0x40) and spurious
+// (0xff) gates inside the APIC transaction lifetime, with IF clear
+// throughout. No delivery is enabled: LVTT stays masked and the
+// stubs only halt if ever entered, which would itself be the
+// retained failure. Both slots are restored to vacant on every
+// path, including a readback mismatch.
+#[cfg(feature = "qemu-lapic-delivery-prep-test")]
+pub(crate) fn probe_delivery_gates() -> bool {
+    use super::activation;
+
+    extern "C" {
+        fn zyros_delivery_prep_timer_entry();
+        fn zyros_delivery_prep_spurious_entry();
+    }
+    if activation::interrupts_enabled() {
+        return false;
+    }
+    // SAFETY: the final IDT belongs exclusively to the BSP with IF
+    // clear, no other CPU is online, and both slots must be vacant
+    // before either is borrowed. The slots are restored below on
+    // every path out of this block.
+    unsafe {
+        let table = core::ptr::addr_of_mut!(IDT.entries).cast::<IdtEntry>();
+        let idtr = activation::read_current_idtr();
+        let cs = activation::read_current_cs_selector();
+        if idtr.base() != table as u64
+            || idtr.limit() as usize + 1 != size_of::<IdtTable>()
+            || cs == 0
+            || cs & 7 != 0
+        {
+            return false;
+        }
+        let timer = table.add(0x40);
+        let spurious = table.add(0xff);
+        if timer.read_volatile() != IdtEntry::MISSING
+            || spurious.read_volatile() != IdtEntry::MISSING
+        {
+            return false;
+        }
+        let timer_gate =
+            IdtEntry::interrupt_gate(zyros_delivery_prep_timer_entry as *const () as u64, cs, 0);
+        let spurious_gate = IdtEntry::interrupt_gate(
+            zyros_delivery_prep_spurious_entry as *const () as u64,
+            cs,
+            0,
+        );
+        timer.write_volatile(timer_gate);
+        spurious.write_volatile(spurious_gate);
+        let installed =
+            timer.read_volatile() == timer_gate && spurious.read_volatile() == spurious_gate;
+        spurious.write_volatile(IdtEntry::MISSING);
+        timer.write_volatile(IdtEntry::MISSING);
+        installed
+            && timer.read_volatile() == IdtEntry::MISSING
+            && spurious.read_volatile() == IdtEntry::MISSING
+            && !activation::interrupts_enabled()
+    }
+}
+
+#[cfg(feature = "qemu-lapic-delivery-prep-test")]
+core::arch::global_asm!(
+    r#"
+    .section .text.delivery_prep,"ax"
+    .global zyros_delivery_prep_timer_entry
+    .type zyros_delivery_prep_timer_entry,@function
+zyros_delivery_prep_timer_entry:
+    cli
+    hlt
+    jmp zyros_delivery_prep_timer_entry
+    .size zyros_delivery_prep_timer_entry, .-zyros_delivery_prep_timer_entry
+    .global zyros_delivery_prep_spurious_entry
+    .type zyros_delivery_prep_spurious_entry,@function
+zyros_delivery_prep_spurious_entry:
+    cli
+    hlt
+    jmp zyros_delivery_prep_spurious_entry
+    .size zyros_delivery_prep_spurious_entry, .-zyros_delivery_prep_spurious_entry
+    "#
+);
