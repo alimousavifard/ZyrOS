@@ -20,7 +20,7 @@ pub(super) struct CandidateResources {
         feature = "qemu-lapic-calibration-test",
         feature = "qemu-lapic-prediction-test",
         feature = "qemu-lapic-expiry-test"
-    )]
+    ))]
     clock: x86_64::pm_clock::Clock,
     registry: ApicResourceRegistry,
     cpu_features: CpuFeatures,
@@ -43,7 +43,7 @@ impl CandidateResources {
                 feature = "qemu-lapic-calibration-test",
                 feature = "qemu-lapic-prediction-test",
                 feature = "qemu-lapic-expiry-test"
-            )]
+            ))]
             self.clock,
         )
     }
@@ -132,7 +132,7 @@ pub(super) fn capture_candidate_registry(
                     feature = "qemu-lapic-calibration-test",
                     feature = "qemu-lapic-prediction-test",
                     feature = "qemu-lapic-expiry-test"
-                )]
+                ))]
                 clock: x86_64::pm_clock::Clock::from_boot(boot_info)?,
                 registry,
                 cpu_features,

@@ -605,12 +605,12 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                 let measured = {
                     #[cfg(feature = "qemu-lapic-calibration-test")]
                     use crate::arch::x86_64::interrupts::active_apic_transaction::calibration as probe;
-                    #[cfg(feature = "qemu-lapic-prediction-test")]
-                    use crate::arch::x86_64::interrupts::active_apic_transaction::prediction as probe;
                     #[cfg(feature = "qemu-lapic-expiry-test")]
                     use crate::arch::x86_64::interrupts::active_apic_transaction::expiry as probe;
                     #[cfg(feature = "qemu-lapic-countdown-test")]
                     use crate::arch::x86_64::interrupts::active_apic_transaction::masked_countdown as probe;
+                    #[cfg(feature = "qemu-lapic-prediction-test")]
+                    use crate::arch::x86_64::interrupts::active_apic_transaction::prediction as probe;
                     use core::ptr::{
                         read_volatile, without_provenance, without_provenance_mut, write_volatile,
                     };

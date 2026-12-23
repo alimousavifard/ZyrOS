@@ -82,12 +82,12 @@ compile_error!("calibration, prediction and expiry controls require separate ima
     feature = "qemu-lapic-expiry-test"
 ))]
 mod calibration;
-#[cfg(feature = "qemu-lapic-prediction-test")]
-mod prediction;
 #[cfg(feature = "qemu-lapic-expiry-test")]
 mod expiry;
 #[cfg(feature = "qemu-lapic-restore-test")]
 mod masked_restore;
+#[cfg(feature = "qemu-lapic-prediction-test")]
+mod prediction;
 mod publication;
 #[cfg(feature = "qemu-lapic-isr-test")]
 pub(crate) mod timer;

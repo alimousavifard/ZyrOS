@@ -30,7 +30,7 @@ pub(crate) struct ApicMmioCandidate {
         feature = "qemu-lapic-calibration-test",
         feature = "qemu-lapic-prediction-test",
         feature = "qemu-lapic-expiry-test"
-    )]
+    ))]
     pub(super) clock: super::super::pm_clock::Clock,
     apic_base: ApicBaseSnapshot,
     registry: ApicResourceRegistry,
@@ -115,7 +115,8 @@ impl ApicMmioCandidate {
             feature = "qemu-lapic-calibration-test",
             feature = "qemu-lapic-prediction-test",
             feature = "qemu-lapic-expiry-test"
-        )] clock: super::super::pm_clock::Clock,
+        ))]
+        clock: super::super::pm_clock::Clock,
     ) -> Option<Self> {
         if apic_base.mode() != ApicBaseMode::XApic
             || !apic_base.is_bootstrap_processor()
@@ -130,7 +131,7 @@ impl ApicMmioCandidate {
                 feature = "qemu-lapic-calibration-test",
                 feature = "qemu-lapic-prediction-test",
                 feature = "qemu-lapic-expiry-test"
-            )]
+            ))]
             clock,
             apic_base,
             registry,

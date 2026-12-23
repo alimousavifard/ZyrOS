@@ -53,10 +53,7 @@ fn plan(lower: u64, upper: u64) -> Option<(u32, u64, u64)> {
     if !(100_000..=10_000_000).contains(&initial) {
         return None;
     }
-    let pred_min = hz
-        .checked_mul(initial)?
-        .div_ceil(upper)
-        .checked_sub(1)?;
+    let pred_min = hz.checked_mul(initial)?.div_ceil(upper).checked_sub(1)?;
     let pred_max = hz
         .checked_mul(initial)?
         .checked_div(lower)?
@@ -441,16 +438,42 @@ mod tests {
 
     #[test]
     fn plan_and_assessment_round_outward() {
-        assert_eq!(plan(999_773_540, 1_000_192_970), Some((INITIAL, 3578, 3580)));
+        assert_eq!(
+            plan(999_773_540, 1_000_192_970),
+            Some((INITIAL, 3578, 3580))
+        );
         assert_eq!(plan(0, 1), None);
         assert_eq!(plan(1_000_000_000, 1_100_000_000), None);
-        let load = Sample { before: 100, count: INITIAL, after: 102, polls: 0 };
+        let load = Sample {
+            before: 100,
+            count: INITIAL,
+            after: 102,
+            polls: 0,
+        };
         let samples = [
-            Sample { before: 3678, count: 100, after: 3680, polls: 2 },
-            Sample { before: 3682, count: 0, after: 3684, polls: 3 },
-            Sample { before: 7264, count: 0, after: 7266, polls: 1 },
+            Sample {
+                before: 3678,
+                count: 100,
+                after: 3680,
+                polls: 2,
+            },
+            Sample {
+                before: 3682,
+                count: 0,
+                after: 3684,
+                polls: 3,
+            },
+            Sample {
+                before: 7264,
+                count: 0,
+                after: 7266,
+                polls: 1,
+            },
         ];
-        assert_eq!(assess(load, samples, 3578, 3580, 0x00ff_ffff), Some((3575, 3585)));
+        assert_eq!(
+            assess(load, samples, 3578, 3580, 0x00ff_ffff),
+            Some((3575, 3585))
+        );
         // Expiry observed entirely before the prediction rejects.
         let mut early = samples;
         early[0].before -= 1000;
@@ -468,15 +491,7 @@ mod tests {
         // Bad initial-count readback: stop + restore, no polling.
         assert!(exercise(24, STAGED, 0, &[], &EXP_PM[..2], None).is_none());
         // Count increases again: reversal rejects after cleanup.
-        assert!(exercise(
-            24,
-            STAGED,
-            INITIAL,
-            &[900_000, 900_001],
-            &EXP_PM[..6],
-            None,
-        )
-        .is_none());
+        assert!(exercise(24, STAGED, INITIAL, &[900_000, 900_001], &EXP_PM[..6], None,).is_none());
         // Expiry far too early for the calibrated prediction.
         assert!(exercise(
             24,
