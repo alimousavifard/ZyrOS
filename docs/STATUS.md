@@ -1,4 +1,44 @@
-## WP06-13 — live delivery pending CI
+## KH-01 — bounded kernel heap core pending CI
+
+Exact-commit CI run
+[51356611838](https://github.com/alimousavifard/ZyrOS/actions/runs/51356611838)
+(#379) passed on 2026-12-23 for PR #7 head
+`888c6ec62452037f4a55b7061eb11c560aeb3263` in 4m10s total (job
+4m7s) with all 23 smoke profiles. The first run #378
+(51348618695) failed at the delivery step: the acceptance bound
+compared tick-observation time against the expiry prediction with
+no entry-latency allowance, although delivery itself worked
+(reproduced locally in QEMU); the fix added a bounded 200 µs
+entry-latency allowance. Accept WP06-13 for the ADR-072 scope; it
+was squash-merged to `main` as
+`b18adc703560bb44a3f5ed8f7f6e88a5a0fa2844`. WP06 is closed.
+
+[ADR-073](decisions/ADR-073-kernel-heap.md) documents the KH-01
+candidate (`ZYR.03.04`). A separate `kernel-heap` image claims a
+fixed 64-frame arena from the committed Buddy runtime, runs a
+scripted deterministic workload over the size-class heap core
+(pattern verify, page-class exhaustion, double-free/foreign/invalid
+rejection), requires exact heap accounting back to zero, returns
+the arena and requires exact Buddy accounting equality. Any
+mismatch retains the arena with a classed failure record. No
+`GlobalAlloc`, `alloc` crate, production-boot or CR3 change is
+introduced. Threads and scheduling remain open.
+
+Require exact-commit CI with all 24 smoke profiles, all controls
+and the heap replay before accepting KH-01.
+
+### Quick checks from the source root
+
+```sh
+rustc --edition=2021 --test -D warnings src/memory/heap.rs -o /tmp/zyros-heap
+/tmp/zyros-heap
+python3 -m unittest discover -s tests -p 'test_kernel_heap.py'
+python3 scripts/check_kernel_heap.py --replay-dir build --require-heap
+```
+
+The last check consumes the full boot diagnostics directory.
+
+## Historical WP06-13 candidate before CI run 51356611838
 
 Exact-commit CI run
 [51282631768](https://github.com/alimousavifard/ZyrOS/actions/runs/51282631768)

@@ -9,6 +9,8 @@
 pub mod address_space;
 pub mod buddy;
 pub mod frame;
+#[cfg(feature = "qemu-kernel-heap-test")]
+pub mod heap;
 pub mod map;
 pub mod reclaim;
 pub mod reservation;
