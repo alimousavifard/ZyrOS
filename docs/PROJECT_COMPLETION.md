@@ -24,9 +24,15 @@ audited the delivery registers and IDT gate lifetime in a 22nd
 profile and was accepted in exact-commit CI run 51282631768
 (#376) on 2026-12-23 (PR #6, head `30b9bb1`, 3m31s total, job
 3m27s, all 22 smoke profiles; squash-merged to `main` as
-`a3fe51f`). WP06-13 attempts one live unmasked one-shot delivery
-with a real EOI in a 23rd profile and awaits CI.
-Scheduling remains open.
+`a3fe51f`). WP06-13 delivered one live unmasked one-shot with a
+real EOI in a 23rd profile and was accepted in exact-commit CI
+run 51356611838 (#379) on 2026-12-23 (PR #7, head `888c6ec`,
+4m10s total, job 4m7s, all 23 smoke profiles; squash-merged to
+`main` as `b18adc7`). The first run #378 failed at the delivery
+step on an entry-latency acceptance bound, not on delivery
+itself. WP06 is closed. KH-01 (bounded kernel heap core,
+`ZYR.03.04`) is the next candidate in a 24th profile and awaits
+CI. Scheduling remains open.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

@@ -1,3 +1,20 @@
+## KH-01 — bounded kernel heap core
+
+- `feat(heap): prove bounded size-class kernel heap core in isolation`
+- Based on `b18adc703560bb44a3f5ed8f7f6e88a5a0fa2844` on `main`.
+  WP06-13 was accepted in exact-commit CI run `51356611838`
+  (#379) on 2026-12-23 (PR #7, head `888c6ec`, 4m10s total, job
+  4m7s, all 23 profiles) after run #378 failed at the delivery
+  step on an entry-latency acceptance bound; it was squash-merged
+  as that commit and WP06 is closed. Acceptance is recorded in
+  STATUS, README, PROJECT_COMPLETION, WBS and the decisions index.
+- Require a size-class heap core with host model tests and an
+  isolated q35 workload (24th profile) over a fixed 64-frame
+  Buddy-sourced HHDM arena: pattern verify, clean exhaustion,
+  double-free/foreign/invalid rejection, exact accounting and
+  arena return with Buddy equality, independent replay. No
+  `GlobalAlloc`, `alloc` crate, production-boot or CR3 change.
+
 ## WP06-13 — live delivery
 
 - `feat(timer): deliver one unmasked one-shot with a real EOI`

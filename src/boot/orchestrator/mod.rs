@@ -24,6 +24,8 @@ mod descriptor_state;
 mod detached_lifecycle;
 mod final_allocator_handoff;
 mod frame_smoke_test;
+#[cfg(feature = "qemu-kernel-heap-test")]
+mod kernel_heap;
 mod machine_inventory;
 mod pmm_preparation;
 mod reservation_build;
@@ -4736,7 +4738,8 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
                     arch::x86_64::halt_forever();
                 }
 
-                let boot_buddy_manager = buddy_commit::commit_and_validate_runtime(
+                #[allow(unused_mut)]
+                let mut boot_buddy_manager = buddy_commit::commit_and_validate_runtime(
                     final_prepared_manager,
                     handoff_plan_count,
                     late_expected_frames,
@@ -4748,6 +4751,8 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
                 // metadata borrows alive on the non-returning kernel bootstrap stack.
                 // A later phase will publish a synchronized system-wide allocator API;
                 // this phase proves ownership and basic runtime allocation only.
+                #[cfg(feature = "qemu-kernel-heap-test")]
+                kernel_heap::run(&mut boot_buddy_manager, hhdm_offset);
                 core::hint::black_box(&boot_buddy_manager);
                 core::hint::black_box(&final_handoff_domain);
                 core::hint::black_box(&final_claim_set);
