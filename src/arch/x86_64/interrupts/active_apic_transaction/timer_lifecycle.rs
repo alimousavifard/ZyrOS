@@ -10,6 +10,7 @@ mod expiry;
 mod isr;
 mod masked_countdown;
 mod masked_restore;
+mod periodic;
 #[path = "../../pm_clock.rs"]
 mod pm_clock;
 mod prediction;

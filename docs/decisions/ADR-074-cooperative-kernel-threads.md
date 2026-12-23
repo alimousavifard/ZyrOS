@@ -1,8 +1,12 @@
 # ADR-074: Cooperative kernel threads (KT-01)
 
-Status: KT-01 candidate, pending exact-commit CI with all 25 smoke
-profiles. WBS `ZYR.02.02` (CPU execution and concurrency), first
-package under that row; the row is not claimed complete.
+Status: KT-01 accepted in exact-commit CI run `51377921106`
+(#383), which succeeded on 2026-12-23 in 4m22s total (job 4m18s)
+with all 25 smoke profiles, for PR #9 head
+`0596ed5d73e769f3f98ebda8b2ed9de766ee78ed`; squash-merged to
+`main` as `79485b7e1a34dacb222b08f23a8c27afbc7fcc3a`. WBS
+`ZYR.02.02` (CPU execution and concurrency), first package under
+that row; the row is not claimed complete.
 
 ## Context
 

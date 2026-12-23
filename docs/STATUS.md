@@ -1,4 +1,57 @@
-## KT-01 — cooperative kernel threads pending CI
+## TM-01 — periodic LAPIC tick pending CI
+
+Exact-commit CI run
+[51377921106](https://github.com/alimousavifard/ZyrOS/actions/runs/51377921106)
+(#383) passed on 2026-12-23 for PR #9 head
+`0596ed5d73e769f3f98ebda8b2ed9de766ee78ed` in 4m22s total (job
+4m18s) with all 25 smoke profiles. Accept KT-01 for the ADR-074
+scope; it was squash-merged to `main` as
+`79485b7e1a34dacb222b08f23a8c27afbc7fcc3a`. Threading is proven
+cooperatively; scheduling remains future work.
+
+[ADR-075](decisions/ADR-075-periodic-lapic-tick.md) documents the
+TM-01 candidate (`ZYR.02.01.02.002`, discharging the periodic-mode
+note on that row on acceptance). A separate `lapic-periodic` image
+repeats the calibration and the read-only audit in-boot, installs
+the 0x40 and 0xFF gates, masks any unmasked non-timer LVT entry
+for the armed window, enables SVR only if the audit found it
+clear, stages masked periodic LVTT `0x30040`, loads the planned
+count, unmasks `0x20040`, and opens one bounded STI window polling
+the tick cell for exactly 16 deliveries at the calibrated nominal
+1 ms period. The handler cycles ownership per tick, ticks exactly
+once per entry, reads ISR bank 2 as in-service evidence every
+tick, sets the need-resched flag, writes exactly one EOI per tick,
+and stops the timer itself on the final tick before its EOI;
+the spurious handler counts and never acknowledges. Cumulative PM
+bounds carry one entry-latency allowance for the whole run, and a
+coalesced poll observation (jump of two) is accepted and counted
+while a larger jump is a classed failure. Closure masks and
+restores every register written and requires exact baseline
+equality with IRR and ISR idle before gate removal and teardown.
+Any ambiguity retains ownership with a classed failure record;
+there is no drain, re-EOI or retry. No scheduler, thread
+interaction, heap, IOAPIC routing, production-boot or CR3 change
+is introduced; the tick cell and need-resched flag are the KS-01
+seam and nobody acts on them yet.
+
+Require exact-commit CI with all 26 smoke profiles, all controls
+and the periodic replay before accepting TM-01.
+
+### Quick checks from the source root
+
+```sh
+MODEL=src/arch/x86_64/interrupts/active_apic_transaction/timer_lifecycle.rs
+rustc --edition=2021 --test -D warnings "$MODEL" -o /tmp/zyros-model
+/tmp/zyros-model
+python3 -m unittest discover -s tests -p 'test_apic*.py'
+python3 scripts/check_apic_publication.py --replay-dir build --require-calibration --require-prediction --require-expiry --require-delivery-prep --require-delivery --require-periodic
+python3 scripts/check_pm_clock.py build
+```
+
+The last two checks consume the full boot diagnostics directory.
+
+## Historical KT-01 candidate before CI run 51377921106
+
 
 Exact-commit CI run
 [51364507606](https://github.com/alimousavifard/ZyrOS/actions/runs/51364507606)

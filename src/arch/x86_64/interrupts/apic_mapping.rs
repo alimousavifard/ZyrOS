@@ -31,7 +31,8 @@ pub(crate) struct ApicMmioCandidate {
         feature = "qemu-lapic-prediction-test",
         feature = "qemu-lapic-expiry-test",
         feature = "qemu-lapic-delivery-prep-test",
-        feature = "qemu-lapic-delivery-test"
+        feature = "qemu-lapic-delivery-test",
+        feature = "qemu-lapic-periodic-test"
     ))]
     pub(super) clock: super::super::pm_clock::Clock,
     apic_base: ApicBaseSnapshot,
@@ -118,7 +119,8 @@ impl ApicMmioCandidate {
             feature = "qemu-lapic-prediction-test",
             feature = "qemu-lapic-expiry-test",
             feature = "qemu-lapic-delivery-prep-test",
-            feature = "qemu-lapic-delivery-test"
+            feature = "qemu-lapic-delivery-test",
+            feature = "qemu-lapic-periodic-test"
         ))]
         clock: super::super::pm_clock::Clock,
     ) -> Option<Self> {
@@ -136,7 +138,8 @@ impl ApicMmioCandidate {
                 feature = "qemu-lapic-prediction-test",
                 feature = "qemu-lapic-expiry-test",
                 feature = "qemu-lapic-delivery-prep-test",
-                feature = "qemu-lapic-delivery-test"
+                feature = "qemu-lapic-delivery-test",
+                feature = "qemu-lapic-periodic-test"
             ))]
             clock,
             apic_base,

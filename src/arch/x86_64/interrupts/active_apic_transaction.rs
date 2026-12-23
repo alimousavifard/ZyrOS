@@ -55,7 +55,8 @@ mod masked_countdown;
         feature = "qemu-lapic-prediction-test",
         feature = "qemu-lapic-expiry-test",
         feature = "qemu-lapic-delivery-prep-test",
-        feature = "qemu-lapic-delivery-test"
+        feature = "qemu-lapic-delivery-test",
+        feature = "qemu-lapic-periodic-test"
     ),
     any(
         feature = "qemu-lapic-countdown-test",
@@ -63,7 +64,7 @@ mod masked_countdown;
     )
 ))]
 compile_error!(
-    "calibration, prediction, expiry, delivery prep and delivery must be isolated from timer controls"
+    "calibration, prediction, expiry, delivery prep, delivery and periodic must be isolated from timer controls"
 );
 #[cfg(any(
     all(
@@ -105,30 +106,54 @@ compile_error!(
     all(
         feature = "qemu-lapic-delivery-prep-test",
         feature = "qemu-lapic-delivery-test"
+    ),
+    all(
+        feature = "qemu-lapic-calibration-test",
+        feature = "qemu-lapic-periodic-test"
+    ),
+    all(
+        feature = "qemu-lapic-prediction-test",
+        feature = "qemu-lapic-periodic-test"
+    ),
+    all(
+        feature = "qemu-lapic-expiry-test",
+        feature = "qemu-lapic-periodic-test"
+    ),
+    all(
+        feature = "qemu-lapic-delivery-prep-test",
+        feature = "qemu-lapic-periodic-test"
+    ),
+    all(
+        feature = "qemu-lapic-delivery-test",
+        feature = "qemu-lapic-periodic-test"
     )
 ))]
 compile_error!(
-    "calibration, prediction, expiry, delivery prep and delivery controls require separate images"
+    "calibration, prediction, expiry, delivery prep, delivery and periodic controls require separate images"
 );
 #[cfg(any(
     feature = "qemu-lapic-calibration-test",
     feature = "qemu-lapic-prediction-test",
     feature = "qemu-lapic-expiry-test",
     feature = "qemu-lapic-delivery-prep-test",
-    feature = "qemu-lapic-delivery-test"
+    feature = "qemu-lapic-delivery-test",
+    feature = "qemu-lapic-periodic-test"
 ))]
 mod calibration;
 #[cfg(feature = "qemu-lapic-delivery-test")]
 pub(super) mod delivery;
 #[cfg(any(
     feature = "qemu-lapic-delivery-prep-test",
-    feature = "qemu-lapic-delivery-test"
+    feature = "qemu-lapic-delivery-test",
+    feature = "qemu-lapic-periodic-test"
 ))]
 mod delivery_prep;
 #[cfg(feature = "qemu-lapic-expiry-test")]
 mod expiry;
 #[cfg(feature = "qemu-lapic-restore-test")]
 mod masked_restore;
+#[cfg(feature = "qemu-lapic-periodic-test")]
+pub(super) mod periodic;
 #[cfg(feature = "qemu-lapic-prediction-test")]
 mod prediction;
 mod publication;
