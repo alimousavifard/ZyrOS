@@ -1,4 +1,62 @@
-## TM-01 — periodic LAPIC tick pending CI
+## KS-01a — preemptive kernel-thread scheduling pending CI
+
+Exact-commit CI run
+[51390568106](https://github.com/alimousavifard/ZyrOS/actions/runs/51390568106)
+(#385) passed on 2026-12-23 for PR #10 head
+`86a5208883ad6508e148c378c9c28b070ce30241` in 4m4s total (job
+4m0s) with all 26 smoke profiles. Accept TM-01 for the ADR-075
+scope; it was squash-merged to `main` as
+`dab0fcc807295349feb566644cbf33c533abae85`. The periodic tick is
+proven; scheduling is the next package.
+
+[ADR-076](decisions/ADR-076-preemptive-kernel-scheduling.md)
+documents the KS-01a candidate (`ZYR.02.02`, mechanism only;
+policy, blocked states and KH-02 are KS-01b). A separate
+`kernel-sched` image (27th profile) repeats the calibration and
+the read-only audit in-boot, installs the 0x40 and 0xFF gates,
+prepares four script workers (heap TCBs, 16 KiB Buddy stacks from
+a dedicated profile-only Buddy zone, because the APIC mapping
+lifetime does not overlap the final Buddy manager KT-01 used),
+stages masked periodic LVTT `0x30040`, loads the planned count,
+unmasks `0x20040`, and dispatches workers that run with IF=1.
+Each tick CAS-claims ownership, increments the tick cell, reads
+ISR evidence, writes exactly one EOI, then schedules in fixed
+rotation through the unchanged KT-01 context switch; the outgoing
+worker's saved rsp points into its IRQ frame and `iretq` resumes
+the exact interrupted instruction. Each worker completes exactly
+6,000,000 work units and at least 4 preemptions before exiting
+through boot; switches decompose exactly into preemptions, exits
+and boot dispatches. The 512-tick cap stops the timer in the
+handler and aborts classed. PM elapsed bounds are loose and
+stall-tolerant; closure restores every register written and
+requires baseline equality except one named latched IRR bit for
+vector 0x40, recorded as `closure_latched`. Heap accounting
+returns to zero and Buddy accounting to the zone baseline. Any
+ambiguity retains ownership with a classed failure record; there
+is no drain, re-EOI or retry. No scheduling policy, run queue,
+blocked state, KH-02, `GlobalAlloc`, IOAPIC routing,
+production-boot or CR3 change is introduced.
+
+Require exact-commit CI with all 27 smoke profiles, all controls
+and the scheduler replay before accepting KS-01a.
+
+### Quick checks from the source root
+
+```sh
+MODEL=src/sched.rs
+rustc --edition=2021 --test -D warnings "$MODEL" -o /tmp/zyros-model
+/tmp/zyros-model
+MODEL=src/arch/x86_64/interrupts/active_apic_transaction/timer_lifecycle.rs
+rustc --edition=2021 --test -D warnings "$MODEL" -o /tmp/zyros-model
+/tmp/zyros-model
+python3 -m unittest discover -s tests -p 'test_kernel_sched.py'
+python3 scripts/check_kernel_sched.py --replay-dir build --require-sched
+python3 scripts/check_apic_publication.py --replay-dir build --require-calibration --require-prediction --require-expiry --require-delivery-prep --require-delivery --require-periodic --require-sched
+```
+
+The last two checks consume the full boot diagnostics directory.
+
+## Historical TM-01 candidate before CI run 51390568106
 
 Exact-commit CI run
 [51377921106](https://github.com/alimousavifard/ZyrOS/actions/runs/51377921106)
@@ -36,19 +94,6 @@ seam and nobody acts on them yet.
 
 Require exact-commit CI with all 26 smoke profiles, all controls
 and the periodic replay before accepting TM-01.
-
-### Quick checks from the source root
-
-```sh
-MODEL=src/arch/x86_64/interrupts/active_apic_transaction/timer_lifecycle.rs
-rustc --edition=2021 --test -D warnings "$MODEL" -o /tmp/zyros-model
-/tmp/zyros-model
-python3 -m unittest discover -s tests -p 'test_apic*.py'
-python3 scripts/check_apic_publication.py --replay-dir build --require-calibration --require-prediction --require-expiry --require-delivery-prep --require-delivery --require-periodic
-python3 scripts/check_pm_clock.py build
-```
-
-The last two checks consume the full boot diagnostics directory.
 
 ## Historical KT-01 candidate before CI run 51377921106
 

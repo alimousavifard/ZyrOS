@@ -1,7 +1,11 @@
 # ADR-075 — Periodic LAPIC tick with exactly-N delivery and controlled stop
 
-Status: TM-01 candidate, pending exact-commit CI with all 26 smoke
-profiles. WBS `ZYR.02.01.02.002` (hardware timer calibration and
+Status: TM-01 accepted. Exact-commit CI run `51390568106` (#385)
+succeeded on 2026-12-23 in 4m4s total (job 4m0s) with all 26 smoke
+profiles, for PR #10 head
+`86a5208883ad6508e148c378c9c28b070ce30241`; squash-merged to
+`main` as `dab0fcc807295349feb566644cbf33c533abae85`. KS-01a
+(ADR-076) is the next candidate. WBS `ZYR.02.01.02.002` (hardware timer calibration and
 one-shot timer): this package discharges the periodic-mode note on
 that row. Route enablement (`ZYR.02.01.02.001` IOAPIC device
 routing, production-boot interrupts) remains future.
@@ -173,8 +177,9 @@ preemption safety, production-boot readiness, or IOAPIC routing.
 
 ## Acceptance gate
 
-TM-01 is pending exact-commit CI with all 26 smoke profiles, all
-controls and the periodic replay. Local validation covers
+TM-01 was accepted in exact-commit CI run `51390568106` (#385)
+with all 26 smoke profiles, all controls and the periodic replay
+(PR #10, squash-merged to `main` as `dab0fcc`). Local validation covers
 formatting, the host ownership-cycle and periodic models, the
 Python replay suite, kernel builds and repeated local QEMU boots
 of the periodic profile with delivery and threads controls.

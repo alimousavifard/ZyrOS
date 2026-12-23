@@ -8,7 +8,10 @@
 //! the switch only after the state machine accepts a transition.
 //!
 //! Switch contract: cooperative handoff at a normal call boundary on
-//! the single BSP with IF=0 and DF=0. Only callee-saved registers
+//! the single BSP with IF=0 and DF=0 (KS-01a reuses the same switch
+//! from the IRQ exit path, where the full interrupted frame is on
+//! the worker stack and IF is clear in the handler). Only
+//! callee-saved registers
 //! (rbx, rbp, r12-r15) and rsp are saved; rip is the return address
 //! on each stack. FPU/SSE state is neither saved nor permitted in
 //! kernel threads until a future package adds that discipline.
@@ -93,6 +96,10 @@ pub struct Tcb {
     pub arg: u64,
     pub yield_count: u64,
     pub run_count: u64,
+    /// KS-01a: tick preemptions of this worker (schedule-written).
+    pub preempt_count: u64,
+    /// KS-01a: completed work units (worker-written).
+    pub work_count: u64,
     pub canary_word: u64,
     pub result: u64,
     pub pattern_errors: u64,
@@ -115,6 +122,8 @@ impl Tcb {
             arg: 0,
             yield_count: 0,
             run_count: 0,
+            preempt_count: 0,
+            work_count: 0,
             canary_word: TCB_CANARY ^ id as u64,
             result: 0,
             pattern_errors: 0,
@@ -337,7 +346,13 @@ mod guest {
         /// First return address on a fresh worker stack. Reads
         /// tcb/entry/arg slots, calls entry(arg), then calls
         /// `zyros_thread_exit(tcb, result)`; never returns.
+        #[cfg(feature = "qemu-kernel-threads-test")]
         pub fn zyros_thread_trampoline();
+        /// KS-01a first-run trampoline: like the KT-01 trampoline
+        /// but `sti` immediately before `entry(arg)` so the worker
+        /// runs with IF=1, and `cli` before the exit call.
+        #[cfg(feature = "qemu-kernel-sched-test")]
+        pub fn zyros_sched_trampoline();
     }
 
     core::arch::global_asm!(
@@ -361,7 +376,14 @@ mod guest {
         pop rbp
         ret
         .size zyros_context_switch, . - zyros_context_switch
+        "#
+    );
 
+    // KT-01 first-run trampoline; KS-01a uses its own below so the
+    // sched image carries no reference to the cooperative exit path.
+    #[cfg(feature = "qemu-kernel-threads-test")]
+    core::arch::global_asm!(
+        r#"
         .globl zyros_thread_trampoline
         .type zyros_thread_trampoline, @function
     zyros_thread_trampoline:
@@ -383,6 +405,35 @@ mod guest {
         "#
     );
 
+    // KS-01a (ADR-076): first dispatch still arrives through
+    // zyros_context_switch with IF clear; the trampoline enables
+    // interrupts only for worker code itself. Exit re-clears IF
+    // before any scheduler state change.
+    #[cfg(feature = "qemu-kernel-sched-test")]
+    core::arch::global_asm!(
+        r#"
+        .globl zyros_sched_trampoline
+        .type zyros_sched_trampoline, @function
+    zyros_sched_trampoline:
+        cld
+        mov r12, [rsp]
+        mov rax, [rsp + 8]
+        mov rdi, [rsp + 16]
+        add rsp, 8
+        sti
+        call rax
+        cli
+        mov rdi, r12
+        mov rsi, rax
+        call zyros_sched_thread_exit
+        cli
+    3:
+        hlt
+        jmp 3b
+        .size zyros_sched_trampoline, . - zyros_sched_trampoline
+        "#
+    );
+
     /// Opaque switch call. `#[inline(never)]` keeps a real call
     /// boundary so the compiler treats caller-saved registers as
     /// clobbered, exactly as the ABI requires.
@@ -397,13 +448,23 @@ mod guest {
         unsafe { zyros_context_switch(prev_saved_rsp, next_saved_rsp) }
     }
 
+    #[cfg(feature = "qemu-kernel-threads-test")]
     pub fn trampoline_address() -> u64 {
         zyros_thread_trampoline as *const () as usize as u64
+    }
+
+    #[cfg(feature = "qemu-kernel-sched-test")]
+    pub fn sched_trampoline_address() -> u64 {
+        zyros_sched_trampoline as *const () as usize as u64
     }
 }
 
 #[cfg(not(test))]
-pub use guest::{context_switch, trampoline_address};
+pub use guest::context_switch;
+#[cfg(all(not(test), feature = "qemu-kernel-sched-test"))]
+pub use guest::sched_trampoline_address;
+#[cfg(feature = "qemu-kernel-threads-test")]
+pub use guest::trampoline_address;
 
 #[cfg(test)]
 mod tests {
