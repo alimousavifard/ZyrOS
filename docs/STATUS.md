@@ -1,4 +1,44 @@
-## WP06-11 — masked one-shot prediction and expiry pending CI
+## WP06-12 — delivery preparation pending CI
+
+Exact-commit CI run
+[51276198068](https://github.com/alimousavifard/ZyrOS/actions/runs/51276198068)
+passed on 2026-12-23 for PR #5 head
+`f1599cd9392c50d7e56c68e4a346060ecbcfe83f`. Its
+`Build kernel and boot-test in QEMU` job completed successfully in
+3m37s with all 21 smoke profiles, including masked prediction and
+real masked expiry. Accept WP06-11 for the masked scope in
+ADR-070; it was squash-merged to `main` as
+`95c4b27ea9ccfadf83ad37b2660a8a8f0dc42ae7`.
+
+[ADR-071](decisions/ADR-071-delivery-preparation.md) documents the
+WP06-12 candidate. A separate `lapic-delivery-prep` image repeats
+the calibration, audits SVR, TPR and the non-timer LVT entries
+read-only, installs and removes the 0x40 and 0xFF IDT gates inside
+the APIC transaction lifetime with IF clear, and requires the
+whole register set unchanged afterwards. Exact values are recorded
+rather than required; reserved bits and undeliverable unmasked
+vectors reject. The host ownership model gains the exactly-once
+tick/EOI state machine for WP06-13. No SVR write, unmask, STI, EOI,
+divider change or production-boot change is introduced. Live
+delivery and scheduling remain open.
+
+Require exact-commit CI with all 22 smoke profiles, all controls
+and the delivery-prep replay before accepting WP06-12.
+
+### Quick checks from the source root
+
+```sh
+MODEL=src/arch/x86_64/interrupts/active_apic_transaction/timer_lifecycle.rs
+rustc --edition=2021 --test -D warnings "$MODEL" -o /tmp/zyros-model
+/tmp/zyros-model
+python3 -m unittest discover -s tests -p 'test_apic*.py'
+python3 scripts/check_apic_publication.py --replay-dir build --require-calibration --require-prediction --require-expiry --require-delivery-prep
+python3 scripts/check_pm_clock.py build
+```
+
+The last two checks consume the full boot diagnostics directory.
+
+## Historical WP06-11 candidate before CI run 51276198068
 
 [Run 371](https://github.com/alimousavifard/ZyrOS/actions/runs/50653516581)
 passed on main at `37415ea299afbfcce2a3b2866e9970b1f10fa748` on

@@ -15,9 +15,13 @@ Run 367 accepted WP06-05 and WP06-06 on the host. Run 368 accepted the
 WP06-07 masked vector round trip on q35. Run 369 accepted the WP06-08 masked
 countdown and host tick budget. Run 370 accepted WP06-09 on the isolated
 ACPI PM reference clock. Run 371 accepted WP06-10, which bounds the
-masked LAPIC count rate against that clock. WP06-11 checks an
+masked LAPIC count rate against that clock. WP06-11 checked an
 independent masked one-shot window and real masked expiry to zero
-against that rate and awaits CI.
+against that rate and was accepted in exact-commit CI run
+51276198068 on 2026-12-23 (PR #5, head `f1599cd`, job 3m37s, all
+21 smoke profiles; squash-merged to `main` as `95c4b27`). WP06-12
+audits the delivery registers and IDT gate lifetime in a 22nd
+profile and awaits CI.
 Hardware delivery, device acknowledgement and scheduling remain open.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
