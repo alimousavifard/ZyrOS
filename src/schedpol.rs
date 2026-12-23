@@ -51,6 +51,11 @@ pub const TICK_CAP: u64 = 512;
 /// Boot context id. Boot is also the idle context; it is never
 /// queued.
 pub const BOOT_ID: u32 = 0;
+/// Sacrificial guard victim id (CR3-02, ADR-079). Only queued when
+/// the table's victim mode is enabled by the `cr3-scheduler`
+/// engine; in the KS-01b profile worker 5 stays a never-run
+/// capacity worker and every identity is unchanged.
+pub const VICTIM_ID: u32 = 5;
 
 /// Staggered sleep duration for a script worker: 4, 8, 12, 16
 /// ticks for workers 1..=4.
@@ -76,6 +81,8 @@ pub enum SchedState {
     Reaped = 4,
     Retained = 5,
     Blocked = 6,
+    /// Killed by the authorized guard fault (CR3-02). Never resumed.
+    Killed = 7,
 }
 
 impl SchedState {
@@ -273,7 +280,7 @@ impl RunQueue {
     }
 
     fn enqueue(&mut self, id: u32) -> Result<(), SchedError> {
-        if id == BOOT_ID || id > WORKERS || self.len >= QUEUE_CAPACITY || self.contains(id) {
+        if id == BOOT_ID || id > VICTIM_ID || self.len >= QUEUE_CAPACITY || self.contains(id) {
             return Err(SchedError::Queue);
         }
         let tail = (self.head + self.len) % QUEUE_CAPACITY;
@@ -329,6 +336,8 @@ pub struct SchedTable {
     sleep_switches: u64,
     sleep_to_boot: u64,
     exits: u64,
+    kills: u64,
+    victim_enabled: bool,
     boot_dispatches: u64,
     idle_dispatches: u64,
     idle_entries: u64,
@@ -377,6 +386,8 @@ impl SchedTable {
             sleep_switches: 0,
             sleep_to_boot: 0,
             exits: 0,
+            kills: 0,
+            victim_enabled: false,
             boot_dispatches: 0,
             idle_dispatches: 0,
             idle_entries: 0,
@@ -456,6 +467,25 @@ impl SchedTable {
 
     pub fn exits(&self) -> u64 {
         self.exits
+    }
+
+    pub fn kills(&self) -> u64 {
+        self.kills
+    }
+
+    pub fn victim_enabled(&self) -> bool {
+        self.victim_enabled
+    }
+
+    /// Enable the CR3-02 sacrificial victim before any worker is
+    /// created. Worker [`VICTIM_ID`] then enters Ready at the FIFO
+    /// tail instead of staying a never-run capacity worker.
+    pub fn enable_victim(&mut self) -> Result<(), SchedError> {
+        if self.created != 0 || self.victim_enabled {
+            return Err(SchedError::IllegalTransition);
+        }
+        self.victim_enabled = true;
+        Ok(())
     }
 
     pub fn boot_dispatches(&self) -> u64 {
@@ -581,7 +611,7 @@ impl SchedTable {
         for offset in 0..self.queue.len {
             let id = self.queue.ring[(self.queue.head + offset) % QUEUE_CAPACITY] as u32;
             if id == BOOT_ID
-                || id > WORKERS
+                || id > VICTIM_ID
                 || self.states[id as usize] != SchedState::Ready
                 || (offset + 1..self.queue.len).any(|later| {
                     self.queue.ring[(self.queue.head + later) % QUEUE_CAPACITY] as u32 == id
@@ -615,7 +645,7 @@ impl SchedTable {
             return Err(SchedError::Capacity);
         }
         let id = self.created as u32 + 1;
-        if id <= WORKERS {
+        if id <= WORKERS || (self.victim_enabled && id == VICTIM_ID) {
             self.states[id as usize] = SchedState::Ready;
             self.queue.enqueue(id)?;
         } else {
@@ -657,7 +687,9 @@ impl SchedTable {
             self.note_queue();
             return Ok(BootAction::Dispatch { id });
         }
-        if self.all_script_exited() {
+        if self.all_script_exited()
+            && (!self.victim_enabled || self.states[VICTIM_ID as usize] == SchedState::Killed)
+        {
             return Ok(BootAction::Complete);
         }
         if self.blocked_count() > 0 {
@@ -899,13 +931,40 @@ impl SchedTable {
         Ok(())
     }
 
-    /// Boot reaps an Exited worker, or a New capacity worker that
-    /// never ran.
+    /// Running victim is killed by the authorized guard fault
+    /// (CR3-02): Running -> Killed, control returns to boot, the
+    /// queue is untouched and the victim is never resumed. Mirrors
+    /// `exit_current` accounting with its own counter so the switch
+    /// identity stays exact. Only the victim may be killed, and
+    /// only in victim mode.
+    pub fn kill_current(&mut self, id: u32) -> Result<(), SchedError> {
+        if !self.victim_enabled
+            || id != VICTIM_ID
+            || self.current != id
+            || self.states.get(id as usize) != Some(&SchedState::Running)
+        {
+            return Err(SchedError::IllegalTransition);
+        }
+        self.lock.check_switch()?;
+        self.states[id as usize] = SchedState::Killed;
+        self.states[BOOT_ID as usize] = SchedState::Running;
+        self.current = BOOT_ID;
+        self.kills += 1;
+        self.switches += 1;
+        self.need_resched = false;
+        Ok(())
+    }
+
+    /// Boot reaps an Exited worker, a Killed victim, or a New
+    /// capacity worker that never ran.
     pub fn reap(&mut self, id: u32) -> Result<(), SchedError> {
         let state = self.state(id).ok_or(SchedError::UnknownThread)?;
         if id == BOOT_ID
             || self.current != BOOT_ID
-            || !matches!(state, SchedState::Exited | SchedState::New)
+            || !matches!(
+                state,
+                SchedState::Exited | SchedState::Killed | SchedState::New
+            )
         {
             return Err(SchedError::IllegalTransition);
         }
@@ -1046,19 +1105,32 @@ mod guest {
     use super::{
         heap_block_bytes, sleep_ticks_for, BootAction, SchedError, SchedState, SchedTable,
         SwitchAction, TickAction, BOOT_ID, CAPACITY, HEAP_BLOCKS_PER_WORKER, MIN_PREEMPTIONS,
-        SLEEPS_PER_WORKER, WORKERS, WORK_UNITS, YIELDS_PER_WORKER,
+        SLEEPS_PER_WORKER, VICTIM_ID, WORKERS, WORK_UNITS, YIELDS_PER_WORKER,
     };
     use crate::arch;
     use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
     use crate::arch::x86_64::exceptions::schedpol as gates;
     use crate::arch::x86_64::paging_inspect::PageTableInspector;
     use crate::arch::x86_64::serial;
+    #[cfg(feature = "qemu-cr3-scheduler-test")]
+    use crate::arch::x86_64::{
+        activation,
+        borrowed_frame::BorrowedPhysicalFrame,
+        cpu::CpuInfo,
+        paging_build::{DetachedPageTable, PageTableBuildError},
+        paging_inspect::PageTableLeafRecord,
+        pat::PatSnapshot,
+    };
+    #[cfg(feature = "qemu-cr3-scheduler-test")]
+    use crate::cr3sched::{self, Cr3gModel};
     use crate::memory::heap::KernelHeap;
     use crate::memory::{
         BuddyFreeBlockSlot, BuddyZoneClass, ClaimedBuddyZoneManager, FrameSize, MemoryRegion,
         MemoryRegionKind, MemoryRegionSource, MemoryZoneClassPolicy, MemoryZonePlan,
         PhysicalFrameAllocator, PhysicalMemoryDomain, PhysicalMemoryDomainOwner, VirtualAddress,
     };
+    #[cfg(feature = "qemu-cr3-scheduler-test")]
+    use crate::memory::{PageMapping, PagePermissions, PageSize, PhysicalAddress};
     use crate::thread::{
         context_switch, initial_frame, schedpol_trampoline_address, Tcb, ThreadState,
         MIN_STACK_HEADROOM_BYTES, STACK_BYTES, STACK_CANARY_BYTES, STACK_FILL_PATTERN, STACK_ORDER,
@@ -1073,6 +1145,14 @@ mod guest {
     const ARENA_FRAMES: u64 = 1 << ARENA_ORDER;
     const ARENA_BYTES: usize = (ARENA_FRAMES * PAGE_BYTES) as usize;
     const FREE_BLOCK_SLOTS: usize = 32;
+    /// Stack-bearing workers: script workers, plus the CR3-02 victim.
+    const STACK_SLOTS: usize = if cfg!(feature = "qemu-cr3-scheduler-test") {
+        5
+    } else {
+        WORKERS as usize
+    };
+    #[cfg(feature = "qemu-cr3-scheduler-test")]
+    const APIC_WINDOW_BASE: u64 = 0xffff_fe00_0000_0000;
 
     // 64 KiB matches the linker script .bss alignment; the 256 KiB
     // span then always contains a 128 KiB-aligned zone window.
@@ -1087,7 +1167,15 @@ mod guest {
     // Allocation, return and accounting equality are the same
     // Buddy operations. Compiled out of every other profile.
     #[used]
+    #[cfg(not(feature = "qemu-cr3-scheduler-test"))]
     #[link_section = ".bss.zyros_kernel_schedpol"]
+    static mut SCHEDPOL_MEMORY: SchedpolMemory = SchedpolMemory([0; BUFFER_BYTES]);
+
+    // CR3-02 uses its own section so the candidate-window audit can
+    // name the zone backing exactly; layout and size are identical.
+    #[used]
+    #[cfg(feature = "qemu-cr3-scheduler-test")]
+    #[link_section = ".bss.zyros_kernel_cr3sched"]
     static mut SCHEDPOL_MEMORY: SchedpolMemory = SchedpolMemory([0; BUFFER_BYTES]);
 
     static SCHEDPOL_DOMAIN_OWNER: PhysicalMemoryDomainOwner = PhysicalMemoryDomainOwner::new();
@@ -1132,6 +1220,76 @@ mod guest {
         SyncCell(UnsafeCell::new([0; WORKERS as usize]));
     static WORKER_HEAP_FREES: SyncCell<[u64; WORKERS as usize]> =
         SyncCell(UnsafeCell::new([0; WORKERS as usize]));
+    /// Kernel-alias stack bases per stack slot. In the KS-01b profile
+    /// these equal the TCB stack bases (HHDM); under CR3-02 the TCB
+    /// names the candidate-only window while paint, canary and
+    /// watermark access stays on the kernel alias, valid under both
+    /// roots.
+    static STACK_KERNEL_BASES: SyncCell<[u64; STACK_SLOTS]> =
+        SyncCell(UnsafeCell::new([0; STACK_SLOTS]));
+
+    /// CR3-02 candidate evidence carried into the engine snapshot.
+    #[derive(Clone, Copy, Default)]
+    struct Cr3Evidence {
+        blocker_mask: u64,
+        old_cr3: u64,
+        candidate_cr3: u64,
+        mappings_before: u64,
+        mappings_after: u64,
+        mappings_final: u64,
+        guards_before: u64,
+        guards_after: u64,
+        guards_final: u64,
+        used_before: u64,
+        used_after: u64,
+        used_final: u64,
+        candidate_capacity: u64,
+        apic_phys: u64,
+        apic_aliases: u64,
+        kill_cr2: u64,
+        kill_tick: u64,
+        smep_advertised: u64,
+        smap_advertised: u64,
+        smep_enabled: u64,
+        smap_enabled: u64,
+        additions_removed: u64,
+        switch_back_verified: u64,
+        victim_watermark: u64,
+        victim_headroom: u64,
+    }
+
+    static CR3_EVIDENCE: SyncCell<Cr3Evidence> = SyncCell(UnsafeCell::new(Cr3Evidence {
+        blocker_mask: 0,
+        old_cr3: 0,
+        candidate_cr3: 0,
+        mappings_before: 0,
+        mappings_after: 0,
+        mappings_final: 0,
+        guards_before: 0,
+        guards_after: 0,
+        guards_final: 0,
+        used_before: 0,
+        used_after: 0,
+        used_final: 0,
+        candidate_capacity: 0,
+        apic_phys: 0,
+        apic_aliases: 0,
+        kill_cr2: 0,
+        kill_tick: 0,
+        smep_advertised: 0,
+        smap_advertised: 0,
+        smep_enabled: 0,
+        smap_enabled: 0,
+        additions_removed: 0,
+        switch_back_verified: 0,
+        victim_watermark: 0,
+        victim_headroom: 0,
+    }));
+
+    fn cr3_evidence() -> &'static mut Cr3Evidence {
+        // SAFETY: see SyncCell note; single context at a time.
+        unsafe { &mut *CR3_EVIDENCE.0.get() }
+    }
 
     fn table() -> &'static mut SchedTable {
         // SAFETY: see SyncCell note; no concurrent access is possible.
@@ -1201,6 +1359,9 @@ mod guest {
             table.lock().depth() as u64,
         );
         table.retain_all();
+        #[cfg(feature = "qemu-cr3-scheduler-test")]
+        serial::write_str("[CR3G-FAIL] class=");
+        #[cfg(not(feature = "qemu-cr3-scheduler-test"))]
         serial::write_str("[SCHEDPOL-FAIL] class=");
         serial::write_str(class);
         for (key, value) in [
@@ -1221,6 +1382,9 @@ mod guest {
             serial::write_dec_u64(value);
         }
         serial::write_str(" retained=1\r\n");
+        #[cfg(feature = "qemu-cr3-scheduler-test")]
+        debugcon_write_str("[DEBUG] ZYROS_CR3_SCHEDULER_FAILED\r\n");
+        #[cfg(not(feature = "qemu-cr3-scheduler-test"))]
         debugcon_write_str("[DEBUG] ZYROS_KERNEL_SCHEDPOL_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -1382,6 +1546,11 @@ mod guest {
         (STACK_BYTES as u64 - headroom, headroom)
     }
 
+    fn stack_kernel_base(id: u32) -> u64 {
+        // SAFETY: see SyncCell note.
+        unsafe { (*STACK_KERNEL_BASES.0.get())[(id - 1) as usize] }
+    }
+
     fn check_worker_tcb(id: u32) {
         let tcb = tcb_ptr(id);
         // SAFETY: heap TCB created in execute, exclusively owned;
@@ -1391,8 +1560,8 @@ mod guest {
             if tcb.is_null() || !(*tcb).canary_intact() {
                 fail("canary", id as u64);
             }
-            if id <= WORKERS
-                && (!(*tcb).saved_rsp_in_bounds() || !canary_zone_intact((*tcb).stack_base))
+            if (id <= WORKERS || (table().victim_enabled() && id == VICTIM_ID))
+                && (!(*tcb).saved_rsp_in_bounds() || !canary_zone_intact(stack_kernel_base(id)))
             {
                 fail("canary", id as u64 + 100);
             }
@@ -1765,6 +1934,105 @@ mod guest {
         ((id as u64) << 32) | WORK_UNITS
     }
 
+    /// CR3-02 sacrificial victim body. On its first dispatch (FIFO
+    /// tail, before any sleep phase can complete) it asserts the
+    /// KH-02 lock is not held and touches its candidate-only guard
+    /// page through the exact probe instruction. The authorized
+    /// fault kills it in the dispatcher; it never returns here. A
+    /// return means the guard was mapped: retained failure. It
+    /// allocates nothing, yields nothing and sleeps never, so heap,
+    /// lock and sleep accounting stay exactly the KS-01b totals.
+    #[cfg(feature = "qemu-cr3-scheduler-test")]
+    extern "C" fn victim_entry(arg: u64) -> u64 {
+        if arg != VICTIM_ID as u64 || table().current() != VICTIM_ID {
+            fail("kill-state", arg);
+        }
+        if table().lock().depth() != 0 {
+            fail("lock", VICTIM_ID as u64);
+        }
+        let guard = cr3sched::guard_base(VICTIM_ID);
+        // SAFETY: authorization was armed for this guard address and
+        // the candidate CR3 before the timer was armed; the
+        // candidate root is active and the guard leaf is a reserved
+        // non-present page in it.
+        unsafe { activation::run_guard_probe(guard) };
+        fail("guard-mapped", guard);
+    }
+
+    /// CR3-02 guard-fault kill, called from the exception
+    /// dispatcher. Authorization is exact and conjunctive: engine
+    /// state first (victim current and Running, lock depth zero,
+    /// not in IRQ, tick ownership armed, exception frame inside
+    /// the victim window stack), then the one-shot hardware
+    /// authorization (vector 14, error 0, CPL 0, CR2 == guard ==
+    /// probe argument, RIP == probe instruction, candidate CR3
+    /// observed active). Any mismatch returns to the dispatcher,
+    /// which halts retained: no kill, no resume, no EOI. On an
+    /// exact match the victim is killed, `[CR3G-KILL]` is printed,
+    /// and control switches to boot abandoning the exception
+    /// frame; the victim is never resumed.
+    #[cfg(feature = "qemu-cr3-scheduler-test")]
+    pub fn guard_kill(
+        vector: u64,
+        error_code: u64,
+        rip: u64,
+        cs: u64,
+        rdi: u64,
+        fault_address: u64,
+        frame_ptr: u64,
+    ) {
+        let guard = cr3sched::guard_base(VICTIM_ID);
+        let stack_lo = cr3sched::stack_base(VICTIM_ID);
+        let stack_hi = cr3sched::stack_top(VICTIM_ID);
+        let engine_ok = table().victim_enabled()
+            && table().current() == VICTIM_ID
+            && table().state(VICTIM_ID) == Some(SchedState::Running)
+            && table().lock().depth() == 0
+            && !table().lock().in_irq()
+            && gates::ownership_armed()
+            && fault_address == guard
+            && frame_ptr >= stack_lo
+            && frame_ptr + 160 <= stack_hi;
+        if !engine_ok {
+            return;
+        }
+        if !activation::authorize_guard_kill(vector, error_code, rip, fault_address, cs, rdi) {
+            return;
+        }
+        if table().kill_current(VICTIM_ID).is_err() {
+            fail("kill-state", VICTIM_ID as u64);
+        }
+        check_queue();
+        gates::clear_need_resched();
+        let tick = gates::tick_cell() as u64;
+        cr3_evidence().kill_cr2 = fault_address;
+        cr3_evidence().kill_tick = tick;
+        serial::write_str("[CR3G-KILL] victim=");
+        serial::write_dec_u64(VICTIM_ID as u64);
+        serial::write_str(" vector=14 error=0 cr2=");
+        serial::write_hex_u64(fault_address);
+        serial::write_str(" rip=");
+        serial::write_hex_u64(rip);
+        serial::write_str(" candidate_active=1 lock_depth=0 tick=");
+        serial::write_dec_u64(tick);
+        serial::write_str(" kills=1 queue_len=");
+        serial::write_dec_u64(table().queue_len() as u64);
+        serial::write_str(" resumed=0\r\n");
+        let tcb = tcb_ptr(VICTIM_ID);
+        // SAFETY: victim TCB exclusively owned; mirror the Killed
+        // state and switch to boot, abandoning the exception frame
+        // on the victim stack. IF is clear (interrupt gate).
+        unsafe {
+            (*tcb).state = SchedState::Killed.as_u32();
+            CURRENT_TCB.store(boot_tcb() as u64, Ordering::Relaxed);
+            context_switch(
+                core::ptr::addr_of_mut!((*tcb).saved_rsp),
+                (*boot_tcb()).saved_rsp,
+            );
+        }
+        fail("kill-state", VICTIM_ID as u64 + 100);
+    }
+
     /// Engine evidence returned to the APIC probe for identity
     /// checks and the RESULT record.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1821,6 +2089,34 @@ mod guest {
         pub max_watermark: u64,
         pub min_headroom: u64,
         pub abort: u64,
+        pub kills: u64,
+        pub victim_preemptions: u64,
+        pub victim_runs: u64,
+        pub victim_watermark: u64,
+        pub victim_headroom: u64,
+        pub blocker_mask: u64,
+        pub old_cr3: u64,
+        pub candidate_cr3: u64,
+        pub mappings_before: u64,
+        pub mappings_after: u64,
+        pub mappings_final: u64,
+        pub guards_before: u64,
+        pub guards_after: u64,
+        pub guards_final: u64,
+        pub used_before: u64,
+        pub used_after: u64,
+        pub used_final: u64,
+        pub candidate_capacity: u64,
+        pub apic_phys: u64,
+        pub apic_aliases: u64,
+        pub kill_cr2: u64,
+        pub kill_tick: u64,
+        pub smep_advertised: u64,
+        pub smap_advertised: u64,
+        pub smep_enabled: u64,
+        pub smap_enabled: u64,
+        pub additions_removed: u64,
+        pub switch_back_verified: u64,
     }
 
     /// Per-worker TCB sums, captured while the TCBs are still
@@ -1896,6 +2192,34 @@ mod guest {
             max_watermark,
             min_headroom,
             abort: ABORT.load(Ordering::Relaxed) as u64,
+            kills: table.kills(),
+            victim_preemptions: table.preempt_count(VICTIM_ID),
+            victim_runs: table.run_count(VICTIM_ID),
+            victim_watermark: cr3_evidence().victim_watermark,
+            victim_headroom: cr3_evidence().victim_headroom,
+            blocker_mask: cr3_evidence().blocker_mask,
+            old_cr3: cr3_evidence().old_cr3,
+            candidate_cr3: cr3_evidence().candidate_cr3,
+            mappings_before: cr3_evidence().mappings_before,
+            mappings_after: cr3_evidence().mappings_after,
+            mappings_final: cr3_evidence().mappings_final,
+            guards_before: cr3_evidence().guards_before,
+            guards_after: cr3_evidence().guards_after,
+            guards_final: cr3_evidence().guards_final,
+            used_before: cr3_evidence().used_before,
+            used_after: cr3_evidence().used_after,
+            used_final: cr3_evidence().used_final,
+            candidate_capacity: cr3_evidence().candidate_capacity,
+            apic_phys: cr3_evidence().apic_phys,
+            apic_aliases: cr3_evidence().apic_aliases,
+            kill_cr2: cr3_evidence().kill_cr2,
+            kill_tick: cr3_evidence().kill_tick,
+            smep_advertised: cr3_evidence().smep_advertised,
+            smap_advertised: cr3_evidence().smap_advertised,
+            smep_enabled: cr3_evidence().smep_enabled,
+            smap_enabled: cr3_evidence().smap_enabled,
+            additions_removed: cr3_evidence().additions_removed,
+            switch_back_verified: cr3_evidence().switch_back_verified,
             ..EngineSnapshot::default()
         };
         snap.preempt_min = u64::MAX;
@@ -1917,6 +2241,419 @@ mod guest {
             }
         }
         snap
+    }
+
+    /// CR3-02: extend the detached candidate root (APIC alias,
+    /// candidate-only stack window, guard reservations), re-audit,
+    /// print `[CR3G-BASE]`, enable SMEP/SMAP if advertised and
+    /// switch to the candidate with IF clear and the timer still
+    /// masked. Returns the transition model and prior CR4. Every
+    /// mismatch is a retained classed failure; nothing is retried.
+    #[cfg(feature = "qemu-cr3-scheduler-test")]
+    fn candidate_extend_and_switch(
+        zone_virtual: u64,
+        arena_virtual: u64,
+    ) -> (cr3sched::context::Context, Cr3gModel, u64) {
+        let ctx = match cr3sched::context::take() {
+            Some(ctx) => ctx,
+            None => fail("candidate-audit", 0),
+        };
+        // SAFETY: one-shot context contract (see cr3sched::context):
+        // the orchestrator installed these erased pointers
+        // immediately before the APIC transaction, its frame is
+        // alive for the whole engine run, single BSP, IF clear.
+        let candidate: &mut DetachedPageTable<'static, 'static, 'static> = unsafe {
+            &mut *(ctx.candidate_table as *mut DetachedPageTable<'static, 'static, 'static>)
+        };
+        // SAFETY: same contract; the inspector is root-bound to the
+        // boot root and walks it through the HHDM.
+        let inspector: &PageTableInspector<'static> =
+            unsafe { &*(ctx.inspector as *const PageTableInspector<'static>) };
+
+        let mut model = Cr3gModel::new();
+        if model.audit(ctx.blocker_mask).is_err() {
+            fail("blocker-mask", ctx.blocker_mask as u64);
+        }
+        if if_enabled()
+            || table().lock().depth() != 0
+            || activation::observed_cr3() != ctx.old_cr3
+            || candidate.root_physical_address() != (ctx.candidate_cr3 & !0xfff)
+            || ctx.candidate_cr3 == ctx.old_cr3
+        {
+            fail("candidate-audit", ctx.candidate_cr3);
+        }
+        let evidence = cr3_evidence();
+        evidence.blocker_mask = ctx.blocker_mask as u64;
+        evidence.old_cr3 = ctx.old_cr3;
+        evidence.candidate_cr3 = ctx.candidate_cr3;
+        evidence.mappings_before = candidate.mapping_count() as u64;
+        evidence.guards_before = candidate.guard_count() as u64;
+        evidence.used_before = candidate.used_table_frames() as u64;
+        evidence.candidate_capacity = candidate.table_frame_capacity() as u64;
+
+        // Preflight: the whole stack window (guards + stack pages +
+        // trailing guard) is unmapped in both roots.
+        let window_pages = cr3sched::STACK_SLOTS * 5 + 1;
+        for page in 0..window_pages {
+            let va = cr3sched::STACK_WINDOW_BASE + page * PAGE_BYTES;
+            match inspector.translate(VirtualAddress::new(va)) {
+                Ok(None) => {}
+                _ => fail("candidate-audit", va),
+            }
+            match candidate.translate(VirtualAddress::new(va)) {
+                Ok(None) => {}
+                _ => fail("candidate-audit", va),
+            }
+        }
+
+        // APIC alias: fresh complete active-root alias audit for the
+        // published local-APIC page, then the existing exact-UC
+        // detached MMIO mapping at the same VA/physical page.
+        let apic_active = match inspector.translate(VirtualAddress::new(APIC_WINDOW_BASE)) {
+            Ok(Some(translation)) => translation,
+            _ => fail("apic-alias", 0),
+        };
+        let apic_phys = apic_active.physical_address().value();
+        if apic_phys == 0
+            || apic_phys % PAGE_BYTES != 0
+            || !apic_active.permissions().is_writable()
+            || apic_active.permissions().is_user_accessible()
+            || apic_active.permissions().is_executable()
+        {
+            fail("apic-alias", apic_phys);
+        }
+        let mut aliases = [PageTableLeafRecord::EMPTY; 32];
+        let alias_count =
+            match inspector.collect_physical_aliases(apic_phys, PAGE_BYTES, &mut aliases) {
+                Ok(count) if count >= 1 => count,
+                _ => fail("apic-alias", 1),
+            };
+        // SAFETY: CPL 0; CPUID snapshot of this processor; PAT is
+        // not written anywhere in this profile.
+        let pat = match unsafe { PatSnapshot::capture(CpuInfo::detect().features()) } {
+            Ok(pat) => pat,
+            Err(_) => fail("apic-alias", 2),
+        };
+        // SAFETY: `aliases[..alias_count]` is the complete
+        // active-root inventory just collected for this page.
+        let audit = match unsafe { pat.audit_mmio_page_aliases(apic_phys, &aliases[..alias_count]) }
+        {
+            Ok(audit) => audit,
+            Err(_) => fail("apic-alias", 3),
+        };
+        if audit.pat_index().value() != apic_active.pat_index() {
+            fail("apic-alias", audit.pat_index().value() as u64);
+        }
+        let page_size = match PageSize::new(PAGE_BYTES) {
+            Ok(size) => size,
+            Err(_) => fail("apic-alias", 4),
+        };
+        let permissions = match PagePermissions::new(true, true, false) {
+            Ok(permissions) => permissions,
+            Err(_) => fail("apic-alias", 5),
+        };
+        let mapping = match PageMapping::new(
+            VirtualAddress::new(APIC_WINDOW_BASE),
+            PhysicalAddress::new(apic_phys),
+            page_size,
+            permissions,
+        ) {
+            Ok(mapping) => mapping,
+            Err(_) => fail("apic-alias", 6),
+        };
+        // SAFETY: the physical page is the published local-APIC MMIO
+        // page, reserved from RAM, with a complete exact-UC alias
+        // audit from the same PAT snapshot; the VA is the existing
+        // APIC window, exclusively reserved for this mapping. The
+        // addition is removed after switch-back, before the
+        // transaction unmaps the active alias.
+        if unsafe { candidate.map_mmio_4k(mapping, &pat, &audit) }.is_err() {
+            fail("apic-alias", 7);
+        }
+        cr3_evidence().apic_phys = apic_phys;
+        cr3_evidence().apic_aliases = alias_count as u64 + 1;
+
+        // Stack window: guard reservation below each slot, then the
+        // four stack pages borrowed from their kernel-alias source
+        // pages, supervisor RW/NX, candidate-only.
+        for id in 1..=VICTIM_ID {
+            if candidate
+                .reserve_guard_4k(VirtualAddress::new(cr3sched::guard_base(id)))
+                .is_err()
+            {
+                fail("candidate-audit", id as u64);
+            }
+            for page in 0..4u64 {
+                let source_va = stack_kernel_base(id) + page * PAGE_BYTES;
+                let borrowed = match BorrowedPhysicalFrame::from_active_mapping(
+                    inspector,
+                    VirtualAddress::new(source_va),
+                ) {
+                    Ok(borrowed) => borrowed,
+                    Err(_) => fail("candidate-audit", source_va),
+                };
+                let mapping = match PageMapping::new(
+                    VirtualAddress::new(cr3sched::stack_base(id) + page * PAGE_BYTES),
+                    borrowed.physical_start(),
+                    page_size,
+                    permissions,
+                ) {
+                    Ok(mapping) => mapping,
+                    Err(_) => fail("candidate-audit", id as u64 + 100),
+                };
+                // SAFETY: the source page is an exclusively owned
+                // Buddy stack claim inside the kernel-image
+                // reservation, ordinary RAM, supervisor RW/NX in the
+                // active root; it stays claimed until teardown under
+                // the candidate, and this leaf is removed after
+                // switch-back before the claim is returned... the
+                // claim itself is returned under the candidate while
+                // the leaf still exists but is never dereferenced
+                // again (boot stack and heap are elsewhere), and the
+                // leaf is removed before reclaim.
+                if unsafe { candidate.map_borrowed_4k(mapping, &borrowed) }.is_err() {
+                    fail("candidate-audit", id as u64 + 200);
+                }
+            }
+        }
+        if candidate
+            .reserve_guard_4k(VirtualAddress::new(cr3sched::trailing_guard_base()))
+            .is_err()
+        {
+            fail("candidate-audit", 300);
+        }
+
+        let evidence = cr3_evidence();
+        evidence.mappings_after = candidate.mapping_count() as u64;
+        evidence.guards_after = candidate.guard_count() as u64;
+        evidence.used_after = candidate.used_table_frames() as u64;
+        if evidence.mappings_after - evidence.mappings_before != cr3sched::MAPPING_ADDITIONS
+            || evidence.guards_after - evidence.guards_before != cr3sched::GUARD_PAGES
+            || model
+                .mapped(
+                    evidence.mappings_after - evidence.mappings_before,
+                    evidence.guards_after - evidence.guards_before,
+                )
+                .is_err()
+        {
+            fail("candidate-audit", evidence.mappings_after);
+        }
+
+        // Re-audit the extended candidate: stack first/last pages,
+        // guard leaves, APIC leaf, and the kernel-alias samples the
+        // engine and handler dereference under the candidate (zone,
+        // arena/heap, current stack, IDT, engine text).
+        for id in 1..=VICTIM_ID {
+            for page in [0u64, 3] {
+                let va = cr3sched::stack_base(id) + page * PAGE_BYTES;
+                let source_va = stack_kernel_base(id) + page * PAGE_BYTES;
+                let expected = match inspector.translate(VirtualAddress::new(source_va)) {
+                    Ok(Some(translation)) => translation.physical_address().value(),
+                    _ => fail("candidate-audit", source_va),
+                };
+                match candidate.translate(VirtualAddress::new(va)) {
+                    Ok(Some(translation))
+                        if translation.physical_address().value() == expected
+                            && translation.is_writable()
+                            && !translation.is_executable()
+                            && !translation.is_user_accessible() => {}
+                    _ => fail("candidate-audit", va),
+                }
+            }
+            match candidate.translate(VirtualAddress::new(cr3sched::guard_base(id))) {
+                Err(PageTableBuildError::GuardPageEncountered) => {}
+                _ => fail("guard-mapped", cr3sched::guard_base(id)),
+            }
+        }
+        match candidate.translate(VirtualAddress::new(cr3sched::trailing_guard_base())) {
+            Err(PageTableBuildError::GuardPageEncountered) => {}
+            _ => fail("guard-mapped", cr3sched::trailing_guard_base()),
+        }
+        match candidate.translate(VirtualAddress::new(APIC_WINDOW_BASE)) {
+            Ok(Some(translation))
+                if translation.physical_address().value() == apic_phys
+                    && translation.pat_index() == audit.pat_index().value()
+                    && translation.is_writable()
+                    && !translation.is_executable()
+                    && !translation.is_user_accessible() => {}
+            _ => fail("apic-alias", 8),
+        }
+        // SAFETY: read-only descriptor/stack observations at CPL 0.
+        let idt_base = unsafe { activation::read_current_idtr() }.base();
+        let rsp = unsafe { activation::read_current_stack_pointer() };
+        for sample in [
+            zone_virtual,
+            zone_virtual + ZONE_BYTES - PAGE_BYTES,
+            arena_virtual,
+            arena_virtual + ARENA_BYTES as u64 - PAGE_BYTES,
+            idt_base,
+            rsp & !(PAGE_BYTES - 1),
+            candidate_extend_and_switch as *const () as usize as u64,
+            worker_entry as *const () as usize as u64,
+            victim_entry as *const () as usize as u64,
+        ] {
+            let active = match inspector.translate(VirtualAddress::new(sample)) {
+                Ok(Some(translation)) => translation.physical_address().value(),
+                _ => fail("candidate-audit", sample),
+            };
+            match candidate.translate(VirtualAddress::new(sample)) {
+                Ok(Some(translation)) if translation.physical_address().value() == active => {}
+                _ => fail("candidate-audit", sample),
+            }
+        }
+
+        let (smep_advertised, smap_advertised) = activation::smep_smap_advertised();
+        let evidence = cr3_evidence();
+        evidence.smep_advertised = smep_advertised as u64;
+        evidence.smap_advertised = smap_advertised as u64;
+
+        serial::write_str("[CR3G-BASE] blocker_mask=");
+        serial::write_dec_u64(ctx.blocker_mask as u64);
+        serial::write_str(" blockers=21 workers=4 victim=5 capacity=8 quantum=4");
+        for (key, value) in [
+            (" candidate_capacity=", evidence.candidate_capacity),
+            (" mappings_before=", evidence.mappings_before),
+            (" mappings_after=", evidence.mappings_after),
+            (" guards_before=", evidence.guards_before),
+            (" guards_after=", evidence.guards_after),
+            (" used_before=", evidence.used_before),
+            (" used_after=", evidence.used_after),
+            (" apic_aliases=", evidence.apic_aliases),
+            (" smep_advertised=", evidence.smep_advertised),
+            (" smap_advertised=", evidence.smap_advertised),
+        ] {
+            serial::write_str(key);
+            serial::write_dec_u64(value);
+        }
+        serial::write_str(" stack_window=");
+        serial::write_hex_u64(cr3sched::STACK_WINDOW_BASE);
+        serial::write_str(" guard_pages=6 stack_pages=20 apic_pages=1 production_no_go=1\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_CR3_SCHEDULER_BASE\r\n");
+
+        // Switch: IF clear, timer still masked (LVTT readback under
+        // the candidate before arming proves the alias), SMEP/SMAP
+        // enabled only if advertised.
+        // SAFETY: 21-blocker audit passed with only the production
+        // NO-GO blocker; the extended candidate preserves kernel
+        // text/data/stack/descriptors/HHDM/serial and adds the APIC
+        // alias and stack window audited above; IF=0; single BSP.
+        let prior_cr4 = unsafe { activation::enable_smep_smap_if_advertised() };
+        let cr4_under = activation::current_cr4();
+        cr3_evidence().smep_enabled = (cr4_under & (1 << 20) != 0) as u64;
+        cr3_evidence().smap_enabled = (cr4_under & (1 << 21) != 0) as u64;
+        if model.activate().is_err() {
+            fail("state", 0);
+        }
+        // SAFETY: see above; flush policy matches the readiness plan.
+        unsafe { activation::load_cr3_sustained(ctx.candidate_cr3) };
+        if activation::observed_cr3() != ctx.candidate_cr3 || if_enabled() {
+            fail("switch", activation::observed_cr3());
+        }
+        // APIC LVTT readback through the candidate alias: still
+        // masked, so no expiry can deliver before the arm callback.
+        // SAFETY: the candidate APIC leaf was audited exact-UC above;
+        // offset 0x320 is the aligned LVTT register, read-only here.
+        let lvtt = unsafe {
+            core::ptr::read_volatile(core::ptr::without_provenance::<u32>(
+                (APIC_WINDOW_BASE + 0x320) as usize,
+            ))
+        };
+        if lvtt & (1 << 16) == 0 {
+            fail("switch", lvtt as u64);
+        }
+        if !activation::arm_sustained_guard_fault(
+            ctx.candidate_cr3,
+            cr3sched::guard_base(VICTIM_ID),
+        ) {
+            fail("fault-auth", 0);
+        }
+        (ctx, model, prior_cr4)
+    }
+
+    /// CR3-02: after controlled stop and teardown under the
+    /// candidate, switch back to the boot root (IF clear, timer
+    /// masked), restore CR4 exactly, remove every candidate
+    /// addition under the boot root and require the mapping, guard
+    /// and used-frame counts restored exactly. The transaction then
+    /// unmaps the active APIC alias and the orchestrator reclaims
+    /// the candidate frames.
+    #[cfg(feature = "qemu-cr3-scheduler-test")]
+    fn candidate_switch_back_and_remove(
+        ctx: cr3sched::context::Context,
+        mut model: Cr3gModel,
+        prior_cr4: u64,
+    ) {
+        if model.close().is_err() {
+            fail("state", 1);
+        }
+        if if_enabled() || activation::observed_cr3() != ctx.candidate_cr3 {
+            fail("switch-back", activation::observed_cr3());
+        }
+        // SAFETY: teardown completed under the candidate with the
+        // timer stopped and masked; the boot root preserves the
+        // current stack and text; IF=0; single BSP.
+        unsafe { activation::load_cr3_sustained(ctx.old_cr3) };
+        if activation::observed_cr3() != ctx.old_cr3 || if_enabled() {
+            fail("switch-back", activation::observed_cr3());
+        }
+        // SAFETY: `prior_cr4` is the exact value captured before the
+        // candidate window.
+        unsafe { activation::restore_cr4(prior_cr4) };
+        if activation::current_cr4() != prior_cr4 {
+            fail("switch-back", activation::current_cr4());
+        }
+        cr3_evidence().switch_back_verified = 1;
+        if model.returned().is_err() {
+            fail("state", 2);
+        }
+        // SAFETY: same one-shot context contract as the extension;
+        // edits happen only under the boot root, where the builder's
+        // HHDM entry access is valid.
+        let candidate: &mut DetachedPageTable<'static, 'static, 'static> = unsafe {
+            &mut *(ctx.candidate_table as *mut DetachedPageTable<'static, 'static, 'static>)
+        };
+        let mut mappings_removed = 0u64;
+        let mut guards_removed = 0u64;
+        match candidate.unmap_4k(VirtualAddress::new(APIC_WINDOW_BASE)) {
+            Ok(Some(_)) => mappings_removed += 1,
+            _ => fail("apic-alias", 9),
+        }
+        for id in 1..=VICTIM_ID {
+            for page in 0..4u64 {
+                match candidate.unmap_4k(VirtualAddress::new(
+                    cr3sched::stack_base(id) + page * PAGE_BYTES,
+                )) {
+                    Ok(Some(_)) => mappings_removed += 1,
+                    _ => fail("candidate-audit", id as u64 + 400),
+                }
+            }
+            match candidate.release_guard_4k(VirtualAddress::new(cr3sched::guard_base(id))) {
+                Ok(true) => guards_removed += 1,
+                _ => fail("candidate-audit", id as u64 + 500),
+            }
+        }
+        match candidate.release_guard_4k(VirtualAddress::new(cr3sched::trailing_guard_base())) {
+            Ok(true) => guards_removed += 1,
+            _ => fail("candidate-audit", 600),
+        }
+        let evidence = cr3_evidence();
+        evidence.mappings_final = candidate.mapping_count() as u64;
+        evidence.guards_final = candidate.guard_count() as u64;
+        evidence.used_final = candidate.used_table_frames() as u64;
+        evidence.additions_removed = 1;
+        if evidence.mappings_final != evidence.mappings_before
+            || evidence.guards_final != evidence.guards_before
+            || evidence.used_final != evidence.used_before
+            || model
+                .unmapped(
+                    mappings_removed,
+                    guards_removed,
+                    evidence.used_final == evidence.used_before,
+                )
+                .is_err()
+        {
+            fail("reclaim-mismatch", evidence.used_final);
+        }
     }
 
     /// Run the KS-01b experiment. Setup (Buddy zone, heap,
@@ -2042,6 +2779,14 @@ mod guest {
         {
             fail("arena-claim", arena_allocation.physical_start());
         }
+        // Kernel-alias zone base: valid under both roots, so the
+        // CR3-02 heap arena and stack paint/canary/watermark access
+        // never dereference the HHDM alias under the candidate.
+        let buffer_virtual = unsafe { core::ptr::addr_of!(SCHEDPOL_MEMORY.0) as u64 };
+        let zone_virtual = buffer_virtual + (zone_base - buffer_physical_base);
+        #[cfg(feature = "qemu-cr3-scheduler-test")]
+        let arena_virtual = zone_virtual + (arena_allocation.physical_start() - zone_base);
+        #[cfg(not(feature = "qemu-cr3-scheduler-test"))]
         let arena_virtual = match hhdm_offset.checked_add(arena_allocation.physical_start()) {
             Some(address) => address,
             None => fail("arena-claim", 13),
@@ -2062,8 +2807,12 @@ mod guest {
         // script worker. Script workers enter the run queue in
         // creation order; capacity workers never run, are never
         // queued, and are reaped from New.
+        #[cfg(feature = "qemu-cr3-scheduler-test")]
+        if table().enable_victim().is_err() {
+            fail("kill-state", 0);
+        }
         let mut tcb_offsets = [0usize; CAPACITY as usize];
-        let mut stack_allocations: [Option<_>; WORKERS as usize] = [None, None, None, None];
+        let mut stack_allocations: [Option<_>; STACK_SLOTS] = [const { None }; STACK_SLOTS];
         for slot in 0..CAPACITY as usize {
             let id = match table().create() {
                 Ok(id) => id,
@@ -2078,7 +2827,7 @@ mod guest {
             // SAFETY: see SyncCell note.
             unsafe { (*TCB_PTRS.0.get())[slot] = tcb_address };
             tcb_offsets[slot] = offset;
-            if id <= WORKERS {
+            if id as usize <= STACK_SLOTS {
                 let allocation = match manager.allocate(STACK_ORDER, None) {
                     Ok(Some(allocation)) => allocation,
                     Ok(None) => fail("stack-claim", id as u64),
@@ -2089,27 +2838,48 @@ mod guest {
                 {
                     fail("stack-claim", allocation.physical_start());
                 }
-                let stack_base = match hhdm_offset.checked_add(allocation.physical_start()) {
+                #[cfg(feature = "qemu-cr3-scheduler-test")]
+                let stack_kernel = zone_virtual + (allocation.physical_start() - zone_base);
+                #[cfg(not(feature = "qemu-cr3-scheduler-test"))]
+                let stack_kernel = match hhdm_offset.checked_add(allocation.physical_start()) {
                     Some(address) => address,
                     None => fail("stack-claim", id as u64 + 200),
                 };
-                stack_words(stack_base).fill(STACK_FILL_PATTERN);
+                // TCB stack bounds name the address the worker
+                // actually runs on: the candidate-only window under
+                // CR3-02, the HHDM alias in KS-01b. Paint and frame
+                // words go through the kernel/HHDM alias either way.
+                #[cfg(feature = "qemu-cr3-scheduler-test")]
+                let stack_base = cr3sched::stack_base(id);
+                #[cfg(not(feature = "qemu-cr3-scheduler-test"))]
+                let stack_base = stack_kernel;
+                // SAFETY: see SyncCell note.
+                unsafe { (*STACK_KERNEL_BASES.0.get())[slot] = stack_kernel };
+                stack_words(stack_kernel).fill(STACK_FILL_PATTERN);
+                #[cfg(feature = "qemu-cr3-scheduler-test")]
+                let entry = if id == VICTIM_ID {
+                    victim_entry as *const () as usize as u64
+                } else {
+                    worker_entry as *const () as usize as u64
+                };
+                #[cfg(not(feature = "qemu-cr3-scheduler-test"))]
+                let entry = worker_entry as *const () as usize as u64;
                 let (saved_rsp, words) = initial_frame(
                     stack_base,
                     schedpol_trampoline_address(),
                     tcb_address,
-                    worker_entry as *const () as usize as u64,
+                    entry,
                     id as u64,
                 );
                 for (byte_offset, word) in words {
-                    stack_words(stack_base)[byte_offset / 8] = word;
+                    stack_words(stack_kernel)[byte_offset / 8] = word;
                 }
                 // SAFETY: heap TCB created above, not running.
                 unsafe {
                     (*tcb).saved_rsp = saved_rsp;
                     (*tcb).stack_base = stack_base;
                     (*tcb).stack_top = stack_base + STACK_BYTES as u64;
-                    (*tcb).entry = worker_entry as *const () as usize as u64;
+                    (*tcb).entry = entry;
                     (*tcb).arg = id as u64;
                     (*tcb).state = SchedState::Ready.as_u32();
                 }
@@ -2132,6 +2902,8 @@ mod guest {
             && table().exit_current(1).is_err()
             && table().lock_mut().release(false) == Err(SchedError::Lock)
             && table().deferred_preempt().is_none()
+            && table().kill_current(1).is_err()
+            && table().kill_current(VICTIM_ID).is_err()
             && table().switches() == 0
             && table().validate();
         if !misuse_rejected {
@@ -2143,6 +2915,15 @@ mod guest {
             (*boot_tcb()).state = ThreadState::Running.as_u32();
         }
         CURRENT_TCB.store(boot_tcb() as u64, Ordering::Relaxed);
+
+        // CR3-02: extend and switch to the candidate before the
+        // arm callback stages/loads/unmasks the timer, so arming,
+        // delivery, EOI, scheduling and the guard kill all happen
+        // under the candidate root. Both CR3 switches have the
+        // timer masked.
+        #[cfg(feature = "qemu-cr3-scheduler-test")]
+        let (cr3_ctx, mut cr3_model, cr3_prior_cr4) =
+            candidate_extend_and_switch(zone_virtual, arena_virtual);
 
         if !arm_timer() {
             return snapshot(
@@ -2156,6 +2937,18 @@ mod guest {
                 0,
                 0,
             );
+        }
+
+        #[cfg(feature = "qemu-cr3-scheduler-test")]
+        {
+            if cr3_model.arm().is_err() {
+                fail("state", 3);
+            }
+            serial::write_str("[CR3G-LOAD] candidate_active=1 if=0 lvtt=131136 armed_under_candidate=1 smep_enabled=");
+            serial::write_dec_u64(cr3_evidence().smep_enabled);
+            serial::write_str(" smap_enabled=");
+            serial::write_dec_u64(cr3_evidence().smap_enabled);
+            serial::write_str(" serial_under_candidate=1\r\n");
         }
 
         // Boot dispatch / idle loop. Boot dispatches the queue
@@ -2199,6 +2992,11 @@ mod guest {
                     }
                 }
             }
+        }
+
+        #[cfg(feature = "qemu-cr3-scheduler-test")]
+        if table().kills() != 1 || cr3_model.kill().is_err() {
+            fail("kill-accounting", table().kills());
         }
 
         let closed = close_timer();
@@ -2249,7 +3047,7 @@ mod guest {
                 {
                     fail("accounting", id as u64 + 100);
                 }
-                let (mark, headroom) = watermark((*tcb).stack_base);
+                let (mark, headroom) = watermark(stack_kernel_base(id));
                 if mark == 0
                     || mark >= (STACK_BYTES - STACK_CANARY_BYTES) as u64
                     || headroom < (STACK_CANARY_BYTES + MIN_STACK_HEADROOM_BYTES) as u64
@@ -2260,14 +3058,40 @@ mod guest {
                 min_headroom = min_headroom.min(headroom);
             }
         }
+        #[cfg(feature = "qemu-cr3-scheduler-test")]
+        {
+            let tcb = tcb_ptr(VICTIM_ID);
+            check_worker_tcb(VICTIM_ID);
+            // SAFETY: killed victim TCB, not running, IF clear.
+            unsafe {
+                if (*tcb).state != SchedState::Killed.as_u32()
+                    || (*tcb).run_count != table().run_count(VICTIM_ID)
+                    || table().run_count(VICTIM_ID) != table().preempt_count(VICTIM_ID) + 1
+                {
+                    fail("kill-accounting", VICTIM_ID as u64);
+                }
+            }
+            let (mark, headroom) = watermark(stack_kernel_base(VICTIM_ID));
+            if mark == 0
+                || mark >= (STACK_BYTES - STACK_CANARY_BYTES) as u64
+                || headroom < (STACK_CANARY_BYTES + MIN_STACK_HEADROOM_BYTES) as u64
+            {
+                fail("headroom", headroom);
+            }
+            cr3_evidence().victim_watermark = mark;
+            cr3_evidence().victim_headroom = headroom;
+        }
         let table_ref = table();
         if table_ref.exits() != WORKERS as u64
-            || table_ref.first_runs() != WORKERS as u64
+            || table_ref.kills() != u64::from(cfg!(feature = "qemu-cr3-scheduler-test"))
+            || table_ref.first_runs()
+                != WORKERS as u64 + u64::from(cfg!(feature = "qemu-cr3-scheduler-test"))
             || table_ref.switches()
                 != table_ref.preempt_total()
                     + table_ref.yield_total()
                     + table_ref.sleep_switches()
                     + table_ref.exits()
+                    + table_ref.kills()
                     + table_ref.boot_dispatches()
                     + table_ref.idle_dispatches()
             || table_ref.queue_len() != 0
@@ -2302,7 +3126,7 @@ mod guest {
         {
             fail("accounting", heap_accounting.live_blocks);
         }
-        for slot in 0..WORKERS as usize {
+        for slot in 0..STACK_SLOTS {
             let allocation = match stack_allocations[slot].take() {
                 Some(allocation) => allocation,
                 None => fail("accounting", slot as u64 + 200),
@@ -2328,6 +3152,12 @@ mod guest {
         {
             fail("accounting", after.free_frames());
         }
+        // CR3-02: teardown above ran under the candidate; now
+        // switch back and remove the candidate additions under the
+        // boot root before returning the snapshot.
+        #[cfg(feature = "qemu-cr3-scheduler-test")]
+        candidate_switch_back_and_remove(cr3_ctx, cr3_model, cr3_prior_cr4);
+
         // Sums were captured before teardown freed the TCBs.
         snapshot(
             sums,
@@ -2343,6 +3173,8 @@ mod guest {
     }
 }
 
+#[cfg(all(not(test), feature = "qemu-cr3-scheduler-test"))]
+pub use guest::guard_kill;
 #[cfg(not(test))]
 pub use guest::{execute, on_tick, verify_buffer, EngineSnapshot};
 
@@ -2367,6 +3199,7 @@ mod tests {
         assert_eq!(SchedState::Reaped.as_u32(), 4);
         assert_eq!(SchedState::Retained.as_u32(), 5);
         assert_eq!(SchedState::Blocked.as_u32(), 6);
+        assert_eq!(SchedState::Killed.as_u32(), 7);
         assert_eq!(sleep_ticks_for(1), 4);
         assert_eq!(sleep_ticks_for(4), 16);
         assert_eq!(heap_block_bytes(1), 64);
@@ -2859,6 +3692,91 @@ mod tests {
         assert_eq!(table.queue_len(), 0);
         assert_eq!(table.yield_current(1), Err(SchedError::IllegalTransition));
         assert_eq!(table.reap(1), Err(SchedError::IllegalTransition));
+    }
+
+    #[test]
+    fn victim_kill_accounting_and_reap() {
+        // Without victim mode worker 5 is a capacity worker and
+        // kill is illegal.
+        let mut table = table_with_workers();
+        assert_eq!(table.state(VICTIM_ID), Some(SchedState::New));
+        assert_eq!(
+            table.kill_current(VICTIM_ID),
+            Err(SchedError::IllegalTransition)
+        );
+        assert_eq!(table.kills(), 0);
+
+        // Victim mode: queued at the FIFO tail, dispatched after
+        // the script workers yield around, killed exactly once.
+        let mut table = SchedTable::new();
+        table.enable_victim().unwrap();
+        assert!(table.enable_victim().is_err(), "exactly once");
+        for _ in 0..CAPACITY {
+            table.create().unwrap();
+        }
+        assert_eq!(table.state(VICTIM_ID), Some(SchedState::Ready));
+        assert_eq!(table.queue_len(), (WORKERS + 1) as usize);
+        for id in 6..=CAPACITY {
+            assert_eq!(table.state(id), Some(SchedState::New));
+        }
+        assert!(table.validate());
+        assert_eq!(table.boot_action(), Ok(BootAction::Dispatch { id: 1 }));
+        assert_eq!(table.queue_max_len(), WORKERS as usize);
+        // Script workers cannot be killed; only the victim.
+        assert_eq!(table.kill_current(1), Err(SchedError::IllegalTransition));
+        for id in 1..=WORKERS {
+            assert_eq!(
+                table.yield_current(id),
+                Ok(SwitchAction::To {
+                    from: id,
+                    to: id + 1
+                })
+            );
+            assert!(table.validate());
+        }
+        assert_eq!(table.current(), VICTIM_ID);
+        assert_eq!(table.first_runs(), (WORKERS + 1) as u64);
+        // Lock held blocks the kill and changes nothing.
+        let saved = table.lock_mut().acquire(true).unwrap();
+        assert_eq!(table.kill_current(VICTIM_ID), Err(SchedError::Lock));
+        assert_eq!(table.state(VICTIM_ID), Some(SchedState::Running));
+        table.lock_mut().release(saved).unwrap();
+        let switches = table.switches();
+        table.kill_current(VICTIM_ID).unwrap();
+        assert_eq!(table.state(VICTIM_ID), Some(SchedState::Killed));
+        assert_eq!(table.current(), BOOT_ID);
+        assert_eq!(table.kills(), 1);
+        assert_eq!(table.switches(), switches + 1);
+        assert!(table.validate());
+        // Never resumed: boot dispatches a script worker, and a
+        // second kill is illegal.
+        assert_eq!(
+            table.kill_current(VICTIM_ID),
+            Err(SchedError::IllegalTransition)
+        );
+        assert_eq!(table.boot_action(), Ok(BootAction::Dispatch { id: 1 }));
+        // Exit the script workers; closure requires the kill.
+        for id in 1..=WORKERS {
+            table.exit_current(id).unwrap();
+            if id < WORKERS {
+                assert_eq!(table.boot_action(), Ok(BootAction::Dispatch { id: id + 1 }));
+            }
+        }
+        assert_eq!(table.boot_action(), Ok(BootAction::Complete));
+        assert_eq!(
+            table.switches(),
+            table.preempt_total()
+                + table.yield_total()
+                + table.sleep_switches()
+                + table.exits()
+                + table.kills()
+                + table.boot_dispatches()
+                + table.idle_dispatches()
+        );
+        for id in 1..=CAPACITY {
+            table.reap(id).unwrap();
+        }
+        assert!(table.all_reaped());
     }
 
     #[test]

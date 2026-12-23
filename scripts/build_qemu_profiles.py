@@ -23,7 +23,7 @@ PROFILES = (
     "irq-entry", "ioapic-discovery", "ioapic-mask", "irq-timer", "pm-clock", "lapic-calibration",
     "lapic-prediction",
     "lapic-expiry", "lapic-delivery-prep", "lapic-delivery", "kernel-heap", "kernel-threads",
-    "lapic-periodic", "kernel-sched", "kernel-sched-policy", "cr3-sustained",
+    "lapic-periodic", "kernel-sched", "kernel-sched-policy", "cr3-sustained", "cr3-scheduler",
 )
 
 

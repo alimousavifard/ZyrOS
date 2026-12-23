@@ -1,4 +1,51 @@
-## CR3-01 — sustained candidate-root operation pending CI
+## CR3-02 — scheduler under candidate root with guard pages pending CI
+
+Exact-commit CI run
+[51450276350](https://github.com/alimousavifard/ZyrOS/actions/runs/51450276350)
+(#391) passed on 2026-12-24 for PR #13 head
+`a4a2611c722c45a06341f3d2c8005f9ea9b137ea` in 4m17s total (job
+4m14s) with all 29 smoke profiles. Accept CR3-01 for the ADR-078
+scope; it was squash-merged to `main` as
+`e6b42450ce47c90561d4088e788150081d3a8b81`. Sustained operation on
+the candidate root is proven in isolation; the scheduler under the
+candidate is the next package.
+
+[ADR-079](decisions/ADR-079-scheduler-under-candidate-root.md)
+documents the CR3-02 candidate (`ZYR.03.03`, `ZYR.02.02`). A
+separate `cr3-scheduler` image (30th profile, `[CR3G-` records,
+contamination checked both ways against `[SCHEDPOL-` and `[CR3S-`)
+runs the full KS-01b script plus a fifth sacrificial victim worker
+under the candidate root: candidate-only stack window with a
+reserved guard page below each 16 KiB stack, exact-UC APIC alias
+mirrored into the candidate, 21-blocker audit requiring exactly
+the production NO-GO blocker, both CR3 switches with IF=0 and the
+timer masked, timer armed under the candidate, and exactly one
+authorized guard kill (exact vector/error/CR2/RIP/CPL/CR3 plus
+scheduler-state authorization, never resumed, no EOI on the fault
+path). Accounting identities include the kill; teardown runs under
+the candidate, switch-back is exact, candidate additions are
+removed with mapping/guard/used counts restored, and all candidate
+frames are reclaimed (`root_was_active_sched=1`). SMEP/SMAP are
+enabled only when CPUID advertises them and CR4 is restored
+exactly; on the q35 default CPU neither is advertised. Production
+activation remains NO-GO and the default boot is unchanged.
+
+Require exact-commit CI with all 30 smoke profiles, all controls
+and the CR3 scheduler replay before accepting CR3-02.
+
+### Quick checks from the source root
+
+```sh
+MODEL=src/cr3sched.rs
+rustc --edition=2021 --test -D warnings "$MODEL" -o /tmp/zyros-model
+/tmp/zyros-model
+python3 -m unittest discover -s tests -p 'test_cr3_scheduler.py'
+python3 scripts/check_cr3_scheduler.py --replay-dir build --require-cr3-scheduler
+```
+
+The last check consumes the full boot diagnostics directory.
+
+## Historical CR3-01 candidate before CI run 51450276350
 
 Exact-commit CI run
 [51415155561](https://github.com/alimousavifard/ZyrOS/actions/runs/51415155561)

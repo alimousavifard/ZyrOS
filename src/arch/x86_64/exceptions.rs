@@ -541,6 +541,32 @@ pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionFrame) -> 
     // The assembly entry preserves all GPRs and passes a pointer to the frame.
     let frame = unsafe { core::ptr::read_unaligned(frame_ptr) };
 
+    // CR3-02 scheduler-under-candidate profile: exactly one
+    // authorized guard #PF kills the sacrificial victim worker and
+    // switches to boot; it never resumes the faulting context. Any
+    // field or engine-state mismatch falls through to the
+    // non-returning diagnostic halt (retained, no kill, no EOI).
+    #[cfg(feature = "qemu-cr3-scheduler-test")]
+    if frame.vector == 14 {
+        let fault_address: u64;
+        unsafe {
+            asm!(
+                "mov {address}, cr2",
+                address = out(reg) fault_address,
+                options(nomem, nostack, preserves_flags)
+            );
+        }
+        crate::schedpol::guard_kill(
+            frame.vector,
+            frame.error_code,
+            frame.rip,
+            frame.cs,
+            frame.rdi,
+            fault_address,
+            frame_ptr as u64,
+        );
+    }
+
     // CR3-01 sustained profile: exactly one authorized guard #PF resumes
     // while the candidate root is still active. No transition rollback is
     // armed in this profile, so `rollback_outcome` is None here; any
@@ -674,7 +700,10 @@ zyros_cr3_rollback_ud2_probe:
     "#
 );
 
-#[cfg(feature = "qemu-cr3-sustained-test")]
+#[cfg(any(
+    feature = "qemu-cr3-sustained-test",
+    feature = "qemu-cr3-scheduler-test"
+))]
 core::arch::global_asm!(
     r#"
     .section .text.zyros_cr3_sustained_probe,"ax"
@@ -2075,6 +2104,14 @@ pub(crate) mod schedpol {
     /// clear to compute sleep deadlines and wake due sleepers.
     pub(crate) fn tick_cell() -> u32 {
         TICK_CELL.load(Ordering::SeqCst)
+    }
+
+    /// Tick ownership is armed (not in service). The CR3-02 guard
+    /// kill authorizes only in this state: a fault inside the tick
+    /// handler is a retained failure, never a kill.
+    #[cfg(feature = "qemu-cr3-scheduler-test")]
+    pub(crate) fn ownership_armed() -> bool {
+        STATE.load(Ordering::SeqCst) == ARMED
     }
 
     pub(crate) fn clear_need_resched() {

@@ -46,7 +46,7 @@ a higher level until its dependencies and design are understood.
 |---|---|---|
 | `ZYR.03.01` | Physical memory discovery and PMM | Early implementation and CI contracts accepted |
 | `ZYR.03.02` | Buddy allocator and metadata lifecycle | Bounded implementation with capacity fallback |
-| `ZYR.03.03` | Virtual memory and address-space lifecycle | Construction and test paths exist; CR3-01 sustained candidate-root candidate pending CI (ADR-078, 29th profile); production CR3 remains NO-GO |
+| `ZYR.03.03` | Virtual memory and address-space lifecycle | Construction and test paths exist; CR3-01 sustained candidate-root operation accepted in CI run 51450276350 (PR #13, merged e6b4245, ADR-078, 29th profile); CR3-02 scheduler-under-candidate candidate pending CI (ADR-079, 30th profile); production CR3 remains NO-GO |
 | `ZYR.03.04` | Runtime memory service and Kernel Heap | KH-01 bounded heap core accepted in CI run 51364507606 (PR #8, merged c8a9c5a, ADR-073); KH-02 IRQ-save lock discipline accepted in CI run 51415155561 (PR #12, merged 87be57d, ADR-077, 28th profile); GlobalAlloc remains deferred |
 | `ZYR.03.05` | Resource budgets, pressure and recovery | Policy and measurement foundations; runtime enforcement future work |
 

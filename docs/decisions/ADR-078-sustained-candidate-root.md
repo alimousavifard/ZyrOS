@@ -1,7 +1,10 @@
 # ADR-078 — Sustained candidate-root operation in isolation
 
-Status: CR3-01 candidate, pending exact-commit CI with all 29 smoke
-profiles. WBS `ZYR.03.03` (virtual memory and address-space
+Status: CR3-01 accepted in exact-commit CI run 51450276350 (#391)
+on 2026-12-24 for PR #13 head
+`a4a2611c722c45a06341f3d2c8005f9ea9b137ea` (4m17s total, job
+4m14s, all 29 smoke profiles); squash-merged to `main` as
+`e6b42450ce47c90561d4088e788150081d3a8b81`. WBS `ZYR.03.03` (virtual memory and address-space
 lifecycle). Production CR3 activation remains NO-GO; this package
 does not change the production boot or set
 `rollback_mechanism_verified`.

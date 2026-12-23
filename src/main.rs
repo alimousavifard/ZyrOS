@@ -8,6 +8,8 @@ mod arch;
 mod boot;
 #[cfg(feature = "qemu-cr3-sustained-test")]
 mod cr3s;
+#[cfg(feature = "qemu-cr3-scheduler-test")]
+mod cr3sched;
 mod memory;
 #[cfg(feature = "qemu-kernel-sched-test")]
 mod sched;
