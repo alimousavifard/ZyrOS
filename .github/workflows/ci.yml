@@ -152,6 +152,14 @@ jobs:
           rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-timer-lifecycle
           build/test-timer-lifecycle
 
+      - name: Test bounded kernel heap core on the host
+        run: |
+          MODEL=src/memory/heap.rs
+          mkdir -p build
+          rustfmt --edition 2021 --check "$MODEL"
+          rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-kernel-heap
+          build/test-kernel-heap
+
       - name: Test PM clock selection, wraparound and read limits
         run: |
           CLOCK=src/arch/x86_64/pm_clock.rs
@@ -716,6 +724,25 @@ jobs:
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh
 
+      - name: Build isolated kernel heap image
+        shell: bash
+        env:
+          ISO_ROOT: build/iso-kernel-heap
+          ISO_OUTPUT: build/zyros-kernel-heap.iso
+        run: |
+          ELF="build/qemu-kernels/kernel-heap"
+          ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
+          KERNEL_PATH="$ELF" bash scripts/make-iso.sh
+
+      - name: Exercise bounded kernel heap workload in QEMU
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-kernel-heap.iso
+          QEMU_TEST_LOG_PREFIX: qemu-kernel-heap
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
+          QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
+        run: bash ./scripts/test-qemu.sh
+
       - name: Build isolated IOAPIC discovery image
         shell: bash
         env:
@@ -833,6 +860,9 @@ jobs:
 
       - name: Replay Gate A.2 and all nine APIC device tests
         run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr --require-timer-state --require-restore --require-countdown --require-calibration --require-prediction --require-expiry --require-delivery-prep --require-delivery
+
+      - name: Replay kernel heap evidence and verify profile isolation
+        run: python3 scripts/check_kernel_heap.py --replay-dir build --require-heap
 
       - name: Replay both IRQ probes and verify isolation from all controls
         run: python3 scripts/check_irq_entry.py --replay-dir build --require-timer
