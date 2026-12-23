@@ -42,9 +42,13 @@ LAPIC tick, `ZYR.02.01.02.002`, ADR-075) was accepted in
 exact-commit CI run 51390568106 (#385) on 2026-12-23 (PR #10, head
 `86a5208`, 4m4s total, job 4m0s, all 26 smoke profiles;
 squash-merged to `main` as `dab0fcc`). KS-01a (preemptive
-kernel-thread scheduling mechanism, `ZYR.02.02`, ADR-076) is the
-next candidate in a 27th profile and awaits CI; scheduling policy
-and KH-02 remain KS-01b.
+kernel-thread scheduling mechanism, `ZYR.02.02`, ADR-076) was
+accepted in exact-commit CI run 51408585145 (#387) on 2026-12-23
+(PR #11, head `7d68627`, 3m51s total, job 3m47s, all 27 smoke
+profiles; squash-merged to `main` as `10dafd2`). KS-01b
+(scheduler policy and KH-02 lock discipline, `ZYR.02.02` and
+`ZYR.03.04`, ADR-077) is the next candidate in a 28th profile and
+awaits CI.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

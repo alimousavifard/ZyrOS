@@ -1,9 +1,13 @@
 # ADR-076 — Preemptive kernel-thread scheduling mechanism
 
-Status: KS-01a candidate, pending exact-commit CI with all 27 smoke
-profiles. WBS `ZYR.02.02` (CPU execution and concurrency): this
-package proves the preemption mechanism only. Scheduling policy,
-blocked/wait states and KH-02 heap service wiring are KS-01b.
+Status: KS-01a accepted in exact-commit CI run `51408585145`
+(#387), which succeeded on 2026-12-23 in 3m51s total (job 3m47s)
+with all 27 smoke profiles, for PR #11 head
+`7d686270f07557a23ff0c6c52a42a72ee8e312c4`; squash-merged to
+`main` as `10dafd272029b1e8a6be0ed9fcbcbf72ae9460a7`. WBS
+`ZYR.02.02` (CPU execution and concurrency): this package proves
+the preemption mechanism only. Scheduling policy, blocked/wait
+states and KH-02 heap service wiring are KS-01b (ADR-077).
 
 ## Scope
 

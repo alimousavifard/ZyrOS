@@ -30,7 +30,8 @@ pub mod pat;
     feature = "qemu-lapic-delivery-prep-test",
     feature = "qemu-lapic-delivery-test",
     feature = "qemu-lapic-periodic-test",
-    feature = "qemu-kernel-sched-test"
+    feature = "qemu-kernel-sched-test",
+    feature = "qemu-kernel-sched-policy-test"
 ))]
 pub mod pm_clock;
 pub mod serial;

@@ -57,7 +57,8 @@ mod masked_countdown;
         feature = "qemu-lapic-delivery-prep-test",
         feature = "qemu-lapic-delivery-test",
         feature = "qemu-lapic-periodic-test",
-        feature = "qemu-kernel-sched-test"
+        feature = "qemu-kernel-sched-test",
+        feature = "qemu-kernel-sched-policy-test"
     ),
     any(
         feature = "qemu-lapic-countdown-test",
@@ -65,7 +66,7 @@ mod masked_countdown;
     )
 ))]
 compile_error!(
-    "calibration, prediction, expiry, delivery prep, delivery, periodic and sched must be isolated from timer controls"
+    "calibration, prediction, expiry, delivery prep, delivery, periodic, sched and sched-policy must be isolated from timer controls"
 );
 #[cfg(any(
     all(
@@ -138,12 +139,26 @@ compile_error!(
             feature = "qemu-lapic-delivery-test",
             feature = "qemu-lapic-periodic-test",
             feature = "qemu-kernel-heap-test",
+            feature = "qemu-kernel-threads-test",
+            feature = "qemu-kernel-sched-policy-test"
+        )
+    ),
+    all(
+        feature = "qemu-kernel-sched-policy-test",
+        any(
+            feature = "qemu-lapic-calibration-test",
+            feature = "qemu-lapic-prediction-test",
+            feature = "qemu-lapic-expiry-test",
+            feature = "qemu-lapic-delivery-prep-test",
+            feature = "qemu-lapic-delivery-test",
+            feature = "qemu-lapic-periodic-test",
+            feature = "qemu-kernel-heap-test",
             feature = "qemu-kernel-threads-test"
         )
     )
 ))]
 compile_error!(
-    "calibration, prediction, expiry, delivery prep, delivery, periodic and sched controls require separate images"
+    "calibration, prediction, expiry, delivery prep, delivery, periodic, sched and sched-policy controls require separate images"
 );
 #[cfg(any(
     feature = "qemu-lapic-calibration-test",
@@ -152,7 +167,8 @@ compile_error!(
     feature = "qemu-lapic-delivery-prep-test",
     feature = "qemu-lapic-delivery-test",
     feature = "qemu-lapic-periodic-test",
-    feature = "qemu-kernel-sched-test"
+    feature = "qemu-kernel-sched-test",
+    feature = "qemu-kernel-sched-policy-test"
 ))]
 mod calibration;
 #[cfg(feature = "qemu-lapic-delivery-test")]
@@ -161,7 +177,8 @@ pub(super) mod delivery;
     feature = "qemu-lapic-delivery-prep-test",
     feature = "qemu-lapic-delivery-test",
     feature = "qemu-lapic-periodic-test",
-    feature = "qemu-kernel-sched-test"
+    feature = "qemu-kernel-sched-test",
+    feature = "qemu-kernel-sched-policy-test"
 ))]
 mod delivery_prep;
 #[cfg(feature = "qemu-lapic-expiry-test")]
@@ -175,6 +192,8 @@ mod prediction;
 mod publication;
 #[cfg(feature = "qemu-kernel-sched-test")]
 pub(super) mod sched;
+#[cfg(feature = "qemu-kernel-sched-policy-test")]
+pub(super) mod schedpol;
 #[cfg(feature = "qemu-lapic-isr-test")]
 pub(crate) mod timer;
 

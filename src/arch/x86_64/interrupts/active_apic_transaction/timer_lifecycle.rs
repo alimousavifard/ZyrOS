@@ -17,6 +17,9 @@ mod prediction;
 mod sched;
 #[path = "../../../../sched.rs"]
 mod sched_model;
+mod schedpol;
+#[path = "../../../../schedpol.rs"]
+mod schedpol_model;
 mod tick_budget;
 mod timer;
 

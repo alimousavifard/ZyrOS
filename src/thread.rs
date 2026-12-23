@@ -353,6 +353,10 @@ mod guest {
         /// runs with IF=1, and `cli` before the exit call.
         #[cfg(feature = "qemu-kernel-sched-test")]
         pub fn zyros_sched_trampoline();
+        /// KS-01b first-run trampoline: like the KS-01a
+        /// trampoline but exits through the policy engine.
+        #[cfg(feature = "qemu-kernel-sched-policy-test")]
+        pub fn zyros_schedpol_trampoline();
     }
 
     core::arch::global_asm!(
@@ -457,12 +461,47 @@ mod guest {
     pub fn sched_trampoline_address() -> u64 {
         zyros_sched_trampoline as *const () as usize as u64
     }
+
+    // KS-01b (ADR-077): same first-run contract as KS-01a --
+    // interrupts enabled only for worker code itself, cleared
+    // before the exit call into the policy engine.
+    #[cfg(feature = "qemu-kernel-sched-policy-test")]
+    core::arch::global_asm!(
+        r#"
+        .globl zyros_schedpol_trampoline
+        .type zyros_schedpol_trampoline, @function
+    zyros_schedpol_trampoline:
+        cld
+        mov r12, [rsp]
+        mov rax, [rsp + 8]
+        mov rdi, [rsp + 16]
+        add rsp, 8
+        sti
+        call rax
+        cli
+        mov rdi, r12
+        mov rsi, rax
+        call zyros_schedpol_thread_exit
+        cli
+    4:
+        hlt
+        jmp 4b
+        .size zyros_schedpol_trampoline, . - zyros_schedpol_trampoline
+        "#
+    );
+
+    #[cfg(feature = "qemu-kernel-sched-policy-test")]
+    pub fn schedpol_trampoline_address() -> u64 {
+        zyros_schedpol_trampoline as *const () as usize as u64
+    }
 }
 
 #[cfg(not(test))]
 pub use guest::context_switch;
 #[cfg(all(not(test), feature = "qemu-kernel-sched-test"))]
 pub use guest::sched_trampoline_address;
+#[cfg(all(not(test), feature = "qemu-kernel-sched-policy-test"))]
+pub use guest::schedpol_trampoline_address;
 #[cfg(feature = "qemu-kernel-threads-test")]
 pub use guest::trampoline_address;
 
