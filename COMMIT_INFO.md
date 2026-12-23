@@ -1,3 +1,19 @@
+## WP06-13 — live delivery
+
+- `feat(timer): deliver one unmasked one-shot with a real EOI`
+- Based on `a3fe51f1996a040bda5a72f706d140ae1f62005b` on `main`.
+  WP06-12 was accepted in exact-commit CI run `51282631768`
+  (#376) on 2026-12-23 (PR #6, head `30b9bb1`, 3m31s total, job
+  3m27s, all 22 profiles) and squash-merged as that commit;
+  acceptance is recorded in STATUS, README, PROJECT_COMPLETION,
+  WBS and the decisions index.
+- Require one live unmasked one-shot delivery on vector 0x40
+  with exactly one tick, ISR in-service evidence and exactly one
+  EOI in an isolated q35 image (23rd profile), bounded STI
+  window, exact baseline restoration and independent replay.
+  Any ambiguity retains ownership; no drain, re-EOI or retry.
+  Production boot and scheduling do not change.
+
 ## WP06-12 — delivery preparation
 
 - `feat(timer): audit delivery registers and gate lifetime before live delivery`

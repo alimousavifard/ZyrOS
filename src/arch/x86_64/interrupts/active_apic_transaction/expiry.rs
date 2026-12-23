@@ -11,13 +11,13 @@
 //! the mapping and tokens; there is no attempt to clear IRR by
 //! unmasking or acknowledging an interrupt that never entered.
 #[cfg(test)]
-use super::pm_clock::{Clock, HZ};
+use super::pm_clock::Clock;
 use super::{
     calibration::{self, Measurement, Sample},
     isr, timer,
 };
 #[cfg(not(test))]
-use crate::arch::x86_64::pm_clock::{Clock, HZ};
+use crate::arch::x86_64::pm_clock::Clock;
 
 const MASKED: u32 = 1 << 16;
 const STAGED: u32 = MASKED | 0x40;
@@ -38,33 +38,6 @@ pub(super) struct Expiry {
     pred_min: u64,
     pred_max: u64,
     polls: u32,
-}
-
-// Derive the load from the lower rate endpoint so the predicted
-// expiry is about TARGET_TICKS PM ticks after the load write. The
-// predicted interval inverts the rate interval with outward integer
-// rounding and one PM tick of quantization at either end.
-fn plan(lower: u64, upper: u64) -> Option<(u32, u64, u64)> {
-    if lower == 0 || upper < lower || (upper - lower).checked_mul(100)? > lower.checked_mul(3)? {
-        return None;
-    }
-    let hz = u64::from(HZ);
-    let initial = lower.checked_mul(TARGET_TICKS)?.checked_div(hz)?;
-    if !(100_000..=10_000_000).contains(&initial) {
-        return None;
-    }
-    let pred_min = hz.checked_mul(initial)?.div_ceil(upper).checked_sub(1)?;
-    let pred_max = hz
-        .checked_mul(initial)?
-        .checked_div(lower)?
-        .checked_add(1)?;
-    if pred_min == 0
-        || pred_max < pred_min
-        || (pred_max - pred_min).checked_mul(100)? > pred_min.checked_mul(15)?
-    {
-        return None;
-    }
-    Some((u32::try_from(initial).ok()?, pred_min, pred_max))
 }
 
 // The expiry instant lies after the last positive count read and no
@@ -134,7 +107,8 @@ pub(super) fn probe(
     {
         return None;
     }
-    let (count, pred_min, pred_max) = plan(calibration.lower, calibration.upper)?;
+    let (count, pred_min, pred_max) =
+        calibration::plan_one_ms(calibration.lower, calibration.upper)?;
 
     // Stage the masked timer vector. Both LVTT values keep the mask
     // set, so neither write can enable delivery. From here the stop
@@ -439,11 +413,11 @@ mod tests {
     #[test]
     fn plan_and_assessment_round_outward() {
         assert_eq!(
-            plan(999_773_540, 1_000_192_970),
+            calibration::plan_one_ms(999_773_540, 1_000_192_970),
             Some((INITIAL, 3578, 3580))
         );
-        assert_eq!(plan(0, 1), None);
-        assert_eq!(plan(1_000_000_000, 1_100_000_000), None);
+        assert_eq!(calibration::plan_one_ms(0, 1), None);
+        assert_eq!(calibration::plan_one_ms(1_000_000_000, 1_100_000_000), None);
         let load = Sample {
             before: 100,
             count: INITIAL,

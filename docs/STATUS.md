@@ -1,4 +1,46 @@
-## WP06-12 — delivery preparation pending CI
+## WP06-13 — live delivery pending CI
+
+Exact-commit CI run
+[51282631768](https://github.com/alimousavifard/ZyrOS/actions/runs/51282631768)
+(#376) passed on 2026-12-23 for PR #6 head
+`30b9bb100cf312d69667528dc1bdc0f5ddf0a08a` in 3m31s total (job
+3m27s) with all 22 smoke profiles. Accept WP06-12 for the
+preparatory scope in ADR-071; it was squash-merged to `main` as
+`a3fe51f1996a040bda5a72f706d140ae1f62005b`.
+
+[ADR-072](decisions/ADR-072-live-delivery.md) documents the
+WP06-13 candidate. A separate `lapic-delivery` image repeats the
+calibration and the read-only audit in-boot, installs the 0x40
+and 0xFF gates, masks any unmasked non-timer LVT entry for the
+armed window, enables SVR only if the audit found it clear,
+stages and loads the timer masked, unmasks it, and opens one
+bounded STI window polling the tick cell. The handler ticks
+exactly once, reads ISR bank 2 as in-service evidence and writes
+exactly one EOI; the spurious handler counts and never
+acknowledges. Closure stops and masks the timer, restores every
+register written, and requires exact baseline equality with IRR
+and ISR idle before gate removal and teardown. Any ambiguity
+retains ownership with a classed failure record; there is no
+drain, re-EOI or retry. Production boot, the divider and
+scheduling do not change.
+
+Require exact-commit CI with all 23 smoke profiles, all controls
+and the delivery replay before accepting WP06-13.
+
+### Quick checks from the source root
+
+```sh
+MODEL=src/arch/x86_64/interrupts/active_apic_transaction/timer_lifecycle.rs
+rustc --edition=2021 --test -D warnings "$MODEL" -o /tmp/zyros-model
+/tmp/zyros-model
+python3 -m unittest discover -s tests -p 'test_apic*.py'
+python3 scripts/check_apic_publication.py --replay-dir build --require-calibration --require-prediction --require-expiry --require-delivery-prep --require-delivery
+python3 scripts/check_pm_clock.py build
+```
+
+The last two checks consume the full boot diagnostics directory.
+
+## Historical WP06-12 candidate before CI run 51282631768
 
 Exact-commit CI run
 [51276198068](https://github.com/alimousavifard/ZyrOS/actions/runs/51276198068)

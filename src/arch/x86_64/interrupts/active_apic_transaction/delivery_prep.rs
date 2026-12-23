@@ -16,8 +16,9 @@
 //! the run and the caller retains the mapping and tokens.
 #[cfg(test)]
 use super::pm_clock::Clock;
+#[cfg(not(feature = "qemu-lapic-delivery-test"))]
 use super::{calibration, isr, timer};
-#[cfg(not(test))]
+#[cfg(all(not(test), not(feature = "qemu-lapic-delivery-test")))]
 use crate::arch::x86_64::pm_clock::Clock;
 
 // SVR (0xF0), TPR (0x80), then LVT thermal, performance, LINT0,
@@ -40,7 +41,7 @@ pub(super) struct Audit {
 // is recorded, not rejected, unless its vector could never be
 // delivered (below the external range); WP06-13 decides how to
 // treat a recorded unmasked entry before any STI.
-fn decode(words: [u32; 7]) -> Option<Audit> {
+pub(super) fn decode(words: [u32; 7]) -> Option<Audit> {
     let [svr, tpr, thermal, perf, lint0, lint1, error] = words;
     if svr & !0x1bff != 0 || tpr & !0xff != 0 {
         return None;
@@ -164,12 +165,14 @@ impl Ownership {
     }
 }
 
+#[cfg(not(feature = "qemu-lapic-delivery-test"))]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Prep {
     calibration: calibration::Measurement,
     audit: Audit,
 }
 
+#[cfg(not(feature = "qemu-lapic-delivery-test"))]
 #[inline(never)]
 pub(super) fn probe(
     clock: Clock,
@@ -208,7 +211,7 @@ pub(super) fn probe(
     Some(Prep { calibration, audit })
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), not(feature = "qemu-lapic-delivery-test")))]
 impl Prep {
     pub(super) fn report(&self) {
         use crate::arch::x86_64::serial;

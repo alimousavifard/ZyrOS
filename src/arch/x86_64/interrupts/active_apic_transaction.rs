@@ -54,7 +54,8 @@ mod masked_countdown;
         feature = "qemu-lapic-calibration-test",
         feature = "qemu-lapic-prediction-test",
         feature = "qemu-lapic-expiry-test",
-        feature = "qemu-lapic-delivery-prep-test"
+        feature = "qemu-lapic-delivery-prep-test",
+        feature = "qemu-lapic-delivery-test"
     ),
     any(
         feature = "qemu-lapic-countdown-test",
@@ -62,7 +63,7 @@ mod masked_countdown;
     )
 ))]
 compile_error!(
-    "calibration, prediction, expiry and delivery prep must be isolated from timer controls"
+    "calibration, prediction, expiry, delivery prep and delivery must be isolated from timer controls"
 );
 #[cfg(any(
     all(
@@ -88,19 +89,41 @@ compile_error!(
     all(
         feature = "qemu-lapic-expiry-test",
         feature = "qemu-lapic-delivery-prep-test"
+    ),
+    all(
+        feature = "qemu-lapic-calibration-test",
+        feature = "qemu-lapic-delivery-test"
+    ),
+    all(
+        feature = "qemu-lapic-prediction-test",
+        feature = "qemu-lapic-delivery-test"
+    ),
+    all(
+        feature = "qemu-lapic-expiry-test",
+        feature = "qemu-lapic-delivery-test"
+    ),
+    all(
+        feature = "qemu-lapic-delivery-prep-test",
+        feature = "qemu-lapic-delivery-test"
     )
 ))]
 compile_error!(
-    "calibration, prediction, expiry and delivery prep controls require separate images"
+    "calibration, prediction, expiry, delivery prep and delivery controls require separate images"
 );
 #[cfg(any(
     feature = "qemu-lapic-calibration-test",
     feature = "qemu-lapic-prediction-test",
     feature = "qemu-lapic-expiry-test",
-    feature = "qemu-lapic-delivery-prep-test"
+    feature = "qemu-lapic-delivery-prep-test",
+    feature = "qemu-lapic-delivery-test"
 ))]
 mod calibration;
-#[cfg(feature = "qemu-lapic-delivery-prep-test")]
+#[cfg(feature = "qemu-lapic-delivery-test")]
+pub(super) mod delivery;
+#[cfg(any(
+    feature = "qemu-lapic-delivery-prep-test",
+    feature = "qemu-lapic-delivery-test"
+))]
 mod delivery_prep;
 #[cfg(feature = "qemu-lapic-expiry-test")]
 mod expiry;
