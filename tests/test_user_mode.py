@@ -16,7 +16,7 @@ GOOD = """\
 [UMODE-EXIT] code=0 sum=500500 cs=0x000000000000005b ss=0x0000000000000063 user_rsp=0x0000000000407000 entries=1 exits=1
 [UMODE-KILL] vector=14 error=5 cr2=0xffffffff80000000 rip=0x0000000000400067 cs=0x000000000000005b entries=2 kills=1 resumed=0
 [UMODE-RESULT] entries=2 exits=1 kills=1 faults=1 sum=500500 mappings=1521 guards=0 user_leaves=0 frames_claimed=6 frames_returned=6 pmm_allocated=512 candidate_capacity=512 entry_watermark=272 old_root_restored=1 descriptors_removed=1 rsp0_restored=1 gate_removed=1 reclaim_pending=1 production_no_go=1 retained=0
-[PMM-CRITICAL-TABLES-RECLAIMED] capacity=512 used=10 zeroed=512 returned=512 root_was_active_user=1 returned_after_switch_back=1 additions_removed=1
+[PMM-CRITICAL-TABLES-RETAINED] capacity=512 used=10 retained=10 returned=502 root_active_production=1 root_was_active_user=1 returned_after_switch_back=1 additions_removed=1
 """
 
 
@@ -77,7 +77,7 @@ class UserModeCheckerTests(unittest.TestCase):
         with self.assertRaises(CheckError):
             check_user_mode(GOOD + "[SCHEDPOL-RESULT] ticks=1\n")
 
-    def test_reclaim_join_mutation_rejected(self):
+    def test_retained_join_mutation_rejected(self):
         with self.assertRaises(CheckError):
             check_user_mode(GOOD.replace("root_was_active_user=1",
                                          "root_never_active=1"))

@@ -34,7 +34,7 @@ A signed message is not automatically trusted. Node identity is the authenticate
 - Active PTE updates that can race hardware-managed Accessed/Dirty changes use aligned atomic compare-exchange/retry and preserve the latest A/D bits. A volatile software read/modify/write is not an accepted update mechanism.
 - The Accessed bit is hardware-maintained and may change when a page-table hierarchy is used. Only architecturally mutable A/D bits may be ignored for the active leaf transaction; unrelated flags remain rejected.
 - Candidate Address Spaces remain detached unless a separately reviewed transition protocol explicitly activates them.
-- A test-only CR3 rollback probe is not evidence of production activation.
+- A test-only CR3 rollback probe is not evidence of production activation. GATE-01 (ADR-083, candidate pending CI) instead re-verifies rollback with the production mechanism in the normal boot on every boot, re-evaluates readiness to Go (blocker mask 0), then commits permanently to the candidate root with IF=0; there is no post-commit rollback, the old root is retained, and the retained live table frames (used=9 of capacity 512; 503 unused returned) are excluded from Buddy (reserve-exact) and fallback-PMM allocation.
 - Resource optimization must preserve memory ownership, zero-before-exposure, W^X, isolation, TLB correctness, rollback, authorization and audit; see [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md).
 - Local TLB invalidation does not provide an SMP shootdown protocol.
 
@@ -67,7 +67,7 @@ The project has tested a transactional NX update and forced rollback for a reser
 
 The current source does not provide:
 
-- production CR3 activation;
+- accepted production CR3 activation (GATE-01 is a candidate pending exact-commit CI, ADR-083);
 - user/kernel privilege separation;
 - process isolation;
 - SMP or remote TLB shootdown;
@@ -76,7 +76,7 @@ The current source does not provide:
 - production persistent replay protection;
 - an AI execution broker connected to privileged operations.
 
-The current production activation decision remains `NO-GO`.
+The production activation decision was `NO-GO` through UM-02b; GATE-01 (ADR-083) is the candidate that closes the gate and remains unaccepted until exact-commit CI passes with all 33 profiles.
 
 ## 6. Vulnerability reporting
 

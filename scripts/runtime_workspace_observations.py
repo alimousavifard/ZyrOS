@@ -254,7 +254,7 @@ def collect_profile(
     require_value(paging_tables, "table_frames_available", candidate_available, f"{profile}: page-table token inventory")
 
     late_quiescence = optional_fields(lines, "[PMM-LATE-QUIESCENCE] ")
-    token_reclaim = optional_fields(lines, "[PMM-CRITICAL-TABLES-RECLAIMED] ")
+    token_retained = optional_fields(lines, "[PMM-CRITICAL-TABLES-RETAINED] ")
     ownership_commit = optional_fields(lines, "[BUDDY-OWNERSHIP-COMMIT] ")
     capacity_fault = optional_fields(lines, "[BUDDY-CAPACITY-FAULT-INJECTION] ")
     fallback = optional_fields(lines, "[BUDDY-CAPACITY-FALLBACK] ")
@@ -270,11 +270,11 @@ def collect_profile(
         require_value(late, "interrupts_disabled", 1, f"{profile}: retained candidate")
         if (
             late_quiescence is not None
-            or token_reclaim is not None
+            or token_retained is not None
             or ownership_commit is not None
             or capacity_fault is not None
         ):
-            fail(f"{profile}: retained candidate must not be reported as quiescent or reclaimed")
+            fail(f"{profile}: retained candidate must not be reported as quiescent or gate-retained")
         if committed_zone_lines:
             fail(f"{profile}: retained candidate must not emit committed Buddy zone inventory")
         if fallback is not None:
@@ -346,7 +346,7 @@ def collect_profile(
         require_value(late, "failed_mask", 0, f"{profile}: PMM late check")
         issued = number(late, "issued")
         reusable = number(late, "reusable")
-        if issued != reusable or issued > total_frames:
+        if issued != reusable + candidate_used or issued > total_frames:
             fail(f"{profile}: PMM issued/reusable quiescent accounting is inconsistent")
         if late_quiescence is None:
             fail(f"{profile}: PMM late quiescence confirmation is missing")
@@ -359,13 +359,13 @@ def collect_profile(
         require_value(late_quiescence, "claims_clear", 1, f"{profile}: PMM late quiescence")
         require_value(late_quiescence, "interrupts_disabled", 1, f"{profile}: PMM late quiescence")
         require_value(late, "candidate_table_capacity", candidate_capacity, f"{profile}: PMM late check")
-        if token_reclaim is None:
-            fail(f"{profile}: candidate table-token reclamation record is missing")
-        require_value(token_reclaim, "capacity", candidate_capacity, f"{profile}: token reclamation")
-        require_value(token_reclaim, "used", candidate_used, f"{profile}: token reclamation")
-        require_value(token_reclaim, "zeroed", candidate_capacity, f"{profile}: token reclamation")
-        require_value(token_reclaim, "returned", candidate_capacity, f"{profile}: token reclamation")
-        require_value(token_reclaim, "root_never_active", 1, f"{profile}: token reclamation")
+        if token_retained is None:
+            fail(f"{profile}: candidate table-token retention record is missing")
+        require_value(token_retained, "capacity", candidate_capacity, f"{profile}: token retention")
+        require_value(token_retained, "used", candidate_used, f"{profile}: token retention")
+        require_value(token_retained, "retained", candidate_used, f"{profile}: token retention")
+        require_value(token_retained, "returned", candidate_capacity - candidate_used, f"{profile}: token retention")
+        require_value(token_retained, "root_active_production", 1, f"{profile}: token retention")
 
         pmm_snapshot_kind = "late PMM quiescent snapshot"
         pmm_allocated = number(late, "allocated")
@@ -405,14 +405,14 @@ def collect_profile(
                 allocated_sum += zone_allocated
             if free_sum + allocated_sum != total_frames:
                 fail(f"{profile}: committed-zone frame totals do not match PMM")
-            if allocated_sum != 0:
-                fail(f"{profile}: committed-zone snapshot is not quiescent")
+            if allocated_sum != candidate_used:
+                fail(f"{profile}: committed-zone allocated frames are not exactly the retained live tables")
             stress = required_fields(lines, "[BUDDY-RUNTIME-STRESS] ")
             require_value(stress, "committed", 1, f"{profile}: Buddy runtime stress")
             require_value(stress, "allocated_frames", 15, f"{profile}: Buddy runtime stress")
             require_value(stress, "freed", number(stress, "allocations"), f"{profile}: Buddy runtime stress")
-            require_value(stress, "free_frames", total_frames, f"{profile}: Buddy runtime stress")
-            buddy_disposition = "Buddy ownership committed; final zone snapshot quiescent"
+            require_value(stress, "free_frames", total_frames - candidate_used, f"{profile}: Buddy runtime stress")
+            buddy_disposition = "Buddy ownership committed; retained live table frames allocated"
         else:
             expected_fallback = FALLBACK_PROFILES.get(profile)
             if (

@@ -14,11 +14,6 @@ use core::arch::{
     asm,
     x86_64::{__cpuid, __cpuid_count},
 };
-#[cfg(any(
-    feature = "qemu-cr3-rollback-test",
-    feature = "qemu-cr3-sustained-test",
-    feature = "qemu-cr3-scheduler-test"
-))]
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
@@ -1623,16 +1618,11 @@ const CR4_PCID_ENABLE: u64 = 1 << 17;
 static TRANSITION_ROLLBACK_STATE: AtomicU8 = AtomicU8::new(ROLLBACK_IDLE);
 static TRANSITION_ROLLBACK_CR3: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(feature = "qemu-cr3-rollback-test")]
 static TRANSITION_ROLLBACK_PROBE_ARMED: AtomicBool = AtomicBool::new(false);
-#[cfg(feature = "qemu-cr3-rollback-test")]
 static TRANSITION_ROLLBACK_PROBE_RECOVERED: AtomicBool = AtomicBool::new(false);
-#[cfg(feature = "qemu-cr3-rollback-test")]
 static TRANSITION_ROLLBACK_PROBE_CANDIDATE_CR3: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "qemu-cr3-rollback-test")]
 static TRANSITION_ROLLBACK_PROBE_RIP: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(feature = "qemu-cr3-rollback-test")]
 extern "C" {
     fn zyros_cr3_rollback_ud2_probe();
 }
@@ -1832,7 +1822,6 @@ unsafe fn invpcid_all_contexts() {
 /// This state is compiled only into the QEMU test profile. The exception
 /// dispatcher may return from the injected #UD only when the old root was
 /// restored and the candidate root was observed active immediately beforehand.
-#[cfg(feature = "qemu-cr3-rollback-test")]
 fn arm_cr3_rollback_probe_resume(candidate_cr3: u64, probe_rip: u64) -> bool {
     if TRANSITION_ROLLBACK_PROBE_RECOVERED.load(Ordering::Acquire)
         || candidate_cr3 == 0
@@ -1854,7 +1843,6 @@ fn arm_cr3_rollback_probe_resume(candidate_cr3: u64, probe_rip: u64) -> bool {
 }
 
 /// Check the exact assembly probe address before dereferencing its opcode.
-#[cfg(feature = "qemu-cr3-rollback-test")]
 pub(super) fn is_cr3_rollback_probe_rip(fault_rip: u64) -> bool {
     fault_rip != 0 && TRANSITION_ROLLBACK_PROBE_RIP.load(Ordering::Acquire) == fault_rip
 }
@@ -1864,7 +1852,6 @@ pub(super) fn is_cr3_rollback_probe_rip(fault_rip: u64) -> bool {
 /// The caller must already have validated the exception vector and the exact
 /// UD2 instruction at the saved RIP. This function additionally requires that
 /// the candidate was active and the old CR3 was observed restored.
-#[cfg(feature = "qemu-cr3-rollback-test")]
 pub(super) fn authorize_cr3_rollback_probe_resume(
     outcome: TransitionRollbackOutcome,
     fault_rip: u64,
@@ -1892,7 +1879,6 @@ pub(super) fn authorize_cr3_rollback_probe_resume(
 
 /// Report whether the controlled exception returned to the original kernel
 /// continuation after the old CR3 had been restored.
-#[cfg(feature = "qemu-cr3-rollback-test")]
 pub fn cr3_rollback_probe_recovered() -> bool {
     TRANSITION_ROLLBACK_PROBE_RECOVERED.load(Ordering::Acquire)
 }
@@ -1904,7 +1890,6 @@ pub fn cr3_rollback_probe_recovered() -> bool {
 /// The caller must first arm rollback with the currently active CR3, disable
 /// maskable interrupts, and prove that the candidate preserves the complete
 /// exception-entry path and all memory used by `write_cr3_and_flush`.
-#[cfg(feature = "qemu-cr3-rollback-test")]
 pub unsafe fn switch_to_candidate_then_raise_ud(candidate_cr3: u64) -> bool {
     let probe_rip = zyros_cr3_rollback_ud2_probe as *const () as usize as u64;
     if !arm_cr3_rollback_probe_resume(candidate_cr3, probe_rip) {
@@ -2064,25 +2049,11 @@ pub fn current_cr4() -> u64 {
 /// Caller must have completed the 21-blocker audit, disabled interrupts,
 /// and proven the target root preserves kernel text/data, current stack,
 /// IDT/GDT/TSS, serial path and both roots' frames.
-#[cfg(any(
-    feature = "qemu-cr3-sustained-test",
-    feature = "qemu-cr3-scheduler-test",
-    feature = "qemu-user-mode-test",
-    feature = "qemu-user-process-test",
-    feature = "qemu-user-preempt-test"
-))]
 pub unsafe fn load_cr3_sustained(value: u64) {
     unsafe { write_cr3_and_flush(value) }
 }
 
 /// Observed CR3 with the write-only no-flush bit cleared.
-#[cfg(any(
-    feature = "qemu-cr3-sustained-test",
-    feature = "qemu-cr3-scheduler-test",
-    feature = "qemu-user-mode-test",
-    feature = "qemu-user-process-test",
-    feature = "qemu-user-preempt-test"
-))]
 pub fn observed_cr3() -> u64 {
     (unsafe { read_current_cr3() }) & !CR3_NO_FLUSH
 }

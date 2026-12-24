@@ -17,7 +17,7 @@ mappings grow by exactly 8 (seven user leaves plus the APIC
 alias) and guards by exactly 1 and both restore to baseline, the
 blocker mask is exactly the production NO-GO bit, the write
 checksum is recomputed from the known blob string, and
-candidate-frame reclamation is joined with the normal reclaim
+candidate-frame retention is joined with the normal retained
 record that follows the switch back
 (root_was_active_preempt=1). The LAPIC calibration interval, the
 one-millisecond load and the PM elapsed-time window are
@@ -130,9 +130,9 @@ RESULT = re.compile(
     r"production_no_go=1 count_writes=4 lvtt_writes=3 stopped=1 "
     r"restored=1 retained=0"
 )
-RECLAIM = re.compile(
-    r"\[PMM-CRITICAL-TABLES-RECLAIMED\] capacity=(\d+) used=(\d+) "
-    r"zeroed=(\d+) returned=(\d+) root_was_active_preempt=1 "
+RETAINED = re.compile(
+    r"\[PMM-CRITICAL-TABLES-RETAINED\] capacity=(\d+) used=(\d+) "
+    r"retained=(\d+) returned=(\d+) root_active_production=1 root_was_active_preempt=1 "
     r"returned_after_switch_back=1 additions_removed=1"
 )
 
@@ -215,10 +215,10 @@ def check_user_preempt(serial):
     exit_ = EXIT.search(serial)
     kills = list(KILL.finditer(serial))
     result = RESULT.search(serial)
-    reclaim = RECLAIM.search(serial)
+    retained_rec = RETAINED.search(serial)
     for name, match in (("BASE", base), ("timer LOAD", timer_load),
                         ("WRITE", write), ("EXIT", exit_),
-                        ("RESULT", result), ("RECLAIM", reclaim)):
+                        ("RESULT", result), ("RETAINED", retained_rec)):
         require(match is not None, f"malformed or missing {name} record")
     require(len(loads) == 3, "malformed or missing LOAD record")
     require(len(kills) == 2, "malformed or missing KILL record")
@@ -422,14 +422,14 @@ def check_user_preempt(serial):
             "BASE/LOAD/WRITE/EXIT records out of order")
     require(loads[2].start() < kills[0].start() < kills[1].start()
             and kills[1].start() < serial.index("[APIC-LIVE-CAL-SAMPLE]")
-            < timer_load.start() < result.start() < reclaim.start(),
-            "calibration/timer LOAD/RESULT/reclaim records out of order")
+            < timer_load.start() < result.start() < retained_rec.start(),
+            "calibration/timer LOAD/RESULT/retained records out of order")
 
-    rcap, rused, zeroed, rreturned = (int(v) for v in reclaim.groups())
+    rcap, rused, retained, rreturned = (int(v) for v in retained_rec.groups())
     require(rcap == capacity and rused == used_final,
-            "reclaim geometry mismatch")
-    require(zeroed == capacity and rreturned == capacity,
-            "candidate frames not fully reclaimed")
+            "retained geometry mismatch")
+    require(retained == used and retained + rreturned == capacity,
+            "live candidate frames not exactly retained")
     return {
         "ticks": ticks,
         "dispatches": dispatches,

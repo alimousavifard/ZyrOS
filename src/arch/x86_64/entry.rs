@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! x86-64 kernel entry trampoline and bootstrap-stack storage.
 
-pub const BOOTSTRAP_STACK_BYTES: usize = 64 * 1024;
+pub const BOOTSTRAP_STACK_BYTES: usize = 80 * 1024;
 pub const BOOTSTRAP_STACK_FILL_PATTERN: u64 = 0xA55A_A55A_A55A_A55A;
 
 // Limine enters on a bootloader-owned stack. Switch immediately to a

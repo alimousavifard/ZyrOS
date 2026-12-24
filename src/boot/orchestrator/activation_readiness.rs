@@ -52,6 +52,7 @@ pub(super) struct ActivationReadinessInputs<'a, 'active_view, 'candidate_view, '
 #[derive(Clone, Copy)]
 pub(super) struct ActivationReadinessPhaseEvidence {
     pub(super) evidence: ActivationReadinessEvidence,
+    pub(super) context: ActivationReadinessContext,
     pub(super) report: ActivationReadinessReport,
     pub(super) exception_gate_count: u64,
     pub(super) exception_handler_pages: u64,
@@ -289,6 +290,7 @@ pub(super) fn prepare(
 
     ActivationReadinessPhaseEvidence {
         evidence,
+        context: readiness_context,
         report,
         exception_gate_count,
         exception_handler_pages,

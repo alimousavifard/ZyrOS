@@ -13,9 +13,10 @@ exits, the kill, boot dispatches and idle dispatches; the victim
 runs exactly its preemptions plus one; candidate additions and
 removals close exactly (mappings +21 then restored, guards +6
 then restored, used table frames restored); the kill CR2 is the
-victim guard page; candidate-frame reclamation is joined with
-the normal reclaim record after switch-back. Production CR3
-activation remains NO-GO: the blocker mask must be exactly the
+victim guard page; candidate-frame retention is joined with
+the normal retained record after switch-back and the GATE-01
+production activation that follows it. At probe time production
+activation is still NO-GO: the blocker mask must be exactly the
 one production blocker.
 """
 
@@ -102,9 +103,9 @@ RESULT = re.compile(
     r"apic_phys=(0x[0-9a-f]{16}) production_no_go=1 "
     r"count_writes=4 lvtt_writes=3 stopped=1 restored=1"
 )
-RECLAIM = re.compile(
-    r"\[PMM-CRITICAL-TABLES-RECLAIMED\] capacity=(\d+) used=(\d+) "
-    r"zeroed=(\d+) returned=(\d+) root_was_active_sched=1 "
+RETAINED = re.compile(
+    r"\[PMM-CRITICAL-TABLES-RETAINED\] capacity=(\d+) used=(\d+) "
+    r"retained=(\d+) returned=(\d+) root_active_production=1 root_was_active_sched=1 "
     r"returned_after_switch_back=1 additions_removed=1"
 )
 
@@ -183,11 +184,11 @@ def check_scheduler(serial):
     load = LOAD.search(serial)
     kill = KILL.search(serial)
     result = RESULT.search(serial)
-    reclaim = RECLAIM.search(serial)
+    retained_rec = RETAINED.search(serial)
     for name, match in (("BASE", base), ("LOAD", load), ("KILL", kill),
-                        ("RESULT", result), ("RECLAIM", reclaim)):
+                        ("RESULT", result), ("RETAINED", retained_rec)):
         require(match is not None, f"malformed or missing {name} record")
-    order = [m.start() for m in (base, load, kill, result, reclaim)]
+    order = [m.start() for m in (base, load, kill, result, retained_rec)]
     require(order == sorted(order), "records out of order")
 
     low, high = check_calibration(serial)
@@ -358,11 +359,11 @@ def check_scheduler(serial):
     require(int(apic_phys, 16) % 4096 == 0 and int(apic_phys, 16) != 0,
             "APIC physical page invalid")
 
-    rcap, rused, zeroed, returned = (int(v) for v in reclaim.groups())
+    rcap, rused, retained, returned = (int(v) for v in retained_rec.groups())
     require(rcap == capacity and rused == used_final,
-            "reclaim geometry mismatch")
-    require(zeroed == capacity and returned == capacity,
-            "candidate frames not fully reclaimed")
+            "retained geometry mismatch")
+    require(retained == rused and retained + returned == capacity,
+            "live candidate frames not exactly retained")
     return {
         "ticks": ticks,
         "switches": switches,

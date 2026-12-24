@@ -22,7 +22,7 @@ if PARSER_SPEC is None or PARSER_SPEC.loader is None:
     raise RuntimeError(f"cannot load stack telemetry parser: {PARSER}")
 PARSER_MODULE = importlib.util.module_from_spec(PARSER_SPEC)
 PARSER_SPEC.loader.exec_module(PARSER_MODULE)
-STACK_BYTES = 65536
+STACK_BYTES = 81920
 CANARY_BYTES = 256
 
 COMMON = (
@@ -361,9 +361,9 @@ class StackTelemetryTests(unittest.TestCase):
     def test_accepts_production_normal_profile_without_buddy_experiment(self) -> None:
         result = self.run_parser(build_log("normal"))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("post_candidate_table_pool_init\t65536", result.stdout)
-        self.assertIn("post_buddy_runtime\t65536", result.stdout)
-        self.assertIn("final_runtime_ready\t65536", result.stdout)
+        self.assertIn("post_candidate_table_pool_init\t81920", result.stdout)
+        self.assertIn("post_buddy_runtime\t81920", result.stdout)
+        self.assertIn("final_runtime_ready\t81920", result.stdout)
 
     def test_reports_page_table_experiment_boundaries(self) -> None:
         result = self.run_parser(build_log("validation"))
@@ -391,14 +391,14 @@ class StackTelemetryTests(unittest.TestCase):
     def test_accepts_pmm_capacity_fallback_profile_without_buddy_commit(self) -> None:
         result = self.run_parser(build_log("fallback"))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("post_pmm_capacity_fallback\t65536", result.stdout)
+        self.assertIn("post_pmm_capacity_fallback\t81920", result.stdout)
         self.assertNotIn("post_buddy_ownership_commit", result.stdout)
         self.assertNotIn("post_buddy_runtime", result.stdout)
 
     def test_accepts_cr3_profile_with_profile_specific_checkpoint(self) -> None:
         result = self.run_parser(build_log("cr3"))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("post_cr3_rollback\t65536", result.stdout)
+        self.assertIn("post_cr3_rollback\t81920", result.stdout)
         self.assertNotIn("post_buddy_runtime", result.stdout)
 
     def test_rejects_stack_marker_embedded_in_another_diagnostic_line(self) -> None:

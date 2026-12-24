@@ -790,12 +790,44 @@ if [[ "$EXPECT_CR3_ROLLBACK_TEST" == "1" ]]; then
     exit 1
   fi
 else
-  if ! grep -Fq '[DEBUG] ZYROS_CRITICAL_TABLE_FRAMES_RECLAIMED' "$DEBUGCON_LOG" 2>/dev/null; then
-    echo "BOOT DIAGNOSIS: detached critical page-table frames were not reclaimed after the read-only audit." >&2
+  # GATE-01: production rollback probe, GO, permanent commit, and the
+  # live candidate table frames are retained, never reclaimed.
+  for GATE_RECORD in '[GATE-PENDING]' '[GATE-BASE]' '[GATE-ROLLBACK]' '[GATE-GO]' '[GATE-ACTIVE]'; do
+    if [[ "$(grep -Fc "$GATE_RECORD" "$SERIAL_LOG" 2>/dev/null || true)" -ne 1 ]]; then
+      echo "BOOT DIAGNOSIS: GATE-01 record $GATE_RECORD is missing or duplicated." >&2
+      exit 1
+    fi
+  done
+  if grep -Fq -e '[GATE-FAIL]' -e '[GATE-NO-GO]' -e '[NO-GO]' -e '[PMM-CRITICAL-TABLES-RECLAIMED]' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: GATE-01 failure, NO-GO, or reclamation record present in a gate boot." >&2
     exit 1
   fi
-  if ! grep -Eq '\[PMM-CRITICAL-TABLES-RECLAIMED\] capacity=[1-9][0-9]* used=[1-9][0-9]* zeroed=[1-9][0-9]* returned=[1-9][0-9]* (root_never_active=1|root_was_active_sustained=1 returned_after_switch_back=1|root_was_active_sched=1 returned_after_switch_back=1 additions_removed=1|root_was_active_user=1 returned_after_switch_back=1 additions_removed=1|root_was_active_process=1 returned_after_switch_back=1 additions_removed=1|root_was_active_preempt=1 returned_after_switch_back=1 additions_removed=1)' "$SERIAL_LOG" 2>/dev/null; then
-    echo "BOOT DIAGNOSIS: critical page-table frame reclamation report is missing or inconsistent." >&2
+  if ! grep -Eq '\[GATE-BASE\] old_root=0x[0-9a-f]+ candidate_root=0x[0-9a-f]+ blocker_mask=524288 mappings=[1-9][0-9]* capacity=[1-9][0-9]* used=[1-9][0-9]*' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: GATE-BASE pre-gate NO-GO evidence is missing or inconsistent." >&2
+    exit 1
+  fi
+  if ! grep -Eq '\[GATE-ROLLBACK\] candidate_active=1 restored=1 old_cr3=0x[0-9a-f]+ candidate_cr3=0x[0-9a-f]+ rollback_verified=1' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: GATE-ROLLBACK production probe evidence is missing or inconsistent." >&2
+    exit 1
+  fi
+  if ! grep -Fq '[GATE-GO] decision=GO blockers=0 passed_checks=21 blocker_mask=0' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: GATE-GO decision evidence is missing or inconsistent." >&2
+    exit 1
+  fi
+  if ! grep -Eq '\[GATE-ACTIVE\] active_root=0x[0-9a-f]+ active_cr3=0x[0-9a-f]+ old_root_retained=1 interrupts_disabled=1' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: GATE-ACTIVE commit evidence is missing or inconsistent." >&2
+    exit 1
+  fi
+  if ! grep -Fq '[DEBUG] ZYROS_CR3_GATE_ACTIVE' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: GATE-01 active debug marker was not found." >&2
+    exit 1
+  fi
+  if ! grep -Fq '[DEBUG] ZYROS_CRITICAL_TABLE_FRAMES_RETAINED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: live critical page-table frames were not retained after GATE-01 activation." >&2
+    exit 1
+  fi
+  if ! grep -Eq '\[PMM-CRITICAL-TABLES-RETAINED\] capacity=[1-9][0-9]* used=[1-9][0-9]* retained=[1-9][0-9]* returned=[0-9]+ root_active_production=1( root_was_active_sustained=1 returned_after_switch_back=1| root_was_active_sched=1 returned_after_switch_back=1 additions_removed=1| root_was_active_user=1 returned_after_switch_back=1 additions_removed=1| root_was_active_process=1 returned_after_switch_back=1 additions_removed=1| root_was_active_preempt=1 returned_after_switch_back=1 additions_removed=1)?[[:space:]]*$' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: critical page-table frame retention report is missing or inconsistent." >&2
     exit 1
   fi
   if ! grep -Fq '[DEBUG] ZYROS_LATE_BOOT_PMM_QUIESCENCE_PASSED' "$DEBUGCON_LOG" 2>/dev/null; then
@@ -834,6 +866,10 @@ else
   fi
   if ! grep -Eq '\[BUDDY-OWNERSHIP-COMMIT\] zones=[1-9][0-9]* frames=[1-9][0-9]* claims=[1-9][0-9]* committed=1 pmm_restoration=forbidden' "$SERIAL_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: final Buddy ownership-commit accounting is missing or inconsistent." >&2
+    exit 1
+  fi
+  if ! grep -Eq '\[BUDDY-RETAINED-TABLES\] retained=[1-9][0-9]* reserve_exact=1' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: Buddy retained live table-frame reserve is missing or inconsistent." >&2
     exit 1
   fi
   if ! grep -Eq '\[BUDDY-RUNTIME-SELFTEST\] allocated=1 freed=1 frame=0x[0-9a-fA-F]+ free_frames=[1-9][0-9]* committed=1' "$SERIAL_LOG" 2>/dev/null; then
@@ -907,10 +943,13 @@ if [[ "$EXPECT_CR3_ROLLBACK_TEST" != "1" && -z "$EXPECT_BUDDY_CAPACITY_FALLBACK"
   COMMITTED_ZONE_COUNT="$(awk '{print $1}' <<<"$COMMITTED_ZONE_STATS")"
   COMMITTED_ZONE_FRAMES="$(awk '{print $2}' <<<"$COMMITTED_ZONE_STATS")"
   COMMITTED_ZONE_ALLOCATED="$(awk '{print $3}' <<<"$COMMITTED_ZONE_STATS")"
-  if [[ "$COMMITTED_ZONE_COUNT" -ne "$BUDDY_COMMIT_ZONES" \
-    || "$COMMITTED_ZONE_FRAMES" -ne "$BUDDY_COMMIT_FRAMES" \
-    || "$COMMITTED_ZONE_ALLOCATED" -ne 0 ]]; then
-    echo "BOOT DIAGNOSIS: committed per-zone free inventory does not sum to the committed manager total." >&2
+  BUDDY_RETAINED_LINE="$(grep -E '^\[BUDDY-RETAINED-TABLES\] ' "$SERIAL_LOG" 2>/dev/null | tail -n 1 || true)"
+  BUDDY_RETAINED_FRAMES="$(sed -nE 's/^\[BUDDY-RETAINED-TABLES\] retained=([0-9]+) .*/\1/p' <<<"$BUDDY_RETAINED_LINE")"
+  if [[ -z "$BUDDY_RETAINED_FRAMES" \
+    || "$COMMITTED_ZONE_COUNT" -ne "$BUDDY_COMMIT_ZONES" \
+    || "$COMMITTED_ZONE_FRAMES" -ne $((BUDDY_COMMIT_FRAMES - BUDDY_RETAINED_FRAMES)) \
+    || "$COMMITTED_ZONE_ALLOCATED" -ne "$BUDDY_RETAINED_FRAMES" ]]; then
+    echo "BOOT DIAGNOSIS: committed per-zone inventory does not sum to the manager total minus retained live tables." >&2
     exit 1
   fi
 elif [[ -n "$EXPECT_BUDDY_CAPACITY_FALLBACK" ]]; then
@@ -1466,14 +1505,24 @@ if ! grep -Fq '[TLB-PLAN] non_global=' "$SERIAL_LOG" 2>/dev/null; then
   exit 1
 fi
 
-if ! grep -Fq '[NO-GO] Normal boot keeps address-space activation disabled; the rollback probe is test-only and does not prove production switching safety.' "$SERIAL_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: the final NO-GO decision was not documented." >&2
-  exit 1
-fi
-
-if ! grep -Fq '[DEBUG] ZYROS_ACTIVATION_READINESS_NO_GO_EXPECTED' "$DEBUGCON_LOG" 2>/dev/null; then
-  echo "BOOT DIAGNOSIS: expected activation-readiness NO-GO marker was not found." >&2
-  exit 1
+if [[ "$EXPECT_CR3_ROLLBACK_TEST" == "1" ]]; then
+  if ! grep -Fq '[NO-GO] Normal boot keeps address-space activation disabled; the rollback probe is test-only and does not prove production switching safety.' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: the rollback profile final NO-GO decision was not documented." >&2
+    exit 1
+  fi
+  if ! grep -Fq '[DEBUG] ZYROS_ACTIVATION_READINESS_NO_GO_EXPECTED' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: expected activation-readiness NO-GO marker was not found." >&2
+    exit 1
+  fi
+  if grep -Fq '[GATE-' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: GATE records present in the NO-GO rollback profile." >&2
+    exit 1
+  fi
+else
+  if ! grep -Fq '[GATE-PENDING] Pre-gate readiness is NO-GO with blocker 19 only; production rollback probe and activation run at the gate point.' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: the GATE-PENDING pre-gate NO-GO decision was not documented." >&2
+    exit 1
+  fi
 fi
 
 if ! grep -Eq '2m_mappings=[1-9][0-9]*' "$SERIAL_LOG" 2>/dev/null; then
@@ -1627,7 +1676,7 @@ if ! grep -Fq '[DEBUG] ZYROS_GUARDED_KERNEL_REGION_PASSED' "$DEBUGCON_LOG" 2>/de
 fi
 
 
-if ! grep -Fq '[ OK ] Dedicated 64 KiB bootstrap stack bounds validated' "$SERIAL_LOG" 2>/dev/null; then
+if ! grep -Fq '[ OK ] Dedicated 80 KiB bootstrap stack bounds validated' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: the dedicated kernel bootstrap stack was not validated." >&2
   exit 1
 fi
@@ -1720,7 +1769,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
   fi
 fi
 if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
-  active_table_commit_min=65536
+  active_table_commit_min=81920
   for phase in \
     buddy_active_table_nx_commit_entry \
     buddy_active_table_nx_commit_snapshots_collected \
@@ -1752,7 +1801,7 @@ if [[ "$EXPECT_BUDDY_PAGE_TABLE_TEST" == "1" ]]; then
     fi
   done
   if [[ "$EXPECT_HHDM_NX_ROLLBACK_TEST" == "1" ]]; then
-    active_table_rollback_min=65536
+    active_table_rollback_min=81920
     for phase in \
       buddy_active_table_nx_probe_entry \
       buddy_active_table_nx_probe_snapshots_collected \
@@ -2036,9 +2085,18 @@ if [[ "$EXPECT_RUNTIME_ALLOCATOR_TELEMETRY" == "1" ]]; then
     echo "QEMU TEST FAILED: Buddy runtime allocator telemetry is missing." >&2
     exit 1
   fi
-  if ! grep -Eq '\[ALLOCATOR-TELEMETRY\] backend=buddy scope=.* current_allocated_frames=0 current_allocated_blocks=0 .*valid=1' "$SERIAL_LOG"; then
-    echo "QEMU TEST FAILED: no quiescent, valid Buddy manager telemetry summary was found." >&2
-    exit 1
+  if [[ "$EXPECT_CR3_ROLLBACK_TEST" == "1" || -n "$EXPECT_BUDDY_CAPACITY_FALLBACK" ]]; then
+    if ! grep -Eq '\[ALLOCATOR-TELEMETRY\] backend=buddy scope=page_table_validation .* current_allocated_frames=0 current_allocated_blocks=0 .*valid=1' "$SERIAL_LOG"; then
+      echo "QEMU TEST FAILED: no quiescent, valid Buddy validation telemetry summary was found." >&2
+      exit 1
+    fi
+  else
+    TELEMETRY_RETAINED="$(sed -nE 's/^\[BUDDY-RETAINED-TABLES\] retained=([0-9]+) .*/\1/p' "$SERIAL_LOG" | tail -n 1)"
+    if [[ -z "$TELEMETRY_RETAINED" ]] \
+      || ! grep -Eq "\[ALLOCATOR-TELEMETRY\] backend=buddy scope=boot_manager .* current_allocated_frames=${TELEMETRY_RETAINED} current_allocated_blocks=${TELEMETRY_RETAINED} .*valid=1" "$SERIAL_LOG"; then
+      echo "QEMU TEST FAILED: Buddy boot-manager telemetry current allocation is not exactly the retained live tables." >&2
+      exit 1
+    fi
   fi
 fi
 

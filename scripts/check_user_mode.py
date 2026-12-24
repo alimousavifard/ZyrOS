@@ -6,7 +6,8 @@ Records must appear exactly once in the user-mode profile log and
 nowhere else. Accounting is recomputed from the scripted parameters
 (ADR-080): exactly six user leaves, two entries, one clean exit, one
 isolation-probe kill, and candidate-frame reclamation is joined with
-the normal reclaim record that follows the switch back.
+the normal retained record that follows the switch back and
+the GATE-01 production activation.
 """
 
 import argparse
@@ -50,9 +51,9 @@ RESULT = re.compile(
     r"rsp0_restored=1 gate_removed=1 reclaim_pending=1 "
     r"production_no_go=1 retained=0"
 )
-RECLAIM = re.compile(
-    r"\[PMM-CRITICAL-TABLES-RECLAIMED\] capacity=(\d+) used=(\d+) "
-    r"zeroed=(\d+) returned=(\d+) root_was_active_user=1 "
+RETAINED = re.compile(
+    r"\[PMM-CRITICAL-TABLES-RETAINED\] capacity=(\d+) used=(\d+) "
+    r"retained=(\d+) returned=(\d+) root_active_production=1 root_was_active_user=1 "
     r"returned_after_switch_back=1 additions_removed=1"
 )
 
@@ -83,12 +84,12 @@ def check_user_mode(serial):
     exit_ = EXIT.search(serial)
     kill = KILL.search(serial)
     result = RESULT.search(serial)
-    reclaim = RECLAIM.search(serial)
+    retained_rec = RETAINED.search(serial)
     for name, match in (("BASE", base), ("LOAD", load), ("EXIT", exit_),
                         ("KILL", kill), ("RESULT", result),
-                        ("RECLAIM", reclaim)):
+                        ("RETAINED", retained_rec)):
         require(match is not None, f"malformed or missing {name} record")
-    order = [m.start() for m in (base, load, exit_, kill, result, reclaim)]
+    order = [m.start() for m in (base, load, exit_, kill, result, retained_rec)]
     require(order == sorted(order), "records out of order")
 
     (mask, capacity, used, mappings, guards, pmm_allocated,
@@ -139,10 +140,10 @@ def check_user_mode(serial):
     require(r_capacity == capacity, "result capacity mismatch")
     require(0 < watermark < 16 * 1024, "entry-stack watermark invalid")
 
-    rcap, rused, zeroed, rreturned = (int(v) for v in reclaim.groups())
-    require(rcap == capacity and rused == used, "reclaim geometry mismatch")
-    require(zeroed == capacity and rreturned == capacity,
-            "candidate frames not fully reclaimed")
+    rcap, rused, retained, rreturned = (int(v) for v in retained_rec.groups())
+    require(rcap == capacity and rused == used, "retained geometry mismatch")
+    require(retained == used and retained + rreturned == capacity,
+            "live candidate frames not exactly retained")
     return {
         "capacity": capacity,
         "used": used,

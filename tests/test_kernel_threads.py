@@ -19,7 +19,8 @@ from check_kernel_threads import (  # noqa: E402
 
 SERIAL = (
     "[THREAD-BASE] workers=4 capacity=8 stack_bytes=16384 "
-    "arena_frames=64 buddy_free_before=60000 buddy_alloc_before=0\n"
+    "arena_frames=64 buddy_free_before=60000 buddy_alloc_before=9\n"
+    "[PMM-CRITICAL-TABLES-RETAINED] capacity=512 used=9 retained=9 returned=503 root_active_production=1\n"
     f"[THREAD-RESULT] switches={EXPECTED_SWITCHES} "
     f"yields={EXPECTED_YIELDS} runs={EXPECTED_RUNS} "
     f"results_sum={EXPECTED_RESULTS_SUM} capacity_rejected=1 "

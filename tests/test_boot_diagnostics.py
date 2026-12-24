@@ -237,7 +237,7 @@ class BootDiagnosticTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         caller_phases = (
             '"post_activation_readiness"',
-            '"post_critical_table_reclaim"',
+            "cr3_gate::run_and_retain(",
             "buddy_commit::commit_and_validate_runtime(",
             '"post_allocator_pre_transition"',
             '"post_cr3_rollback"',

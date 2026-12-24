@@ -75,7 +75,9 @@ class BuddyCapacityFallbackPhaseTests(unittest.TestCase):
 
     def test_domain_recovery_requires_exact_late_pmm_snapshot(self) -> None:
         self.assertIn("final_handoff_domain.into_domain_parts()", self.phase)
-        self.assertIn("restored_accounting != late_pmm_accounting", self.phase)
+        self.assertIn("restored_accounting.total_frames() != late_pmm_accounting.total_frames()", self.phase)
+        self.assertIn("restored_accounting.retained_frames() != late_pmm_accounting.retained_frames()", self.phase)
+        self.assertIn("late_pmm_accounting.retained_frames() != retained_addresses.len() as u64", self.phase)
         self.assertIn("!restored_accounting.is_consistent()", self.phase)
         self.assertIn("!restored_accounting.is_quiescent()", self.phase)
         self.assertIn("restored_accounting.total_frames() != late_expected_frames", self.phase)

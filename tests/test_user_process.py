@@ -75,8 +75,8 @@ def good_lines():
         "old_root_restored=1 descriptors_removed=1 rsp0_restored=1 "
         "gate_removed=1 reclaim_pending=1 production_no_go=1 retained=0")
     lines.append(
-        "[PMM-CRITICAL-TABLES-RECLAIMED] capacity=512 used=10 zeroed=512 "
-        "returned=512 root_was_active_process=1 "
+        "[PMM-CRITICAL-TABLES-RETAINED] capacity=512 used=10 retained=10 "
+        "returned=502 root_active_production=1 root_was_active_process=1 "
         "returned_after_switch_back=1 additions_removed=1")
     return lines
 
@@ -269,7 +269,7 @@ class UserProcessCheckerTests(unittest.TestCase):
         with self.assertRaises(CheckError):
             check_user_process(GOOD + "[SCHEDPOL-RESULT] ticks=1\n")
 
-    def test_reclaim_join_mutation_rejected(self):
+    def test_retained_join_mutation_rejected(self):
         with self.assertRaises(CheckError):
             check_user_process(GOOD.replace("root_was_active_process=1",
                                             "root_was_active_user=1"))

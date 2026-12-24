@@ -87,8 +87,8 @@ SECTIONS
            "ZyrOS bootstrap stack start must be 4 KiB aligned")
     ASSERT((__zyros_bootstrap_stack_end & 0xfff) == 0,
            "ZyrOS bootstrap stack end must be 4 KiB aligned")
-    ASSERT((__zyros_bootstrap_stack_end - __zyros_bootstrap_stack_start) == 65536,
-           "ZyrOS bootstrap stack must be exactly 64 KiB")
+    ASSERT((__zyros_bootstrap_stack_end - __zyros_bootstrap_stack_start) == 81920,
+           "ZyrOS bootstrap stack must be exactly 80 KiB")
 
     /DISCARD/ :
     {

@@ -76,9 +76,9 @@ def make_serial(profile: str) -> str:
     else:
         lines.extend(
             [
-                "[PMM-LATE-CHECK] consistent=1 quiescent=1 allocated=0 total=19 expected=19 issued=2 reusable=2 claims_clear=1 interrupts_disabled=1 candidate_table_capacity=512 candidate_table_used=1 candidate_table_available=511 failed_mask=0",
-                "[PMM-LATE-QUIESCENCE] consistent=1 quiescent=1 allocated=0 frames=19 issued=2 reusable=2 claims_clear=1 interrupts_disabled=1",
-                "[PMM-CRITICAL-TABLES-RECLAIMED] capacity=512 used=1 zeroed=512 returned=512 root_never_active=1",
+                "[PMM-LATE-CHECK] consistent=1 quiescent=1 allocated=0 total=19 expected=19 issued=3 reusable=2 claims_clear=1 interrupts_disabled=1 candidate_table_capacity=512 candidate_table_used=1 candidate_table_available=511 failed_mask=0",
+                "[PMM-LATE-QUIESCENCE] consistent=1 quiescent=1 allocated=0 frames=19 issued=3 reusable=2 claims_clear=1 interrupts_disabled=1",
+                "[PMM-CRITICAL-TABLES-RETAINED] capacity=512 used=1 retained=1 returned=511 root_active_production=1",
             ]
         )
         if profile in FALLBACK_PROFILES:
@@ -93,9 +93,9 @@ def make_serial(profile: str) -> str:
             lines.extend(
                 [
                     "[BUDDY-OWNERSHIP-COMMIT] zones=2 frames=19 claims=2 committed=1 pmm_restoration=forbidden",
-                    "[BUDDY-COMMITTED-ZONE] index=0 base=0x1000 free=10 allocated=0 class=1",
+                    "[BUDDY-COMMITTED-ZONE] index=0 base=0x1000 free=9 allocated=1 class=1",
                     "[BUDDY-COMMITTED-ZONE] index=1 base=0xb000 free=9 allocated=0 class=1",
-                    "[BUDDY-RUNTIME-STRESS] orders=0,1,2,3 allocations=4 allocated_frames=15 aligned=1 disjoint=1 freed=4 free_frames=19 coalesced=1 committed=1",
+                    "[BUDDY-RUNTIME-STRESS] orders=0,1,2,3 allocations=4 allocated_frames=15 aligned=1 disjoint=1 freed=4 free_frames=18 coalesced=1 committed=1",
                 ]
             )
     return "\n".join(lines) + "\n"
@@ -249,7 +249,7 @@ class RuntimeWorkspaceObservationTests(unittest.TestCase):
     def test_cr3_candidate_retention_is_not_mislabeled_as_quiescence(self) -> None:
         broken = dict(self.profiles)
         broken["cr3-rollback"] += (
-            "[PMM-LATE-QUIESCENCE] consistent=1 quiescent=1 allocated=0 frames=19 issued=2 reusable=2 claims_clear=1 interrupts_disabled=1\n"
+            "[PMM-LATE-QUIESCENCE] consistent=1 quiescent=1 allocated=0 frames=19 issued=3 reusable=2 claims_clear=1 interrupts_disabled=1\n"
         )
         with self.assertRaisesRegex(RuntimeError, "must not be reported as quiescent"):
             self.collect(broken)

@@ -40,18 +40,18 @@ SERIAL = """\
 [BUDDY-PLAN] zones=2 frames=19 max_order=4 largest_zone_frames=16
 [BUDDY-METADATA] zones=2 frames=19 bitmap_words=1 free_block_slots=19 claim_words=1 raw_bytes=384
 [BUDDY-BATCH-PREFLIGHT] zones=2 frames=19 prepared=2 audited=2 free_block_slots=19 bitmap_words=1 prepared_slot_bytes=16 prepared_required_bytes=32 prepared_capacity_bytes=128 committed_slot_bytes=16 committed_required_bytes=32 committed_capacity_bytes=128 manager_preflight=1 committed=0 restored=1
-[PMM-LATE-QUIESCENCE] consistent=1 quiescent=1 allocated=0 frames=19 issued=2 reusable=2 claims_clear=1 interrupts_disabled=1
+[PMM-LATE-QUIESCENCE] consistent=1 quiescent=1 allocated=0 frames=19 issued=3 reusable=2 claims_clear=1 interrupts_disabled=1
 [BUDDY-OWNERSHIP-COMMIT] zones=2 frames=19 claims=2 committed=1 pmm_restoration=forbidden
-[BUDDY-COMMITTED-ZONE] index=0 base=0x0000000000001000 free=10 allocated=0 class=1
+[BUDDY-COMMITTED-ZONE] index=0 base=0x0000000000001000 free=9 allocated=1 class=1
 [BUDDY-COMMITTED-ZONE] index=1 base=0x000000000000b000 free=9 allocated=0 class=1
-[PMM-CRITICAL-TABLES-RECLAIMED] capacity=4 used=1 zeroed=4 returned=4 root_never_active=1
+[PMM-CRITICAL-TABLES-RETAINED] capacity=4 used=1 retained=1 returned=3 root_active_production=1
 [PAGING] kernel_image_pages=4 total_critical_pages=5
 [PAGING] critical_pages_mapped=4 critical_mappings_verified=5
 [PAGING] detached_root=0x0000000000012000 levels=4 physical_bits=40 mappings=10 table_frames_used=1 table_frames_capacity=4 table_frames_available=3
 [BUDDY-PHYSICAL-ALIASES] entries=2 hhdm_pages=1 kernel_image_pages=1 executable_entries=1 wx_entries_before=1 writable_table_pages=0 mutation=committed
 [DESC] TR=0x48 GDTR.base=0xffffffff80256010 GDTR.limit=0x7 IDTR.base=0xffffffff80223840 IDTR.limit=0xff
 [KIMG] total_pages=4 writable_executable_pages=0
-[STACK] phase=final_runtime_ready stack_bytes=65536 high_water_bytes=1000 headroom_bytes=64280 canary_bytes=256
+[STACK] phase=final_runtime_ready stack_bytes=81920 high_water_bytes=1000 headroom_bytes=80664 canary_bytes=256
 """
 
 
@@ -124,8 +124,12 @@ class PhysicalMemoryAccountingTests(unittest.TestCase):
         self.assertEqual(report["pmm"]["total_bytes"], 19 * 4096)
         self.assertEqual(report["pmm"]["reserved_bytes_in_allocatable_ranges"], 4096)
         self.assertEqual(report["direct_map"]["audited_bytes"], 20 * 4096)
-        self.assertEqual(report["buddy"]["committed_snapshot"]["free_frames"], 19)
-        self.assertEqual(report["pmm"]["quiescent_snapshot"]["never_issued_frames"], 17)
+        self.assertEqual(report["buddy"]["committed_snapshot"]["free_frames"], 18)
+        self.assertEqual(report["buddy"]["committed_snapshot"]["allocated_frames"], 1)
+        self.assertTrue(report["page_tables"]["candidate_root_activated_production"])
+        self.assertEqual(report["page_tables"]["critical_table_workspace"]["retained_slots"], 1)
+        self.assertEqual(report["pmm"]["quiescent_snapshot"]["never_issued_frames"], 16)
+        self.assertEqual(report["pmm"]["quiescent_snapshot"]["retained_table_frames"], 1)
 
     def test_production_profile_can_omit_validation_only_alias_inventory(self) -> None:
         production = "\n".join(
@@ -144,7 +148,7 @@ class PhysicalMemoryAccountingTests(unittest.TestCase):
         )
         unaligned = unaligned.replace("usable_bytes=0x0000000000010000", "usable_bytes=0x000000000000ffff")
         unaligned = unaligned.replace("total_frames=19 usable_frames=16", "total_frames=18 usable_frames=15")
-        unaligned = unaligned.replace("frames=19 issued=2", "frames=18 issued=2")
+        unaligned = unaligned.replace("frames=19 issued=3", "frames=18 issued=3")
         unaligned = unaligned.replace("free_block_slots=19", "free_block_slots=18")
         unaligned = unaligned.replace("zones=2 frames=19", "zones=2 frames=18")
         unaligned = unaligned.replace("raw_bytes=384", "raw_bytes=368")

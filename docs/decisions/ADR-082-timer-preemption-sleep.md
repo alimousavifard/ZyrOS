@@ -1,10 +1,14 @@
 # ADR-082 — Timer preemption and sleep for processes
 
-Status: UM-02b candidate, pending exact-commit CI with all 33 smoke
-profiles. WBS `ZYR.02.03` (process, address-space and syscall
-architecture). Production CR3 activation remains NO-GO; this
-package does not change the production boot or set
-`rollback_mechanism_verified`.
+Status: Accepted for the UM-02b scope. Exact-commit CI run
+51523387283 (#400) passed on 2026-12-24 for PR #17 head
+`645ef32d85efbe821c3bd854b0fc28c32f895e95` in 5m5s total (job
+5m1s) with all 33 smoke profiles; squash-merged to `main` as
+`1b533acceb4e6fde56f02d5b47def0c2ea476363`. WBS `ZYR.02.03`
+(process, address-space and syscall architecture). This package
+did not change the production boot or set
+`rollback_mechanism_verified`; production CR3 activation is the
+separate GATE-01 candidate (ADR-083), pending CI.
 
 ## Context
 
@@ -105,8 +109,8 @@ tick, `sleep` with wake-before-decision and observed duration at
 least requested, an idle window with `hlt`, fault kills and clean
 exit under a live timer, and exact teardown/reclaim. Does not
 prove: a scheduling policy (pid rotation only), priorities,
-production activation (still NO-GO, separate explicit approval at
-the CR3 gate), SMP, signals, IPC, ELF loading, demand paging,
+production activation (the separate GATE-01 candidate,
+ADR-083, pending CI), SMP, signals, IPC, ELF loading, demand paging,
 SMEP/SMAP enforcement (advertised=0), or sleep precision beyond
 the observed-at-least-requested identity.
 
@@ -124,4 +128,4 @@ evidence), and
 joining the reclaim record; contamination checked both ways
 against `[UMODE-`, `[UPROC-`, `[CR3S-`, `[CR3G-` and `[SCHEDPOL-`;
 and exact-commit CI with all 33 smoke profiles as the acceptance
-gate.
+gate, which passed as run 51523387283 (#400).

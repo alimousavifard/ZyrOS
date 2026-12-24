@@ -662,9 +662,9 @@ def check_mapping(serial, rows, terminal, rollback=False):
         require(rows[1+i] == f"[APIC-LIVE-LEAF] va={BASE+4096*i:#018x} pa={pa:#018x} "
                 f"pat_uc_index={index} bytes=4096 rw=1 supervisor=1 nx=1 global=0 aliases=1",
                 "wrong q35 target, permissions or alias count")
-    stack = re.fullmatch(r"\[STACK-CHECKPOINT\] phase=buddy_apic_published .+ stack_bytes=65536 "
+    stack = re.fullmatch(r"\[STACK-CHECKPOINT\] phase=buddy_apic_published .+ stack_bytes=81920 "
                          r".+ high_water_bytes=(\d+) headroom_bytes=(\d+) canary_bytes=256", rows[3])
-    require(stack and sum(map(int, stack.groups())) + 256 == 65536 and int(stack[2]) >= 32768,
+    require(stack and sum(map(int, stack.groups())) + 256 == 81920 and int(stack[2]) >= 32768,
             "invalid terminal stack checkpoint")
     require(not (terminal and rollback), "terminal image must hold a verified mapping")
     proof = ("[APIC-LIVE-ROLLBACK-ONLY] checked_words=1536" if rollback
@@ -822,6 +822,28 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
     require(debug.splitlines().count("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE") == 1
             and not any(marker in normal + debug for marker in forbidden),
             "missing normal boot or unexpected transaction")
+    # GATE-01: normal boot must carry the complete production gate set
+    # exactly once (pre-gate NO-GO mask, rollback probe, GO, commit,
+    # retained live tables) with no failure or reclamation record.
+    for prefix in ("[GATE-PENDING]", "[GATE-BASE]", "[GATE-ROLLBACK]",
+                   "[GATE-GO]", "[GATE-ACTIVE]",
+                   "[PMM-CRITICAL-TABLES-RETAINED]",
+                   "[BUDDY-RETAINED-TABLES]"):
+        require(normal.count(prefix) == 1,
+                f"normal boot wrong {prefix} count")
+    require("blocker_mask=524288" in one_line(normal, "[GATE-BASE]")
+            and one_line(normal, "[GATE-GO]") ==
+            "[GATE-GO] decision=GO blockers=0 passed_checks=21 blocker_mask=0"
+            and "root_active_production=1" in
+            one_line(normal, "[PMM-CRITICAL-TABLES-RETAINED]")
+            and "reserve_exact=1" in
+            one_line(normal, "[BUDDY-RETAINED-TABLES]")
+            and "[GATE-FAIL]" not in normal and "[NO-GO]" not in normal
+            and "[PMM-CRITICAL-TABLES-RECLAIMED]" not in normal
+            and debug.splitlines().count("[DEBUG] ZYROS_CR3_GATE_ACTIVE") == 1
+            and debug.splitlines().count(
+                "[DEBUG] ZYROS_CRITICAL_TABLE_FRAMES_RETAINED") == 1,
+            "normal boot GATE-01 production activation evidence incomplete")
     # Run 359 and earlier Gate A artifacts have no device profile.
     # Require every prior control even if both of its logs are missing.
     profiles = list(CUTS)

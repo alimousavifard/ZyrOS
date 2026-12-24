@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Regression checks for the K-04D4 read-only activation-readiness phase."""
+"""Regression checks for the K-04D4 read-only activation-readiness phase.
+
+The phase still audits the pre-gate NO-GO (blocker 19 only); GATE-01
+then runs the production rollback probe and activation at the gate
+point in every non-rollback profile, while the rollback profile
+keeps the terminal NO-GO line.
+"""
 
 from __future__ import annotations
 
@@ -71,7 +77,7 @@ class ActivationReadinessPhaseTests(unittest.TestCase):
         ):
             self.assertIn(audit, self.phase)
 
-    def test_expected_no_go_is_exactly_the_unverified_rollback_blocker(self) -> None:
+    def test_expected_pre_gate_no_go_is_exactly_the_unverified_rollback_blocker(self) -> None:
         check = self.phase.index("pub(super) fn expected_no_go")
         body = self.phase[check:check + 650]
         self.assertNotIn("pub(super) const fn expected_no_go", self.phase)
@@ -91,6 +97,7 @@ class ActivationReadinessPhaseTests(unittest.TestCase):
             '"[ OK ] Read-only activation rehearsal passed;',
             '"[TLB-PLAN] non_global="',
             '"[NO-GO] Normal boot keeps address-space activation disabled;',
+            '"[GATE-PENDING] Pre-gate readiness is NO-GO with blocker 19 only;',
             '"post_activation_readiness"',
         )
         positions = [self.orchestrator.index(item) for item in ordered]
@@ -101,6 +108,19 @@ class ActivationReadinessPhaseTests(unittest.TestCase):
             "ZYROS_ACTIVATION_READINESS_NO_GO_EXPECTED",
         ):
             self.assertIn(marker, self.orchestrator)
+        # The terminal NO-GO line and its marker are rollback-profile
+        # only; gate boots print GATE-PENDING instead.
+        no_go = self.orchestrator.index(
+            '"[NO-GO] Normal boot keeps address-space activation disabled;')
+        self.assertIn('#[cfg(feature = "qemu-cr3-rollback-test")]',
+                      self.orchestrator[no_go - 200:no_go])
+        pending = self.orchestrator.index('"[GATE-PENDING] Pre-gate readiness')
+        self.assertIn('#[cfg(not(feature = "qemu-cr3-rollback-test"))]',
+                      self.orchestrator[pending - 200:pending])
+        marker = self.orchestrator.index(
+            "ZYROS_ACTIVATION_READINESS_NO_GO_EXPECTED")
+        self.assertIn('#[cfg(feature = "qemu-cr3-rollback-test")]',
+                      self.orchestrator[marker - 200:marker])
 
     def test_cr3_rollback_reads_candidate_from_typed_readiness_phase(self) -> None:
         marker = "// Bit 63 is the write-only CR3 no-flush control"
@@ -155,6 +175,8 @@ class ActivationReadinessPhaseTests(unittest.TestCase):
         self.assertIn('"audit_candidate_exception_path(" in activation_readiness', checker)
         self.assertIn('"RollbackMechanismNotVerified" in activation_readiness', checker)
         self.assertIn('"pub(super) fn expected_no_go" in activation_readiness', checker)
+        self.assertIn('"readiness.expected_no_go()" in main', checker)
+        self.assertIn('"cr3_gate::run_and_retain(" in main', checker)
 
 
 if __name__ == "__main__":

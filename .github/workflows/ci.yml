@@ -216,6 +216,14 @@ jobs:
           rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-user-preempt
           build/test-user-preempt
 
+      - name: Test production CR3 gate state machine on the host
+        run: |
+          MODEL=src/gate.rs
+          mkdir -p build
+          rustfmt --edition 2021 --check "$MODEL"
+          rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-cr3-gate
+          build/test-cr3-gate
+
       - name: Test cooperative kernel threads state machine on the host
         run: |
           MODEL=src/thread.rs
@@ -1122,6 +1130,9 @@ jobs:
 
       - name: Replay user-preempt evidence and verify profile isolation
         run: python3 scripts/check_user_preempt.py --replay-dir build --require-user-preempt
+
+      - name: Replay CR3 gate evidence and verify profile isolation
+        run: python3 scripts/check_cr3_gate.py --replay-dir build --require-gate
 
       - name: Replay both IRQ probes and verify isolation from all controls
         run: python3 scripts/check_irq_entry.py --replay-dir build --require-timer
