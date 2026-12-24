@@ -1,10 +1,15 @@
 # ADR-083 — Production CR3 activation after verified rollback
 
-Status: GATE-01 candidate, pending exact-commit CI with all 33
-smoke profiles. WBS `ZYR.03.03` (virtual memory and
-address-space lifecycle) and `ZYR.02.03`. This is the first
-package that changes the normal production boot's active root;
-it is not accepted until that CI passes. The default ELF changes
+Status: GATE-01 accepted. Exact-commit CI Run #403
+(`51638438635`, 3m55s total, job 3m52s, all 33 profiles) passed
+on `6e6f5c8` on 2026-12-24 after Run #402 (`51543666781`,
+1m54s) failed before any QEMU boot on a stale
+`docs/resource-workspaces.json` bootstrap-stack size (65536 vs
+81920; fix `6e6f5c8`); PR #18 squash-merged to `main` as
+`efa5f473baa408d210a3be7c24438c611602e7c1`. WBS `ZYR.03.03`
+(virtual memory and address-space lifecycle) and `ZYR.02.03`.
+This was the first package that changed the normal production
+boot's active root. The default ELF changes
 intentionally: 487,904 B, sha256
 `c8749aaa087cd1143914e81bacddfd170a491bfd32e16b6eccde5382a20a1f34`
 (local release build; was 480,304 B before GATE-01).
@@ -83,7 +88,7 @@ IF=0:
 
 ## Consequences
 
-If accepted, the production boot runs on the candidate root
+The production boot runs on the candidate root
 permanently, with rollback re-verified on that same boot before
 commit, IF=0 throughout the gate, the old root retained, and
 the 9 live table frames excluded from Buddy and fallback-PMM
@@ -102,6 +107,5 @@ pre-gate-mask, probe, Go and commit state transitions and
 rejection of out-of-order or non-zero-mask evaluation; the
 `[GATE-BASE]`/`[GATE-ROLLBACK]`/`[GATE-GO]`/`[GATE-ACTIVE]`
 records on every normal boot; and exact-commit CI with all 33
-smoke profiles as the acceptance gate. Until that CI passes,
-GATE-01 is a candidate and production activation is not
-accepted.
+smoke profiles as the acceptance gate, passed in Run #403
+above.

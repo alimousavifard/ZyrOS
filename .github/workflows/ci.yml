@@ -224,6 +224,14 @@ jobs:
           rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-cr3-gate
           build/test-cr3-gate
 
+      - name: Test production runtime state machine on the host
+        run: |
+          MODEL=src/runtime.rs
+          mkdir -p build
+          rustfmt --edition 2021 --check "$MODEL"
+          rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-runtime-gate
+          build/test-runtime-gate
+
       - name: Test cooperative kernel threads state machine on the host
         run: |
           MODEL=src/thread.rs
@@ -1133,6 +1141,9 @@ jobs:
 
       - name: Replay CR3 gate evidence and verify profile isolation
         run: python3 scripts/check_cr3_gate.py --replay-dir build --require-gate
+
+      - name: Replay production runtime evidence and verify profile isolation
+        run: python3 scripts/check_runtime_gate.py --replay-dir build --require-runtime
 
       - name: Replay both IRQ probes and verify isolation from all controls
         run: python3 scripts/check_irq_entry.py --replay-dir build --require-timer

@@ -1,4 +1,45 @@
-## GATE-01 — production CR3 activation candidate pending CI
+## GATE-02a — live production tick and scheduler candidate pending CI
+
+Exact-commit CI Run #403
+([51638438635](https://github.com/alimousavifard/ZyrOS/actions/runs/51638438635),
+3m55s total, job 3m52s, all 33 profiles) passed on `6e6f5c8`
+on 2026-12-24; PR #18 squash-merged to `main` as
+`efa5f473baa408d210a3be7c24438c611602e7c1`. Accept GATE-01 for
+the ADR-083 scope: production root active every normal boot,
+interrupts still off, no post-commit rollback. (Run #402,
+`51543666781`, 1m54s, had failed before any QEMU boot on a
+stale `docs/resource-workspaces.json` bootstrap-stack size,
+65536 vs 81920; fix `6e6f5c8`.) Live runtime in normal boot
+is the next package.
+
+[ADR-084](decisions/ADR-084-production-runtime-tick-scheduler.md)
+documents the GATE-02a candidate (`ZYR.03.03`, `ZYR.02.03`),
+the first half of the approved GATE-02 split. After the final
+Buddy commit on the production root, normal boot claims and
+retains the 64-frame heap arena, publishes the exact-UC APIC
+window permanently into the active root (atomic PTE CAS, PAT
+alias audit, no unmap, no baseline restore), calibrates and
+audits the LAPIC with IF=0, installs permanent 0x40/0xFF
+gates, and runs the schedpol policy engine verbatim (Q=4,
+four kernel compute workers on guarded stacks, sleep/yield/
+heap-lock script, boot `sti; hlt` idle, `kernel_ticks=0`,
+512-tick watchdog, count-based evidence with no late bound).
+Controlled stop (`terminal=clean`, initial count 0, LVTT
+masked, everything retained) returns to the one terminal
+path. Exact Buddy delta is 85 frames (64 arena + 16 stack +
+5 table). The runtime runs in the normal profile only;
+isolated profiles carry zero `[RT-` records and
+capacity-fallback boots record exactly one
+`[RT-SKIP] class=buddy-capacity`. Profile count stays 33.
+
+Require exact-commit CI with all 33 smoke profiles and all
+controls before accepting GATE-02a. Until then live
+production interrupts are a candidate, not accepted. The
+default ELF changes intentionally: 521,984 B, sha256
+`62684989ddb439068ae454c61c032f0053088fbae4bb23ce18bd1fd9e74ca49f`
+(local release build; was 487,904 B before GATE-02a).
+
+## Historical GATE-01 candidate before CI Run #403
 
 Exact-commit CI run
 [51523387283](https://github.com/alimousavifard/ZyrOS/actions/runs/51523387283)
@@ -32,8 +73,7 @@ capacity-fallback PMM by its excluded-address set. No new
 profile is added; the profile count stays 33.
 
 Require exact-commit CI with all 33 smoke profiles and all
-controls before accepting GATE-01. Until then production CR3
-activation is a candidate, not accepted. The default ELF changes
+controls before accepting GATE-01 (passed in Run #403 above). The default ELF changes
 intentionally: 487,904 B, sha256
 `c8749aaa087cd1143914e81bacddfd170a491bfd32e16b6eccde5382a20a1f34`
 (local release build; was 480,304 B before GATE-01).

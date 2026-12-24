@@ -71,12 +71,25 @@ as `d3d14e9`). UM-02b (timer preemption and sleep for processes,
 51523387283 (#400) on 2026-12-24 (PR #17, head `645ef32`, 5m5s
 total, job 5m1s, all 33 smoke profiles; squash-merged to `main`
 as `1b533ac`). GATE-01 (production CR3 activation, `ZYR.03.03`,
-ADR-083) is the next candidate and awaits CI: the normal boot
-re-verifies rollback every boot, re-evaluates to Go (mask 0) and
-commits to the candidate root with IF=0, retaining the old root
-and 9 live table frames of 512 capacity (503 unused returned,
-excluded from Buddy and fallback-PMM allocation), with no
-post-commit rollback; profile count stays 33.
+ADR-083) was accepted in exact-commit CI Run #403
+(`51638438635`, 3m55s total, job 3m52s, all 33 profiles) on
+`6e6f5c8` after Run #402 (`51543666781`, 1m54s) failed before
+any QEMU boot on a stale resource-workspace manifest
+(bootstrap-stack 65536 vs 81920); PR #18 squash-merged to
+`main` as `efa5f47` on 2026-12-24: the normal boot re-verifies
+rollback every boot, re-evaluates to Go (mask 0) and commits to
+the candidate root with IF=0, retaining the old root and 9 live
+table frames of 512 capacity (503 unused returned, excluded
+from Buddy and fallback-PMM allocation), with no post-commit
+rollback; profile count stays 33. GATE-02a (live production
+tick and scheduler, ADR-084) is the next candidate and awaits
+CI: permanent APIC window publication into the production
+root, calibration and baseline audit with IF=0, permanent
+0x40/0xFF gates, schedpol Q=4 with four guarded-stack kernel
+workers under the live tick, controlled stop `terminal=clean`
+with everything retained; capacity-fallback boots record
+`[RT-SKIP]`, isolated profiles carry zero `[RT-` records, and
+the profile count stays 33.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

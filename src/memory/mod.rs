@@ -14,7 +14,12 @@ pub mod frame;
     feature = "qemu-kernel-threads-test",
     feature = "qemu-kernel-sched-test",
     feature = "qemu-kernel-sched-policy-test",
-    feature = "qemu-cr3-sustained-test"
+    feature = "qemu-cr3-sustained-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 pub mod heap;
 pub mod map;

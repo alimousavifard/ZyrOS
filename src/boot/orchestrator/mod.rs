@@ -36,6 +36,17 @@ mod machine_inventory;
 mod pmm_preparation;
 mod reservation_build;
 mod reservation_state;
+/// GATE-02a (ADR-084): live production runtime, normal profile
+/// only. Every isolated QEMU test feature implies one of the
+/// three excluded features (tests/test_runtime_gate.py asserts
+/// the implication closure over Cargo.toml), while the
+/// telemetry-only normal boot still runs the runtime.
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+mod runtime;
 mod terminal_checks;
 #[cfg(feature = "qemu-user-mode-test")]
 pub(crate) mod user_mode;
@@ -4789,6 +4800,24 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
                 kernel_heap::run(&mut boot_buddy_manager, hhdm_offset);
                 #[cfg(feature = "qemu-kernel-threads-test")]
                 kernel_threads::run(&mut boot_buddy_manager, hhdm_offset);
+                // GATE-02a: first point where production root,
+                // permanent Buddy allocator and IF=0 coexist.
+                // Returns only on the clean terminal state; the
+                // one terminal path below then audits the stack.
+                #[cfg(not(any(
+                    feature = "qemu-buddy-page-table-test",
+                    feature = "qemu-irq-entry-test",
+                    feature = "qemu-pm-clock-test"
+                )))]
+                runtime::run(
+                    &mut boot_buddy_manager,
+                    runtime::RuntimeInputs {
+                        hhdm_offset,
+                        direct_map: &direct_map,
+                        gate_retained_addresses,
+                        apic_resources: apic_candidate_resources,
+                    },
+                );
                 core::hint::black_box(&boot_buddy_manager);
                 core::hint::black_box(&final_handoff_domain);
                 core::hint::black_box(&final_claim_set);
@@ -4824,6 +4853,10 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
                     "boot_domain",
                 );
                 boot_pmm_fallback = Some(restored_pmm);
+                // GATE-02a: no Buddy manager, no runtime. Expected
+                // only in capacity-fallback profiles; in the
+                // normal profile this record is a checker failure.
+                arch::x86_64::serial::write_str("[RT-SKIP] class=buddy-capacity retained=1\r\n");
                 report_bootstrap_stack_checkpoint(
                     "post_pmm_capacity_fallback",
                     bootstrap_stack.start(),

@@ -19,6 +19,11 @@
 //! The lock is single-BSP IF discipline plus depth assertion, not
 //! an SMP spinlock, and allocation in IRQ context is forbidden by
 //! assertion. `GlobalAlloc` remains deferred.
+//!
+//! GATE-02a (ADR-084) runs this same engine in normal boot: the
+//! script, table, lock and worker bodies are shared verbatim; only
+//! the claim source differs (production Buddy manager, retained
+//! arena/stacks, guarded stack window) via `execute_production`.
 
 /// Script workers in the policy script.
 pub const WORKERS: u32 = 4;
@@ -1111,6 +1116,7 @@ mod guest {
     use crate::arch;
     use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
     use crate::arch::x86_64::exceptions::schedpol as gates;
+    #[cfg(feature = "qemu-kernel-sched-policy-test")]
     use crate::arch::x86_64::paging_inspect::PageTableInspector;
     use crate::arch::x86_64::serial;
     #[cfg(feature = "qemu-cr3-scheduler-test")]
@@ -1125,11 +1131,13 @@ mod guest {
     #[cfg(feature = "qemu-cr3-scheduler-test")]
     use crate::cr3sched::{self, Cr3gModel};
     use crate::memory::heap::KernelHeap;
+    #[cfg(feature = "qemu-kernel-sched-policy-test")]
     use crate::memory::{
-        BuddyFreeBlockSlot, BuddyZoneClass, ClaimedBuddyZoneManager, FrameSize, MemoryRegion,
-        MemoryRegionKind, MemoryRegionSource, MemoryZoneClassPolicy, MemoryZonePlan,
-        PhysicalFrameAllocator, PhysicalMemoryDomain, PhysicalMemoryDomainOwner, VirtualAddress,
+        BuddyFreeBlockSlot, BuddyZoneClass, FrameSize, MemoryRegion, MemoryRegionKind,
+        MemoryZoneClassPolicy, MemoryZonePlan, PhysicalFrameAllocator, PhysicalMemoryDomain,
+        PhysicalMemoryDomainOwner, VirtualAddress,
     };
+    use crate::memory::{ClaimedBuddyZoneManager, MemoryRegionSource};
     #[cfg(feature = "qemu-cr3-scheduler-test")]
     use crate::memory::{PageMapping, PagePermissions, PageSize, PhysicalAddress};
     use crate::thread::{
@@ -1138,13 +1146,21 @@ mod guest {
     };
 
     const PAGE_BYTES: u64 = 4096;
+    #[cfg(feature = "qemu-kernel-sched-policy-test")]
     const ZONE_FRAMES: u64 = 32;
+    #[cfg(feature = "qemu-kernel-sched-policy-test")]
     const ZONE_ORDER: u8 = 5;
+    #[cfg(feature = "qemu-kernel-sched-policy-test")]
     const ZONE_BYTES: u64 = PAGE_BYTES * ZONE_FRAMES;
+    #[cfg(feature = "qemu-kernel-sched-policy-test")]
     const BUFFER_BYTES: usize = 256 * 1024;
+    #[cfg(feature = "qemu-kernel-sched-policy-test")]
     const ARENA_ORDER: u8 = 3;
+    #[cfg(feature = "qemu-kernel-sched-policy-test")]
     const ARENA_FRAMES: u64 = 1 << ARENA_ORDER;
+    #[cfg(feature = "qemu-kernel-sched-policy-test")]
     const ARENA_BYTES: usize = (ARENA_FRAMES * PAGE_BYTES) as usize;
+    #[cfg(feature = "qemu-kernel-sched-policy-test")]
     const FREE_BLOCK_SLOTS: usize = 32;
     /// Stack-bearing workers: script workers, plus the CR3-02 victim.
     const STACK_SLOTS: usize = if cfg!(feature = "qemu-cr3-scheduler-test") {
@@ -1157,6 +1173,7 @@ mod guest {
 
     // 64 KiB matches the linker script .bss alignment; the 256 KiB
     // span then always contains a 128 KiB-aligned zone window.
+    #[cfg(feature = "qemu-kernel-sched-policy-test")]
     #[repr(C, align(65536))]
     struct SchedpolMemory([u8; BUFFER_BYTES]);
 
@@ -1168,7 +1185,10 @@ mod guest {
     // Allocation, return and accounting equality are the same
     // Buddy operations. Compiled out of every other profile.
     #[used]
-    #[cfg(not(feature = "qemu-cr3-scheduler-test"))]
+    #[cfg(all(
+        feature = "qemu-kernel-sched-policy-test",
+        not(feature = "qemu-cr3-scheduler-test")
+    ))]
     #[link_section = ".bss.zyros_kernel_schedpol"]
     static mut SCHEDPOL_MEMORY: SchedpolMemory = SchedpolMemory([0; BUFFER_BYTES]);
 
@@ -1179,13 +1199,16 @@ mod guest {
     #[link_section = ".bss.zyros_kernel_cr3sched"]
     static mut SCHEDPOL_MEMORY: SchedpolMemory = SchedpolMemory([0; BUFFER_BYTES]);
 
+    #[cfg(feature = "qemu-kernel-sched-policy-test")]
     static SCHEDPOL_DOMAIN_OWNER: PhysicalMemoryDomainOwner = PhysicalMemoryDomainOwner::new();
 
+    #[cfg(feature = "qemu-kernel-sched-policy-test")]
     #[derive(Clone, Copy)]
     struct DedicatedRegion {
         region: MemoryRegion,
     }
 
+    #[cfg(feature = "qemu-kernel-sched-policy-test")]
     impl MemoryRegionSource for DedicatedRegion {
         fn region_count(&self) -> usize {
             1
@@ -1362,7 +1385,20 @@ mod guest {
         table.retain_all();
         #[cfg(feature = "qemu-cr3-scheduler-test")]
         serial::write_str("[CR3G-FAIL] class=");
-        #[cfg(not(feature = "qemu-cr3-scheduler-test"))]
+        #[cfg(not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        )))]
+        serial::write_str("[RT-FAIL] class=");
+        #[cfg(all(
+            not(feature = "qemu-cr3-scheduler-test"),
+            not(not(any(
+                feature = "qemu-buddy-page-table-test",
+                feature = "qemu-irq-entry-test",
+                feature = "qemu-pm-clock-test"
+            )))
+        ))]
         serial::write_str("[SCHEDPOL-FAIL] class=");
         serial::write_str(class);
         for (key, value) in [
@@ -1385,7 +1421,20 @@ mod guest {
         serial::write_str(" retained=1\r\n");
         #[cfg(feature = "qemu-cr3-scheduler-test")]
         debugcon_write_str("[DEBUG] ZYROS_CR3_SCHEDULER_FAILED\r\n");
-        #[cfg(not(feature = "qemu-cr3-scheduler-test"))]
+        #[cfg(not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        )))]
+        debugcon_write_str("[DEBUG] ZYROS_RUNTIME_FAILED\r\n");
+        #[cfg(all(
+            not(feature = "qemu-cr3-scheduler-test"),
+            not(not(any(
+                feature = "qemu-buddy-page-table-test",
+                feature = "qemu-irq-entry-test",
+                feature = "qemu-pm-clock-test"
+            )))
+        ))]
         debugcon_write_str("[DEBUG] ZYROS_KERNEL_SCHEDPOL_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -1482,6 +1531,7 @@ mod guest {
     /// alias and the HHDM, and return its physical base. Called
     /// by the APIC transaction adapter, which owns the page-table
     /// inspector.
+    #[cfg(feature = "qemu-kernel-sched-policy-test")]
     pub fn verify_buffer(active: &PageTableInspector<'_>, hhdm_offset: u64) -> Option<u64> {
         // SAFETY: only the raw address is obtained; no reference
         // to the mutable static is created.
@@ -2657,6 +2707,58 @@ mod guest {
         }
     }
 
+    /// Boot dispatch / idle loop, shared verbatim by the isolated
+    /// KS-01b/CR3-02 engine and the GATE-02a production runtime:
+    /// boot dispatches the queue head, regains control on exit or
+    /// on a sleep/yield with an empty queue, and idle-waits with
+    /// the architected `sti; hlt` pair while every live worker is
+    /// blocked. Returns when all workers exit or the tick cap
+    /// aborts.
+    fn dispatch_loop() {
+        // Boot dispatch / idle loop. Boot dispatches the queue
+        // head, regains control on exit or on a sleep/yield with
+        // an empty queue, and idle-waits with the architected
+        // sti;hlt pair while every live worker is blocked. A tick
+        // in the idle wait wakes due sleepers in the handler and
+        // either idle-dispatches the head from the IRQ frame or
+        // returns through iretq to re-check here, so a spurious
+        // wake is a counted no-op, never a dispatch. Preemption,
+        // yield and sleep switches between workers do not pass
+        // through boot.
+        loop {
+            if ABORT.load(Ordering::Relaxed) != 0 {
+                break;
+            }
+            let action = match table().boot_action() {
+                Ok(action) => action,
+                Err(SchedError::Lock) => fail("lock", 3),
+                Err(_) => fail("idle", table().current() as u64),
+            };
+            match action {
+                BootAction::Complete => break,
+                BootAction::Idle => {
+                    check_queue();
+                    // SAFETY: sti;hlt is the architected pair: an
+                    // interrupt arriving between them is not lost
+                    // (STI shadow), it delivers out of the hlt.
+                    unsafe {
+                        core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack));
+                    }
+                }
+                BootAction::Dispatch { id } => {
+                    check_queue();
+                    switch_to(BOOT_ID, id);
+                    if ABORT.load(Ordering::Relaxed) != 0 {
+                        break;
+                    }
+                    if current_tcb() != boot_tcb() || table().current() != BOOT_ID {
+                        fail("state", id as u64 + 100);
+                    }
+                }
+            }
+        }
+    }
+
     /// Run the KS-01b experiment. Setup (Buddy zone, heap,
     /// workers) happens with IF clear before `arm_timer` stages,
     /// loads and unmasks the periodic timer; boot then dispatches
@@ -2668,6 +2770,7 @@ mod guest {
     /// resources and returns the snapshot for the probe's classed
     /// failure report. Engine-internal mismatches halt retained
     /// directly with a `[SCHEDPOL-FAIL]` record.
+    #[cfg(feature = "qemu-kernel-sched-policy-test")]
     #[inline(never)]
     pub fn execute(
         hhdm_offset: u64,
@@ -2952,48 +3055,7 @@ mod guest {
             serial::write_str(" serial_under_candidate=1\r\n");
         }
 
-        // Boot dispatch / idle loop. Boot dispatches the queue
-        // head, regains control on exit or on a sleep/yield with
-        // an empty queue, and idle-waits with the architected
-        // sti;hlt pair while every live worker is blocked. A tick
-        // in the idle wait wakes due sleepers in the handler and
-        // either idle-dispatches the head from the IRQ frame or
-        // returns through iretq to re-check here, so a spurious
-        // wake is a counted no-op, never a dispatch. Preemption,
-        // yield and sleep switches between workers do not pass
-        // through boot.
-        loop {
-            if ABORT.load(Ordering::Relaxed) != 0 {
-                break;
-            }
-            let action = match table().boot_action() {
-                Ok(action) => action,
-                Err(SchedError::Lock) => fail("lock", 3),
-                Err(_) => fail("idle", table().current() as u64),
-            };
-            match action {
-                BootAction::Complete => break,
-                BootAction::Idle => {
-                    check_queue();
-                    // SAFETY: sti;hlt is the architected pair: an
-                    // interrupt arriving between them is not lost
-                    // (STI shadow), it delivers out of the hlt.
-                    unsafe {
-                        core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack));
-                    }
-                }
-                BootAction::Dispatch { id } => {
-                    check_queue();
-                    switch_to(BOOT_ID, id);
-                    if ABORT.load(Ordering::Relaxed) != 0 {
-                        break;
-                    }
-                    if current_tcb() != boot_tcb() || table().current() != BOOT_ID {
-                        fail("state", id as u64 + 100);
-                    }
-                }
-            }
-        }
+        dispatch_loop();
 
         #[cfg(feature = "qemu-cr3-scheduler-test")]
         if table().kills() != 1 || cr3_model.kill().is_err() {
@@ -3172,12 +3234,321 @@ mod guest {
             min_headroom,
         )
     }
+    /// GATE-02a production engine (ADR-084). Same script, table,
+    /// lock and worker bodies as the isolated KS-01b engine; the
+    /// differences are ownership only: the heap arena was claimed
+    /// from the production Buddy manager by the caller and stays
+    /// installed, worker stacks are order-2 Buddy claims mapped
+    /// permanently into the guarded stack window by the
+    /// `publish_stacks` callback (guard page below each stack,
+    /// non-present), and nothing is returned at close — arena,
+    /// stacks, gates and window are retained for the boot. TCBs
+    /// are reaped and freed so heap accounting returns to zero
+    /// live blocks inside the retained arena. A false arm/close
+    /// callback returns the snapshot with every claim retained;
+    /// the caller reports the classed failure and halts.
+    #[cfg(not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    )))]
+    #[inline(never)]
+    pub fn execute_production<S: MemoryRegionSource>(
+        manager: &mut ClaimedBuddyZoneManager<'_, '_, '_, '_, '_, S>,
+        hhdm_offset: u64,
+        arena_virtual: u64,
+        arena_bytes: usize,
+        stack_window_base: u64,
+        publish_stacks: &mut dyn FnMut(&[u64; WORKERS as usize]) -> bool,
+        arm_timer: &mut dyn FnMut() -> bool,
+        close_timer: &mut dyn FnMut() -> bool,
+    ) -> EngineSnapshot {
+        let baseline = match manager.audit() {
+            Ok(accounting) => accounting,
+            Err(_) => fail("audit", 0),
+        };
+        let buddy_free_before = baseline.free_frames();
+        if arena_virtual == 0 || arena_virtual % PAGE_BYTES != 0 || arena_bytes == 0 {
+            fail("arena-claim", arena_virtual);
+        }
+        // SAFETY: the caller claimed the arena frames exclusively
+        // from this manager, zeroed them through the audited HHDM,
+        // and retains them for the whole boot; the slice is handed
+        // to the static heap and never dropped.
+        let arena: &'static mut [u8] =
+            unsafe { core::slice::from_raw_parts_mut(arena_virtual as *mut u8, arena_bytes) };
+        ARENA_BASE.store(arena_virtual, Ordering::Relaxed);
+        // SAFETY: see SyncCell note.
+        unsafe { *HEAP.0.get() = Some(KernelHeap::new(arena)) };
+
+        // Claim and paint the four worker stacks first so the
+        // caller can publish the guarded window in one audited
+        // atomic step before any TCB names a window address.
+        let mut stack_allocations: [Option<_>; WORKERS as usize] =
+            [const { None }; WORKERS as usize];
+        let mut stack_physical = [0u64; WORKERS as usize];
+        for slot in 0..WORKERS as usize {
+            let allocation = match manager.allocate(STACK_ORDER, None) {
+                Ok(Some(allocation)) => allocation,
+                Ok(None) => fail("stack-claim", slot as u64),
+                Err(_) => fail("stack-claim", slot as u64 + 100),
+            };
+            if allocation.frame_count() != (1u64 << STACK_ORDER)
+                || allocation.physical_start() % STACK_BYTES as u64 != 0
+            {
+                fail("stack-claim", allocation.physical_start());
+            }
+            let stack_kernel = match hhdm_offset.checked_add(allocation.physical_start()) {
+                Some(address) => address,
+                None => fail("stack-claim", slot as u64 + 200),
+            };
+            // SAFETY: see SyncCell note.
+            unsafe { (*STACK_KERNEL_BASES.0.get())[slot] = stack_kernel };
+            stack_words(stack_kernel).fill(STACK_FILL_PATTERN);
+            stack_physical[slot] = allocation.physical_start();
+            stack_allocations[slot] = Some(allocation);
+        }
+        if !publish_stacks(&stack_physical) {
+            fail("stack-publish", stack_window_base);
+        }
+
+        // Create workers up to capacity exactly as KS-01b: heap
+        // TCB under the KH-02 lock for all, script workers queued
+        // in creation order on their guarded window stacks,
+        // capacity workers never run and are reaped from New.
+        let mut tcb_offsets = [0usize; CAPACITY as usize];
+        for slot in 0..CAPACITY as usize {
+            let id = match table().create() {
+                Ok(id) => id,
+                Err(_) => fail("capacity", slot as u64),
+            };
+            let offset = locked_alloc(256, 16);
+            let tcb_address = arena_virtual + offset as u64;
+            let tcb = tcb_address as *mut Tcb;
+            // SAFETY: offset names a live 256-byte heap block,
+            // 16-byte aligned relative to the page-aligned arena.
+            unsafe { core::ptr::write(tcb, Tcb::new(id)) };
+            // SAFETY: see SyncCell note.
+            unsafe { (*TCB_PTRS.0.get())[slot] = tcb_address };
+            tcb_offsets[slot] = offset;
+            if id <= WORKERS {
+                let stack_kernel = stack_kernel_base(id);
+                let stack_base = stack_window_base
+                    + (id as u64 - 1) * (STACK_BYTES as u64 + PAGE_BYTES)
+                    + PAGE_BYTES;
+                let entry = worker_entry as *const () as usize as u64;
+                let (saved_rsp, words) = initial_frame(
+                    stack_base,
+                    schedpol_trampoline_address(),
+                    tcb_address,
+                    entry,
+                    id as u64,
+                );
+                for (byte_offset, word) in words {
+                    stack_words(stack_kernel)[byte_offset / 8] = word;
+                }
+                // SAFETY: heap TCB created above, not running.
+                unsafe {
+                    (*tcb).saved_rsp = saved_rsp;
+                    (*tcb).stack_base = stack_base;
+                    (*tcb).stack_top = stack_base + STACK_BYTES as u64;
+                    (*tcb).entry = entry;
+                    (*tcb).arg = id as u64;
+                    (*tcb).state = SchedState::Ready.as_u32();
+                }
+                check_worker_tcb(id);
+            }
+        }
+        let capacity_rejected =
+            table().created() == CAPACITY as usize && table().create() == Err(SchedError::Capacity);
+        if !capacity_rejected {
+            fail("capacity", CAPACITY as u64);
+        }
+        check_queue();
+        let misuse_rejected = table().sleep_current(1, 0, 0) == Err(SchedError::InvalidSleep)
+            && table().yield_current(BOOT_ID).is_err()
+            && table().exit_current(1).is_err()
+            && table().lock_mut().release(false) == Err(SchedError::Lock)
+            && table().deferred_preempt().is_none()
+            && table().kill_current(1).is_err()
+            && table().kill_current(VICTIM_ID).is_err()
+            && table().switches() == 0
+            && table().validate();
+        if !misuse_rejected {
+            fail("state", 0);
+        }
+
+        // SAFETY: boot TCB is a static record; IF clear.
+        unsafe {
+            (*boot_tcb()).state = ThreadState::Running.as_u32();
+        }
+        CURRENT_TCB.store(boot_tcb() as u64, Ordering::Relaxed);
+
+        if !arm_timer() {
+            let after = manager.audit().ok();
+            return snapshot(
+                capture_sums(),
+                capacity_rejected,
+                misuse_rejected,
+                heap().accounting(),
+                buddy_free_before,
+                after.map_or(0, |accounting| accounting.free_frames()),
+                after.map_or(0, |accounting| accounting.allocated_frames()),
+                0,
+                0,
+            );
+        }
+
+        dispatch_loop();
+
+        let closed = close_timer();
+        if !closed || ABORT.load(Ordering::Relaxed) != 0 {
+            let after = manager.audit().ok();
+            return snapshot(
+                capture_sums(),
+                capacity_rejected,
+                misuse_rejected,
+                heap().accounting(),
+                buddy_free_before,
+                after.map_or(0, |accounting| accounting.free_frames()),
+                after.map_or(0, |accounting| accounting.allocated_frames()),
+                0,
+                0,
+            );
+        }
+
+        // Exact per-worker accounting, cross-checked table vs TCBs
+        // (identical identities to the isolated engine).
+        let mut max_watermark = 0u64;
+        let mut min_headroom = STACK_BYTES as u64;
+        for id in 1..=WORKERS {
+            let tcb = tcb_ptr(id);
+            check_worker_tcb(id);
+            // SAFETY: exited worker TCB, not running, IF clear.
+            unsafe {
+                if (*tcb).pattern_errors != 0 {
+                    fail("pattern", id as u64);
+                }
+                if (*tcb).work_count != WORK_UNITS
+                    || (*tcb).result != ((id as u64) << 32) | WORK_UNITS
+                {
+                    fail("accounting", id as u64);
+                }
+                if (*tcb).preempt_count != table().preempt_count(id)
+                    || (*tcb).preempt_count < MIN_PREEMPTIONS
+                    || (*tcb).run_count != table().run_count(id)
+                    || table().yield_count(id) != YIELDS_PER_WORKER
+                    || table().sleep_count(id) != SLEEPS_PER_WORKER
+                    || table().wake_count(id) != SLEEPS_PER_WORKER
+                    || table().run_count(id)
+                        != table().preempt_count(id)
+                            + table().yield_count(id)
+                            + table().sleep_count(id)
+                            + 1
+                {
+                    fail("accounting", id as u64 + 100);
+                }
+                let (mark, headroom) = watermark(stack_kernel_base(id));
+                if mark == 0
+                    || mark >= (STACK_BYTES - STACK_CANARY_BYTES) as u64
+                    || headroom < (STACK_CANARY_BYTES + MIN_STACK_HEADROOM_BYTES) as u64
+                {
+                    fail("headroom", headroom);
+                }
+                max_watermark = max_watermark.max(mark);
+                min_headroom = min_headroom.min(headroom);
+            }
+        }
+        let table_ref = table();
+        if table_ref.exits() != WORKERS as u64
+            || table_ref.kills() != 0
+            || table_ref.first_runs() != WORKERS as u64
+            || table_ref.switches()
+                != table_ref.preempt_total()
+                    + table_ref.yield_total()
+                    + table_ref.sleep_switches()
+                    + table_ref.exits()
+                    + table_ref.boot_dispatches()
+                    + table_ref.idle_dispatches()
+            || table_ref.queue_len() != 0
+            || table_ref.idle_entries() == 0
+            || table_ref.idle_ticks() == 0
+            || table_ref.lock().depth() != 0
+            || table_ref.lock().acquisitions() != table_ref.lock().releases()
+        {
+            fail("accounting", table_ref.switches());
+        }
+
+        let sums = capture_sums();
+
+        // Reap all and free TCBs under lock; heap returns to zero
+        // live blocks inside the retained arena. Stacks and arena
+        // are retained permanently: tokens are forgotten, never
+        // returned to Buddy.
+        for slot in 0..CAPACITY as usize {
+            let id = slot as u32 + 1;
+            if table().reap(id).is_err() {
+                fail("state", id as u64 + 400);
+            }
+            locked_free(tcb_offsets[slot]);
+        }
+        if !table().all_reaped() {
+            fail("state", 2);
+        }
+        let heap_accounting = heap().accounting();
+        let expected_heap_ops = CAPACITY as u64 + WORKERS as u64 * HEAP_BLOCKS_PER_WORKER;
+        if heap_accounting.live_blocks != 0
+            || heap_accounting.live_bytes != 0
+            || heap_accounting.allocations != expected_heap_ops
+            || heap_accounting.frees != expected_heap_ops
+        {
+            fail("accounting", heap_accounting.live_blocks);
+        }
+        for slot in 0..WORKERS as usize {
+            let allocation = match stack_allocations[slot].take() {
+                Some(allocation) => allocation,
+                None => fail("accounting", slot as u64 + 200),
+            };
+            core::mem::forget(allocation);
+        }
+        let after = match manager.audit() {
+            Ok(accounting) => accounting,
+            Err(_) => fail("audit", 1),
+        };
+        // Exact retained delta inside the engine: four order-2
+        // worker stacks, nothing returned.
+        if buddy_free_before - after.free_frames() != WORKERS as u64 * (1u64 << STACK_ORDER) {
+            fail("accounting", after.free_frames());
+        }
+        snapshot(
+            sums,
+            capacity_rejected,
+            misuse_rejected,
+            heap_accounting,
+            buddy_free_before,
+            after.free_frames(),
+            after.allocated_frames(),
+            max_watermark,
+            min_headroom,
+        )
+    }
 }
 
+#[cfg(all(
+    not(test),
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
+))]
+pub use guest::execute_production;
 #[cfg(all(not(test), feature = "qemu-cr3-scheduler-test"))]
 pub use guest::guard_kill;
+#[cfg(all(not(test), feature = "qemu-kernel-sched-policy-test"))]
+pub use guest::{execute, verify_buffer};
 #[cfg(not(test))]
-pub use guest::{execute, on_tick, verify_buffer, EngineSnapshot};
+pub use guest::{on_tick, EngineSnapshot};
 
 #[cfg(test)]
 mod tests {

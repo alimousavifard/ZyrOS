@@ -32,7 +32,12 @@ pub mod pat;
     feature = "qemu-lapic-periodic-test",
     feature = "qemu-kernel-sched-test",
     feature = "qemu-kernel-sched-policy-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 pub mod pm_clock;
 pub mod serial;

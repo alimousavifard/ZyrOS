@@ -9,11 +9,16 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 class ApicActiveTransactionPlanTests(unittest.TestCase):
     def test_planner_is_validation_feature_only(self):
+        # GATE-02a: the module also compiles in normal boot for
+        # its calibration/audit submodules, with the transaction
+        # body dead-code-allowed (LTO-stripped); the planner entry
+        # points are still only called from the Buddy experiment.
         interrupts = (ROOT / "src/arch/x86_64/interrupts.rs").read_text()
-        self.assertRegex(
-            interrupts,
-            r'#\[cfg\(feature = "qemu-buddy-page-table-test"\)\]\s*pub mod active_apic_transaction;',
-        )
+        self.assertIn("pub mod active_apic_transaction;", interrupts)
+        self.assertIn("allow(dead_code)", interrupts)
+        runtime = (ROOT / "src/boot/orchestrator/runtime.rs").read_text()
+        self.assertNotIn("prepare_active_transaction_plan", runtime)
+        self.assertNotIn("build_offline_apic_subtree", runtime)
 
     def test_planner_requires_fresh_inventory_pat_and_zero_aliases(self):
         source = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()

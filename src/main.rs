@@ -15,14 +15,37 @@ mod gate;
 mod memory;
 #[cfg(any(feature = "qemu-user-process-test", feature = "qemu-user-preempt-test"))]
 mod process;
+/// GATE-02a (ADR-084): production runtime state machine, normal
+/// profile only. Every QEMU test feature implies one of the three
+/// features above (asserted by tests/test_runtime_gate.py), so
+/// this cfg is exactly "no isolated test profile" while the
+/// telemetry-only normal boot still runs the runtime.
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+mod runtime;
 #[cfg(feature = "qemu-kernel-sched-test")]
 mod sched;
-#[cfg(feature = "qemu-kernel-sched-policy-test")]
+#[cfg(any(
+    feature = "qemu-kernel-sched-policy-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
+))]
 mod schedpol;
 #[cfg(any(
     feature = "qemu-kernel-threads-test",
     feature = "qemu-kernel-sched-test",
-    feature = "qemu-kernel-sched-policy-test"
+    feature = "qemu-kernel-sched-policy-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 mod thread;
 #[cfg(any(

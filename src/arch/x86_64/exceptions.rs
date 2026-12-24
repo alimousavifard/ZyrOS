@@ -24,7 +24,12 @@ use crate::memory::VirtualAddress;
         feature = "qemu-kernel-sched-policy-test",
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     ),
     derive(PartialEq, Eq)
 )]
@@ -2106,7 +2111,14 @@ pub(crate) mod sched {
 // locks or re-enables IF. Spurious counts and never acknowledges
 // or switches. A duplicate or out-of-window entry halts with IF
 // clear and no EOI: retained failure, never acked.
-#[cfg(feature = "qemu-kernel-sched-policy-test")]
+#[cfg(any(
+    feature = "qemu-kernel-sched-policy-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
+))]
 pub(crate) mod schedpol {
     use super::{IdtEntry, IdtTable, IDT};
     use crate::arch::x86_64::activation;

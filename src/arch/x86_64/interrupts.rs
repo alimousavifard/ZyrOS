@@ -9,14 +9,68 @@
 
 use crate::boot::acpi::madt::MadtSnapshot;
 
-#[cfg(feature = "qemu-buddy-page-table-test")]
+#[cfg(any(
+    feature = "qemu-buddy-page-table-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
+))]
+// GATE-02a: compiled in normal boot for the calibration/audit
+// submodules; the transaction body itself is isolated-profile
+// machinery and is dead (LTO-stripped) in production.
+#[cfg_attr(
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    )),
+    allow(dead_code)
+)]
 pub mod active_apic_mapping;
-#[cfg(feature = "qemu-buddy-page-table-test")]
+#[cfg(any(
+    feature = "qemu-buddy-page-table-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
+))]
+// GATE-02a: compiled in normal boot for the calibration/audit
+// submodules; the transaction body itself is isolated-profile
+// machinery and is dead (LTO-stripped) in production.
+#[cfg_attr(
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    )),
+    allow(dead_code)
+)]
 pub mod active_apic_transaction;
 pub mod apic_base;
 #[cfg(feature = "qemu-buddy-page-table-test")]
 pub mod apic_discovery;
-#[cfg(feature = "qemu-buddy-page-table-test")]
+#[cfg(any(
+    feature = "qemu-buddy-page-table-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
+))]
+// GATE-02a: compiled in normal boot for the calibration/audit
+// submodules; the transaction body itself is isolated-profile
+// machinery and is dead (LTO-stripped) in production.
+#[cfg_attr(
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    )),
+    allow(dead_code)
+)]
 pub mod apic_mapping;
 use crate::memory::{MemoryRegion, MemoryRegionKind};
 

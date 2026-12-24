@@ -1,3 +1,32 @@
+## GATE-02a — live production tick and scheduler
+
+- `feat(runtime): run live tick and scheduler in normal boot (GATE-02a)`
+- Based on `efa5f473baa408d210a3be7c24438c611602e7c1` on `main`.
+  GATE-01 was accepted in exact-commit CI Run #403
+  (`51638438635`, 3m55s total, job 3m52s, all 33 profiles) on
+  `6e6f5c8` on 2026-12-24 after Run #402 (`51543666781`,
+  1m54s) failed before any QEMU boot on a stale
+  `docs/resource-workspaces.json` bootstrap-stack size (65536
+  vs 81920; fix `6e6f5c8`); PR #18 squash-merged as that
+  commit. Acceptance is recorded in STATUS, README,
+  PROJECT_COMPLETION, WBS, ADR-083 and the decisions index.
+- Live runtime in the normal profile only (ADR-084, no new
+  profile; count stays 33): after the final Buddy commit on
+  the production root, claim and retain the 64-frame heap
+  arena, publish the exact-UC APIC window permanently into
+  the active root (atomic PTE CAS, PAT alias audit, no unmap,
+  no baseline restore), calibrate and audit the LAPIC with
+  IF=0, install permanent 0x40/0xFF gates, run the schedpol
+  policy engine (Q=4, four kernel workers on guarded stacks,
+  sleep/yield/heap-lock script, boot idle, `kernel_ticks=0`,
+  512-tick watchdog, count-based evidence, no late bound),
+  then controlled stop `terminal=clean` with everything
+  retained (exact Buddy delta 85 frames) and return to the
+  one terminal path. Capacity-fallback boots record
+  `[RT-SKIP] class=buddy-capacity`; isolated profiles carry
+  zero `[RT-` records. Candidate pending exact-commit CI
+  with all 33 profiles; not accepted until it passes.
+
 ## GATE-01 — production CR3 activation
 
 - `feat(cr3): activate production root after verified rollback (GATE-01)`

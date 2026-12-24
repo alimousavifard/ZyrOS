@@ -40,7 +40,14 @@ compile_error!("the LAPIC version test requires an isolated QEMU image");
 ))]
 compile_error!("the LAPIC ISR test excludes IOAPIC access");
 
-#[cfg(feature = "qemu-lapic-isr-test")]
+#[cfg(any(
+    feature = "qemu-lapic-isr-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
+))]
 pub(crate) mod isr;
 #[cfg(all(
     feature = "qemu-lapic-restore-test",
@@ -172,9 +179,14 @@ compile_error!(
     feature = "qemu-lapic-periodic-test",
     feature = "qemu-kernel-sched-test",
     feature = "qemu-kernel-sched-policy-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
-mod calibration;
+pub(crate) mod calibration;
 #[cfg(feature = "qemu-lapic-delivery-test")]
 pub(super) mod delivery;
 #[cfg(any(
@@ -183,9 +195,14 @@ pub(super) mod delivery;
     feature = "qemu-lapic-periodic-test",
     feature = "qemu-kernel-sched-test",
     feature = "qemu-kernel-sched-policy-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
-mod delivery_prep;
+pub(crate) mod delivery_prep;
 #[cfg(feature = "qemu-lapic-expiry-test")]
 mod expiry;
 #[cfg(feature = "qemu-lapic-restore-test")]
@@ -199,7 +216,14 @@ mod publication;
 pub(super) mod sched;
 #[cfg(feature = "qemu-kernel-sched-policy-test")]
 pub(super) mod schedpol;
-#[cfg(feature = "qemu-lapic-isr-test")]
+#[cfg(any(
+    feature = "qemu-lapic-isr-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
+))]
 pub(crate) mod timer;
 #[cfg(feature = "qemu-user-preempt-test")]
 pub(super) mod userpreempt;

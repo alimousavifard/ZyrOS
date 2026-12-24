@@ -38,13 +38,13 @@ use crate::arch::x86_64::pm_clock::Clock;
 
 // SVR (0xF0), TPR (0x80), then LVT thermal, performance, LINT0,
 // LINT1 and error (0x330..=0x370).
-pub(super) const OFFSETS: [usize; 7] = [0xf0, 0x80, 0x330, 0x340, 0x350, 0x360, 0x370];
+pub(crate) const OFFSETS: [usize; 7] = [0xf0, 0x80, 0x330, 0x340, 0x350, 0x360, 0x370];
 const MASK: u32 = 1 << 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Audit {
-    pub(super) words: [u32; 7],
-    pub(super) unmasked_lvt: u8,
+pub(crate) struct Audit {
+    pub(crate) words: [u32; 7],
+    pub(crate) unmasked_lvt: u8,
 }
 
 // SVR: vector, software enable, focus-checking disable and EOI
@@ -56,7 +56,7 @@ pub(super) struct Audit {
 // is recorded, not rejected, unless its vector could never be
 // delivered (below the external range); WP06-13 decides how to
 // treat a recorded unmasked entry before any STI.
-pub(super) fn decode(words: [u32; 7]) -> Option<Audit> {
+pub(crate) fn decode(words: [u32; 7]) -> Option<Audit> {
     let [svr, tpr, thermal, perf, lint0, lint1, error] = words;
     if svr & !0x1bff != 0 || tpr & !0xff != 0 {
         return None;
@@ -90,7 +90,7 @@ pub(super) fn decode(words: [u32; 7]) -> Option<Audit> {
 // Exercised by the host model in this package; the guest arms it in WP06-13.
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum OwnerState {
+pub(crate) enum OwnerState {
     Idle,
     Armed,
     InService,
@@ -101,16 +101,16 @@ pub(super) enum OwnerState {
 
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Ownership {
-    pub(super) state: OwnerState,
-    pub(super) ticks: u8,
-    pub(super) eois: u8,
-    pub(super) spurious: u8,
+pub(crate) struct Ownership {
+    pub(crate) state: OwnerState,
+    pub(crate) ticks: u8,
+    pub(crate) eois: u8,
+    pub(crate) spurious: u8,
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
 impl Ownership {
-    pub(super) const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             state: OwnerState::Idle,
             ticks: 0,
@@ -124,7 +124,7 @@ impl Ownership {
         None
     }
 
-    pub(super) fn arm(&mut self) -> Option<()> {
+    pub(crate) fn arm(&mut self) -> Option<()> {
         if self.state != OwnerState::Idle {
             return self.retain();
         }
@@ -134,7 +134,7 @@ impl Ownership {
 
     // The timer handler entry. A duplicate or out-of-window entry is
     // retained without a tick and without an EOI.
-    pub(super) fn entry(&mut self, vector: u8) -> Option<()> {
+    pub(crate) fn entry(&mut self, vector: u8) -> Option<()> {
         if self.state != OwnerState::Armed || vector != 0x40 || self.ticks != 0 {
             return self.retain();
         }
@@ -145,7 +145,7 @@ impl Ownership {
 
     // The spurious handler entry. Counted in any live state, never
     // acknowledged, and fatal to acceptance if it ever happens.
-    pub(super) fn spurious_entry(&mut self, vector: u8) -> Option<()> {
+    pub(crate) fn spurious_entry(&mut self, vector: u8) -> Option<()> {
         if vector != 0xff
             || matches!(self.state, OwnerState::Closed | OwnerState::Retained)
             || self.spurious == u8::MAX
@@ -156,7 +156,7 @@ impl Ownership {
         Some(())
     }
 
-    pub(super) fn eoi(&mut self) -> Option<()> {
+    pub(crate) fn eoi(&mut self) -> Option<()> {
         if self.state != OwnerState::InService || self.eois != 0 {
             return self.retain();
         }
@@ -167,7 +167,7 @@ impl Ownership {
 
     // Closure requires the resolved single request: one tick, one
     // EOI and no spurious entry (ADR-066).
-    pub(super) fn close(&mut self) -> Option<()> {
+    pub(crate) fn close(&mut self) -> Option<()> {
         if self.state != OwnerState::Acked
             || self.ticks != 1
             || self.eois != 1
@@ -188,7 +188,7 @@ impl Ownership {
     feature = "qemu-user-preempt-test"
 )))]
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Prep {
+pub(crate) struct Prep {
     calibration: calibration::Measurement,
     audit: Audit,
 }
@@ -201,7 +201,7 @@ pub(super) struct Prep {
     feature = "qemu-user-preempt-test"
 )))]
 #[inline(never)]
-pub(super) fn probe(
+pub(crate) fn probe(
     clock: Clock,
     mut pm: impl FnMut(Clock) -> u32,
     initial: &[u32; 12],
@@ -249,7 +249,7 @@ pub(super) fn probe(
     ))
 ))]
 impl Prep {
-    pub(super) fn report(&self) {
+    pub(crate) fn report(&self) {
         use crate::arch::x86_64::serial;
         self.calibration.report();
         serial::write_str("[APIC-LIVE-PREP-BASE]");
