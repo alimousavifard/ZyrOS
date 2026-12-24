@@ -353,9 +353,16 @@ pub(super) fn run_and_retain<S: MemoryRegionSource>(
     serial::write_str(
         " root_was_active_process=1 returned_after_switch_back=1 additions_removed=1",
     );
-    #[cfg(feature = "qemu-user-preempt-test")]
+    #[cfg(all(
+        feature = "qemu-user-preempt-test",
+        not(feature = "qemu-unified-sched-test")
+    ))]
     serial::write_str(
         " root_was_active_preempt=1 returned_after_switch_back=1 additions_removed=1",
+    );
+    #[cfg(feature = "qemu-unified-sched-test")]
+    serial::write_str(
+        " root_was_active_unified=1 returned_after_switch_back=1 additions_removed=1",
     );
     serial::write_str("\r\n");
     debugcon_write_str("[DEBUG] ZYROS_CRITICAL_TABLE_FRAMES_RETAINED\r\n");

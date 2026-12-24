@@ -39,6 +39,14 @@ qemu-cr3-scheduler-test = ["qemu-kernel-sched-policy-test"]
 qemu-user-mode-test = ["qemu-buddy-page-table-test"]
 qemu-user-process-test = ["qemu-buddy-page-table-test"]
 qemu-user-preempt-test = ["qemu-lapic-isr-test"]
+# NV-01a (ADR-086): the isolated unified dispatcher composes the
+# KS-01b schedpol and UM-02b user-preempt engines in one run queue,
+# so it implies both predecessor features; the predecessor probes
+# are cfg-gated out and only the unified probe runs.
+qemu-unified-sched-test = [
+    "qemu-kernel-sched-policy-test",
+    "qemu-user-preempt-test",
+]
 qemu-ist-test = ["qemu-buddy-page-table-test"]
 qemu-hhdm-nx-rollback-test = ["qemu-buddy-page-table-test"]
 qemu-buddy-capacity-free-blocks-test = ["qemu-buddy-page-table-test"]

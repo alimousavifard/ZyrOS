@@ -1,4 +1,50 @@
-## GATE-02b — embedded init process candidate pending CI
+## NV-01a — unified kernel+user dispatcher candidate pending CI
+
+Exact-commit CI Run #407
+([51658720873](https://github.com/alimousavifard/ZyrOS/actions/runs/51658720873),
+12m44s, all 33 profiles) passed on 2026-12-24; PR #20
+squash-merged to `main` as
+`80df46298dbe71b866beb247e2b0d17daf3974f0`. Accept GATE-02b
+for the ADR-085 scope: embedded init (pid 1) in normal boot
+on its own cloned root under the live tick after the worker
+phase, getpid/write/compute/sleep/yield/`-EFAULT`/`-ENOSYS`/
+exit(0), `terminal=clean` on clean exit, fault kill
+`terminal=kill` with no restart, exact Buddy delta 95,
+profile count 33.
+
+[ADR-086](decisions/ADR-086-unified-kernel-user-dispatcher.md)
+documents the NV-01a candidate (`ZYR.02.03`, `ZYR.03.03`),
+the first Node v0 mechanism package. One FIFO run queue in
+the new isolated `unified-sched` profile (34th) dispatches
+2 kernel workers (guarded stacks, schedpol subset
+compute/yield/sleep/heap-lock) and 2 user processes (own
+cloned roots, compute canary, sleep, yield, exit 42/7) plus
+boot idle, Q=4, tick-cap watchdog, count-based identities,
+no late timing bound. Every tick is classified exactly once
+(kernel_worker/user_quantum/user_preempt/idle;
+dispatcher/IRQ ticks asserted 0), EOI exactly once per tick
+before any switch, CR3 loaded only on required root
+transitions with the checker recomputing the transition
+matrix. The host model (`src/unified.rs`) is a standalone
+`MODEL=` CI step. No production boot change, no spawn, no
+IPC, no priority; `deferred_preemptions` observed 0 locally
+and is not claimed.
+
+Require exact-commit CI with all 34 smoke profiles and all
+controls before accepting NV-01a. Until then the unified
+dispatcher is a candidate, not accepted, and production
+keeps the two GATE-02 phases. The default ELF is unchanged
+and byte-identical to GATE-02b: 548,224 B, sha256
+`356fef87d126f152a2de138b8fde0e9dd87bdd65a75350598ad268b75007dc5b`
+(local release build). Local evidence: 12/12
+`unified-sched` QEMU boots PASS (ticks 301-337, preemptions
+64-74 with per-entity min 7, dispatches 88-98, switches
+176-196, idle_ticks 31-38, exits 42/7, Buddy/heap/lock
+accounting exact); normal, `user-preempt`,
+`kernel-sched-policy` and `cr3-scheduler` controls PASS
+with zero `[USCHED-` contamination.
+
+## Historical GATE-02b candidate before CI Run #407
 
 Exact-commit CI Run #405
 ([51652696895](https://github.com/alimousavifard/ZyrOS/actions/runs/51652696895),
@@ -32,8 +78,9 @@ zero `[RT-` records and capacity-fallback boots exactly one
 `[RT-SKIP] class=buddy-capacity`. Profile count stays 33.
 
 Require exact-commit CI with all 33 smoke profiles and all
-controls before accepting GATE-02b. Until then production
-ring 3 is a candidate, not accepted. The default ELF
+controls before accepting GATE-02b (passed in Run #407
+above). Until then production ring 3 is a candidate, not
+accepted. The default ELF
 changes intentionally: 548,224 B, sha256 `356fef87d126f152a2de138b8fde0e9dd87bdd65a75350598ad268b75007dc5b`
 (local release build; was 521,984 B after GATE-02a).
 

@@ -200,13 +200,19 @@ impl super::super::sched::Gates for SchedGates {
 // KS-01b gate/engine adapter: same ownership split as KS-01a,
 // with the policy engine owning the run queue, idle wait and
 // KH-02 locked heap.
-#[cfg(feature = "qemu-kernel-sched-policy-test")]
+#[cfg(all(
+    feature = "qemu-kernel-sched-policy-test",
+    not(feature = "qemu-unified-sched-test")
+))]
 struct SchedpolGates {
     hhdm_offset: u64,
     buffer_physical_base: u64,
 }
 
-#[cfg(feature = "qemu-kernel-sched-policy-test")]
+#[cfg(all(
+    feature = "qemu-kernel-sched-policy-test",
+    not(feature = "qemu-unified-sched-test")
+))]
 impl SchedpolGates {
     fn snapshot_with(engine: crate::schedpol::EngineSnapshot) -> super::super::schedpol::Snapshot {
         let (ticks, eois, spurious, isr_evidence, need_resched) =
@@ -301,7 +307,10 @@ impl SchedpolGates {
     }
 }
 
-#[cfg(feature = "qemu-kernel-sched-policy-test")]
+#[cfg(all(
+    feature = "qemu-kernel-sched-policy-test",
+    not(feature = "qemu-unified-sched-test")
+))]
 impl super::super::schedpol::Gates for SchedpolGates {
     fn install(&mut self) -> bool {
         use crate::arch::x86_64::interrupts::active_apic_mapping::APIC_MMIO_WINDOW_BASE;
@@ -340,10 +349,16 @@ impl super::super::schedpol::Gates for SchedpolGates {
 // UM-02b gate/engine adapter: timer ownership in exceptions,
 // process engine in orchestrator user_process (context installed
 // before the transaction).
-#[cfg(feature = "qemu-user-preempt-test")]
+#[cfg(all(
+    feature = "qemu-user-preempt-test",
+    not(feature = "qemu-unified-sched-test")
+))]
 struct UserPreemptGates;
 
-#[cfg(feature = "qemu-user-preempt-test")]
+#[cfg(all(
+    feature = "qemu-user-preempt-test",
+    not(feature = "qemu-unified-sched-test")
+))]
 impl UserPreemptGates {
     fn snapshot_with(
         engine: crate::process::PreemptSnapshot,
@@ -361,7 +376,10 @@ impl UserPreemptGates {
     }
 }
 
-#[cfg(feature = "qemu-user-preempt-test")]
+#[cfg(all(
+    feature = "qemu-user-preempt-test",
+    not(feature = "qemu-unified-sched-test")
+))]
 impl super::super::userpreempt::Gates for UserPreemptGates {
     fn install(&mut self) -> bool {
         use crate::arch::x86_64::interrupts::active_apic_mapping::APIC_MMIO_WINDOW_BASE;
@@ -381,6 +399,66 @@ impl super::super::userpreempt::Gates for UserPreemptGates {
     }
     fn snapshot(&mut self) -> super::super::userpreempt::Snapshot {
         Self::snapshot_with(crate::process::PreemptSnapshot::default())
+    }
+    fn close(&mut self) -> bool {
+        crate::arch::x86_64::exceptions::userpreempt::close()
+    }
+    fn remove(&mut self) -> bool {
+        crate::arch::x86_64::exceptions::userpreempt::remove()
+    }
+    fn retain(&mut self) {
+        crate::arch::x86_64::exceptions::userpreempt::retain()
+    }
+}
+
+// NV-01a gate/engine adapter: UM-02b timer ownership in
+// exceptions, unified engine in orchestrator user_process
+// (context installed before the transaction, schedpol buffer
+// verified by the adapter caller).
+#[cfg(feature = "qemu-unified-sched-test")]
+struct UnifiedGates {
+    buffer_physical_base: u64,
+}
+
+#[cfg(feature = "qemu-unified-sched-test")]
+impl UnifiedGates {
+    fn snapshot_with(engine: crate::unified::UnifiedSnapshot) -> super::super::unified::Snapshot {
+        let (ticks, eois, spurious, isr_evidence, need_resched) =
+            crate::arch::x86_64::exceptions::userpreempt::snapshot();
+        super::super::unified::Snapshot {
+            ticks,
+            eois,
+            spurious,
+            isr_evidence,
+            need_resched,
+            engine,
+        }
+    }
+}
+
+#[cfg(feature = "qemu-unified-sched-test")]
+impl super::super::unified::Gates for UnifiedGates {
+    fn install(&mut self) -> bool {
+        use crate::arch::x86_64::interrupts::active_apic_mapping::APIC_MMIO_WINDOW_BASE;
+        crate::arch::x86_64::exceptions::userpreempt::install(APIC_MMIO_WINDOW_BASE)
+    }
+    fn arm(&mut self) -> bool {
+        crate::arch::x86_64::exceptions::userpreempt::arm()
+    }
+    fn execute(
+        &mut self,
+        arm_timer: &mut dyn FnMut() -> bool,
+        close_timer: &mut dyn FnMut() -> bool,
+    ) -> super::super::unified::Snapshot {
+        let engine = crate::boot::orchestrator::user_process::execute_unified(
+            self.buffer_physical_base,
+            arm_timer,
+            close_timer,
+        );
+        Self::snapshot_with(engine)
+    }
+    fn snapshot(&mut self) -> super::super::unified::Snapshot {
+        Self::snapshot_with(crate::unified::UnifiedSnapshot::default())
     }
     fn close(&mut self) -> bool {
         crate::arch::x86_64::exceptions::userpreempt::close()
@@ -1046,9 +1124,17 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                     use crate::arch::x86_64::interrupts::active_apic_transaction::prediction as probe;
                     #[cfg(feature = "qemu-kernel-sched-test")]
                     use crate::arch::x86_64::interrupts::active_apic_transaction::sched as probe;
-                    #[cfg(feature = "qemu-kernel-sched-policy-test")]
+                    #[cfg(all(
+                        feature = "qemu-kernel-sched-policy-test",
+                        not(feature = "qemu-unified-sched-test")
+                    ))]
                     use crate::arch::x86_64::interrupts::active_apic_transaction::schedpol as probe;
-                    #[cfg(feature = "qemu-user-preempt-test")]
+                    #[cfg(feature = "qemu-unified-sched-test")]
+                    use crate::arch::x86_64::interrupts::active_apic_transaction::unified as probe;
+                    #[cfg(all(
+                        feature = "qemu-user-preempt-test",
+                        not(feature = "qemu-unified-sched-test")
+                    ))]
                     use crate::arch::x86_64::interrupts::active_apic_transaction::userpreempt as probe;
                     use core::ptr::{
                         read_volatile, without_provenance, without_provenance_mut, write_volatile,
@@ -1129,7 +1215,10 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                             )
                             .unwrap_or(0),
                         },
-                        #[cfg(feature = "qemu-kernel-sched-policy-test")]
+                        #[cfg(all(
+                            feature = "qemu-kernel-sched-policy-test",
+                            not(feature = "qemu-unified-sched-test")
+                        ))]
                         &mut SchedpolGates {
                             hhdm_offset: direct.offset(),
                             buffer_physical_base: crate::schedpol::verify_buffer(
@@ -1138,8 +1227,19 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                             )
                             .unwrap_or(0),
                         },
-                        #[cfg(feature = "qemu-user-preempt-test")]
+                        #[cfg(all(
+                            feature = "qemu-user-preempt-test",
+                            not(feature = "qemu-unified-sched-test")
+                        ))]
                         &mut UserPreemptGates,
+                        #[cfg(feature = "qemu-unified-sched-test")]
+                        &mut UnifiedGates {
+                            buffer_physical_base: crate::schedpol::verify_buffer(
+                                active,
+                                direct.offset(),
+                            )
+                            .unwrap_or(0),
+                        },
                     );
                     #[cfg(any(
                         feature = "qemu-lapic-delivery-test",

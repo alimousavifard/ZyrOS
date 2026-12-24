@@ -1,3 +1,34 @@
+## NV-01a — unified kernel+user dispatcher in isolation
+
+- `feat(sched): prove unified kernel+user dispatcher in isolation (NV-01a)`
+- Based on `80df46298dbe71b866beb247e2b0d17daf3974f0` on
+  `main`. GATE-02b was accepted in exact-commit CI Run #407
+  (`51658720873`, 12m44s, all 33 profiles) on 2026-12-24;
+  PR #20 squash-merged as that commit. Acceptance is
+  recorded in STATUS, README, PROJECT_COMPLETION, WBS,
+  ADR-085 and the decisions index.
+- Unified dispatcher in the new isolated `unified-sched`
+  profile only (ADR-086, 34th profile): one FIFO queue with
+  2 kernel workers (guarded stacks, schedpol subset
+  compute/yield/sleep/heap-lock) and 2 user processes (own
+  cloned roots, compute canary, sleep, yield, exit 42/7)
+  plus boot idle, Q=4, tick-cap watchdog, count-based
+  identities, no late timing bound. Every tick classified
+  exactly once (kernel_worker/user_quantum/user_preempt/
+  idle; dispatcher/IRQ ticks 0), EOI exactly once per tick
+  before any switch, CR3 only on required root transitions
+  (checker recomputes the transition matrix and switch
+  identity). Host model `src/unified.rs` with standalone
+  `MODEL=` CI step; `[USCHED-BASE/LOAD/RESULT/FAIL]`
+  records, `scripts/check_unified_sched.py` replay,
+  contamination checked both ways against `[RT-`,
+  `[SCHEDPOL-` and `[UPRE-`, profile registered in the APIC
+  publication checker. No production boot change (default
+  ELF byte-identical, 548,224 B), no spawn/IPC/priority;
+  `deferred_preemptions` observed 0 and not claimed.
+  Candidate pending exact-commit CI with all 34 profiles;
+  not accepted until it passes.
+
 ## GATE-02b — embedded init process in normal boot
 
 - `feat(runtime): run embedded init process in normal boot (GATE-02b)`

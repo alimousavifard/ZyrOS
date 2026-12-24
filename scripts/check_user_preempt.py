@@ -198,7 +198,7 @@ def check_user_preempt(serial):
     # page-table experiment and this probe's own calibration;
     # timer/scheduler/UM-01/UM-02a records would mean the profile
     # was not isolated.
-    for foreign in ("[UMODE-", "[UPROC-", "[CR3S-", "[CR3G-",
+    for foreign in ("[UMODE-", "[UPROC-", "[USCHED-", "[CR3S-", "[CR3G-",
                     "[SCHEDPOL-", "[SCHED-", "[APIC-PERIODIC-"):
         require(foreign not in serial,
                 f"foreign records {foreign} inside the user-preempt profile")
@@ -459,6 +459,9 @@ def replay(directory, require_user_preempt):
             require("[UMODE-" not in data
                     or path.name == "qemu-user-mode-serial.log",
                     f"user-mode records outside probe in {path.name}")
+            require("[USCHED-" not in data
+                    or path.name == "qemu-unified-sched-serial.log",
+                    f"unified-sched records outside probe in {path.name}")
     if require_user_preempt or profile_log.exists():
         require(profile_log.exists(), "user-preempt serial log missing")
         evidence = check_user_preempt(

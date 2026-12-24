@@ -1391,8 +1391,11 @@ mod guest {
             feature = "qemu-pm-clock-test"
         )))]
         serial::write_str("[RT-FAIL] class=");
+        #[cfg(feature = "qemu-unified-sched-test")]
+        serial::write_str("[USCHED-FAIL] class=");
         #[cfg(all(
             not(feature = "qemu-cr3-scheduler-test"),
+            not(feature = "qemu-unified-sched-test"),
             not(not(any(
                 feature = "qemu-buddy-page-table-test",
                 feature = "qemu-irq-entry-test",
@@ -1427,8 +1430,11 @@ mod guest {
             feature = "qemu-pm-clock-test"
         )))]
         debugcon_write_str("[DEBUG] ZYROS_RUNTIME_FAILED\r\n");
+        #[cfg(feature = "qemu-unified-sched-test")]
+        debugcon_write_str("[DEBUG] ZYROS_UNIFIED_SCHED_FAILED\r\n");
         #[cfg(all(
             not(feature = "qemu-cr3-scheduler-test"),
+            not(feature = "qemu-unified-sched-test"),
             not(not(any(
                 feature = "qemu-buddy-page-table-test",
                 feature = "qemu-irq-entry-test",
@@ -1524,6 +1530,15 @@ mod guest {
             fail("accounting", offset as u64);
         }
         lock_release(guard);
+    }
+
+    /// Kernel-alias base of the dedicated backing buffer. NV-01a
+    /// reuses the same buffer/zone for its worker stacks and heap
+    /// arena instead of reserving a second 256 KiB BSS span.
+    #[cfg(feature = "qemu-unified-sched-test")]
+    pub fn buffer_virtual_base() -> u64 {
+        // SAFETY: only the raw address is obtained.
+        unsafe { core::ptr::addr_of!(SCHEDPOL_MEMORY.0) as u64 }
     }
 
     /// Verify the dedicated backing buffer is physically
@@ -3534,6 +3549,8 @@ mod guest {
     }
 }
 
+#[cfg(all(not(test), feature = "qemu-unified-sched-test"))]
+pub use guest::buffer_virtual_base;
 #[cfg(all(
     not(test),
     not(any(

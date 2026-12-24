@@ -826,7 +826,7 @@ else
     echo "BOOT DIAGNOSIS: live critical page-table frames were not retained after GATE-01 activation." >&2
     exit 1
   fi
-  if ! grep -Eq '\[PMM-CRITICAL-TABLES-RETAINED\] capacity=[1-9][0-9]* used=[1-9][0-9]* retained=[1-9][0-9]* returned=[0-9]+ root_active_production=1( root_was_active_sustained=1 returned_after_switch_back=1| root_was_active_sched=1 returned_after_switch_back=1 additions_removed=1| root_was_active_user=1 returned_after_switch_back=1 additions_removed=1| root_was_active_process=1 returned_after_switch_back=1 additions_removed=1| root_was_active_preempt=1 returned_after_switch_back=1 additions_removed=1)?[[:space:]]*$' "$SERIAL_LOG" 2>/dev/null; then
+  if ! grep -Eq '\[PMM-CRITICAL-TABLES-RETAINED\] capacity=[1-9][0-9]* used=[1-9][0-9]* retained=[1-9][0-9]* returned=[0-9]+ root_active_production=1( root_was_active_sustained=1 returned_after_switch_back=1| root_was_active_sched=1 returned_after_switch_back=1 additions_removed=1| root_was_active_user=1 returned_after_switch_back=1 additions_removed=1| root_was_active_process=1 returned_after_switch_back=1 additions_removed=1| root_was_active_preempt=1 returned_after_switch_back=1 additions_removed=1| root_was_active_unified=1 returned_after_switch_back=1 additions_removed=1)?[[:space:]]*$' "$SERIAL_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: critical page-table frame retention report is missing or inconsistent." >&2
     exit 1
   fi

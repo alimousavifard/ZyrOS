@@ -1,10 +1,11 @@
 # ADR-085 — Embedded init process in normal boot
 
-Status: GATE-02b candidate, pending exact-commit CI with all 33
-smoke profiles. WBS `ZYR.03.03` and `ZYR.02.03`. This is the
+Status: GATE-02b accepted in exact-commit CI Run #407
+(`51658720873`, 12m44s, all 33 profiles); PR #20 squash-merged
+to `main` as `80df46298dbe71b866beb247e2b0d17daf3974f0` on
+2026-12-24. WBS `ZYR.03.03` and `ZYR.02.03`. This is the
 second half of the approved GATE-02 split and the first ring-3
-code in the normal production boot; it is not accepted until
-that CI passes. The default ELF changes intentionally:
+code in the normal production boot. The default ELF changes intentionally:
 548,224 B, sha256 `356fef87d126f152a2de138b8fde0e9dd87bdd65a75350598ad268b75007dc5b` (local release build; was
 521,984 B after GATE-02a).
 

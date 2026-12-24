@@ -140,8 +140,8 @@ def check_user_process(serial):
     # APIC-LIVE publication records come from the buddy page-table
     # experiment every buddy profile runs; timer/scheduler/UM-01
     # records would mean the profile was not isolated.
-    for foreign in ("[UMODE-", "[UPRE-", "[CR3S-", "[CR3G-", "[SCHEDPOL-",
-                    "[SCHED-", "[APIC-PERIODIC-"):
+    for foreign in ("[UMODE-", "[UPRE-", "[USCHED-", "[CR3S-", "[CR3G-",
+                    "[SCHEDPOL-", "[SCHED-", "[APIC-PERIODIC-"):
         require(foreign not in serial,
                 f"foreign records {foreign} inside the user-process profile")
     for prefix in ("[UPROC-BASE]", "[UPROC-WRITE]", "[UPROC-EXIT]",
@@ -363,6 +363,9 @@ def replay(directory, require_user_process):
             require("[UPRE-" not in data
                     or path.name == "qemu-user-preempt-serial.log",
                     f"user-preempt records outside probe in {path.name}")
+            require("[USCHED-" not in data
+                    or path.name == "qemu-unified-sched-serial.log",
+                    f"unified-sched records outside probe in {path.name}")
     if require_user_process or profile_log.exists():
         require(profile_log.exists(), "user-process serial log missing")
         evidence = check_user_process(
