@@ -15,6 +15,8 @@ mod buddy_planning;
 mod buddy_rehearsal;
 mod candidate_hhdm;
 mod candidate_page_table;
+#[cfg(not(feature = "qemu-cr3-rollback-test"))]
+mod cr3_gate;
 #[cfg(feature = "qemu-cr3-rollback-test")]
 mod cr3_retention_audit;
 #[cfg(feature = "qemu-cr3-rollback-test")]
@@ -177,7 +179,7 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         pmm_free_storage: free_storage,
         pmm_restored_free_storage: restored_free_storage,
         pmm_buddy_fallback_storage: mut pmm_buddy_fallback_storage,
-        active_page_table_frames: mut active_page_table_frames,
+        mut active_page_table_frames,
         critical_table_frame_storage,
         critical_table_frame_active,
         buddy_zone_plans: mut handoff_plans_storage,
@@ -4386,8 +4388,12 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     arch::x86_64::serial::write_str(" invpcid_available=");
     arch::x86_64::serial::write_dec_u64(readiness.report.invpcid_supported() as u64);
     arch::x86_64::serial::write_str("\r\n");
+    #[cfg(feature = "qemu-cr3-rollback-test")]
     arch::x86_64::serial::write_str("[NO-GO] Normal boot keeps address-space activation disabled; the rollback probe is test-only and does not prove production switching safety.\r\n");
+    #[cfg(not(feature = "qemu-cr3-rollback-test"))]
+    arch::x86_64::serial::write_str("[GATE-PENDING] Pre-gate readiness is NO-GO with blocker 19 only; production rollback probe and activation run at the gate point.\r\n");
     debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_REHEARSAL_PASSED\r\n");
+    #[cfg(feature = "qemu-cr3-rollback-test")]
     debugcon_write_str("[DEBUG] ZYROS_ACTIVATION_READINESS_NO_GO_EXPECTED\r\n");
     report_bootstrap_stack_checkpoint(
         "post_activation_readiness",
@@ -4607,6 +4613,7 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
     let candidate_table_available = critical_page_table.available_table_frames();
     #[cfg(feature = "qemu-cr3-rollback-test")]
     let candidate_table_mapping_count = critical_page_table.mapping_count();
+    #[cfg(feature = "qemu-cr3-rollback-test")]
     let candidate_root_physical_address = critical_page_table.root_physical_address();
 
     #[cfg(not(feature = "qemu-cr3-rollback-test"))]
@@ -4614,125 +4621,18 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
 
     #[cfg(not(feature = "qemu-cr3-rollback-test"))]
     {
-        let current_paging_state = unsafe { arch::x86_64::activation::PagingCpuState::capture() };
-        if (current_paging_state.raw_cr3() & !(1u64 << 63))
-            != (cpu_paging_state.raw_cr3() & !(1u64 << 63))
-            || current_paging_state.active_root_physical_address()
-                != cpu_paging_state.active_root_physical_address()
-            || current_paging_state.active_root_physical_address()
-                == candidate_root_physical_address
-        {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Candidate page-table root is active; refusing to reclaim its frames.\r\n",
-            );
-            debugcon_write_str("[DEBUG] ZYROS_CRITICAL_TABLE_RECLAIM_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-
-        let critical_table_allocated_before_release = frame_allocator.allocated_frames();
-
-        // SAFETY: this non-rollback path has never loaded the candidate root
-        // into CR3; the CPU-state comparison above confirms the original root
-        // remains active. The single-BSP boot path has not shared these frame
-        // addresses with another CPU or external page-table consumer.
-        let (mut critical_table_frames, critical_table_frame_active) =
-            unsafe { critical_page_table.into_detached_frame_workspaces() };
-
-        // The detached root may still contain candidate mappings. Zero every
-        // page-table page before returning its token, including inactive pool
-        // slots, so stale hierarchy contents cannot leak into later users.
-        let mut critical_table_frames_returned = 0usize;
-        for slot in critical_table_frames.iter_mut() {
-            let Some(mut frame) = slot.take() else {
-                arch::x86_64::serial::write_str(
-                    "[FAIL] Critical page-table frame token was missing during reclamation.\r\n",
-                );
-                debugcon_write_str("[DEBUG] ZYROS_CRITICAL_TABLE_RECLAIM_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            };
-            {
-                let mut window = match unsafe { direct_map.view_frame(&mut frame) } {
-                    Ok(window) => window,
-                    Err(error) => {
-                        arch::x86_64::serial::write_str(
-                            "[FAIL] Zeroing detached critical page-table frame: ",
-                        );
-                        arch::x86_64::serial::write_str(error.as_str());
-                        arch::x86_64::serial::write_str("\r\n");
-                        *slot = Some(frame);
-                        debugcon_write_str("[DEBUG] ZYROS_CRITICAL_TABLE_RECLAIM_FAILED\r\n");
-                        arch::x86_64::halt_forever();
-                    }
-                };
-                window.zero_fill();
-            }
-            if let Err(failure) = frame_allocator.free_frame(frame) {
-                arch::x86_64::serial::write_str(
-                    "[FAIL] Returning detached critical page-table frame: ",
-                );
-                arch::x86_64::serial::write_str(failure.reason().as_str());
-                arch::x86_64::serial::write_str("\r\n");
-                *slot = Some(failure.into_frame());
-                debugcon_write_str("[DEBUG] ZYROS_CRITICAL_TABLE_RECLAIM_FAILED\r\n");
-                arch::x86_64::halt_forever();
-            }
-            critical_table_frames_returned += 1;
-        }
-        critical_table_frame_active.fill(false);
-        if critical_table_frames_returned != candidate_table_capacity
-            || critical_table_frames.iter().any(Option::is_some)
-            || critical_table_frame_active.iter().any(|active| *active)
-            || frame_allocator.allocated_frames() + critical_table_frames_returned as u64
-                != critical_table_allocated_before_release
-        {
-            arch::x86_64::serial::write_str(
-                "[FAIL] Critical page-table frame reclamation accounting is inconsistent.\r\n",
-            );
-            debugcon_write_str("[DEBUG] ZYROS_CRITICAL_TABLE_RECLAIM_FAILED\r\n");
-            arch::x86_64::halt_forever();
-        }
-        arch::x86_64::serial::write_str("[PMM-CRITICAL-TABLES-RECLAIMED] capacity=");
-        arch::x86_64::serial::write_dec_u64(candidate_table_capacity as u64);
-        arch::x86_64::serial::write_str(" used=");
-        arch::x86_64::serial::write_dec_u64(candidate_table_used as u64);
-        arch::x86_64::serial::write_str(" zeroed=");
-        arch::x86_64::serial::write_dec_u64(critical_table_frames_returned as u64);
-        arch::x86_64::serial::write_str(" returned=");
-        arch::x86_64::serial::write_dec_u64(critical_table_frames_returned as u64);
-        #[cfg(feature = "qemu-cr3-sustained-test")]
-        arch::x86_64::serial::write_str(
-            " root_was_active_sustained=1 returned_after_switch_back=1\r\n",
-        );
-        #[cfg(feature = "qemu-cr3-scheduler-test")]
-        arch::x86_64::serial::write_str(
-            " root_was_active_sched=1 returned_after_switch_back=1 additions_removed=1\r\n",
-        );
-        #[cfg(feature = "qemu-user-mode-test")]
-        arch::x86_64::serial::write_str(
-            " root_was_active_user=1 returned_after_switch_back=1 additions_removed=1\r\n",
-        );
-        #[cfg(feature = "qemu-user-process-test")]
-        arch::x86_64::serial::write_str(
-            " root_was_active_process=1 returned_after_switch_back=1 additions_removed=1\r\n",
-        );
-        #[cfg(feature = "qemu-user-preempt-test")]
-        arch::x86_64::serial::write_str(
-            " root_was_active_preempt=1 returned_after_switch_back=1 additions_removed=1\r\n",
-        );
-        #[cfg(not(any(
-            feature = "qemu-cr3-sustained-test",
-            feature = "qemu-cr3-scheduler-test",
-            feature = "qemu-user-mode-test",
-            feature = "qemu-user-process-test",
-            feature = "qemu-user-preempt-test"
-        )))]
-        arch::x86_64::serial::write_str(" root_never_active=1\r\n");
-        debugcon_write_str("[DEBUG] ZYROS_CRITICAL_TABLE_FRAMES_RECLAIMED\r\n");
-        report_bootstrap_stack_checkpoint(
-            "post_critical_table_reclaim",
-            bootstrap_stack.start(),
-            bootstrap_stack.end(),
-        );
+        // GATE-01 (ADR-083): production rollback probe, Go, commit,
+        // and live table-frame retention (out of line for stack).
+        let gate_retained_addresses = cr3_gate::run_and_retain(cr3_gate::GateRetainInputs {
+            frame_allocator: &mut frame_allocator,
+            handoff_claim_words: &handoff_claim_words[..],
+            cpu_paging_state,
+            readiness,
+            critical_page_table,
+            direct_map: &direct_map,
+            bootstrap_stack_start: bootstrap_stack.start(),
+            bootstrap_stack_end: bootstrap_stack.end(),
+        });
 
         // Final PMM token-quiescence checkpoint. This proves allocator-token
         // quiescence only; mappings, aliases, DMA/device users, and CPU clients
@@ -4879,6 +4779,7 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
                     frame_size,
                     bootstrap_stack.start(),
                     bootstrap_stack.end(),
+                    gate_retained_addresses,
                 );
                 // Keep the committed manager, claim set, handoff domain, and all BSS
                 // metadata borrows alive on the non-returning kernel bootstrap stack.
@@ -4915,6 +4816,7 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
                     frame_size,
                     handoff_reservation_count,
                     BUDDY_CAPACITY_FAULT_WORKSPACE,
+                    gate_retained_addresses,
                 );
                 #[cfg(feature = "qemu-runtime-memory-telemetry")]
                 crate::boot::diagnostics::report_pmm_runtime_telemetry(

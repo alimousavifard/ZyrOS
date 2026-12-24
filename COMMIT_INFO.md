@@ -1,3 +1,30 @@
+## GATE-01 — production CR3 activation
+
+- `feat(cr3): activate production root after verified rollback (GATE-01)`
+- Based on `1b533acceb4e6fde56f02d5b47def0c2ea476363` on `main`.
+  UM-02b was accepted in exact-commit CI run `51523387283` (#400)
+  on 2026-12-24 (PR #17, head `645ef32`, 5m5s total, job 5m1s,
+  all 33 profiles) and squash-merged as that commit. Acceptance is
+  recorded in STATUS, README, PROJECT_COMPLETION, WBS, ADR-082 and
+  the decisions index.
+- Activate the candidate root in the normal production boot
+  (ADR-083, no new profile; count stays 33): after the exact
+  pre-gate NO-GO audit (only blocker 19, mask 524288) with IF=0,
+  re-verify rollback with the production mechanism on every boot
+  (candidate switch, controlled `#UD`, dispatcher restores and
+  verifies the exact old root, resume), re-evaluate readiness to
+  Go (blocker mask 0, 21 checks), then commit permanently to the
+  candidate root. No post-commit rollback; pre-commit failure
+  halts retained on the old root. The old root is retained and
+  only live table frames are retained (`used=9` of
+  `capacity=512`; 503 unused pool frames returned, deviating from
+  the earlier retained=capacity design), excluded from Buddy by
+  reserve-exact exclusion and from the capacity-fallback PMM by
+  its excluded-address set. Bootstrap stack grows 64 KiB to
+  80 KiB (deepest profile headroom fell below the unchanged
+  32 KiB gate). Candidate pending exact-commit CI
+  with all 33 profiles; not accepted until it passes.
+
 ## UM-02b — timer preemption and sleep for processes
 
 - `feat(user): prove timer preemption and sleep for processes in isolation`

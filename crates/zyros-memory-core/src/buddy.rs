@@ -724,6 +724,104 @@ impl<'a> BuddyAllocator<'a> {
         }))
     }
 
+    /// Reserve exactly the frame at `physical_start` (order 0),
+    /// splitting the containing free block. GATE-01 uses this to
+    /// exclude live page-table frames from Buddy allocation. The
+    /// returned token must be retained by the named owner; freeing
+    /// it would make the frame allocatable again.
+    #[inline(never)]
+    pub fn reserve_exact(
+        &mut self,
+        physical_start: u64,
+    ) -> Result<Option<BuddyAllocation<'a>>, BuddyAllocatorError> {
+        let size = self.frame_size.bytes();
+        if physical_start < self.base_address || physical_start % size != 0 {
+            return Ok(None);
+        }
+        let frame = (physical_start - self.base_address) / size;
+        if frame >= self.frame_count {
+            return Ok(None);
+        }
+        if !self.bitmap_range_is_clear(frame, 1) {
+            return Err(BuddyAllocatorError::CorruptMetadata);
+        }
+        let mut selected: Option<(usize, FreeBlock)> = None;
+        for (index, slot) in self.free_blocks.iter().enumerate() {
+            if let Some(block) = slot.block() {
+                let count = 1u64 << block.order;
+                if frame >= block.start_frame && frame < block.start_frame + count {
+                    if selected.is_some() {
+                        return Err(BuddyAllocatorError::CorruptMetadata);
+                    }
+                    selected = Some((index, block));
+                }
+            }
+        }
+        let Some((selected_index, block)) = selected else {
+            return Err(BuddyAllocatorError::CorruptMetadata);
+        };
+        let split_count = block.order as usize;
+        let occupied = self
+            .free_blocks
+            .iter()
+            .filter(|slot| !slot.is_empty())
+            .count();
+        let empty_slots = self.free_blocks.len() - occupied;
+        if (split_count as u64) + self.allocated_blocks > empty_slots as u64 {
+            return Err(BuddyAllocatorError::MetadataFull);
+        }
+        // Sibling blocks along the split path to `frame`.
+        let mut siblings = [(0u64, 0u8); 64];
+        let mut start = block.start_frame;
+        let mut order = block.order;
+        while order > 0 {
+            order -= 1;
+            let half = 1u64 << order;
+            if frame >= start + half {
+                siblings[order as usize] = (start, order);
+                start += half;
+            } else {
+                siblings[order as usize] = (start + half, order);
+            }
+        }
+        debug_assert_eq!(start, frame);
+        self.free_blocks[selected_index].set_block(None);
+        let mut next = 0usize;
+        for slot in self.free_blocks.iter_mut() {
+            if next >= split_count {
+                break;
+            }
+            if slot.is_empty() {
+                let (sibling_start, sibling_order) = siblings[next];
+                slot.set_block(Some(FreeBlock {
+                    start_frame: sibling_start,
+                    order: sibling_order,
+                }));
+                next += 1;
+            }
+        }
+        if next != split_count {
+            return Err(BuddyAllocatorError::MetadataFull);
+        }
+        self.set_bitmap_range(frame, 1, true);
+        self.allocated_frames += 1;
+        self.allocated_blocks += 1;
+        #[cfg(feature = "qemu-runtime-memory-telemetry")]
+        self.runtime_telemetry.record_allocation(
+            self.allocated_frames,
+            self.allocated_blocks,
+            occupied - 1 + split_count,
+        );
+        Ok(Some(BuddyAllocation {
+            physical_start,
+            start_frame: frame,
+            order: 0,
+            frame_size_bytes: size,
+            allocator_id: self.allocator_id,
+            _workspace_lifetime: PhantomData,
+        }))
+    }
+
     /// Return a block and coalesce every available free buddy up to the zone's
     /// maximum order. A failed operation returns the original ownership token.
     pub fn free(&mut self, allocation: BuddyAllocation<'a>) -> Result<(), BuddyFreeError<'a>> {

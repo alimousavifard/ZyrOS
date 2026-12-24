@@ -134,7 +134,11 @@ def parse_profile_log(name: str, path: Path) -> dict[str, Any]:
     pmm_records: dict[str, list[dict[str, str]]] = {}
     buddy_summaries: dict[str, dict[str, str]] = {}
     buddy_zones: dict[str, list[dict[str, str]]] = {}
+    retained_records: list[dict[str, str]] = []
     for line in lines:
+        if line.startswith("[BUDDY-RETAINED-TABLES] "):
+            retained_records.append(parse_fields(line))
+            continue
         if not line.startswith("[ALLOCATOR-TELEMETRY] "):
             continue
         fields = parse_fields(line)
@@ -234,6 +238,26 @@ def parse_profile_log(name: str, path: Path) -> dict[str, Any]:
             f"QEMU profile {name!r} is missing Buddy manager scopes: "
             f"{sorted(missing_buddy_scopes)}"
         )
+    # GATE-01: the committed boot manager permanently holds exactly the
+    # retained live candidate table frames as order-0 allocations; every
+    # other Buddy scope must still finish quiescent. The retained record
+    # exists exactly when the boot manager committed (not in the CR3
+    # rollback or Buddy capacity-fallback profiles).
+    if len(retained_records) > 1:
+        fail(f"QEMU profile {name!r} has duplicate retained-table records")
+    retained_frames = None
+    if retained_records:
+        retained_context = f"QEMU profile {name!r} retained tables"
+        if parse_int(retained_records[0], "reserve_exact", retained_context) != 1:
+            fail(f"{retained_context} reserve is not exact")
+        retained_frames = parse_int(retained_records[0], "retained", retained_context)
+        if retained_frames <= 0:
+            fail(f"{retained_context} retained count is not positive")
+    if ("boot_manager" in buddy_summaries) != (retained_frames is not None):
+        fail(
+            f"QEMU profile {name!r} retained-table record does not match "
+            "Buddy boot-manager commit state"
+        )
     orphan_buddy_zone_scopes = set(buddy_zones).difference(buddy_summaries)
     if orphan_buddy_zone_scopes:
         fail(
@@ -267,11 +291,13 @@ def parse_profile_log(name: str, path: Path) -> dict[str, Any]:
             fail(f"{context} aggregate telemetry is marked invalid")
         if parse_int(summary, "total_frames", context) <= 0:
             fail(f"{context} has no aggregate frames")
-        if parse_int(summary, "current_allocated_frames", context) != 0:
-            fail(f"{context} finished with live allocated frames")
-        if parse_int(summary, "current_allocated_blocks", context) != 0:
-            fail(f"{context} finished with live allocated blocks")
-        if parse_int(summary, "allocations", context) != parse_int(summary, "releases", context):
+        expected_current = retained_frames if scope == "boot_manager" else 0
+        if parse_int(summary, "current_allocated_frames", context) != expected_current:
+            fail(f"{context} current allocated frames are not exactly the retained baseline")
+        if parse_int(summary, "current_allocated_blocks", context) != expected_current:
+            fail(f"{context} current allocated blocks are not exactly the retained baseline")
+        if (parse_int(summary, "allocations", context)
+                - parse_int(summary, "releases", context)) != expected_current:
             fail(f"{context} allocation/release event balance is inconsistent")
 
         zones: list[dict[str, Any]] = []
@@ -309,11 +335,16 @@ def parse_profile_log(name: str, path: Path) -> dict[str, Any]:
                 zone, "peak_free_block_slots", zone_context
             ):
                 fail(f"{zone_context} current metadata occupancy exceeds its high-water")
-            if parse_int(zone, "current_allocated_frames", zone_context) != 0:
+            zone_current_frames = parse_int(
+                zone, "current_allocated_frames", zone_context)
+            zone_current_blocks = parse_int(
+                zone, "current_allocated_blocks", zone_context)
+            if scope != "boot_manager" and (zone_current_frames or zone_current_blocks):
                 fail(f"{zone_context} finished with live allocated frames")
-            if parse_int(zone, "current_allocated_blocks", zone_context) != 0:
-                fail(f"{zone_context} finished with live allocated blocks")
-            if parse_int(zone, "allocations", zone_context) != parse_int(zone, "releases", zone_context):
+            if zone_current_frames != zone_current_blocks:
+                fail(f"{zone_context} retained allocations are not order-0 blocks")
+            if (parse_int(zone, "allocations", zone_context)
+                    - parse_int(zone, "releases", zone_context)) != zone_current_blocks:
                 fail(f"{zone_context} allocation/release event balance is inconsistent")
             zones.append(
                 {

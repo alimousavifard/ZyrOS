@@ -1,4 +1,44 @@
-## UM-02b — timer preemption and sleep for processes pending CI
+## GATE-01 — production CR3 activation candidate pending CI
+
+Exact-commit CI run
+[51523387283](https://github.com/alimousavifard/ZyrOS/actions/runs/51523387283)
+(#400) passed on 2026-12-24 for PR #17 head
+`645ef32d85efbe821c3bd854b0fc28c32f895e95` in 5m5s total (job
+5m1s) with all 33 smoke profiles. Accept UM-02b for the ADR-082
+scope; it was squash-merged to `main` as
+`1b533acceb4e6fde56f02d5b47def0c2ea476363`. Timer preemption and
+sleep for processes are proven in isolation; production CR3
+activation is the next package.
+
+[ADR-083](decisions/ADR-083-production-cr3-activation.md)
+documents the GATE-01 candidate (`ZYR.03.03`, `ZYR.02.03`). This
+is the first package that changes the normal production boot:
+after the readiness audit reports the exact pre-gate NO-GO (only
+blocker 19, mask 524288) with IF=0, every boot re-verifies
+rollback with the production mechanism (switch to the audited
+candidate, controlled `#UD`, dispatcher restores and verifies
+the exact old root, resume), re-evaluates readiness to `GO`
+(`[GATE-GO] decision=GO`, blocker mask 0, 21 checks passed).
+Production CR3 activation flips only at this gate point, and commits
+permanently to the candidate root. There is no post-commit
+rollback; pre-commit failure is a retained halt on the old root
+and commit-verify failure a diagnostic halt. The old root is
+retained, and only the candidate's live table frames are
+retained (`used=9` of `capacity=512`; the 503 unused pool frames
+are returned — a deviation from the earlier design sketch that
+retained the whole capacity, documented in ADR-083), excluded
+from Buddy allocation by reserve-exact exclusion and from the
+capacity-fallback PMM by its excluded-address set. No new
+profile is added; the profile count stays 33.
+
+Require exact-commit CI with all 33 smoke profiles and all
+controls before accepting GATE-01. Until then production CR3
+activation is a candidate, not accepted. The default ELF changes
+intentionally: 487,904 B, sha256
+`c008712a4ef4b584d87138d6387aae7b232c0f9ace60ac6b3ac434478d19aeee`
+(local release build; was 480,304 B before GATE-01).
+
+## Historical UM-02b candidate before CI run 51523387283
 
 Exact-commit CI run
 [51517096910](https://github.com/alimousavifard/ZyrOS/actions/runs/51517096910)

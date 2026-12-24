@@ -28,7 +28,7 @@ PHASE_A_ALLOCS = PHASE_A_BLOCKS + (PHASE_A_BLOCKS + 1) // 2
 
 BASE = re.compile(
     r"\[HEAP-BASE\] arena_frames=(\d+) arena_bytes=(\d+) classes=(\d+) "
-    r"buddy_free_before=(\d+) buddy_alloc_before=0"
+    r"buddy_free_before=(\d+) buddy_alloc_before=(\d+)"
 )
 RESULT = re.compile(
     r"\[HEAP-RESULT\] ops=(\d+) allocs=(\d+) frees=(\d+) "
@@ -58,9 +58,16 @@ def check_heap(serial):
     require(base is not None, "malformed HEAP-BASE record")
     require(result is not None, "malformed HEAP-RESULT record")
 
-    arena_frames, arena_bytes, classes, free_before = (
+    arena_frames, arena_bytes, classes, free_before, alloc_before = (
         int(value) for value in base.groups()
     )
+    # GATE-01: committed Buddy baseline allocated == retained tables.
+    retained = re.search(
+        r"\[PMM-CRITICAL-TABLES-RETAINED\] capacity=\d+ used=(\d+) "
+        r"retained=(\d+) returned=\d+ root_active_production=1", serial)
+    require(retained is not None, "missing retained-table record")
+    require(alloc_before == int(retained.group(2)),
+            "buddy baseline allocated != retained table frames")
     require(arena_frames == ARENA_FRAMES, "arena frame count mismatch")
     require(arena_bytes == ARENA_BYTES, "arena byte count mismatch")
     require(classes == len(SIZE_CLASSES), "size class count mismatch")

@@ -733,7 +733,6 @@ pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionFrame) -> 
         }
     }
 
-    #[cfg(feature = "qemu-cr3-rollback-test")]
     if frame.vector == 6 {
         if let Some(outcome) = rollback_outcome {
             // Only resume the exact test UD2 after a verified candidate->old
@@ -820,7 +819,6 @@ pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionFrame) -> 
     halt_forever();
 }
 
-#[cfg(feature = "qemu-cr3-rollback-test")]
 core::arch::global_asm!(
     r#"
     .section .text.zyros_cr3_rollback_probe,"ax"

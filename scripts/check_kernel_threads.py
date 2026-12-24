@@ -31,7 +31,7 @@ EXPECTED_RESULTS_SUM = sum(
 
 BASE = re.compile(
     r"\[THREAD-BASE\] workers=(\d+) capacity=(\d+) stack_bytes=(\d+) "
-    r"arena_frames=(\d+) buddy_free_before=(\d+) buddy_alloc_before=0"
+    r"arena_frames=(\d+) buddy_free_before=(\d+) buddy_alloc_before=(\d+)"
 )
 RESULT = re.compile(
     r"\[THREAD-RESULT\] switches=(\d+) yields=(\d+) runs=(\d+) "
@@ -60,9 +60,15 @@ def check_threads(serial):
     require(base is not None, "malformed THREAD-BASE record")
     require(result is not None, "malformed THREAD-RESULT record")
 
-    workers, capacity, stack_bytes, arena_frames, free_before = (
+    workers, capacity, stack_bytes, arena_frames, free_before, alloc_before = (
         int(value) for value in base.groups()
     )
+    retained = re.search(
+        r"\[PMM-CRITICAL-TABLES-RETAINED\] capacity=\d+ used=(\d+) "
+        r"retained=(\d+) returned=\d+ root_active_production=1", serial)
+    require(retained is not None, "missing retained-table record")
+    require(alloc_before == int(retained.group(2)),
+            "buddy baseline allocated != retained table frames")
     require(workers == WORKERS, "script worker count mismatch")
     require(capacity == CAPACITY, "thread capacity mismatch")
     require(stack_bytes == STACK_BYTES, "stack size mismatch")

@@ -38,7 +38,7 @@ a higher level until its dependencies and design are understood.
 | `ZYR.02.01.02.002` | Hardware timer calibration and one-shot timer | Calibration/one-shot substance accepted via WP06-10…13; TM-01 periodic mode accepted in CI run 51390568106 (PR #10, merged dab0fcc, ADR-075, 26th profile), discharging the periodic-mode note (legacy alias B2.2) |
 | `ZYR.02.01.02.003` | Timer/IRQ QEMU proof and route enablement | QEMU proof accepted via WP06-10…13; route enablement (IOAPIC device routing, production-boot interrupts) remains future (legacy aliases B2.3/B2.4) |
 | `ZYR.02.02` | CPU execution and concurrency | KT-01 cooperative kernel threads accepted in CI run 51377921106 (PR #9, merged 79485b7, ADR-074), first package under this row; KS-01a preemptive scheduling mechanism accepted in CI run 51408585145 (PR #11, merged 10dafd2, ADR-076, 27th profile); KS-01b scheduler policy accepted in CI run 51415155561 (PR #12, merged 87be57d, ADR-077, 28th profile); SMP remains future work |
-| `ZYR.02.03` | Process, address-space and syscall architecture | UM-01 ring-3 entry/exit accepted in CI run 51467032414 (PR #15, merged 7b29480, ADR-080, 31st profile); UM-02a processes and syscall ABI v0 accepted in CI run 51517096910 (PR #16, merged d3d14e9, ADR-081, 32nd profile); UM-02b timer preemption and sleep candidate pending CI (ADR-082, 33rd profile); production user-mode isolation not accepted |
+| `ZYR.02.03` | Process, address-space and syscall architecture | UM-01 ring-3 entry/exit accepted in CI run 51467032414 (PR #15, merged 7b29480, ADR-080, 31st profile); UM-02a processes and syscall ABI v0 accepted in CI run 51517096910 (PR #16, merged d3d14e9, ADR-081, 32nd profile); UM-02b timer preemption and sleep accepted in CI run 51523387283 (PR #17, merged 1b533ac, ADR-082, 33rd profile); production user-mode isolation not accepted |
 
 ## 3. Memory and resource management — `ZYR.03`
 
@@ -46,7 +46,7 @@ a higher level until its dependencies and design are understood.
 |---|---|---|
 | `ZYR.03.01` | Physical memory discovery and PMM | Early implementation and CI contracts accepted |
 | `ZYR.03.02` | Buddy allocator and metadata lifecycle | Bounded implementation with capacity fallback |
-| `ZYR.03.03` | Virtual memory and address-space lifecycle | Construction and test paths exist; CR3-01 sustained candidate-root operation accepted in CI run 51450276350 (PR #13, merged e6b4245, ADR-078, 29th profile); CR3-02 scheduler under candidate root accepted in CI run 51457931590 (PR #14, merged cec4166, ADR-079, 30th profile); production CR3 remains NO-GO |
+| `ZYR.03.03` | Virtual memory and address-space lifecycle | Construction and test paths exist; CR3-01 sustained candidate-root operation accepted in CI run 51450276350 (PR #13, merged e6b4245, ADR-078, 29th profile); CR3-02 scheduler under candidate root accepted in CI run 51457931590 (PR #14, merged cec4166, ADR-079, 30th profile); GATE-01 production CR3 activation candidate pending CI (ADR-083, normal-boot rollback probe every boot, Go mask 0, commit with IF=0, retained live table frames used=9 of capacity 512, no post-commit rollback, profile count stays 33) |
 | `ZYR.03.04` | Runtime memory service and Kernel Heap | KH-01 bounded heap core accepted in CI run 51364507606 (PR #8, merged c8a9c5a, ADR-073); KH-02 IRQ-save lock discipline accepted in CI run 51415155561 (PR #12, merged 87be57d, ADR-077, 28th profile); GlobalAlloc remains deferred |
 | `ZYR.03.05` | Resource budgets, pressure and recovery | Policy and measurement foundations; runtime enforcement future work |
 

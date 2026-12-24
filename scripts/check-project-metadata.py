@@ -174,6 +174,15 @@ require('-qmp "unix:${QMP_SOCKET},server=on,wait=off"' in qemu_test
         and "[ OK ] Dedicated IST1 stack switch verified" in qemu_test
         and "[DEBUG] ZYROS_CR3_ROLLBACK_RESUMED" in qemu_test,
         "QEMU tests must request deterministic QMP shutdown, preserve all profile markers, and retain a fail-closed watchdog")
+require("Test production CR3 gate state machine on the host" in workflow
+        and "MODEL=src/gate.rs" in workflow
+        and "Replay CR3 gate evidence and verify profile isolation" in workflow
+        and "python3 scripts/check_cr3_gate.py --replay-dir build --require-gate" in workflow
+        and "[GATE-PENDING]" in qemu_test
+        and "ZYROS_CR3_GATE_ACTIVE" in qemu_test
+        and "ZYROS_CRITICAL_TABLE_FRAMES_RETAINED" in qemu_test
+        and "ZYROS_CRITICAL_TABLE_FRAMES_RECLAIMED" not in qemu_test,
+        "GATE-01 host, replay, and QEMU gate evidence checks are incomplete")
 qemu_summary_renderer = read("scripts/render-qemu-summary.sh")
 require("scripts/render-qemu-summary.sh" in workflow
         and "test_finalizer_renders_recorded_failed_and_unrun_profiles" in read("tests/test_qemu_summary.py")
@@ -343,8 +352,9 @@ require("failure_mask=0x0000000000000014" in status
         "STATUS.md must preserve the CI #142 failure and document the CI #143 zero-mask resolution")
 require("hardware-managed Accessed bit" in status
         and "Production CR3 activation" in status
-        and "`NO-GO`" in status,
-        "STATUS.md is missing the Accessed-bit diagnosis or production activation boundary")
+        and "GATE-01" in status
+        and any(token in status for token in ("`GO`", "**GO**", "GATE-GO", "decision=GO")),
+        "STATUS.md is missing the Accessed-bit diagnosis or GATE-01 production activation boundary")
 require("## 6. RHELMA relationship and ownership boundary" in architecture
         and "platform/" in architecture,
         "ARCHITECTURE.md is missing the RHELMA boundary or hosted workspace split")
@@ -352,8 +362,10 @@ require("## 4. Tests" in development and "scripts/test-qemu.sh" in development,
         "DEVELOPMENT.md is missing build/test workflow")
 require("## Release gates" in roadmap,
         "ROADMAP.md is missing explicit acceptance gates")
-require("test-only CR3 rollback probe" in security_model,
-        "SECURITY_MODEL.md is missing the test-only CR3 safety boundary")
+require("test-only CR3 rollback probe" in security_model
+        and ("GATE-01" in security_model
+             or "production CR3" in security_model.lower()),
+        "SECURITY_MODEL.md is missing the test-only CR3 or GATE-01 production safety boundary")
 require("RESOURCE_EFFICIENCY.md" in readme
         and "RESOURCE_EFFICIENCY.md" in read("docs/README.md")
         and "resource efficiency" in architecture.lower()
@@ -466,6 +478,7 @@ for relative in ("README.md", "CONTRIBUTING.md", "docs/STATUS.md",
 # Preserve the existing boot contract test wiring checks.
 contract_tests = read("src/boot/contract_tests.rs")
 main = read("src/boot/orchestrator/mod.rs")
+cr3_gate = read("src/boot/orchestrator/cr3_gate.rs")
 final_allocator_handoff = read("src/boot/orchestrator/final_allocator_handoff.rs")
 frame_smoke_test = read("src/boot/orchestrator/frame_smoke_test.rs")
 pmm_preparation = read("src/boot/orchestrator/pmm_preparation.rs")
@@ -498,11 +511,12 @@ require("activation_readiness::prepare(" in main
         and "candidate_hhdm_frame_is_safe(" in activation_readiness
         and "RollbackMechanismNotVerified" in activation_readiness
         and "pub(super) fn expected_no_go" in activation_readiness
+        and "readiness.expected_no_go()" in main
         and not any(token in activation_readiness.lower() for token in (
             "write_cr3", "invlpg", "tlb::", "free_frame(", "commit_buddy",
             "vec<", "box<", "alloc::", "std::", "asm!(",
         )),
-        "read-only activation readiness must be a typed phase with an explicit NO-GO boundary")
+        "read-only activation readiness must be a typed phase with an explicit pre-gate NO-GO boundary")
 buddy_experiment_call = buddy_experiment.find("buddy_page_table::run(")
 buddy_experiment_module_gate = main.find(
     '#[cfg(feature = "qemu-buddy-page-table-test")]\nmod buddy_experiment;'
@@ -656,13 +670,17 @@ require("ZYROS_PMM_TEST_FIXTURE_FRAMES_RECLAIMED" in main
         and "native_tables=12 native_backing=6 total=21" in main
         and "allocated_after=0" in main
         and "remaining_test_fixture_tokens != 0" in main
-        and "ZYROS_CRITICAL_TABLE_FRAMES_RECLAIMED" in main
-        and "critical_page_table.into_detached_frame_workspaces()" in main
-        and "let (mut critical_table_frames, critical_table_frame_active)" in main
-        and "critical_table_frames_returned != candidate_table_capacity" in main
-        and "window.zero_fill()" in main
+        and "ZYROS_CRITICAL_TABLE_FRAMES_RETAINED" in cr3_gate
+        and "ZYROS_CRITICAL_TABLE_FRAMES_RECLAIMED" not in main
+        and "cr3_gate::run_and_retain(" in main
+        and "critical_page_table.into_detached_frame_workspaces()" in cr3_gate
+        and "let (mut critical_table_frames, critical_table_frame_active)" in cr3_gate
+        and "frame_allocator.retire_frame(frame)" in cr3_gate
+        and "critical_table_frames_retained != candidate_table_used" in cr3_gate
+        and "critical_table_frames_returned + critical_table_frames_retained" in cr3_gate
+        and "window.zero_fill()" in cr3_gate
         and "into_reclaimable_frames(&mut frame_allocator)" in main,
-        "PMM-backed paging test fixtures or the detached critical page-table workspace are not reclaimed")
+        "PMM-backed paging test fixtures are not reclaimed or GATE-01 live table frames are not retained")
 require("ZYROS_PMM_QUIESCENCE_SKIPPED_CR3_TEST" in cr3_rollback
         and "mode=cr3-rollback-test" in cr3_rollback
         and "candidate_frames=" in cr3_rollback
@@ -1113,7 +1131,7 @@ require("GitHub Actions #153" in read("docs/STATUS.md")
         and "28d1daf118f310ebd8a9751f6d7e1582cdd02d20" in read("docs/STATUS.md")
         and "failure_mask=0x0000000000000000" in read("docs/STATUS.md")
         and "decision=NO-GO" in read("docs/STATUS.md"),
-        "STATUS.md must reflect CI #153 while preserving the production NO-GO boundary")
+        "STATUS.md must reflect CI #153 while preserving the historical pre-gate NO-GO evidence")
 
 # Generated run artifacts and per-version handoff bundles do not belong in source control.
 generated_suffixes = {".patch", ".zip", ".iso", ".log", ".qcow2", ".img", ".dmp", ".pyc", ".pyo"}

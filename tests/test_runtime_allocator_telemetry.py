@@ -42,22 +42,25 @@ class RuntimeAllocatorTelemetryTests(unittest.TestCase):
 
     @staticmethod
     def buddy_records(scope: str, *, frames: int = 8) -> tuple[str, str]:
-        allocations = 3
+        # GATE-01: the committed boot manager retains one live table
+        # frame in this fixture; validation managers stay quiescent.
+        retained = 1 if scope == "boot_manager" else 0
+        allocations = 3 + retained
         peak_frames = min(3, frames)
         peak_blocks = min(2, frames)
         peak_free_slots = min(3, frames)
         summary = (
             f"[ALLOCATOR-TELEMETRY] backend=buddy scope={scope} zones=1 "
-            f"total_frames={frames} current_allocated_frames=0 "
-            "current_allocated_blocks=0 current_free_block_slots=1 "
+            f"total_frames={frames} current_allocated_frames={retained} "
+            f"current_allocated_blocks={retained} current_free_block_slots=1 "
             f"peak_allocated_frames={peak_frames} peak_allocated_blocks={peak_blocks} "
             f"peak_free_block_slots={peak_free_slots} allocations={allocations} "
             "releases=3 valid=1"
         )
         zone = (
             f"[ALLOCATOR-TELEMETRY] backend=buddy scope={scope} zone=0 "
-            f"base=0x8000 total_frames={frames} current_allocated_frames=0 "
-            "current_allocated_blocks=0 current_free_block_slots=1 "
+            f"base=0x8000 total_frames={frames} current_allocated_frames={retained} "
+            f"current_allocated_blocks={retained} current_free_block_slots=1 "
             f"peak_allocated_frames={peak_frames} peak_allocated_blocks={peak_blocks} "
             f"peak_free_block_slots={peak_free_slots} allocations={allocations} "
             "releases=3 valid=1"
@@ -67,11 +70,13 @@ class RuntimeAllocatorTelemetryTests(unittest.TestCase):
     def valid_log(self, *, specialized: bool = False, capacity_fallback: bool = False) -> str:
         lines = [self.pmm_record("boot_domain")]
         if not specialized:
+            lines.append("[BUDDY-RETAINED-TABLES] retained=1 reserve_exact=1")
             lines.extend(self.buddy_records("boot_manager"))
             return "\n".join(lines)
 
         lines.append(self.pmm_record("buddy_page_table_validation", activity=False))
         if not capacity_fallback:
+            lines.append("[BUDDY-RETAINED-TABLES] retained=1 reserve_exact=1")
             lines.extend(self.buddy_records("boot_manager"))
         lines.extend(self.buddy_records("page_table_validation", frames=16))
         return "\n".join(lines)
@@ -81,6 +86,7 @@ class RuntimeAllocatorTelemetryTests(unittest.TestCase):
             line
             for line in self.valid_log(specialized=True).splitlines()
             if "scope=boot_manager" not in line
+            and "BUDDY-RETAINED-TABLES" not in line
         ]
         lines = [
             line.replace(
@@ -102,10 +108,10 @@ class RuntimeAllocatorTelemetryTests(unittest.TestCase):
         self.assertEqual(summary["peak_free_block_slots"], 3)
         self.assertEqual(len(result["buddy"]["boot_manager"]["zones"]), 1)
 
-    def test_non_quiescent_buddy_manager_is_rejected(self) -> None:
+    def test_buddy_manager_beyond_retained_baseline_is_rejected(self) -> None:
         log = self.valid_log().replace(
-            "zones=1 total_frames=8 current_allocated_frames=0",
             "zones=1 total_frames=8 current_allocated_frames=1",
+            "zones=1 total_frames=8 current_allocated_frames=2",
             1,
         )
         with self.assertRaises(COLLECTOR.RuntimeAllocatorTelemetryError):
@@ -142,8 +148,8 @@ class RuntimeAllocatorTelemetryTests(unittest.TestCase):
 
     def test_aggregate_event_counts_must_match_per_zone_totals(self) -> None:
         log = self.valid_log().replace(
-            "peak_free_block_slots=3 allocations=3 releases=3 valid=1",
-            "peak_free_block_slots=3 allocations=4 releases=4 valid=1",
+            "peak_free_block_slots=3 allocations=4 releases=3 valid=1",
+            "peak_free_block_slots=3 allocations=5 releases=4 valid=1",
             1,
         )
         with self.assertRaises(COLLECTOR.RuntimeAllocatorTelemetryError):
@@ -200,7 +206,9 @@ class RuntimeAllocatorTelemetryTests(unittest.TestCase):
 
     def test_specialized_profile_requires_both_expected_buddy_scopes(self) -> None:
         log = self.valid_log(specialized=True)
-        lines = [line for line in log.splitlines() if "scope=boot_manager" not in line]
+        lines = [line for line in log.splitlines()
+                 if "scope=boot_manager" not in line
+                 and "BUDDY-RETAINED-TABLES" not in line]
         with self.assertRaises(COLLECTOR.RuntimeAllocatorTelemetryError):
             COLLECTOR.parse_profile_log("exception", self.write_log("\n".join(lines)))
 

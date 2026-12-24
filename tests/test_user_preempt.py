@@ -27,7 +27,7 @@ GOOD = """\
 [APIC-LIVE-CAL-RATE] masked=1 initial=2147483647 reference_hz=3579545 min_hz=994664700 max_hz=1000569698 writes=2 stopped=1 restored=1 hardware_eoi=0
 [UPRE-LOAD] lvtt=131136 staged_lvtt=196672 initial=994791 before=100000 after=100002 pred_min_pm=3558 pred_max_pm=3580
 [UPRE-RESULT] masked=0 periodic=1 vector=64 ticks=120 hardware_eoi=120 spurious=0 isr_evidence=120 need_resched=0 dispatches=26 preemptions=10 preempt1=5 preempt2=5 preempt3=0 preempt_min=5 yields=3 sleeps=3 wakes=3 sleep_requested=192 sleep_observed=200 sleep_slack_max=4 exits=1 kills=2 exit_code=42 syscalls=14 resumes=7 getpid=3 write_ok=1 write_efault=1 write_einval=1 enosys=1 user_quantum_ticks=90 user_preempt_ticks=10 user_solo_ticks=5 idle_ticks=15 kernel_ticks=0 idle_entries=2 idle_dispatches=2 first_runs=3 cr3_switches=27 frames_claimed=27 frames_returned=27 blocker_mask=524288 candidate_capacity=512 mappings_before=1520 mappings_after=1528 mappings_final=1520 guards_before=0 guards_after=1 guards_final=0 used_before=10 used_after=12 used_final=10 apic_aliases=2 smep_advertised=0 smap_advertised=0 smep_enabled=0 smap_enabled=0 additions_removed=1 switch_back_verified=1 entry_watermark=1040 closure_latched=0 irr_pending=0 initial=994791 elapsed_min_pm=430000 elapsed_max_pm=430200 pred_min_pm=3558 pred_max_pm=3580 masked_lvt=0 svr_writes=0 candidate_cr3=0x0000000000100000 old_cr3=0x000000000ff7d000 apic_phys=0x00000000fee00000 isr_active=0 if=0 gates_restored=1 production_no_go=1 count_writes=4 lvtt_writes=3 stopped=1 restored=1 retained=0
-[PMM-CRITICAL-TABLES-RECLAIMED] capacity=512 used=10 zeroed=512 returned=512 root_was_active_preempt=1 returned_after_switch_back=1 additions_removed=1
+[PMM-CRITICAL-TABLES-RETAINED] capacity=512 used=10 retained=10 returned=502 root_active_production=1 root_was_active_preempt=1 returned_after_switch_back=1 additions_removed=1
 """
 
 
@@ -134,9 +134,9 @@ class UserPreemptCheckerTests(unittest.TestCase):
             with self.assertRaises(CheckError, msg=old):
                 check_user_preempt(GOOD.replace(old, new))
 
-    def test_reclaim_join(self):
+    def test_retained_join(self):
         with self.assertRaises(CheckError):
-            check_user_preempt(GOOD.replace("returned=512", "returned=511"))
+            check_user_preempt(GOOD.replace("returned=502", "returned=501"))
         with self.assertRaises(CheckError):
             check_user_preempt(GOOD.replace("root_was_active_preempt=1",
                                             "root_was_active_process=1"))

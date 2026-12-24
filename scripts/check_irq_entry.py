@@ -32,9 +32,9 @@ def check_boot(serial, debug, probe, *, timer=False):
             "[ OK ] CPU exception IDT installed (vectors 0-31)", "exception gate setup missing")
     stack = one_line(serial, "[STACK] phase=final_runtime_ready ")
     match = re.fullmatch(
-        r"\[STACK\] phase=final_runtime_ready stack_bytes=65536 high_water_bytes=(\d+) "
+        r"\[STACK\] phase=final_runtime_ready stack_bytes=81920 high_water_bytes=(\d+) "
         r"headroom_bytes=(\d+) canary_bytes=256", stack)
-    require(match and sum(map(int, match.groups())) == 65280 and int(match[2]) >= 32768,
+    require(match and sum(map(int, match.groups())) == 81664 and int(match[2]) >= 32768,
             "inconsistent final stack or insufficient headroom")
     records = [TIMER_PASS, COUNTS] if timer else ([PASS] if probe else [])
     serial_tail = records + [stack, HALT]

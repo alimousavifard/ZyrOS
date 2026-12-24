@@ -55,8 +55,9 @@ class BuddyCommitPhaseTests(unittest.TestCase):
             self.phase.index("ZYROS_BUDDY_COMMITTED_ZONE_INVENTORY_PASSED"),
         ]
         self.assertEqual(positions, sorted(positions))
-        self.assertIn("committed_accounting.free_frames() != expected_frames", self.phase)
-        self.assertIn("committed_accounting.allocated_frames() != 0", self.phase)
+        self.assertIn("committed_accounting.free_frames() + retained_count != expected_frames", self.phase)
+        self.assertIn("committed_accounting.allocated_frames() != retained_count", self.phase)
+        self.assertIn("[BUDDY-RETAINED-TABLES] retained=", self.phase)
 
     def test_mult_order_stress_preserves_alignment_disjointness_and_coalescing(self) -> None:
         for evidence in (
@@ -64,7 +65,8 @@ class BuddyCommitPhaseTests(unittest.TestCase):
             "allocation.frame_count() != expected_frames",
             "allocation.physical_start() % alignment != 0",
             "stress_allocated_frames != 15",
-            "stress_final_accounting.allocated_frames() != 0",
+            "stress_final_accounting.allocated_frames() != retained_count",
+            "stress_final_accounting.free_frames() + retained_count != expected_frames",
             "stress_final_accounting.largest_free_order()",
             "coalesced=1 committed=1",
         ):

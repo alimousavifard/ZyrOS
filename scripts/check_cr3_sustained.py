@@ -5,7 +5,8 @@
 Records must appear exactly once in the cr3-sustained profile log and
 nowhere else. Accounting is recomputed from the scripted workload
 parameters (ADR-078), and candidate-frame reclamation is joined with
-the normal reclaim record that follows the switch back.
+the normal retained record that follows the switch back and
+the GATE-01 production activation.
 """
 
 import argparse
@@ -46,9 +47,9 @@ RESULT = re.compile(
     r"old_root_restored=1 pmm_allocated=(\d+) candidate_capacity=(\d+) "
     r"reclaim_pending=1 production_no_go=1 retained=0"
 )
-RECLAIM = re.compile(
-    r"\[PMM-CRITICAL-TABLES-RECLAIMED\] capacity=(\d+) used=(\d+) "
-    r"zeroed=(\d+) returned=(\d+) root_was_active_sustained=1 "
+RETAINED = re.compile(
+    r"\[PMM-CRITICAL-TABLES-RETAINED\] capacity=(\d+) used=(\d+) "
+    r"retained=(\d+) returned=(\d+) root_active_production=1 root_was_active_sustained=1 "
     r"returned_after_switch_back=1"
 )
 
@@ -80,12 +81,12 @@ def check_sustained(serial):
     under = UNDER.search(serial)
     fault = FAULT.search(serial)
     result = RESULT.search(serial)
-    reclaim = RECLAIM.search(serial)
+    retained_rec = RETAINED.search(serial)
     for name, match in (("BASE", base), ("LOAD", load), ("UNDER", under),
                         ("FAULT", fault), ("RESULT", result),
-                        ("RECLAIM", reclaim)):
+                        ("RETAINED", retained_rec)):
         require(match is not None, f"malformed or missing {name} record")
-    order = [m.start() for m in (base, load, under, fault, result, reclaim)]
+    order = [m.start() for m in (base, load, under, fault, result, retained_rec)]
     require(order == sorted(order), "records out of order")
 
     (mask, capacity, used, mappings, pmm_allocated, zone_frames,
@@ -120,10 +121,10 @@ def check_sustained(serial):
     require(r_pmm == pmm_allocated, "PMM baseline not restored")
     require(r_capacity == capacity, "result capacity mismatch")
 
-    rcap, rused, zeroed, returned = (int(v) for v in reclaim.groups())
-    require(rcap == capacity and rused == used, "reclaim geometry mismatch")
-    require(zeroed == capacity and returned == capacity,
-            "candidate frames not fully reclaimed")
+    rcap, rused, retained, returned = (int(v) for v in retained_rec.groups())
+    require(rcap == capacity and rused == used, "retained geometry mismatch")
+    require(retained == used and retained + returned == capacity,
+            "live candidate frames not exactly retained")
     return {
         "capacity": capacity,
         "used": used,

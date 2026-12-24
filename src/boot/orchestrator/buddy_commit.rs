@@ -29,6 +29,7 @@ pub(crate) fn commit_and_validate_runtime<'zones, 'claim, 'set, 'workspace, 'sou
     frame_size: memory::FrameSize,
     bootstrap_stack_start: u64,
     bootstrap_stack_end: u64,
+    retained_addresses: &[u64],
 ) -> memory::ClaimedBuddyZoneManager<'zones, 'claim, 'set, 'workspace, 'source, S>
 where
     S: memory::MemoryRegionSource,
@@ -52,6 +53,35 @@ where
         bootstrap_stack_end,
     );
 
+    // GATE-01: exclude live page-table frames before any Buddy
+    // allocation can hand them out. Tokens are forgotten: the
+    // frames stay allocated to the kernel root owner permanently.
+    let retained_count = retained_addresses.len() as u64;
+    for &address in retained_addresses {
+        match boot_buddy_manager.reserve_exact(address) {
+            Ok(Some(allocation)) => {
+                if allocation.physical_start() != address {
+                    arch::x86_64::serial::write_str(
+                        "[FAIL] Buddy reserve-exact returned a different frame.\r\n",
+                    );
+                    debugcon_write_str("[DEBUG] ZYROS_BUDDY_POST_COMMIT_AUDIT_FAILED\r\n");
+                    arch::x86_64::halt_forever();
+                }
+                core::mem::forget(allocation);
+            }
+            _ => {
+                arch::x86_64::serial::write_str(
+                    "[FAIL] Buddy reserve-exact failed for a retained table frame.\r\n",
+                );
+                debugcon_write_str("[DEBUG] ZYROS_BUDDY_POST_COMMIT_AUDIT_FAILED\r\n");
+                arch::x86_64::halt_forever();
+            }
+        }
+    }
+    arch::x86_64::serial::write_str("[BUDDY-RETAINED-TABLES] retained=");
+    arch::x86_64::serial::write_dec_u64(retained_count);
+    arch::x86_64::serial::write_str(" reserve_exact=1\r\n");
+
     let committed_accounting = match boot_buddy_manager.audit() {
         Ok(accounting) => accounting,
         Err(_) => {
@@ -64,9 +94,8 @@ where
     };
     if committed_accounting.zone_count() != expected_zone_count
         || committed_accounting.total_frames() != expected_frames
-        || committed_accounting.free_frames() != expected_frames
-        || committed_accounting.allocated_frames() != 0
-        || !committed_accounting.is_quiescent()
+        || committed_accounting.free_frames() + retained_count != expected_frames
+        || committed_accounting.allocated_frames() != retained_count
     {
         arch::x86_64::serial::write_str(
             "[FAIL] Post-commit Buddy accounting differs from the full free inventory.\r\n",
@@ -122,8 +151,8 @@ where
         }
     };
     if post_probe_accounting.total_frames() != expected_frames
-        || post_probe_accounting.free_frames() != expected_frames
-        || post_probe_accounting.allocated_frames() != 0
+        || post_probe_accounting.free_frames() + retained_count != expected_frames
+        || post_probe_accounting.allocated_frames() != retained_count
     {
         arch::x86_64::serial::write_str(
             "[FAIL] Buddy probe did not restore the complete free-frame inventory.\r\n",
@@ -255,8 +284,9 @@ where
         }
     };
     if stress_live_accounting.total_frames() != expected_frames
-        || stress_live_accounting.allocated_frames() != stress_allocated_frames
-        || stress_live_accounting.free_frames() + stress_allocated_frames != expected_frames
+        || stress_live_accounting.allocated_frames() != stress_allocated_frames + retained_count
+        || stress_live_accounting.free_frames() + stress_allocated_frames + retained_count
+            != expected_frames
         || stress_allocated_frames != 15
     {
         arch::x86_64::serial::write_str(
@@ -297,9 +327,8 @@ where
     if stress_allocations.iter().any(Option::is_some)
         || stress_freed_allocations != 4
         || stress_final_accounting.total_frames() != expected_frames
-        || stress_final_accounting.free_frames() != expected_frames
-        || stress_final_accounting.allocated_frames() != 0
-        || !stress_final_accounting.is_quiescent()
+        || stress_final_accounting.free_frames() + retained_count != expected_frames
+        || stress_final_accounting.allocated_frames() != retained_count
         || stress_final_accounting.largest_free_order() != committed_accounting.largest_free_order()
     {
         arch::x86_64::serial::write_str("[FAIL] Buddy stress release did not restore the original fully coalesced inventory.\r\n");
@@ -326,7 +355,7 @@ where
             .zone_class(index)
             .map(|value| value.value())
             .unwrap_or(0) as u64;
-        if base == 0 || free == u64::MAX || allocated == u64::MAX || allocated != 0 {
+        if base == 0 || free == u64::MAX || allocated == u64::MAX {
             arch::x86_64::serial::write_str(
                 "[FAIL] Committed Buddy zone inventory is incomplete after stress test.\r\n",
             );

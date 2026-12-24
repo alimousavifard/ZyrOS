@@ -17,8 +17,8 @@ BOOT = """[ACPI-MADT] available=1 processors=1 io_apics=1 local_apic=0x00000000f
 """
 PROBE = ("[IRQ-PROBE] source=software vector=255 frame_bytes=168 gprs=15 rsp_restored=1 "
          "flags_restored=1 df_clear_on_call=1 if=0 eoi=0 gate_restored=1 status=passed\n")
-END = ("[STACK] phase=final_runtime_ready stack_bytes=65536 high_water_bytes=23736 "
-       "headroom_bytes=41544 canary_bytes=256\n[ OK ] ZyrOS is alive. CPU halted safely.\n")
+END = ("[STACK] phase=final_runtime_ready stack_bytes=81920 high_water_bytes=23736 "
+       "headroom_bytes=57928 canary_bytes=256\n[ OK ] ZyrOS is alive. CPU halted safely.\n")
 MARKER = "[DEBUG] ZYROS_IRQ_ENTRY_PASSED\n"
 DONE = "[DEBUG] ZYROS_BOOTSTRAP_STACK_FINAL_WATERMARK_PASSED\n[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE\n"
 
@@ -40,7 +40,7 @@ class IrqEntryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_boot(bad + "\n" + log, MARKER + DONE, True)
         for old, new in (("processors=1", "processors=2"), ("vectors 0-31", "vectors 0-32"),
-                         ("41544", "41543"), ("23736 headroom_bytes=41544", "32513 headroom_bytes=32767")):
+                         ("57928", "57927"), ("23736 headroom_bytes=57928", "48897 headroom_bytes=32767")):
             with self.assertRaises(ValueError):
                 check_boot(log.replace(old, new), MARKER + DONE, True)
 

@@ -14,7 +14,8 @@ VA, present-but-supervisor in the B/C roots, and a W^X code-page
 write), one valid write whose FNV-1a64 checksum is recomputed from
 the known blob string, three -EFAULT write rejections, one -ENOSYS,
 27 frames claimed and returned, and candidate-frame reclamation
-joined with the normal reclaim record that follows the switch back.
+joined with the normal retained record that follows the switch back and
+the GATE-01 production activation.
 The deterministic script counters are exact; the baseline mapping
 count is joined between BASE and RESULT, not hardcoded.
 """
@@ -105,9 +106,9 @@ RESULT = re.compile(
     r"descriptors_removed=1 rsp0_restored=1 gate_removed=1 "
     r"reclaim_pending=1 production_no_go=1 retained=0"
 )
-RECLAIM = re.compile(
-    r"\[PMM-CRITICAL-TABLES-RECLAIMED\] capacity=(\d+) used=(\d+) "
-    r"zeroed=(\d+) returned=(\d+) root_was_active_process=1 "
+RETAINED = re.compile(
+    r"\[PMM-CRITICAL-TABLES-RETAINED\] capacity=(\d+) used=(\d+) "
+    r"retained=(\d+) returned=(\d+) root_active_production=1 root_was_active_process=1 "
     r"returned_after_switch_back=1 additions_removed=1"
 )
 
@@ -154,10 +155,10 @@ def check_user_process(serial):
     exit_ = EXIT.search(serial)
     kills = list(KILL.finditer(serial))
     result = RESULT.search(serial)
-    reclaim = RECLAIM.search(serial)
+    retained_rec = RETAINED.search(serial)
     dispatches = list(DISPATCH.finditer(serial))
     for name, match in (("BASE", base), ("WRITE", write), ("EXIT", exit_),
-                        ("RESULT", result), ("RECLAIM", reclaim)):
+                        ("RESULT", result), ("RETAINED", retained_rec)):
         require(match is not None, f"malformed or missing {name} record")
     require(len(loads) == 3, "malformed or missing LOAD record")
     require(len(kills) == 2, "malformed or missing KILL record")
@@ -319,8 +320,8 @@ def check_user_process(serial):
             "BASE/LOAD/DISPATCH records out of order")
     require(dispatches[0].start() < write.start() < exit_.start()
             < kills[0].start() < kills[1].start() < result.start()
-            < reclaim.start(),
-            "WRITE/EXIT/KILL/RESULT/reclaim records out of order")
+            < retained_rec.start(),
+            "WRITE/EXIT/KILL/RESULT/retained records out of order")
     require(dispatches[-1].start() < result.start(),
             "dispatch after RESULT")
     require(last_dispatch[1].start() < exit_.start(),
@@ -330,10 +331,10 @@ def check_user_process(serial):
     require(last_dispatch[3].start() < kills[1].start(),
             "pid 3 KILL before its final dispatch")
 
-    rcap, rused, zeroed, rreturned = (int(v) for v in reclaim.groups())
-    require(rcap == capacity and rused == used, "reclaim geometry mismatch")
-    require(zeroed == capacity and rreturned == capacity,
-            "candidate frames not fully reclaimed")
+    rcap, rused, retained, rreturned = (int(v) for v in retained_rec.groups())
+    require(rcap == capacity and rused == used, "retained geometry mismatch")
+    require(retained == used and retained + rreturned == capacity,
+            "live candidate frames not exactly retained")
     return {
         "capacity": capacity,
         "used": used,

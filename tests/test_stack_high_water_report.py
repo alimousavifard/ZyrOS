@@ -85,7 +85,7 @@ class StackHighWaterReportTests(unittest.TestCase):
             [profile["profile"] for profile in report["profiles"]],
             list(PROFILES),
         )
-        self.assertEqual(report["stack"]["capacity_bytes"], 65536)
+        self.assertEqual(report["stack"]["capacity_bytes"], 81920)
         self.assertEqual(report["stack"]["canary_bytes"], 256)
         self.assertEqual(len(report["profiles"]), 9)
         self.assertEqual(report["allocator_high_water"]["status"], "unavailable")

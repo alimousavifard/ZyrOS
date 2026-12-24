@@ -17,7 +17,7 @@ SERIAL = """[CPU-PAT] available=1 raw=0x0000010500070406 uc_index=3
 [APIC-LIVE-PUBLISHED] parent_level=4 parent_index=508 entry=0x8000000000200003 publications=1 retries=0 pre_invlpg=4
 [APIC-LIVE-LEAF] va=0xfffffe0000000000 pa=0x00000000fee00000 pat_uc_index=3 bytes=4096 rw=1 supervisor=1 nx=1 global=0 aliases=1
 [APIC-LIVE-LEAF] va=0xfffffe0000001000 pa=0x00000000fec00000 pat_uc_index=3 bytes=4096 rw=1 supervisor=1 nx=1 global=0 aliases=1
-[STACK-CHECKPOINT] phase=buddy_apic_published start=0x1 stack_bytes=65536 current_depth_bytes=1000 high_water_bytes=23736 headroom_bytes=41544 canary_bytes=256
+[STACK-CHECKPOINT] phase=buddy_apic_published start=0x1 stack_bytes=81920 current_depth_bytes=1000 high_water_bytes=23736 headroom_bytes=57928 canary_bytes=256
 [APIC-LIVE-VERIFIED] targets=2 guards=2 post_invlpg=4 tables_before=11 tables_after=14 held_tokens=3 free_frames=13 cpu_unchanged=1 mmio_dereferences=0 terminal=1
 """
 
@@ -86,7 +86,7 @@ class PublicationTests(unittest.TestCase):
 
     def test_consistent_inventory_cpu_and_stack(self):
         for old, new in (("14 held", "13 held"), ("held_tokens=3", "held_tokens=2"),
-                         ("41544", "41545"), ("23736 headroom_bytes=41544", "33280 headroom_bytes=32000"),
+                         ("57928", "57929"), ("23736 headroom_bytes=57928", "33280 headroom_bytes=32000"),
                          ("05000704", "05010704"), ("unchanged=1", "unchanged=0"),
                          ("pre_invlpg=4", "pre_invlpg=3"), ("post_invlpg=4", "post_invlpg=3")):
             with self.assertRaises(ValueError):
@@ -427,8 +427,23 @@ class GateReplayTests(unittest.TestCase):
             def put(name, data):
                 (d / f"qemu-{name}.log").write_text(data)
 
-            put("normal-serial", CPU)
-            put("normal-debugcon", "[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE\n")
+            gate = (
+                "[GATE-PENDING] Pre-gate readiness is NO-GO with blocker 19 only; "
+                "production rollback probe and activation run at the gate point.\n"
+                "[GATE-BASE] old_root=0x0000000000100000 candidate_root=0x0000000000012000 "
+                "blocker_mask=524288 mappings=1530 capacity=512 used=9\n"
+                "[GATE-ROLLBACK] candidate_active=1 restored=1 old_cr3=0x0000000000100000 "
+                "candidate_cr3=0x0000000000012000 rollback_verified=1\n"
+                "[GATE-GO] decision=GO blockers=0 passed_checks=21 blocker_mask=0\n"
+                "[GATE-ACTIVE] active_root=0x0000000000012000 active_cr3=0x0000000000012000 "
+                "old_root_retained=1 interrupts_disabled=1\n"
+                "[PMM-CRITICAL-TABLES-RETAINED] capacity=512 used=9 retained=9 "
+                "returned=503 root_active_production=1\n"
+                "[BUDDY-RETAINED-TABLES] retained=9 reserve_exact=1\n")
+            put("normal-serial", CPU + gate)
+            put("normal-debugcon", "[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE\n"
+                                   "[DEBUG] ZYROS_CR3_GATE_ACTIVE\n"
+                                   "[DEBUG] ZYROS_CRITICAL_TABLE_FRAMES_RETAINED\n")
             put("apic-publication-serial", CPU + SERIAL)
             put("apic-publication-debugcon", DONE)
             put("apic-publication-walk", self.trace)
@@ -566,7 +581,7 @@ class GateReplayTests(unittest.TestCase):
             put("normal-serial", CPU + SERIAL)
             with self.assertRaises(ValueError):
                 replay_directory(d)
-            put("normal-serial", CPU)
+            put("normal-serial", CPU + gate)
             put("ist-debugcon", "")
             with self.assertRaises(ValueError):
                 replay_directory(d)

@@ -13,6 +13,7 @@ PHASE = ROOT / "src" / "boot" / "orchestrator" / "candidate_page_table.rs"
 BUDDY_COMMIT = ROOT / "src" / "boot" / "orchestrator" / "buddy_commit.rs"
 WORKSPACES = ROOT / "src" / "boot" / "workspaces.rs"
 PAGING_BUILD = ROOT / "src" / "arch" / "x86_64" / "paging_build.rs"
+CR3_GATE = ROOT / "src" / "boot" / "orchestrator" / "cr3_gate.rs"
 
 
 class CandidatePageTablePhaseTests(unittest.TestCase):
@@ -22,6 +23,7 @@ class CandidatePageTablePhaseTests(unittest.TestCase):
         self.buddy_commit = BUDDY_COMMIT.read_text(encoding="utf-8")
         self.workspaces = WORKSPACES.read_text(encoding="utf-8")
         self.paging_build = PAGING_BUILD.read_text(encoding="utf-8")
+        self.cr3_gate = CR3_GATE.read_text(encoding="utf-8")
 
     def test_candidate_page_table_module_is_registered_in_canonical_order(self) -> None:
         module_names = [
@@ -137,38 +139,54 @@ class CandidatePageTablePhaseTests(unittest.TestCase):
         self.assertNotIn("validate_empty_workspace", method)
         self.assertNotIn("free_frame(", method)
 
-    def test_nonrollback_reclaim_recovers_the_owned_workspaces_before_release(self) -> None:
-        state_capture = self.orchestrator.index(
-            "let current_paging_state = unsafe { arch::x86_64::activation::PagingCpuState::capture() }"
+    def test_nonrollback_gate_retention_recovers_the_owned_workspaces(self) -> None:
+        # GATE-01 commits the candidate root first; only then are the
+        # owned workspaces recovered, live (active) table frames
+        # retired to the kernel owner, and unused frames zeroed and
+        # returned. Live frames are never zeroed or freed.
+        gate = self.cr3_gate.index("let gate_outcome = run(GateInputs {")
+        transfer = self.cr3_gate.index(
+            "critical_page_table.into_detached_frame_workspaces()", gate
         )
-        root_guard = self.orchestrator.index(
-            "== candidate_root_physical_address", state_capture
+        frame_loop = self.cr3_gate.index(
+            "for (index, slot) in critical_table_frames.iter_mut().enumerate()",
+            transfer,
         )
-        transfer = self.orchestrator.index(
-            "critical_page_table.into_detached_frame_workspaces()", root_guard
+        active_branch = self.cr3_gate.index(
+            "if critical_table_frame_active[index] {", frame_loop
         )
-        frame_loop = self.orchestrator.index(
-            "for slot in critical_table_frames.iter_mut()", transfer
+        retire = self.cr3_gate.index(
+            "frame_allocator.retire_frame(frame)", active_branch
         )
-        zero = self.orchestrator.index("window.zero_fill();", frame_loop)
-        release = self.orchestrator.index("frame_allocator.free_frame(frame)", zero)
-        bitmap_reset = self.orchestrator.index(
-            "critical_table_frame_active.fill(false);", release
+        retained_membership = self.cr3_gate.index(
+            "gate_retained_addresses[..gate_retained_count].contains(&address)",
+            retire,
         )
-        accounting = self.orchestrator.index(
-            "critical_table_frames.iter().any(Option::is_some)", bitmap_reset
+        zero = self.cr3_gate.index("window.zero_fill();", retained_membership)
+        release = self.cr3_gate.index("frame_allocator.free_frame(frame)", zero)
+        accounting = self.cr3_gate.index(
+            "critical_table_frames_retained != candidate_table_used", release
         )
-        self.assertLess(state_capture, root_guard)
-        self.assertLess(root_guard, transfer)
+        self.assertLess(gate, transfer)
         self.assertLess(transfer, frame_loop)
-        self.assertLess(frame_loop, zero)
+        self.assertLess(frame_loop, active_branch)
+        self.assertLess(active_branch, retire)
+        self.assertLess(retire, retained_membership)
+        self.assertLess(retained_membership, zero)
         self.assertLess(zero, release)
-        self.assertLess(release, bitmap_reset)
-        self.assertLess(bitmap_reset, accounting)
-        self.assertNotIn("drop(critical_page_table);", self.orchestrator[transfer:frame_loop])
+        self.assertLess(release, accounting)
+        self.assertIn(
+            "critical_table_frames_returned + critical_table_frames_retained",
+            self.cr3_gate[accounting:accounting + 400],
+        )
+        self.assertIn(
+            "frame_allocator.retained_frames() != critical_table_frames_retained as u64",
+            self.cr3_gate[accounting:accounting + 400],
+        )
+        self.assertNotIn("drop(critical_page_table);", self.cr3_gate[transfer:frame_loop])
         self.assertIn(
             "let (mut critical_table_frames, critical_table_frame_active)",
-            self.orchestrator[transfer - 200:transfer + 200],
+            self.cr3_gate[transfer - 200:transfer + 200],
         )
 
 

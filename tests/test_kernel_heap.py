@@ -20,7 +20,8 @@ EXHAUSTION_PAGES = 25
 ALLOCS = PHASE_A_ALLOCS + EXHAUSTION_PAGES + 1
 SERIAL = (
     "[HEAP-BASE] arena_frames=64 arena_bytes=262144 classes=9 "
-    "buddy_free_before=60000 buddy_alloc_before=0\n"
+    "buddy_free_before=60000 buddy_alloc_before=9\n"
+    "[PMM-CRITICAL-TABLES-RETAINED] capacity=512 used=9 retained=9 returned=503 root_active_production=1\n"
     f"[HEAP-RESULT] ops={2 * ALLOCS} allocs={ALLOCS} frees={ALLOCS} "
     f"phase_a_blocks={PHASE_A_BLOCKS} peak_blocks={PHASE_A_BLOCKS} "
     f"peak_bytes={EXHAUSTION_PAGES * 4096} "

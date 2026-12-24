@@ -20,7 +20,7 @@ GOOD = """\
 [APIC-LIVE-CAL-SAMPLE] index=2 before=7407965 count=2139349380 after=7407972 polls=11439
 [APIC-LIVE-CAL-RATE] masked=1 initial=2147483647 reference_hz=3579545 min_hz=994664700 max_hz=1000569698 writes=2 stopped=1 restored=1 hardware_eoi=0
 [CR3G-RESULT] masked=0 periodic=1 vector=64 ticks=240 hardware_eoi=240 spurious=0 isr_evidence=240 need_resched=0 switches=105 preemptions=50 deferred_preemptions=0 quantum_ticks=158 solo_ticks=0 idle_ticks=32 stop_ticks=0 yields=32 yield_to_boot=0 sleep_switches=8 sleep_to_boot=5 exits=4 boot_dispatches=2 idle_dispatches=8 idle_entries=32 first_runs=5 work_total=24000000 preempt_min=12 preempt_max=13 preempt1=13 preempt2=12 preempt3=13 preempt4=12 runs1=24 runs2=23 runs3=24 runs4=23 run_sum=94 yield_sum=32 sleep_sum=8 wake_sum=8 wake_sequence=12132434 sleep_min_slack=0 sleep_max_slack=0 queue_max_len=4 queue_final_len=0 lock_acquisitions=144 lock_releases=144 lock_max_depth=1 lock_final_depth=0 worker_heap_allocs=64 worker_heap_frees=64 results_sum=42973672960 capacity_rejected=1 misuse_rejected=1 heap_allocs=72 heap_frees=72 heap_live=0 buddy_free_after=32 max_watermark=856 min_headroom=15528 closure_latched=0 irr_pending=0 isr_active=0 if=0 gates_restored=1 initial=994791 elapsed_min_pm=880232 elapsed_max_pm=880448 pred_min_pm=3558 pred_max_pm=3580 masked_lvt=0 svr_writes=0 kills=1 victim_preemptions=0 victim_runs=1 victim_watermark=344 victim_headroom=16040 blocker_mask=524288 candidate_capacity=512 mappings_before=1513 mappings_after=1534 mappings_final=1513 guards_before=0 guards_after=6 guards_final=0 used_before=10 used_after=15 used_final=10 apic_aliases=2 kill_tick=16 smep_advertised=0 smap_advertised=0 smep_enabled=0 smap_enabled=0 additions_removed=1 switch_back_verified=1 kill_cr2=0xfffffe0200014000 candidate_cr3=0x0000000000012000 old_cr3=0x000000000ff7d000 apic_phys=0x00000000fee00000 production_no_go=1 count_writes=4 lvtt_writes=3 stopped=1 restored=1
-[PMM-CRITICAL-TABLES-RECLAIMED] capacity=512 used=10 zeroed=512 returned=512 root_was_active_sched=1 returned_after_switch_back=1 additions_removed=1
+[PMM-CRITICAL-TABLES-RETAINED] capacity=512 used=10 retained=10 returned=502 root_active_production=1 root_was_active_sched=1 returned_after_switch_back=1 additions_removed=1
 """
 
 
@@ -59,9 +59,9 @@ class Cr3SchedulerCheckTests(unittest.TestCase):
         with self.assertRaises(CheckError):
             check_scheduler(GOOD.replace("victim_runs=1", "victim_runs=2"))
 
-    def test_reclaim_must_equal_capacity(self):
+    def test_retained_must_equal_used(self):
         with self.assertRaises(CheckError):
-            check_scheduler(GOOD.replace("returned=512", "returned=511"))
+            check_scheduler(GOOD.replace("returned=502", "returned=501"))
 
     def test_failure_record_rejected(self):
         with self.assertRaises(CheckError):

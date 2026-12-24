@@ -62,6 +62,7 @@ pub(crate) fn restore_pmm_after_capacity_failure<'a, S: memory::MemoryRegionSour
     frame_size: memory::FrameSize,
     handoff_reservation_count: usize,
     fault_workspace: Option<&'static str>,
+    retained_addresses: &'a [u64],
 ) -> memory::PhysicalFrameAllocator<'a, S> {
     let (restored_domain, restored_reservations, restored_frame_size, restored_accounting) =
         match final_handoff_domain.into_domain_parts() {
@@ -75,7 +76,9 @@ pub(crate) fn restore_pmm_after_capacity_failure<'a, S: memory::MemoryRegionSour
             }
         };
 
-    if restored_accounting != late_pmm_accounting
+    if restored_accounting.total_frames() != late_pmm_accounting.total_frames()
+        || restored_accounting.retained_frames() != late_pmm_accounting.retained_frames()
+        || late_pmm_accounting.retained_frames() != retained_addresses.len() as u64
         || !restored_accounting.is_consistent()
         || !restored_accounting.is_quiescent()
         || restored_accounting.total_frames() != late_expected_frames
@@ -124,6 +127,13 @@ pub(crate) fn restore_pmm_after_capacity_failure<'a, S: memory::MemoryRegionSour
         }
     };
 
+    if !restored_pmm.set_excluded_addresses(retained_addresses) {
+        arch::x86_64::serial::write_str(
+            "[FAIL] Reconstructed PMM could not exclude retained table frames.\r\n",
+        );
+        debugcon_write_str("[DEBUG] ZYROS_BUDDY_CAPACITY_FALLBACK_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
     let restored_pmm_accounting = restored_pmm.accounting_snapshot();
     if !restored_pmm_accounting.is_consistent()
         || !restored_pmm_accounting.is_quiescent()

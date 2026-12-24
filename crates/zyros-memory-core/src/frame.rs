@@ -66,6 +66,7 @@ pub struct PhysicalFrameAccounting {
     total_frames: u64,
     issued_frames: u64,
     allocated_frames: u64,
+    retained_frames: u64,
     reusable_frames: usize,
     never_issued_frames: Option<u64>,
     consistent: bool,
@@ -160,6 +161,12 @@ impl PhysicalFrameAccounting {
 
     pub const fn allocated_frames(self) -> u64 {
         self.allocated_frames
+    }
+
+    /// Frames permanently retired to a named kernel owner (GATE-01
+    /// active page tables). Retired frames are never reissued.
+    pub const fn retained_frames(self) -> u64 {
+        self.retained_frames
     }
 
     pub const fn reusable_frames(self) -> usize {
@@ -445,6 +452,8 @@ pub struct PhysicalFrameAllocator<'a, S: MemoryRegionSource> {
     bootloader_reserved_frames: u64,
     issued_frames: u64,
     allocated_frames: u64,
+    retained_frames: u64,
+    excluded_addresses: &'a [u64],
     free_storage: &'a mut [u64],
     free_count: usize,
     allocator_id: usize,
@@ -578,6 +587,8 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
             bootloader_reserved_frames,
             issued_frames: 0,
             allocated_frames: 0,
+            retained_frames: 0,
+            excluded_addresses: &[],
             free_storage,
             free_count: 0,
             allocator_id,
@@ -646,6 +657,13 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
             };
 
             candidate = skip_reserved_candidate(candidate, end, size, self.reservations)?;
+            while candidate < end && self.excluded_addresses.contains(&candidate) {
+                candidate = match candidate.checked_add(size) {
+                    Some(next) => next,
+                    None => break,
+                };
+                candidate = skip_reserved_candidate(candidate, end, size, self.reservations)?;
+            }
 
             if candidate < end {
                 let next_address = candidate
@@ -773,6 +791,60 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
         Ok(())
     }
 
+    /// Permanently retire an owned frame to a named kernel owner
+    /// (GATE-01: live page-table frames of the activated root).
+    /// The frame is never reissued and never enters the reuse
+    /// workspace; accounting moves it from allocated to retained.
+    /// The caller must exclude the frame from every later allocator
+    /// (Buddy reserve-exact) before that allocator can allocate.
+    #[inline(never)]
+    pub fn retire_frame(&mut self, frame: PhysicalFrame<'a>) -> Result<u64, FrameFreeError<'a>> {
+        let address = frame.start_address;
+        if let Err(reason) = self.validate_owned_frame(&frame) {
+            return Err(FrameFreeError { reason, frame });
+        }
+        let allocated_frames = match self.allocated_frames.checked_sub(1) {
+            Some(count) => count,
+            None => {
+                return Err(FrameFreeError {
+                    reason: FrameAllocatorError::FrameNotAllocated,
+                    frame,
+                });
+            }
+        };
+        let retained_frames = match self.retained_frames.checked_add(1) {
+            Some(count) => count,
+            None => {
+                return Err(FrameFreeError {
+                    reason: FrameAllocatorError::FrameCountOverflow,
+                    frame,
+                });
+            }
+        };
+        self.allocated_frames = allocated_frames;
+        self.retained_frames = retained_frames;
+        #[cfg(feature = "qemu-runtime-memory-telemetry")]
+        self._domain_owner
+            .record_release(self.allocated_frames, self.free_count);
+        Ok(address)
+    }
+
+    pub const fn retained_frames(&self) -> u64 {
+        self.retained_frames
+    }
+
+    /// Exclude exact frame addresses from issuance (GATE-01 fallback
+    /// PMM must never reissue live page-table frames). Only valid
+    /// before any frame has been issued.
+    #[inline(never)]
+    pub fn set_excluded_addresses(&mut self, addresses: &'a [u64]) -> bool {
+        if self.issued_frames != 0 || !self.excluded_addresses.is_empty() {
+            return false;
+        }
+        self.excluded_addresses = addresses;
+        true
+    }
+
     fn validate_issued_frame(&self, address: u64) -> Result<(), FrameAllocatorError> {
         let size = self.frame_size.bytes();
         let frame_end = address
@@ -892,8 +964,11 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
     pub fn accounting_snapshot(&self) -> PhysicalFrameAccounting {
         let reusable_as_u64 = u64::try_from(self.free_count).ok();
         let never_issued_frames = self.total_frames.checked_sub(self.issued_frames);
-        let accounted_issued_frames =
-            reusable_as_u64.and_then(|reusable| self.allocated_frames.checked_add(reusable));
+        let accounted_issued_frames = reusable_as_u64.and_then(|reusable| {
+            self.allocated_frames
+                .checked_add(reusable)
+                .and_then(|count| count.checked_add(self.retained_frames))
+        });
         let consistent = self.free_count <= self.free_storage.len()
             && self.issued_frames <= self.total_frames
             && accounted_issued_frames == Some(self.issued_frames)
@@ -903,6 +978,7 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
             total_frames: self.total_frames,
             issued_frames: self.issued_frames,
             allocated_frames: self.allocated_frames,
+            retained_frames: self.retained_frames,
             reusable_frames: self.free_count,
             never_issued_frames,
             consistent,
@@ -2718,6 +2794,36 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
     > {
         self.allocate(0, class)
             .map(|allocation| allocation.map(|allocation| ClaimedBuddyPhysicalFrame { allocation }))
+    }
+
+    /// Reserve exactly one frame by physical address (GATE-01 live
+    /// page tables). `Ok(None)` when no zone contains the frame.
+    #[inline(never)]
+    pub fn reserve_exact(
+        &mut self,
+        physical_start: u64,
+    ) -> Result<
+        Option<ClaimedBuddyZoneAllocation<'claim, 'workspace, 'set, 'source, S>>,
+        BuddyAllocatorError,
+    > {
+        let mut found = None;
+        for (index, zone) in self.zones.iter_mut().enumerate() {
+            if let Some(allocation) = zone.allocator.reserve_exact(physical_start)? {
+                found = Some((index, allocation));
+                break;
+            }
+        }
+        let Some((index, allocation)) = found else {
+            return Ok(None);
+        };
+        #[cfg(feature = "qemu-runtime-memory-telemetry")]
+        self.refresh_runtime_telemetry(true);
+        Ok(Some(ClaimedBuddyZoneAllocation {
+            allocation: ClaimedBuddyAllocation {
+                allocation,
+                _claim_set: self.zones[index].claim.set,
+            },
+        }))
     }
 
     /// Return a frame-granular token to the manager that issued it.

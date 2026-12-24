@@ -263,10 +263,11 @@ def collect_accounting(
     batch = parse_fields(one_line(lines, "[BUDDY-BATCH-PREFLIGHT] "), "[BUDDY-BATCH-PREFLIGHT] ")
     late = parse_fields(one_line(lines, "[PMM-LATE-QUIESCENCE] "), "[PMM-LATE-QUIESCENCE] ")
     commit = parse_fields(one_line(lines, "[BUDDY-OWNERSHIP-COMMIT] "), "[BUDDY-OWNERSHIP-COMMIT] ")
-    critical_reclaim = parse_fields(
-        one_line(lines, "[PMM-CRITICAL-TABLES-RECLAIMED] "),
-        "[PMM-CRITICAL-TABLES-RECLAIMED] ",
+    critical_retained = parse_fields(
+        one_line(lines, "[PMM-CRITICAL-TABLES-RETAINED] "),
+        "[PMM-CRITICAL-TABLES-RETAINED] ",
     )
+    retained_table_frames = number(critical_retained, "retained")
     paging_summary = parse_fields(one_line(lines, "[PAGING] critical_pages_mapped="), "[PAGING] ")
     paging_plan = parse_fields(one_line(lines, "[PAGING] kernel_image_pages="), "[PAGING] ")
     paging_tables = parse_fields(one_line(lines, "[PAGING] detached_root="), "[PAGING] ")
@@ -410,7 +411,7 @@ def collect_accounting(
     late_allocated = number(late, "allocated")
     if late_frames != pmm_total_frames or late_issued > late_frames:
         fail("late PMM snapshot differs from the initial PMM frame inventory")
-    if late_issued != late_allocated + late_reusable:
+    if late_issued != late_allocated + late_reusable + retained_table_frames:
         fail("late PMM issued-frame accounting is inconsistent")
     if number(late, "consistent") != 1 or number(late, "quiescent") != 1:
         fail("late PMM snapshot is not marked consistent and quiescent")
@@ -458,26 +459,26 @@ def collect_accounting(
     buddy_allocated_frames = sum(zone["allocated_frames"] for zone in committed_zones)
     if buddy_free_frames + buddy_allocated_frames != plan_frames:
         fail("Buddy committed-zone frame totals do not match the source-derived plan")
-    if buddy_allocated_frames != 0:
-        fail("Buddy committed-zone inventory is not quiescent after its boot self-tests")
+    if buddy_allocated_frames != retained_table_frames:
+        fail("Buddy committed-zone allocated frames are not exactly the retained live table frames")
     if number(commit, "committed") != 1 or number(commit, "frames") != plan_frames:
         fail("Buddy ownership commit marker is incomplete or inconsistent")
     if number(commit, "zones") != plan_zones or number(commit, "claims") != plan_zones:
         fail("Buddy ownership commit zone/claim count differs from the plan")
     if commit.get("pmm_restoration") != "forbidden":
         fail("Buddy ownership commit does not preserve the one-way handoff boundary")
-    if number(critical_reclaim, "capacity") != capacities["critical-table-frame-tokens"]["capacity_units"]:
-        fail("critical table token cleanup capacity differs from the static workspace registry")
-    if number(critical_reclaim, "used") != number(paging_tables, "table_frames_used"):
-        fail("detached page-table token usage differs between diagnostics")
-    if number(critical_reclaim, "capacity") != number(paging_tables, "table_frames_capacity"):
-        fail("detached page-table capacity differs between diagnostics")
-    if number(critical_reclaim, "zeroed") != number(critical_reclaim, "capacity"):
-        fail("critical table token workspace was not fully zeroed")
-    if number(critical_reclaim, "returned") != number(critical_reclaim, "capacity"):
-        fail("critical table token workspace cleanup count is incomplete")
-    if number(critical_reclaim, "root_never_active") != 1:
-        fail("detached candidate root was unexpectedly activated")
+    if number(critical_retained, "capacity") != capacities["critical-table-frame-tokens"]["capacity_units"]:
+        fail("critical table token retention capacity differs from the static workspace registry")
+    if number(critical_retained, "used") != number(paging_tables, "table_frames_used"):
+        fail("candidate page-table token usage differs between diagnostics")
+    if number(critical_retained, "capacity") != number(paging_tables, "table_frames_capacity"):
+        fail("candidate page-table capacity differs between diagnostics")
+    if retained_table_frames != number(critical_retained, "used"):
+        fail("retained table frames are not exactly the live candidate tables")
+    if retained_table_frames + number(critical_retained, "returned") != number(critical_retained, "capacity"):
+        fail("retained plus returned table frames do not close the workspace")
+    if number(critical_retained, "root_active_production") != 1:
+        fail("candidate root was not committed as the production root")
     if number(paging_summary, "critical_pages_mapped") != number(kimg_line, "total_pages"):
         fail("critical mapped-page count differs from the kernel image page inventory")
     if number(paging_summary, "critical_mappings_verified") != number(paging_plan, "total_critical_pages"):
@@ -525,8 +526,8 @@ def collect_accounting(
             interpretation="reusable entries in the quiescent PMM snapshot, not historical peak occupancy",
         ),
         workspace_observation(
-            capacities, "critical-table-frame-tokens", number(critical_reclaim, "used"), "slots",
-            interpretation="detached candidate page-table token slots used before cleanup",
+            capacities, "critical-table-frame-tokens", number(critical_retained, "used"), "slots",
+            interpretation="candidate page-table token slots live at GATE-01 retention",
         ),
     ]
 
@@ -588,6 +589,7 @@ def collect_accounting(
             "frames": late_frames,
             "issued_frames_ever": late_issued,
             "allocated_frames": late_allocated,
+            "retained_table_frames": retained_table_frames,
             "reusable_frames": late_reusable,
             "never_issued_frames": never_issued,
             "free_frames_at_snapshot": never_issued + late_reusable,
@@ -651,13 +653,13 @@ def collect_accounting(
             "other_protected_frames": table_other_protected_frames,
             "detached_candidate_frames_used": number(paging_tables, "table_frames_used"),
             "detached_candidate_frame_capacity": number(paging_tables, "table_frames_capacity"),
-            "detached_candidate_root_activated": False,
+            "candidate_root_activated_production": True,
             "critical_table_workspace": {
-                "capacity_slots": number(critical_reclaim, "capacity"),
-                "used_slots_before_cleanup": number(critical_reclaim, "used"),
-                "zeroed_slots": number(critical_reclaim, "zeroed"),
-                "returned_slots": number(critical_reclaim, "returned"),
-                "root_never_active": number(critical_reclaim, "root_never_active") == 1,
+                "capacity_slots": number(critical_retained, "capacity"),
+                "used_slots_at_retention": number(critical_retained, "used"),
+                "retained_slots": retained_table_frames,
+                "returned_slots": number(critical_retained, "returned"),
+                "root_active_production": number(critical_retained, "root_active_production") == 1,
             },
         },
         "direct_map": {

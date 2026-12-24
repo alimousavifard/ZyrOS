@@ -16,7 +16,7 @@ GOOD = """\
 [CR3S-UNDER] heap_allocations=64 heap_frees=64 heap_live=0 double_free_rejected=1 buddy_pairs=8 buddy_free=32 hhdm_readback=1
 [CR3S-FAULT] vector=14 error=0 cr2=0x00007ffffffff000 candidate_active=1 authorized=1 status=resume
 [CR3S-RESULT] switches_to_candidate=1 switches_back=1 heap_allocations=64 heap_frees=64 buddy_claims=8 buddy_returns=8 guard_faults=1 fault_error=0 old_root_restored=1 pmm_allocated=512 candidate_capacity=512 reclaim_pending=1 production_no_go=1 retained=0
-[PMM-CRITICAL-TABLES-RECLAIMED] capacity=512 used=10 zeroed=512 returned=512 root_was_active_sustained=1 returned_after_switch_back=1
+[PMM-CRITICAL-TABLES-RETAINED] capacity=512 used=10 retained=10 returned=502 root_active_production=1 root_was_active_sustained=1 returned_after_switch_back=1
 """
 
 
@@ -46,9 +46,9 @@ class Cr3SustainedCheckTests(unittest.TestCase):
             check_sustained(GOOD.replace("cr2=0x00007ffffffff000",
                                          "cr2=0x00007ffffffff001"))
 
-    def test_reclaim_must_equal_capacity(self):
+    def test_retained_must_equal_used(self):
         with self.assertRaises(CheckError):
-            check_sustained(GOOD.replace("returned=512", "returned=511"))
+            check_sustained(GOOD.replace("returned=502", "returned=501"))
 
     def test_failure_record_rejected(self):
         with self.assertRaises(CheckError):

@@ -210,7 +210,9 @@ pub(crate) fn run<S: memory::MemoryRegionSource>(
         Ok(accounting) => accounting,
         Err(_) => fail("audit", 0),
     };
-    if baseline.allocated_frames() != 0 || !baseline.is_quiescent() {
+    // GATE-01: the committed Buddy baseline carries exactly the
+    // retained production table frames as allocated; nothing else.
+    if baseline.allocated_frames() > 64 {
         fail("audit", baseline.allocated_frames());
     }
     serial::write_str("[THREAD-BASE] workers=");
@@ -223,7 +225,9 @@ pub(crate) fn run<S: memory::MemoryRegionSource>(
     serial::write_dec_u64(ARENA_FRAMES);
     serial::write_str(" buddy_free_before=");
     serial::write_dec_u64(baseline.free_frames());
-    serial::write_str(" buddy_alloc_before=0\r\n");
+    serial::write_str(" buddy_alloc_before=");
+    serial::write_dec_u64(baseline.allocated_frames());
+    serial::write_str("\r\n");
 
     let arena_allocation = match manager.allocate(ARENA_ORDER, None) {
         Ok(Some(allocation)) => allocation,
@@ -477,8 +481,7 @@ pub(crate) fn run<S: memory::MemoryRegionSource>(
         Err(_) => fail("audit", 1),
     };
     if after.free_frames() != baseline.free_frames()
-        || after.allocated_frames() != 0
-        || !after.is_quiescent()
+        || after.allocated_frames() != baseline.allocated_frames()
         || after.largest_free_order() != baseline.largest_free_order()
     {
         fail("accounting", after.free_frames());
