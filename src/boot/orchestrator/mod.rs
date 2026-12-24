@@ -4016,7 +4016,7 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         arch::x86_64::halt_forever();
     }
 
-    arch::x86_64::serial::write_str("[ OK ] Dedicated 64 KiB bootstrap stack bounds validated\r\n");
+    arch::x86_64::serial::write_str("[ OK ] Dedicated 80 KiB bootstrap stack bounds validated\r\n");
     arch::x86_64::serial::write_str("[STACK] phase=pre_cr3_transition start=");
     arch::x86_64::serial::write_hex_u64(bootstrap_stack.start());
     arch::x86_64::serial::write_str(" end=");

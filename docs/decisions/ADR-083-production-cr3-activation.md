@@ -6,7 +6,7 @@ address-space lifecycle) and `ZYR.02.03`. This is the first
 package that changes the normal production boot's active root;
 it is not accepted until that CI passes. The default ELF changes
 intentionally: 487,904 B, sha256
-`c008712a4ef4b584d87138d6387aae7b232c0f9ace60ac6b3ac434478d19aeee`
+`c8749aaa087cd1143914e81bacddfd170a491bfd32e16b6eccde5382a20a1f34`
 (local release build; was 480,304 B before GATE-01).
 
 ## Context

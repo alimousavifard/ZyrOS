@@ -59,14 +59,14 @@
       "lifecycle": "Early boot; stack remains the active bootstrap stack through current boot orchestration.",
       "criticality": "safety-critical",
       "review_priority": "P2",
-      "capacity_bytes": 65536,
+      "capacity_bytes": 81920,
       "optimization_hypothesis": "Use per-profile high-water measurements and call-path analysis before considering a smaller stack.",
       "safety_constraints": [
         "Preserve exception and interrupt safety margins.",
         "Include all nested call paths and worst-case rollback paths.",
         "Do not shrink based only on the current nine QEMU profiles."
       ],
-      "notes": "The latest accepted exact-commit CI Run 49147003699 observed 49,032 bytes minimum headroom (16,248 bytes maximum high-water use after the 256-byte canary reserve). A 32 KiB stack would not preserve the 16 KiB engineering reserve; do not shrink without broader worst-case proof.",
+      "notes": "GATE-01 (ADR-083) grew the stack from 64 KiB to 80 KiB: gate and retention code pushed the deepest profile (cr3-scheduler) to 32,664 bytes headroom, below the unchanged 32 KiB gate; with 80 KiB its observed headroom is 49,016 bytes and the normal boot final headroom is 57,928 bytes (local QEMU evidence, exact-commit CI pending). Do not shrink without broader worst-case proof.",
       "owner": "arch::x86_64::entry",
       "alignment_bytes": 4096,
       "occupancy_status": "unknown",

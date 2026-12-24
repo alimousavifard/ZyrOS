@@ -1676,7 +1676,7 @@ if ! grep -Fq '[DEBUG] ZYROS_GUARDED_KERNEL_REGION_PASSED' "$DEBUGCON_LOG" 2>/de
 fi
 
 
-if ! grep -Fq '[ OK ] Dedicated 64 KiB bootstrap stack bounds validated' "$SERIAL_LOG" 2>/dev/null; then
+if ! grep -Fq '[ OK ] Dedicated 80 KiB bootstrap stack bounds validated' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: the dedicated kernel bootstrap stack was not validated." >&2
   exit 1
 fi

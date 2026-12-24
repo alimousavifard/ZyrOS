@@ -35,7 +35,7 @@ Require exact-commit CI with all 33 smoke profiles and all
 controls before accepting GATE-01. Until then production CR3
 activation is a candidate, not accepted. The default ELF changes
 intentionally: 487,904 B, sha256
-`c008712a4ef4b584d87138d6387aae7b232c0f9ace60ac6b3ac434478d19aeee`
+`c8749aaa087cd1143914e81bacddfd170a491bfd32e16b6eccde5382a20a1f34`
 (local release build; was 480,304 B before GATE-01).
 
 ## Historical UM-02b candidate before CI run 51523387283
