@@ -1,3 +1,32 @@
+## UM-02a — processes and syscall ABI v0
+
+- `feat(user): prove processes and syscall ABI v0 in isolation`
+- Based on `7b2948065ae5815165ebbc07d39cd13092a69113` on `main`.
+  UM-01 was accepted in exact-commit CI run `51467032414` (#396)
+  on 2026-12-24 (PR #15, head `9a97af6`, 4m24s total, job 4m21s,
+  all 31 profiles) and squash-merged as that commit. Acceptance is
+  recorded in STATUS, README, PROJECT_COMPLETION, WBS, ADR-080 and
+  the decisions index.
+- Require processes and syscall ABI v0 in an isolated q35 image
+  (32nd profile): three processes in own roots with the kernel
+  half shared literally (candidate for A, cloned roots for B and
+  C), same user window VA in every root, cooperative dispatch
+  with IF=0 and a CR3 switch per dispatch, resume-after-syscall
+  via `yield`, append-only ABI v0 (`exit`/`write`/`yield`/
+  `getpid` over the DPL3 `int 0x80` gate, unknown number
+  `-ENOSYS`, invalid write pointer `-EFAULT` with bounded copyin
+  validation and checksummed evidence), A exiting 42 after the
+  error-path script, B killed probing an A-only VA and C killed
+  writing its code page (W^X) under exact conjunctive
+  authorization with survivors continuing, exact accounting
+  identities recomputed by replay, teardown restoring gate/
+  descriptors/rsp0/additions/frames exactly, and full
+  candidate-frame reclamation, with host model tests and
+  independent replay. SMEP/SMAP enabled only if advertised, CR4
+  restored exactly. No preemption of user code (UM-02b), ELF
+  loading, `syscall/sysret`, production activation, or
+  production-boot change; the NO-GO boundary is unchanged.
+
 ## UM-01 — ring-3 entry/exit
 
 - `feat(user): prove ring-3 entry and exit in isolation`

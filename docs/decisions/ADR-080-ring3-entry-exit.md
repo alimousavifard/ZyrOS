@@ -1,10 +1,13 @@
 # ADR-080 — Ring-3 entry/exit proof
 
-Status: UM-01 candidate, pending exact-commit CI with all 31 smoke
-profiles. WBS `ZYR.02.03` (process, address-space and syscall
-architecture). Production CR3 activation remains NO-GO; this
-package does not change the production boot or set
-`rollback_mechanism_verified`.
+Status: Accepted for the UM-01 scope. Exact-commit CI run
+51467032414 (#396) passed on 2026-12-24 for PR #15 head
+`9a97af6e31023bc7b4b43ae95690e5eb1fa84c4b` in 4m24s total (job
+4m21s) with all 31 smoke profiles; squash-merged to `main` as
+`7b2948065ae5815165ebbc07d39cd13092a69113`. WBS `ZYR.02.03`
+(process, address-space and syscall architecture). Production CR3
+activation remains NO-GO; this package does not change the
+production boot or set `rollback_mechanism_verified`.
 
 ## Context
 
