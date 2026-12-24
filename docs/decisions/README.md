@@ -79,6 +79,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [081](ADR-081-process-syscall-abi.md) | Processes and syscall ABI v0 | UM-02a accepted in CI run 51517096910 (PR #16, merged d3d14e9) |
 | [082](ADR-082-timer-preemption-sleep.md) | Timer preemption and sleep for processes | UM-02b accepted in CI run 51523387283 (PR #17, merged 1b533ac) |
 | [083](ADR-083-production-cr3-activation.md) | Production CR3 activation after verified rollback | GATE-01 accepted in CI run 51638438635 (PR #18, merged efa5f47) |
-| [084](ADR-084-production-runtime-tick-scheduler.md) | Live production runtime: tick and scheduler in normal boot | GATE-02a candidate pending CI |
+| [084](ADR-084-production-runtime-tick-scheduler.md) | Live production runtime: tick and scheduler in normal boot | GATE-02a accepted in CI run 51652696895 (PR #19, merged c76f036) |
+| [085](ADR-085-production-init-process.md) | Embedded init process in normal boot | GATE-02b candidate pending CI |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.

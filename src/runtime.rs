@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! GATE-02a production runtime state machine (ADR-084).
+//! GATE-02 production runtime state machine (ADR-084/085).
 //!
 //! Pure, allocation-free model of the normal-boot live runtime:
 //! construction on the committed production root, permanent APIC
@@ -28,6 +28,15 @@ pub const QUANTUM_TICKS: u64 = 4;
 pub const WORKERS: u64 = 4;
 /// Tick-cap watchdog: a wedged workload fails instead of hanging.
 pub const TICK_CAP: u64 = 512;
+/// Init-phase tick-cap watchdog (process TICK_CAP, UM-02b).
+pub const INIT_TICK_CAP: u64 = 1024;
+/// Embedded init process identity in production (GATE-02b).
+pub const INIT_PID: u64 = 1;
+/// Init sleep request in ticks; observed wake must be >= this.
+pub const INIT_SLEEP_TICKS: u64 = 32;
+/// Minimum init preemptions (quantum-expiry switch-outs to the
+/// dispatcher) across its compute phase; floor, not exact.
+pub const INIT_MIN_PREEMPTIONS: u64 = 4;
 /// Minimum preemptions per compute worker (floor, not exact).
 pub const MIN_PREEMPTIONS_PER_WORKER: u64 = 4;
 /// Heap arena frames claimed from Buddy and retained (KH-01 size).
@@ -37,8 +46,12 @@ pub const STACK_FRAMES_PER_WORKER: u64 = 4;
 /// New page-table frames retained for the APIC and guarded-stack
 /// windows (PDPT, two PDs, two PTs under one PML4 slot).
 pub const TABLE_FRAMES: u64 = 5;
+/// Init frames retained: cloned root + PDPT + PD + PT + code +
+/// data + 4 stack pages (guard is a non-present marker).
+pub const INIT_FRAMES: u64 = 10;
 /// Exact Buddy frame delta of the whole runtime construction.
-pub const BUDDY_DELTA_FRAMES: u64 = ARENA_FRAMES + WORKERS * STACK_FRAMES_PER_WORKER + TABLE_FRAMES;
+pub const BUDDY_DELTA_FRAMES: u64 =
+    ARENA_FRAMES + WORKERS * STACK_FRAMES_PER_WORKER + TABLE_FRAMES + INIT_FRAMES;
 /// Guard pages in the worker-stack window (one below each stack
 /// plus one trailing guard), all non-present.
 pub const GUARD_PAGES: u64 = WORKERS + 1;
@@ -50,8 +63,12 @@ pub enum RuntimeState {
     Calibrated,
     Gated,
     Live,
+    WorkersDone,
+    InitLive,
     Stopping,
     TerminalClean,
+    TerminalKill,
+    TerminalFail,
     Fail,
 }
 
@@ -63,8 +80,12 @@ impl RuntimeState {
             Self::Calibrated => "calibrated",
             Self::Gated => "gated",
             Self::Live => "live",
+            Self::WorkersDone => "workers-done",
+            Self::InitLive => "init-live",
             Self::Stopping => "stopping",
             Self::TerminalClean => "terminal-clean",
+            Self::TerminalKill => "terminal-kill",
+            Self::TerminalFail => "terminal-fail",
             Self::Fail => "fail",
         }
     }
@@ -103,6 +124,9 @@ pub enum TickClass {
     WorkerQuantum,
     WorkerSolo,
     WorkerPreempt,
+    UserQuantum,
+    UserPreempt,
+    UserSolo,
     Idle,
     Kernel,
 }
@@ -126,6 +150,28 @@ pub struct RuntimeEvidence {
     pub wakes: u64,
     pub exits: u64,
     pub buddy_delta_frames: u64,
+    // GATE-02b init phase evidence.
+    pub init_ticks: u64,
+    pub init_eois: u64,
+    pub init_isr_evidence: u64,
+    pub init_spurious: u64,
+    pub init_kernel_ticks: u64,
+    pub init_quantum_ticks: u64,
+    pub init_preempt_ticks: u64,
+    pub init_solo_ticks: u64,
+    pub init_idle_ticks: u64,
+    pub init_preemptions: u64,
+    pub init_dispatches: u64,
+    pub init_yields: u64,
+    pub init_sleeps: u64,
+    pub init_wakes: u64,
+    pub init_sleep_observed: u64,
+    pub init_write_ok: u64,
+    pub init_write_efault: u64,
+    pub init_enosys: u64,
+    pub init_getpid: u64,
+    pub init_exit_code: u64,
+    pub init_faults: u64,
 }
 
 impl RuntimeEvidence {
@@ -153,6 +199,31 @@ impl RuntimeEvidence {
             && self.sleeps > 0
             && self.yields > 0
             && self.buddy_delta_frames == BUDDY_DELTA_FRAMES
+            && self.init_ticks > 0
+            && self.init_ticks < INIT_TICK_CAP
+            && self.init_eois == self.init_ticks
+            && self.init_isr_evidence == self.init_ticks
+            && self.init_spurious == 0
+            && self.init_kernel_ticks == 0
+            && self.init_ticks
+                == self.init_quantum_ticks
+                    + self.init_preempt_ticks
+                    + self.init_solo_ticks
+                    + self.init_idle_ticks
+            && self.init_preemptions >= INIT_MIN_PREEMPTIONS
+            && self.init_preempt_ticks == self.init_preemptions
+            && self.init_dispatches > self.init_preemptions
+            && self.init_yields >= 1
+            && self.init_sleeps == 1
+            && self.init_wakes == 1
+            && self.init_sleep_observed >= INIT_SLEEP_TICKS
+            && self.init_idle_ticks > 0
+            && self.init_write_ok == 1
+            && self.init_write_efault == 1
+            && self.init_enosys == 1
+            && self.init_getpid == 1
+            && self.init_exit_code == 0
+            && self.init_faults == 0
     }
 }
 
@@ -160,6 +231,7 @@ impl RuntimeEvidence {
 pub struct RuntimeModel {
     state: RuntimeState,
     ticks: u64,
+    init_ticks: u64,
     stops: u64,
 }
 
@@ -174,6 +246,7 @@ impl RuntimeModel {
         Self {
             state: RuntimeState::Constructed,
             ticks: 0,
+            init_ticks: 0,
             stops: 0,
         }
     }
@@ -184,6 +257,10 @@ impl RuntimeModel {
 
     pub const fn ticks(self) -> u64 {
         self.ticks
+    }
+
+    pub const fn init_ticks(self) -> u64 {
+        self.init_ticks
     }
 
     pub const fn stops(self) -> u64 {
@@ -218,36 +295,71 @@ impl RuntimeModel {
     /// Stage masked periodic, load the plan, unmask, first
     /// dispatch. A second arm is rejected, never repeated.
     pub fn arm(&mut self) -> Result<(), RuntimeError> {
-        if matches!(self.state, RuntimeState::Live | RuntimeState::Stopping) {
+        if matches!(
+            self.state,
+            RuntimeState::Live
+                | RuntimeState::WorkersDone
+                | RuntimeState::InitLive
+                | RuntimeState::Stopping
+        ) {
             self.state = RuntimeState::Fail;
             return Err(RuntimeError::DoubleArm);
         }
         self.transition(RuntimeState::Gated, RuntimeState::Live)
     }
 
-    /// One delivered tick, classified exactly once. Reaching the
-    /// cap is the watchdog failure; a kernel-class tick fails.
+    /// One delivered tick, classified exactly once. Worker phase
+    /// and init phase have separate watchdog caps; a kernel-class
+    /// tick fails in either phase.
     pub fn tick(&mut self, class: TickClass) -> Result<(), RuntimeError> {
-        if self.state != RuntimeState::Live {
-            self.state = RuntimeState::Fail;
-            return Err(RuntimeError::IllegalTransition);
-        }
         if class == TickClass::Kernel {
             self.state = RuntimeState::Fail;
             return Err(RuntimeError::KernelTick);
         }
-        self.ticks += 1;
-        if self.ticks >= TICK_CAP {
-            self.state = RuntimeState::Fail;
-            return Err(RuntimeError::TickCap);
+        match self.state {
+            RuntimeState::Live => {
+                self.ticks += 1;
+                if self.ticks >= TICK_CAP {
+                    self.state = RuntimeState::Fail;
+                    return Err(RuntimeError::TickCap);
+                }
+                Ok(())
+            }
+            RuntimeState::InitLive => {
+                self.init_ticks += 1;
+                if self.init_ticks >= INIT_TICK_CAP {
+                    self.state = RuntimeState::Fail;
+                    return Err(RuntimeError::TickCap);
+                }
+                Ok(())
+            }
+            _ => {
+                self.state = RuntimeState::Fail;
+                Err(RuntimeError::IllegalTransition)
+            }
         }
-        Ok(())
+    }
+
+    /// Worker phase complete and its tick controlled-stopped;
+    /// init construction happens in this state with IF clear.
+    pub fn workers_done(&mut self) -> Result<(), RuntimeError> {
+        self.transition(RuntimeState::Live, RuntimeState::WorkersDone)
+    }
+
+    /// Init gates/descriptors installed, timer re-armed under the
+    /// user-preempt handler, first init dispatch imminent.
+    pub fn init_arm(&mut self) -> Result<(), RuntimeError> {
+        if self.state == RuntimeState::InitLive {
+            self.state = RuntimeState::Fail;
+            return Err(RuntimeError::DoubleArm);
+        }
+        self.transition(RuntimeState::WorkersDone, RuntimeState::InitLive)
     }
 
     /// Spurious entries count and never EOI; any spurious entry
     /// makes the terminal audit a classed failure.
     pub fn spurious(&mut self) -> Result<(), RuntimeError> {
-        if self.state != RuntimeState::Live {
+        if !matches!(self.state, RuntimeState::Live | RuntimeState::InitLive) {
             self.state = RuntimeState::Fail;
             return Err(RuntimeError::IllegalTransition);
         }
@@ -262,7 +374,7 @@ impl RuntimeModel {
             self.state = RuntimeState::Fail;
             return Err(RuntimeError::DoubleStop);
         }
-        self.transition(RuntimeState::Live, RuntimeState::Stopping)?;
+        self.transition(RuntimeState::InitLive, RuntimeState::Stopping)?;
         self.stops = 1;
         Ok(())
     }
@@ -275,7 +387,10 @@ impl RuntimeModel {
             self.state = RuntimeState::Fail;
             return Err(RuntimeError::IllegalTransition);
         }
-        if evidence.ticks != self.ticks || !evidence.is_clean() {
+        if evidence.ticks != self.ticks
+            || evidence.init_ticks != self.init_ticks
+            || !evidence.is_clean()
+        {
             self.state = RuntimeState::Fail;
             return Err(RuntimeError::Accounting);
         }
@@ -312,6 +427,27 @@ mod tests {
             wakes: 8,
             exits: WORKERS,
             buddy_delta_frames: BUDDY_DELTA_FRAMES,
+            init_ticks: 80,
+            init_eois: 80,
+            init_isr_evidence: 80,
+            init_spurious: 0,
+            init_kernel_ticks: 0,
+            init_quantum_ticks: 30,
+            init_preempt_ticks: 10,
+            init_solo_ticks: 0,
+            init_idle_ticks: 40,
+            init_preemptions: 10,
+            init_dispatches: 14,
+            init_yields: 1,
+            init_sleeps: 1,
+            init_wakes: 1,
+            init_sleep_observed: 32,
+            init_write_ok: 1,
+            init_write_efault: 1,
+            init_enosys: 1,
+            init_getpid: 1,
+            init_exit_code: 0,
+            init_faults: 0,
         }
     }
 
@@ -324,6 +460,11 @@ mod tests {
         for _ in 0..ticks {
             model.tick(TickClass::WorkerQuantum).unwrap();
         }
+        model.workers_done().unwrap();
+        model.init_arm().unwrap();
+        for _ in 0..80 {
+            model.tick(TickClass::UserQuantum).unwrap();
+        }
         model
     }
 
@@ -334,7 +475,9 @@ mod tests {
         assert_eq!(QUANTUM_TICKS, 4);
         assert_eq!(WORKERS, 4);
         assert_eq!(TICK_CAP, 512);
-        assert_eq!(BUDDY_DELTA_FRAMES, 64 + 16 + 5);
+        assert_eq!(BUDDY_DELTA_FRAMES, 64 + 16 + 5 + 10);
+        assert_eq!(INIT_FRAMES, 10);
+        assert_eq!(INIT_PID, 1);
         assert_eq!(GUARD_PAGES, 5);
     }
 
@@ -376,9 +519,36 @@ mod tests {
 
     #[test]
     fn tick_cap_is_watchdog_failure() {
-        let mut model = live_model(TICK_CAP - 1);
+        let mut model = RuntimeModel::new();
+        model.publish().unwrap();
+        model.calibrate().unwrap();
+        model.gate().unwrap();
+        model.arm().unwrap();
+        for _ in 0..TICK_CAP - 1 {
+            model.tick(TickClass::WorkerQuantum).unwrap();
+        }
         assert_eq!(model.tick(TickClass::Idle), Err(RuntimeError::TickCap));
         assert_eq!(model.state(), RuntimeState::Fail);
+        // Init phase has its own cap.
+        let mut model = live_model(10);
+        for _ in 80..INIT_TICK_CAP - 1 {
+            model.tick(TickClass::UserQuantum).unwrap();
+        }
+        assert_eq!(model.tick(TickClass::Idle), Err(RuntimeError::TickCap));
+    }
+
+    #[test]
+    fn init_phase_order_enforced() {
+        let mut model = RuntimeModel::new();
+        model.publish().unwrap();
+        model.calibrate().unwrap();
+        model.gate().unwrap();
+        model.arm().unwrap();
+        // Init cannot arm before workers finish; stop cannot
+        // happen from the worker phase.
+        assert!(model.init_arm().is_err());
+        let mut model = live_model(10);
+        assert_eq!(model.init_arm(), Err(RuntimeError::DoubleArm));
     }
 
     #[test]
@@ -435,6 +605,36 @@ mod tests {
             },
             RuntimeEvidence {
                 deferred_preemptions: good.preemptions + 1,
+                ..good
+            },
+            RuntimeEvidence {
+                init_eois: 79,
+                ..good
+            },
+            RuntimeEvidence {
+                init_kernel_ticks: 1,
+                ..good
+            },
+            RuntimeEvidence {
+                init_preemptions: 3,
+                init_preempt_ticks: 3,
+                init_quantum_ticks: good.init_quantum_ticks + 7,
+                ..good
+            },
+            RuntimeEvidence {
+                init_sleep_observed: 31,
+                ..good
+            },
+            RuntimeEvidence {
+                init_exit_code: 1,
+                ..good
+            },
+            RuntimeEvidence {
+                init_faults: 1,
+                ..good
+            },
+            RuntimeEvidence {
+                init_write_efault: 0,
                 ..good
             },
         ];

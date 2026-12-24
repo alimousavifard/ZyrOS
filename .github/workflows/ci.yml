@@ -1142,7 +1142,7 @@ jobs:
       - name: Replay CR3 gate evidence and verify profile isolation
         run: python3 scripts/check_cr3_gate.py --replay-dir build --require-gate
 
-      - name: Replay production runtime evidence and verify profile isolation
+      - name: Replay production runtime and init evidence and verify profile isolation
         run: python3 scripts/check_runtime_gate.py --replay-dir build --require-runtime
 
       - name: Replay both IRQ probes and verify isolation from all controls

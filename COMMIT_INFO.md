@@ -1,3 +1,30 @@
+## GATE-02b — embedded init process in normal boot
+
+- `feat(runtime): run embedded init process in normal boot (GATE-02b)`
+- Based on `c76f0364be69a8be1dbfc4744b7ab5cb305537fa` on `main`.
+  GATE-02a was accepted in exact-commit CI Run #405
+  (`51652696895`, 5m2s total, job 4m58s, all 33 profiles) on
+  `aac2044` on 2026-12-24; PR #19 squash-merged as that
+  commit. Acceptance is recorded in STATUS, README,
+  PROJECT_COMPLETION, WBS, ADR-084 and the decisions index.
+- Embedded init (pid 1) in the normal profile only (ADR-085,
+  no new profile; count stays 33): after the GATE-02a worker
+  phase controlled-stops, claim 10 retained Buddy frames
+  (exact runtime delta 95), clone the production kernel half
+  byte-exact into init's own root (6 user leaves, guard,
+  16 KiB stack), install permanent user descriptors, rsp0
+  entry stack and DPL3 `int 0x80` gate, swap timer gates to
+  the user-preempt handler, and dispatch init under the live
+  tick: getpid, banner write, 24M compute across solo
+  quantum preemptions to the dispatcher, sleep(32), yield,
+  `-EFAULT`/`-ENOSYS` probes, exit(0) `terminal=clean`.
+  Authorized fault kills init (`terminal=kill`, kernel stays
+  alive, no restart); non-zero exit is `terminal=fail`; the
+  checker rejects kill/fail. Capacity-fallback boots record
+  `[RT-SKIP] class=buddy-capacity`; isolated profiles carry
+  zero `[RT-` records. Candidate pending exact-commit CI
+  with all 33 profiles; not accepted until it passes.
+
 ## GATE-02a — live production tick and scheduler
 
 - `feat(runtime): run live tick and scheduler in normal boot (GATE-02a)`

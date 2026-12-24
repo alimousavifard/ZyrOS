@@ -1,43 +1,43 @@
-## GATE-02a — live production tick and scheduler candidate pending CI
+## GATE-02b — embedded init process candidate pending CI
 
-Exact-commit CI Run #403
-([51638438635](https://github.com/alimousavifard/ZyrOS/actions/runs/51638438635),
-3m55s total, job 3m52s, all 33 profiles) passed on `6e6f5c8`
-on 2026-12-24; PR #18 squash-merged to `main` as
-`efa5f473baa408d210a3be7c24438c611602e7c1`. Accept GATE-01 for
-the ADR-083 scope: production root active every normal boot,
-interrupts still off, no post-commit rollback. (Run #402,
-`51543666781`, 1m54s, had failed before any QEMU boot on a
-stale `docs/resource-workspaces.json` bootstrap-stack size,
-65536 vs 81920; fix `6e6f5c8`.) Live runtime in normal boot
-is the next package.
+Exact-commit CI Run #405
+([51652696895](https://github.com/alimousavifard/ZyrOS/actions/runs/51652696895),
+5m2s total, job 4m58s, all 33 profiles) passed on `aac2044`
+on 2026-12-24; PR #19 squash-merged to `main` as
+`c76f0364be69a8be1dbfc4744b7ab5cb305537fa`. Accept GATE-02a
+for the ADR-084 scope: permanent APIC publication into the
+production root, live periodic tick and schedpol scheduler
+with kernel workers in normal boot, controlled stop
+`terminal=clean`, count-based evidence, profile count 33.
 
-[ADR-084](decisions/ADR-084-production-runtime-tick-scheduler.md)
-documents the GATE-02a candidate (`ZYR.03.03`, `ZYR.02.03`),
-the first half of the approved GATE-02 split. After the final
-Buddy commit on the production root, normal boot claims and
-retains the 64-frame heap arena, publishes the exact-UC APIC
-window permanently into the active root (atomic PTE CAS, PAT
-alias audit, no unmap, no baseline restore), calibrates and
-audits the LAPIC with IF=0, installs permanent 0x40/0xFF
-gates, and runs the schedpol policy engine verbatim (Q=4,
-four kernel compute workers on guarded stacks, sleep/yield/
-heap-lock script, boot `sti; hlt` idle, `kernel_ticks=0`,
-512-tick watchdog, count-based evidence with no late bound).
-Controlled stop (`terminal=clean`, initial count 0, LVTT
-masked, everything retained) returns to the one terminal
-path. Exact Buddy delta is 85 frames (64 arena + 16 stack +
-5 table). The runtime runs in the normal profile only;
-isolated profiles carry zero `[RT-` records and
-capacity-fallback boots record exactly one
+[ADR-085](decisions/ADR-085-production-init-process.md)
+documents the GATE-02b candidate (`ZYR.03.03`, `ZYR.02.03`),
+the second half of the approved GATE-02 split. After the
+worker phase controlled-stops, normal boot claims 10
+retained Buddy frames, clones the production kernel half
+byte-exact into init's own root (6 user leaves, guard,
+16 KiB stack), installs permanent user descriptors, rsp0
+entry stack and DPL3 `int 0x80` gate, swaps timer gates to
+the user-preempt handler, and dispatches embedded init
+(pid 1): getpid, banner write (len + checksum evidence),
+24M compute across solo quantum preemptions to the
+dispatcher, sleep(32), yield, `-EFAULT`/`-ENOSYS` probes,
+exit(0). Clean exit is `terminal=clean`; an authorized
+fault kills init (`terminal=kill`, kernel stays alive, no
+restart); non-zero exit is `terminal=fail`; the checker
+rejects kill/fail. Exact Buddy delta is 95 frames
+(64 arena + 16 worker stacks + 5 table + 10 init). Runtime
+runs in the normal profile only; isolated profiles carry
+zero `[RT-` records and capacity-fallback boots exactly one
 `[RT-SKIP] class=buddy-capacity`. Profile count stays 33.
 
 Require exact-commit CI with all 33 smoke profiles and all
-controls before accepting GATE-02a. Until then live
-production interrupts are a candidate, not accepted. The
-default ELF changes intentionally: 521,984 B, sha256
-`62684989ddb439068ae454c61c032f0053088fbae4bb23ce18bd1fd9e74ca49f`
-(local release build; was 487,904 B before GATE-02a).
+controls before accepting GATE-02b. Until then production
+ring 3 is a candidate, not accepted. The default ELF
+changes intentionally: 548,224 B, sha256 `356fef87d126f152a2de138b8fde0e9dd87bdd65a75350598ad268b75007dc5b`
+(local release build; was 521,984 B after GATE-02a).
+
+## Historical GATE-02a candidate before CI Run #405
 
 ## Historical GATE-01 candidate before CI Run #403
 

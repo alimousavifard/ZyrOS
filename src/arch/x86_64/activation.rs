@@ -1970,7 +1970,12 @@ extern "C" {
     feature = "qemu-cr3-scheduler-test",
     feature = "qemu-user-mode-test",
     feature = "qemu-user-process-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 pub fn smep_smap_advertised() -> (bool, bool) {
     let maximum_leaf = __cpuid(0).eax;
@@ -1994,7 +1999,12 @@ pub fn smep_smap_advertised() -> (bool, bool) {
     feature = "qemu-cr3-scheduler-test",
     feature = "qemu-user-mode-test",
     feature = "qemu-user-process-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 pub unsafe fn enable_smep_smap_if_advertised() -> u64 {
     let (smep, smap) = smep_smap_advertised();
@@ -2022,7 +2032,12 @@ pub unsafe fn enable_smep_smap_if_advertised() -> u64 {
     feature = "qemu-cr3-scheduler-test",
     feature = "qemu-user-mode-test",
     feature = "qemu-user-process-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 pub unsafe fn restore_cr4(prior: u64) {
     if unsafe { read_current_cr4() } != prior {
@@ -2036,7 +2051,12 @@ pub unsafe fn restore_cr4(prior: u64) {
     feature = "qemu-cr3-scheduler-test",
     feature = "qemu-user-mode-test",
     feature = "qemu-user-process-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 pub fn current_cr4() -> u64 {
     unsafe { read_current_cr4() }

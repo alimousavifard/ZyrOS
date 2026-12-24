@@ -14,7 +14,12 @@ use core::mem::size_of;
 #[cfg(any(
     feature = "qemu-user-mode-test",
     feature = "qemu-user-process-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 use core::sync::atomic::AtomicU64;
 use core::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -88,13 +93,23 @@ static INITIALIZED: AtomicBool = AtomicBool::new(false);
 #[cfg(any(
     feature = "qemu-user-mode-test",
     feature = "qemu-user-process-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 static USER_DESCRIPTORS_INSTALLED: AtomicBool = AtomicBool::new(false);
 #[cfg(any(
     feature = "qemu-user-mode-test",
     feature = "qemu-user-process-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 static USER_ENTRY_RSP0: AtomicU64 = AtomicU64::new(0);
 
@@ -351,7 +366,12 @@ pub fn active_contract_valid() -> bool {
     #[cfg(any(
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     ))]
     let limit_entries = if USER_DESCRIPTORS_INSTALLED.load(Ordering::Acquire) {
         used_entries + 2
@@ -361,7 +381,12 @@ pub fn active_contract_valid() -> bool {
     #[cfg(not(any(
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     )))]
     let limit_entries = used_entries;
     let expected_limit = match limit_entries
@@ -422,7 +447,12 @@ pub fn active_contract_valid() -> bool {
     #[cfg(any(
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     ))]
     let expected_rsp0 = if USER_DESCRIPTORS_INSTALLED.load(Ordering::Acquire) {
         USER_ENTRY_RSP0.load(Ordering::Acquire)
@@ -432,13 +462,23 @@ pub fn active_contract_valid() -> bool {
     #[cfg(not(any(
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     )))]
     let expected_rsp0 = core::ptr::addr_of!(__zyros_bootstrap_stack_top) as u64;
     #[cfg(any(
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     ))]
     if USER_DESCRIPTORS_INSTALLED.load(Ordering::Acquire) {
         // Window state: exact user descriptors after the TSS descriptor.
@@ -467,7 +507,12 @@ pub fn active_contract_valid() -> bool {
 #[cfg(any(
     feature = "qemu-user-mode-test",
     feature = "qemu-user-process-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 pub fn install_user_descriptors(entry_rsp0: u64) -> Option<(u16, u16)> {
     if entry_rsp0 == 0 || entry_rsp0 & 0xf != 0 {
@@ -543,7 +588,12 @@ pub fn install_user_descriptors(entry_rsp0: u64) -> Option<(u16, u16)> {
 #[cfg(any(
     feature = "qemu-user-mode-test",
     feature = "qemu-user-process-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 pub fn remove_user_descriptors() -> bool {
     if !USER_DESCRIPTORS_INSTALLED.load(Ordering::Acquire) {
@@ -588,7 +638,12 @@ pub fn remove_user_descriptors() -> bool {
 #[cfg(any(
     feature = "qemu-user-mode-test",
     feature = "qemu-user-process-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 pub fn rsp0() -> u64 {
     let tss_ptr = unsafe { core::ptr::addr_of!(ZYROS_TSS.0) };
@@ -599,7 +654,12 @@ pub fn rsp0() -> u64 {
 #[cfg(any(
     feature = "qemu-user-mode-test",
     feature = "qemu-user-process-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 pub fn bootstrap_rsp0() -> u64 {
     core::ptr::addr_of!(__zyros_bootstrap_stack_top) as u64

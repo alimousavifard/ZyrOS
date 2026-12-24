@@ -41,7 +41,12 @@ const GUARD_PAGE_MARKER: u64 = 1 << 9;
 #[cfg(any(
     feature = "qemu-user-mode-test",
     feature = "qemu-user-process-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LeafBranch {
@@ -83,7 +88,12 @@ const fn is_valid_any_intermediate_entry(entry: u64, child_physical_address: u64
     #[cfg(any(
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     ))]
     {
         is_valid_intermediate_entry(entry, child_physical_address)
@@ -92,7 +102,12 @@ const fn is_valid_any_intermediate_entry(entry: u64, child_physical_address: u64
     #[cfg(not(any(
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     )))]
     {
         is_valid_intermediate_entry(entry, child_physical_address)
@@ -127,7 +142,12 @@ const fn user_intermediate_entry_policy_probe(expected: u64, child: u64) -> bool
     #[cfg(any(
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     ))]
     {
         is_valid_user_intermediate_entry(expected | USER_ACCESSIBLE, child)
@@ -141,7 +161,12 @@ const fn user_intermediate_entry_policy_probe(expected: u64, child: u64) -> bool
     #[cfg(not(any(
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     )))]
     {
         let _ = (expected, child);
@@ -440,7 +465,12 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
     #[cfg(any(
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     ))]
     pub fn map_user_4k<F: PhysicalFrameToken + ?Sized>(
         &mut self,
@@ -522,7 +552,12 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         #[cfg(any(
             feature = "qemu-user-mode-test",
             feature = "qemu-user-process-test",
-            feature = "qemu-user-preempt-test"
+            feature = "qemu-user-preempt-test",
+            not(any(
+                feature = "qemu-buddy-page-table-test",
+                feature = "qemu-irq-entry-test",
+                feature = "qemu-pm-clock-test"
+            ))
         ))]
         {
             self.map_4k_at_physical_with_leaf_flags::<false>(
@@ -533,7 +568,12 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         #[cfg(not(any(
             feature = "qemu-user-mode-test",
             feature = "qemu-user-process-test",
-            feature = "qemu-user-preempt-test"
+            feature = "qemu-user-preempt-test",
+            not(any(
+                feature = "qemu-buddy-page-table-test",
+                feature = "qemu-irq-entry-test",
+                feature = "qemu-pm-clock-test"
+            ))
         )))]
         {
             self.map_4k_at_physical_with_leaf_flags(
@@ -754,7 +794,12 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
     #[cfg(not(any(
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     )))]
     fn map_4k_at_physical(&mut self, mapping: PageMapping) -> Result<(), PageTableBuildError> {
         self.map_4k_at_physical_with_leaf_flags(mapping, 0)
@@ -763,7 +808,12 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
     #[cfg(not(any(
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     )))]
     fn map_4k_at_physical_with_leaf_flags(
         &mut self,
@@ -814,7 +864,12 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
     #[cfg(any(
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     ))]
     fn map_4k_at_physical(&mut self, mapping: PageMapping) -> Result<(), PageTableBuildError> {
         self.map_4k_at_physical_with_leaf_flags::<false>(mapping, 0)
@@ -823,7 +878,12 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
     #[cfg(any(
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     ))]
     fn map_4k_at_physical_with_leaf_flags<const USER: bool>(
         &mut self,
@@ -873,7 +933,12 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             #[cfg(any(
                 feature = "qemu-user-mode-test",
                 feature = "qemu-user-process-test",
-                feature = "qemu-user-preempt-test"
+                feature = "qemu-user-preempt-test",
+                not(any(
+                    feature = "qemu-buddy-page-table-test",
+                    feature = "qemu-irq-entry-test",
+                    feature = "qemu-pm-clock-test"
+                ))
             ))]
             {
                 self.install_4k_leaf_branch(
@@ -885,7 +950,12 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             #[cfg(not(any(
                 feature = "qemu-user-mode-test",
                 feature = "qemu-user-process-test",
-                feature = "qemu-user-preempt-test"
+                feature = "qemu-user-preempt-test",
+                not(any(
+                    feature = "qemu-buddy-page-table-test",
+                    feature = "qemu-irq-entry-test",
+                    feature = "qemu-pm-clock-test"
+                ))
             )))]
             {
                 unreachable!()
@@ -928,7 +998,12 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
     #[cfg(any(
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     ))]
     fn install_4k_leaf(
         &mut self,
@@ -953,7 +1028,12 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
     #[cfg(not(any(
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     )))]
     fn install_4k_leaf(
         &mut self,
@@ -1139,7 +1219,12 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
     #[cfg(any(
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     ))]
     fn install_4k_leaf_branch(
         &mut self,
@@ -1196,7 +1281,12 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
                 #[cfg(any(
                     feature = "qemu-user-mode-test",
                     feature = "qemu-user-process-test",
-                    feature = "qemu-user-preempt-test"
+                    feature = "qemu-user-preempt-test",
+                    not(any(
+                        feature = "qemu-buddy-page-table-test",
+                        feature = "qemu-irq-entry-test",
+                        feature = "qemu-pm-clock-test"
+                    ))
                 ))]
                 LeafBranch::User => is_valid_user_intermediate_entry(entry, child_physical_address),
                 LeafBranch::Guard => is_valid_any_intermediate_entry(entry, child_physical_address),
@@ -1291,7 +1381,12 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
                             | (if cfg!(any(
                                 feature = "qemu-user-mode-test",
                                 feature = "qemu-user-process-test",
-                                feature = "qemu-user-preempt-test"
+                                feature = "qemu-user-preempt-test",
+                                not(any(
+                                    feature = "qemu-buddy-page-table-test",
+                                    feature = "qemu-irq-entry-test",
+                                    feature = "qemu-pm-clock-test"
+                                ))
                             )) && branch == LeafBranch::User
                             {
                                 USER_ACCESSIBLE
@@ -1921,7 +2016,12 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
     #[cfg(any(
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     ))]
     pub fn count_user_mappings(&mut self) -> Result<usize, PageTableBuildError> {
         // Bounded explicit stack, packed u16 entries:

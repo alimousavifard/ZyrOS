@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Replay GATE-02a live production runtime evidence; enforce isolation.
+"""Replay GATE-02 live production runtime evidence; enforce isolation.
 
-Normal boot (ADR-084) publishes the APIC window permanently into
+Normal boot (ADR-084/085) publishes the APIC window permanently into
 the GATE-01 production root, calibrates and audits the LAPIC with
 IF clear, installs permanent 0x40/0xFF gates, runs the schedpol
 policy engine (Q=4, four kernel workers on guarded stacks,
@@ -42,14 +42,21 @@ SLEEPS_PER_WORKER = 2
 HEAP_BLOCKS_PER_WORKER = 16
 CAPACITY = 8
 WORK_UNITS = 6_000_000
-BUDDY_DELTA = 64 + 16 + 5
+BUDDY_DELTA = 64 + 16 + 5 + 10
+INIT_FRAMES = 10
+INIT_TICK_CAP = 1024
+INIT_MIN_PREEMPTIONS = 4
+INIT_SLEEP_TICKS = 32
+INIT_SPIN = 24_000_000
+INIT_WRITE_CHECKSUM = "0x4dcbdaaefdc849ad"
 SKIP = "[RT-SKIP] class=buddy-capacity retained=1"
 
 BASE = re.compile(
     r"\[RT-BASE\] root=(0x[0-9a-f]{16}) gate_retained=(\d+) "
     r"arena_frames=(\d+) table_frames=(\d+) buddy_free_before=(\d+) "
     r"buddy_alloc_before=(\d+) workers=(\d+) quantum=(\d+) "
-    r"tick_cap=(\d+) apic_window=(0x[0-9a-f]{16}) "
+    r"tick_cap=(\d+) init_pid=(\d+) init_frames=(\d+) "
+    r"init_tick_cap=(\d+) apic_window=(0x[0-9a-f]{16}) "
     r"stack_window=(0x[0-9a-f]{16}) if=0"
 )
 APIC = re.compile(
@@ -66,6 +73,23 @@ LIVE = re.compile(
     r"svr_writes=(\d+) gates_permanent=1 retained=1"
 )
 WAKE = re.compile(r"\[RT-WAKE\] seq=(\d+) id=(\d+) source=wake-sequence")
+INIT_BASE = re.compile(
+    r"\[RT-INIT-BASE\] pid=1 root=(0x[0-9a-f]{16}) "
+    r"production_root=(0x[0-9a-f]{16}) frames=10 user_leaves=6 "
+    r"guard=1 kernel_half_equal=1 retained=1 if=0"
+)
+INIT_LIVE = re.compile(
+    r"\[RT-INIT-LIVE\] lvtt=131136 vector=64 spurious_vector=255 "
+    r"syscall_vector=128 quantum=4 pid=1 tick_cap=1024 "
+    r"gates_permanent=1 retained=1"
+)
+INIT_WRITE = re.compile(
+    r"\[RT-INIT-WRITE\] pid=1 len=11 checksum=(0x[0-9a-f]{16})"
+)
+INIT_EXIT = re.compile(
+    r"\[RT-INIT-EXIT\] pid=1 code=0 dispatches=(\d+) "
+    r"syscalls=(\d+) yields=(\d+) terminal=clean"
+)
 RESULT = re.compile(
     r"\[RT-RESULT\] terminal=clean ticks=(\d+) eois=(\d+) "
     r"isr_evidence=(\d+) spurious=(\d+) kernel_ticks=(\d+) "
@@ -79,9 +103,22 @@ RESULT = re.compile(
     r"heap_frees=(\d+) heap_live=(\d+) worker_heap_allocs=(\d+) "
     r"worker_heap_frees=(\d+) buddy_free_before=(\d+) "
     r"buddy_free_after=(\d+) buddy_delta=(\d+) arena_frames=(\d+) "
-    r"stack_frames=(\d+) table_frames=(\d+) guard_pages=(\d+) "
+    r"stack_frames=(\d+) table_frames=(\d+) init_frames=(\d+) "
+    r"guard_pages=(\d+) "
     r"max_watermark=(\d+) min_headroom=(\d+) closure_latched=(\d+) "
-    r"masked_lvt=(\d+) svr_writes=(\d+) retained=1 if=0"
+    r"masked_lvt=(\d+) svr_writes=(\d+) init_pid=(\d+) "
+    r"init_exit_code=(\d+) init_faults=(\d+) init_ticks=(\d+) "
+    r"init_eois=(\d+) init_isr_evidence=(\d+) init_spurious=(\d+) "
+    r"init_kernel_ticks=(\d+) init_quantum_ticks=(\d+) "
+    r"init_preempt_ticks=(\d+) init_solo_ticks=(\d+) "
+    r"init_idle_ticks=(\d+) init_preemptions=(\d+) "
+    r"init_dispatches=(\d+) init_syscalls=(\d+) init_yields=(\d+) "
+    r"init_sleeps=(\d+) init_wakes=(\d+) init_sleep_observed=(\d+) "
+    r"init_sleep_slack_max=(\d+) init_write_ok=(\d+) "
+    r"init_write_efault=(\d+) init_enosys=(\d+) init_getpid=(\d+) "
+    r"init_spin=(\d+) init_error_mask=(\d+) "
+    r"init_closure_latched=(\d+) init_root=(0x[0-9a-f]{16}) "
+    r"retained=1 if=0"
 )
 GATE_ACTIVE = re.compile(
     r"\[GATE-ACTIVE\] active_root=(0x[0-9a-f]{16}) "
@@ -100,15 +137,19 @@ def require(condition, message):
 
 
 def check_runtime(serial):
-    """Verify one complete GATE-02a record set; return evidence."""
+    """Verify one complete GATE-02 record set; return evidence."""
     for forbidden in ("[RT-FAIL]", "[RT-SKIP]", "[PANIC]"):
         require(forbidden not in serial,
                 f"forbidden record {forbidden} in runtime boot")
-    for prefix in ("[RT-BASE]", "[RT-APIC]", "[RT-LIVE]", "[RT-RESULT]"):
+    for prefix in ("[RT-BASE]", "[RT-APIC]", "[RT-LIVE]",
+                   "[RT-INIT-BASE]", "[RT-INIT-LIVE]",
+                   "[RT-INIT-WRITE]", "[RT-INIT-EXIT]", "[RT-RESULT]"):
         require(serial.count(prefix) == 1, f"wrong {prefix} count")
+    require("[RT-INIT-KILL]" not in serial,
+            "init kill in a clean runtime boot")
     require(serial.count("[RT-WAKE]") == WORKERS * SLEEPS_PER_WORKER,
             "wrong [RT-WAKE] count")
-    require(serial.count("[RT-") == 4 + WORKERS * SLEEPS_PER_WORKER,
+    require(serial.count("[RT-") == 8 + WORKERS * SLEEPS_PER_WORKER,
             "unexpected extra [RT- records")
 
     base = BASE.search(serial)
@@ -117,27 +158,48 @@ def check_runtime(serial):
     result = RESULT.search(serial)
     gate = GATE_ACTIVE.search(serial)
     wakes = list(WAKE.finditer(serial))
+    init_base = INIT_BASE.search(serial)
+    init_live = INIT_LIVE.search(serial)
+    init_write = INIT_WRITE.search(serial)
+    init_exit = INIT_EXIT.search(serial)
     for name, match in (("BASE", base), ("APIC", apic), ("LIVE", live),
+                        ("INIT-BASE", init_base), ("INIT-LIVE", init_live),
+                        ("INIT-WRITE", init_write), ("INIT-EXIT", init_exit),
                         ("RESULT", result), ("GATE-ACTIVE", gate)):
         require(match is not None, f"malformed or missing {name} record")
     order = [gate.start(), base.start(), apic.start(), live.start(),
-             wakes[0].start(), result.start()]
+             wakes[0].start(), init_base.start(), init_live.start(),
+             init_write.start(), init_exit.start(), result.start()]
     require(order == sorted(order), "runtime records out of order")
     require(result.start() > wakes[-1].start(),
             "RT-RESULT precedes last RT-WAKE")
+    require(init_base.start() > wakes[-1].start(),
+            "init phase precedes worker wake evidence")
 
     root = base.group(1)
     require(root == gate.group(1) == gate.group(2),
             "RT-BASE root is not the GATE-ACTIVE production root")
+    require(init_base.group(2) == root,
+            "init production_root is not the GATE-ACTIVE root")
+    require(init_base.group(1) != root
+            and int(init_base.group(1), 16) % 4096 == 0,
+            "init root must be its own aligned clone root")
+    require(init_write.group(1) == INIT_WRITE_CHECKSUM,
+            "init banner checksum mismatch")
+
     (gate_retained, arena, table_frames, free_before, alloc_before,
-     workers, quantum, tick_cap) = (int(v) for v in base.groups()[1:9])
-    require(base.group(10) == APIC_WINDOW
-            and base.group(11) == STACK_WINDOW,
+     workers, quantum, tick_cap, init_pid, base_init_frames,
+     init_tick_cap) = (int(v) for v in base.groups()[1:12])
+    require(base.group(13) == APIC_WINDOW
+            and base.group(14) == STACK_WINDOW,
             "runtime windows differ from the reserved windows")
     require(workers == WORKERS and quantum == QUANTUM
             and tick_cap == TICK_CAP, "script geometry mismatch")
     require(arena == 64 and table_frames == 5,
             "arena/table frame geometry mismatch")
+    require(init_pid == 1 and base_init_frames == INIT_FRAMES
+            and init_tick_cap == INIT_TICK_CAP,
+            "init geometry mismatch")
     require(alloc_before == gate_retained and gate_retained > 0,
             "Buddy baseline is not exactly the retained gate frames")
 
@@ -168,7 +230,8 @@ def check_runtime(serial):
     require(svr_writes == (0 if svr & 0x100 else 1),
             "SVR write count inconsistent with baseline")
 
-    v = [int(x) for x in result.groups()]
+    v = [int(x) for x in result.groups()[:-1]]
+    result_init_root = result.groups()[-1]
     (ticks, eois, isr_evidence, spurious, kernel_ticks, quantum_ticks,
      solo_ticks, idle_ticks, stop_ticks, preemptions, deferred,
      preempt_min, preempt_max, switches, yields, sleeps, wakes_n,
@@ -176,8 +239,15 @@ def check_runtime(serial):
      work_total, lock_acq, lock_rel, lock_depth, heap_allocs,
      heap_frees, heap_live, worker_allocs, worker_frees,
      res_free_before, free_after, buddy_delta, res_arena,
-     stack_frames, res_table, guard_pages, max_watermark,
-     min_headroom, closure_latched, res_masked, res_svr) = v
+     stack_frames, res_table, res_init_frames, guard_pages,
+     max_watermark, min_headroom, closure_latched, res_masked,
+     res_svr, res_init_pid, init_exit_code, init_faults, init_ticks,
+     init_eois, init_isr, init_spurious, init_kernel,
+     init_quantum, init_preempt_t, init_solo, init_idle,
+     init_preemptions, init_dispatches, init_syscalls, init_yields,
+     init_sleeps, init_wakes, init_sleep_observed, init_slack,
+     init_write_ok, init_efault, init_enosys, init_getpid,
+     init_spin, init_mask, init_closure) = v
 
     require(0 < ticks < TICK_CAP, "ticks outside the watchdog cap")
     require(eois == ticks and isr_evidence == ticks,
@@ -214,6 +284,7 @@ def check_runtime(serial):
             and free_before - free_after == buddy_delta == BUDDY_DELTA,
             "Buddy delta is not the exact retained geometry")
     require(res_arena == 64 and stack_frames == 16 and res_table == 5
+            and res_init_frames == INIT_FRAMES
             and guard_pages == WORKERS + 1,
             "retained geometry mismatch")
     require(0 < max_watermark < 16 * 1024 - 256
@@ -224,6 +295,35 @@ def check_runtime(serial):
             "arm evidence differs between LIVE and RESULT")
     require(switches >= preemptions + yields + sleeps + exits,
             "switch total below its named components")
+
+    require(res_init_pid == 1 and init_exit_code == 0
+            and init_faults == 0, "init terminal evidence not clean")
+    require(0 < init_ticks < INIT_TICK_CAP
+            and init_eois == init_ticks and init_isr == init_ticks,
+            "init tick/EOI/ISR identity broken")
+    require(init_spurious == 0 and init_kernel == 0,
+            "init spurious/kernel tick is a classed failure")
+    require(init_ticks == init_quantum + init_preempt_t + init_solo
+            + init_idle, "init tick classification does not sum")
+    require(init_preempt_t == init_preemptions
+            and init_preemptions >= INIT_MIN_PREEMPTIONS
+            and init_solo == 0, "init preemption floor not met")
+    require(init_dispatches > init_preemptions
+            and int(init_exit.group(1)) == init_dispatches
+            and int(init_exit.group(2)) == init_syscalls
+            and int(init_exit.group(3)) == init_yields,
+            "init exit record differs from RESULT")
+    require(init_yields == 1 and init_sleeps == 1
+            and init_wakes == 1
+            and init_sleep_observed >= INIT_SLEEP_TICKS
+            and init_idle > 0, "init sleep/yield evidence wrong")
+    require(init_write_ok == 1 and init_efault == 1
+            and init_enosys == 1 and init_getpid == 1
+            and init_spin == INIT_SPIN and init_mask == 0x3,
+            "init syscall script evidence wrong")
+    require(init_closure in (0, 1), "init closure latch not boolean")
+    require(result_init_root == init_base.group(1),
+            "RESULT init_root differs from INIT-BASE root")
 
     wake_ids = []
     for index, match in enumerate(wakes, start=1):
@@ -245,6 +345,8 @@ def check_runtime(serial):
         "idle_ticks": idle_ticks,
         "buddy_delta": buddy_delta,
         "initial_count": initial,
+        "init_ticks": init_ticks,
+        "init_preemptions": init_preemptions,
     }
 
 
@@ -262,7 +364,8 @@ def replay(directory, require_runtime):
                 "runtime-gate replay OK: root={root} ticks={ticks} "
                 "preemptions={preemptions} deferred={deferred} "
                 "idle_ticks={idle_ticks} buddy_delta={buddy_delta} "
-                "initial_count={initial_count}".format(**evidence)
+                "initial_count={initial_count} init_ticks={init_ticks} "
+                "init_preemptions={init_preemptions}".format(**evidence)
             )
         elif path.name in CAPACITY_LOGS:
             require(serial.count("[RT-") == 1 and SKIP in serial,

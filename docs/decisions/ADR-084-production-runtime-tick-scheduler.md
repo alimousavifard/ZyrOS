@@ -1,9 +1,11 @@
 # ADR-084 — Live production runtime: tick and scheduler in normal boot
 
-Status: GATE-02a candidate, pending exact-commit CI with all 33
-smoke profiles. WBS `ZYR.03.03` and `ZYR.02.03`. This is the
-first package with live interrupts in the normal production
-boot; it is not accepted until that CI passes. The default ELF
+Status: GATE-02a accepted. Exact-commit CI Run #405
+(`51652696895`, 5m2s total, job 4m58s, all 33 profiles)
+passed on `aac2044`; PR #19 squash-merged to `main` as
+`c76f0364be69a8be1dbfc4744b7ab5cb305537fa` on 2026-12-24.
+WBS `ZYR.03.03` and `ZYR.02.03`. This is the first package
+with live interrupts in the normal production boot. The default ELF
 changes intentionally: 521,984 B, sha256
 `62684989ddb439068ae454c61c032f0053088fbae4bb23ce18bd1fd9e74ca49f`
 (local release build; was 487,904 B before GATE-02a).

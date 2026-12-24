@@ -108,15 +108,16 @@ def load_registry(path: Path) -> dict[str, Any]:
             raise WorkspaceInventoryError(
                 f"{entry_id}: capacity and element_size_bytes must be supplied together"
             )
-        required_features = entry.get("required_features", [])
-        if (
-            not isinstance(required_features, list)
-            or any(not isinstance(feature, str) or not feature for feature in required_features)
-            or len(required_features) != len(set(required_features))
-        ):
-            raise WorkspaceInventoryError(
-                f"{entry_id}: required_features must be a unique array of non-empty strings"
-            )
+        for field in ("required_features", "excluded_features"):
+            features = entry.get(field, [])
+            if (
+                not isinstance(features, list)
+                or any(not isinstance(feature, str) or not feature for feature in features)
+                or len(features) != len(set(features))
+            ):
+                raise WorkspaceInventoryError(
+                    f"{entry_id}: {field} must be a unique array of non-empty strings"
+                )
     threshold = registry.get("unclassified_symbol_threshold_bytes", 4096)
     if not isinstance(threshold, int) or isinstance(threshold, bool) or threshold < 1:
         raise WorkspaceInventoryError("unclassified_symbol_threshold_bytes must be positive")
@@ -136,6 +137,11 @@ def collect_inventory(
     for entry in registry["entries"]:
         required_features = set(entry.get("required_features", []))
         if not required_features.issubset(enabled_features):
+            continue
+        # GATE-02b: production-only workspaces (compiled when no
+        # isolated test feature is present) declare the features
+        # that exclude them, mirroring the runtime cfg.
+        if set(entry.get("excluded_features", [])) & enabled_features:
             continue
         suffix = entry["symbol_suffix"]
         matches = [symbol for symbol in symbols if symbol["name"].endswith(suffix)]

@@ -13,7 +13,15 @@ mod cr3sched;
 #[cfg(not(feature = "qemu-cr3-rollback-test"))]
 mod gate;
 mod memory;
-#[cfg(any(feature = "qemu-user-process-test", feature = "qemu-user-preempt-test"))]
+#[cfg(any(
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
+))]
 mod process;
 /// GATE-02a (ADR-084): production runtime state machine, normal
 /// profile only. Every QEMU test feature implies one of the three
@@ -51,7 +59,12 @@ mod thread;
 #[cfg(any(
     feature = "qemu-user-mode-test",
     feature = "qemu-user-process-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 mod usermode;
 

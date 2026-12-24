@@ -286,6 +286,13 @@ pub fn is_authorized_kill(event: &UserEvent, expect: &Expectations, pid: u64) ->
     }
 }
 
+/// GATE-02b production kill classification: any CPL3 fault from
+/// init (pid 1) that already passed conjunctive `authorize_event`
+/// kills init exactly once; the kernel survives, no restart.
+pub fn is_authorized_production_kill(event: &UserEvent, pid: u64) -> bool {
+    pid == 1 && event.vector == FAULT_VECTOR && event.cs & 0x3 == 0x3
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessState {
     New,
@@ -1220,6 +1227,20 @@ mod tests {
             mutate(&mut ev);
             assert!(!is_authorized_kill(&ev, &e, 2));
         }
+    }
+
+    #[test]
+    fn production_kill_classification_is_exact() {
+        let mut fault = event();
+        fault.vector = FAULT_VECTOR;
+        assert!(is_authorized_production_kill(&fault, 1));
+        assert!(!is_authorized_production_kill(&fault, 2));
+        let mut syscall = fault;
+        syscall.vector = SYSCALL_VECTOR;
+        assert!(!is_authorized_production_kill(&syscall, 1));
+        let mut kernel = fault;
+        kernel.cs &= !0x3;
+        assert!(!is_authorized_production_kill(&kernel, 1));
     }
 
     #[test]
