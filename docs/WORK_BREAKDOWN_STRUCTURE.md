@@ -38,7 +38,7 @@ a higher level until its dependencies and design are understood.
 | `ZYR.02.01.02.002` | Hardware timer calibration and one-shot timer | Calibration/one-shot substance accepted via WP06-10…13; TM-01 periodic mode accepted in CI run 51390568106 (PR #10, merged dab0fcc, ADR-075, 26th profile), discharging the periodic-mode note (legacy alias B2.2) |
 | `ZYR.02.01.02.003` | Timer/IRQ QEMU proof and route enablement | QEMU proof accepted via WP06-10…13; route enablement (IOAPIC device routing, production-boot interrupts) remains future (legacy aliases B2.3/B2.4) |
 | `ZYR.02.02` | CPU execution and concurrency | KT-01 cooperative kernel threads accepted in CI run 51377921106 (PR #9, merged 79485b7, ADR-074), first package under this row; KS-01a preemptive scheduling mechanism accepted in CI run 51408585145 (PR #11, merged 10dafd2, ADR-076, 27th profile); KS-01b scheduler policy accepted in CI run 51415155561 (PR #12, merged 87be57d, ADR-077, 28th profile); SMP remains future work |
-| `ZYR.02.03` | Process, address-space and syscall architecture | UM-01 ring-3 entry/exit accepted in CI run 51467032414 (PR #15, merged 7b29480, ADR-080, 31st profile); UM-02a processes and syscall ABI v0 candidate pending CI (ADR-081, 32nd profile); production user-mode isolation not accepted |
+| `ZYR.02.03` | Process, address-space and syscall architecture | UM-01 ring-3 entry/exit accepted in CI run 51467032414 (PR #15, merged 7b29480, ADR-080, 31st profile); UM-02a processes and syscall ABI v0 accepted in CI run 51517096910 (PR #16, merged d3d14e9, ADR-081, 32nd profile); UM-02b timer preemption and sleep candidate pending CI (ADR-082, 33rd profile); production user-mode isolation not accepted |
 
 ## 3. Memory and resource management — `ZYR.03`
 

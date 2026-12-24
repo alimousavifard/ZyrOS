@@ -11,7 +11,7 @@ mod cr3s;
 #[cfg(feature = "qemu-cr3-scheduler-test")]
 mod cr3sched;
 mod memory;
-#[cfg(feature = "qemu-user-process-test")]
+#[cfg(any(feature = "qemu-user-process-test", feature = "qemu-user-preempt-test"))]
 mod process;
 #[cfg(feature = "qemu-kernel-sched-test")]
 mod sched;
@@ -23,7 +23,11 @@ mod schedpol;
     feature = "qemu-kernel-sched-policy-test"
 ))]
 mod thread;
-#[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
+#[cfg(any(
+    feature = "qemu-user-mode-test",
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test"
+))]
 mod usermode;
 
 /// Stable assembly-to-Rust kernel entry symbol.

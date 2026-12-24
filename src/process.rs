@@ -20,6 +20,7 @@
 /// blocker (bit 19), as audited by UM-01.
 pub const EXPECTED_BLOCKER_MASK: u32 = 1 << 19;
 /// Number of named readiness blockers audited in-boot.
+#[allow(dead_code)]
 pub const BLOCKER_COUNT: u32 = 21;
 /// User window base, identical VA in every process root.
 pub const WINDOW_BASE: u64 = 0x0000_0000_0040_0000;
@@ -47,6 +48,19 @@ pub const SYSCALL_VECTOR: u64 = 0x80;
 pub const FAULT_VECTOR: u64 = 14;
 /// Sanitized user RFLAGS: reserved bit 1 only (IF=0, DF=0, IOPL=0).
 pub const USER_RFLAGS: u64 = 0x2;
+/// UM-02b user RFLAGS: reserved bit 1 + IF=1 (timer can preempt CPL3).
+pub const USER_RFLAGS_PREEMPT: u64 = 0x202;
+/// Timer IRQ vector (DPL0 interrupt gate, UM-02b).
+pub const TIMER_VECTOR: u64 = 0x40;
+/// Spurious IRQ vector.
+#[allow(dead_code)]
+pub const SPURIOUS_VECTOR: u64 = 0xff;
+/// Quantum in ticks, reset on dispatch (KS-01b value).
+pub const QUANTUM_TICKS: u64 = 4;
+/// Tick cap for the UM-02b script (retained failure at cap).
+pub const TICK_CAP: u64 = 1024;
+/// Minimum preemptions per compute process (floor, not exact).
+pub const PREEMPT_MIN: u64 = 4;
 /// Data-page magic base; per-process magic is `DATA_MAGIC ^ pid`.
 pub const DATA_MAGIC: u64 = 0x5a59_524f_5553_4552;
 
@@ -58,6 +72,10 @@ pub const SYS_WRITE: u64 = 1;
 pub const SYS_YIELD: u64 = 2;
 /// Syscall number: getpid() -> pid.
 pub const SYS_GETPID: u64 = 3;
+/// Syscall number (ABI v0.1 append): sleep(rdi = ticks) -> 0 on wake.
+pub const SYS_SLEEP: u64 = 4;
+/// Maximum accepted sleep duration in ticks.
+pub const SLEEP_MAX_TICKS: u64 = 4096;
 /// Unknown syscall number error (returned negated in rax).
 pub const ENOSYS: i64 = 38;
 /// Bad user pointer/range error (returned negated in rax).
@@ -187,6 +205,13 @@ impl UserFrame {
             rflags: USER_RFLAGS,
         }
     }
+
+    /// UM-02b first-entry frame: identical except IF=1.
+    pub const fn first_entry_preempt(pid: u64) -> Self {
+        let mut frame = Self::first_entry(pid);
+        frame.rflags = USER_RFLAGS_PREEMPT;
+        frame
+    }
 }
 
 /// Hardware event evidence forwarded by the exception dispatcher:
@@ -213,6 +238,8 @@ pub struct Expectations {
     pub wx_rip: u64,
     pub entry_stack_base: u64,
     pub entry_stack_top: u64,
+    /// UM-02b: saved user RFLAGS must have IF=1; UM-02a IF=0.
+    pub expect_if: bool,
 }
 
 /// Conjunctive authorization of a user event against the running
@@ -221,7 +248,9 @@ pub struct Expectations {
 /// frame on the dedicated entry stack. Any mismatch is a classed
 /// retained failure in the guest, never a silent kill.
 pub fn authorize_event(event: &UserEvent, expect: &Expectations, running_root_phys: u64) -> bool {
-    (event.vector == SYSCALL_VECTOR || event.vector == FAULT_VECTOR)
+    (event.vector == SYSCALL_VECTOR
+        || event.vector == FAULT_VECTOR
+        || (expect.expect_if && event.vector == TIMER_VECTOR))
         && event.cs == expect.user_cs
         && event.cs & 0x3 == 0x3
         && event.ss == expect.user_ss
@@ -231,7 +260,7 @@ pub fn authorize_event(event: &UserEvent, expect: &Expectations, running_root_ph
         && event.frame.rip < CODE_VA + 0x1000
         && event.frame.rsp > STACK_BASE
         && event.frame.rsp <= STACK_TOP
-        && event.frame.rflags & (1 << 9) == 0
+        && (event.frame.rflags & (1 << 9) != 0) == expect.expect_if
         && event.frame_ptr >= expect.entry_stack_base
         && event.frame_ptr < expect.entry_stack_top
 }
@@ -262,6 +291,7 @@ pub enum ProcessState {
     New,
     Ready,
     Running,
+    Blocked,
     Exited,
     Killed,
 }
@@ -271,11 +301,13 @@ impl ProcessState {
         matches!(self, Self::Exited | Self::Killed)
     }
 
+    #[allow(dead_code)]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::New => "new",
             Self::Ready => "ready",
             Self::Running => "running",
+            Self::Blocked => "blocked",
             Self::Exited => "exited",
             Self::Killed => "killed",
         }
@@ -294,6 +326,17 @@ pub enum ProcessError {
     AlreadyRunning,
 }
 
+/// Tick classification for UM-02b, exactly one per tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum TickClass {
+    UserQuantum,
+    UserPreempt,
+    UserSolo,
+    Idle,
+    Kernel,
+}
+
 /// Per-process counters, recomputed by the replay checker.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProcessCounters {
@@ -302,6 +345,12 @@ pub struct ProcessCounters {
     pub syscalls: u64,
     pub writes: u64,
     pub faults: u64,
+    pub preemptions: u64,
+    pub sleeps: u64,
+    pub wakes: u64,
+    pub sleep_requested: u64,
+    pub sleep_observed: u64,
+    pub sleep_slack_max: u64,
 }
 
 /// Process control block. The saved frame is the exact resume
@@ -315,6 +364,9 @@ pub struct Pcb {
     pub root_phys: u64,
     pub frame: UserFrame,
     pub counters: ProcessCounters,
+    pub wake_tick: u64,
+    pub sleep_start_tick: u64,
+    pub quantum_used: u64,
 }
 
 /// Bounded process table. Invariants: at most one Running, dispatch
@@ -410,6 +462,9 @@ impl ProcessTable {
             root_phys,
             frame,
             counters: ProcessCounters::default(),
+            wake_tick: 0,
+            sleep_start_tick: 0,
+            quantum_used: 0,
         });
         self.count += 1;
         Ok(())
@@ -458,6 +513,7 @@ impl ProcessTable {
             return Err(ProcessError::IllegalTransition);
         }
         pcb.state = ProcessState::Running;
+        pcb.quantum_used = 0;
         pcb.counters.dispatches += 1;
         Ok(())
     }
@@ -533,8 +589,116 @@ impl ProcessTable {
         Ok(())
     }
 
+    #[allow(dead_code)]
+    pub fn note_quantum_tick(&mut self, pid: u64) {
+        if let Some(pcb) = self.pcb_mut(pid) {
+            pcb.quantum_used = pcb.quantum_used.saturating_add(1).min(QUANTUM_TICKS);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn reset_quantum(&mut self, pid: u64) {
+        if let Some(pcb) = self.pcb_mut(pid) {
+            pcb.quantum_used = 0;
+        }
+    }
+
+    pub fn blocked_count(&self) -> u64 {
+        self.slots
+            .iter()
+            .filter_map(|s| s.as_ref())
+            .filter(|p| p.state == ProcessState::Blocked)
+            .count() as u64
+    }
+
+    #[allow(dead_code)]
+    pub fn ready_count(&self) -> u64 {
+        self.slots
+            .iter()
+            .filter_map(|s| s.as_ref())
+            .filter(|p| p.state == ProcessState::Ready)
+            .count() as u64
+    }
+
+    /// Wake due sleepers in pid order, exactly once (state change
+    /// is the once-guard). Returns number woken.
+    pub fn wake_due(&mut self, now: u64) -> u64 {
+        let mut pids = [0u64; PROCESS_CAPACITY];
+        let mut n = 0usize;
+        for pcb in self.slots.iter().filter_map(|s| s.as_ref()) {
+            if pcb.state == ProcessState::Blocked && pcb.wake_tick <= now {
+                pids[n] = pcb.pid;
+                n += 1;
+            }
+        }
+        // pid order (slots are creation order, but sort defensively)
+        let mut i = 1;
+        while i < n {
+            let mut j = i;
+            while j > 0 && pids[j - 1] > pids[j] {
+                pids.swap(j - 1, j);
+                j -= 1;
+            }
+            i += 1;
+        }
+        let mut woke = 0u64;
+        for pid in pids.iter().take(n) {
+            if let Some(pcb) = self.pcb_mut(*pid) {
+                if pcb.state == ProcessState::Blocked {
+                    let observed = now.saturating_sub(pcb.sleep_start_tick);
+                    let requested = pcb.wake_tick.saturating_sub(pcb.sleep_start_tick);
+                    pcb.counters.sleep_observed += observed;
+                    let slack = observed.saturating_sub(requested);
+                    if slack > pcb.counters.sleep_slack_max {
+                        pcb.counters.sleep_slack_max = slack;
+                    }
+                    pcb.state = ProcessState::Ready;
+                    pcb.wake_tick = 0;
+                    pcb.counters.wakes += 1;
+                    woke += 1;
+                }
+            }
+        }
+        woke
+    }
+
+    /// Sleep syscall: Running -> Blocked until now+ticks.
+    /// Caller validated 1..=SLEEP_MAX_TICKS.
+    pub fn syscall_sleep(
+        &mut self,
+        pid: u64,
+        frame: UserFrame,
+        now: u64,
+        ticks: u64,
+    ) -> Result<(), ProcessError> {
+        if ticks == 0 || ticks > SLEEP_MAX_TICKS {
+            return Err(ProcessError::IllegalTransition);
+        }
+        let pcb = self.pcb_mut(pid).ok_or(ProcessError::UnknownPid)?;
+        if pcb.state != ProcessState::Running {
+            return Err(ProcessError::IllegalTransition);
+        }
+        pcb.frame = frame;
+        pcb.state = ProcessState::Blocked;
+        pcb.sleep_start_tick = now;
+        pcb.wake_tick = now.saturating_add(ticks);
+        pcb.counters.syscalls += 1;
+        pcb.counters.sleeps += 1;
+        pcb.counters.sleep_requested += ticks;
+        Ok(())
+    }
+
+    /// Timer preemption: Running -> Ready, frame saved bit-exact.
+    pub fn preempt(&mut self, pid: u64, frame: UserFrame) -> Result<(), ProcessError> {
+        self.complete(pid, frame, ProcessState::Ready)?;
+        let pcb = self.pcb_mut(pid).expect("completed pid exists");
+        pcb.counters.preemptions += 1;
+        Ok(())
+    }
+
     /// Sum of one counter across all PCBs, by selector index:
-    /// 0 dispatches, 1 yields, 2 syscalls, 3 writes, 4 faults.
+    /// 0 dispatches, 1 yields, 2 syscalls, 3 writes, 4 faults,
+    /// 5 preemptions, 6 sleeps, 7 wakes.
     pub fn total(&self, selector: usize) -> u64 {
         self.slots
             .iter()
@@ -544,7 +708,10 @@ impl ProcessTable {
                 1 => pcb.counters.yields,
                 2 => pcb.counters.syscalls,
                 3 => pcb.counters.writes,
-                _ => pcb.counters.faults,
+                4 => pcb.counters.faults,
+                5 => pcb.counters.preemptions,
+                6 => pcb.counters.sleeps,
+                _ => pcb.counters.wakes,
             })
             .sum()
     }
@@ -566,6 +733,12 @@ impl ProcessTable {
             if (pcb.state == ProcessState::Exited) != pcb.exit_code.is_some() {
                 return false;
             }
+            if pcb.state == ProcessState::Blocked && pcb.wake_tick == 0 {
+                return false;
+            }
+            if pcb.quantum_used > QUANTUM_TICKS {
+                return false;
+            }
             if self
                 .slots
                 .iter()
@@ -579,6 +752,161 @@ impl ProcessTable {
         }
         running <= 1 && seen == self.count
     }
+}
+
+/// Tick ownership model for UM-02b (mirrors KS-01b semantics):
+/// arm once, each tick entry/EOI/cycle exactly once, spurious
+/// counted never acknowledged, close only armed with eois==ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerState {
+    Idle,
+    Armed,
+    InService,
+    Acked,
+    Closed,
+    Retained,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TickOwnership {
+    pub state: OwnerState,
+    pub ticks: u64,
+    pub eois: u64,
+    pub spurious: u64,
+}
+impl Default for TickOwnership {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl TickOwnership {
+    pub const fn new() -> Self {
+        Self {
+            state: OwnerState::Idle,
+            ticks: 0,
+            eois: 0,
+            spurious: 0,
+        }
+    }
+    fn retain(&mut self) -> Option<()> {
+        self.state = OwnerState::Retained;
+        None
+    }
+    pub fn arm(&mut self) -> Option<()> {
+        if self.state != OwnerState::Idle {
+            return self.retain();
+        }
+        self.state = OwnerState::Armed;
+        Some(())
+    }
+    pub fn entry(&mut self, vector: u8) -> Option<()> {
+        if self.state != OwnerState::Armed
+            || vector != 0x40
+            || self.ticks >= TICK_CAP
+            || self.eois != self.ticks
+        {
+            return self.retain();
+        }
+        self.ticks += 1;
+        self.state = OwnerState::InService;
+        Some(())
+    }
+    #[allow(dead_code)]
+    pub fn spurious_entry(&mut self, vector: u8) -> Option<()> {
+        if vector != 0xff || matches!(self.state, OwnerState::Closed | OwnerState::Retained) {
+            return self.retain();
+        }
+        self.spurious += 1;
+        Some(())
+    }
+    pub fn eoi(&mut self) -> Option<()> {
+        if self.state != OwnerState::InService || self.eois + 1 != self.ticks {
+            return self.retain();
+        }
+        self.eois += 1;
+        self.state = OwnerState::Acked;
+        Some(())
+    }
+    pub fn cycle(&mut self) -> Option<()> {
+        if self.state != OwnerState::Acked {
+            return self.retain();
+        }
+        if self.ticks < TICK_CAP {
+            self.state = OwnerState::Armed;
+            return Some(());
+        }
+        if self.eois != TICK_CAP || self.spurious != 0 {
+            return self.retain();
+        }
+        self.state = OwnerState::Closed;
+        Some(())
+    }
+    pub fn close(&mut self) -> Option<()> {
+        if self.state != OwnerState::Armed || self.eois != self.ticks || self.spurious != 0 {
+            return self.retain();
+        }
+        self.state = OwnerState::Closed;
+        Some(())
+    }
+}
+
+/// UM-02b engine snapshot handed to the transaction probe.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PreemptSnapshot {
+    pub dispatches: u64,
+    pub preemptions: u64,
+    pub preempts: [u64; 3],
+    pub preempt_min: u64,
+    pub yields: u64,
+    pub sleeps: u64,
+    pub wakes: u64,
+    pub sleep_requested: u64,
+    pub sleep_observed: u64,
+    pub sleep_slack_max: u64,
+    pub exits: u64,
+    pub kills: u64,
+    pub syscalls: u64,
+    pub resumes: u64,
+    pub write_ok: u64,
+    pub write_efault: u64,
+    pub write_einval: u64,
+    pub enosys: u64,
+    pub getpid: u64,
+    pub user_quantum_ticks: u64,
+    pub user_preempt_ticks: u64,
+    pub user_solo_ticks: u64,
+    pub idle_ticks: u64,
+    pub kernel_ticks: u64,
+    pub idle_entries: u64,
+    pub idle_dispatches: u64,
+    pub first_runs: u64,
+    pub cr3_switches: u64,
+    pub frames_claimed: u64,
+    pub frames_returned: u64,
+    pub blocker_mask: u64,
+    pub old_cr3: u64,
+    pub candidate_cr3: u64,
+    pub mappings_before: u64,
+    pub mappings_after: u64,
+    pub mappings_final: u64,
+    pub guards_before: u64,
+    pub guards_after: u64,
+    pub guards_final: u64,
+    pub used_before: u64,
+    pub used_after: u64,
+    pub used_final: u64,
+    pub candidate_capacity: u64,
+    pub apic_phys: u64,
+    pub apic_aliases: u64,
+    pub smep_advertised: u64,
+    pub smap_advertised: u64,
+    pub smep_enabled: u64,
+    pub smap_enabled: u64,
+    pub additions_removed: u64,
+    pub switch_back_verified: u64,
+    pub entry_watermark: u64,
+    pub exit_code: u64,
+    pub abort: u64,
 }
 
 #[cfg(test)]
@@ -820,6 +1148,7 @@ mod tests {
             wx_rip: CODE_VA + 0xa0,
             entry_stack_base: 0xffff_ffff_8010_0000,
             entry_stack_top: 0xffff_ffff_8010_4000,
+            expect_if: false,
         }
     }
 
@@ -891,6 +1220,57 @@ mod tests {
             mutate(&mut ev);
             assert!(!is_authorized_kill(&ev, &e, 2));
         }
+    }
+
+    #[test]
+    fn sleep_wake_exactly_once_and_bounds() {
+        let mut table = table3();
+        table.dispatch(1).unwrap();
+        assert_eq!(
+            table.syscall_sleep(1, frame(), 10, 0),
+            Err(ProcessError::IllegalTransition)
+        );
+        assert_eq!(
+            table.syscall_sleep(1, frame(), 10, SLEEP_MAX_TICKS + 1),
+            Err(ProcessError::IllegalTransition)
+        );
+        table.syscall_sleep(1, frame(), 10, 32).unwrap();
+        assert_eq!(table.blocked_count(), 1);
+        assert_eq!(table.dispatch(1), Err(ProcessError::IllegalTransition));
+        assert_eq!(table.wake_due(41), 0);
+        assert_eq!(table.wake_due(42), 1);
+        assert_eq!(table.wake_due(100), 0);
+        let p = table.pcb(1).unwrap();
+        assert_eq!((p.counters.sleeps, p.counters.wakes), (1, 1));
+        assert_eq!(p.counters.sleep_requested, 32);
+        assert!(p.counters.sleep_observed >= 32);
+        assert!(table.invariants_hold());
+    }
+
+    #[test]
+    fn preempt_and_quantum_reset() {
+        let mut table = table3();
+        table.dispatch(1).unwrap();
+        table.pcb_mut(1).unwrap().quantum_used = QUANTUM_TICKS;
+        table.preempt(1, frame()).unwrap();
+        assert_eq!(table.total(5), 1);
+        table.dispatch(2).unwrap();
+        assert_eq!(table.pcb(2).unwrap().quantum_used, 0);
+        assert!(table.invariants_hold());
+    }
+
+    #[test]
+    fn authorize_preempt_event() {
+        let mut e = expect();
+        e.expect_if = true;
+        let mut ev = event();
+        ev.vector = TIMER_VECTOR;
+        ev.frame.rflags = USER_RFLAGS_PREEMPT;
+        assert!(authorize_event(&ev, &e, 0x10000));
+        ev.frame.rflags = USER_RFLAGS;
+        assert!(!authorize_event(&ev, &e, 0x10000));
+        assert_eq!(SYS_SLEEP, 4);
+        assert_eq!(UserFrame::first_entry_preempt(1).rflags, 0x202);
     }
 
     #[test]

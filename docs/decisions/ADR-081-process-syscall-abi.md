@@ -1,10 +1,13 @@
 # ADR-081 — Processes and syscall ABI v0
 
-Status: UM-02a candidate, pending exact-commit CI with all 32 smoke
-profiles. WBS `ZYR.02.03` (process, address-space and syscall
-architecture). Production CR3 activation remains NO-GO; this
-package does not change the production boot or set
-`rollback_mechanism_verified`.
+Status: Accepted for the UM-02a scope. Exact-commit CI run
+51517096910 (#398) passed on 2026-12-24 for PR #16 head
+`d6b09388978236c8a7667552f0043c50470e5c14` in 4m30s total (job
+4m27s) with all 32 smoke profiles; squash-merged to `main` as
+`d3d14e94e3f343b5693a00e4c02aed4f3177cd29`. WBS `ZYR.02.03`
+(process, address-space and syscall architecture). Production CR3
+activation remains NO-GO; this package does not change the
+production boot or set `rollback_mechanism_verified`.
 
 ## Context
 

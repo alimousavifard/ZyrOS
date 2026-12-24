@@ -11,7 +11,11 @@
 
 use core::arch::asm;
 use core::mem::size_of;
-#[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
+#[cfg(any(
+    feature = "qemu-user-mode-test",
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test"
+))]
 use core::sync::atomic::AtomicU64;
 use core::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
@@ -81,9 +85,17 @@ static GDT_USED_ENTRIES: AtomicU16 = AtomicU16::new(0);
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 /// UM-01 (ADR-080): user descriptors appended after the TSS descriptor
 /// inside the isolated profile window only.
-#[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
+#[cfg(any(
+    feature = "qemu-user-mode-test",
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test"
+))]
 static USER_DESCRIPTORS_INSTALLED: AtomicBool = AtomicBool::new(false);
-#[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
+#[cfg(any(
+    feature = "qemu-user-mode-test",
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test"
+))]
 static USER_ENTRY_RSP0: AtomicU64 = AtomicU64::new(0);
 
 extern "C" {
@@ -336,13 +348,21 @@ pub fn active_contract_valid() -> bool {
     let ss = unsafe { activation::read_current_ss_selector() };
     let tr = unsafe { activation::read_current_tr_selector() };
     let ldtr = unsafe { activation::read_current_ldtr_selector() };
-    #[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
+    #[cfg(any(
+        feature = "qemu-user-mode-test",
+        feature = "qemu-user-process-test",
+        feature = "qemu-user-preempt-test"
+    ))]
     let limit_entries = if USER_DESCRIPTORS_INSTALLED.load(Ordering::Acquire) {
         used_entries + 2
     } else {
         used_entries
     };
-    #[cfg(not(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test")))]
+    #[cfg(not(any(
+        feature = "qemu-user-mode-test",
+        feature = "qemu-user-process-test",
+        feature = "qemu-user-preempt-test"
+    )))]
     let limit_entries = used_entries;
     let expected_limit = match limit_entries
         .checked_mul(8)
@@ -399,15 +419,27 @@ pub fn active_contract_valid() -> bool {
     let rsp0 = unsafe { core::ptr::addr_of!((*tss_ptr).rsp[0]).read_unaligned() };
     let ist1 = unsafe { core::ptr::addr_of!((*tss_ptr).ist[0]).read_unaligned() };
     let iomap_base = unsafe { core::ptr::addr_of!((*tss_ptr).iomap_base).read_unaligned() };
-    #[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
+    #[cfg(any(
+        feature = "qemu-user-mode-test",
+        feature = "qemu-user-process-test",
+        feature = "qemu-user-preempt-test"
+    ))]
     let expected_rsp0 = if USER_DESCRIPTORS_INSTALLED.load(Ordering::Acquire) {
         USER_ENTRY_RSP0.load(Ordering::Acquire)
     } else {
         core::ptr::addr_of!(__zyros_bootstrap_stack_top) as u64
     };
-    #[cfg(not(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test")))]
+    #[cfg(not(any(
+        feature = "qemu-user-mode-test",
+        feature = "qemu-user-process-test",
+        feature = "qemu-user-preempt-test"
+    )))]
     let expected_rsp0 = core::ptr::addr_of!(__zyros_bootstrap_stack_top) as u64;
-    #[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
+    #[cfg(any(
+        feature = "qemu-user-mode-test",
+        feature = "qemu-user-process-test",
+        feature = "qemu-user-preempt-test"
+    ))]
     if USER_DESCRIPTORS_INSTALLED.load(Ordering::Acquire) {
         // Window state: exact user descriptors after the TSS descriptor.
         let user_code = unsafe { gdt_ptr.add(used_entries).read_volatile() };
@@ -432,7 +464,11 @@ pub fn active_contract_valid() -> bool {
 /// Existing selector indices are preserved; no CS/SS reload is needed
 /// because only the limit grows. Returns the selectors with RPL 3.
 /// Caller: IF=0, single BSP, baseline contract valid.
-#[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
+#[cfg(any(
+    feature = "qemu-user-mode-test",
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test"
+))]
 pub fn install_user_descriptors(entry_rsp0: u64) -> Option<(u16, u16)> {
     if entry_rsp0 == 0 || entry_rsp0 & 0xf != 0 {
         return None;
@@ -504,7 +540,11 @@ pub fn install_user_descriptors(entry_rsp0: u64) -> Option<(u16, u16)> {
 /// UM-01: zero the user descriptor slots and restore the original
 /// GDTR limit. The user context must already be dead; the selectors
 /// were never loaded at CPL0.
-#[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
+#[cfg(any(
+    feature = "qemu-user-mode-test",
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test"
+))]
 pub fn remove_user_descriptors() -> bool {
     if !USER_DESCRIPTORS_INSTALLED.load(Ordering::Acquire) {
         return false;
@@ -545,14 +585,22 @@ pub fn remove_user_descriptors() -> bool {
 }
 
 /// UM-01: current TSS rsp0.
-#[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
+#[cfg(any(
+    feature = "qemu-user-mode-test",
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test"
+))]
 pub fn rsp0() -> u64 {
     let tss_ptr = unsafe { core::ptr::addr_of!(ZYROS_TSS.0) };
     unsafe { core::ptr::addr_of!((*tss_ptr).rsp[0]).read_unaligned() }
 }
 
 /// UM-01: bootstrap stack top (baseline rsp0).
-#[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
+#[cfg(any(
+    feature = "qemu-user-mode-test",
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test"
+))]
 pub fn bootstrap_rsp0() -> u64 {
     core::ptr::addr_of!(__zyros_bootstrap_stack_top) as u64
 }

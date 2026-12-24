@@ -1984,7 +1984,8 @@ extern "C" {
     feature = "qemu-cr3-sustained-test",
     feature = "qemu-cr3-scheduler-test",
     feature = "qemu-user-mode-test",
-    feature = "qemu-user-process-test"
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test"
 ))]
 pub fn smep_smap_advertised() -> (bool, bool) {
     let maximum_leaf = __cpuid(0).eax;
@@ -2007,7 +2008,8 @@ pub fn smep_smap_advertised() -> (bool, bool) {
     feature = "qemu-cr3-sustained-test",
     feature = "qemu-cr3-scheduler-test",
     feature = "qemu-user-mode-test",
-    feature = "qemu-user-process-test"
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test"
 ))]
 pub unsafe fn enable_smep_smap_if_advertised() -> u64 {
     let (smep, smap) = smep_smap_advertised();
@@ -2034,7 +2036,8 @@ pub unsafe fn enable_smep_smap_if_advertised() -> u64 {
     feature = "qemu-cr3-sustained-test",
     feature = "qemu-cr3-scheduler-test",
     feature = "qemu-user-mode-test",
-    feature = "qemu-user-process-test"
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test"
 ))]
 pub unsafe fn restore_cr4(prior: u64) {
     if unsafe { read_current_cr4() } != prior {
@@ -2047,7 +2050,8 @@ pub unsafe fn restore_cr4(prior: u64) {
     feature = "qemu-cr3-sustained-test",
     feature = "qemu-cr3-scheduler-test",
     feature = "qemu-user-mode-test",
-    feature = "qemu-user-process-test"
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test"
 ))]
 pub fn current_cr4() -> u64 {
     unsafe { read_current_cr4() }
@@ -2064,7 +2068,8 @@ pub fn current_cr4() -> u64 {
     feature = "qemu-cr3-sustained-test",
     feature = "qemu-cr3-scheduler-test",
     feature = "qemu-user-mode-test",
-    feature = "qemu-user-process-test"
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test"
 ))]
 pub unsafe fn load_cr3_sustained(value: u64) {
     unsafe { write_cr3_and_flush(value) }
@@ -2075,7 +2080,8 @@ pub unsafe fn load_cr3_sustained(value: u64) {
     feature = "qemu-cr3-sustained-test",
     feature = "qemu-cr3-scheduler-test",
     feature = "qemu-user-mode-test",
-    feature = "qemu-user-process-test"
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test"
 ))]
 pub fn observed_cr3() -> u64 {
     (unsafe { read_current_cr3() }) & !CR3_NO_FLUSH

@@ -27,6 +27,7 @@
     feature = "qemu-cr3-sustained-test",
     feature = "qemu-cr3-scheduler-test",
     feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test",
 ))]
 compile_error!("user-mode profile is isolated from rollback/heap/thread/sched/timer/cr3 profiles");
 

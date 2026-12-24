@@ -14,6 +14,8 @@ mod periodic;
 #[path = "../../pm_clock.rs"]
 mod pm_clock;
 mod prediction;
+#[path = "../../../../process.rs"]
+mod process_model;
 mod sched;
 #[path = "../../../../sched.rs"]
 mod sched_model;
@@ -22,6 +24,7 @@ mod schedpol;
 mod schedpol_model;
 mod tick_budget;
 mod timer;
+mod userpreempt;
 
 use isr::InService;
 

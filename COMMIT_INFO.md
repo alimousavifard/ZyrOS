@@ -1,3 +1,33 @@
+## UM-02b — timer preemption and sleep for processes
+
+- `feat(user): prove timer preemption and sleep for processes in isolation`
+- Based on `d3d14e94e3f343b5693a00e4c02aed4f3177cd29` on `main`.
+  UM-02a was accepted in exact-commit CI run `51517096910` (#398)
+  on 2026-12-24 (PR #16, head `d6b0938`, 4m30s total, job 4m27s,
+  all 32 profiles) and squash-merged as that commit. Acceptance is
+  recorded in STATUS, README, PROJECT_COMPLETION, WBS, ADR-081 and
+  the decisions index.
+- Require timer preemption and sleep for processes in an isolated
+  q35 image (33rd profile): the three UM-02a processes with IF=1
+  in ring 3 under the calibrated one-millisecond periodic LAPIC
+  tick (quantum 4 ticks, EOI before any CR3 switch, every tick
+  classified exactly once with `kernel_ticks=0` asserted), A and B
+  each preempted at least 4 times while computing with bit-exact
+  frame save/resume, `sleep` appended to the ABI as number 4
+  (32/64/96 ticks requested, observed at least requested, invalid
+  duration `-EINVAL` with the process continuing), an idle `hlt`
+  window while all processes sleep, A exiting 42 after the
+  error-path script and B/C killed by exactly authorized `#PF`s
+  under the live timer, exact tick/dispatch/sleep accounting
+  identities recomputed by replay, teardown restoring timer
+  baseline, gate, descriptors, rsp0, additions (mappings +8,
+  guards +1) and frames exactly, and full candidate-frame
+  reclamation, with host model tests and independent replay.
+  SMEP/SMAP enabled only if advertised, CR4 restored exactly. No
+  scheduling policy, ELF loading, `syscall/sysret`, production
+  activation, or production-boot change; the NO-GO boundary is
+  unchanged.
+
 ## UM-02a — processes and syscall ABI v0
 
 - `feat(user): prove processes and syscall ABI v0 in isolation`

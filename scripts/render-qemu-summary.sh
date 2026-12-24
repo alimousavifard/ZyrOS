@@ -10,7 +10,7 @@ if [[ -z "$SUMMARY_FILE" ]]; then
   exit 2
 fi
 
-profiles=(normal exception ist cr3-rollback hhdm-nx-rollback buddy-capacity-free-blocks buddy-capacity-bitmap buddy-capacity-prepared-descriptors buddy-capacity-committed-descriptors lapic-version lapic-isr lapic-restore lapic-countdown lapic-calibration lapic-prediction lapic-expiry lapic-delivery-prep lapic-delivery kernel-heap kernel-threads lapic-periodic kernel-sched kernel-sched-policy cr3-sustained cr3-scheduler user-mode user-process ioapic-discovery ioapic-mask irq-entry irq-timer pm-clock)
+profiles=(normal exception ist cr3-rollback hhdm-nx-rollback buddy-capacity-free-blocks buddy-capacity-bitmap buddy-capacity-prepared-descriptors buddy-capacity-committed-descriptors lapic-version lapic-isr lapic-restore lapic-countdown lapic-calibration lapic-prediction lapic-expiry lapic-delivery-prep lapic-delivery kernel-heap kernel-threads lapic-periodic kernel-sched kernel-sched-policy cr3-sustained cr3-scheduler user-mode user-process user-preempt ioapic-discovery ioapic-mask irq-entry irq-timer pm-clock)
 declare -A qemu_runtime=()
 declare -A qemu_qmp_quit=()
 declare -A qemu_exit_code=()
@@ -49,7 +49,7 @@ if [[ -n "$PROFILE_RESULT_FILE" && -f "$PROFILE_RESULT_FILE" ]]; then
   while IFS=$'\t' read -r profile runtime qmp_quit qemu_exit acceptance pre_reclaim_headroom pre_cr3_transition_headroom final_headroom buddy_run_entry_headroom buddy_alias_audit_headroom buddy_nx_transition_headroom buddy_final_audit_headroom nx_commit_entry nx_commit_snapshots nx_commit_plans nx_commit_prewrite nx_commit_ptes_published nx_commit_tlb_complete nx_commit_ptes_verified nx_commit_alias_audit nx_commit_complete nx_probe_entry nx_probe_snapshots nx_probe_plans nx_probe_prewrite nx_probe_ptes_published nx_probe_fault nx_probe_rollback_ptes_validated nx_probe_rollback_ptes_restored nx_probe_rollback_tlb nx_probe_rollback_translations nx_probe_rollback_alias_audit active_table_nx_commit_min active_table_nx_rollback_min; do
     [[ -n "${profile:-}" ]] || continue
     case "$profile" in
-      normal|exception|ist|cr3-rollback|hhdm-nx-rollback|buddy-capacity-free-blocks|buddy-capacity-bitmap|buddy-capacity-prepared-descriptors|buddy-capacity-committed-descriptors|lapic-version|lapic-isr|lapic-restore|lapic-countdown|lapic-calibration|lapic-prediction|lapic-expiry|lapic-delivery-prep|lapic-delivery|kernel-heap|kernel-threads|lapic-periodic|kernel-sched|kernel-sched-policy|cr3-sustained|cr3-scheduler|user-mode|user-process|ioapic-discovery|ioapic-mask|irq-entry|irq-timer|pm-clock) ;;
+      normal|exception|ist|cr3-rollback|hhdm-nx-rollback|buddy-capacity-free-blocks|buddy-capacity-bitmap|buddy-capacity-prepared-descriptors|buddy-capacity-committed-descriptors|lapic-version|lapic-isr|lapic-restore|lapic-countdown|lapic-calibration|lapic-prediction|lapic-expiry|lapic-delivery-prep|lapic-delivery|kernel-heap|kernel-threads|lapic-periodic|kernel-sched|kernel-sched-policy|cr3-sustained|cr3-scheduler|user-mode|user-process|user-preempt|ioapic-discovery|ioapic-mask|irq-entry|irq-timer|pm-clock) ;;
       *)
         echo "Ignoring unknown QEMU profile in summary: $profile" >&2
         continue

@@ -174,6 +174,8 @@ def check_scheduler(serial):
             "UM-01 records inside the cr3-scheduler profile")
     require("[UPROC-" not in serial,
             "UM-02a records inside the cr3-scheduler profile")
+    require("[UPRE-" not in serial,
+            "UM-02b records inside the cr3-scheduler profile")
     for prefix in ("[CR3G-BASE]", "[CR3G-LOAD]", "[CR3G-KILL]",
                    "[CR3G-RESULT]"):
         require(serial.count(prefix) == 1, f"wrong {prefix} count")
@@ -389,6 +391,8 @@ def replay(directory, require_scheduler):
                     f"user-mode records outside probe in {path.name}")
             require("[UPROC-" not in data or path.name == "qemu-user-process-serial.log",
                     f"user-process records outside probe in {path.name}")
+            require("[UPRE-" not in data or path.name == "qemu-user-preempt-serial.log",
+                    f"user-preempt records outside probe in {path.name}")
     if require_scheduler or profile_log.exists():
         require(profile_log.exists(), "cr3-scheduler serial log missing")
         evidence = check_scheduler(

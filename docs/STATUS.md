@@ -1,4 +1,53 @@
-## UM-02a — processes and syscall ABI v0 pending CI
+## UM-02b — timer preemption and sleep for processes pending CI
+
+Exact-commit CI run
+[51517096910](https://github.com/alimousavifard/ZyrOS/actions/runs/51517096910)
+(#398) passed on 2026-12-24 for PR #16 head
+`d6b09388978236c8a7667552f0043c50470e5c14` in 4m30s total (job
+4m27s) with all 32 smoke profiles. Accept UM-02a for the ADR-081
+scope; it was squash-merged to `main` as
+`d3d14e94e3f343b5693a00e4c02aed4f3177cd29`. Processes and syscall
+ABI v0 are proven in isolation; preemptive user scheduling is the
+next package.
+
+[ADR-082](decisions/ADR-082-timer-preemption-sleep.md) documents
+the UM-02b candidate (`ZYR.02.03`). A separate `user-preempt`
+image (33rd profile, `[UPRE-` records, contamination checked both
+ways against `[UMODE-`, `[UPROC-`, `[CR3S-`, `[CR3G-` and
+`[SCHEDPOL-`) runs the three UM-02a processes with IF=1 in ring 3
+under the calibrated one-millisecond periodic LAPIC tick (quantum
+4 ticks): every tick is classified exactly once after exactly one
+EOI (user quantum, user preempt, user solo, idle; `kernel_ticks=0`
+asserted), A and B are each preempted at least 4 times while
+computing, `sleep` is appended to the ABI as number 4 (32/64/96
+ticks requested, observed at least requested, `sleep(0)` returns
+`-EINVAL`), the dispatcher idles with `hlt` while all processes
+sleep, and A exits 42 while B and C are killed by exactly
+authorized `#PF`s under the live timer. Accounting identities
+(tick and dispatch decomposition, sleeps/wakes, CR3 switches,
+27 frames claimed and returned, mappings +8 and guards +1
+restored) are recomputed by the replay checker, teardown restores
+timer baseline, gate, descriptors, rsp0, additions and frames
+exactly, and candidate frames are reclaimed
+(`root_was_active_preempt=1`). Production activation remains
+NO-GO and the default boot is unchanged.
+
+Require exact-commit CI with all 33 smoke profiles, all controls
+and the user-preempt replay before accepting UM-02b.
+
+### Quick checks from the source root
+
+```sh
+MODEL=src/process.rs
+rustc --edition=2021 --test -D warnings "$MODEL" -o /tmp/zyros-model
+/tmp/zyros-model
+python3 -m unittest discover -s tests -p 'test_user_preempt.py'
+python3 scripts/check_user_preempt.py --replay-dir build --require-user-preempt
+```
+
+The last check consumes the full boot diagnostics directory.
+
+## Historical UM-02a candidate before CI run 51517096910
 
 Exact-commit CI run
 [51467032414](https://github.com/alimousavifard/ZyrOS/actions/runs/51467032414)

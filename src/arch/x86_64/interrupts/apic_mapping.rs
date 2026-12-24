@@ -34,7 +34,8 @@ pub(crate) struct ApicMmioCandidate {
         feature = "qemu-lapic-delivery-test",
         feature = "qemu-lapic-periodic-test",
         feature = "qemu-kernel-sched-test",
-        feature = "qemu-kernel-sched-policy-test"
+        feature = "qemu-kernel-sched-policy-test",
+        feature = "qemu-user-preempt-test"
     ))]
     pub(super) clock: super::super::pm_clock::Clock,
     apic_base: ApicBaseSnapshot,
@@ -124,7 +125,8 @@ impl ApicMmioCandidate {
             feature = "qemu-lapic-delivery-test",
             feature = "qemu-lapic-periodic-test",
             feature = "qemu-kernel-sched-test",
-            feature = "qemu-kernel-sched-policy-test"
+            feature = "qemu-kernel-sched-policy-test",
+            feature = "qemu-user-preempt-test"
         ))]
         clock: super::super::pm_clock::Clock,
     ) -> Option<Self> {
@@ -145,7 +147,8 @@ impl ApicMmioCandidate {
                 feature = "qemu-lapic-delivery-test",
                 feature = "qemu-lapic-periodic-test",
                 feature = "qemu-kernel-sched-test",
-                feature = "qemu-kernel-sched-policy-test"
+                feature = "qemu-kernel-sched-policy-test",
+                feature = "qemu-user-preempt-test"
             ))]
             clock,
             apic_base,

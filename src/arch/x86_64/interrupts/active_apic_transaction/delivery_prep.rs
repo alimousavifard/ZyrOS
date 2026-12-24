@@ -20,7 +20,8 @@ use super::pm_clock::Clock;
     feature = "qemu-lapic-delivery-test",
     feature = "qemu-lapic-periodic-test",
     feature = "qemu-kernel-sched-test",
-    feature = "qemu-kernel-sched-policy-test"
+    feature = "qemu-kernel-sched-policy-test",
+    feature = "qemu-user-preempt-test"
 )))]
 use super::{calibration, isr, timer};
 #[cfg(all(
@@ -29,7 +30,8 @@ use super::{calibration, isr, timer};
         feature = "qemu-lapic-delivery-test",
         feature = "qemu-lapic-periodic-test",
         feature = "qemu-kernel-sched-test",
-        feature = "qemu-kernel-sched-policy-test"
+        feature = "qemu-kernel-sched-policy-test",
+        feature = "qemu-user-preempt-test"
     ))
 ))]
 use crate::arch::x86_64::pm_clock::Clock;
@@ -182,7 +184,8 @@ impl Ownership {
     feature = "qemu-lapic-delivery-test",
     feature = "qemu-lapic-periodic-test",
     feature = "qemu-kernel-sched-test",
-    feature = "qemu-kernel-sched-policy-test"
+    feature = "qemu-kernel-sched-policy-test",
+    feature = "qemu-user-preempt-test"
 )))]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Prep {
@@ -194,7 +197,8 @@ pub(super) struct Prep {
     feature = "qemu-lapic-delivery-test",
     feature = "qemu-lapic-periodic-test",
     feature = "qemu-kernel-sched-test",
-    feature = "qemu-kernel-sched-policy-test"
+    feature = "qemu-kernel-sched-policy-test",
+    feature = "qemu-user-preempt-test"
 )))]
 #[inline(never)]
 pub(super) fn probe(
@@ -240,7 +244,8 @@ pub(super) fn probe(
         feature = "qemu-lapic-delivery-test",
         feature = "qemu-lapic-periodic-test",
         feature = "qemu-kernel-sched-test",
-        feature = "qemu-kernel-sched-policy-test"
+        feature = "qemu-kernel-sched-policy-test",
+        feature = "qemu-user-preempt-test"
     ))
 ))]
 impl Prep {

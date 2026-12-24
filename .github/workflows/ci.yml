@@ -208,6 +208,14 @@ jobs:
           rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-user-process
           build/test-user-process
 
+      - name: Test timer preemption and sleep state machine on the host
+        run: |
+          MODEL=src/process.rs
+          mkdir -p build
+          rustfmt --edition 2021 --check "$MODEL"
+          rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-user-preempt
+          build/test-user-preempt
+
       - name: Test cooperative kernel threads state machine on the host
         run: |
           MODEL=src/thread.rs
@@ -951,6 +959,25 @@ jobs:
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh
 
+      - name: Build isolated user-preempt image
+        shell: bash
+        env:
+          ISO_ROOT: build/iso-user-preempt
+          ISO_OUTPUT: build/zyros-user-preempt.iso
+        run: |
+          ELF="build/qemu-kernels/user-preempt"
+          ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
+          KERNEL_PATH="$ELF" bash scripts/make-iso.sh
+
+      - name: Preempt processes on the timer, exercise sleep and idle in QEMU
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-user-preempt.iso
+          QEMU_TEST_LOG_PREFIX: qemu-user-preempt
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
+          QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
+        run: bash ./scripts/test-qemu.sh
+
       - name: Build isolated IOAPIC discovery image
         shell: bash
         env:
@@ -1067,7 +1094,7 @@ jobs:
         run: bash ./scripts/test-qemu.sh
 
       - name: Replay Gate A.2 and all APIC device tests
-        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr --require-timer-state --require-restore --require-countdown --require-calibration --require-prediction --require-expiry --require-delivery-prep --require-delivery --require-periodic --require-sched --require-sched-policy --require-cr3-scheduler
+        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr --require-timer-state --require-restore --require-countdown --require-calibration --require-prediction --require-expiry --require-delivery-prep --require-delivery --require-periodic --require-sched --require-sched-policy --require-cr3-scheduler --require-user-preempt
 
       - name: Replay kernel heap evidence and verify profile isolation
         run: python3 scripts/check_kernel_heap.py --replay-dir build --require-heap
@@ -1092,6 +1119,9 @@ jobs:
 
       - name: Replay user-process evidence and verify profile isolation
         run: python3 scripts/check_user_process.py --replay-dir build --require-user-process
+
+      - name: Replay user-preempt evidence and verify profile isolation
+        run: python3 scripts/check_user_preempt.py --replay-dir build --require-user-preempt
 
       - name: Replay both IRQ probes and verify isolation from all controls
         run: python3 scripts/check_irq_entry.py --replay-dir build --require-timer

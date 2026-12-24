@@ -23,7 +23,8 @@ use crate::memory::VirtualAddress;
         feature = "qemu-kernel-sched-test",
         feature = "qemu-kernel-sched-policy-test",
         feature = "qemu-user-mode-test",
-        feature = "qemu-user-process-test"
+        feature = "qemu-user-process-test",
+        feature = "qemu-user-preempt-test"
     ),
     derive(PartialEq, Eq)
 )]
@@ -62,7 +63,11 @@ impl IdtEntry {
 
     /// UM-01 (ADR-080): present DPL3 interrupt gate for the exit
     /// mechanism proof. IST=0: entry lands on TSS rsp0.
-    #[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
+    #[cfg(any(
+        feature = "qemu-user-mode-test",
+        feature = "qemu-user-process-test",
+        feature = "qemu-user-preempt-test"
+    ))]
     const fn user_interrupt_gate(handler: u64, code_selector: u16) -> Self {
         Self {
             offset_low: handler as u16,
@@ -609,7 +614,14 @@ pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionFrame) -> 
     // switches back to the dispatcher (never returning here). An
     // unauthorized user event is a classed retained halt inside
     // the handler. Kernel CPL0 faults never enter this branch.
-    #[cfg(feature = "qemu-user-process-test")]
+    #[cfg(feature = "qemu-user-preempt-test")]
+    if frame.vector == crate::process::TIMER_VECTOR
+        || frame.vector == crate::process::SPURIOUS_VECTOR
+    {
+        return userpreempt::handle(&frame, frame_ptr as u64);
+    }
+
+    #[cfg(any(feature = "qemu-user-process-test", feature = "qemu-user-preempt-test"))]
     if frame.vector == crate::process::SYSCALL_VECTOR
         || (frame.vector == 14 && frame.cs & 0x3 == 0x3)
     {
@@ -952,7 +964,11 @@ zyros_isr_common:
 // inside the isolated profile window. Vacant-check, write, readback,
 // restore-to-vacant, retain-on-error, mirroring the 0x40/0xff gate
 // pattern. IF stays clear throughout.
-#[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
+#[cfg(any(
+    feature = "qemu-user-mode-test",
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test"
+))]
 pub(crate) fn user_exit_gate_vacant() -> bool {
     unsafe {
         let table = core::ptr::addr_of!(IDT.entries).cast::<IdtEntry>();
@@ -960,7 +976,11 @@ pub(crate) fn user_exit_gate_vacant() -> bool {
     }
 }
 
-#[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
+#[cfg(any(
+    feature = "qemu-user-mode-test",
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test"
+))]
 pub(crate) fn install_user_exit_gate() -> bool {
     use super::activation;
     extern "C" {
@@ -987,7 +1007,11 @@ pub(crate) fn install_user_exit_gate() -> bool {
     }
 }
 
-#[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
+#[cfg(any(
+    feature = "qemu-user-mode-test",
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test"
+))]
 pub(crate) fn remove_user_exit_gate() -> bool {
     unsafe {
         let table = core::ptr::addr_of_mut!(IDT.entries).cast::<IdtEntry>();
@@ -996,7 +1020,11 @@ pub(crate) fn remove_user_exit_gate() -> bool {
     }
 }
 
-#[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
+#[cfg(any(
+    feature = "qemu-user-mode-test",
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test"
+))]
 core::arch::global_asm!(
     r#"
     .section .text.zyros_umode_exit,"ax"
@@ -2392,5 +2420,296 @@ pub(crate) mod schedpol {
             jmp .Lschedpol_halt
         "#,
         handler = sym dispatch,
+    );
+}
+
+// UM-02b timer/spurious gates. Full-frame entry via zyros_isr_common
+// so CPL3 ticks carry the complete user context. Ownership CAS,
+// ISR evidence, cap stop before exactly one EOI, re-arm, then the
+// engine classifies (wake-before-decision) and either resumes the
+// same frame (quantum/solo/idle/kernel) or switches to the
+// dispatcher (preempt). Spurious counts, never EOI/switch.
+#[cfg(feature = "qemu-user-preempt-test")]
+pub(crate) mod userpreempt {
+    use super::{ExceptionFrame, IdtEntry, IdtTable, IDT};
+    use crate::arch::x86_64::activation;
+    use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
+
+    const IDLE: u8 = 0;
+    const ARMED: u8 = 1;
+    const IN_SERVICE: u8 = 2;
+    const ACKED: u8 = 3;
+    const CLOSED: u8 = 4;
+    const RETAINED: u8 = 5;
+    const TICK_CAP: u32 = crate::process::TICK_CAP as u32;
+
+    static STATE: AtomicU8 = AtomicU8::new(IDLE);
+    static TICK_CELL: AtomicU32 = AtomicU32::new(0);
+    static EOIS: AtomicU32 = AtomicU32::new(0);
+    static SPURIOUS: AtomicU32 = AtomicU32::new(0);
+    static ISR_EVIDENCE: AtomicU32 = AtomicU32::new(0);
+    static NEED_RESCHED: AtomicU32 = AtomicU32::new(0);
+    static BASE: AtomicU64 = AtomicU64::new(0);
+
+    extern "C" {
+        fn zyros_upreempt_timer_entry();
+        fn zyros_upreempt_spurious_entry();
+    }
+
+    pub(super) fn handle(frame: &ExceptionFrame, frame_ptr: u64) -> u64 {
+        if frame.vector == 0xff {
+            SPURIOUS.fetch_add(1, Ordering::SeqCst);
+            return 1;
+        }
+        if frame.vector != 0x40
+            || STATE
+                .compare_exchange(ARMED, IN_SERVICE, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            return 0;
+        }
+        let tick = TICK_CELL.load(Ordering::SeqCst);
+        if tick >= TICK_CAP
+            || TICK_CELL
+                .compare_exchange(tick, tick + 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            return 0;
+        }
+        let base = BASE.load(Ordering::SeqCst);
+        if base == 0 {
+            return 0;
+        }
+        NEED_RESCHED.store(1, Ordering::SeqCst);
+        let stop = tick + 1 == TICK_CAP;
+        // SAFETY: audited UC APIC window; ISR bank 2, initial-count
+        // (cap stop only, before EOI) and EOI registers.
+        unsafe {
+            let isr = core::ptr::read_volatile(core::ptr::without_provenance::<u32>(
+                (base + 0x120) as usize,
+            ));
+            if isr & (1 << (0x40 % 32)) != 0 {
+                ISR_EVIDENCE.fetch_add(1, Ordering::SeqCst);
+            }
+            if stop {
+                core::ptr::write_volatile(
+                    core::ptr::without_provenance_mut::<u32>((base + 0x380) as usize),
+                    0,
+                );
+            }
+            if EOIS
+                .compare_exchange(tick, tick + 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return 0;
+            }
+            core::ptr::write_volatile(
+                core::ptr::without_provenance_mut::<u32>((base + 0xb0) as usize),
+                0,
+            );
+        }
+        let next = if stop { CLOSED } else { ARMED };
+        if STATE
+            .compare_exchange(IN_SERVICE, ACKED, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+            || STATE
+                .compare_exchange(ACKED, next, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            return 0;
+        }
+        // EOI is complete before any classification or CR3 switch.
+        let (user_rsp, user_ss) = if frame.cs & 0x3 == 0x3 {
+            // SAFETY: CPL3 entry pushed user rsp/ss above the frame.
+            unsafe {
+                (
+                    core::ptr::read_unaligned((frame_ptr as *const u8).add(160) as *const u64),
+                    core::ptr::read_unaligned((frame_ptr as *const u8).add(168) as *const u64),
+                )
+            }
+        } else {
+            (0, 0)
+        };
+        let event = crate::process::UserEvent {
+            vector: frame.vector,
+            error_code: frame.error_code,
+            frame: crate::process::UserFrame {
+                rax: frame.rax,
+                rbx: frame.rbx,
+                rcx: frame.rcx,
+                rdx: frame.rdx,
+                rsi: frame.rsi,
+                rdi: frame.rdi,
+                rbp: frame.rbp,
+                r8: frame.r8,
+                r9: frame.r9,
+                r10: frame.r10,
+                r11: frame.r11,
+                r12: frame.r12,
+                r13: frame.r13,
+                r14: frame.r14,
+                r15: frame.r15,
+                rip: frame.rip,
+                rsp: user_rsp,
+                rflags: frame.rflags,
+            },
+            cs: frame.cs,
+            ss: user_ss,
+            cr2: 0,
+            observed_cr3: activation::observed_cr3(),
+            frame_ptr,
+        };
+        if crate::boot::orchestrator::user_process::dispatch_timer_event(
+            event,
+            u64::from(tick + 1),
+            stop,
+        ) {
+            1
+        } else {
+            0
+        }
+    }
+
+    fn slots() -> Option<(*mut IdtEntry, *mut IdtEntry, u16)> {
+        // SAFETY: final IDT, single BSP, IF clear.
+        unsafe {
+            let table = core::ptr::addr_of_mut!(IDT.entries).cast::<IdtEntry>();
+            let idtr = activation::read_current_idtr();
+            let cs = activation::read_current_cs_selector();
+            if idtr.base() != table as u64
+                || idtr.limit() as usize + 1 != core::mem::size_of::<IdtTable>()
+                || cs == 0
+                || cs & 7 != 0
+            {
+                return None;
+            }
+            Some((table.add(0x40), table.add(0xff), cs))
+        }
+    }
+
+    pub(crate) fn install(base: u64) -> bool {
+        if activation::interrupts_enabled()
+            || STATE.load(Ordering::SeqCst) != IDLE
+            || TICK_CELL.load(Ordering::SeqCst) != 0
+            || EOIS.load(Ordering::SeqCst) != 0
+            || SPURIOUS.load(Ordering::SeqCst) != 0
+            || ISR_EVIDENCE.load(Ordering::SeqCst) != 0
+            || NEED_RESCHED.load(Ordering::SeqCst) != 0
+            || BASE.load(Ordering::SeqCst) != 0
+            || base == 0
+        {
+            return false;
+        }
+        let Some((timer, spurious, cs)) = slots() else {
+            return false;
+        };
+        // SAFETY: slots vacant-checked; IF clear; mapping retained
+        // by caller until remove/retain.
+        unsafe {
+            if timer.read_volatile() != IdtEntry::MISSING
+                || spurious.read_volatile() != IdtEntry::MISSING
+            {
+                return false;
+            }
+            let timer_gate =
+                IdtEntry::interrupt_gate(zyros_upreempt_timer_entry as *const () as u64, cs, 0);
+            let spurious_gate =
+                IdtEntry::interrupt_gate(zyros_upreempt_spurious_entry as *const () as u64, cs, 0);
+            timer.write_volatile(timer_gate);
+            spurious.write_volatile(spurious_gate);
+            let installed =
+                timer.read_volatile() == timer_gate && spurious.read_volatile() == spurious_gate;
+            if installed {
+                BASE.store(base, Ordering::SeqCst);
+            }
+            installed && !activation::interrupts_enabled()
+        }
+    }
+
+    pub(crate) fn arm() -> bool {
+        !activation::interrupts_enabled()
+            && STATE
+                .compare_exchange(IDLE, ARMED, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+    }
+
+    pub(crate) fn close() -> bool {
+        if activation::interrupts_enabled() {
+            return false;
+        }
+        match STATE.load(Ordering::SeqCst) {
+            CLOSED => true,
+            ARMED => STATE
+                .compare_exchange(ARMED, CLOSED, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn snapshot() -> (u32, u32, u32, u32, u32) {
+        (
+            TICK_CELL.load(Ordering::SeqCst),
+            EOIS.load(Ordering::SeqCst),
+            SPURIOUS.load(Ordering::SeqCst),
+            ISR_EVIDENCE.load(Ordering::SeqCst),
+            NEED_RESCHED.load(Ordering::SeqCst),
+        )
+    }
+
+    pub(crate) fn tick_cell() -> u32 {
+        TICK_CELL.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn clear_need_resched() {
+        NEED_RESCHED.store(0, Ordering::SeqCst);
+    }
+
+    pub(crate) fn remove() -> bool {
+        if activation::interrupts_enabled() || STATE.load(Ordering::SeqCst) != CLOSED {
+            return false;
+        }
+        let Some((timer, spurious, _)) = slots() else {
+            return false;
+        };
+        // SAFETY: timer stopped/masked, IF clear; restore vacant.
+        unsafe {
+            spurious.write_volatile(IdtEntry::MISSING);
+            timer.write_volatile(IdtEntry::MISSING);
+            let vacant = timer.read_volatile() == IdtEntry::MISSING
+                && spurious.read_volatile() == IdtEntry::MISSING;
+            if vacant {
+                BASE.store(0, Ordering::SeqCst);
+            }
+            vacant && !activation::interrupts_enabled()
+        }
+    }
+
+    pub(crate) fn retain() {
+        // SAFETY: clearing IF is always safe.
+        unsafe {
+            core::arch::asm!("cli", options(nomem, nostack));
+        }
+        STATE.store(RETAINED, Ordering::SeqCst);
+    }
+
+    core::arch::global_asm!(
+        r#"
+        .section .text.zyros_upreempt,"ax"
+        .global zyros_upreempt_timer_entry
+        .type zyros_upreempt_timer_entry, @function
+zyros_upreempt_timer_entry:
+            push 0
+            push 64
+            jmp zyros_isr_common
+        .size zyros_upreempt_timer_entry, .-zyros_upreempt_timer_entry
+        .global zyros_upreempt_spurious_entry
+        .type zyros_upreempt_spurious_entry, @function
+zyros_upreempt_spurious_entry:
+            push 0
+            push 255
+            jmp zyros_isr_common
+        .size zyros_upreempt_spurious_entry, .-zyros_upreempt_spurious_entry
+        .previous
+        "#
     );
 }

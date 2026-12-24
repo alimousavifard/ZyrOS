@@ -37,7 +37,7 @@ mod reservation_state;
 mod terminal_checks;
 #[cfg(feature = "qemu-user-mode-test")]
 pub(crate) mod user_mode;
-#[cfg(feature = "qemu-user-process-test")]
+#[cfg(any(feature = "qemu-user-process-test", feature = "qemu-user-preempt-test"))]
 pub(crate) mod user_process;
 
 use self::buddy_rehearsal::BuddyBatchOutcome;
@@ -4506,6 +4506,23 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         arch::x86_64::halt_forever();
     }
 
+    // UM-02b: install one-shot process context for the engine
+    // inside the APIC transaction (CR3-02 pattern, larger payload).
+    #[cfg(feature = "qemu-user-preempt-test")]
+    if !user_process::preempt_context::install_typed(
+        &mut frame_allocator,
+        &handoff_claim_words[..],
+        cpu_paging_state,
+        readiness,
+        &mut critical_page_table,
+        &page_table_inspector,
+        hhdm_offset,
+    ) {
+        arch::x86_64::serial::write_str("[UPRE-FAIL] class=context detail=0 retained=1\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_USER_PREEMPT_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
+
     // Keep the one-shot Buddy page-table experiment out of the default boot path.
     #[cfg(feature = "qemu-buddy-page-table-test")]
     buddy_experiment::run(
@@ -4519,6 +4536,13 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         bootstrap_stack.start(),
         bootstrap_stack.end(),
     );
+
+    #[cfg(feature = "qemu-user-preempt-test")]
+    if !user_process::preempt_context::clear_verify() {
+        arch::x86_64::serial::write_str("[UPRE-FAIL] class=context detail=1 retained=1\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_USER_PREEMPT_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
 
     #[cfg(feature = "qemu-cr3-scheduler-test")]
     if !crate::cr3sched::context::clear_verify() {
@@ -4691,11 +4715,16 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         arch::x86_64::serial::write_str(
             " root_was_active_process=1 returned_after_switch_back=1 additions_removed=1\r\n",
         );
+        #[cfg(feature = "qemu-user-preempt-test")]
+        arch::x86_64::serial::write_str(
+            " root_was_active_preempt=1 returned_after_switch_back=1 additions_removed=1\r\n",
+        );
         #[cfg(not(any(
             feature = "qemu-cr3-sustained-test",
             feature = "qemu-cr3-scheduler-test",
             feature = "qemu-user-mode-test",
-            feature = "qemu-user-process-test"
+            feature = "qemu-user-process-test",
+            feature = "qemu-user-preempt-test"
         )))]
         arch::x86_64::serial::write_str(" root_never_active=1\r\n");
         debugcon_write_str("[DEBUG] ZYROS_CRITICAL_TABLE_FRAMES_RECLAIMED\r\n");
