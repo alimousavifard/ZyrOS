@@ -439,11 +439,40 @@ class GateReplayTests(unittest.TestCase):
                 "old_root_retained=1 interrupts_disabled=1\n"
                 "[PMM-CRITICAL-TABLES-RETAINED] capacity=512 used=9 retained=9 "
                 "returned=503 root_active_production=1\n"
-                "[BUDDY-RETAINED-TABLES] retained=9 reserve_exact=1\n")
+                "[BUDDY-RETAINED-TABLES] retained=9 reserve_exact=1\n"
+                "[RT-BASE] root=0x0000000000012000 gate_retained=9 arena_frames=64 "
+                "table_frames=5 buddy_free_before=64922 buddy_alloc_before=9 workers=4 "
+                "quantum=4 tick_cap=512 apic_window=0xfffffe0000000000 "
+                "stack_window=0xfffffe0200000000 if=0\n"
+                "[RT-APIC] window=0xfffffe0000000000 apic_phys=0x00000000fee00000 "
+                "aliases=1 pat_uc_index=3 exact_uc=1 calibration_lower=996925455 "
+                "calibration_upper=1000337461 initial_count=997052 pred_min_pm=3567 "
+                "pred_max_pm=3580 svr=511 tpr=0 lvtt=65536 unmasked_lvt=0 "
+                "published=1 retained=1 if=0\n"
+                "[RT-LIVE] lvtt=131136 vector=64 spurious_vector=255 quantum=4 "
+                "workers=4 tick_cap=512 masked_lvt=0 svr_writes=0 "
+                "gates_permanent=1 retained=1\n"
+                + "".join(
+                    f"[RT-WAKE] seq={i} id={d} source=wake-sequence\n"
+                    for i, d in enumerate("11232434", 1))
+                + "[RT-RESULT] terminal=clean ticks=155 eois=155 isr_evidence=155 "
+                "spurious=0 kernel_ticks=0 quantum_ticks=94 solo_ticks=0 "
+                "idle_ticks=32 stop_ticks=0 preemptions=29 deferred_preemptions=0 "
+                "preempt_min=7 preempt_max=8 switches=82 yields=32 sleeps=8 wakes=8 "
+                "wake_sequence=11232434 sleep_min_slack=0 sleep_max_slack=0 "
+                "idle_entries=32 exits=4 work_total=24000000 lock_acquisitions=144 "
+                "lock_releases=144 lock_max_depth=1 heap_allocs=72 heap_frees=72 "
+                "heap_live=0 worker_heap_allocs=64 worker_heap_frees=64 "
+                "buddy_free_before=64922 buddy_free_after=64837 buddy_delta=85 "
+                "arena_frames=64 stack_frames=16 table_frames=5 guard_pages=5 "
+                "max_watermark=776 min_headroom=15608 closure_latched=0 "
+                "masked_lvt=0 svr_writes=0 retained=1 if=0\n")
             put("normal-serial", CPU + gate)
             put("normal-debugcon", "[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE\n"
                                    "[DEBUG] ZYROS_CR3_GATE_ACTIVE\n"
-                                   "[DEBUG] ZYROS_CRITICAL_TABLE_FRAMES_RETAINED\n")
+                                   "[DEBUG] ZYROS_CRITICAL_TABLE_FRAMES_RETAINED\n"
+                                   "[DEBUG] ZYROS_RUNTIME_LIVE\n"
+                                   "[DEBUG] ZYROS_RUNTIME_DONE\n")
             put("apic-publication-serial", CPU + SERIAL)
             put("apic-publication-debugcon", DONE)
             put("apic-publication-walk", self.trace)

@@ -355,7 +355,14 @@ mod guest {
         pub fn zyros_sched_trampoline();
         /// KS-01b first-run trampoline: like the KS-01a
         /// trampoline but exits through the policy engine.
-        #[cfg(feature = "qemu-kernel-sched-policy-test")]
+        #[cfg(any(
+            feature = "qemu-kernel-sched-policy-test",
+            not(any(
+                feature = "qemu-buddy-page-table-test",
+                feature = "qemu-irq-entry-test",
+                feature = "qemu-pm-clock-test"
+            ))
+        ))]
         pub fn zyros_schedpol_trampoline();
     }
 
@@ -465,7 +472,14 @@ mod guest {
     // KS-01b (ADR-077): same first-run contract as KS-01a --
     // interrupts enabled only for worker code itself, cleared
     // before the exit call into the policy engine.
-    #[cfg(feature = "qemu-kernel-sched-policy-test")]
+    #[cfg(any(
+        feature = "qemu-kernel-sched-policy-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
+    ))]
     core::arch::global_asm!(
         r#"
         .globl zyros_schedpol_trampoline
@@ -490,7 +504,14 @@ mod guest {
         "#
     );
 
-    #[cfg(feature = "qemu-kernel-sched-policy-test")]
+    #[cfg(any(
+        feature = "qemu-kernel-sched-policy-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
+    ))]
     pub fn schedpol_trampoline_address() -> u64 {
         zyros_schedpol_trampoline as *const () as usize as u64
     }
@@ -500,7 +521,17 @@ mod guest {
 pub use guest::context_switch;
 #[cfg(all(not(test), feature = "qemu-kernel-sched-test"))]
 pub use guest::sched_trampoline_address;
-#[cfg(all(not(test), feature = "qemu-kernel-sched-policy-test"))]
+#[cfg(all(
+    not(test),
+    any(
+        feature = "qemu-kernel-sched-policy-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
+    )
+))]
 pub use guest::schedpol_trampoline_address;
 #[cfg(feature = "qemu-kernel-threads-test")]
 pub use guest::trampoline_address;

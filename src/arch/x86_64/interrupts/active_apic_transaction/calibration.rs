@@ -6,21 +6,21 @@ use super::{isr, timer};
 #[cfg(not(test))]
 use crate::arch::x86_64::pm_clock::{Clock, HZ};
 
-pub(super) const LOAD: u32 = 0x7fff_ffff;
+pub(crate) const LOAD: u32 = 0x7fff_ffff;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Sample {
-    pub(super) before: u32,
-    pub(super) count: u32,
-    pub(super) after: u32,
-    pub(super) polls: u32,
+pub(crate) struct Sample {
+    pub(crate) before: u32,
+    pub(crate) count: u32,
+    pub(crate) after: u32,
+    pub(crate) polls: u32,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Measurement {
-    pub(super) samples: [Sample; 3],
-    pub(super) lower: u64,
-    pub(super) upper: u64,
+pub(crate) struct Measurement {
+    pub(crate) samples: [Sample; 3],
+    pub(crate) lower: u64,
+    pub(crate) upper: u64,
 }
 
 fn bounds(samples: [Sample; 3], mask: u32) -> Option<Measurement> {
@@ -62,7 +62,7 @@ fn bounds(samples: [Sample; 3], mask: u32) -> Option<Measurement> {
 // inverts the rate interval with outward integer rounding and one PM
 // tick of quantization at either end. Shared by masked expiry
 // (WP06-11) and live delivery (WP06-13) so both use identical math.
-pub(super) fn plan_one_ms(lower: u64, upper: u64) -> Option<(u32, u64, u64)> {
+pub(crate) fn plan_one_ms(lower: u64, upper: u64) -> Option<(u32, u64, u64)> {
     const TARGET_TICKS: u64 = 3_580;
     if lower == 0 || upper < lower || (upper - lower).checked_mul(100)? > lower.checked_mul(3)? {
         return None;
@@ -87,7 +87,7 @@ pub(super) fn plan_one_ms(lower: u64, upper: u64) -> Option<(u32, u64, u64)> {
 }
 
 #[inline(never)]
-pub(super) fn capture<const N: usize>(
+pub(crate) fn capture<const N: usize>(
     clock: Clock,
     mut pm: impl FnMut(Clock) -> u32,
     mut read: impl FnMut(usize) -> u32,
@@ -112,7 +112,7 @@ pub(super) fn capture<const N: usize>(
 }
 
 #[inline(never)]
-pub(super) fn probe(
+pub(crate) fn probe(
     clock: Clock,
     pm: impl FnMut(Clock) -> u32,
     initial: &[u32; 12],
@@ -145,7 +145,7 @@ pub(super) fn probe(
 
 #[cfg(not(test))]
 impl Measurement {
-    pub(super) fn report(&self) {
+    pub(crate) fn report(&self) {
         use crate::arch::x86_64::serial;
         for (i, s) in self.samples.iter().enumerate() {
             serial::write_str("[APIC-LIVE-CAL-SAMPLE] index=");

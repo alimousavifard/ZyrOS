@@ -541,6 +541,19 @@ def check_cycle(serial, profile=None):
         require("[UPROC-" not in serial, "wrong user-process evidence count")
     # UM-02b: BASE/WRITE/EXIT/RESULT once, per-process LOAD three
     # times, timer LOAD once, KILL twice (10 records total).
+    # GATE-02a: runtime records belong to normal boot only; every
+    # isolated cycle profile carries zero [RT- records, except
+    # capacity-fallback profiles with exactly one [RT-SKIP].
+    if profile is not None and "buddy-capacity-" in profile:
+        # Exactly-one [RT-SKIP] is enforced by test-qemu.sh and the
+        # runtime replay; here only forbid any other runtime record.
+        require(serial.count("[RT-")
+                == serial.count("[RT-SKIP] class=buddy-capacity retained=1")
+                and serial.count("[RT-SKIP]") <= 1,
+                "capacity profile carries a non-skip runtime record")
+    else:
+        require("[RT-" not in serial,
+                "runtime records contaminate isolated APIC profile")
     require(serial.count("[UPRE-") == 10 * upre,
             "wrong user-preempt evidence count")
     require(serial.count("[APIC-LIVE-COUNTDOWN") == int(countdown), "wrong countdown evidence count")
@@ -844,6 +857,20 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
             and debug.splitlines().count(
                 "[DEBUG] ZYROS_CRITICAL_TABLE_FRAMES_RETAINED") == 1,
             "normal boot GATE-01 production activation evidence incomplete")
+    # GATE-02a: normal boot carries the complete live-runtime set
+    # exactly once with a clean terminal state and no skip/fail.
+    for prefix in ("[RT-BASE]", "[RT-APIC]", "[RT-LIVE]", "[RT-RESULT]"):
+        require(normal.count(prefix) == 1,
+                f"normal boot wrong {prefix} count")
+    require(normal.count("[RT-WAKE]") == 8
+            and "[RT-FAIL]" not in normal and "[RT-SKIP]" not in normal
+            and "terminal=clean" in one_line(normal, "[RT-RESULT]")
+            and "spurious=0" in one_line(normal, "[RT-RESULT]")
+            and "kernel_ticks=0" in one_line(normal, "[RT-RESULT]")
+            and "buddy_delta=85" in one_line(normal, "[RT-RESULT]")
+            and debug.splitlines().count("[DEBUG] ZYROS_RUNTIME_LIVE") == 1
+            and debug.splitlines().count("[DEBUG] ZYROS_RUNTIME_DONE") == 1,
+            "normal boot GATE-02a runtime evidence incomplete")
     # Run 359 and earlier Gate A artifacts have no device profile.
     # Require every prior control even if both of its logs are missing.
     profiles = list(CUTS)

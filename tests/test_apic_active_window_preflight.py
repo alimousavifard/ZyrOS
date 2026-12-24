@@ -9,10 +9,12 @@ class ApicActiveWindowPreflightTests(unittest.TestCase):
     def test_module_and_runtime_preflight_are_validation_feature_only(self):
         interrupts = (ROOT / "src/arch/x86_64/interrupts.rs").read_text()
         buddy = (ROOT / "src/boot/orchestrator/buddy_experiment.rs").read_text()
-        self.assertRegex(
-            interrupts,
-            r'#\[cfg\(feature = "qemu-buddy-page-table-test"\)\]\s*pub mod active_apic_mapping;',
-        )
+        # GATE-02a: compiled in normal boot for the window
+        # constant; the preflight itself stays Buddy-experiment
+        # only (asserted via buddy_experiment below).
+        self.assertIn("pub mod active_apic_mapping;", interrupts)
+        runtime = (ROOT / "src/boot/orchestrator/runtime.rs").read_text()
+        self.assertNotIn("preflight_window", runtime)
         self.assertIn("active_apic_mapping::preflight_window", buddy)
         self.assertIn("ZYROS_APIC_ACTIVE_WINDOW_PREFLIGHT_PASSED", buddy)
 

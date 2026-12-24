@@ -25,7 +25,12 @@ pub(super) struct CandidateResources {
         feature = "qemu-lapic-periodic-test",
         feature = "qemu-kernel-sched-test",
         feature = "qemu-kernel-sched-policy-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     ))]
     clock: x86_64::pm_clock::Clock,
     registry: ApicResourceRegistry,
@@ -58,6 +63,31 @@ impl CandidateResources {
             ))]
             self.clock,
         )
+    }
+}
+
+/// GATE-02a production runtime inputs (ADR-084): the reconciled
+/// xAPIC page, PM clock and CPU features captured at boot. The
+/// runtime re-audits aliases/PAT on the production root before
+/// publishing; this is identity evidence, not mapping authority.
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+impl CandidateResources {
+    pub(super) fn production_runtime_inputs(
+        &self,
+    ) -> Option<(u64, x86_64::pm_clock::Clock, CpuFeatures)> {
+        let apic_base = self.apic_base?;
+        if apic_base.mode() != ApicBaseMode::XApic
+            || apic_base.physical_base() != self.registry.local_apic_page().physical_base()
+            || apic_base.physical_base() == 0
+            || apic_base.physical_base() % 4096 != 0
+        {
+            return None;
+        }
+        Some((apic_base.physical_base(), self.clock, self.cpu_features))
     }
 }
 
@@ -149,7 +179,12 @@ pub(super) fn capture_candidate_registry(
                     feature = "qemu-lapic-periodic-test",
                     feature = "qemu-kernel-sched-test",
                     feature = "qemu-kernel-sched-policy-test",
-                    feature = "qemu-user-preempt-test"
+                    feature = "qemu-user-preempt-test",
+                    not(any(
+                        feature = "qemu-buddy-page-table-test",
+                        feature = "qemu-irq-entry-test",
+                        feature = "qemu-pm-clock-test"
+                    ))
                 ))]
                 clock: x86_64::pm_clock::Clock::from_boot(boot_info)?,
                 registry,

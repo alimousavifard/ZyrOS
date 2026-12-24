@@ -1525,6 +1525,46 @@ else
   fi
 fi
 
+# GATE-02a: the live production runtime runs in the normal
+# profile only. Capacity-fallback profiles carry exactly one
+# [RT-SKIP]; every other isolated profile carries zero [RT-.
+if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
+  for RT_RECORD in '[RT-BASE]' '[RT-APIC]' '[RT-LIVE]' '[RT-RESULT]'; do
+    if [[ "$(grep -Fc "$RT_RECORD" "$SERIAL_LOG" 2>/dev/null || true)" -ne 1 ]]; then
+      echo "BOOT DIAGNOSIS: GATE-02a record $RT_RECORD is missing or duplicated in normal boot." >&2
+      exit 1
+    fi
+  done
+  if [[ "$(grep -Fc '[RT-WAKE]' "$SERIAL_LOG" 2>/dev/null || true)" -ne 8 ]]; then
+    echo "BOOT DIAGNOSIS: GATE-02a wake evidence is not exactly eight records." >&2
+    exit 1
+  fi
+  if grep -Fq -e '[RT-FAIL]' -e '[RT-SKIP]' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: GATE-02a failure or skip record present in normal boot." >&2
+    exit 1
+  fi
+  if ! grep -Eq '\[RT-RESULT\] terminal=clean ticks=[1-9][0-9]* .*spurious=0 kernel_ticks=0 .*buddy_delta=85 .*retained=1 if=0' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: GATE-02a clean terminal evidence is missing or inconsistent." >&2
+    exit 1
+  fi
+  if ! grep -Fq '[DEBUG] ZYROS_RUNTIME_LIVE' "$DEBUGCON_LOG" 2>/dev/null \
+      || ! grep -Fq '[DEBUG] ZYROS_RUNTIME_DONE' "$DEBUGCON_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: GATE-02a runtime debug markers were not found." >&2
+    exit 1
+  fi
+elif [[ -n "$EXPECT_BUDDY_CAPACITY_FALLBACK" ]]; then
+  if [[ "$(grep -Fc '[RT-' "$SERIAL_LOG" 2>/dev/null || true)" -ne 1 ]] \
+      || ! grep -Fq '[RT-SKIP] class=buddy-capacity retained=1' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: capacity-fallback profile must carry exactly one [RT-SKIP] class=buddy-capacity." >&2
+    exit 1
+  fi
+else
+  if grep -Fq '[RT-' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: GATE-02a runtime records contaminate an isolated profile." >&2
+    exit 1
+  fi
+fi
+
 if ! grep -Eq '2m_mappings=[1-9][0-9]*' "$SERIAL_LOG" 2>/dev/null; then
   echo "BOOT DIAGNOSIS: the detached HHDM did not exercise any 2 MiB mappings." >&2
   exit 1

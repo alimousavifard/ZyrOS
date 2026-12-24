@@ -261,7 +261,14 @@ impl TlbInvalidationPlan {
     }
 
     /// Inspect a planned local operation without exposing its private payload.
-    #[cfg(feature = "qemu-buddy-page-table-test")]
+    #[cfg(any(
+        feature = "qemu-buddy-page-table-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
+    ))]
     pub(crate) fn matches_current_page(&self, cpu: TlbCpuState, linear_address: u64) -> bool {
         let expected = Operation::Invlpg { linear_address };
         self.cpu_state == cpu
