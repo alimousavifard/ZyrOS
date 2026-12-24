@@ -72,7 +72,7 @@ def check_user_mode(serial):
     # experiment every buddy profile runs; timer/scheduler records
     # would mean the profile was not isolated.
     for foreign in ("[CR3S-", "[CR3G-", "[SCHEDPOL-", "[SCHED-",
-                    "[APIC-PERIODIC-", "[UPROC-"):
+                    "[APIC-PERIODIC-", "[UPROC-", "[UPRE-"):
         require(foreign not in serial,
                 f"foreign records {foreign} inside the user-mode profile")
     for prefix in ("[UMODE-BASE]", "[UMODE-LOAD]", "[UMODE-EXIT]",
@@ -163,6 +163,8 @@ def replay(directory, require_user_mode):
                     f"user-mode records outside probe in {path.name}")
             require("[UPROC-" not in data or path.name == "qemu-user-process-serial.log",
                     f"user-process records outside probe in {path.name}")
+            require("[UPRE-" not in data or path.name == "qemu-user-preempt-serial.log",
+                    f"user-preempt records outside probe in {path.name}")
     if require_user_mode or profile_log.exists():
         require(profile_log.exists(), "user-mode serial log missing")
         evidence = check_user_mode(

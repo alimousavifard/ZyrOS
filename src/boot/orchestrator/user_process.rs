@@ -41,6 +41,9 @@ compile_error!(
     "user-process profile is isolated from rollback/heap/thread/sched/timer/cr3/user-mode profiles"
 );
 
+#[cfg(all(feature = "qemu-user-preempt-test", feature = "qemu-user-process-test"))]
+compile_error!("user-preempt profile is isolated from the cooperative user-process profile");
+
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -60,13 +63,18 @@ use crate::memory::{
 };
 use crate::process::{
     authorize_event, checksum_fnv1a64, is_authorized_kill, leaf_is_writable_user, process_magic,
-    validate_write_range, write_page_span, Expectations, ProcessState, ProcessTable, UserEvent,
-    UserFrame, WriteRangeError, CODE_VA, DATA_VA, EFAULT, EINVAL, ENOSYS, EXPECTED_BLOCKER_MASK,
-    EXPECTED_EXIT_CODE, EXTRA_VA, GUARD_VA, STACK_BASE, STACK_TOP, SYS_EXIT, SYS_GETPID, SYS_WRITE,
-    SYS_YIELD, WINDOW_END,
+    validate_write_range, write_page_span, Expectations, PreemptSnapshot, ProcessState,
+    ProcessTable, UserEvent, UserFrame, WriteRangeError, CODE_VA, DATA_VA, EFAULT, EINVAL, ENOSYS,
+    EXPECTED_BLOCKER_MASK, EXPECTED_EXIT_CODE, EXTRA_VA, GUARD_VA, PREEMPT_MIN, QUANTUM_TICKS,
+    SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP, SYS_EXIT, SYS_GETPID, SYS_SLEEP, SYS_WRITE, SYS_YIELD,
+    WINDOW_END,
 };
 
 const PAGE_BYTES: u64 = 4096;
+#[cfg(feature = "qemu-user-preempt-test")]
+const PREFIX: &str = "[UPRE-";
+#[cfg(not(feature = "qemu-user-preempt-test"))]
+const PREFIX: &str = "[UPROC-";
 const ENTRY_STACK_BYTES: usize = 16 * 1024;
 const ENTRY_FILL: u8 = 0x5a;
 const STACK_FILL: u8 = 0xa5;
@@ -79,6 +87,8 @@ const FRAMES_CLAIMED: u64 = 27;
 const EXPECTED_DISPATCHES: u64 = 37;
 const EXPECTED_YIELDS: u64 = 26;
 const EXPECTED_SYSCALLS: u64 = 35;
+/// UM-02b compute iterations per process (C runs a quarter).
+const COMPUTE_ITERS: u64 = 24_000_000;
 
 // The window layout is UM-01's, shared verbatim.
 const _: () = assert!(CODE_VA == crate::usermode::CODE_VA);
@@ -110,6 +120,14 @@ struct HandlerContext {
     write_einval: u64,
     enosys: u64,
     getpid_count: u64,
+    user_quantum_ticks: u64,
+    user_preempt_ticks: u64,
+    user_solo_ticks: u64,
+    idle_ticks: u64,
+    kernel_ticks: u64,
+    idle_entries: u64,
+    idle_dispatches: u64,
+    sleep_einval: u64,
 }
 
 struct SyncCell(UnsafeCell<Option<HandlerContext>>);
@@ -130,11 +148,15 @@ fn handler() -> &'static mut HandlerContext {
 }
 
 fn fail(class: &str, detail: u64) -> ! {
-    serial::write_str("[UPROC-FAIL] class=");
+    serial::write_str(PREFIX);
+    serial::write_str("FAIL] class=");
     serial::write_str(class);
     serial::write_str(" detail=");
     serial::write_dec_u64(detail);
     serial::write_str(" retained=1\r\n");
+    #[cfg(feature = "qemu-user-preempt-test")]
+    debugcon_write_str("[DEBUG] ZYROS_USER_PREEMPT_FAILED\r\n");
+    #[cfg(not(feature = "qemu-user-preempt-test"))]
     debugcon_write_str("[DEBUG] ZYROS_USER_PROCESS_FAILED\r\n");
     arch::x86_64::halt_forever();
 }
@@ -144,6 +166,14 @@ extern "C" {
     fn zyros_uproc_blob_probe();
     fn zyros_uproc_blob_wx();
     fn zyros_uproc_blob_end();
+    #[cfg(feature = "qemu-user-preempt-test")]
+    fn zyros_upreempt_blob_start();
+    #[cfg(feature = "qemu-user-preempt-test")]
+    fn zyros_upreempt_blob_probe();
+    #[cfg(feature = "qemu-user-preempt-test")]
+    fn zyros_upreempt_blob_wx();
+    #[cfg(feature = "qemu-user-preempt-test")]
+    fn zyros_upreempt_blob_end();
     fn zyros_uproc_enter(args: *const EnterArgs) -> u64;
     fn zyros_uproc_return_to_dispatcher() -> !;
 }
@@ -244,7 +274,8 @@ fn syscall_write(ctx: &mut HandlerContext, pid: u64, root_phys: u64, ptr: u64, l
     }
     let checksum = checksum_fnv1a64(&buffer[..len as usize]);
     ctx.write_ok += 1;
-    serial::write_str("[UPROC-WRITE] pid=");
+    serial::write_str(PREFIX);
+    serial::write_str("WRITE] pid=");
     serial::write_dec_u64(pid);
     serial::write_str(" len=");
     serial::write_dec_u64(len);
@@ -287,7 +318,8 @@ pub(crate) fn dispatch_user_event(event: UserEvent) {
                     fail("state", pid);
                 }
                 let counters = ctx.table.pcb(pid).expect("exited pcb").counters;
-                serial::write_str("[UPROC-EXIT] pid=");
+                serial::write_str(PREFIX);
+                serial::write_str("EXIT] pid=");
                 serial::write_dec_u64(pid);
                 serial::write_str(" code=");
                 serial::write_dec_u64(code);
@@ -319,6 +351,23 @@ pub(crate) fn dispatch_user_event(event: UserEvent) {
                     fail("state", pid);
                 }
             }
+            #[cfg(feature = "qemu-user-preempt-test")]
+            SYS_SLEEP => {
+                let ticks = frame.rdi;
+                if ticks == 0 || ticks > SLEEP_MAX_TICKS {
+                    ctx.sleep_einval += 1;
+                    frame.rax = (-EINVAL) as u64;
+                    if ctx.table.syscall_resume(pid, frame, false).is_err() {
+                        fail("state", pid);
+                    }
+                } else {
+                    frame.rax = 0;
+                    let now = u64::from(crate::arch::x86_64::exceptions::userpreempt::tick_cell());
+                    if ctx.table.syscall_sleep(pid, frame, now, ticks).is_err() {
+                        fail("state", pid);
+                    }
+                }
+            }
             _ => {
                 ctx.enosys += 1;
                 frame.rax = (-ENOSYS) as u64;
@@ -332,7 +381,8 @@ pub(crate) fn dispatch_user_event(event: UserEvent) {
             fail("state", pid);
         }
         let counters = ctx.table.pcb(pid).expect("killed pcb").counters;
-        serial::write_str("[UPROC-KILL] pid=");
+        serial::write_str(PREFIX);
+        serial::write_str("KILL] pid=");
         serial::write_dec_u64(pid);
         serial::write_str(" vector=14 error=");
         serial::write_dec_u64(event.error_code);
@@ -353,6 +403,68 @@ pub(crate) fn dispatch_user_event(event: UserEvent) {
     // SAFETY: dispatcher rsp/callee-saved saved by the entry
     // trampoline for this dispatch; the user context is either
     // saved in its PCB (resumable) or terminal (never resumed).
+    unsafe { zyros_uproc_return_to_dispatcher() }
+}
+
+/// UM-02b tick classification, called after exactly one EOI.
+/// Wake-before-decision, then exactly one class. Returns true to
+/// resume the interrupted frame via iretq (quantum/solo/idle/
+/// kernel); preemption saves the frame and switches to the
+/// dispatcher, never returning. Kernel code is never preempted:
+/// a CPL0 non-idle tick only counts (asserted zero at RESULT).
+#[cfg(feature = "qemu-user-preempt-test")]
+pub(crate) fn dispatch_timer_event(event: UserEvent, now: u64, stop: bool) -> bool {
+    let ctx = match unsafe { (*HANDLER.0.get()).as_mut() } {
+        Some(ctx) => ctx,
+        None => return false,
+    };
+    crate::arch::x86_64::exceptions::userpreempt::clear_need_resched();
+    if stop {
+        fail("tick-cap", now);
+    }
+    // Wake due sleepers first, pid order, exactly once.
+    ctx.table.wake_due(now);
+    if event.cs & 0x3 != 0x3 {
+        if ctx.table.running_pid().is_none() {
+            ctx.idle_ticks += 1;
+        } else {
+            ctx.kernel_ticks += 1;
+        }
+        return true;
+    }
+    let pid = match ctx.table.running_pid() {
+        Some(pid) => pid,
+        None => {
+            ctx.kernel_ticks += 1;
+            return true;
+        }
+    };
+    let root_phys = ctx.table.pcb(pid).expect("running pcb").root_phys;
+    if !authorize_event(&event, &ctx.expect, root_phys) {
+        fail("tick-auth", event.vector);
+    }
+    let quantum_used = {
+        // quantum_used is reset on dispatch; count this tick.
+        let pcb = ctx.table.pcb(pid).expect("running pcb");
+        pcb.quantum_used + 1
+    };
+    if quantum_used < QUANTUM_TICKS {
+        // Record consumption without a table transition.
+        ctx.table.note_quantum_tick(pid);
+        ctx.user_quantum_ticks += 1;
+        return true;
+    }
+    if ctx.table.ready_count() == 0 {
+        ctx.table.reset_quantum(pid);
+        ctx.user_solo_ticks += 1;
+        return true;
+    }
+    ctx.user_preempt_ticks += 1;
+    if ctx.table.preempt(pid, event.frame).is_err() {
+        fail("state", pid);
+    }
+    // SAFETY: dispatcher continuation saved by entry trampoline;
+    // frame saved bit-exact in PCB, EOI already sent.
     unsafe { zyros_uproc_return_to_dispatcher() }
 }
 
@@ -521,13 +633,38 @@ fn audit_clone(
 /// original root, descriptors, gate and accounting restored exactly.
 #[inline(never)]
 pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '_, '_, S>) {
+    let _ = run_inner(inputs, None);
+}
+
+/// UM-02b engine entry from the APIC transaction probe. The
+/// one-shot context was installed by the orchestrator before the
+/// transaction; arm/close drive the periodic timer.
+#[cfg(feature = "qemu-user-preempt-test")]
+pub(crate) fn execute_preempt(
+    arm_timer: &mut dyn FnMut() -> bool,
+    close_timer: &mut dyn FnMut() -> bool,
+) -> PreemptSnapshot {
+    let ctx = match preempt_context::take() {
+        Some(ctx) => ctx,
+        None => fail("context", 0),
+    };
+    (ctx.execute)(&ctx, arm_timer, close_timer)
+}
+
+#[inline(never)]
+fn run_inner<S: MemoryRegionSource>(
+    inputs: UserProcessInputs<'_, '_, '_, '_, '_, S>,
+    timer: Option<(&mut dyn FnMut() -> bool, &mut dyn FnMut() -> bool)>,
+) -> PreemptSnapshot {
+    let preempt = timer.is_some();
+    let mut timer = timer;
     let UserProcessInputs {
         frame_allocator,
         handoff_claim_words,
         cpu_paging_state,
         readiness,
         critical_page_table,
-        page_table_inspector: _,
+        page_table_inspector,
         hhdm_offset,
     } = inputs;
 
@@ -570,7 +707,8 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
     let pmm_baseline = frame_allocator.accounting_snapshot();
     if !pmm_baseline.is_consistent()
         || capacity != 512
-        || pmm_baseline.allocated_frames() != capacity
+        || (!preempt && pmm_baseline.allocated_frames() != capacity)
+        || (preempt && pmm_baseline.allocated_frames() < capacity)
     {
         fail("audit", pmm_baseline.allocated_frames());
     }
@@ -600,7 +738,8 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
     }
     let (smep_advertised, smap_advertised) = activation::smep_smap_advertised();
 
-    serial::write_str("[UPROC-BASE] blocker_mask=");
+    serial::write_str(PREFIX);
+    serial::write_str("BASE] blocker_mask=");
     serial::write_dec_u64(blocker_mask as u64);
     serial::write_str(" blockers=21 levels=4 candidate_capacity=");
     serial::write_dec_u64(capacity);
@@ -617,6 +756,9 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
     serial::write_str(" smap_advertised=");
     serial::write_dec_u64(smap_advertised as u64);
     serial::write_str(" production_no_go=1\r\n");
+    #[cfg(feature = "qemu-user-preempt-test")]
+    debugcon_write_str("[DEBUG] ZYROS_USER_PREEMPT_BASE\r\n");
+    #[cfg(not(feature = "qemu-user-preempt-test"))]
     debugcon_write_str("[DEBUG] ZYROS_USER_PROCESS_BASE\r\n");
 
     // --- Claim 27 frames: A 7 leaves, B/C root+3 tables+6 leaves -------
@@ -648,10 +790,20 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
     }
 
     // Blob copied into each code frame and byte-compared.
-    let blob_start = zyros_uproc_blob_start as *const () as u64;
-    let blob_probe = zyros_uproc_blob_probe as *const () as u64;
-    let blob_wx = zyros_uproc_blob_wx as *const () as u64;
-    let blob_end = zyros_uproc_blob_end as *const () as u64;
+    #[cfg(feature = "qemu-user-preempt-test")]
+    let (blob_start, blob_probe, blob_wx, blob_end) = (
+        zyros_upreempt_blob_start as *const () as u64,
+        zyros_upreempt_blob_probe as *const () as u64,
+        zyros_upreempt_blob_wx as *const () as u64,
+        zyros_upreempt_blob_end as *const () as u64,
+    );
+    #[cfg(not(feature = "qemu-user-preempt-test"))]
+    let (blob_start, blob_probe, blob_wx, blob_end) = (
+        zyros_uproc_blob_start as *const () as u64,
+        zyros_uproc_blob_probe as *const () as u64,
+        zyros_uproc_blob_wx as *const () as u64,
+        zyros_uproc_blob_end as *const () as u64,
+    );
     if blob_end <= blob_start || blob_end - blob_start >= PAGE_BYTES {
         fail("blob", blob_end.wrapping_sub(blob_start));
     }
@@ -682,6 +834,9 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
     }
     // Data pages: per-pid magic at 0, string at +64; pid/counter/
     // mask slots (+8/+16/+24) are blob-written evidence.
+    #[cfg(feature = "qemu-user-preempt-test")]
+    let strings: [&[u8]; 3] = [b"ZYROS-UPRE-A\n", b"ZYROS-UPRE-B\n", b"ZYROS-UPRE-C\n"];
+    #[cfg(not(feature = "qemu-user-preempt-test"))]
     let strings: [&[u8]; 3] = [b"ZYROS-UPROC-A\n", b"ZYROS-UPROC-B\n", b"ZYROS-UPROC-C\n"];
     let data_phys = [
         frame_phys(&a_frames, 1),
@@ -771,13 +926,89 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
     {
         fail("extend", GUARD_VA);
     }
+
+    // UM-02b: mirror the published APIC alias into the candidate
+    // before cloning, so every process root inherits it through
+    // the byte-exact kernel half. Exact-UC alias audit as CR3-02.
+    let mut apic_phys = 0u64;
+    let mut apic_aliases = 0u64;
+    #[cfg(feature = "qemu-user-preempt-test")]
+    {
+        use crate::arch::x86_64::cpu::CpuInfo;
+        use crate::arch::x86_64::interrupts::active_apic_mapping::APIC_MMIO_WINDOW_BASE;
+        use crate::arch::x86_64::paging_inspect::PageTableLeafRecord;
+        use crate::arch::x86_64::pat::PatSnapshot;
+        let active =
+            match page_table_inspector.translate(VirtualAddress::new(APIC_MMIO_WINDOW_BASE)) {
+                Ok(Some(t)) => t,
+                _ => fail("apic-alias", 0),
+            };
+        apic_phys = active.physical_address().value();
+        if apic_phys == 0
+            || apic_phys % PAGE_BYTES != 0
+            || !active.permissions().is_writable()
+            || active.permissions().is_user_accessible()
+            || active.permissions().is_executable()
+        {
+            fail("apic-alias", apic_phys);
+        }
+        // 8 slots: published alias + HHDM at most in this profile;
+        // overflow fails the audit closed. Small array keeps the
+        // engine frame inside the stack headroom gate.
+        let mut aliases = [PageTableLeafRecord::EMPTY; 8];
+        let alias_count = match page_table_inspector.collect_physical_aliases(
+            apic_phys,
+            PAGE_BYTES,
+            &mut aliases,
+        ) {
+            Ok(count) if count >= 1 => count,
+            _ => fail("apic-alias", 1),
+        };
+        // SAFETY: CPL0 CPUID snapshot; PAT not written in profile.
+        let pat = match unsafe { PatSnapshot::capture(CpuInfo::detect().features()) } {
+            Ok(pat) => pat,
+            Err(_) => fail("apic-alias", 2),
+        };
+        // SAFETY: complete active-root alias inventory just collected.
+        let audit = match unsafe { pat.audit_mmio_page_aliases(apic_phys, &aliases[..alias_count]) }
+        {
+            Ok(audit) => audit,
+            Err(_) => fail("apic-alias", 3),
+        };
+        if audit.pat_index().value() != active.pat_index() {
+            fail("apic-alias", audit.pat_index().value() as u64);
+        }
+        let permissions = match PagePermissions::new(true, true, false) {
+            Ok(perms) => perms,
+            Err(_) => fail("apic-alias", 4),
+        };
+        let mapping = match PageMapping::new(
+            VirtualAddress::new(APIC_MMIO_WINDOW_BASE),
+            PhysicalAddress::new(apic_phys),
+            page_size,
+            permissions,
+        ) {
+            Ok(mapping) => mapping,
+            Err(_) => fail("apic-alias", 5),
+        };
+        // SAFETY: published local-APIC MMIO page, exact-UC audit,
+        // exclusively reserved VA; removed after switch-back,
+        // before the transaction unmaps the active alias.
+        if unsafe { critical_page_table.map_mmio_4k(mapping, &pat, &audit) }.is_err() {
+            fail("apic-alias", 6);
+        }
+        apic_aliases = alias_count as u64 + 1;
+    }
+    #[cfg(not(feature = "qemu-user-preempt-test"))]
+    let _ = page_table_inspector;
     let mappings_after = critical_page_table.mapping_count() as u64;
+    let used_after = critical_page_table.used_table_frames() as u64;
     let guards_after = critical_page_table.guard_count() as u64;
     let user_leaves_after = match critical_page_table.count_user_mappings() {
         Ok(count) => count as u64,
         Err(_) => fail("extend", 3),
     };
-    if mappings_after - mappings_before != 7
+    if mappings_after - mappings_before != if preempt { 8 } else { 7 }
         || guards_after - guards_before != 1
         || user_leaves_after != 7
     {
@@ -835,7 +1066,8 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
         frame_phys(&c_frames, 0),
     ];
     for (index, root) in roots.into_iter().enumerate() {
-        serial::write_str("[UPROC-LOAD] pid=");
+        serial::write_str(PREFIX);
+        serial::write_str("LOAD] pid=");
         serial::write_dec_u64(index as u64 + 1);
         serial::write_str(" root=");
         serial::write_hex_u64(root);
@@ -847,6 +1079,9 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
         serial::write_dec_u64((index != 0) as u64);
         serial::write_str("\r\n");
     }
+    #[cfg(feature = "qemu-user-preempt-test")]
+    debugcon_write_str("[DEBUG] ZYROS_USER_PREEMPT_LOAD\r\n");
+    #[cfg(not(feature = "qemu-user-preempt-test"))]
     debugcon_write_str("[DEBUG] ZYROS_USER_PROCESS_LOAD\r\n");
     let _ = WINDOW_END;
 
@@ -869,11 +1104,12 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
     let mut table = ProcessTable::new();
     for (index, root) in roots.into_iter().enumerate() {
         let pid = index as u64 + 1;
-        if table
-            .create(pid, root, UserFrame::first_entry(pid))
-            .is_err()
-            || table.mark_ready(pid).is_err()
-        {
+        let frame = if preempt {
+            UserFrame::first_entry_preempt(pid)
+        } else {
+            UserFrame::first_entry(pid)
+        };
+        if table.create(pid, root, frame).is_err() || table.mark_ready(pid).is_err() {
             fail("state", pid);
         }
     }
@@ -888,6 +1124,7 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
                 wx_rip,
                 entry_stack_base,
                 entry_stack_top,
+                expect_if: preempt,
             },
             hhdm_offset,
             write_ok: 0,
@@ -895,6 +1132,14 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
             write_einval: 0,
             enosys: 0,
             getpid_count: 0,
+            user_quantum_ticks: 0,
+            user_preempt_ticks: 0,
+            user_solo_ticks: 0,
+            idle_ticks: 0,
+            kernel_ticks: 0,
+            idle_entries: 0,
+            idle_dispatches: 0,
+            sleep_einval: 0,
         });
     }
 
@@ -908,11 +1153,40 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
     let mut last: Option<u64> = None;
     let mut total_dispatches = 0u64;
     let mut cr3_switches = 0u64;
+    if let Some((arm_timer, _)) = timer.as_mut() {
+        if !arm_timer() {
+            fail("arm", 0);
+        }
+    }
+    let mut idle_pending = false;
     loop {
         let pid = match handler().table.next_ready_after(last) {
             Some(pid) => pid,
-            None => break,
+            None => {
+                if handler().table.all_terminal() {
+                    break;
+                }
+                if !preempt || handler().table.blocked_count() == 0 {
+                    fail("state", 1);
+                }
+                handler().idle_entries += 1;
+                idle_pending = true;
+                // SAFETY: IF set only for the hlt wait on the
+                // current root (kernel half/APIC alias shared);
+                // tick handler runs IF-clear and returns here.
+                unsafe {
+                    core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack));
+                }
+                if activation::interrupts_enabled() {
+                    fail("idle", 0);
+                }
+                continue;
+            }
         };
+        if idle_pending {
+            handler().idle_dispatches += 1;
+            idle_pending = false;
+        }
         if handler().table.dispatch(pid).is_err() {
             fail("state", pid);
         }
@@ -921,18 +1195,20 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
             (pcb.root_phys, pcb.frame, pcb.counters.dispatches)
         };
         total_dispatches += 1;
-        if total_dispatches > 64 {
+        if total_dispatches > if preempt { 512 } else { 64 } {
             fail("dispatch-bound", total_dispatches);
         }
-        serial::write_str("[UPROC-DISPATCH] pid=");
-        serial::write_dec_u64(pid);
-        serial::write_str(" root=");
-        serial::write_hex_u64(root);
-        serial::write_str(" dispatches=");
-        serial::write_dec_u64(dispatches);
-        serial::write_str(" total_dispatches=");
-        serial::write_dec_u64(total_dispatches);
-        serial::write_str("\r\n");
+        if !preempt {
+            serial::write_str("[UPROC-DISPATCH] pid=");
+            serial::write_dec_u64(pid);
+            serial::write_str(" root=");
+            serial::write_hex_u64(root);
+            serial::write_str(" dispatches=");
+            serial::write_dec_u64(dispatches);
+            serial::write_str(" total_dispatches=");
+            serial::write_dec_u64(total_dispatches);
+            serial::write_str("\r\n");
+        }
         // SAFETY: see above; flush policy matches the readiness TLB
         // plan (no PCID: full flush per dispatch, counted).
         unsafe { activation::load_cr3_sustained(root) };
@@ -953,6 +1229,12 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
             fail("dispatch-return", activation::observed_cr3());
         }
         last = Some(pid);
+    }
+
+    if let Some((_, close_timer)) = timer.as_mut() {
+        if !close_timer() {
+            fail("close", 0);
+        }
     }
 
     // --- Exact outcome audit under the last process root ------------------
@@ -981,9 +1263,34 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
     let states_ok = ctx.table.pcb(1).expect("pcb").state == ProcessState::Exited
         && ctx.table.pcb(2).expect("pcb").state == ProcessState::Killed
         && ctx.table.pcb(3).expect("pcb").state == ProcessState::Killed;
-    if !states_ok
-        || exit_code != EXPECTED_EXIT_CODE
-        || total_dispatches != EXPECTED_DISPATCHES
+    if !states_ok || exit_code != EXPECTED_EXIT_CODE {
+        fail("accounting", total_dispatches);
+    }
+    if preempt {
+        let preempts = [
+            ctx.table.pcb(1).expect("pcb").counters.preemptions,
+            ctx.table.pcb(2).expect("pcb").counters.preemptions,
+            ctx.table.pcb(3).expect("pcb").counters.preemptions,
+        ];
+        if preempts[0] < PREEMPT_MIN
+            || preempts[1] < PREEMPT_MIN
+            || ctx.table.total(5) != ctx.user_preempt_ticks
+            || ctx.table.total(6) != 3
+            || ctx.table.total(7) != 3
+            || ctx.table.total(4) != 2
+            || ctx.kernel_ticks != 0
+            || ctx.idle_ticks == 0
+            || ctx.idle_entries == 0
+            || ctx.idle_dispatches == 0
+            || write_ok != 1
+            || write_efault != 1
+            || enosys != 1
+            || getpid_count != 3
+            || ctx.sleep_einval != 1
+        {
+            fail("accounting", total_dispatches);
+        }
+    } else if total_dispatches != EXPECTED_DISPATCHES
         || ctx.table.total(0) != EXPECTED_DISPATCHES
         || ctx.table.total(1) != EXPECTED_YIELDS
         || ctx.table.total(2) != EXPECTED_SYSCALLS
@@ -998,14 +1305,12 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
     {
         fail("accounting", total_dispatches);
     }
-    // Identity: dispatches = yields + exits + kills + resumes,
-    // resumes = getpid + write attempts + enosys = 8.
-    if EXPECTED_DISPATCHES != EXPECTED_YIELDS + 1 + 2 + (getpid_count + 4 + enosys) {
+    if !preempt && EXPECTED_DISPATCHES != EXPECTED_YIELDS + 1 + 2 + (getpid_count + 4 + enosys) {
         fail("accounting", 1);
     }
     // Blob evidence via HHDM (never the user VA at CPL0): magic,
     // pid slot, yield counter progression, A's error-path mask.
-    let expected_counters = [4u64, 10, 12];
+    let expected_counters = if preempt { [1u64, 1, 1] } else { [4, 10, 12] };
     let mut error_mask = 0u64;
     for (index, physical) in data_phys.into_iter().enumerate() {
         let pid = index as u64 + 1;
@@ -1019,8 +1324,21 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
             error_mask = hhdm_read_u64(hhdm_offset, physical, 24);
         }
     }
-    if error_mask != 0x3f {
+    if error_mask != if preempt { 0x0f } else { 0x3f } {
         fail("evidence", error_mask);
+    }
+    if preempt {
+        // Spin counters reached their targets; sleep evidence slots
+        // hold the requested durations.
+        let spin_targets = [COMPUTE_ITERS, COMPUTE_ITERS, COMPUTE_ITERS / 4];
+        let sleep_targets = [32u64, 64, 96];
+        for (index, physical) in data_phys.into_iter().enumerate() {
+            if hhdm_read_u64(hhdm_offset, physical, 32) != spin_targets[index]
+                || hhdm_read_u64(hhdm_offset, physical, 40) != sleep_targets[index]
+            {
+                fail("evidence", index as u64 + 1);
+            }
+        }
     }
     for bottom in [
         frame_phys(&a_frames, 2),
@@ -1059,7 +1377,7 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
     if activation::observed_cr3() != old_cr3
         || activation::interrupts_enabled()
         || activation::current_cr4() != prior_cr4
-        || cr3_switches != EXPECTED_DISPATCHES + 1
+        || cr3_switches != total_dispatches + 1
     {
         fail("switch-back", activation::observed_cr3());
     }
@@ -1079,6 +1397,14 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
         match critical_page_table.unmap_4k(VirtualAddress::new(va)) {
             Ok(Some(t)) if t.is_user_accessible() => {}
             _ => fail("remove", va),
+        }
+    }
+    #[cfg(feature = "qemu-user-preempt-test")]
+    {
+        use crate::arch::x86_64::interrupts::active_apic_mapping::APIC_MMIO_WINDOW_BASE;
+        match critical_page_table.unmap_4k(VirtualAddress::new(APIC_MMIO_WINDOW_BASE)) {
+            Ok(Some(t)) if !t.is_user_accessible() => {}
+            _ => fail("remove", APIC_MMIO_WINDOW_BASE),
         }
     }
     match critical_page_table.release_guard_4k(VirtualAddress::new(GUARD_VA)) {
@@ -1120,10 +1446,86 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
     {
         fail("baseline", pmm_after.allocated_frames());
     }
+    // Build the UM-02b snapshot before clearing the handler.
+    let snapshot = {
+        let ctx = handler();
+        let counters = |pid: u64| ctx.table.pcb(pid).expect("pcb").counters;
+        PreemptSnapshot {
+            dispatches: total_dispatches,
+            preemptions: ctx.table.total(5),
+            preempts: [
+                counters(1).preemptions,
+                counters(2).preemptions,
+                counters(3).preemptions,
+            ],
+            preempt_min: counters(1).preemptions.min(counters(2).preemptions),
+            yields: ctx.table.total(1),
+            sleeps: ctx.table.total(6),
+            wakes: ctx.table.total(7),
+            sleep_requested: counters(1).sleep_requested
+                + counters(2).sleep_requested
+                + counters(3).sleep_requested,
+            sleep_observed: counters(1).sleep_observed
+                + counters(2).sleep_observed
+                + counters(3).sleep_observed,
+            sleep_slack_max: counters(1)
+                .sleep_slack_max
+                .max(counters(2).sleep_slack_max)
+                .max(counters(3).sleep_slack_max),
+            exits: 1,
+            kills: 2,
+            syscalls: ctx.table.total(2),
+            resumes: getpid_count + write_ok + write_efault + ctx.sleep_einval + enosys,
+            write_ok,
+            write_efault,
+            write_einval: ctx.sleep_einval,
+            enosys,
+            getpid: getpid_count,
+            user_quantum_ticks: ctx.user_quantum_ticks,
+            user_preempt_ticks: ctx.user_preempt_ticks,
+            user_solo_ticks: ctx.user_solo_ticks,
+            idle_ticks: ctx.idle_ticks,
+            kernel_ticks: ctx.kernel_ticks,
+            idle_entries: ctx.idle_entries,
+            idle_dispatches: ctx.idle_dispatches,
+            first_runs: 3,
+            cr3_switches,
+            frames_claimed: FRAMES_CLAIMED,
+            frames_returned,
+            blocker_mask: blocker_mask as u64,
+            old_cr3,
+            candidate_cr3,
+            mappings_before,
+            mappings_after,
+            mappings_final,
+            guards_before,
+            guards_after,
+            guards_final,
+            used_before,
+            used_after,
+            used_final,
+            candidate_capacity: capacity,
+            apic_phys,
+            apic_aliases,
+            smep_advertised: smep_advertised as u64,
+            smap_advertised: smap_advertised as u64,
+            smep_enabled: (cr4_under & (1 << 20) != 0) as u64,
+            smap_enabled: (cr4_under & (1 << 21) != 0) as u64,
+            additions_removed: 1,
+            switch_back_verified: 1,
+            entry_watermark: watermark,
+            exit_code,
+            abort: 0,
+        }
+    };
     // SAFETY: handler no longer reachable (gate removed, all user
     // contexts terminal); clear the cell.
     unsafe {
         *HANDLER.0.get() = None;
+    }
+    if preempt {
+        // Probe prints [UPRE-RESULT] from the snapshot.
+        return snapshot;
     }
 
     serial::write_str("[UPROC-RESULT] processes=3 entries=");
@@ -1201,6 +1603,125 @@ pub(super) fn run<S: MemoryRegionSource>(inputs: UserProcessInputs<'_, '_, '_, '
          reclaim_pending=1 production_no_go=1 retained=0\r\n",
     );
     debugcon_write_str("[DEBUG] ZYROS_USER_PROCESS_PASSED\r\n");
+    snapshot
+}
+
+/// UM-02b one-shot context: orchestrator installs erased pointers
+/// to its frame locals before the APIC transaction and clears/
+/// verifies after; the probe engine consumes it exactly once.
+/// The execute fn pointer carries the allocator source type.
+#[cfg(feature = "qemu-user-preempt-test")]
+pub(crate) mod preempt_context {
+    use super::*;
+    use core::sync::atomic::{AtomicU8, Ordering};
+
+    pub(crate) struct Context {
+        pub(crate) execute:
+            fn(&Context, &mut dyn FnMut() -> bool, &mut dyn FnMut() -> bool) -> PreemptSnapshot,
+        pub(crate) frame_allocator: u64,
+        pub(crate) handoff_words: u64,
+        pub(crate) handoff_len: u64,
+        pub(crate) cpu_paging_state: PagingCpuState,
+        pub(crate) readiness: ActivationReadinessPhaseEvidence,
+        pub(crate) critical_page_table: u64,
+        pub(crate) page_table_inspector: u64,
+        pub(crate) hhdm_offset: u64,
+    }
+
+    const IDLE: u8 = 0;
+    const INSTALLED: u8 = 1;
+    const CONSUMED: u8 = 2;
+    const CLEARED: u8 = 3;
+    static STATE: AtomicU8 = AtomicU8::new(IDLE);
+    static mut CELL: Option<Context> = None;
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn install_typed<S: MemoryRegionSource>(
+        frame_allocator: &mut PhysicalFrameAllocator<'_, S>,
+        handoff_claim_words: &[AtomicUsize],
+        cpu_paging_state: PagingCpuState,
+        readiness: ActivationReadinessPhaseEvidence,
+        critical_page_table: &mut DetachedPageTable<'_, '_, '_>,
+        page_table_inspector: &PageTableInspector<'_>,
+        hhdm_offset: u64,
+    ) -> bool {
+        install(Context {
+            execute: execute_erased::<S>,
+            frame_allocator: frame_allocator as *mut _ as u64,
+            handoff_words: handoff_claim_words.as_ptr() as u64,
+            handoff_len: handoff_claim_words.len() as u64,
+            cpu_paging_state,
+            readiness,
+            critical_page_table: critical_page_table as *mut _ as u64,
+            page_table_inspector: page_table_inspector as *const _ as u64,
+            hhdm_offset,
+        })
+    }
+
+    pub(crate) fn install(ctx: Context) -> bool {
+        if ctx.frame_allocator == 0 || ctx.critical_page_table == 0 {
+            return false;
+        }
+        if STATE
+            .compare_exchange(IDLE, INSTALLED, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return false;
+        }
+        // SAFETY: single BSP, IF clear, state transition above is
+        // the exactly-once guard.
+        unsafe {
+            CELL = Some(ctx);
+        }
+        true
+    }
+
+    pub(crate) fn take() -> Option<Context> {
+        if STATE
+            .compare_exchange(INSTALLED, CONSUMED, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return None;
+        }
+        // SAFETY: see install; consumed exactly once.
+        unsafe { CELL.take() }
+    }
+
+    pub(crate) fn clear_verify() -> bool {
+        STATE
+            .compare_exchange(CONSUMED, CLEARED, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    /// Generic trampoline: reconstructs inputs from erased
+    /// pointers. Orchestrator frame stays alive for the whole
+    /// transaction window (install..clear_verify).
+    pub(crate) fn execute_erased<S: MemoryRegionSource>(
+        ctx: &Context,
+        arm_timer: &mut dyn FnMut() -> bool,
+        close_timer: &mut dyn FnMut() -> bool,
+    ) -> PreemptSnapshot {
+        // SAFETY: one-shot context contract above; pointers name
+        // orchestrator locals of exactly these types.
+        let inputs = unsafe {
+            UserProcessInputs {
+                frame_allocator: &mut *(ctx.frame_allocator
+                    as *mut PhysicalFrameAllocator<'static, S>),
+                handoff_claim_words: core::slice::from_raw_parts(
+                    ctx.handoff_words as *const AtomicUsize,
+                    ctx.handoff_len as usize,
+                ),
+                cpu_paging_state: ctx.cpu_paging_state,
+                readiness: ctx.readiness,
+                critical_page_table: &mut *(ctx.critical_page_table
+                    as *mut DetachedPageTable<'static, 'static, 'static>),
+                page_table_inspector: &*(ctx.page_table_inspector
+                    as *const PageTableInspector<'static>),
+                hhdm_offset: ctx.hhdm_offset,
+            }
+        };
+        run_inner(inputs, Some((arm_timer, close_timer)))
+    }
 }
 
 // Blob + trampoline. One position-independent blob copied to each
@@ -1422,6 +1943,143 @@ zyros_uproc_return_to_dispatcher:
         xor eax, eax
         ret
     .size zyros_uproc_return_to_dispatcher, .-zyros_uproc_return_to_dispatcher
+    .previous
+    "#
+);
+
+// UM-02b blob: compute with register canary + spin counter,
+// sleep, kill phases under the live timer. Data slots: +0 magic,
+// +8 pid, +16 yield counter, +24 A error mask, +32 spin counter,
+// +40 sleep requested, +64 write string.
+#[cfg(feature = "qemu-user-preempt-test")]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_upreempt_blob,"ax"
+    .global zyros_upreempt_blob_start
+    .type zyros_upreempt_blob_start, @function
+zyros_upreempt_blob_start:
+        mov r12d, 0x401000
+        mov rbx, rsi
+        mov r13, rdi
+        mov r14, rsi
+        mov rax, 0xc0ffee123456789a
+        xor r14, rax
+        cmp qword ptr [r12], rbx
+        jne zyros_upreempt_blob_bad
+        mov qword ptr [r12 + 8], rdi
+        mov eax, 3
+        int 0x80
+        cmp rax, r13
+        jne zyros_upreempt_blob_bad
+        // one yield, verified resume
+        inc qword ptr [r12 + 16]
+        mov eax, 2
+        int 0x80
+        test rax, rax
+        jne zyros_upreempt_blob_bad
+        cmp r13, 1
+        je zyros_upreempt_blob_a
+        cmp r13, 2
+        je zyros_upreempt_blob_b
+        cmp r13, 3
+        je zyros_upreempt_blob_c
+        ud2
+zyros_upreempt_blob_a:
+        mov r15, 24000000
+        call zyros_upreempt_blob_compute
+        mov edi, 32
+        call zyros_upreempt_blob_sleep
+        xor r15d, r15d
+        mov eax, 1
+        mov edi, 0x401040
+        mov esi, 14
+        int 0x80
+        cmp rax, 14
+        jne zyros_upreempt_blob_bad
+        or r15, 1
+        mov eax, 1
+        mov rdi, 0xffffffff80000000
+        mov esi, 14
+        int 0x80
+        cmp rax, -14
+        jne zyros_upreempt_blob_bad
+        or r15, 2
+        mov eax, 99
+        int 0x80
+        cmp rax, -38
+        jne zyros_upreempt_blob_bad
+        or r15, 4
+        mov eax, 4
+        xor edi, edi
+        int 0x80
+        cmp rax, -22
+        jne zyros_upreempt_blob_bad
+        or r15, 8
+        mov qword ptr [r12 + 24], r15
+        xor eax, eax
+        mov edi, 42
+        int 0x80
+        ud2
+zyros_upreempt_blob_b:
+        mov r15, 24000000
+        call zyros_upreempt_blob_compute
+        mov edi, 64
+        call zyros_upreempt_blob_sleep
+        mov eax, 0x408000
+        .global zyros_upreempt_blob_probe
+zyros_upreempt_blob_probe:
+        mov rax, qword ptr [rax]
+        ud2
+zyros_upreempt_blob_c:
+        mov r15, 6000000
+        call zyros_upreempt_blob_compute
+        mov edi, 96
+        call zyros_upreempt_blob_sleep
+        mov eax, 0x400000
+        .global zyros_upreempt_blob_wx
+zyros_upreempt_blob_wx:
+        mov byte ptr [rax], 1
+        ud2
+// Compute r15 iterations in chunks; spin counter at +32 counts
+// iterations, magic/canary verified every chunk (after resumes).
+zyros_upreempt_blob_compute:
+        mov rcx, r15
+zyros_upreempt_blob_chunk:
+        mov rdx, 65536
+        cmp rcx, rdx
+        jae zyros_upreempt_blob_inner
+        mov rdx, rcx
+zyros_upreempt_blob_inner:
+        sub rcx, rdx
+        add qword ptr [r12 + 32], rdx
+zyros_upreempt_blob_spin:
+        dec rdx
+        jne zyros_upreempt_blob_spin
+        cmp qword ptr [r12], rbx
+        jne zyros_upreempt_blob_bad
+        mov rax, rbx
+        mov rdx, 0xc0ffee123456789a
+        xor rax, rdx
+        cmp rax, r14
+        jne zyros_upreempt_blob_bad
+        test rcx, rcx
+        jne zyros_upreempt_blob_chunk
+        ret
+// Sleep edi ticks; record requested at +40, expect 0 on wake.
+zyros_upreempt_blob_sleep:
+        mov qword ptr [r12 + 40], rdi
+        mov eax, 4
+        int 0x80
+        test rax, rax
+        jne zyros_upreempt_blob_bad
+        cmp qword ptr [r12], rbx
+        jne zyros_upreempt_blob_bad
+        ret
+zyros_upreempt_blob_bad:
+        ud2
+    .global zyros_upreempt_blob_end
+zyros_upreempt_blob_end:
+    .size zyros_upreempt_blob_start, .-zyros_upreempt_blob_start
     .previous
     "#
 );

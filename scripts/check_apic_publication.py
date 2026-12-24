@@ -53,6 +53,7 @@ CR3S_PROFILE = "qemu-cr3-sustained"
 CR3G_PROFILE = "qemu-cr3-scheduler"
 UMODE_PROFILE = "qemu-user-mode"
 UPROC_PROFILE = "qemu-user-process"
+UPRE_PROFILE = "qemu-user-preempt"
 COUNTDOWN_PROFILE = "qemu-lapic-countdown"
 DISCOVERY_PROFILE = "qemu-ioapic-discovery"
 MASK_PROFILE = "qemu-ioapic-mask"
@@ -509,11 +510,12 @@ def check_cycle(serial, profile=None):
     sched = profile == SCHED_PROFILE
     schedpol = profile == SCHEDPOL_PROFILE
     cr3g = profile == CR3G_PROFILE
-    isr = restore or countdown or calibration or prediction or expiry or prep or delivery or periodic or sched or schedpol or cr3g or profile == ISR_PROFILE
+    upre = profile == UPRE_PROFILE
+    isr = restore or countdown or calibration or prediction or expiry or prep or delivery or periodic or sched or schedpol or cr3g or upre or profile == ISR_PROFILE
     # Earlier ISR archives have no timer records. A partial set is invalid.
     timer = "[APIC-LIVE-TIMER-" in serial
-    require(not (restore or countdown or calibration or prediction or expiry or prep or delivery or periodic or sched or schedpol or cr3g) or timer, "timer probe needs an idle baseline")
-    require(serial.count("[APIC-LIVE-CAL") == 4 * (calibration or prediction or expiry or prep or delivery or periodic or sched or schedpol or cr3g), "wrong calibration evidence count")
+    require(not (restore or countdown or calibration or prediction or expiry or prep or delivery or periodic or sched or schedpol or cr3g or upre) or timer, "timer probe needs an idle baseline")
+    require(serial.count("[APIC-LIVE-CAL") == 4 * (calibration or prediction or expiry or prep or delivery or periodic or sched or schedpol or cr3g or upre), "wrong calibration evidence count")
     require(serial.count("[APIC-LIVE-PRED") == 3 * prediction, "wrong prediction evidence count")
     require(serial.count("[APIC-LIVE-EXPIRY") == 5 * expiry, "wrong expiry evidence count")
     require(serial.count("[APIC-LIVE-PREP") == 2 * prep, "wrong delivery-prep evidence count")
@@ -537,17 +539,21 @@ def check_cycle(serial, profile=None):
                 "wrong user-process evidence count")
     else:
         require("[UPROC-" not in serial, "wrong user-process evidence count")
+    # UM-02b: BASE/WRITE/EXIT/RESULT once, per-process LOAD three
+    # times, timer LOAD once, KILL twice (10 records total).
+    require(serial.count("[UPRE-") == 10 * upre,
+            "wrong user-preempt evidence count")
     require(serial.count("[APIC-LIVE-COUNTDOWN") == int(countdown), "wrong countdown evidence count")
     require(serial.count("[APIC-LIVE-RESTORE") == int(restore), "wrong restore evidence count")
     require(not timer or isr, "timer evidence outside ISR probe")
     version_test = profile == VERSION_PROFILE or discovery or isr
-    require(profile is None or profile in CUTS or version_test or profile in (HEAP_PROFILE, THREADS_PROFILE, CR3S_PROFILE, UMODE_PROFILE, UPROC_PROFILE), "unknown APIC cycle profile")
+    require(profile is None or profile in CUTS or version_test or profile in (HEAP_PROFILE, THREADS_PROFILE, CR3S_PROFILE, UMODE_PROFILE, UPROC_PROFILE, UPRE_PROFILE), "unknown APIC cycle profile")
     cut = CUTS.get(profile, 0)
     cancel = CANCELLATIONS.get(profile)
     final_cut = FINAL_CUTS.get(profile)
     expected = 9 + bool(cut) + 2 * bool(cancel) + 2 * (final_cut is not None) + 2 * version_test + 2 * discovery
     if isr:
-        expected += 9 + 13 * timer + restore + countdown + 4 * calibration + 7 * prediction + 9 * expiry + 6 * prep + 7 * delivery + 7 * periodic + 4 * sched + 4 * schedpol + 4 * cr3g
+        expected += 9 + 13 * timer + restore + countdown + 4 * calibration + 7 * prediction + 9 * expiry + 6 * prep + 7 * delivery + 7 * periodic + 4 * sched + 4 * schedpol + 4 * cr3g + 4 * upre
     if masking:
         expected += Q35_ENTRIES + 2
     require(len(rows) == expected and "[FAIL]" not in serial, "missing or duplicate APIC cycle record")
@@ -574,6 +580,12 @@ def check_cycle(serial, profile=None):
             # CR3G-BASE/LOAD/KILL/RESULT are validated by
             # check_cr3_scheduler.py; here only the calibration
             # rows join the cycle accounting.
+            check_calibration(serial, rows[26:30])
+            del rows[26:30]
+        if upre:
+            # UPRE records are validated by check_user_preempt.py;
+            # here only the calibration rows join the cycle
+            # accounting.
             check_calibration(serial, rows[26:30])
             del rows[26:30]
         if delivery:
@@ -798,7 +810,7 @@ def check_plan(serial, profile):
 
 def replay_directory(directory, require_lapic=False, require_ioapic=False, require_mask=False,
                      require_isr=False, require_timer_state=False, require_restore=False, require_countdown=False,
-                     require_calibration=False, require_prediction=False, require_expiry=False, require_delivery_prep=False, require_delivery=False, require_periodic=False, require_sched=False, require_schedpol=False, require_cr3g=False):
+                     require_calibration=False, require_prediction=False, require_expiry=False, require_delivery_prep=False, require_delivery=False, require_periodic=False, require_sched=False, require_schedpol=False, require_cr3g=False, require_upre=False):
     def read(name):
         return (directory / f"qemu-{name}.log").read_text()
 
@@ -806,14 +818,15 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
     cpu_snapshot(normal)
     debug = read("normal-debugcon")
     forbidden = ("[FAIL]", "[PANIC]", "_FAILED", "ZYROS_APIC_LIVE_", "[APIC-LIVE-", "[APIC-PERIODIC-",
-                 "[SCHED-", "[SCHEDPOL-", "[CR3S-", "[CR3G-", "[UMODE-", "[UPROC-", "[APIC-RETAINED-", "[APIC-ACTIVE-", "[APIC-PARENT-CAS-PROBE]")
+                 "[SCHED-", "[SCHEDPOL-", "[CR3S-", "[CR3G-", "[UMODE-", "[UPROC-", "[UPRE-", "[APIC-RETAINED-", "[APIC-ACTIVE-", "[APIC-PARENT-CAS-PROBE]")
     require(debug.splitlines().count("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE") == 1
             and not any(marker in normal + debug for marker in forbidden),
             "missing normal boot or unexpected transaction")
     # Run 359 and earlier Gate A artifacts have no device profile.
     # Require every prior control even if both of its logs are missing.
     profiles = list(CUTS)
-    cr3g = require_cr3g or (directory / f"{CR3G_PROFILE}-serial.log").exists()
+    upre = require_upre or (directory / f"{UPRE_PROFILE}-serial.log").exists()
+    cr3g = upre or require_cr3g or (directory / f"{CR3G_PROFILE}-serial.log").exists()
     schedpol = cr3g or require_schedpol or (directory / f"{SCHEDPOL_PROFILE}-serial.log").exists()
     sched = schedpol or require_sched or (directory / f"{SCHED_PROFILE}-serial.log").exists()
     periodic = sched or require_periodic or (directory / f"{PERIODIC_PROFILE}-serial.log").exists()
@@ -867,11 +880,13 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
         profiles.append(UMODE_PROFILE)
     if (directory / f"{UPROC_PROFILE}-serial.log").exists():
         profiles.append(UPROC_PROFILE)
+    if upre:
+        profiles.append(UPRE_PROFILE)
     for path in directory.glob("qemu-*.log"):
         if not path.name.endswith(("-debugcon.log", "-serial.log")):
             continue
         data = path.read_text()
-        if path.name not in {f"{CAL_PROFILE}-serial.log", f"{PRED_PROFILE}-serial.log", f"{EXPIRY_PROFILE}-serial.log", f"{PREP_PROFILE}-serial.log", f"{DELIVERY_PROFILE}-serial.log", f"{PERIODIC_PROFILE}-serial.log", f"{SCHED_PROFILE}-serial.log", f"{SCHEDPOL_PROFILE}-serial.log", f"{CR3G_PROFILE}-serial.log"}:
+        if path.name not in {f"{CAL_PROFILE}-serial.log", f"{PRED_PROFILE}-serial.log", f"{EXPIRY_PROFILE}-serial.log", f"{PREP_PROFILE}-serial.log", f"{DELIVERY_PROFILE}-serial.log", f"{PERIODIC_PROFILE}-serial.log", f"{SCHED_PROFILE}-serial.log", f"{SCHEDPOL_PROFILE}-serial.log", f"{CR3G_PROFILE}-serial.log", f"{UPRE_PROFILE}-serial.log"}:
             require("[APIC-LIVE-CAL" not in data, f"calibration outside probe in {path.name}")
         if path.name != f"{PRED_PROFILE}-serial.log":
             require("[APIC-LIVE-PRED" not in data, f"prediction outside probe in {path.name}")
@@ -895,11 +910,13 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
             require("[UMODE-" not in data, f"user-mode outside probe in {path.name}")
         if path.name != f"{UPROC_PROFILE}-serial.log":
             require("[UPROC-" not in data, f"user-process outside probe in {path.name}")
+        if path.name != f"{UPRE_PROFILE}-serial.log":
+            require("[UPRE-" not in data, f"user-preempt outside probe in {path.name}")
         if path.name != f"{COUNTDOWN_PROFILE}-serial.log":
             require("[APIC-LIVE-COUNTDOWN" not in data, f"countdown outside probe in {path.name}")
         if path.name != f"{RESTORE_PROFILE}-serial.log":
             require("[APIC-LIVE-RESTORE" not in data, f"restore outside probe in {path.name}")
-        if path.name not in {f"{p}-serial.log" for p in (ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE, CAL_PROFILE, PRED_PROFILE, EXPIRY_PROFILE, PREP_PROFILE, DELIVERY_PROFILE, PERIODIC_PROFILE, SCHED_PROFILE, SCHEDPOL_PROFILE, CR3G_PROFILE)}:
+        if path.name not in {f"{p}-serial.log" for p in (ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE, CAL_PROFILE, PRED_PROFILE, EXPIRY_PROFILE, PREP_PROFILE, DELIVERY_PROFILE, PERIODIC_PROFILE, SCHED_PROFILE, SCHEDPOL_PROFILE, CR3G_PROFILE, UPRE_PROFILE)}:
             require("[APIC-LIVE-ISR-" not in data and "[APIC-LIVE-TIMER-" not in data,
                     f"ISR or timer records outside probe in {path.name}")
     for profile in profiles:
@@ -917,7 +934,7 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
         if profile == ISR_PROFILE and (require_timer_state or restore):
             require("[APIC-LIVE-TIMER-RESULT]" in serial, "missing timer and IRR evidence")
         check_plan(serial, profile)
-        if profile in (VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE, ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE, CAL_PROFILE, PRED_PROFILE, EXPIRY_PROFILE, PREP_PROFILE, DELIVERY_PROFILE, PERIODIC_PROFILE, HEAP_PROFILE, THREADS_PROFILE, SCHED_PROFILE, SCHEDPOL_PROFILE, CR3S_PROFILE, CR3G_PROFILE, UMODE_PROFILE, UPROC_PROFILE):
+        if profile in (VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE, ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE, CAL_PROFILE, PRED_PROFILE, EXPIRY_PROFILE, PREP_PROFILE, DELIVERY_PROFILE, PERIODIC_PROFILE, HEAP_PROFILE, THREADS_PROFILE, SCHED_PROFILE, SCHEDPOL_PROFILE, CR3S_PROFILE, CR3G_PROFILE, UMODE_PROFILE, UPROC_PROFILE, UPRE_PROFILE):
             require(debug.splitlines().count("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE") == 1
                     and serial.rstrip().endswith("[ OK ] ZyrOS is alive. CPU halted safely."),
                     "APIC device boot did not complete")
@@ -956,6 +973,8 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
         print("KS-01b q35 replay passed. Scheduler policy, yield, sleep, idle, locked heap and baseline restoration verified.")
     if cr3g:
         print("CR3-02 q35 replay passed. Scheduler under candidate root, guard kill and baseline restoration verified.")
+    if upre:
+        print("UM-02b q35 replay passed. Timer-preempted processes, sleep, idle and baseline restoration verified.")
 
 
 def boot(iso, firmware):
@@ -1013,7 +1032,7 @@ if __name__ == "__main__":
     mode.add_argument("--cycle-log", type=Path)
     mode.add_argument("--replay-dir", type=Path, help="extracted zyros-boot-diagnostics directory")
     parser.add_argument("--firmware", action="append", default=[])
-    parser.add_argument("--profile", choices=[*CUTS, VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE, ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE, CAL_PROFILE, PRED_PROFILE, EXPIRY_PROFILE, PREP_PROFILE, DELIVERY_PROFILE, PERIODIC_PROFILE, HEAP_PROFILE, THREADS_PROFILE, SCHED_PROFILE, SCHEDPOL_PROFILE, CR3S_PROFILE, CR3G_PROFILE, UMODE_PROFILE, UPROC_PROFILE])
+    parser.add_argument("--profile", choices=[*CUTS, VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE, ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE, CAL_PROFILE, PRED_PROFILE, EXPIRY_PROFILE, PREP_PROFILE, DELIVERY_PROFILE, PERIODIC_PROFILE, HEAP_PROFILE, THREADS_PROFILE, SCHED_PROFILE, SCHEDPOL_PROFILE, CR3S_PROFILE, CR3G_PROFILE, UMODE_PROFILE, UPROC_PROFILE, UPRE_PROFILE])
     parser.add_argument("--require-lapic", action="store_true", help="require B.1 logs during replay")
     parser.add_argument("--require-ioapic", action="store_true", help="require both device profiles")
     parser.add_argument("--require-mask", action="store_true", help="require all three device profiles")
@@ -1030,16 +1049,17 @@ if __name__ == "__main__":
     parser.add_argument("--require-sched", action="store_true", help="require preemptive scheduling and controls")
     parser.add_argument("--require-sched-policy", action="store_true", help="require scheduler policy and controls")
     parser.add_argument("--require-cr3-scheduler", action="store_true", help="require scheduler under candidate root and controls")
+    parser.add_argument("--require-user-preempt", action="store_true", help="require timer preemption and sleep for processes and controls")
     parser.add_argument("--require-countdown", action="store_true", help="require masked countdown and controls")
     args = parser.parse_args()
-    if (args.require_lapic or args.require_ioapic or args.require_mask or args.require_isr or args.require_timer_state or args.require_restore or args.require_countdown or args.require_calibration or args.require_prediction or args.require_expiry or args.require_delivery_prep or args.require_delivery or args.require_periodic or args.require_sched or args.require_sched_policy or args.require_cr3_scheduler) and not args.replay_dir:
+    if (args.require_lapic or args.require_ioapic or args.require_mask or args.require_isr or args.require_timer_state or args.require_restore or args.require_countdown or args.require_calibration or args.require_prediction or args.require_expiry or args.require_delivery_prep or args.require_delivery or args.require_periodic or args.require_sched or args.require_sched_policy or args.require_cr3_scheduler or args.require_user_preempt) and not args.replay_dir:
         parser.error("device profile requirements need --replay-dir")
     signal.signal(signal.SIGALRM, timeout)
     signal.alarm(45)
     if args.replay_dir:
         replay_directory(args.replay_dir, args.require_lapic, args.require_ioapic, args.require_mask,
                          args.require_isr, args.require_timer_state, args.require_restore, args.require_countdown,
-                         args.require_calibration, args.require_prediction, args.require_expiry, args.require_delivery_prep, args.require_delivery, args.require_periodic, args.require_sched, args.require_sched_policy, args.require_cr3_scheduler)
+                         args.require_calibration, args.require_prediction, args.require_expiry, args.require_delivery_prep, args.require_delivery, args.require_periodic, args.require_sched, args.require_sched_policy, args.require_cr3_scheduler, args.require_user_preempt)
     elif args.cycle_log:
         check_cycle(args.cycle_log.read_text(), args.profile or args.cycle_log.name.removesuffix("-serial.log"))
     else:

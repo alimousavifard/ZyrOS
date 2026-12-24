@@ -24,7 +24,8 @@ pub(super) struct CandidateResources {
         feature = "qemu-lapic-delivery-test",
         feature = "qemu-lapic-periodic-test",
         feature = "qemu-kernel-sched-test",
-        feature = "qemu-kernel-sched-policy-test"
+        feature = "qemu-kernel-sched-policy-test",
+        feature = "qemu-user-preempt-test"
     ))]
     clock: x86_64::pm_clock::Clock,
     registry: ApicResourceRegistry,
@@ -52,7 +53,8 @@ impl CandidateResources {
                 feature = "qemu-lapic-delivery-test",
                 feature = "qemu-lapic-periodic-test",
                 feature = "qemu-kernel-sched-test",
-                feature = "qemu-kernel-sched-policy-test"
+                feature = "qemu-kernel-sched-policy-test",
+                feature = "qemu-user-preempt-test"
             ))]
             self.clock,
         )
@@ -146,7 +148,8 @@ pub(super) fn capture_candidate_registry(
                     feature = "qemu-lapic-delivery-test",
                     feature = "qemu-lapic-periodic-test",
                     feature = "qemu-kernel-sched-test",
-                    feature = "qemu-kernel-sched-policy-test"
+                    feature = "qemu-kernel-sched-policy-test",
+                    feature = "qemu-user-preempt-test"
                 ))]
                 clock: x86_64::pm_clock::Clock::from_boot(boot_info)?,
                 registry,

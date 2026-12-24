@@ -63,7 +63,11 @@ entry/exit, `ZYR.02.03`, ADR-080) was accepted in exact-commit CI
 run 51467032414 (#396) on 2026-12-24 (PR #15, head `9a97af6`,
 4m24s total, job 4m21s, all 31 smoke profiles; squash-merged to
 `main` as `7b29480`). UM-02a (processes and syscall ABI v0,
-`ZYR.02.03`, ADR-081) is the next candidate in a 32nd profile and
+`ZYR.02.03`, ADR-081) was accepted in exact-commit CI run
+51517096910 (#398) on 2026-12-24 (PR #16, head `d6b0938`, 4m30s
+total, job 4m27s, all 32 smoke profiles; squash-merged to `main`
+as `d3d14e9`). UM-02b (timer preemption and sleep for processes,
+`ZYR.02.03`, ADR-082) is the next candidate in a 33rd profile and
 awaits CI; production CR3 activation remains NO-GO.
 
 At the Run 370 baseline, the 480,304-byte production ELF had

@@ -58,7 +58,8 @@ mod masked_countdown;
         feature = "qemu-lapic-delivery-test",
         feature = "qemu-lapic-periodic-test",
         feature = "qemu-kernel-sched-test",
-        feature = "qemu-kernel-sched-policy-test"
+        feature = "qemu-kernel-sched-policy-test",
+        feature = "qemu-user-preempt-test"
     ),
     any(
         feature = "qemu-lapic-countdown-test",
@@ -140,7 +141,8 @@ compile_error!(
             feature = "qemu-lapic-periodic-test",
             feature = "qemu-kernel-heap-test",
             feature = "qemu-kernel-threads-test",
-            feature = "qemu-kernel-sched-policy-test"
+            feature = "qemu-kernel-sched-policy-test",
+            feature = "qemu-user-preempt-test"
         )
     ),
     all(
@@ -153,7 +155,8 @@ compile_error!(
             feature = "qemu-lapic-delivery-test",
             feature = "qemu-lapic-periodic-test",
             feature = "qemu-kernel-heap-test",
-            feature = "qemu-kernel-threads-test"
+            feature = "qemu-kernel-threads-test",
+            feature = "qemu-user-preempt-test"
         )
     )
 ))]
@@ -168,7 +171,8 @@ compile_error!(
     feature = "qemu-lapic-delivery-test",
     feature = "qemu-lapic-periodic-test",
     feature = "qemu-kernel-sched-test",
-    feature = "qemu-kernel-sched-policy-test"
+    feature = "qemu-kernel-sched-policy-test",
+    feature = "qemu-user-preempt-test"
 ))]
 mod calibration;
 #[cfg(feature = "qemu-lapic-delivery-test")]
@@ -178,7 +182,8 @@ pub(super) mod delivery;
     feature = "qemu-lapic-delivery-test",
     feature = "qemu-lapic-periodic-test",
     feature = "qemu-kernel-sched-test",
-    feature = "qemu-kernel-sched-policy-test"
+    feature = "qemu-kernel-sched-policy-test",
+    feature = "qemu-user-preempt-test"
 ))]
 mod delivery_prep;
 #[cfg(feature = "qemu-lapic-expiry-test")]
@@ -196,6 +201,8 @@ pub(super) mod sched;
 pub(super) mod schedpol;
 #[cfg(feature = "qemu-lapic-isr-test")]
 pub(crate) mod timer;
+#[cfg(feature = "qemu-user-preempt-test")]
+pub(super) mod userpreempt;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 

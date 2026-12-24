@@ -76,6 +76,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [078](ADR-078-sustained-candidate-root.md) | Sustained candidate-root operation in isolation | CR3-01 accepted in CI run 51450276350 (PR #13, merged e6b4245) |
 | [079](ADR-079-scheduler-under-candidate-root.md) | Scheduler under candidate root with guard pages | CR3-02 accepted in CI run 51457931590 (PR #14, merged cec4166) |
 | [080](ADR-080-ring3-entry-exit.md) | Ring-3 entry/exit proof | UM-01 accepted in CI run 51467032414 (PR #15, merged 7b29480) |
-| [081](ADR-081-process-syscall-abi.md) | Processes and syscall ABI v0 | UM-02a pending CI |
+| [081](ADR-081-process-syscall-abi.md) | Processes and syscall ABI v0 | UM-02a accepted in CI run 51517096910 (PR #16, merged d3d14e9) |
+| [082](ADR-082-timer-preemption-sleep.md) | Timer preemption and sleep for processes | UM-02b pending CI |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.

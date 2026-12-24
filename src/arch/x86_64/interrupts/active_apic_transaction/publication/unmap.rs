@@ -337,6 +337,62 @@ impl super::super::schedpol::Gates for SchedpolGates {
     }
 }
 
+// UM-02b gate/engine adapter: timer ownership in exceptions,
+// process engine in orchestrator user_process (context installed
+// before the transaction).
+#[cfg(feature = "qemu-user-preempt-test")]
+struct UserPreemptGates;
+
+#[cfg(feature = "qemu-user-preempt-test")]
+impl UserPreemptGates {
+    fn snapshot_with(
+        engine: crate::process::PreemptSnapshot,
+    ) -> super::super::userpreempt::Snapshot {
+        let (ticks, eois, spurious, isr_evidence, need_resched) =
+            crate::arch::x86_64::exceptions::userpreempt::snapshot();
+        super::super::userpreempt::Snapshot {
+            ticks,
+            eois,
+            spurious,
+            isr_evidence,
+            need_resched,
+            engine,
+        }
+    }
+}
+
+#[cfg(feature = "qemu-user-preempt-test")]
+impl super::super::userpreempt::Gates for UserPreemptGates {
+    fn install(&mut self) -> bool {
+        use crate::arch::x86_64::interrupts::active_apic_mapping::APIC_MMIO_WINDOW_BASE;
+        crate::arch::x86_64::exceptions::userpreempt::install(APIC_MMIO_WINDOW_BASE)
+    }
+    fn arm(&mut self) -> bool {
+        crate::arch::x86_64::exceptions::userpreempt::arm()
+    }
+    fn execute(
+        &mut self,
+        arm_timer: &mut dyn FnMut() -> bool,
+        close_timer: &mut dyn FnMut() -> bool,
+    ) -> super::super::userpreempt::Snapshot {
+        let engine =
+            crate::boot::orchestrator::user_process::execute_preempt(arm_timer, close_timer);
+        Self::snapshot_with(engine)
+    }
+    fn snapshot(&mut self) -> super::super::userpreempt::Snapshot {
+        Self::snapshot_with(crate::process::PreemptSnapshot::default())
+    }
+    fn close(&mut self) -> bool {
+        crate::arch::x86_64::exceptions::userpreempt::close()
+    }
+    fn remove(&mut self) -> bool {
+        crate::arch::x86_64::exceptions::userpreempt::remove()
+    }
+    fn retain(&mut self) {
+        crate::arch::x86_64::exceptions::userpreempt::retain()
+    }
+}
+
 // The ordinary path permits only a sticky Accessed transition. The
 // one written leaf of an isolated device probe requires exact A+D.
 #[inline(never)]
@@ -512,7 +568,8 @@ unsafe fn sample_ioapic() -> Result<(Option<(u32, u32)>, u32), Error> {
     feature = "qemu-lapic-delivery-test",
     feature = "qemu-lapic-periodic-test",
     feature = "qemu-kernel-sched-test",
-    feature = "qemu-kernel-sched-policy-test"
+    feature = "qemu-kernel-sched-policy-test",
+    feature = "qemu-user-preempt-test"
 ))]
 fn clear_written_leaf(
     reader: &AuditedPathReader<'_>,
@@ -530,7 +587,8 @@ fn clear_written_leaf(
         feature = "qemu-lapic-delivery-test",
         feature = "qemu-lapic-periodic-test",
         feature = "qemu-kernel-sched-test",
-        feature = "qemu-kernel-sched-policy-test"
+        feature = "qemu-kernel-sched-policy-test",
+        feature = "qemu-user-preempt-test"
     )) {
         0
     } else {
@@ -569,7 +627,8 @@ struct Progress {
         feature = "qemu-lapic-delivery-test",
         feature = "qemu-lapic-periodic-test",
         feature = "qemu-kernel-sched-test",
-        feature = "qemu-kernel-sched-policy-test"
+        feature = "qemu-kernel-sched-policy-test",
+        feature = "qemu-user-preempt-test"
     ))]
     timer_written: bool,
     cleared: usize,
@@ -606,7 +665,8 @@ fn drain(
                 feature = "qemu-lapic-delivery-test",
                 feature = "qemu-lapic-periodic-test",
                 feature = "qemu-kernel-sched-test",
-                feature = "qemu-kernel-sched-policy-test"
+                feature = "qemu-kernel-sched-policy-test",
+                feature = "qemu-user-preempt-test"
             ))]
             let written = step == 0 && progress.timer_written;
             #[cfg(any(
@@ -620,7 +680,8 @@ fn drain(
                 feature = "qemu-lapic-delivery-test",
                 feature = "qemu-lapic-periodic-test",
                 feature = "qemu-kernel-sched-test",
-                feature = "qemu-kernel-sched-policy-test"
+                feature = "qemu-kernel-sched-policy-test",
+                feature = "qemu-user-preempt-test"
             ))]
             if written {
                 clear_written_leaf(reader, frames[2], fresh)?
@@ -638,7 +699,8 @@ fn drain(
                 feature = "qemu-lapic-delivery-test",
                 feature = "qemu-lapic-periodic-test",
                 feature = "qemu-kernel-sched-test",
-                feature = "qemu-kernel-sched-policy-test"
+                feature = "qemu-kernel-sched-policy-test",
+                feature = "qemu-user-preempt-test"
             )))]
             clear(reader, frames[2], 1, step, leaf_word(fresh, step)?)?
         } else {
@@ -964,7 +1026,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                     feature = "qemu-lapic-delivery-test",
                     feature = "qemu-lapic-periodic-test",
                     feature = "qemu-kernel-sched-test",
-                    feature = "qemu-kernel-sched-policy-test"
+                    feature = "qemu-kernel-sched-policy-test",
+                    feature = "qemu-user-preempt-test"
                 ))]
                 let measured = {
                     #[cfg(feature = "qemu-lapic-calibration-test")]
@@ -985,6 +1048,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                     use crate::arch::x86_64::interrupts::active_apic_transaction::sched as probe;
                     #[cfg(feature = "qemu-kernel-sched-policy-test")]
                     use crate::arch::x86_64::interrupts::active_apic_transaction::schedpol as probe;
+                    #[cfg(feature = "qemu-user-preempt-test")]
+                    use crate::arch::x86_64::interrupts::active_apic_transaction::userpreempt as probe;
                     use core::ptr::{
                         read_volatile, without_provenance, without_provenance_mut, write_volatile,
                     };
@@ -1006,7 +1071,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                             feature = "qemu-lapic-delivery-test",
                             feature = "qemu-lapic-periodic-test",
                             feature = "qemu-kernel-sched-test",
-                            feature = "qemu-kernel-sched-policy-test"
+                            feature = "qemu-kernel-sched-policy-test",
+                            feature = "qemu-user-preempt-test"
                         ))]
                         candidate.clock,
                         #[cfg(any(
@@ -1017,7 +1083,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                             feature = "qemu-lapic-delivery-test",
                             feature = "qemu-lapic-periodic-test",
                             feature = "qemu-kernel-sched-test",
-                            feature = "qemu-kernel-sched-policy-test"
+                            feature = "qemu-kernel-sched-policy-test",
+                            feature = "qemu-user-preempt-test"
                         ))]
                         crate::arch::x86_64::pm_clock::Clock::read_port,
                         &sample,
@@ -1027,7 +1094,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                             feature = "qemu-lapic-delivery-test",
                             feature = "qemu-lapic-periodic-test",
                             feature = "qemu-kernel-sched-test",
-                            feature = "qemu-kernel-sched-policy-test"
+                            feature = "qemu-kernel-sched-policy-test",
+                            feature = "qemu-user-preempt-test"
                         )))]
                         |value| unsafe {
                             write_volatile(without_provenance_mut::<u32>(BASE + 0x380), value)
@@ -1036,7 +1104,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                             feature = "qemu-lapic-delivery-test",
                             feature = "qemu-lapic-periodic-test",
                             feature = "qemu-kernel-sched-test",
-                            feature = "qemu-kernel-sched-policy-test"
+                            feature = "qemu-kernel-sched-policy-test",
+                            feature = "qemu-user-preempt-test"
                         ))]
                         |offset, value| unsafe {
                             write_volatile(without_provenance_mut::<u32>(BASE + offset), value)
@@ -1069,12 +1138,15 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                             )
                             .unwrap_or(0),
                         },
+                        #[cfg(feature = "qemu-user-preempt-test")]
+                        &mut UserPreemptGates,
                     );
                     #[cfg(any(
                         feature = "qemu-lapic-delivery-test",
                         feature = "qemu-lapic-periodic-test",
                         feature = "qemu-kernel-sched-test",
-                        feature = "qemu-kernel-sched-policy-test"
+                        feature = "qemu-kernel-sched-policy-test",
+                        feature = "qemu-user-preempt-test"
                     ))]
                     let result = result.map_err(|failure| {
                         failure.report();
@@ -1084,7 +1156,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                         feature = "qemu-lapic-delivery-test",
                         feature = "qemu-lapic-periodic-test",
                         feature = "qemu-kernel-sched-test",
-                        feature = "qemu-kernel-sched-policy-test"
+                        feature = "qemu-kernel-sched-policy-test",
+                        feature = "qemu-user-preempt-test"
                     )))]
                     let result = result.ok_or(FAILED)?;
                     progress.timer_written = true;
@@ -1106,7 +1179,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                     feature = "qemu-lapic-delivery-test",
                     feature = "qemu-lapic-periodic-test",
                     feature = "qemu-kernel-sched-test",
-                    feature = "qemu-kernel-sched-policy-test"
+                    feature = "qemu-kernel-sched-policy-test",
+                    feature = "qemu-user-preempt-test"
                 ))]
                 measured.report();
                 #[cfg(feature = "qemu-lapic-countdown-test")]
@@ -1131,7 +1205,8 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
         feature = "qemu-lapic-delivery-test",
         feature = "qemu-lapic-periodic-test",
         feature = "qemu-kernel-sched-test",
-        feature = "qemu-kernel-sched-policy-test"
+        feature = "qemu-kernel-sched-policy-test",
+        feature = "qemu-user-preempt-test"
     ))]
     if !progress.timer_written {
         return Err(FAILED);
