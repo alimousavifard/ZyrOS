@@ -1,4 +1,51 @@
-## CR3-02 — scheduler under candidate root with guard pages pending CI
+## UM-01 — ring-3 entry/exit pending CI
+
+Exact-commit CI run
+[51457931590](https://github.com/alimousavifard/ZyrOS/actions/runs/51457931590)
+(#394) passed on 2026-12-24 for PR #14 head
+`0895faa2ad5aa187e120c3a25a5806afdfff041e` in 3m18s total (job
+3m14s) with all 30 smoke profiles. Accept CR3-02 for the ADR-079
+scope; it was squash-merged to `main` as
+`cec416652112a7a1bc609056fec68c345429324e`. The first run #393
+failed the host timer test on an incomplete `Snapshot` initializer;
+fixed in `0895faa` before the green run. The scheduler under the
+candidate root with guard pages is proven in isolation; ring-3
+entry is the next package.
+
+[ADR-080](decisions/ADR-080-ring3-entry-exit.md) documents the
+UM-01 candidate (`ZYR.02.03`). A separate `user-mode` image (31st
+profile, `[UMODE-` records, contamination checked both ways
+against `[CR3S-`, `[CR3G-` and `[SCHEDPOL-`) extends the candidate
+with exactly six user leaves (blob code RX, data RW/NX, 4-page
+stack RW/NX) plus one guard, installs DPL3 user descriptors, a
+dedicated rsp0 entry stack and a DPL3 `int 0x80` exit gate, and
+enters an embedded CPL3 blob twice with IF=0 throughout: phase A
+computes and exits cleanly, phase B reads a kernel page and is
+killed by the authorized `#PF` (error `0x05`), never resumed.
+Authorization is exact and conjunctive; teardown restores gate,
+descriptors, rsp0, additions and frames exactly, and candidate
+frames are reclaimed (`root_was_active_user=1`). SMEP/SMAP are
+enabled only when CPUID advertises them and CR4 is restored
+exactly; on the q35 default CPU neither is advertised. This is a
+mechanism proof, not the syscall ABI. Production activation
+remains NO-GO and the default boot is unchanged.
+
+Require exact-commit CI with all 31 smoke profiles, all controls
+and the user-mode replay before accepting UM-01.
+
+### Quick checks from the source root
+
+```sh
+MODEL=src/usermode.rs
+rustc --edition=2021 --test -D warnings "$MODEL" -o /tmp/zyros-model
+/tmp/zyros-model
+python3 -m unittest discover -s tests -p 'test_user_mode.py'
+python3 scripts/check_user_mode.py --replay-dir build --require-user-mode
+```
+
+The last check consumes the full boot diagnostics directory.
+
+## Historical CR3-02 candidate before CI run 51457931590
 
 Exact-commit CI run
 [51450276350](https://github.com/alimousavifard/ZyrOS/actions/runs/51450276350)

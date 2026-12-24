@@ -51,6 +51,7 @@ SCHED_PROFILE = "qemu-kernel-sched"
 SCHEDPOL_PROFILE = "qemu-kernel-sched-policy"
 CR3S_PROFILE = "qemu-cr3-sustained"
 CR3G_PROFILE = "qemu-cr3-scheduler"
+UMODE_PROFILE = "qemu-user-mode"
 COUNTDOWN_PROFILE = "qemu-lapic-countdown"
 DISCOVERY_PROFILE = "qemu-ioapic-discovery"
 MASK_PROFILE = "qemu-ioapic-mask"
@@ -521,11 +522,12 @@ def check_cycle(serial, profile=None):
     require(serial.count("[SCHEDPOL-") == 3 * schedpol, "wrong sched-policy evidence count")
     require(serial.count("[CR3S-") == 5 * (profile == CR3S_PROFILE), "wrong cr3-sustained evidence count")
     require(serial.count("[CR3G-") == 4 * cr3g, "wrong cr3-scheduler evidence count")
+    require(serial.count("[UMODE-") == 5 * (profile == UMODE_PROFILE), "wrong user-mode evidence count")
     require(serial.count("[APIC-LIVE-COUNTDOWN") == int(countdown), "wrong countdown evidence count")
     require(serial.count("[APIC-LIVE-RESTORE") == int(restore), "wrong restore evidence count")
     require(not timer or isr, "timer evidence outside ISR probe")
     version_test = profile == VERSION_PROFILE or discovery or isr
-    require(profile is None or profile in CUTS or version_test or profile in (HEAP_PROFILE, THREADS_PROFILE, CR3S_PROFILE), "unknown APIC cycle profile")
+    require(profile is None or profile in CUTS or version_test or profile in (HEAP_PROFILE, THREADS_PROFILE, CR3S_PROFILE, UMODE_PROFILE), "unknown APIC cycle profile")
     cut = CUTS.get(profile, 0)
     cancel = CANCELLATIONS.get(profile)
     final_cut = FINAL_CUTS.get(profile)
@@ -790,7 +792,7 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
     cpu_snapshot(normal)
     debug = read("normal-debugcon")
     forbidden = ("[FAIL]", "[PANIC]", "_FAILED", "ZYROS_APIC_LIVE_", "[APIC-LIVE-", "[APIC-PERIODIC-",
-                 "[SCHED-", "[SCHEDPOL-", "[CR3S-", "[CR3G-", "[APIC-RETAINED-", "[APIC-ACTIVE-", "[APIC-PARENT-CAS-PROBE]")
+                 "[SCHED-", "[SCHEDPOL-", "[CR3S-", "[CR3G-", "[UMODE-", "[APIC-RETAINED-", "[APIC-ACTIVE-", "[APIC-PARENT-CAS-PROBE]")
     require(debug.splitlines().count("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE") == 1
             and not any(marker in normal + debug for marker in forbidden),
             "missing normal boot or unexpected transaction")
@@ -847,6 +849,8 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
         profiles.append(THREADS_PROFILE)
     if (directory / f"{CR3S_PROFILE}-serial.log").exists():
         profiles.append(CR3S_PROFILE)
+    if (directory / f"{UMODE_PROFILE}-serial.log").exists():
+        profiles.append(UMODE_PROFILE)
     for path in directory.glob("qemu-*.log"):
         if not path.name.endswith(("-debugcon.log", "-serial.log")):
             continue
@@ -871,6 +875,8 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
             require("[CR3S-" not in data, f"cr3-sustained outside probe in {path.name}")
         if path.name != f"{CR3G_PROFILE}-serial.log":
             require("[CR3G-" not in data, f"cr3-scheduler outside probe in {path.name}")
+        if path.name != f"{UMODE_PROFILE}-serial.log":
+            require("[UMODE-" not in data, f"user-mode outside probe in {path.name}")
         if path.name != f"{COUNTDOWN_PROFILE}-serial.log":
             require("[APIC-LIVE-COUNTDOWN" not in data, f"countdown outside probe in {path.name}")
         if path.name != f"{RESTORE_PROFILE}-serial.log":
@@ -893,7 +899,7 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
         if profile == ISR_PROFILE and (require_timer_state or restore):
             require("[APIC-LIVE-TIMER-RESULT]" in serial, "missing timer and IRR evidence")
         check_plan(serial, profile)
-        if profile in (VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE, ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE, CAL_PROFILE, PRED_PROFILE, EXPIRY_PROFILE, PREP_PROFILE, DELIVERY_PROFILE, PERIODIC_PROFILE, HEAP_PROFILE, THREADS_PROFILE, SCHED_PROFILE, SCHEDPOL_PROFILE, CR3S_PROFILE, CR3G_PROFILE):
+        if profile in (VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE, ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE, CAL_PROFILE, PRED_PROFILE, EXPIRY_PROFILE, PREP_PROFILE, DELIVERY_PROFILE, PERIODIC_PROFILE, HEAP_PROFILE, THREADS_PROFILE, SCHED_PROFILE, SCHEDPOL_PROFILE, CR3S_PROFILE, CR3G_PROFILE, UMODE_PROFILE):
             require(debug.splitlines().count("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE") == 1
                     and serial.rstrip().endswith("[ OK ] ZyrOS is alive. CPU halted safely."),
                     "APIC device boot did not complete")
@@ -989,7 +995,7 @@ if __name__ == "__main__":
     mode.add_argument("--cycle-log", type=Path)
     mode.add_argument("--replay-dir", type=Path, help="extracted zyros-boot-diagnostics directory")
     parser.add_argument("--firmware", action="append", default=[])
-    parser.add_argument("--profile", choices=[*CUTS, VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE, ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE, CAL_PROFILE, PRED_PROFILE, EXPIRY_PROFILE, PREP_PROFILE, DELIVERY_PROFILE, PERIODIC_PROFILE, HEAP_PROFILE, THREADS_PROFILE, SCHED_PROFILE, SCHEDPOL_PROFILE, CR3S_PROFILE, CR3G_PROFILE])
+    parser.add_argument("--profile", choices=[*CUTS, VERSION_PROFILE, DISCOVERY_PROFILE, MASK_PROFILE, ISR_PROFILE, RESTORE_PROFILE, COUNTDOWN_PROFILE, CAL_PROFILE, PRED_PROFILE, EXPIRY_PROFILE, PREP_PROFILE, DELIVERY_PROFILE, PERIODIC_PROFILE, HEAP_PROFILE, THREADS_PROFILE, SCHED_PROFILE, SCHEDPOL_PROFILE, CR3S_PROFILE, CR3G_PROFILE, UMODE_PROFILE])
     parser.add_argument("--require-lapic", action="store_true", help="require B.1 logs during replay")
     parser.add_argument("--require-ioapic", action="store_true", help="require both device profiles")
     parser.add_argument("--require-mask", action="store_true", help="require all three device profiles")

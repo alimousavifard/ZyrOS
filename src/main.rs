@@ -21,6 +21,8 @@ mod schedpol;
     feature = "qemu-kernel-sched-policy-test"
 ))]
 mod thread;
+#[cfg(feature = "qemu-user-mode-test")]
+mod usermode;
 
 /// Stable assembly-to-Rust kernel entry symbol.
 #[no_mangle]

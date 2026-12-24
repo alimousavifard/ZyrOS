@@ -1982,7 +1982,8 @@ extern "C" {
 /// SMEP/SMAP advertisement from CPUID leaf 7 EBX (bits 7 and 20).
 #[cfg(any(
     feature = "qemu-cr3-sustained-test",
-    feature = "qemu-cr3-scheduler-test"
+    feature = "qemu-cr3-scheduler-test",
+    feature = "qemu-user-mode-test"
 ))]
 pub fn smep_smap_advertised() -> (bool, bool) {
     let maximum_leaf = __cpuid(0).eax;
@@ -2003,7 +2004,8 @@ pub fn smep_smap_advertised() -> (bool, bool) {
 /// mappings while enabled (none exist in this profile).
 #[cfg(any(
     feature = "qemu-cr3-sustained-test",
-    feature = "qemu-cr3-scheduler-test"
+    feature = "qemu-cr3-scheduler-test",
+    feature = "qemu-user-mode-test"
 ))]
 pub unsafe fn enable_smep_smap_if_advertised() -> u64 {
     let (smep, smap) = smep_smap_advertised();
@@ -2028,7 +2030,8 @@ pub unsafe fn enable_smep_smap_if_advertised() -> u64 {
 /// value it returned.
 #[cfg(any(
     feature = "qemu-cr3-sustained-test",
-    feature = "qemu-cr3-scheduler-test"
+    feature = "qemu-cr3-scheduler-test",
+    feature = "qemu-user-mode-test"
 ))]
 pub unsafe fn restore_cr4(prior: u64) {
     if unsafe { read_current_cr4() } != prior {
@@ -2039,7 +2042,8 @@ pub unsafe fn restore_cr4(prior: u64) {
 /// Current CR4 value for audit records.
 #[cfg(any(
     feature = "qemu-cr3-sustained-test",
-    feature = "qemu-cr3-scheduler-test"
+    feature = "qemu-cr3-scheduler-test",
+    feature = "qemu-user-mode-test"
 ))]
 pub fn current_cr4() -> u64 {
     unsafe { read_current_cr4() }
@@ -2054,7 +2058,8 @@ pub fn current_cr4() -> u64 {
 /// IDT/GDT/TSS, serial path and both roots' frames.
 #[cfg(any(
     feature = "qemu-cr3-sustained-test",
-    feature = "qemu-cr3-scheduler-test"
+    feature = "qemu-cr3-scheduler-test",
+    feature = "qemu-user-mode-test"
 ))]
 pub unsafe fn load_cr3_sustained(value: u64) {
     unsafe { write_cr3_and_flush(value) }
@@ -2063,7 +2068,8 @@ pub unsafe fn load_cr3_sustained(value: u64) {
 /// Observed CR3 with the write-only no-flush bit cleared.
 #[cfg(any(
     feature = "qemu-cr3-sustained-test",
-    feature = "qemu-cr3-scheduler-test"
+    feature = "qemu-cr3-scheduler-test",
+    feature = "qemu-user-mode-test"
 ))]
 pub fn observed_cr3() -> u64 {
     (unsafe { read_current_cr3() }) & !CR3_NO_FLUSH

@@ -21,7 +21,8 @@ use crate::memory::VirtualAddress;
         feature = "qemu-lapic-delivery-test",
         feature = "qemu-lapic-periodic-test",
         feature = "qemu-kernel-sched-test",
-        feature = "qemu-kernel-sched-policy-test"
+        feature = "qemu-kernel-sched-policy-test",
+        feature = "qemu-user-mode-test"
     ),
     derive(PartialEq, Eq)
 )]
@@ -52,6 +53,21 @@ impl IdtEntry {
             selector: code_selector,
             ist,
             attributes: 0x8e, // Present, DPL 0, 64-bit interrupt gate.
+            offset_middle: (handler >> 16) as u16,
+            offset_high: (handler >> 32) as u32,
+            reserved: 0,
+        }
+    }
+
+    /// UM-01 (ADR-080): present DPL3 interrupt gate for the exit
+    /// mechanism proof. IST=0: entry lands on TSS rsp0.
+    #[cfg(feature = "qemu-user-mode-test")]
+    const fn user_interrupt_gate(handler: u64, code_selector: u16) -> Self {
+        Self {
+            offset_low: handler as u16,
+            selector: code_selector,
+            ist: 0,
+            attributes: 0xee, // Present, DPL 3, 64-bit interrupt gate.
             offset_middle: (handler >> 16) as u16,
             offset_high: (handler >> 32) as u32,
             reserved: 0,
@@ -541,6 +557,50 @@ pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionFrame) -> 
     // The assembly entry preserves all GPRs and passes a pointer to the frame.
     let frame = unsafe { core::ptr::read_unaligned(frame_ptr) };
 
+    // UM-01 user-mode profile: the DPL3 exit gate and the phase-B
+    // isolation-probe #PF are authorized exactly once by the profile
+    // handler, which switches back to the boot context and never
+    // returns here. Any mismatch returns and falls through to the
+    // non-returning diagnostic halt. Kernel CPL0 faults never enter
+    // this branch (cs RPL check), so they cannot be misclassed.
+    #[cfg(feature = "qemu-user-mode-test")]
+    if frame.vector == crate::usermode::EXIT_VECTOR || (frame.vector == 14 && frame.cs & 0x3 == 0x3)
+    {
+        // CPL3-to-CPL0 entry additionally pushed user rsp/ss above
+        // the 160-byte frame.
+        let user_rsp =
+            unsafe { core::ptr::read_unaligned((frame_ptr as *const u8).add(160) as *const u64) };
+        let user_ss =
+            unsafe { core::ptr::read_unaligned((frame_ptr as *const u8).add(168) as *const u64) };
+        let cr2 = if frame.vector == 14 {
+            let address: u64;
+            unsafe {
+                asm!(
+                    "mov {address}, cr2",
+                    address = out(reg) address,
+                    options(nomem, nostack, preserves_flags)
+                );
+            }
+            address
+        } else {
+            0
+        };
+        crate::boot::orchestrator::user_mode::dispatch_user_event(crate::usermode::FrameEvidence {
+            vector: frame.vector,
+            error_code: frame.error_code,
+            rip: frame.rip,
+            cs: frame.cs,
+            ss: user_ss,
+            user_rsp,
+            rflags: frame.rflags,
+            rax: frame.rax,
+            rdi: frame.rdi,
+            cr2,
+            observed_cr3: super::activation::observed_cr3(),
+            frame_ptr: frame_ptr as u64,
+        });
+    }
+
     // CR3-02 scheduler-under-candidate profile: exactly one
     // authorized guard #PF kills the sacrificial victim worker and
     // switches to boot; it never resumes the faulting context. Any
@@ -823,6 +883,69 @@ zyros_isr_common:
         pop rax
         add rsp, 16
         iretq
+    "#
+);
+
+// UM-01 (ADR-080): borrow IDT slot 0x80 as a DPL3 interrupt gate
+// inside the isolated profile window. Vacant-check, write, readback,
+// restore-to-vacant, retain-on-error, mirroring the 0x40/0xff gate
+// pattern. IF stays clear throughout.
+#[cfg(feature = "qemu-user-mode-test")]
+pub(crate) fn user_exit_gate_vacant() -> bool {
+    unsafe {
+        let table = core::ptr::addr_of!(IDT.entries).cast::<IdtEntry>();
+        table.add(0x80).read_volatile() == IdtEntry::MISSING
+    }
+}
+
+#[cfg(feature = "qemu-user-mode-test")]
+pub(crate) fn install_user_exit_gate() -> bool {
+    use super::activation;
+    extern "C" {
+        fn zyros_umode_exit_entry();
+    }
+    if activation::interrupts_enabled() {
+        return false;
+    }
+    unsafe {
+        let table = core::ptr::addr_of_mut!(IDT.entries).cast::<IdtEntry>();
+        let idtr = activation::read_current_idtr();
+        let cs = activation::read_current_cs_selector();
+        if idtr.base() != table as u64
+            || idtr.limit() as usize + 1 != size_of::<IdtTable>()
+            || cs == 0
+            || cs & 7 != 0
+            || table.add(0x80).read_volatile() != IdtEntry::MISSING
+        {
+            return false;
+        }
+        let gate = IdtEntry::user_interrupt_gate(zyros_umode_exit_entry as *const () as u64, cs);
+        table.add(0x80).write_volatile(gate);
+        table.add(0x80).read_volatile() == gate && !activation::interrupts_enabled()
+    }
+}
+
+#[cfg(feature = "qemu-user-mode-test")]
+pub(crate) fn remove_user_exit_gate() -> bool {
+    unsafe {
+        let table = core::ptr::addr_of_mut!(IDT.entries).cast::<IdtEntry>();
+        table.add(0x80).write_volatile(IdtEntry::MISSING);
+        table.add(0x80).read_volatile() == IdtEntry::MISSING
+    }
+}
+
+#[cfg(feature = "qemu-user-mode-test")]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_umode_exit,"ax"
+    .global zyros_umode_exit_entry
+    .type zyros_umode_exit_entry, @function
+zyros_umode_exit_entry:
+        push 0
+        push 128
+        jmp zyros_isr_common
+    .size zyros_umode_exit_entry, .-zyros_umode_exit_entry
+    .previous
     "#
 );
 
