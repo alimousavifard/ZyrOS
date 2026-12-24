@@ -71,7 +71,12 @@ impl IdtEntry {
     #[cfg(any(
         feature = "qemu-user-mode-test",
         feature = "qemu-user-process-test",
-        feature = "qemu-user-preempt-test"
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
     ))]
     const fn user_interrupt_gate(handler: u64, code_selector: u16) -> Self {
         Self {
@@ -619,14 +624,29 @@ pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionFrame) -> 
     // switches back to the dispatcher (never returning here). An
     // unauthorized user event is a classed retained halt inside
     // the handler. Kernel CPL0 faults never enter this branch.
-    #[cfg(feature = "qemu-user-preempt-test")]
+    #[cfg(any(
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
+    ))]
     if frame.vector == crate::process::TIMER_VECTOR
         || frame.vector == crate::process::SPURIOUS_VECTOR
     {
         return userpreempt::handle(&frame, frame_ptr as u64);
     }
 
-    #[cfg(any(feature = "qemu-user-process-test", feature = "qemu-user-preempt-test"))]
+    #[cfg(any(
+        feature = "qemu-user-process-test",
+        feature = "qemu-user-preempt-test",
+        not(any(
+            feature = "qemu-buddy-page-table-test",
+            feature = "qemu-irq-entry-test",
+            feature = "qemu-pm-clock-test"
+        ))
+    ))]
     if frame.vector == crate::process::SYSCALL_VECTOR
         || (frame.vector == 14 && frame.cs & 0x3 == 0x3)
     {
@@ -970,7 +990,12 @@ zyros_isr_common:
 #[cfg(any(
     feature = "qemu-user-mode-test",
     feature = "qemu-user-process-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 pub(crate) fn user_exit_gate_vacant() -> bool {
     unsafe {
@@ -982,7 +1007,12 @@ pub(crate) fn user_exit_gate_vacant() -> bool {
 #[cfg(any(
     feature = "qemu-user-mode-test",
     feature = "qemu-user-process-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 pub(crate) fn install_user_exit_gate() -> bool {
     use super::activation;
@@ -1013,7 +1043,12 @@ pub(crate) fn install_user_exit_gate() -> bool {
 #[cfg(any(
     feature = "qemu-user-mode-test",
     feature = "qemu-user-process-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 pub(crate) fn remove_user_exit_gate() -> bool {
     unsafe {
@@ -1026,7 +1061,12 @@ pub(crate) fn remove_user_exit_gate() -> bool {
 #[cfg(any(
     feature = "qemu-user-mode-test",
     feature = "qemu-user-process-test",
-    feature = "qemu-user-preempt-test"
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
 ))]
 core::arch::global_asm!(
     r#"
@@ -2439,7 +2479,14 @@ pub(crate) mod schedpol {
 // engine classifies (wake-before-decision) and either resumes the
 // same frame (quantum/solo/idle/kernel) or switches to the
 // dispatcher (preempt). Spurious counts, never EOI/switch.
-#[cfg(feature = "qemu-user-preempt-test")]
+#[cfg(any(
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
+))]
 pub(crate) mod userpreempt {
     use super::{ExceptionFrame, IdtEntry, IdtTable, IDT};
     use crate::arch::x86_64::activation;

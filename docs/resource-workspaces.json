@@ -492,6 +492,31 @@
       "alignment_bytes": 16,
       "occupancy_status": "unknown",
       "occupancy_notes": "No per-object live occupancy/high-water counter exists in the accepted exact-commit CI Run 49147003699 baseline."
+    },
+    {
+      "id": "init-entry-stack",
+      "symbol_suffix": "::ENTRY_STACK",
+      "category": "architecture_core",
+      "purpose": "Dedicated rsp0 entry stack for CPL3-to-CPL0 transitions (UM-01/UM-02; permanent production init entry stack from GATE-02b).",
+      "lifecycle": "Installed as TSS rsp0 with the user descriptors; retained permanently in production, borrowed only inside isolated user profiles.",
+      "criticality": "safety-critical",
+      "review_priority": "P2",
+      "expected_size_bytes": 16384,
+      "optimization_hypothesis": "No reduction proposed; 16 KiB matches the UM-01/UM-02 entry-stack contract and its canary/watermark audit.",
+      "safety_constraints": [
+        "Preserve the bottom canary and fill audit.",
+        "Never share with the bootstrap or worker stacks."
+      ],
+      "notes": "GATE-02b (ADR-085) compiles the UM-02 entry stack into the normal boot for embedded init pid 1; registered here in the same package (Run #402 lesson).",
+      "owner": "boot::orchestrator::user_process",
+      "alignment_bytes": 16,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy counter; entry-stack canary is audited in the isolated profiles.",
+      "excluded_features": [
+        "qemu-buddy-page-table-test",
+        "qemu-irq-entry-test",
+        "qemu-pm-clock-test"
+      ]
     }
   ]
 }

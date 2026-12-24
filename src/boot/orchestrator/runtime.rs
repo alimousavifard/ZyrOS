@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! GATE-02a live production runtime (ADR-084).
+//! GATE-02 live production runtime (ADR-084/085).
 //!
 //! Normal boot only (cfg-gated by the orchestrator; every isolated
 //! QEMU test feature implies one of the excluded features). Runs
@@ -30,6 +30,7 @@ use crate::arch;
 use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
 use crate::arch::x86_64::direct_map::DirectMapView;
 use crate::arch::x86_64::exceptions::schedpol as gates;
+use crate::arch::x86_64::exceptions::userpreempt as init_gates;
 use crate::arch::x86_64::interrupts::active_apic_mapping::APIC_MMIO_WINDOW_BASE;
 use crate::arch::x86_64::interrupts::active_apic_transaction::{
     calibration, delivery_prep, isr, timer,
@@ -246,6 +247,9 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" workers=", schedpol::WORKERS as u64),
         (" quantum=", schedpol::QUANTUM_TICKS),
         (" tick_cap=", schedpol::TICK_CAP),
+        (" init_pid=", crate::runtime::INIT_PID),
+        (" init_frames=", crate::runtime::INIT_FRAMES),
+        (" init_tick_cap=", crate::runtime::INIT_TICK_CAP),
     ] {
         serial::write_str(key);
         serial::write_dec_u64(value);
@@ -434,6 +438,8 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         masked_lvt: u64,
         svr_writes: u64,
         closure_latched: u64,
+        init_closure_latched: u64,
+        init_gate_snapshot: (u32, u32, u32, u32, u32),
         load_before: u32,
         load_after: u32,
     }
@@ -443,6 +449,8 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         masked_lvt: 0,
         svr_writes: 0,
         closure_latched: 0,
+        init_closure_latched: 0,
+        init_gate_snapshot: (0, 0, 0, 0, 0),
         load_before: 0,
         load_after: 0,
     });
@@ -592,15 +600,11 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         &mut close_timer,
     );
 
-    let mut state = state.borrow_mut();
-    if let Some(class) = state.failure {
-        fail(class, 0);
-    }
+    // --- Worker phase audit (GATE-02a evidence, unchanged) ---
     let (ticks, eois, spurious, isr_evidence, need_resched) = gates::snapshot();
     if !gates::close() {
         fail("state", 2);
     }
-    // Gates stay installed permanently; only ownership closes.
     if spurious != 0 {
         fail("spurious", u64::from(spurious));
     }
@@ -616,20 +620,6 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
     if activation::interrupts_enabled() {
         fail("audit", 4);
     }
-
-    let after = match manager.audit() {
-        Ok(accounting) => accounting,
-        Err(_) => fail("audit", 5),
-    };
-    let buddy_delta = buddy_free_before - after.free_frames();
-    if buddy_delta != crate::runtime::BUDDY_DELTA_FRAMES
-        || after.allocated_frames() - buddy_alloc_before != buddy_delta
-    {
-        fail("accounting", buddy_delta);
-    }
-
-    // Replay the classification into the host model: exactly-once
-    // stop accounting and clean-terminal evidence audit.
     let classified = snapshot.preemptions - snapshot.deferred_preemptions
         + snapshot.quantum_ticks
         + snapshot.solo_ticks
@@ -637,39 +627,21 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
     if classified != u64::from(ticks) || snapshot.stop_ticks != 0 || snapshot.kills != 0 {
         fail("accounting", classified);
     }
-    for _ in 0..classified {
-        if state.model.tick(TickClass::WorkerQuantum).is_err() {
-            fail("tick-cap", u64::from(ticks));
+    {
+        let mut state = state.borrow_mut();
+        if let Some(class) = state.failure {
+            fail(class, 0);
+        }
+        for _ in 0..classified {
+            if state.model.tick(TickClass::WorkerQuantum).is_err() {
+                fail("tick-cap", u64::from(ticks));
+            }
+        }
+        if state.model.workers_done().is_err() {
+            fail("state", 3);
         }
     }
-    if state.model.stop().is_err() {
-        fail("double-stop", 0);
-    }
-    let evidence = RuntimeEvidence {
-        ticks: u64::from(ticks),
-        eois: u64::from(eois),
-        isr_evidence: u64::from(isr_evidence),
-        spurious: u64::from(spurious),
-        quantum_ticks: snapshot.quantum_ticks,
-        solo_ticks: snapshot.solo_ticks,
-        idle_ticks: snapshot.idle_ticks,
-        preemptions: snapshot.preemptions,
-        deferred_preemptions: snapshot.deferred_preemptions,
-        kernel_ticks: 0,
-        preempt_min: snapshot.preempt_min,
-        yields: snapshot.yields,
-        sleeps: snapshot.sleep_switches,
-        wakes: snapshot.wake_sum,
-        exits: snapshot.exits,
-        buddy_delta_frames: buddy_delta,
-    };
-    if state.model.finish(evidence).is_err() {
-        fail("accounting", evidence.ticks);
-    }
-
-    // Wake evidence replayed from the engine wake sequence
-    // (id-order exactly-once wake is proven by the sequence
-    // digits plus per-worker wake counts in the snapshot).
+    // Wake evidence replayed from the engine wake sequence.
     let mut sequence = snapshot.wake_sequence;
     let mut wake_ids = [0u64; 8];
     for index in (0..8).rev() {
@@ -687,7 +659,199 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         serial::write_str(" source=wake-sequence\r\n");
     }
 
-    serial::write_str("[RT-RESULT] terminal=clean ticks=");
+    // --- Init phase (GATE-02b): claim retained init frames ---
+    let mut init_physical = [0u64; 10];
+    let mut init_allocations: [Option<_>; 10] = [const { None }; 10];
+    for slot in 0..10 {
+        let allocation = match manager.allocate(0, None) {
+            Ok(Some(allocation)) => allocation,
+            _ => fail("init-frame-claim", slot as u64),
+        };
+        if allocation.frame_count() != 1 || allocation.physical_start() % PAGE_BYTES != 0 {
+            fail("init-frame-claim", allocation.physical_start());
+        }
+        let virtual_address = hhdm_offset + allocation.physical_start();
+        // SAFETY: exclusively claimed Buddy frame under HHDM.
+        unsafe {
+            core::ptr::write_bytes(virtual_address as *mut u8, 0, PAGE_BYTES as usize);
+        }
+        init_physical[slot] = allocation.physical_start();
+        init_allocations[slot] = Some(allocation);
+    }
+
+    // Swap timer gates schedpol -> userpreempt with IF clear and
+    // the tick stopped/masked; then stage/load/unmask exactly as
+    // the worker arm. Descriptors/syscall gate already permanent
+    // (installed by execute_production_init before this callback).
+    let mut arm_init = || -> bool {
+        let mut state = state.borrow_mut();
+        if !gates::remove() {
+            state.failure = Some("init-gates");
+            return false;
+        }
+        if !init_gates::install(APIC_MMIO_WINDOW_BASE) || !init_gates::arm() {
+            state.failure = Some("init-gates");
+            return false;
+        }
+        mmio_write(0x320, STAGED);
+        if mmio_read(0x320) != STAGED {
+            state.failure = Some("init-stage");
+            return false;
+        }
+        mmio_write(0x380, initial_count);
+        if mmio_read(0x380) != initial_count {
+            state.failure = Some("init-load");
+            return false;
+        }
+        if state.model.init_arm().is_err() {
+            state.failure = Some("state");
+            return false;
+        }
+        mmio_write(0x320, UNMASKED);
+        if mmio_read(0x320) != UNMASKED {
+            state.failure = Some("init-unmask");
+            return false;
+        }
+        serial::write_str("[RT-INIT-LIVE] lvtt=");
+        serial::write_dec_u64(u64::from(UNMASKED));
+        serial::write_str(
+            " vector=64 spurious_vector=255 syscall_vector=128 quantum=4 pid=1 tick_cap=1024 gates_permanent=1 retained=1\r\n",
+        );
+        debugcon_write_str("[DEBUG] ZYROS_RUNTIME_INIT_LIVE\r\n");
+        true
+    };
+    let mut close_init = || -> bool {
+        let mut state = state.borrow_mut();
+        mmio_write(0x380, 0);
+        mmio_write(0x320, STAGED);
+        if mmio_read(0x380) != 0 || mmio_read(0x320) != STAGED {
+            state.failure = Some("init-stop");
+            return false;
+        }
+        let timer_now = timer::OFFSETS.map(mmio_read);
+        state.init_closure_latched = u64::from(timer_now[6] & 1);
+        let isr_now = isr::OFFSETS.map(mmio_read);
+        if isr::InService::decode(&isr_now) != isr::InService::Idle {
+            state.failure = Some("init-isr-evidence");
+            return false;
+        }
+        state.init_gate_snapshot = init_gates::snapshot();
+        if !init_gates::close() {
+            state.failure = Some("init-state");
+            return false;
+        }
+        true
+    };
+
+    let init = super::user_process::execute_production_init(
+        init_physical,
+        hhdm_offset,
+        root,
+        &mut arm_init,
+        &mut close_init,
+    );
+
+    let mut state = state.borrow_mut();
+    if let Some(class) = state.failure {
+        fail(class, 0);
+    }
+    let (init_ticks, init_eois, init_spurious, init_isr, init_need_resched) =
+        state.init_gate_snapshot;
+    if activation::interrupts_enabled() {
+        fail("audit", 6);
+    }
+    let init_classified =
+        init.quantum_ticks + init.preempt_ticks + init.solo_ticks + init.idle_ticks;
+    if init.terminal == 0 {
+        // Clean terminal: full count-based identity audit.
+        if init_spurious != 0
+            || u64::from(init_ticks) >= crate::runtime::INIT_TICK_CAP
+            || init_eois != init_ticks
+            || init_isr != init_ticks
+            || init_need_resched != 0
+            || init_classified != u64::from(init_ticks)
+            || init.kernel_ticks != 0
+            || init.preempt_ticks != init.preemptions
+            || init.preemptions < crate::runtime::INIT_MIN_PREEMPTIONS
+        {
+            fail("init-accounting", init_classified);
+        }
+    }
+    for _ in 0..init_classified {
+        if state.model.tick(TickClass::UserQuantum).is_err() {
+            fail("init-tick-cap", u64::from(init_ticks));
+        }
+    }
+
+    let after = match manager.audit() {
+        Ok(accounting) => accounting,
+        Err(_) => fail("audit", 5),
+    };
+    let buddy_delta = buddy_free_before - after.free_frames();
+    if buddy_delta != crate::runtime::BUDDY_DELTA_FRAMES
+        || after.allocated_frames() - buddy_alloc_before != buddy_delta
+    {
+        fail("accounting", buddy_delta);
+    }
+
+    let evidence = RuntimeEvidence {
+        ticks: u64::from(ticks),
+        eois: u64::from(eois),
+        isr_evidence: u64::from(isr_evidence),
+        spurious: u64::from(spurious),
+        quantum_ticks: snapshot.quantum_ticks,
+        solo_ticks: snapshot.solo_ticks,
+        idle_ticks: snapshot.idle_ticks,
+        preemptions: snapshot.preemptions,
+        deferred_preemptions: snapshot.deferred_preemptions,
+        kernel_ticks: 0,
+        preempt_min: snapshot.preempt_min,
+        yields: snapshot.yields,
+        sleeps: snapshot.sleep_switches,
+        wakes: snapshot.wake_sum,
+        exits: snapshot.exits,
+        buddy_delta_frames: buddy_delta,
+        init_ticks: u64::from(init_ticks),
+        init_eois: u64::from(init_eois),
+        init_isr_evidence: u64::from(init_isr),
+        init_spurious: u64::from(init_spurious),
+        init_kernel_ticks: init.kernel_ticks,
+        init_quantum_ticks: init.quantum_ticks,
+        init_preempt_ticks: init.preempt_ticks,
+        init_solo_ticks: init.solo_ticks,
+        init_idle_ticks: init.idle_ticks,
+        init_preemptions: init.preemptions,
+        init_dispatches: init.dispatches,
+        init_yields: init.yields,
+        init_sleeps: init.sleeps,
+        init_wakes: init.wakes,
+        init_sleep_observed: init.sleep_observed,
+        init_write_ok: init.write_ok,
+        init_write_efault: init.write_efault,
+        init_enosys: init.enosys,
+        init_getpid: init.getpid_count,
+        init_exit_code: init.exit_code,
+        init_faults: init.faults,
+    };
+    if init.terminal == 0 {
+        if state.model.stop().is_err() {
+            fail("double-stop", 0);
+        }
+        if state.model.finish(evidence).is_err() {
+            fail("accounting", evidence.init_ticks);
+        }
+    }
+    // terminal=kill/fail: kernel stays alive, tick stopped,
+    // everything retained; RESULT records it and the checker
+    // rejects it (init must exit clean in the v0 script).
+
+    serial::write_str("[RT-RESULT] terminal=");
+    serial::write_str(match init.terminal {
+        0 => "clean",
+        1 => "kill",
+        _ => "fail",
+    });
+    serial::write_str(" ticks=");
     serial::write_dec_u64(u64::from(ticks));
     for (key, value) in [
         (" eois=", u64::from(eois)),
@@ -726,23 +890,58 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" arena_frames=", ARENA_FRAMES),
         (" stack_frames=", 16),
         (" table_frames=", 5),
+        (" init_frames=", crate::runtime::INIT_FRAMES),
         (" guard_pages=", crate::runtime::GUARD_PAGES),
         (" max_watermark=", snapshot.max_watermark),
         (" min_headroom=", snapshot.min_headroom),
         (" closure_latched=", state.closure_latched),
         (" masked_lvt=", state.masked_lvt),
         (" svr_writes=", state.svr_writes),
+        (" init_pid=", 1),
+        (" init_exit_code=", init.exit_code),
+        (" init_faults=", init.faults),
+        (" init_ticks=", u64::from(init_ticks)),
+        (" init_eois=", u64::from(init_eois)),
+        (" init_isr_evidence=", u64::from(init_isr)),
+        (" init_spurious=", u64::from(init_spurious)),
+        (" init_kernel_ticks=", init.kernel_ticks),
+        (" init_quantum_ticks=", init.quantum_ticks),
+        (" init_preempt_ticks=", init.preempt_ticks),
+        (" init_solo_ticks=", init.solo_ticks),
+        (" init_idle_ticks=", init.idle_ticks),
+        (" init_preemptions=", init.preemptions),
+        (" init_dispatches=", init.dispatches),
+        (" init_syscalls=", init.syscalls),
+        (" init_yields=", init.yields),
+        (" init_sleeps=", init.sleeps),
+        (" init_wakes=", init.wakes),
+        (" init_sleep_observed=", init.sleep_observed),
+        (" init_sleep_slack_max=", init.sleep_slack_max),
+        (" init_write_ok=", init.write_ok),
+        (" init_write_efault=", init.write_efault),
+        (" init_enosys=", init.enosys),
+        (" init_getpid=", init.getpid_count),
+        (" init_spin=", init.spin),
+        (" init_error_mask=", init.error_mask),
+        (" init_closure_latched=", state.init_closure_latched),
     ] {
         serial::write_str(key);
         serial::write_dec_u64(value);
     }
+    serial::write_str(" init_root=");
+    serial::write_hex_u64(init.root);
     serial::write_str(" retained=1 if=0\r\n");
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_DONE\r\n");
 
-    // Retained permanently: arena and table-frame tokens are
-    // forgotten, never returned to Buddy.
+    // Retained permanently: arena, table-frame and init-frame
+    // tokens are forgotten, never returned to Buddy.
     core::mem::forget(arena_allocation);
     for allocation in table_allocations {
+        if let Some(allocation) = allocation {
+            core::mem::forget(allocation);
+        }
+    }
+    for allocation in init_allocations {
         if let Some(allocation) = allocation {
             core::mem::forget(allocation);
         }

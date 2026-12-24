@@ -82,14 +82,20 @@ the candidate root with IF=0, retaining the old root and 9 live
 table frames of 512 capacity (503 unused returned, excluded
 from Buddy and fallback-PMM allocation), with no post-commit
 rollback; profile count stays 33. GATE-02a (live production
-tick and scheduler, ADR-084) is the next candidate and awaits
-CI: permanent APIC window publication into the production
-root, calibration and baseline audit with IF=0, permanent
-0x40/0xFF gates, schedpol Q=4 with four guarded-stack kernel
-workers under the live tick, controlled stop `terminal=clean`
-with everything retained; capacity-fallback boots record
-`[RT-SKIP]`, isolated profiles carry zero `[RT-` records, and
-the profile count stays 33.
+tick and scheduler, ADR-084) accepted in exact-commit CI
+Run #405 (`51652696895`, 5m2s, all 33 profiles) on
+`aac2044`; PR #19 squash-merged to `main` as `c76f036` on
+2026-12-24: permanent APIC publication into the production
+root, live tick, schedpol Q=4 guarded-stack kernel workers,
+controlled stop `terminal=clean`, everything retained.
+GATE-02b (embedded init pid 1, ADR-085) is the next
+candidate and awaits CI: cloned init root, permanent user
+descriptors/rsp0/syscall gate, getpid/write/compute across
+preemptions/sleep/yield/`-EFAULT`/`-ENOSYS`/exit(0),
+fault kill `terminal=kill` with no restart; Buddy delta
+95 frames; capacity-fallback boots record `[RT-SKIP]`,
+isolated profiles carry zero `[RT-` records, and the
+profile count stays 33.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

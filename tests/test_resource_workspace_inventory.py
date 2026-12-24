@@ -136,6 +136,25 @@ class ResourceWorkspaceInventoryTests(unittest.TestCase):
         self.assertEqual(report["registry"]["enabled_features"], [])
         self.assertNotIn("validation-only", {item["id"] for item in report["entries"]})
 
+    def test_excluded_feature_workspace_is_skipped_when_excluded(self) -> None:
+        # GATE-02b: production-only workspace present in the
+        # default build, absent under an isolated test feature.
+        registry = json.loads(json.dumps(REGISTRY))
+        registry["entries"] = [
+            entry for entry in registry["entries"]
+            if entry["id"] != "validation-only"]
+        registry["unclassified_symbol_threshold_bytes"] = 4096
+        registry["entries"][0]["excluded_features"] = [
+            "qemu-buddy-page-table-test"]
+        symbols = parse_nm_symbols(NM)
+        report = collect_inventory(FOOTPRINT, registry, symbols)
+        self.assertIn("workspace-a", {item["id"] for item in report["entries"]})
+        report = collect_inventory(
+            FOOTPRINT, registry, symbols,
+            {"qemu-buddy-page-table-test"})
+        self.assertNotIn(
+            "workspace-a", {item["id"] for item in report["entries"]})
+
     def test_feature_gated_workspace_is_required_when_feature_is_enabled(self) -> None:
         footprint = json.loads(json.dumps(FOOTPRINT))
         footprint["sections"]["summary"]["allocated_nobits_bytes"] = 72

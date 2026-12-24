@@ -62,12 +62,12 @@ use crate::memory::{
     PhysicalFrameAllocator, VirtualAddress,
 };
 use crate::process::{
-    authorize_event, checksum_fnv1a64, is_authorized_kill, leaf_is_writable_user, process_magic,
-    validate_write_range, write_page_span, Expectations, PreemptSnapshot, ProcessState,
-    ProcessTable, UserEvent, UserFrame, WriteRangeError, CODE_VA, DATA_VA, EFAULT, EINVAL, ENOSYS,
-    EXPECTED_BLOCKER_MASK, EXPECTED_EXIT_CODE, EXTRA_VA, GUARD_VA, PREEMPT_MIN, QUANTUM_TICKS,
-    SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP, SYS_EXIT, SYS_GETPID, SYS_SLEEP, SYS_WRITE, SYS_YIELD,
-    WINDOW_END,
+    authorize_event, checksum_fnv1a64, is_authorized_kill, is_authorized_production_kill,
+    leaf_is_writable_user, process_magic, validate_write_range, write_page_span, Expectations,
+    PreemptSnapshot, ProcessState, ProcessTable, UserEvent, UserFrame, WriteRangeError, CODE_VA,
+    DATA_VA, EFAULT, EINVAL, ENOSYS, EXPECTED_BLOCKER_MASK, EXPECTED_EXIT_CODE, EXTRA_VA, GUARD_VA,
+    PREEMPT_MIN, QUANTUM_TICKS, SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP, SYS_EXIT, SYS_GETPID,
+    SYS_SLEEP, SYS_WRITE, SYS_YIELD, WINDOW_END,
 };
 
 const PAGE_BYTES: u64 = 4096;
@@ -128,6 +128,10 @@ struct HandlerContext {
     idle_entries: u64,
     idle_dispatches: u64,
     sleep_einval: u64,
+    /// GATE-02b: production init mode (pid 1, exit 0 clean,
+    /// fault kill terminal=kill, solo quantum preempts to the
+    /// dispatcher so init is really switched out and back in).
+    production: bool,
 }
 
 struct SyncCell(UnsafeCell<Option<HandlerContext>>);
@@ -148,6 +152,19 @@ fn handler() -> &'static mut HandlerContext {
 }
 
 fn fail(class: &str, detail: u64) -> ! {
+    // SAFETY: read-only mode check; handler cell is single-BSP.
+    let production = unsafe { (*HANDLER.0.get()).as_ref() }
+        .map(|ctx| ctx.production)
+        .unwrap_or(false);
+    if production {
+        serial::write_str("[RT-FAIL] class=");
+        serial::write_str(class);
+        serial::write_str(" detail=");
+        serial::write_dec_u64(detail);
+        serial::write_str(" retained=1\r\n");
+        debugcon_write_str("[DEBUG] ZYROS_RUNTIME_FAILED\r\n");
+        arch::x86_64::halt_forever();
+    }
     serial::write_str(PREFIX);
     serial::write_str("FAIL] class=");
     serial::write_str(class);
@@ -174,6 +191,18 @@ extern "C" {
     fn zyros_upreempt_blob_wx();
     #[cfg(feature = "qemu-user-preempt-test")]
     fn zyros_upreempt_blob_end();
+    #[cfg(not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    )))]
+    fn zyros_init_blob_start();
+    #[cfg(not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    )))]
+    fn zyros_init_blob_end();
     fn zyros_uproc_enter(args: *const EnterArgs) -> u64;
     fn zyros_uproc_return_to_dispatcher() -> !;
 }
@@ -274,8 +303,12 @@ fn syscall_write(ctx: &mut HandlerContext, pid: u64, root_phys: u64, ptr: u64, l
     }
     let checksum = checksum_fnv1a64(&buffer[..len as usize]);
     ctx.write_ok += 1;
-    serial::write_str(PREFIX);
-    serial::write_str("WRITE] pid=");
+    if ctx.production {
+        serial::write_str("[RT-INIT-WRITE] pid=");
+    } else {
+        serial::write_str(PREFIX);
+        serial::write_str("WRITE] pid=");
+    }
     serial::write_dec_u64(pid);
     serial::write_str(" len=");
     serial::write_dec_u64(len);
@@ -311,13 +344,38 @@ pub(crate) fn dispatch_user_event(event: UserEvent) {
         match frame.rax {
             SYS_EXIT => {
                 let code = frame.rdi;
-                if pid != 1 || code != EXPECTED_EXIT_CODE {
+                if ctx.production {
+                    if pid != 1 {
+                        fail("exit", code);
+                    }
+                } else if pid != 1 || code != EXPECTED_EXIT_CODE {
                     fail("exit", code);
                 }
                 if ctx.table.syscall_exit(pid, frame, code).is_err() {
                     fail("state", pid);
                 }
                 let counters = ctx.table.pcb(pid).expect("exited pcb").counters;
+                if ctx.production {
+                    serial::write_str("[RT-INIT-EXIT] pid=");
+                    serial::write_dec_u64(pid);
+                    serial::write_str(" code=");
+                    serial::write_dec_u64(code);
+                    serial::write_str(" dispatches=");
+                    serial::write_dec_u64(counters.dispatches);
+                    serial::write_str(" syscalls=");
+                    serial::write_dec_u64(counters.syscalls);
+                    serial::write_str(" yields=");
+                    serial::write_dec_u64(counters.yields);
+                    serial::write_str(if code == 0 {
+                        " terminal=clean\r\n"
+                    } else {
+                        " terminal=fail\r\n"
+                    });
+                    // SAFETY: dispatcher continuation saved by the
+                    // entry trampoline; init is terminal, never
+                    // resumed. Kernel stays alive (no restart).
+                    unsafe { zyros_uproc_return_to_dispatcher() }
+                }
                 serial::write_str(PREFIX);
                 serial::write_str("EXIT] pid=");
                 serial::write_dec_u64(pid);
@@ -351,7 +409,14 @@ pub(crate) fn dispatch_user_event(event: UserEvent) {
                     fail("state", pid);
                 }
             }
-            #[cfg(feature = "qemu-user-preempt-test")]
+            #[cfg(any(
+                feature = "qemu-user-preempt-test",
+                not(any(
+                    feature = "qemu-buddy-page-table-test",
+                    feature = "qemu-irq-entry-test",
+                    feature = "qemu-pm-clock-test"
+                ))
+            ))]
             SYS_SLEEP => {
                 let ticks = frame.rdi;
                 if ticks == 0 || ticks > SLEEP_MAX_TICKS {
@@ -376,6 +441,26 @@ pub(crate) fn dispatch_user_event(event: UserEvent) {
                 }
             }
         }
+    } else if ctx.production && is_authorized_production_kill(&event, pid) {
+        if ctx.table.kill_fault(pid, frame).is_err() {
+            fail("state", pid);
+        }
+        let counters = ctx.table.pcb(pid).expect("killed pcb").counters;
+        serial::write_str("[RT-INIT-KILL] pid=");
+        serial::write_dec_u64(pid);
+        serial::write_str(" vector=");
+        serial::write_dec_u64(event.vector);
+        serial::write_str(" error=");
+        serial::write_dec_u64(event.error_code);
+        serial::write_str(" cr2=");
+        serial::write_hex_u64(event.cr2);
+        serial::write_str(" rip=");
+        serial::write_hex_u64(event.frame.rip);
+        serial::write_str(" dispatches=");
+        serial::write_dec_u64(counters.dispatches);
+        serial::write_str(" syscalls=");
+        serial::write_dec_u64(counters.syscalls);
+        serial::write_str(" resumed=0 terminal=kill\r\n");
     } else if is_authorized_kill(&event, &ctx.expect, pid) {
         if ctx.table.kill_fault(pid, frame).is_err() {
             fail("state", pid);
@@ -412,7 +497,14 @@ pub(crate) fn dispatch_user_event(event: UserEvent) {
 /// kernel); preemption saves the frame and switches to the
 /// dispatcher, never returning. Kernel code is never preempted:
 /// a CPL0 non-idle tick only counts (asserted zero at RESULT).
-#[cfg(feature = "qemu-user-preempt-test")]
+#[cfg(any(
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
+))]
 pub(crate) fn dispatch_timer_event(event: UserEvent, now: u64, stop: bool) -> bool {
     let ctx = match unsafe { (*HANDLER.0.get()).as_mut() } {
         Some(ctx) => ctx,
@@ -454,11 +546,17 @@ pub(crate) fn dispatch_timer_event(event: UserEvent, now: u64, stop: bool) -> bo
         ctx.user_quantum_ticks += 1;
         return true;
     }
-    if ctx.table.ready_count() == 0 {
+    if ctx.table.ready_count() == 0 && !ctx.production {
         ctx.table.reset_quantum(pid);
         ctx.user_solo_ticks += 1;
         return true;
     }
+    // Production init is solo: quantum expiry still preempts to
+    // the dispatcher (frame saved bit-exact, CR3 reloaded on the
+    // next dispatch), so init is really switched out and back in
+    // at least INIT_MIN_PREEMPTIONS times across its compute.
+    // The dispatcher slice runs IF-clear and bounded, so no tick
+    // lands in kernel code (kernel_ticks stays 0).
     ctx.user_preempt_ticks += 1;
     if ctx.table.preempt(pid, event.frame).is_err() {
         fail("state", pid);
@@ -649,6 +747,396 @@ pub(crate) fn execute_preempt(
         None => fail("context", 0),
     };
     (ctx.execute)(&ctx, arm_timer, close_timer)
+}
+
+/// GATE-02b production init snapshot returned to the runtime.
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct InitSnapshot {
+    pub(crate) terminal: u64, // 0 clean, 1 kill, 2 fail
+    pub(crate) exit_code: u64,
+    pub(crate) faults: u64,
+    pub(crate) dispatches: u64,
+    pub(crate) syscalls: u64,
+    pub(crate) yields: u64,
+    pub(crate) preemptions: u64,
+    pub(crate) sleeps: u64,
+    pub(crate) wakes: u64,
+    pub(crate) sleep_observed: u64,
+    pub(crate) sleep_slack_max: u64,
+    pub(crate) write_ok: u64,
+    pub(crate) write_efault: u64,
+    pub(crate) write_einval: u64,
+    pub(crate) enosys: u64,
+    pub(crate) getpid_count: u64,
+    pub(crate) sleep_einval: u64,
+    pub(crate) quantum_ticks: u64,
+    pub(crate) preempt_ticks: u64,
+    pub(crate) solo_ticks: u64,
+    pub(crate) idle_ticks: u64,
+    pub(crate) kernel_ticks: u64,
+    pub(crate) idle_entries: u64,
+    pub(crate) root: u64,
+    pub(crate) spin: u64,
+    pub(crate) error_mask: u64,
+}
+
+/// GATE-02b: run embedded init (pid 1) in normal boot under the
+/// live tick. `frames` are Buddy-claimed, zeroed, retained:
+/// root, PDPT, PD, PT, code, data, stack[4]. The init root clones
+/// the production kernel half byte-exact (APIC/stack windows
+/// inherited through shared kernel tables); user window is the
+/// UM-02 layout (code RX, data RW/NX, guard, 16 KiB stack RW/NX).
+/// Descriptors, rsp0 entry stack and the DPL3 syscall gate are
+/// permanent. `arm_timer` installs the user-preempt gates and
+/// unmasks the timer; `close_timer` controlled-stops it. Returns
+/// on clean exit, authorized kill, or non-zero exit; the caller
+/// records the terminal state. Unauthorized events halt retained
+/// inside the handler. Production CR3 is restored before return.
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+#[inline(never)]
+pub(crate) fn execute_production_init(
+    frames: [u64; 10],
+    hhdm_offset: u64,
+    production_root: u64,
+    arm_timer: &mut dyn FnMut() -> bool,
+    close_timer: &mut dyn FnMut() -> bool,
+) -> InitSnapshot {
+    if activation::interrupts_enabled() {
+        fail("init-audit", 0);
+    }
+    let [root, pdpt, pd, pt, code, data, stack0, stack1, stack2, stack3] = frames;
+    let stacks = [stack0, stack1, stack2, stack3];
+    for physical in frames {
+        if physical == 0 || physical % PAGE_BYTES != 0 {
+            fail("init-frame", physical);
+        }
+    }
+    // Clone kernel half byte-exact (accessed bit masked on
+    // readback: the CPU may set it in the production root).
+    for index in 0..512u64 {
+        let value = if index >= 256 {
+            hhdm_read_u64(hhdm_offset, production_root, index * 8)
+        } else {
+            0
+        };
+        hhdm_write_u64(hhdm_offset, root, index * 8, value);
+    }
+    hhdm_write_u64(hhdm_offset, root, 0, pdpt | 0x7);
+    hhdm_write_u64(hhdm_offset, pdpt, 0, pd | 0x7);
+    hhdm_write_u64(hhdm_offset, pd, 2 * 8, pt | 0x7);
+    hhdm_write_u64(hhdm_offset, pt, 0, code | 0x5);
+    hhdm_write_u64(hhdm_offset, pt, 8, data | 0x7 | NX);
+    hhdm_write_u64(hhdm_offset, pt, 2 * 8, 1 << 9);
+    for (page, physical) in stacks.into_iter().enumerate() {
+        hhdm_write_u64(hhdm_offset, pt, (3 + page) as u64 * 8, physical | 0x7 | NX);
+    }
+    for index in 256..512u64 {
+        let cloned = hhdm_read_u64(hhdm_offset, root, index * 8) & !(1 << 5);
+        let production = hhdm_read_u64(hhdm_offset, production_root, index * 8) & !(1 << 5);
+        if cloned != production {
+            fail("init-clone", index);
+        }
+    }
+    // Audit user leaves exactly; guard and above-stack absent.
+    let mut user_leaves = 0u64;
+    let mut nonzero = 0u64;
+    for index in 0..512u64 {
+        let entry = hhdm_read_u64(hhdm_offset, pt, index * 8);
+        if entry != 0 {
+            nonzero += 1;
+        }
+        if entry & 0x5 == 0x5 {
+            user_leaves += 1;
+        }
+    }
+    if user_leaves != 6 || nonzero != 7 {
+        fail("init-clone", user_leaves);
+    }
+    for (va, physical, flags) in [
+        (CODE_VA, code, 0x5u64),
+        (DATA_VA, data, 0x7 | NX),
+        (STACK_BASE, stack0, 0x7 | NX),
+        (STACK_TOP - PAGE_BYTES, stack3, 0x7 | NX),
+    ] {
+        match walk_leaf(hhdm_offset, root, va) {
+            Some(entry) if entry == physical | flags => {}
+            _ => fail("init-clone", va),
+        }
+    }
+    if walk_leaf(hhdm_offset, root, GUARD_VA).is_some()
+        || walk_leaf(hhdm_offset, root, STACK_TOP).is_some()
+    {
+        fail("init-clone", GUARD_VA);
+    }
+
+    // Blob copy + byte compare; data magic/banner; stack fill.
+    let blob_start = zyros_init_blob_start as *const () as u64;
+    let blob_end = zyros_init_blob_end as *const () as u64;
+    if blob_end <= blob_start || blob_end - blob_start >= PAGE_BYTES {
+        fail("init-blob", blob_end.wrapping_sub(blob_start));
+    }
+    let blob_len = (blob_end - blob_start) as usize;
+    // SAFETY: blob is a kernel-text byte range; destinations are
+    // claimed frames via HHDM, never writable via their user VAs.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            blob_start as *const u8,
+            (hhdm_offset + code) as *mut u8,
+            blob_len,
+        );
+        for offset in 0..blob_len {
+            let byte = *((hhdm_offset + code) as *const u8).add(offset);
+            if byte != *(blob_start as *const u8).add(offset) {
+                fail("init-blob", offset as u64);
+            }
+        }
+        core::ptr::copy_nonoverlapping(
+            b"ZYROS-INIT\n".as_ptr(),
+            (hhdm_offset + data + 64) as *mut u8,
+            11,
+        );
+        for physical in stacks {
+            core::ptr::write_bytes(
+                (hhdm_offset + physical) as *mut u8,
+                STACK_FILL,
+                PAGE_BYTES as usize,
+            );
+        }
+    }
+    hhdm_write_u64(hhdm_offset, data, 0, process_magic(1));
+    hhdm_write_u64(hhdm_offset, stack0, 0, CANARY);
+
+    // Kernel samples must stay supervisor-only under the clone.
+    let entry_stack_base = core::ptr::addr_of_mut!(ENTRY_STACK) as u64;
+    let entry_stack_top = entry_stack_base + ENTRY_STACK_BYTES as u64;
+    // SAFETY: profile-static entry stack, exclusively owned here;
+    // retained permanently as rsp0 after install.
+    unsafe {
+        core::ptr::write_bytes(entry_stack_base as *mut u8, ENTRY_FILL, ENTRY_STACK_BYTES);
+        core::ptr::write_volatile(entry_stack_base as *mut u64, CANARY);
+    }
+    let (tss_base, _) = descriptor_tables::tss_range();
+    // SAFETY: reading descriptor-table registers at CPL0.
+    let idtr = unsafe { activation::read_current_idtr() };
+    // SAFETY: as above.
+    let gdtr = unsafe { activation::read_current_gdtr() };
+    for va in [
+        idtr.base(),
+        gdtr.base(),
+        tss_base,
+        entry_stack_base,
+        entry_stack_top - PAGE_BYTES,
+        blob_start,
+        crate::arch::x86_64::interrupts::active_apic_mapping::APIC_MMIO_WINDOW_BASE,
+    ] {
+        match walk_leaf(hhdm_offset, root, va) {
+            Some(entry) if entry & 1 != 0 && entry & 0x4 == 0 => {}
+            _ => fail("init-kernel-audit", va),
+        }
+    }
+
+    serial::write_str("[RT-INIT-BASE] pid=1 root=");
+    serial::write_hex_u64(root);
+    serial::write_str(" production_root=");
+    serial::write_hex_u64(production_root);
+    serial::write_str(" frames=10 user_leaves=6 guard=1 kernel_half_equal=1 retained=1 if=0\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_RUNTIME_INIT_BASE\r\n");
+
+    // Permanent descriptors + rsp0 + DPL3 syscall gate.
+    if !descriptor_tables::active_contract_valid() || !exceptions::user_exit_gate_vacant() {
+        fail("init-descriptor", 0);
+    }
+    let (user_cs, user_ss) = match descriptor_tables::install_user_descriptors(entry_stack_top) {
+        Some(selectors) => selectors,
+        None => fail("init-descriptor", 1),
+    };
+    if !exceptions::install_user_exit_gate() {
+        fail("init-gate", 0);
+    }
+    if !descriptor_tables::active_contract_valid() {
+        fail("init-descriptor", 2);
+    }
+    let mut table = ProcessTable::new();
+    if table
+        .create(1, root, UserFrame::first_entry_preempt(1))
+        .is_err()
+        || table.mark_ready(1).is_err()
+    {
+        fail("init-state", 1);
+    }
+    // SAFETY: see SyncCell; installed before first dispatch and
+    // retained (production handler stays armed for diagnosis).
+    unsafe {
+        *HANDLER.0.get() = Some(HandlerContext {
+            table,
+            expect: Expectations {
+                user_cs: user_cs as u64,
+                user_ss: user_ss as u64,
+                probe_rip: 0,
+                wx_rip: 0,
+                entry_stack_base,
+                entry_stack_top,
+                expect_if: true,
+            },
+            hhdm_offset,
+            write_ok: 0,
+            write_efault: 0,
+            write_einval: 0,
+            enosys: 0,
+            getpid_count: 0,
+            user_quantum_ticks: 0,
+            user_preempt_ticks: 0,
+            user_solo_ticks: 0,
+            idle_ticks: 0,
+            kernel_ticks: 0,
+            idle_entries: 0,
+            idle_dispatches: 0,
+            sleep_einval: 0,
+            production: true,
+        });
+    }
+    // SAFETY: clone kernel half is byte-exact shared tables;
+    // SMEP/SMAP enabled only if advertised; kernel never
+    // dereferences a user VA at CPL0.
+    let _prior_cr4 = unsafe { activation::enable_smep_smap_if_advertised() };
+    if !arm_timer() {
+        fail("init-arm", 0);
+    }
+
+    let mut total_dispatches = 0u64;
+    let mut idle_pending = false;
+    loop {
+        let pid = match handler().table.next_ready_after(None) {
+            Some(pid) => pid,
+            None => {
+                if handler().table.all_terminal() {
+                    break;
+                }
+                if handler().table.blocked_count() == 0 {
+                    fail("init-state", 2);
+                }
+                handler().idle_entries += 1;
+                idle_pending = true;
+                // SAFETY: IF set only for the hlt wait; tick
+                // handler runs IF-clear and returns here (idle
+                // classification, wake-before-decision).
+                unsafe {
+                    core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack));
+                }
+                if activation::interrupts_enabled() {
+                    fail("init-idle", 0);
+                }
+                continue;
+            }
+        };
+        if idle_pending {
+            handler().idle_dispatches += 1;
+            idle_pending = false;
+        }
+        if handler().table.dispatch(pid).is_err() {
+            fail("init-state", pid);
+        }
+        let (dispatch_root, frame) = {
+            let pcb = handler().table.pcb(pid).expect("dispatched pcb");
+            (pcb.root_phys, pcb.frame)
+        };
+        total_dispatches += 1;
+        if total_dispatches > 512 {
+            fail("init-dispatch-bound", total_dispatches);
+        }
+        // SAFETY: audited clone root; no PCID, full flush per
+        // dispatch as in UM-02.
+        unsafe { activation::load_cr3_sustained(dispatch_root) };
+        if activation::observed_cr3() != dispatch_root || activation::interrupts_enabled() {
+            fail("init-switch", activation::observed_cr3());
+        }
+        let args = EnterArgs {
+            frame,
+            user_cs: user_cs as u64,
+            user_ss: user_ss as u64,
+        };
+        // SAFETY: root active, descriptors/gate/rsp0 installed,
+        // blob audited, handler armed; returns only via handler
+        // switch back to this dispatcher continuation.
+        unsafe { zyros_uproc_enter(&args) };
+        if activation::observed_cr3() != dispatch_root || activation::interrupts_enabled() {
+            fail("init-dispatch-return", activation::observed_cr3());
+        }
+    }
+    if !close_timer() {
+        fail("init-close", 0);
+    }
+    // Restore the production root before returning (IF clear,
+    // tick stopped); init root/frames stay retained.
+    // SAFETY: production root tables are retained and shared
+    // kernel half is identical; full flush, no PCID.
+    unsafe { activation::load_cr3_sustained(production_root) };
+    if activation::observed_cr3() != production_root || activation::interrupts_enabled() {
+        fail("init-restore", activation::observed_cr3());
+    }
+
+    let ctx = handler();
+    if !ctx.table.all_terminal() || !ctx.table.invariants_hold() {
+        fail("init-state", 3);
+    }
+    let pcb = ctx.table.pcb(1).expect("init pcb");
+    let terminal = match pcb.state {
+        ProcessState::Exited if pcb.exit_code == Some(0) => 0,
+        ProcessState::Killed => 1,
+        _ => 2,
+    };
+    let spin = hhdm_read_u64(hhdm_offset, data, 32);
+    let error_mask = hhdm_read_u64(hhdm_offset, data, 24);
+    if terminal == 0 {
+        // Clean-exit evidence audit via HHDM (never user VA).
+        if hhdm_read_u64(hhdm_offset, data, 0) != process_magic(1)
+            || hhdm_read_u64(hhdm_offset, data, 8) != 1
+            || hhdm_read_u64(hhdm_offset, data, 16) != 1
+            || error_mask != 0x3
+            || spin != COMPUTE_ITERS
+            || hhdm_read_u64(hhdm_offset, data, 40) != 32
+            || hhdm_read_u64(hhdm_offset, stack0, 0) != CANARY
+        {
+            fail("init-evidence", error_mask);
+        }
+    }
+    InitSnapshot {
+        terminal,
+        exit_code: pcb.exit_code.unwrap_or(0),
+        faults: pcb.counters.faults,
+        dispatches: pcb.counters.dispatches,
+        syscalls: pcb.counters.syscalls,
+        yields: pcb.counters.yields,
+        preemptions: pcb.counters.preemptions,
+        sleeps: pcb.counters.sleeps,
+        wakes: pcb.counters.wakes,
+        sleep_observed: pcb.counters.sleep_observed,
+        sleep_slack_max: pcb.counters.sleep_slack_max,
+        write_ok: ctx.write_ok,
+        write_efault: ctx.write_efault,
+        write_einval: ctx.write_einval,
+        enosys: ctx.enosys,
+        getpid_count: ctx.getpid_count,
+        sleep_einval: ctx.sleep_einval,
+        quantum_ticks: ctx.user_quantum_ticks,
+        preempt_ticks: ctx.user_preempt_ticks,
+        solo_ticks: ctx.user_solo_ticks,
+        idle_ticks: ctx.idle_ticks,
+        kernel_ticks: ctx.kernel_ticks,
+        idle_entries: ctx.idle_entries,
+        root,
+        spin,
+        error_mask,
+    }
 }
 
 #[inline(never)]
@@ -1140,6 +1628,7 @@ fn run_inner<S: MemoryRegionSource>(
             idle_entries: 0,
             idle_dispatches: 0,
             sleep_einval: 0,
+            production: false,
         });
     }
 
@@ -2080,6 +2569,120 @@ zyros_upreempt_blob_bad:
     .global zyros_upreempt_blob_end
 zyros_upreempt_blob_end:
     .size zyros_upreempt_blob_start, .-zyros_upreempt_blob_start
+    .previous
+    "#
+);
+
+// GATE-02b embedded init blob (pid 1): getpid, write banner,
+// compute with register canary + spin counter across preemptions,
+// sleep(32), yield, -EFAULT and -ENOSYS probes, exit(0). Data
+// slots: +0 magic, +8 pid, +16 yield counter, +24 error mask,
+// +32 spin counter, +40 sleep requested, +64 banner.
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_init_blob,"ax"
+    .global zyros_init_blob_start
+    .type zyros_init_blob_start, @function
+zyros_init_blob_start:
+        mov r12d, 0x401000
+        mov rbx, rsi
+        mov r13, rdi
+        mov r14, rsi
+        mov rax, 0xc0ffee123456789a
+        xor r14, rax
+        cmp qword ptr [r12], rbx
+        jne zyros_init_blob_bad
+        mov qword ptr [r12 + 8], rdi
+        cmp r13, 1
+        jne zyros_init_blob_bad
+        // getpid must return 1.
+        mov eax, 3
+        int 0x80
+        cmp rax, 1
+        jne zyros_init_blob_bad
+        // write banner (11 bytes at data+64).
+        mov eax, 1
+        mov edi, 0x401040
+        mov esi, 11
+        int 0x80
+        cmp rax, 11
+        jne zyros_init_blob_bad
+        // compute 24M iterations across preemptions.
+        mov r15, 24000000
+        call zyros_init_blob_compute
+        // sleep 32 ticks, expect 0 on wake.
+        mov qword ptr [r12 + 40], 32
+        mov eax, 4
+        mov edi, 32
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
+        cmp qword ptr [r12], rbx
+        jne zyros_init_blob_bad
+        // yield once, verified resume.
+        inc qword ptr [r12 + 16]
+        mov eax, 2
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
+        cmp qword ptr [r12 + 16], 1
+        jne zyros_init_blob_bad
+        // -EFAULT bad-pointer write, must return and continue.
+        xor r15d, r15d
+        mov eax, 1
+        mov rdi, 0xffffffff80000000
+        mov esi, 11
+        int 0x80
+        cmp rax, -14
+        jne zyros_init_blob_bad
+        or r15, 1
+        // -ENOSYS unknown syscall, must return and continue.
+        mov eax, 99
+        int 0x80
+        cmp rax, -38
+        jne zyros_init_blob_bad
+        or r15, 2
+        mov qword ptr [r12 + 24], r15
+        cmp qword ptr [r12], rbx
+        jne zyros_init_blob_bad
+        // exit(0) clean.
+        xor eax, eax
+        xor edi, edi
+        int 0x80
+        ud2
+zyros_init_blob_compute:
+        mov rcx, r15
+zyros_init_blob_chunk:
+        mov rdx, 65536
+        cmp rcx, rdx
+        jae zyros_init_blob_inner
+        mov rdx, rcx
+zyros_init_blob_inner:
+        sub rcx, rdx
+        add qword ptr [r12 + 32], rdx
+zyros_init_blob_spin:
+        dec rdx
+        jne zyros_init_blob_spin
+        cmp qword ptr [r12], rbx
+        jne zyros_init_blob_bad
+        mov rax, rbx
+        mov rdx, 0xc0ffee123456789a
+        xor rax, rdx
+        cmp rax, r14
+        jne zyros_init_blob_bad
+        test rcx, rcx
+        jne zyros_init_blob_chunk
+        ret
+zyros_init_blob_bad:
+        ud2
+    .global zyros_init_blob_end
+zyros_init_blob_end:
+    .size zyros_init_blob_start, .-zyros_init_blob_start
     .previous
     "#
 );

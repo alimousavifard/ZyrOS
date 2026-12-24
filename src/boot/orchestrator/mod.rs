@@ -50,7 +50,15 @@ mod runtime;
 mod terminal_checks;
 #[cfg(feature = "qemu-user-mode-test")]
 pub(crate) mod user_mode;
-#[cfg(any(feature = "qemu-user-process-test", feature = "qemu-user-preempt-test"))]
+#[cfg(any(
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
+))]
 pub(crate) mod user_process;
 
 use self::buddy_rehearsal::BuddyBatchOutcome;
