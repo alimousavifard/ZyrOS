@@ -58,8 +58,12 @@ as `e6b4245`). CR3-02 (scheduler under candidate root with guard
 pages, `ZYR.03.03` and `ZYR.02.02`, ADR-079) was accepted in
 exact-commit CI run 51457931590 (#394) on 2026-12-24 (PR #14, head
 `0895faa`, 3m18s total, job 3m14s, all 30 smoke profiles;
-squash-merged to `main` as `cec4166`). UM-01 (ring-3 entry/exit,
-`ZYR.02.03`, ADR-080) is the next candidate in a 31st profile and
+squash-merged to `main` as `cec4166`). UM-01 (ring-3
+entry/exit, `ZYR.02.03`, ADR-080) was accepted in exact-commit CI
+run 51467032414 (#396) on 2026-12-24 (PR #15, head `9a97af6`,
+4m24s total, job 4m21s, all 31 smoke profiles; squash-merged to
+`main` as `7b29480`). UM-02a (processes and syscall ABI v0,
+`ZYR.02.03`, ADR-081) is the next candidate in a 32nd profile and
 awaits CI; production CR3 activation remains NO-GO.
 
 At the Run 370 baseline, the 480,304-byte production ELF had

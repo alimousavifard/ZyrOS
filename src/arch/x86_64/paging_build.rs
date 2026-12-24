@@ -38,7 +38,7 @@ const GUARD_PAGE_MARKER: u64 = 1 << 9;
 /// Supervisor and user installs are branch-consistent; a guard may
 /// join either existing branch (its leaf is non-present either way)
 /// and creates supervisor intermediates when it creates the branch.
-#[cfg(feature = "qemu-user-mode-test")]
+#[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LeafBranch {
     Supervisor,
@@ -76,12 +76,12 @@ const fn is_valid_user_intermediate_entry(entry: u64, child_physical_address: u6
 const fn is_valid_any_intermediate_entry(entry: u64, child_physical_address: u64) -> bool {
     // Outside the user-mode profile no user branch can exist, so this
     // is exactly the supervisor validator (default ELF unchanged).
-    #[cfg(feature = "qemu-user-mode-test")]
+    #[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
     {
         is_valid_intermediate_entry(entry, child_physical_address)
             || is_valid_user_intermediate_entry(entry, child_physical_address)
     }
-    #[cfg(not(feature = "qemu-user-mode-test"))]
+    #[cfg(not(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test")))]
     {
         is_valid_intermediate_entry(entry, child_physical_address)
     }
@@ -112,7 +112,7 @@ pub(crate) fn test_intermediate_entry_accessed_bit_policy() -> bool {
 /// UM-01 user-branch validator probe; constant true outside the
 /// profile so the default boot contract is unchanged.
 const fn user_intermediate_entry_policy_probe(expected: u64, child: u64) -> bool {
-    #[cfg(feature = "qemu-user-mode-test")]
+    #[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
     {
         is_valid_user_intermediate_entry(expected | USER_ACCESSIBLE, child)
             && is_valid_user_intermediate_entry(expected | USER_ACCESSIBLE | ACCESSED, child)
@@ -122,7 +122,7 @@ const fn user_intermediate_entry_policy_probe(expected: u64, child: u64) -> bool
             && is_valid_any_intermediate_entry(expected | USER_ACCESSIBLE, child)
             && !is_valid_any_intermediate_entry(expected | (1 << 3), child)
     }
-    #[cfg(not(feature = "qemu-user-mode-test"))]
+    #[cfg(not(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test")))]
     {
         let _ = (expected, child);
         true
@@ -417,7 +417,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
     /// exact user shape; a supervisor intermediate above the leaf is
     /// rejected at map time instead of silently making the leaf
     /// unreachable from CPL3. The token remains owned by the caller.
-    #[cfg(feature = "qemu-user-mode-test")]
+    #[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
     pub fn map_user_4k<F: PhysicalFrameToken + ?Sized>(
         &mut self,
         mapping: PageMapping,
@@ -495,14 +495,14 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             return Err(PageTableBuildError::MmioPatSnapshotMismatch);
         }
 
-        #[cfg(feature = "qemu-user-mode-test")]
+        #[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
         {
             self.map_4k_at_physical_with_leaf_flags::<false>(
                 mapping,
                 alias_audit.pat_index().leaf_flags_4k(),
             )
         }
-        #[cfg(not(feature = "qemu-user-mode-test"))]
+        #[cfg(not(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test")))]
         {
             self.map_4k_at_physical_with_leaf_flags(
                 mapping,
@@ -719,12 +719,12 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         Ok(())
     }
 
-    #[cfg(not(feature = "qemu-user-mode-test"))]
+    #[cfg(not(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test")))]
     fn map_4k_at_physical(&mut self, mapping: PageMapping) -> Result<(), PageTableBuildError> {
         self.map_4k_at_physical_with_leaf_flags(mapping, 0)
     }
 
-    #[cfg(not(feature = "qemu-user-mode-test"))]
+    #[cfg(not(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test")))]
     fn map_4k_at_physical_with_leaf_flags(
         &mut self,
         mapping: PageMapping,
@@ -771,12 +771,12 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         self.install_4k_leaf(virtual_address, physical_address | leaf_flags, false)
     }
 
-    #[cfg(feature = "qemu-user-mode-test")]
+    #[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
     fn map_4k_at_physical(&mut self, mapping: PageMapping) -> Result<(), PageTableBuildError> {
         self.map_4k_at_physical_with_leaf_flags::<false>(mapping, 0)
     }
 
-    #[cfg(feature = "qemu-user-mode-test")]
+    #[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
     fn map_4k_at_physical_with_leaf_flags<const USER: bool>(
         &mut self,
         mapping: PageMapping,
@@ -822,7 +822,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
             | (if executable { 0 } else { NO_EXECUTE });
 
         if USER {
-            #[cfg(feature = "qemu-user-mode-test")]
+            #[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
             {
                 self.install_4k_leaf_branch(
                     virtual_address,
@@ -830,7 +830,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
                     LeafBranch::User,
                 )
             }
-            #[cfg(not(feature = "qemu-user-mode-test"))]
+            #[cfg(not(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test")))]
             {
                 unreachable!()
             }
@@ -869,7 +869,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
     /// Supervisor/guard install entry. Outside the user-mode profile
     /// this is the original implementation verbatim (default ELF
     /// unchanged); inside it delegates to the branch-aware version.
-    #[cfg(feature = "qemu-user-mode-test")]
+    #[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
     fn install_4k_leaf(
         &mut self,
         virtual_address: u64,
@@ -890,7 +890,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
     /// Install a present mapping or a non-present guard marker into a 4 KiB
     /// leaf. Missing intermediate tables are prepared privately and linked
     /// into the detached hierarchy only after the leaf is initialized.
-    #[cfg(not(feature = "qemu-user-mode-test"))]
+    #[cfg(not(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test")))]
     fn install_4k_leaf(
         &mut self,
         virtual_address: u64,
@@ -1072,7 +1072,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
     /// Install a present mapping or a non-present guard marker into a 4 KiB
     /// leaf. Missing intermediate tables are prepared privately and linked
     /// into the detached hierarchy only after the leaf is initialized.
-    #[cfg(feature = "qemu-user-mode-test")]
+    #[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
     fn install_4k_leaf_branch(
         &mut self,
         virtual_address: u64,
@@ -1125,7 +1125,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
                 LeafBranch::Supervisor => {
                     is_valid_intermediate_entry(entry, child_physical_address)
                 }
-                #[cfg(feature = "qemu-user-mode-test")]
+                #[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
                 LeafBranch::User => is_valid_user_intermediate_entry(entry, child_physical_address),
                 LeafBranch::Guard => is_valid_any_intermediate_entry(entry, child_physical_address),
             };
@@ -1216,8 +1216,10 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
                         child_address
                             | PRESENT
                             | WRITABLE
-                            | (if cfg!(feature = "qemu-user-mode-test")
-                                && branch == LeafBranch::User
+                            | (if cfg!(any(
+                                feature = "qemu-user-mode-test",
+                                feature = "qemu-user-process-test"
+                            )) && branch == LeafBranch::User
                             {
                                 USER_ACCESSIBLE
                             } else {
@@ -1843,7 +1845,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
     /// invariant: exactly the intended window leaves, nothing else
     /// in the whole candidate. The walk validates every intermediate
     /// against the two exact shapes and rejects anything else.
-    #[cfg(feature = "qemu-user-mode-test")]
+    #[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
     pub fn count_user_mappings(&mut self) -> Result<usize, PageTableBuildError> {
         // Bounded explicit stack: (frame index, depth, user-so-far).
         // Depth is at most 5 and branching is pruned by active frames;

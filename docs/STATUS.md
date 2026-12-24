@@ -1,4 +1,54 @@
-## UM-01 — ring-3 entry/exit pending CI
+## UM-02a — processes and syscall ABI v0 pending CI
+
+Exact-commit CI run
+[51467032414](https://github.com/alimousavifard/ZyrOS/actions/runs/51467032414)
+(#396) passed on 2026-12-24 for PR #15 head
+`9a97af6e31023bc7b4b43ae95690e5eb1fa84c4b` in 4m24s total (job
+4m21s) with all 31 smoke profiles. Accept UM-01 for the ADR-080
+scope; it was squash-merged to `main` as
+`7b2948065ae5815165ebbc07d39cd13092a69113`. Ring-3 entry/exit is
+proven in isolation; the process abstraction and syscall ABI are
+the next package.
+
+[ADR-081](decisions/ADR-081-process-syscall-abi.md) documents the
+UM-02a candidate (`ZYR.02.03`). A separate `user-process` image
+(32nd profile, `[UPROC-` records, contamination checked both ways
+against `[UMODE-`, `[CR3S-`, `[CR3G-` and `[SCHEDPOL-`) runs three
+processes, each in its own root with the kernel half shared
+literally (process A on the candidate, B and C on cloned roots),
+all at the same user window VA, dispatched cooperatively with
+IF=0 and a CR3 switch on every dispatch. Syscall ABI v0 over the
+DPL3 `int 0x80` gate provides `exit`/`write`/`yield`/`getpid`
+(append-only numbers, ADR-081); unknown numbers return `-ENOSYS`
+and invalid write pointers `-EFAULT`, with the process continuing.
+Process A exercises the error paths, writes a checksummed record
+and exits 42; B probes an A-only VA and C writes its code page,
+and both are killed by exactly authorized `#PF`s, never resumed,
+with survivors continuing after each kill. Accounting identities
+(dispatches, yields, exits, kills, faults, write outcomes,
+`-ENOSYS`, CR3 switches, 27 frames claimed and returned) are
+recomputed by the replay checker, teardown restores gate,
+descriptors, rsp0, additions and frames exactly, and candidate
+frames are reclaimed (`root_was_active_process=1`). Preemptive
+user scheduling is UM-02b. Production activation remains NO-GO
+and the default boot is unchanged.
+
+Require exact-commit CI with all 32 smoke profiles, all controls
+and the user-process replay before accepting UM-02a.
+
+### Quick checks from the source root
+
+```sh
+MODEL=src/process.rs
+rustc --edition=2021 --test -D warnings "$MODEL" -o /tmp/zyros-model
+/tmp/zyros-model
+python3 -m unittest discover -s tests -p 'test_user_process.py'
+python3 scripts/check_user_process.py --replay-dir build --require-user-process
+```
+
+The last check consumes the full boot diagnostics directory.
+
+## Historical UM-01 candidate before CI run 51467032414
 
 Exact-commit CI run
 [51457931590](https://github.com/alimousavifard/ZyrOS/actions/runs/51457931590)

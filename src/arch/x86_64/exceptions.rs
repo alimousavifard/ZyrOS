@@ -22,7 +22,8 @@ use crate::memory::VirtualAddress;
         feature = "qemu-lapic-periodic-test",
         feature = "qemu-kernel-sched-test",
         feature = "qemu-kernel-sched-policy-test",
-        feature = "qemu-user-mode-test"
+        feature = "qemu-user-mode-test",
+        feature = "qemu-user-process-test"
     ),
     derive(PartialEq, Eq)
 )]
@@ -61,7 +62,7 @@ impl IdtEntry {
 
     /// UM-01 (ADR-080): present DPL3 interrupt gate for the exit
     /// mechanism proof. IST=0: entry lands on TSS rsp0.
-    #[cfg(feature = "qemu-user-mode-test")]
+    #[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
     const fn user_interrupt_gate(handler: u64, code_selector: u16) -> Self {
         Self {
             offset_low: handler as u16,
@@ -601,6 +602,67 @@ pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionFrame) -> 
         });
     }
 
+    // UM-02a user-process profile: the DPL3 syscall gate and CPL3
+    // #PFs forward the full GPR set plus transition fields to the
+    // profile handler, which authorizes conjunctively against the
+    // running PCB, saves the resume frame, transitions state and
+    // switches back to the dispatcher (never returning here). An
+    // unauthorized user event is a classed retained halt inside
+    // the handler. Kernel CPL0 faults never enter this branch.
+    #[cfg(feature = "qemu-user-process-test")]
+    if frame.vector == crate::process::SYSCALL_VECTOR
+        || (frame.vector == 14 && frame.cs & 0x3 == 0x3)
+    {
+        // CPL3-to-CPL0 entry additionally pushed user rsp/ss above
+        // the 160-byte frame.
+        let user_rsp =
+            unsafe { core::ptr::read_unaligned((frame_ptr as *const u8).add(160) as *const u64) };
+        let user_ss =
+            unsafe { core::ptr::read_unaligned((frame_ptr as *const u8).add(168) as *const u64) };
+        let cr2 = if frame.vector == 14 {
+            let address: u64;
+            unsafe {
+                asm!(
+                    "mov {address}, cr2",
+                    address = out(reg) address,
+                    options(nomem, nostack, preserves_flags)
+                );
+            }
+            address
+        } else {
+            0
+        };
+        crate::boot::orchestrator::user_process::dispatch_user_event(crate::process::UserEvent {
+            vector: frame.vector,
+            error_code: frame.error_code,
+            frame: crate::process::UserFrame {
+                rax: frame.rax,
+                rbx: frame.rbx,
+                rcx: frame.rcx,
+                rdx: frame.rdx,
+                rsi: frame.rsi,
+                rdi: frame.rdi,
+                rbp: frame.rbp,
+                r8: frame.r8,
+                r9: frame.r9,
+                r10: frame.r10,
+                r11: frame.r11,
+                r12: frame.r12,
+                r13: frame.r13,
+                r14: frame.r14,
+                r15: frame.r15,
+                rip: frame.rip,
+                rsp: user_rsp,
+                rflags: frame.rflags,
+            },
+            cs: frame.cs,
+            ss: user_ss,
+            cr2,
+            observed_cr3: super::activation::observed_cr3(),
+            frame_ptr: frame_ptr as u64,
+        });
+    }
+
     // CR3-02 scheduler-under-candidate profile: exactly one
     // authorized guard #PF kills the sacrificial victim worker and
     // switches to boot; it never resumes the faulting context. Any
@@ -890,7 +952,7 @@ zyros_isr_common:
 // inside the isolated profile window. Vacant-check, write, readback,
 // restore-to-vacant, retain-on-error, mirroring the 0x40/0xff gate
 // pattern. IF stays clear throughout.
-#[cfg(feature = "qemu-user-mode-test")]
+#[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
 pub(crate) fn user_exit_gate_vacant() -> bool {
     unsafe {
         let table = core::ptr::addr_of!(IDT.entries).cast::<IdtEntry>();
@@ -898,7 +960,7 @@ pub(crate) fn user_exit_gate_vacant() -> bool {
     }
 }
 
-#[cfg(feature = "qemu-user-mode-test")]
+#[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
 pub(crate) fn install_user_exit_gate() -> bool {
     use super::activation;
     extern "C" {
@@ -925,7 +987,7 @@ pub(crate) fn install_user_exit_gate() -> bool {
     }
 }
 
-#[cfg(feature = "qemu-user-mode-test")]
+#[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
 pub(crate) fn remove_user_exit_gate() -> bool {
     unsafe {
         let table = core::ptr::addr_of_mut!(IDT.entries).cast::<IdtEntry>();
@@ -934,7 +996,7 @@ pub(crate) fn remove_user_exit_gate() -> bool {
     }
 }
 
-#[cfg(feature = "qemu-user-mode-test")]
+#[cfg(any(feature = "qemu-user-mode-test", feature = "qemu-user-process-test"))]
 core::arch::global_asm!(
     r#"
     .section .text.zyros_umode_exit,"ax"
