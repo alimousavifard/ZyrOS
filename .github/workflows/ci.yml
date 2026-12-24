@@ -200,6 +200,14 @@ jobs:
           rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-user-mode
           build/test-user-mode
 
+      - name: Test process and syscall ABI state machine on the host
+        run: |
+          MODEL=src/process.rs
+          mkdir -p build
+          rustfmt --edition 2021 --check "$MODEL"
+          rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-user-process
+          build/test-user-process
+
       - name: Test cooperative kernel threads state machine on the host
         run: |
           MODEL=src/thread.rs
@@ -924,6 +932,25 @@ jobs:
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh
 
+      - name: Build isolated user-process image
+        shell: bash
+        env:
+          ISO_ROOT: build/iso-user-process
+          ISO_OUTPUT: build/zyros-user-process.iso
+        run: |
+          ELF="build/qemu-kernels/user-process"
+          ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
+          KERNEL_PATH="$ELF" bash scripts/make-iso.sh
+
+      - name: Dispatch processes, exercise syscall ABI, kill probes in QEMU
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-user-process.iso
+          QEMU_TEST_LOG_PREFIX: qemu-user-process
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
+          QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
+        run: bash ./scripts/test-qemu.sh
+
       - name: Build isolated IOAPIC discovery image
         shell: bash
         env:
@@ -1062,6 +1089,9 @@ jobs:
 
       - name: Replay user-mode evidence and verify profile isolation
         run: python3 scripts/check_user_mode.py --replay-dir build --require-user-mode
+
+      - name: Replay user-process evidence and verify profile isolation
+        run: python3 scripts/check_user_process.py --replay-dir build --require-user-process
 
       - name: Replay both IRQ probes and verify isolation from all controls
         run: python3 scripts/check_irq_entry.py --replay-dir build --require-timer
