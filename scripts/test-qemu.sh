@@ -1529,7 +1529,7 @@ fi
 # profile only. Capacity-fallback profiles carry exactly one
 # [RT-SKIP]; every other isolated profile carries zero [RT-.
 if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
-  for RT_RECORD in '[RT-BASE]' '[RT-APIC]' '[RT-INIT-BASE]' '[RT-LIVE]' '[RT-INIT-WRITE]' '[RT-INIT-EXIT]' '[RT-RESULT]'; do
+  for RT_RECORD in '[RT-BASE]' '[RT-APIC]' '[RT-INIT-BASE]' '[RT-LIVE]' '[RT-INIT-EXIT]' '[RT-RESULT]' '[RT-CONSOLE-LINE]'; do
     if [[ "$(grep -Fc "$RT_RECORD" "$SERIAL_LOG" 2>/dev/null || true)" -ne 1 ]]; then
       echo "BOOT DIAGNOSIS: NV-01b record $RT_RECORD is missing or duplicated in normal boot." >&2
       exit 1
@@ -1541,6 +1541,19 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
   fi
   if [[ "$(grep -Fc '[RT-WAKE]' "$SERIAL_LOG" 2>/dev/null || true)" -ne 8 ]]; then
     echo "BOOT DIAGNOSIS: NV-01b wake evidence is not exactly eight records." >&2
+    exit 1
+  fi
+  # NV-03: IPC + console service evidence counts.
+  for RT_COUNT in '[RT-INIT-WRITE] 2' '[RT-IPC-SEND] 90' '[RT-IPC-RECV] 90' '[RT-CONSOLE-OUT] 11' '[RT-SPAWN] 19' '[RT-REAP] 19'; do
+    RT_RECORD="${RT_COUNT% *}"
+    RT_EXPECTED="${RT_COUNT##* }"
+    if [[ "$(grep -Fc "$RT_RECORD" "$SERIAL_LOG" 2>/dev/null || true)" -ne "$RT_EXPECTED" ]]; then
+      echo "BOOT DIAGNOSIS: NV-03 record $RT_RECORD count is not exactly $RT_EXPECTED in normal boot." >&2
+      exit 1
+    fi
+  done
+  if ! grep -Fq 'ZYROS-CONSOLE-OK' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: NV-03 console service raw output is missing." >&2
     exit 1
   fi
   if grep -Fq -e '[RT-FAIL]' -e '[RT-SKIP]' -e '[RT-INIT-KILL]' -e '[RT-INIT-LIVE]' "$SERIAL_LOG" 2>/dev/null; then

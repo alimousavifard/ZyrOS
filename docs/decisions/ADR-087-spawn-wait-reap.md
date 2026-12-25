@@ -1,7 +1,9 @@
 # ADR-087 — Spawn, wait and reap in normal boot (NV-02)
 
-Status: candidate pending exact-commit CI with all 34 smoke
-profiles. WBS `ZYR.02.03` and `ZYR.03.03`. Version stays
+Status: accepted. PR #25; CI Runs #435/#436/#437 failed
+only on the `lapic-expiry` host flake; Run #438 passed
+(5m3s, all 34 profiles), Governance check green;
+squash-merged to `main` as `b5310da`. WBS `ZYR.02.03` and `ZYR.03.03`. Version stays
 0.0.80. Default ELF (local release build): 559,888 B, sha256
 `8ae691005cbab270d631afdbd44da291801038653e19aed665330a8be4716a06`.
 

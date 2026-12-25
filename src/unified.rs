@@ -128,21 +128,28 @@ pub const PROD_RESUMES_TOTAL: u64 = 4;
 /// spawn/wait, then 7 concurrent children, one spawn(-EAGAIN) at
 /// the cap, 7 waits, exit(0). 42 init syscalls in total.
 #[allow(dead_code)]
-pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 42;
+pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 59;
 /// Children spawned in the NV-02 production script.
-pub const PROD_CHILDREN: u64 = 16;
+pub const PROD_CHILDREN: u64 = 19;
 /// Spawn attempts (16 ok + unknown image + at-cap).
-pub const PROD_SPAWN_ATTEMPTS: u64 = 18;
+#[allow(dead_code)]
+pub const PROD_SPAWN_ATTEMPTS: u64 = 21;
 /// Wait calls (16 reaping + one -ECHILD probe).
-pub const PROD_WAIT_CALLS: u64 = 17;
+#[allow(dead_code)]
+pub const PROD_WAIT_CALLS: u64 = 20;
 /// Resumable-syscall + wait-block transitions: init resumes
 /// (getpid/write/-EFAULT/-ENOSYS, 18 spawn attempts, -ECHILD wait,
 /// immediate waits) plus child getpid resumes (16), with each
 /// blocking wait counted instead of its resume.
-pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 55;
+pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 253;
+/// NV-03 total user syscalls in the production script
+/// (init 59 + exit-7/fault children 31 + console 25 +
+/// ping/producer 79 + pong/consumer 80).
+#[allow(dead_code)]
+pub const PROD_SYSCALLS_TOTAL: u64 = 274;
 /// Entity exits: 4 workers + init + 16 children (fault kill
 /// counts as an exit transition).
-pub const PROD_EXITS_TOTAL: u64 = 21;
+pub const PROD_EXITS_TOTAL: u64 = 24;
 /// Exact production yield total across all five entities.
 pub const PROD_YIELDS_TOTAL: u64 = PROD_WORKERS * PROD_WORKER_YIELDS + PROD_INIT_YIELDS;
 /// Exact production sleep/wake total across all five entities.
@@ -256,6 +263,7 @@ struct Entity {
     wake_tick: u64,
     sleep_start: u64,
     wait_blocked: bool,
+    ipc_blocked: bool,
     exit_code: u64,
 }
 
@@ -277,6 +285,7 @@ impl Entity {
             wake_tick: 0,
             sleep_start: 0,
             wait_blocked: false,
+            ipc_blocked: false,
             exit_code: 0,
         }
     }
@@ -320,6 +329,8 @@ pub struct UnifiedTable {
     user_preemptions_total: u64,
     wait_switches: u64,
     wait_wakes: u64,
+    ipc_switches: u64,
+    ipc_wakes: u64,
     // Tick classification counters.
     kernel_worker_ticks: u64,
     user_quantum_ticks: u64,
@@ -386,6 +397,8 @@ impl UnifiedTable {
             user_preemptions_total: 0,
             wait_switches: 0,
             wait_wakes: 0,
+            ipc_switches: 0,
+            ipc_wakes: 0,
             kernel_worker_ticks: 0,
             user_quantum_ticks: 0,
             user_preempt_ticks: 0,
@@ -524,6 +537,16 @@ impl UnifiedTable {
 
     pub fn wait_wakes(&self) -> u64 {
         self.wait_wakes
+    }
+
+    #[allow(dead_code)]
+    pub fn ipc_switches(&self) -> u64 {
+        self.ipc_switches
+    }
+
+    #[allow(dead_code)]
+    pub fn ipc_wakes(&self) -> u64 {
+        self.ipc_wakes
     }
 
     #[allow(dead_code)]
@@ -931,6 +954,7 @@ impl UnifiedTable {
                 Some(entity) => {
                     entity.state == EntityState::Blocked
                         && !entity.wait_blocked
+                        && !entity.ipc_blocked
                         && entity.wake_tick <= now
                 }
                 None => false,
@@ -1090,6 +1114,39 @@ impl UnifiedTable {
         entity.wait_blocked = false;
         self.wait_wakes += 1;
         self.enqueue(id)
+    }
+
+    /// Blocking recv (NV-03): Running user -> Blocked until a
+    /// send on its channel wakes it. Distinct from sleep and
+    /// wait: tick wake-before-decision never wakes it.
+    #[allow(dead_code)]
+    pub fn ipc_current(&mut self, id: u64) -> Result<(), UnifiedError> {
+        if self.kind(id) != Some(EntityKind::UserProcess) {
+            return Err(UnifiedError::IllegalTransition);
+        }
+        self.return_to_boot(id, EntityState::Blocked, false)?;
+        self.entity_mut(id).expect("ipc entity").ipc_blocked = true;
+        self.ipc_switches += 1;
+        Ok(())
+    }
+
+    /// Wake an IPC-blocked user (message delivered): Blocked
+    /// -> Ready at the FIFO tail, exactly once.
+    #[allow(dead_code)]
+    pub fn wake_ipc(&mut self, id: u64) -> Result<(), UnifiedError> {
+        let entity = self.entity_mut(id).ok_or(UnifiedError::UnknownEntity)?;
+        if entity.state != EntityState::Blocked || !entity.ipc_blocked {
+            return Err(UnifiedError::IllegalTransition);
+        }
+        entity.state = EntityState::Ready;
+        entity.ipc_blocked = false;
+        self.ipc_wakes += 1;
+        self.enqueue(id)
+    }
+
+    #[allow(dead_code)]
+    pub fn is_ipc_blocked(&self, id: u64) -> bool {
+        self.entity(id).is_some_and(|entity| entity.ipc_blocked)
     }
 
     /// Dispatcher loaded the kernel root to reap a child whose
@@ -1286,6 +1343,7 @@ impl UnifiedTable {
                     + self.sleep_switches
                     + self.resumes
                     + self.wait_switches
+                    + self.ipc_switches
                     + self.exits
             && self.yields == PROD_YIELDS_TOTAL
             && PROD_WORKER_HEAP_BLOCKS * PROD_WORKERS == 64
@@ -1294,8 +1352,10 @@ impl UnifiedTable {
             && self.wakes_total() == PROD_SLEEPS_TOTAL
             && self.sleep_requested_total() == PROD_SLEEP_REQUESTED_TOTAL
             && self.sleep_observed_total() >= self.sleep_requested_total()
-            && self.resumes + self.wait_switches == PROD_RESUMES_PLUS_WAIT_BLOCKS
+            && self.resumes + self.wait_switches + self.ipc_switches
+                == PROD_RESUMES_PLUS_WAIT_BLOCKS
             && self.wait_wakes == self.wait_switches
+            && self.ipc_wakes == self.ipc_switches
             && self.exits == PROD_EXITS_TOTAL
             && self.first_runs == PROD_EXITS_TOTAL
             && self.created_total == PROD_EXITS_TOTAL
@@ -1485,6 +1545,24 @@ pub struct ProdSnapshot {
     pub child_preemptions: u64,
     pub cr3_user_user_loads: u64,
     pub buddy_child_frames: u64,
+    pub ipc_blocks: u64,
+    pub ipc_send_ok: u64,
+    pub ipc_recv_ok: u64,
+    pub ipc_kernel_sends: u64,
+    pub ipc_send_eagain: u64,
+    pub ipc_send_epipe: u64,
+    pub ipc_send_eperm: u64,
+    pub ipc_send_efault: u64,
+    pub ipc_send_einval: u64,
+    pub ipc_recv_efault: u64,
+    pub ipc_recv_einval: u64,
+    pub init_write_epipe: u64,
+    pub console_out_msgs: u64,
+    pub console_out_bytes: u64,
+    pub console_line_len: u64,
+    pub console_injected_bytes: u64,
+    pub console_serial_bytes: u64,
+    pub console_polls: u64,
 }
 
 #[cfg(test)]
@@ -1912,6 +1990,7 @@ mod tests {
         let mut exited = 0u64;
         let mut init_resumes = 0u64;
         let mut spawned = 0u64;
+        let mut children_live = 0u64;
         while exited < PROD_EXITS_TOTAL {
             let Some(dispatch) = table.dispatch_next().unwrap() else {
                 table.begin_idle().unwrap();
@@ -1950,21 +2029,24 @@ mod tests {
                     exited += 1;
                 }
             } else if id > PROD_WORKERS + 1 {
-                // Child: getpid resume once, then exit; slot is
+                // Child: ten resumes, then exit; slot is
                 // reaped (removed) for reuse by the next spawn.
-                if table.entity_dispatches(id) <= MIN_PREEMPTIONS + 1 {
+                if table.entity_dispatches(id) <= MIN_PREEMPTIONS + 10 {
                     table.syscall_resume(id).unwrap();
                 } else {
                     table.exit_current(id, 7).unwrap();
                     table.remove_exited(id).unwrap();
+                    children_live -= 1;
                     exited += 1;
                 }
-            } else if init_resumes < 4 + PROD_SPAWN_ATTEMPTS + PROD_WAIT_CALLS {
-                // Init resumes: 4 probes, 18 spawn attempts (16
-                // create a child), 17 immediate waits.
-                if (4..4 + PROD_CHILDREN).contains(&init_resumes) {
+            } else if init_resumes < 63 {
+                // Init resumes 63 + child resumes 19*10 = 253
+                // resumes/wait/ipc blocks; the first 19 init
+                // resumes create the 19 children.
+                if spawned < PROD_CHILDREN && children_live < 7 {
                     table.create(EntityKind::UserProcess).unwrap();
                     spawned += 1;
+                    children_live += 1;
                 }
                 init_resumes += 1;
                 table.syscall_resume(id).unwrap();

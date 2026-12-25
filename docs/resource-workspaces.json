@@ -517,6 +517,31 @@
         "qemu-irq-entry-test",
         "qemu-pm-clock-test"
       ]
+    },
+    {
+      "id": "unified-dispatcher-context",
+      "symbol_suffix": "::unified_guest::CONTEXT",
+      "category": "architecture_core",
+      "purpose": "Unified kernel+user dispatcher context (NV-01): entity table, user frames/roots, spawn table, NV-03 IPC channel queues and console line discipline.",
+      "lifecycle": "Installed before the first dispatch; retained permanently in production, borrowed only inside the isolated unified-sched profile.",
+      "criticality": "safety-critical",
+      "review_priority": "P2",
+      "expected_size_bytes": 6760,
+      "optimization_hypothesis": "No reduction proposed; size is bounded by fixed entity/channel geometry (12 entities, 4 channels x depth 4 x 128-byte frames).",
+      "safety_constraints": [
+        "Single-BSP serialized access only; never share across dispatch contexts.",
+        "IPC queues stay bounded; no allocation in the dispatcher path."
+      ],
+      "notes": "Crossed the 4096-byte unclassified threshold in NV-03 when the IPC table joined the context; registered in the same package (GATE-01 lesson).",
+      "owner": "boot::orchestrator::user_process::unified_guest",
+      "alignment_bytes": 8,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "No per-object live occupancy counter; queue/accounting totals are replayed by the runtime checker.",
+      "excluded_features": [
+        "qemu-buddy-page-table-test",
+        "qemu-irq-entry-test",
+        "qemu-pm-clock-test"
+      ]
     }
   ]
 }

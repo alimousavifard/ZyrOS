@@ -1,3 +1,25 @@
+## NV-03 — IPC and console service in normal boot
+
+- `feat(runtime): add IPC and console service in normal boot (NV-03)`
+- Based on `b5310da` on `main`. NV-02 accepted: PR #25;
+  CI Runs #435/#436/#437 failed only on the
+  `lapic-expiry` host flake; Run #438 passed (5m3s, all
+  34 profiles), Governance check green; squash-merged
+  `b5310da`. Acceptance recorded in STATUS, README,
+  PROJECT_COMPLETION, WBS, ADR-087/088 and the decisions
+  index.
+- NV-03 (ADR-088, no new profile; count stays 34; no
+  `ci.yml` change): ABI v0.3 `send`=7/`recv`=8, four
+  bounded directed channels (depth 4, 128-byte frames),
+  spawn grant-mask capability (no ambient authority),
+  blocking recv with wake, classed
+  `-EPERM`/`-EINVAL`/`-EFAULT`/`-EAGAIN`/`-EPIPE`/`-EBUSY`;
+  console service owns serial output (`write` is IPC to
+  console, real bytes out); COM1 polling input with line
+  discipline and a labelled deterministic injected script
+  for CI. Design NV-03a/b implemented in one package.
+  Checker replays exact per-channel IPC sequences.
+
 ## NV-02 — spawn, wait and reap in normal boot
 
 - `feat(runtime): spawn, wait and reap child processes in normal boot (NV-02)`

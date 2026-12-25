@@ -69,11 +69,14 @@ use crate::memory::{
 use crate::process::{
     authorize_event, checksum_fnv1a64, is_authorized_kill, is_authorized_production_kill,
     leaf_is_writable_user, process_magic, validate_write_range, write_page_span, Expectations,
-    PreemptSnapshot, ProcessState, ProcessTable, SpawnError, SpawnTable, UserEvent, UserFrame,
-    WriteRangeError, CODE_VA, DATA_VA, EAGAIN, ECHILD, EFAULT, EINVAL, ENOENT, ENOSYS, EPERM,
-    EXPECTED_BLOCKER_MASK, EXPECTED_EXIT_CODE, EXTRA_VA, GUARD_VA, PREEMPT_MIN, QUANTUM_TICKS,
-    SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP, SYS_EXIT, SYS_GETPID, SYS_SLEEP, SYS_SPAWN, SYS_WAIT,
-    SYS_WRITE, SYS_YIELD, WAIT_KILL_BASE, WINDOW_END,
+    IpcError, IpcTable, LineDiscipline, LineEvent, PreemptSnapshot, ProcessState, ProcessTable,
+    SpawnError, SpawnTable, UserEvent, UserFrame, WriteRangeError, CHAN_CONSOLE_IN,
+    CHAN_CONSOLE_OUT, CODE_VA, CONSOLE_EXPECTED_LINE, CONSOLE_INJECTED, DATA_VA, EAGAIN, EBUSY,
+    ECHILD, EFAULT, EINVAL, ENOENT, ENOSYS, EPERM, EPIPE, EXPECTED_BLOCKER_MASK,
+    EXPECTED_EXIT_CODE, EXTRA_VA, GUARD_VA, IMAGE_CONSOLE, IMAGE_PING, IMAGE_PONG, IPC_MSG_BYTES,
+    PREEMPT_MIN, QUANTUM_TICKS, SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP, SYS_EXIT, SYS_GETPID,
+    SYS_RECV, SYS_SEND, SYS_SLEEP, SYS_SPAWN, SYS_WAIT, SYS_WRITE, SYS_YIELD, WAIT_KILL_BASE,
+    WINDOW_END,
 };
 
 const PAGE_BYTES: u64 = 4096;
@@ -248,6 +251,12 @@ extern "C" {
         feature = "qemu-pm-clock-test"
     )))]
     fn zyros_child_fault_blob_end();
+    fn zyros_console_blob_start();
+    fn zyros_console_blob_end();
+    fn zyros_ping_blob_start();
+    fn zyros_ping_blob_end();
+    fn zyros_pong_blob_start();
+    fn zyros_pong_blob_end();
     #[cfg(not(any(
         feature = "qemu-buddy-page-table-test",
         feature = "qemu-irq-entry-test",
@@ -1938,7 +1947,7 @@ mod unified_guest {
     /// manager and child allocation tokens live (NV-02).
     #[derive(Clone, Copy)]
     enum Pending {
-        Spawn { image: u64 },
+        Spawn { image: u64, grants: u64 },
         Reap { pid: u64, slot: usize, status: u64 },
     }
 
@@ -1952,6 +1961,26 @@ mod unified_guest {
         spawn: SpawnTable,
         pending: Option<Pending>,
         waiting_for: u64,
+        /// NV-03 IPC channels + console input state.
+        ipc: IpcTable,
+        /// Parked recv buffer VA per user slot (0 = not parked).
+        recv_ptr: [u64; 8],
+        recv_chan: [u64; 8],
+        ipc_send_efault: u64,
+        ipc_recv_efault: u64,
+        ipc_recv_einval: u64,
+        write_epipe: u64,
+        console_out_msgs: u64,
+        console_out_bytes: u64,
+        line: LineDiscipline,
+        input_armed: bool,
+        input_done: bool,
+        injected_index: usize,
+        injected_bytes: u64,
+        serial_bytes: u64,
+        console_polls: u64,
+        console_line_len: u64,
+        ack_received: bool,
         init_syscalls: u64,
         init_getpid: u64,
         spawn_ok: u64,
@@ -2496,6 +2525,253 @@ mod unified_guest {
         }
     }
 
+    /// Bounded copyin for send/write payloads (<=128 bytes in
+    /// production): same range + leaf discipline as write.
+    fn copyin128(
+        context: &UnifiedContext,
+        root: u64,
+        ptr: u64,
+        len: u64,
+    ) -> Option<[u8; IPC_MSG_BYTES]> {
+        if len == 0 || len > IPC_MSG_BYTES as u64 {
+            return None;
+        }
+        validate_write_range(ptr, len).ok()?;
+        let (first_page, last_page) = write_page_span(ptr, len);
+        let mut buffer = [0u8; IPC_MSG_BYTES];
+        let mut copied = 0u64;
+        let mut page = first_page;
+        loop {
+            let entry = walk_leaf(context.hhdm_offset, root, page)?;
+            if !leaf_is_writable_user(entry) {
+                return None;
+            }
+            let physical = entry & ADDR_MASK;
+            let page_offset = if page == first_page { ptr - page } else { 0 };
+            let chunk = core::cmp::min(PAGE_BYTES - page_offset, len - copied);
+            for index in 0..chunk {
+                // SAFETY: leaf audited present/U/S/writable;
+                // byte read through HHDM from the leaf frame.
+                buffer[(copied + index) as usize] = unsafe {
+                    core::ptr::read_volatile(
+                        (context.hhdm_offset + physical + page_offset + index) as *const u8,
+                    )
+                };
+            }
+            copied += chunk;
+            if page == last_page {
+                break;
+            }
+            page += PAGE_BYTES;
+        }
+        Some(buffer)
+    }
+
+    /// Validate a recv buffer (fixed 128-byte frame) without
+    /// copying: range + writable-user leaf on every page.
+    fn recv_buffer_valid(context: &UnifiedContext, root: u64, ptr: u64) -> bool {
+        if validate_write_range(ptr, IPC_MSG_BYTES as u64).is_err() {
+            return false;
+        }
+        let (first_page, last_page) = write_page_span(ptr, IPC_MSG_BYTES as u64);
+        let mut page = first_page;
+        loop {
+            match walk_leaf(context.hhdm_offset, root, page) {
+                Some(entry) if leaf_is_writable_user(entry) => {}
+                _ => return false,
+            }
+            if page == last_page {
+                return true;
+            }
+            page += PAGE_BYTES;
+        }
+    }
+
+    /// Copy a delivered message into the receiver's buffer
+    /// through HHDM. The buffer was validated when recv was
+    /// issued; the receiver cannot run (or unmap) meanwhile.
+    fn copyout(context: &UnifiedContext, root: u64, ptr: u64, bytes: &[u8]) {
+        let (first_page, _) = write_page_span(ptr, bytes.len() as u64);
+        let mut copied = 0u64;
+        let mut page = first_page;
+        while copied < bytes.len() as u64 {
+            let entry = match walk_leaf(context.hhdm_offset, root, page) {
+                Some(entry) if leaf_is_writable_user(entry) => entry,
+                _ => fail("ipc-copyout", ptr),
+            };
+            let physical = entry & ADDR_MASK;
+            let page_offset = if page == first_page { ptr - page } else { 0 };
+            let chunk = core::cmp::min(PAGE_BYTES - page_offset, bytes.len() as u64 - copied);
+            for index in 0..chunk {
+                // SAFETY: leaf audited above; write via HHDM.
+                unsafe {
+                    core::ptr::write_volatile(
+                        (context.hhdm_offset + physical + page_offset + index) as *mut u8,
+                        bytes[(copied + index) as usize],
+                    );
+                }
+            }
+            copied += chunk;
+            page += PAGE_BYTES;
+        }
+    }
+
+    fn record_ipc_send(pid: u64, channel: u64, bytes: &[u8], via: &str) {
+        serial::write_str("[RT-IPC-SEND] pid=");
+        serial::write_dec_u64(pid);
+        serial::write_str(" chan=");
+        serial::write_dec_u64(channel);
+        serial::write_str(" len=");
+        serial::write_dec_u64(bytes.len() as u64);
+        serial::write_str(" checksum=");
+        serial::write_hex_u64(checksum_fnv1a64(bytes));
+        serial::write_str(" via=");
+        serial::write_str(via);
+        serial::write_str("\r\n");
+    }
+
+    fn record_ipc_recv(pid: u64, channel: u64, sender: u64, bytes: &[u8]) {
+        serial::write_str("[RT-IPC-RECV] pid=");
+        serial::write_dec_u64(pid);
+        serial::write_str(" chan=");
+        serial::write_dec_u64(channel);
+        serial::write_str(" len=");
+        serial::write_dec_u64(bytes.len() as u64);
+        serial::write_str(" checksum=");
+        serial::write_hex_u64(checksum_fnv1a64(bytes));
+        serial::write_str(" sender=");
+        serial::write_dec_u64(sender);
+        serial::write_str("\r\n");
+    }
+
+    /// Deliver the head message on `channel` to its parked
+    /// receiver, if a send just woke one: copyout, set the
+    /// saved rax to the message length, wake exactly once.
+    fn deliver_woken(context: &mut UnifiedContext, channel: u64, wake_pid: u64) {
+        if wake_pid == 0 {
+            return;
+        }
+        let Some((pid, message)) = context.ipc.deliver_blocked(channel) else {
+            fail("ipc-deliver", channel);
+        };
+        if pid != wake_pid {
+            fail("ipc-deliver", pid);
+        }
+        let slot = match context.slot_pid.iter().position(|&p| p == pid) {
+            Some(slot) => slot,
+            None => fail("ipc-deliver", pid),
+        };
+        let ptr = context.recv_ptr[slot];
+        if ptr == 0 || context.recv_chan[slot] != channel {
+            fail("ipc-deliver", pid);
+        }
+        copyout(
+            context,
+            context.user_roots[slot],
+            ptr,
+            &message.bytes[..message.len],
+        );
+        context.user_frames[slot].rax = message.len as u64;
+        context.recv_ptr[slot] = 0;
+        record_ipc_recv(pid, channel, message.sender, &message.bytes[..message.len]);
+        if pid == 1 && channel == CHAN_CONSOLE_IN && !context.ack_received {
+            context.ack_received = true;
+        }
+        let entity = context.table.workers() + 1 + slot as u64;
+        if context.table.wake_ipc(entity).is_err() {
+            fail("ipc-wake", entity);
+        }
+    }
+
+    /// Console input step, run by the boot dispatcher before
+    /// each dispatch (production only): poll COM1 (counted);
+    /// when the input phase is armed and the console-out queue
+    /// is empty (echo can never overflow), consume one real
+    /// serial byte if present, else one deterministic injected
+    /// byte labelled as such. Echo and the completed line go
+    /// through IPC to the console service / init.
+    fn poll_console_input(context: &mut UnifiedContext) {
+        if !context.production {
+            return;
+        }
+        context.console_polls += 1;
+        let ready = serial::data_ready();
+        if !context.input_armed || context.input_done {
+            return;
+        }
+        if context.ipc.queue_len(CHAN_CONSOLE_OUT) != 0 {
+            return;
+        }
+        let byte = if ready {
+            match serial::read_byte_nonblocking() {
+                Some(byte) => {
+                    context.serial_bytes += 1;
+                    byte
+                }
+                None => return,
+            }
+        } else if context.injected_index < CONSOLE_INJECTED.len() {
+            let byte = CONSOLE_INJECTED[context.injected_index];
+            context.injected_index += 1;
+            context.injected_bytes += 1;
+            byte
+        } else {
+            return;
+        };
+        match context.line.feed(byte) {
+            LineEvent::Ignored => {}
+            LineEvent::Echo(bytes, len) => {
+                let wake = match context.ipc.kernel_send(CHAN_CONSOLE_OUT, &bytes[..len]) {
+                    Ok(wake) => wake,
+                    Err(_) => fail("console-echo", byte as u64),
+                };
+                record_ipc_send(0, CHAN_CONSOLE_OUT, &bytes[..len], "input");
+                deliver_woken(context, CHAN_CONSOLE_OUT, wake);
+            }
+            LineEvent::Complete => {
+                let wake = match context.ipc.kernel_send(CHAN_CONSOLE_OUT, b"\r\n") {
+                    Ok(wake) => wake,
+                    Err(_) => fail("console-echo", byte as u64),
+                };
+                record_ipc_send(0, CHAN_CONSOLE_OUT, b"\r\n", "input");
+                deliver_woken(context, CHAN_CONSOLE_OUT, wake);
+                let mut line_bytes = [0u8; IPC_MSG_BYTES];
+                let line_len = context.line.line().len();
+                line_bytes[..line_len].copy_from_slice(context.line.line());
+                context.console_line_len = line_len as u64;
+                context.input_done = true;
+                serial::write_str("[RT-CONSOLE-LINE] len=");
+                serial::write_dec_u64(line_len as u64);
+                serial::write_str(" checksum=");
+                serial::write_hex_u64(checksum_fnv1a64(&line_bytes[..line_len]));
+                serial::write_str(" source=");
+                serial::write_str(if context.serial_bytes == 0 {
+                    "injected"
+                } else if context.injected_bytes == 0 {
+                    "serial"
+                } else {
+                    "mixed"
+                });
+                serial::write_str(" injected_bytes=");
+                serial::write_dec_u64(context.injected_bytes);
+                serial::write_str(" serial_bytes=");
+                serial::write_dec_u64(context.serial_bytes);
+                serial::write_str("\r\n");
+                if line_len > 0 {
+                    let wake = match context
+                        .ipc
+                        .kernel_send(CHAN_CONSOLE_IN, &line_bytes[..line_len])
+                    {
+                        Ok(wake) => wake,
+                        Err(_) => fail("console-line", line_len as u64),
+                    };
+                    record_ipc_send(0, CHAN_CONSOLE_IN, &line_bytes[..line_len], "input");
+                    deliver_woken(context, CHAN_CONSOLE_IN, wake);
+                }
+            }
+        }
+    }
+
     pub(super) fn on_user_event(event: UserEvent) {
         let context = ctx();
         let id = match context.table.current() {
@@ -2520,6 +2796,7 @@ mod unified_guest {
                 if context.spawn.terminate(pid, status, true).is_err() {
                     fail("state", pid);
                 }
+                context.ipc.terminate(pid);
                 context.child_kills += 1;
                 serial::write_str("[RT-CHILD-KILL] pid=");
                 serial::write_dec_u64(pid);
@@ -2585,6 +2862,7 @@ mod unified_guest {
                     if context.spawn.terminate(pid, code, false).is_err() {
                         fail("state", pid);
                     }
+                    context.ipc.terminate(pid);
                     context.child_exits += 1;
                     context.user_frames[slot] = frame;
                     if context.table.exit_current(id, code).is_err() {
@@ -2632,14 +2910,63 @@ mod unified_guest {
                 }
             }
             SYS_WRITE if context.production => {
-                let (result, outcome) =
-                    syscall_write_core(context.hhdm_offset, pid, root, frame.rdi, frame.rsi, true);
-                match outcome {
-                    WriteOutcome::Ok => context.write_ok += 1,
-                    WriteOutcome::Efault => context.write_efault += 1,
-                    WriteOutcome::Einval => context.write_einval += 1,
+                // NV-03: write is IPC to the console service,
+                // except the console service itself, whose
+                // write is the serial output path it owns.
+                let len = frame.rsi;
+                let grants = context.spawn.grants_of(pid);
+                let is_console = context.ipc.receiver_live(CHAN_CONSOLE_OUT)
+                    && context.ipc.receiver(CHAN_CONSOLE_OUT) == pid;
+                if len == 0 || len > IPC_MSG_BYTES as u64 {
+                    context.write_einval += 1;
+                    frame.rax = (-EINVAL) as u64;
+                } else if let Some(buffer) = copyin128(context, root, frame.rdi, len) {
+                    let bytes = &buffer[..len as usize];
+                    if is_console {
+                        serial::write_bytes(bytes);
+                        serial::write_str("[RT-CONSOLE-OUT] pid=");
+                        serial::write_dec_u64(pid);
+                        serial::write_str(" len=");
+                        serial::write_dec_u64(len);
+                        serial::write_str(" checksum=");
+                        serial::write_hex_u64(checksum_fnv1a64(bytes));
+                        serial::write_str("\r\n");
+                        context.console_out_msgs += 1;
+                        context.console_out_bytes += len;
+                        frame.rax = len;
+                    } else {
+                        match context.ipc.console_write(pid, grants, bytes) {
+                            Ok(wake) => {
+                                record_ipc_send(pid, CHAN_CONSOLE_OUT, bytes, "write");
+                                if pid == 1 {
+                                    serial::write_str("[RT-INIT-WRITE] pid=1 len=");
+                                    serial::write_dec_u64(len);
+                                    serial::write_str(" checksum=");
+                                    serial::write_hex_u64(checksum_fnv1a64(bytes));
+                                    serial::write_str("\r\n");
+                                    context.write_ok += 1;
+                                }
+                                frame.rax = len;
+                                context.user_frames[slot] = frame;
+                                deliver_woken(context, CHAN_CONSOLE_OUT, wake);
+                                frame = context.user_frames[slot];
+                            }
+                            Err(IpcError::Pipe) => {
+                                context.write_epipe += 1;
+                                frame.rax = (-EPIPE) as u64;
+                            }
+                            Err(IpcError::Perm) => frame.rax = (-EPERM) as u64,
+                            Err(IpcError::Again) => frame.rax = (-EAGAIN) as u64,
+                            Err(_) => {
+                                context.write_einval += 1;
+                                frame.rax = (-EINVAL) as u64;
+                            }
+                        }
+                    }
+                } else {
+                    context.write_efault += 1;
+                    frame.rax = (-EFAULT) as u64;
                 }
-                frame.rax = result as u64;
                 context.user_frames[slot] = frame;
                 if context.table.syscall_resume(id).is_err() {
                     fail("state", id);
@@ -2688,12 +3015,15 @@ mod unified_guest {
                 if pid != 1 {
                     frame.rax = (-EPERM) as u64;
                 } else {
-                    match context.spawn.check_spawn(frame.rdi) {
+                    match context.spawn.check_spawn(frame.rdi, frame.rsi) {
                         Ok(()) => {
                             if context.pending.is_some() {
                                 fail("state", pid);
                             }
-                            context.pending = Some(Pending::Spawn { image: frame.rdi });
+                            context.pending = Some(Pending::Spawn {
+                                image: frame.rdi,
+                                grants: frame.rsi,
+                            });
                             frame.rax = 0;
                         }
                         Err(SpawnError::NoEnt) => {
@@ -2703,6 +3033,12 @@ mod unified_guest {
                         Err(SpawnError::Again) => {
                             context.spawn_eagain += 1;
                             frame.rax = (-EAGAIN) as u64;
+                        }
+                        Err(SpawnError::InvalidGrant) => {
+                            frame.rax = (-EINVAL) as u64;
+                        }
+                        Err(SpawnError::ReceiverBusy) => {
+                            frame.rax = (-EBUSY) as u64;
                         }
                         Err(_) => fail("state", pid),
                     }
@@ -2755,6 +3091,105 @@ mod unified_guest {
                             context.waiting_for = frame.rdi;
                             context.user_frames[slot] = frame;
                             if context.table.wait_current(id).is_err() {
+                                fail("state", id);
+                            }
+                        }
+                    }
+                }
+            }
+            SYS_SEND if context.production => {
+                let channel = frame.rdi;
+                let len = frame.rdx;
+                let grants = context.spawn.grants_of(pid);
+                if channel >= 4 || len == 0 || len > IPC_MSG_BYTES as u64 {
+                    let _ = context.ipc.send(pid, grants, channel, b"");
+                    frame.rax = (-EINVAL) as u64;
+                } else if let Some(buffer) = copyin128(context, root, frame.rsi, len) {
+                    match context
+                        .ipc
+                        .send(pid, grants, channel, &buffer[..len as usize])
+                    {
+                        Ok(wake) => {
+                            record_ipc_send(pid, channel, &buffer[..len as usize], "send");
+                            frame.rax = len;
+                            context.user_frames[slot] = frame;
+                            deliver_woken(context, channel, wake);
+                            frame = context.user_frames[slot];
+                        }
+                        Err(IpcError::Perm) => frame.rax = (-EPERM) as u64,
+                        Err(IpcError::Again) => frame.rax = (-EAGAIN) as u64,
+                        Err(IpcError::Pipe) => frame.rax = (-EPIPE) as u64,
+                        Err(_) => frame.rax = (-EINVAL) as u64,
+                    }
+                } else {
+                    context.ipc_send_efault += 1;
+                    frame.rax = (-EFAULT) as u64;
+                }
+                context.user_frames[slot] = frame;
+                if context.table.syscall_resume(id).is_err() {
+                    fail("state", id);
+                }
+            }
+            SYS_RECV if context.production => {
+                let channel = frame.rdi;
+                let grants = context.spawn.grants_of(pid);
+                if channel >= 4 || frame.rdx != IPC_MSG_BYTES as u64 {
+                    context.ipc_recv_einval += 1;
+                    frame.rax = (-EINVAL) as u64;
+                    context.user_frames[slot] = frame;
+                    if context.table.syscall_resume(id).is_err() {
+                        fail("state", id);
+                    }
+                } else if !recv_buffer_valid(context, root, frame.rsi) {
+                    context.ipc_recv_efault += 1;
+                    frame.rax = (-EFAULT) as u64;
+                    context.user_frames[slot] = frame;
+                    if context.table.syscall_resume(id).is_err() {
+                        fail("state", id);
+                    }
+                } else {
+                    match context.ipc.recv(pid, grants, channel) {
+                        Ok(message) => {
+                            copyout(context, root, frame.rsi, &message.bytes[..message.len]);
+                            record_ipc_recv(
+                                pid,
+                                channel,
+                                message.sender,
+                                &message.bytes[..message.len],
+                            );
+                            if pid == 1 && channel == CHAN_CONSOLE_IN && !context.ack_received {
+                                context.ack_received = true;
+                            }
+                            frame.rax = message.len as u64;
+                            context.user_frames[slot] = frame;
+                            if context.table.syscall_resume(id).is_err() {
+                                fail("state", id);
+                            }
+                        }
+                        Err(IpcError::Block) => {
+                            context.recv_ptr[slot] = frame.rsi;
+                            context.recv_chan[slot] = channel;
+                            context.ipc.note_blocked(pid, channel);
+                            if pid == 1 && channel == CHAN_CONSOLE_IN && context.ack_received {
+                                context.input_armed = true;
+                            }
+                            context.user_frames[slot] = frame;
+                            if context.table.ipc_current(id).is_err() {
+                                fail("state", id);
+                            }
+                        }
+                        Err(IpcError::Perm) => {
+                            frame.rax = (-EPERM) as u64;
+                            context.user_frames[slot] = frame;
+                            if context.table.syscall_resume(id).is_err() {
+                                fail("state", id);
+                            }
+                        }
+                        Err(_) => {
+                            context.ipc_recv_einval += 1;
+                            frame.rax = (-EINVAL) as u64;
+                            context.user_frames[slot] = frame;
+                            if context.table.syscall_resume(id).is_err() {
                                 fail("state", id);
                             }
                         }
@@ -2875,6 +3310,7 @@ mod unified_guest {
             if ctx().pending.is_some() && !service() {
                 fail("spawn-service", 0);
             }
+            poll_console_input(ctx());
             if ABORT.load(Ordering::Relaxed) != 0 {
                 fail("tick-cap", u64::from(exceptions::userpreempt::tick_cell()));
             }
@@ -2913,7 +3349,7 @@ mod unified_guest {
                 }
                 Some(dispatch) => {
                     check_queue();
-                    if ctx().table.dispatches() > 512 {
+                    if ctx().table.dispatches() > 1024 {
                         fail("dispatch-bound", ctx().table.dispatches());
                     }
                     let root = match dispatch.kind {
@@ -3602,6 +4038,24 @@ mod unified_guest {
                 spawn: SpawnTable::new(),
                 pending: None,
                 waiting_for: 0,
+                ipc: IpcTable::new(),
+                recv_ptr: [0; 8],
+                recv_chan: [0; 8],
+                ipc_send_efault: 0,
+                ipc_recv_efault: 0,
+                ipc_recv_einval: 0,
+                write_epipe: 0,
+                console_out_msgs: 0,
+                console_out_bytes: 0,
+                line: LineDiscipline::new(),
+                input_armed: false,
+                input_done: false,
+                injected_index: 0,
+                injected_bytes: 0,
+                serial_bytes: 0,
+                console_polls: 0,
+                console_line_len: 0,
+                ack_received: false,
                 init_syscalls: 0,
                 init_getpid: 0,
                 spawn_ok: 0,
@@ -4204,6 +4658,11 @@ mod unified_guest {
                 (hhdm_offset + data + 64) as *mut u8,
                 11,
             );
+            core::ptr::copy_nonoverlapping(
+                b"ZYROS-CONSOLE-OK\n".as_ptr(),
+                (hhdm_offset + data + 96) as *mut u8,
+                17,
+            );
             for physical in stacks {
                 core::ptr::write_bytes(
                     (hhdm_offset + physical) as *mut u8,
@@ -4317,6 +4776,24 @@ mod unified_guest {
                 spawn: SpawnTable::new(),
                 pending: None,
                 waiting_for: 0,
+                ipc: IpcTable::new(),
+                recv_ptr: [0; 8],
+                recv_chan: [0; 8],
+                ipc_send_efault: 0,
+                ipc_recv_efault: 0,
+                ipc_recv_einval: 0,
+                write_epipe: 0,
+                console_out_msgs: 0,
+                console_out_bytes: 0,
+                line: LineDiscipline::new(),
+                input_armed: false,
+                input_done: false,
+                injected_index: 0,
+                injected_bytes: 0,
+                serial_bytes: 0,
+                console_polls: 0,
+                console_line_len: 0,
+                ack_received: false,
                 init_syscalls: 0,
                 init_getpid: 0,
                 spawn_ok: 0,
@@ -4378,7 +4855,7 @@ mod unified_guest {
                 return true;
             };
             match pending {
-                Pending::Spawn { image } => {
+                Pending::Spawn { image, grants } => {
                     let buddy_before = match manager.audit() {
                         Ok(accounting) => accounting.free_frames(),
                         Err(_) => return false,
@@ -4406,7 +4883,7 @@ mod unified_guest {
                             );
                         }
                     }
-                    let (pid, slot) = match ctx().spawn.commit_spawn(1, image) {
+                    let (pid, slot) = match ctx().spawn.commit_spawn(1, image, grants) {
                         Ok(pair) => pair,
                         Err(_) => return false,
                     };
@@ -4437,16 +4914,27 @@ mod unified_guest {
                             physical | 0x7 | NX,
                         );
                     }
-                    let (blob_start, blob_end) = if image == crate::process::IMAGE_EXIT7 {
-                        (
+                    let (blob_start, blob_end) = match image {
+                        crate::process::IMAGE_EXIT7 => (
                             zyros_child_exit7_blob_start as *const () as u64,
                             zyros_child_exit7_blob_end as *const () as u64,
-                        )
-                    } else {
-                        (
+                        ),
+                        IMAGE_CONSOLE => (
+                            zyros_console_blob_start as *const () as u64,
+                            zyros_console_blob_end as *const () as u64,
+                        ),
+                        IMAGE_PING => (
+                            zyros_ping_blob_start as *const () as u64,
+                            zyros_ping_blob_end as *const () as u64,
+                        ),
+                        IMAGE_PONG => (
+                            zyros_pong_blob_start as *const () as u64,
+                            zyros_pong_blob_end as *const () as u64,
+                        ),
+                        _ => (
                             zyros_child_fault_blob_start as *const () as u64,
                             zyros_child_fault_blob_end as *const () as u64,
-                        )
+                        ),
                     };
                     if blob_end <= blob_start || blob_end - blob_start >= PAGE_BYTES {
                         return false;
@@ -4494,6 +4982,7 @@ mod unified_guest {
                     child_allocations[slot - 1] = Some(allocations);
                     let context = ctx();
                     context.slot_pid[slot] = pid;
+                    context.ipc.claim_receivers(pid, grants);
                     context.user_roots[slot] = croot;
                     context.user_frames[slot] = UserFrame::first_entry_preempt(pid);
                     context.user_frames[0].rax = pid;
@@ -4649,23 +5138,42 @@ mod unified_guest {
                 && context.spawn.live_or_zombie() == 1;
             let clean = terminal == 0
                 && table.is_clean_production(ticks)
-                && context.getpid == 17
+                && context.getpid == 20
                 && context.init_syscalls == um::PROD_INIT_SYSCALLS_TOTAL
-                && context.syscalls == 73
-                && context.spawn_ok == 16
+                && context.syscalls == um::PROD_SYSCALLS_TOTAL
+                && context.spawn_ok == 19
                 && context.spawn_enoent == 1
                 && context.spawn_eagain == 1
-                && context.wait_ok == 16
+                && context.wait_ok == 19
                 && context.wait_echild == 1
-                && context.reaps == 16
-                && context.child_exits == 15
+                && context.reaps == 19
+                && context.child_exits == 18
                 && context.child_kills == 1
                 && context.enosys == 1
-                && context.write_ok == 1
+                && context.write_ok == 2
                 && context.write_efault == 1
                 && context.write_einval == 0
+                && context.write_epipe == 1
                 && context.sleep_einval == 0
-                && context.init_faults == 0;
+                && context.init_faults == 0
+                && context.ipc.send_ok() == 78
+                && context.ipc.recv_ok() == 90
+                && context.ipc.kernel_sends() == 10
+                && context.ipc.send_eagain() == 1
+                && context.ipc.send_epipe() == 1
+                && context.ipc.send_eperm() == 1
+                && context.ipc.send_einval() == 2
+                && context.ipc_send_efault == 1
+                && context.ipc_recv_efault == 1
+                && context.ipc_recv_einval == 1
+                && context.ipc.all_queues_empty()
+                && context.console_out_msgs == 11
+                && context.console_out_bytes == 40
+                && context.console_line_len == CONSOLE_EXPECTED_LINE.len() as u64
+                && context.injected_bytes == CONSOLE_INJECTED.len() as u64
+                && context.serial_bytes == 0
+                && context.console_polls > 0
+                && context.input_done;
             let non_clean = (terminal == 1 && context.init_faults == 1) || terminal == 2;
             if !common || !(clean || non_clean) {
                 fail("accounting", table.dispatches());
@@ -4846,6 +5354,24 @@ mod unified_guest {
             child_preemptions: table.user_preemptions_total() - table.entity_preemptions(5),
             cr3_user_user_loads: table.user_user_loads(),
             buddy_child_frames: 10,
+            ipc_blocks: table.ipc_switches(),
+            ipc_send_ok: context.ipc.send_ok(),
+            ipc_recv_ok: context.ipc.recv_ok(),
+            ipc_kernel_sends: context.ipc.kernel_sends(),
+            ipc_send_eagain: context.ipc.send_eagain(),
+            ipc_send_epipe: context.ipc.send_epipe(),
+            ipc_send_eperm: context.ipc.send_eperm(),
+            ipc_send_efault: context.ipc_send_efault,
+            ipc_send_einval: context.ipc.send_einval(),
+            ipc_recv_efault: context.ipc_recv_efault,
+            ipc_recv_einval: context.ipc_recv_einval,
+            init_write_epipe: context.write_epipe,
+            console_out_msgs: context.console_out_msgs,
+            console_out_bytes: context.console_out_bytes,
+            console_line_len: context.console_line_len,
+            console_injected_bytes: context.injected_bytes,
+            console_serial_bytes: context.serial_bytes,
+            console_polls: context.console_polls,
         }
     }
 }
@@ -5402,12 +5928,13 @@ zyros_init_blob_start:
         int 0x80
         cmp rax, 1
         jne zyros_init_blob_bad
-        // write banner (11 bytes at data+64).
+        // NV-03: write before the console service exists
+        // -> -EPIPE (write is IPC to console, no ambient sink).
         mov eax, 1
         mov edi, 0x401040
         mov esi, 11
         int 0x80
-        cmp rax, 11
+        cmp rax, -32
         jne zyros_init_blob_bad
         // compute 24M iterations across preemptions.
         mov r15, 24000000
@@ -5450,6 +5977,7 @@ zyros_init_blob_start:
         // NV-02: spawn unknown image -> -ENOENT.
         mov eax, 5
         mov edi, 99
+        xor esi, esi
         int 0x80
         cmp rax, -2
         jne zyros_init_blob_bad
@@ -5464,6 +5992,7 @@ zyros_init_blob_start:
 zyros_init_blob_cycle:
         mov eax, 5
         mov edi, 1
+        xor esi, esi
         int 0x80
         cmp rax, 2
         jb zyros_init_blob_bad
@@ -5477,6 +6006,7 @@ zyros_init_blob_cycle:
         // Fault child: killed, status 256+14.
         mov eax, 5
         mov edi, 2
+        xor esi, esi
         int 0x80
         cmp rax, 2
         jb zyros_init_blob_bad
@@ -5491,6 +6021,7 @@ zyros_init_blob_cycle:
 zyros_init_blob_cap_spawn:
         mov eax, 5
         mov edi, 1
+        xor esi, esi
         int 0x80
         cmp rax, 2
         jb zyros_init_blob_bad
@@ -5502,6 +6033,7 @@ zyros_init_blob_cap_spawn:
         jne zyros_init_blob_cap_spawn
         mov eax, 5
         mov edi, 1
+        xor esi, esi
         int 0x80
         cmp rax, -11
         jne zyros_init_blob_bad
@@ -5516,6 +6048,128 @@ zyros_init_blob_cap_wait:
         inc qword ptr [r12 + 56]
         cmp qword ptr [r12 + 56], 7
         jne zyros_init_blob_cap_wait
+        // NV-03: spawn console service (image 3, recv grant
+        // channel 0 = mask 16), then banner write is IPC to it.
+        mov eax, 5
+        mov edi, 3
+        mov esi, 16
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov qword ptr [r12 + 128], rax
+        mov eax, 1
+        mov edi, 0x401040
+        mov esi, 11
+        int 0x80
+        cmp rax, 11
+        jne zyros_init_blob_bad
+        // Fill channel 2 queue (depth 4) before its receiver
+        // exists; the fifth send is -EAGAIN.
+        mov qword ptr [r12 + 56], 0
+zyros_init_blob_fill:
+        mov rax, qword ptr [r12 + 56]
+        mov byte ptr [r12 + 256], 0xf0
+        mov byte ptr [r12 + 257], al
+        mov dword ptr [r12 + 258], 0
+        mov word ptr [r12 + 262], 0
+        mov eax, 7
+        mov edi, 2
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, 8
+        jne zyros_init_blob_bad
+        inc qword ptr [r12 + 56]
+        cmp qword ptr [r12 + 56], 4
+        jne zyros_init_blob_fill
+        mov eax, 7
+        mov edi, 2
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, -11
+        jne zyros_init_blob_bad
+        // Spawn pong/consumer (image 5: send ch1+ch3, recv
+        // ch2 = mask 74); it drains the fill and acks on ch1.
+        mov eax, 5
+        mov edi, 5
+        mov esi, 74
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov qword ptr [r12 + 136], rax
+        mov eax, 8
+        mov edi, 1
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 8
+        jne zyros_init_blob_bad
+        cmp byte ptr [r12 + 512], 0xa0
+        jne zyros_init_blob_bad
+        cmp byte ptr [r12 + 513], 4
+        jne zyros_init_blob_bad
+        // Spawn ping/producer (image 4: send ch2, recv ch3 =
+        // mask 132); ping-pong + producer/consumer run, then
+        // reap both with exact statuses 21/22.
+        mov eax, 5
+        mov edi, 4
+        mov esi, 132
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov qword ptr [r12 + 144], rax
+        mov rdi, rax
+        mov eax, 6
+        int 0x80
+        cmp rax, 21
+        jne zyros_init_blob_bad
+        mov rdi, qword ptr [r12 + 136]
+        mov eax, 6
+        int 0x80
+        cmp rax, 22
+        jne zyros_init_blob_bad
+        // Receiver of channel 2 is dead: send -> -EPIPE.
+        mov eax, 7
+        mov edi, 2
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, -32
+        jne zyros_init_blob_bad
+        // Console input line (COM1 polling + labelled
+        // injected script) arrives on channel 1: "status".
+        mov eax, 8
+        mov edi, 1
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 6
+        jne zyros_init_blob_bad
+        cmp dword ptr [r12 + 512], 0x74617473
+        jne zyros_init_blob_bad
+        cmp word ptr [r12 + 516], 0x7375
+        jne zyros_init_blob_bad
+        // Final console write, shutdown message, reap console.
+        mov eax, 1
+        lea rdi, [r12 + 96]
+        mov esi, 17
+        int 0x80
+        cmp rax, 17
+        jne zyros_init_blob_bad
+        mov byte ptr [r12 + 256], 0xff
+        mov eax, 7
+        xor edi, edi
+        lea rsi, [r12 + 256]
+        mov edx, 1
+        int 0x80
+        cmp rax, 1
+        jne zyros_init_blob_bad
+        mov rdi, qword ptr [r12 + 128]
+        mov eax, 6
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
         cmp qword ptr [r12], rbx
         jne zyros_init_blob_bad
         // exit(0) clean.
@@ -5620,6 +6274,369 @@ zyros_child_fault_blob_bad:
     .global zyros_child_fault_blob_end
 zyros_child_fault_blob_end:
     .size zyros_child_fault_blob_start, .-zyros_child_fault_blob_start
+    .previous
+    "#
+);
+
+// NV-03 service blobs. Data slots: +0 magic, +8 pid, +56
+// counter, +72 accumulator, +256 send buffer, +512 recv
+// buffer. Console (image 3) owns serial output: recv ch0,
+// write bytes out (its write is the serial path), exit 0 on
+// the 0xff shutdown message. Ping/producer (image 4) and
+// pong/consumer (image 5) prove directed-channel IPC:
+// capability probes, 16 ping-pong rounds, then 32 producer
+// messages in 8 acked batches of 4 (queue depth), exact
+// checksum sum 11440, exit 21/22.
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_console_blob,"ax"
+    .global zyros_console_blob_start
+    .type zyros_console_blob_start, @function
+zyros_console_blob_start:
+        mov r12d, 0x401000
+        cmp qword ptr [r12], rsi
+        jne zyros_console_blob_bad
+        cmp qword ptr [r12 + 8], rdi
+        jne zyros_console_blob_bad
+        mov r13, rdi
+        mov eax, 3
+        int 0x80
+        cmp rax, r13
+        jne zyros_console_blob_bad
+zyros_console_blob_loop:
+        mov eax, 8
+        xor edi, edi
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 1
+        jb zyros_console_blob_bad
+        cmp rax, 128
+        ja zyros_console_blob_bad
+        cmp rax, 1
+        jne zyros_console_blob_write
+        cmp byte ptr [r12 + 512], 0xff
+        je zyros_console_blob_exit
+zyros_console_blob_write:
+        mov r14, rax
+        mov eax, 1
+        lea rdi, [r12 + 512]
+        mov rsi, r14
+        int 0x80
+        cmp rax, r14
+        jne zyros_console_blob_bad
+        jmp zyros_console_blob_loop
+zyros_console_blob_exit:
+        xor eax, eax
+        xor edi, edi
+        int 0x80
+zyros_console_blob_bad:
+        ud2
+    .global zyros_console_blob_end
+zyros_console_blob_end:
+    .size zyros_console_blob_start, .-zyros_console_blob_start
+    .previous
+    "#
+);
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_ping_blob,"ax"
+    .global zyros_ping_blob_start
+    .type zyros_ping_blob_start, @function
+zyros_ping_blob_start:
+        mov r12d, 0x401000
+        cmp qword ptr [r12], rsi
+        jne zyros_ping_blob_bad
+        cmp qword ptr [r12 + 8], rdi
+        jne zyros_ping_blob_bad
+        mov r13, rdi
+        mov eax, 3
+        int 0x80
+        cmp rax, r13
+        jne zyros_ping_blob_bad
+        // Probes: ungranted send ch0 -> -EPERM.
+        mov eax, 7
+        xor edi, edi
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, -1
+        jne zyros_ping_blob_bad
+        // Bad source pointer -> -EFAULT.
+        mov eax, 7
+        mov edi, 2
+        mov rsi, 0xffffffff80000000
+        mov edx, 8
+        int 0x80
+        cmp rax, -14
+        jne zyros_ping_blob_bad
+        // Oversize message -> -EINVAL.
+        mov eax, 7
+        mov edi, 2
+        lea rsi, [r12 + 256]
+        mov edx, 129
+        int 0x80
+        cmp rax, -22
+        jne zyros_ping_blob_bad
+        // Unknown channel -> -EINVAL.
+        mov eax, 7
+        mov edi, 99
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, -22
+        jne zyros_ping_blob_bad
+        // Recv cap not the fixed frame size -> -EINVAL.
+        mov eax, 8
+        mov edi, 3
+        lea rsi, [r12 + 512]
+        mov edx, 64
+        int 0x80
+        cmp rax, -22
+        jne zyros_ping_blob_bad
+        // 16 ping-pong rounds on ch2/ch3.
+        mov qword ptr [r12 + 56], 0
+zyros_ping_blob_round:
+        mov rax, qword ptr [r12 + 56]
+        mov byte ptr [r12 + 256], 0x50
+        mov byte ptr [r12 + 257], al
+        lea rcx, [rax + rax*2]
+        mov byte ptr [r12 + 258], cl
+        lea rcx, [rax*4 + rax]
+        mov byte ptr [r12 + 259], cl
+        mov dword ptr [r12 + 260], 0
+        mov eax, 7
+        mov edi, 2
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, 8
+        jne zyros_ping_blob_bad
+        mov eax, 8
+        mov edi, 3
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 8
+        jne zyros_ping_blob_bad
+        cmp byte ptr [r12 + 512], 0x51
+        jne zyros_ping_blob_bad
+        mov rax, qword ptr [r12 + 56]
+        cmp byte ptr [r12 + 513], al
+        jne zyros_ping_blob_bad
+        inc qword ptr [r12 + 56]
+        cmp qword ptr [r12 + 56], 16
+        jne zyros_ping_blob_round
+        // Producer: 8 batches of 4 messages (queue depth),
+        // value (i+1)^2 for i=0..31, ack per batch on ch3.
+        mov qword ptr [r12 + 56], 0
+        mov qword ptr [r12 + 72], 0
+zyros_ping_blob_batch:
+        mov qword ptr [r12 + 64], 0
+zyros_ping_blob_item:
+        mov rax, qword ptr [r12 + 56]
+        shl rax, 2
+        add rax, qword ptr [r12 + 64]
+        mov byte ptr [r12 + 256], 0x60
+        mov byte ptr [r12 + 257], al
+        lea rcx, [rax + 1]
+        imul rcx, rcx
+        mov word ptr [r12 + 258], cx
+        mov dword ptr [r12 + 260], 0
+        mov eax, 7
+        mov edi, 2
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, 8
+        jne zyros_ping_blob_bad
+        inc qword ptr [r12 + 64]
+        cmp qword ptr [r12 + 64], 4
+        jne zyros_ping_blob_item
+        mov eax, 8
+        mov edi, 3
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 8
+        jne zyros_ping_blob_bad
+        cmp byte ptr [r12 + 512], 0x61
+        jne zyros_ping_blob_bad
+        mov rax, qword ptr [r12 + 56]
+        cmp byte ptr [r12 + 513], al
+        jne zyros_ping_blob_bad
+        movzx rax, word ptr [r12 + 514]
+        add qword ptr [r12 + 72], rax
+        inc qword ptr [r12 + 56]
+        cmp qword ptr [r12 + 56], 8
+        jne zyros_ping_blob_batch
+        cmp qword ptr [r12 + 72], 11440
+        jne zyros_ping_blob_bad
+        xor eax, eax
+        mov edi, 21
+        int 0x80
+zyros_ping_blob_bad:
+        ud2
+    .global zyros_ping_blob_end
+zyros_ping_blob_end:
+    .size zyros_ping_blob_start, .-zyros_ping_blob_start
+    .previous
+    "#
+);
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_pong_blob,"ax"
+    .global zyros_pong_blob_start
+    .type zyros_pong_blob_start, @function
+zyros_pong_blob_start:
+        mov r12d, 0x401000
+        cmp qword ptr [r12], rsi
+        jne zyros_pong_blob_bad
+        cmp qword ptr [r12 + 8], rdi
+        jne zyros_pong_blob_bad
+        mov r13, rdi
+        mov eax, 3
+        int 0x80
+        cmp rax, r13
+        jne zyros_pong_blob_bad
+        // Bad recv buffer -> -EFAULT, message stays queued.
+        mov eax, 8
+        mov edi, 2
+        mov rsi, 0xffffffff80000000
+        mov edx, 128
+        int 0x80
+        cmp rax, -14
+        jne zyros_pong_blob_bad
+        // Drain the 4 queue-fill messages in FIFO order.
+        mov qword ptr [r12 + 56], 0
+zyros_pong_blob_fill:
+        mov eax, 8
+        mov edi, 2
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 8
+        jne zyros_pong_blob_bad
+        cmp byte ptr [r12 + 512], 0xf0
+        jne zyros_pong_blob_bad
+        mov rax, qword ptr [r12 + 56]
+        cmp byte ptr [r12 + 513], al
+        jne zyros_pong_blob_bad
+        inc qword ptr [r12 + 56]
+        cmp qword ptr [r12 + 56], 4
+        jne zyros_pong_blob_fill
+        // Ack the drain to init on ch1.
+        mov byte ptr [r12 + 256], 0xa0
+        mov byte ptr [r12 + 257], 4
+        mov dword ptr [r12 + 258], 0
+        mov word ptr [r12 + 262], 0
+        mov eax, 7
+        mov edi, 1
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, 8
+        jne zyros_pong_blob_bad
+        // 16 pong replies on ch3.
+        mov qword ptr [r12 + 56], 0
+zyros_pong_blob_round:
+        mov eax, 8
+        mov edi, 2
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 8
+        jne zyros_pong_blob_bad
+        cmp byte ptr [r12 + 512], 0x50
+        jne zyros_pong_blob_bad
+        mov rax, qword ptr [r12 + 56]
+        cmp byte ptr [r12 + 513], al
+        jne zyros_pong_blob_bad
+        mov byte ptr [r12 + 256], 0x51
+        mov byte ptr [r12 + 257], al
+        lea rcx, [rax + rax*2]
+        mov byte ptr [r12 + 258], cl
+        lea rcx, [rax*4 + rax]
+        mov byte ptr [r12 + 259], cl
+        mov dword ptr [r12 + 260], 0
+        mov eax, 7
+        mov edi, 3
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, 8
+        jne zyros_pong_blob_bad
+        inc qword ptr [r12 + 56]
+        cmp qword ptr [r12 + 56], 16
+        jne zyros_pong_blob_round
+        // Consumer: 8 batches of 4, verify value (i+1)^2,
+        // ack each batch sum on ch3.
+        mov qword ptr [r12 + 56], 0
+zyros_pong_blob_batch:
+        mov qword ptr [r12 + 64], 0
+        mov qword ptr [r12 + 72], 0
+zyros_pong_blob_item:
+        mov eax, 8
+        mov edi, 2
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 8
+        jne zyros_pong_blob_bad
+        cmp byte ptr [r12 + 512], 0x60
+        jne zyros_pong_blob_bad
+        mov rax, qword ptr [r12 + 56]
+        shl rax, 2
+        add rax, qword ptr [r12 + 64]
+        cmp byte ptr [r12 + 513], al
+        jne zyros_pong_blob_bad
+        lea rcx, [rax + 1]
+        imul rcx, rcx
+        cmp word ptr [r12 + 514], cx
+        jne zyros_pong_blob_bad
+        add qword ptr [r12 + 72], rcx
+        inc qword ptr [r12 + 64]
+        cmp qword ptr [r12 + 64], 4
+        jne zyros_pong_blob_item
+        mov byte ptr [r12 + 256], 0x61
+        mov rax, qword ptr [r12 + 56]
+        mov byte ptr [r12 + 257], al
+        mov rax, qword ptr [r12 + 72]
+        mov word ptr [r12 + 258], ax
+        mov dword ptr [r12 + 260], 0
+        mov eax, 7
+        mov edi, 3
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, 8
+        jne zyros_pong_blob_bad
+        inc qword ptr [r12 + 56]
+        cmp qword ptr [r12 + 56], 8
+        jne zyros_pong_blob_batch
+        xor eax, eax
+        mov edi, 22
+        int 0x80
+zyros_pong_blob_bad:
+        ud2
+    .global zyros_pong_blob_end
+zyros_pong_blob_end:
+    .size zyros_pong_blob_start, .-zyros_pong_blob_start
     .previous
     "#
 );
