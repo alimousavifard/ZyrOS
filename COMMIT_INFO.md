@@ -1,3 +1,28 @@
+## NV-01b — unified dispatcher in normal boot
+
+- `feat(runtime): run unified kernel+user dispatcher in normal boot (NV-01b)`
+- Based on `6914536d7ca6f12f892a9a2529872b541bcc7d92` on
+  `main`. NV-01a accepted: PR #21; exact-commit CI Run #409 (51672441202, 4m1s) failed at the final unified replay because the checker rejected the designed `[RT-SKIP]` in the Buddy capacity logs (fixed); Runs #410/#411 failed on a `lapic-expiry` host flake (local evidence: 10/10 clean unloaded, 3/5 failures under CPU load with `held_tokens=3`, cfg isolation verified); Run #412 (51743834001, 4m24s, all 34 profiles) passed; squash-merged to `main` as `6914536`. Acceptance is recorded in STATUS,
+  README, PROJECT_COMPLETION, WBS, ADR-086 and the decisions
+  index. ADR-086 covers NV-01 as a whole (both a/b); NV-02
+  remains ADR-087.
+- Production flip (ADR-086, no new profile; count stays 34):
+  normal boot replaces the two sequential GATE-02 phases and
+  gate swap with one unified dispatcher — 4 schedpol kernel
+  workers + embedded init (pid 1) concurrent from the first
+  dispatch in one FIFO queue, Q=4, one permanent gate set,
+  one arming, controlled stop `terminal=clean`; init fault
+  `terminal=kill` no restart, non-zero exit `terminal=fail`,
+  checker rejects both. Records extend `[RT-` (five
+  `[RT-LOAD]`, single `[RT-LIVE]`, `[RT-INIT-LIVE]` removed);
+  checker replays unified identities; isolated profiles
+  assert zero `[RT-` except the designed single `[RT-SKIP]`
+  in the four Buddy capacity logs. Static TCBs: heap 64/64,
+  lock 128/128. Idle classified not floored;
+  `deferred_preemptions` observed 0, not claimed. Default
+  ELF 548,264 B. Candidate pending exact-commit CI with all
+  34 profiles; not accepted until it passes.
+
 ## NV-01a — unified kernel+user dispatcher in isolation
 
 - `feat(sched): prove unified kernel+user dispatcher in isolation (NV-01a)`
@@ -26,8 +51,8 @@
   publication checker. No production boot change (default
   ELF byte-identical, 548,224 B), no spawn/IPC/priority;
   `deferred_preemptions` observed 0 and not claimed.
-  Candidate pending exact-commit CI with all 34 profiles;
-  not accepted until it passes.
+  Candidate pending exact-commit CI at the time; accepted
+  in Run #412 (PR #21, `6914536`).
 
 ## GATE-02b — embedded init process in normal boot
 

@@ -56,7 +56,16 @@ mod schedpol;
     ))
 ))]
 mod thread;
-#[cfg(feature = "qemu-unified-sched-test")]
+/// NV-01 (ADR-086): unified dispatcher model, isolated
+/// `unified-sched` profile and normal boot (NV-01b).
+#[cfg(any(
+    feature = "qemu-unified-sched-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
+))]
 mod unified;
 #[cfg(any(
     feature = "qemu-user-mode-test",

@@ -97,12 +97,16 @@ preemptions/sleep/yield/`-EFAULT`/`-ENOSYS`/exit(0),
 fault kill `terminal=kill` with no restart; Buddy delta
 95 frames; capacity-fallback boots record `[RT-SKIP]`,
 isolated profiles carry zero `[RT-` records. NV-01a
-(unified kernel+user dispatcher, ADR-086) is the next
-candidate and awaits CI: one queue with 2 guarded-stack
-kernel workers and 2 user processes on cloned roots plus
-boot idle in the isolated `unified-sched` profile (34th),
-Q=4, tick classification exactly once, count-based
-evidence; production boot unchanged.
+(unified kernel+user dispatcher, ADR-086) accepted in CI
+Run #412 (`51743834001`, 4m24s, all 34 profiles); PR #21
+squash-merged as `6914536`, after Run #409 failed the final
+unified replay on the designed `[RT-SKIP]` in capacity logs
+(fixed) and Runs #410/#411 hit a `lapic-expiry` host flake.
+NV-01b (production flip, same ADR-086) is the next candidate
+and awaits CI: normal boot runs 4 kernel workers + init
+pid 1 concurrent in one FIFO queue, Q=4, one arming,
+`terminal=clean`, count-based evidence, profile count 34.
+Node v0 is not complete.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

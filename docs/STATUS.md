@@ -1,4 +1,34 @@
-## NV-01a — unified kernel+user dispatcher candidate pending CI
+## NV-01b — unified dispatcher in normal boot candidate pending CI
+
+NV-01a accepted: PR #21; exact-commit CI Run #409 (51672441202, 4m1s) failed at the final unified replay because the checker rejected the designed `[RT-SKIP]` in the Buddy capacity logs (fixed); Runs #410/#411 failed on a `lapic-expiry` host flake (local evidence: 10/10 clean unloaded, 3/5 failures under CPU load with `held_tokens=3`, cfg isolation verified); Run #412 (51743834001, 4m24s, all 34 profiles) passed; squash-merged to `main` as `6914536`.
+
+[ADR-086](decisions/ADR-086-unified-kernel-user-dispatcher.md)
+now also documents the NV-01b production flip (`ZYR.02.03`,
+`ZYR.03.03`): normal boot replaces the two sequential GATE-02
+phases and gate swap with one unified dispatcher — 4 schedpol
+kernel workers + embedded init (pid 1) concurrent from the
+first dispatch in one FIFO queue, Q=4, one permanent gate set,
+one arming, controlled stop `terminal=clean`, count-based
+identities, no late timing bound. Records extend `[RT-`
+(five `[RT-LOAD]` before the single `[RT-LIVE]`;
+`[RT-INIT-LIVE]` removed); the checker replays unified
+identities and isolated profiles assert zero `[RT-` except
+the designed single `[RT-SKIP]` in the four Buddy capacity
+logs. Profile count stays 34; `unified-sched` remains the
+isolated regression proof. Static worker TCBs make heap
+64/64 and lock 128/128. Idle is classified, not floored;
+`deferred_preemptions` observed 0 locally and is not claimed.
+Default ELF 548,264 B, sha256
+`e69fd8d87e03cf7061642e1a19dc8bdf585e57df83cb8b863dd057ff1a0549ca`
+(local release build). Local evidence: normal boot 12/12 QEMU
+PASS with the checker clean each time (ticks 246-274,
+preemptions 52-59, init preemptions 23-30, dispatches
+103-110, idle_ticks 32, Buddy delta 95). Require exact-commit
+CI with all 34 profiles before accepting NV-01b; until then it
+is a candidate, not accepted. Node v0 is not complete: spawn,
+IPC, console and the rest remain later packages.
+
+## Historical NV-01a candidate before CI Run #412
 
 Exact-commit CI Run #407
 ([51658720873](https://github.com/alimousavifard/ZyrOS/actions/runs/51658720873),
@@ -30,10 +60,8 @@ matrix. The host model (`src/unified.rs`) is a standalone
 IPC, no priority; `deferred_preemptions` observed 0 locally
 and is not claimed.
 
-Require exact-commit CI with all 34 smoke profiles and all
-controls before accepting NV-01a. Until then the unified
-dispatcher is a candidate, not accepted, and production
-keeps the two GATE-02 phases. The default ELF is unchanged
+Exact-commit CI then accepted NV-01a (Run #412, PR #21,
+`6914536`); see the NV-01b section above. The default ELF is unchanged
 and byte-identical to GATE-02b: 548,224 B, sha256
 `356fef87d126f152a2de138b8fde0e9dd87bdd65a75350598ad268b75007dc5b`
 (local release build). Local evidence: 12/12
