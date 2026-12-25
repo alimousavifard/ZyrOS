@@ -1,9 +1,57 @@
-## NW-01 — Net protocol model, host-only candidate pending CI
+## NW-02 — virtio-net device and frame pipe candidate pending CI
 
-NV-08 accepted: PR #31, exact-commit CI Run #455
-green (5m36s, all 34 profiles), squash-merged to
-`main` as `8f0c208`, version `0.1.0`. Node v0 is
-complete exactly as contracted in ADR-093.
+NW-01 accepted: PR #32, exact-commit CI Run #457
+green (all 34 profiles), squash-merged to `main` as
+`488d217`, version `0.1.0`.
+
+[ADR-095](decisions/ADR-095-virtio-net-frame-pipe.md)
+documents NW-02 (`ZYR.04.04`, in progress): legacy
+virtio-net over PCI config ports (shared scan with
+virtio-blk, I/O BAR, bus mastering, INTx disabled,
+polling, only `VIRTIO_NET_F_MAC` negotiated), RX/TX
+virtqueues with the NW-01 buffer-ownership model
+(8+8 x 2048 B), MAC read from config space, and 16
+retained Buddy DMA frames with exact before/after
+audit (order-2 queue x2 + 8 buffer frames; Buddy
+delta 100 -> 116 present, exactly 100 absent — the
+design estimate of 10 frames assumed one frame per
+queue, corrected at queue size 256). ABI v0.8 appends
+grant-gated `net_send`/`net_recv` (15/16, spawn grant
+bit 8, single live holder, for the future ring-3 net
+service) and init-only `net_status` (17, packed
+counters, absent packs 0). Normal boot proves the
+raw pipe before first dispatch: one ARP request to
+the slirp gateway `10.0.2.2` from `10.0.2.15`, exact
+ARP reply counted (`[RT-NET-BASE]`,
+`[RT-NET-SELFTEST]`, `[RT-NET-PROBE]`; init probes
+status word exact and send/recv `-EPERM` without the
+grant). Absent or modern-only NIC is a classed path:
+no frames claimed, Node v0 demo still passes
+(`QEMU_TEST_NO_NIC=1` control). Harness carries
+user-net with fixed MAC `52:54:00:12:34:56` in both
+boots; `scripts/check_network.py` replays present
+and absent record sets through the existing runtime
+replay step. No `ci.yml` change. Totals exact:
+children 29, init syscalls 127, total syscalls 563,
+resumes+wait_blocks+ipc_blocks 533, console_out 110
+messages, op_cmds 10, 681 `[RT-` records. Default ELF
+623,400 B, sha256
+`3e70601107c623aed9c248a2780df38d892e56fb15ba61f2745c343e9271ff15`
+(local release build). Honest bound: a proven raw
+frame pipe, not networking — no guest protocol stack,
+ping, UDP or operator `net` command until NW-03/04.
+Require exact-commit CI with all 34 profiles before
+accepting NW-02.
+
+## Historical NW-01 candidate before PR #32
+
+
+NW-01 was accepted after this candidate text: PR
+#32, exact-commit CI Run #457 green, squash-merged
+to `main` as `488d217`. Before it, NV-08 was
+accepted: PR #31, Run #455 green (5m36s, all 34
+profiles), merged `8f0c208`, version `0.1.0`; Node
+v0 complete exactly as contracted in ADR-093.
 
 [ADR-094](decisions/ADR-094-net-protocol-model.md)
 documents NW-01 (`ZYR.04.04`, in progress), opening
@@ -33,14 +81,12 @@ Python validator with one-field mutations. No
 device, no guest behaviour change, no new records:
 the module is not declared in the guest crate yet
 and the default ELF is byte-identical. Profile
-count stays 34; `ci.yml` needs one added host-model
-step for `src/net.rs` (prepared for Mimo, marker
-step name contains `NV-01 marker`). Honest bound:
-this is not networking — the node still has no
-network interface until NW-02 (device + frame pipe)
-and NW-03 (ring-3 service, ARP + ping) land.
-Require exact-commit CI with all 34 profiles before
-accepting NW-01.
+count stays 34; `ci.yml` needed one added host-model
+step for `src/net.rs` (applied by Mimo, marker step
+name contains `NV-01 marker`). Honest bound at the
+time: not networking — no network interface until
+NW-02 (device + frame pipe) and NW-03 (ring-3
+service, ARP + ping).
 
 ## Historical NV-08 candidate before PR #31
 

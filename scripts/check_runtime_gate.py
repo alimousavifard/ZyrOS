@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Replay production runtime evidence (NV-01b..NV-08); enforce isolation.
+"""Replay production runtime evidence (NV-01b..NW-02); enforce isolation.
 
 Normal boot (ADR-086) publishes the APIC window permanently into
 the GATE-01 production root, calibrates and audits the LAPIC with
@@ -46,12 +46,16 @@ MIN_PREEMPTIONS = 4
 YIELDS_TOTAL = 33
 SLEEPS_TOTAL = 13
 SLEEP_REQUESTED_TOTAL = 124
-RESUMES_PLUS_WAIT_BLOCKS = 530
+RESUMES_PLUS_WAIT_BLOCKS = 533
 CHILDREN = 29
 EXITS_TOTAL = 34
 HEAP_BLOCKS_PER_WORKER = 16
 WORK_UNITS = 6_000_000
-BUDDY_DELTA = 64 + 16 + 5 + 10 + 5
+# Exact retained Buddy geometry: arena+stacks+tables+init
+# +store DMA = 100, plus NW-02 net DMA 16 when a NIC is
+# present (116). Absent NIC claims no net frames.
+BUDDY_DELTA_ABSENT = 64 + 16 + 5 + 10 + 5
+BUDDY_DELTA_PRESENT = BUDDY_DELTA_ABSENT + 16
 INIT_FRAMES = 10
 INIT_SLEEP_REQUESTED = 44
 INIT_SPIN = 24_000_000
@@ -259,7 +263,7 @@ HEALTH = re.compile(
 )
 INIT_EXIT = re.compile(
     r"\[RT-INIT-EXIT\] pid=1 code=0 dispatches=(\d+) "
-    r"syscalls=560 yields=(\d+) terminal=clean"
+    r"syscalls=563 yields=(\d+) terminal=clean"
 )
 SPAWN = re.compile(
     r"\[RT-SPAWN\] pid=(\d+) parent=1 image=(\d+) slot=(\d+) "
@@ -323,6 +327,8 @@ RESULT_FIELDS = (
     "store_note_at_boot", "store_reads", "store_writes",
     "store_flushes", "store_corrupt_slots", "store_dma_frames",
     "store_requests", "node_health",
+    "net_present", "net_tx", "net_rx", "net_drops",
+    "net_eperm", "net_status", "net_dma_frames",
 )
 RESULT = re.compile(
     r"\[RT-RESULT\] terminal=clean "
@@ -354,6 +360,8 @@ def check_runtime(serial):
                 f"forbidden record {forbidden} in runtime boot")
     for prefix in ("[RT-BASE]", "[RT-APIC]", "[RT-INIT-BASE]",
                    "[RT-STORE-BASE]", "[RT-NODE-ID]", "[RT-HEALTH]",
+                   "[RT-NET-BASE]", "[RT-NET-SELFTEST]",
+                   "[RT-NET-PROBE]",
                    "[RT-LIVE]", "[RT-INIT-EXIT]",
                    "[RT-RESULT]", "[RT-POWER]",
                    "[RT-STORE-WRITE]", "[RT-STORE-FLUSH]"):
@@ -389,7 +397,7 @@ def check_runtime(serial):
     require(serial.count("[RT-STORE-READ]") == 2,
             "wrong store-read count")
     require(serial.count("[RT-KILL]") == 2, "wrong kill count")
-    require(serial.count("[RT-") == 678,
+    require(serial.count("[RT-") == 681,
             "unexpected extra [RT- records")
 
     base = BASE.search(serial)
@@ -603,7 +611,8 @@ def check_runtime(serial):
             "worker heap accounting wrong")
     require(v["buddy_free_before"] == free_before
             and free_before - v["buddy_free_after"] == v["buddy_delta"]
-            == BUDDY_DELTA,
+            and v["buddy_delta"] in (BUDDY_DELTA_ABSENT,
+                                     BUDDY_DELTA_PRESENT),
             "Buddy delta is not the exact retained geometry")
     require(v["arena_frames"] == 64 and v["stack_frames"] == 16
             and v["table_frames"] == 5
@@ -622,11 +631,11 @@ def check_runtime(serial):
     require(v["init_preemptions"] >= MIN_PREEMPTIONS,
             "init preemption floor not met")
     require(v["init_dispatches"] == v["init_preemptions"]
-            + v["init_yields"] + v["init_sleeps"] + 117 + 1
+            + v["init_yields"] + v["init_sleeps"] + 120 + 1
             and int(init_exit.group(1)) == v["init_dispatches"]
             and int(init_exit.group(2)) == v["init_yields"],
             "init dispatch identity or exit record mismatch")
-    require(v["init_syscalls"] == 124 and v["init_yields"] == 1
+    require(v["init_syscalls"] == 127 and v["init_yields"] == 1
             and v["init_sleeps"] == 5 and v["init_wakes"] == 5
             and v["init_sleep_observed"] >= INIT_SLEEP_REQUESTED,
             "init sleep/yield evidence wrong")
@@ -680,7 +689,7 @@ def check_runtime(serial):
             and WAITER2_PID not in exit_by_pid
             and exit_by_pid[CONSOLE_PID] == (0, 0),
             "child exit records wrong")
-    baseline_free = free_before - BUDDY_DELTA
+    baseline_free = free_before - v["buddy_delta"]
     spawn_by_pid = {int(m.group(1)): m for m in spawns}
     reap_by_pid = {int(m.group(1)): m for m in reaps}
     for pid, spawn in spawn_by_pid.items():
@@ -960,7 +969,7 @@ def check_runtime(serial):
             and int(dma_frames) == 5 and int(slots) == 16,
             "store geometry wrong")
     require(int(store_free_before) == free_before - 95
-            and int(store_free_after) == free_before - BUDDY_DELTA
+            and int(store_free_after) == free_before - BUDDY_DELTA_ABSENT
             and int(store_free_before) - int(store_free_after) == 5,
             "store DMA Buddy accounting wrong")
     require(int(valid_slots) + int(corrupt_slots) <= 16,
@@ -1016,6 +1025,19 @@ def check_runtime(serial):
             < serial.index("[RT-REAP] pid=%d" % CONSOLE_PID),
             "store records out of order")
 
+    # NW-02 net replay: device/frame-pipe records exact
+    # and correlated with the result counters + Buddy
+    # delta, present or absent (check_network.py, wired
+    # through this existing replay step; no ci.yml change).
+    sys.path.insert(0, str(Path(__file__).parent))
+    import check_network
+    try:
+        net_present = check_network.check_network(serial, free_before)
+    except check_network.CheckError as error:
+        raise CheckError(f"network: {error}")
+    require(net_present == v["net_present"],
+            "net presence differs between records and result")
+
     wake_ids = []
     for index, match in enumerate(wakes, start=1):
         require(int(match.group(1)) == index, "RT-WAKE seq out of order")
@@ -1043,6 +1065,7 @@ def check_runtime(serial):
         "store_corrupt_slots": v["store_corrupt_slots"],
         "node_id": node_id_rec.group(1),
         "node_generated": int(node_id_rec.group(3)),
+        "net_present": net_present,
     }
 
 

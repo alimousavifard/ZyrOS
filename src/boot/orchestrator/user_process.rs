@@ -68,17 +68,18 @@ use crate::memory::{
 };
 use crate::process::{
     authorize_event, checksum_fnv1a64, elf_image_bytes, format_health_line, is_authorized_kill,
-    is_authorized_production_kill, leaf_is_writable_user, parse_elf, parse_operator_command,
-    process_magic, validate_write_range, write_page_span, Expectations, IpcError, IpcTable,
-    LineDiscipline, LineEvent, OperatorState, PreemptSnapshot, ProcessState, ProcessTable,
-    ServiceAction, ServiceError, SpawnError, SpawnState, SpawnTable, Supervisor, UserEvent,
-    UserFrame, WriteRangeError, CHAN_CONSOLE_IN, CHAN_CONSOLE_OUT, CODE_VA, CONSOLE_INJECTED,
-    DATA_VA, EAGAIN, EBUSY, ECHILD, EFAULT, EINVAL, ENOENT, ENOSYS, EPERM, EPIPE, ESRCH,
-    EXPECTED_BLOCKER_MASK, EXPECTED_EXIT_CODE, EXTRA_VA, GUARD_VA, IMAGE_CONSOLE, IMAGE_PING,
-    IMAGE_PONG, IMAGE_WAITER, IPC_MSG_BYTES, KILL_SIGNAL, POWER_REBOOT, POWER_SHUTDOWN,
-    PREEMPT_MIN, QUANTUM_TICKS, SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP, STORE_READ_NOTE,
-    STORE_WRITE_NOTE, SYS_EXIT, SYS_GETPID, SYS_KILL, SYS_NODE, SYS_OPCMD, SYS_POWER, SYS_RECV,
-    SYS_SEND, SYS_SLEEP, SYS_SPAWN, SYS_STORE, SYS_SVC_STATUS, SYS_WAIT, SYS_WRITE, SYS_YIELD,
+    is_authorized_production_kill, leaf_is_writable_user, net_status_word, parse_elf,
+    parse_operator_command, process_magic, validate_frame_range, validate_write_range,
+    write_page_span, Expectations, IpcError, IpcTable, LineDiscipline, LineEvent, OperatorState,
+    PreemptSnapshot, ProcessState, ProcessTable, ServiceAction, ServiceError, SpawnError,
+    SpawnState, SpawnTable, Supervisor, UserEvent, UserFrame, WriteRangeError, CHAN_CONSOLE_IN,
+    CHAN_CONSOLE_OUT, CODE_VA, CONSOLE_INJECTED, DATA_VA, EAGAIN, EBUSY, ECHILD, EFAULT, EINVAL,
+    ENOENT, ENOSYS, EPERM, EPIPE, ESRCH, EXPECTED_BLOCKER_MASK, EXPECTED_EXIT_CODE, EXTRA_VA,
+    GRANT_NET, GUARD_VA, IMAGE_CONSOLE, IMAGE_PING, IMAGE_PONG, IMAGE_WAITER, IPC_MSG_BYTES,
+    KILL_SIGNAL, POWER_REBOOT, POWER_SHUTDOWN, PREEMPT_MIN, QUANTUM_TICKS, SLEEP_MAX_TICKS,
+    STACK_BASE, STACK_TOP, STORE_READ_NOTE, STORE_WRITE_NOTE, SYS_EXIT, SYS_GETPID, SYS_KILL,
+    SYS_NET_RECV, SYS_NET_SEND, SYS_NET_STATUS, SYS_NODE, SYS_OPCMD, SYS_POWER, SYS_RECV, SYS_SEND,
+    SYS_SLEEP, SYS_SPAWN, SYS_STORE, SYS_SVC_STATUS, SYS_WAIT, SYS_WRITE, SYS_YIELD,
     WAIT_KILL_BASE, WINDOW_END,
 };
 
@@ -2118,13 +2119,14 @@ mod unified_guest {
         port_out32(0xcfc, value);
     }
 
-    /// Bounded scan for the legacy virtio-blk function
-    /// (vendor 0x1af4, device 0x1001). Returns the device
+    /// Bounded scan for one legacy virtio function
+    /// (vendor 0x1af4, `wanted` legacy device id,
+    /// `modern` modern-only id). Returns the device
     /// number and I/O BAR base with I/O space, bus mastering
     /// and INTx-disable set and read back. `Err(detail)`
-    /// classes absence (0), modern-only (0x1042) and a bad
+    /// classes absence (0), modern-only (`modern`) and a bad
     /// BAR/command readback (device number).
-    fn pci_find_virtio_blk() -> Result<(u64, u16), u64> {
+    fn pci_find_virtio(wanted: u32, modern: u32) -> Result<(u64, u16), u64> {
         let mut modern_only = false;
         for device in 0..32u64 {
             let id = pci_read(device, 0, 0);
@@ -2140,11 +2142,11 @@ mod unified_guest {
                 if vendor != 0x1af4 {
                     continue;
                 }
-                if device_id == 0x1042 {
+                if device_id == modern {
                     modern_only = true;
                     continue;
                 }
-                if device_id != 0x1001 {
+                if device_id != wanted {
                     continue;
                 }
                 let bar0 = pci_read(device, function, 0x10);
@@ -2165,7 +2167,11 @@ mod unified_guest {
                 return Ok((device, io_base));
             }
         }
-        Err(if modern_only { 0x1042 } else { 0 })
+        Err(if modern_only { u64::from(modern) } else { 0 })
+    }
+
+    fn pci_find_virtio_blk() -> Result<(u64, u16), u64> {
+        pci_find_virtio(0x1001, 0x1042)
     }
 
     fn dma_write16(hhdm_offset: u64, physical: u64, value: u16) {
@@ -2458,6 +2464,505 @@ mod unified_guest {
         true
     }
 
+    /// NW-02 guest net adapter (ADR-095): legacy virtio-net
+    /// over the I/O BAR, polling, exactly the NV-07
+    /// virtio-blk pattern with a second device class and
+    /// two queues (RX 0, TX 1). The kernel owns the device
+    /// and the DMA pool; the protocol stack stays in the
+    /// future ring-3 net service, which will reach frames
+    /// only through the grant-gated ABI v0.8 frame pipe.
+    /// DMA frames are Buddy claims retained by
+    /// `run_production` (order-2 RX queue + order-2 TX
+    /// queue + 8 packet-buffer frames = 16, exact delta in
+    /// `[RT-NET-BASE]`); the device-writable ranges are
+    /// exactly the RX buffers and both used rings, the
+    /// device-readable ranges the TX buffers and both
+    /// descriptor/avail rings, audited by physical address
+    /// before either queue PFN is published. Only
+    /// VIRTIO_NET_F_MAC is negotiated: no checksum/TSO/GSO
+    /// offload, no mergeable RX buffers, no control queue.
+    /// Buffer ownership transitions go through the NW-01
+    /// `BufferPool` model, so double-post and
+    /// use-after-complete are rejected by construction.
+    #[derive(Clone, Copy)]
+    struct VirtioNet {
+        io_base: u16,
+        pci_device: u64,
+        mac: crate::net::Mac,
+        rx_queue_size: u16,
+        tx_queue_size: u16,
+        rx_queue_phys: u64,
+        tx_queue_phys: u64,
+        buffers_phys: u64,
+        hhdm_offset: u64,
+        rx_avail_idx: u16,
+        tx_avail_idx: u16,
+        rx_used_idx: u16,
+        tx_used_idx: u16,
+        pool: crate::net::BufferPool,
+        /// Completed TX frames (reaped from the used ring).
+        tx_frames: u64,
+        /// RX frames copied out to a caller (self-test or
+        /// the frame pipe); classed drops are separate.
+        rx_frames: u64,
+        /// Classed drops: runt/oversize RX completions and
+        /// TX submissions refused with every buffer owned.
+        drops: u64,
+        /// Frame-pipe calls refused for lack of GRANT_NET.
+        eperm: u64,
+        /// Init `net_status` queries.
+        status_queries: u64,
+    }
+
+    impl VirtioNet {
+        const fn absent() -> Self {
+            Self {
+                io_base: 0,
+                pci_device: 0,
+                mac: [0; 6],
+                rx_queue_size: 0,
+                tx_queue_size: 0,
+                rx_queue_phys: 0,
+                tx_queue_phys: 0,
+                buffers_phys: 0,
+                hhdm_offset: 0,
+                rx_avail_idx: 0,
+                tx_avail_idx: 0,
+                rx_used_idx: 0,
+                tx_used_idx: 0,
+                pool: crate::net::BufferPool::new(),
+                tx_frames: 0,
+                rx_frames: 0,
+                drops: 0,
+                eperm: 0,
+                status_queries: 0,
+            }
+        }
+
+        fn present(&self) -> bool {
+            self.io_base != 0 && self.rx_queue_size != 0
+        }
+
+        /// RX buffer `index` physical address (2 per frame).
+        fn rx_buffer_phys(&self, index: usize) -> u64 {
+            self.buffers_phys + (index as u64) * crate::net::BUFFER_BYTES as u64
+        }
+
+        /// TX buffer `index` physical address, after the
+        /// 4 RX buffer frames.
+        fn tx_buffer_phys(&self, index: usize) -> u64 {
+            self.buffers_phys
+                + (crate::net::RX_BUFFERS as u64 + index as u64) * crate::net::BUFFER_BYTES as u64
+        }
+    }
+
+    fn net_avail_offset(queue_size: u16) -> u64 {
+        u64::from(queue_size) * 16
+    }
+
+    fn net_used_offset(queue_size: u16) -> u64 {
+        let after_avail = net_avail_offset(queue_size) + 6 + u64::from(queue_size) * 2;
+        (after_avail + PAGE_BYTES - 1) & !(PAGE_BYTES - 1)
+    }
+
+    fn net_write_desc(
+        hhdm_offset: u64,
+        queue_phys: u64,
+        index: u64,
+        addr: u64,
+        len: u32,
+        flags: u16,
+    ) {
+        dma_write64(hhdm_offset, queue_phys + index * 16, addr);
+        dma_write32(hhdm_offset, queue_phys + index * 16 + 8, len);
+        dma_write16(hhdm_offset, queue_phys + index * 16 + 12, flags);
+        dma_write16(hhdm_offset, queue_phys + index * 16 + 14, 0);
+    }
+
+    /// Publish descriptor `index` on one avail ring and
+    /// notify the queue. The caller has already written
+    /// the descriptor and the buffer contents.
+    fn net_publish(
+        io_base: u16,
+        hhdm_offset: u64,
+        queue_phys: u64,
+        queue_size: u16,
+        queue_index: u16,
+        avail_idx: &mut u16,
+        index: u64,
+    ) {
+        let avail = queue_phys + net_avail_offset(queue_size);
+        let slot = u64::from(*avail_idx % queue_size);
+        dma_write16(hhdm_offset, avail + 4 + slot * 2, index as u16);
+        core::sync::atomic::fence(Ordering::SeqCst);
+        *avail_idx = avail_idx.wrapping_add(1);
+        dma_write16(hhdm_offset, avail + 2, *avail_idx);
+        core::sync::atomic::fence(Ordering::SeqCst);
+        port_out16(io_base + 0x10, queue_index);
+    }
+
+    /// Post (or repost) RX buffer `index` to the device:
+    /// model transition first, then descriptor + avail.
+    fn net_post_rx(dev: &mut VirtioNet, index: usize) -> bool {
+        if dev.pool.post_rx(index).is_err() {
+            return false;
+        }
+        let buffer = dev.rx_buffer_phys(index);
+        net_write_desc(
+            dev.hhdm_offset,
+            dev.rx_queue_phys,
+            index as u64,
+            buffer,
+            crate::net::BUFFER_BYTES as u32,
+            2, // VIRTQ_DESC_F_WRITE
+        );
+        let (io_base, hhdm, queue_phys, queue_size) = (
+            dev.io_base,
+            dev.hhdm_offset,
+            dev.rx_queue_phys,
+            dev.rx_queue_size,
+        );
+        net_publish(
+            io_base,
+            hhdm,
+            queue_phys,
+            queue_size,
+            0,
+            &mut dev.rx_avail_idx,
+            index as u64,
+        );
+        true
+    }
+
+    /// Legacy virtio-net initialization: reset, ACKNOWLEDGE
+    /// + DRIVER, feature negotiation (only VIRTIO_NET_F_MAC
+    /// accepted, and required so the MAC is authoritative),
+    /// RX/TX queue setup over the retained DMA frames, MAC
+    /// read from config space, DRIVER_OK, then all 8 RX
+    /// buffers posted. Every bound is checked before a
+    /// queue PFN is published.
+    fn virtio_net_init(
+        pci_device: u64,
+        io_base: u16,
+        rx_queue_phys: u64,
+        tx_queue_phys: u64,
+        buffers_phys: u64,
+        hhdm_offset: u64,
+    ) -> Result<VirtioNet, u64> {
+        for physical in [rx_queue_phys, tx_queue_phys, buffers_phys] {
+            if physical % PAGE_BYTES != 0 || physical >= 0x1_0000_0000 {
+                return Err(physical);
+            }
+        }
+        port_out8(io_base + 0x12, 0);
+        for _ in 0..100_000 {
+            if port_in8(io_base + 0x12) == 0 {
+                break;
+            }
+        }
+        if port_in8(io_base + 0x12) != 0 {
+            return Err(1);
+        }
+        port_out8(io_base + 0x12, 0x03);
+        let host_features = port_in32(io_base);
+        if host_features & crate::net::VIRTIO_NET_F_MAC == 0 {
+            return Err(u64::from(host_features));
+        }
+        port_out32(io_base + 0x04, crate::net::VIRTIO_NET_F_MAC);
+        let mut dev = VirtioNet::absent();
+        dev.io_base = io_base;
+        dev.pci_device = pci_device;
+        dev.rx_queue_phys = rx_queue_phys;
+        dev.tx_queue_phys = tx_queue_phys;
+        dev.buffers_phys = buffers_phys;
+        dev.hhdm_offset = hhdm_offset;
+        // Zero both queue blocks and the buffer frames
+        // through the HHDM before the device can see them.
+        // SAFETY: exclusively claimed retained DMA frames.
+        unsafe {
+            core::ptr::write_bytes(
+                (hhdm_offset + rx_queue_phys) as *mut u8,
+                0,
+                (4 * PAGE_BYTES) as usize,
+            );
+            core::ptr::write_bytes(
+                (hhdm_offset + tx_queue_phys) as *mut u8,
+                0,
+                (4 * PAGE_BYTES) as usize,
+            );
+            core::ptr::write_bytes(
+                (hhdm_offset + buffers_phys) as *mut u8,
+                0,
+                (crate::net::BUFFER_FRAMES * PAGE_BYTES) as usize,
+            );
+        }
+        for (queue_index, queue_phys) in [(0u16, rx_queue_phys), (1u16, tx_queue_phys)] {
+            port_out16(io_base + 0x0e, queue_index);
+            let queue_size = port_in16(io_base + 0x0c);
+            if !(8..=256).contains(&queue_size) || !queue_size.is_power_of_two() {
+                return Err(u64::from(queue_size));
+            }
+            let used_end = net_used_offset(queue_size) + 6 + u64::from(queue_size) * 8;
+            if used_end > 4 * PAGE_BYTES {
+                return Err(used_end);
+            }
+            // Suppress used-ring interrupts (polling, IOAPIC
+            // untouched), then publish the queue PFN.
+            dma_write16(hhdm_offset, queue_phys + net_avail_offset(queue_size), 1);
+            core::sync::atomic::fence(Ordering::SeqCst);
+            port_out32(io_base + 0x08, (queue_phys >> 12) as u32);
+            if queue_index == 0 {
+                dev.rx_queue_size = queue_size;
+            } else {
+                dev.tx_queue_size = queue_size;
+            }
+        }
+        // MAC from device config space (offset 0x14 in the
+        // legacy I/O layout); must be a unicast address.
+        for (index, byte) in dev.mac.iter_mut().enumerate() {
+            *byte = port_in8(io_base + 0x14 + index as u16);
+        }
+        if dev.mac == [0; 6] || dev.mac[0] & 1 != 0 {
+            return Err(2);
+        }
+        // DRIVER_OK, then post the whole RX ring.
+        port_out8(io_base + 0x12, 0x07);
+        if port_in8(io_base + 0x12) & 0x07 != 0x07 {
+            return Err(3);
+        }
+        for index in 0..crate::net::RX_BUFFERS {
+            if !net_post_rx(&mut dev, index) {
+                return Err(4);
+            }
+        }
+        Ok(dev)
+    }
+
+    /// Reap completed TX buffers from the used ring
+    /// (non-blocking); returns how many completed.
+    fn net_reap_tx(dev: &mut VirtioNet) -> u64 {
+        let mut reaped = 0u64;
+        let used = dev.tx_queue_phys + net_used_offset(dev.tx_queue_size);
+        while dma_read16(dev.hhdm_offset, used + 2) != dev.tx_used_idx {
+            let slot = u64::from(dev.tx_used_idx % dev.tx_queue_size);
+            // SAFETY: used ring in the retained queue frame.
+            let used_id = unsafe {
+                core::ptr::read_volatile((dev.hhdm_offset + used + 4 + slot * 8) as *const u32)
+            };
+            dev.tx_used_idx = dev.tx_used_idx.wrapping_add(1);
+            if used_id >= crate::net::TX_BUFFERS as u32
+                || dev.pool.complete_tx(used_id as usize).is_err()
+            {
+                // Device completed a buffer we never
+                // submitted: classed drop, state preserved.
+                dev.drops += 1;
+                continue;
+            }
+            dev.tx_frames += 1;
+            reaped += 1;
+        }
+        if reaped > 0 {
+            let _isr = port_in8(dev.io_base + 0x13);
+        }
+        reaped
+    }
+
+    /// Submit one raw frame for transmission. `Err(())` is
+    /// the caller's -EAGAIN: every TX buffer is
+    /// device-owned even after reaping completions.
+    fn net_tx(dev: &mut VirtioNet, frame: &[u8]) -> Result<(), ()> {
+        net_reap_tx(dev);
+        let Some(index) = dev.pool.next_free_tx() else {
+            dev.drops += 1;
+            return Err(());
+        };
+        if dev.pool.claim_tx(index).is_err() || dev.pool.submit_tx(index, frame.len()).is_err() {
+            dev.drops += 1;
+            return Err(());
+        }
+        let buffer = dev.tx_buffer_phys(index);
+        // SAFETY: TX buffer frame via HHDM, exclusively
+        // owned and not yet device-owned at copy time.
+        unsafe {
+            core::ptr::write_bytes(
+                (dev.hhdm_offset + buffer) as *mut u8,
+                0,
+                crate::net::VIRTIO_NET_HEADER_BYTES,
+            );
+            core::ptr::copy_nonoverlapping(
+                frame.as_ptr(),
+                (dev.hhdm_offset + buffer + crate::net::VIRTIO_NET_HEADER_BYTES as u64) as *mut u8,
+                frame.len(),
+            );
+        }
+        net_write_desc(
+            dev.hhdm_offset,
+            dev.tx_queue_phys,
+            index as u64,
+            buffer,
+            (crate::net::VIRTIO_NET_HEADER_BYTES + frame.len()) as u32,
+            0,
+        );
+        let (io_base, hhdm, queue_phys, queue_size) = (
+            dev.io_base,
+            dev.hhdm_offset,
+            dev.tx_queue_phys,
+            dev.tx_queue_size,
+        );
+        net_publish(
+            io_base,
+            hhdm,
+            queue_phys,
+            queue_size,
+            1,
+            &mut dev.tx_avail_idx,
+            index as u64,
+        );
+        Ok(())
+    }
+
+    /// Poll one completed RX frame into `out` (bounded:
+    /// at most one full ring of completions per call,
+    /// classed drops counted and reposted, never a spin).
+    /// `Err(())` is the caller's -EAGAIN.
+    fn net_rx(
+        dev: &mut VirtioNet,
+        out: &mut [u8; crate::net::MAX_FRAME_BYTES],
+    ) -> Result<usize, ()> {
+        let used = dev.rx_queue_phys + net_used_offset(dev.rx_queue_size);
+        for _ in 0..crate::net::RX_BUFFERS {
+            if dma_read16(dev.hhdm_offset, used + 2) == dev.rx_used_idx {
+                return Err(());
+            }
+            let slot = u64::from(dev.rx_used_idx % dev.rx_queue_size);
+            // SAFETY: used ring in the retained queue frame.
+            let (used_id, used_len) = unsafe {
+                (
+                    core::ptr::read_volatile((dev.hhdm_offset + used + 4 + slot * 8) as *const u32),
+                    core::ptr::read_volatile(
+                        (dev.hhdm_offset + used + 4 + slot * 8 + 4) as *const u32,
+                    ),
+                )
+            };
+            dev.rx_used_idx = dev.rx_used_idx.wrapping_add(1);
+            let _isr = port_in8(dev.io_base + 0x13);
+            if used_id >= crate::net::RX_BUFFERS as u32 {
+                dev.drops += 1;
+                continue;
+            }
+            let index = used_id as usize;
+            let frame_len = (used_len as usize)
+                .checked_sub(crate::net::VIRTIO_NET_HEADER_BYTES)
+                .unwrap_or(0);
+            match dev.pool.complete_rx(index, frame_len) {
+                Ok(None) => {}
+                Ok(Some(_class)) => {
+                    // Runt/oversize: classed drop, repost.
+                    dev.drops += 1;
+                    let _ = net_post_rx(dev, index);
+                    continue;
+                }
+                Err(_) => {
+                    dev.drops += 1;
+                    continue;
+                }
+            }
+            let buffer = dev.rx_buffer_phys(index);
+            // SAFETY: filled RX buffer via HHDM; length was
+            // class-checked by the ownership model above.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    (dev.hhdm_offset + buffer + crate::net::VIRTIO_NET_HEADER_BYTES as u64)
+                        as *const u8,
+                    out.as_mut_ptr(),
+                    frame_len,
+                );
+            }
+            if dev.pool.copy_out_rx(index).is_err() || dev.pool.release_rx(index).is_err() {
+                dev.drops += 1;
+                continue;
+            }
+            dev.rx_frames += 1;
+            let _ = net_post_rx(dev, index);
+            return Ok(frame_len);
+        }
+        Err(())
+    }
+
+    fn write_mac(mac: &crate::net::Mac) {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for (index, byte) in mac.iter().enumerate() {
+            if index > 0 {
+                serial::write_str(":");
+            }
+            serial::write_bytes(&[HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 0xf)]]);
+        }
+    }
+
+    /// NW-02 raw-frame proof, run once before first
+    /// dispatch when a NIC is present: ARP-request the
+    /// slirp gateway (10.0.2.2) from the static node
+    /// address through the same `net_tx`/`net_rx` pipe
+    /// the frame-pipe syscalls use, and require the exact
+    /// ARP reply back. Bounded polls only; any other
+    /// frame, drop or timeout is a classed failure detail
+    /// for the caller's retained fail, never a hang and
+    /// never a silent pass. Returns (gateway MAC, rx_len).
+    fn net_selftest(dev: &mut VirtioNet) -> Result<(crate::net::Mac, u64), u64> {
+        let request = crate::net::ArpPacket {
+            opcode: crate::net::ARP_OP_REQUEST,
+            sender_mac: dev.mac,
+            sender_ip: crate::net::DEFAULT_IP,
+            target_mac: [0; 6],
+            target_ip: crate::net::GATEWAY_IP,
+        };
+        let mut frame = [0u8; crate::net::MAX_FRAME_BYTES];
+        let built = crate::net::build_arp_frame(&crate::net::BROADCAST_MAC, &request, &mut frame)
+            .map_err(|_| 1u64)?;
+        // Pad to the 60-byte Ethernet minimum (FCS excluded);
+        // ARP parsing ignores the padding.
+        let tx_len = built.max(60);
+        net_tx(dev, &frame[..tx_len]).map_err(|_| 2u64)?;
+        // Wait for the TX completion (bounded spin, the
+        // virtio-blk completion discipline).
+        let mut completed = false;
+        for _ in 0..10_000_000u64 {
+            if net_reap_tx(dev) > 0 {
+                completed = true;
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        if !completed || dev.tx_frames != 1 {
+            return Err(3);
+        }
+        // Poll for the ARP reply (bounded; slirp answers
+        // internally, no host network is involved).
+        let mut reply = [0u8; crate::net::MAX_FRAME_BYTES];
+        for _ in 0..50_000_000u64 {
+            match net_rx(dev, &mut reply) {
+                Ok(len) => {
+                    let parsed =
+                        crate::net::parse_frame(&reply[..len], &dev.mac, &crate::net::DEFAULT_IP)
+                            .map_err(|_| 4u64)?;
+                    return match parsed {
+                        crate::net::ParsedFrame::Arp { packet, .. }
+                            if packet.opcode == crate::net::ARP_OP_REPLY
+                                && packet.sender_ip == crate::net::GATEWAY_IP
+                                && packet.target_ip == crate::net::DEFAULT_IP
+                                && packet.target_mac == dev.mac =>
+                        {
+                            Ok((packet.sender_mac, len as u64))
+                        }
+                        _ => Err(5),
+                    };
+                }
+                Err(()) => core::hint::spin_loop(),
+            }
+        }
+        Err(6)
+    }
+
     struct UnifiedContext {
         table: um::UnifiedTable,
         lock: IrqLock,
@@ -2504,6 +3009,10 @@ mod unified_guest {
         store: crate::storage::StoreState,
         store_dev: VirtioBlk,
         store_queue: crate::storage::RequestQueue,
+        /// NW-02 net device + frame-pipe counters. Absent
+        /// (present()=false) in the isolated profile and
+        /// when no NIC is attached; probes still count.
+        net_dev: VirtioNet,
         /// NV-08 inventory/health accounting: Buddy RAM
         /// frames discovered at mount and health queries.
         ram_frames: u64,
@@ -3168,6 +3677,68 @@ mod unified_guest {
             return false;
         }
         let (first_page, last_page) = write_page_span(ptr, IPC_MSG_BYTES as u64);
+        let mut page = first_page;
+        loop {
+            match walk_leaf(context.hhdm_offset, root, page) {
+                Some(entry) if leaf_is_writable_user(entry) => {}
+                _ => return false,
+            }
+            if page == last_page {
+                return true;
+            }
+            page += PAGE_BYTES;
+        }
+    }
+
+    /// Bounded copyin for one raw net frame (<=1514
+    /// bytes): same range + leaf discipline as copyin128
+    /// with the frame bound.
+    fn copyin_frame(
+        context: &UnifiedContext,
+        root: u64,
+        ptr: u64,
+        len: u64,
+    ) -> Option<[u8; crate::net::MAX_FRAME_BYTES]> {
+        validate_frame_range(ptr, len).ok()?;
+        let (first_page, last_page) = write_page_span(ptr, len);
+        let mut buffer = [0u8; crate::net::MAX_FRAME_BYTES];
+        let mut copied = 0u64;
+        let mut page = first_page;
+        loop {
+            let entry = walk_leaf(context.hhdm_offset, root, page)?;
+            if !leaf_is_writable_user(entry) {
+                return None;
+            }
+            let physical = entry & ADDR_MASK;
+            let page_offset = if page == first_page { ptr - page } else { 0 };
+            let chunk = core::cmp::min(PAGE_BYTES - page_offset, len - copied);
+            for index in 0..chunk {
+                // SAFETY: leaf audited present/U/S/writable;
+                // byte read through HHDM from the leaf frame.
+                buffer[(copied + index) as usize] = unsafe {
+                    core::ptr::read_volatile(
+                        (context.hhdm_offset + physical + page_offset + index) as *const u8,
+                    )
+                };
+            }
+            copied += chunk;
+            if page == last_page {
+                break;
+            }
+            page += PAGE_BYTES;
+        }
+        Some(buffer)
+    }
+
+    /// Validate a net_recv buffer (1514-byte frame cap)
+    /// without copying: range + writable-user leaf on
+    /// every spanned page.
+    fn frame_buffer_valid(context: &UnifiedContext, root: u64, ptr: u64) -> bool {
+        let cap = crate::net::MAX_FRAME_BYTES as u64;
+        if validate_frame_range(ptr, cap).is_err() {
+            return false;
+        }
+        let (first_page, last_page) = write_page_span(ptr, cap);
         let mut page = first_page;
         loop {
             match walk_leaf(context.hhdm_offset, root, page) {
@@ -4308,6 +4879,98 @@ mod unified_guest {
                     fail("state", id);
                 }
             }
+            SYS_NET_SEND if context.production => {
+                // NW-02 frame pipe TX: only the GRANT_NET
+                // holder (the future net service) may send;
+                // init and every other process get -EPERM,
+                // probed in the script. Grant is checked
+                // before any argument validation.
+                let grants = context.spawn.grants_of(pid);
+                if grants & GRANT_NET == 0 {
+                    context.net_dev.eperm += 1;
+                    frame.rax = (-EPERM) as u64;
+                } else if !context.net_dev.present() {
+                    frame.rax = (-ENOENT) as u64;
+                } else if frame.rsi < crate::net::ETH_HEADER_BYTES as u64
+                    || frame.rsi > crate::net::MAX_FRAME_BYTES as u64
+                {
+                    frame.rax = (-EINVAL) as u64;
+                } else if let Some(buffer) = copyin_frame(context, root, frame.rdi, frame.rsi) {
+                    let len = frame.rsi;
+                    frame.rax = match net_tx(&mut context.net_dev, &buffer[..len as usize]) {
+                        Ok(()) => len,
+                        Err(()) => (-EAGAIN) as u64,
+                    };
+                } else {
+                    frame.rax = (-EFAULT) as u64;
+                }
+                context.user_frames[slot] = frame;
+                if context.table.syscall_resume(id).is_err() {
+                    fail("state", id);
+                }
+            }
+            SYS_NET_RECV if context.production => {
+                // NW-02 frame pipe RX: grant-gated like TX,
+                // non-blocking (-EAGAIN when no completed
+                // frame; the service polls/yields).
+                let grants = context.spawn.grants_of(pid);
+                if grants & GRANT_NET == 0 {
+                    context.net_dev.eperm += 1;
+                    frame.rax = (-EPERM) as u64;
+                    if context.net_dev.eperm == 2 {
+                        // Scripted probe pair complete
+                        // (init net_send + net_recv without
+                        // the grant): one exact record.
+                        serial::write_str("[RT-NET-PROBE] status_word=");
+                        serial::write_hex_u64(net_status_word(
+                            context.net_dev.present(),
+                            context.net_dev.tx_frames,
+                            context.net_dev.rx_frames,
+                            context.net_dev.drops,
+                        ));
+                        serial::write_str(" net_send_eperm=1 net_recv_eperm=1 grant=none\r\n");
+                    }
+                } else if !context.net_dev.present() {
+                    frame.rax = (-ENOENT) as u64;
+                } else if frame.rsi != crate::net::MAX_FRAME_BYTES as u64 {
+                    frame.rax = (-EINVAL) as u64;
+                } else if !frame_buffer_valid(context, root, frame.rdi) {
+                    frame.rax = (-EFAULT) as u64;
+                } else {
+                    let mut buffer = [0u8; crate::net::MAX_FRAME_BYTES];
+                    match net_rx(&mut context.net_dev, &mut buffer) {
+                        Ok(len) => {
+                            copyout(context, root, frame.rdi, &buffer[..len]);
+                            frame.rax = len as u64;
+                        }
+                        Err(()) => frame.rax = (-EAGAIN) as u64,
+                    }
+                }
+                context.user_frames[slot] = frame;
+                if context.table.syscall_resume(id).is_err() {
+                    fail("state", id);
+                }
+            }
+            SYS_NET_STATUS if context.production => {
+                // NW-02 status: init-only packed counters;
+                // absent NIC packs present=0, never an
+                // error, so the demo passes without a NIC.
+                if pid != 1 {
+                    frame.rax = (-EPERM) as u64;
+                } else {
+                    context.net_dev.status_queries += 1;
+                    frame.rax = net_status_word(
+                        context.net_dev.present(),
+                        context.net_dev.tx_frames,
+                        context.net_dev.rx_frames,
+                        context.net_dev.drops,
+                    );
+                }
+                context.user_frames[slot] = frame;
+                if context.table.syscall_resume(id).is_err() {
+                    fail("state", id);
+                }
+            }
             _ => {
                 context.enosys += 1;
                 frame.rax = (-ENOSYS) as u64;
@@ -5189,6 +5852,7 @@ mod unified_guest {
                     corrupt_slots: 0,
                 }),
                 store_dev: VirtioBlk::absent(),
+                net_dev: VirtioNet::absent(),
                 store_queue: crate::storage::RequestQueue::new(),
                 ram_frames: 0,
                 node_health_queries: 0,
@@ -6034,6 +6698,126 @@ mod unified_guest {
         });
         debugcon_write_str("[DEBUG] ZYROS_RUNTIME_NODE_ID\r\n");
 
+        // NW-02 virtio-net (ADR-095): discover the legacy
+        // NIC before claiming anything. Absence (or a
+        // modern-only function) is a classed path, not a
+        // failure: no frames are claimed, the frame pipe
+        // reports absent, and the Node v0 demo still
+        // passes. A present device claims its DMA frames
+        // from Buddy with exact before/after audit,
+        // initializes, and proves the raw frame pipe with
+        // one ARP request/reply exchange against the slirp
+        // gateway before first dispatch; a present device
+        // that fails init or the self-test is a classed
+        // retained failure, like the store disk.
+        let (net_buddy_before, _) = match manager.audit() {
+            Ok(accounting) => (accounting.free_frames(), accounting.total_frames()),
+            Err(_) => fail("net-audit", 0),
+        };
+        let mut net_rx_queue_allocation = None;
+        let mut net_tx_queue_allocation = None;
+        let mut net_buffers_allocation = None;
+        let net_dev = match pci_find_virtio(0x1000, 0x1041) {
+            Err(detail) if detail == 0 || detail == 0x1041 => {
+                serial::write_str("[RT-NET-BASE] present=0 class=");
+                serial::write_str(if detail == 0 { "absent" } else { "modern-only" });
+                for (key, value) in [
+                    (" detail=", detail),
+                    (" dma_frames=", 0),
+                    (" buddy_free_before=", net_buddy_before),
+                    (" buddy_free_after=", net_buddy_before),
+                ] {
+                    serial::write_str(key);
+                    serial::write_dec_u64(value);
+                }
+                serial::write_str(" retained=0\r\n");
+                serial::write_str(
+                    "[RT-NET-SELFTEST] result=absent tx=0 rx=0 arp_reply=0 drops=0\r\n",
+                );
+                VirtioNet::absent()
+            }
+            Err(detail) => fail("net-bar", detail),
+            Ok((net_pci_device, net_io_base)) => {
+                let rx_queue = match manager.allocate(2, None) {
+                    Ok(Some(allocation)) => allocation,
+                    _ => fail("net-dma-claim", 0),
+                };
+                let tx_queue = match manager.allocate(2, None) {
+                    Ok(Some(allocation)) => allocation,
+                    _ => fail("net-dma-claim", 1),
+                };
+                let buffers = match manager.allocate(3, None) {
+                    Ok(Some(allocation)) => allocation,
+                    _ => fail("net-dma-claim", 2),
+                };
+                if rx_queue.frame_count() != crate::net::QUEUE_FRAMES_PER_QUEUE
+                    || tx_queue.frame_count() != crate::net::QUEUE_FRAMES_PER_QUEUE
+                    || buffers.frame_count() != crate::net::BUFFER_FRAMES
+                {
+                    fail("net-dma-claim", buffers.frame_count());
+                }
+                let net_buddy_after = match manager.audit() {
+                    Ok(accounting) => accounting.free_frames(),
+                    Err(_) => fail("net-audit", 1),
+                };
+                if net_buddy_before - net_buddy_after != crate::net::DMA_FRAMES {
+                    fail("net-dma-claim", net_buddy_before - net_buddy_after);
+                }
+                let mut dev = match virtio_net_init(
+                    net_pci_device,
+                    net_io_base,
+                    rx_queue.physical_start(),
+                    tx_queue.physical_start(),
+                    buffers.physical_start(),
+                    hhdm_offset,
+                ) {
+                    Ok(dev) => dev,
+                    Err(detail) => fail("net-init", detail),
+                };
+                net_rx_queue_allocation = Some(rx_queue);
+                net_tx_queue_allocation = Some(tx_queue);
+                net_buffers_allocation = Some(buffers);
+                serial::write_str("[RT-NET-BASE] present=1 pci_device=");
+                serial::write_dec_u64(dev.pci_device);
+                serial::write_str(" io_base=");
+                serial::write_hex_u64(u64::from(dev.io_base));
+                serial::write_str(" mac=");
+                write_mac(&dev.mac);
+                for (key, value) in [
+                    (" rx_queue_size=", u64::from(dev.rx_queue_size)),
+                    (" tx_queue_size=", u64::from(dev.tx_queue_size)),
+                    (" rx_buffers=", crate::net::RX_BUFFERS as u64),
+                    (" tx_buffers=", crate::net::TX_BUFFERS as u64),
+                    (" dma_frames=", crate::net::DMA_FRAMES),
+                    (" buddy_free_before=", net_buddy_before),
+                    (" buddy_free_after=", net_buddy_after),
+                ] {
+                    serial::write_str(key);
+                    serial::write_dec_u64(value);
+                }
+                serial::write_str(" features=mac retained=1\r\n");
+                let (gateway_mac, rx_len) = match net_selftest(&mut dev) {
+                    Ok(proof) => proof,
+                    Err(detail) => fail("net-selftest", detail),
+                };
+                serial::write_str(
+                    "[RT-NET-SELFTEST] result=ok tx=1 rx=1 arp_reply=1 gateway=10.0.2.2 gateway_mac=",
+                );
+                write_mac(&gateway_mac);
+                for (key, value) in [
+                    (" tx_len=", 60),
+                    (" rx_len=", rx_len),
+                    (" drops=", dev.drops),
+                ] {
+                    serial::write_str(key);
+                    serial::write_dec_u64(value);
+                }
+                serial::write_str("\r\n");
+                dev
+            }
+        };
+        debugcon_write_str("[DEBUG] ZYROS_RUNTIME_NET_BASE\r\n");
+
         // One queue: workers 1-4 then init id 5, all Ready
         // before the single arming, so init is concurrent from
         // the first dispatch cycle.
@@ -6105,6 +6889,7 @@ mod unified_guest {
                 store: store_state,
                 store_dev,
                 store_queue,
+                net_dev,
                 ram_frames: store_ram_frames,
                 node_health_queries: 0,
                 kill_pending: 0,
@@ -6651,6 +7436,15 @@ mod unified_guest {
                 && context.store_queue.is_empty()
                 && context.store.record.node_id != 0
                 && context.node_health_queries == 1
+                && context.net_dev.eperm == 2
+                && context.net_dev.status_queries == 1
+                && context.net_dev.drops == 0
+                && ((context.net_dev.present()
+                    && context.net_dev.tx_frames == 1
+                    && context.net_dev.rx_frames == 1)
+                    || (!context.net_dev.present()
+                        && context.net_dev.tx_frames == 0
+                        && context.net_dev.rx_frames == 0))
                 && context.ram_frames > 0;
             let non_clean = (terminal == 1 && context.init_faults == 1) || terminal == 2;
             if !common {
@@ -6734,6 +7528,12 @@ mod unified_guest {
                             && context.store_queue.submitted() == 21
                             && context.store.record.note_bytes() == b"hello-zyros",
                         23,
+                    ),
+                    (
+                        context.net_dev.eperm == 2
+                            && context.net_dev.status_queries == 1
+                            && context.net_dev.drops == 0,
+                        24,
                     ),
                     (
                         context.supervisor.starts() == 8
@@ -6843,6 +7643,9 @@ mod unified_guest {
         // DMA frames are likewise retained for the boot.
         core::mem::forget(queue_allocation);
         core::mem::forget(bounce_allocation);
+        core::mem::forget(net_rx_queue_allocation);
+        core::mem::forget(net_tx_queue_allocation);
+        core::mem::forget(net_buffers_allocation);
 
         let context = ctx();
         let table = &context.table;
@@ -6978,6 +7781,17 @@ mod unified_guest {
             store_requests: context.store_queue.submitted(),
             node_id: context.store.record.node_id,
             node_health_queries: context.node_health_queries,
+            net_present: u64::from(context.net_dev.present()),
+            net_tx_frames: context.net_dev.tx_frames,
+            net_rx_frames: context.net_dev.rx_frames,
+            net_drops: context.net_dev.drops,
+            net_eperm: context.net_dev.eperm,
+            net_status_queries: context.net_dev.status_queries,
+            net_dma_frames: if context.net_dev.present() {
+                crate::net::DMA_FRAMES
+            } else {
+                0
+            },
         }
     }
 }
@@ -7578,6 +8392,31 @@ zyros_init_blob_start:
         jne zyros_init_blob_bad
         or r15, 2
         mov qword ptr [r12 + 24], r15
+        // NW-02 ABI v0.8 probes: net_status (init-only)
+        // packs present|tx<<8|rx<<16|drops<<24; after the
+        // kernel ARP self-test that is exactly 0x10101 with
+        // a NIC and 0 without one (absent boot still
+        // passes). net_send/net_recv without GRANT_NET
+        // (init never touches frames) -> -EPERM.
+        mov eax, 17
+        int 0x80
+        cmp rax, 0x10101
+        je zyros_init_blob_net_ok
+        test rax, rax
+        jne zyros_init_blob_bad
+zyros_init_blob_net_ok:
+        mov eax, 15
+        lea rdi, [r12 + 768]
+        mov esi, 60
+        int 0x80
+        cmp rax, -1
+        jne zyros_init_blob_bad
+        mov eax, 16
+        lea rdi, [r12 + 768]
+        mov esi, 1514
+        int 0x80
+        cmp rax, -1
+        jne zyros_init_blob_bad
         cmp qword ptr [r12], rbx
         jne zyros_init_blob_bad
         // NV-02: spawn unknown image -> -ENOENT.

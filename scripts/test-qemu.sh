@@ -176,6 +176,24 @@ fi
 # (local controls); the fresh-image boot 1 still runs unless
 # QEMU_TEST_SKIP_BOOT1=1 (corruption/reuse controls).
 DISK_ARGS=()
+# NW-02: the normal profile also carries a legacy
+# virtio-net NIC on QEMU user-net (slirp) with a fixed
+# guest MAC for record stability. The kernel ARP
+# self-test talks to the slirp gateway (10.0.2.2)
+# internally; no host network is involved.
+# QEMU_TEST_NO_NIC=1 is the absent-NIC control: no NIC
+# device at all, and the Node v0 demo must still pass.
+NET_ARGS=()
+if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
+  if [[ "${QEMU_TEST_NO_NIC:-0}" == "1" ]]; then
+    NET_ARGS=(-nic none)
+  else
+    NET_ARGS=(
+      -netdev user,id=nw02net
+      -device virtio-net-pci,netdev=nw02net,disable-modern=on,mac=52:54:00:12:34:56
+    )
+  fi
+fi
 if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
   DISK_IMAGE="${QEMU_TEST_DISK_IMAGE:-build/qemu-normal-disk.img}"
   if [[ "${QEMU_TEST_SKIP_BOOT1:-0}" != "1" ]]; then
@@ -198,6 +216,7 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
         -device isa-debug-exit,iobase=0x501,iosize=0x04 \
         -drive "file=$DISK_IMAGE,format=raw,if=none,id=nv07disk,cache=writethrough" \
         -device virtio-blk-pci,drive=nv07disk,disable-modern=on \
+        "${NET_ARGS[@]}" \
         -monitor none \
         -no-reboot \
         -no-shutdown >build/qemu-normal-boot1-stdout.log 2>&1
@@ -212,6 +231,8 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
         || ! grep -Fq 'note: hello-zyros' build/qemu-normal-boot1.log \
         || ! grep -Eq '\[RT-NODE-ID\] id=0x[0-9a-f]{16} boot_count=1 generated=1 persisted=1' build/qemu-normal-boot1.log \
         || ! grep -Fq '[RT-HEALTH]' build/qemu-normal-boot1.log \
+        || ! grep -Fq '[RT-NET-BASE]' build/qemu-normal-boot1.log \
+        || ! grep -Fq '[RT-NET-SELFTEST]' build/qemu-normal-boot1.log \
         || ! grep -Fq '[RT-RESULT] terminal=clean' build/qemu-normal-boot1.log; then
       echo "BOOT DIAGNOSIS: NV-07 boot 1 on the fresh disk failed (status $BOOT1_STATUS)." >&2
       cat build/qemu-normal-boot1.log 2>/dev/null || true
@@ -240,6 +261,7 @@ timeout --signal=TERM --kill-after=2s "${TIMEOUT_SECONDS}s" \
     -global isa-debugcon.iobase=0xe9 \
     -device isa-debug-exit,iobase=0x501,iosize=0x04 \
     "${DISK_ARGS[@]}" \
+    "${NET_ARGS[@]}" \
     -d guest_errors,cpu_reset \
     -D "$QEMU_LOG" \
     -monitor none \
@@ -1600,7 +1622,7 @@ fi
 # profile only. Capacity-fallback profiles carry exactly one
 # [RT-SKIP]; every other isolated profile carries zero [RT-.
 if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
-  for RT_RECORD in '[RT-BASE]' '[RT-APIC]' '[RT-INIT-BASE]' '[RT-STORE-BASE]' '[RT-LIVE]' '[RT-INIT-EXIT]' '[RT-RESULT]' '[RT-POWER]' '[RT-NODE-ID]' '[RT-HEALTH]' '[RT-STORE-WRITE]' '[RT-STORE-FLUSH]'; do
+  for RT_RECORD in '[RT-BASE]' '[RT-APIC]' '[RT-INIT-BASE]' '[RT-STORE-BASE]' '[RT-LIVE]' '[RT-INIT-EXIT]' '[RT-RESULT]' '[RT-POWER]' '[RT-NODE-ID]' '[RT-HEALTH]' '[RT-STORE-WRITE]' '[RT-STORE-FLUSH]' '[RT-NET-BASE]' '[RT-NET-SELFTEST]' '[RT-NET-PROBE]'; do
     if [[ "$(grep -Fc "$RT_RECORD" "$SERIAL_LOG" 2>/dev/null || true)" -ne 1 ]]; then
       echo "BOOT DIAGNOSIS: NV-01b record $RT_RECORD is missing or duplicated in normal boot." >&2
       exit 1
@@ -1642,7 +1664,7 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
     echo "BOOT DIAGNOSIS: NV-01b failure, skip, init-kill, watchdog or stale init-live record present in normal boot." >&2
     exit 1
   fi
-  if ! grep -Eq '\[RT-RESULT\] terminal=clean ticks=[1-9][0-9]* .*spurious=0 .*dispatcher_ticks=0 irq_ticks=0 .*buddy_delta=100 .*retained=1 if=0' "$SERIAL_LOG" 2>/dev/null; then
+  if ! grep -Eq '\[RT-RESULT\] terminal=clean ticks=[1-9][0-9]* .*spurious=0 .*dispatcher_ticks=0 irq_ticks=0 .*buddy_delta=(100|116) .*retained=1 if=0' "$SERIAL_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: NV-01b clean terminal evidence is missing or inconsistent." >&2
     exit 1
   fi

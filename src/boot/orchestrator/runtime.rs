@@ -697,8 +697,15 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         Err(_) => fail("audit", 5),
     };
     let buddy_delta = buddy_free_before - after.free_frames();
-    if buddy_delta != crate::runtime::BUDDY_DELTA_FRAMES
-        || after.allocated_frames() - buddy_alloc_before != buddy_delta
+    // NW-02: the exact delta depends on NIC presence
+    // (116 present, 100 absent); anything else, or a
+    // delta that disagrees with the snapshot, fails.
+    let expected_delta = if snapshot.net_present == 1 {
+        crate::runtime::BUDDY_DELTA_FRAMES
+    } else {
+        crate::runtime::BUDDY_DELTA_ABSENT_FRAMES
+    };
+    if buddy_delta != expected_delta || after.allocated_frames() - buddy_alloc_before != buddy_delta
     {
         fail("accounting", buddy_delta);
     }
@@ -776,6 +783,13 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         store_requests: snapshot.store_requests,
         node_id_present: u64::from(snapshot.node_id != 0),
         node_health_queries: snapshot.node_health_queries,
+        net_present: snapshot.net_present,
+        net_tx_frames: snapshot.net_tx_frames,
+        net_rx_frames: snapshot.net_rx_frames,
+        net_drops: snapshot.net_drops,
+        net_eperm: snapshot.net_eperm,
+        net_status_queries: snapshot.net_status_queries,
+        net_dma_frames: snapshot.net_dma_frames,
         buddy_delta_frames: buddy_delta,
         init_preemptions: snapshot.preempts[4],
         init_dispatches: snapshot.init_dispatches,
@@ -955,6 +969,13 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" store_dma_frames=", snapshot.store_dma_frames),
         (" store_requests=", snapshot.store_requests),
         (" node_health=", snapshot.node_health_queries),
+        (" net_present=", snapshot.net_present),
+        (" net_tx=", snapshot.net_tx_frames),
+        (" net_rx=", snapshot.net_rx_frames),
+        (" net_drops=", snapshot.net_drops),
+        (" net_eperm=", snapshot.net_eperm),
+        (" net_status=", snapshot.net_status_queries),
+        (" net_dma_frames=", snapshot.net_dma_frames),
     ] {
         serial::write_str(key);
         serial::write_dec_u64(value);

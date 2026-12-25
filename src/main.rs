@@ -13,6 +13,18 @@ mod cr3sched;
 #[cfg(not(feature = "qemu-cr3-rollback-test"))]
 mod gate;
 mod memory;
+/// NW-02 (ADR-095): net protocol model declared in the
+/// production guest for the kernel virtio-net adapter's
+/// raw ARP self-test; same cfg as `storage`/`unified`.
+#[cfg(any(
+    feature = "qemu-unified-sched-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
+))]
+mod net;
 #[cfg(any(
     feature = "qemu-user-process-test",
     feature = "qemu-user-preempt-test",

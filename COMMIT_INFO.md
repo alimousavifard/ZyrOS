@@ -1,3 +1,29 @@
+## NW-02 — virtio-net device and frame pipe
+
+- `feat(net): add virtio-net device and frame pipe in normal boot (NW-02)`
+- Based on `488d217` on `main`. NW-01 accepted:
+  PR #32, exact-commit CI Run #457 green (all 34
+  profiles), squash-merged `488d217`, version
+  `0.1.0`. Acceptance recorded in STATUS, README,
+  PROJECT_COMPLETION, WBS, ADR-094/095 and the
+  decisions index.
+- NW-02 (ADR-095, no new profile; count stays 34;
+  version stays `0.1.0`; no `ci.yml` change): legacy
+  virtio-net over PCI config ports (polling, only
+  VIRTIO_NET_F_MAC, MAC from config space), RX/TX
+  queues with NW-01 buffer ownership, 16 retained
+  Buddy DMA frames exact (delta 116 present / 100
+  absent; design estimate 10 corrected at queue size
+  256), ABI v0.8 grant-gated frame pipe
+  (`net_send`/`net_recv` 15/16, grant bit 8) plus
+  init-only `net_status` (17), kernel ARP self-test
+  against the slirp gateway in normal boot, init
+  `-EPERM` probes, absent/modern-only NIC classed
+  with the Node v0 demo still passing, harness
+  user-net with fixed MAC, `check_network.py` replay
+  through the existing runtime step. No guest
+  protocol stack yet (NW-03).
+
 ## NW-01 — Net protocol model, host-only
 
 - `feat(net): add host-only net protocol model (NW-01)`

@@ -57,7 +57,7 @@ a higher level until its dependencies and design are understood.
 | `ZYR.04.01` | Versioned System API | Contract design required |
 | `ZYR.04.02` | Identity and local authorization | Hosted contracts and architecture; native runtime future work |
 | `ZYR.04.03` | Storage and filesystem services | Not implemented |
-| `ZYR.04.04` | Networking and service lifecycle | In progress: NW-01 net protocol model candidate pending CI (ADR-094, host-only Ethernet/ARP/IPv4/ICMP/UDP, 34 profiles, version 0.1.0); no NIC driver or guest networking yet |
+| `ZYR.04.04` | Networking and service lifecycle | In progress: NW-01 net protocol model accepted (ADR-094, PR #32, Run #457, merged `488d217`); NW-02 virtio-net device + grant-gated frame pipe candidate pending CI (ADR-095, raw ARP self-test, absent-NIC demo still passes, 34 profiles, version 0.1.0); no guest protocol stack yet (NW-03) |
 | `ZYR.04.05` | Update, recovery and observability services | Partial diagnostics only; service runtime future work |
 
 ## 5. Intelligence Core — `ZYR.05`

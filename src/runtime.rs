@@ -77,10 +77,23 @@ pub const INIT_FRAMES: u64 = 10;
 /// (the storage model's `DMA_FRAMES`, duplicated so this
 /// model stays standalone).
 pub const DMA_FRAMES: u64 = 5;
-/// Exact Buddy frame delta of the whole runtime construction:
-/// arena, stacks, tables, init and the NV-07 DMA frames.
-pub const BUDDY_DELTA_FRAMES: u64 =
-    ARENA_FRAMES + WORKERS * STACK_FRAMES_PER_WORKER + TABLE_FRAMES + INIT_FRAMES + DMA_FRAMES;
+/// NW-02 net DMA frames retained when a NIC is present:
+/// 2 order-2 virtqueues + 8 packet-buffer frames (the net
+/// model's `DMA_FRAMES`, duplicated standalone). An absent
+/// NIC claims none and the Node v0 demo still passes.
+pub const NET_DMA_FRAMES: u64 = 16;
+/// Exact Buddy frame delta of the whole runtime construction
+/// with the NIC present: arena, stacks, tables, init, the
+/// NV-07 DMA frames and the NW-02 net DMA frames (116).
+pub const BUDDY_DELTA_FRAMES: u64 = ARENA_FRAMES
+    + WORKERS * STACK_FRAMES_PER_WORKER
+    + TABLE_FRAMES
+    + INIT_FRAMES
+    + DMA_FRAMES
+    + NET_DMA_FRAMES;
+/// Exact Buddy delta with the NIC absent (100, the NV-08
+/// total): no net frames are claimed.
+pub const BUDDY_DELTA_ABSENT_FRAMES: u64 = BUDDY_DELTA_FRAMES - NET_DMA_FRAMES;
 /// Guard pages in the worker-stack window (one below each stack
 /// plus one trailing guard), all non-present.
 pub const GUARD_PAGES: u64 = WORKERS + 1;
@@ -91,14 +104,14 @@ pub const SLEEPS_TOTAL: u64 = 13;
 /// Exact requested sleep ticks: workers 2*(4+8+12+16) + init 42.
 pub const SLEEP_REQUESTED_TOTAL: u64 = 124;
 /// Resumable syscalls plus blocking waits/ipc/opcmd blocks
-/// across init and children through NV-06; each blocking
+/// across init and children through NW-02; each blocking
 /// wait/recv/opcmd replaces its immediate resume.
-pub const RESUMES_PLUS_WAIT_BLOCKS: u64 = 530;
+pub const RESUMES_PLUS_WAIT_BLOCKS: u64 = 533;
 /// Entity exits: workers + init + 28 children.
 pub const EXITS_TOTAL: u64 = 34;
 /// Total init syscalls including supervision, the operator
-/// phase and exit.
-pub const INIT_SYSCALLS_TOTAL: u64 = 124;
+/// phase, the NW-02 net probes and exit.
+pub const INIT_SYSCALLS_TOTAL: u64 = 127;
 /// Children spawned/reaped in the production script.
 pub const CHILDREN_TOTAL: u64 = 29;
 /// Locked heap blocks per worker (schedpol script).
@@ -250,6 +263,13 @@ pub struct RuntimeEvidence {
     pub store_requests: u64,
     pub node_id_present: u64,
     pub node_health_queries: u64,
+    pub net_present: u64,
+    pub net_tx_frames: u64,
+    pub net_rx_frames: u64,
+    pub net_drops: u64,
+    pub net_eperm: u64,
+    pub net_status_queries: u64,
+    pub net_dma_frames: u64,
     pub buddy_delta_frames: u64,
     pub init_preemptions: u64,
     pub init_dispatches: u64,
@@ -354,7 +374,20 @@ impl RuntimeEvidence {
             && self.store_requests == 21
             && self.node_id_present == 1
             && self.node_health_queries == 1
-            && self.buddy_delta_frames == BUDDY_DELTA_FRAMES
+            && self.net_eperm == 2
+            && self.net_status_queries == 1
+            && ((self.net_present == 1
+                && self.net_tx_frames == 1
+                && self.net_rx_frames == 1
+                && self.net_drops == 0
+                && self.net_dma_frames == NET_DMA_FRAMES
+                && self.buddy_delta_frames == BUDDY_DELTA_FRAMES)
+                || (self.net_present == 0
+                    && self.net_tx_frames == 0
+                    && self.net_rx_frames == 0
+                    && self.net_drops == 0
+                    && self.net_dma_frames == 0
+                    && self.buddy_delta_frames == BUDDY_DELTA_ABSENT_FRAMES))
             && self.init_preemptions >= MIN_PREEMPTIONS_PER_ENTITY
             && self.init_dispatches
                 == self.init_preemptions
@@ -627,6 +660,13 @@ mod tests {
             store_requests: 21,
             node_id_present: 1,
             node_health_queries: 1,
+            net_present: 1,
+            net_tx_frames: 1,
+            net_rx_frames: 1,
+            net_drops: 0,
+            net_eperm: 2,
+            net_status_queries: 1,
+            net_dma_frames: NET_DMA_FRAMES,
             buddy_delta_frames: BUDDY_DELTA_FRAMES,
             init_preemptions: 10,
             init_dispatches: 10
@@ -646,6 +686,24 @@ mod tests {
             init_exit_code: 0,
             init_faults: 0,
         }
+    }
+
+    #[test]
+    fn absent_nic_evidence_is_clean_with_absent_delta() {
+        let mut evidence = clean_evidence(100);
+        evidence.net_present = 0;
+        evidence.net_tx_frames = 0;
+        evidence.net_rx_frames = 0;
+        evidence.net_dma_frames = 0;
+        evidence.buddy_delta_frames = BUDDY_DELTA_ABSENT_FRAMES;
+        assert!(evidence.is_clean());
+        // Present NIC with the absent delta (or the reverse)
+        // is an accounting mismatch, never clean.
+        evidence.buddy_delta_frames = BUDDY_DELTA_FRAMES;
+        assert!(!evidence.is_clean());
+        let mut present = clean_evidence(100);
+        present.buddy_delta_frames = BUDDY_DELTA_ABSENT_FRAMES;
+        assert!(!present.is_clean());
     }
 
     fn live_model(ticks: u64) -> RuntimeModel {
@@ -670,7 +728,9 @@ mod tests {
         assert_eq!(USERS, 1);
         assert_eq!(ENTITIES, 5);
         assert_eq!(TICK_CAP, 1024);
-        assert_eq!(BUDDY_DELTA_FRAMES, 64 + 16 + 5 + 10 + 5);
+        assert_eq!(BUDDY_DELTA_FRAMES, 64 + 16 + 5 + 10 + 5 + 16);
+        assert_eq!(BUDDY_DELTA_FRAMES, 116);
+        assert_eq!(BUDDY_DELTA_ABSENT_FRAMES, 100);
         assert_eq!(INIT_FRAMES, 10);
         assert_eq!(INIT_PID, 1);
         assert_eq!(GUARD_PAGES, 5);
