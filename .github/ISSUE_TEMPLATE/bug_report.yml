@@ -1,0 +1,80 @@
+name: Bug report
+description: Report a reproducible defect in accepted ZyrOS behavior.
+title: "fix(scope): "
+labels: ["type: bug", "status: triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report security vulnerabilities here. See the Security Model
+        and Repository Governance Standard for the current disclosure route.
+  - type: input
+    id: revision
+    attributes:
+      label: Exact revision
+      description: Full commit SHA, tag, or CI run where the defect was observed.
+      placeholder: e.g. 5677a34109343a16c59b6fe3f8ba7d487f2466a9
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - kernel
+        - boot
+        - memory
+        - scheduler
+        - platform
+        - intelligence
+        - device-fabric
+        - experience
+        - security
+        - ci
+        - docs
+        - release
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Host OS, QEMU version and machine configuration, toolchain versions.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: Exact commands, in order, from a clean checkout.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include relevant serial log records verbatim.
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact
+      description: Severity, affected profiles or paths, and any workaround.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I checked docs/STATUS.md and this is accepted behavior, not a candidate or planned feature.
+          required: true
+        - label: I searched existing issues for a duplicate.
+          required: true

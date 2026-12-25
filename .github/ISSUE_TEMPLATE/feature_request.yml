@@ -1,0 +1,53 @@
+name: Feature proposal
+description: Propose a new capability within an existing ZyrOS boundary.
+title: "feat(scope): "
+labels: ["type: feature", "status: triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: The user or system need, stated without assuming the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Use case
+      description: Who uses this, in what environment, and how success is observed.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Proposed scope
+      description: What changes, and what explicitly does not change.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: true
+  - type: input
+    id: wbs
+    attributes:
+      label: WBS / ADR references
+      description: Relevant identifiers from docs/WORK_BREAKDOWN_STRUCTURE.md, or "none".
+    validations:
+      required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: Security and boundary impact
+      description: Capabilities, isolation, fail-closed behavior, and kernel independence.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Exact tests, profiles, or evidence that would prove this done.
+    validations:
+      required: true

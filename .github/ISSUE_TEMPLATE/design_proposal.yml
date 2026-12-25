@@ -1,0 +1,50 @@
+name: Design / ADR proposal
+description: Propose an architecture decision or a change to a recorded boundary.
+title: "docs(adr): "
+labels: ["type: docs", "status: triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form when a change affects architecture, security
+        boundaries, public interfaces, or roadmap sequencing. Accepted
+        decisions are recorded as ADRs in docs/decisions/.
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Forces, constraints, and current accepted state with evidence.
+    validations:
+      required: true
+  - type: textarea
+    id: decision
+    attributes:
+      label: Proposed decision
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and why they were rejected
+    validations:
+      required: true
+  - type: textarea
+    id: consequences
+    attributes:
+      label: Consequences
+      description: Positive, negative, and migration effects. Name any NO-GO boundary affected.
+    validations:
+      required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: Validation plan
+      description: How the decision will be proven, including what remains unproven.
+    validations:
+      required: true
+  - type: input
+    id: wbs
+    attributes:
+      label: WBS references
+    validations:
+      required: true
