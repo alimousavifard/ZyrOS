@@ -19,7 +19,8 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md](RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md) | Physical memory-map, reservation, PMM, HHDM, page-table and Buddy accounting baseline |
 | [DEVELOPMENT_EFFICIENCY.md](DEVELOPMENT_EFFICIENCY.md) | CI timing baseline, warning debt and developer-feedback improvement backlog |
 | [ENGINEERING_STANDARDS.md](ENGINEERING_STANDARDS.md) | WBS numbering, modularity, architecture, lifecycle, acceptance and package-version policy |
-| [REPOSITORY_GOVERNANCE.md](REPOSITORY_GOVERNANCE.md) | Branches, commits, pull requests, labels, milestones, tags, metadata and repository controls |\n| [RELEASE_POLICY.md](RELEASE_POLICY.md) | Authoritative product release versioning, gates, exact-commit validation, artifacts, checksums and publication procedure |
+| [REPOSITORY_GOVERNANCE.md](REPOSITORY_GOVERNANCE.md) | Branches, commits, pull requests, labels, milestones, tags, metadata and repository controls |
+| [RELEASE_POLICY.md](RELEASE_POLICY.md) | Authoritative product release versioning, gates, exact-commit validation, artifacts, checksums and publication procedure |
 | [WORK_BREAKDOWN_STRUCTURE.md](WORK_BREAKDOWN_STRUCTURE.md) | Product-oriented WBS dictionary and active work-package definitions |
 | [RESOURCE_BUDGET_CONTRACT_TEMPLATE.md](RESOURCE_BUDGET_CONTRACT_TEMPLATE.md) | Review template for subsystem/workload budgets; not runtime configuration |
 | [ROADMAP.md](ROADMAP.md) | Milestones, dependencies and acceptance gates |
@@ -45,7 +46,8 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 - `DEVICE_MODEL.md` defines the proposed Node/Device vocabulary; it does not claim implementation.
 - `STATUS.md` is the source of truth for current implementation and validation.
 - `ROADMAP.md` is a plan, not a claim that planned capabilities exist.
-- `ENGINEERING_STANDARDS.md` is the source of truth for stable WBS identifiers, modularity rules and package-version policy.\n- `RELEASE_POLICY.md` is the source of truth for product releases, release gates, artifact integrity and publication.
+- `ENGINEERING_STANDARDS.md` is the source of truth for stable WBS identifiers, modularity rules and package-version policy.
+- `RELEASE_POLICY.md` is the source of truth for product releases, release gates, artifact integrity and publication.
 - `REPOSITORY_GOVERNANCE.md` is the source of truth for repository workflow, branch/commit/PR conventions and metadata.
 - `WORK_BREAKDOWN_STRUCTURE.md` is the current product-oriented WBS dictionary; legacy milestone names remain aliases.
 - `IMPLEMENTATION_COMMIT_PLAN.md` proposes reviewable commit boundaries; it does not mean the listed work has been completed.
