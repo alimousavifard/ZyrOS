@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! NV-07 persistent storage model (ADR-092): block layer,
+//! NV-07/NV-08 persistent storage model (ADR-092/093): block layer,
 //! ramdisk and a deliberately tiny append-slot filesystem.
 //!
 //! Pure, allocation-free host model, standalone via
@@ -42,8 +42,16 @@ pub const QUEUE_DEPTH: usize = 4;
 pub const DMA_FRAMES: u64 = 5;
 /// Record magic, sector bytes 0..8.
 pub const RECORD_MAGIC: &[u8; 8] = b"ZYROSFS1";
-/// Record format version stored at bytes 8..12.
-pub const RECORD_VERSION: u32 = 1;
+/// Record format version stored at bytes 8..12. NV-08
+/// writes version 2 (adds the persistent node identity at
+/// bytes 100..108, formerly zero padding); version 1
+/// records from NV-07 disks still decode, with node_id 0
+/// meaning "identity not yet generated".
+pub const RECORD_VERSION: u32 = 2;
+/// Legacy NV-07 record version, still accepted on decode.
+pub const RECORD_VERSION_V1: u32 = 1;
+/// Byte offset of the node identity inside a v2 record.
+pub const NODE_ID_OFFSET: usize = 100;
 /// Byte offset of the note payload inside a record sector.
 pub const NOTE_OFFSET: usize = 32;
 /// Byte offset of the CRC-32 inside a record sector. The CRC
@@ -75,6 +83,9 @@ pub fn sector_crc(sector: &[u8; SECTOR_BYTES]) -> u32 {
 pub struct Record {
     pub seq: u64,
     pub boot_count: u64,
+    /// Persistent node identity (NV-08); 0 only in a v1
+    /// record or before first-boot generation.
+    pub node_id: u64,
     pub note_len: usize,
     pub note: [u8; NOTE_MAX_BYTES],
 }
@@ -83,6 +94,7 @@ impl Record {
     pub const EMPTY: Self = Self {
         seq: 0,
         boot_count: 0,
+        node_id: 0,
         note_len: 0,
         note: [0; NOTE_MAX_BYTES],
     };
@@ -112,6 +124,24 @@ pub fn note_is_valid(note: &[u8]) -> bool {
         && note.iter().all(|&byte| (0x20..=0x7e).contains(&byte))
 }
 
+/// Generate a node identity from a guest-supplied entropy
+/// seed (TSC mixed with discovered device/root facts at
+/// first boot). SplitMix64 finalizer; the result is never
+/// zero, so 0 stays the unambiguous "not generated" value.
+/// This is an identity, not a secret: it is reported on the
+/// console and in records by design.
+pub fn generate_node_id(seed: u64) -> u64 {
+    let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    if z == 0 {
+        0x5a59_524f_5330_3031
+    } else {
+        z
+    }
+}
+
 /// Encode one record into a zeroed sector with its CRC.
 pub fn encode_record(record: &Record) -> [u8; SECTOR_BYTES] {
     let mut sector = [0u8; SECTOR_BYTES];
@@ -120,6 +150,7 @@ pub fn encode_record(record: &Record) -> [u8; SECTOR_BYTES] {
     sector[12..16].copy_from_slice(&(record.note_len as u32).to_le_bytes());
     sector[16..24].copy_from_slice(&record.seq.to_le_bytes());
     sector[24..32].copy_from_slice(&record.boot_count.to_le_bytes());
+    sector[NODE_ID_OFFSET..NODE_ID_OFFSET + 8].copy_from_slice(&record.node_id.to_le_bytes());
     sector[NOTE_OFFSET..NOTE_OFFSET + record.note_len]
         .copy_from_slice(&record.note[..record.note_len]);
     let crc = sector_crc(&sector);
@@ -139,12 +170,27 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
         sector[CRC_OFFSET + 2],
         sector[CRC_OFFSET + 3],
     ]);
+    let version = u32::from_le_bytes([sector[8], sector[9], sector[10], sector[11]]);
     if &sector[..8] != RECORD_MAGIC
-        || u32::from_le_bytes([sector[8], sector[9], sector[10], sector[11]]) != RECORD_VERSION
+        || (version != RECORD_VERSION && version != RECORD_VERSION_V1)
         || stored_crc != sector_crc(sector)
     {
         return (SlotClass::Corrupt, None);
     }
+    let node_id = if version == RECORD_VERSION {
+        u64::from_le_bytes([
+            sector[NODE_ID_OFFSET],
+            sector[NODE_ID_OFFSET + 1],
+            sector[NODE_ID_OFFSET + 2],
+            sector[NODE_ID_OFFSET + 3],
+            sector[NODE_ID_OFFSET + 4],
+            sector[NODE_ID_OFFSET + 5],
+            sector[NODE_ID_OFFSET + 6],
+            sector[NODE_ID_OFFSET + 7],
+        ])
+    } else {
+        0
+    };
     let note_len = u32::from_le_bytes([sector[12], sector[13], sector[14], sector[15]]) as usize;
     let seq = u64::from_le_bytes([
         sector[16], sector[17], sector[18], sector[19], sector[20], sector[21], sector[22],
@@ -161,13 +207,22 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
         || sector[NOTE_OFFSET + note_len..CRC_OFFSET]
             .iter()
             .any(|&byte| byte != 0)
-        || sector[CRC_OFFSET + 4..].iter().any(|&byte| byte != 0)
+        || (version == RECORD_VERSION && node_id == 0)
+        || sector[CRC_OFFSET + 4..NODE_ID_OFFSET]
+            .iter()
+            .any(|&byte| byte != 0)
+        || sector[NODE_ID_OFFSET + 8..].iter().any(|&byte| byte != 0)
+        || (version == RECORD_VERSION_V1
+            && sector[NODE_ID_OFFSET..NODE_ID_OFFSET + 8]
+                .iter()
+                .any(|&byte| byte != 0))
     {
         return (SlotClass::Corrupt, None);
     }
     let mut record = Record {
         seq,
         boot_count,
+        node_id,
         note_len,
         note: [0; NOTE_MAX_BYTES],
     };
@@ -454,6 +509,25 @@ impl StoreState {
         }
     }
 
+    /// Whether the mounted record already carries a node
+    /// identity (false on a fresh disk or an NV-07 v1 disk).
+    pub fn has_node_id(&self) -> bool {
+        self.record.node_id != 0
+    }
+
+    /// Boot record carrying `node_id` when the mounted
+    /// record has none yet (first boot / v1 upgrade); an
+    /// existing identity is always preserved verbatim, so
+    /// the identity is stable across reboots and torn
+    /// appends fall back to the last-good identity.
+    pub fn boot_record_with_identity(&self, generated: u64) -> Record {
+        let mut record = self.boot_record();
+        if record.node_id == 0 {
+            record.node_id = generate_node_id(generated);
+        }
+        record
+    }
+
     /// The record to append for `write note`, or `None` for
     /// an invalid note (nothing is appended then).
     pub fn note_record(&self, note: &[u8]) -> Option<Record> {
@@ -463,6 +537,7 @@ impl StoreState {
         let mut record = Record {
             seq: self.record.seq + 1,
             boot_count: self.record.boot_count,
+            node_id: self.record.node_id,
             note_len: note.len(),
             note: [0; NOTE_MAX_BYTES],
         };
@@ -487,6 +562,7 @@ mod tests {
         let mut out = Record {
             seq,
             boot_count: boot,
+            node_id: 0x5a59_524f_5330_3031,
             note_len: note.len(),
             note: [0; NOTE_MAX_BYTES],
         };
@@ -555,7 +631,7 @@ mod tests {
             let mut state = StoreState::mount(&scan);
             assert_eq!(state.record.boot_count, boot - 1);
             assert_eq!(state.note_at_boot, boot > 1);
-            let boot_record = state.boot_record();
+            let boot_record = state.boot_record_with_identity(0x1234);
             assert!(disk.write_sector(state.next_slot as u64, &encode_record(&boot_record)));
             assert!(disk.flush());
             state.commit_append(boot_record);
@@ -617,5 +693,49 @@ mod tests {
         assert_eq!(queue.complete(), None);
         assert_eq!((queue.submitted(), queue.completed()), (4, 4));
         assert_eq!(DMA_FRAMES, 5);
+    }
+
+    #[test]
+    fn node_identity_generation_and_v1_upgrade() {
+        assert_ne!(generate_node_id(0), 0);
+        assert_eq!(generate_node_id(42), generate_node_id(42));
+        assert_ne!(generate_node_id(42), generate_node_id(43));
+        // A v1 sector (NV-07 disk) decodes with node_id 0.
+        let mut sector = encode_record(&record(2, 1, b"hello-zyros"));
+        sector[8..12].copy_from_slice(&RECORD_VERSION_V1.to_le_bytes());
+        sector[NODE_ID_OFFSET..NODE_ID_OFFSET + 8].fill(0);
+        let crc = sector_crc(&sector);
+        sector[CRC_OFFSET..CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
+        let (class, decoded) = decode_sector(&sector);
+        assert_eq!(class, SlotClass::Valid);
+        assert_eq!(decoded.expect("v1").node_id, 0);
+        // Mounting it generates an identity in the boot
+        // record and preserves note/boot progression; the
+        // next boot preserves that identity verbatim.
+        let mut slots = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        slots[0] = sector;
+        let state = StoreState::mount(&scan_slots(&slots));
+        assert!(!state.has_node_id());
+        let boot = state.boot_record_with_identity(1234);
+        assert_ne!(boot.node_id, 0);
+        assert_eq!(boot.boot_count, 2);
+        assert_eq!(boot.note_bytes(), b"hello-zyros");
+        slots[1] = encode_record(&boot);
+        let state = StoreState::mount(&scan_slots(&slots));
+        assert!(state.has_node_id());
+        assert_eq!(state.boot_record_with_identity(9999).node_id, boot.node_id);
+        // A v2 record with a zero identity is corrupt, and
+        // a torn newest identity record falls back to the
+        // last-good identity.
+        let mut bad = encode_record(&boot);
+        bad[NODE_ID_OFFSET..NODE_ID_OFFSET + 8].fill(0);
+        let crc = sector_crc(&bad);
+        bad[CRC_OFFSET..CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(decode_sector(&bad).0, SlotClass::Corrupt);
+        slots[2] = encode_record(&state.boot_record());
+        slots[2][NODE_ID_OFFSET] ^= 0xff;
+        let scan = scan_slots(&slots);
+        assert_eq!(scan.corrupt_slots, 1);
+        assert_eq!(scan.best.expect("last-good").1.node_id, boot.node_id);
     }
 }

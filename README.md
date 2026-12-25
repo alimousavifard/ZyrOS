@@ -27,7 +27,7 @@ We are building the foundations in the open and welcome people who want to help 
 
 > **Project stage:** Active experimental development. ZyrOS is not yet a production-ready desktop, mobile, or server operating system. The implementation status and validation boundaries are documented below.
 >
-> **Kernel package version:** `0.0.80`
+> **Kernel package version:** `0.1.0`
 
 ## Why ZyrOS?
 
@@ -84,7 +84,9 @@ NV-05 (ADR-090) is accepted (PR #28, CI Run #446, merged `72033aa`): init superv
 
 NV-06 (ADR-091) is accepted (PR #29, merged `9bc3353`): operator console commands (`help`/`status`/`spawn`/`kill`/`reboot`/`shutdown`, ABI v0.5 `opcmd`/`kill`/`power`) parsed from console lines and executed by init, reverse-order service stop, and clean shutdown exiting QEMU via the labelled debug-exit device. Normal boot is non-terminating until the scripted `shutdown` command; the tick-cap watchdog records `terminal=watchdog` as a checker failure.
 
-NV-07 (ADR-092) is a candidate pending exact-commit CI: persistent storage over legacy virtio-blk (PCI config ports, Buddy-accounted DMA frames, tiny 16-slot append filesystem with CRC records and torn-write last-good recovery), a boot counter appended every boot, and operator `write note`/`read note` (ABI v0.6 `store`). The harness boots twice on one fresh disk; the second boot reads the stored note back before writing. Normal boot requires the attached disk. Until that CI passes, persistent storage is not accepted.
+NV-07 (ADR-092) is accepted (PR #30, exact-commit CI green, merged `f761b0c`): persistent storage over legacy virtio-blk (PCI config ports, Buddy-accounted DMA frames, tiny 16-slot append filesystem with CRC records and torn-write last-good recovery), a boot counter appended every boot, and operator `write note`/`read note` (ABI v0.6 `store`). The harness boots twice on one fresh disk; the second boot reads the stored note back before writing. Normal boot requires the attached disk.
+
+NV-08 (ADR-093) is a candidate pending exact-commit CI: persistent node identity generated on first boot and stored in the CRC record (stable across reboot, reported on console and in `[RT-NODE-ID]`), a `health` command (ABI v0.7 `node`) reporting identity, boot count, uptime ticks, service states/restarts and discovered inventory with tick-stamped freshness, a supervised `killsvc` kill/restart cycle, and an end-to-end two-boot demo checker (`scripts/check_node_v0.py`, wired through the existing runtime replay step; no `ci.yml` change) replaying identity/health, `status`, `spawn`, kill/restart, `write note`, reboot with the same identity and note and `boot_count + 1`, and clean `shutdown`. The kernel package version bumps to `0.1.0` for this gate. If CI passes, Node v0 is complete exactly as: a single native node in QEMU with supervised services, console input, preemptive ring-3 workloads, survival of service death, small persistent state across reboot and clean shutdown — not a usable server OS, and with no networking.
 
 **What this does not mean:** ZyrOS is not yet a generally usable OS. A general filesystem, networking, drivers beyond the legacy virtio-blk node disk, essential platform services, the Intelligence Core runtime, Device Fabric runtime, and the production user experience remain significant work. QEMU validation is not broad physical-hardware compatibility.
 

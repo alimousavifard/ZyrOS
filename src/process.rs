@@ -172,6 +172,17 @@ pub const STORE_WRITE_NOTE: u64 = 0;
 /// Store operation: read the note.
 #[allow(dead_code)]
 pub const STORE_READ_NOTE: u64 = 1;
+/// Syscall number (ABI v0.7 append, NV-08): node(rdi = ptr,
+/// rsi = cap) -> health-line length. Init-only; cap must
+/// equal the 128-byte frame. The kernel formats the node
+/// health line (persistent identity, boot count, uptime
+/// ticks sampled at the call, service states/restarts,
+/// inventory) into the buffer, records `[RT-HEALTH]` with
+/// the same tick stamp, and init writes the line through
+/// the console service. -EPERM non-init, -EINVAL bad cap,
+/// -EFAULT bad buffer.
+#[allow(dead_code)]
+pub const SYS_NODE: u64 = 14;
 /// Embedded image id (NV-06): waiter service for the operator
 /// `kill` command: getpid, ack on channel 1, then block in
 /// recv on channel 2 until killed.
@@ -229,9 +240,10 @@ pub const INIT_GRANTS: u64 =
     grant_send(CHAN_CONSOLE_OUT) | grant_recv(CHAN_CONSOLE_IN) | grant_send(CHAN_PING);
 /// Deterministic injected console-input script: the NV-03
 /// first line (`statux`, backspace, `s`, CR -> `status`),
-/// then the NV-06/NV-07 operator command sequence `bogus`,
-/// `help`, `status`, `spawn`, `kill`, `read note`,
-/// `write note hello-zyros`, `read note`, `shutdown`, each
+/// then the NV-06/NV-07/NV-08 operator command sequence
+/// `bogus`, `help`, `health`, `status`, `spawn`, `kill`,
+/// `read note`, `write note hello-zyros`, `read note`,
+/// `shutdown`, each
 /// CR-terminated. The first `read note` proves persistence:
 /// empty on a fresh disk, the stored note after a reboot on
 /// the same disk.
@@ -241,7 +253,7 @@ pub const INIT_GRANTS: u64 =
 /// sleep-based); CI has no serial injection without a
 /// workflow change.
 pub const CONSOLE_INJECTED: &[u8] =
-    b"statux\x7fs\rbogus\rhelp\rstatus\rspawn\rkill\rread note\rwrite note hello-zyros\rread note\rshutdown\r";
+    b"statux\x7fs\rbogus\rhelp\rhealth\rstatus\rspawn\rkill\rread note\rwrite note hello-zyros\rread note\rshutdown\r";
 /// Line the script must produce after line discipline.
 pub const CONSOLE_EXPECTED_LINE: &[u8] = b"status";
 /// Maximum console line length in bytes.
@@ -2254,7 +2266,11 @@ pub struct ServiceDef {
 /// 4-tick backoff, then marked failed. `oksvc` succeeds
 /// (heartbeat + exit 0) and restarts once under `always`.
 /// `oncesvc` proves `never`: one run, no restart.
-pub const SERVICE_TABLE: [ServiceDef; 3] = [
+/// `killsvc` (NV-08) is the operator-kill demo service: the
+/// waiter image under supervision (on-failure, one restart,
+/// 2-tick backoff), so `kill` terminates it, the supervisor
+/// restarts it, and a second kill exhausts the budget.
+pub const SERVICE_TABLE: [ServiceDef; 4] = [
     ServiceDef {
         id: 1,
         name: "faultsvc",
@@ -2283,6 +2299,16 @@ pub const SERVICE_TABLE: [ServiceDef; 3] = [
         policy: RestartPolicy::Never,
         max_restarts: 0,
         backoff_ticks: 0,
+        heartbeat: false,
+    },
+    ServiceDef {
+        id: 4,
+        name: "killsvc",
+        image: IMAGE_WAITER,
+        grants: grant_send(CHAN_CONSOLE_IN) | grant_recv(CHAN_PING),
+        policy: RestartPolicy::OnFailure,
+        max_restarts: 1,
+        backoff_ticks: 2,
         heartbeat: false,
     },
 ];
@@ -2578,6 +2604,16 @@ impl Supervisor {
         )
     }
 
+    /// Health snapshot for one service (state, starts,
+    /// restarts) without counting a status query; the
+    /// NV-08 `health` data source.
+    #[allow(dead_code)]
+    pub fn service_health(&self, id: u64) -> Option<(ServiceState, u64, u64)> {
+        let slot = Self::slot(id)?;
+        let svc = self.services[slot];
+        Some((svc.state, svc.starts, svc.restarts))
+    }
+
     /// Exact end-of-script shape: every service terminal
     /// (stopped or failed), none running or in backoff.
     pub fn all_terminal(&self) -> bool {
@@ -2597,6 +2633,7 @@ impl Supervisor {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperatorCommand {
     Help,
+    Health,
     Status,
     Spawn,
     Kill,
@@ -2614,6 +2651,7 @@ impl OperatorCommand {
     pub const fn code(self) -> u64 {
         match self {
             Self::Help => 1,
+            Self::Health => 9,
             Self::Status => 2,
             Self::Spawn => 3,
             Self::Kill => 4,
@@ -2628,6 +2666,7 @@ impl OperatorCommand {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Help => "help",
+            Self::Health => "health",
             Self::Status => "status",
             Self::Spawn => "spawn",
             Self::Kill => "kill",
@@ -2682,6 +2721,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
     match trimmed {
         b"" => OperatorCommand::Empty,
         b"help" => OperatorCommand::Help,
+        b"health" => OperatorCommand::Health,
         b"status" => OperatorCommand::Status,
         b"spawn" => OperatorCommand::Spawn,
         b"kill" => OperatorCommand::Kill,
@@ -2691,6 +2731,78 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         _ if note_text(trimmed).is_some() => OperatorCommand::WriteNote,
         _ => OperatorCommand::Unknown,
     }
+}
+
+/// Format the NV-08 node health line into a 128-byte
+/// frame; returns the line length. Fixed-width numeric
+/// fields (identity hex, boot/uptime/ram zero-padded) so
+/// the console byte count is exact in the demo script;
+/// service states/restarts are in table order. Inventory
+/// is the discovered single BSP, Buddy RAM frames and the
+/// devices the node actually uses (virtio-blk store, COM1
+/// console, LAPIC timer); no networking is claimed.
+pub fn format_health_line(
+    node_id: u64,
+    boot_count: u64,
+    uptime_ticks: u64,
+    services: [(ServiceState, u64); SERVICE_TABLE.len()],
+    ram_frames: u64,
+) -> ([u8; IPC_MSG_BYTES], usize) {
+    fn push(out: &mut [u8; IPC_MSG_BYTES], len: &mut usize, bytes: &[u8]) {
+        for &byte in bytes {
+            if *len < IPC_MSG_BYTES {
+                out[*len] = byte;
+                *len += 1;
+            }
+        }
+    }
+    fn push_hex16(out: &mut [u8; IPC_MSG_BYTES], len: &mut usize, value: u64) {
+        for shift in (0..16).rev() {
+            let digit = ((value >> (shift * 4)) & 0xf) as u8;
+            push(
+                out,
+                len,
+                &[if digit < 10 {
+                    b'0' + digit
+                } else {
+                    b'a' + digit - 10
+                }],
+            );
+        }
+    }
+    fn push_padded(out: &mut [u8; IPC_MSG_BYTES], len: &mut usize, value: u64, width: usize) {
+        let mut divisor = 1u64;
+        for _ in 1..width {
+            divisor *= 10;
+        }
+        let mut rest = value % (divisor * 10);
+        while divisor > 0 {
+            push(out, len, &[b'0' + (rest / divisor) as u8]);
+            rest %= divisor;
+            divisor /= 10;
+        }
+    }
+    let mut out = [0u8; IPC_MSG_BYTES];
+    let mut len = 0usize;
+    push(&mut out, &mut len, b"health: id=");
+    push_hex16(&mut out, &mut len, node_id);
+    push(&mut out, &mut len, b" boot=");
+    push_padded(&mut out, &mut len, boot_count, 4);
+    push(&mut out, &mut len, b" up=");
+    push_padded(&mut out, &mut len, uptime_ticks, 6);
+    push(&mut out, &mut len, b" svc=");
+    for (index, (state, restarts)) in services.iter().enumerate() {
+        if index > 0 {
+            push(&mut out, &mut len, b",");
+        }
+        push(&mut out, &mut len, state.as_str().as_bytes());
+        push(&mut out, &mut len, b"/");
+        push_padded(&mut out, &mut len, *restarts, 1);
+    }
+    push(&mut out, &mut len, b" cpu=1 ram=");
+    push_padded(&mut out, &mut len, ram_frames, 6);
+    push(&mut out, &mut len, b" dev=blk,com1,lapic\n");
+    (out, len)
 }
 
 /// Operator-phase accounting: exact command counts and the
@@ -3324,8 +3436,8 @@ mod tests {
         let mut line = LineDiscipline::new();
         let mut echo = [0u8; 256];
         let mut echo_len = 0usize;
-        let mut lines = [[0u8; 32]; 10];
-        let mut line_lens = [0usize; 10];
+        let mut lines = [[0u8; 32]; 11];
+        let mut line_lens = [0usize; 11];
         let mut completed = 0usize;
         for &byte in CONSOLE_INJECTED {
             match line.feed(byte) {
@@ -3344,16 +3456,17 @@ mod tests {
                 LineEvent::Ignored => {}
             }
         }
-        assert_eq!(completed, 10);
+        assert_eq!(completed, 11);
         assert_eq!(&lines[0][..line_lens[0]], CONSOLE_EXPECTED_LINE);
         assert_eq!(&lines[1][..line_lens[1]], b"bogus");
-        assert_eq!(&lines[6][..line_lens[6]], b"read note");
-        assert_eq!(&lines[7][..line_lens[7]], b"write note hello-zyros");
-        assert_eq!(&lines[9][..line_lens[9]], b"shutdown");
-        assert_eq!(CONSOLE_INJECTED.len(), 90);
+        assert_eq!(&lines[3][..line_lens[3]], b"health");
+        assert_eq!(&lines[7][..line_lens[7]], b"read note");
+        assert_eq!(&lines[8][..line_lens[8]], b"write note hello-zyros");
+        assert_eq!(&lines[10][..line_lens[10]], b"shutdown");
+        assert_eq!(CONSOLE_INJECTED.len(), 97);
         assert_eq!(
             &echo[..echo_len],
-            b"statux\x08 \x08s\r\nbogus\r\nhelp\r\nstatus\r\nspawn\r\nkill\r\nread note\r\nwrite note hello-zyros\r\nread note\r\nshutdown\r\n"
+            b"statux\x08 \x08s\r\nbogus\r\nhelp\r\nhealth\r\nstatus\r\nspawn\r\nkill\r\nread note\r\nwrite note hello-zyros\r\nread note\r\nshutdown\r\n"
         );
         // Backspace on empty and control bytes are ignored.
         let mut line = LineDiscipline::new();
@@ -3485,7 +3598,7 @@ mod tests {
 
     #[test]
     fn supervisor_table_shape_and_start_order() {
-        assert_eq!(SERVICE_TABLE.len(), 3);
+        assert_eq!(SERVICE_TABLE.len(), 4);
         assert_eq!(SERVICE_TABLE[0].name, "faultsvc");
         assert_eq!(SERVICE_TABLE[0].policy, RestartPolicy::OnFailure);
         assert_eq!(SERVICE_TABLE[0].max_restarts, 2);
@@ -3495,6 +3608,10 @@ mod tests {
         assert_eq!(SERVICE_TABLE[1].max_restarts, 1);
         assert!(SERVICE_TABLE[1].heartbeat);
         assert_eq!(SERVICE_TABLE[2].policy, RestartPolicy::Never);
+        assert_eq!(SERVICE_TABLE[3].name, "killsvc");
+        assert_eq!(SERVICE_TABLE[3].image, IMAGE_WAITER);
+        assert_eq!(SERVICE_TABLE[3].policy, RestartPolicy::OnFailure);
+        assert_eq!(SERVICE_TABLE[3].max_restarts, 1);
         let mut sup = Supervisor::new();
         // Unknown id and image/grants mismatch are NoEnt.
         assert_eq!(
@@ -3620,6 +3737,7 @@ mod tests {
     fn operator_command_parsing_is_exact() {
         for (line, command, code) in [
             (b"help".as_slice(), OperatorCommand::Help, 1),
+            (b"health".as_slice(), OperatorCommand::Health, 9),
             (b"status".as_slice(), OperatorCommand::Status, 2),
             (b"spawn".as_slice(), OperatorCommand::Spawn, 3),
             (b"kill".as_slice(), OperatorCommand::Kill, 4),
@@ -3657,6 +3775,28 @@ mod tests {
         );
         assert_eq!(note_text(b"write note  padded"), None);
         assert_eq!((SYS_STORE, STORE_WRITE_NOTE, STORE_READ_NOTE), (13, 0, 1));
+        assert_eq!(SYS_NODE, 14);
+        // Health line: exact fixed-width demo shape.
+        let (line, len) = format_health_line(
+            0x0123_4567_89ab_cdef,
+            1,
+            123,
+            [
+                (ServiceState::Failed, 2),
+                (ServiceState::Stopped, 1),
+                (ServiceState::Stopped, 0),
+                (ServiceState::Idle, 0),
+            ],
+            64899,
+        );
+        assert_eq!(
+            &line[..len],
+            b"health: id=0123456789abcdef boot=0001 up=000123 \
+svc=failed/2,stopped/1,stopped/0,idle/0 cpu=1 ram=064899 \
+dev=blk,com1,lapic\n"
+                .as_slice()
+        );
+        assert_eq!(len, 124);
         // ABI v0.5 numbers append, never renumber.
         assert_eq!((SYS_OPCMD, SYS_KILL, SYS_POWER), (10, 11, 12));
         assert_eq!((IMAGE_WAITER, ESRCH, KILL_SIGNAL), (9, 3, 9));

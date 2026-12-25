@@ -873,10 +873,11 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
     # skip/fail/kill or stale second-phase record. NV-07: init
     # writes 10 times (banner, eight operator replies, final
     # console-ok), so [RT-INIT-WRITE] is exactly 10.
-    for prefix in ("[RT-BASE]", "[RT-APIC]", "[RT-INIT-BASE]", "[RT-STORE-BASE]", "[RT-LIVE]", "[RT-INIT-EXIT]", "[RT-RESULT]"):
+    for prefix in ("[RT-BASE]", "[RT-APIC]", "[RT-INIT-BASE]", "[RT-STORE-BASE]", "[RT-NODE-ID]", "[RT-HEALTH]", "[RT-LIVE]",
+                   "[RT-INIT-EXIT]", "[RT-RESULT]"):
         require(normal.count(prefix) == 1,
                 f"normal boot wrong {prefix} count")
-    require(normal.count("[RT-INIT-WRITE]") == 10,
+    require(normal.count("[RT-INIT-WRITE]") == 11,
             "normal boot wrong [RT-INIT-WRITE] count")
     # NV-04/NV-06: two ELF loads (scripted workload plus
     # operator spawn) and one malformed-ELF rejection.
@@ -885,10 +886,10 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
             "normal boot wrong [RT-ELF-*] count")
     # NV-05: supervision evidence counts in normal boot
     # (ADR-090); watchdog terminal is a failure here too.
-    require(normal.count("[RT-SVC-START]") == 6
-            and normal.count("[RT-SVC-EXIT]") == 6
+    require(normal.count("[RT-SVC-START]") == 8
+            and normal.count("[RT-SVC-EXIT]") == 8
             and normal.count("[RT-SVC-HEARTBEAT]") == 2
-            and normal.count("[RT-SVC-FAILED]") == 1
+            and normal.count("[RT-SVC-FAILED]") == 2
             and normal.count("[RT-SVC-REJECT]") == 2
             and normal.count("[RT-SVC-STATUS]") == 6
             and "terminal=watchdog" not in normal,
@@ -896,14 +897,14 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
     # NV-06/NV-07: operator command, kill, storage and power
     # evidence in normal boot (ADR-091/092); the boot
     # terminates only via the scripted shutdown command.
-    require(normal.count("[RT-OP-CMD]") == 9
-            and normal.count("[RT-CONSOLE-LINE]") == 10
+    require(normal.count("[RT-OP-CMD]") == 10
+            and normal.count("[RT-CONSOLE-LINE]") == 11
             and normal.count("[RT-STORE-READ]") == 2
             and normal.count("[RT-STORE-WRITE]") == 1
             and normal.count("[RT-STORE-FLUSH]") == 1
-            and normal.count("[RT-KILL]") == 1
+            and normal.count("[RT-KILL]") == 2
             and normal.count("[RT-POWER]") == 1
-            and normal.count("[RT-POWER-STOP]") == 4
+            and normal.count("[RT-POWER-STOP]") == 5
             and "[RT-POWER] request=shutdown mechanism=debug-exit"
             in normal,
             "normal boot wrong NV-07 operator/storage count")

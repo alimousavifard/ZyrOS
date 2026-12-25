@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Mutation tests for the NV-01b..NV-07 runtime replay checker.
+"""Mutation tests for the NV-01b..NV-08 runtime replay checker.
 
 GOOD/GOOD_BOOT1 are filtered captures of the two scripted
 boots on one fresh disk (boot 1 stores the note, boot 2
@@ -25,6 +25,8 @@ GOOD = """\
 [RT-APIC] window=0xfffffe0000000000 apic_phys=0x00000000fee00000 aliases=1 pat_uc_index=3 exact_uc=1 calibration_lower=992737301 calibration_upper=1000328212 initial_count=992863 pred_min_pm=3552 pred_max_pm=3580 svr=511 tpr=0 lvtt=65536 unmasked_lvt=0 published=1 retained=1 if=0
 [RT-INIT-BASE] pid=1 root=0x000000000ff3a000 production_root=0x0000000000012000 frames=10 user_leaves=6 guard=1 kernel_half_equal=1 retained=1 if=0
 [RT-STORE-BASE] pci_device=3 io_base=0x000000000000c000 capacity_sectors=32768 queue_size=256 dma_frames=5 buddy_free_before=64804 buddy_free_after=64799 slots=16 valid_slots=2 corrupt_slots=0 boot_count=2 seq=3 note_len=11 note_at_boot=1 flush=virtio retained=1
+node: id=0x0123456789abcdef boot_count=2
+[RT-NODE-ID] id=0x0123456789abcdef boot_count=2 generated=0 persisted=1
 [RT-LOAD] id=1 kind=kernel_worker stack=0xfffffe0200001000 guard=1 frames=4 heap_blocks=16
 [RT-LOAD] id=2 kind=kernel_worker stack=0xfffffe0200006000 guard=1 frames=4 heap_blocks=16
 [RT-LOAD] id=3 kind=kernel_worker stack=0xfffffe020000b000 guard=1 frames=4 heap_blocks=16
@@ -366,14 +368,49 @@ unknown command
 [RT-CONSOLE-LINE] seq=3 len=4 checksum=0x0a9918cc5fa26aba source=injected injected_bytes=20 serial_bytes=0
 [RT-OP-CMD] seq=2 cmd=help len=4 checksum=0x0a9918cc5fa26aba result=1
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63ed4c8602096f
-[RT-IPC-SEND] pid=1 chan=0 len=60 checksum=0x0c8da45026e8cd49 via=write
-[RT-INIT-WRITE] pid=1 len=60 checksum=0x0c8da45026e8cd49
+[RT-IPC-SEND] pid=1 chan=0 len=67 checksum=0x790d0b82bd572f73 via=write
+[RT-INIT-WRITE] pid=1 len=67 checksum=0x790d0b82bd572f73
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
 [RT-CONSOLE-OUT] pid=18 len=2 checksum=0x083cb407b4f40f36
-[RT-IPC-RECV] pid=18 chan=0 len=60 checksum=0x0c8da45026e8cd49 sender=1
+[RT-IPC-RECV] pid=18 chan=0 len=67 checksum=0x790d0b82bd572f73 sender=1
+commands: help health status spawn kill read write reboot shutdown
+[RT-CONSOLE-OUT] pid=18 len=67 checksum=0x790d0b82bd572f73
+[RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63e54c8601fbd7 via=input
+[RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63e54c8601fbd7 sender=0
+h
+[RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e54c8601fbd7
+[RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63d84c8601e5c0 via=input
+[RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63d84c8601e5c0 sender=0
+e
+[RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63d84c8601e5c0
+[RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63dc4c8601ec8c via=input
+[RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63dc4c8601ec8c sender=0
+a
+[RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63dc4c8601ec8c
+[RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63e14c8601f50b via=input
+[RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63e14c8601f50b sender=0
+l
+[RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e14c8601f50b
+[RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63e94c860202a3 via=input
+[RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63e94c860202a3 sender=0
+t
+[RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e94c860202a3
+[RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63e54c8601fbd7 via=input
+[RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63e54c8601fbd7 sender=0
+h
+[RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e54c8601fbd7
+[RT-IPC-SEND] pid=0 chan=0 len=2 checksum=0x083cb407b4f40f36 via=input
+[RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
+[RT-CONSOLE-OUT] pid=18 len=2 checksum=0x083cb407b4f40f36
+[RT-CONSOLE-LINE] seq=4 len=6 checksum=0x7f69d4b5288ba9cf source=injected injected_bytes=27 serial_bytes=0
+[RT-OP-CMD] seq=3 cmd=health len=6 checksum=0x7f69d4b5288ba9cf result=9
+[RT-HEALTH] id=0x0123456789abcdef boot_count=2 uptime_ticks=123 sampled_tick=123 age_ticks=0 svc=failed/2,stopped/1,stopped/0,idle/0 cpu=1 ram_frames=64899 dev=blk,com1,lapic
+[RT-IPC-SEND] pid=1 chan=0 len=124 checksum=0x151df3da9d05c7a4 via=write
+[RT-INIT-WRITE] pid=1 len=124 checksum=0x151df3da9d05c7a4
+[RT-IPC-RECV] pid=18 chan=0 len=124 checksum=0x151df3da9d05c7a4 sender=1
+health: id=0123456789abcdef boot=0002 up=000123 svc=failed/2,stopped/1,stopped/0,idle/0 cpu=1 ram=064899 dev=blk,com1,lapic
+[RT-CONSOLE-OUT] pid=18 len=124 checksum=0x151df3da9d05c7a4
 [RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63ee4c86020b22 via=input
-commands: help status spawn kill read write reboot shutdown
-[RT-CONSOLE-OUT] pid=18 len=60 checksum=0x0c8da45026e8cd49
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63ee4c86020b22 sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63e94c860202a3 via=input
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63ee4c86020b22
@@ -391,19 +428,19 @@ commands: help status spawn kill read write reboot shutdown
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e84c860200f0
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63ee4c86020b22 sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=2 checksum=0x083cb407b4f40f36 via=input
-[RT-CONSOLE-LINE] seq=4 len=6 checksum=0xc4d5696d6cc12c2f source=injected injected_bytes=27 serial_bytes=0
-[RT-OP-CMD] seq=3 cmd=status len=6 checksum=0xc4d5696d6cc12c2f result=2
+[RT-CONSOLE-LINE] seq=5 len=6 checksum=0xc4d5696d6cc12c2f source=injected injected_bytes=34 serial_bytes=0
+[RT-OP-CMD] seq=4 cmd=status len=6 checksum=0xc4d5696d6cc12c2f result=2
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63ee4c86020b22
 [RT-SVC-STATUS] svc=1 name=faultsvc state=failed starts=3 restarts=2 heartbeats=0 last_status=270
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
 [RT-SVC-STATUS] svc=2 name=oksvc state=stopped starts=2 restarts=1 heartbeats=2 last_status=0
 [RT-CONSOLE-OUT] pid=18 len=2 checksum=0x083cb407b4f40f36
 [RT-SVC-STATUS] svc=3 name=oncesvc state=stopped starts=1 restarts=0 heartbeats=0 last_status=7
-[RT-IPC-SEND] pid=1 chan=0 len=54 checksum=0x751fa6199961f4bc via=write
-[RT-INIT-WRITE] pid=1 len=54 checksum=0x751fa6199961f4bc
-[RT-IPC-RECV] pid=18 chan=0 len=54 checksum=0x751fa6199961f4bc sender=1
-status: faultsvc=failed oksvc=stopped oncesvc=stopped
-[RT-CONSOLE-OUT] pid=18 len=54 checksum=0x751fa6199961f4bc
+[RT-IPC-SEND] pid=1 chan=0 len=67 checksum=0xbcdc3eee5752f38d via=write
+[RT-INIT-WRITE] pid=1 len=67 checksum=0xbcdc3eee5752f38d
+[RT-IPC-RECV] pid=18 chan=0 len=67 checksum=0xbcdc3eee5752f38d sender=1
+status: faultsvc=failed oksvc=stopped oncesvc=stopped killsvc=idle
+[RT-CONSOLE-OUT] pid=18 len=67 checksum=0xbcdc3eee5752f38d
 [RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63ee4c86020b22 via=input
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63ee4c86020b22 sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63ed4c8602096f via=input
@@ -419,8 +456,8 @@ status: faultsvc=failed oksvc=stopped oncesvc=stopped
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63ea4c86020456
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63e34c8601f871 sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=2 checksum=0x083cb407b4f40f36 via=input
-[RT-CONSOLE-LINE] seq=5 len=5 checksum=0x4328f78ab20e1f98 source=injected injected_bytes=33 serial_bytes=0
-[RT-OP-CMD] seq=4 cmd=spawn len=5 checksum=0x4328f78ab20e1f98 result=3
+[RT-CONSOLE-LINE] seq=6 len=5 checksum=0x4328f78ab20e1f98 source=injected injected_bytes=40 serial_bytes=0
+[RT-OP-CMD] seq=5 cmd=spawn len=5 checksum=0x4328f78ab20e1f98 result=3
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e34c8601f871
 [RT-SPAWN] pid=28 parent=1 image=6 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
 [RT-ELF-LOAD] pid=28 image=6 entry=0x00000000004000b0 segments=2 filesz=338 memsz=387 checksum=0x0b54c0427f9e91aa frames=10
@@ -449,21 +486,31 @@ spawn: exit=42
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e14c8601f50b
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63e14c8601f50b sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=2 checksum=0x083cb407b4f40f36 via=input
-[RT-CONSOLE-LINE] seq=6 len=4 checksum=0xef9582d72160f199 source=injected injected_bytes=38 serial_bytes=0
-[RT-OP-CMD] seq=5 cmd=kill len=4 checksum=0xef9582d72160f199 result=4
+[RT-CONSOLE-LINE] seq=7 len=4 checksum=0xef9582d72160f199 source=injected injected_bytes=45 serial_bytes=0
+[RT-OP-CMD] seq=6 cmd=kill len=4 checksum=0xef9582d72160f199 result=4
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e14c8601f50b
 [RT-SPAWN] pid=29 parent=1 image=9 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-SVC-START] svc=4 name=killsvc image=9 pid=29 start=1 restart=0 policy=on-failure max_restarts=1 backoff_ticks=2 health=exit-watch tick=200
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
 [RT-CONSOLE-OUT] pid=18 len=2 checksum=0x083cb407b4f40f36
 [RT-IPC-SEND] pid=29 chan=1 len=8 checksum=0x8a85404f1692efb6 via=send
 [RT-IPC-RECV] pid=1 chan=1 len=8 checksum=0x8a85404f1692efb6 sender=29
 [RT-KILL] pid=29 parent=1 signal=9 status=265 mode=immediate zombie=1
+[RT-SVC-EXIT] svc=4 name=killsvc pid=29 status=265 class=failure action=restart restarts=0 ready_tick=202
 [RT-REAP] pid=29 parent=1 status=265 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
-[RT-IPC-SEND] pid=1 chan=0 len=17 checksum=0x3fb2ec6013bac30f via=write
-[RT-INIT-WRITE] pid=1 len=17 checksum=0x3fb2ec6013bac30f
-[RT-IPC-RECV] pid=18 chan=0 len=17 checksum=0x3fb2ec6013bac30f sender=1
-kill: status=265
-[RT-CONSOLE-OUT] pid=18 len=17 checksum=0x3fb2ec6013bac30f
+[RT-SPAWN] pid=30 parent=1 image=9 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-SVC-START] svc=4 name=killsvc image=9 pid=30 start=2 restart=1 policy=on-failure max_restarts=1 backoff_ticks=2 health=exit-watch tick=203
+[RT-IPC-SEND] pid=30 chan=1 len=8 checksum=0xc532c4c4c4bf1cdb via=send
+[RT-IPC-RECV] pid=1 chan=1 len=8 checksum=0xc532c4c4c4bf1cdb sender=30
+[RT-KILL] pid=30 parent=1 signal=9 status=265 mode=immediate zombie=1
+[RT-SVC-EXIT] svc=4 name=killsvc pid=30 status=265 class=failure action=failed restarts=1 ready_tick=204
+[RT-SVC-FAILED] svc=4 name=killsvc starts=2 restarts=1 class=budget-exhausted node=up
+[RT-REAP] pid=30 parent=1 status=265 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
+[RT-IPC-SEND] pid=1 chan=0 len=29 checksum=0x1363880618ffd773 via=write
+[RT-INIT-WRITE] pid=1 len=29 checksum=0x1363880618ffd773
+[RT-IPC-RECV] pid=18 chan=0 len=29 checksum=0x1363880618ffd773 sender=1
+kill: status=265 restarted=1
+[RT-CONSOLE-OUT] pid=18 len=29 checksum=0x1363880618ffd773
 [RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63ef4c86020cd5 via=input
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63ef4c86020cd5 sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63d84c8601e5c0 via=input
@@ -491,8 +538,8 @@ kill: status=265
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e94c860202a3
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63d84c8601e5c0 sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=2 checksum=0x083cb407b4f40f36 via=input
-[RT-CONSOLE-LINE] seq=7 len=9 checksum=0x34de395045274b4f source=injected injected_bytes=48 serial_bytes=0
-[RT-OP-CMD] seq=6 cmd=read-note len=9 checksum=0x34de395045274b4f result=8
+[RT-CONSOLE-LINE] seq=8 len=9 checksum=0x34de395045274b4f source=injected injected_bytes=55 serial_bytes=0
+[RT-OP-CMD] seq=7 cmd=read-note len=9 checksum=0x34de395045274b4f result=8
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63d84c8601e5c0
 [RT-STORE-READ] result=ok seq=3 boot_count=2 note_len=11 checksum=0x8cc66a09e4cd8cc5
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
@@ -568,8 +615,8 @@ note: hello-zyros
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e24c8601f6be
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63ee4c86020b22 sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=2 checksum=0x083cb407b4f40f36 via=input
-[RT-CONSOLE-LINE] seq=8 len=22 checksum=0x86ebcd7f20f7d25a source=injected injected_bytes=71 serial_bytes=0
-[RT-OP-CMD] seq=7 cmd=write-note len=22 checksum=0x86ebcd7f20f7d25a result=7
+[RT-CONSOLE-LINE] seq=9 len=22 checksum=0x86ebcd7f20f7d25a source=injected injected_bytes=78 serial_bytes=0
+[RT-OP-CMD] seq=8 cmd=write-note len=22 checksum=0x86ebcd7f20f7d25a result=7
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63ee4c86020b22
 [RT-STORE-WRITE] seq=4 boot_count=2 note_len=11 checksum=0x8cc66a09e4cd8cc5 flushed=1
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
@@ -606,8 +653,8 @@ note: stored
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e94c860202a3
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63d84c8601e5c0 sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=2 checksum=0x083cb407b4f40f36 via=input
-[RT-CONSOLE-LINE] seq=9 len=9 checksum=0x34de395045274b4f source=injected injected_bytes=81 serial_bytes=0
-[RT-OP-CMD] seq=8 cmd=read-note len=9 checksum=0x34de395045274b4f result=8
+[RT-CONSOLE-LINE] seq=10 len=9 checksum=0x34de395045274b4f source=injected injected_bytes=88 serial_bytes=0
+[RT-OP-CMD] seq=9 cmd=read-note len=9 checksum=0x34de395045274b4f result=8
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63d84c8601e5c0
 [RT-STORE-READ] result=ok seq=4 boot_count=2 note_len=11 checksum=0x8cc66a09e4cd8cc5
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
@@ -641,15 +688,16 @@ note: hello-zyros
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63ea4c86020456
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63e34c8601f871 sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=2 checksum=0x083cb407b4f40f36 via=input
-[RT-CONSOLE-LINE] seq=10 len=8 checksum=0xf87c7eeffc6c020b source=injected injected_bytes=90 serial_bytes=0
-[RT-OP-CMD] seq=9 cmd=shutdown len=8 checksum=0xf87c7eeffc6c020b result=6
+[RT-CONSOLE-LINE] seq=11 len=8 checksum=0xf87c7eeffc6c020b source=injected injected_bytes=97 serial_bytes=0
+[RT-OP-CMD] seq=10 cmd=shutdown len=8 checksum=0xf87c7eeffc6c020b result=6
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e34c8601f871
 [RT-POWER] request=shutdown mechanism=debug-exit port=0x501 deferred=finalize
-[RT-POWER-STOP] step=1 svc=3 name=oncesvc state=stopped class=already-terminal
-[RT-POWER-STOP] step=2 svc=2 name=oksvc state=stopped class=already-terminal
-[RT-POWER-STOP] step=3 svc=1 name=faultsvc state=failed class=already-terminal
+[RT-POWER-STOP] step=1 svc=4 name=killsvc state=failed class=already-terminal
+[RT-POWER-STOP] step=2 svc=3 name=oncesvc state=stopped class=already-terminal
+[RT-POWER-STOP] step=3 svc=2 name=oksvc state=stopped class=already-terminal
+[RT-POWER-STOP] step=4 svc=1 name=faultsvc state=failed class=already-terminal
 [RT-STORE-FLUSH] seq=4 boot_count=2 class=power-stop
-[RT-POWER-STOP] step=5 svc=0 name=console pid=18 state=running class=stop-next
+[RT-POWER-STOP] step=6 svc=0 name=console pid=18 state=running class=stop-next
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
 [RT-IPC-SEND] pid=1 chan=0 len=17 checksum=0xbbe82e431318e959 via=write
 [RT-INIT-WRITE] pid=1 len=17 checksum=0xbbe82e431318e959
@@ -661,7 +709,7 @@ ZYROS-CONSOLE-OK
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf64724c8602eb6e sender=1
 [RT-CHILD-EXIT] pid=18 parent=1 code=0 status=0 zombie=1
 [RT-REAP] pid=18 parent=1 status=0 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-INIT-EXIT] pid=1 code=0 dispatches=146 syscalls=533 yields=1 terminal=clean
+[RT-INIT-EXIT] pid=1 code=0 dispatches=154 syscalls=560 yields=1 terminal=clean
 [RT-WAKE] seq=1 id=1 source=wake-sequence
 [RT-WAKE] seq=2 id=2 source=wake-sequence
 [RT-WAKE] seq=3 id=1 source=wake-sequence
@@ -670,7 +718,7 @@ ZYROS-CONSOLE-OK
 [RT-WAKE] seq=6 id=4 source=wake-sequence
 [RT-WAKE] seq=7 id=3 source=wake-sequence
 [RT-WAKE] seq=8 id=4 source=wake-sequence
-[RT-RESULT] terminal=clean ticks=510 eois=510 isr_evidence=510 spurious=0 kernel_worker_ticks=119 user_quantum_ticks=319 user_preempt_ticks=30 idle_ticks=42 dispatcher_ticks=0 irq_ticks=0 preemptions=59 deferred_preemptions=0 preempt_min=7 preempt_max=30 worker_preempt_min=7 dispatches=640 switches=1280 yields=33 sleeps=12 wakes=12 wake_sequence=12132434 sleep_requested=122 sleep_observed=122 sleep_min_slack=0 sleep_max_slack=0 idle_entries=42 idle_dispatches=4 exits=33 resumes=417 first_runs=33 queue_max_len=5 trans_kk=52 trans_ki=43 trans_kc=2 trans_ik=21 trans_ii=52 trans_ic=68 trans_ck=0 trans_ci=51 trans_cc=351 cr3_user_user_loads=161 cr3_loads=346 idle_cr3_loads=4 cr3_setup_loads=20 cr3_total_loads=370 work_total=24000000 lock_acquisitions=128 lock_releases=128 lock_max_depth=1 heap_allocs=64 heap_frees=64 heap_live=0 worker_heap_allocs=64 worker_heap_frees=64 buddy_free_before=64899 buddy_free_after=64799 buddy_delta=100 arena_frames=64 stack_frames=16 table_frames=5 init_frames=10 guard_pages=5 max_watermark=1304 min_headroom=15080 closure_latched=0 masked_lvt=0 svr_writes=0 init_pid=1 init_exit_code=0 init_faults=0 init_preemptions=30 init_dispatches=146 init_syscalls=116 init_yields=1 init_sleeps=4 init_wakes=4 init_sleep_observed=42 init_sleep_slack_max=0 init_write_ok=10 init_write_efault=1 init_write_einval=0 init_enosys=1 init_getpid=1 init_spin=24000000 init_error_mask=3 spawn_ok=28 spawn_enoent=1 spawn_eagain=2 wait_ok=28 wait_echild=1 wait_blocks=19 reaps=28 child_exits=23 child_kills=5 child_preemptions=0 buddy_child_frames=10 ipc_blocks=68 ipc_send_ok=81 ipc_recv_ok=184 ipc_kernel_sends=91 ipc_send_eagain=1 ipc_send_epipe=1 ipc_send_eperm=1 ipc_send_efault=1 ipc_send_einval=2 ipc_recv_efault=1 ipc_recv_einval=1 init_write_epipe=1 console_out_msgs=102 console_out_bytes=355 console_line_len=8 console_lines=10 console_injected_bytes=90 console_serial_bytes=0 console_polls=683 op_cmds=9 op_unknown=1 op_kills=1 kill_esrch=1 kill_eperm=1 power_shutdown=1 power_reboot=0 elf_loads=2 elf_rejects=1 svc_starts=6 svc_restarts=3 svc_failed=1 svc_stopped=2 svc_heartbeats=2 svc_rejects=2 svc_status_queries=6 store_boot_count=2 store_seq=4 store_note_len=11 store_note_at_boot=1 store_reads=2 store_writes=1 store_flushes=3 store_corrupt_slots=0 store_dma_frames=5 store_requests=21 init_root=0x000000000ff3a000 retained=1 if=0
+[RT-RESULT] terminal=clean ticks=510 eois=510 isr_evidence=510 spurious=0 kernel_worker_ticks=119 user_quantum_ticks=319 user_preempt_ticks=30 idle_ticks=42 dispatcher_ticks=0 irq_ticks=0 preemptions=59 deferred_preemptions=0 preempt_min=7 preempt_max=30 worker_preempt_min=7 dispatches=667 switches=1334 yields=33 sleeps=13 wakes=13 wake_sequence=12132434 sleep_requested=124 sleep_observed=124 sleep_min_slack=0 sleep_max_slack=0 idle_entries=42 idle_dispatches=4 exits=34 resumes=443 first_runs=34 queue_max_len=5 trans_kk=52 trans_ki=43 trans_kc=2 trans_ik=21 trans_ii=52 trans_ic=68 trans_ck=0 trans_ci=51 trans_cc=378 cr3_user_user_loads=161 cr3_loads=346 idle_cr3_loads=4 cr3_setup_loads=20 cr3_total_loads=370 work_total=24000000 lock_acquisitions=128 lock_releases=128 lock_max_depth=1 heap_allocs=64 heap_frees=64 heap_live=0 worker_heap_allocs=64 worker_heap_frees=64 buddy_free_before=64899 buddy_free_after=64799 buddy_delta=100 arena_frames=64 stack_frames=16 table_frames=5 init_frames=10 guard_pages=5 max_watermark=1304 min_headroom=15080 closure_latched=0 masked_lvt=0 svr_writes=0 init_pid=1 init_exit_code=0 init_faults=0 init_preemptions=30 init_dispatches=154 init_syscalls=124 init_yields=1 init_sleeps=5 init_wakes=5 init_sleep_observed=44 init_sleep_slack_max=0 init_write_ok=11 init_write_efault=1 init_write_einval=0 init_enosys=1 init_getpid=1 init_spin=24000000 init_error_mask=3 spawn_ok=29 spawn_enoent=1 spawn_eagain=2 wait_ok=29 wait_echild=1 wait_blocks=19 reaps=29 child_exits=23 child_kills=6 child_preemptions=0 buddy_child_frames=10 ipc_blocks=68 ipc_send_ok=82 ipc_recv_ok=193 ipc_kernel_sends=98 ipc_send_eagain=1 ipc_send_epipe=1 ipc_send_eperm=1 ipc_send_efault=1 ipc_send_einval=2 ipc_recv_efault=1 ipc_recv_einval=1 init_write_epipe=1 console_out_msgs=110 console_out_bytes=519 console_line_len=8 console_lines=11 console_injected_bytes=97 console_serial_bytes=0 console_polls=683 op_cmds=10 op_unknown=1 op_kills=2 kill_esrch=1 kill_eperm=1 power_shutdown=1 power_reboot=0 elf_loads=2 elf_rejects=1 svc_starts=8 svc_restarts=4 svc_failed=2 svc_stopped=2 svc_heartbeats=2 svc_rejects=2 svc_status_queries=6 store_boot_count=2 store_seq=4 store_note_len=11 store_note_at_boot=1 store_reads=2 store_writes=1 store_flushes=3 store_corrupt_slots=0 store_dma_frames=5 store_requests=21 node_health=1 node_id=0x0123456789abcdef init_root=0x000000000ff3a000 retained=1 if=0
 """
 
 GOOD_BOOT1 = """\
@@ -679,6 +727,8 @@ GOOD_BOOT1 = """\
 [RT-APIC] window=0xfffffe0000000000 apic_phys=0x00000000fee00000 aliases=1 pat_uc_index=3 exact_uc=1 calibration_lower=997201328 calibration_upper=1000265856 initial_count=997328 pred_min_pm=3569 pred_max_pm=3580 svr=511 tpr=0 lvtt=65536 unmasked_lvt=0 published=1 retained=1 if=0
 [RT-INIT-BASE] pid=1 root=0x000000000ff3a000 production_root=0x0000000000012000 frames=10 user_leaves=6 guard=1 kernel_half_equal=1 retained=1 if=0
 [RT-STORE-BASE] pci_device=3 io_base=0x000000000000c000 capacity_sectors=32768 queue_size=256 dma_frames=5 buddy_free_before=64804 buddy_free_after=64799 slots=16 valid_slots=0 corrupt_slots=0 boot_count=1 seq=1 note_len=0 note_at_boot=0 flush=virtio retained=1
+node: id=0x0123456789abcdef boot_count=1
+[RT-NODE-ID] id=0x0123456789abcdef boot_count=1 generated=1 persisted=1
 [RT-LOAD] id=1 kind=kernel_worker stack=0xfffffe0200001000 guard=1 frames=4 heap_blocks=16
 [RT-LOAD] id=2 kind=kernel_worker stack=0xfffffe0200006000 guard=1 frames=4 heap_blocks=16
 [RT-LOAD] id=3 kind=kernel_worker stack=0xfffffe020000b000 guard=1 frames=4 heap_blocks=16
@@ -1020,14 +1070,49 @@ unknown command
 [RT-CONSOLE-LINE] seq=3 len=4 checksum=0x0a9918cc5fa26aba source=injected injected_bytes=20 serial_bytes=0
 [RT-OP-CMD] seq=2 cmd=help len=4 checksum=0x0a9918cc5fa26aba result=1
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63ed4c8602096f
-[RT-IPC-SEND] pid=1 chan=0 len=60 checksum=0x0c8da45026e8cd49 via=write
-[RT-INIT-WRITE] pid=1 len=60 checksum=0x0c8da45026e8cd49
+[RT-IPC-SEND] pid=1 chan=0 len=67 checksum=0x790d0b82bd572f73 via=write
+[RT-INIT-WRITE] pid=1 len=67 checksum=0x790d0b82bd572f73
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
 [RT-CONSOLE-OUT] pid=18 len=2 checksum=0x083cb407b4f40f36
-[RT-IPC-RECV] pid=18 chan=0 len=60 checksum=0x0c8da45026e8cd49 sender=1
+[RT-IPC-RECV] pid=18 chan=0 len=67 checksum=0x790d0b82bd572f73 sender=1
+commands: help health status spawn kill read write reboot shutdown
+[RT-CONSOLE-OUT] pid=18 len=67 checksum=0x790d0b82bd572f73
+[RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63e54c8601fbd7 via=input
+[RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63e54c8601fbd7 sender=0
+h
+[RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e54c8601fbd7
+[RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63d84c8601e5c0 via=input
+[RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63d84c8601e5c0 sender=0
+e
+[RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63d84c8601e5c0
+[RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63dc4c8601ec8c via=input
+[RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63dc4c8601ec8c sender=0
+a
+[RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63dc4c8601ec8c
+[RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63e14c8601f50b via=input
+[RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63e14c8601f50b sender=0
+l
+[RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e14c8601f50b
+[RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63e94c860202a3 via=input
+[RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63e94c860202a3 sender=0
+t
+[RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e94c860202a3
+[RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63e54c8601fbd7 via=input
+[RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63e54c8601fbd7 sender=0
+h
+[RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e54c8601fbd7
+[RT-IPC-SEND] pid=0 chan=0 len=2 checksum=0x083cb407b4f40f36 via=input
+[RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
+[RT-CONSOLE-OUT] pid=18 len=2 checksum=0x083cb407b4f40f36
+[RT-CONSOLE-LINE] seq=4 len=6 checksum=0x7f69d4b5288ba9cf source=injected injected_bytes=27 serial_bytes=0
+[RT-OP-CMD] seq=3 cmd=health len=6 checksum=0x7f69d4b5288ba9cf result=9
+[RT-HEALTH] id=0x0123456789abcdef boot_count=1 uptime_ticks=123 sampled_tick=123 age_ticks=0 svc=failed/2,stopped/1,stopped/0,idle/0 cpu=1 ram_frames=64899 dev=blk,com1,lapic
+[RT-IPC-SEND] pid=1 chan=0 len=124 checksum=0x016929793e6eb97f via=write
+[RT-INIT-WRITE] pid=1 len=124 checksum=0x016929793e6eb97f
+[RT-IPC-RECV] pid=18 chan=0 len=124 checksum=0x016929793e6eb97f sender=1
+health: id=0123456789abcdef boot=0001 up=000123 svc=failed/2,stopped/1,stopped/0,idle/0 cpu=1 ram=064899 dev=blk,com1,lapic
+[RT-CONSOLE-OUT] pid=18 len=124 checksum=0x016929793e6eb97f
 [RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63ee4c86020b22 via=input
-commands: help status spawn kill read write reboot shutdown
-[RT-CONSOLE-OUT] pid=18 len=60 checksum=0x0c8da45026e8cd49
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63ee4c86020b22 sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63e94c860202a3 via=input
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63ee4c86020b22
@@ -1045,19 +1130,19 @@ commands: help status spawn kill read write reboot shutdown
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e84c860200f0
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63ee4c86020b22 sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=2 checksum=0x083cb407b4f40f36 via=input
-[RT-CONSOLE-LINE] seq=4 len=6 checksum=0xc4d5696d6cc12c2f source=injected injected_bytes=27 serial_bytes=0
-[RT-OP-CMD] seq=3 cmd=status len=6 checksum=0xc4d5696d6cc12c2f result=2
+[RT-CONSOLE-LINE] seq=5 len=6 checksum=0xc4d5696d6cc12c2f source=injected injected_bytes=34 serial_bytes=0
+[RT-OP-CMD] seq=4 cmd=status len=6 checksum=0xc4d5696d6cc12c2f result=2
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63ee4c86020b22
 [RT-SVC-STATUS] svc=1 name=faultsvc state=failed starts=3 restarts=2 heartbeats=0 last_status=270
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
 [RT-SVC-STATUS] svc=2 name=oksvc state=stopped starts=2 restarts=1 heartbeats=2 last_status=0
 [RT-CONSOLE-OUT] pid=18 len=2 checksum=0x083cb407b4f40f36
 [RT-SVC-STATUS] svc=3 name=oncesvc state=stopped starts=1 restarts=0 heartbeats=0 last_status=7
-[RT-IPC-SEND] pid=1 chan=0 len=54 checksum=0x751fa6199961f4bc via=write
-[RT-INIT-WRITE] pid=1 len=54 checksum=0x751fa6199961f4bc
-[RT-IPC-RECV] pid=18 chan=0 len=54 checksum=0x751fa6199961f4bc sender=1
-status: faultsvc=failed oksvc=stopped oncesvc=stopped
-[RT-CONSOLE-OUT] pid=18 len=54 checksum=0x751fa6199961f4bc
+[RT-IPC-SEND] pid=1 chan=0 len=67 checksum=0xbcdc3eee5752f38d via=write
+[RT-INIT-WRITE] pid=1 len=67 checksum=0xbcdc3eee5752f38d
+[RT-IPC-RECV] pid=18 chan=0 len=67 checksum=0xbcdc3eee5752f38d sender=1
+status: faultsvc=failed oksvc=stopped oncesvc=stopped killsvc=idle
+[RT-CONSOLE-OUT] pid=18 len=67 checksum=0xbcdc3eee5752f38d
 [RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63ee4c86020b22 via=input
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63ee4c86020b22 sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63ed4c8602096f via=input
@@ -1073,8 +1158,8 @@ status: faultsvc=failed oksvc=stopped oncesvc=stopped
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63ea4c86020456
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63e34c8601f871 sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=2 checksum=0x083cb407b4f40f36 via=input
-[RT-CONSOLE-LINE] seq=5 len=5 checksum=0x4328f78ab20e1f98 source=injected injected_bytes=33 serial_bytes=0
-[RT-OP-CMD] seq=4 cmd=spawn len=5 checksum=0x4328f78ab20e1f98 result=3
+[RT-CONSOLE-LINE] seq=6 len=5 checksum=0x4328f78ab20e1f98 source=injected injected_bytes=40 serial_bytes=0
+[RT-OP-CMD] seq=5 cmd=spawn len=5 checksum=0x4328f78ab20e1f98 result=3
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e34c8601f871
 [RT-SPAWN] pid=28 parent=1 image=6 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
 [RT-ELF-LOAD] pid=28 image=6 entry=0x00000000004000b0 segments=2 filesz=338 memsz=387 checksum=0x0b54c0427f9e91aa frames=10
@@ -1103,21 +1188,31 @@ spawn: exit=42
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e14c8601f50b
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63e14c8601f50b sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=2 checksum=0x083cb407b4f40f36 via=input
-[RT-CONSOLE-LINE] seq=6 len=4 checksum=0xef9582d72160f199 source=injected injected_bytes=38 serial_bytes=0
-[RT-OP-CMD] seq=5 cmd=kill len=4 checksum=0xef9582d72160f199 result=4
+[RT-CONSOLE-LINE] seq=7 len=4 checksum=0xef9582d72160f199 source=injected injected_bytes=45 serial_bytes=0
+[RT-OP-CMD] seq=6 cmd=kill len=4 checksum=0xef9582d72160f199 result=4
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e14c8601f50b
 [RT-SPAWN] pid=29 parent=1 image=9 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-SVC-START] svc=4 name=killsvc image=9 pid=29 start=1 restart=0 policy=on-failure max_restarts=1 backoff_ticks=2 health=exit-watch tick=200
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
 [RT-CONSOLE-OUT] pid=18 len=2 checksum=0x083cb407b4f40f36
 [RT-IPC-SEND] pid=29 chan=1 len=8 checksum=0x8a85404f1692efb6 via=send
 [RT-IPC-RECV] pid=1 chan=1 len=8 checksum=0x8a85404f1692efb6 sender=29
 [RT-KILL] pid=29 parent=1 signal=9 status=265 mode=immediate zombie=1
+[RT-SVC-EXIT] svc=4 name=killsvc pid=29 status=265 class=failure action=restart restarts=0 ready_tick=202
 [RT-REAP] pid=29 parent=1 status=265 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
-[RT-IPC-SEND] pid=1 chan=0 len=17 checksum=0x3fb2ec6013bac30f via=write
-[RT-INIT-WRITE] pid=1 len=17 checksum=0x3fb2ec6013bac30f
-[RT-IPC-RECV] pid=18 chan=0 len=17 checksum=0x3fb2ec6013bac30f sender=1
-kill: status=265
-[RT-CONSOLE-OUT] pid=18 len=17 checksum=0x3fb2ec6013bac30f
+[RT-SPAWN] pid=30 parent=1 image=9 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-SVC-START] svc=4 name=killsvc image=9 pid=30 start=2 restart=1 policy=on-failure max_restarts=1 backoff_ticks=2 health=exit-watch tick=203
+[RT-IPC-SEND] pid=30 chan=1 len=8 checksum=0xc532c4c4c4bf1cdb via=send
+[RT-IPC-RECV] pid=1 chan=1 len=8 checksum=0xc532c4c4c4bf1cdb sender=30
+[RT-KILL] pid=30 parent=1 signal=9 status=265 mode=immediate zombie=1
+[RT-SVC-EXIT] svc=4 name=killsvc pid=30 status=265 class=failure action=failed restarts=1 ready_tick=204
+[RT-SVC-FAILED] svc=4 name=killsvc starts=2 restarts=1 class=budget-exhausted node=up
+[RT-REAP] pid=30 parent=1 status=265 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
+[RT-IPC-SEND] pid=1 chan=0 len=29 checksum=0x1363880618ffd773 via=write
+[RT-INIT-WRITE] pid=1 len=29 checksum=0x1363880618ffd773
+[RT-IPC-RECV] pid=18 chan=0 len=29 checksum=0x1363880618ffd773 sender=1
+kill: status=265 restarted=1
+[RT-CONSOLE-OUT] pid=18 len=29 checksum=0x1363880618ffd773
 [RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63ef4c86020cd5 via=input
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63ef4c86020cd5 sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63d84c8601e5c0 via=input
@@ -1145,8 +1240,8 @@ kill: status=265
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e94c860202a3
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63d84c8601e5c0 sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=2 checksum=0x083cb407b4f40f36 via=input
-[RT-CONSOLE-LINE] seq=7 len=9 checksum=0x34de395045274b4f source=injected injected_bytes=48 serial_bytes=0
-[RT-OP-CMD] seq=6 cmd=read-note len=9 checksum=0x34de395045274b4f result=8
+[RT-CONSOLE-LINE] seq=8 len=9 checksum=0x34de395045274b4f source=injected injected_bytes=55 serial_bytes=0
+[RT-OP-CMD] seq=7 cmd=read-note len=9 checksum=0x34de395045274b4f result=8
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63d84c8601e5c0
 [RT-STORE-READ] result=empty seq=1 boot_count=1 note_len=0
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
@@ -1222,8 +1317,8 @@ note: empty
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e24c8601f6be
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63ee4c86020b22 sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=2 checksum=0x083cb407b4f40f36 via=input
-[RT-CONSOLE-LINE] seq=8 len=22 checksum=0x86ebcd7f20f7d25a source=injected injected_bytes=71 serial_bytes=0
-[RT-OP-CMD] seq=7 cmd=write-note len=22 checksum=0x86ebcd7f20f7d25a result=7
+[RT-CONSOLE-LINE] seq=9 len=22 checksum=0x86ebcd7f20f7d25a source=injected injected_bytes=78 serial_bytes=0
+[RT-OP-CMD] seq=8 cmd=write-note len=22 checksum=0x86ebcd7f20f7d25a result=7
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63ee4c86020b22
 [RT-STORE-WRITE] seq=2 boot_count=1 note_len=11 checksum=0x8cc66a09e4cd8cc5 flushed=1
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
@@ -1260,8 +1355,8 @@ note: stored
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e94c860202a3
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63d84c8601e5c0 sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=2 checksum=0x083cb407b4f40f36 via=input
-[RT-CONSOLE-LINE] seq=9 len=9 checksum=0x34de395045274b4f source=injected injected_bytes=81 serial_bytes=0
-[RT-OP-CMD] seq=8 cmd=read-note len=9 checksum=0x34de395045274b4f result=8
+[RT-CONSOLE-LINE] seq=10 len=9 checksum=0x34de395045274b4f source=injected injected_bytes=88 serial_bytes=0
+[RT-OP-CMD] seq=9 cmd=read-note len=9 checksum=0x34de395045274b4f result=8
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63d84c8601e5c0
 [RT-STORE-READ] result=ok seq=2 boot_count=1 note_len=11 checksum=0x8cc66a09e4cd8cc5
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
@@ -1295,15 +1390,16 @@ note: hello-zyros
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63ea4c86020456
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63e34c8601f871 sender=0
 [RT-IPC-SEND] pid=0 chan=0 len=2 checksum=0x083cb407b4f40f36 via=input
-[RT-CONSOLE-LINE] seq=10 len=8 checksum=0xf87c7eeffc6c020b source=injected injected_bytes=90 serial_bytes=0
-[RT-OP-CMD] seq=9 cmd=shutdown len=8 checksum=0xf87c7eeffc6c020b result=6
+[RT-CONSOLE-LINE] seq=11 len=8 checksum=0xf87c7eeffc6c020b source=injected injected_bytes=97 serial_bytes=0
+[RT-OP-CMD] seq=10 cmd=shutdown len=8 checksum=0xf87c7eeffc6c020b result=6
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e34c8601f871
 [RT-POWER] request=shutdown mechanism=debug-exit port=0x501 deferred=finalize
-[RT-POWER-STOP] step=1 svc=3 name=oncesvc state=stopped class=already-terminal
-[RT-POWER-STOP] step=2 svc=2 name=oksvc state=stopped class=already-terminal
-[RT-POWER-STOP] step=3 svc=1 name=faultsvc state=failed class=already-terminal
+[RT-POWER-STOP] step=1 svc=4 name=killsvc state=failed class=already-terminal
+[RT-POWER-STOP] step=2 svc=3 name=oncesvc state=stopped class=already-terminal
+[RT-POWER-STOP] step=3 svc=2 name=oksvc state=stopped class=already-terminal
+[RT-POWER-STOP] step=4 svc=1 name=faultsvc state=failed class=already-terminal
 [RT-STORE-FLUSH] seq=2 boot_count=1 class=power-stop
-[RT-POWER-STOP] step=5 svc=0 name=console pid=18 state=running class=stop-next
+[RT-POWER-STOP] step=6 svc=0 name=console pid=18 state=running class=stop-next
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
 [RT-IPC-SEND] pid=1 chan=0 len=17 checksum=0xbbe82e431318e959 via=write
 [RT-INIT-WRITE] pid=1 len=17 checksum=0xbbe82e431318e959
@@ -1315,7 +1411,7 @@ ZYROS-CONSOLE-OK
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf64724c8602eb6e sender=1
 [RT-CHILD-EXIT] pid=18 parent=1 code=0 status=0 zombie=1
 [RT-REAP] pid=18 parent=1 status=0 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-INIT-EXIT] pid=1 code=0 dispatches=146 syscalls=533 yields=1 terminal=clean
+[RT-INIT-EXIT] pid=1 code=0 dispatches=154 syscalls=560 yields=1 terminal=clean
 [RT-WAKE] seq=1 id=1 source=wake-sequence
 [RT-WAKE] seq=2 id=2 source=wake-sequence
 [RT-WAKE] seq=3 id=1 source=wake-sequence
@@ -1324,7 +1420,7 @@ ZYROS-CONSOLE-OK
 [RT-WAKE] seq=6 id=4 source=wake-sequence
 [RT-WAKE] seq=7 id=3 source=wake-sequence
 [RT-WAKE] seq=8 id=4 source=wake-sequence
-[RT-RESULT] terminal=clean ticks=522 eois=522 isr_evidence=522 spurious=0 kernel_worker_ticks=119 user_quantum_ticks=331 user_preempt_ticks=30 idle_ticks=42 dispatcher_ticks=0 irq_ticks=0 preemptions=59 deferred_preemptions=0 preempt_min=7 preempt_max=30 worker_preempt_min=7 dispatches=640 switches=1280 yields=33 sleeps=12 wakes=12 wake_sequence=12132434 sleep_requested=122 sleep_observed=122 sleep_min_slack=0 sleep_max_slack=0 idle_entries=42 idle_dispatches=4 exits=33 resumes=417 first_runs=33 queue_max_len=5 trans_kk=52 trans_ki=43 trans_kc=2 trans_ik=21 trans_ii=52 trans_ic=68 trans_ck=0 trans_ci=51 trans_cc=351 cr3_user_user_loads=161 cr3_loads=346 idle_cr3_loads=4 cr3_setup_loads=20 cr3_total_loads=370 work_total=24000000 lock_acquisitions=128 lock_releases=128 lock_max_depth=1 heap_allocs=64 heap_frees=64 heap_live=0 worker_heap_allocs=64 worker_heap_frees=64 buddy_free_before=64899 buddy_free_after=64799 buddy_delta=100 arena_frames=64 stack_frames=16 table_frames=5 init_frames=10 guard_pages=5 max_watermark=1416 min_headroom=14968 closure_latched=1 masked_lvt=0 svr_writes=0 init_pid=1 init_exit_code=0 init_faults=0 init_preemptions=30 init_dispatches=146 init_syscalls=116 init_yields=1 init_sleeps=4 init_wakes=4 init_sleep_observed=42 init_sleep_slack_max=0 init_write_ok=10 init_write_efault=1 init_write_einval=0 init_enosys=1 init_getpid=1 init_spin=24000000 init_error_mask=3 spawn_ok=28 spawn_enoent=1 spawn_eagain=2 wait_ok=28 wait_echild=1 wait_blocks=19 reaps=28 child_exits=23 child_kills=5 child_preemptions=0 buddy_child_frames=10 ipc_blocks=68 ipc_send_ok=81 ipc_recv_ok=184 ipc_kernel_sends=91 ipc_send_eagain=1 ipc_send_epipe=1 ipc_send_eperm=1 ipc_send_efault=1 ipc_send_einval=2 ipc_recv_efault=1 ipc_recv_einval=1 init_write_epipe=1 console_out_msgs=102 console_out_bytes=349 console_line_len=8 console_lines=10 console_injected_bytes=90 console_serial_bytes=0 console_polls=683 op_cmds=9 op_unknown=1 op_kills=1 kill_esrch=1 kill_eperm=1 power_shutdown=1 power_reboot=0 elf_loads=2 elf_rejects=1 svc_starts=6 svc_restarts=3 svc_failed=1 svc_stopped=2 svc_heartbeats=2 svc_rejects=2 svc_status_queries=6 store_boot_count=1 store_seq=2 store_note_len=11 store_note_at_boot=0 store_reads=2 store_writes=1 store_flushes=3 store_corrupt_slots=0 store_dma_frames=5 store_requests=21 init_root=0x000000000ff3a000 retained=1 if=0
+[RT-RESULT] terminal=clean ticks=522 eois=522 isr_evidence=522 spurious=0 kernel_worker_ticks=119 user_quantum_ticks=331 user_preempt_ticks=30 idle_ticks=42 dispatcher_ticks=0 irq_ticks=0 preemptions=59 deferred_preemptions=0 preempt_min=7 preempt_max=30 worker_preempt_min=7 dispatches=667 switches=1334 yields=33 sleeps=13 wakes=13 wake_sequence=12132434 sleep_requested=124 sleep_observed=124 sleep_min_slack=0 sleep_max_slack=0 idle_entries=42 idle_dispatches=4 exits=34 resumes=443 first_runs=34 queue_max_len=5 trans_kk=52 trans_ki=43 trans_kc=2 trans_ik=21 trans_ii=52 trans_ic=68 trans_ck=0 trans_ci=51 trans_cc=378 cr3_user_user_loads=161 cr3_loads=346 idle_cr3_loads=4 cr3_setup_loads=20 cr3_total_loads=370 work_total=24000000 lock_acquisitions=128 lock_releases=128 lock_max_depth=1 heap_allocs=64 heap_frees=64 heap_live=0 worker_heap_allocs=64 worker_heap_frees=64 buddy_free_before=64899 buddy_free_after=64799 buddy_delta=100 arena_frames=64 stack_frames=16 table_frames=5 init_frames=10 guard_pages=5 max_watermark=1416 min_headroom=14968 closure_latched=1 masked_lvt=0 svr_writes=0 init_pid=1 init_exit_code=0 init_faults=0 init_preemptions=30 init_dispatches=154 init_syscalls=124 init_yields=1 init_sleeps=5 init_wakes=5 init_sleep_observed=44 init_sleep_slack_max=0 init_write_ok=11 init_write_efault=1 init_write_einval=0 init_enosys=1 init_getpid=1 init_spin=24000000 init_error_mask=3 spawn_ok=29 spawn_enoent=1 spawn_eagain=2 wait_ok=29 wait_echild=1 wait_blocks=19 reaps=29 child_exits=23 child_kills=6 child_preemptions=0 buddy_child_frames=10 ipc_blocks=68 ipc_send_ok=82 ipc_recv_ok=193 ipc_kernel_sends=98 ipc_send_eagain=1 ipc_send_epipe=1 ipc_send_eperm=1 ipc_send_efault=1 ipc_send_einval=2 ipc_recv_efault=1 ipc_recv_einval=1 init_write_epipe=1 console_out_msgs=110 console_out_bytes=513 console_line_len=8 console_lines=11 console_injected_bytes=97 console_serial_bytes=0 console_polls=683 op_cmds=10 op_unknown=1 op_kills=2 kill_esrch=1 kill_eperm=1 power_shutdown=1 power_reboot=0 elf_loads=2 elf_rejects=1 svc_starts=8 svc_restarts=4 svc_failed=2 svc_stopped=2 svc_heartbeats=2 svc_rejects=2 svc_status_queries=6 store_boot_count=1 store_seq=2 store_note_len=11 store_note_at_boot=0 store_reads=2 store_writes=1 store_flushes=3 store_corrupt_slots=0 store_dma_frames=5 store_requests=21 node_health=1 node_id=0x0123456789abcdef init_root=0x000000000ff3a000 retained=1 if=0
 """
 
 SKIP_LOG = "[RT-SKIP] class=buddy-capacity retained=1\n[ OK ] alive\n"
@@ -1335,7 +1431,7 @@ class RuntimeGateCheckerTests(unittest.TestCase):
         evidence = check_runtime(GOOD)
         self.assertEqual(evidence["ticks"], 510)
         self.assertEqual(evidence["buddy_delta"], 100)
-        self.assertEqual(evidence["dispatches"], 640)
+        self.assertEqual(evidence["dispatches"], 667)
         self.assertEqual(evidence["init_preemptions"], 30)
         self.assertEqual(evidence["root"], "0x0000000000012000")
         self.assertEqual(evidence["store_boot_count"], 2)
@@ -1357,12 +1453,12 @@ class RuntimeGateCheckerTests(unittest.TestCase):
             ("preempt_min=7", "preempt_min=3"),
             ("worker_preempt_min=7", "worker_preempt_min=3"),
             ("ticks=510", "ticks=1024"),
-            ("dispatches=640", "dispatches=641"),
-            ("switches=1280", "switches=1279"),
+            ("dispatches=667", "dispatches=668"),
+            ("switches=1334", "switches=1333"),
             ("yields=33", "yields=32"),
-            ("exits=33", "exits=32"),
-            ("wakes=12", "wakes=11"),
-            ("resumes=417", "resumes=416"),
+            ("exits=34", "exits=33"),
+            ("wakes=13", "wakes=12"),
+            ("resumes=443", "resumes=442"),
             ("queue_max_len=5", "queue_max_len=4"),
             ("trans_ki=43", "trans_ki=42"),
             ("cr3_loads=346", "cr3_loads=345"),
@@ -1382,8 +1478,8 @@ class RuntimeGateCheckerTests(unittest.TestCase):
             ("guard_pages=5", "guard_pages=4"),
             ("closure_latched=0", "closure_latched=2"),
             ("init_preemptions=30", "init_preemptions=3"),
-            ("init_sleep_observed=42", "init_sleep_observed=41"),
-            ("spawn_ok=28", "spawn_ok=27"),
+            ("init_sleep_observed=44", "init_sleep_observed=43"),
+            ("spawn_ok=29", "spawn_ok=28"),
             ("spawn_eagain=2", "spawn_eagain=1"),
             ("wait_blocks=19", "wait_blocks=18"),
             ("[RT-REAP] pid=10 parent=1 status=270", "[RT-REAP] pid=10 parent=1 status=7"),
@@ -1397,12 +1493,12 @@ class RuntimeGateCheckerTests(unittest.TestCase):
             ("terminal=clean", "terminal=kill"),
             ("entities=5", "entities=4"),
             ("[RT-LOAD] id=5", "[RT-LOAD] id=6"),
-            ("ipc_send_ok=81", "ipc_send_ok=80"),
-            ("ipc_recv_ok=184", "ipc_recv_ok=183"),
+            ("ipc_send_ok=82", "ipc_send_ok=81"),
+            ("ipc_recv_ok=193", "ipc_recv_ok=192"),
             ("ipc_blocks=68", "ipc_blocks=67"),
-            ("console_out_msgs=102", "console_out_msgs=101"),
+            ("console_out_msgs=110", "console_out_msgs=109"),
             ("console_line_len=8", "console_line_len=7"),
-            ("console_injected_bytes=90", "console_injected_bytes=89"),
+            ("console_injected_bytes=97", "console_injected_bytes=96"),
             ("source=injected", "source=serial"),
             ("[RT-IPC-SEND] pid=20 chan=2", "[RT-IPC-SEND] pid=19 chan=2"),
             ("[RT-CONSOLE-OUT] pid=18", "[RT-CONSOLE-OUT] pid=1"),
@@ -1415,9 +1511,9 @@ class RuntimeGateCheckerTests(unittest.TestCase):
              "[RT-ELF-LOAD] pid=21 image=7"),
             ("[RT-ELF-LOAD] pid=28 image=6",
              "[RT-ELF-LOAD] pid=28 image=7"),
-            ("svc_starts=6", "svc_starts=5"),
-            ("svc_restarts=3", "svc_restarts=2"),
-            ("svc_failed=1", "svc_failed=0"),
+            ("svc_starts=8", "svc_starts=7"),
+            ("svc_restarts=4", "svc_restarts=3"),
+            ("svc_failed=2", "svc_failed=1"),
             ("svc_heartbeats=2", "svc_heartbeats=1"),
             ("svc_rejects=2", "svc_rejects=1"),
             ("svc_status_queries=6", "svc_status_queries=5"),
@@ -1429,19 +1525,19 @@ class RuntimeGateCheckerTests(unittest.TestCase):
              "[RT-SVC-REJECT] svc=3 name=oncesvc class=backoff"),
             ("state=failed starts=3", "state=stopped starts=3"),
             ("terminal=clean", "terminal=watchdog"),
-            ("op_cmds=9", "op_cmds=8"),
+            ("op_cmds=10", "op_cmds=9"),
             ("op_unknown=1", "op_unknown=0"),
-            ("op_kills=1", "op_kills=0"),
+            ("op_kills=2", "op_kills=1"),
             ("power_shutdown=1", "power_shutdown=0"),
             ("power_reboot=0", "power_reboot=1"),
-            ("console_lines=10", "console_lines=9"),
-            ("[RT-OP-CMD] seq=9 cmd=shutdown", "[RT-OP-CMD] seq=9 cmd=reboot"),
+            ("console_lines=11", "console_lines=10"),
+            ("[RT-OP-CMD] seq=10 cmd=shutdown", "[RT-OP-CMD] seq=10 cmd=reboot"),
             ("[RT-KILL] pid=29 parent=1 signal=9 status=265",
              "[RT-KILL] pid=29 parent=1 signal=9 status=270"),
             ("mechanism=debug-exit", "mechanism=acpi-s5"),
-            ("[RT-POWER-STOP] step=1 svc=3", "[RT-POWER-STOP] step=1 svc=1"),
+            ("[RT-POWER-STOP] step=1 svc=4", "[RT-POWER-STOP] step=1 svc=1"),
             ("unknown command", "unknown commanx"),
-            ("kill: status=265", "kill: status=270"),
+            ("kill: status=265 restarted=1", "kill: status=270 restarted=1"),
             ("store_boot_count=2", "store_boot_count=3"),
             ("store_seq=4", "store_seq=5"),
             ("store_note_at_boot=1", "store_note_at_boot=0"),
@@ -1455,6 +1551,13 @@ class RuntimeGateCheckerTests(unittest.TestCase):
             ("[RT-STORE-WRITE] seq=4", "[RT-STORE-WRITE] seq=5"),
             ("note: stored", "note: storex"),
             ("dma_frames=5 buddy_free_before=", "dma_frames=4 buddy_free_before="),
+            ("[RT-NODE-ID] id=0x0123456789abcdef",
+             "[RT-NODE-ID] id=0x0123456789abcdee"),
+            ("node_health=1", "node_health=0"),
+            ("age_ticks=0", "age_ticks=1"),
+            ("cmd=health", "cmd=healtx"),
+            ("svc=4 name=killsvc image=9 pid=30 start=2 restart=1",
+             "svc=4 name=killsvc image=9 pid=30 start=2 restart=0"),
         ]
         for old, new in mutations:
             with self.subTest(old=old):

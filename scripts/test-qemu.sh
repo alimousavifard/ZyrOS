@@ -210,6 +210,8 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
         || ! grep -Fq 'note: empty' build/qemu-normal-boot1.log \
         || ! grep -Fq 'note: stored' build/qemu-normal-boot1.log \
         || ! grep -Fq 'note: hello-zyros' build/qemu-normal-boot1.log \
+        || ! grep -Eq '\[RT-NODE-ID\] id=0x[0-9a-f]{16} boot_count=1 generated=1 persisted=1' build/qemu-normal-boot1.log \
+        || ! grep -Fq '[RT-HEALTH]' build/qemu-normal-boot1.log \
         || ! grep -Fq '[RT-RESULT] terminal=clean' build/qemu-normal-boot1.log; then
       echo "BOOT DIAGNOSIS: NV-07 boot 1 on the fresh disk failed (status $BOOT1_STATUS)." >&2
       cat build/qemu-normal-boot1.log 2>/dev/null || true
@@ -1598,7 +1600,7 @@ fi
 # profile only. Capacity-fallback profiles carry exactly one
 # [RT-SKIP]; every other isolated profile carries zero [RT-.
 if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
-  for RT_RECORD in '[RT-BASE]' '[RT-APIC]' '[RT-INIT-BASE]' '[RT-STORE-BASE]' '[RT-LIVE]' '[RT-INIT-EXIT]' '[RT-RESULT]' '[RT-POWER]' '[RT-KILL]' '[RT-STORE-WRITE]' '[RT-STORE-FLUSH]'; do
+  for RT_RECORD in '[RT-BASE]' '[RT-APIC]' '[RT-INIT-BASE]' '[RT-STORE-BASE]' '[RT-LIVE]' '[RT-INIT-EXIT]' '[RT-RESULT]' '[RT-POWER]' '[RT-NODE-ID]' '[RT-HEALTH]' '[RT-STORE-WRITE]' '[RT-STORE-FLUSH]'; do
     if [[ "$(grep -Fc "$RT_RECORD" "$SERIAL_LOG" 2>/dev/null || true)" -ne 1 ]]; then
       echo "BOOT DIAGNOSIS: NV-01b record $RT_RECORD is missing or duplicated in normal boot." >&2
       exit 1
@@ -1614,7 +1616,7 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
   fi
   # NV-03..NV-07: IPC + console + ELF + supervision +
   # operator command + storage counts.
-  for RT_COUNT in '[RT-INIT-WRITE] 10' '[RT-IPC-SEND] 184' '[RT-IPC-RECV] 184' '[RT-CONSOLE-OUT] 102' '[RT-CONSOLE-LINE] 10' '[RT-SPAWN] 28' '[RT-REAP] 28' '[RT-ELF-LOAD] 2' '[RT-ELF-REJECT] 1' '[RT-SVC-START] 6' '[RT-SVC-EXIT] 6' '[RT-SVC-HEARTBEAT] 2' '[RT-SVC-FAILED] 1' '[RT-SVC-REJECT] 2' '[RT-SVC-STATUS] 6' '[RT-OP-CMD] 9' '[RT-POWER-STOP] 4' '[RT-STORE-READ] 2'; do
+  for RT_COUNT in '[RT-INIT-WRITE] 11' '[RT-IPC-SEND] 193' '[RT-IPC-RECV] 193' '[RT-CONSOLE-OUT] 110' '[RT-CONSOLE-LINE] 11' '[RT-SPAWN] 29' '[RT-REAP] 29' '[RT-ELF-LOAD] 2' '[RT-ELF-REJECT] 1' '[RT-SVC-START] 8' '[RT-SVC-EXIT] 8' '[RT-SVC-HEARTBEAT] 2' '[RT-SVC-FAILED] 2' '[RT-SVC-REJECT] 2' '[RT-SVC-STATUS] 6' '[RT-OP-CMD] 10' '[RT-POWER-STOP] 5' '[RT-STORE-READ] 2' '[RT-KILL] 2'; do
     RT_RECORD="${RT_COUNT% *}"
     RT_EXPECTED="${RT_COUNT##* }"
     if [[ "$(grep -Fc "$RT_RECORD" "$SERIAL_LOG" 2>/dev/null || true)" -ne "$RT_EXPECTED" ]]; then
@@ -1630,7 +1632,7 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
     echo "BOOT DIAGNOSIS: NV-04 ELF workload console output is missing." >&2
     exit 1
   fi
-  for OP_TEXT in 'unknown command' 'commands: help status spawn kill read write reboot shutdown' 'status: faultsvc=failed oksvc=stopped oncesvc=stopped' 'spawn: exit=42' 'kill: status=265' 'note: stored' 'note: hello-zyros' '[RT-POWER] request=shutdown mechanism=debug-exit port=0x501 deferred=finalize'; do
+  for OP_TEXT in 'unknown command' 'commands: help health status spawn kill read write reboot shutdown' 'status: faultsvc=failed oksvc=stopped oncesvc=stopped killsvc=idle' 'spawn: exit=42' 'kill: status=265 restarted=1' 'health: id=' 'node: id=' 'note: stored' 'note: hello-zyros' '[RT-POWER] request=shutdown mechanism=debug-exit port=0x501 deferred=finalize'; do
     if ! grep -Fq "$OP_TEXT" "$SERIAL_LOG" 2>/dev/null; then
       echo "BOOT DIAGNOSIS: NV-07 operator output missing: $OP_TEXT" >&2
       exit 1
@@ -1649,6 +1651,7 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
   # boot 1 on a reused/corrupted image).
   if [[ "${QEMU_TEST_SKIP_BOOT1:-0}" != "1" ]]; then
     if ! grep -Eq '\[RT-STORE-BASE\] .*boot_count=2 seq=3 .*note_at_boot=1' "$SERIAL_LOG" 2>/dev/null \
+        || ! grep -Eq '\[RT-NODE-ID\] id=0x[0-9a-f]{16} boot_count=2 generated=0 persisted=1' "$SERIAL_LOG" 2>/dev/null \
         || grep -Fq 'note: empty' "$SERIAL_LOG" 2>/dev/null; then
       echo "BOOT DIAGNOSIS: NV-07 persistence across the scripted reboot is missing." >&2
       exit 1

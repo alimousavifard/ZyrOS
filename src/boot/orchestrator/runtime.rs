@@ -774,6 +774,8 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         store_corrupt_slots: snapshot.store_corrupt_slots,
         store_dma_frames: snapshot.store_dma_frames,
         store_requests: snapshot.store_requests,
+        node_id_present: u64::from(snapshot.node_id != 0),
+        node_health_queries: snapshot.node_health_queries,
         buddy_delta_frames: buddy_delta,
         init_preemptions: snapshot.preempts[4],
         init_dispatches: snapshot.init_dispatches,
@@ -952,10 +954,13 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" store_corrupt_slots=", snapshot.store_corrupt_slots),
         (" store_dma_frames=", snapshot.store_dma_frames),
         (" store_requests=", snapshot.store_requests),
+        (" node_health=", snapshot.node_health_queries),
     ] {
         serial::write_str(key);
         serial::write_dec_u64(value);
     }
+    serial::write_str(" node_id=");
+    serial::write_hex_u64(snapshot.node_id);
     serial::write_str(" init_root=");
     serial::write_hex_u64(snapshot.init_root);
     serial::write_str(" retained=1 if=0\r\n");
