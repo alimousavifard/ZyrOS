@@ -121,6 +121,64 @@ pub const SYS_SVC_STATUS: u64 = 9;
 /// Embedded image id (NV-05): heartbeat service that sends one
 /// heartbeat message on the console-in channel, then exits 0.
 pub const IMAGE_SVC_OK: u64 = 8;
+/// Syscall number (ABI v0.5 append, NV-06): opcmd(rdi = ptr,
+/// rsi = cap) -> operator command code. Cap must equal the
+/// 128-byte line frame. Init-only; blocks in the unified
+/// dispatcher until the console line discipline completes a
+/// line, copies the line into the parked buffer, parses it
+/// with `parse_operator_command` and returns the command code
+/// (1..=6), or -EINVAL for an unknown/empty line (the line is
+/// still copied), -EPERM for a non-init caller, -EFAULT for a
+/// bad buffer. This is the ack-based prompt: console input
+/// bytes are consumed only while init is parked here (or in
+/// the NV-03 first-line recv), never ahead of the operator.
+#[allow(dead_code)]
+pub const SYS_OPCMD: u64 = 10;
+/// Syscall number (ABI v0.5 append, NV-06): kill(rdi = pid)
+/// -> 0 once the target child is terminated (zombie status
+/// 256 + 9), blocking the caller until delivery when the
+/// target has not blocked yet. Init-only; -EPERM for a
+/// non-init caller or target pid 1, -ESRCH when pid is not a
+/// live child. Delivery is immediate for a blocked target
+/// and deferred to the target's next block (recv/sleep/wait)
+/// otherwise, so a target that never blocks delays the kill
+/// until the tick-cap watchdog fails the boot closed.
+#[allow(dead_code)]
+pub const SYS_KILL: u64 = 11;
+/// Syscall number (ABI v0.5 append, NV-06): power(rdi = 0
+/// shutdown | 1 reboot) -> 0. Init-only; records the request
+/// and the reverse-order service stop, but the mechanism
+/// (QEMU debug-exit for shutdown, keyboard-controller reset
+/// pulse for reboot) runs only after init has stopped the
+/// console service, exited clean and the controlled tick
+/// stop has completed. -EPERM non-init, -EINVAL unknown
+/// request, -EBUSY while a supervised service is not
+/// terminal, -EAGAIN when a request is already recorded.
+#[allow(dead_code)]
+pub const SYS_POWER: u64 = 12;
+/// Embedded image id (NV-06): waiter service for the operator
+/// `kill` command: getpid, ack on channel 1, then block in
+/// recv on channel 2 until killed.
+pub const IMAGE_WAITER: u64 = 9;
+/// No such process (kill target is not a live child).
+#[allow(dead_code)]
+pub const ESRCH: i64 = 3;
+/// Operator kill signal number in the wait status (256 + 9).
+pub const KILL_SIGNAL: u64 = 9;
+/// Power request argument: clean shutdown.
+pub const POWER_SHUTDOWN: u64 = 0;
+/// Power request argument: reboot.
+pub const POWER_REBOOT: u64 = 1;
+/// QEMU isa-debug-exit I/O port. The FADT snapshot carries
+/// no PM1 control block or DSDT `_S5_` package, so ACPI S5
+/// cannot be constructed honestly yet; shutdown therefore
+/// uses the debug-exit device, labelled as such in records,
+/// with a halt fallback when the device is absent.
+#[allow(dead_code)]
+pub const DEBUG_EXIT_PORT: u16 = 0x501;
+/// Debug-exit value: QEMU exits with status (0x10 << 1) | 1.
+#[allow(dead_code)]
+pub const DEBUG_EXIT_VALUE: u32 = 0x10;
 /// Broken pipe: the channel receiver has terminated.
 #[allow(dead_code)]
 pub const EPIPE: i64 = 32;
@@ -153,12 +211,16 @@ pub const fn grant_recv(channel: u64) -> u64 {
 /// on the pong channel, whose receiver is the ping service.
 pub const INIT_GRANTS: u64 =
     grant_send(CHAN_CONSOLE_OUT) | grant_recv(CHAN_CONSOLE_IN) | grant_send(CHAN_PING);
-/// Deterministic injected console-input script (NV-03): typed
-/// `statux`, backspace, `s`, carriage return. The guest polls
-/// COM1 first and only consumes these bytes, labelled
-/// `source=injected`, when no serial byte is present; CI has
-/// no serial injection without a workflow change.
-pub const CONSOLE_INJECTED: &[u8] = b"statux\x7fs\r";
+/// Deterministic injected console-input script: the NV-03
+/// first line (`statux`, backspace, `s`, CR -> `status`),
+/// then the NV-06 operator command sequence `bogus`, `help`,
+/// `status`, `spawn`, `kill`, `shutdown`, each CR-terminated.
+/// The guest polls COM1 first and only consumes these bytes,
+/// labelled `source=injected`, when no serial byte is present
+/// and init is parked waiting for that line (ack-based, never
+/// sleep-based); CI has no serial injection without a
+/// workflow change.
+pub const CONSOLE_INJECTED: &[u8] = b"statux\x7fs\rbogus\rhelp\rstatus\rspawn\rkill\rshutdown\r";
 /// Line the script must produce after line discipline.
 pub const CONSOLE_EXPECTED_LINE: &[u8] = b"status";
 /// Maximum console line length in bytes.
@@ -1145,6 +1207,7 @@ impl SpawnTable {
                 | IMAGE_ELF
                 | IMAGE_ELF_MALFORMED
                 | IMAGE_SVC_OK
+                | IMAGE_WAITER
         ) {
             return Err(SpawnError::NoEnt);
         }
@@ -2503,6 +2566,158 @@ impl Supervisor {
     }
 }
 
+/// NV-06 operator commands (ADR-091). Init is the operator
+/// shell: it parks in `opcmd` for one console line, this pure
+/// model parses the line, and init executes the command with
+/// the existing spawn/wait/svc_status/write machinery plus
+/// the new kill/power syscalls. `write`/`read` note commands
+/// arrive with persistent storage (NV-07) and parse as
+/// unknown until then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperatorCommand {
+    Help,
+    Status,
+    Spawn,
+    Kill,
+    Reboot,
+    Shutdown,
+    Unknown,
+    Empty,
+}
+
+impl OperatorCommand {
+    /// Code returned by `opcmd` for a known command; unknown
+    /// and empty lines return -EINVAL at the guest boundary.
+    pub const fn code(self) -> u64 {
+        match self {
+            Self::Help => 1,
+            Self::Status => 2,
+            Self::Spawn => 3,
+            Self::Kill => 4,
+            Self::Reboot => 5,
+            Self::Shutdown => 6,
+            Self::Unknown | Self::Empty => 0,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Help => "help",
+            Self::Status => "status",
+            Self::Spawn => "spawn",
+            Self::Kill => "kill",
+            Self::Reboot => "reboot",
+            Self::Shutdown => "shutdown",
+            Self::Unknown => "unknown",
+            Self::Empty => "empty",
+        }
+    }
+
+    pub const fn is_known(self) -> bool {
+        !matches!(self, Self::Unknown | Self::Empty)
+    }
+}
+
+/// Parse one completed console line. Leading/trailing ASCII
+/// spaces are ignored; the command word must match exactly
+/// (no arguments in v0: `spawn` runs the ELF workload,
+/// `kill` runs the waiter kill demo). Anything else,
+/// including `write`/`read` before NV-07, is `Unknown`.
+pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
+    let mut start = 0;
+    let mut end = line.len();
+    while start < end && line[start] == b' ' {
+        start += 1;
+    }
+    while end > start && line[end - 1] == b' ' {
+        end -= 1;
+    }
+    match &line[start..end] {
+        b"" => OperatorCommand::Empty,
+        b"help" => OperatorCommand::Help,
+        b"status" => OperatorCommand::Status,
+        b"spawn" => OperatorCommand::Spawn,
+        b"kill" => OperatorCommand::Kill,
+        b"reboot" => OperatorCommand::Reboot,
+        b"shutdown" => OperatorCommand::Shutdown,
+        _ => OperatorCommand::Unknown,
+    }
+}
+
+/// Operator-phase accounting: exact command counts and the
+/// single recorded power request. A power request is final:
+/// no further command is accepted after `shutdown`/`reboot`
+/// is recorded, and a second power request is refused.
+pub struct OperatorState {
+    commands: u64,
+    unknown: u64,
+    kills: u64,
+    power: Option<u64>,
+}
+
+impl Default for OperatorState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OperatorState {
+    pub const fn new() -> Self {
+        Self {
+            commands: 0,
+            unknown: 0,
+            kills: 0,
+            power: None,
+        }
+    }
+
+    pub fn commands(&self) -> u64 {
+        self.commands
+    }
+
+    pub fn unknown(&self) -> u64 {
+        self.unknown
+    }
+
+    pub fn kills(&self) -> u64 {
+        self.kills
+    }
+
+    pub fn power(&self) -> Option<u64> {
+        self.power
+    }
+
+    /// Record one delivered command line. Returns false when
+    /// a power request is already recorded (the line is not
+    /// counted; the guest fails closed instead of executing
+    /// past shutdown).
+    pub fn note_command(&mut self, command: OperatorCommand) -> bool {
+        if self.power.is_some() {
+            return false;
+        }
+        self.commands += 1;
+        if !command.is_known() {
+            self.unknown += 1;
+        }
+        true
+    }
+
+    /// Record one delivered operator kill.
+    pub fn note_kill(&mut self) {
+        self.kills += 1;
+    }
+
+    /// Record the power request (`POWER_SHUTDOWN` or
+    /// `POWER_REBOOT`). False when one is already recorded.
+    pub fn note_power(&mut self, request: u64) -> bool {
+        if self.power.is_some() {
+            return false;
+        }
+        self.power = Some(request);
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3054,9 +3269,15 @@ mod tests {
 
     #[test]
     fn line_discipline_script_and_bounds() {
+        // The full injected script: NV-03 first line, then the
+        // NV-06 operator sequence. The guest resets the line
+        // discipline after each completed line.
         let mut line = LineDiscipline::new();
-        let mut echo = [0u8; 32];
+        let mut echo = [0u8; 128];
         let mut echo_len = 0usize;
+        let mut lines = [[0u8; 16]; 7];
+        let mut line_lens = [0usize; 7];
+        let mut completed = 0usize;
         for &byte in CONSOLE_INJECTED {
             match line.feed(byte) {
                 LineEvent::Echo(bytes, len) => {
@@ -3066,12 +3287,22 @@ mod tests {
                 LineEvent::Complete => {
                     echo[echo_len..echo_len + 2].copy_from_slice(b"\r\n");
                     echo_len += 2;
+                    lines[completed][..line.line().len()].copy_from_slice(line.line());
+                    line_lens[completed] = line.line().len();
+                    completed += 1;
+                    line.reset();
                 }
                 LineEvent::Ignored => {}
             }
         }
-        assert_eq!(line.line(), CONSOLE_EXPECTED_LINE);
-        assert_eq!(&echo[..echo_len], b"statux\x08 \x08s\r\n");
+        assert_eq!(completed, 7);
+        assert_eq!(&lines[0][..line_lens[0]], CONSOLE_EXPECTED_LINE);
+        assert_eq!(&lines[1][..line_lens[1]], b"bogus");
+        assert_eq!(&lines[6][..line_lens[6]], b"shutdown");
+        assert_eq!(
+            &echo[..echo_len],
+            b"statux\x08 \x08s\r\nbogus\r\nhelp\r\nstatus\r\nspawn\r\nkill\r\nshutdown\r\n"
+        );
         // Backspace on empty and control bytes are ignored.
         let mut line = LineDiscipline::new();
         assert_eq!(line.feed(0x7f), LineEvent::Ignored);
@@ -3332,5 +3563,71 @@ mod tests {
         let (_, action, _, _) = sup.terminate(22, 0, false, 1).unwrap();
         assert_eq!(action, ServiceAction::Stopped);
         assert!(!sup.all_terminal());
+    }
+    #[test]
+    fn operator_command_parsing_is_exact() {
+        for (line, command, code) in [
+            (b"help".as_slice(), OperatorCommand::Help, 1),
+            (b"status".as_slice(), OperatorCommand::Status, 2),
+            (b"spawn".as_slice(), OperatorCommand::Spawn, 3),
+            (b"kill".as_slice(), OperatorCommand::Kill, 4),
+            (b"reboot".as_slice(), OperatorCommand::Reboot, 5),
+            (b"shutdown".as_slice(), OperatorCommand::Shutdown, 6),
+            (b"bogus".as_slice(), OperatorCommand::Unknown, 0),
+            (b"write note hi".as_slice(), OperatorCommand::Unknown, 0),
+            (b"read note".as_slice(), OperatorCommand::Unknown, 0),
+            (b"spawn elf".as_slice(), OperatorCommand::Unknown, 0),
+            (b"STATUS".as_slice(), OperatorCommand::Unknown, 0),
+            (b"".as_slice(), OperatorCommand::Empty, 0),
+            (b"   ".as_slice(), OperatorCommand::Empty, 0),
+        ] {
+            assert_eq!(parse_operator_command(line), command, "{line:?}");
+            assert_eq!(command.code(), code);
+            assert_eq!(command.is_known(), code != 0);
+        }
+        // Surrounding spaces are ignored, inner ones are not.
+        assert_eq!(
+            parse_operator_command(b"  shutdown "),
+            OperatorCommand::Shutdown
+        );
+        assert_eq!(
+            parse_operator_command(b"shut down"),
+            OperatorCommand::Unknown
+        );
+        assert_eq!(OperatorCommand::Shutdown.as_str(), "shutdown");
+        // ABI v0.5 numbers append, never renumber.
+        assert_eq!((SYS_OPCMD, SYS_KILL, SYS_POWER), (10, 11, 12));
+        assert_eq!((IMAGE_WAITER, ESRCH, KILL_SIGNAL), (9, 3, 9));
+        assert_eq!(WAIT_KILL_BASE + KILL_SIGNAL, 265);
+        assert_eq!(DEBUG_EXIT_PORT, 0x501);
+    }
+
+    #[test]
+    fn operator_state_power_is_final() {
+        let mut state = OperatorState::new();
+        for command in [
+            OperatorCommand::Unknown,
+            OperatorCommand::Help,
+            OperatorCommand::Status,
+            OperatorCommand::Spawn,
+            OperatorCommand::Kill,
+            OperatorCommand::Shutdown,
+        ] {
+            assert!(state.note_command(command));
+        }
+        assert_eq!((state.commands(), state.unknown()), (6, 1));
+        state.note_kill();
+        assert_eq!(state.kills(), 1);
+        assert!(state.note_power(POWER_SHUTDOWN));
+        assert_eq!(state.power(), Some(POWER_SHUTDOWN));
+        // No command or second power request past shutdown.
+        assert!(!state.note_command(OperatorCommand::Help));
+        assert!(!state.note_power(POWER_REBOOT));
+        assert_eq!(state.commands(), 6);
+        // Reboot is the same finality in the other direction.
+        let mut state = OperatorState::new();
+        assert!(state.note_command(OperatorCommand::Reboot));
+        assert!(state.note_power(POWER_REBOOT));
+        assert!(!state.note_command(OperatorCommand::Shutdown));
     }
 }

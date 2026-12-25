@@ -68,16 +68,17 @@ use crate::memory::{
 };
 use crate::process::{
     authorize_event, checksum_fnv1a64, elf_image_bytes, is_authorized_kill,
-    is_authorized_production_kill, leaf_is_writable_user, parse_elf, process_magic,
-    validate_write_range, write_page_span, Expectations, IpcError, IpcTable, LineDiscipline,
-    LineEvent, PreemptSnapshot, ProcessState, ProcessTable, ServiceAction, ServiceError,
-    SpawnError, SpawnTable, Supervisor, UserEvent, UserFrame, WriteRangeError, CHAN_CONSOLE_IN,
-    CHAN_CONSOLE_OUT, CODE_VA, CONSOLE_EXPECTED_LINE, CONSOLE_INJECTED, DATA_VA, EAGAIN, EBUSY,
-    ECHILD, EFAULT, EINVAL, ENOENT, ENOSYS, EPERM, EPIPE, EXPECTED_BLOCKER_MASK,
-    EXPECTED_EXIT_CODE, EXTRA_VA, GUARD_VA, IMAGE_CONSOLE, IMAGE_PING, IMAGE_PONG, IPC_MSG_BYTES,
+    is_authorized_production_kill, leaf_is_writable_user, parse_elf, parse_operator_command,
+    process_magic, validate_write_range, write_page_span, Expectations, IpcError, IpcTable,
+    LineDiscipline, LineEvent, OperatorState, PreemptSnapshot, ProcessState, ProcessTable,
+    ServiceAction, ServiceError, SpawnError, SpawnState, SpawnTable, Supervisor, UserEvent,
+    UserFrame, WriteRangeError, CHAN_CONSOLE_IN, CHAN_CONSOLE_OUT, CODE_VA, CONSOLE_INJECTED,
+    DATA_VA, EAGAIN, EBUSY, ECHILD, EFAULT, EINVAL, ENOENT, ENOSYS, EPERM, EPIPE, ESRCH,
+    EXPECTED_BLOCKER_MASK, EXPECTED_EXIT_CODE, EXTRA_VA, GUARD_VA, IMAGE_CONSOLE, IMAGE_PING,
+    IMAGE_PONG, IMAGE_WAITER, IPC_MSG_BYTES, KILL_SIGNAL, POWER_REBOOT, POWER_SHUTDOWN,
     PREEMPT_MIN, QUANTUM_TICKS, SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP, SYS_EXIT, SYS_GETPID,
-    SYS_RECV, SYS_SEND, SYS_SLEEP, SYS_SPAWN, SYS_SVC_STATUS, SYS_WAIT, SYS_WRITE, SYS_YIELD,
-    WAIT_KILL_BASE, WINDOW_END,
+    SYS_KILL, SYS_OPCMD, SYS_POWER, SYS_RECV, SYS_SEND, SYS_SLEEP, SYS_SPAWN, SYS_SVC_STATUS,
+    SYS_WAIT, SYS_WRITE, SYS_YIELD, WAIT_KILL_BASE, WINDOW_END,
 };
 
 const PAGE_BYTES: u64 = 4096;
@@ -270,6 +271,18 @@ extern "C" {
         feature = "qemu-pm-clock-test"
     )))]
     fn zyros_svc_ok_blob_end();
+    #[cfg(not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    )))]
+    fn zyros_waiter_blob_start();
+    #[cfg(not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    )))]
+    fn zyros_waiter_blob_end();
     #[cfg(not(any(
         feature = "qemu-buddy-page-table-test",
         feature = "qemu-irq-entry-test",
@@ -1999,13 +2012,22 @@ mod unified_guest {
         elf_rejects: u64,
         line: LineDiscipline,
         input_armed: bool,
-        input_done: bool,
         injected_index: usize,
         injected_bytes: u64,
         serial_bytes: u64,
         console_polls: u64,
         console_line_len: u64,
+        console_lines: u64,
         ack_received: bool,
+        /// NV-06 operator phase: command/power accounting,
+        /// parked `opcmd` buffer VA (0 = not parked; console
+        /// input is consumed only while parked), deferred
+        /// kill target (0 = none) and kill probe counters.
+        operator: OperatorState,
+        opcmd_ptr: u64,
+        kill_pending: u64,
+        kill_esrch: u64,
+        kill_eperm: u64,
         init_syscalls: u64,
         init_getpid: u64,
         spawn_ok: u64,
@@ -2772,20 +2794,80 @@ mod unified_guest {
         }
     }
 
+    /// Operator kill delivery (NV-06): terminate a blocked
+    /// child as a zombie with status 256 + 9, exactly like a
+    /// fault kill but classed as operator action. The caller
+    /// (init) reaps it with wait; a supervised target goes
+    /// through the supervisor termination decision as well.
+    fn deliver_operator_kill(context: &mut UnifiedContext, pid: u64, mode: &str) {
+        let status = WAIT_KILL_BASE + KILL_SIGNAL;
+        if context.spawn.terminate(pid, status, true).is_err() {
+            fail("kill", pid);
+        }
+        context.ipc.terminate(pid);
+        context.child_kills += 1;
+        context.operator.note_kill();
+        serial::write_str("[RT-KILL] pid=");
+        serial::write_dec_u64(pid);
+        serial::write_str(" parent=1 signal=");
+        serial::write_dec_u64(KILL_SIGNAL);
+        serial::write_str(" status=");
+        serial::write_dec_u64(status);
+        serial::write_str(" mode=");
+        serial::write_str(mode);
+        serial::write_str(" zombie=1\r\n");
+        record_svc_exit(context, pid, status, true);
+        let slot = match context.slot_pid.iter().position(|&p| p == pid) {
+            Some(slot) => slot,
+            None => fail("kill", pid),
+        };
+        context.recv_ptr[slot] = 0;
+        let entity = context.table.workers() + 1 + slot as u64;
+        if context.table.kill_entity(entity).is_err() {
+            fail("kill", entity);
+        }
+    }
+
+    /// Deferred kill delivery: the target just blocked
+    /// (recv/sleep/wait), so a pending operator kill lands
+    /// now and the blocked caller (init) wakes with 0.
+    fn maybe_deliver_pending_kill(context: &mut UnifiedContext, pid: u64) {
+        if context.kill_pending != pid {
+            return;
+        }
+        context.kill_pending = 0;
+        deliver_operator_kill(context, pid, "deferred");
+        context.user_frames[0].rax = 0;
+        let init_id = context.table.workers() + 1;
+        if context.table.wake_waiter(init_id).is_err() {
+            fail("kill", init_id);
+        }
+    }
+
     /// Console input step, run by the boot dispatcher before
     /// each dispatch (production only): poll COM1 (counted);
-    /// when the input phase is armed and the console-out queue
-    /// is empty (echo can never overflow), consume one real
-    /// serial byte if present, else one deterministic injected
-    /// byte labelled as such. Echo and the completed line go
-    /// through IPC to the console service / init.
+    /// consume one byte only while init is parked waiting for
+    /// that line -- the NV-03 first-line recv, then each
+    /// NV-06 `opcmd` prompt -- and the console-out queue is
+    /// empty (echo can never overflow). A real serial byte is
+    /// preferred; otherwise one deterministic injected byte,
+    /// labelled as such. Echo goes through IPC to the console
+    /// service; the first completed line goes to init on
+    /// channel 1, later lines are copied into the parked
+    /// opcmd buffer, parsed, recorded and returned as a
+    /// command code (ack-based script, never sleep-based).
     fn poll_console_input(context: &mut UnifiedContext) {
         if !context.production {
             return;
         }
         context.console_polls += 1;
         let ready = serial::data_ready();
-        if !context.input_armed || context.input_done {
+        let waiting_for_line = if context.console_lines == 0 {
+            context.input_armed
+        } else {
+            context.opcmd_ptr != 0
+        };
+        if !waiting_for_line {
             return;
         }
         if context.ipc.queue_len(CHAN_CONSOLE_OUT) != 0 {
@@ -2827,9 +2909,12 @@ mod unified_guest {
                 let mut line_bytes = [0u8; IPC_MSG_BYTES];
                 let line_len = context.line.line().len();
                 line_bytes[..line_len].copy_from_slice(context.line.line());
+                context.line.reset();
                 context.console_line_len = line_len as u64;
-                context.input_done = true;
-                serial::write_str("[RT-CONSOLE-LINE] len=");
+                context.console_lines += 1;
+                serial::write_str("[RT-CONSOLE-LINE] seq=");
+                serial::write_dec_u64(context.console_lines);
+                serial::write_str(" len=");
                 serial::write_dec_u64(line_len as u64);
                 serial::write_str(" checksum=");
                 serial::write_hex_u64(checksum_fnv1a64(&line_bytes[..line_len]));
@@ -2846,16 +2931,59 @@ mod unified_guest {
                 serial::write_str(" serial_bytes=");
                 serial::write_dec_u64(context.serial_bytes);
                 serial::write_str("\r\n");
-                if line_len > 0 {
-                    let wake = match context
-                        .ipc
-                        .kernel_send(CHAN_CONSOLE_IN, &line_bytes[..line_len])
-                    {
-                        Ok(wake) => wake,
-                        Err(_) => fail("console-line", line_len as u64),
+                if context.console_lines == 1 {
+                    // NV-03 first line: IPC to init on
+                    // channel 1, exactly as before.
+                    if line_len > 0 {
+                        let wake = match context
+                            .ipc
+                            .kernel_send(CHAN_CONSOLE_IN, &line_bytes[..line_len])
+                        {
+                            Ok(wake) => wake,
+                            Err(_) => fail("console-line", line_len as u64),
+                        };
+                        record_ipc_send(0, CHAN_CONSOLE_IN, &line_bytes[..line_len], "input");
+                        deliver_woken(context, CHAN_CONSOLE_IN, wake);
+                    }
+                } else {
+                    // NV-06 operator line: copy into the
+                    // parked opcmd buffer, parse with the
+                    // pure model, record, wake init with the
+                    // command code (or -EINVAL unknown/empty).
+                    let ptr = context.opcmd_ptr;
+                    if ptr == 0 {
+                        fail("opcmd", line_len as u64);
+                    }
+                    context.opcmd_ptr = 0;
+                    copyout(context, context.user_roots[0], ptr, &line_bytes[..line_len]);
+                    let command = parse_operator_command(&line_bytes[..line_len]);
+                    if !context.operator.note_command(command) {
+                        fail("opcmd", command.code());
+                    }
+                    serial::write_str("[RT-OP-CMD] seq=");
+                    serial::write_dec_u64(context.operator.commands());
+                    serial::write_str(" cmd=");
+                    serial::write_str(command.as_str());
+                    serial::write_str(" len=");
+                    serial::write_dec_u64(line_len as u64);
+                    serial::write_str(" checksum=");
+                    serial::write_hex_u64(checksum_fnv1a64(&line_bytes[..line_len]));
+                    serial::write_str(" result=");
+                    if command.is_known() {
+                        serial::write_dec_u64(command.code());
+                    } else {
+                        serial::write_str("einval");
+                    }
+                    serial::write_str("\r\n");
+                    context.user_frames[0].rax = if command.is_known() {
+                        command.code()
+                    } else {
+                        (-EINVAL) as u64
                     };
-                    record_ipc_send(0, CHAN_CONSOLE_IN, &line_bytes[..line_len], "input");
-                    deliver_woken(context, CHAN_CONSOLE_IN, wake);
+                    let init_id = context.table.workers() + 1;
+                    if context.table.wake_ipc(init_id).is_err() {
+                        fail("opcmd", init_id);
+                    }
                 }
             }
         }
@@ -3100,6 +3228,7 @@ mod unified_guest {
                     if context.table.sleep_current(id, now, ticks).is_err() {
                         fail("state", id);
                     }
+                    maybe_deliver_pending_kill(context, pid);
                 }
             }
             SYS_SPAWN if context.production => {
@@ -3231,6 +3360,7 @@ mod unified_guest {
                             if context.table.wait_current(id).is_err() {
                                 fail("state", id);
                             }
+                            maybe_deliver_pending_kill(context, pid);
                         }
                     }
                 }
@@ -3318,6 +3448,7 @@ mod unified_guest {
                             if context.table.ipc_current(id).is_err() {
                                 fail("state", id);
                             }
+                            maybe_deliver_pending_kill(context, pid);
                         }
                         Err(IpcError::Perm) => {
                             frame.rax = (-EPERM) as u64;
@@ -3373,6 +3504,146 @@ mod unified_guest {
                         }
                         None => frame.rax = (-ENOENT) as u64,
                     }
+                }
+                context.user_frames[slot] = frame;
+                if context.table.syscall_resume(id).is_err() {
+                    fail("state", id);
+                }
+            }
+            SYS_OPCMD if context.production => {
+                // NV-06 operator prompt: init parks until the
+                // console line discipline completes a line;
+                // poll_console_input copies, parses, records
+                // and wakes it with the command code.
+                if pid != 1 {
+                    frame.rax = (-EPERM) as u64;
+                    context.user_frames[slot] = frame;
+                    if context.table.syscall_resume(id).is_err() {
+                        fail("state", id);
+                    }
+                } else if frame.rsi != IPC_MSG_BYTES as u64 {
+                    frame.rax = (-EINVAL) as u64;
+                    context.user_frames[slot] = frame;
+                    if context.table.syscall_resume(id).is_err() {
+                        fail("state", id);
+                    }
+                } else if !recv_buffer_valid(context, root, frame.rdi) {
+                    frame.rax = (-EFAULT) as u64;
+                    context.user_frames[slot] = frame;
+                    if context.table.syscall_resume(id).is_err() {
+                        fail("state", id);
+                    }
+                } else if context.operator.power().is_some() || context.opcmd_ptr != 0 {
+                    frame.rax = (-EAGAIN) as u64;
+                    context.user_frames[slot] = frame;
+                    if context.table.syscall_resume(id).is_err() {
+                        fail("state", id);
+                    }
+                } else {
+                    context.opcmd_ptr = frame.rdi;
+                    context.user_frames[slot] = frame;
+                    if context.table.ipc_current(id).is_err() {
+                        fail("state", id);
+                    }
+                }
+            }
+            SYS_KILL if context.production => {
+                // NV-06 operator kill: init-only, live child
+                // only. Blocked target terminates now; a
+                // Ready target defers delivery to its next
+                // block and init wait-blocks until then, so
+                // the target syscall accounting stays exact.
+                let target = frame.rdi;
+                if pid != 1 || target == 1 {
+                    context.kill_eperm += 1;
+                    frame.rax = (-EPERM) as u64;
+                    context.user_frames[slot] = frame;
+                    if context.table.syscall_resume(id).is_err() {
+                        fail("state", id);
+                    }
+                } else if !matches!(
+                    context.spawn.entry(target),
+                    Some(entry) if entry.parent == 1 && entry.state == SpawnState::Live
+                ) {
+                    context.kill_esrch += 1;
+                    frame.rax = (-ESRCH) as u64;
+                    context.user_frames[slot] = frame;
+                    if context.table.syscall_resume(id).is_err() {
+                        fail("state", id);
+                    }
+                } else {
+                    let target_slot = match context.slot_pid.iter().position(|&p| p == target) {
+                        Some(target_slot) => target_slot,
+                        None => fail("kill", target),
+                    };
+                    let target_entity = context.table.workers() + 1 + target_slot as u64;
+                    if context.table.state(target_entity) == Some(um::EntityState::Blocked) {
+                        deliver_operator_kill(context, target, "immediate");
+                        frame.rax = 0;
+                        context.user_frames[slot] = frame;
+                        if context.table.syscall_resume(id).is_err() {
+                            fail("state", id);
+                        }
+                    } else {
+                        if context.kill_pending != 0 {
+                            fail("kill", target);
+                        }
+                        context.kill_pending = target;
+                        context.user_frames[slot] = frame;
+                        if context.table.wait_current(id).is_err() {
+                            fail("state", id);
+                        }
+                    }
+                }
+            }
+            SYS_POWER if context.production => {
+                // NV-06 power request: record the request and
+                // the reverse-order service stop; init then
+                // stops the console service and exits clean,
+                // and the mechanism runs in finalize after
+                // the controlled tick stop (debug-exit for
+                // shutdown, keyboard reset pulse for reboot).
+                if pid != 1 {
+                    frame.rax = (-EPERM) as u64;
+                } else if frame.rdi != POWER_SHUTDOWN && frame.rdi != POWER_REBOOT {
+                    frame.rax = (-EINVAL) as u64;
+                } else if !context.supervisor.all_terminal() {
+                    frame.rax = (-EBUSY) as u64;
+                } else if !context.operator.note_power(frame.rdi) {
+                    frame.rax = (-EAGAIN) as u64;
+                } else {
+                    serial::write_str("[RT-POWER] request=");
+                    serial::write_str(if frame.rdi == POWER_SHUTDOWN {
+                        "shutdown mechanism=debug-exit port=0x501"
+                    } else {
+                        "reboot mechanism=keyboard-reset port=0x64"
+                    });
+                    serial::write_str(" deferred=finalize\r\n");
+                    // Stop services in reverse start order:
+                    // supervised services are already terminal
+                    // (checked above); the console service is
+                    // stopped next by init over IPC.
+                    for (step, svc) in [(1u64, 3u64), (2, 2), (3, 1)] {
+                        let def = Supervisor::def(svc).unwrap_or_else(|| fail("power", svc));
+                        serial::write_str("[RT-POWER-STOP] step=");
+                        serial::write_dec_u64(step);
+                        serial::write_str(" svc=");
+                        serial::write_dec_u64(svc);
+                        serial::write_str(" name=");
+                        serial::write_str(def.name);
+                        serial::write_str(" state=");
+                        serial::write_str(
+                            context
+                                .supervisor
+                                .state(svc)
+                                .map_or("unknown", |state| state.as_str()),
+                        );
+                        serial::write_str(" class=already-terminal\r\n");
+                    }
+                    serial::write_str("[RT-POWER-STOP] step=4 svc=0 name=console pid=");
+                    serial::write_dec_u64(context.ipc.receiver(CHAN_CONSOLE_OUT));
+                    serial::write_str(" state=running class=stop-next\r\n");
+                    frame.rax = 0;
                 }
                 context.user_frames[slot] = frame;
                 if context.table.syscall_resume(id).is_err() {
@@ -4244,13 +4515,18 @@ mod unified_guest {
                 elf_rejects: 0,
                 line: LineDiscipline::new(),
                 input_armed: false,
-                input_done: false,
                 injected_index: 0,
                 injected_bytes: 0,
                 serial_bytes: 0,
                 console_polls: 0,
                 console_line_len: 0,
+                console_lines: 0,
                 ack_received: false,
+                operator: OperatorState::new(),
+                opcmd_ptr: 0,
+                kill_pending: 0,
+                kill_esrch: 0,
+                kill_eperm: 0,
                 init_syscalls: 0,
                 init_getpid: 0,
                 spawn_ok: 0,
@@ -4858,6 +5134,27 @@ mod unified_guest {
                 (hhdm_offset + data + 96) as *mut u8,
                 17,
             );
+            // NV-06 operator reply strings at +1024, 64-byte
+            // slots (unknown/help/status/spawn/kill).
+            for (offset, text) in [
+                (1024u64, b"unknown command\n".as_slice()),
+                (
+                    1088,
+                    b"commands: help status spawn kill reboot shutdown\n".as_slice(),
+                ),
+                (
+                    1152,
+                    b"status: faultsvc=failed oksvc=stopped oncesvc=stopped\n".as_slice(),
+                ),
+                (1216, b"spawn: exit=42\n".as_slice()),
+                (1280, b"kill: status=265\n".as_slice()),
+            ] {
+                core::ptr::copy_nonoverlapping(
+                    text.as_ptr(),
+                    (hhdm_offset + data + offset) as *mut u8,
+                    text.len(),
+                );
+            }
             for physical in stacks {
                 core::ptr::write_bytes(
                     (hhdm_offset + physical) as *mut u8,
@@ -4985,13 +5282,18 @@ mod unified_guest {
                 elf_rejects: 0,
                 line: LineDiscipline::new(),
                 input_armed: false,
-                input_done: false,
                 injected_index: 0,
                 injected_bytes: 0,
                 serial_bytes: 0,
                 console_polls: 0,
                 console_line_len: 0,
+                console_lines: 0,
                 ack_received: false,
+                operator: OperatorState::new(),
+                opcmd_ptr: 0,
+                kill_pending: 0,
+                kill_esrch: 0,
+                kill_eperm: 0,
                 init_syscalls: 0,
                 init_getpid: 0,
                 spawn_ok: 0,
@@ -5181,6 +5483,10 @@ mod unified_guest {
                         crate::process::IMAGE_SVC_OK => (
                             zyros_svc_ok_blob_start as *const () as u64,
                             zyros_svc_ok_blob_end as *const () as u64,
+                        ),
+                        IMAGE_WAITER => (
+                            zyros_waiter_blob_start as *const () as u64,
+                            zyros_waiter_blob_end as *const () as u64,
                         ),
                         _ => (
                             zyros_child_fault_blob_start as *const () as u64,
@@ -5459,27 +5765,27 @@ mod unified_guest {
                 && context.spawn.live_or_zombie() == 1;
             let clean = terminal == 0
                 && table.is_clean_production(ticks)
-                && context.getpid == 27
+                && context.getpid == 29
                 && context.init_syscalls == um::PROD_INIT_SYSCALLS_TOTAL
                 && context.syscalls == um::PROD_SYSCALLS_TOTAL
-                && context.spawn_ok == 26
+                && context.spawn_ok == 28
                 && context.spawn_enoent == 1
                 && context.spawn_eagain == 2
-                && context.wait_ok == 26
+                && context.wait_ok == 28
                 && context.wait_echild == 1
-                && context.reaps == 26
-                && context.child_exits == 22
-                && context.child_kills == 4
+                && context.reaps == 28
+                && context.child_exits == 23
+                && context.child_kills == 5
                 && context.enosys == 1
-                && context.write_ok == 2
+                && context.write_ok == 7
                 && context.write_efault == 1
                 && context.write_einval == 0
                 && context.write_epipe == 1
                 && context.sleep_einval == 0
                 && context.init_faults == 0
-                && context.ipc.send_ok() == 80
-                && context.ipc.recv_ok() == 93
-                && context.ipc.kernel_sends() == 10
+                && context.ipc.send_ok() == 81
+                && context.ipc.recv_ok() == 138
+                && context.ipc.kernel_sends() == 48
                 && context.ipc.send_eagain() == 1
                 && context.ipc.send_epipe() == 1
                 && context.ipc.send_eperm() == 1
@@ -5488,13 +5794,22 @@ mod unified_guest {
                 && context.ipc_recv_efault == 1
                 && context.ipc_recv_einval == 1
                 && context.ipc.all_queues_empty()
-                && context.console_out_msgs == 12
-                && context.console_out_bytes == 47
-                && context.console_line_len == CONSOLE_EXPECTED_LINE.len() as u64
+                && context.console_out_msgs == 56
+                && context.console_out_bytes == 249
+                && context.console_line_len == 8
+                && context.console_lines == 7
                 && context.injected_bytes == CONSOLE_INJECTED.len() as u64
                 && context.serial_bytes == 0
                 && context.console_polls > 0
-                && context.elf_loads == 1
+                && context.operator.commands() == 6
+                && context.operator.unknown() == 1
+                && context.operator.kills() == 1
+                && context.operator.power() == Some(POWER_SHUTDOWN)
+                && context.kill_esrch == 1
+                && context.kill_eperm == 1
+                && context.kill_pending == 0
+                && context.opcmd_ptr == 0
+                && context.elf_loads == 2
                 && context.elf_rejects == 1
                 && context.supervisor.starts() == 6
                 && context.supervisor.restarts() == 3
@@ -5502,11 +5817,96 @@ mod unified_guest {
                 && context.supervisor.stopped() == 2
                 && context.supervisor.heartbeats() == 2
                 && context.supervisor.rejects() == 2
-                && context.supervisor.status_queries() == 3
-                && context.supervisor.all_terminal()
-                && context.input_done;
+                && context.supervisor.status_queries() == 6
+                && context.supervisor.all_terminal();
             let non_clean = (terminal == 1 && context.init_faults == 1) || terminal == 2;
-            if !common || !(clean || non_clean) {
+            if !common {
+                fail("accounting-common", table.dispatches());
+            }
+            if !(clean || non_clean) {
+                // Classed detail per failed exact total, so a
+                // count drift names its counter in the record.
+                for (ok, code) in [
+                    (table.is_clean_production(ticks), 1u64),
+                    (context.getpid == 29, 2),
+                    (context.init_syscalls == um::PROD_INIT_SYSCALLS_TOTAL, 3),
+                    (context.syscalls == um::PROD_SYSCALLS_TOTAL, 4),
+                    (
+                        context.spawn_ok == 28 && context.wait_ok == 28 && context.reaps == 28,
+                        5,
+                    ),
+                    (context.child_exits == 23 && context.child_kills == 5, 6),
+                    (context.write_ok == 7, 7),
+                    (
+                        context.ipc.send_ok() == 81 && context.ipc.recv_ok() == 138,
+                        8,
+                    ),
+                    (context.ipc.kernel_sends() == 48, 9),
+                    (
+                        context.console_out_msgs == 56 && context.console_out_bytes == 249,
+                        10,
+                    ),
+                    (
+                        context.console_lines == 7 && context.console_line_len == 8,
+                        11,
+                    ),
+                    (
+                        context.operator.commands() == 6 && context.operator.kills() == 1,
+                        12,
+                    ),
+                    (context.elf_loads == 2 && context.elf_rejects == 1, 13),
+                    (context.supervisor.status_queries() == 6, 14),
+                    (context.spawn_enoent == 1 && context.spawn_eagain == 2, 15),
+                    (context.wait_echild == 1 && context.enosys == 1, 16),
+                    (
+                        context.write_efault == 1
+                            && context.write_einval == 0
+                            && context.write_epipe == 1
+                            && context.sleep_einval == 0
+                            && context.init_faults == 0,
+                        17,
+                    ),
+                    (
+                        context.ipc.send_eagain() == 1
+                            && context.ipc.send_epipe() == 1
+                            && context.ipc.send_eperm() == 1
+                            && context.ipc.send_einval() == 2
+                            && context.ipc_send_efault == 1
+                            && context.ipc_recv_efault == 1
+                            && context.ipc_recv_einval == 1,
+                        18,
+                    ),
+                    (context.ipc.all_queues_empty(), 19),
+                    (
+                        context.injected_bytes == CONSOLE_INJECTED.len() as u64
+                            && context.serial_bytes == 0
+                            && context.console_polls > 0,
+                        20,
+                    ),
+                    (
+                        context.operator.unknown() == 1
+                            && context.operator.power() == Some(POWER_SHUTDOWN)
+                            && context.kill_esrch == 1
+                            && context.kill_eperm == 1
+                            && context.kill_pending == 0
+                            && context.opcmd_ptr == 0,
+                        21,
+                    ),
+                    (
+                        context.supervisor.starts() == 6
+                            && context.supervisor.restarts() == 3
+                            && context.supervisor.failed() == 1
+                            && context.supervisor.stopped() == 2
+                            && context.supervisor.heartbeats() == 2
+                            && context.supervisor.rejects() == 2
+                            && context.supervisor.all_terminal(),
+                        22,
+                    ),
+                ] {
+                    if !ok {
+                        fail("accounting", code);
+                    }
+                }
                 fail("accounting", table.dispatches());
             }
         }
@@ -5700,9 +6100,17 @@ mod unified_guest {
             console_out_msgs: context.console_out_msgs,
             console_out_bytes: context.console_out_bytes,
             console_line_len: context.console_line_len,
+            console_lines: context.console_lines,
             console_injected_bytes: context.injected_bytes,
             console_serial_bytes: context.serial_bytes,
             console_polls: context.console_polls,
+            op_cmds: context.operator.commands(),
+            op_unknown: context.operator.unknown(),
+            op_kills: context.operator.kills(),
+            kill_esrch: context.kill_esrch,
+            kill_eperm: context.kill_eperm,
+            power_shutdown: u64::from(context.operator.power() == Some(POWER_SHUTDOWN)),
+            power_reboot: u64::from(context.operator.power() == Some(POWER_REBOOT)),
             elf_loads: context.elf_loads,
             elf_rejects: context.elf_rejects,
             svc_starts: context.supervisor.starts(),
@@ -6636,6 +7044,160 @@ zyros_init_blob_oksvc_done:
         mov rcx, 0x700010003
         cmp rax, rcx
         jne zyros_init_blob_bad
+        // NV-06 operator phase (ADR-091). The boot is
+        // non-terminating here: init parks in opcmd for one
+        // console line at a time and executes the parsed
+        // command until shutdown/reboot. Scripted sequence:
+        // bogus, help, status, spawn, kill, shutdown.
+zyros_init_blob_op_loop:
+        mov eax, 10
+        lea rdi, [r12 + 512]
+        mov esi, 128
+        int 0x80
+        cmp rax, -22
+        je zyros_init_blob_op_unknown
+        cmp rax, 1
+        je zyros_init_blob_op_help
+        cmp rax, 2
+        je zyros_init_blob_op_status
+        cmp rax, 3
+        je zyros_init_blob_op_spawn
+        cmp rax, 4
+        je zyros_init_blob_op_kill
+        cmp rax, 5
+        je zyros_init_blob_op_reboot
+        cmp rax, 6
+        je zyros_init_blob_op_shutdown
+        jmp zyros_init_blob_bad
+zyros_init_blob_op_unknown:
+        mov eax, 1
+        lea rdi, [r12 + 1024]
+        mov esi, 16
+        int 0x80
+        cmp rax, 16
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_op_help:
+        mov eax, 1
+        lea rdi, [r12 + 1088]
+        mov esi, 49
+        int 0x80
+        cmp rax, 49
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_op_status:
+        // Re-verify the exact packed status words, then
+        // report them to the operator through the console.
+        mov eax, 9
+        mov edi, 1
+        int 0x80
+        mov rcx, 0x10e00030204
+        cmp rax, rcx
+        jne zyros_init_blob_bad
+        mov eax, 9
+        mov edi, 2
+        int 0x80
+        cmp rax, 0x2020103
+        jne zyros_init_blob_bad
+        mov eax, 9
+        mov edi, 3
+        int 0x80
+        mov rcx, 0x700010003
+        cmp rax, rcx
+        jne zyros_init_blob_bad
+        mov eax, 1
+        lea rdi, [r12 + 1152]
+        mov esi, 54
+        int 0x80
+        cmp rax, 54
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_op_spawn:
+        // Operator-launched ELF workload, reaped exact.
+        xor edx, edx
+        mov eax, 5
+        mov edi, 6
+        mov esi, 1
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov rdi, rax
+        mov eax, 6
+        int 0x80
+        cmp rax, 42
+        jne zyros_init_blob_bad
+        mov eax, 1
+        lea rdi, [r12 + 1216]
+        mov esi, 15
+        int 0x80
+        cmp rax, 15
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_op_kill:
+        // Spawn the waiter (image 9: send ch1 + recv ch2 =
+        // mask 66), receive its ack, probe kill errors, then
+        // kill it and reap status 265.
+        xor edx, edx
+        mov eax, 5
+        mov edi, 9
+        mov esi, 66
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov qword ptr [r12 + 160], rax
+        mov eax, 8
+        mov edi, 1
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 8
+        jne zyros_init_blob_bad
+        cmp byte ptr [r12 + 512], 0xc0
+        jne zyros_init_blob_bad
+        mov rax, qword ptr [r12 + 160]
+        cmp byte ptr [r12 + 513], al
+        jne zyros_init_blob_bad
+        mov eax, 11
+        mov edi, 999
+        int 0x80
+        cmp rax, -3
+        jne zyros_init_blob_bad
+        mov eax, 11
+        mov edi, 1
+        int 0x80
+        cmp rax, -1
+        jne zyros_init_blob_bad
+        mov eax, 11
+        mov rdi, qword ptr [r12 + 160]
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
+        mov rdi, qword ptr [r12 + 160]
+        mov eax, 6
+        int 0x80
+        cmp rax, 265
+        jne zyros_init_blob_bad
+        mov eax, 1
+        lea rdi, [r12 + 1280]
+        mov esi, 17
+        int 0x80
+        cmp rax, 17
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_op_reboot:
+        mov eax, 12
+        mov edi, 1
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_stop
+zyros_init_blob_op_shutdown:
+        mov eax, 12
+        xor edi, edi
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
+zyros_init_blob_op_stop:
         // Final console write, shutdown message, reap console.
         mov eax, 1
         lea rdi, [r12 + 96]
@@ -6809,6 +7371,61 @@ zyros_svc_ok_blob_bad:
     .global zyros_svc_ok_blob_end
 zyros_svc_ok_blob_end:
     .size zyros_svc_ok_blob_start, .-zyros_svc_ok_blob_start
+    .previous
+    "#
+);
+
+// NV-06 waiter blob (image 9): verify magic/pid, getpid,
+// ack [0xc0, pid] on channel 1, then block in recv on
+// channel 2 until the operator kill terminates it (status
+// 265). It never exits on its own in the script.
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_waiter_blob,"ax"
+    .global zyros_waiter_blob_start
+    .type zyros_waiter_blob_start, @function
+zyros_waiter_blob_start:
+        mov r12d, 0x401000
+        cmp qword ptr [r12], rsi
+        jne zyros_waiter_blob_bad
+        cmp qword ptr [r12 + 8], rdi
+        jne zyros_waiter_blob_bad
+        mov r13, rdi
+        mov eax, 3
+        int 0x80
+        cmp rax, r13
+        jne zyros_waiter_blob_bad
+        mov byte ptr [r12 + 256], 0xc0
+        mov rax, r13
+        mov byte ptr [r12 + 257], al
+        mov dword ptr [r12 + 258], 0
+        mov word ptr [r12 + 262], 0
+        mov eax, 7
+        mov edi, 1
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, 8
+        jne zyros_waiter_blob_bad
+        mov eax, 8
+        mov edi, 2
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        // Only reached if a message ever arrives: exit 9.
+        xor eax, eax
+        mov edi, 9
+        int 0x80
+zyros_waiter_blob_bad:
+        ud2
+    .global zyros_waiter_blob_end
+zyros_waiter_blob_end:
+    .size zyros_waiter_blob_start, .-zyros_waiter_blob_start
     .previous
     "#
 );

@@ -870,17 +870,17 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
             "normal boot GATE-01 production activation evidence incomplete")
     # NV-01b: normal boot carries the complete unified-runtime
     # set exactly once with a clean terminal state and no
-    # skip/fail/kill or stale second-phase record. NV-03: init
-    # writes twice (banner + console line echo via IPC), so
-    # [RT-INIT-WRITE] is exactly 2, not 1 (ADR-088).
+    # skip/fail/kill or stale second-phase record. NV-06: init
+    # writes 7 times (banner, five operator replies, final
+    # console-ok), so [RT-INIT-WRITE] is exactly 7.
     for prefix in ("[RT-BASE]", "[RT-APIC]", "[RT-INIT-BASE]", "[RT-LIVE]", "[RT-INIT-EXIT]", "[RT-RESULT]"):
         require(normal.count(prefix) == 1,
                 f"normal boot wrong {prefix} count")
-    require(normal.count("[RT-INIT-WRITE]") == 2,
+    require(normal.count("[RT-INIT-WRITE]") == 7,
             "normal boot wrong [RT-INIT-WRITE] count")
-    # NV-04: exactly one ELF load and one malformed-ELF
-    # rejection in normal boot (ADR-089).
-    require(normal.count("[RT-ELF-LOAD]") == 1
+    # NV-04/NV-06: two ELF loads (scripted workload plus
+    # operator spawn) and one malformed-ELF rejection.
+    require(normal.count("[RT-ELF-LOAD]") == 2
             and normal.count("[RT-ELF-REJECT]") == 1,
             "normal boot wrong [RT-ELF-*] count")
     # NV-05: supervision evidence counts in normal boot
@@ -890,9 +890,20 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
             and normal.count("[RT-SVC-HEARTBEAT]") == 2
             and normal.count("[RT-SVC-FAILED]") == 1
             and normal.count("[RT-SVC-REJECT]") == 2
-            and normal.count("[RT-SVC-STATUS]") == 3
+            and normal.count("[RT-SVC-STATUS]") == 6
             and "terminal=watchdog" not in normal,
             "normal boot wrong [RT-SVC-*] count")
+    # NV-06: operator command, kill and power evidence in
+    # normal boot (ADR-091); the boot terminates only via
+    # the scripted shutdown command.
+    require(normal.count("[RT-OP-CMD]") == 6
+            and normal.count("[RT-CONSOLE-LINE]") == 7
+            and normal.count("[RT-KILL]") == 1
+            and normal.count("[RT-POWER]") == 1
+            and normal.count("[RT-POWER-STOP]") == 4
+            and "[RT-POWER] request=shutdown mechanism=debug-exit"
+            in normal,
+            "normal boot wrong NV-06 operator count")
     require(normal.count("[RT-LOAD]") == 5
             and normal.count("[RT-WAKE]") == 8
             and "[RT-FAIL]" not in normal and "[RT-SKIP]" not in normal
