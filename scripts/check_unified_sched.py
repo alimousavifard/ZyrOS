@@ -33,6 +33,14 @@ import re
 import sys
 
 PROFILE = "qemu-unified-sched"
+NORMAL_LOG = "qemu-normal-serial.log"
+CAPACITY_LOGS = {
+    "qemu-buddy-capacity-free-blocks-serial.log",
+    "qemu-buddy-capacity-bitmap-serial.log",
+    "qemu-buddy-capacity-prepared-descriptors-serial.log",
+    "qemu-buddy-capacity-committed-descriptors-serial.log",
+}
+RT_SKIP = "[RT-SKIP] class=buddy-capacity retained=1"
 EXPECTED_BLOCKER_MASK = 1 << 19
 WORKERS = 2
 USERS = 2
@@ -422,9 +430,18 @@ def replay(directory, require_unified_sched):
             require("[SCHEDPOL-" not in data
                     or path.name == "qemu-kernel-sched-policy-serial.log",
                     f"schedpol records outside probe in {path.name}")
-            require("[RT-" not in data
-                    or path.name == "qemu-normal-serial.log",
-                    f"runtime records outside normal boot in {path.name}")
+            # Runtime records belong to normal boot, except the
+            # four Buddy capacity-fallback profiles, which carry
+            # exactly one [RT-SKIP] and nothing else (ADR-084).
+            if path.name in CAPACITY_LOGS:
+                require(data.count("[RT-") == 1 and RT_SKIP in data,
+                        f"capacity profile {path.name} must carry "
+                        "exactly one [RT-SKIP] class=buddy-capacity")
+            else:
+                require("[RT-" not in data
+                        or path.name == NORMAL_LOG,
+                        f"runtime records outside normal boot in "
+                        f"{path.name}")
     if require_unified_sched or profile_log.exists():
         require(profile_log.exists(), "unified-sched serial log missing")
         evidence = check_unified_sched(

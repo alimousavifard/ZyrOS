@@ -3,12 +3,13 @@
 """Mutation tests for the NV-01a unified-sched replay checker."""
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from check_unified_sched import CheckError, check_unified_sched
+from check_unified_sched import CheckError, check_unified_sched, replay
 
 GOOD = """\
 [ACPI-FADT] available=1 physical=0x000000000ffe2106 revision=3 length=244 pm_timer_width=24 pm_timer_available=1 hw_reduced=0 checksum=valid
@@ -128,6 +129,28 @@ class UnifiedSchedCheckerTests(unittest.TestCase):
         with self.assertRaises(CheckError):
             check_unified_sched(
                 GOOD + "[USCHED-FAIL] class=accounting detail=1 retained=1\n")
+
+    def test_replay_capacity_skip_isolation(self):
+        # CI full log set: capacity-fallback profiles carry
+        # exactly one [RT-SKIP] (ADR-084); replay must accept
+        # that and still reject other runtime contamination.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "qemu-unified-sched-serial.log").write_text(GOOD)
+            (root / "qemu-normal-serial.log").write_text(
+                "[RT-RESULT] terminal=clean\n")
+            capacity = root / "qemu-buddy-capacity-bitmap-serial.log"
+            capacity.write_text(
+                "[RT-SKIP] class=buddy-capacity retained=1\n")
+            replay(root, True)
+            capacity.write_text("[RT-RESULT] terminal=clean\n")
+            with self.assertRaises(CheckError):
+                replay(root, True)
+            capacity.write_text(
+                "[RT-SKIP] class=buddy-capacity retained=1\n"
+                "[RT-SKIP] class=buddy-capacity retained=1\n")
+            with self.assertRaises(CheckError):
+                replay(root, True)
 
     def test_timing_early_bound_only(self):
         with self.assertRaises(CheckError):
