@@ -216,6 +216,14 @@ jobs:
           rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-user-preempt
           build/test-user-preempt
 
+      - name: Test persistent storage model on the host (NV-07 marker)
+        run: |
+          MODEL=src/storage.rs
+          mkdir -p build
+          rustfmt --edition 2021 --check "$MODEL"
+          rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-storage
+          build/test-storage
+
       - name: Test unified kernel+user dispatcher state machine on the host
         run: |
           MODEL=src/unified.rs
