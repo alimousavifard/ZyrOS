@@ -61,6 +61,9 @@ class ClockTests(unittest.TestCase):
                 replay(path)
             (path/"qemu-pm-clock-debugcon.log").write_text(DBG)
             replay(path)
+            # NV-06 normal control ends with the debug-exit marker.
+            (path/"qemu-normal-debugcon.log").write_text(DONE + "\n[DEBUG] ZYROS_DEBUG_EXIT\n")
+            replay(path)
             for suffix, data in (("serial", sample()), ("debugcon", DBG)):
                 other = path / f"qemu-lapic-countdown-{suffix}.log"
                 other.write_text(data)

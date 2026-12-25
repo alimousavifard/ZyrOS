@@ -11,6 +11,7 @@ PREFIX = "qemu-pm-clock"
 MARK = "[PM-CLOCK]"
 DEBUG = "[DEBUG] ZYROS_PM_CLOCK_PASSED"
 DONE = "[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE"
+EXIT = "[DEBUG] ZYROS_DEBUG_EXIT"
 HALT = "[ OK ] ZyrOS is alive. CPU halted safely."
 
 
@@ -65,6 +66,10 @@ def replay(directory):
         normal = directory / f"qemu-normal-{suffix}.log"
         require(normal.is_file(), "missing normal control")
         data = normal.read_text().splitlines()
+        # NV-06: the normal control may end with the debug-exit
+        # power marker after DONE.
+        if suffix == "debugcon" and data[-1:] == [EXIT]:
+            data = data[:-1]
         require(data and data[-1] == (HALT if suffix == "serial" else DONE), "incomplete control")
         for path in directory.glob(f"qemu-*-{suffix}.log"):
             if path not in paths:
