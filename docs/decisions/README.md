@@ -84,6 +84,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [086](ADR-086-unified-kernel-user-dispatcher.md) | Unified kernel+user dispatcher (isolation + production flip) | NV-01a accepted Run #412 (PR #21, `6914536`); NV-01b accepted Run #429 (PR #23, `5677a34`, 34 profiles) |
 | [087](ADR-087-spawn-wait-reap.md) | Spawn, wait and reap in normal boot (ABI v0.2) | NV-02 accepted Run #438 (PR #25, `b5310da`, 34 profiles) |
 | [088](ADR-088-ipc-console-service.md) | IPC and console service in normal boot (ABI v0.3) | NV-03 accepted Run #442 (PR #26, `46297a7`, 34 profiles) |
-| [089](ADR-089-elf-loader.md) | ELF loader in normal boot (static ELF64, W^X) | NV-04 candidate pending CI (34 profiles) |
+| [089](ADR-089-elf-loader.md) | ELF loader in normal boot (static ELF64, W^X) | NV-04 accepted (PR #27, merged `8107443`, 34 profiles) |
+| [090](ADR-090-service-supervision.md) | Service supervision in normal boot (static table, restart policies) | NV-05 candidate pending CI (34 profiles) |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.

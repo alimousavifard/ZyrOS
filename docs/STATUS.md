@@ -1,4 +1,52 @@
-## NV-04 — ELF loader candidate pending CI
+## NV-05 — Service supervision candidate pending CI
+
+NV-04 accepted: PR #27, exact-commit CI green,
+squash-merged to `main` as `8107443`.
+
+[ADR-090](decisions/ADR-090-service-supervision.md)
+documents NV-05 (`ZYR.02.03`, `ZYR.03.03`): init becomes
+the supervisor over a static service table (name, image,
+grants, restart policy never/on-failure/always, max
+restarts, backoff ticks, health mode, start order) in
+`src/process.rs` (existing `MODEL=` step reused). ABI
+v0.4 appends `svc_status` (9, the `status` data source,
+packed state/restarts/starts/heartbeats/last status) and
+`spawn` gains `rdx` = service id (0 = unsupervised).
+Init drives spawn/wait/`sleep(backoff)`; the pure
+supervisor model enforces table match, start order,
+policy, budget and backoff before any frame claim.
+`faultsvc` (on-failure, max 2, backoff 4, exit watch)
+faults every run: 3 starts, 2 restarts, then marked
+failed (`[RT-SVC-FAILED] ... node=up`), a 4th start
+refused `-EAGAIN`, and the node stays up. `oksvc`
+(always, max 1, backoff 2) sends a heartbeat IPC message
+per run, exits 0, restarts once, then stops. `oncesvc`
+(never) runs once; restart refused `-EPERM`. Exact
+records `[RT-SVC-START]` 6, `[RT-SVC-EXIT]` 6,
+`[RT-SVC-HEARTBEAT]` 2, `[RT-SVC-FAILED]` 1,
+`[RT-SVC-REJECT]` 2, `[RT-SVC-STATUS]` 3; checker
+replays sequences and the bounded restart window after
+each backoff ready tick. Totals exact: children 26,
+spawn_ok/wait_ok/reaps 26, child_exits 22, child_kills
+4, exits 31, init syscalls 84, total syscalls 315,
+resumes+wait_blocks+ipc_blocks 287, sleeps/wakes 12,
+sleep_requested 122, ipc_send_ok 80, ipc_recv_ok 93,
+svc_starts 6, svc_restarts 3, svc_failed 1, svc_stopped
+2, svc_heartbeats 2, svc_rejects 2, svc_status_queries
+3, 320 `[RT-` records. Honest bound: the supervised
+phase is bounded and scripted inside the existing boot
+with the controlled stop retained; the full
+non-terminating boot lands with NV-06 scripted shutdown,
+and exceeding the 1024-tick cap records
+`terminal=watchdog`, a checker failure. Profile count
+stays 34; no `ci.yml` change. Default ELF 588,488 B,
+sha256 `6e83290a5ce1002486e14262bbb46ba1ac9170e7ec506d0816a34031708bd620`
+(local release build). Require exact-commit CI
+with all 34 profiles before accepting NV-05. Node v0 is
+not complete: operator commands/shutdown, storage and
+the demo gate remain later packages.
+
+## Historical NV-04 candidate before PR #27
 
 NV-03 accepted: PR #26; exact-commit CI Run #440 failed
 only on the known `lapic-expiry` host flake; Run #441

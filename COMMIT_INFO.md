@@ -1,3 +1,26 @@
+## NV-05 — Service supervision in normal boot
+
+- `feat(runtime): add service supervision in normal boot (NV-05)`
+- Based on `8107443` on `main`. NV-04 accepted: PR #27,
+  exact-commit CI green, squash-merged `8107443`.
+  Acceptance recorded in STATUS, README,
+  PROJECT_COMPLETION, WBS, ADR-089/090 and the decisions
+  index.
+- NV-05 (ADR-090, no new profile; count stays 34; no
+  `ci.yml` change): static service table in
+  `src/process.rs` (faultsvc on-failure/max 2/backoff 4,
+  oksvc always/max 1/backoff 2 + heartbeat IPC, oncesvc
+  never), ABI v0.4 `svc_status` (9) and `spawn` service
+  id in `rdx`; init drives spawn/wait/sleep-backoff
+  restarts, supervisor model enforces policy/budget/
+  backoff/start order before frame claims; faultsvc
+  marked failed at budget with the node staying up;
+  bounded scripted supervised phase with controlled stop
+  retained until NV-06 scripted shutdown; tick-cap
+  watchdog records `terminal=watchdog` as checker
+  failure. Checkers/fixtures replay exact `[RT-SVC-*]`
+  records and totals everywhere they are pinned.
+
 ## NV-04 — ELF loader in normal boot
 
 - `feat(runtime): add ELF loader in normal boot (NV-04)`

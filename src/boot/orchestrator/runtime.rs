@@ -20,8 +20,11 @@
 //! frames stay retained (`retained=1`); only the tick stops.
 //! Every failure is classed `[RT-FAIL]`, retained, and halts in
 //! place: post-commit there is no rollback. Init fault records
-//! `terminal=kill` (no restart) and non-zero exit
-//! `terminal=fail`; the checker rejects both.
+//! `terminal=kill` (no restart), non-zero exit
+//! `terminal=fail`, and tick-cap expiry `terminal=watchdog`
+//! (NV-05); the checker rejects all three. NV-05 supervision
+//! runs as a bounded supervised phase inside this boot; the
+//! full non-terminating boot lands with NV-06 shutdown.
 //!
 //! Timing evidence is count-based only: tick/EOI/ISR identities,
 //! classification sum, preemption floors, sleep lower bounds and
@@ -744,6 +747,13 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         init_write_epipe: snapshot.init_write_epipe,
         elf_loads: snapshot.elf_loads,
         elf_rejects: snapshot.elf_rejects,
+        svc_starts: snapshot.svc_starts,
+        svc_restarts: snapshot.svc_restarts,
+        svc_failed: snapshot.svc_failed,
+        svc_stopped: snapshot.svc_stopped,
+        svc_heartbeats: snapshot.svc_heartbeats,
+        svc_rejects: snapshot.svc_rejects,
+        svc_status_queries: snapshot.svc_status_queries,
         buddy_delta_frames: buddy_delta,
         init_preemptions: snapshot.preempts[4],
         init_dispatches: snapshot.init_dispatches,
@@ -897,6 +907,13 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" console_polls=", snapshot.console_polls),
         (" elf_loads=", snapshot.elf_loads),
         (" elf_rejects=", snapshot.elf_rejects),
+        (" svc_starts=", snapshot.svc_starts),
+        (" svc_restarts=", snapshot.svc_restarts),
+        (" svc_failed=", snapshot.svc_failed),
+        (" svc_stopped=", snapshot.svc_stopped),
+        (" svc_heartbeats=", snapshot.svc_heartbeats),
+        (" svc_rejects=", snapshot.svc_rejects),
+        (" svc_status_queries=", snapshot.svc_status_queries),
     ] {
         serial::write_str(key);
         serial::write_dec_u64(value);

@@ -115,41 +115,49 @@ pub const PROD_WORKER_WORK_UNITS: u64 = 6_000_000;
 /// one sleep(32), getpid/write/write(-EFAULT)/unknown(-ENOSYS)
 /// resumes, exit(0).
 pub const PROD_INIT_YIELDS: u64 = 1;
-/// Init sleeps (and wakes) in the GATE-02b script.
-pub const PROD_INIT_SLEEPS: u64 = 1;
-/// Init sleep request in ticks.
+/// Init sleeps (and wakes): GATE-02b sleep(32) plus the
+/// NV-05 supervision backoffs (faultsvc 4+4, oksvc 2).
+pub const PROD_INIT_SLEEPS: u64 = 4;
+/// Init GATE-02b sleep request in ticks.
 pub const PROD_INIT_SLEEP_TICKS: u64 = 32;
+/// Total init sleep request: 32 + backoff 4 + 4 + 2 (NV-05).
+pub const PROD_INIT_SLEEP_REQUESTED: u64 = PROD_INIT_SLEEP_TICKS + 4 + 4 + 2;
 /// Resumable init syscalls: getpid, banner write, -EFAULT
 /// write probe, -ENOSYS probe.
 #[allow(dead_code)]
 pub const PROD_RESUMES_TOTAL: u64 = 4;
-/// Init script through NV-04: GATE-02b script, NV-02
+/// Init script through NV-05: GATE-02b script, NV-02
 /// spawn/wait cycles and cap proof, NV-03 console/IPC script,
-/// then malformed-ELF spawn (-EINVAL), ELF workload spawn/wait
-/// (exit 42), console shutdown, exit(0). 62 init syscalls.
+/// malformed-ELF spawn (-EINVAL), ELF workload spawn/wait
+/// (exit 42), then the bounded supervised phase (faultsvc
+/// 3 starts/2 restarts/failed + refused 4th start, oksvc
+/// 2 starts/1 restart, oncesvc 1 start + refused restart,
+/// 3 svc_status queries, backoff sleeps), console shutdown,
+/// exit(0). 84 init syscalls.
 #[allow(dead_code)]
-pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 62;
-/// Children spawned in the production script (through NV-04).
-pub const PROD_CHILDREN: u64 = 20;
-/// Spawn attempts (20 ok + unknown + at-cap + malformed ELF).
+pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 84;
+/// Children spawned in the production script (through NV-05).
+pub const PROD_CHILDREN: u64 = 26;
+/// Spawn attempts (26 ok + unknown + at-cap + malformed ELF
+/// + 2 supervised refusals).
 #[allow(dead_code)]
-pub const PROD_SPAWN_ATTEMPTS: u64 = 23;
-/// Wait calls (20 reaping + one -ECHILD probe).
+pub const PROD_SPAWN_ATTEMPTS: u64 = 31;
+/// Wait calls (26 reaping + one -ECHILD probe).
 #[allow(dead_code)]
-pub const PROD_WAIT_CALLS: u64 = 21;
+pub const PROD_WAIT_CALLS: u64 = 27;
 /// Resumable-syscall + wait/ipc-block transitions across
 /// init and children; each blocking wait/recv counted
-/// instead of its resume. NV-04 adds 7 (malformed spawn,
-/// ELF spawn/wait, ELF getpid/write, console recv/write).
-pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 260;
+/// instead of its resume. NV-05 adds 27 (supervised spawns,
+/// waits, heartbeat recvs, status queries, refusals and the
+/// supervised children's getpid/send resumes).
+pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 287;
 /// Total user syscalls in the production script through
-/// NV-04 (init 62 + exit-7/fault children 31 + console 27 +
-/// ping/producer 79 + pong/consumer 80 + ELF workload 3).
+/// NV-05 (init 84 + children 231).
 #[allow(dead_code)]
-pub const PROD_SYSCALLS_TOTAL: u64 = 282;
-/// Entity exits: 4 workers + init + 20 children (fault kill
-/// counts as an exit transition).
-pub const PROD_EXITS_TOTAL: u64 = 25;
+pub const PROD_SYSCALLS_TOTAL: u64 = 315;
+/// Entity exits: 4 workers + init + 26 children (fault kills
+/// count as exit transitions).
+pub const PROD_EXITS_TOTAL: u64 = 31;
 /// Exact production yield total across all five entities.
 pub const PROD_YIELDS_TOTAL: u64 = PROD_WORKERS * PROD_WORKER_YIELDS + PROD_INIT_YIELDS;
 /// Exact production sleep/wake total across all five entities.
@@ -160,13 +168,13 @@ pub const fn prod_worker_sleep_ticks(id: u64) -> u64 {
     4 * id
 }
 /// Exact requested sleep ticks in production: workers
-/// 2*(4+8+12+16)=80 plus init 32.
+/// 2*(4+8+12+16)=80 plus init 42 (32 + NV-05 backoffs).
 pub const PROD_SLEEP_REQUESTED_TOTAL: u64 = 2
     * (prod_worker_sleep_ticks(1)
         + prod_worker_sleep_ticks(2)
         + prod_worker_sleep_ticks(3)
         + prod_worker_sleep_ticks(4))
-    + PROD_INIT_SLEEP_TICKS;
+    + PROD_INIT_SLEEP_REQUESTED;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntityKind {
@@ -1362,8 +1370,8 @@ impl UnifiedTable {
             && self.entity_yields(init) == PROD_INIT_YIELDS
             && self.entity_sleeps(init) == PROD_INIT_SLEEPS
             && self.entity_wakes(init) == PROD_INIT_SLEEPS
-            && self.entity_sleep_requested(init) == PROD_INIT_SLEEP_TICKS
-            && self.entity_sleep_observed(init) >= PROD_INIT_SLEEP_TICKS
+            && self.entity_sleep_requested(init) == PROD_INIT_SLEEP_REQUESTED
+            && self.entity_sleep_observed(init) >= PROD_INIT_SLEEP_REQUESTED
             && self.entity_exit_code(init) == 0
             && self.queue_len == 0
             && self.current.is_none()
@@ -1565,6 +1573,13 @@ pub struct ProdSnapshot {
     pub console_polls: u64,
     pub elf_loads: u64,
     pub elf_rejects: u64,
+    pub svc_starts: u64,
+    pub svc_restarts: u64,
+    pub svc_failed: u64,
+    pub svc_stopped: u64,
+    pub svc_heartbeats: u64,
+    pub svc_rejects: u64,
+    pub svc_status_queries: u64,
 }
 
 #[cfg(test)]
@@ -1982,9 +1997,9 @@ mod tests {
 
     #[test]
     fn production_script_replay_is_clean() {
-        // Deterministic replay of the NV-02 script shape:
+        // Deterministic replay of the production script shape:
         // workers owe 8 yields / 2 sleeps(4*id), init owes
-        // 4 resumes / 1 yield / 1 sleep(32) / exit(0), every
+        // resumes / 1 yield / sleeps 32+4+4+2 / exit(0), every
         // entity at least MIN_PREEMPTIONS quantum expiries.
         let mut table = prod_table();
         let mut now = 0u64;
@@ -1993,6 +2008,7 @@ mod tests {
         let mut init_resumes = 0u64;
         let mut spawned = 0u64;
         let mut children_live = 0u64;
+        let mut child_resumes = 0u64;
         while exited < PROD_EXITS_TOTAL {
             let Some(dispatch) = table.dispatch_next().unwrap() else {
                 table.begin_idle().unwrap();
@@ -2031,9 +2047,10 @@ mod tests {
                     exited += 1;
                 }
             } else if id > PROD_WORKERS + 1 {
-                // Child: ten resumes, then exit; slot is
-                // reaped (removed) for reuse by the next spawn.
-                if table.entity_dispatches(id) <= MIN_PREEMPTIONS + 10 {
+                // Children share 209 resumes, then exit; slot
+                // is reaped (removed) for reuse by next spawn.
+                if child_resumes < 209 {
+                    child_resumes += 1;
                     table.syscall_resume(id).unwrap();
                 } else {
                     table.exit_current(id, 7).unwrap();
@@ -2041,10 +2058,10 @@ mod tests {
                     children_live -= 1;
                     exited += 1;
                 }
-            } else if init_resumes < 60 {
-                // Init resumes 60 + child resumes 20*10 = 260
-                // resumes/wait/ipc blocks; the first 20 init
-                // resumes create the 20 children.
+            } else if init_resumes < 78 {
+                // Init resumes 78 + child resumes 209 = 287
+                // resumes/wait/ipc blocks; init resumes create
+                // the 26 children as slots free up.
                 if spawned < PROD_CHILDREN && children_live < 7 {
                     table.create(EntityKind::UserProcess).unwrap();
                     spawned += 1;
@@ -2055,7 +2072,9 @@ mod tests {
             } else if table.entity_yields(id) < PROD_INIT_YIELDS {
                 table.yield_current(id).unwrap();
             } else if table.entity_sleeps(id) < PROD_INIT_SLEEPS {
-                table.sleep_current(id, now, PROD_INIT_SLEEP_TICKS).unwrap();
+                // GATE-02b sleep(32), then NV-05 backoffs 4/4/2.
+                let duration = [32, 4, 4, 2][table.entity_sleeps(id) as usize];
+                table.sleep_current(id, now, duration).unwrap();
             } else {
                 table.exit_current(id, 0).unwrap();
                 exited += 1;

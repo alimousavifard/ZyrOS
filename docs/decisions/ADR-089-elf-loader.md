@@ -1,7 +1,7 @@
 # ADR-089 — ELF loader in normal boot (NV-04)
 
-Status: candidate pending exact-commit CI with all 34 smoke
-profiles. WBS `ZYR.02.03` and `ZYR.03.03`. Version stays
+Status: accepted (PR #27, exact-commit CI green,
+squash-merged to `main` as `8107443`). WBS `ZYR.02.03` and `ZYR.03.03`. Version stays
 0.0.80. Default ELF (local release build): 578,880 B, sha256
 `8431e46c8b03b18f5b321eafe058de29f456ba253a49a36a9c8152c63f5cec8a`.
 
