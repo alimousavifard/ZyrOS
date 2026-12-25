@@ -61,6 +61,14 @@ rate limits, and must fall back safely when observations are stale or absent.
 
 The user-facing environment: shell, desktop, voice, visual interaction, notifications, application discovery and cross-device continuity.
 
+**Foundational interaction principle:** ZyrOS must feel calm and immediately approachable before it feels intelligent. A user should be able to enter and begin using the system without first learning commands, application layouts or how to prompt an Agent. The default experience must not demand attention or force conversational interaction.
+
+The Experience plane should make assistance available in context and at the user's pace. It may progressively adapt to demonstrated needs, but adaptation must preserve user choice, explain meaningful changes and never turn inferred preferences into authority. Direct interaction and user control remain valid; the Agent is an assistant, not a gatekeeper.
+
+This principle is not a requirement for a particular login screen, desktop design, visual style or interaction widget. Those are replaceable product choices. It is an enduring constraint on the behavior of every Experience surface.
+
+The Experience plane must also remain usable for essential local tasks when the Intelligence plane, model providers or network are unavailable. It consumes versioned system and fabric APIs and never bypasses their authorization boundaries.
+
 **Current state:** product direction only. No production desktop or native application environment exists.
 
 ### 3.2 Intelligence plane

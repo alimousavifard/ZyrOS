@@ -48,6 +48,11 @@ The user-facing interaction surface: shell, dashboard, desktop, APIs, notificati
 11. Resource efficiency is a cross-cutting product requirement: every plane
     should adapt RAM, CPU, storage, network and energy use to the device and
     workload while preserving security, reliability and useful performance.
+12. The system must meet users with a calm, immediately understandable entry
+    experience. Users should not need to learn commands, application layouts or
+    Agent prompting before they can begin; assistance is available when useful,
+    never imposed as the only interaction path. The environment should adapt
+    progressively to the user's needs while preserving user choice and control.
 
 The product must scale across constrained and high-performance devices without
 requiring optional services, desktop components, network access or local AI
