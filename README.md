@@ -72,9 +72,9 @@ Validated milestones include:
 - Ring 3 entry and exit, process isolation, and syscall ABI v0.
 - User-process timer preemption and sleep.
 - A live production runtime with kernel workers and an embedded init process (PID 1).
-- A unified kernel-and-user dispatcher proven in isolation (NV-01a, ADR-086, CI Run #412, 34 profiles).
+- A unified kernel-and-user dispatcher in normal boot: kernel workers and init concurrent in one queue (NV-01, ADR-086, CI Runs #412/#429, 34 profiles).
 
-NV-01b (ADR-086) is a candidate pending exact-commit CI: it flips the unified dispatcher into normal boot, running the kernel workers and init (PID 1) concurrently in one FIFO queue with one timer arming and a controlled `terminal=clean` stop. Until that CI passes, it is not the accepted production scheduling path.
+NV-02 (ADR-087) is a candidate pending exact-commit CI: init spawns child processes from embedded images (syscall ABI v0.2 `spawn`/`wait`), reaps exit and fault-kill statuses, and frame reclaim is proven by exact Buddy accounting across repeated cycles. Until that CI passes, spawn/wait/reap is not accepted.
 
 **What this does not mean:** ZyrOS is not yet a generally usable OS. Filesystem, storage, networking, drivers, essential platform services, the Intelligence Core runtime, Device Fabric runtime, and the production user experience remain significant work. QEMU validation is not broad physical-hardware compatibility.
 

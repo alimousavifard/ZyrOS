@@ -1,3 +1,26 @@
+## NV-02 — spawn, wait and reap in normal boot
+
+- `feat(runtime): spawn, wait and reap child processes in normal boot (NV-02)`
+- Based on `af5572e` on `main`. NV-01b accepted: PR #22
+  conflicted with documentation standardization and was
+  closed; PR #23 Runs #427/#428 failed metadata/whitespace
+  gates; Run #429 (`51761846321`, 11m11s, all 34 profiles)
+  passed; squash-merged `5677a34`. Governance live: PR #24
+  Run #431 merged `dbe2ba5`; 31 labels created, defaults
+  deleted; `governance.yml` `316bcd2`, `release.yml`
+  `af5572e`; metadata/topics set; `main` branch protection
+  (PR + required CI, up-to-date, conversation resolution,
+  linear history, no force-push/delete, approvals 0).
+  Acceptance recorded in STATUS, README, PROJECT_COMPLETION,
+  WBS, ADR-086/087 and the decisions index.
+- NV-02 (ADR-087, no new profile; count stays 34; no
+  `ci.yml` change): ABI v0.2 `spawn`=5/`wait`=6, init-only,
+  embedded images (exit-7, fault), cap 8 processes, zombie
+  until reaped, status exit code or 256+vector, exact
+  10-frame Buddy claim/free per child, orphan reparenting
+  host-modelled. Checker replays spawn/reap pairing and
+  Buddy baseline return.
+
 ## NV-01b — unified dispatcher in normal boot
 
 - `feat(runtime): run unified kernel+user dispatcher in normal boot (NV-01b)`

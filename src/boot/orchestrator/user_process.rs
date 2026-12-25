@@ -69,10 +69,11 @@ use crate::memory::{
 use crate::process::{
     authorize_event, checksum_fnv1a64, is_authorized_kill, is_authorized_production_kill,
     leaf_is_writable_user, process_magic, validate_write_range, write_page_span, Expectations,
-    PreemptSnapshot, ProcessState, ProcessTable, UserEvent, UserFrame, WriteRangeError, CODE_VA,
-    DATA_VA, EFAULT, EINVAL, ENOSYS, EXPECTED_BLOCKER_MASK, EXPECTED_EXIT_CODE, EXTRA_VA, GUARD_VA,
-    PREEMPT_MIN, QUANTUM_TICKS, SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP, SYS_EXIT, SYS_GETPID,
-    SYS_SLEEP, SYS_WRITE, SYS_YIELD, WINDOW_END,
+    PreemptSnapshot, ProcessState, ProcessTable, SpawnError, SpawnTable, UserEvent, UserFrame,
+    WriteRangeError, CODE_VA, DATA_VA, EAGAIN, ECHILD, EFAULT, EINVAL, ENOENT, ENOSYS, EPERM,
+    EXPECTED_BLOCKER_MASK, EXPECTED_EXIT_CODE, EXTRA_VA, GUARD_VA, PREEMPT_MIN, QUANTUM_TICKS,
+    SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP, SYS_EXIT, SYS_GETPID, SYS_SLEEP, SYS_SPAWN, SYS_WAIT,
+    SYS_WRITE, SYS_YIELD, WAIT_KILL_BASE, WINDOW_END,
 };
 
 const PAGE_BYTES: u64 = 4096;
@@ -223,6 +224,30 @@ extern "C" {
         feature = "qemu-pm-clock-test"
     )))]
     fn zyros_init_blob_start();
+    #[cfg(not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    )))]
+    fn zyros_child_exit7_blob_start();
+    #[cfg(not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    )))]
+    fn zyros_child_exit7_blob_end();
+    #[cfg(not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    )))]
+    fn zyros_child_fault_blob_start();
+    #[cfg(not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    )))]
+    fn zyros_child_fault_blob_end();
     #[cfg(not(any(
         feature = "qemu-buddy-page-table-test",
         feature = "qemu-irq-entry-test",
@@ -1907,12 +1932,37 @@ mod unified_guest {
         }
     }
 
+    /// Dispatcher-service request recorded by the syscall
+    /// handler (IF clear, entry stack) and executed by the boot
+    /// dispatcher before the next dispatch, where the Buddy
+    /// manager and child allocation tokens live (NV-02).
+    #[derive(Clone, Copy)]
+    enum Pending {
+        Spawn { image: u64 },
+        Reap { pid: u64, slot: usize, status: u64 },
+    }
+
     struct UnifiedContext {
         table: um::UnifiedTable,
         lock: IrqLock,
         expect: Expectations,
-        user_frames: [UserFrame; 2],
-        user_roots: [u64; 2],
+        user_frames: [UserFrame; 8],
+        user_roots: [u64; 8],
+        slot_pid: [u64; 8],
+        spawn: SpawnTable,
+        pending: Option<Pending>,
+        waiting_for: u64,
+        init_syscalls: u64,
+        init_getpid: u64,
+        spawn_ok: u64,
+        spawn_enoent: u64,
+        spawn_eagain: u64,
+        wait_ok: u64,
+        wait_echild: u64,
+        reaps: u64,
+        child_exits: u64,
+        child_kills: u64,
+        reap_cr3_loads: u64,
         kernel_root: u64,
         /// Production mode (NV-01b): init syscall script,
         /// [RT-INIT-*] records, kill/fail terminals. Isolated
@@ -2422,18 +2472,76 @@ mod unified_guest {
     /// non-zero exit terminal=fail, authorized CPL3 fault
     /// terminal=kill with no restart; workers keep dispatching
     /// after a kill/fail until every entity is terminal.
+    /// If init is wait-blocked on `pid`, reap the zombie in the
+    /// spawn table, deliver the status into init's saved frame,
+    /// wake it exactly once, and queue the frame reap for the
+    /// dispatcher service.
+    fn wake_waiting_parent(context: &mut UnifiedContext, pid: u64, status: u64) {
+        if context.waiting_for != pid {
+            return;
+        }
+        context.waiting_for = 0;
+        match context.spawn.reap(1, pid) {
+            Ok((reaped_status, slot, _)) if reaped_status == status => {
+                context.wait_ok += 1;
+                context.reaps += 1;
+                context.user_frames[0].rax = status;
+                context.pending = Some(Pending::Reap { pid, slot, status });
+                let init_id = context.table.workers() + 1;
+                if context.table.wake_waiter(init_id).is_err() {
+                    fail("state", init_id);
+                }
+            }
+            _ => fail("state", pid),
+        }
+    }
+
     pub(super) fn on_user_event(event: UserEvent) {
         let context = ctx();
         let id = match context.table.current() {
             Some(id) if context.table.kind(id) == Some(um::EntityKind::UserProcess) => id,
             _ => fail("auth", event.vector),
         };
-        let pid = id - context.table.workers();
-        let root = context.user_roots[(pid - 1) as usize];
+        let slot = (id - context.table.workers() - 1) as usize;
+        let pid = context.slot_pid[slot];
+        if pid == 0 {
+            fail("auth", id);
+        }
+        let root = context.user_roots[slot];
         if !authorize_event(&event, &context.expect, root) {
             fail("auth", event.vector);
         }
         if event.vector != crate::process::SYSCALL_VECTOR {
+            // NV-02: a child fault kills only the child; it
+            // becomes a zombie, init is woken if waiting, and
+            // the dispatcher reaps its frames before redispatch.
+            if context.production && pid != 1 {
+                let status = WAIT_KILL_BASE + event.vector;
+                if context.spawn.terminate(pid, status, true).is_err() {
+                    fail("state", pid);
+                }
+                context.child_kills += 1;
+                serial::write_str("[RT-CHILD-KILL] pid=");
+                serial::write_dec_u64(pid);
+                serial::write_str(" parent=1 vector=");
+                serial::write_dec_u64(event.vector);
+                serial::write_str(" error=");
+                serial::write_dec_u64(event.error_code);
+                serial::write_str(" cr2=");
+                serial::write_hex_u64(event.cr2);
+                serial::write_str(" status=");
+                serial::write_dec_u64(status);
+                serial::write_str(" resumed=0 zombie=1\r\n");
+                if context.table.kill_current(id).is_err() {
+                    fail("state", id);
+                }
+                wake_waiting_parent(context, pid, status);
+                check_queue();
+                exceptions::userpreempt::clear_need_resched();
+                // SAFETY: dispatcher continuation saved by the
+                // entry trampoline; child is terminal.
+                unsafe { zyros_uproc_return_to_dispatcher() }
+            }
             if context.production && is_authorized_production_kill(&event, pid) {
                 context.terminal = 1;
                 context.init_faults += 1;
@@ -2465,38 +2573,62 @@ mod unified_guest {
             fail("fault", event.cr2);
         }
         context.syscalls += 1;
+        if pid == 1 {
+            context.init_syscalls += 1;
+        }
         let mut frame = event.frame;
         match frame.rax {
             SYS_EXIT => {
                 let code = frame.rdi;
-                if context.production {
-                    if pid != 1 {
+                if context.production && pid != 1 {
+                    // Child exit: zombie until init waits/reaps.
+                    if context.spawn.terminate(pid, code, false).is_err() {
+                        fail("state", pid);
+                    }
+                    context.child_exits += 1;
+                    context.user_frames[slot] = frame;
+                    if context.table.exit_current(id, code).is_err() {
+                        fail("state", id);
+                    }
+                    serial::write_str("[RT-CHILD-EXIT] pid=");
+                    serial::write_dec_u64(pid);
+                    serial::write_str(" parent=1 code=");
+                    serial::write_dec_u64(code);
+                    serial::write_str(" status=");
+                    serial::write_dec_u64(code);
+                    serial::write_str(" zombie=1\r\n");
+                    wake_waiting_parent(context, pid, code);
+                } else {
+                    if context.production {
+                        context.terminal = if code == 0 && context.spawn.unreaped_children(1) == 0 {
+                            0
+                        } else {
+                            2
+                        };
+                    } else if code != um::USER_EXIT_CODES[slot] {
                         fail("exit", code);
                     }
-                    context.terminal = if code == 0 { 0 } else { 2 };
-                } else if code != um::USER_EXIT_CODES[(pid - 1) as usize] {
-                    fail("exit", code);
-                }
-                context.user_frames[(pid - 1) as usize] = frame;
-                if context.table.exit_current(id, code).is_err() {
-                    fail("state", id);
-                }
-                if context.production {
-                    serial::write_str("[RT-INIT-EXIT] pid=");
-                    serial::write_dec_u64(pid);
-                    serial::write_str(" code=");
-                    serial::write_dec_u64(code);
-                    serial::write_str(" dispatches=");
-                    serial::write_dec_u64(context.table.entity_dispatches(id));
-                    serial::write_str(" syscalls=");
-                    serial::write_dec_u64(context.syscalls);
-                    serial::write_str(" yields=");
-                    serial::write_dec_u64(context.table.entity_yields(id));
-                    serial::write_str(if code == 0 {
-                        " terminal=clean\r\n"
-                    } else {
-                        " terminal=fail\r\n"
-                    });
+                    context.user_frames[slot] = frame;
+                    if context.table.exit_current(id, code).is_err() {
+                        fail("state", id);
+                    }
+                    if context.production {
+                        serial::write_str("[RT-INIT-EXIT] pid=");
+                        serial::write_dec_u64(pid);
+                        serial::write_str(" code=");
+                        serial::write_dec_u64(code);
+                        serial::write_str(" dispatches=");
+                        serial::write_dec_u64(context.table.entity_dispatches(id));
+                        serial::write_str(" syscalls=");
+                        serial::write_dec_u64(context.syscalls);
+                        serial::write_str(" yields=");
+                        serial::write_dec_u64(context.table.entity_yields(id));
+                        serial::write_str(if context.terminal == 0 {
+                            " terminal=clean\r\n"
+                        } else {
+                            " terminal=fail\r\n"
+                        });
+                    }
                 }
             }
             SYS_WRITE if context.production => {
@@ -2508,22 +2640,25 @@ mod unified_guest {
                     WriteOutcome::Einval => context.write_einval += 1,
                 }
                 frame.rax = result as u64;
-                context.user_frames[(pid - 1) as usize] = frame;
+                context.user_frames[slot] = frame;
                 if context.table.syscall_resume(id).is_err() {
                     fail("state", id);
                 }
             }
             SYS_YIELD => {
                 frame.rax = 0;
-                context.user_frames[(pid - 1) as usize] = frame;
+                context.user_frames[slot] = frame;
                 if context.table.yield_current(id).is_err() {
                     fail("state", id);
                 }
             }
             SYS_GETPID => {
                 context.getpid += 1;
+                if pid == 1 {
+                    context.init_getpid += 1;
+                }
                 frame.rax = pid;
-                context.user_frames[(pid - 1) as usize] = frame;
+                context.user_frames[slot] = frame;
                 if context.table.syscall_resume(id).is_err() {
                     fail("state", id);
                 }
@@ -2536,23 +2671,100 @@ mod unified_guest {
                     }
                     context.sleep_einval += 1;
                     frame.rax = (-EINVAL) as u64;
-                    context.user_frames[(pid - 1) as usize] = frame;
+                    context.user_frames[slot] = frame;
                     if context.table.syscall_resume(id).is_err() {
                         fail("state", id);
                     }
                 } else {
                     frame.rax = 0;
-                    context.user_frames[(pid - 1) as usize] = frame;
+                    context.user_frames[slot] = frame;
                     let now = u64::from(exceptions::userpreempt::tick_cell());
                     if context.table.sleep_current(id, now, ticks).is_err() {
                         fail("state", id);
                     }
                 }
             }
+            SYS_SPAWN if context.production => {
+                if pid != 1 {
+                    frame.rax = (-EPERM) as u64;
+                } else {
+                    match context.spawn.check_spawn(frame.rdi) {
+                        Ok(()) => {
+                            if context.pending.is_some() {
+                                fail("state", pid);
+                            }
+                            context.pending = Some(Pending::Spawn { image: frame.rdi });
+                            frame.rax = 0;
+                        }
+                        Err(SpawnError::NoEnt) => {
+                            context.spawn_enoent += 1;
+                            frame.rax = (-ENOENT) as u64;
+                        }
+                        Err(SpawnError::Again) => {
+                            context.spawn_eagain += 1;
+                            frame.rax = (-EAGAIN) as u64;
+                        }
+                        Err(_) => fail("state", pid),
+                    }
+                }
+                context.user_frames[slot] = frame;
+                if context.table.syscall_resume(id).is_err() {
+                    fail("state", id);
+                }
+            }
+            SYS_WAIT if context.production => {
+                if pid != 1 {
+                    frame.rax = (-EPERM) as u64;
+                    context.user_frames[slot] = frame;
+                    if context.table.syscall_resume(id).is_err() {
+                        fail("state", id);
+                    }
+                } else {
+                    match context.spawn.wait_status(1, frame.rdi) {
+                        Err(_) => {
+                            context.wait_echild += 1;
+                            frame.rax = (-ECHILD) as u64;
+                            context.user_frames[slot] = frame;
+                            if context.table.syscall_resume(id).is_err() {
+                                fail("state", id);
+                            }
+                        }
+                        Ok(Some(status)) => {
+                            match context.spawn.reap(1, frame.rdi) {
+                                Ok((reaped, child_slot, _)) if reaped == status => {
+                                    context.wait_ok += 1;
+                                    context.reaps += 1;
+                                    if context.pending.is_some() {
+                                        fail("state", pid);
+                                    }
+                                    context.pending = Some(Pending::Reap {
+                                        pid: frame.rdi,
+                                        slot: child_slot,
+                                        status,
+                                    });
+                                }
+                                _ => fail("state", frame.rdi),
+                            }
+                            frame.rax = status;
+                            context.user_frames[slot] = frame;
+                            if context.table.syscall_resume(id).is_err() {
+                                fail("state", id);
+                            }
+                        }
+                        Ok(None) => {
+                            context.waiting_for = frame.rdi;
+                            context.user_frames[slot] = frame;
+                            if context.table.wait_current(id).is_err() {
+                                fail("state", id);
+                            }
+                        }
+                    }
+                }
+            }
             _ => {
                 context.enosys += 1;
                 frame.rax = (-ENOSYS) as u64;
-                context.user_frames[(pid - 1) as usize] = frame;
+                context.user_frames[slot] = frame;
                 if context.table.syscall_resume(id).is_err() {
                     fail("state", id);
                 }
@@ -2587,8 +2799,8 @@ mod unified_guest {
         // Authorize the interrupted context before classification.
         match context.table.current() {
             Some(id) if context.table.kind(id) == Some(um::EntityKind::UserProcess) => {
-                let pid = id - context.table.workers();
-                let root = context.user_roots[(pid - 1) as usize];
+                let slot = (id - context.table.workers() - 1) as usize;
+                let root = context.user_roots[slot];
                 if event.cs & 0x3 != 0x3 || !authorize_event(&event, &context.expect, root) {
                     fail("tick-auth", event.vector);
                 }
@@ -2622,8 +2834,8 @@ mod unified_guest {
                 check_queue();
                 IN_HANDLER.store(false, Ordering::SeqCst);
                 if event.cs & 0x3 == 0x3 {
-                    let pid = id - context.table.workers();
-                    context.user_frames[(pid - 1) as usize] = event.frame;
+                    let slot = (id - context.table.workers() - 1) as usize;
+                    context.user_frames[slot] = event.frame;
                     // SAFETY: frame saved bit-exact, EOI sent,
                     // dispatcher continuation saved by trampoline.
                     unsafe { zyros_uproc_return_to_dispatcher() }
@@ -2649,8 +2861,20 @@ mod unified_guest {
     /// on the kernel root) when every live entity is blocked.
     /// Returns when every entity is terminal, IF clear, on
     /// whichever root the last dispatch/idle left active.
-    fn dispatch_loop(kernel_root: u64, kernel_cr3: u64, user_cs: u16, user_ss: u16) {
+    fn dispatch_loop(
+        kernel_root: u64,
+        kernel_cr3: u64,
+        user_cs: u16,
+        user_ss: u16,
+        service: &mut dyn FnMut() -> bool,
+    ) {
         loop {
+            // NV-02 dispatcher service: execute a pending
+            // spawn/reap (Buddy claim/free + root construction)
+            // before any further dispatch, IF clear.
+            if ctx().pending.is_some() && !service() {
+                fail("spawn-service", 0);
+            }
             if ABORT.load(Ordering::Relaxed) != 0 {
                 fail("tick-cap", u64::from(exceptions::userpreempt::tick_cell()));
             }
@@ -2731,9 +2955,9 @@ mod unified_guest {
                             }
                         }
                         um::EntityKind::UserProcess => {
-                            let pid = dispatch.id - ctx().table.workers();
+                            let slot = (dispatch.id - ctx().table.workers() - 1) as usize;
                             let args = EnterArgs {
-                                frame: ctx().user_frames[(pid - 1) as usize],
+                                frame: ctx().user_frames[slot],
                                 user_cs: u64::from(user_cs),
                                 user_ss: u64::from(user_ss),
                             };
@@ -3366,8 +3590,29 @@ mod unified_guest {
                 user_frames: [
                     UserFrame::first_entry_preempt(1),
                     UserFrame::first_entry_preempt(2),
+                    UserFrame::default(),
+                    UserFrame::default(),
+                    UserFrame::default(),
+                    UserFrame::default(),
+                    UserFrame::default(),
+                    UserFrame::default(),
                 ],
-                user_roots,
+                user_roots: [user_roots[0], user_roots[1], 0, 0, 0, 0, 0, 0],
+                slot_pid: [1, 2, 0, 0, 0, 0, 0, 0],
+                spawn: SpawnTable::new(),
+                pending: None,
+                waiting_for: 0,
+                init_syscalls: 0,
+                init_getpid: 0,
+                spawn_ok: 0,
+                spawn_enoent: 0,
+                spawn_eagain: 0,
+                wait_ok: 0,
+                wait_echild: 0,
+                reaps: 0,
+                child_exits: 0,
+                child_kills: 0,
+                reap_cr3_loads: 0,
                 kernel_root: candidate_root,
                 production: false,
                 hhdm_offset,
@@ -3416,7 +3661,9 @@ mod unified_guest {
         if !arm_timer() {
             fail("arm", 0);
         }
-        dispatch_loop(candidate_root, candidate_cr3, user_cs, user_ss);
+        dispatch_loop(candidate_root, candidate_cr3, user_cs, user_ss, &mut || {
+            true
+        });
         if !close_timer() {
             fail("close", 0);
         }
@@ -3674,7 +3921,7 @@ mod unified_guest {
                 preemptions: table.preemptions(),
                 deferred_preemptions: table.deferred_preemptions(),
                 preempts,
-                preempt_min: preempts.into_iter().min().unwrap_or(0),
+                preempt_min: preempts.iter().copied().min().unwrap_or(0),
                 yields: table.yields(),
                 sleeps: table.sleeps_total(),
                 wakes: table.wakes_total(),
@@ -4057,9 +4304,30 @@ mod unified_guest {
                 },
                 user_frames: [
                     UserFrame::first_entry_preempt(1),
-                    UserFrame::first_entry_preempt(2),
+                    UserFrame::default(),
+                    UserFrame::default(),
+                    UserFrame::default(),
+                    UserFrame::default(),
+                    UserFrame::default(),
+                    UserFrame::default(),
+                    UserFrame::default(),
                 ],
-                user_roots: [root, 0],
+                user_roots: [root, 0, 0, 0, 0, 0, 0, 0],
+                slot_pid: [1, 0, 0, 0, 0, 0, 0, 0],
+                spawn: SpawnTable::new(),
+                pending: None,
+                waiting_for: 0,
+                init_syscalls: 0,
+                init_getpid: 0,
+                spawn_ok: 0,
+                spawn_enoent: 0,
+                spawn_eagain: 0,
+                wait_ok: 0,
+                wait_echild: 0,
+                reaps: 0,
+                child_exits: 0,
+                child_kills: 0,
+                reap_cr3_loads: 0,
                 kernel_root: production_root,
                 production: true,
                 hhdm_offset,
@@ -4099,7 +4367,224 @@ mod unified_guest {
         if !arm_timer() {
             fail("arm", 0);
         }
-        dispatch_loop(production_root, production_root, user_cs, user_ss);
+        // NV-02 dispatcher service: child allocation tokens live
+        // here (manager lifetimes), pending requests live in the
+        // context. Runs IF-clear in boot context before the next
+        // dispatch; spawn claims exactly 10 Buddy frames and
+        // builds a cloned root, reap returns exactly those 10.
+        let mut child_allocations: [Option<[Option<_>; 10]>; 7] = [const { None }; 7];
+        let mut service = || -> bool {
+            let Some(pending) = ctx().pending.take() else {
+                return true;
+            };
+            match pending {
+                Pending::Spawn { image } => {
+                    let buddy_before = match manager.audit() {
+                        Ok(accounting) => accounting.free_frames(),
+                        Err(_) => return false,
+                    };
+                    let mut allocations: [Option<_>; 10] = [const { None }; 10];
+                    let mut frames = [0u64; 10];
+                    for index in 0..10 {
+                        let allocation = match manager.allocate(0, None) {
+                            Ok(Some(allocation)) => allocation,
+                            _ => return false,
+                        };
+                        if allocation.frame_count() != 1
+                            || allocation.physical_start() % PAGE_BYTES != 0
+                        {
+                            return false;
+                        }
+                        frames[index] = allocation.physical_start();
+                        allocations[index] = Some(allocation);
+                        // SAFETY: exclusively claimed frame, HHDM.
+                        unsafe {
+                            core::ptr::write_bytes(
+                                (hhdm_offset + frames[index]) as *mut u8,
+                                0,
+                                PAGE_BYTES as usize,
+                            );
+                        }
+                    }
+                    let (pid, slot) = match ctx().spawn.commit_spawn(1, image) {
+                        Ok(pair) => pair,
+                        Err(_) => return false,
+                    };
+                    if slot == 0 || slot > 7 {
+                        return false;
+                    }
+                    let [croot, cpdpt, cpd, cpt, ccode, cdata, cs0, cs1, cs2, cs3] = frames;
+                    let cstacks = [cs0, cs1, cs2, cs3];
+                    for index in 0..512u64 {
+                        let value = if index >= 256 {
+                            hhdm_read_u64(hhdm_offset, production_root, index * 8)
+                        } else {
+                            0
+                        };
+                        hhdm_write_u64(hhdm_offset, croot, index * 8, value);
+                    }
+                    hhdm_write_u64(hhdm_offset, croot, 0, cpdpt | 0x7);
+                    hhdm_write_u64(hhdm_offset, cpdpt, 0, cpd | 0x7);
+                    hhdm_write_u64(hhdm_offset, cpd, 2 * 8, cpt | 0x7);
+                    hhdm_write_u64(hhdm_offset, cpt, 0, ccode | 0x5);
+                    hhdm_write_u64(hhdm_offset, cpt, 8, cdata | 0x7 | NX);
+                    hhdm_write_u64(hhdm_offset, cpt, 2 * 8, 1 << 9);
+                    for (page, physical) in cstacks.into_iter().enumerate() {
+                        hhdm_write_u64(
+                            hhdm_offset,
+                            cpt,
+                            (3 + page) as u64 * 8,
+                            physical | 0x7 | NX,
+                        );
+                    }
+                    let (blob_start, blob_end) = if image == crate::process::IMAGE_EXIT7 {
+                        (
+                            zyros_child_exit7_blob_start as *const () as u64,
+                            zyros_child_exit7_blob_end as *const () as u64,
+                        )
+                    } else {
+                        (
+                            zyros_child_fault_blob_start as *const () as u64,
+                            zyros_child_fault_blob_end as *const () as u64,
+                        )
+                    };
+                    if blob_end <= blob_start || blob_end - blob_start >= PAGE_BYTES {
+                        return false;
+                    }
+                    let blob_len = (blob_end - blob_start) as usize;
+                    // SAFETY: kernel-text blob into claimed code
+                    // frame via HHDM; stack fill via HHDM.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            blob_start as *const u8,
+                            (hhdm_offset + ccode) as *mut u8,
+                            blob_len,
+                        );
+                        for physical in cstacks {
+                            core::ptr::write_bytes(
+                                (hhdm_offset + physical) as *mut u8,
+                                STACK_FILL,
+                                PAGE_BYTES as usize,
+                            );
+                        }
+                    }
+                    hhdm_write_u64(hhdm_offset, cdata, 0, process_magic(pid));
+                    hhdm_write_u64(hhdm_offset, cdata, 8, pid);
+                    hhdm_write_u64(hhdm_offset, cs0, 0, CANARY);
+                    for (va, physical, flags) in [
+                        (CODE_VA, ccode, 0x5u64),
+                        (DATA_VA, cdata, 0x7 | NX),
+                        (STACK_BASE, cs0, 0x7 | NX),
+                    ] {
+                        match walk_leaf(hhdm_offset, croot, va) {
+                            Some(entry) if entry == physical | flags => {}
+                            _ => return false,
+                        }
+                    }
+                    if walk_leaf(hhdm_offset, croot, GUARD_VA).is_some() {
+                        return false;
+                    }
+                    let entity = match ctx().table.create(um::EntityKind::UserProcess) {
+                        Ok(entity) => entity,
+                        Err(_) => return false,
+                    };
+                    if entity != um::PROD_WORKERS + 1 + slot as u64 {
+                        return false;
+                    }
+                    child_allocations[slot - 1] = Some(allocations);
+                    let context = ctx();
+                    context.slot_pid[slot] = pid;
+                    context.user_roots[slot] = croot;
+                    context.user_frames[slot] = UserFrame::first_entry_preempt(pid);
+                    context.user_frames[0].rax = pid;
+                    context.spawn_ok += 1;
+                    let buddy_after = match manager.audit() {
+                        Ok(accounting) => accounting.free_frames(),
+                        Err(_) => return false,
+                    };
+                    if buddy_before - buddy_after != 10 {
+                        return false;
+                    }
+                    serial::write_str("[RT-SPAWN] pid=");
+                    serial::write_dec_u64(pid);
+                    serial::write_str(" parent=1 image=");
+                    serial::write_dec_u64(image);
+                    serial::write_str(" slot=");
+                    serial::write_dec_u64(slot as u64);
+                    serial::write_str(" root=");
+                    serial::write_hex_u64(croot);
+                    serial::write_str(" frames=10 buddy_free_before=");
+                    serial::write_dec_u64(buddy_before);
+                    serial::write_str(" buddy_free_after=");
+                    serial::write_dec_u64(buddy_after);
+                    serial::write_str("\r\n");
+                    true
+                }
+                Pending::Reap { pid, slot, status } => {
+                    if slot == 0 || slot > 7 {
+                        return false;
+                    }
+                    let buddy_before = match manager.audit() {
+                        Ok(accounting) => accounting.free_frames(),
+                        Err(_) => return false,
+                    };
+                    let child_root = ctx().user_roots[slot];
+                    if activation::observed_cr3() == child_root {
+                        // SAFETY: production root retained, IF
+                        // clear, tick may be live but no entity is
+                        // Running in the dispatcher.
+                        unsafe { activation::load_cr3_sustained(production_root) };
+                        ctx().actual_cr3_loads += 1;
+                        ctx().reap_cr3_loads += 1;
+                        ctx().table.note_reap_root_load();
+                    }
+                    let Some(allocations) = child_allocations[slot - 1].take() else {
+                        return false;
+                    };
+                    for allocation in allocations {
+                        let Some(allocation) = allocation else {
+                            return false;
+                        };
+                        if manager.free(allocation).is_err() {
+                            return false;
+                        }
+                    }
+                    let entity = um::PROD_WORKERS + 1 + slot as u64;
+                    if ctx().table.remove_exited(entity).is_err() {
+                        return false;
+                    }
+                    let context = ctx();
+                    context.slot_pid[slot] = 0;
+                    context.user_roots[slot] = 0;
+                    let buddy_after = match manager.audit() {
+                        Ok(accounting) => accounting.free_frames(),
+                        Err(_) => return false,
+                    };
+                    if buddy_after - buddy_before != 10 {
+                        return false;
+                    }
+                    serial::write_str("[RT-REAP] pid=");
+                    serial::write_dec_u64(pid);
+                    serial::write_str(" parent=1 status=");
+                    serial::write_dec_u64(status);
+                    serial::write_str(" slot=");
+                    serial::write_dec_u64(slot as u64);
+                    serial::write_str(" frames=10 buddy_free_before=");
+                    serial::write_dec_u64(buddy_before);
+                    serial::write_str(" buddy_free_after=");
+                    serial::write_dec_u64(buddy_after);
+                    serial::write_str("\r\n");
+                    true
+                }
+            }
+        };
+        dispatch_loop(
+            production_root,
+            production_root,
+            user_cs,
+            user_ss,
+            &mut service,
+        );
         if !close_timer() {
             fail("close", 0);
         }
@@ -4148,27 +4633,40 @@ mod unified_guest {
                         + table.idle_ticks()
                 && table.dispatcher_ticks() == 0
                 && table.irq_ticks() == 0
-                && table.user_preempt_ticks() == table.entity_preemptions(5)
+                && table.user_preempt_ticks() == table.user_preemptions_total()
                 && context.worker_heap_allocs == um::PROD_WORKERS * um::PROD_WORKER_HEAP_BLOCKS
                 && context.worker_heap_frees == um::PROD_WORKERS * um::PROD_WORKER_HEAP_BLOCKS
                 && context.lock.depth() == 0
                 && context.lock.acquisitions() == context.lock.releases()
                 && context.lock.max_depth() == 1
                 && context.actual_cr3_loads
-                    == table.cr3_loads() + table.idle_cr3_loads() + context.setup_loads
-                && context.setup_loads <= 1;
+                    == table.cr3_loads()
+                        + table.idle_cr3_loads()
+                        + context.setup_loads
+                        + context.reap_cr3_loads
+                && context.setup_loads <= 1
+                && context.pending.is_none()
+                && context.spawn.live_or_zombie() == 1;
             let clean = terminal == 0
                 && table.is_clean_production(ticks)
-                && context.getpid == 1
-                && context.syscalls == um::PROD_INIT_SYSCALLS_TOTAL
+                && context.getpid == 17
+                && context.init_syscalls == um::PROD_INIT_SYSCALLS_TOTAL
+                && context.syscalls == 73
+                && context.spawn_ok == 16
+                && context.spawn_enoent == 1
+                && context.spawn_eagain == 1
+                && context.wait_ok == 16
+                && context.wait_echild == 1
+                && context.reaps == 16
+                && context.child_exits == 15
+                && context.child_kills == 1
                 && context.enosys == 1
                 && context.write_ok == 1
                 && context.write_efault == 1
                 && context.write_einval == 0
                 && context.sleep_einval == 0
                 && context.init_faults == 0;
-            let non_clean = (terminal == 1 && context.init_faults == 1)
-                || (terminal == 2 && table.entity_exit_code(5) != 0);
+            let non_clean = (terminal == 1 && context.init_faults == 1) || terminal == 2;
             if !common || !(clean || non_clean) {
                 fail("accounting", table.dispatches());
             }
@@ -4263,13 +4761,10 @@ mod unified_guest {
 
         let context = ctx();
         let table = &context.table;
-        let preempts = [
-            table.entity_preemptions(1),
-            table.entity_preemptions(2),
-            table.entity_preemptions(3),
-            table.entity_preemptions(4),
-            table.entity_preemptions(5),
-        ];
+        let mut preempts = [0u64; um::MAX_ENTITIES];
+        for (index, slot) in preempts.iter_mut().enumerate() {
+            *slot = table.entity_preemptions(index as u64 + 1);
+        }
         um::ProdSnapshot {
             terminal,
             dispatches: table.dispatches(),
@@ -4277,8 +4772,8 @@ mod unified_guest {
             preemptions: table.preemptions(),
             deferred_preemptions: table.deferred_preemptions(),
             preempts,
-            preempt_min: preempts.into_iter().min().unwrap_or(0),
-            preempt_max: preempts.into_iter().max().unwrap_or(0),
+            preempt_min: preempts[..5].iter().copied().min().unwrap_or(0),
+            preempt_max: preempts[..5].iter().copied().max().unwrap_or(0),
             worker_preempt_min: preempts[..4].iter().copied().min().unwrap_or(0),
             yields: table.yields(),
             sleeps: table.sleeps_total(),
@@ -4309,7 +4804,7 @@ mod unified_guest {
             transitions: table.transitions(),
             cr3_loads: table.cr3_loads(),
             idle_cr3_loads: table.idle_cr3_loads(),
-            cr3_setup_loads: context.setup_loads,
+            cr3_setup_loads: context.setup_loads + context.reap_cr3_loads,
             cr3_total_loads: context.actual_cr3_loads,
             work_total,
             lock_acquisitions: context.lock.acquisitions(),
@@ -4326,7 +4821,7 @@ mod unified_guest {
             init_exit_code: table.entity_exit_code(5),
             init_faults: context.init_faults,
             init_dispatches: table.entity_dispatches(5),
-            init_syscalls: context.syscalls,
+            init_syscalls: context.init_syscalls,
             init_yields: table.entity_yields(5),
             init_sleeps: table.entity_sleeps(5),
             init_wakes: table.entity_wakes(5),
@@ -4336,9 +4831,21 @@ mod unified_guest {
             init_write_efault: context.write_efault,
             init_write_einval: context.write_einval,
             init_enosys: context.enosys,
-            init_getpid: context.getpid,
+            init_getpid: context.init_getpid,
             init_spin: spin,
             init_error_mask: error_mask,
+            spawn_ok: context.spawn_ok,
+            spawn_enoent: context.spawn_enoent,
+            spawn_eagain: context.spawn_eagain,
+            wait_ok: context.wait_ok,
+            wait_echild: context.wait_echild,
+            wait_blocks: table.wait_switches(),
+            reaps: context.reaps,
+            child_exits: context.child_exits,
+            child_kills: context.child_kills,
+            child_preemptions: table.user_preemptions_total() - table.entity_preemptions(5),
+            cr3_user_user_loads: table.user_user_loads(),
+            buddy_child_frames: 10,
         }
     }
 }
@@ -4940,6 +5447,77 @@ zyros_init_blob_start:
         mov qword ptr [r12 + 24], r15
         cmp qword ptr [r12], rbx
         jne zyros_init_blob_bad
+        // NV-02: spawn unknown image -> -ENOENT.
+        mov eax, 5
+        mov edi, 99
+        int 0x80
+        cmp rax, -2
+        jne zyros_init_blob_bad
+        // wait unknown pid -> -ECHILD.
+        mov eax, 6
+        mov edi, 999
+        int 0x80
+        cmp rax, -10
+        jne zyros_init_blob_bad
+        // 8 spawn/exit-7/wait cycles.
+        mov qword ptr [r12 + 56], 8
+zyros_init_blob_cycle:
+        mov eax, 5
+        mov edi, 1
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov rdi, rax
+        mov eax, 6
+        int 0x80
+        cmp rax, 7
+        jne zyros_init_blob_bad
+        dec qword ptr [r12 + 56]
+        jne zyros_init_blob_cycle
+        // Fault child: killed, status 256+14.
+        mov eax, 5
+        mov edi, 2
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov rdi, rax
+        mov eax, 6
+        int 0x80
+        cmp rax, 270
+        jne zyros_init_blob_bad
+        // Cap: 7 concurrent children (init + 7 = 8), next spawn
+        // -> -EAGAIN, then wait all 7 for status 7.
+        mov qword ptr [r12 + 56], 0
+zyros_init_blob_cap_spawn:
+        mov eax, 5
+        mov edi, 1
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov rcx, qword ptr [r12 + 56]
+        mov qword ptr [r12 + rcx*8 + 128], rax
+        inc rcx
+        mov qword ptr [r12 + 56], rcx
+        cmp rcx, 7
+        jne zyros_init_blob_cap_spawn
+        mov eax, 5
+        mov edi, 1
+        int 0x80
+        cmp rax, -11
+        jne zyros_init_blob_bad
+        mov qword ptr [r12 + 56], 0
+zyros_init_blob_cap_wait:
+        mov rcx, qword ptr [r12 + 56]
+        mov rdi, qword ptr [r12 + rcx*8 + 128]
+        mov eax, 6
+        int 0x80
+        cmp rax, 7
+        jne zyros_init_blob_bad
+        inc qword ptr [r12 + 56]
+        cmp qword ptr [r12 + 56], 7
+        jne zyros_init_blob_cap_wait
+        cmp qword ptr [r12], rbx
+        jne zyros_init_blob_bad
         // exit(0) clean.
         xor eax, eax
         xor edi, edi
@@ -4973,6 +5551,75 @@ zyros_init_blob_bad:
     .global zyros_init_blob_end
 zyros_init_blob_end:
     .size zyros_init_blob_start, .-zyros_init_blob_start
+    .previous
+    "#
+);
+
+// NV-02 child blobs: exit-7 (getpid verified, exit 7) and fault
+// (getpid verified, read a supervisor kernel page -> #PF error 5,
+// killed as zombie; init survives and reaps status 270).
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_child_exit7_blob,"ax"
+    .global zyros_child_exit7_blob_start
+    .type zyros_child_exit7_blob_start, @function
+zyros_child_exit7_blob_start:
+        mov r12d, 0x401000
+        cmp qword ptr [r12], rsi
+        jne zyros_child_exit7_blob_bad
+        cmp qword ptr [r12 + 8], rdi
+        jne zyros_child_exit7_blob_bad
+        mov r13, rdi
+        mov eax, 3
+        int 0x80
+        cmp rax, r13
+        jne zyros_child_exit7_blob_bad
+        xor eax, eax
+        mov edi, 7
+        int 0x80
+zyros_child_exit7_blob_bad:
+        ud2
+    .global zyros_child_exit7_blob_end
+zyros_child_exit7_blob_end:
+    .size zyros_child_exit7_blob_start, .-zyros_child_exit7_blob_start
+    .previous
+    "#
+);
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_child_fault_blob,"ax"
+    .global zyros_child_fault_blob_start
+    .type zyros_child_fault_blob_start, @function
+zyros_child_fault_blob_start:
+        mov r12d, 0x401000
+        cmp qword ptr [r12], rsi
+        jne zyros_child_fault_blob_bad
+        cmp qword ptr [r12 + 8], rdi
+        jne zyros_child_fault_blob_bad
+        mov r13, rdi
+        mov eax, 3
+        int 0x80
+        cmp rax, r13
+        jne zyros_child_fault_blob_bad
+        mov rax, qword ptr [0xffffffff80000000]
+        xor eax, eax
+        xor edi, edi
+        int 0x80
+zyros_child_fault_blob_bad:
+        ud2
+    .global zyros_child_fault_blob_end
+zyros_child_fault_blob_end:
+    .size zyros_child_fault_blob_start, .-zyros_child_fault_blob_start
     .previous
     "#
 );

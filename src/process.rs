@@ -74,6 +74,22 @@ pub const SYS_YIELD: u64 = 2;
 pub const SYS_GETPID: u64 = 3;
 /// Syscall number (ABI v0.1 append): sleep(rdi = ticks) -> 0 on wake.
 pub const SYS_SLEEP: u64 = 4;
+/// Syscall number (ABI v0.2 append, NV-02): spawn(rdi = image_id)
+/// -> child pid, or -ENOENT (unknown image) / -EAGAIN (process cap)
+/// / -EPERM (caller is not init). Embedded image table only.
+#[allow(dead_code)]
+pub const SYS_SPAWN: u64 = 5;
+/// Syscall number (ABI v0.2 append, NV-02): wait(rdi = pid) ->
+/// exit status (exit code, or 256 + fault vector for a killed
+/// child), blocking until the child is a zombie, then reaping it.
+/// -ECHILD when pid is not an unreaped child of the caller.
+#[allow(dead_code)]
+pub const SYS_WAIT: u64 = 6;
+/// Embedded image ids (NV-02): exit-7 child and fault child.
+pub const IMAGE_EXIT7: u64 = 1;
+pub const IMAGE_FAULT: u64 = 2;
+/// Wait-status encoding base for a fault-killed child.
+pub const WAIT_KILL_BASE: u64 = 256;
 /// Maximum accepted sleep duration in ticks.
 pub const SLEEP_MAX_TICKS: u64 = 4096;
 /// Unknown syscall number error (returned negated in rax).
@@ -82,6 +98,20 @@ pub const ENOSYS: i64 = 38;
 pub const EFAULT: i64 = 14;
 /// Invalid argument error, e.g. write length 0 or > 256.
 pub const EINVAL: i64 = 22;
+/// Operation not permitted (spawn/wait by a non-init process).
+#[allow(dead_code)]
+pub const EPERM: i64 = 1;
+/// No such embedded image (spawn).
+#[allow(dead_code)]
+pub const ENOENT: i64 = 2;
+/// No such child (wait).
+#[allow(dead_code)]
+pub const ECHILD: i64 = 10;
+/// Process cap reached (spawn).
+#[allow(dead_code)]
+pub const EAGAIN: i64 = 11;
+/// NV-02 process cap: live + zombie user processes, init included.
+pub const MAX_PROCESSES: usize = 8;
 /// Maximum accepted write length in bytes.
 pub const WRITE_MAX_LEN: u64 = 256;
 /// Process table capacity.
@@ -916,6 +946,210 @@ pub struct PreemptSnapshot {
     pub abort: u64,
 }
 
+/// NV-02 spawn/wait/reap process-table model (ADR-087). Pure and
+/// allocation-free: slots are reused after reap, pids are monotonic
+/// and never reused within a boot, a terminal child stays a zombie
+/// (holding its slot and frames) until its parent waits, and wait
+/// reaps exactly once. Only init (pid 1) may spawn or wait in v0.2;
+/// children attempting either get -EPERM at the guest boundary.
+/// Orphan rule: if a parent terminates with unreaped children, the
+/// children are reparented to init (pid 1); if init itself
+/// terminates with unreaped children that is a terminal failure of
+/// the boot script, never a silent reap. Rejected operations leave
+/// the table unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpawnState {
+    Live,
+    Zombie,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpawnEntry {
+    pub pid: u64,
+    pub parent: u64,
+    pub image: u64,
+    pub state: SpawnState,
+    /// Exit code, or WAIT_KILL_BASE + fault vector when killed.
+    pub status: u64,
+    pub killed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpawnError {
+    NoEnt,
+    Again,
+    NoChild,
+    Illegal,
+}
+
+pub struct SpawnTable {
+    entries: [Option<SpawnEntry>; MAX_PROCESSES],
+    next_pid: u64,
+    spawned: u64,
+    reaped: u64,
+    zombies: u64,
+}
+
+impl Default for SpawnTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SpawnTable {
+    /// Table holding only init (pid 1, image 0 = embedded init).
+    pub const fn new() -> Self {
+        let mut entries = [None; MAX_PROCESSES];
+        entries[0] = Some(SpawnEntry {
+            pid: 1,
+            parent: 0,
+            image: 0,
+            state: SpawnState::Live,
+            status: 0,
+            killed: false,
+        });
+        Self {
+            entries,
+            next_pid: 2,
+            spawned: 0,
+            reaped: 0,
+            zombies: 0,
+        }
+    }
+
+    pub fn live_or_zombie(&self) -> usize {
+        self.entries.iter().filter(|e| e.is_some()).count()
+    }
+
+    pub fn spawned(&self) -> u64 {
+        self.spawned
+    }
+
+    pub fn reaped(&self) -> u64 {
+        self.reaped
+    }
+
+    pub fn zombies(&self) -> u64 {
+        self.zombies
+    }
+
+    pub fn entry(&self, pid: u64) -> Option<SpawnEntry> {
+        self.entries
+            .iter()
+            .filter_map(|e| *e)
+            .find(|e| e.pid == pid)
+    }
+
+    pub fn slot_of(&self, pid: u64) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|e| matches!(e, Some(entry) if entry.pid == pid))
+    }
+
+    /// Validate a spawn without mutating: image known, cap not
+    /// reached. The guest constructs frames only after this passes,
+    /// then calls `commit_spawn` with the same arguments.
+    pub fn check_spawn(&self, image: u64) -> Result<(), SpawnError> {
+        if image != IMAGE_EXIT7 && image != IMAGE_FAULT {
+            return Err(SpawnError::NoEnt);
+        }
+        if self.live_or_zombie() >= MAX_PROCESSES {
+            return Err(SpawnError::Again);
+        }
+        Ok(())
+    }
+
+    /// Insert a constructed child; returns (pid, slot). Slot is the
+    /// lowest free slot, so a reaped child's slot is reused by the
+    /// next spawn while pids keep increasing.
+    pub fn commit_spawn(&mut self, parent: u64, image: u64) -> Result<(u64, usize), SpawnError> {
+        self.check_spawn(image)?;
+        let slot = self
+            .entries
+            .iter()
+            .position(|e| e.is_none())
+            .ok_or(SpawnError::Again)?;
+        let pid = self.next_pid;
+        self.next_pid += 1;
+        self.entries[slot] = Some(SpawnEntry {
+            pid,
+            parent,
+            image,
+            state: SpawnState::Live,
+            status: 0,
+            killed: false,
+        });
+        self.spawned += 1;
+        Ok((pid, slot))
+    }
+
+    /// Terminal transition: Live -> Zombie with exact status.
+    /// Returns the parent pid (for waiter wakeup).
+    pub fn terminate(&mut self, pid: u64, status: u64, killed: bool) -> Result<u64, SpawnError> {
+        let slot = self.slot_of(pid).ok_or(SpawnError::NoChild)?;
+        let entry = self.entries[slot].as_mut().ok_or(SpawnError::NoChild)?;
+        if entry.state != SpawnState::Live {
+            return Err(SpawnError::Illegal);
+        }
+        entry.state = SpawnState::Zombie;
+        entry.status = status;
+        entry.killed = killed;
+        self.zombies += 1;
+        Ok(entry.parent)
+    }
+
+    /// Wait classification for `parent` waiting on `pid`:
+    /// Ok(Some(status)) zombie ready to reap, Ok(None) live child
+    /// (caller blocks), Err(NoChild) not an unreaped child.
+    pub fn wait_status(&self, parent: u64, pid: u64) -> Result<Option<u64>, SpawnError> {
+        match self.entry(pid) {
+            Some(entry) if entry.parent == parent && pid != parent => match entry.state {
+                SpawnState::Zombie => Ok(Some(entry.status)),
+                SpawnState::Live => Ok(None),
+            },
+            _ => Err(SpawnError::NoChild),
+        }
+    }
+
+    /// Reap a zombie exactly once, freeing its slot. Returns
+    /// (status, slot, killed).
+    pub fn reap(&mut self, parent: u64, pid: u64) -> Result<(u64, usize, bool), SpawnError> {
+        let slot = self.slot_of(pid).ok_or(SpawnError::NoChild)?;
+        let entry = self.entries[slot].ok_or(SpawnError::NoChild)?;
+        if entry.parent != parent || entry.state != SpawnState::Zombie {
+            return Err(SpawnError::NoChild);
+        }
+        self.entries[slot] = None;
+        self.reaped += 1;
+        self.zombies -= 1;
+        Ok((entry.status, slot, entry.killed))
+    }
+
+    /// Unreaped children of `parent` (live or zombie).
+    pub fn unreaped_children(&self, parent: u64) -> u64 {
+        self.entries
+            .iter()
+            .filter_map(|e| *e)
+            .filter(|e| e.parent == parent)
+            .count() as u64
+    }
+
+    /// Orphan rule: reparent every child of `parent` to init.
+    /// Returns how many were reparented. Init's own children keep
+    /// parent 1; the guest treats init terminating with unreaped
+    /// children as terminal failure instead of calling this.
+    pub fn reparent_to_init(&mut self, parent: u64) -> u64 {
+        let mut count = 0;
+        for slot in self.entries.iter_mut().flatten() {
+            if slot.parent == parent && parent != 1 {
+                slot.parent = 1;
+                count += 1;
+            }
+        }
+        count
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1302,5 +1536,54 @@ mod tests {
         assert_eq!((f.rip, f.rsp, f.rflags), (CODE_VA, STACK_TOP, 2));
         assert_eq!((f.rax, f.rbx, f.rcx, f.rdx, f.rbp), (0, 0, 0, 0, 0));
         assert_eq!((f.r8, f.r12, f.r15), (0, 0, 0));
+    }
+    #[test]
+    fn spawn_wait_reap_lifecycle_and_slot_reuse() {
+        let mut table = SpawnTable::new();
+        assert_eq!(table.check_spawn(99), Err(SpawnError::NoEnt));
+        let (pid, slot) = table.commit_spawn(1, IMAGE_EXIT7).unwrap();
+        assert_eq!((pid, slot), (2, 1));
+        assert_eq!(table.wait_status(1, pid), Ok(None));
+        assert_eq!(table.reap(1, pid), Err(SpawnError::NoChild));
+        assert_eq!(table.terminate(pid, 7, false), Ok(1));
+        assert_eq!(table.terminate(pid, 7, false), Err(SpawnError::Illegal));
+        assert_eq!(table.wait_status(1, pid), Ok(Some(7)));
+        assert_eq!(table.reap(1, pid), Ok((7, 1, false)));
+        assert_eq!(table.wait_status(1, pid), Err(SpawnError::NoChild));
+        // Slot reused, pid monotonic.
+        let (pid2, slot2) = table.commit_spawn(1, IMAGE_FAULT).unwrap();
+        assert_eq!((pid2, slot2), (3, 1));
+        table
+            .terminate(pid2, WAIT_KILL_BASE + FAULT_VECTOR, true)
+            .unwrap();
+        assert_eq!(
+            table.reap(1, pid2),
+            Ok((WAIT_KILL_BASE + FAULT_VECTOR, 1, true))
+        );
+        assert_eq!(
+            (table.spawned(), table.reaped(), table.zombies()),
+            (2, 2, 0)
+        );
+    }
+
+    #[test]
+    fn spawn_cap_and_orphan_reparent() {
+        let mut table = SpawnTable::new();
+        for _ in 0..MAX_PROCESSES - 1 {
+            table.commit_spawn(1, IMAGE_EXIT7).unwrap();
+        }
+        assert_eq!(table.check_spawn(IMAGE_EXIT7), Err(SpawnError::Again));
+        assert_eq!(table.check_spawn(99), Err(SpawnError::NoEnt));
+        assert_eq!(table.unreaped_children(1), 7);
+        // Orphans of a non-init parent reparent to init.
+        let mut table = SpawnTable::new();
+        let (child, _) = table.commit_spawn(1, IMAGE_EXIT7).unwrap();
+        let (grandchild, _) = table.commit_spawn(child, IMAGE_EXIT7).unwrap();
+        assert_eq!(table.reparent_to_init(child), 1);
+        assert_eq!(table.entry(grandchild).unwrap().parent, 1);
+        assert_eq!(
+            table.wait_status(child, grandchild),
+            Err(SpawnError::NoChild)
+        );
     }
 }
