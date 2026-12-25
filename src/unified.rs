@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! NV-01a unified kernel+user dispatcher model (ADR-086).
+//! NV-01 unified kernel+user dispatcher model (ADR-086).
 //!
-//! Pure, allocation-free host model for the isolated
-//! `unified-sched` profile: one FIFO run queue holding both
+//! Pure, allocation-free host model shared by the isolated
+//! `unified-sched` profile (NV-01a, 2 workers + 2 users) and
+//! normal boot (NV-01b, 4 schedpol workers + embedded init
+//! pid 1, concurrent from the first dispatch): one FIFO run
+//! queue holding both
 //! kernel workers and user processes, one tick classification
 //! (every tick exactly once: `kernel_worker`, `user_quantum`,
 //! `user_preempt` or `idle`; dispatcher/IRQ ticks are counted
@@ -86,6 +89,55 @@ pub const YIELDS_TOTAL: u64 = WORKERS * WORKER_YIELDS + USERS * USER_YIELDS;
 pub const GETPID_TOTAL: u64 = USERS;
 /// Total user syscalls: getpid + yields + sleep + exit per user.
 pub const USER_SYSCALLS_TOTAL: u64 = USERS * (1 + USER_YIELDS + USER_SLEEPS + 1);
+
+/// NV-01b production geometry: the four GATE-02a schedpol
+/// workers plus embedded init (pid 1) in the same queue.
+pub const PROD_WORKERS: u64 = 4;
+/// Production user processes: init only (spawn is NV-02).
+pub const PROD_USERS: u64 = 1;
+/// Production entities (workers first, then init id 5).
+pub const PROD_ENTITIES: u64 = PROD_WORKERS + PROD_USERS;
+/// Table storage capacity: the larger of the two geometries.
+pub const MAX_ENTITIES: usize = PROD_ENTITIES as usize;
+/// Schedpol script totals kept verbatim in production
+/// (KS-01b/GATE-02a): yields and sleeps per worker.
+pub const PROD_WORKER_YIELDS: u64 = 8;
+/// Sleeps (and wakes) per production worker.
+pub const PROD_WORKER_SLEEPS: u64 = 2;
+/// Locked heap blocks allocated and freed per production worker.
+pub const PROD_WORKER_HEAP_BLOCKS: u64 = 16;
+/// Work units per production worker (schedpol sizing).
+pub const PROD_WORKER_WORK_UNITS: u64 = 6_000_000;
+/// Init script totals kept verbatim from GATE-02b: one yield,
+/// one sleep(32), getpid/write/write(-EFAULT)/unknown(-ENOSYS)
+/// resumes, exit(0).
+pub const PROD_INIT_YIELDS: u64 = 1;
+/// Init sleeps (and wakes) in the GATE-02b script.
+pub const PROD_INIT_SLEEPS: u64 = 1;
+/// Init sleep request in ticks.
+pub const PROD_INIT_SLEEP_TICKS: u64 = 32;
+/// Resumable init syscalls: getpid, banner write, -EFAULT
+/// write probe, -ENOSYS probe.
+pub const PROD_RESUMES_TOTAL: u64 = 4;
+/// Total init syscalls including sleep, yield and exit.
+pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 7;
+/// Exact production yield total across all five entities.
+pub const PROD_YIELDS_TOTAL: u64 = PROD_WORKERS * PROD_WORKER_YIELDS + PROD_INIT_YIELDS;
+/// Exact production sleep/wake total across all five entities.
+pub const PROD_SLEEPS_TOTAL: u64 = PROD_WORKERS * PROD_WORKER_SLEEPS + PROD_INIT_SLEEPS;
+/// Production worker sleep duration: schedpol `4 * id` ticks,
+/// twice per worker (ids 1..=4).
+pub const fn prod_worker_sleep_ticks(id: u64) -> u64 {
+    4 * id
+}
+/// Exact requested sleep ticks in production: workers
+/// 2*(4+8+12+16)=80 plus init 32.
+pub const PROD_SLEEP_REQUESTED_TOTAL: u64 = 2
+    * (prod_worker_sleep_ticks(1)
+        + prod_worker_sleep_ticks(2)
+        + prod_worker_sleep_ticks(3)
+        + prod_worker_sleep_ticks(4))
+    + PROD_INIT_SLEEP_TICKS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntityKind {
@@ -177,6 +229,7 @@ struct Entity {
     wakes: u64,
     sleep_requested: u64,
     sleep_observed: u64,
+    sleep_slack_min: u64,
     sleep_slack_max: u64,
     wake_tick: u64,
     sleep_start: u64,
@@ -196,6 +249,7 @@ impl Entity {
             wakes: 0,
             sleep_requested: 0,
             sleep_observed: 0,
+            sleep_slack_min: u64::MAX,
             sleep_slack_max: 0,
             wake_tick: 0,
             sleep_start: 0,
@@ -203,12 +257,13 @@ impl Entity {
         }
     }
 
-    const fn root(self, id: u64) -> RootClass {
+    const fn root(self, id: u64, workers: u64) -> RootClass {
         match self.kind {
             EntityKind::KernelWorker => RootClass::Kernel,
-            // User entity ids are 3 and 4 (pids 1 and 2).
+            // Pid 1 is the first user entity (isolated id 3,
+            // production id 5); pid 2 exists only in isolation.
             EntityKind::UserProcess => {
-                if id == WORKERS + 1 {
+                if id == workers + 1 {
                     RootClass::User1
                 } else {
                     RootClass::User2
@@ -222,9 +277,11 @@ impl Entity {
 /// entity, boot idle as a dispatcher state (never queued).
 /// Rejected operations leave the table unchanged.
 pub struct UnifiedTable {
-    entities: [Option<Entity>; ENTITIES],
+    entities: [Option<Entity>; MAX_ENTITIES],
+    workers: u64,
+    users: u64,
     created: usize,
-    queue: [u64; ENTITIES],
+    queue: [u64; MAX_ENTITIES],
     queue_len: usize,
     queue_max_len: usize,
     current: Option<u64>,
@@ -255,6 +312,9 @@ pub struct UnifiedTable {
     transitions: [[u64; 3]; 3],
     cr3_loads: u64,
     idle_cr3_loads: u64,
+    // Worker wake order as decimal digits (production
+    // [RT-WAKE] replay; isolated profile does not record it).
+    wake_sequence: u64,
 }
 
 impl Default for UnifiedTable {
@@ -264,11 +324,23 @@ impl Default for UnifiedTable {
 }
 
 impl UnifiedTable {
+    /// Isolated NV-01a geometry: 2 workers + 2 users.
     pub const fn new() -> Self {
+        Self::with_counts(WORKERS, USERS)
+    }
+
+    /// Production NV-01b geometry: 4 workers + init.
+    pub const fn production() -> Self {
+        Self::with_counts(PROD_WORKERS, PROD_USERS)
+    }
+
+    const fn with_counts(workers: u64, users: u64) -> Self {
         Self {
-            entities: [None; ENTITIES],
+            entities: [None; MAX_ENTITIES],
+            workers,
+            users,
             created: 0,
-            queue: [0; ENTITIES],
+            queue: [0; MAX_ENTITIES],
             queue_len: 0,
             queue_max_len: 0,
             current: None,
@@ -296,25 +368,38 @@ impl UnifiedTable {
             transitions: [[0; 3]; 3],
             cr3_loads: 0,
             idle_cr3_loads: 0,
+            wake_sequence: 0,
         }
     }
 
+    pub fn workers(&self) -> u64 {
+        self.workers
+    }
+
+    pub fn users(&self) -> u64 {
+        self.users
+    }
+
+    fn capacity(&self) -> usize {
+        (self.workers + self.users) as usize
+    }
+
     fn entity(&self, id: u64) -> Option<&Entity> {
-        if id == 0 || id as usize > ENTITIES {
+        if id == 0 || id as usize > MAX_ENTITIES {
             return None;
         }
         self.entities[(id - 1) as usize].as_ref()
     }
 
     fn entity_mut(&mut self, id: u64) -> Option<&mut Entity> {
-        if id == 0 || id as usize > ENTITIES {
+        if id == 0 || id as usize > MAX_ENTITIES {
             return None;
         }
         self.entities[(id - 1) as usize].as_mut()
     }
 
     fn enqueue(&mut self, id: u64) -> Result<(), UnifiedError> {
-        if self.queue_len >= ENTITIES {
+        if self.queue_len >= MAX_ENTITIES {
             return Err(UnifiedError::Queue);
         }
         self.queue[self.queue_len] = id;
@@ -343,10 +428,10 @@ impl UnifiedTable {
     /// Create the next script entity (workers first, then users,
     /// in id order) and queue it Ready at the FIFO tail.
     pub fn create(&mut self, kind: EntityKind) -> Result<u64, UnifiedError> {
-        if self.created >= ENTITIES {
+        if self.created >= self.capacity() {
             return Err(UnifiedError::Capacity);
         }
-        let expected = if (self.created as u64) < WORKERS {
+        let expected = if (self.created as u64) < self.workers {
             EntityKind::KernelWorker
         } else {
             EntityKind::UserProcess
@@ -501,6 +586,27 @@ impl UnifiedTable {
         self.entity(id).map_or(0, |entity| entity.exit_code)
     }
 
+    pub fn entity_sleep_requested(&self, id: u64) -> u64 {
+        self.entity(id).map_or(0, |entity| entity.sleep_requested)
+    }
+
+    pub fn entity_sleep_observed(&self, id: u64) -> u64 {
+        self.entity(id).map_or(0, |entity| entity.sleep_observed)
+    }
+
+    pub fn entity_sleep_slack_min(&self, id: u64) -> u64 {
+        self.entity(id).map_or(0, |entity| entity.sleep_slack_min)
+    }
+
+    pub fn entity_sleep_slack_max(&self, id: u64) -> u64 {
+        self.entity(id).map_or(0, |entity| entity.sleep_slack_max)
+    }
+
+    /// Worker wake order as decimal digits, in wake order.
+    pub fn wake_sequence(&self) -> u64 {
+        self.wake_sequence
+    }
+
     pub fn sleep_requested_total(&self) -> u64 {
         self.entities
             .iter()
@@ -561,7 +667,7 @@ impl UnifiedTable {
     }
 
     pub fn all_exited(&self) -> bool {
-        self.created == ENTITIES
+        self.created == self.capacity()
             && self
                 .entities
                 .iter()
@@ -639,12 +745,13 @@ impl UnifiedTable {
         let Some(id) = self.dequeue_head() else {
             return Ok(None);
         };
+        let workers = self.workers;
         let entity = self.entity_mut(id).ok_or(UnifiedError::UnknownEntity)?;
         if entity.state != EntityState::Ready {
             return Err(UnifiedError::IllegalTransition);
         }
         let kind = entity.kind;
-        let root = entity.root(id);
+        let root = entity.root(id, workers);
         let first_run = entity.dispatches == 0;
         entity.state = EntityState::Running;
         entity.quantum_used = 0;
@@ -709,7 +816,7 @@ impl UnifiedTable {
 
     fn wake_due(&mut self, now: u64) -> u64 {
         let mut woke = 0u64;
-        for id in 1..=ENTITIES as u64 {
+        for id in 1..=self.created as u64 {
             let due = match self.entity(id) {
                 Some(entity) => entity.state == EntityState::Blocked && entity.wake_tick <= now,
                 None => false,
@@ -723,8 +830,14 @@ impl UnifiedTable {
             let observed = now.saturating_sub(entity.sleep_start);
             entity.sleep_observed += observed;
             let slack = observed.saturating_sub(entity.wake_tick - entity.sleep_start);
+            if slack < entity.sleep_slack_min {
+                entity.sleep_slack_min = slack;
+            }
             if slack > entity.sleep_slack_max {
                 entity.sleep_slack_max = slack;
+            }
+            if entity.kind == EntityKind::KernelWorker {
+                self.wake_sequence = self.wake_sequence * 10 + id;
             }
             // Queue capacity is ENTITIES and a Blocked entity is
             // never queued, so this cannot fail.
@@ -857,6 +970,20 @@ impl UnifiedTable {
         Ok(())
     }
 
+    /// Terminal kill (production init fault, GATE-02b
+    /// semantics): Running -> Exited, never resumed, no exit
+    /// code. Counted in `exits` so the dispatch-end identity
+    /// holds; the caller records `terminal=kill` and the
+    /// checker rejects it. Workers keep dispatching after it.
+    pub fn kill_current(&mut self, id: u64) -> Result<(), UnifiedError> {
+        if self.kind(id) != Some(EntityKind::UserProcess) {
+            return Err(UnifiedError::IllegalTransition);
+        }
+        self.return_to_boot(id, EntityState::Exited, false)?;
+        self.exits += 1;
+        Ok(())
+    }
+
     /// Deferred preemption check at heap-lock unlock (KH-02):
     /// if need-resched is pending and the Running worker's
     /// quantum has expired, preempt to the dispatcher now
@@ -896,6 +1023,9 @@ impl UnifiedTable {
     /// Host stalls add ticks and preemptions; every identity
     /// still holds, so nothing here bounds elapsed time.
     pub fn is_clean(&self, ticks: u64) -> bool {
+        if self.workers != WORKERS || self.users != USERS {
+            return false;
+        }
         let preempt_min = (1..=ENTITIES as u64)
             .map(|id| self.entity_preemptions(id))
             .min()
@@ -945,6 +1075,92 @@ impl UnifiedTable {
                     + self.transitions[1][2]
                     + self.transitions[2][0]
                     + self.transitions[2][1]
+    }
+
+    /// NV-01b clean-run identities over the production table:
+    /// schedpol worker totals and GATE-02b init totals exact,
+    /// every tick classified exactly once, dispatcher/IRQ zero,
+    /// CR3 loads recomputed from the kernel/init transition
+    /// matrix. Idle is recorded but not floored: with workers
+    /// and init concurrent, an all-blocked window is possible
+    /// but not forced by either script (the isolated profile
+    /// forces it with staggered initial sleeps); the identity
+    /// `idle_dispatches <= idle_entries` still holds and any
+    /// idle tick is classified exactly once.
+    pub fn is_clean_production(&self, ticks: u64) -> bool {
+        if self.workers() != PROD_WORKERS || self.users() != PROD_USERS {
+            return false;
+        }
+        let init = PROD_WORKERS + 1;
+        let preempt_min = (1..=PROD_ENTITIES)
+            .map(|id| self.entity_preemptions(id))
+            .min()
+            .unwrap_or(0);
+        let workers_exact = (1..=PROD_WORKERS).all(|id| {
+            self.entity_yields(id) == PROD_WORKER_YIELDS
+                && self.entity_sleeps(id) == PROD_WORKER_SLEEPS
+                && self.entity_wakes(id) == PROD_WORKER_SLEEPS
+                && self.entity_sleep_requested(id)
+                    == PROD_WORKER_SLEEPS * prod_worker_sleep_ticks(id)
+                && self.entity_preemptions(id) >= MIN_PREEMPTIONS
+                && self.entity_dispatches(id)
+                    == self.entity_preemptions(id) + PROD_WORKER_YIELDS + PROD_WORKER_SLEEPS + 1
+        });
+        self.all_exited()
+            && self.validate()
+            && workers_exact
+            && ticks > 0
+            && ticks < TICK_CAP
+            && ticks
+                == self.kernel_worker_ticks
+                    + self.user_quantum_ticks
+                    + self.user_preempt_ticks
+                    + self.idle_ticks
+            && self.dispatcher_ticks == 0
+            && self.irq_ticks == 0
+            && self.kernel_worker_ticks > 0
+            && self.user_quantum_ticks > 0
+            && self.idle_dispatches <= self.idle_entries
+            && preempt_min >= MIN_PREEMPTIONS
+            && self.user_preempt_ticks == self.entity_preemptions(init)
+            && self.deferred_preemptions <= self.preemptions
+            && self.dispatches
+                == self.preemptions + self.yields + self.sleep_switches + self.resumes + self.exits
+            && self.yields == PROD_YIELDS_TOTAL
+            && PROD_WORKER_HEAP_BLOCKS * PROD_WORKERS == 64
+            && PROD_INIT_SYSCALLS_TOTAL == self.resumes + 3
+            && (1..=PROD_ENTITIES)
+                .all(|id| self.entity_sleep_slack_max(id) >= self.entity_sleep_slack_min(id))
+            && self.sleep_switches == PROD_SLEEPS_TOTAL
+            && self.sleeps_total() == PROD_SLEEPS_TOTAL
+            && self.wakes_total() == PROD_SLEEPS_TOTAL
+            && self.sleep_requested_total() == PROD_SLEEP_REQUESTED_TOTAL
+            && self.sleep_observed_total() >= self.sleep_requested_total()
+            && self.resumes == PROD_RESUMES_TOTAL
+            && self.exits == PROD_ENTITIES
+            && self.first_runs == PROD_ENTITIES
+            && self.entity_yields(init) == PROD_INIT_YIELDS
+            && self.entity_sleeps(init) == PROD_INIT_SLEEPS
+            && self.entity_wakes(init) == PROD_INIT_SLEEPS
+            && self.entity_sleep_requested(init) == PROD_INIT_SLEEP_TICKS
+            && self.entity_sleep_observed(init) >= PROD_INIT_SLEEP_TICKS
+            && self.entity_dispatches(init)
+                == self.entity_preemptions(init)
+                    + PROD_INIT_YIELDS
+                    + PROD_INIT_SLEEPS
+                    + PROD_RESUMES_TOTAL
+                    + 1
+            && self.entity_exit_code(init) == 0
+            && self.queue_len == 0
+            && self.current.is_none()
+            && !self.need_resched
+            && self.transitions.iter().flatten().sum::<u64>() == self.dispatches
+            && self.transitions[0][2] == 0
+            && self.transitions[1][2] == 0
+            && self.transitions[2][0] == 0
+            && self.transitions[2][1] == 0
+            && self.transitions[2][2] == 0
+            && self.cr3_loads == self.transitions[0][1] + self.transitions[1][0]
     }
 }
 
@@ -1031,6 +1247,76 @@ pub struct UnifiedSnapshot {
     pub work_total: u64,
     pub results_sum: u64,
     pub abort: u64,
+}
+
+/// NV-01b production engine evidence returned to the runtime
+/// for the `[RT-RESULT]` record. `terminal`: 0 clean (init
+/// exit 0), 1 kill (init fault, no restart), 2 fail (init
+/// non-zero exit); the checker accepts only clean.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProdSnapshot {
+    pub terminal: u64,
+    pub dispatches: u64,
+    pub switches: u64,
+    pub preemptions: u64,
+    pub deferred_preemptions: u64,
+    pub preempts: [u64; MAX_ENTITIES],
+    pub preempt_min: u64,
+    pub preempt_max: u64,
+    pub worker_preempt_min: u64,
+    pub yields: u64,
+    pub sleeps: u64,
+    pub wakes: u64,
+    pub wake_sequence: u64,
+    pub sleep_requested: u64,
+    pub sleep_observed: u64,
+    pub sleep_min_slack: u64,
+    pub sleep_max_slack: u64,
+    pub exits: u64,
+    pub resumes: u64,
+    pub first_runs: u64,
+    pub queue_max_len: u64,
+    pub kernel_worker_ticks: u64,
+    pub user_quantum_ticks: u64,
+    pub user_preempt_ticks: u64,
+    pub idle_ticks: u64,
+    pub dispatcher_ticks: u64,
+    pub irq_ticks: u64,
+    pub idle_entries: u64,
+    pub idle_dispatches: u64,
+    pub transitions: [[u64; 3]; 3],
+    pub cr3_loads: u64,
+    pub idle_cr3_loads: u64,
+    pub cr3_setup_loads: u64,
+    pub cr3_total_loads: u64,
+    pub work_total: u64,
+    pub lock_acquisitions: u64,
+    pub lock_releases: u64,
+    pub lock_max_depth: u64,
+    pub heap_allocs: u64,
+    pub heap_frees: u64,
+    pub heap_live_blocks: u64,
+    pub worker_heap_allocs: u64,
+    pub worker_heap_frees: u64,
+    pub max_watermark: u64,
+    pub min_headroom: u64,
+    pub init_root: u64,
+    pub init_exit_code: u64,
+    pub init_faults: u64,
+    pub init_dispatches: u64,
+    pub init_syscalls: u64,
+    pub init_yields: u64,
+    pub init_sleeps: u64,
+    pub init_wakes: u64,
+    pub init_sleep_observed: u64,
+    pub init_sleep_slack_max: u64,
+    pub init_write_ok: u64,
+    pub init_write_efault: u64,
+    pub init_write_einval: u64,
+    pub init_enosys: u64,
+    pub init_getpid: u64,
+    pub init_spin: u64,
+    pub init_error_mask: u64,
 }
 
 #[cfg(test)]
@@ -1381,5 +1667,151 @@ mod tests {
             table.user_preempt_ticks(),
             table.idle_ticks(),
         );
+    }
+    fn prod_table() -> UnifiedTable {
+        let mut table = UnifiedTable::production();
+        for id in 1..=PROD_WORKERS {
+            assert_eq!(table.create(EntityKind::KernelWorker), Ok(id));
+        }
+        assert_eq!(table.create(EntityKind::UserProcess), Ok(5));
+        assert_eq!(
+            table.create(EntityKind::KernelWorker),
+            Err(UnifiedError::Capacity)
+        );
+        assert!(table.validate());
+        table
+    }
+
+    #[test]
+    fn production_geometry_and_roots() {
+        assert_eq!(ProdSnapshot::default().terminal, 0);
+        let mut table = prod_table();
+        // Workers first on the kernel root, init last (id 5,
+        // pid 1) on the User1 root; FIFO order is creation
+        // order, so init is concurrent from the first dispatch
+        // cycle, not a later phase.
+        for id in 1..=PROD_WORKERS {
+            let dispatch = table.dispatch_next().unwrap().unwrap();
+            assert_eq!(dispatch.id, id);
+            assert_eq!(dispatch.root, RootClass::Kernel);
+            assert!(!dispatch.cr3_load);
+            table.yield_current(id).unwrap();
+        }
+        let dispatch = table.dispatch_next().unwrap().unwrap();
+        assert_eq!(dispatch.id, 5);
+        assert_eq!(dispatch.root, RootClass::User1);
+        assert!(dispatch.cr3_load);
+        table.syscall_resume(5).unwrap();
+        assert!(table.validate());
+        // Isolated clean identities reject the production table
+        // and vice versa.
+        assert!(!table.is_clean(10));
+        assert!(!table_with_entities().is_clean_production(10));
+    }
+
+    #[test]
+    fn production_kill_is_terminal_and_workers_continue() {
+        let mut table = prod_table();
+        // Worker kill is illegal; only the user entity can die.
+        table.dispatch_next().unwrap().unwrap();
+        assert_eq!(table.kill_current(1), Err(UnifiedError::IllegalTransition));
+        table.yield_current(1).unwrap();
+        for id in 2..=PROD_WORKERS {
+            table.dispatch_next().unwrap().unwrap();
+            table.yield_current(id).unwrap();
+        }
+        table.dispatch_next().unwrap().unwrap(); // init
+        table.kill_current(5).unwrap();
+        assert_eq!(table.state(5), Some(EntityState::Exited));
+        assert_eq!(table.exits(), 1);
+        // Workers keep dispatching after the kill.
+        let dispatch = table.dispatch_next().unwrap().unwrap();
+        assert_eq!(dispatch.id, 1);
+        assert!(dispatch.cr3_load, "init root back to kernel root");
+        table.exit_current(1, 0).unwrap();
+        assert!(table.validate());
+    }
+
+    #[test]
+    fn production_script_replay_is_clean() {
+        // Deterministic replay of the NV-01b script shape:
+        // workers owe 8 yields / 2 sleeps(4*id), init owes
+        // 4 resumes / 1 yield / 1 sleep(32) / exit(0), every
+        // entity at least MIN_PREEMPTIONS quantum expiries.
+        let mut table = prod_table();
+        let mut now = 0u64;
+        let mut ticks = 0u64;
+        let mut exited = 0u64;
+        while exited < PROD_ENTITIES {
+            let Some(dispatch) = table.dispatch_next().unwrap() else {
+                table.begin_idle().unwrap();
+                loop {
+                    now += 1;
+                    ticks += 1;
+                    match table.on_tick(now) {
+                        TickAction::Idle { woke } if woke > 0 => break,
+                        TickAction::Idle { .. } => {}
+                        other => panic!("unexpected {other:?}"),
+                    }
+                }
+                table.end_idle().unwrap();
+                continue;
+            };
+            let id = dispatch.id;
+            if table.entity_preemptions(id) < MIN_PREEMPTIONS {
+                for _ in 0..QUANTUM_TICKS {
+                    now += 1;
+                    ticks += 1;
+                    table.on_tick(now);
+                }
+                continue;
+            }
+            if id <= PROD_WORKERS {
+                if table.entity_yields(id) < PROD_WORKER_YIELDS {
+                    table.yield_current(id).unwrap();
+                } else if table.entity_sleeps(id) < PROD_WORKER_SLEEPS {
+                    table
+                        .sleep_current(id, now, prod_worker_sleep_ticks(id))
+                        .unwrap();
+                } else {
+                    table
+                        .exit_current(id, (id << 32) | PROD_WORKER_WORK_UNITS)
+                        .unwrap();
+                    exited += 1;
+                }
+            } else if table.resumes() < PROD_RESUMES_TOTAL {
+                table.syscall_resume(id).unwrap();
+            } else if table.entity_yields(id) < PROD_INIT_YIELDS {
+                table.yield_current(id).unwrap();
+            } else if table.entity_sleeps(id) < PROD_INIT_SLEEPS {
+                table.sleep_current(id, now, PROD_INIT_SLEEP_TICKS).unwrap();
+            } else {
+                table.exit_current(id, 0).unwrap();
+                exited += 1;
+            }
+        }
+        assert!(
+            table.is_clean_production(ticks),
+            "ticks={ticks} dispatches={} preemptions={} yields={} \
+             sleeps={} resumes={} exits={} kw={} uq={} up={} idle={} \
+             wake_sequence={}",
+            table.dispatches(),
+            table.preemptions(),
+            table.yields(),
+            table.sleep_switches(),
+            table.resumes(),
+            table.exits(),
+            table.kernel_worker_ticks(),
+            table.user_quantum_ticks(),
+            table.user_preempt_ticks(),
+            table.idle_ticks(),
+            table.wake_sequence(),
+        );
+        // Wake sequence holds exactly the 8 worker wakes.
+        let sequence = table.wake_sequence().to_string();
+        assert_eq!(sequence.len(), 8);
+        for id in 1..=PROD_WORKERS {
+            assert_eq!(sequence.matches(&id.to_string()).count(), 2);
+        }
     }
 }

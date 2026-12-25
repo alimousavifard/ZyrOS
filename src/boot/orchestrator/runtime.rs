@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! GATE-02 live production runtime (ADR-084/085).
+//! NV-01b live production runtime (ADR-086, superseding the
+//! GATE-02a/b two-phase sequence of ADR-084/085).
 //!
 //! Normal boot only (cfg-gated by the orchestrator; every isolated
 //! QEMU test feature implies one of the excluded features). Runs
@@ -7,20 +8,24 @@
 //! claim and retain the KH-01 heap arena, publish the APIC MMIO
 //! window permanently into the active root (atomic PTE CAS,
 //! exact-UC PAT alias audit, no unmap, no baseline restore),
-//! calibrate and audit the LAPIC with IF clear, install permanent
-//! 0x40/0xFF gates, run the schedpol policy engine (Q=4, four
-//! kernel compute workers on guarded stacks, sleep/yield/heap-lock
-//! script, boot as `sti; hlt` idle), then controlled stop:
-//! initial count 0, LVTT masked, IF clear, final audit, and
-//! return to `terminal_checks::finalize_bootstrap` (one terminal
-//! path). Window, gates, arena, stacks and table frames stay
-//! retained (`retained=1`); only the tick stops. Every failure is
-//! classed `[RT-FAIL]`, retained, and halts in place: post-commit
-//! there is no rollback.
+//! calibrate and audit the LAPIC with IF clear, then run the
+//! unified dispatcher: the four schedpol kernel workers (guarded
+//! stacks, compute/yield/sleep/heap-lock script) and embedded
+//! init (pid 1, own cloned root, GATE-02b script) concurrent in
+//! one FIFO queue (Q=4) from the first dispatch, one permanent
+//! gate set, one arming, boot as `sti; hlt` idle. Controlled
+//! stop: initial count 0, LVTT masked, IF clear, final audit,
+//! and return to `terminal_checks::finalize_bootstrap` (one
+//! terminal path). Window, gates, arena, stacks and table
+//! frames stay retained (`retained=1`); only the tick stops.
+//! Every failure is classed `[RT-FAIL]`, retained, and halts in
+//! place: post-commit there is no rollback. Init fault records
+//! `terminal=kill` (no restart) and non-zero exit
+//! `terminal=fail`; the checker rejects both.
 //!
 //! Timing evidence is count-based only: tick/EOI/ISR identities,
 //! classification sum, preemption floors, sleep lower bounds and
-//! the 512-tick watchdog cap. No elapsed-time bound is asserted.
+//! the 1024-tick watchdog cap. No elapsed-time bound is asserted.
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -29,8 +34,7 @@ use super::apic_resources::CandidateResources;
 use crate::arch;
 use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
 use crate::arch::x86_64::direct_map::DirectMapView;
-use crate::arch::x86_64::exceptions::schedpol as gates;
-use crate::arch::x86_64::exceptions::userpreempt as init_gates;
+use crate::arch::x86_64::exceptions::userpreempt as gates;
 use crate::arch::x86_64::interrupts::active_apic_mapping::APIC_MMIO_WINDOW_BASE;
 use crate::arch::x86_64::interrupts::active_apic_transaction::{
     calibration, delivery_prep, isr, timer,
@@ -40,7 +44,6 @@ use crate::arch::x86_64::pat::PatSnapshot;
 use crate::arch::x86_64::{activation, serial};
 use crate::memory::{self, VirtualAddress};
 use crate::runtime::{RuntimeEvidence, RuntimeModel, TickClass};
-use crate::schedpol;
 
 const PAGE_BYTES: u64 = 4096;
 const ARENA_ORDER: u8 = 6;
@@ -157,7 +160,7 @@ pub(super) struct RuntimeInputs<'a> {
     pub(super) apic_resources: Option<CandidateResources>,
 }
 
-/// Run the GATE-02a runtime. Returns only on the clean terminal
+/// Run the NV-01b unified runtime. Returns only on the clean terminal
 /// state (tick stopped, IF clear, everything retained); the
 /// caller then runs the one terminal path. Failure halts here.
 #[inline(never)]
@@ -244,12 +247,13 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" table_frames=", 5),
         (" buddy_free_before=", buddy_free_before),
         (" buddy_alloc_before=", buddy_alloc_before),
-        (" workers=", schedpol::WORKERS as u64),
-        (" quantum=", schedpol::QUANTUM_TICKS),
-        (" tick_cap=", schedpol::TICK_CAP),
+        (" workers=", crate::runtime::WORKERS),
+        (" users=", crate::runtime::USERS),
+        (" entities=", crate::runtime::ENTITIES),
+        (" quantum=", crate::runtime::QUANTUM_TICKS),
+        (" tick_cap=", crate::runtime::TICK_CAP),
         (" init_pid=", crate::runtime::INIT_PID),
         (" init_frames=", crate::runtime::INIT_FRAMES),
-        (" init_tick_cap=", crate::runtime::INIT_TICK_CAP),
     ] {
         serial::write_str(key);
         serial::write_dec_u64(value);
@@ -278,7 +282,7 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         APIC_MMIO_WINDOW_BASE,
         APIC_MMIO_WINDOW_BASE + PAGE_BYTES,
         STACK_WINDOW_BASE,
-        STACK_WINDOW_BASE + schedpol::WORKERS as u64 * STACK_SLOT_BYTES,
+        STACK_WINDOW_BASE + crate::runtime::WORKERS * STACK_SLOT_BYTES,
     ] {
         match inspector.translate(VirtualAddress::new(address)) {
             Ok(None) => {}
@@ -421,25 +425,17 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
     }
     serial::write_str(" published=1 retained=1 if=0\r\n");
 
-    // Permanent gates, installed before any unmask so a delivery
-    // from the SVR-enable write already has a handler.
-    if !gates::install(APIC_MMIO_WINDOW_BASE) {
-        fail("gates", 0);
-    }
-    if !gates::arm() {
-        fail("arm", 0);
-    }
-
     // Shared arm/close state behind RefCell for the engine
-    // callbacks; IF is clear whenever a callback runs.
+    // callbacks; IF is clear whenever a callback runs. One
+    // arming, one gate set, one controlled stop (NV-01b: no
+    // phase swap).
     struct ArmState {
         model: RuntimeModel,
         failure: Option<&'static str>,
         masked_lvt: u64,
         svr_writes: u64,
         closure_latched: u64,
-        init_closure_latched: u64,
-        init_gate_snapshot: (u32, u32, u32, u32, u32),
+        gate_snapshot: (u32, u32, u32, u32, u32),
         load_before: u32,
         load_after: u32,
     }
@@ -449,13 +445,12 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         masked_lvt: 0,
         svr_writes: 0,
         closure_latched: 0,
-        init_closure_latched: 0,
-        init_gate_snapshot: (0, 0, 0, 0, 0),
+        gate_snapshot: (0, 0, 0, 0, 0),
         load_before: 0,
         load_after: 0,
     });
 
-    let mut publish_stacks = |stack_physical: &[u64; schedpol::WORKERS as usize]| -> bool {
+    let mut publish_stacks = |stack_physical: &[u64; 4]| -> bool {
         // Offline guarded-stack subtree, then one atomic PDPT CAS.
         write_entry(hhdm_offset, pd_stack, 0, pt_stack | TABLE_ENTRY_FLAGS);
         for (slot, &physical) in stack_physical.iter().enumerate() {
@@ -472,12 +467,12 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         if !publish_entry(direct_map, pdpt, 8, pd_stack | TABLE_ENTRY_FLAGS) {
             return false;
         }
-        let window_pages = schedpol::WORKERS as u64 * 5 + 1;
+        let window_pages = crate::runtime::WORKERS * 5 + 1;
         for page in 0..window_pages {
             invlpg(STACK_WINDOW_BASE + page * PAGE_BYTES);
         }
         // Audit: guard leaves absent, stack leaves exact.
-        for slot in 0..schedpol::WORKERS as u64 {
+        for slot in 0..crate::runtime::WORKERS {
             let guard = STACK_WINDOW_BASE + slot * STACK_SLOT_BYTES;
             match inspector.translate(VirtualAddress::new(guard)) {
                 Ok(None) => {}
@@ -497,17 +492,48 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
             }
         }
         match inspector.translate(VirtualAddress::new(
-            STACK_WINDOW_BASE + schedpol::WORKERS as u64 * STACK_SLOT_BYTES,
+            STACK_WINDOW_BASE + crate::runtime::WORKERS * STACK_SLOT_BYTES,
         )) {
             Ok(None) => true,
             _ => false,
         }
     };
 
+    // Claim retained init frames before construction (the
+    // engine builds the cloned root from them).
+    let mut init_physical = [0u64; 10];
+    let mut init_allocations: [Option<_>; 10] = [const { None }; 10];
+    for slot in 0..10 {
+        let allocation = match manager.allocate(0, None) {
+            Ok(Some(allocation)) => allocation,
+            _ => fail("init-frame-claim", slot as u64),
+        };
+        if allocation.frame_count() != 1 || allocation.physical_start() % PAGE_BYTES != 0 {
+            fail("init-frame-claim", allocation.physical_start());
+        }
+        let virtual_address = hhdm_offset + allocation.physical_start();
+        // SAFETY: exclusively claimed Buddy frame under HHDM.
+        unsafe {
+            core::ptr::write_bytes(virtual_address as *mut u8, 0, PAGE_BYTES as usize);
+        }
+        init_physical[slot] = allocation.physical_start();
+        init_allocations[slot] = Some(allocation);
+    }
+
+    // The single arming: permanent userpreempt gates (the
+    // unified tick handler classifies worker/user/idle ticks;
+    // descriptors/syscall gate were installed by the engine
+    // before this callback), mask non-timer LVTs, SVR enable,
+    // stage masked periodic, load inside a PM bracket with
+    // exact readback, then unmask. IF still clear in boot; the
+    // first expiry can only latch IRR until the first worker
+    // trampoline or init entry sti.
     let mut arm_timer = || -> bool {
         let mut state = state.borrow_mut();
-        // Mask non-timer LVTs permanently (WP06-13 rule); GATE-02a
-        // routes no external IRQ and restores no baseline.
+        if !gates::install(APIC_MMIO_WINDOW_BASE) || !gates::arm() {
+            state.failure = Some("gates");
+            return false;
+        }
         for index in 0..5 {
             let entry = audit_words[2 + index];
             if entry & MASKED == 0 {
@@ -528,10 +554,6 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
                 return false;
             }
         }
-        // Stage masked periodic, load inside a PM bracket with
-        // exact readback, then unmask. IF still clear in boot;
-        // the first expiry can only latch IRR until the first
-        // worker trampoline sti.
         mmio_write(0x320, STAGED);
         if mmio_read(0x320) != STAGED {
             state.failure = Some("stage");
@@ -556,8 +578,9 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         }
         serial::write_str("[RT-LIVE] lvtt=");
         serial::write_dec_u64(u64::from(UNMASKED));
-        serial::write_str(" vector=64 spurious_vector=255 quantum=4 workers=4 tick_cap=512");
-        serial::write_str(" masked_lvt=");
+        serial::write_str(
+            " vector=64 spurious_vector=255 syscall_vector=128 quantum=4 workers=4 users=1 entities=5 tick_cap=1024 masked_lvt=",
+        );
         serial::write_dec_u64(state.masked_lvt);
         serial::write_str(" svr_writes=");
         serial::write_dec_u64(state.svr_writes);
@@ -571,8 +594,8 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         // Controlled stop: initial count 0, LVTT masked periodic,
         // IF clear. No baseline restore, no EOI, no drain. A
         // latched IRR bit from an expiry after the last exit is
-        // counted (KS-01b closure rule); tick/EOI/ISR identities
-        // below are the duplicate-delivery proof.
+        // counted; tick/EOI/ISR identities below are the
+        // duplicate-delivery proof.
         mmio_write(0x380, 0);
         mmio_write(0x320, STAGED);
         if mmio_read(0x380) != 0 || mmio_read(0x320) != STAGED {
@@ -586,62 +609,67 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
             state.failure = Some("isr-evidence");
             return false;
         }
+        state.gate_snapshot = gates::snapshot();
+        if !gates::close() {
+            state.failure = Some("state");
+            return false;
+        }
         true
     };
 
-    let snapshot = schedpol::execute_production(
+    let snapshot = super::user_process::execute_production_unified(
         manager,
         hhdm_offset,
         arena_virtual,
         ARENA_BYTES,
         STACK_WINDOW_BASE,
         &mut publish_stacks,
+        init_physical,
+        root,
         &mut arm_timer,
         &mut close_timer,
     );
 
-    // --- Worker phase audit (GATE-02a evidence, unchanged) ---
-    let (ticks, eois, spurious, isr_evidence, need_resched) = gates::snapshot();
-    if !gates::close() {
-        fail("state", 2);
+    // --- Unified outcome audit -----------------------------------
+    let mut state = state.borrow_mut();
+    if let Some(class) = state.failure {
+        fail(class, 0);
     }
-    if spurious != 0 {
-        fail("spurious", u64::from(spurious));
-    }
-    if snapshot.abort != 0 || u64::from(ticks) >= schedpol::TICK_CAP {
-        fail("tick-cap", u64::from(ticks));
-    }
-    if eois != ticks {
-        fail("eoi", u64::from(eois));
-    }
-    if isr_evidence != ticks || need_resched != 0 {
-        fail("isr-evidence", u64::from(isr_evidence));
-    }
+    let (ticks, eois, spurious, isr_evidence, need_resched) = state.gate_snapshot;
     if activation::interrupts_enabled() {
         fail("audit", 4);
     }
-    let classified = snapshot.preemptions - snapshot.deferred_preemptions
-        + snapshot.quantum_ticks
-        + snapshot.solo_ticks
+    let classified = snapshot.kernel_worker_ticks
+        + snapshot.user_quantum_ticks
+        + snapshot.user_preempt_ticks
         + snapshot.idle_ticks;
-    if classified != u64::from(ticks) || snapshot.stop_ticks != 0 || snapshot.kills != 0 {
-        fail("accounting", classified);
-    }
-    {
-        let mut state = state.borrow_mut();
-        if let Some(class) = state.failure {
-            fail(class, 0);
+    if snapshot.terminal == 0 {
+        if spurious != 0
+            || u64::from(ticks) >= crate::runtime::TICK_CAP
+            || eois != ticks
+            || isr_evidence != ticks
+            || need_resched != 0
+            || classified != u64::from(ticks)
+            || snapshot.dispatcher_ticks != 0
+            || snapshot.irq_ticks != 0
+        {
+            fail("accounting", classified);
         }
-        for _ in 0..classified {
-            if state.model.tick(TickClass::WorkerQuantum).is_err() {
+    }
+    for (class, count) in [
+        (TickClass::KernelWorker, snapshot.kernel_worker_ticks),
+        (TickClass::UserQuantum, snapshot.user_quantum_ticks),
+        (TickClass::UserPreempt, snapshot.user_preempt_ticks),
+        (TickClass::Idle, snapshot.idle_ticks),
+    ] {
+        for _ in 0..count {
+            if state.model.tick(class).is_err() {
                 fail("tick-cap", u64::from(ticks));
             }
         }
-        if state.model.workers_done().is_err() {
-            fail("state", 3);
-        }
     }
-    // Wake evidence replayed from the engine wake sequence.
+    // Worker wake evidence replayed from the engine wake
+    // sequence (tick handler never logs).
     let mut sequence = snapshot.wake_sequence;
     let mut wake_ids = [0u64; 8];
     for index in (0..8).rev() {
@@ -657,130 +685,6 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         serial::write_str(" id=");
         serial::write_dec_u64(*id);
         serial::write_str(" source=wake-sequence\r\n");
-    }
-
-    // --- Init phase (GATE-02b): claim retained init frames ---
-    let mut init_physical = [0u64; 10];
-    let mut init_allocations: [Option<_>; 10] = [const { None }; 10];
-    for slot in 0..10 {
-        let allocation = match manager.allocate(0, None) {
-            Ok(Some(allocation)) => allocation,
-            _ => fail("init-frame-claim", slot as u64),
-        };
-        if allocation.frame_count() != 1 || allocation.physical_start() % PAGE_BYTES != 0 {
-            fail("init-frame-claim", allocation.physical_start());
-        }
-        let virtual_address = hhdm_offset + allocation.physical_start();
-        // SAFETY: exclusively claimed Buddy frame under HHDM.
-        unsafe {
-            core::ptr::write_bytes(virtual_address as *mut u8, 0, PAGE_BYTES as usize);
-        }
-        init_physical[slot] = allocation.physical_start();
-        init_allocations[slot] = Some(allocation);
-    }
-
-    // Swap timer gates schedpol -> userpreempt with IF clear and
-    // the tick stopped/masked; then stage/load/unmask exactly as
-    // the worker arm. Descriptors/syscall gate already permanent
-    // (installed by execute_production_init before this callback).
-    let mut arm_init = || -> bool {
-        let mut state = state.borrow_mut();
-        if !gates::remove() {
-            state.failure = Some("init-gates");
-            return false;
-        }
-        if !init_gates::install(APIC_MMIO_WINDOW_BASE) || !init_gates::arm() {
-            state.failure = Some("init-gates");
-            return false;
-        }
-        mmio_write(0x320, STAGED);
-        if mmio_read(0x320) != STAGED {
-            state.failure = Some("init-stage");
-            return false;
-        }
-        mmio_write(0x380, initial_count);
-        if mmio_read(0x380) != initial_count {
-            state.failure = Some("init-load");
-            return false;
-        }
-        if state.model.init_arm().is_err() {
-            state.failure = Some("state");
-            return false;
-        }
-        mmio_write(0x320, UNMASKED);
-        if mmio_read(0x320) != UNMASKED {
-            state.failure = Some("init-unmask");
-            return false;
-        }
-        serial::write_str("[RT-INIT-LIVE] lvtt=");
-        serial::write_dec_u64(u64::from(UNMASKED));
-        serial::write_str(
-            " vector=64 spurious_vector=255 syscall_vector=128 quantum=4 pid=1 tick_cap=1024 gates_permanent=1 retained=1\r\n",
-        );
-        debugcon_write_str("[DEBUG] ZYROS_RUNTIME_INIT_LIVE\r\n");
-        true
-    };
-    let mut close_init = || -> bool {
-        let mut state = state.borrow_mut();
-        mmio_write(0x380, 0);
-        mmio_write(0x320, STAGED);
-        if mmio_read(0x380) != 0 || mmio_read(0x320) != STAGED {
-            state.failure = Some("init-stop");
-            return false;
-        }
-        let timer_now = timer::OFFSETS.map(mmio_read);
-        state.init_closure_latched = u64::from(timer_now[6] & 1);
-        let isr_now = isr::OFFSETS.map(mmio_read);
-        if isr::InService::decode(&isr_now) != isr::InService::Idle {
-            state.failure = Some("init-isr-evidence");
-            return false;
-        }
-        state.init_gate_snapshot = init_gates::snapshot();
-        if !init_gates::close() {
-            state.failure = Some("init-state");
-            return false;
-        }
-        true
-    };
-
-    let init = super::user_process::execute_production_init(
-        init_physical,
-        hhdm_offset,
-        root,
-        &mut arm_init,
-        &mut close_init,
-    );
-
-    let mut state = state.borrow_mut();
-    if let Some(class) = state.failure {
-        fail(class, 0);
-    }
-    let (init_ticks, init_eois, init_spurious, init_isr, init_need_resched) =
-        state.init_gate_snapshot;
-    if activation::interrupts_enabled() {
-        fail("audit", 6);
-    }
-    let init_classified =
-        init.quantum_ticks + init.preempt_ticks + init.solo_ticks + init.idle_ticks;
-    if init.terminal == 0 {
-        // Clean terminal: full count-based identity audit.
-        if init_spurious != 0
-            || u64::from(init_ticks) >= crate::runtime::INIT_TICK_CAP
-            || init_eois != init_ticks
-            || init_isr != init_ticks
-            || init_need_resched != 0
-            || init_classified != u64::from(init_ticks)
-            || init.kernel_ticks != 0
-            || init.preempt_ticks != init.preemptions
-            || init.preemptions < crate::runtime::INIT_MIN_PREEMPTIONS
-        {
-            fail("init-accounting", init_classified);
-        }
-    }
-    for _ in 0..init_classified {
-        if state.model.tick(TickClass::UserQuantum).is_err() {
-            fail("init-tick-cap", u64::from(init_ticks));
-        }
     }
 
     let after = match manager.audit() {
@@ -799,54 +703,54 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         eois: u64::from(eois),
         isr_evidence: u64::from(isr_evidence),
         spurious: u64::from(spurious),
-        quantum_ticks: snapshot.quantum_ticks,
-        solo_ticks: snapshot.solo_ticks,
+        kernel_worker_ticks: snapshot.kernel_worker_ticks,
+        user_quantum_ticks: snapshot.user_quantum_ticks,
+        user_preempt_ticks: snapshot.user_preempt_ticks,
         idle_ticks: snapshot.idle_ticks,
+        dispatcher_ticks: snapshot.dispatcher_ticks,
+        irq_ticks: snapshot.irq_ticks,
         preemptions: snapshot.preemptions,
         deferred_preemptions: snapshot.deferred_preemptions,
-        kernel_ticks: 0,
         preempt_min: snapshot.preempt_min,
+        dispatches: snapshot.dispatches,
         yields: snapshot.yields,
-        sleeps: snapshot.sleep_switches,
-        wakes: snapshot.wake_sum,
+        sleeps: snapshot.sleeps,
+        wakes: snapshot.wakes,
+        sleep_requested: snapshot.sleep_requested,
+        sleep_observed: snapshot.sleep_observed,
         exits: snapshot.exits,
+        resumes: snapshot.resumes,
         buddy_delta_frames: buddy_delta,
-        init_ticks: u64::from(init_ticks),
-        init_eois: u64::from(init_eois),
-        init_isr_evidence: u64::from(init_isr),
-        init_spurious: u64::from(init_spurious),
-        init_kernel_ticks: init.kernel_ticks,
-        init_quantum_ticks: init.quantum_ticks,
-        init_preempt_ticks: init.preempt_ticks,
-        init_solo_ticks: init.solo_ticks,
-        init_idle_ticks: init.idle_ticks,
-        init_preemptions: init.preemptions,
-        init_dispatches: init.dispatches,
-        init_yields: init.yields,
-        init_sleeps: init.sleeps,
-        init_wakes: init.wakes,
-        init_sleep_observed: init.sleep_observed,
-        init_write_ok: init.write_ok,
-        init_write_efault: init.write_efault,
-        init_enosys: init.enosys,
-        init_getpid: init.getpid_count,
-        init_exit_code: init.exit_code,
-        init_faults: init.faults,
+        init_preemptions: snapshot.preempts[4],
+        init_dispatches: snapshot.init_dispatches,
+        init_syscalls: snapshot.init_syscalls,
+        init_yields: snapshot.init_yields,
+        init_sleeps: snapshot.init_sleeps,
+        init_wakes: snapshot.init_wakes,
+        init_sleep_observed: snapshot.init_sleep_observed,
+        init_write_ok: snapshot.init_write_ok,
+        init_write_efault: snapshot.init_write_efault,
+        init_enosys: snapshot.init_enosys,
+        init_getpid: snapshot.init_getpid,
+        init_exit_code: snapshot.init_exit_code,
+        init_faults: snapshot.init_faults,
     };
-    if init.terminal == 0 {
-        if state.model.stop().is_err() {
-            fail("double-stop", 0);
-        }
+    if state.model.stop().is_err() {
+        fail("double-stop", 0);
+    }
+    if snapshot.terminal == 0 {
         if state.model.finish(evidence).is_err() {
-            fail("accounting", evidence.init_ticks);
+            fail("accounting", evidence.ticks);
         }
+    } else if state.model.finish_terminal(snapshot.terminal == 1).is_err() {
+        fail("state", snapshot.terminal);
     }
     // terminal=kill/fail: kernel stays alive, tick stopped,
     // everything retained; RESULT records it and the checker
     // rejects it (init must exit clean in the v0 script).
 
     serial::write_str("[RT-RESULT] terminal=");
-    serial::write_str(match init.terminal {
+    serial::write_str(match snapshot.terminal {
         0 => "clean",
         1 => "kill",
         _ => "fail",
@@ -857,24 +761,41 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" eois=", u64::from(eois)),
         (" isr_evidence=", u64::from(isr_evidence)),
         (" spurious=", u64::from(spurious)),
-        (" kernel_ticks=", 0),
-        (" quantum_ticks=", snapshot.quantum_ticks),
-        (" solo_ticks=", snapshot.solo_ticks),
+        (" kernel_worker_ticks=", snapshot.kernel_worker_ticks),
+        (" user_quantum_ticks=", snapshot.user_quantum_ticks),
+        (" user_preempt_ticks=", snapshot.user_preempt_ticks),
         (" idle_ticks=", snapshot.idle_ticks),
-        (" stop_ticks=", snapshot.stop_ticks),
+        (" dispatcher_ticks=", snapshot.dispatcher_ticks),
+        (" irq_ticks=", snapshot.irq_ticks),
         (" preemptions=", snapshot.preemptions),
         (" deferred_preemptions=", snapshot.deferred_preemptions),
         (" preempt_min=", snapshot.preempt_min),
         (" preempt_max=", snapshot.preempt_max),
+        (" worker_preempt_min=", snapshot.worker_preempt_min),
+        (" dispatches=", snapshot.dispatches),
         (" switches=", snapshot.switches),
         (" yields=", snapshot.yields),
-        (" sleeps=", snapshot.sleep_switches),
-        (" wakes=", snapshot.wake_sum),
+        (" sleeps=", snapshot.sleeps),
+        (" wakes=", snapshot.wakes),
         (" wake_sequence=", snapshot.wake_sequence),
+        (" sleep_requested=", snapshot.sleep_requested),
+        (" sleep_observed=", snapshot.sleep_observed),
         (" sleep_min_slack=", snapshot.sleep_min_slack),
         (" sleep_max_slack=", snapshot.sleep_max_slack),
         (" idle_entries=", snapshot.idle_entries),
+        (" idle_dispatches=", snapshot.idle_dispatches),
         (" exits=", snapshot.exits),
+        (" resumes=", snapshot.resumes),
+        (" first_runs=", snapshot.first_runs),
+        (" queue_max_len=", snapshot.queue_max_len),
+        (" trans_kk=", snapshot.transitions[0][0]),
+        (" trans_ku=", snapshot.transitions[0][1]),
+        (" trans_uk=", snapshot.transitions[1][0]),
+        (" trans_uu=", snapshot.transitions[1][1]),
+        (" cr3_loads=", snapshot.cr3_loads),
+        (" idle_cr3_loads=", snapshot.idle_cr3_loads),
+        (" cr3_setup_loads=", snapshot.cr3_setup_loads),
+        (" cr3_total_loads=", snapshot.cr3_total_loads),
         (" work_total=", snapshot.work_total),
         (" lock_acquisitions=", snapshot.lock_acquisitions),
         (" lock_releases=", snapshot.lock_releases),
@@ -898,43 +819,35 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" masked_lvt=", state.masked_lvt),
         (" svr_writes=", state.svr_writes),
         (" init_pid=", 1),
-        (" init_exit_code=", init.exit_code),
-        (" init_faults=", init.faults),
-        (" init_ticks=", u64::from(init_ticks)),
-        (" init_eois=", u64::from(init_eois)),
-        (" init_isr_evidence=", u64::from(init_isr)),
-        (" init_spurious=", u64::from(init_spurious)),
-        (" init_kernel_ticks=", init.kernel_ticks),
-        (" init_quantum_ticks=", init.quantum_ticks),
-        (" init_preempt_ticks=", init.preempt_ticks),
-        (" init_solo_ticks=", init.solo_ticks),
-        (" init_idle_ticks=", init.idle_ticks),
-        (" init_preemptions=", init.preemptions),
-        (" init_dispatches=", init.dispatches),
-        (" init_syscalls=", init.syscalls),
-        (" init_yields=", init.yields),
-        (" init_sleeps=", init.sleeps),
-        (" init_wakes=", init.wakes),
-        (" init_sleep_observed=", init.sleep_observed),
-        (" init_sleep_slack_max=", init.sleep_slack_max),
-        (" init_write_ok=", init.write_ok),
-        (" init_write_efault=", init.write_efault),
-        (" init_enosys=", init.enosys),
-        (" init_getpid=", init.getpid_count),
-        (" init_spin=", init.spin),
-        (" init_error_mask=", init.error_mask),
-        (" init_closure_latched=", state.init_closure_latched),
+        (" init_exit_code=", snapshot.init_exit_code),
+        (" init_faults=", snapshot.init_faults),
+        (" init_preemptions=", snapshot.preempts[4]),
+        (" init_dispatches=", snapshot.init_dispatches),
+        (" init_syscalls=", snapshot.init_syscalls),
+        (" init_yields=", snapshot.init_yields),
+        (" init_sleeps=", snapshot.init_sleeps),
+        (" init_wakes=", snapshot.init_wakes),
+        (" init_sleep_observed=", snapshot.init_sleep_observed),
+        (" init_sleep_slack_max=", snapshot.init_sleep_slack_max),
+        (" init_write_ok=", snapshot.init_write_ok),
+        (" init_write_efault=", snapshot.init_write_efault),
+        (" init_write_einval=", snapshot.init_write_einval),
+        (" init_enosys=", snapshot.init_enosys),
+        (" init_getpid=", snapshot.init_getpid),
+        (" init_spin=", snapshot.init_spin),
+        (" init_error_mask=", snapshot.init_error_mask),
     ] {
         serial::write_str(key);
         serial::write_dec_u64(value);
     }
     serial::write_str(" init_root=");
-    serial::write_hex_u64(init.root);
+    serial::write_hex_u64(snapshot.init_root);
     serial::write_str(" retained=1 if=0\r\n");
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_DONE\r\n");
 
     // Retained permanently: arena, table-frame and init-frame
-    // tokens are forgotten, never returned to Buddy.
+    // tokens are forgotten, never returned to Buddy. Worker
+    // stack tokens were forgotten inside the engine.
     core::mem::forget(arena_allocation);
     for allocation in table_allocations {
         if let Some(allocation) = allocation {

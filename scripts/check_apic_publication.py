@@ -868,20 +868,26 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
             and debug.splitlines().count(
                 "[DEBUG] ZYROS_CRITICAL_TABLE_FRAMES_RETAINED") == 1,
             "normal boot GATE-01 production activation evidence incomplete")
-    # GATE-02: normal boot carries the complete live-runtime set
-    # exactly once with a clean terminal state and no skip/fail.
-    for prefix in ("[RT-BASE]", "[RT-APIC]", "[RT-LIVE]", "[RT-INIT-BASE]", "[RT-INIT-LIVE]", "[RT-INIT-WRITE]", "[RT-INIT-EXIT]", "[RT-RESULT]"):
+    # NV-01b: normal boot carries the complete unified-runtime
+    # set exactly once with a clean terminal state and no
+    # skip/fail/kill or stale second-phase record.
+    for prefix in ("[RT-BASE]", "[RT-APIC]", "[RT-INIT-BASE]", "[RT-LIVE]", "[RT-INIT-WRITE]", "[RT-INIT-EXIT]", "[RT-RESULT]"):
         require(normal.count(prefix) == 1,
                 f"normal boot wrong {prefix} count")
-    require(normal.count("[RT-WAKE]") == 8
+    require(normal.count("[RT-LOAD]") == 5
+            and normal.count("[RT-WAKE]") == 8
             and "[RT-FAIL]" not in normal and "[RT-SKIP]" not in normal
+            and "[RT-INIT-KILL]" not in normal
+            and "[RT-INIT-LIVE]" not in normal
             and "terminal=clean" in one_line(normal, "[RT-RESULT]")
             and "spurious=0" in one_line(normal, "[RT-RESULT]")
-            and "kernel_ticks=0" in one_line(normal, "[RT-RESULT]")
+            and "dispatcher_ticks=0" in one_line(normal, "[RT-RESULT]")
+            and "irq_ticks=0" in one_line(normal, "[RT-RESULT]")
             and "buddy_delta=95" in one_line(normal, "[RT-RESULT]")
+            and debug.splitlines().count("[DEBUG] ZYROS_RUNTIME_LOAD") == 1
             and debug.splitlines().count("[DEBUG] ZYROS_RUNTIME_LIVE") == 1
             and debug.splitlines().count("[DEBUG] ZYROS_RUNTIME_DONE") == 1,
-            "normal boot GATE-02 runtime evidence incomplete")
+            "normal boot NV-01b runtime evidence incomplete")
     # Run 359 and earlier Gate A artifacts have no device profile.
     # Require every prior control even if both of its logs are missing.
     profiles = list(CUTS)
