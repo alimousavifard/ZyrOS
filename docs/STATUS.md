@@ -1,4 +1,19 @@
-## NV-06 — Operator commands, shutdown/reboot candidate pending CI
+## NV-06 — Operator commands and shutdown accepted
+
+NV-06 accepted: PR #29 merged to `main` as `9bc3353`.
+Exact-commit CI Run `51832457148` passed on the merge commit
+with the 34-profile workflow; PR Governance checks also passed
+on head `5a6ab39`. The accepted scope covers the init-only
+operator command ABI (`help`, `status`, `spawn`, `kill`,
+`shutdown`), ack-based console input, bounded command parsing,
+reverse-order service stop, clean init exit and the QEMU
+shutdown debug-exit marker. Reboot handling is implemented
+and host-modelled but is not exercised by the scripted QEMU
+sequence. Shutdown uses the QEMU isa-debug-exit mechanism,
+not ACPI S5; the current firmware snapshot does not expose a
+usable PM1 block or DSDT `_S5_` definition. This acceptance
+must not be interpreted as a production ACPI poweroff or
+hardware reboot guarantee.
 
 NV-05 accepted: PR #28, exact-commit CI Run #446 green
 (4m25s, all 34 profiles), Governance check #21 green,
