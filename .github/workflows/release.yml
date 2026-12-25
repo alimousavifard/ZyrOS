@@ -1,0 +1,97 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-alpha.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate release tag and metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - name: Check out tagged commit
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Validate tag format and main ancestry
+        id: tag
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$'; then
+            echo "Tag $tag does not match docs/RELEASE_POLICY.md section 3.1" >&2
+            exit 1
+          fi
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "Tagged commit $GITHUB_SHA is not reachable from main" >&2
+            exit 1
+          fi
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
+          echo "Release candidate: $tag at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Validate project metadata and committed whitespace
+        shell: bash
+        run: |
+          python3 scripts/check-project-metadata.py
+          git show --check --oneline HEAD
+
+  publish:
+    name: Build artifacts and draft release
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Check out tagged commit
+        uses: actions/checkout@v6
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils build-essential ca-certificates coreutils curl file make xorriso
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install stable --profile minimal \
+            --target x86_64-unknown-none
+          rustup default stable
+      - name: Build bootable ISO from tagged commit
+        shell: bash
+        env:
+          ISO_OUTPUT: build/zyros-${{ needs.validate.outputs.version }}.iso
+        run: bash ./scripts/make-iso.sh
+      - name: Generate checksums
+        shell: bash
+        run: |
+          cd build
+          sha256sum "zyros-${{ needs.validate.outputs.version }}.iso" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create draft GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ needs.validate.outputs.version }}" \
+            --draft \
+            --verify-tag \
+            --title "ZyrOS ${{ needs.validate.outputs.version }}" \
+            --notes "Draft created by the Release workflow. Complete the mandatory gate in docs/RELEASE_POLICY.md section 4.1, verify exact-commit CI, then publish manually." \
+            "build/zyros-${{ needs.validate.outputs.version }}.iso" \
+            build/SHA256SUMS.txt
