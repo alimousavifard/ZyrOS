@@ -26,6 +26,8 @@
 We are building the foundations in the open and welcome people who want to help shape what an agent-native operating system should become.
 
 > **Project stage:** Active experimental development. ZyrOS is not yet a production-ready desktop, mobile, or server operating system. The implementation status and validation boundaries are documented below.
+>
+> **Kernel package version:** `0.0.80`
 
 ## Why ZyrOS?
 

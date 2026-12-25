@@ -330,21 +330,25 @@ security_model = read("docs/SECURITY_MODEL.md")
 resource_policy = read("docs/RESOURCE_EFFICIENCY.md")
 resource_adr = read("docs/decisions/ADR-038-resource-efficiency-and-adaptive-budgets.md")
 history = read("docs/REFERENCE/PROJECT_HISTORY.md")
+# Historical CI evidence lives in the canonical status/history records,
+# not the concise README (docs standardization, 2026-12-25).
+evidence = (status + read("CHANGELOG.md") + history
+            + read("docs/decisions/ADR-031-hardware-accessed-bit-in-page-tables.md"))
 require(f"**Kernel package version:** `{version}`" in readme,
         "README.md does not identify the Cargo kernel version")
 require(f"**Kernel package version:** `{version}`" in status,
         "STATUS.md kernel package version does not match Cargo")
-require("GitHub Actions #153" in readme
-        and "f92488b53e6ae694016f3d5a63d529f8b6240402" in readme
-        and "GitHub Actions #152" in readme
-        and "28d1daf118f310ebd8a9751f6d7e1582cdd02d20" in readme
-        and "GitHub Actions #147" in readme
-        and "905044332dfa15ea3229cb32557a98ed7707a985" in readme
-        and "GitHub Actions #143" in readme
-        and "ac547545deb0b1fef24d89cb12c3f9948b89c112" in readme
-        and "GitHub Actions #142" in readme
-        and "7dbbc59905425c8023a5eddeacb41aae2714578e" in readme,
-        "README.md must identify CI #153/#152, the accepted CI #147/#143 chain and the prior CI #142 failure")
+require("GitHub Actions #153" in evidence
+        and "f92488b53e6ae694016f3d5a63d529f8b6240402" in evidence
+        and "GitHub Actions #152" in evidence
+        and "28d1daf118f310ebd8a9751f6d7e1582cdd02d20" in evidence
+        and "CI #147" in evidence
+        and "905044332dfa15ea3229cb32557a98ed7707a985" in evidence
+        and "GitHub Actions #143" in evidence
+        and "ac547545deb0b1fef24d89cb12c3f9948b89c112" in evidence
+        and "GitHub Actions #142" in evidence
+        and "7dbbc59905425c8023a5eddeacb41aae2714578e" in evidence,
+        "Canonical evidence docs must identify CI #153/#152, the accepted CI #147/#143 chain and the prior CI #142 failure")
 require("failure_mask=0x0000000000000014" in status
         and "failure_mask=0x0000000000000000" in status
         and "kernel_translation=1" in status
@@ -366,7 +370,7 @@ require("test-only CR3 rollback probe" in security_model
         and ("GATE-01" in security_model
              or "production CR3" in security_model.lower()),
         "SECURITY_MODEL.md is missing the test-only CR3 or GATE-01 production safety boundary")
-require("RESOURCE_EFFICIENCY.md" in readme
+require("RESOURCE_EFFICIENCY.md" in read("docs/README.md")
         and "RESOURCE_EFFICIENCY.md" in read("docs/README.md")
         and "resource efficiency" in architecture.lower()
         and "ADR-038" in read("docs/decisions/README.md")
@@ -392,7 +396,7 @@ require("### 4.1 Resource Budget Contract" in resource_policy
         and "### R-07" in read("docs/IMPLEMENTATION_COMMIT_PLAN.md")
         and all(f"R-01{suffix}" in read("docs/IMPLEMENTATION_COMMIT_PLAN.md")
                 for suffix in ("A", "B", "C", "D", "E"))
-        and "RESOURCE_BUDGET_CONTRACT_TEMPLATE.md" in readme
+        and "RESOURCE_BUDGET_CONTRACT_TEMPLATE.md" in read("docs/README.md")
         and "RESOURCE_BUDGET_CONTRACT_TEMPLATE.md" in read("docs/README.md")
         and "not a runtime configuration" in read("docs/RESOURCE_BUDGET_CONTRACT_TEMPLATE.md"),
         "resource-efficiency budget, pressure, fairness, AI-boundary, device-validation policy/plan or contract template is incomplete")
@@ -914,19 +918,19 @@ require("active_hhdm_leaf_entries" in read("src/arch/x86_64/buddy_page_table.rs"
 require("ADR-022-hhdm-alias-wx-remediation.md" in "\n".join(
             str(path.relative_to(ROOT)) for path in (ROOT / "docs/decisions").glob("*.md")),
         "HHDM alias W^X remediation decision record is missing")
-require("GitHub Actions #153" in readme
-        and "f92488b53e6ae694016f3d5a63d529f8b6240402" in readme
-        and "GitHub Actions #152" in readme
-        and "28d1daf118f310ebd8a9751f6d7e1582cdd02d20" in readme
-        and "GitHub Actions #147" in readme
-        and "905044332dfa15ea3229cb32557a98ed7707a985" in readme
-        and "GitHub Actions #143" in readme
-        and "ac547545deb0b1fef24d89cb12c3f9948b89c112" in readme
-        and "GitHub Actions #142" in readme
-        and "7dbbc59905425c8023a5eddeacb41aae2714578e" in readme
-        and "hardware-managed Accessed bit" in readme
+require("GitHub Actions #153" in evidence
+        and "f92488b53e6ae694016f3d5a63d529f8b6240402" in evidence
+        and "GitHub Actions #152" in evidence
+        and "28d1daf118f310ebd8a9751f6d7e1582cdd02d20" in evidence
+        and "CI #147" in evidence
+        and "905044332dfa15ea3229cb32557a98ed7707a985" in evidence
+        and "GitHub Actions #143" in evidence
+        and "ac547545deb0b1fef24d89cb12c3f9948b89c112" in evidence
+        and "GitHub Actions #142" in evidence
+        and "7dbbc59905425c8023a5eddeacb41aae2714578e" in evidence
+        and "hardware-managed Accessed bit" in evidence
         and "remediation remains" in " ".join(read("docs/decisions/ADR-022-hhdm-alias-wx-remediation.md").split()),
-        "README must record CI #153/#152, the prior kernel validation chain and bounded security status")
+        "Canonical evidence docs must record CI #153/#152, the prior kernel validation chain and bounded security status")
 
 
 require("preflight_hhdm_nx_transition" in read("src/arch/x86_64/buddy_page_table.rs")
