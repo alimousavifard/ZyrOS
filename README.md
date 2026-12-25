@@ -144,6 +144,7 @@ See the **[Development Guide](docs/DEVELOPMENT.md)** for required packages, plat
 | [Device Model](docs/DEVICE_MODEL.md) | Proposed device and node contracts |
 | [Engineering Standards](docs/ENGINEERING_STANDARDS.md) | Engineering rules and work-package conventions |
 | [Release Policy](docs/RELEASE_POLICY.md) | Versioning, release gates, exact-commit validation, artifacts, checksums, and publication procedure |
+| [Release Policy](docs/RELEASE_POLICY.md) | Versioning, release gates, exact-commit validation, artifacts, checksums, and publication procedure |
 | [Architecture Decision Records](docs/decisions/README.md) | Recorded architecture decisions |
 | [Changelog](CHANGELOG.md) | Project change history |
 | [Documentation index](docs/README.md) | Full documentation map |
