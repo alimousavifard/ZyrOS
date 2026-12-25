@@ -45,7 +45,9 @@ MIN_PREEMPTIONS = 4
 YIELDS_TOTAL = 33
 SLEEPS_TOTAL = 9
 SLEEP_REQUESTED_TOTAL = 112
-RESUMES_TOTAL = 4
+RESUMES_PLUS_WAIT_BLOCKS = 55
+CHILDREN = 16
+EXITS_TOTAL = 21
 HEAP_BLOCKS_PER_WORKER = 16
 WORK_UNITS = 6_000_000
 BUDDY_DELTA = 64 + 16 + 5 + 10
@@ -97,7 +99,23 @@ INIT_WRITE = re.compile(
 )
 INIT_EXIT = re.compile(
     r"\[RT-INIT-EXIT\] pid=1 code=0 dispatches=(\d+) "
-    r"syscalls=(\d+) yields=(\d+) terminal=clean"
+    r"syscalls=73 yields=(\d+) terminal=clean"
+)
+SPAWN = re.compile(
+    r"\[RT-SPAWN\] pid=(\d+) parent=1 image=(\d+) slot=(\d+) "
+    r"root=(0x[0-9a-f]{16}) frames=10 buddy_free_before=(\d+) "
+    r"buddy_free_after=(\d+)"
+)
+CHILD_EXIT = re.compile(
+    r"\[RT-CHILD-EXIT\] pid=(\d+) parent=1 code=7 status=7 zombie=1"
+)
+CHILD_KILL = re.compile(
+    r"\[RT-CHILD-KILL\] pid=(\d+) parent=1 vector=14 error=5 "
+    r"cr2=0xffffffff80000000 status=270 resumed=0 zombie=1"
+)
+REAP = re.compile(
+    r"\[RT-REAP\] pid=(\d+) parent=1 status=(\d+) slot=(\d+) "
+    r"frames=10 buddy_free_before=(\d+) buddy_free_after=(\d+)"
 )
 RESULT_FIELDS = (
     "ticks", "eois", "isr_evidence", "spurious",
@@ -109,8 +127,8 @@ RESULT_FIELDS = (
     "wake_sequence", "sleep_requested", "sleep_observed",
     "sleep_min_slack", "sleep_max_slack", "idle_entries",
     "idle_dispatches", "exits", "resumes", "first_runs",
-    "queue_max_len", "trans_kk", "trans_ku", "trans_uk",
-    "trans_uu", "cr3_loads", "idle_cr3_loads",
+    "queue_max_len", "trans_kk", "trans_ki", "trans_kc", "trans_ik", "trans_ii", "trans_ic", "trans_ck", "trans_ci", "trans_cc", "cr3_user_user_loads",
+    "cr3_loads", "idle_cr3_loads",
     "cr3_setup_loads", "cr3_total_loads", "work_total",
     "lock_acquisitions", "lock_releases", "lock_max_depth",
     "heap_allocs", "heap_frees", "heap_live",
@@ -125,6 +143,9 @@ RESULT_FIELDS = (
     "init_sleep_observed", "init_sleep_slack_max",
     "init_write_ok", "init_write_efault", "init_write_einval",
     "init_enosys", "init_getpid", "init_spin", "init_error_mask",
+    "spawn_ok", "spawn_enoent", "spawn_eagain", "wait_ok",
+    "wait_echild", "wait_blocks", "reaps", "child_exits",
+    "child_kills", "child_preemptions", "buddy_child_frames",
 )
 RESULT = re.compile(
     r"\[RT-RESULT\] terminal=clean "
@@ -161,7 +182,12 @@ def check_runtime(serial):
             "wrong [RT-LOAD] count")
     require(serial.count("[RT-WAKE]") == WORKERS * 2,
             "wrong [RT-WAKE] count")
-    require(serial.count("[RT-") == 7 + ENTITIES + WORKERS * 2,
+    require(serial.count("[RT-SPAWN]") == CHILDREN, "wrong spawn count")
+    require(serial.count("[RT-REAP]") == CHILDREN, "wrong reap count")
+    require(serial.count("[RT-CHILD-EXIT]") == 15, "wrong child exit count")
+    require(serial.count("[RT-CHILD-KILL]") == 1, "wrong child kill count")
+    require(serial.count("[RT-") == 7 + ENTITIES + WORKERS * 2
+            + CHILDREN * 2 + 16,
             "unexpected extra [RT- records")
 
     base = BASE.search(serial)
@@ -270,8 +296,9 @@ def check_runtime(serial):
             "tick classification does not sum to ticks")
     require(v["kernel_worker_ticks"] > 0 and v["user_quantum_ticks"] > 0,
             "worker/user tick evidence missing")
-    require(v["user_preempt_ticks"] == v["init_preemptions"],
-            "user preempt ticks differ from init preemptions")
+    require(v["user_preempt_ticks"]
+            == v["init_preemptions"] + v["child_preemptions"],
+            "user preempt ticks differ from user preemptions")
     require(v["deferred_preemptions"] <= v["preemptions"],
             "deferred exceeds preemptions")
     require(v["preempt_min"] >= MIN_PREEMPTIONS
@@ -279,7 +306,7 @@ def check_runtime(serial):
             and v["preempt_max"] >= v["preempt_min"],
             "preemption floor not met")
     require(v["dispatches"] == v["preemptions"] + v["yields"]
-            + v["sleeps"] + v["resumes"] + v["exits"],
+            + v["sleeps"] + v["resumes"] + v["wait_blocks"] + v["exits"],
             "dispatch-end identity broken")
     require(v["switches"] == 2 * v["dispatches"],
             "switch identity broken")
@@ -293,17 +320,27 @@ def check_runtime(serial):
             "sleep slack interval inverted")
     require(v["idle_dispatches"] <= v["idle_entries"],
             "idle dispatch without idle entry")
-    require(v["exits"] == ENTITIES and v["resumes"] == RESUMES_TOTAL
-            and v["first_runs"] == ENTITIES
-            and v["queue_max_len"] == ENTITIES,
+    require(v["exits"] == EXITS_TOTAL
+            and v["resumes"] + v["wait_blocks"] == RESUMES_PLUS_WAIT_BLOCKS
+            and v["first_runs"] == EXITS_TOTAL
+            and ENTITIES <= v["queue_max_len"] <= 12,
             "exit/resume/first-run/queue totals wrong")
-    require(v["trans_kk"] + v["trans_ku"] + v["trans_uk"]
-            + v["trans_uu"] == v["dispatches"],
+    require(v["spawn_ok"] == CHILDREN and v["spawn_enoent"] == 1
+            and v["spawn_eagain"] == 1 and v["wait_ok"] == CHILDREN
+            and v["wait_echild"] == 1 and v["reaps"] == CHILDREN
+            and v["child_exits"] == 15 and v["child_kills"] == 1
+            and v["buddy_child_frames"] == 10,
+            "spawn/wait/reap totals wrong")
+    require(sum(v[k] for k in ("trans_kk", "trans_ki", "trans_kc",
+            "trans_ik", "trans_ii", "trans_ic", "trans_ck",
+            "trans_ci", "trans_cc")) == v["dispatches"],
             "root-transition matrix does not sum to dispatches")
-    require(v["cr3_loads"] == v["trans_ku"] + v["trans_uk"],
-            "CR3 loads differ from off-diagonal transitions")
-    require(v["cr3_setup_loads"] <= 1
-            and v["idle_cr3_loads"] <= v["idle_entries"]
+    require(v["cr3_loads"] == v["trans_ki"] + v["trans_kc"]
+            + v["trans_ik"] + v["trans_ic"] + v["trans_ck"]
+            + v["trans_ci"] + v["cr3_user_user_loads"],
+            "CR3 loads differ from transition recomputation")
+    require(v["idle_cr3_loads"] <= v["idle_entries"]
+            and v["cr3_setup_loads"] <= 1 + v["wait_blocks"]
             and v["cr3_total_loads"] == v["cr3_loads"]
             + v["idle_cr3_loads"] + v["cr3_setup_loads"],
             "CR3 load accounting broken")
@@ -338,12 +375,11 @@ def check_runtime(serial):
     require(v["init_preemptions"] >= MIN_PREEMPTIONS,
             "init preemption floor not met")
     require(v["init_dispatches"] == v["init_preemptions"]
-            + v["init_yields"] + v["init_sleeps"] + RESUMES_TOTAL + 1
+            + v["init_yields"] + v["init_sleeps"] + 39 + 1
             and int(init_exit.group(1)) == v["init_dispatches"]
-            and int(init_exit.group(2)) == v["init_syscalls"]
-            and int(init_exit.group(3)) == v["init_yields"],
+            and int(init_exit.group(2)) == v["init_yields"],
             "init dispatch identity or exit record mismatch")
-    require(v["init_syscalls"] == 7 and v["init_yields"] == 1
+    require(v["init_syscalls"] == 42 and v["init_yields"] == 1
             and v["init_sleeps"] == 1 and v["init_wakes"] == 1
             and v["init_sleep_observed"] >= INIT_SLEEP_TICKS,
             "init sleep/yield evidence wrong")
@@ -354,6 +390,40 @@ def check_runtime(serial):
             "init syscall script evidence wrong")
     require(result_init_root == init_base.group(1),
             "RESULT init_root differs from INIT-BASE root")
+
+    spawns = list(SPAWN.finditer(serial))
+    reaps = list(REAP.finditer(serial))
+    child_exits = list(CHILD_EXIT.finditer(serial))
+    child_kills = list(CHILD_KILL.finditer(serial))
+    require(len(spawns) == CHILDREN and len(reaps) == CHILDREN
+            and len(child_exits) == 15 and len(child_kills) == 1,
+            "malformed spawn/reap/child records")
+    require([int(m.group(1)) for m in spawns] == list(range(2, 18)),
+            "spawn pids not monotonic 2..17")
+    require([int(m.group(2)) for m in spawns]
+            == [1] * 8 + [2] + [1] * 7,
+            "spawn image sequence wrong")
+    require([int(m.group(1)) for m in reaps] == list(range(2, 18)),
+            "reap pids not in wait order 2..17")
+    require([int(m.group(2)) for m in reaps] == [7] * 8 + [270] + [7] * 7,
+            "reap status sequence wrong")
+    require(int(child_kills[0].group(1)) == 10,
+            "fault child is not pid 10")
+    baseline_free = free_before - BUDDY_DELTA
+    for spawn, reap in zip(spawns, reaps):
+        require(int(spawn.group(3)) == int(reap.group(3)),
+                "reap slot differs from spawn slot")
+        require(int(spawn.group(5)) - int(spawn.group(6)) == 10
+                and int(reap.group(5)) - int(reap.group(4)) == 10,
+                "child frame claim/free is not exactly 10")
+    for cycle in range(8):
+        require(int(spawns[cycle].group(5)) == baseline_free
+                and int(reaps[cycle].group(5)) == baseline_free,
+                "spawn cycle Buddy delta does not return to baseline")
+    require(int(reaps[-1].group(5)) == baseline_free,
+            "final reap does not return Buddy to baseline")
+    require(all(m.start() < init_exit.start() for m in spawns + reaps),
+            "spawn/reap records after init exit")
 
     wake_ids = []
     for index, match in enumerate(wakes, start=1):

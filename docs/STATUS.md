@@ -1,4 +1,42 @@
-## NV-01b — unified dispatcher in normal boot candidate pending CI
+## NV-02 — spawn/wait/reap candidate pending CI
+
+NV-01b accepted: PR #22 conflicted with documentation
+standardization and was closed; PR #23 Runs #427/#428
+failed metadata/whitespace gates; Run #429 (`51761846321`,
+11m11s, all 34 profiles) passed; squash-merged `5677a34`.
+Governance accepted/live: templates + 31-label manifest
+via PR #24 (Run #431, merged `dbe2ba5`); labels created,
+defaults deleted; `governance.yml` (`316bcd2`) and
+`release.yml` (`af5572e`) committed; metadata/topics set;
+`main` branch protection live (PR + required CI check,
+up-to-date branches, conversation resolution, linear
+history, no force-push/delete, approvals 0).
+
+[ADR-087](decisions/ADR-087-spawn-wait-reap.md) documents
+NV-02 (`ZYR.02.03`, `ZYR.03.03`): syscall ABI v0.2 appends
+`spawn(image_id)` (5) and `wait(pid)` (6), init-only
+(`-EPERM` otherwise), unknown image `-ENOENT`, cap 8
+processes (`-EAGAIN`), non-child wait `-ECHILD`. Children
+run from embedded images on cloned roots (10 Buddy frames
+each), exit or fault-kill into zombie state, and are
+reaped by init with exact status (exit code, or
+256+vector for kills; fault child 270). Init runs eight
+sequential cycles, one fault child, and seven concurrent
+children at the cap; Buddy free returns to baseline after
+every cycle and the final reap. Totals exact: spawn_ok 16,
+wait_ok 16, reaps 16, child_exits 15, child_kills 1,
+exits 21, init syscalls 42, total syscalls 73,
+resumes+wait_blocks 55. Records `[RT-SPAWN]`,
+`[RT-CHILD-EXIT]`, `[RT-CHILD-KILL]`, `[RT-REAP]`; checker
+replays pairing and accounting. Profile count stays 34;
+no `ci.yml` change. Default ELF 559,888 B, sha256
+`8ae691005cbab270d631afdbd44da291801038653e19aed665330a8be4716a06`
+(local release build). Require exact-commit CI with all
+34 profiles before accepting NV-02. Node v0 is not
+complete: IPC, console, ELF loader and the rest remain
+later packages.
+
+## Historical NV-01b candidate before CI Run #429
 
 NV-01a accepted: PR #21; exact-commit CI Run #409 (51672441202, 4m1s) failed at the final unified replay because the checker rejected the designed `[RT-SKIP]` in the Buddy capacity logs (fixed); Runs #410/#411 failed on a `lapic-expiry` host flake (local evidence: 10/10 clean unloaded, 3/5 failures under CPU load with `held_tokens=3`, cfg isolation verified); Run #412 (51743834001, 4m24s, all 34 profiles) passed; squash-merged to `main` as `6914536`.
 

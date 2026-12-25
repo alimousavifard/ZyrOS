@@ -93,8 +93,11 @@ pub const USER_SYSCALLS_TOTAL: u64 = USERS * (1 + USER_YIELDS + USER_SLEEPS + 1)
 /// NV-01b production geometry: the four GATE-02a schedpol
 /// workers plus embedded init (pid 1) in the same queue.
 pub const PROD_WORKERS: u64 = 4;
-/// Production user processes: init only (spawn is NV-02).
-pub const PROD_USERS: u64 = 1;
+/// Production user-process cap (NV-02): init plus up to seven
+/// spawned children live/zombie at once. Initially only init is
+/// created; children are created by spawn and their entity slots
+/// are reused after reap.
+pub const PROD_USERS: u64 = 8;
 /// Production entities (workers first, then init id 5).
 pub const PROD_ENTITIES: u64 = PROD_WORKERS + PROD_USERS;
 /// Table storage capacity: the larger of the two geometries.
@@ -118,9 +121,28 @@ pub const PROD_INIT_SLEEPS: u64 = 1;
 pub const PROD_INIT_SLEEP_TICKS: u64 = 32;
 /// Resumable init syscalls: getpid, banner write, -EFAULT
 /// write probe, -ENOSYS probe.
+#[allow(dead_code)]
 pub const PROD_RESUMES_TOTAL: u64 = 4;
-/// Total init syscalls including sleep, yield and exit.
-pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 7;
+/// NV-02 init script: GATE-02b script, then spawn(-ENOENT),
+/// wait(-ECHILD), 8 spawn/exit-7/wait cycles, one fault child
+/// spawn/wait, then 7 concurrent children, one spawn(-EAGAIN) at
+/// the cap, 7 waits, exit(0). 42 init syscalls in total.
+#[allow(dead_code)]
+pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 42;
+/// Children spawned in the NV-02 production script.
+pub const PROD_CHILDREN: u64 = 16;
+/// Spawn attempts (16 ok + unknown image + at-cap).
+pub const PROD_SPAWN_ATTEMPTS: u64 = 18;
+/// Wait calls (16 reaping + one -ECHILD probe).
+pub const PROD_WAIT_CALLS: u64 = 17;
+/// Resumable-syscall + wait-block transitions: init resumes
+/// (getpid/write/-EFAULT/-ENOSYS, 18 spawn attempts, -ECHILD wait,
+/// immediate waits) plus child getpid resumes (16), with each
+/// blocking wait counted instead of its resume.
+pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 55;
+/// Entity exits: 4 workers + init + 16 children (fault kill
+/// counts as an exit transition).
+pub const PROD_EXITS_TOTAL: u64 = 21;
 /// Exact production yield total across all five entities.
 pub const PROD_YIELDS_TOTAL: u64 = PROD_WORKERS * PROD_WORKER_YIELDS + PROD_INIT_YIELDS;
 /// Exact production sleep/wake total across all five entities.
@@ -233,6 +255,7 @@ struct Entity {
     sleep_slack_max: u64,
     wake_tick: u64,
     sleep_start: u64,
+    wait_blocked: bool,
     exit_code: u64,
 }
 
@@ -253,6 +276,7 @@ impl Entity {
             sleep_slack_max: 0,
             wake_tick: 0,
             sleep_start: 0,
+            wait_blocked: false,
             exit_code: 0,
         }
     }
@@ -281,6 +305,8 @@ pub struct UnifiedTable {
     workers: u64,
     users: u64,
     created: usize,
+    created_total: u64,
+    workers_created: u64,
     queue: [u64; MAX_ENTITIES],
     queue_len: usize,
     queue_max_len: usize,
@@ -289,6 +315,11 @@ pub struct UnifiedTable {
     idle_pending_dispatch: bool,
     need_resched: bool,
     last_root: RootClass,
+    last_root_id: u64,
+    user_user_loads: u64,
+    user_preemptions_total: u64,
+    wait_switches: u64,
+    wait_wakes: u64,
     // Tick classification counters.
     kernel_worker_ticks: u64,
     user_quantum_ticks: u64,
@@ -340,6 +371,8 @@ impl UnifiedTable {
             workers,
             users,
             created: 0,
+            created_total: 0,
+            workers_created: 0,
             queue: [0; MAX_ENTITIES],
             queue_len: 0,
             queue_max_len: 0,
@@ -348,6 +381,11 @@ impl UnifiedTable {
             idle_pending_dispatch: false,
             need_resched: false,
             last_root: RootClass::Kernel,
+            last_root_id: 0,
+            user_user_loads: 0,
+            user_preemptions_total: 0,
+            wait_switches: 0,
+            wait_wakes: 0,
             kernel_worker_ticks: 0,
             user_quantum_ticks: 0,
             user_preempt_ticks: 0,
@@ -425,13 +463,16 @@ impl UnifiedTable {
         Some(id)
     }
 
-    /// Create the next script entity (workers first, then users,
-    /// in id order) and queue it Ready at the FIFO tail.
+    /// Create an entity and queue it Ready at the FIFO tail.
+    /// Workers are created first in id order; user entities then
+    /// take the lowest free user slot, so a reaped child's slot
+    /// (NV-02) is reused by the next spawn. Capacity is the
+    /// live-entity cap, not a lifetime bound.
     pub fn create(&mut self, kind: EntityKind) -> Result<u64, UnifiedError> {
         if self.created >= self.capacity() {
             return Err(UnifiedError::Capacity);
         }
-        let expected = if (self.created as u64) < self.workers {
+        let expected = if self.workers_created < self.workers {
             EntityKind::KernelWorker
         } else {
             EntityKind::UserProcess
@@ -439,11 +480,60 @@ impl UnifiedTable {
         if kind != expected {
             return Err(UnifiedError::IllegalTransition);
         }
-        let id = self.created as u64 + 1;
-        self.entities[self.created] = Some(Entity::new(kind));
+        let start = if kind == EntityKind::KernelWorker {
+            0
+        } else {
+            self.workers as usize
+        };
+        let slot = (start..MAX_ENTITIES)
+            .find(|&index| self.entities[index].is_none())
+            .ok_or(UnifiedError::Capacity)?;
+        let id = slot as u64 + 1;
+        self.entities[slot] = Some(Entity::new(kind));
         self.created += 1;
+        self.created_total += 1;
+        if kind == EntityKind::KernelWorker {
+            self.workers_created += 1;
+        }
         self.enqueue(id)?;
         Ok(id)
+    }
+
+    /// Remove an Exited entity (NV-02 reap): frees its slot for
+    /// reuse. Cumulative counters keep the exit/first-run totals.
+    pub fn remove_exited(&mut self, id: u64) -> Result<(), UnifiedError> {
+        if self.state(id) != Some(EntityState::Exited)
+            || self.current == Some(id)
+            || self.queue[..self.queue_len].contains(&id)
+        {
+            return Err(UnifiedError::IllegalTransition);
+        }
+        self.entities[(id - 1) as usize] = None;
+        self.created -= 1;
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub fn created_total(&self) -> u64 {
+        self.created_total
+    }
+
+    pub fn wait_switches(&self) -> u64 {
+        self.wait_switches
+    }
+
+    pub fn wait_wakes(&self) -> u64 {
+        self.wait_wakes
+    }
+
+    #[allow(dead_code)]
+    pub fn user_preemptions_total(&self) -> u64 {
+        self.user_preemptions_total
+    }
+
+    #[allow(dead_code)]
+    pub fn user_user_loads(&self) -> u64 {
+        self.user_user_loads
     }
 
     pub fn created(&self) -> usize {
@@ -594,10 +684,12 @@ impl UnifiedTable {
         self.entity(id).map_or(0, |entity| entity.sleep_observed)
     }
 
+    #[allow(dead_code)]
     pub fn entity_sleep_slack_min(&self, id: u64) -> u64 {
         self.entity(id).map_or(0, |entity| entity.sleep_slack_min)
     }
 
+    #[allow(dead_code)]
     pub fn entity_sleep_slack_max(&self, id: u64) -> u64 {
         self.entity(id).map_or(0, |entity| entity.sleep_slack_max)
     }
@@ -667,7 +759,9 @@ impl UnifiedTable {
     }
 
     pub fn all_exited(&self) -> bool {
-        self.created == self.capacity()
+        self.created_total >= self.capacity() as u64
+            && self.queue_len == 0
+            && self.current.is_none()
             && self
                 .entities
                 .iter()
@@ -687,7 +781,7 @@ impl UnifiedTable {
             let id = index as u64 + 1;
             match slot {
                 None => {
-                    if index < self.created {
+                    if index < self.workers as usize && (index as u64) < self.workers_created {
                         return false;
                     }
                 }
@@ -762,11 +856,26 @@ impl UnifiedTable {
             self.first_runs += 1;
         }
         self.transitions[self.last_root.index()][root.index()] += 1;
-        let cr3_load = self.last_root != root;
+        // Root identity is the entity id for users (each spawned
+        // child has its own root even when it reuses a slot);
+        // workers/idle share identity 0.
+        let root_id = if kind == EntityKind::KernelWorker {
+            0
+        } else {
+            id
+        };
+        let cr3_load = self.last_root_id != root_id;
         if cr3_load {
             self.cr3_loads += 1;
+            if self.last_root == root && root != RootClass::Kernel {
+                // Same class, different root identity (child to
+                // child): a load the 3x3 class matrix diagonal
+                // does not show.
+                self.user_user_loads += 1;
+            }
         }
         self.last_root = root;
+        self.last_root_id = root_id;
         self.need_resched = false;
         if self.idle_pending_dispatch {
             self.idle_pending_dispatch = false;
@@ -795,11 +904,12 @@ impl UnifiedTable {
         self.idle_waiting = true;
         self.idle_pending_dispatch = true;
         self.idle_entries += 1;
-        let cr3_load = self.last_root != RootClass::Kernel;
+        let cr3_load = self.last_root_id != 0;
         if cr3_load {
             self.idle_cr3_loads += 1;
         }
         self.last_root = RootClass::Kernel;
+        self.last_root_id = 0;
         Ok(cr3_load)
     }
 
@@ -816,9 +926,13 @@ impl UnifiedTable {
 
     fn wake_due(&mut self, now: u64) -> u64 {
         let mut woke = 0u64;
-        for id in 1..=self.created as u64 {
+        for id in 1..=MAX_ENTITIES as u64 {
             let due = match self.entity(id) {
-                Some(entity) => entity.state == EntityState::Blocked && entity.wake_tick <= now,
+                Some(entity) => {
+                    entity.state == EntityState::Blocked
+                        && !entity.wait_blocked
+                        && entity.wake_tick <= now
+                }
                 None => false,
             };
             if !due {
@@ -883,6 +997,9 @@ impl UnifiedTable {
         let entity = self.entity_mut(id).expect("running entity");
         entity.state = EntityState::Ready;
         entity.preemptions += 1;
+        if entity.kind == EntityKind::UserProcess {
+            self.user_preemptions_total += 1;
+        }
         self.preemptions += 1;
         self.current = None;
         self.need_resched = false;
@@ -947,6 +1064,45 @@ impl UnifiedTable {
         entity.sleep_requested += duration;
         self.sleep_switches += 1;
         Ok(())
+    }
+
+    /// Blocking wait (NV-02): Running user -> Blocked until a
+    /// child termination wakes it. Distinct from sleep: tick
+    /// wake-before-decision never wakes a waiter.
+    pub fn wait_current(&mut self, id: u64) -> Result<(), UnifiedError> {
+        if self.kind(id) != Some(EntityKind::UserProcess) {
+            return Err(UnifiedError::IllegalTransition);
+        }
+        self.return_to_boot(id, EntityState::Blocked, false)?;
+        self.entity_mut(id).expect("waiting entity").wait_blocked = true;
+        self.wait_switches += 1;
+        Ok(())
+    }
+
+    /// Wake a wait-blocked user (child became a zombie):
+    /// Blocked -> Ready at the FIFO tail, exactly once.
+    pub fn wake_waiter(&mut self, id: u64) -> Result<(), UnifiedError> {
+        let entity = self.entity_mut(id).ok_or(UnifiedError::UnknownEntity)?;
+        if entity.state != EntityState::Blocked || !entity.wait_blocked {
+            return Err(UnifiedError::IllegalTransition);
+        }
+        entity.state = EntityState::Ready;
+        entity.wait_blocked = false;
+        self.wait_wakes += 1;
+        self.enqueue(id)
+    }
+
+    /// Dispatcher loaded the kernel root to reap a child whose
+    /// root was active: root identity resets so the next
+    /// dispatch's CR3-load decision stays exact.
+    #[allow(dead_code)]
+    pub fn note_reap_root_load(&mut self) {
+        self.last_root = RootClass::Kernel;
+        self.last_root_id = 0;
+    }
+
+    pub fn is_wait_blocked(&self, id: u64) -> bool {
+        self.entity(id).is_some_and(|entity| entity.wait_blocked)
     }
 
     /// Resumable syscall return (getpid): the user process goes
@@ -1092,7 +1248,7 @@ impl UnifiedTable {
             return false;
         }
         let init = PROD_WORKERS + 1;
-        let preempt_min = (1..=PROD_ENTITIES)
+        let preempt_min = (1..=init)
             .map(|id| self.entity_preemptions(id))
             .min()
             .unwrap_or(0);
@@ -1122,45 +1278,45 @@ impl UnifiedTable {
             && self.user_quantum_ticks > 0
             && self.idle_dispatches <= self.idle_entries
             && preempt_min >= MIN_PREEMPTIONS
-            && self.user_preempt_ticks == self.entity_preemptions(init)
+            && self.user_preempt_ticks == self.user_preemptions_total
             && self.deferred_preemptions <= self.preemptions
             && self.dispatches
-                == self.preemptions + self.yields + self.sleep_switches + self.resumes + self.exits
+                == self.preemptions
+                    + self.yields
+                    + self.sleep_switches
+                    + self.resumes
+                    + self.wait_switches
+                    + self.exits
             && self.yields == PROD_YIELDS_TOTAL
             && PROD_WORKER_HEAP_BLOCKS * PROD_WORKERS == 64
-            && PROD_INIT_SYSCALLS_TOTAL == self.resumes + 3
-            && (1..=PROD_ENTITIES)
-                .all(|id| self.entity_sleep_slack_max(id) >= self.entity_sleep_slack_min(id))
             && self.sleep_switches == PROD_SLEEPS_TOTAL
             && self.sleeps_total() == PROD_SLEEPS_TOTAL
             && self.wakes_total() == PROD_SLEEPS_TOTAL
             && self.sleep_requested_total() == PROD_SLEEP_REQUESTED_TOTAL
             && self.sleep_observed_total() >= self.sleep_requested_total()
-            && self.resumes == PROD_RESUMES_TOTAL
-            && self.exits == PROD_ENTITIES
-            && self.first_runs == PROD_ENTITIES
+            && self.resumes + self.wait_switches == PROD_RESUMES_PLUS_WAIT_BLOCKS
+            && self.wait_wakes == self.wait_switches
+            && self.exits == PROD_EXITS_TOTAL
+            && self.first_runs == PROD_EXITS_TOTAL
+            && self.created_total == PROD_EXITS_TOTAL
             && self.entity_yields(init) == PROD_INIT_YIELDS
             && self.entity_sleeps(init) == PROD_INIT_SLEEPS
             && self.entity_wakes(init) == PROD_INIT_SLEEPS
             && self.entity_sleep_requested(init) == PROD_INIT_SLEEP_TICKS
             && self.entity_sleep_observed(init) >= PROD_INIT_SLEEP_TICKS
-            && self.entity_dispatches(init)
-                == self.entity_preemptions(init)
-                    + PROD_INIT_YIELDS
-                    + PROD_INIT_SLEEPS
-                    + PROD_RESUMES_TOTAL
-                    + 1
             && self.entity_exit_code(init) == 0
             && self.queue_len == 0
             && self.current.is_none()
             && !self.need_resched
             && self.transitions.iter().flatten().sum::<u64>() == self.dispatches
-            && self.transitions[0][2] == 0
-            && self.transitions[1][2] == 0
-            && self.transitions[2][0] == 0
-            && self.transitions[2][1] == 0
-            && self.transitions[2][2] == 0
-            && self.cr3_loads == self.transitions[0][1] + self.transitions[1][0]
+            && self.cr3_loads
+                == self.transitions[0][1]
+                    + self.transitions[0][2]
+                    + self.transitions[1][0]
+                    + self.transitions[1][2]
+                    + self.transitions[2][0]
+                    + self.transitions[2][1]
+                    + self.user_user_loads
     }
 }
 
@@ -1317,6 +1473,18 @@ pub struct ProdSnapshot {
     pub init_getpid: u64,
     pub init_spin: u64,
     pub init_error_mask: u64,
+    pub spawn_ok: u64,
+    pub spawn_enoent: u64,
+    pub spawn_eagain: u64,
+    pub wait_ok: u64,
+    pub wait_echild: u64,
+    pub wait_blocks: u64,
+    pub reaps: u64,
+    pub child_exits: u64,
+    pub child_kills: u64,
+    pub child_preemptions: u64,
+    pub cr3_user_user_loads: u64,
+    pub buddy_child_frames: u64,
 }
 
 #[cfg(test)]
@@ -1676,7 +1844,7 @@ mod tests {
         assert_eq!(table.create(EntityKind::UserProcess), Ok(5));
         assert_eq!(
             table.create(EntityKind::KernelWorker),
-            Err(UnifiedError::Capacity)
+            Err(UnifiedError::IllegalTransition)
         );
         assert!(table.validate());
         table
@@ -1734,7 +1902,7 @@ mod tests {
 
     #[test]
     fn production_script_replay_is_clean() {
-        // Deterministic replay of the NV-01b script shape:
+        // Deterministic replay of the NV-02 script shape:
         // workers owe 8 yields / 2 sleeps(4*id), init owes
         // 4 resumes / 1 yield / 1 sleep(32) / exit(0), every
         // entity at least MIN_PREEMPTIONS quantum expiries.
@@ -1742,7 +1910,9 @@ mod tests {
         let mut now = 0u64;
         let mut ticks = 0u64;
         let mut exited = 0u64;
-        while exited < PROD_ENTITIES {
+        let mut init_resumes = 0u64;
+        let mut spawned = 0u64;
+        while exited < PROD_EXITS_TOTAL {
             let Some(dispatch) = table.dispatch_next().unwrap() else {
                 table.begin_idle().unwrap();
                 loop {
@@ -1779,7 +1949,24 @@ mod tests {
                         .unwrap();
                     exited += 1;
                 }
-            } else if table.resumes() < PROD_RESUMES_TOTAL {
+            } else if id > PROD_WORKERS + 1 {
+                // Child: getpid resume once, then exit; slot is
+                // reaped (removed) for reuse by the next spawn.
+                if table.entity_dispatches(id) <= MIN_PREEMPTIONS + 1 {
+                    table.syscall_resume(id).unwrap();
+                } else {
+                    table.exit_current(id, 7).unwrap();
+                    table.remove_exited(id).unwrap();
+                    exited += 1;
+                }
+            } else if init_resumes < 4 + PROD_SPAWN_ATTEMPTS + PROD_WAIT_CALLS {
+                // Init resumes: 4 probes, 18 spawn attempts (16
+                // create a child), 17 immediate waits.
+                if (4..4 + PROD_CHILDREN).contains(&init_resumes) {
+                    table.create(EntityKind::UserProcess).unwrap();
+                    spawned += 1;
+                }
+                init_resumes += 1;
                 table.syscall_resume(id).unwrap();
             } else if table.entity_yields(id) < PROD_INIT_YIELDS {
                 table.yield_current(id).unwrap();
@@ -1790,6 +1977,7 @@ mod tests {
                 exited += 1;
             }
         }
+        assert_eq!(spawned, PROD_CHILDREN);
         assert!(
             table.is_clean_production(ticks),
             "ticks={ticks} dispatches={} preemptions={} yields={} \
@@ -1813,5 +2001,46 @@ mod tests {
         for id in 1..=PROD_WORKERS {
             assert_eq!(sequence.matches(&id.to_string()).count(), 2);
         }
+    }
+    #[test]
+    fn production_spawn_slot_reuse_and_wait_block() {
+        let mut table = UnifiedTable::production();
+        for _ in 0..PROD_WORKERS {
+            table.create(EntityKind::KernelWorker).unwrap();
+        }
+        assert_eq!(table.create(EntityKind::UserProcess), Ok(5));
+        // Init dispatches, spawns a child (entity 6), resumes.
+        assert_eq!(table.dispatch_next().unwrap().unwrap().id, 1);
+        table.exit_current(1, 0).unwrap();
+        for id in 2..=4 {
+            assert_eq!(table.dispatch_next().unwrap().unwrap().id, id);
+            table.exit_current(id, 0).unwrap();
+        }
+        assert_eq!(table.dispatch_next().unwrap().unwrap().id, 5);
+        assert_eq!(table.create(EntityKind::UserProcess), Ok(6));
+        table.wait_current(5).unwrap();
+        assert!(table.is_wait_blocked(5));
+        assert!(table.validate());
+        // Ticks never wake a waiter.
+        assert_eq!(table.dispatch_next().unwrap().unwrap().id, 6);
+        table.exit_current(6, 7).unwrap();
+        table.wake_waiter(5).unwrap();
+        assert_eq!(table.wake_waiter(5), Err(UnifiedError::IllegalTransition));
+        table.remove_exited(6).unwrap();
+        // Slot 6 reused by the next child; root identity differs
+        // from init so a CR3 load is required.
+        assert_eq!(table.create(EntityKind::UserProcess), Ok(6));
+        assert_eq!(table.dispatch_next().unwrap().unwrap().id, 5);
+        table.syscall_resume(5).unwrap();
+        let dispatch = table.dispatch_next().unwrap().unwrap();
+        assert_eq!(dispatch.id, 6);
+        assert!(dispatch.cr3_load);
+        table.exit_current(6, 7).unwrap();
+        table.remove_exited(6).unwrap();
+        assert_eq!(table.dispatch_next().unwrap().unwrap().id, 5);
+        table.exit_current(5, 0).unwrap();
+        assert!(table.validate());
+        assert_eq!(table.wait_switches(), 1);
+        assert_eq!(table.wait_wakes(), 1);
     }
 }

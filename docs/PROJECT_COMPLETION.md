@@ -102,11 +102,17 @@ Run #412 (`51743834001`, 4m24s, all 34 profiles); PR #21
 squash-merged as `6914536`, after Run #409 failed the final
 unified replay on the designed `[RT-SKIP]` in capacity logs
 (fixed) and Runs #410/#411 hit a `lapic-expiry` host flake.
-NV-01b (production flip, same ADR-086) is the next candidate
-and awaits CI: normal boot runs 4 kernel workers + init
-pid 1 concurrent in one FIFO queue, Q=4, one arming,
-`terminal=clean`, count-based evidence, profile count 34.
-Node v0 is not complete.
+NV-01b (production flip, ADR-086) is accepted: PR #22
+conflicted with documentation standardization and was
+closed; PR #23 Run #429 (51761846321, all 34 profiles)
+passed and squash-merged as `5677a34`. Repository
+Governance is live (PR #24 merged `dbe2ba5`; labels,
+governance/release workflows `316bcd2`/`af5572e`, branch
+protection on `main`). NV-02 spawn/wait/reap (ADR-087,
+ABI v0.2) is the next candidate and awaits CI: init spawns
+embedded-image children, reaps exit/fault statuses, and
+Buddy reclaim is exact across cycles. Node v0 is not
+complete.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

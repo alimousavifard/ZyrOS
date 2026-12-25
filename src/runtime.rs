@@ -75,10 +75,16 @@ pub const YIELDS_TOTAL: u64 = 33;
 pub const SLEEPS_TOTAL: u64 = 9;
 /// Exact requested sleep ticks: workers 2*(4+8+12+16) + init 32.
 pub const SLEEP_REQUESTED_TOTAL: u64 = 112;
-/// Resumable init syscalls (getpid, write, -EFAULT, -ENOSYS).
-pub const RESUMES_TOTAL: u64 = 4;
-/// Total init syscalls including sleep, yield and exit.
-pub const INIT_SYSCALLS_TOTAL: u64 = 7;
+/// Resumable syscalls plus blocking waits (NV-02): init probes,
+/// 18 spawn attempts, 17 waits, 16 child getpid resumes; each
+/// blocking wait replaces its immediate resume.
+pub const RESUMES_PLUS_WAIT_BLOCKS: u64 = 55;
+/// Entity exits: workers + init + 16 children.
+pub const EXITS_TOTAL: u64 = 21;
+/// Total init syscalls including spawn/wait script and exit.
+pub const INIT_SYSCALLS_TOTAL: u64 = 42;
+/// Children spawned/reaped in the NV-02 script.
+pub const CHILDREN_TOTAL: u64 = 16;
 /// Locked heap blocks per worker (schedpol script).
 pub const HEAP_BLOCKS_PER_WORKER: u64 = 16;
 
@@ -175,6 +181,16 @@ pub struct RuntimeEvidence {
     pub sleep_observed: u64,
     pub exits: u64,
     pub resumes: u64,
+    pub wait_blocks: u64,
+    pub spawn_ok: u64,
+    pub spawn_enoent: u64,
+    pub spawn_eagain: u64,
+    pub wait_ok: u64,
+    pub wait_echild: u64,
+    pub reaps: u64,
+    pub child_exits: u64,
+    pub child_kills: u64,
+    pub child_preemptions: u64,
     pub buddy_delta_frames: u64,
     pub init_preemptions: u64,
     pub init_dispatches: u64,
@@ -213,21 +229,39 @@ impl RuntimeEvidence {
                     + self.idle_ticks
             && self.kernel_worker_ticks > 0
             && self.user_quantum_ticks > 0
-            && self.user_preempt_ticks == self.init_preemptions
+            && self.user_preempt_ticks == self.init_preemptions + self.child_preemptions
             && self.preempt_min >= MIN_PREEMPTIONS_PER_ENTITY
             && self.dispatches
-                == self.preemptions + self.yields + self.sleeps + self.resumes + self.exits
+                == self.preemptions
+                    + self.yields
+                    + self.sleeps
+                    + self.resumes
+                    + self.wait_blocks
+                    + self.exits
             && self.yields == YIELDS_TOTAL
             && self.sleeps == SLEEPS_TOTAL
             && self.wakes == SLEEPS_TOTAL
             && self.sleep_requested == SLEEP_REQUESTED_TOTAL
             && self.sleep_observed >= self.sleep_requested
-            && self.resumes == RESUMES_TOTAL
-            && self.exits == ENTITIES
+            && self.resumes + self.wait_blocks == RESUMES_PLUS_WAIT_BLOCKS
+            && self.exits == EXITS_TOTAL
+            && self.spawn_ok == CHILDREN_TOTAL
+            && self.spawn_enoent == 1
+            && self.spawn_eagain == 1
+            && self.wait_ok == CHILDREN_TOTAL
+            && self.wait_echild == 1
+            && self.reaps == CHILDREN_TOTAL
+            && self.child_exits == 15
+            && self.child_kills == 1
             && self.buddy_delta_frames == BUDDY_DELTA_FRAMES
             && self.init_preemptions >= MIN_PREEMPTIONS_PER_ENTITY
             && self.init_dispatches
-                == self.init_preemptions + self.init_yields + self.init_sleeps + RESUMES_TOTAL + 1
+                == self.init_preemptions
+                    + self.init_yields
+                    + self.init_sleeps
+                    + (4 + 18 + 17 - self.wait_blocks)
+                    + self.wait_blocks
+                    + 1
             && self.init_syscalls == INIT_SYSCALLS_TOTAL
             && self.init_yields == 1
             && self.init_sleeps == 1
@@ -419,17 +453,27 @@ mod tests {
             preemptions: 40,
             deferred_preemptions: 0,
             preempt_min: 4,
-            dispatches: 40 + YIELDS_TOTAL + SLEEPS_TOTAL + RESUMES_TOTAL + ENTITIES,
+            dispatches: 40 + YIELDS_TOTAL + SLEEPS_TOTAL + RESUMES_PLUS_WAIT_BLOCKS + EXITS_TOTAL,
             yields: YIELDS_TOTAL,
             sleeps: SLEEPS_TOTAL,
             wakes: SLEEPS_TOTAL,
             sleep_requested: SLEEP_REQUESTED_TOTAL,
             sleep_observed: SLEEP_REQUESTED_TOTAL,
-            exits: ENTITIES,
-            resumes: RESUMES_TOTAL,
+            exits: EXITS_TOTAL,
+            resumes: RESUMES_PLUS_WAIT_BLOCKS,
+            wait_blocks: 0,
+            spawn_ok: CHILDREN_TOTAL,
+            spawn_enoent: 1,
+            spawn_eagain: 1,
+            wait_ok: CHILDREN_TOTAL,
+            wait_echild: 1,
+            reaps: CHILDREN_TOTAL,
+            child_exits: 15,
+            child_kills: 1,
+            child_preemptions: 0,
             buddy_delta_frames: BUDDY_DELTA_FRAMES,
             init_preemptions: 10,
-            init_dispatches: 10 + 1 + 1 + RESUMES_TOTAL + 1,
+            init_dispatches: 10 + 1 + 1 + 39 + 1,
             init_syscalls: INIT_SYSCALLS_TOTAL,
             init_yields: 1,
             init_sleeps: 1,
@@ -594,7 +638,7 @@ mod tests {
                 init_preemptions: 3,
                 user_preempt_ticks: 3,
                 kernel_worker_ticks: good.kernel_worker_ticks + 7,
-                init_dispatches: 3 + 1 + 1 + RESUMES_TOTAL + 1,
+                init_dispatches: 3 + 1 + 1 + 39 + 1,
                 ..good
             },
             RuntimeEvidence {
@@ -614,7 +658,7 @@ mod tests {
                 ..good
             },
             RuntimeEvidence {
-                resumes: RESUMES_TOTAL - 1,
+                resumes: RESUMES_PLUS_WAIT_BLOCKS - 1,
                 dispatches: good.dispatches - 1,
                 ..good
             },

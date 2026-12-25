@@ -1,6 +1,6 @@
 # ADR-086 — Unified kernel+user dispatcher (NV-01a isolation, NV-01b production flip)
 
-Status: NV-01a accepted in exact-commit CI (see below); NV-01b production flip is a candidate pending exact-commit CI with all 34 smoke profiles. WBS `ZYR.02.03` and `ZYR.03.03`. The Node v0 design assigns ADR-086 to NV-01 as a whole, so NV-01b extends this ADR rather than creating ADR-087 (reserved for NV-02). Version stays 0.0.80. Default ELF (NV-01b local release build): 548,264 B, sha256
+Status: NV-01a and NV-01b accepted in exact-commit CI (NV-01b: PR #22 conflicted with documentation standardization and was closed; PR #23 Runs #427/#428 failed metadata/whitespace gates, Run #429 `51761846321` passed all 34 profiles, squash-merged `5677a34`). WBS `ZYR.02.03` and `ZYR.03.03`. The Node v0 design assigns ADR-086 to NV-01 as a whole, so NV-01b extends this ADR rather than creating ADR-087 (reserved for NV-02). Version stays 0.0.80. Default ELF (NV-01b local release build): 548,264 B, sha256
 `e69fd8d87e03cf7061642e1a19dc8bdf585e57df83cb8b863dd057ff1a0549ca`.
 
 ## Context
