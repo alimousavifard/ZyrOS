@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Replay NV-01b unified production runtime evidence; enforce isolation.
+"""Replay production runtime evidence (NV-01b..NV-04); enforce isolation.
 
 Normal boot (ADR-086) publishes the APIC window permanently into
 the GATE-01 production root, calibrates and audits the LAPIC with
@@ -45,9 +45,9 @@ MIN_PREEMPTIONS = 4
 YIELDS_TOTAL = 33
 SLEEPS_TOTAL = 9
 SLEEP_REQUESTED_TOTAL = 112
-RESUMES_PLUS_WAIT_BLOCKS = 253
-CHILDREN = 19
-EXITS_TOTAL = 24
+RESUMES_PLUS_WAIT_BLOCKS = 260
+CHILDREN = 20
+EXITS_TOTAL = 25
 HEAP_BLOCKS_PER_WORKER = 16
 WORK_UNITS = 6_000_000
 BUDDY_DELTA = 64 + 16 + 5 + 10
@@ -61,6 +61,9 @@ ECHO_CHUNKS = [bytes([b]) for b in b"statux"] + [b"\x08 \x08", b"s", b"\r\n"]
 CONSOLE_PID = 18
 PONG_PID = 19
 PING_PID = 20
+ELF_PID = 21
+ELF_MSG = b"elf-ok\n"
+ELF_CHECKSUM = "0x0b54c0427f9e91aa"
 
 
 def fnv1a64(data):
@@ -83,6 +86,7 @@ def expected_ipc():
     sends[0].append((1, "write", BANNER))
     for chunk in ECHO_CHUNKS:
         sends[0].append((0, "input", chunk))
+    sends[0].append((ELF_PID, "write", ELF_MSG))
     sends[0].append((1, "write", CONSOLE_OK))
     sends[0].append((1, "send", b"\xff"))
     sends[1].append((PONG_PID, "send", msg(0xA0, 4)))
@@ -173,7 +177,7 @@ CONSOLE_LINE = re.compile(
 )
 INIT_EXIT = re.compile(
     r"\[RT-INIT-EXIT\] pid=1 code=0 dispatches=(\d+) "
-    r"syscalls=274 yields=(\d+) terminal=clean"
+    r"syscalls=282 yields=(\d+) terminal=clean"
 )
 SPAWN = re.compile(
     r"\[RT-SPAWN\] pid=(\d+) parent=1 image=(\d+) slot=(\d+) "
@@ -228,6 +232,7 @@ RESULT_FIELDS = (
     "console_out_msgs", "console_out_bytes",
     "console_line_len", "console_injected_bytes",
     "console_serial_bytes", "console_polls",
+    "elf_loads", "elf_rejects",
 )
 RESULT = re.compile(
     r"\[RT-RESULT\] terminal=clean "
@@ -262,9 +267,9 @@ def check_runtime(serial):
         require(serial.count(prefix) == 1, f"wrong {prefix} count")
     require(serial.count("[RT-INIT-WRITE]") == 2,
             "wrong [RT-INIT-WRITE] count")
-    require(serial.count("[RT-IPC-SEND]") == 90, "wrong ipc send count")
-    require(serial.count("[RT-IPC-RECV]") == 90, "wrong ipc recv count")
-    require(serial.count("[RT-CONSOLE-OUT]") == 11,
+    require(serial.count("[RT-IPC-SEND]") == 91, "wrong ipc send count")
+    require(serial.count("[RT-IPC-RECV]") == 91, "wrong ipc recv count")
+    require(serial.count("[RT-CONSOLE-OUT]") == 12,
             "wrong console out count")
     require(serial.count("[RT-LOAD]") == ENTITIES,
             "wrong [RT-LOAD] count")
@@ -272,9 +277,11 @@ def check_runtime(serial):
             "wrong [RT-WAKE] count")
     require(serial.count("[RT-SPAWN]") == CHILDREN, "wrong spawn count")
     require(serial.count("[RT-REAP]") == CHILDREN, "wrong reap count")
-    require(serial.count("[RT-CHILD-EXIT]") == 18, "wrong child exit count")
+    require(serial.count("[RT-CHILD-EXIT]") == 19, "wrong child exit count")
+    require(serial.count("[RT-ELF-LOAD]") == 1, "wrong elf load count")
+    require(serial.count("[RT-ELF-REJECT]") == 1, "wrong elf reject count")
     require(serial.count("[RT-CHILD-KILL]") == 1, "wrong child kill count")
-    require(serial.count("[RT-") == 270,
+    require(serial.count("[RT-") == 278,
             "unexpected extra [RT- records")
 
     base = BASE.search(serial)
@@ -422,7 +429,7 @@ def check_runtime(serial):
     require(v["spawn_ok"] == CHILDREN and v["spawn_enoent"] == 1
             and v["spawn_eagain"] == 1 and v["wait_ok"] == CHILDREN
             and v["wait_echild"] == 1 and v["reaps"] == CHILDREN
-            and v["child_exits"] == 18 and v["child_kills"] == 1
+            and v["child_exits"] == 19 and v["child_kills"] == 1
             and v["buddy_child_frames"] == 10,
             "spawn/wait/reap totals wrong")
     require(sum(v[k] for k in ("trans_kk", "trans_ki", "trans_kc",
@@ -469,11 +476,11 @@ def check_runtime(serial):
     require(v["init_preemptions"] >= MIN_PREEMPTIONS,
             "init preemption floor not met")
     require(v["init_dispatches"] == v["init_preemptions"]
-            + v["init_yields"] + v["init_sleeps"] + 56 + 1
+            + v["init_yields"] + v["init_sleeps"] + 59 + 1
             and int(init_exit.group(1)) == v["init_dispatches"]
             and int(init_exit.group(2)) == v["init_yields"],
             "init dispatch identity or exit record mismatch")
-    require(v["init_syscalls"] == 59 and v["init_yields"] == 1
+    require(v["init_syscalls"] == 62 and v["init_yields"] == 1
             and v["init_sleeps"] == 1 and v["init_wakes"] == 1
             and v["init_sleep_observed"] >= INIT_SLEEP_TICKS,
             "init sleep/yield evidence wrong")
@@ -491,28 +498,30 @@ def check_runtime(serial):
     child_exits = list(CHILD_EXIT.finditer(serial))
     child_kills = list(CHILD_KILL.finditer(serial))
     require(len(spawns) == CHILDREN and len(reaps) == CHILDREN
-            and len(child_exits) == 18 and len(child_kills) == 1,
+            and len(child_exits) == 19 and len(child_kills) == 1,
             "malformed spawn/reap/child records")
-    require([int(m.group(1)) for m in spawns] == list(range(2, 21)),
-            "spawn pids not monotonic 2..20")
+    require([int(m.group(1)) for m in spawns] == list(range(2, 22)),
+            "spawn pids not monotonic 2..21")
     require([int(m.group(2)) for m in spawns]
-            == [1] * 8 + [2] + [1] * 7 + [3, 5, 4],
+            == [1] * 8 + [2] + [1] * 7 + [3, 5, 4, 6],
             "spawn image sequence wrong")
     require([int(m.group(1)) for m in reaps]
-            == list(range(2, 18)) + [PING_PID, PONG_PID, CONSOLE_PID],
+            == list(range(2, 18)) + [PING_PID, PONG_PID, ELF_PID,
+                                     CONSOLE_PID],
             "reap pids not in wait order")
     require([int(m.group(2)) for m in reaps]
-            == [7] * 8 + [270] + [7] * 7 + [21, 22, 0],
+            == [7] * 8 + [270] + [7] * 7 + [21, 22, 42, 0],
             "reap status sequence wrong")
     require(int(child_kills[0].group(1)) == 10,
             "fault child is not pid 10")
     exit_by_pid = {int(m.group(1)): (int(m.group(2)), int(m.group(3)))
                    for m in child_exits}
-    require(len(exit_by_pid) == 18
+    require(len(exit_by_pid) == 19
             and all(exit_by_pid[pid] == (7, 7)
                     for pid in list(range(2, 10)) + list(range(11, 18)))
             and exit_by_pid[PING_PID] == (21, 21)
             and exit_by_pid[PONG_PID] == (22, 22)
+            and exit_by_pid[ELF_PID] == (42, 42)
             and exit_by_pid[CONSOLE_PID] == (0, 0),
             "child exit records wrong")
     baseline_free = free_before - BUDDY_DELTA
@@ -557,7 +566,7 @@ def check_runtime(serial):
             (pid, sender, len(payload), fnv1a64(payload))
             for pid, sender, payload in exp_recvs[chan]],
             f"ipc recv sequence wrong on channel {chan}")
-    require(v["ipc_send_ok"] == 78 and v["ipc_recv_ok"] == 90
+    require(v["ipc_send_ok"] == 78 and v["ipc_recv_ok"] == 91
             and v["ipc_kernel_sends"] == 10
             and v["ipc_send_eagain"] == 1
             and v["ipc_send_epipe"] == 1
@@ -568,13 +577,13 @@ def check_runtime(serial):
             and v["ipc_recv_einval"] == 1,
             "ipc totals wrong")
     console_out = list(CONSOLE_OUT.finditer(serial))
-    exp_out = [BANNER] + ECHO_CHUNKS + [CONSOLE_OK]
+    exp_out = [BANNER] + ECHO_CHUNKS + [ELF_MSG, CONSOLE_OK]
     require([(int(m.group(1)), int(m.group(2)), m.group(3))
              for m in console_out]
             == [(CONSOLE_PID, len(payload), fnv1a64(payload))
                 for payload in exp_out],
             "console out sequence wrong")
-    require(v["console_out_msgs"] == 11
+    require(v["console_out_msgs"] == 12
             and v["console_out_bytes"] == sum(len(p) for p in exp_out)
             and v["console_line_len"] == 6
             and v["console_injected_bytes"] == 9
@@ -588,8 +597,30 @@ def check_runtime(serial):
             and int(line.group(4)) == 9 and int(line.group(5)) == 0,
             "console line record wrong")
     # Real bytes out through the console service.
-    require("ZYROS-INIT\n" in serial and "ZYROS-CONSOLE-OK\n" in serial,
+    require("ZYROS-INIT\n" in serial and "ZYROS-CONSOLE-OK\n" in serial
+            and "elf-ok\n" in serial,
             "console raw output missing")
+
+    # NV-04 ELF loader replay: exact load/reject records and
+    # result totals; the malformed spawn claimed no frames
+    # (Buddy before/after of the ELF spawn/reap pair is the
+    # console-held baseline minus 10).
+    require(
+        f"[RT-ELF-LOAD] pid={ELF_PID} image=6 entry=0x00000000004000b0 "
+        f"segments=2 filesz=338 memsz=387 checksum={ELF_CHECKSUM} "
+        "frames=10" in serial,
+        "elf load record wrong")
+    require("[RT-ELF-REJECT] image=7 class=wx errno=22 frames=0"
+            in serial, "elf reject record wrong")
+    require(v["elf_loads"] == 1 and v["elf_rejects"] == 1,
+            "elf totals wrong")
+    require(int(spawn_by_pid[ELF_PID].group(5)) == baseline_free - 10
+            and int(reap_by_pid[ELF_PID].group(5))
+            == baseline_free - 10,
+            "elf spawn/reap Buddy delta wrong")
+    require(serial.index("[RT-ELF-REJECT]")
+            < serial.index("[RT-ELF-LOAD]"),
+            "elf reject must precede elf load")
 
     wake_ids = []
     for index, match in enumerate(wakes, start=1):

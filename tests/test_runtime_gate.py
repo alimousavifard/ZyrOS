@@ -267,18 +267,27 @@ x[RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63f54c86021707
 [RT-IPC-SEND] pid=0 chan=1 len=6 checksum=0xc4d5696d6cc12c2f via=input
 [RT-IPC-RECV] pid=1 chan=1 len=6 checksum=0xc4d5696d6cc12c2f sender=0
 s[RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63ee4c86020b22
+[RT-ELF-REJECT] image=7 class=wx errno=22 frames=0
+[RT-SPAWN] pid=21 parent=1 image=6 slot=2 root=0x000000000febb000 frames=10 buddy_free_before=64813 buddy_free_after=64803
+[RT-ELF-LOAD] pid=21 image=6 entry=0x00000000004000b0 segments=2 filesz=338 memsz=387 checksum=0x0b54c0427f9e91aa frames=10
+[RT-IPC-SEND] pid=21 chan=0 len=7 checksum=0xd65f8e4034850d0b via=write
+[RT-CHILD-EXIT] pid=21 parent=1 code=42 status=42 zombie=1
+[RT-REAP] pid=21 parent=1 status=42 slot=2 frames=10 buddy_free_before=64803 buddy_free_after=64813
 [RT-IPC-SEND] pid=1 chan=0 len=17 checksum=0xbbe82e431318e959 via=write
 [RT-INIT-WRITE] pid=1 len=17 checksum=0xbbe82e431318e959
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
 [RT-IPC-SEND] pid=1 chan=0 len=1 checksum=0xaf64724c8602eb6e via=send
 [RT-CONSOLE-OUT] pid=18 len=2 checksum=0x083cb407b4f40f36
+[RT-IPC-RECV] pid=18 chan=0 len=7 checksum=0xd65f8e4034850d0b sender=21
+elf-ok
+[RT-CONSOLE-OUT] pid=18 len=7 checksum=0xd65f8e4034850d0b
 [RT-IPC-RECV] pid=18 chan=0 len=17 checksum=0xbbe82e431318e959 sender=1
 ZYROS-CONSOLE-OK
 [RT-CONSOLE-OUT] pid=18 len=17 checksum=0xbbe82e431318e959
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf64724c8602eb6e sender=1
 [RT-CHILD-EXIT] pid=18 parent=1 code=0 status=0 zombie=1
 [RT-REAP] pid=18 parent=1 status=0 slot=1 frames=10 buddy_free_before=64813 buddy_free_after=64823
-[RT-INIT-EXIT] pid=1 code=0 dispatches=87 syscalls=274 yields=1 terminal=clean
+[RT-INIT-EXIT] pid=1 code=0 dispatches=90 syscalls=282 yields=1 terminal=clean
 [RT-WAKE] seq=1 id=1 source=wake-sequence
 [RT-WAKE] seq=2 id=2 source=wake-sequence
 [RT-WAKE] seq=3 id=1 source=wake-sequence
@@ -287,7 +296,7 @@ ZYROS-CONSOLE-OK
 [RT-WAKE] seq=6 id=4 source=wake-sequence
 [RT-WAKE] seq=7 id=3 source=wake-sequence
 [RT-WAKE] seq=8 id=4 source=wake-sequence
-[RT-RESULT] terminal=clean ticks=387 eois=387 isr_evidence=387 spurious=0 kernel_worker_ticks=120 user_quantum_ticks=207 user_preempt_ticks=28 idle_ticks=32 dispatcher_ticks=0 irq_ticks=0 preemptions=57 deferred_preemptions=0 preempt_min=7 preempt_max=28 worker_preempt_min=7 dispatches=376 switches=752 yields=33 sleeps=9 wakes=9 wake_sequence=12132434 sleep_requested=112 sleep_observed=112 sleep_min_slack=0 sleep_max_slack=0 idle_entries=32 idle_dispatches=1 exits=24 resumes=191 first_runs=24 queue_max_len=5 trans_kk=52 trans_ki=34 trans_kc=0 trans_ik=21 trans_ii=36 trans_ic=28 trans_ck=0 trans_ci=17 trans_cc=188 cr3_user_user_loads=150 cr3_loads=250 idle_cr3_loads=1 cr3_setup_loads=12 cr3_total_loads=263 work_total=24000000 lock_acquisitions=128 lock_releases=128 lock_max_depth=1 heap_allocs=64 heap_frees=64 heap_live=0 worker_heap_allocs=64 worker_heap_frees=64 buddy_free_before=64918 buddy_free_after=64823 buddy_delta=95 arena_frames=64 stack_frames=16 table_frames=5 init_frames=10 guard_pages=5 max_watermark=1608 min_headroom=14776 closure_latched=1 masked_lvt=0 svr_writes=0 init_pid=1 init_exit_code=0 init_faults=0 init_preemptions=28 init_dispatches=87 init_syscalls=59 init_yields=1 init_sleeps=1 init_wakes=1 init_sleep_observed=32 init_sleep_slack_max=0 init_write_ok=2 init_write_efault=1 init_write_einval=0 init_enosys=1 init_getpid=1 init_spin=24000000 init_error_mask=3 spawn_ok=19 spawn_enoent=1 spawn_eagain=1 wait_ok=19 wait_echild=1 wait_blocks=11 reaps=19 child_exits=18 child_kills=1 child_preemptions=0 buddy_child_frames=10 ipc_blocks=51 ipc_send_ok=78 ipc_recv_ok=90 ipc_kernel_sends=10 ipc_send_eagain=1 ipc_send_epipe=1 ipc_send_eperm=1 ipc_send_efault=1 ipc_send_einval=2 ipc_recv_efault=1 ipc_recv_einval=1 init_write_epipe=1 console_out_msgs=11 console_out_bytes=40 console_line_len=6 console_injected_bytes=9 console_serial_bytes=0 console_polls=409 init_root=0x000000000ff46000 retained=1 if=0
+[RT-RESULT] terminal=clean ticks=387 eois=387 isr_evidence=387 spurious=0 kernel_worker_ticks=120 user_quantum_ticks=207 user_preempt_ticks=28 idle_ticks=32 dispatcher_ticks=0 irq_ticks=0 preemptions=57 deferred_preemptions=0 preempt_min=7 preempt_max=28 worker_preempt_min=7 dispatches=384 switches=768 yields=33 sleeps=9 wakes=9 wake_sequence=12132434 sleep_requested=112 sleep_observed=112 sleep_min_slack=0 sleep_max_slack=0 idle_entries=32 idle_dispatches=1 exits=25 resumes=198 first_runs=25 queue_max_len=5 trans_kk=52 trans_ki=34 trans_kc=0 trans_ik=21 trans_ii=36 trans_ic=28 trans_ck=0 trans_ci=17 trans_cc=196 cr3_user_user_loads=150 cr3_loads=250 idle_cr3_loads=1 cr3_setup_loads=12 cr3_total_loads=263 work_total=24000000 lock_acquisitions=128 lock_releases=128 lock_max_depth=1 heap_allocs=64 heap_frees=64 heap_live=0 worker_heap_allocs=64 worker_heap_frees=64 buddy_free_before=64918 buddy_free_after=64823 buddy_delta=95 arena_frames=64 stack_frames=16 table_frames=5 init_frames=10 guard_pages=5 max_watermark=1608 min_headroom=14776 closure_latched=1 masked_lvt=0 svr_writes=0 init_pid=1 init_exit_code=0 init_faults=0 init_preemptions=28 init_dispatches=90 init_syscalls=62 init_yields=1 init_sleeps=1 init_wakes=1 init_sleep_observed=32 init_sleep_slack_max=0 init_write_ok=2 init_write_efault=1 init_write_einval=0 init_enosys=1 init_getpid=1 init_spin=24000000 init_error_mask=3 spawn_ok=20 spawn_enoent=1 spawn_eagain=1 wait_ok=20 wait_echild=1 wait_blocks=11 reaps=20 child_exits=19 child_kills=1 child_preemptions=0 buddy_child_frames=10 ipc_blocks=51 ipc_send_ok=78 ipc_recv_ok=91 ipc_kernel_sends=10 ipc_send_eagain=1 ipc_send_epipe=1 ipc_send_eperm=1 ipc_send_efault=1 ipc_send_einval=2 ipc_recv_efault=1 ipc_recv_einval=1 init_write_epipe=1 console_out_msgs=12 console_out_bytes=47 console_line_len=6 console_injected_bytes=9 console_serial_bytes=0 console_polls=409 elf_loads=1 elf_rejects=1 init_root=0x000000000ff46000 retained=1 if=0
 [ OK ] ZyrOS is alive. CPU halted safely.
 """
 
@@ -299,7 +308,7 @@ class RuntimeGateCheckerTests(unittest.TestCase):
         evidence = check_runtime(GOOD)
         self.assertEqual(evidence["ticks"], 387)
         self.assertEqual(evidence["buddy_delta"], 95)
-        self.assertEqual(evidence["dispatches"], 376)
+        self.assertEqual(evidence["dispatches"], 384)
         self.assertEqual(evidence["init_preemptions"], 28)
         self.assertEqual(evidence["root"], "0x0000000000012000")
 
@@ -316,12 +325,12 @@ class RuntimeGateCheckerTests(unittest.TestCase):
             ("preempt_min=7", "preempt_min=3"),
             ("worker_preempt_min=7", "worker_preempt_min=3"),
             ("ticks=387", "ticks=1024"),
-            ("dispatches=376", "dispatches=377"),
-            ("switches=752", "switches=751"),
+            ("dispatches=384", "dispatches=385"),
+            ("switches=768", "switches=767"),
             ("yields=33", "yields=32"),
-            ("exits=24", "exits=23"),
+            ("exits=25", "exits=24"),
             ("wakes=9", "wakes=8"),
-            ("resumes=191", "resumes=190"),
+            ("resumes=198", "resumes=197"),
             ("queue_max_len=5", "queue_max_len=4"),
             ("trans_ki=34", "trans_ki=33"),
             ("cr3_loads=250", "cr3_loads=249"),
@@ -342,7 +351,7 @@ class RuntimeGateCheckerTests(unittest.TestCase):
             ("closure_latched=1", "closure_latched=2"),
             ("init_preemptions=28", "init_preemptions=3"),
             ("init_sleep_observed=32", "init_sleep_observed=31"),
-            ("spawn_ok=19", "spawn_ok=18"),
+            ("spawn_ok=20", "spawn_ok=19"),
             ("spawn_eagain=1", "spawn_eagain=0"),
             ("wait_blocks=11", "wait_blocks=10"),
             ("[RT-REAP] pid=10 parent=1 status=270", "[RT-REAP] pid=10 parent=1 status=7"),
@@ -357,15 +366,22 @@ class RuntimeGateCheckerTests(unittest.TestCase):
             ("entities=5", "entities=4"),
             ("[RT-LOAD] id=5", "[RT-LOAD] id=6"),
             ("ipc_send_ok=78", "ipc_send_ok=77"),
-            ("ipc_recv_ok=90", "ipc_recv_ok=89"),
+            ("ipc_recv_ok=91", "ipc_recv_ok=90"),
             ("ipc_blocks=51", "ipc_blocks=50"),
-            ("console_out_msgs=11", "console_out_msgs=10"),
+            ("console_out_msgs=12", "console_out_msgs=11"),
             ("console_line_len=6", "console_line_len=5"),
             ("console_injected_bytes=9", "console_injected_bytes=8"),
             ("source=injected", "source=serial"),
             ("[RT-IPC-SEND] pid=20 chan=2", "[RT-IPC-SEND] pid=19 chan=2"),
             ("[RT-CONSOLE-OUT] pid=18", "[RT-CONSOLE-OUT] pid=1"),
             ("ZYROS-CONSOLE-OK", "ZYROS-CONSOLE-NO"),
+            ("elf_loads=1", "elf_loads=0"),
+            ("elf_rejects=1", "elf_rejects=0"),
+            ("[RT-ELF-REJECT] image=7 class=wx",
+             "[RT-ELF-REJECT] image=7 class=magic"),
+            ("[RT-ELF-LOAD] pid=21 image=6",
+             "[RT-ELF-LOAD] pid=21 image=7"),
+            ("elf-ok", "elf-no"),
         ]
         for old, new in mutations:
             with self.subTest(old=old):

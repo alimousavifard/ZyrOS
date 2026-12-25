@@ -1,4 +1,55 @@
-## NV-03 — IPC + console service candidate pending CI
+## NV-04 — ELF loader candidate pending CI
+
+NV-03 accepted: PR #26; exact-commit CI Run #440 failed
+only on the known `lapic-expiry` host flake; Run #441
+failed on a stale `[RT-INIT-WRITE]` count pin in the
+APIC replay checker (fixed); Run #442 passed (5m13s,
+all 34 profiles) and the Governance check was green;
+squash-merged to `main` as `46297a7`.
+
+[ADR-089](decisions/ADR-089-elf-loader.md) documents
+NV-04 (`ZYR.02.03`, `ZYR.03.03`): a static, non-PIE
+ELF64 loader over the embedded image table. `PT_LOAD`
+only (`PT_NULL` ignored, `PT_INTERP`/`PT_DYNAMIC`
+rejected); caps 8192-byte file, 8 program headers, 4
+segments, 8192 bytes mapped. The pure parser in
+`src/process.rs` (existing `MODEL=` step reused) rejects
+with one fixed-order class (`size`, `magic`, `class`,
+`data`, `version`, `type`, `machine`, `phdr`,
+`phdr-type`, `segments`, `segment`, `wx`, `overlap`,
+`placement`, `entry`); only R/RX/RW segments survive, so
+W^X holds by construction. Placement is the existing
+child window (executable in the code page, writable in
+the data page, magic/pid slots reserved), so a child
+still claims and returns exactly 10 Buddy frames; bss is
+the zeroed frame tail. Entry ABI v1: `rip = e_entry`,
+`rsp = STACK_TOP`, `rdi = pid`, `rsi = magic`, no
+argv/envp/auxv. Image 6 is a real 535-byte ELF64
+workload (RX text, RW data + bss) that verifies
+getpid/magic/bss, writes `elf-ok` through the console
+service under its spawn grant and exits 42 computed;
+image 7 is its RWX malformed twin. Init spawns image 7
+first: classed `-EINVAL`, `[RT-ELF-REJECT]`, no frames
+claimed, init survives; then image 6 (pid 21),
+`[RT-ELF-LOAD]`, waited and reaped at exit 42, alongside
+the blob services. Host mutation tests plus
+`tests/test_elf_loader.py` (independent Python validator
+over the embedded bytes) cover every rejection class;
+runtime/APIC replay checkers pin the exact ELF records.
+Totals exact: children 20, spawn_ok/wait_ok/reaps 20,
+child_exits 19, child_kills 1, exits 25, init syscalls
+62, total syscalls 282, resumes+wait_blocks+ipc_blocks
+260, ipc_send_ok 78, ipc_recv_ok 91, console_out 12
+messages / 47 bytes, elf_loads 1, elf_rejects 1.
+Profile count stays 34; no `ci.yml` change. Default ELF
+578,880 B, sha256 `8431e46c8b03b18f5b321eafe058de29f456ba253a49a36a9c8152c63f5cec8a` (local release build). Require
+exact-commit CI with all 34 profiles before accepting
+NV-04. Node v0 is not complete: supervision, operator
+commands, storage and the demo gate remain later
+packages.
+
+## Historical NV-03 candidate before CI Run #442
+
 
 NV-02 accepted: PR #25; exact-commit CI Runs #435, #436
 and #437 failed only on the known `lapic-expiry` host
