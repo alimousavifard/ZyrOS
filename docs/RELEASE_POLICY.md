@@ -1,7 +1,7 @@
 # ZyrOS Release Policy
 
-**Status:** Project release policy  
-**Policy version:** 1.0  
+**Status:** Project release policy\
+**Policy version:** 1.0\
 **Effective:** 2026-12-25
 
 This document is the authoritative policy for versioning, validating, packaging, publishing, and maintaining every public ZyrOS release. A GitHub Release is a delivery record, not a progress announcement. A successful build, isolated test, or completed work package does not alone authorize publication.
@@ -211,9 +211,9 @@ Every public release follows this structure:
 ~~~markdown
 ## ZyrOS vX.Y.Z-stage.N
 
-**Release channel:** Alpha / Beta / Release Candidate / Stable  
-**Source commit:** FULL_SHA  
-**CI validation:** WORKFLOW_RUN_URL  
+**Release channel:** Alpha / Beta / Release Candidate / Stable
+**Source commit:** FULL_SHA
+**CI validation:** WORKFLOW_RUN_URL
 **Kernel package:** zyros-kernel X.Y.Z
 
 ### Summary

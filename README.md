@@ -26,6 +26,8 @@
 We are building the foundations in the open and welcome people who want to help shape what an agent-native operating system should become.
 
 > **Project stage:** Active experimental development. ZyrOS is not yet a production-ready desktop, mobile, or server operating system. The implementation status and validation boundaries are documented below.
+>
+> **Kernel package version:** `0.0.80`
 
 ## Why ZyrOS?
 
@@ -70,8 +72,9 @@ Validated milestones include:
 - Ring 3 entry and exit, process isolation, and syscall ABI v0.
 - User-process timer preemption and sleep.
 - A live production runtime with kernel workers and an embedded init process (PID 1).
+- A unified kernel-and-user dispatcher proven in isolation (NV-01a, ADR-086, CI Run #412, 34 profiles).
 
-The unified kernel-and-user dispatcher is developed as a separate candidate profile; it is not the accepted production scheduling path.
+NV-01b (ADR-086) is a candidate pending exact-commit CI: it flips the unified dispatcher into normal boot, running the kernel workers and init (PID 1) concurrently in one FIFO queue with one timer arming and a controlled `terminal=clean` stop. Until that CI passes, it is not the accepted production scheduling path.
 
 **What this does not mean:** ZyrOS is not yet a generally usable OS. Filesystem, storage, networking, drivers, essential platform services, the Intelligence Core runtime, Device Fabric runtime, and the production user experience remain significant work. QEMU validation is not broad physical-hardware compatibility.
 

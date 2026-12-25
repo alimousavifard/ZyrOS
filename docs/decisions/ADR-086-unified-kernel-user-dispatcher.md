@@ -1,18 +1,13 @@
-# ADR-086 — Unified kernel+user dispatcher in isolation
+# ADR-086 — Unified kernel+user dispatcher (NV-01a isolation, NV-01b production flip)
 
-Status: NV-01a candidate, pending exact-commit CI with all 34
-smoke profiles. WBS `ZYR.02.03` and `ZYR.03.03`. This is the
-first Node v0 mechanism package: one run queue dispatching
-kernel workers and user processes together, proven in a new
-isolated profile `unified-sched` (34th) before any production
-flip (NV-01b). The normal boot is unchanged: the default ELF
-is byte-identical to GATE-02b (548,224 B, sha256
-`356fef87d126f152a2de138b8fde0e9dd87bdd65a75350598ad268b75007dc5b`,
-local release build). Version stays 0.0.80.
+Status: NV-01a accepted in exact-commit CI (see below); NV-01b production flip is a candidate pending exact-commit CI with all 34 smoke profiles. WBS `ZYR.02.03` and `ZYR.03.03`. The Node v0 design assigns ADR-086 to NV-01 as a whole, so NV-01b extends this ADR rather than creating ADR-087 (reserved for NV-02). Version stays 0.0.80. Default ELF (NV-01b local release build): 548,264 B, sha256
+`e69fd8d87e03cf7061642e1a19dc8bdf585e57df83cb8b863dd057ff1a0549ca`.
 
 ## Context
 
-GATE-02b acceptance is bundled with this package: exact-commit
+NV-01a accepted: PR #21; exact-commit CI Run #409 (51672441202, 4m1s) failed at the final unified replay because the checker rejected the designed `[RT-SKIP]` in the Buddy capacity logs (fixed); Runs #410/#411 failed on a `lapic-expiry` host flake (local evidence: 10/10 clean unloaded, 3/5 failures under CPU load with `held_tokens=3`, cfg isolation verified); Run #412 (51743834001, 4m24s, all 34 profiles) passed; squash-merged to `main` as `6914536`.
+
+GATE-02b acceptance was bundled with this package: exact-commit
 CI Run #407 (`51658720873`, 12m44s, all 33 profiles) passed;
 PR #20 squash-merged to `main` as
 `80df46298dbe71b866beb247e2b0d17daf3974f0` on 2026-12-24.
@@ -22,10 +17,10 @@ root under the live tick after the worker phase, with
 STATUS, README, PROJECT_COMPLETION, WBS, ADR-085 and the
 decisions index.
 
-Production still runs two sequential phases with two
+Production ran two sequential phases with two
 dispatchers: schedpol kernel workers, then solo init. Node v0
 needs one dispatcher owning one queue with both entity kinds.
-NV-01a proves that mechanism in isolation, reusing the proven
+NV-01a proved that mechanism in isolation, reusing the proven
 engines: schedpol (KS-01b) worker script/heap/lock, user
 preemption (UM-02b) entry/syscall/tick machinery, CR3-02
 guarded worker stacks under a candidate root, and the
@@ -117,9 +112,8 @@ their probe engines are gated out under it):
 - Timer arm/close callback failure is a retained halt
   (`[USCHED-FAIL]`) rather than an abort snapshot return;
   the checker requires FAIL absent on a clean run.
-- This proves the mechanism in isolation only. Production
-  still runs the two GATE-02 phases; the unified dispatcher
-  reaches normal boot in NV-01b, not here.
+- NV-01a proved the mechanism in isolation only; the
+  production flip is NV-01b below.
 
 ## Consequences
 
@@ -152,6 +146,70 @@ boot (RT records present, ticks 151, buddy delta 95),
 (ticks 198), `cr3-scheduler` (ticks 155). All 13 `MODEL=`
 host steps pass standalone (unified model 8 tests; timer
 lifecycle 135 including the unified probe mocks). Default
-ELF byte-identical to GATE-02b as recorded above. Exact-
-commit CI with all 34 profiles is still required before
-accepting NV-01a.
+ELF byte-identical to GATE-02b as recorded above. Exact-commit CI then accepted NV-01a as recorded in Context.
+
+## NV-01b — production flip (candidate pending exact-commit CI)
+
+Normal boot now runs one unified dispatcher instead of the two
+sequential GATE-02 phases and their timer-gate swap. The four
+schedpol kernel workers (ids 1-4, guarded stacks, full
+compute/yield/sleep/heap-lock script) and embedded init (id 5,
+pid 1, cloned root, GATE-02b proof script unchanged: getpid=1,
+banner write length+checksum, compute with preemptions,
+sleep(32), yield, `-EFAULT`/`-ENOSYS` probes, exit(0)) are
+queued together in one FIFO queue (Q=4) before the single
+arming and are concurrent from the first dispatch. One
+permanent gate set (timer 0x40, spurious 0xFF, syscall 0x80),
+one arm, one controlled stop: `terminal=clean` on init
+exit(0) with all workers exited; an authorized init fault is
+`terminal=kill` (kernel alive, no restart, workers complete);
+a non-zero init exit is `terminal=fail`; the checker rejects
+kill/fail. Tick classification is exactly once across
+kernel_worker/user_quantum/user_preempt/idle with
+dispatcher/IRQ ticks asserted 0, EOI exactly once before any
+switch, CR3 loaded only on required root transitions, idle
+entry, and at most one teardown restore (`cr3_setup_loads`
+0 or 1; there is no initial setup load because boot already
+runs on the production root). Sleep/wake is unified
+(9 sleeps/wakes, requested 112 ticks, observed >= requested,
+slack recorded never capped). Evidence stays count-based
+with the 1024-tick watchdog and no late timing bound.
+
+Records extend `[RT-`: `[RT-BASE]` (workers=4 users=1
+entities=5), `[RT-APIC]`, `[RT-INIT-BASE]`, five `[RT-LOAD]`
+(four workers + init, all before `[RT-LIVE]`, proving queue
+composition at arming), one `[RT-LIVE]`, `[RT-INIT-WRITE]`,
+`[RT-INIT-EXIT]`, eight `[RT-WAKE]`, one `[RT-RESULT]`
+(20 records; `[RT-INIT-LIVE]` is gone and the checker rejects
+it as stale). `scripts/check_runtime_gate.py` replays the
+unified identities: classification sum, dispatch-end
+identity, root-transition matrix with
+`cr3_loads = trans_ku + trans_uk`, exact script totals
+(yields 33, sleeps/wakes 9, resumes 4, exits 5, queue max 5),
+exact Buddy delta 95, and init evidence. Isolated profiles
+assert zero `[RT-` records except exactly one designed
+`[RT-SKIP] class=buddy-capacity retained=1` in each of the
+four Buddy capacity-fallback logs (the Run #409 lesson:
+replay covers the capacity classes). Profile count stays
+34; `unified-sched` remains as the isolated regression proof.
+
+Accounting change: worker TCBs are static (unified design),
+so production heap allocs/frees are 64/64 and heap-lock
+acquisitions/releases 128/128, not the GATE-02a 72/72 and
+144/144 that included heap-allocated capacity TCBs. Idle is
+classified but not floored above zero: concurrent
+workers+init do not force an all-blocked window by script
+construction (unlike the NV-01a staggered sleeps);
+`idle_dispatches <= idle_entries` still holds, and local
+boots observed idle_ticks=32 (init's sleep after workers
+finish) without that being claimed as a guarantee.
+`deferred_preemptions` was 0 in every local boot and is not
+claimed. No spawn, IPC, console, priority or networking;
+those remain later Node v0 packages (NV-02 is ADR-087).
+
+Local validation (QEMU 8.2.2): normal boot 12/12 PASS with
+the runtime checker clean each time (ticks 246-274,
+preemptions 52-59, init preemptions 23-30, dispatches
+103-110, idle_ticks 32, deferred 0, Buddy delta 95).
+Exact-commit CI with all 34 profiles is still required
+before accepting NV-01b.

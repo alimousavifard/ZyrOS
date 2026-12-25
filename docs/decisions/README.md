@@ -81,6 +81,6 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [083](ADR-083-production-cr3-activation.md) | Production CR3 activation after verified rollback | GATE-01 accepted in CI run 51638438635 (PR #18, merged efa5f47) |
 | [084](ADR-084-production-runtime-tick-scheduler.md) | Live production runtime: tick and scheduler in normal boot | GATE-02a accepted in CI run 51652696895 (PR #19, merged c76f036) |
 | [085](ADR-085-production-init-process.md) | Embedded init process in normal boot | GATE-02b accepted in CI Run #407 (51658720873, PR #20, merged 80df462) |
-| [086](ADR-086-unified-kernel-user-dispatcher.md) | Unified kernel+user dispatcher in isolation | NV-01a candidate pending CI (34th profile) |
+| [086](ADR-086-unified-kernel-user-dispatcher.md) | Unified kernel+user dispatcher (isolation + production flip) | NV-01a accepted Run #412 (PR #21, `6914536`); NV-01b candidate pending CI (34 profiles) |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.

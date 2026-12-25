@@ -1525,32 +1525,36 @@ else
   fi
 fi
 
-# GATE-02: the live production runtime runs in the normal
+# NV-01b: the unified live production runtime runs in the normal
 # profile only. Capacity-fallback profiles carry exactly one
 # [RT-SKIP]; every other isolated profile carries zero [RT-.
 if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
-  for RT_RECORD in '[RT-BASE]' '[RT-APIC]' '[RT-LIVE]' '[RT-INIT-BASE]' '[RT-INIT-LIVE]' '[RT-INIT-WRITE]' '[RT-INIT-EXIT]' '[RT-RESULT]'; do
+  for RT_RECORD in '[RT-BASE]' '[RT-APIC]' '[RT-INIT-BASE]' '[RT-LIVE]' '[RT-INIT-WRITE]' '[RT-INIT-EXIT]' '[RT-RESULT]'; do
     if [[ "$(grep -Fc "$RT_RECORD" "$SERIAL_LOG" 2>/dev/null || true)" -ne 1 ]]; then
-      echo "BOOT DIAGNOSIS: GATE-02 record $RT_RECORD is missing or duplicated in normal boot." >&2
+      echo "BOOT DIAGNOSIS: NV-01b record $RT_RECORD is missing or duplicated in normal boot." >&2
       exit 1
     fi
   done
+  if [[ "$(grep -Fc '[RT-LOAD]' "$SERIAL_LOG" 2>/dev/null || true)" -ne 5 ]]; then
+    echo "BOOT DIAGNOSIS: NV-01b load evidence is not exactly five records." >&2
+    exit 1
+  fi
   if [[ "$(grep -Fc '[RT-WAKE]' "$SERIAL_LOG" 2>/dev/null || true)" -ne 8 ]]; then
-    echo "BOOT DIAGNOSIS: GATE-02 wake evidence is not exactly eight records." >&2
+    echo "BOOT DIAGNOSIS: NV-01b wake evidence is not exactly eight records." >&2
     exit 1
   fi
-  if grep -Fq -e '[RT-FAIL]' -e '[RT-SKIP]' -e '[RT-INIT-KILL]' "$SERIAL_LOG" 2>/dev/null; then
-    echo "BOOT DIAGNOSIS: GATE-02 failure, skip or init-kill record present in normal boot." >&2
+  if grep -Fq -e '[RT-FAIL]' -e '[RT-SKIP]' -e '[RT-INIT-KILL]' -e '[RT-INIT-LIVE]' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: NV-01b failure, skip, init-kill or stale init-live record present in normal boot." >&2
     exit 1
   fi
-  if ! grep -Eq '\[RT-RESULT\] terminal=clean ticks=[1-9][0-9]* .*spurious=0 kernel_ticks=0 .*buddy_delta=95 .*retained=1 if=0' "$SERIAL_LOG" 2>/dev/null; then
-    echo "BOOT DIAGNOSIS: GATE-02 clean terminal evidence is missing or inconsistent." >&2
+  if ! grep -Eq '\[RT-RESULT\] terminal=clean ticks=[1-9][0-9]* .*spurious=0 .*dispatcher_ticks=0 irq_ticks=0 .*buddy_delta=95 .*retained=1 if=0' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: NV-01b clean terminal evidence is missing or inconsistent." >&2
     exit 1
   fi
   if ! grep -Fq '[DEBUG] ZYROS_RUNTIME_LIVE' "$DEBUGCON_LOG" 2>/dev/null \
-      || ! grep -Fq '[DEBUG] ZYROS_RUNTIME_INIT_LIVE' "$DEBUGCON_LOG" 2>/dev/null \
+      || ! grep -Fq '[DEBUG] ZYROS_RUNTIME_LOAD' "$DEBUGCON_LOG" 2>/dev/null \
       || ! grep -Fq '[DEBUG] ZYROS_RUNTIME_DONE' "$DEBUGCON_LOG" 2>/dev/null; then
-    echo "BOOT DIAGNOSIS: GATE-02 runtime debug markers were not found." >&2
+    echo "BOOT DIAGNOSIS: NV-01b runtime debug markers were not found." >&2
     exit 1
   fi
 elif [[ -n "$EXPECT_BUDDY_CAPACITY_FALLBACK" ]]; then
@@ -1561,7 +1565,7 @@ elif [[ -n "$EXPECT_BUDDY_CAPACITY_FALLBACK" ]]; then
   fi
 else
   if grep -Fq '[RT-' "$SERIAL_LOG" 2>/dev/null; then
-    echo "BOOT DIAGNOSIS: GATE-02 runtime records contaminate an isolated profile." >&2
+    echo "BOOT DIAGNOSIS: NV-01b runtime records contaminate an isolated profile." >&2
     exit 1
   fi
 fi

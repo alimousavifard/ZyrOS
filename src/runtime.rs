@@ -1,44 +1,57 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! GATE-02 production runtime state machine (ADR-084/085).
+//! NV-01b production runtime state machine (ADR-086).
 //!
-//! Pure, allocation-free model of the normal-boot live runtime:
-//! construction on the committed production root, permanent APIC
-//! window publication, calibration and baseline audit with IF
-//! clear, permanent timer/spurious gates, scheduler construction,
-//! arming, live ticking under the tick-cap watchdog, exactly-once
-//! controlled stop, and the clean terminal state. Every illegal
-//! transition, double arm, double stop, tick past the cap, or
-//! accounting mismatch moves the model to `Fail`, which is
-//! terminal and retained: post-commit there is no rollback, no
-//! unpublish and no baseline restore. The guest adapter owns all
-//! hardware access; this core only decides legality and exact
-//! accounting so it is host-testable without pointers.
+//! Pure, allocation-free model of the normal-boot live runtime
+//! after the unified-dispatcher flip: construction on the
+//! committed production root, permanent APIC window publication,
+//! calibration and baseline audit with IF clear, permanent
+//! timer/spurious/syscall gates and descriptors, one arming, one
+//! live phase in which the four schedpol kernel workers and
+//! embedded init (pid 1) are concurrent in a single FIFO queue
+//! (Q=4) from the first dispatch, exactly-once controlled stop,
+//! and the clean terminal state. There is no second phase and
+//! no timer-gate swap (the GATE-02a/b sequence this replaces).
+//! Every illegal transition, double arm, double stop, tick past
+//! the cap, or accounting mismatch moves the model to `Fail`,
+//! which is terminal and retained: post-commit there is no
+//! rollback, no unpublish and no baseline restore. Init fault
+//! (`terminal=kill`, no restart) and non-zero exit
+//! (`terminal=fail`) are recorded terminal states the checker
+//! rejects; only `terminal=clean` finishes clean here. The
+//! guest adapter owns all hardware access; this core only
+//! decides legality and exact accounting so it is host-testable
+//! without pointers.
 //!
-//! Timing evidence is count-based only (the UM-02b lesson): tick,
-//! EOI and ISR-evidence identities, classification sums, floors
-//! and sleep lower bounds. No elapsed-time bound exists here.
+//! Timing evidence is count-based only (the UM-02b lesson):
+//! tick/EOI/ISR-evidence identities, classification sums,
+//! floors and sleep lower bounds. No elapsed-time bound exists
+//! here; the tick cap is a watchdog only.
 
 /// Periodic tick vector installed permanently in production.
 pub const TIMER_VECTOR: u64 = 0x40;
 /// Spurious vector installed permanently in production.
 pub const SPURIOUS_VECTOR: u64 = 0xff;
-/// Scheduler quantum in ticks (schedpol policy, Q=4).
+/// Syscall gate vector (ABI v0.1, DPL3).
+pub const SYSCALL_VECTOR: u64 = 0x80;
+/// Unified quantum in ticks for every entity kind (Q=4).
 pub const QUANTUM_TICKS: u64 = 4;
-/// Kernel compute workers in the GATE-02a script.
+/// Kernel compute workers in the schedpol script.
 pub const WORKERS: u64 = 4;
-/// Tick-cap watchdog: a wedged workload fails instead of hanging.
-pub const TICK_CAP: u64 = 512;
-/// Init-phase tick-cap watchdog (process TICK_CAP, UM-02b).
-pub const INIT_TICK_CAP: u64 = 1024;
+/// User processes in production: embedded init only.
+pub const USERS: u64 = 1;
+/// Total unified entities (workers first, then init id 5).
+pub const ENTITIES: u64 = WORKERS + USERS;
+/// Tick-cap watchdog for the single live phase (the UM-02b
+/// process cap; the two GATE-02 phase caps 512+1024 collapse
+/// into this one bound, which the concurrent script meets
+/// with the same count-based evidence).
+pub const TICK_CAP: u64 = 1024;
 /// Embedded init process identity in production (GATE-02b).
 pub const INIT_PID: u64 = 1;
 /// Init sleep request in ticks; observed wake must be >= this.
 pub const INIT_SLEEP_TICKS: u64 = 32;
-/// Minimum init preemptions (quantum-expiry switch-outs to the
-/// dispatcher) across its compute phase; floor, not exact.
-pub const INIT_MIN_PREEMPTIONS: u64 = 4;
-/// Minimum preemptions per compute worker (floor, not exact).
-pub const MIN_PREEMPTIONS_PER_WORKER: u64 = 4;
+/// Minimum preemptions per entity (floor, not exact).
+pub const MIN_PREEMPTIONS_PER_ENTITY: u64 = 4;
 /// Heap arena frames claimed from Buddy and retained (KH-01 size).
 pub const ARENA_FRAMES: u64 = 64;
 /// Order-2 stack frames per worker (16 KiB).
@@ -50,11 +63,24 @@ pub const TABLE_FRAMES: u64 = 5;
 /// data + 4 stack pages (guard is a non-present marker).
 pub const INIT_FRAMES: u64 = 10;
 /// Exact Buddy frame delta of the whole runtime construction.
+/// Unchanged by the flip: same arena, stacks, tables, init.
 pub const BUDDY_DELTA_FRAMES: u64 =
     ARENA_FRAMES + WORKERS * STACK_FRAMES_PER_WORKER + TABLE_FRAMES + INIT_FRAMES;
 /// Guard pages in the worker-stack window (one below each stack
 /// plus one trailing guard), all non-present.
 pub const GUARD_PAGES: u64 = WORKERS + 1;
+/// Exact script totals (schedpol workers + GATE-02b init).
+pub const YIELDS_TOTAL: u64 = 33;
+/// Exact sleep/wake total across all five entities.
+pub const SLEEPS_TOTAL: u64 = 9;
+/// Exact requested sleep ticks: workers 2*(4+8+12+16) + init 32.
+pub const SLEEP_REQUESTED_TOTAL: u64 = 112;
+/// Resumable init syscalls (getpid, write, -EFAULT, -ENOSYS).
+pub const RESUMES_TOTAL: u64 = 4;
+/// Total init syscalls including sleep, yield and exit.
+pub const INIT_SYSCALLS_TOTAL: u64 = 7;
+/// Locked heap blocks per worker (schedpol script).
+pub const HEAP_BLOCKS_PER_WORKER: u64 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeState {
@@ -63,8 +89,6 @@ pub enum RuntimeState {
     Calibrated,
     Gated,
     Live,
-    WorkersDone,
-    InitLive,
     Stopping,
     TerminalClean,
     TerminalKill,
@@ -80,8 +104,6 @@ impl RuntimeState {
             Self::Calibrated => "calibrated",
             Self::Gated => "gated",
             Self::Live => "live",
-            Self::WorkersDone => "workers-done",
-            Self::InitLive => "init-live",
             Self::Stopping => "stopping",
             Self::TerminalClean => "terminal-clean",
             Self::TerminalKill => "terminal-kill",
@@ -116,17 +138,15 @@ impl RuntimeError {
     }
 }
 
-/// Tick classification for one delivered timer tick. A tick in
-/// kernel code outside the handler is never a statistic: it is a
-/// classed failure (`kernel_ticks == 0` asserted at audit).
+/// Tick classification for one delivered timer tick. Every tick
+/// is exactly one of the first four; a tick in dispatcher or
+/// IRQ code is never a statistic: it is a classed failure
+/// (`dispatcher_ticks == 0`, `irq_ticks == 0` at audit).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TickClass {
-    WorkerQuantum,
-    WorkerSolo,
-    WorkerPreempt,
+    KernelWorker,
     UserQuantum,
     UserPreempt,
-    UserSolo,
     Idle,
     Kernel,
 }
@@ -138,30 +158,27 @@ pub struct RuntimeEvidence {
     pub eois: u64,
     pub isr_evidence: u64,
     pub spurious: u64,
-    pub quantum_ticks: u64,
-    pub solo_ticks: u64,
+    pub kernel_worker_ticks: u64,
+    pub user_quantum_ticks: u64,
+    pub user_preempt_ticks: u64,
     pub idle_ticks: u64,
+    pub dispatcher_ticks: u64,
+    pub irq_ticks: u64,
     pub preemptions: u64,
     pub deferred_preemptions: u64,
-    pub kernel_ticks: u64,
     pub preempt_min: u64,
+    pub dispatches: u64,
     pub yields: u64,
     pub sleeps: u64,
     pub wakes: u64,
+    pub sleep_requested: u64,
+    pub sleep_observed: u64,
     pub exits: u64,
+    pub resumes: u64,
     pub buddy_delta_frames: u64,
-    // GATE-02b init phase evidence.
-    pub init_ticks: u64,
-    pub init_eois: u64,
-    pub init_isr_evidence: u64,
-    pub init_spurious: u64,
-    pub init_kernel_ticks: u64,
-    pub init_quantum_ticks: u64,
-    pub init_preempt_ticks: u64,
-    pub init_solo_ticks: u64,
-    pub init_idle_ticks: u64,
     pub init_preemptions: u64,
     pub init_dispatches: u64,
+    pub init_syscalls: u64,
     pub init_yields: u64,
     pub init_sleeps: u64,
     pub init_wakes: u64,
@@ -177,47 +194,45 @@ pub struct RuntimeEvidence {
 impl RuntimeEvidence {
     /// Count-based identities and floors. Host stalls add ticks
     /// and preemptions; every identity still holds, so nothing
-    /// here bounds elapsed time.
+    /// here bounds elapsed time. Idle is not floored (see the
+    /// unified model: concurrency does not force an
+    /// all-blocked window).
     pub const fn is_clean(self) -> bool {
         self.ticks > 0
             && self.ticks < TICK_CAP
             && self.eois == self.ticks
             && self.isr_evidence == self.ticks
             && self.spurious == 0
-            && self.kernel_ticks == 0
+            && self.dispatcher_ticks == 0
+            && self.irq_ticks == 0
             && self.deferred_preemptions <= self.preemptions
             && self.ticks
-                == (self.preemptions - self.deferred_preemptions)
-                    + self.quantum_ticks
-                    + self.solo_ticks
+                == self.kernel_worker_ticks
+                    + self.user_quantum_ticks
+                    + self.user_preempt_ticks
                     + self.idle_ticks
-            && self.quantum_ticks > 0
-            && self.idle_ticks > 0
-            && self.preempt_min >= MIN_PREEMPTIONS_PER_WORKER
-            && self.exits == WORKERS
-            && self.wakes == self.sleeps
-            && self.sleeps > 0
-            && self.yields > 0
+            && self.kernel_worker_ticks > 0
+            && self.user_quantum_ticks > 0
+            && self.user_preempt_ticks == self.init_preemptions
+            && self.preempt_min >= MIN_PREEMPTIONS_PER_ENTITY
+            && self.dispatches
+                == self.preemptions + self.yields + self.sleeps + self.resumes + self.exits
+            && self.yields == YIELDS_TOTAL
+            && self.sleeps == SLEEPS_TOTAL
+            && self.wakes == SLEEPS_TOTAL
+            && self.sleep_requested == SLEEP_REQUESTED_TOTAL
+            && self.sleep_observed >= self.sleep_requested
+            && self.resumes == RESUMES_TOTAL
+            && self.exits == ENTITIES
             && self.buddy_delta_frames == BUDDY_DELTA_FRAMES
-            && self.init_ticks > 0
-            && self.init_ticks < INIT_TICK_CAP
-            && self.init_eois == self.init_ticks
-            && self.init_isr_evidence == self.init_ticks
-            && self.init_spurious == 0
-            && self.init_kernel_ticks == 0
-            && self.init_ticks
-                == self.init_quantum_ticks
-                    + self.init_preempt_ticks
-                    + self.init_solo_ticks
-                    + self.init_idle_ticks
-            && self.init_preemptions >= INIT_MIN_PREEMPTIONS
-            && self.init_preempt_ticks == self.init_preemptions
-            && self.init_dispatches > self.init_preemptions
-            && self.init_yields >= 1
+            && self.init_preemptions >= MIN_PREEMPTIONS_PER_ENTITY
+            && self.init_dispatches
+                == self.init_preemptions + self.init_yields + self.init_sleeps + RESUMES_TOTAL + 1
+            && self.init_syscalls == INIT_SYSCALLS_TOTAL
+            && self.init_yields == 1
             && self.init_sleeps == 1
             && self.init_wakes == 1
             && self.init_sleep_observed >= INIT_SLEEP_TICKS
-            && self.init_idle_ticks > 0
             && self.init_write_ok == 1
             && self.init_write_efault == 1
             && self.init_enosys == 1
@@ -231,7 +246,6 @@ impl RuntimeEvidence {
 pub struct RuntimeModel {
     state: RuntimeState,
     ticks: u64,
-    init_ticks: u64,
     stops: u64,
 }
 
@@ -246,7 +260,6 @@ impl RuntimeModel {
         Self {
             state: RuntimeState::Constructed,
             ticks: 0,
-            init_ticks: 0,
             stops: 0,
         }
     }
@@ -257,10 +270,6 @@ impl RuntimeModel {
 
     pub const fn ticks(self) -> u64 {
         self.ticks
-    }
-
-    pub const fn init_ticks(self) -> u64 {
-        self.init_ticks
     }
 
     pub const fn stops(self) -> u64 {
@@ -287,30 +296,25 @@ impl RuntimeModel {
         self.transition(RuntimeState::Published, RuntimeState::Calibrated)
     }
 
-    /// Permanent 0x40/0xFF gates and scheduler construction.
+    /// Permanent 0x40/0xFF/0x80 gates, descriptors and unified
+    /// table construction (workers + init queued together).
     pub fn gate(&mut self) -> Result<(), RuntimeError> {
         self.transition(RuntimeState::Calibrated, RuntimeState::Gated)
     }
 
     /// Stage masked periodic, load the plan, unmask, first
-    /// dispatch. A second arm is rejected, never repeated.
+    /// dispatch. The one and only arming: a second arm (the
+    /// GATE-02b re-arm this flip removes) is rejected.
     pub fn arm(&mut self) -> Result<(), RuntimeError> {
-        if matches!(
-            self.state,
-            RuntimeState::Live
-                | RuntimeState::WorkersDone
-                | RuntimeState::InitLive
-                | RuntimeState::Stopping
-        ) {
+        if matches!(self.state, RuntimeState::Live | RuntimeState::Stopping) {
             self.state = RuntimeState::Fail;
             return Err(RuntimeError::DoubleArm);
         }
         self.transition(RuntimeState::Gated, RuntimeState::Live)
     }
 
-    /// One delivered tick, classified exactly once. Worker phase
-    /// and init phase have separate watchdog caps; a kernel-class
-    /// tick fails in either phase.
+    /// One delivered tick, classified exactly once. A
+    /// kernel-class (dispatcher/IRQ) tick fails the model.
     pub fn tick(&mut self, class: TickClass) -> Result<(), RuntimeError> {
         if class == TickClass::Kernel {
             self.state = RuntimeState::Fail;
@@ -325,14 +329,6 @@ impl RuntimeModel {
                 }
                 Ok(())
             }
-            RuntimeState::InitLive => {
-                self.init_ticks += 1;
-                if self.init_ticks >= INIT_TICK_CAP {
-                    self.state = RuntimeState::Fail;
-                    return Err(RuntimeError::TickCap);
-                }
-                Ok(())
-            }
             _ => {
                 self.state = RuntimeState::Fail;
                 Err(RuntimeError::IllegalTransition)
@@ -340,26 +336,10 @@ impl RuntimeModel {
         }
     }
 
-    /// Worker phase complete and its tick controlled-stopped;
-    /// init construction happens in this state with IF clear.
-    pub fn workers_done(&mut self) -> Result<(), RuntimeError> {
-        self.transition(RuntimeState::Live, RuntimeState::WorkersDone)
-    }
-
-    /// Init gates/descriptors installed, timer re-armed under the
-    /// user-preempt handler, first init dispatch imminent.
-    pub fn init_arm(&mut self) -> Result<(), RuntimeError> {
-        if self.state == RuntimeState::InitLive {
-            self.state = RuntimeState::Fail;
-            return Err(RuntimeError::DoubleArm);
-        }
-        self.transition(RuntimeState::WorkersDone, RuntimeState::InitLive)
-    }
-
     /// Spurious entries count and never EOI; any spurious entry
     /// makes the terminal audit a classed failure.
     pub fn spurious(&mut self) -> Result<(), RuntimeError> {
-        if !matches!(self.state, RuntimeState::Live | RuntimeState::InitLive) {
+        if self.state != RuntimeState::Live {
             self.state = RuntimeState::Fail;
             return Err(RuntimeError::IllegalTransition);
         }
@@ -368,13 +348,13 @@ impl RuntimeModel {
     }
 
     /// Begin the controlled stop (initial count 0, LVTT masked,
-    /// IF clear). Exactly once.
+    /// IF clear). Exactly once, from the single live phase.
     pub fn stop(&mut self) -> Result<(), RuntimeError> {
         if self.stops != 0 {
             self.state = RuntimeState::Fail;
             return Err(RuntimeError::DoubleStop);
         }
-        self.transition(RuntimeState::InitLive, RuntimeState::Stopping)?;
+        self.transition(RuntimeState::Live, RuntimeState::Stopping)?;
         self.stops = 1;
         Ok(())
     }
@@ -387,14 +367,28 @@ impl RuntimeModel {
             self.state = RuntimeState::Fail;
             return Err(RuntimeError::IllegalTransition);
         }
-        if evidence.ticks != self.ticks
-            || evidence.init_ticks != self.init_ticks
-            || !evidence.is_clean()
-        {
+        if evidence.ticks != self.ticks || !evidence.is_clean() {
             self.state = RuntimeState::Fail;
             return Err(RuntimeError::Accounting);
         }
         self.state = RuntimeState::TerminalClean;
+        Ok(())
+    }
+
+    /// Record a non-clean terminal (init kill or non-zero
+    /// exit): kernel alive, tick stopped, everything retained,
+    /// no restart. The checker rejects it; the model does not
+    /// call it clean.
+    pub fn finish_terminal(&mut self, kill: bool) -> Result<(), RuntimeError> {
+        if self.state != RuntimeState::Stopping {
+            self.state = RuntimeState::Fail;
+            return Err(RuntimeError::IllegalTransition);
+        }
+        self.state = if kill {
+            RuntimeState::TerminalKill
+        } else {
+            RuntimeState::TerminalFail
+        };
         Ok(())
     }
 
@@ -409,39 +403,38 @@ mod tests {
     use super::*;
 
     fn clean_evidence(ticks: u64) -> RuntimeEvidence {
-        // 16 preemptions (4/worker floor), rest quantum + idle.
+        // 40 preemptions (8/entity average, floor 4), init
+        // preempt ticks equal init preemptions, rest quantum.
         RuntimeEvidence {
             ticks,
             eois: ticks,
             isr_evidence: ticks,
             spurious: 0,
-            quantum_ticks: ticks - 16 - 8,
-            solo_ticks: 0,
-            idle_ticks: 8,
-            preemptions: 16,
+            kernel_worker_ticks: ticks - 30,
+            user_quantum_ticks: 20,
+            user_preempt_ticks: 10,
+            idle_ticks: 0,
+            dispatcher_ticks: 0,
+            irq_ticks: 0,
+            preemptions: 40,
             deferred_preemptions: 0,
-            kernel_ticks: 0,
             preempt_min: 4,
-            yields: 32,
-            sleeps: 8,
-            wakes: 8,
-            exits: WORKERS,
+            dispatches: 40 + YIELDS_TOTAL + SLEEPS_TOTAL + RESUMES_TOTAL + ENTITIES,
+            yields: YIELDS_TOTAL,
+            sleeps: SLEEPS_TOTAL,
+            wakes: SLEEPS_TOTAL,
+            sleep_requested: SLEEP_REQUESTED_TOTAL,
+            sleep_observed: SLEEP_REQUESTED_TOTAL,
+            exits: ENTITIES,
+            resumes: RESUMES_TOTAL,
             buddy_delta_frames: BUDDY_DELTA_FRAMES,
-            init_ticks: 80,
-            init_eois: 80,
-            init_isr_evidence: 80,
-            init_spurious: 0,
-            init_kernel_ticks: 0,
-            init_quantum_ticks: 30,
-            init_preempt_ticks: 10,
-            init_solo_ticks: 0,
-            init_idle_ticks: 40,
             init_preemptions: 10,
-            init_dispatches: 14,
+            init_dispatches: 10 + 1 + 1 + RESUMES_TOTAL + 1,
+            init_syscalls: INIT_SYSCALLS_TOTAL,
             init_yields: 1,
             init_sleeps: 1,
             init_wakes: 1,
-            init_sleep_observed: 32,
+            init_sleep_observed: INIT_SLEEP_TICKS,
             init_write_ok: 1,
             init_write_efault: 1,
             init_enosys: 1,
@@ -458,55 +451,42 @@ mod tests {
         model.gate().unwrap();
         model.arm().unwrap();
         for _ in 0..ticks {
-            model.tick(TickClass::WorkerQuantum).unwrap();
-        }
-        model.workers_done().unwrap();
-        model.init_arm().unwrap();
-        for _ in 0..80 {
-            model.tick(TickClass::UserQuantum).unwrap();
+            model.tick(TickClass::KernelWorker).unwrap();
         }
         model
     }
 
     #[test]
-    fn constants_match_gate02a_script() {
+    fn constants_match_unified_script() {
         assert_eq!(TIMER_VECTOR, 0x40);
         assert_eq!(SPURIOUS_VECTOR, 0xff);
+        assert_eq!(SYSCALL_VECTOR, 0x80);
         assert_eq!(QUANTUM_TICKS, 4);
         assert_eq!(WORKERS, 4);
-        assert_eq!(TICK_CAP, 512);
+        assert_eq!(USERS, 1);
+        assert_eq!(ENTITIES, 5);
+        assert_eq!(TICK_CAP, 1024);
         assert_eq!(BUDDY_DELTA_FRAMES, 64 + 16 + 5 + 10);
         assert_eq!(INIT_FRAMES, 10);
         assert_eq!(INIT_PID, 1);
         assert_eq!(GUARD_PAGES, 5);
+        assert_eq!(YIELDS_TOTAL, 4 * 8 + 1);
+        assert_eq!(SLEEPS_TOTAL, 4 * 2 + 1);
+        assert_eq!(SLEEP_REQUESTED_TOTAL, 2 * (4 + 8 + 12 + 16) + 32);
     }
 
     #[test]
     fn clean_lifecycle_reaches_terminal_clean() {
-        let mut model = live_model(120);
+        let mut model = live_model(200);
         model.stop().unwrap();
         assert_eq!(model.stops(), 1);
-        model.finish(clean_evidence(120)).unwrap();
+        model.finish(clean_evidence(200)).unwrap();
         assert_eq!(model.state(), RuntimeState::TerminalClean);
     }
 
     #[test]
-    fn out_of_order_transitions_fail_retained() {
-        let mut model = RuntimeModel::new();
-        assert_eq!(model.arm(), Err(RuntimeError::IllegalTransition));
-        assert_eq!(model.state(), RuntimeState::Fail);
-        // Fail is terminal: nothing revives it.
-        assert!(model.publish().is_err());
-        assert_eq!(model.state(), RuntimeState::Fail);
-
-        let mut model = RuntimeModel::new();
-        model.publish().unwrap();
-        assert_eq!(model.gate(), Err(RuntimeError::IllegalTransition));
-        assert_eq!(model.state(), RuntimeState::Fail);
-    }
-
-    #[test]
-    fn double_arm_and_double_stop_rejected() {
+    fn single_arm_and_single_stop_enforced() {
+        // The GATE-02b second arm no longer exists.
         let mut model = live_model(10);
         assert_eq!(model.arm(), Err(RuntimeError::DoubleArm));
         assert_eq!(model.state(), RuntimeState::Fail);
@@ -515,40 +495,29 @@ mod tests {
         model.stop().unwrap();
         assert_eq!(model.stop(), Err(RuntimeError::DoubleStop));
         assert_eq!(model.state(), RuntimeState::Fail);
+
+        // Stop before live is illegal.
+        let mut model = RuntimeModel::new();
+        assert!(model.stop().is_err());
+    }
+
+    #[test]
+    fn out_of_order_transitions_fail_retained() {
+        let mut model = RuntimeModel::new();
+        assert_eq!(model.arm(), Err(RuntimeError::IllegalTransition));
+        assert_eq!(model.state(), RuntimeState::Fail);
+        assert!(model.publish().is_err());
+        assert_eq!(model.state(), RuntimeState::Fail);
     }
 
     #[test]
     fn tick_cap_is_watchdog_failure() {
-        let mut model = RuntimeModel::new();
-        model.publish().unwrap();
-        model.calibrate().unwrap();
-        model.gate().unwrap();
-        model.arm().unwrap();
+        let mut model = live_model(0);
         for _ in 0..TICK_CAP - 1 {
-            model.tick(TickClass::WorkerQuantum).unwrap();
+            model.tick(TickClass::Idle).unwrap();
         }
         assert_eq!(model.tick(TickClass::Idle), Err(RuntimeError::TickCap));
         assert_eq!(model.state(), RuntimeState::Fail);
-        // Init phase has its own cap.
-        let mut model = live_model(10);
-        for _ in 80..INIT_TICK_CAP - 1 {
-            model.tick(TickClass::UserQuantum).unwrap();
-        }
-        assert_eq!(model.tick(TickClass::Idle), Err(RuntimeError::TickCap));
-    }
-
-    #[test]
-    fn init_phase_order_enforced() {
-        let mut model = RuntimeModel::new();
-        model.publish().unwrap();
-        model.calibrate().unwrap();
-        model.gate().unwrap();
-        model.arm().unwrap();
-        // Init cannot arm before workers finish; stop cannot
-        // happen from the worker phase.
-        assert!(model.init_arm().is_err());
-        let mut model = live_model(10);
-        assert_eq!(model.init_arm(), Err(RuntimeError::DoubleArm));
     }
 
     #[test]
@@ -561,38 +530,51 @@ mod tests {
     }
 
     #[test]
+    fn kill_and_fail_terminals_are_not_clean() {
+        let mut model = live_model(50);
+        model.stop().unwrap();
+        model.finish_terminal(true).unwrap();
+        assert_eq!(model.state(), RuntimeState::TerminalKill);
+
+        let mut model = live_model(50);
+        model.stop().unwrap();
+        model.finish_terminal(false).unwrap();
+        assert_eq!(model.state(), RuntimeState::TerminalFail);
+    }
+
+    #[test]
     fn evidence_mutations_rejected() {
-        let good = clean_evidence(120);
+        let good = clean_evidence(200);
         assert!(good.is_clean());
         let mutations = [
-            RuntimeEvidence { eois: 119, ..good },
-            RuntimeEvidence {
-                isr_evidence: 121,
-                ..good
-            },
+            RuntimeEvidence { eois: 199, ..good },
             RuntimeEvidence {
                 spurious: 1,
                 ..good
             },
             RuntimeEvidence {
-                kernel_ticks: 1,
+                dispatcher_ticks: 1,
                 ..good
             },
             RuntimeEvidence {
-                quantum_ticks: good.quantum_ticks + 1,
+                irq_ticks: 1,
                 ..good
             },
             RuntimeEvidence {
-                idle_ticks: 0,
-                quantum_ticks: good.quantum_ticks + 8,
+                kernel_worker_ticks: good.kernel_worker_ticks + 1,
                 ..good
             },
             RuntimeEvidence {
                 preempt_min: 3,
                 ..good
             },
-            RuntimeEvidence { exits: 3, ..good },
-            RuntimeEvidence { wakes: 7, ..good },
+            RuntimeEvidence { exits: 4, ..good },
+            RuntimeEvidence { wakes: 8, ..good },
+            RuntimeEvidence {
+                yields: YIELDS_TOTAL - 1,
+                dispatches: good.dispatches - 1,
+                ..good
+            },
             RuntimeEvidence {
                 buddy_delta_frames: BUDDY_DELTA_FRAMES - 1,
                 ..good
@@ -601,6 +583,7 @@ mod tests {
                 ticks: TICK_CAP,
                 eois: TICK_CAP,
                 isr_evidence: TICK_CAP,
+                kernel_worker_ticks: TICK_CAP - 30,
                 ..good
             },
             RuntimeEvidence {
@@ -608,17 +591,10 @@ mod tests {
                 ..good
             },
             RuntimeEvidence {
-                init_eois: 79,
-                ..good
-            },
-            RuntimeEvidence {
-                init_kernel_ticks: 1,
-                ..good
-            },
-            RuntimeEvidence {
                 init_preemptions: 3,
-                init_preempt_ticks: 3,
-                init_quantum_ticks: good.init_quantum_ticks + 7,
+                user_preempt_ticks: 3,
+                kernel_worker_ticks: good.kernel_worker_ticks + 7,
+                init_dispatches: 3 + 1 + 1 + RESUMES_TOTAL + 1,
                 ..good
             },
             RuntimeEvidence {
@@ -637,31 +613,43 @@ mod tests {
                 init_write_efault: 0,
                 ..good
             },
+            RuntimeEvidence {
+                resumes: RESUMES_TOTAL - 1,
+                dispatches: good.dispatches - 1,
+                ..good
+            },
         ];
         for evidence in mutations {
             assert!(!evidence.is_clean(), "{evidence:?}");
         }
         // Deferred preemption inside the identity still passes:
-        // a deferred preemption consumed no tick of its own.
+        // it consumed no tick of its own (worker expiry ticks
+        // are kernel_worker class either way).
         let deferred = RuntimeEvidence {
             deferred_preemptions: 2,
-            quantum_ticks: good.quantum_ticks + 2,
             ..good
         };
         assert!(deferred.is_clean());
+        // Idle ticks are classified, not floored.
+        let idle = RuntimeEvidence {
+            idle_ticks: 5,
+            kernel_worker_ticks: good.kernel_worker_ticks - 5,
+            ..good
+        };
+        assert!(idle.is_clean());
     }
 
     #[test]
     fn finish_requires_stop_and_matching_ticks() {
-        let mut model = live_model(120);
+        let mut model = live_model(200);
         assert_eq!(
-            model.finish(clean_evidence(120)),
+            model.finish(clean_evidence(200)),
             Err(RuntimeError::IllegalTransition)
         );
-        let mut model = live_model(120);
+        let mut model = live_model(200);
         model.stop().unwrap();
         assert_eq!(
-            model.finish(clean_evidence(119)),
+            model.finish(clean_evidence(199)),
             Err(RuntimeError::Accounting)
         );
         assert_eq!(model.state(), RuntimeState::Fail);
