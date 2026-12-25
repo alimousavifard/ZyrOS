@@ -107,6 +107,20 @@ pub const SYS_RECV: u64 = 8;
 pub const IMAGE_CONSOLE: u64 = 3;
 pub const IMAGE_PING: u64 = 4;
 pub const IMAGE_PONG: u64 = 5;
+/// Syscall number (ABI v0.4 append, NV-05): svc_status(rdi =
+/// service id) -> packed status (see `Supervisor::status_word`),
+/// or -ENOENT (unknown service) / -EPERM (caller is not init).
+/// The `status` data source for the static service table.
+/// Spawn (5) gains an optional third argument: rdx = service
+/// id (0 = unsupervised, the NV-02..NV-04 behaviour); a
+/// non-zero id must name a table entry whose image and grants
+/// match exactly, and the supervisor model enforces policy,
+/// restart budget and backoff before any frame is claimed.
+#[allow(dead_code)]
+pub const SYS_SVC_STATUS: u64 = 9;
+/// Embedded image id (NV-05): heartbeat service that sends one
+/// heartbeat message on the console-in channel, then exits 0.
+pub const IMAGE_SVC_OK: u64 = 8;
 /// Broken pipe: the channel receiver has terminated.
 #[allow(dead_code)]
 pub const EPIPE: i64 = 32;
@@ -1130,6 +1144,7 @@ impl SpawnTable {
                 | IMAGE_PONG
                 | IMAGE_ELF
                 | IMAGE_ELF_MALFORMED
+                | IMAGE_SVC_OK
         ) {
             return Err(SpawnError::NoEnt);
         }
@@ -2059,6 +2074,435 @@ impl LineDiscipline {
     }
 }
 
+/// NV-05 service supervision (ADR-090). Init is the supervisor:
+/// it drives spawn/wait/sleep(backoff) from its script, while
+/// this pure model owns the static service table and decides
+/// legality and exact accounting, so policy, restart budget
+/// and backoff are host-testable and enforced by the guest
+/// before any frame claim. Health is exit watch (wait status)
+/// for `faultsvc`/`oncesvc` and heartbeat IPC plus exit watch
+/// for `oksvc`. A failure is a kill or a non-zero exit status.
+/// Exceeding the restart budget on failure marks the service
+/// `failed` (classed record, node stays up); exhausting it on
+/// a clean exit, or policy `never`, marks it `stopped`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestartPolicy {
+    Never,
+    OnFailure,
+    Always,
+}
+
+impl RestartPolicy {
+    #[allow(dead_code)]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::OnFailure => "on-failure",
+            Self::Always => "always",
+        }
+    }
+
+    /// Whether a termination of this class may restart at all
+    /// (budget and backoff are checked separately).
+    pub const fn allows(self, failure: bool) -> bool {
+        match self {
+            Self::Never => false,
+            Self::OnFailure => failure,
+            Self::Always => true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceState {
+    Idle,
+    Running,
+    Backoff,
+    Stopped,
+    Failed,
+}
+
+impl ServiceState {
+    #[allow(dead_code)]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Running => "running",
+            Self::Backoff => "backoff",
+            Self::Stopped => "stopped",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub const fn code(self) -> u64 {
+        match self {
+            Self::Idle => 0,
+            Self::Running => 1,
+            Self::Backoff => 2,
+            Self::Stopped => 3,
+            Self::Failed => 4,
+        }
+    }
+}
+
+/// One static service-table entry: name, image, grants the
+/// spawn must carry, restart policy, restart budget, backoff
+/// in ticks between a termination and the next start, and the
+/// health channel (`heartbeat` services must send one
+/// heartbeat message per run before exiting).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceDef {
+    pub id: u64,
+    pub name: &'static str,
+    pub image: u64,
+    pub grants: u64,
+    pub policy: RestartPolicy,
+    pub max_restarts: u64,
+    pub backoff_ticks: u64,
+    pub heartbeat: bool,
+}
+
+/// The static service table, in start order. First starts must
+/// follow this order; restarts of an earlier service do not
+/// block a later service's first start once it has started.
+/// `faultsvc` is the fault-injection demo: the fault image
+/// dies with status 270 every run, is restarted twice after a
+/// 4-tick backoff, then marked failed. `oksvc` succeeds
+/// (heartbeat + exit 0) and restarts once under `always`.
+/// `oncesvc` proves `never`: one run, no restart.
+pub const SERVICE_TABLE: [ServiceDef; 3] = [
+    ServiceDef {
+        id: 1,
+        name: "faultsvc",
+        image: IMAGE_FAULT,
+        grants: 0,
+        policy: RestartPolicy::OnFailure,
+        max_restarts: 2,
+        backoff_ticks: 4,
+        heartbeat: false,
+    },
+    ServiceDef {
+        id: 2,
+        name: "oksvc",
+        image: IMAGE_SVC_OK,
+        grants: grant_send(CHAN_CONSOLE_IN),
+        policy: RestartPolicy::Always,
+        max_restarts: 1,
+        backoff_ticks: 2,
+        heartbeat: true,
+    },
+    ServiceDef {
+        id: 3,
+        name: "oncesvc",
+        image: IMAGE_EXIT7,
+        grants: 0,
+        policy: RestartPolicy::Never,
+        max_restarts: 0,
+        backoff_ticks: 0,
+        heartbeat: false,
+    },
+];
+
+/// Why a supervised start was refused. Each class maps to one
+/// errno at the guest boundary and one `[RT-SVC-REJECT]`
+/// record; refused starts claim no frames and change nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceError {
+    /// Unknown service id, or image/grants differ from table.
+    NoEnt,
+    /// A lower-order service has never started.
+    Order,
+    /// Service is already running.
+    Busy,
+    /// Backoff has not elapsed yet.
+    Backoff,
+    /// Policy `never` (or clean stop) forbids another start.
+    Policy,
+    /// Restart budget exhausted on failure (`failed` state).
+    Budget,
+}
+
+impl ServiceError {
+    #[allow(dead_code)]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoEnt => "noent",
+            Self::Order => "start-order",
+            Self::Busy => "busy",
+            Self::Backoff => "backoff",
+            Self::Policy => "policy-never",
+            Self::Budget => "budget-exhausted",
+        }
+    }
+}
+
+/// What a termination decided: restart after backoff, clean
+/// stop, or failed (budget exhausted on failure).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceAction {
+    Restart,
+    Stopped,
+    Failed,
+}
+
+impl ServiceAction {
+    #[allow(dead_code)]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Restart => "restart",
+            Self::Stopped => "stopped",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ServiceRuntime {
+    state: ServiceState,
+    pid: u64,
+    starts: u64,
+    restarts: u64,
+    heartbeats: u64,
+    last_status: u64,
+    ready_tick: u64,
+    started_tick: u64,
+}
+
+impl ServiceRuntime {
+    const fn new() -> Self {
+        Self {
+            state: ServiceState::Idle,
+            pid: 0,
+            starts: 0,
+            restarts: 0,
+            heartbeats: 0,
+            last_status: 0,
+            ready_tick: 0,
+            started_tick: 0,
+        }
+    }
+}
+
+/// Supervisor accounting over `SERVICE_TABLE`. The guest calls
+/// `check_start` before claiming frames, `commit_start` once
+/// the child pid exists, `heartbeat` on a heartbeat message
+/// from the running pid, and `terminate` on exit/kill.
+pub struct Supervisor {
+    services: [ServiceRuntime; SERVICE_TABLE.len()],
+    starts: u64,
+    restarts: u64,
+    rejects: u64,
+    status_queries: u64,
+}
+
+impl Default for Supervisor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Supervisor {
+    pub const fn new() -> Self {
+        Self {
+            services: [ServiceRuntime::new(); SERVICE_TABLE.len()],
+            starts: 0,
+            restarts: 0,
+            rejects: 0,
+            status_queries: 0,
+        }
+    }
+
+    pub fn def(id: u64) -> Option<ServiceDef> {
+        SERVICE_TABLE.iter().copied().find(|def| def.id == id)
+    }
+
+    fn slot(id: u64) -> Option<usize> {
+        SERVICE_TABLE.iter().position(|def| def.id == id)
+    }
+
+    pub fn state(&self, id: u64) -> Option<ServiceState> {
+        Self::slot(id).map(|slot| self.services[slot].state)
+    }
+
+    pub fn starts(&self) -> u64 {
+        self.starts
+    }
+
+    pub fn restarts(&self) -> u64 {
+        self.restarts
+    }
+
+    pub fn rejects(&self) -> u64 {
+        self.rejects
+    }
+
+    pub fn status_queries(&self) -> u64 {
+        self.status_queries
+    }
+
+    pub fn heartbeats(&self) -> u64 {
+        self.services.iter().map(|svc| svc.heartbeats).sum()
+    }
+
+    pub fn failed(&self) -> u64 {
+        self.services
+            .iter()
+            .filter(|svc| svc.state == ServiceState::Failed)
+            .count() as u64
+    }
+
+    #[allow(dead_code)]
+    pub fn stopped(&self) -> u64 {
+        self.services
+            .iter()
+            .filter(|svc| svc.state == ServiceState::Stopped)
+            .count() as u64
+    }
+
+    /// Validate a supervised spawn of `id` with the exact table
+    /// image/grants at tick `now`, without mutating. Start
+    /// order, policy, budget and backoff are all decided here.
+    pub fn check_start(
+        &self,
+        id: u64,
+        image: u64,
+        grants: u64,
+        now: u64,
+    ) -> Result<ServiceDef, ServiceError> {
+        let def = Self::def(id).ok_or(ServiceError::NoEnt)?;
+        if image != def.image || grants != def.grants {
+            return Err(ServiceError::NoEnt);
+        }
+        let slot = Self::slot(id).ok_or(ServiceError::NoEnt)?;
+        let runtime = self.services[slot];
+        match runtime.state {
+            ServiceState::Idle => {
+                // First starts follow table order.
+                if self.services[..slot]
+                    .iter()
+                    .any(|svc| svc.state == ServiceState::Idle)
+                {
+                    return Err(ServiceError::Order);
+                }
+            }
+            ServiceState::Running => return Err(ServiceError::Busy),
+            ServiceState::Backoff => {
+                if now < runtime.ready_tick {
+                    return Err(ServiceError::Backoff);
+                }
+            }
+            ServiceState::Stopped => return Err(ServiceError::Policy),
+            ServiceState::Failed => return Err(ServiceError::Budget),
+        }
+        Ok(def)
+    }
+
+    /// Record a refused start (exact reject accounting).
+    pub fn note_reject(&mut self) {
+        self.rejects += 1;
+    }
+
+    /// Commit a start whose child pid now exists. Returns the
+    /// restart count for this start (0 for the first start).
+    pub fn commit_start(&mut self, id: u64, pid: u64, now: u64) -> Result<u64, ServiceError> {
+        let slot = Self::slot(id).ok_or(ServiceError::NoEnt)?;
+        let runtime = &mut self.services[slot];
+        if !matches!(runtime.state, ServiceState::Idle | ServiceState::Backoff) {
+            return Err(ServiceError::Busy);
+        }
+        if runtime.starts > 0 {
+            runtime.restarts += 1;
+            self.restarts += 1;
+        }
+        runtime.starts += 1;
+        self.starts += 1;
+        runtime.state = ServiceState::Running;
+        runtime.pid = pid;
+        runtime.started_tick = now;
+        Ok(runtime.restarts)
+    }
+
+    /// Service id currently running as `pid`, if any.
+    pub fn service_of_pid(&self, pid: u64) -> Option<u64> {
+        SERVICE_TABLE
+            .iter()
+            .zip(self.services.iter())
+            .find(|(_, svc)| svc.state == ServiceState::Running && svc.pid == pid)
+            .map(|(def, _)| def.id)
+    }
+
+    /// One heartbeat message from the running service pid.
+    /// Returns (service id, heartbeat count for that service).
+    pub fn heartbeat(&mut self, pid: u64) -> Option<(u64, u64)> {
+        let id = self.service_of_pid(pid)?;
+        let def = Self::def(id)?;
+        if !def.heartbeat {
+            return None;
+        }
+        let slot = Self::slot(id)?;
+        self.services[slot].heartbeats += 1;
+        Some((id, self.services[slot].heartbeats))
+    }
+
+    /// Termination of a running service at tick `now`: decide
+    /// restart (backoff from `now`), stopped or failed, and
+    /// record the exact status. `None` when `pid` is not a
+    /// running supervised service.
+    pub fn terminate(
+        &mut self,
+        pid: u64,
+        status: u64,
+        killed: bool,
+        now: u64,
+    ) -> Option<(ServiceDef, ServiceAction, u64, u64)> {
+        let id = self.service_of_pid(pid)?;
+        let def = Self::def(id)?;
+        let slot = Self::slot(id)?;
+        let runtime = &mut self.services[slot];
+        let failure = killed || status != 0;
+        runtime.last_status = status;
+        runtime.pid = 0;
+        let action = if def.policy.allows(failure) && runtime.restarts < def.max_restarts {
+            runtime.state = ServiceState::Backoff;
+            runtime.ready_tick = now + def.backoff_ticks;
+            ServiceAction::Restart
+        } else if failure && def.policy.allows(failure) {
+            runtime.state = ServiceState::Failed;
+            runtime.ready_tick = now;
+            ServiceAction::Failed
+        } else {
+            runtime.state = ServiceState::Stopped;
+            runtime.ready_tick = now;
+            ServiceAction::Stopped
+        };
+        Some((def, action, runtime.restarts, runtime.ready_tick))
+    }
+
+    /// Packed `status` word for `svc_status`: state code in
+    /// bits 0..8, restarts 8..16, starts 16..24, heartbeats
+    /// 24..32, last status 32..64. Counts each query exactly.
+    pub fn status_word(&mut self, id: u64) -> Option<u64> {
+        let slot = Self::slot(id)?;
+        self.status_queries += 1;
+        let svc = self.services[slot];
+        Some(
+            svc.state.code()
+                | svc.restarts << 8
+                | svc.starts << 16
+                | svc.heartbeats << 24
+                | svc.last_status << 32,
+        )
+    }
+
+    /// Exact end-of-script shape: every service terminal
+    /// (stopped or failed), none running or in backoff.
+    pub fn all_terminal(&self) -> bool {
+        self.services
+            .iter()
+            .all(|svc| matches!(svc.state, ServiceState::Stopped | ServiceState::Failed))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2754,5 +3198,139 @@ mod tests {
         mutated[120..124].copy_from_slice(&0u32.to_le_bytes());
         let image = parse_elf(&mutated).unwrap();
         assert_eq!(image.segment_count, 1);
+    }
+
+    #[test]
+    fn supervisor_table_shape_and_start_order() {
+        assert_eq!(SERVICE_TABLE.len(), 3);
+        assert_eq!(SERVICE_TABLE[0].name, "faultsvc");
+        assert_eq!(SERVICE_TABLE[0].policy, RestartPolicy::OnFailure);
+        assert_eq!(SERVICE_TABLE[0].max_restarts, 2);
+        assert_eq!(SERVICE_TABLE[0].backoff_ticks, 4);
+        assert_eq!(SERVICE_TABLE[1].name, "oksvc");
+        assert_eq!(SERVICE_TABLE[1].policy, RestartPolicy::Always);
+        assert_eq!(SERVICE_TABLE[1].max_restarts, 1);
+        assert!(SERVICE_TABLE[1].heartbeat);
+        assert_eq!(SERVICE_TABLE[2].policy, RestartPolicy::Never);
+        let mut sup = Supervisor::new();
+        // Unknown id and image/grants mismatch are NoEnt.
+        assert_eq!(
+            sup.check_start(99, IMAGE_FAULT, 0, 0),
+            Err(ServiceError::NoEnt)
+        );
+        assert_eq!(
+            sup.check_start(1, IMAGE_EXIT7, 0, 0),
+            Err(ServiceError::NoEnt)
+        );
+        assert_eq!(
+            sup.check_start(2, IMAGE_SVC_OK, 0, 0),
+            Err(ServiceError::NoEnt)
+        );
+        // First starts follow table order.
+        assert_eq!(
+            sup.check_start(2, IMAGE_SVC_OK, grant_send(CHAN_CONSOLE_IN), 0),
+            Err(ServiceError::Order)
+        );
+        assert!(sup.check_start(1, IMAGE_FAULT, 0, 0).is_ok());
+        assert_eq!(sup.commit_start(1, 22, 10), Ok(0));
+        // Already running is Busy; order now permits oksvc.
+        assert_eq!(
+            sup.check_start(1, IMAGE_FAULT, 0, 10),
+            Err(ServiceError::Busy)
+        );
+        assert!(sup
+            .check_start(2, IMAGE_SVC_OK, grant_send(CHAN_CONSOLE_IN), 10)
+            .is_ok());
+    }
+
+    #[test]
+    fn supervisor_on_failure_backoff_budget_and_failed() {
+        let mut sup = Supervisor::new();
+        let mut now = 100u64;
+        for (run, pid) in [(0u64, 22u64), (1, 23), (2, 24)] {
+            assert!(sup.check_start(1, IMAGE_FAULT, 0, now).is_ok());
+            assert_eq!(sup.commit_start(1, pid, now), Ok(run));
+            let (def, action, restarts, ready) = sup
+                .terminate(pid, WAIT_KILL_BASE + 14, true, now + 1)
+                .unwrap();
+            assert_eq!(def.name, "faultsvc");
+            assert_eq!(restarts, run);
+            if run < 2 {
+                assert_eq!(action, ServiceAction::Restart);
+                assert_eq!(ready, now + 1 + 4);
+                assert_eq!(sup.state(1), Some(ServiceState::Backoff));
+                // Backoff is enforced to the tick.
+                assert_eq!(
+                    sup.check_start(1, IMAGE_FAULT, 0, ready - 1),
+                    Err(ServiceError::Backoff)
+                );
+                now = ready;
+            } else {
+                assert_eq!(action, ServiceAction::Failed);
+                assert_eq!(sup.state(1), Some(ServiceState::Failed));
+            }
+        }
+        // Budget exhausted: further starts are refused, counted.
+        assert_eq!(
+            sup.check_start(1, IMAGE_FAULT, 0, now + 100),
+            Err(ServiceError::Budget)
+        );
+        sup.note_reject();
+        assert_eq!(sup.starts(), 3);
+        assert_eq!(sup.restarts(), 2);
+        assert_eq!(sup.failed(), 1);
+        assert_eq!(sup.rejects(), 1);
+        // Status word: failed(4) | restarts 2<<8 | starts 3<<16
+        // | last_status 270<<32.
+        assert_eq!(sup.status_word(1), Some(4 | 2 << 8 | 3 << 16 | 270 << 32));
+        assert_eq!(sup.status_queries(), 1);
+        assert_eq!(sup.status_word(99), None);
+    }
+
+    #[test]
+    fn supervisor_always_heartbeat_and_never() {
+        let mut sup = Supervisor::new();
+        // faultsvc must start first (order), then oksvc.
+        sup.check_start(1, IMAGE_FAULT, 0, 0).unwrap();
+        sup.commit_start(1, 22, 0).unwrap();
+        sup.terminate(22, 270, true, 1).unwrap();
+        let grants = grant_send(CHAN_CONSOLE_IN);
+        for (run, pid) in [(0u64, 25u64), (1, 26)] {
+            let now = 10 + run * 10;
+            assert!(sup.check_start(2, IMAGE_SVC_OK, grants, now).is_ok());
+            assert_eq!(sup.commit_start(2, pid, now), Ok(run));
+            assert_eq!(sup.heartbeat(pid), Some((2, run + 1)));
+            // A non-heartbeat service pid has no heartbeat.
+            assert_eq!(sup.heartbeat(999), None);
+            let (_, action, _, ready) = sup.terminate(pid, 0, false, now + 1).unwrap();
+            if run == 0 {
+                assert_eq!(action, ServiceAction::Restart);
+                assert_eq!(ready, now + 1 + 2);
+            } else {
+                // Clean exit with budget exhausted: stopped,
+                // not failed.
+                assert_eq!(action, ServiceAction::Stopped);
+                assert_eq!(sup.state(2), Some(ServiceState::Stopped));
+            }
+        }
+        assert_eq!(sup.heartbeats(), 2);
+        assert_eq!(sup.status_word(2), Some(3 | 1 << 8 | 2 << 16 | 2 << 24));
+        // oncesvc: policy never, failure still stops cleanly
+        // in supervision terms and refuses any restart.
+        assert!(sup.check_start(3, IMAGE_EXIT7, 0, 100).is_ok());
+        assert_eq!(sup.commit_start(3, 27, 100), Ok(0));
+        let (_, action, restarts, _) = sup.terminate(27, 7, false, 101).unwrap();
+        assert_eq!(action, ServiceAction::Stopped);
+        assert_eq!(restarts, 0);
+        assert_eq!(
+            sup.check_start(3, IMAGE_EXIT7, 0, 200),
+            Err(ServiceError::Policy)
+        );
+        // on-failure + clean exit stops without restart.
+        let mut sup = Supervisor::new();
+        sup.commit_start(1, 22, 0).unwrap();
+        let (_, action, _, _) = sup.terminate(22, 0, false, 1).unwrap();
+        assert_eq!(action, ServiceAction::Stopped);
+        assert!(!sup.all_terminal());
     }
 }

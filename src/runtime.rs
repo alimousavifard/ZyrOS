@@ -15,9 +15,12 @@
 //! the cap, or accounting mismatch moves the model to `Fail`,
 //! which is terminal and retained: post-commit there is no
 //! rollback, no unpublish and no baseline restore. Init fault
-//! (`terminal=kill`, no restart) and non-zero exit
-//! (`terminal=fail`) are recorded terminal states the checker
-//! rejects; only `terminal=clean` finishes clean here. The
+//! (`terminal=kill`, no restart), non-zero exit
+//! (`terminal=fail`) and tick-cap expiry (`terminal=watchdog`,
+//! NV-05) are recorded terminal states the checker rejects;
+//! only `terminal=clean` finishes clean here. NV-05 adds the
+//! bounded supervised phase to the script; the full
+//! non-terminating boot lands with NV-06 scripted shutdown. The
 //! guest adapter owns all hardware access; this core only
 //! decides legality and exact accounting so it is host-testable
 //! without pointers.
@@ -48,8 +51,15 @@ pub const ENTITIES: u64 = WORKERS + USERS;
 pub const TICK_CAP: u64 = 1024;
 /// Embedded init process identity in production (GATE-02b).
 pub const INIT_PID: u64 = 1;
-/// Init sleep request in ticks; observed wake must be >= this.
+/// Init GATE-02b sleep request in ticks.
 pub const INIT_SLEEP_TICKS: u64 = 32;
+/// Total init sleep request: 32 + NV-05 backoffs 4+4+2;
+/// observed total must be >= this.
+pub const INIT_SLEEP_REQUESTED: u64 = INIT_SLEEP_TICKS + 4 + 4 + 2;
+/// Init sleeps: GATE-02b sleep + 3 supervision backoffs.
+pub const INIT_SLEEPS: u64 = 4;
+/// Init yields in the production script.
+pub const INIT_YIELDS: u64 = 1;
 /// Minimum preemptions per entity (floor, not exact).
 pub const MIN_PREEMPTIONS_PER_ENTITY: u64 = 4;
 /// Heap arena frames claimed from Buddy and retained (KH-01 size).
@@ -71,20 +81,20 @@ pub const BUDDY_DELTA_FRAMES: u64 =
 pub const GUARD_PAGES: u64 = WORKERS + 1;
 /// Exact script totals (schedpol workers + GATE-02b init).
 pub const YIELDS_TOTAL: u64 = 33;
-/// Exact sleep/wake total across all five entities.
-pub const SLEEPS_TOTAL: u64 = 9;
-/// Exact requested sleep ticks: workers 2*(4+8+12+16) + init 32.
-pub const SLEEP_REQUESTED_TOTAL: u64 = 112;
-/// Resumable syscalls plus blocking waits (NV-02): init probes,
-/// 18 spawn attempts, 17 waits, 16 child getpid resumes; each
-/// blocking wait replaces its immediate resume.
-pub const RESUMES_PLUS_WAIT_BLOCKS: u64 = 260;
-/// Entity exits: workers + init + 16 children.
-pub const EXITS_TOTAL: u64 = 25;
-/// Total init syscalls including spawn/wait script and exit.
-pub const INIT_SYSCALLS_TOTAL: u64 = 62;
-/// Children spawned/reaped in the NV-02 script.
-pub const CHILDREN_TOTAL: u64 = 20;
+/// Exact sleep/wake total: workers 8 + init 4.
+pub const SLEEPS_TOTAL: u64 = 12;
+/// Exact requested sleep ticks: workers 2*(4+8+12+16) + init 42.
+pub const SLEEP_REQUESTED_TOTAL: u64 = 122;
+/// Resumable syscalls plus blocking waits/ipc blocks across
+/// init and children through NV-05; each blocking wait/recv
+/// replaces its immediate resume.
+pub const RESUMES_PLUS_WAIT_BLOCKS: u64 = 287;
+/// Entity exits: workers + init + 26 children.
+pub const EXITS_TOTAL: u64 = 31;
+/// Total init syscalls including supervision and exit.
+pub const INIT_SYSCALLS_TOTAL: u64 = 84;
+/// Children spawned/reaped in the production script.
+pub const CHILDREN_TOTAL: u64 = 26;
 /// Locked heap blocks per worker (schedpol script).
 pub const HEAP_BLOCKS_PER_WORKER: u64 = 16;
 
@@ -99,6 +109,7 @@ pub enum RuntimeState {
     TerminalClean,
     TerminalKill,
     TerminalFail,
+    TerminalWatchdog,
     Fail,
 }
 
@@ -114,6 +125,7 @@ impl RuntimeState {
             Self::TerminalClean => "terminal-clean",
             Self::TerminalKill => "terminal-kill",
             Self::TerminalFail => "terminal-fail",
+            Self::TerminalWatchdog => "terminal-watchdog",
             Self::Fail => "fail",
         }
     }
@@ -205,6 +217,13 @@ pub struct RuntimeEvidence {
     pub init_write_epipe: u64,
     pub elf_loads: u64,
     pub elf_rejects: u64,
+    pub svc_starts: u64,
+    pub svc_restarts: u64,
+    pub svc_failed: u64,
+    pub svc_stopped: u64,
+    pub svc_heartbeats: u64,
+    pub svc_rejects: u64,
+    pub svc_status_queries: u64,
     pub buddy_delta_frames: u64,
     pub init_preemptions: u64,
     pub init_dispatches: u64,
@@ -262,14 +281,14 @@ impl RuntimeEvidence {
             && self.exits == EXITS_TOTAL
             && self.spawn_ok == CHILDREN_TOTAL
             && self.spawn_enoent == 1
-            && self.spawn_eagain == 1
+            && self.spawn_eagain == 2
             && self.wait_ok == CHILDREN_TOTAL
             && self.wait_echild == 1
             && self.reaps == CHILDREN_TOTAL
-            && self.child_exits == 19
-            && self.child_kills == 1
-            && self.ipc_send_ok == 78
-            && self.ipc_recv_ok == 91
+            && self.child_exits == 22
+            && self.child_kills == 4
+            && self.ipc_send_ok == 80
+            && self.ipc_recv_ok == 93
             && self.ipc_kernel_sends == 10
             && self.ipc_send_eagain == 1
             && self.ipc_send_epipe == 1
@@ -281,19 +300,26 @@ impl RuntimeEvidence {
             && self.init_write_epipe == 1
             && self.elf_loads == 1
             && self.elf_rejects == 1
+            && self.svc_starts == 6
+            && self.svc_restarts == 3
+            && self.svc_failed == 1
+            && self.svc_stopped == 2
+            && self.svc_heartbeats == 2
+            && self.svc_rejects == 2
+            && self.svc_status_queries == 3
             && self.buddy_delta_frames == BUDDY_DELTA_FRAMES
             && self.init_preemptions >= MIN_PREEMPTIONS_PER_ENTITY
             && self.init_dispatches
                 == self.init_preemptions
                     + self.init_yields
                     + self.init_sleeps
-                    + (INIT_SYSCALLS_TOTAL - 3)
+                    + (INIT_SYSCALLS_TOTAL - INIT_YIELDS - INIT_SLEEPS - 1)
                     + 1
             && self.init_syscalls == INIT_SYSCALLS_TOTAL
-            && self.init_yields == 1
-            && self.init_sleeps == 1
-            && self.init_wakes == 1
-            && self.init_sleep_observed >= INIT_SLEEP_TICKS
+            && self.init_yields == INIT_YIELDS
+            && self.init_sleeps == INIT_SLEEPS
+            && self.init_wakes == INIT_SLEEPS
+            && self.init_sleep_observed >= INIT_SLEEP_REQUESTED
             && self.init_write_ok == 2
             && self.init_write_efault == 1
             && self.init_enosys == 1
@@ -453,6 +479,20 @@ impl RuntimeModel {
         Ok(())
     }
 
+    /// Record the tick-cap watchdog terminal (NV-05): the
+    /// bounded supervised phase did not finish inside the cap,
+    /// so the boot records `terminal=watchdog`, which the
+    /// checker treats as failure for the demo script. Never
+    /// clean; retained like every post-commit terminal.
+    pub fn finish_watchdog(&mut self) -> Result<(), RuntimeError> {
+        if self.state != RuntimeState::Stopping {
+            self.state = RuntimeState::Fail;
+            return Err(RuntimeError::IllegalTransition);
+        }
+        self.state = RuntimeState::TerminalWatchdog;
+        Ok(())
+    }
+
     /// Any pre-live or live failure: classed, retained, terminal.
     pub fn fail(&mut self) {
         self.state = RuntimeState::Fail;
@@ -491,16 +531,16 @@ mod tests {
             wait_blocks: 0,
             spawn_ok: CHILDREN_TOTAL,
             spawn_enoent: 1,
-            spawn_eagain: 1,
+            spawn_eagain: 2,
             wait_ok: CHILDREN_TOTAL,
             wait_echild: 1,
             reaps: CHILDREN_TOTAL,
-            child_exits: 19,
-            child_kills: 1,
+            child_exits: 22,
+            child_kills: 4,
             child_preemptions: 0,
             ipc_blocks: 0,
-            ipc_send_ok: 78,
-            ipc_recv_ok: 91,
+            ipc_send_ok: 80,
+            ipc_recv_ok: 93,
             ipc_kernel_sends: 10,
             ipc_send_eagain: 1,
             ipc_send_epipe: 1,
@@ -512,14 +552,25 @@ mod tests {
             init_write_epipe: 1,
             elf_loads: 1,
             elf_rejects: 1,
+            svc_starts: 6,
+            svc_restarts: 3,
+            svc_failed: 1,
+            svc_stopped: 2,
+            svc_heartbeats: 2,
+            svc_rejects: 2,
+            svc_status_queries: 3,
             buddy_delta_frames: BUDDY_DELTA_FRAMES,
             init_preemptions: 10,
-            init_dispatches: 10 + 1 + 1 + (INIT_SYSCALLS_TOTAL - 3) + 1,
+            init_dispatches: 10
+                + INIT_YIELDS
+                + INIT_SLEEPS
+                + (INIT_SYSCALLS_TOTAL - INIT_YIELDS - INIT_SLEEPS - 1)
+                + 1,
             init_syscalls: INIT_SYSCALLS_TOTAL,
-            init_yields: 1,
-            init_sleeps: 1,
-            init_wakes: 1,
-            init_sleep_observed: INIT_SLEEP_TICKS,
+            init_yields: INIT_YIELDS,
+            init_sleeps: INIT_SLEEPS,
+            init_wakes: INIT_SLEEPS,
+            init_sleep_observed: INIT_SLEEP_REQUESTED,
             init_write_ok: 2,
             init_write_efault: 1,
             init_enosys: 1,
@@ -556,8 +607,11 @@ mod tests {
         assert_eq!(INIT_PID, 1);
         assert_eq!(GUARD_PAGES, 5);
         assert_eq!(YIELDS_TOTAL, 4 * 8 + 1);
-        assert_eq!(SLEEPS_TOTAL, 4 * 2 + 1);
-        assert_eq!(SLEEP_REQUESTED_TOTAL, 2 * (4 + 8 + 12 + 16) + 32);
+        assert_eq!(SLEEPS_TOTAL, 4 * 2 + INIT_SLEEPS);
+        assert_eq!(
+            SLEEP_REQUESTED_TOTAL,
+            2 * (4 + 8 + 12 + 16) + INIT_SLEEP_REQUESTED
+        );
     }
 
     #[test]
@@ -625,6 +679,13 @@ mod tests {
         model.stop().unwrap();
         model.finish_terminal(false).unwrap();
         assert_eq!(model.state(), RuntimeState::TerminalFail);
+
+        // Watchdog terminal is recorded, never clean.
+        let mut model = live_model(50);
+        model.stop().unwrap();
+        model.finish_watchdog().unwrap();
+        assert_eq!(model.state(), RuntimeState::TerminalWatchdog);
+        assert_eq!(model.state().as_str(), "terminal-watchdog");
     }
 
     #[test]
@@ -679,11 +740,23 @@ mod tests {
                 init_preemptions: 3,
                 user_preempt_ticks: 3,
                 kernel_worker_ticks: good.kernel_worker_ticks + 7,
-                init_dispatches: 3 + 1 + 1 + (INIT_SYSCALLS_TOTAL - 3) + 1,
+                init_dispatches: 3
+                    + INIT_YIELDS
+                    + INIT_SLEEPS
+                    + (INIT_SYSCALLS_TOTAL - INIT_YIELDS - INIT_SLEEPS - 1)
+                    + 1,
                 ..good
             },
             RuntimeEvidence {
-                init_sleep_observed: 31,
+                init_sleep_observed: INIT_SLEEP_REQUESTED - 1,
+                ..good
+            },
+            RuntimeEvidence {
+                svc_restarts: 2,
+                ..good
+            },
+            RuntimeEvidence {
+                svc_failed: 0,
                 ..good
             },
             RuntimeEvidence {

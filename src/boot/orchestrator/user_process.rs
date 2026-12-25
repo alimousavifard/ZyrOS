@@ -70,12 +70,13 @@ use crate::process::{
     authorize_event, checksum_fnv1a64, elf_image_bytes, is_authorized_kill,
     is_authorized_production_kill, leaf_is_writable_user, parse_elf, process_magic,
     validate_write_range, write_page_span, Expectations, IpcError, IpcTable, LineDiscipline,
-    LineEvent, PreemptSnapshot, ProcessState, ProcessTable, SpawnError, SpawnTable, UserEvent,
-    UserFrame, WriteRangeError, CHAN_CONSOLE_IN, CHAN_CONSOLE_OUT, CODE_VA, CONSOLE_EXPECTED_LINE,
-    CONSOLE_INJECTED, DATA_VA, EAGAIN, EBUSY, ECHILD, EFAULT, EINVAL, ENOENT, ENOSYS, EPERM, EPIPE,
-    EXPECTED_BLOCKER_MASK, EXPECTED_EXIT_CODE, EXTRA_VA, GUARD_VA, IMAGE_CONSOLE, IMAGE_PING,
-    IMAGE_PONG, IPC_MSG_BYTES, PREEMPT_MIN, QUANTUM_TICKS, SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP,
-    SYS_EXIT, SYS_GETPID, SYS_RECV, SYS_SEND, SYS_SLEEP, SYS_SPAWN, SYS_WAIT, SYS_WRITE, SYS_YIELD,
+    LineEvent, PreemptSnapshot, ProcessState, ProcessTable, ServiceAction, ServiceError,
+    SpawnError, SpawnTable, Supervisor, UserEvent, UserFrame, WriteRangeError, CHAN_CONSOLE_IN,
+    CHAN_CONSOLE_OUT, CODE_VA, CONSOLE_EXPECTED_LINE, CONSOLE_INJECTED, DATA_VA, EAGAIN, EBUSY,
+    ECHILD, EFAULT, EINVAL, ENOENT, ENOSYS, EPERM, EPIPE, EXPECTED_BLOCKER_MASK,
+    EXPECTED_EXIT_CODE, EXTRA_VA, GUARD_VA, IMAGE_CONSOLE, IMAGE_PING, IMAGE_PONG, IPC_MSG_BYTES,
+    PREEMPT_MIN, QUANTUM_TICKS, SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP, SYS_EXIT, SYS_GETPID,
+    SYS_RECV, SYS_SEND, SYS_SLEEP, SYS_SPAWN, SYS_SVC_STATUS, SYS_WAIT, SYS_WRITE, SYS_YIELD,
     WAIT_KILL_BASE, WINDOW_END,
 };
 
@@ -257,6 +258,18 @@ extern "C" {
     fn zyros_ping_blob_end();
     fn zyros_pong_blob_start();
     fn zyros_pong_blob_end();
+    #[cfg(not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    )))]
+    fn zyros_svc_ok_blob_start();
+    #[cfg(not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    )))]
+    fn zyros_svc_ok_blob_end();
     #[cfg(not(any(
         feature = "qemu-buddy-page-table-test",
         feature = "qemu-irq-entry-test",
@@ -1947,8 +1960,16 @@ mod unified_guest {
     /// manager and child allocation tokens live (NV-02).
     #[derive(Clone, Copy)]
     enum Pending {
-        Spawn { image: u64, grants: u64 },
-        Reap { pid: u64, slot: usize, status: u64 },
+        Spawn {
+            image: u64,
+            grants: u64,
+            service: u64,
+        },
+        Reap {
+            pid: u64,
+            slot: usize,
+            status: u64,
+        },
     }
 
     struct UnifiedContext {
@@ -1959,6 +1980,8 @@ mod unified_guest {
         user_roots: [u64; 8],
         slot_pid: [u64; 8],
         spawn: SpawnTable,
+        /// NV-05 supervisor accounting (production only).
+        supervisor: Supervisor,
         pending: Option<Pending>,
         waiting_for: u64,
         /// NV-03 IPC channels + console input state.
@@ -2507,6 +2530,70 @@ mod unified_guest {
     /// spawn table, deliver the status into init's saved frame,
     /// wake it exactly once, and queue the frame reap for the
     /// dispatcher service.
+
+    /// NV-05 supervision records. Init drives the restart loop
+    /// (spawn/wait/sleep-backoff); the supervisor model decides
+    /// policy/budget/backoff and these records are its exact
+    /// evidence. A failed service never stops the node.
+    fn record_svc_exit(context: &mut UnifiedContext, pid: u64, status: u64, killed: bool) {
+        if !context.production {
+            return;
+        }
+        let now = u64::from(exceptions::userpreempt::tick_cell());
+        let Some((def, action, restarts, ready_tick)) =
+            context.supervisor.terminate(pid, status, killed, now)
+        else {
+            return;
+        };
+        serial::write_str("[RT-SVC-EXIT] svc=");
+        serial::write_dec_u64(def.id);
+        serial::write_str(" name=");
+        serial::write_str(def.name);
+        serial::write_str(" pid=");
+        serial::write_dec_u64(pid);
+        serial::write_str(" status=");
+        serial::write_dec_u64(status);
+        serial::write_str(if killed || status != 0 {
+            " class=failure"
+        } else {
+            " class=success"
+        });
+        serial::write_str(" action=");
+        serial::write_str(action.as_str());
+        serial::write_str(" restarts=");
+        serial::write_dec_u64(restarts);
+        serial::write_str(" ready_tick=");
+        serial::write_dec_u64(ready_tick);
+        serial::write_str("\r\n");
+        if action == ServiceAction::Failed {
+            serial::write_str("[RT-SVC-FAILED] svc=");
+            serial::write_dec_u64(def.id);
+            serial::write_str(" name=");
+            serial::write_str(def.name);
+            serial::write_str(" starts=");
+            serial::write_dec_u64(restarts + 1);
+            serial::write_str(" restarts=");
+            serial::write_dec_u64(restarts);
+            serial::write_str(" class=budget-exhausted node=up\r\n");
+        }
+    }
+
+    fn record_svc_heartbeat(context: &mut UnifiedContext, pid: u64) {
+        let Some((id, count)) = context.supervisor.heartbeat(pid) else {
+            fail("svc-heartbeat", pid);
+        };
+        let def = Supervisor::def(id).unwrap_or_else(|| fail("svc-heartbeat", id));
+        serial::write_str("[RT-SVC-HEARTBEAT] svc=");
+        serial::write_dec_u64(id);
+        serial::write_str(" name=");
+        serial::write_str(def.name);
+        serial::write_str(" pid=");
+        serial::write_dec_u64(pid);
+        serial::write_str(" count=");
+        serial::write_dec_u64(count);
+        serial::write_str("\r\n");
+    }
+
     fn wake_waiting_parent(context: &mut UnifiedContext, pid: u64, status: u64) {
         if context.waiting_for != pid {
             return;
@@ -2811,6 +2898,7 @@ mod unified_guest {
                 serial::write_str(" status=");
                 serial::write_dec_u64(status);
                 serial::write_str(" resumed=0 zombie=1\r\n");
+                record_svc_exit(context, pid, status, true);
                 if context.table.kill_current(id).is_err() {
                     fail("state", id);
                 }
@@ -2877,6 +2965,7 @@ mod unified_guest {
                     serial::write_str(" status=");
                     serial::write_dec_u64(code);
                     serial::write_str(" zombie=1\r\n");
+                    record_svc_exit(context, pid, code, false);
                     wake_waiting_parent(context, pid, code);
                 } else {
                     if context.production {
@@ -3016,6 +3105,52 @@ mod unified_guest {
             SYS_SPAWN if context.production => {
                 if pid != 1 {
                     frame.rax = (-EPERM) as u64;
+                } else if frame.rdx != 0
+                    && context
+                        .supervisor
+                        .check_start(
+                            frame.rdx,
+                            frame.rdi,
+                            frame.rsi,
+                            u64::from(exceptions::userpreempt::tick_cell()),
+                        )
+                        .is_err()
+                {
+                    // NV-05: supervised start refused by policy,
+                    // budget, backoff, order or table mismatch.
+                    // Classed record, no frames claimed, init
+                    // survives; errno distinguishes the class.
+                    let error = context
+                        .supervisor
+                        .check_start(
+                            frame.rdx,
+                            frame.rdi,
+                            frame.rsi,
+                            u64::from(exceptions::userpreempt::tick_cell()),
+                        )
+                        .unwrap_err();
+                    context.supervisor.note_reject();
+                    let errno = match error {
+                        ServiceError::NoEnt => EINVAL,
+                        ServiceError::Policy => EPERM,
+                        ServiceError::Budget
+                        | ServiceError::Backoff
+                        | ServiceError::Busy
+                        | ServiceError::Order => EAGAIN,
+                    };
+                    if errno == EAGAIN {
+                        context.spawn_eagain += 1;
+                    }
+                    serial::write_str("[RT-SVC-REJECT] svc=");
+                    serial::write_dec_u64(frame.rdx);
+                    serial::write_str(" name=");
+                    serial::write_str(Supervisor::def(frame.rdx).map_or("unknown", |def| def.name));
+                    serial::write_str(" class=");
+                    serial::write_str(error.as_str());
+                    serial::write_str(" errno=");
+                    serial::write_dec_u64(errno as u64);
+                    serial::write_str(" frames=0\r\n");
+                    frame.rax = (-errno) as u64;
                 } else {
                     match context.spawn.check_spawn(frame.rdi, frame.rsi) {
                         Ok(()) => {
@@ -3025,6 +3160,7 @@ mod unified_guest {
                             context.pending = Some(Pending::Spawn {
                                 image: frame.rdi,
                                 grants: frame.rsi,
+                                service: frame.rdx,
                             });
                             frame.rax = 0;
                         }
@@ -3113,6 +3249,9 @@ mod unified_guest {
                     {
                         Ok(wake) => {
                             record_ipc_send(pid, channel, &buffer[..len as usize], "send");
+                            if channel == CHAN_CONSOLE_IN && buffer[0] == 0xb0 {
+                                record_svc_heartbeat(context, pid);
+                            }
                             frame.rax = len;
                             context.user_frames[slot] = frame;
                             deliver_woken(context, channel, wake);
@@ -3198,6 +3337,48 @@ mod unified_guest {
                     }
                 }
             }
+            SYS_SVC_STATUS if context.production => {
+                // NV-05 status data source: init only, packed
+                // state/restarts/starts/heartbeats/last_status.
+                if pid != 1 {
+                    frame.rax = (-EPERM) as u64;
+                } else {
+                    match context.supervisor.status_word(frame.rdi) {
+                        Some(word) => {
+                            let def = Supervisor::def(frame.rdi)
+                                .unwrap_or_else(|| fail("svc-status", frame.rdi));
+                            serial::write_str("[RT-SVC-STATUS] svc=");
+                            serial::write_dec_u64(def.id);
+                            serial::write_str(" name=");
+                            serial::write_str(def.name);
+                            serial::write_str(" state=");
+                            serial::write_str(match word & 0xff {
+                                0 => "idle",
+                                1 => "running",
+                                2 => "backoff",
+                                3 => "stopped",
+                                _ => "failed",
+                            });
+                            for (key, value) in [
+                                (" starts=", (word >> 16) & 0xff),
+                                (" restarts=", (word >> 8) & 0xff),
+                                (" heartbeats=", (word >> 24) & 0xff),
+                                (" last_status=", word >> 32),
+                            ] {
+                                serial::write_str(key);
+                                serial::write_dec_u64(value);
+                            }
+                            serial::write_str("\r\n");
+                            frame.rax = word;
+                        }
+                        None => frame.rax = (-ENOENT) as u64,
+                    }
+                }
+                context.user_frames[slot] = frame;
+                if context.table.syscall_resume(id).is_err() {
+                    fail("state", id);
+                }
+            }
             _ => {
                 context.enosys += 1;
                 frame.rax = (-ENOSYS) as u64;
@@ -3226,6 +3407,15 @@ mod unified_guest {
         exceptions::userpreempt::clear_need_resched();
         if stop {
             ABORT.store(1, Ordering::SeqCst);
+            if ctx().production {
+                // NV-05 watchdog: the bounded supervised phase
+                // did not finish inside the tick cap. Recorded
+                // as terminal=watchdog, a checker failure for
+                // the demo script, never clean.
+                serial::write_str("[RT-RESULT] terminal=watchdog ticks=");
+                serial::write_dec_u64(now);
+                serial::write_str(" tick_cap=1024 class=tick-cap retained=1\r\n");
+            }
             fail("tick-cap", now);
         }
         if IN_HANDLER.swap(true, Ordering::SeqCst) {
@@ -4038,6 +4228,7 @@ mod unified_guest {
                 user_roots: [user_roots[0], user_roots[1], 0, 0, 0, 0, 0, 0],
                 slot_pid: [1, 2, 0, 0, 0, 0, 0, 0],
                 spawn: SpawnTable::new(),
+                supervisor: Supervisor::new(),
                 pending: None,
                 waiting_for: 0,
                 ipc: IpcTable::new(),
@@ -4778,6 +4969,7 @@ mod unified_guest {
                 user_roots: [root, 0, 0, 0, 0, 0, 0, 0],
                 slot_pid: [1, 0, 0, 0, 0, 0, 0, 0],
                 spawn: SpawnTable::new(),
+                supervisor: Supervisor::new(),
                 pending: None,
                 waiting_for: 0,
                 ipc: IpcTable::new(),
@@ -4861,7 +5053,11 @@ mod unified_guest {
                 return true;
             };
             match pending {
-                Pending::Spawn { image, grants } => {
+                Pending::Spawn {
+                    image,
+                    grants,
+                    service,
+                } => {
                     // NV-04: ELF images validate before any
                     // frame claim; a malformed image is a
                     // classed -EINVAL for init, never a boot
@@ -4982,6 +5178,10 @@ mod unified_guest {
                             zyros_pong_blob_start as *const () as u64,
                             zyros_pong_blob_end as *const () as u64,
                         ),
+                        crate::process::IMAGE_SVC_OK => (
+                            zyros_svc_ok_blob_start as *const () as u64,
+                            zyros_svc_ok_blob_end as *const () as u64,
+                        ),
                         _ => (
                             zyros_child_fault_blob_start as *const () as u64,
                             zyros_child_fault_blob_end as *const () as u64,
@@ -5070,6 +5270,47 @@ mod unified_guest {
                     serial::write_str(" buddy_free_after=");
                     serial::write_dec_u64(buddy_after);
                     serial::write_str("\r\n");
+                    if service != 0 {
+                        // NV-05: commit the supervised start now
+                        // that the child pid exists; policy,
+                        // budget and backoff were checked at the
+                        // spawn syscall before any frame claim.
+                        let now = u64::from(exceptions::userpreempt::tick_cell());
+                        let restarts = match ctx().supervisor.commit_start(service, pid, now) {
+                            Ok(restarts) => restarts,
+                            Err(_) => return false,
+                        };
+                        let def = match Supervisor::def(service) {
+                            Some(def) => def,
+                            None => return false,
+                        };
+                        serial::write_str("[RT-SVC-START] svc=");
+                        serial::write_dec_u64(def.id);
+                        serial::write_str(" name=");
+                        serial::write_str(def.name);
+                        serial::write_str(" image=");
+                        serial::write_dec_u64(image);
+                        serial::write_str(" pid=");
+                        serial::write_dec_u64(pid);
+                        serial::write_str(" start=");
+                        serial::write_dec_u64(restarts + 1);
+                        serial::write_str(" restart=");
+                        serial::write_dec_u64(restarts);
+                        serial::write_str(" policy=");
+                        serial::write_str(def.policy.as_str());
+                        serial::write_str(" max_restarts=");
+                        serial::write_dec_u64(def.max_restarts);
+                        serial::write_str(" backoff_ticks=");
+                        serial::write_dec_u64(def.backoff_ticks);
+                        serial::write_str(if def.heartbeat {
+                            " health=heartbeat"
+                        } else {
+                            " health=exit-watch"
+                        });
+                        serial::write_str(" tick=");
+                        serial::write_dec_u64(now);
+                        serial::write_str("\r\n");
+                    }
                     if let Some((bytes, parsed)) = elf {
                         serial::write_str("[RT-ELF-LOAD] pid=");
                         serial::write_dec_u64(pid);
@@ -5218,17 +5459,17 @@ mod unified_guest {
                 && context.spawn.live_or_zombie() == 1;
             let clean = terminal == 0
                 && table.is_clean_production(ticks)
-                && context.getpid == 21
+                && context.getpid == 27
                 && context.init_syscalls == um::PROD_INIT_SYSCALLS_TOTAL
                 && context.syscalls == um::PROD_SYSCALLS_TOTAL
-                && context.spawn_ok == 20
+                && context.spawn_ok == 26
                 && context.spawn_enoent == 1
-                && context.spawn_eagain == 1
-                && context.wait_ok == 20
+                && context.spawn_eagain == 2
+                && context.wait_ok == 26
                 && context.wait_echild == 1
-                && context.reaps == 20
-                && context.child_exits == 19
-                && context.child_kills == 1
+                && context.reaps == 26
+                && context.child_exits == 22
+                && context.child_kills == 4
                 && context.enosys == 1
                 && context.write_ok == 2
                 && context.write_efault == 1
@@ -5236,8 +5477,8 @@ mod unified_guest {
                 && context.write_epipe == 1
                 && context.sleep_einval == 0
                 && context.init_faults == 0
-                && context.ipc.send_ok() == 78
-                && context.ipc.recv_ok() == 91
+                && context.ipc.send_ok() == 80
+                && context.ipc.recv_ok() == 93
                 && context.ipc.kernel_sends() == 10
                 && context.ipc.send_eagain() == 1
                 && context.ipc.send_epipe() == 1
@@ -5255,6 +5496,14 @@ mod unified_guest {
                 && context.console_polls > 0
                 && context.elf_loads == 1
                 && context.elf_rejects == 1
+                && context.supervisor.starts() == 6
+                && context.supervisor.restarts() == 3
+                && context.supervisor.failed() == 1
+                && context.supervisor.stopped() == 2
+                && context.supervisor.heartbeats() == 2
+                && context.supervisor.rejects() == 2
+                && context.supervisor.status_queries() == 3
+                && context.supervisor.all_terminal()
                 && context.input_done;
             let non_clean = (terminal == 1 && context.init_faults == 1) || terminal == 2;
             if !common || !(clean || non_clean) {
@@ -5456,6 +5705,13 @@ mod unified_guest {
             console_polls: context.console_polls,
             elf_loads: context.elf_loads,
             elf_rejects: context.elf_rejects,
+            svc_starts: context.supervisor.starts(),
+            svc_restarts: context.supervisor.restarts(),
+            svc_failed: context.supervisor.failed(),
+            svc_stopped: context.supervisor.stopped(),
+            svc_heartbeats: context.supervisor.heartbeats(),
+            svc_rejects: context.supervisor.rejects(),
+            svc_status_queries: context.supervisor.status_queries(),
         }
     }
 }
@@ -6059,6 +6315,7 @@ zyros_init_blob_start:
         cmp qword ptr [r12], rbx
         jne zyros_init_blob_bad
         // NV-02: spawn unknown image -> -ENOENT.
+        xor edx, edx
         mov eax, 5
         mov edi, 99
         xor esi, esi
@@ -6074,6 +6331,7 @@ zyros_init_blob_start:
         // 8 spawn/exit-7/wait cycles.
         mov qword ptr [r12 + 56], 8
 zyros_init_blob_cycle:
+        xor edx, edx
         mov eax, 5
         mov edi, 1
         xor esi, esi
@@ -6088,6 +6346,7 @@ zyros_init_blob_cycle:
         dec qword ptr [r12 + 56]
         jne zyros_init_blob_cycle
         // Fault child: killed, status 256+14.
+        xor edx, edx
         mov eax, 5
         mov edi, 2
         xor esi, esi
@@ -6103,6 +6362,7 @@ zyros_init_blob_cycle:
         // -> -EAGAIN, then wait all 7 for status 7.
         mov qword ptr [r12 + 56], 0
 zyros_init_blob_cap_spawn:
+        xor edx, edx
         mov eax, 5
         mov edi, 1
         xor esi, esi
@@ -6115,6 +6375,7 @@ zyros_init_blob_cap_spawn:
         mov qword ptr [r12 + 56], rcx
         cmp rcx, 7
         jne zyros_init_blob_cap_spawn
+        xor edx, edx
         mov eax, 5
         mov edi, 1
         xor esi, esi
@@ -6134,6 +6395,7 @@ zyros_init_blob_cap_wait:
         jne zyros_init_blob_cap_wait
         // NV-03: spawn console service (image 3, recv grant
         // channel 0 = mask 16), then banner write is IPC to it.
+        xor edx, edx
         mov eax, 5
         mov edi, 3
         mov esi, 16
@@ -6175,6 +6437,7 @@ zyros_init_blob_fill:
         jne zyros_init_blob_bad
         // Spawn pong/consumer (image 5: send ch1+ch3, recv
         // ch2 = mask 74); it drains the fill and acks on ch1.
+        xor edx, edx
         mov eax, 5
         mov edi, 5
         mov esi, 74
@@ -6196,6 +6459,7 @@ zyros_init_blob_fill:
         // Spawn ping/producer (image 4: send ch2, recv ch3 =
         // mask 132); ping-pong + producer/consumer run, then
         // reap both with exact statuses 21/22.
+        xor edx, edx
         mov eax, 5
         mov edi, 4
         mov esi, 132
@@ -6238,12 +6502,14 @@ zyros_init_blob_fill:
         // init survives; ELF workload image 6 (send grant
         // channel 0 = mask 1) writes through the console and
         // exits 42 computed.
+        xor edx, edx
         mov eax, 5
         mov edi, 7
         xor esi, esi
         int 0x80
         cmp rax, -22
         jne zyros_init_blob_bad
+        xor edx, edx
         mov eax, 5
         mov edi, 6
         mov esi, 1
@@ -6254,6 +6520,121 @@ zyros_init_blob_fill:
         mov eax, 6
         int 0x80
         cmp rax, 42
+        jne zyros_init_blob_bad
+        // NV-05 bounded supervised phase (ADR-090). Init is
+        // the supervisor: spawn with rdx = service id, wait
+        // (exit watch), sleep the table backoff, restart
+        // within budget. faultsvc (svc 1, on-failure, max 2,
+        // backoff 4) faults every run: 3 starts, then failed;
+        // a 4th start is refused -EAGAIN and the node stays up.
+        mov qword ptr [r12 + 56], 3
+zyros_init_blob_faultsvc:
+        mov eax, 5
+        mov edi, 2
+        xor esi, esi
+        mov edx, 1
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov rdi, rax
+        mov eax, 6
+        int 0x80
+        cmp rax, 270
+        jne zyros_init_blob_bad
+        dec qword ptr [r12 + 56]
+        je zyros_init_blob_faultsvc_done
+        mov eax, 4
+        mov edi, 4
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_faultsvc
+zyros_init_blob_faultsvc_done:
+        mov eax, 5
+        mov edi, 2
+        xor esi, esi
+        mov edx, 1
+        int 0x80
+        cmp rax, -11
+        jne zyros_init_blob_bad
+        // oksvc (svc 2, always, max 1, backoff 2, heartbeat
+        // IPC on channel 1 + exit 0): 2 starts, then stopped.
+        mov qword ptr [r12 + 56], 2
+zyros_init_blob_oksvc:
+        mov eax, 5
+        mov edi, 8
+        mov esi, 2
+        mov edx, 2
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov qword ptr [r12 + 152], rax
+        mov eax, 8
+        mov edi, 1
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 8
+        jne zyros_init_blob_bad
+        cmp byte ptr [r12 + 512], 0xb0
+        jne zyros_init_blob_bad
+        mov rax, qword ptr [r12 + 152]
+        cmp byte ptr [r12 + 513], al
+        jne zyros_init_blob_bad
+        mov rdi, qword ptr [r12 + 152]
+        mov eax, 6
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
+        dec qword ptr [r12 + 56]
+        je zyros_init_blob_oksvc_done
+        mov eax, 4
+        mov edi, 2
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_oksvc
+zyros_init_blob_oksvc_done:
+        // oncesvc (svc 3, never): one run exits 7, restart
+        // refused -EPERM (policy-never).
+        mov eax, 5
+        mov edi, 1
+        xor esi, esi
+        mov edx, 3
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov rdi, rax
+        mov eax, 6
+        int 0x80
+        cmp rax, 7
+        jne zyros_init_blob_bad
+        mov eax, 5
+        mov edi, 1
+        xor esi, esi
+        mov edx, 3
+        int 0x80
+        cmp rax, -1
+        jne zyros_init_blob_bad
+        // Status data source: exact packed words (state |
+        // restarts<<8 | starts<<16 | heartbeats<<24 |
+        // last_status<<32).
+        mov eax, 9
+        mov edi, 1
+        int 0x80
+        mov rcx, 0x10e00030204
+        cmp rax, rcx
+        jne zyros_init_blob_bad
+        mov eax, 9
+        mov edi, 2
+        int 0x80
+        cmp rax, 0x2020103
+        jne zyros_init_blob_bad
+        mov eax, 9
+        mov edi, 3
+        int 0x80
+        mov rcx, 0x700010003
+        cmp rax, rcx
         jne zyros_init_blob_bad
         // Final console write, shutdown message, reap console.
         mov eax, 1
@@ -6379,6 +6760,55 @@ zyros_child_fault_blob_bad:
     .global zyros_child_fault_blob_end
 zyros_child_fault_blob_end:
     .size zyros_child_fault_blob_start, .-zyros_child_fault_blob_start
+    .previous
+    "#
+);
+
+// NV-05 heartbeat service blob (image 8, oksvc): verify
+// magic/pid, getpid, send one 8-byte heartbeat [0xb0, pid]
+// on channel 1 (console-in; init is the receiver), exit 0.
+// Spawned only under supervision (svc 2, send grant ch1).
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_svc_ok_blob,"ax"
+    .global zyros_svc_ok_blob_start
+    .type zyros_svc_ok_blob_start, @function
+zyros_svc_ok_blob_start:
+        mov r12d, 0x401000
+        cmp qword ptr [r12], rsi
+        jne zyros_svc_ok_blob_bad
+        cmp qword ptr [r12 + 8], rdi
+        jne zyros_svc_ok_blob_bad
+        mov r13, rdi
+        mov eax, 3
+        int 0x80
+        cmp rax, r13
+        jne zyros_svc_ok_blob_bad
+        mov byte ptr [r12 + 256], 0xb0
+        mov rax, r13
+        mov byte ptr [r12 + 257], al
+        mov dword ptr [r12 + 258], 0
+        mov word ptr [r12 + 262], 0
+        mov eax, 7
+        mov edi, 1
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, 8
+        jne zyros_svc_ok_blob_bad
+        xor eax, eax
+        xor edi, edi
+        int 0x80
+zyros_svc_ok_blob_bad:
+        ud2
+    .global zyros_svc_ok_blob_end
+zyros_svc_ok_blob_end:
+    .size zyros_svc_ok_blob_start, .-zyros_svc_ok_blob_start
     .previous
     "#
 );

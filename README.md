@@ -78,7 +78,9 @@ NV-02 (ADR-087) is accepted (PR #25, CI Run #438, merged `b5310da`): init spawns
 
 NV-03 (ADR-088) is accepted (PR #26, CI Run #442, merged `46297a7`): bounded capability-checked IPC between init-spawned services (ABI v0.3 `send`/`recv`, channel grants at spawn) and a console service process owning serial output, with COM1-polled console input proven by a labelled deterministic injected script.
 
-NV-04 (ADR-089) is a candidate pending exact-commit CI: a static, non-PIE ELF64 loader (PT_LOAD only, W^X enforced, classed malformed-image rejection) over the embedded image table; init spawns an ELF workload that writes through the console and exits 42, and a malformed RWX twin is rejected at spawn without killing init. Until that CI passes, the ELF loader is not accepted.
+NV-04 (ADR-089) is accepted (PR #27, CI green, merged `8107443`): a static, non-PIE ELF64 loader (PT_LOAD only, W^X enforced, classed malformed-image rejection) over the embedded image table; init spawns an ELF workload that writes through the console and exits 42, and a malformed RWX twin is rejected at spawn without killing init.
+
+NV-05 (ADR-090) is a candidate pending exact-commit CI: init supervises services from a static table (restart policies never/on-failure/always, restart budgets, tick backoff, heartbeat IPC and exit-watch health, `svc_status` data source); a fault-injected service restarts within bounded ticks, is marked failed at its budget, and the node stays up. The supervised phase is bounded and scripted inside the existing boot; the full non-terminating boot lands with NV-06 scripted shutdown, and the tick-cap watchdog records `terminal=watchdog` as a checker failure. Until that CI passes, supervision is not accepted.
 
 **What this does not mean:** ZyrOS is not yet a generally usable OS. Filesystem, storage, networking, drivers, essential platform services, the Intelligence Core runtime, Device Fabric runtime, and the production user experience remain significant work. QEMU validation is not broad physical-hardware compatibility.
 

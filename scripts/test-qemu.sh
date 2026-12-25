@@ -1543,8 +1543,8 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
     echo "BOOT DIAGNOSIS: NV-01b wake evidence is not exactly eight records." >&2
     exit 1
   fi
-  # NV-03/NV-04: IPC + console + ELF loader evidence counts.
-  for RT_COUNT in '[RT-INIT-WRITE] 2' '[RT-IPC-SEND] 91' '[RT-IPC-RECV] 91' '[RT-CONSOLE-OUT] 12' '[RT-SPAWN] 20' '[RT-REAP] 20' '[RT-ELF-LOAD] 1' '[RT-ELF-REJECT] 1'; do
+  # NV-03/NV-04/NV-05: IPC + console + ELF + supervision counts.
+  for RT_COUNT in '[RT-INIT-WRITE] 2' '[RT-IPC-SEND] 93' '[RT-IPC-RECV] 93' '[RT-CONSOLE-OUT] 12' '[RT-SPAWN] 26' '[RT-REAP] 26' '[RT-ELF-LOAD] 1' '[RT-ELF-REJECT] 1' '[RT-SVC-START] 6' '[RT-SVC-EXIT] 6' '[RT-SVC-HEARTBEAT] 2' '[RT-SVC-FAILED] 1' '[RT-SVC-REJECT] 2' '[RT-SVC-STATUS] 3'; do
     RT_RECORD="${RT_COUNT% *}"
     RT_EXPECTED="${RT_COUNT##* }"
     if [[ "$(grep -Fc "$RT_RECORD" "$SERIAL_LOG" 2>/dev/null || true)" -ne "$RT_EXPECTED" ]]; then
@@ -1560,8 +1560,8 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
     echo "BOOT DIAGNOSIS: NV-04 ELF workload console output is missing." >&2
     exit 1
   fi
-  if grep -Fq -e '[RT-FAIL]' -e '[RT-SKIP]' -e '[RT-INIT-KILL]' -e '[RT-INIT-LIVE]' "$SERIAL_LOG" 2>/dev/null; then
-    echo "BOOT DIAGNOSIS: NV-01b failure, skip, init-kill or stale init-live record present in normal boot." >&2
+  if grep -Fq -e '[RT-FAIL]' -e '[RT-SKIP]' -e '[RT-INIT-KILL]' -e '[RT-INIT-LIVE]' -e 'terminal=watchdog' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: NV-01b failure, skip, init-kill, watchdog or stale init-live record present in normal boot." >&2
     exit 1
   fi
   if ! grep -Eq '\[RT-RESULT\] terminal=clean ticks=[1-9][0-9]* .*spurious=0 .*dispatcher_ticks=0 irq_ticks=0 .*buddy_delta=95 .*retained=1 if=0' "$SERIAL_LOG" 2>/dev/null; then

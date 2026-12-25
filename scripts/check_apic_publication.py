@@ -883,6 +883,16 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
     require(normal.count("[RT-ELF-LOAD]") == 1
             and normal.count("[RT-ELF-REJECT]") == 1,
             "normal boot wrong [RT-ELF-*] count")
+    # NV-05: supervision evidence counts in normal boot
+    # (ADR-090); watchdog terminal is a failure here too.
+    require(normal.count("[RT-SVC-START]") == 6
+            and normal.count("[RT-SVC-EXIT]") == 6
+            and normal.count("[RT-SVC-HEARTBEAT]") == 2
+            and normal.count("[RT-SVC-FAILED]") == 1
+            and normal.count("[RT-SVC-REJECT]") == 2
+            and normal.count("[RT-SVC-STATUS]") == 3
+            and "terminal=watchdog" not in normal,
+            "normal boot wrong [RT-SVC-*] count")
     require(normal.count("[RT-LOAD]") == 5
             and normal.count("[RT-WAKE]") == 8
             and "[RT-FAIL]" not in normal and "[RT-SKIP]" not in normal
