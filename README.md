@@ -14,6 +14,7 @@
   <a href="docs/PRODUCT_VISION.md">Vision</a> ·
   <a href="docs/ARCHITECTURE.md">Architecture</a> ·
   <a href="docs/STATUS.md">Engineering status</a> ·
+  <a href="docs/RELEASE_POLICY.md">Release policy</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
@@ -142,6 +143,7 @@ See the **[Development Guide](docs/DEVELOPMENT.md)** for required packages, plat
 | [Security Model](docs/SECURITY_MODEL.md) | Security architecture and current limitations |
 | [Device Model](docs/DEVICE_MODEL.md) | Proposed device and node contracts |
 | [Engineering Standards](docs/ENGINEERING_STANDARDS.md) | Engineering rules and work-package conventions |
+| [Release Policy](docs/RELEASE_POLICY.md) | Versioning, release gates, exact-commit validation, artifacts, checksums, and publication procedure |
 | [Architecture Decision Records](docs/decisions/README.md) | Recorded architecture decisions |
 | [Changelog](CHANGELOG.md) | Project change history |
 | [Documentation index](docs/README.md) | Full documentation map |
