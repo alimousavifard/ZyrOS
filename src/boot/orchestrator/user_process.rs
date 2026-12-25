@@ -76,9 +76,10 @@ use crate::process::{
     DATA_VA, EAGAIN, EBUSY, ECHILD, EFAULT, EINVAL, ENOENT, ENOSYS, EPERM, EPIPE, ESRCH,
     EXPECTED_BLOCKER_MASK, EXPECTED_EXIT_CODE, EXTRA_VA, GUARD_VA, IMAGE_CONSOLE, IMAGE_PING,
     IMAGE_PONG, IMAGE_WAITER, IPC_MSG_BYTES, KILL_SIGNAL, POWER_REBOOT, POWER_SHUTDOWN,
-    PREEMPT_MIN, QUANTUM_TICKS, SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP, SYS_EXIT, SYS_GETPID,
-    SYS_KILL, SYS_OPCMD, SYS_POWER, SYS_RECV, SYS_SEND, SYS_SLEEP, SYS_SPAWN, SYS_SVC_STATUS,
-    SYS_WAIT, SYS_WRITE, SYS_YIELD, WAIT_KILL_BASE, WINDOW_END,
+    PREEMPT_MIN, QUANTUM_TICKS, SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP, STORE_READ_NOTE,
+    STORE_WRITE_NOTE, SYS_EXIT, SYS_GETPID, SYS_KILL, SYS_OPCMD, SYS_POWER, SYS_RECV, SYS_SEND,
+    SYS_SLEEP, SYS_SPAWN, SYS_STORE, SYS_SVC_STATUS, SYS_WAIT, SYS_WRITE, SYS_YIELD,
+    WAIT_KILL_BASE, WINDOW_END,
 };
 
 const PAGE_BYTES: u64 = 4096;
@@ -1985,6 +1986,478 @@ mod unified_guest {
         },
     }
 
+    /// NV-07 guest storage adapter (ADR-092): PCI config-space
+    /// discovery via 0xCF8/0xCFC (bounded bus-0 scan) and a
+    /// legacy virtio-blk driver over the I/O BAR, polling
+    /// completion with interrupts suppressed. DMA buffers are
+    /// Buddy frames claimed and retained by `run_production`
+    /// (order-2 virtqueue + one bounce frame, exact delta in
+    /// the `[RT-STORE-BASE]` record); the device-writable
+    /// ranges are exactly those frames, audited by physical
+    /// address before the queue PFN is published. Modern-only
+    /// virtio (device 0x1042) is rejected classed: the harness
+    /// presents the transitional legacy device
+    /// (`disable-modern=on`), and MMIO capability negotiation
+    /// is not claimed.
+    #[derive(Clone, Copy)]
+    struct VirtioBlk {
+        io_base: u16,
+        pci_device: u64,
+        capacity_sectors: u64,
+        queue_size: u16,
+        queue_phys: u64,
+        bounce_phys: u64,
+        hhdm_offset: u64,
+        avail_idx: u16,
+        used_idx: u16,
+        flush_supported: bool,
+    }
+
+    impl VirtioBlk {
+        const fn absent() -> Self {
+            Self {
+                io_base: 0,
+                pci_device: 0,
+                capacity_sectors: 0,
+                queue_size: 0,
+                queue_phys: 0,
+                bounce_phys: 0,
+                hhdm_offset: 0,
+                avail_idx: 0,
+                used_idx: 0,
+                flush_supported: false,
+            }
+        }
+
+        fn present(&self) -> bool {
+            self.io_base != 0 && self.queue_size != 0
+        }
+
+        fn avail_offset(&self) -> u64 {
+            u64::from(self.queue_size) * 16
+        }
+
+        fn used_offset(&self) -> u64 {
+            let after_avail = self.avail_offset() + 6 + u64::from(self.queue_size) * 2;
+            (after_avail + PAGE_BYTES - 1) & !(PAGE_BYTES - 1)
+        }
+    }
+
+    fn port_out8(port: u16, value: u8) {
+        // SAFETY: CPL0 port I/O to the audited PCI/virtio ports
+        // named by the caller; IF clear in every storage path.
+        unsafe {
+            core::arch::asm!("out dx, al", in("dx") port, in("al") value,
+                options(nomem, nostack, preserves_flags));
+        }
+    }
+
+    fn port_in8(port: u16) -> u8 {
+        let value: u8;
+        // SAFETY: as port_out8, read side.
+        unsafe {
+            core::arch::asm!("in al, dx", in("dx") port, out("al") value,
+                options(nomem, nostack, preserves_flags));
+        }
+        value
+    }
+
+    fn port_out16(port: u16, value: u16) {
+        // SAFETY: as port_out8.
+        unsafe {
+            core::arch::asm!("out dx, ax", in("dx") port, in("ax") value,
+                options(nomem, nostack, preserves_flags));
+        }
+    }
+
+    fn port_in16(port: u16) -> u16 {
+        let value: u16;
+        // SAFETY: as port_out8, read side.
+        unsafe {
+            core::arch::asm!("in ax, dx", in("dx") port, out("ax") value,
+                options(nomem, nostack, preserves_flags));
+        }
+        value
+    }
+
+    fn port_out32(port: u16, value: u32) {
+        // SAFETY: as port_out8.
+        unsafe {
+            core::arch::asm!("out dx, eax", in("dx") port, in("eax") value,
+                options(nomem, nostack, preserves_flags));
+        }
+    }
+
+    fn port_in32(port: u16) -> u32 {
+        let value: u32;
+        // SAFETY: as port_out8, read side.
+        unsafe {
+            core::arch::asm!("in eax, dx", in("dx") port, out("eax") value,
+                options(nomem, nostack, preserves_flags));
+        }
+        value
+    }
+
+    /// PCI configuration mechanism #1 read (0xCF8/0xCFC),
+    /// bus 0 only, dword-aligned offsets.
+    fn pci_read(device: u64, function: u64, offset: u64) -> u32 {
+        let address = 0x8000_0000u32
+            | ((device as u32) << 11)
+            | ((function as u32) << 8)
+            | (offset as u32 & 0xfc);
+        port_out32(0xcf8, address);
+        port_in32(0xcfc)
+    }
+
+    fn pci_write(device: u64, function: u64, offset: u64, value: u32) {
+        let address = 0x8000_0000u32
+            | ((device as u32) << 11)
+            | ((function as u32) << 8)
+            | (offset as u32 & 0xfc);
+        port_out32(0xcf8, address);
+        port_out32(0xcfc, value);
+    }
+
+    /// Bounded scan for the legacy virtio-blk function
+    /// (vendor 0x1af4, device 0x1001). Returns the device
+    /// number and I/O BAR base with I/O space, bus mastering
+    /// and INTx-disable set and read back. `Err(detail)`
+    /// classes absence (0), modern-only (0x1042) and a bad
+    /// BAR/command readback (device number).
+    fn pci_find_virtio_blk() -> Result<(u64, u16), u64> {
+        let mut modern_only = false;
+        for device in 0..32u64 {
+            let id = pci_read(device, 0, 0);
+            if id == 0xffff_ffff {
+                continue;
+            }
+            let header_type = (pci_read(device, 0, 0x0c) >> 16) & 0xff;
+            let functions = if header_type & 0x80 != 0 { 8 } else { 1 };
+            for function in 0..functions {
+                let id = pci_read(device, function, 0);
+                let vendor = id & 0xffff;
+                let device_id = id >> 16;
+                if vendor != 0x1af4 {
+                    continue;
+                }
+                if device_id == 0x1042 {
+                    modern_only = true;
+                    continue;
+                }
+                if device_id != 0x1001 {
+                    continue;
+                }
+                let bar0 = pci_read(device, function, 0x10);
+                if bar0 & 1 == 0 || bar0 & !3 == 0 {
+                    return Err(device);
+                }
+                let io_base = (bar0 & !3) as u16;
+                // Command: I/O space + bus master + INTx
+                // disable; memory space stays off (legacy
+                // I/O interface only).
+                let command = pci_read(device, function, 0x04);
+                let wanted = (command & 0xffff_0000) | 0x0405;
+                pci_write(device, function, 0x04, wanted);
+                let readback = pci_read(device, function, 0x04) & 0xffff;
+                if readback & 0x0405 != 0x0405 || readback & 0x0002 != 0 {
+                    return Err(device);
+                }
+                return Ok((device, io_base));
+            }
+        }
+        Err(if modern_only { 0x1042 } else { 0 })
+    }
+
+    fn dma_write16(hhdm_offset: u64, physical: u64, value: u16) {
+        // SAFETY: physical names an exclusively claimed,
+        // retained DMA frame covered by the audited HHDM.
+        unsafe {
+            core::ptr::write_volatile((hhdm_offset + physical) as *mut u16, value);
+        }
+    }
+
+    fn dma_read16(hhdm_offset: u64, physical: u64) -> u16 {
+        // SAFETY: as dma_write16, read side.
+        unsafe { core::ptr::read_volatile((hhdm_offset + physical) as *const u16) }
+    }
+
+    fn dma_write32(hhdm_offset: u64, physical: u64, value: u32) {
+        // SAFETY: as dma_write16.
+        unsafe {
+            core::ptr::write_volatile((hhdm_offset + physical) as *mut u32, value);
+        }
+    }
+
+    fn dma_write64(hhdm_offset: u64, physical: u64, value: u64) {
+        // SAFETY: as dma_write16.
+        unsafe {
+            core::ptr::write_volatile((hhdm_offset + physical) as *mut u64, value);
+        }
+    }
+
+    /// Legacy virtio initialization: reset, ACKNOWLEDGE +
+    /// DRIVER, feature negotiation (only VIRTIO_BLK_F_FLUSH
+    /// is accepted), queue 0 setup over the retained DMA
+    /// frames, capacity read, DRIVER_OK. Every bound is
+    /// checked before the queue PFN is published.
+    fn virtio_blk_init(
+        pci_device: u64,
+        io_base: u16,
+        queue_phys: u64,
+        bounce_phys: u64,
+        hhdm_offset: u64,
+    ) -> Result<VirtioBlk, u64> {
+        if queue_phys % PAGE_BYTES != 0
+            || bounce_phys % PAGE_BYTES != 0
+            || queue_phys >= 0x1_0000_0000
+            || bounce_phys >= 0x1_0000_0000
+        {
+            return Err(queue_phys);
+        }
+        // Reset, then ACKNOWLEDGE | DRIVER.
+        port_out8(io_base + 0x12, 0);
+        for _ in 0..100_000 {
+            if port_in8(io_base + 0x12) == 0 {
+                break;
+            }
+        }
+        if port_in8(io_base + 0x12) != 0 {
+            return Err(1);
+        }
+        port_out8(io_base + 0x12, 0x03);
+        let host_features = port_in32(io_base);
+        let flush_supported = host_features & (1 << 9) != 0;
+        port_out32(io_base + 0x04, if flush_supported { 1 << 9 } else { 0 });
+        // Queue 0: size is device-provided in legacy mode.
+        port_out16(io_base + 0x0e, 0);
+        let queue_size = port_in16(io_base + 0x0c);
+        if !(8..=256).contains(&queue_size) || !queue_size.is_power_of_two() {
+            return Err(u64::from(queue_size));
+        }
+        let mut dev = VirtioBlk {
+            io_base,
+            pci_device,
+            capacity_sectors: 0,
+            queue_size,
+            queue_phys,
+            bounce_phys,
+            hhdm_offset,
+            avail_idx: 0,
+            used_idx: 0,
+            flush_supported,
+        };
+        let used_end = dev.used_offset() + 6 + u64::from(queue_size) * 8;
+        if used_end > 4 * PAGE_BYTES {
+            return Err(used_end);
+        }
+        // Zero the queue and bounce frames through the HHDM
+        // before the device can see them; suppress used-ring
+        // interrupts (polling completion, IOAPIC untouched).
+        // SAFETY: exclusively claimed retained DMA frames.
+        unsafe {
+            core::ptr::write_bytes(
+                (hhdm_offset + queue_phys) as *mut u8,
+                0,
+                (4 * PAGE_BYTES) as usize,
+            );
+            core::ptr::write_bytes(
+                (hhdm_offset + bounce_phys) as *mut u8,
+                0,
+                PAGE_BYTES as usize,
+            );
+        }
+        dma_write16(hhdm_offset, queue_phys + dev.avail_offset(), 1);
+        core::sync::atomic::fence(Ordering::SeqCst);
+        port_out32(io_base + 0x08, (queue_phys >> 12) as u32);
+        let capacity_lo = u64::from(port_in32(io_base + 0x14));
+        let capacity_hi = u64::from(port_in32(io_base + 0x18));
+        dev.capacity_sectors = capacity_lo | (capacity_hi << 32);
+        if dev.capacity_sectors < crate::storage::SLOT_COUNT as u64 {
+            return Err(dev.capacity_sectors);
+        }
+        // DRIVER_OK.
+        port_out8(io_base + 0x12, 0x07);
+        if port_in8(io_base + 0x12) & 0x07 != 0x07 {
+            return Err(2);
+        }
+        Ok(dev)
+    }
+
+    /// Execute one block request synchronously: build the
+    /// descriptor chain in the bounce frame (header, data
+    /// sector, status byte), publish it on the avail ring,
+    /// notify, and poll the used ring with a bounded spin.
+    /// The status byte must report success and the used
+    /// element must name descriptor 0.
+    fn virtio_blk_execute(
+        dev: &mut VirtioBlk,
+        op: crate::storage::BlockOp,
+        sector: u64,
+        write_data: Option<&[u8; crate::storage::SECTOR_BYTES]>,
+        read_out: Option<&mut [u8; crate::storage::SECTOR_BYTES]>,
+    ) -> bool {
+        use crate::storage::BlockOp;
+        if !dev.present() || sector >= dev.capacity_sectors && op != BlockOp::Flush {
+            return false;
+        }
+        let hhdm = dev.hhdm_offset;
+        let bounce = dev.bounce_phys;
+        let request_type: u32 = match op {
+            BlockOp::Read => 0,
+            BlockOp::Write => 1,
+            BlockOp::Flush => 4,
+        };
+        // Header at bounce+0, data at bounce+512, status at
+        // bounce+1024 (preset to a non-success sentinel).
+        dma_write32(hhdm, bounce, request_type);
+        dma_write32(hhdm, bounce + 4, 0);
+        dma_write64(hhdm, bounce + 8, sector);
+        if let Some(data) = write_data {
+            // SAFETY: bounce frame via HHDM, exclusively owned.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    data.as_ptr(),
+                    (hhdm + bounce + 512) as *mut u8,
+                    crate::storage::SECTOR_BYTES,
+                );
+            }
+        }
+        // SAFETY: as above.
+        unsafe {
+            core::ptr::write_volatile((hhdm + bounce + 1024) as *mut u8, 0xff);
+        }
+        // Descriptor chain: 0 header (device-readable),
+        // 1 data (writable only for reads), 2 status
+        // (device-writable). Flush chains header -> status.
+        let desc = dev.queue_phys;
+        let write_desc = |index: u64, addr: u64, len: u32, flags: u16, next: u16| {
+            dma_write64(hhdm, desc + index * 16, addr);
+            dma_write32(hhdm, desc + index * 16 + 8, len);
+            dma_write16(hhdm, desc + index * 16 + 12, flags);
+            dma_write16(hhdm, desc + index * 16 + 14, next);
+        };
+        match op {
+            BlockOp::Flush => {
+                write_desc(0, bounce, 16, 1, 1);
+                write_desc(1, bounce + 1024, 1, 2, 0);
+            }
+            BlockOp::Read => {
+                write_desc(0, bounce, 16, 1, 1);
+                write_desc(1, bounce + 512, 512, 1 | 2, 2);
+                write_desc(2, bounce + 1024, 1, 2, 0);
+            }
+            BlockOp::Write => {
+                write_desc(0, bounce, 16, 1, 1);
+                write_desc(1, bounce + 512, 512, 1, 2);
+                write_desc(2, bounce + 1024, 1, 2, 0);
+            }
+        }
+        // Publish descriptor 0 on the avail ring.
+        let avail = dev.queue_phys + dev.avail_offset();
+        let slot = u64::from(dev.avail_idx % dev.queue_size);
+        dma_write16(hhdm, avail + 4 + slot * 2, 0);
+        core::sync::atomic::fence(Ordering::SeqCst);
+        dev.avail_idx = dev.avail_idx.wrapping_add(1);
+        dma_write16(hhdm, avail + 2, dev.avail_idx);
+        core::sync::atomic::fence(Ordering::SeqCst);
+        port_out16(dev.io_base + 0x10, 0);
+        // Poll the used ring (bounded; a timeout is a classed
+        // failure at the caller, never an unbounded wait).
+        let used = dev.queue_phys + dev.used_offset();
+        let mut completed = false;
+        for _ in 0..10_000_000u64 {
+            if dma_read16(hhdm, used + 2) != dev.used_idx {
+                completed = true;
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        if !completed {
+            return false;
+        }
+        let used_slot = u64::from(dev.used_idx % dev.queue_size);
+        // SAFETY: used ring in the retained queue frame.
+        let used_id =
+            unsafe { core::ptr::read_volatile((hhdm + used + 4 + used_slot * 8) as *const u32) };
+        dev.used_idx = dev.used_idx.wrapping_add(1);
+        // Acknowledge any ISR state even though interrupts
+        // are suppressed and INTx is disabled.
+        let _isr = port_in8(dev.io_base + 0x13);
+        // SAFETY: status byte in the bounce frame.
+        let status = unsafe { core::ptr::read_volatile((hhdm + bounce + 1024) as *const u8) };
+        if used_id != 0 || status != 0 {
+            return false;
+        }
+        if let Some(out) = read_out {
+            // SAFETY: bounce data sector via HHDM.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    (hhdm + bounce + 512) as *const u8,
+                    out.as_mut_ptr(),
+                    crate::storage::SECTOR_BYTES,
+                );
+            }
+        }
+        true
+    }
+
+    /// Run one request through the bounded model queue and
+    /// the device, with exact submit/complete accounting.
+    fn store_execute(
+        dev: &mut VirtioBlk,
+        queue: &mut crate::storage::RequestQueue,
+        op: crate::storage::BlockOp,
+        sector: u64,
+        write_data: Option<&[u8; crate::storage::SECTOR_BYTES]>,
+        read_out: Option<&mut [u8; crate::storage::SECTOR_BYTES]>,
+    ) -> bool {
+        let request = crate::storage::BlockRequest { op, sector };
+        if !queue.submit(request) || queue.head() != Some(request) {
+            return false;
+        }
+        // A flush without the negotiated feature is still a
+        // counted queue request; durability then rests on the
+        // harness write-through cache, recorded in the base
+        // record (`flush=virtio|writethrough`).
+        let ok = if op == crate::storage::BlockOp::Flush && !dev.flush_supported {
+            true
+        } else {
+            virtio_blk_execute(dev, op, sector, write_data, read_out)
+        };
+        if queue.complete() != Some(request) {
+            return false;
+        }
+        ok
+    }
+
+    /// Append one record to the next slot and flush; commit
+    /// it as last-good only after both succeed.
+    fn store_append(
+        dev: &mut VirtioBlk,
+        queue: &mut crate::storage::RequestQueue,
+        state: &mut crate::storage::StoreState,
+        record: crate::storage::Record,
+    ) -> bool {
+        let sector = crate::storage::encode_record(&record);
+        let slot = state.next_slot as u64;
+        if !store_execute(
+            dev,
+            queue,
+            crate::storage::BlockOp::Write,
+            slot,
+            Some(&sector),
+            None,
+        ) {
+            return false;
+        }
+        if !store_execute(dev, queue, crate::storage::BlockOp::Flush, 0, None, None) {
+            return false;
+        }
+        state.flushes += 1;
+        state.commit_append(record);
+        true
+    }
+
     struct UnifiedContext {
         table: um::UnifiedTable,
         lock: IrqLock,
@@ -2025,6 +2498,12 @@ mod unified_guest {
         /// kill target (0 = none) and kill probe counters.
         operator: OperatorState,
         opcmd_ptr: u64,
+        /// NV-07 storage: mounted tiny-filesystem state, the
+        /// legacy virtio-blk device and the bounded request
+        /// queue. Absent in the isolated profile.
+        store: crate::storage::StoreState,
+        store_dev: VirtioBlk,
+        store_queue: crate::storage::RequestQueue,
         kill_pending: u64,
         kill_esrch: u64,
         kill_eperm: u64,
@@ -2955,7 +3434,10 @@ mod unified_guest {
                         fail("opcmd", line_len as u64);
                     }
                     context.opcmd_ptr = 0;
-                    copyout(context, context.user_roots[0], ptr, &line_bytes[..line_len]);
+                    // Zero-padded full frame: init scans for
+                    // the NUL terminator to size `write note`
+                    // text (NV-07).
+                    copyout(context, context.user_roots[0], ptr, &line_bytes);
                     let command = parse_operator_command(&line_bytes[..line_len]);
                     if !context.operator.note_command(command) {
                         fail("opcmd", command.code());
@@ -3640,10 +4122,125 @@ mod unified_guest {
                         );
                         serial::write_str(" class=already-terminal\r\n");
                     }
-                    serial::write_str("[RT-POWER-STOP] step=4 svc=0 name=console pid=");
+                    // NV-07: flush storage in the stop
+                    // sequence, after the supervised services
+                    // and before the console stop.
+                    if !store_execute(
+                        &mut context.store_dev,
+                        &mut context.store_queue,
+                        crate::storage::BlockOp::Flush,
+                        0,
+                        None,
+                        None,
+                    ) {
+                        fail("store-flush", context.store.record.seq);
+                    }
+                    context.store.flushes += 1;
+                    serial::write_str("[RT-STORE-FLUSH] seq=");
+                    serial::write_dec_u64(context.store.record.seq);
+                    serial::write_str(" boot_count=");
+                    serial::write_dec_u64(context.store.record.boot_count);
+                    serial::write_str(" class=power-stop\r\n");
+                    serial::write_str("[RT-POWER-STOP] step=5 svc=0 name=console pid=");
                     serial::write_dec_u64(context.ipc.receiver(CHAN_CONSOLE_OUT));
                     serial::write_str(" state=running class=stop-next\r\n");
                     frame.rax = 0;
+                }
+                context.user_frames[slot] = frame;
+                if context.table.syscall_resume(id).is_err() {
+                    fail("state", id);
+                }
+            }
+            SYS_STORE if context.production => {
+                // NV-07 note storage: init-only. Write copies
+                // the note in, appends a CRC record to the
+                // next slot and flushes before returning;
+                // read copies the mounted note out (loaded
+                // from disk at boot, updated on write) or
+                // -ENOENT when no note is stored.
+                let op = frame.rdi;
+                if pid != 1 {
+                    frame.rax = (-EPERM) as u64;
+                } else if op == STORE_WRITE_NOTE {
+                    let len = frame.rdx;
+                    if len == 0 || len > crate::storage::NOTE_MAX_BYTES as u64 {
+                        frame.rax = (-EINVAL) as u64;
+                        context.user_frames[slot] = frame;
+                        if context.table.syscall_resume(id).is_err() {
+                            fail("state", id);
+                        }
+                        check_queue();
+                        exceptions::userpreempt::clear_need_resched();
+                        // SAFETY: dispatcher continuation, as
+                        // at the end of this handler.
+                        unsafe { zyros_uproc_return_to_dispatcher() }
+                    }
+                    match copyin128(context, root, frame.rsi, len) {
+                        Some(buffer) if crate::storage::note_is_valid(&buffer[..len as usize]) => {
+                            let note = &buffer[..len as usize];
+                            let Some(record) = context.store.note_record(note) else {
+                                fail("store-note", len);
+                            };
+                            // Split the context borrow: the
+                            // device, queue and state are
+                            // disjoint fields.
+                            let UnifiedContext {
+                                store_dev,
+                                store_queue,
+                                store,
+                                ..
+                            } = &mut *context;
+                            if !store_append(store_dev, store_queue, store, record) {
+                                fail("store-write", record.seq);
+                            }
+                            context.store.writes += 1;
+                            serial::write_str("[RT-STORE-WRITE] seq=");
+                            serial::write_dec_u64(context.store.record.seq);
+                            serial::write_str(" boot_count=");
+                            serial::write_dec_u64(context.store.record.boot_count);
+                            serial::write_str(" note_len=");
+                            serial::write_dec_u64(len);
+                            serial::write_str(" checksum=");
+                            serial::write_hex_u64(checksum_fnv1a64(note));
+                            serial::write_str(" flushed=1\r\n");
+                            frame.rax = len;
+                        }
+                        Some(_) => frame.rax = (-EINVAL) as u64,
+                        None => frame.rax = (-EFAULT) as u64,
+                    }
+                } else if op == STORE_READ_NOTE {
+                    if frame.rdx != crate::storage::NOTE_MAX_BYTES as u64 {
+                        frame.rax = (-EINVAL) as u64;
+                    } else if !recv_buffer_valid(context, root, frame.rsi) {
+                        frame.rax = (-EFAULT) as u64;
+                    } else {
+                        context.store.reads += 1;
+                        let note_len = context.store.record.note_len;
+                        if note_len == 0 {
+                            serial::write_str("[RT-STORE-READ] result=empty seq=");
+                            serial::write_dec_u64(context.store.record.seq);
+                            serial::write_str(" boot_count=");
+                            serial::write_dec_u64(context.store.record.boot_count);
+                            serial::write_str(" note_len=0\r\n");
+                            frame.rax = (-ENOENT) as u64;
+                        } else {
+                            let mut note = [0u8; crate::storage::NOTE_MAX_BYTES];
+                            note[..note_len].copy_from_slice(context.store.record.note_bytes());
+                            copyout(context, root, frame.rsi, &note[..note_len]);
+                            serial::write_str("[RT-STORE-READ] result=ok seq=");
+                            serial::write_dec_u64(context.store.record.seq);
+                            serial::write_str(" boot_count=");
+                            serial::write_dec_u64(context.store.record.boot_count);
+                            serial::write_str(" note_len=");
+                            serial::write_dec_u64(note_len as u64);
+                            serial::write_str(" checksum=");
+                            serial::write_hex_u64(checksum_fnv1a64(&note[..note_len]));
+                            serial::write_str("\r\n");
+                            frame.rax = note_len as u64;
+                        }
+                    }
+                } else {
+                    frame.rax = (-EINVAL) as u64;
                 }
                 context.user_frames[slot] = frame;
                 if context.table.syscall_resume(id).is_err() {
@@ -4524,6 +5121,14 @@ mod unified_guest {
                 ack_received: false,
                 operator: OperatorState::new(),
                 opcmd_ptr: 0,
+                store: crate::storage::StoreState::mount(&crate::storage::MountScan {
+                    best: None,
+                    valid_slots: 0,
+                    empty_slots: 0,
+                    corrupt_slots: 0,
+                }),
+                store_dev: VirtioBlk::absent(),
+                store_queue: crate::storage::RequestQueue::new(),
                 kill_pending: 0,
                 kill_esrch: 0,
                 kill_eperm: 0,
@@ -5134,13 +5739,14 @@ mod unified_guest {
                 (hhdm_offset + data + 96) as *mut u8,
                 17,
             );
-            // NV-06 operator reply strings at +1024, 64-byte
-            // slots (unknown/help/status/spawn/kill).
+            // NV-06/NV-07 operator reply strings at +1024,
+            // 64-byte slots (unknown/help/status/spawn/kill/
+            // note-stored/note-empty).
             for (offset, text) in [
                 (1024u64, b"unknown command\n".as_slice()),
                 (
                     1088,
-                    b"commands: help status spawn kill reboot shutdown\n".as_slice(),
+                    b"commands: help status spawn kill read write reboot shutdown\n".as_slice(),
                 ),
                 (
                     1152,
@@ -5148,6 +5754,8 @@ mod unified_guest {
                 ),
                 (1216, b"spawn: exit=42\n".as_slice()),
                 (1280, b"kill: status=265\n".as_slice()),
+                (1344, b"note: stored\n".as_slice()),
+                (1408, b"note: empty\n".as_slice()),
             ] {
                 core::ptr::copy_nonoverlapping(
                     text.as_ptr(),
@@ -5223,6 +5831,105 @@ mod unified_guest {
             fail("init-descriptor", 2);
         }
 
+        // NV-07 persistent storage (ADR-092): claim the DMA
+        // frames from Buddy (order-2 virtqueue + bounce,
+        // retained, exact accounting), discover the legacy
+        // virtio-blk device over PCI config space, mount the
+        // tiny append-slot filesystem (CRC scan, last-good
+        // wins over a torn/corrupt newest slot) and append
+        // the boot-counter record with a flush, all before
+        // the first dispatch. Absence or any device failure
+        // is a classed retained failure: the node contract
+        // requires the disk the harness attaches.
+        let store_buddy_before = match manager.audit() {
+            Ok(accounting) => accounting.free_frames(),
+            Err(_) => fail("store-audit", 0),
+        };
+        let queue_allocation = match manager.allocate(2, None) {
+            Ok(Some(allocation)) => allocation,
+            _ => fail("store-dma-claim", 0),
+        };
+        let bounce_allocation = match manager.allocate(0, None) {
+            Ok(Some(allocation)) => allocation,
+            _ => fail("store-dma-claim", 1),
+        };
+        if queue_allocation.frame_count() != 4 || bounce_allocation.frame_count() != 1 {
+            fail("store-dma-claim", queue_allocation.frame_count());
+        }
+        let store_buddy_after = match manager.audit() {
+            Ok(accounting) => accounting.free_frames(),
+            Err(_) => fail("store-audit", 1),
+        };
+        if store_buddy_before - store_buddy_after != crate::storage::DMA_FRAMES {
+            fail("store-dma-claim", store_buddy_before - store_buddy_after);
+        }
+        let (store_pci_device, store_io_base) = match pci_find_virtio_blk() {
+            Ok(found) => found,
+            Err(detail) => fail("store-absent", detail),
+        };
+        let mut store_dev = match virtio_blk_init(
+            store_pci_device,
+            store_io_base,
+            queue_allocation.physical_start(),
+            bounce_allocation.physical_start(),
+            hhdm_offset,
+        ) {
+            Ok(dev) => dev,
+            Err(detail) => fail("store-init", detail),
+        };
+        let mut store_queue = crate::storage::RequestQueue::new();
+        let mut store_slots = [[0u8; crate::storage::SECTOR_BYTES]; crate::storage::SLOT_COUNT];
+        for (index, slot) in store_slots.iter_mut().enumerate() {
+            if !store_execute(
+                &mut store_dev,
+                &mut store_queue,
+                crate::storage::BlockOp::Read,
+                index as u64,
+                None,
+                Some(slot),
+            ) {
+                fail("store-read", index as u64);
+            }
+        }
+        let store_scan = crate::storage::scan_slots(&store_slots);
+        let mut store_state = crate::storage::StoreState::mount(&store_scan);
+        let boot_record = store_state.boot_record();
+        if !store_append(
+            &mut store_dev,
+            &mut store_queue,
+            &mut store_state,
+            boot_record,
+        ) {
+            fail("store-boot-append", boot_record.seq);
+        }
+        serial::write_str("[RT-STORE-BASE] pci_device=");
+        serial::write_dec_u64(store_dev.pci_device);
+        serial::write_str(" io_base=");
+        serial::write_hex_u64(u64::from(store_dev.io_base));
+        for (key, value) in [
+            (" capacity_sectors=", store_dev.capacity_sectors),
+            (" queue_size=", u64::from(store_dev.queue_size)),
+            (" dma_frames=", crate::storage::DMA_FRAMES),
+            (" buddy_free_before=", store_buddy_before),
+            (" buddy_free_after=", store_buddy_after),
+            (" slots=", crate::storage::SLOT_COUNT as u64),
+            (" valid_slots=", store_scan.valid_slots),
+            (" corrupt_slots=", store_scan.corrupt_slots),
+            (" boot_count=", store_state.record.boot_count),
+            (" seq=", store_state.record.seq),
+            (" note_len=", store_state.record.note_len as u64),
+            (" note_at_boot=", u64::from(store_state.note_at_boot)),
+        ] {
+            serial::write_str(key);
+            serial::write_dec_u64(value);
+        }
+        serial::write_str(if store_dev.flush_supported {
+            " flush=virtio retained=1\r\n"
+        } else {
+            " flush=writethrough retained=1\r\n"
+        });
+        debugcon_write_str("[DEBUG] ZYROS_RUNTIME_STORE_BASE\r\n");
+
         // One queue: workers 1-4 then init id 5, all Ready
         // before the single arming, so init is concurrent from
         // the first dispatch cycle.
@@ -5291,6 +5998,9 @@ mod unified_guest {
                 ack_received: false,
                 operator: OperatorState::new(),
                 opcmd_ptr: 0,
+                store: store_state,
+                store_dev,
+                store_queue,
                 kill_pending: 0,
                 kill_esrch: 0,
                 kill_eperm: 0,
@@ -5777,15 +6487,15 @@ mod unified_guest {
                 && context.child_exits == 23
                 && context.child_kills == 5
                 && context.enosys == 1
-                && context.write_ok == 7
+                && context.write_ok == 10
                 && context.write_efault == 1
                 && context.write_einval == 0
                 && context.write_epipe == 1
                 && context.sleep_einval == 0
                 && context.init_faults == 0
                 && context.ipc.send_ok() == 81
-                && context.ipc.recv_ok() == 138
-                && context.ipc.kernel_sends() == 48
+                && context.ipc.recv_ok() == 184
+                && context.ipc.kernel_sends() == 91
                 && context.ipc.send_eagain() == 1
                 && context.ipc.send_epipe() == 1
                 && context.ipc.send_eperm() == 1
@@ -5794,14 +6504,15 @@ mod unified_guest {
                 && context.ipc_recv_efault == 1
                 && context.ipc_recv_einval == 1
                 && context.ipc.all_queues_empty()
-                && context.console_out_msgs == 56
-                && context.console_out_bytes == 249
+                && context.console_out_msgs == 102
+                && ((context.store.note_at_boot && context.console_out_bytes == 355)
+                    || (!context.store.note_at_boot && context.console_out_bytes == 349))
                 && context.console_line_len == 8
-                && context.console_lines == 7
+                && context.console_lines == 10
                 && context.injected_bytes == CONSOLE_INJECTED.len() as u64
                 && context.serial_bytes == 0
                 && context.console_polls > 0
-                && context.operator.commands() == 6
+                && context.operator.commands() == 9
                 && context.operator.unknown() == 1
                 && context.operator.kills() == 1
                 && context.operator.power() == Some(POWER_SHUTDOWN)
@@ -5818,7 +6529,20 @@ mod unified_guest {
                 && context.supervisor.heartbeats() == 2
                 && context.supervisor.rejects() == 2
                 && context.supervisor.status_queries() == 6
-                && context.supervisor.all_terminal();
+                && context.supervisor.all_terminal()
+                && context.store_dev.present()
+                && context.store.record.boot_count >= 1
+                && context.store.record.seq > context.store.record.boot_count
+                && context.store.record.seq <= 2 * context.store.record.boot_count
+                && context.store.record.note_len == 11
+                && context.store.record.note_bytes() == b"hello-zyros"
+                && context.store.reads == 2
+                && context.store.writes == 1
+                && context.store.flushes == 3
+                && context.store_queue.submitted() == 21
+                && context.store_queue.completed() == 21
+                && context.store_queue.refused() == 0
+                && context.store_queue.is_empty();
             let non_clean = (terminal == 1 && context.init_faults == 1) || terminal == 2;
             if !common {
                 fail("accounting-common", table.dispatches());
@@ -5836,22 +6560,24 @@ mod unified_guest {
                         5,
                     ),
                     (context.child_exits == 23 && context.child_kills == 5, 6),
-                    (context.write_ok == 7, 7),
+                    (context.write_ok == 10, 7),
                     (
-                        context.ipc.send_ok() == 81 && context.ipc.recv_ok() == 138,
+                        context.ipc.send_ok() == 81 && context.ipc.recv_ok() == 184,
                         8,
                     ),
-                    (context.ipc.kernel_sends() == 48, 9),
+                    (context.ipc.kernel_sends() == 91, 9),
                     (
-                        context.console_out_msgs == 56 && context.console_out_bytes == 249,
+                        context.console_out_msgs == 102
+                            && (context.console_out_bytes == 349
+                                || context.console_out_bytes == 355),
                         10,
                     ),
                     (
-                        context.console_lines == 7 && context.console_line_len == 8,
+                        context.console_lines == 10 && context.console_line_len == 8,
                         11,
                     ),
                     (
-                        context.operator.commands() == 6 && context.operator.kills() == 1,
+                        context.operator.commands() == 9 && context.operator.kills() == 1,
                         12,
                     ),
                     (context.elf_loads == 2 && context.elf_rejects == 1, 13),
@@ -5891,6 +6617,14 @@ mod unified_guest {
                             && context.kill_pending == 0
                             && context.opcmd_ptr == 0,
                         21,
+                    ),
+                    (
+                        context.store.reads == 2
+                            && context.store.writes == 1
+                            && context.store.flushes == 3
+                            && context.store_queue.submitted() == 21
+                            && context.store.record.note_bytes() == b"hello-zyros",
+                        23,
                     ),
                     (
                         context.supervisor.starts() == 6
@@ -5997,6 +6731,9 @@ mod unified_guest {
                 core::mem::forget(allocation);
             }
         }
+        // DMA frames are likewise retained for the boot.
+        core::mem::forget(queue_allocation);
+        core::mem::forget(bounce_allocation);
 
         let context = ctx();
         let table = &context.table;
@@ -6120,6 +6857,16 @@ mod unified_guest {
             svc_heartbeats: context.supervisor.heartbeats(),
             svc_rejects: context.supervisor.rejects(),
             svc_status_queries: context.supervisor.status_queries(),
+            store_boot_count: context.store.record.boot_count,
+            store_seq: context.store.record.seq,
+            store_note_len: context.store.record.note_len as u64,
+            store_note_at_boot: u64::from(context.store.note_at_boot),
+            store_reads: context.store.reads,
+            store_writes: context.store.writes,
+            store_flushes: context.store.flushes,
+            store_corrupt_slots: context.store.corrupt_slots,
+            store_dma_frames: crate::storage::DMA_FRAMES,
+            store_requests: context.store_queue.submitted(),
         }
     }
 }
@@ -7044,11 +7791,13 @@ zyros_init_blob_oksvc_done:
         mov rcx, 0x700010003
         cmp rax, rcx
         jne zyros_init_blob_bad
-        // NV-06 operator phase (ADR-091). The boot is
-        // non-terminating here: init parks in opcmd for one
-        // console line at a time and executes the parsed
-        // command until shutdown/reboot. Scripted sequence:
-        // bogus, help, status, spawn, kill, shutdown.
+        // NV-06/NV-07 operator phase (ADR-091/092). The
+        // boot is non-terminating here: init parks in opcmd
+        // for one console line at a time and executes the
+        // parsed command until shutdown/reboot. Scripted
+        // sequence: bogus, help, status, spawn, kill,
+        // read note, write note hello-zyros, read note,
+        // shutdown.
 zyros_init_blob_op_loop:
         mov eax, 10
         lea rdi, [r12 + 512]
@@ -7068,6 +7817,10 @@ zyros_init_blob_op_loop:
         je zyros_init_blob_op_reboot
         cmp rax, 6
         je zyros_init_blob_op_shutdown
+        cmp rax, 7
+        je zyros_init_blob_op_write_note
+        cmp rax, 8
+        je zyros_init_blob_op_read_note
         jmp zyros_init_blob_bad
 zyros_init_blob_op_unknown:
         mov eax, 1
@@ -7080,9 +7833,9 @@ zyros_init_blob_op_unknown:
 zyros_init_blob_op_help:
         mov eax, 1
         lea rdi, [r12 + 1088]
-        mov esi, 49
+        mov esi, 60
         int 0x80
-        cmp rax, 49
+        cmp rax, 60
         jne zyros_init_blob_bad
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_status:
@@ -7182,6 +7935,69 @@ zyros_init_blob_op_kill:
         mov esi, 17
         int 0x80
         cmp rax, 17
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_op_write_note:
+        // Note text follows "write note " (11 bytes) in the
+        // zero-padded opcmd line buffer at +512; scan for
+        // the NUL terminator, then store-write it.
+        xor ecx, ecx
+zyros_init_blob_note_len:
+        cmp byte ptr [r12 + rcx + 523], 0
+        je zyros_init_blob_note_store
+        inc rcx
+        cmp rcx, 64
+        ja zyros_init_blob_bad
+        jmp zyros_init_blob_note_len
+zyros_init_blob_note_store:
+        test rcx, rcx
+        je zyros_init_blob_bad
+        mov qword ptr [r12 + 168], rcx
+        mov eax, 13
+        xor edi, edi
+        lea rsi, [r12 + 523]
+        mov rdx, rcx
+        int 0x80
+        cmp rax, qword ptr [r12 + 168]
+        jne zyros_init_blob_bad
+        mov eax, 1
+        lea rdi, [r12 + 1344]
+        mov esi, 13
+        int 0x80
+        cmp rax, 13
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_op_read_note:
+        // Reply buffer at +768: "note: " prefix, note bytes
+        // from store-read at +774, newline appended.
+        mov dword ptr [r12 + 768], 0x65746f6e
+        mov word ptr [r12 + 772], 0x203a
+        mov eax, 13
+        mov edi, 1
+        lea rsi, [r12 + 774]
+        mov edx, 64
+        int 0x80
+        cmp rax, -2
+        je zyros_init_blob_note_empty
+        cmp rax, 1
+        jb zyros_init_blob_bad
+        cmp rax, 64
+        ja zyros_init_blob_bad
+        mov byte ptr [r12 + rax + 774], 10
+        lea rsi, [rax + 7]
+        mov qword ptr [r12 + 168], rsi
+        mov eax, 1
+        lea rdi, [r12 + 768]
+        int 0x80
+        cmp rax, qword ptr [r12 + 168]
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_note_empty:
+        mov eax, 1
+        lea rdi, [r12 + 1408]
+        mov esi, 12
+        int 0x80
+        cmp rax, 12
         jne zyros_init_blob_bad
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_reboot:

@@ -136,11 +136,14 @@ pub const PROD_RESUMES_TOTAL: u64 = 4;
 /// operator phase: six console commands (bogus/help/status/
 /// spawn/kill/shutdown) parsed by `opcmd`, status queries,
 /// an ELF spawn, a waiter spawn/kill/wait, the shutdown
-/// power request, console stop, exit(0). The boot is
-/// non-terminating until the shutdown command (or the
-/// tick-cap watchdog). 107 init syscalls.
+/// power request, console stop, exit(0), plus the NV-07
+/// storage commands (`read note`, `write note`, `read
+/// note`: three opcmd blocks, three store calls, three
+/// reply writes). The boot is non-terminating until the
+/// shutdown command (or the tick-cap watchdog). 116 init
+/// syscalls.
 #[allow(dead_code)]
-pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 107;
+pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 116;
 /// Children spawned in the production script (through NV-06).
 pub const PROD_CHILDREN: u64 = 28;
 /// Spawn attempts (28 ok + unknown + at-cap + malformed ELF
@@ -157,12 +160,14 @@ pub const PROD_WAIT_CALLS: u64 = 29;
 /// the second ELF child's resumes, the waiter's
 /// getpid/send resumes + recv block, and the console
 /// service's recv/write transitions for 44 extra messages).
-pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 403;
+/// NV-07 adds 101 (init 9, console recv/write for 46 extra
+/// echo/reply messages).
+pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 504;
 /// Total user syscalls in the production script through
-/// NV-06 (init 107 + children 325, including the console
+/// NV-07 (init 116 + children 417, including the console
 /// service's recv/write pair per output message).
 #[allow(dead_code)]
-pub const PROD_SYSCALLS_TOTAL: u64 = 432;
+pub const PROD_SYSCALLS_TOTAL: u64 = 533;
 /// Entity exits: 4 workers + init + 28 children (fault kills
 /// and the operator kill count as exit transitions; the
 /// operator kill terminates a non-running entity, so the
@@ -1646,6 +1651,16 @@ pub struct ProdSnapshot {
     pub svc_heartbeats: u64,
     pub svc_rejects: u64,
     pub svc_status_queries: u64,
+    pub store_boot_count: u64,
+    pub store_seq: u64,
+    pub store_note_len: u64,
+    pub store_note_at_boot: u64,
+    pub store_reads: u64,
+    pub store_writes: u64,
+    pub store_flushes: u64,
+    pub store_corrupt_slots: u64,
+    pub store_dma_frames: u64,
+    pub store_requests: u64,
 }
 
 #[cfg(test)]
@@ -2113,10 +2128,10 @@ mod tests {
                     exited += 1;
                 }
             } else if id > PROD_WORKERS + 1 {
-                // Children share 301 resumes plus one IPC
+                // Children share 393 resumes plus one IPC
                 // block (the operator-killed waiter), then
                 // exit; slot is reaped (removed) for reuse.
-                if child_resumes < 301 {
+                if child_resumes < 393 {
                     child_resumes += 1;
                     table.syscall_resume(id).unwrap();
                 } else if table.killed_nonrunning() == 0 {
@@ -2134,8 +2149,8 @@ mod tests {
                     children_live -= 1;
                     exited += 1;
                 }
-            } else if init_resumes < 101 {
-                // Init resumes/blocks 101 + child 302 = 403
+            } else if init_resumes < 110 {
+                // Init resumes/blocks 110 + child 394 = 504
                 // resumes/wait/ipc blocks; init resumes create
                 // the 28 children as slots free up.
                 if spawned < PROD_CHILDREN && children_live < 7 {

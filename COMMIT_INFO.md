@@ -1,3 +1,28 @@
+## NV-07 — Persistent storage in normal boot
+
+- `feat(runtime): add persistent storage and note commands in normal boot (NV-07)`
+- Based on `9bc3353` on `main`. NV-06 accepted: PR #29,
+  exact-commit CI green after a replay-checker fix
+  (#448) and a `lapic-expiry` host flake (#449),
+  squash-merged `9bc3353`. Acceptance recorded in
+  STATUS, README, PROJECT_COMPLETION, WBS, ADR-091/092
+  and the decisions index.
+- NV-07 (ADR-092, no new profile; count stays 34):
+  NV-07a pure storage model `src/storage.rs` (16 CRC
+  slots, append/last-good, bounded request queue,
+  host-modelled ramdisk); NV-07b legacy virtio-blk over
+  PCI config ports `0xCF8`/`0xCFC`, 5 retained Buddy
+  DMA frames (delta 95 -> 100, exact audit), boot
+  counter appended at mount, ABI v0.6 `store` (13,
+  init-only), operator `read note`/`write note`,
+  power-stop storage flush. Harness boots twice on one
+  fresh disk (boot 2 reads the note back, boot_count
+  1 -> 2); replay checker validates both logs and the
+  persistence relation. `ci.yml` needs one added
+  host-model step for `src/storage.rs` (prepared for
+  Mimo; workflow files cannot be pushed via the GitHub
+  App route); the disk proof needs no workflow change.
+
 ## NV-06 — Operator commands, shutdown/reboot in normal boot
 
 - `feat(runtime): add operator commands and shutdown in normal boot (NV-06)`

@@ -86,6 +86,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [088](ADR-088-ipc-console-service.md) | IPC and console service in normal boot (ABI v0.3) | NV-03 accepted Run #442 (PR #26, `46297a7`, 34 profiles) |
 | [089](ADR-089-elf-loader.md) | ELF loader in normal boot (static ELF64, W^X) | NV-04 accepted (PR #27, merged `8107443`, 34 profiles) |
 | [090](ADR-090-service-supervision.md) | Service supervision in normal boot (static table, restart policies) | NV-05 accepted Run #446 (PR #28, `72033aa`, 34 profiles) |
-| [091](ADR-091-operator-commands-shutdown.md) | Operator commands, shutdown/reboot in normal boot (ABI v0.5) | NV-06 candidate pending CI (34 profiles) |
+| [091](ADR-091-operator-commands-shutdown.md) | Operator commands, shutdown/reboot in normal boot (ABI v0.5) | NV-06 accepted (PR #29, merged `9bc3353`, 34 profiles) |
+| [092](ADR-092-persistent-storage.md) | Persistent storage in normal boot (virtio-blk, tiny CRC slot FS, ABI v0.6) | NV-07 candidate pending CI (34 profiles) |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.

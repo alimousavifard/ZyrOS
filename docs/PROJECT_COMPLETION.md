@@ -123,13 +123,16 @@ exact-commit CI green, squash-merged as `8107443`.
 NV-05 service supervision (ADR-090) is accepted: PR #28,
 CI Run #446 passed (4m25s, all 34 profiles), Governance
 check #21 green, squash-merged as `72033aa`. NV-06
-operator commands and shutdown/reboot (ADR-091) is the
-next candidate and awaits CI: console commands parsed
-by `opcmd` and executed by init, operator kill with
-exact accounting, reverse-order service stop, clean
-shutdown via the labelled QEMU debug-exit device, and a
-non-terminating boot until the scripted shutdown
-command (watchdog fail-closed). Node v0 is not complete.
+operator commands and shutdown/reboot (ADR-091) is
+accepted: PR #29, exact-commit CI green after a
+replay-checker fix (#448) and a `lapic-expiry` host
+flake (#449), squash-merged as `9bc3353`. NV-07
+persistent storage (ADR-092) is the next candidate and
+awaits CI: legacy virtio-blk over PCI config ports,
+Buddy-accounted DMA, tiny CRC slot filesystem with
+torn-write last-good recovery, boot counter, operator
+`write note`/`read note`, and a two-boot same-disk
+harness proof. Node v0 is not complete.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

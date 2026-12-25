@@ -870,13 +870,13 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
             "normal boot GATE-01 production activation evidence incomplete")
     # NV-01b: normal boot carries the complete unified-runtime
     # set exactly once with a clean terminal state and no
-    # skip/fail/kill or stale second-phase record. NV-06: init
-    # writes 7 times (banner, five operator replies, final
-    # console-ok), so [RT-INIT-WRITE] is exactly 7.
-    for prefix in ("[RT-BASE]", "[RT-APIC]", "[RT-INIT-BASE]", "[RT-LIVE]", "[RT-INIT-EXIT]", "[RT-RESULT]"):
+    # skip/fail/kill or stale second-phase record. NV-07: init
+    # writes 10 times (banner, eight operator replies, final
+    # console-ok), so [RT-INIT-WRITE] is exactly 10.
+    for prefix in ("[RT-BASE]", "[RT-APIC]", "[RT-INIT-BASE]", "[RT-STORE-BASE]", "[RT-LIVE]", "[RT-INIT-EXIT]", "[RT-RESULT]"):
         require(normal.count(prefix) == 1,
                 f"normal boot wrong {prefix} count")
-    require(normal.count("[RT-INIT-WRITE]") == 7,
+    require(normal.count("[RT-INIT-WRITE]") == 10,
             "normal boot wrong [RT-INIT-WRITE] count")
     # NV-04/NV-06: two ELF loads (scripted workload plus
     # operator spawn) and one malformed-ELF rejection.
@@ -893,17 +893,20 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
             and normal.count("[RT-SVC-STATUS]") == 6
             and "terminal=watchdog" not in normal,
             "normal boot wrong [RT-SVC-*] count")
-    # NV-06: operator command, kill and power evidence in
-    # normal boot (ADR-091); the boot terminates only via
-    # the scripted shutdown command.
-    require(normal.count("[RT-OP-CMD]") == 6
-            and normal.count("[RT-CONSOLE-LINE]") == 7
+    # NV-06/NV-07: operator command, kill, storage and power
+    # evidence in normal boot (ADR-091/092); the boot
+    # terminates only via the scripted shutdown command.
+    require(normal.count("[RT-OP-CMD]") == 9
+            and normal.count("[RT-CONSOLE-LINE]") == 10
+            and normal.count("[RT-STORE-READ]") == 2
+            and normal.count("[RT-STORE-WRITE]") == 1
+            and normal.count("[RT-STORE-FLUSH]") == 1
             and normal.count("[RT-KILL]") == 1
             and normal.count("[RT-POWER]") == 1
             and normal.count("[RT-POWER-STOP]") == 4
             and "[RT-POWER] request=shutdown mechanism=debug-exit"
             in normal,
-            "normal boot wrong NV-06 operator count")
+            "normal boot wrong NV-07 operator/storage count")
     require(normal.count("[RT-LOAD]") == 5
             and normal.count("[RT-WAKE]") == 8
             and "[RT-FAIL]" not in normal and "[RT-SKIP]" not in normal
@@ -913,7 +916,7 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
             and "spurious=0" in one_line(normal, "[RT-RESULT]")
             and "dispatcher_ticks=0" in one_line(normal, "[RT-RESULT]")
             and "irq_ticks=0" in one_line(normal, "[RT-RESULT]")
-            and "buddy_delta=95" in one_line(normal, "[RT-RESULT]")
+            and "buddy_delta=100" in one_line(normal, "[RT-RESULT]")
             and debug.splitlines().count("[DEBUG] ZYROS_RUNTIME_LOAD") == 1
             and debug.splitlines().count("[DEBUG] ZYROS_RUNTIME_LIVE") == 1
             and debug.splitlines().count("[DEBUG] ZYROS_RUNTIME_DONE") == 1,

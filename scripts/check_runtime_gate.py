@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Replay production runtime evidence (NV-01b..NV-06); enforce isolation.
+"""Replay production runtime evidence (NV-01b..NV-07); enforce isolation.
 
 Normal boot (ADR-086) publishes the APIC window permanently into
 the GATE-01 production root, calibrates and audits the LAPIC with
@@ -28,6 +28,7 @@ import re
 import sys
 
 NORMAL_LOG = "qemu-normal-serial.log"
+BOOT1_LOG = "qemu-normal-boot1.log"
 CAPACITY_LOGS = {
     "qemu-buddy-capacity-free-blocks-serial.log",
     "qemu-buddy-capacity-bitmap-serial.log",
@@ -45,12 +46,12 @@ MIN_PREEMPTIONS = 4
 YIELDS_TOTAL = 33
 SLEEPS_TOTAL = 12
 SLEEP_REQUESTED_TOTAL = 122
-RESUMES_PLUS_WAIT_BLOCKS = 403
+RESUMES_PLUS_WAIT_BLOCKS = 504
 CHILDREN = 28
 EXITS_TOTAL = 33
 HEAP_BLOCKS_PER_WORKER = 16
 WORK_UNITS = 6_000_000
-BUDDY_DELTA = 64 + 16 + 5 + 10
+BUDDY_DELTA = 64 + 16 + 5 + 10 + 5
 INIT_FRAMES = 10
 INIT_SLEEP_REQUESTED = 42
 INIT_SPIN = 24_000_000
@@ -58,16 +59,22 @@ INIT_WRITE_CHECKSUM = "0x4dcbdaaefdc849ad"
 CONSOLE_OK = b"ZYROS-CONSOLE-OK\n"
 BANNER = b"ZYROS-INIT\n"
 ECHO_CHUNKS = [bytes([b]) for b in b"statux"] + [b"\x08 \x08", b"s", b"\r\n"]
-# NV-06 operator lines after the NV-03 first line, each echoed
-# byte-wise plus CRLF through the console service.
-OP_LINES = [b"bogus", b"help", b"status", b"spawn", b"kill", b"shutdown"]
+# NV-06/NV-07 operator lines after the NV-03 first line, each
+# echoed byte-wise plus CRLF through the console service.
+OP_LINES = [b"bogus", b"help", b"status", b"spawn", b"kill",
+            b"read note", b"write note hello-zyros", b"read note",
+            b"shutdown"]
 OP_ECHO_CHUNKS = [chunk for line in OP_LINES
                   for chunk in [bytes([b]) for b in line] + [b"\r\n"]]
 UNKNOWN_MSG = b"unknown command\n"
-HELP_MSG = b"commands: help status spawn kill reboot shutdown\n"
+HELP_MSG = b"commands: help status spawn kill read write reboot shutdown\n"
 STATUS_MSG = b"status: faultsvc=failed oksvc=stopped oncesvc=stopped\n"
 SPAWN_MSG = b"spawn: exit=42\n"
 KILL_MSG = b"kill: status=265\n"
+NOTE_EMPTY_MSG = b"note: empty\n"
+NOTE_STORED_MSG = b"note: stored\n"
+NOTE_MSG = b"note: hello-zyros\n"
+NOTE = b"hello-zyros"
 CONSOLE_PID = 18
 PONG_PID = 19
 PING_PID = 20
@@ -91,7 +98,7 @@ def msg(tag, seq, extra=b""):
     return body + bytes(8 - len(body))
 
 
-def expected_ipc():
+def expected_ipc(note_at_boot):
     """Per-channel exact (sender, via, payload) send sequence
     and (receiver, sender, payload) recv sequence (NV-03)."""
     sends = {0: [], 1: [], 2: [], 3: []}
@@ -102,12 +109,16 @@ def expected_ipc():
     # NV-06 operator phase: each command line echoes, then
     # init (or the spawned ELF workload) writes its reply.
     # Order follows the scripted command sequence exactly.
+    first_read = NOTE_MSG if note_at_boot else NOTE_EMPTY_MSG
     op_replies = [
         [(1, "write", UNKNOWN_MSG)],
         [(1, "write", HELP_MSG)],
         [(1, "write", STATUS_MSG)],
         [(OP_ELF_PID, "write", ELF_MSG), (1, "write", SPAWN_MSG)],
         [(1, "write", KILL_MSG)],
+        [(1, "write", first_read)],
+        [(1, "write", NOTE_STORED_MSG)],
+        [(1, "write", NOTE_MSG)],
         [],
     ]
     for line, replies in zip(OP_LINES, op_replies):
@@ -209,12 +220,33 @@ CONSOLE_LINE = re.compile(
     r"serial_bytes=(\d+)"
 )
 OP_CMD = re.compile(
-    r"\[RT-OP-CMD\] seq=(\d+) cmd=(\w+) len=(\d+) "
+    r"\[RT-OP-CMD\] seq=(\d+) cmd=([\w-]+) len=(\d+) "
     r"checksum=(0x[0-9a-f]{16}) result=(\d+|einval)"
+)
+STORE_BASE = re.compile(
+    r"\[RT-STORE-BASE\] pci_device=(\d+) io_base=(0x[0-9a-f]{16}) "
+    r"capacity_sectors=(\d+) queue_size=(\d+) dma_frames=(\d+) "
+    r"buddy_free_before=(\d+) buddy_free_after=(\d+) slots=(\d+) "
+    r"valid_slots=(\d+) corrupt_slots=(\d+) boot_count=(\d+) "
+    r"seq=(\d+) note_len=(\d+) note_at_boot=(\d+) "
+    r"flush=(virtio|writethrough) retained=1"
+)
+STORE_READ = re.compile(
+    r"\[RT-STORE-READ\] result=(empty|ok) seq=(\d+) "
+    r"boot_count=(\d+) note_len=(\d+)"
+    r"(?: checksum=(0x[0-9a-f]{16}))?"
+)
+STORE_WRITE = re.compile(
+    r"\[RT-STORE-WRITE\] seq=(\d+) boot_count=(\d+) "
+    r"note_len=(\d+) checksum=(0x[0-9a-f]{16}) flushed=1"
+)
+STORE_FLUSH = re.compile(
+    r"\[RT-STORE-FLUSH\] seq=(\d+) boot_count=(\d+) "
+    r"class=power-stop"
 )
 INIT_EXIT = re.compile(
     r"\[RT-INIT-EXIT\] pid=1 code=0 dispatches=(\d+) "
-    r"syscalls=432 yields=(\d+) terminal=clean"
+    r"syscalls=533 yields=(\d+) terminal=clean"
 )
 SPAWN = re.compile(
     r"\[RT-SPAWN\] pid=(\d+) parent=1 image=(\d+) slot=(\d+) "
@@ -274,6 +306,10 @@ RESULT_FIELDS = (
     "elf_loads", "elf_rejects",
     "svc_starts", "svc_restarts", "svc_failed", "svc_stopped",
     "svc_heartbeats", "svc_rejects", "svc_status_queries",
+    "store_boot_count", "store_seq", "store_note_len",
+    "store_note_at_boot", "store_reads", "store_writes",
+    "store_flushes", "store_corrupt_slots", "store_dma_frames",
+    "store_requests",
 )
 RESULT = re.compile(
     r"\[RT-RESULT\] terminal=clean "
@@ -304,18 +340,19 @@ def check_runtime(serial):
         require(forbidden not in serial,
                 f"forbidden record {forbidden} in runtime boot")
     for prefix in ("[RT-BASE]", "[RT-APIC]", "[RT-INIT-BASE]",
-                   "[RT-LIVE]", "[RT-INIT-EXIT]", "[RT-RESULT]",
-                   "[RT-POWER]", "[RT-KILL]"):
+                   "[RT-STORE-BASE]", "[RT-LIVE]", "[RT-INIT-EXIT]",
+                   "[RT-RESULT]", "[RT-POWER]", "[RT-KILL]",
+                   "[RT-STORE-WRITE]", "[RT-STORE-FLUSH]"):
         require(serial.count(prefix) == 1, f"wrong {prefix} count")
-    require(serial.count("[RT-INIT-WRITE]") == 7,
+    require(serial.count("[RT-INIT-WRITE]") == 10,
             "wrong [RT-INIT-WRITE] count")
-    require(serial.count("[RT-IPC-SEND]") == 138, "wrong ipc send count")
-    require(serial.count("[RT-IPC-RECV]") == 138, "wrong ipc recv count")
-    require(serial.count("[RT-CONSOLE-OUT]") == 56,
+    require(serial.count("[RT-IPC-SEND]") == 184, "wrong ipc send count")
+    require(serial.count("[RT-IPC-RECV]") == 184, "wrong ipc recv count")
+    require(serial.count("[RT-CONSOLE-OUT]") == 102,
             "wrong console out count")
-    require(serial.count("[RT-CONSOLE-LINE]") == 7,
+    require(serial.count("[RT-CONSOLE-LINE]") == 10,
             "wrong console line count")
-    require(serial.count("[RT-OP-CMD]") == 6, "wrong op-cmd count")
+    require(serial.count("[RT-OP-CMD]") == 9, "wrong op-cmd count")
     require(serial.count("[RT-POWER-STOP]") == 4,
             "wrong power-stop count")
     require(serial.count("[RT-LOAD]") == ENTITIES,
@@ -335,7 +372,9 @@ def check_runtime(serial):
     require(serial.count("[RT-SVC-FAILED]") == 1, "wrong svc failed count")
     require(serial.count("[RT-SVC-REJECT]") == 2, "wrong svc reject count")
     require(serial.count("[RT-SVC-STATUS]") == 6, "wrong svc status count")
-    require(serial.count("[RT-") == 486,
+    require(serial.count("[RT-STORE-READ]") == 2,
+            "wrong store-read count")
+    require(serial.count("[RT-") == 638,
             "unexpected extra [RT- records")
 
     base = BASE.search(serial)
@@ -347,17 +386,20 @@ def check_runtime(serial):
     loads = list(LOAD_WORKER.finditer(serial))
     load_init = LOAD_INIT.search(serial)
     init_base = INIT_BASE.search(serial)
+    store_base = STORE_BASE.search(serial)
     init_writes = list(INIT_WRITE.finditer(serial))
     init_write = init_writes[0] if init_writes else None
     init_exit = INIT_EXIT.search(serial)
     for name, match in (("BASE", base), ("APIC", apic), ("LIVE", live),
-                        ("INIT-BASE", init_base), ("LOAD-INIT", load_init),
+                        ("INIT-BASE", init_base), ("STORE-BASE", store_base),
+                        ("LOAD-INIT", load_init),
                         ("INIT-WRITE", init_write), ("INIT-EXIT", init_exit),
                         ("RESULT", result), ("GATE-ACTIVE", gate)):
         require(match is not None, f"malformed or missing {name} record")
     require(len(loads) == WORKERS, "worker [RT-LOAD] records malformed")
     order = [gate.start(), base.start(), apic.start(), init_base.start(),
-             loads[0].start(), load_init.start(), live.start(),
+             store_base.start(), loads[0].start(), load_init.start(),
+             live.start(),
              init_write.start(), init_exit.start(), wakes[0].start(),
              result.start()]
     require(order == sorted(order), "runtime records out of order")
@@ -379,8 +421,12 @@ def check_runtime(serial):
             "init root must be its own aligned clone root")
     require(load_init.group(1) == init_base.group(1),
             "LOAD init root differs from INIT-BASE root")
+    note_at_boot = int(store_base.group(14))
+    require(note_at_boot in (0, 1), "store note_at_boot not boolean")
+    first_read = NOTE_MSG if note_at_boot else NOTE_EMPTY_MSG
     exp_init_writes = [BANNER, UNKNOWN_MSG, HELP_MSG, STATUS_MSG,
-                       SPAWN_MSG, KILL_MSG, CONSOLE_OK]
+                       SPAWN_MSG, KILL_MSG, first_read, NOTE_STORED_MSG,
+                       NOTE_MSG, CONSOLE_OK]
     require(len(init_writes) == len(exp_init_writes)
             and [(int(m.group(1)), m.group(2)) for m in init_writes]
             == [(len(payload), fnv1a64(payload))
@@ -532,15 +578,15 @@ def check_runtime(serial):
     require(v["init_preemptions"] >= MIN_PREEMPTIONS,
             "init preemption floor not met")
     require(v["init_dispatches"] == v["init_preemptions"]
-            + v["init_yields"] + v["init_sleeps"] + 101 + 1
+            + v["init_yields"] + v["init_sleeps"] + 110 + 1
             and int(init_exit.group(1)) == v["init_dispatches"]
             and int(init_exit.group(2)) == v["init_yields"],
             "init dispatch identity or exit record mismatch")
-    require(v["init_syscalls"] == 107 and v["init_yields"] == 1
+    require(v["init_syscalls"] == 116 and v["init_yields"] == 1
             and v["init_sleeps"] == 4 and v["init_wakes"] == 4
             and v["init_sleep_observed"] >= INIT_SLEEP_REQUESTED,
             "init sleep/yield evidence wrong")
-    require(v["init_write_ok"] == 7 and v["init_write_efault"] == 1
+    require(v["init_write_ok"] == 10 and v["init_write_efault"] == 1
             and v["init_write_epipe"] == 1
             and v["init_write_einval"] == 0 and v["init_enosys"] == 1
             and v["init_getpid"] == 1 and v["init_spin"] == INIT_SPIN
@@ -612,7 +658,7 @@ def check_runtime(serial):
             "spawn/reap records after init exit")
 
     # NV-03 IPC replay: exact per-channel FIFO sequences.
-    exp_sends, exp_recvs = expected_ipc()
+    exp_sends, exp_recvs = expected_ipc(note_at_boot)
     got_sends = {0: [], 1: [], 2: [], 3: []}
     for m in IPC_SEND.finditer(serial):
         got_sends[int(m.group(2))].append(
@@ -631,8 +677,8 @@ def check_runtime(serial):
             (pid, sender, len(payload), fnv1a64(payload))
             for pid, sender, payload in exp_recvs[chan]],
             f"ipc recv sequence wrong on channel {chan}")
-    require(v["ipc_send_ok"] == 81 and v["ipc_recv_ok"] == 138
-            and v["ipc_kernel_sends"] == 48
+    require(v["ipc_send_ok"] == 81 and v["ipc_recv_ok"] == 184
+            and v["ipc_kernel_sends"] == 91
             and v["ipc_send_eagain"] == 1
             and v["ipc_send_epipe"] == 1
             and v["ipc_send_eperm"] == 1
@@ -650,17 +696,18 @@ def check_runtime(serial):
             == [(CONSOLE_PID, len(payload), fnv1a64(payload))
                 for payload in exp_out],
             "console out sequence wrong")
-    require(v["console_out_msgs"] == 56
+    require(v["console_out_msgs"] == 102
             and v["console_out_bytes"] == sum(len(p) for p in exp_out)
+            and v["console_out_bytes"] == (355 if note_at_boot else 349)
             and v["console_line_len"] == 8
-            and v["console_lines"] == 7
-            and v["console_injected_bytes"] == 47
+            and v["console_lines"] == 10
+            and v["console_injected_bytes"] == 90
             and v["console_serial_bytes"] == 0
             and v["console_polls"] > 0,
             "console totals wrong")
     lines = list(CONSOLE_LINE.finditer(serial))
     exp_lines = [b"status"] + OP_LINES
-    exp_injected = [9, 15, 20, 27, 33, 38, 47]
+    exp_injected = [9, 15, 20, 27, 33, 38, 48, 71, 81, 90]
     require([(int(m.group(1)), int(m.group(2)), m.group(3),
               m.group(4), int(m.group(5)), int(m.group(6)))
              for m in lines]
@@ -676,7 +723,10 @@ def check_runtime(serial):
             and HELP_MSG.decode() in serial
             and STATUS_MSG.decode() in serial
             and SPAWN_MSG.decode() in serial
-            and KILL_MSG.decode() in serial,
+            and KILL_MSG.decode() in serial
+            and NOTE_STORED_MSG.decode() in serial
+            and NOTE_MSG.decode() in serial
+            and (NOTE_EMPTY_MSG.decode() in serial) == (not note_at_boot),
             "console raw output missing")
 
     # NV-04 ELF loader replay: exact load/reject records and
@@ -796,7 +846,11 @@ def check_runtime(serial):
                 (3, "status", 6, fnv1a64(b"status"), "2"),
                 (4, "spawn", 5, fnv1a64(b"spawn"), "3"),
                 (5, "kill", 4, fnv1a64(b"kill"), "4"),
-                (6, "shutdown", 8, fnv1a64(b"shutdown"), "6")],
+                (6, "read-note", 9, fnv1a64(b"read note"), "8"),
+                (7, "write-note", 22,
+                 fnv1a64(b"write note hello-zyros"), "7"),
+                (8, "read-note", 9, fnv1a64(b"read note"), "8"),
+                (9, "shutdown", 8, fnv1a64(b"shutdown"), "6")],
             "operator command sequence wrong")
     require(f"[RT-KILL] pid={WAITER_PID} parent=1 signal=9 "
             "status=265 mode=" in serial
@@ -815,20 +869,94 @@ def check_runtime(serial):
             == [(1, 3, "oncesvc", "already-terminal"),
                 (2, 2, "oksvc", "already-terminal"),
                 (3, 1, "faultsvc", "already-terminal"),
-                (4, 0, "console", "stop-next")],
+                (5, 0, "console", "stop-next")],
             "power stop order wrong")
-    require(v["op_cmds"] == 6 and v["op_unknown"] == 1
+    require(v["op_cmds"] == 9 and v["op_unknown"] == 1
             and v["op_kills"] == 1 and v["kill_esrch"] == 1
             and v["kill_eperm"] == 1
             and v["power_shutdown"] == 1
             and v["power_reboot"] == 0,
             "operator result totals wrong")
-    require(serial.index("[RT-OP-CMD] seq=6")
+    require(serial.index("[RT-OP-CMD] seq=9")
             < serial.index("[RT-POWER]")
-            < serial.index("[RT-POWER-STOP] step=4")
+            < serial.index("[RT-POWER-STOP] step=5")
             < serial.index(f"[RT-REAP] pid={CONSOLE_PID}")
             < serial.index("[RT-INIT-EXIT]"),
             "shutdown sequence out of order")
+
+
+    # NV-07 storage replay: PCI/legacy-virtio base record with
+    # exact DMA Buddy accounting, mount scan, boot-counter
+    # append, read/write/read note sequence with checksums,
+    # and the power-stop flush. Sequence/boot relations hold
+    # for a fresh disk (boot 1), a reused disk (boot N) and a
+    # torn-write recovery boot (corrupt newest slot ignored,
+    # last-good sequence lagging by the torn append).
+    (pci_device, io_base, capacity, queue_size, dma_frames,
+     store_free_before, store_free_after, slots, valid_slots,
+     corrupt_slots, base_boot, base_seq, base_note_len,
+     _note_at_boot, flush_kind) = store_base.groups()
+    require(int(io_base, 16) != 0 and int(io_base, 16) % 4 == 0,
+            "store io_base invalid")
+    require(int(capacity) >= 16 and int(queue_size) in (8, 16, 32, 64, 128, 256)
+            and int(dma_frames) == 5 and int(slots) == 16,
+            "store geometry wrong")
+    require(int(store_free_before) == free_before - 95
+            and int(store_free_after) == free_before - BUDDY_DELTA
+            and int(store_free_before) - int(store_free_after) == 5,
+            "store DMA Buddy accounting wrong")
+    require(int(valid_slots) + int(corrupt_slots) <= 16,
+            "store slot scan exceeds slot count")
+    require(v["store_boot_count"] == int(base_boot)
+            and v["store_seq"] == int(base_seq) + 1
+            and v["store_note_at_boot"] == note_at_boot
+            and v["store_corrupt_slots"] == int(corrupt_slots)
+            and v["store_dma_frames"] == 5
+            and v["store_reads"] == 2 and v["store_writes"] == 1
+            and v["store_flushes"] == 3 and v["store_requests"] == 21
+            and v["store_note_len"] == len(NOTE),
+            "store result totals wrong")
+    require(int(base_boot) >= 1
+            and int(base_boot) < v["store_seq"] <= 2 * int(base_boot)
+            and int(base_note_len) == (len(NOTE) if note_at_boot else 0),
+            "store boot/seq relation wrong")
+    if not note_at_boot:
+        require(int(base_boot) == 1 or int(corrupt_slots) > 0,
+                "note absent without fresh disk or corruption")
+    store_reads = list(STORE_READ.finditer(serial))
+    store_write = STORE_WRITE.search(serial)
+    store_flush = STORE_FLUSH.search(serial)
+    require(store_write is not None and store_flush is not None
+            and len(store_reads) == 2, "store records malformed")
+    first, second = store_reads
+    if note_at_boot:
+        require(first.group(1) == "ok"
+                and int(first.group(2)) == int(base_seq)
+                and int(first.group(4)) == len(NOTE)
+                and first.group(5) == fnv1a64(NOTE),
+                "first store read must return the persisted note")
+    else:
+        require(first.group(1) == "empty"
+                and int(first.group(2)) == int(base_seq)
+                and int(first.group(4)) == 0,
+                "first store read must be empty on a fresh disk")
+    require(int(store_write.group(1)) == v["store_seq"]
+            and int(store_write.group(2)) == v["store_boot_count"]
+            and int(store_write.group(3)) == len(NOTE)
+            and store_write.group(4) == fnv1a64(NOTE),
+            "store write record wrong")
+    require(second.group(1) == "ok"
+            and int(second.group(2)) == v["store_seq"]
+            and int(second.group(4)) == len(NOTE)
+            and second.group(5) == fnv1a64(NOTE),
+            "second store read record wrong")
+    require(int(store_flush.group(1)) == v["store_seq"]
+            and int(store_flush.group(2)) == v["store_boot_count"],
+            "store flush record wrong")
+    require(store_base.start() < first.start() < store_write.start()
+            < second.start() < store_flush.start()
+            < serial.index("[RT-REAP] pid=%d" % CONSOLE_PID),
+            "store records out of order")
 
     wake_ids = []
     for index, match in enumerate(wakes, start=1):
@@ -851,6 +979,10 @@ def check_runtime(serial):
         "initial_count": initial,
         "dispatches": v["dispatches"],
         "init_preemptions": v["init_preemptions"],
+        "store_boot_count": v["store_boot_count"],
+        "store_seq": v["store_seq"],
+        "store_note_at_boot": v["store_note_at_boot"],
+        "store_corrupt_slots": v["store_corrupt_slots"],
     }
 
 
@@ -860,10 +992,31 @@ def replay(directory, require_runtime):
     names = {path.name for path in logs}
     if require_runtime:
         require(NORMAL_LOG in names, "normal serial log missing")
+        require((directory / BOOT1_LOG).is_file(),
+                "NV-07 boot-1 log missing (two-boot disk proof)")
     for path in logs:
         serial = path.read_text(encoding="utf-8", errors="replace")
         if path.name == NORMAL_LOG:
             evidence = check_runtime(serial)
+            if require_runtime:
+                boot1 = check_runtime(
+                    (directory / BOOT1_LOG).read_text(
+                        encoding="utf-8", errors="replace"))
+                require(boot1["store_boot_count"] == 1
+                        and boot1["store_seq"] == 2
+                        and boot1["store_note_at_boot"] == 0
+                        and boot1["store_corrupt_slots"] == 0,
+                        "NV-07 boot 1 must start fresh and store "
+                        "the note")
+                require(evidence["store_boot_count"] == 2
+                        and evidence["store_seq"] == 4
+                        and evidence["store_note_at_boot"] == 1
+                        and evidence["store_corrupt_slots"] == 0,
+                        "NV-07 boot 2 must read the persisted "
+                        "note with boot_count incremented")
+                print("runtime-gate two-boot persistence OK: "
+                      "boot1 seq=2 note_at_boot=0 -> boot2 "
+                      "boot_count=2 seq=4 note_at_boot=1")
             print(
                 "runtime-gate replay OK: root={root} ticks={ticks} "
                 "preemptions={preemptions} deferred={deferred} "
