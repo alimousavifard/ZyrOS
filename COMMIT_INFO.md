@@ -1,3 +1,30 @@
+## NW-01 — Net protocol model, host-only
+
+- `feat(net): add host-only net protocol model (NW-01)`
+- Based on `8f0c208` on `main`. NV-08 accepted:
+  PR #31, exact-commit CI Run #455 green (5m36s,
+  all 34 profiles), squash-merged `8f0c208`, version
+  `0.1.0`; Node v0 complete exactly as contracted.
+  Acceptance recorded in STATUS, README,
+  PROJECT_COMPLETION, WBS, ADR-093/094 and the
+  decisions index.
+- NW-01 (ADR-094, no new profile; count stays 34;
+  version stays `0.1.0`): pure allocation-free
+  `src/net.rs` host model — Ethernet II / ARP /
+  IPv4 / ICMP echo / UDP parse+build, checksums
+  (zero-checksum UDP accepted and recorded),
+  4-entry tick-timeout ARP cache, RX/TX buffer
+  ownership state machine, 23 classed drops in fixed
+  check order — with standalone host tests and the
+  independent Python mutation suite
+  `tests/test_net_model.py`. No device, no guest
+  behaviour change, no new records, default ELF
+  byte-identical (module not declared in the guest
+  crate yet). `ci.yml` needs one added host-model
+  step for `src/net.rs` (prepared for Mimo; marker
+  step name contains `NV-01 marker`; workflow files
+  cannot be pushed via the GitHub App route).
+
 ## NV-08 — Node identity, health and Node v0 demo gate
 
 - `feat(runtime): add node identity, health and Node v0 demo gate (NV-08)`
