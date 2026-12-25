@@ -1,4 +1,59 @@
-## NV-07 — Persistent storage candidate pending CI
+## NV-08 — Node identity, health and Node v0 demo gate candidate pending CI
+
+NV-07 accepted: PR #30, exact-commit CI green,
+squash-merged to `main` as `f761b0c`.
+
+[ADR-093](decisions/ADR-093-node-identity-health-demo.md)
+documents NV-08 (`ZYR.02.03`, `ZYR.03.03`): persistent
+node identity in storage record format v2 (nonzero
+`u64` at sector bytes 100..108 inside the whole-sector
+CRC-32; v1 records decode with no identity and upgrade
+on append; torn/corrupt newest slot falls back to the
+last-good identity), generated once at mount from a
+SplitMix64 seed mixing `rdtsc`, disk capacity, PCI
+device, production root and Buddy free frames, reported
+as `node: id=0x... boot_count=N` plus `[RT-NODE-ID]`.
+Operator `health` (ABI v0.7 `node`, 14, init-only)
+returns one tick-stamped sample: identity, boot count,
+uptime ticks, service states/restarts, inventory from
+existing discovery (`cpu=1`, `ram=` Buddy total frames,
+`dev=blk,com1,lapic`, no networking claimed),
+`age_ticks=0`, recorded as `[RT-HEALTH]`. A fourth
+service `killsvc` (on-failure, max restarts 1, backoff
+2) makes operator `kill` a supervised cycle: pid 29
+killed at status 265, supervisor restart pid 30, killed
+again, budget exhausted, failed with `node=up`, reply
+`kill: status=265 restarted=1`. The demo gate
+`scripts/check_node_v0.py` replays the two-boot
+sequence in order (identity/health -> `status` ->
+`spawn` exit 42 -> kill/restart -> `write note` ->
+reboot, same identity and note, `boot_count + 1` ->
+`shutdown`, `terminal=clean`) inside the existing
+runtime replay step; no `ci.yml` change. Version bumps
+`0.0.80` -> `0.1.0`. Totals exact: children 29, init
+syscalls 124, total syscalls 560,
+resumes+wait_blocks+ipc_blocks 530, ipc_send_ok 82,
+ipc_recv_ok 193, ipc_kernel_sends 98, console_out 110
+messages / 513 bytes fresh / 519 note-at-boot,
+console_lines 11, injected_bytes 97, op_cmds 10,
+op_kills 2, svc starts 8, restarts 4, failed 2,
+status queries 6, store reads 2, writes 1, flushes 3,
+requests 21, 678 `[RT-` records. Default ELF 612,888 B,
+sha256
+`3b9c5ebe81c8964e2a2e9b1b6dd9742970a59def5330c7c840ee5e126a53d79e`
+(local release build). Honest bound: if exact-commit CI
+passes with all 34 profiles, Node v0 is complete
+exactly as a single native node in QEMU (supervised
+services, console input, preemptive ring-3 workloads,
+survival of service death, small persistent state
+across reboot, clean shutdown) — not a usable server
+OS, and with no networking. Issue #3 closure proposal:
+close it as completed for that scope after merge,
+linking ADR-086..ADR-093; networking, a general
+filesystem, SMP and physical hardware get separate
+follow-up issues.
+
+## Historical NV-07 candidate before PR #30
 
 NV-06 accepted: PR #29, exact-commit CI green after a
 replay-checker fix (#448) and a `lapic-expiry` host
@@ -2701,7 +2756,7 @@ result is claimed. Exact-commit CI remains the acceptance authority.
 # ZyrOS engineering status
 
 **Snapshot date:** 2026-12-16
-**Kernel package version:** `0.0.80`
+**Kernel package version:** `0.1.0`
 **Status:** experimental development; no stable or generally usable OS release.
 
 ## 1. Validation snapshot

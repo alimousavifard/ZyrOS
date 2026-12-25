@@ -1,14 +1,12 @@
 # ADR-092 — Persistent storage in normal boot (NV-07)
 
-Status: candidate pending exact-commit CI. NV-06 is
-accepted: PR #29, exact-commit CI green after a
-replay-checker fix (#448) and a `lapic-expiry` host
-flake (#449), squash-merged as `9bc3353`. WBS
-`ZYR.02.03` and `ZYR.03.03`. Version stays `0.0.80`
-until the Node v0 demo gate. Profile count stays 34;
-no new profile. One `ci.yml` addition is required (a
-host-model step for `src/storage.rs`, see below); the
-two-boot disk proof itself needs no workflow change.
+Status: NV-07 accepted: PR #30, exact-commit CI
+green, squash-merged to `main` as `f761b0c`. NV-06
+was accepted earlier: PR #29, squash-merged as
+`9bc3353`. WBS `ZYR.02.03` and `ZYR.03.03`. Version
+stayed `0.0.80` until the Node v0 demo gate
+(NV-08, ADR-093, bumps it to `0.1.0`). Profile count
+stays 34; no new profile.
 
 ## Context
 
@@ -117,11 +115,6 @@ across a scripted reboot (two QEMU runs, same disk).
 - A storage write/flush/mount failure is a classed
   retained kernel failure, not a recoverable syscall
   error.
-- `ci.yml` needs one added host-model step for
-  `src/storage.rs` (workflow files cannot be pushed
-  through the GitHub App route; the prepared file and
-  marker are handed to Mimo). Everything else rides
-  the existing normal profile and replay checker.
-- Require exact-commit CI with all 34 profiles before
-  accepting NV-07. Node v0 is not complete: the demo
-  gate (NV-08) remains.
+- Accepted in exact-commit CI (PR #30, merged
+  `f761b0c`, all 34 profiles). Node v0 completion
+  itself is the NV-08 demo gate (ADR-093).

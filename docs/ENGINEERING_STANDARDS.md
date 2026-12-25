@@ -147,7 +147,7 @@ Cargo packages use Semantic Versioning `MAJOR.MINOR.PATCH`:
 - `MINOR`: backward-compatible feature/API addition;
 - `MAJOR`: incompatible public API change.
 
-The Kernel is currently `0.0.80`, an experimental pre-1.0 package. Under
+The Kernel is currently `0.1.0`, an experimental pre-1.0 package. Under
 SemVer 2.0.0, the public API is not yet stable while `MAJOR` is zero. Package
 versions, product release versions, WBS IDs, ADR IDs, and CI run numbers are
 separate namespaces and must not be conflated. Do not bump a package version

@@ -2,7 +2,7 @@
 
 **Assessment baseline** — [Run 371](https://github.com/alimousavifard/ZyrOS/actions/runs/50653516581),
 `37415ea299afbfcce2a3b2866e9970b1f10fa748`, 2026-12-20.
-**Kernel package** — experimental 0.0.80.
+**Kernel package** — experimental 0.1.0.
 
 ## APIC progress through Run 371
 
@@ -127,12 +127,20 @@ operator commands and shutdown/reboot (ADR-091) is
 accepted: PR #29, exact-commit CI green after a
 replay-checker fix (#448) and a `lapic-expiry` host
 flake (#449), squash-merged as `9bc3353`. NV-07
-persistent storage (ADR-092) is the next candidate and
-awaits CI: legacy virtio-blk over PCI config ports,
+persistent storage (ADR-092) is accepted: PR #30,
+exact-commit CI green, squash-merged as `f761b0c`:
+legacy virtio-blk over PCI config ports,
 Buddy-accounted DMA, tiny CRC slot filesystem with
 torn-write last-good recovery, boot counter, operator
 `write note`/`read note`, and a two-boot same-disk
-harness proof. Node v0 is not complete.
+harness proof. NV-08 node identity, health and the
+Node v0 demo gate (ADR-093, version `0.1.0`) is the
+next candidate and awaits CI: persistent identity in
+the CRC record, tick-stamped health/inventory, a
+supervised kill/restart cycle, and a two-boot demo
+replay checker. If it passes, Node v0 is complete
+exactly as a single native node in QEMU — not a
+usable server OS, and with no networking.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

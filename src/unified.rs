@@ -117,11 +117,11 @@ pub const PROD_WORKER_WORK_UNITS: u64 = 6_000_000;
 pub const PROD_INIT_YIELDS: u64 = 1;
 /// Init sleeps (and wakes): GATE-02b sleep(32) plus the
 /// NV-05 supervision backoffs (faultsvc 4+4, oksvc 2).
-pub const PROD_INIT_SLEEPS: u64 = 4;
+pub const PROD_INIT_SLEEPS: u64 = 5;
 /// Init GATE-02b sleep request in ticks.
 pub const PROD_INIT_SLEEP_TICKS: u64 = 32;
 /// Total init sleep request: 32 + backoff 4 + 4 + 2 (NV-05).
-pub const PROD_INIT_SLEEP_REQUESTED: u64 = PROD_INIT_SLEEP_TICKS + 4 + 4 + 2;
+pub const PROD_INIT_SLEEP_REQUESTED: u64 = PROD_INIT_SLEEP_TICKS + 4 + 4 + 2 + 2;
 /// Resumable init syscalls: getpid, banner write, -EFAULT
 /// write probe, -ENOSYS probe.
 #[allow(dead_code)]
@@ -143,16 +143,16 @@ pub const PROD_RESUMES_TOTAL: u64 = 4;
 /// shutdown command (or the tick-cap watchdog). 116 init
 /// syscalls.
 #[allow(dead_code)]
-pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 116;
+pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 124;
 /// Children spawned in the production script (through NV-06).
-pub const PROD_CHILDREN: u64 = 28;
+pub const PROD_CHILDREN: u64 = 29;
 /// Spawn attempts (28 ok + unknown + at-cap + malformed ELF
 /// + 2 supervised refusals).
 #[allow(dead_code)]
-pub const PROD_SPAWN_ATTEMPTS: u64 = 33;
+pub const PROD_SPAWN_ATTEMPTS: u64 = 34;
 /// Wait calls (28 reaping + one -ECHILD probe).
 #[allow(dead_code)]
-pub const PROD_WAIT_CALLS: u64 = 29;
+pub const PROD_WAIT_CALLS: u64 = 30;
 /// Resumable-syscall + wait/ipc-block transitions across
 /// init and children; each blocking wait/recv/opcmd counted
 /// instead of its resume. NV-06 adds 28 (six opcmd blocks,
@@ -162,17 +162,17 @@ pub const PROD_WAIT_CALLS: u64 = 29;
 /// service's recv/write transitions for 44 extra messages).
 /// NV-07 adds 101 (init 9, console recv/write for 46 extra
 /// echo/reply messages).
-pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 504;
+pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 530;
 /// Total user syscalls in the production script through
 /// NV-07 (init 116 + children 417, including the console
 /// service's recv/write pair per output message).
 #[allow(dead_code)]
-pub const PROD_SYSCALLS_TOTAL: u64 = 533;
+pub const PROD_SYSCALLS_TOTAL: u64 = 560;
 /// Entity exits: 4 workers + init + 28 children (fault kills
 /// and the operator kill count as exit transitions; the
 /// operator kill terminates a non-running entity, so the
 /// dispatch-end identity subtracts `killed_nonrunning`).
-pub const PROD_EXITS_TOTAL: u64 = 33;
+pub const PROD_EXITS_TOTAL: u64 = 34;
 /// Exact production yield total across all five entities.
 pub const PROD_YIELDS_TOTAL: u64 = PROD_WORKERS * PROD_WORKER_YIELDS + PROD_INIT_YIELDS;
 /// Exact production sleep/wake total across all five entities.
@@ -1412,7 +1412,7 @@ impl UnifiedTable {
                     + self.ipc_switches
                     + self.exits
                     - self.killed_nonrunning
-            && self.killed_nonrunning == 1
+            && self.killed_nonrunning == 2
             && self.yields == PROD_YIELDS_TOTAL
             && PROD_WORKER_HEAP_BLOCKS * PROD_WORKERS == 64
             && self.sleep_switches == PROD_SLEEPS_TOTAL
@@ -1661,6 +1661,8 @@ pub struct ProdSnapshot {
     pub store_corrupt_slots: u64,
     pub store_dma_frames: u64,
     pub store_requests: u64,
+    pub node_id: u64,
+    pub node_health_queries: u64,
 }
 
 #[cfg(test)]
@@ -2131,10 +2133,10 @@ mod tests {
                 // Children share 393 resumes plus one IPC
                 // block (the operator-killed waiter), then
                 // exit; slot is reaped (removed) for reuse.
-                if child_resumes < 393 {
+                if child_resumes < 411 {
                     child_resumes += 1;
                     table.syscall_resume(id).unwrap();
-                } else if table.killed_nonrunning() == 0 {
+                } else if table.killed_nonrunning() < 2 {
                     // Waiter blocks in recv; operator kill
                     // terminates it non-running.
                     child_resumes += 1;
@@ -2149,7 +2151,7 @@ mod tests {
                     children_live -= 1;
                     exited += 1;
                 }
-            } else if init_resumes < 110 {
+            } else if init_resumes < 117 {
                 // Init resumes/blocks 110 + child 394 = 504
                 // resumes/wait/ipc blocks; init resumes create
                 // the 28 children as slots free up.
@@ -2164,7 +2166,7 @@ mod tests {
                 table.yield_current(id).unwrap();
             } else if table.entity_sleeps(id) < PROD_INIT_SLEEPS {
                 // GATE-02b sleep(32), then NV-05 backoffs 4/4/2.
-                let duration = [32, 4, 4, 2][table.entity_sleeps(id) as usize];
+                let duration = [32, 4, 4, 2, 2][table.entity_sleeps(id) as usize];
                 table.sleep_current(id, now, duration).unwrap();
             } else {
                 table.exit_current(id, 0).unwrap();

@@ -67,7 +67,7 @@ use crate::memory::{
     PhysicalFrameAllocator, VirtualAddress,
 };
 use crate::process::{
-    authorize_event, checksum_fnv1a64, elf_image_bytes, is_authorized_kill,
+    authorize_event, checksum_fnv1a64, elf_image_bytes, format_health_line, is_authorized_kill,
     is_authorized_production_kill, leaf_is_writable_user, parse_elf, parse_operator_command,
     process_magic, validate_write_range, write_page_span, Expectations, IpcError, IpcTable,
     LineDiscipline, LineEvent, OperatorState, PreemptSnapshot, ProcessState, ProcessTable,
@@ -77,8 +77,8 @@ use crate::process::{
     EXPECTED_BLOCKER_MASK, EXPECTED_EXIT_CODE, EXTRA_VA, GUARD_VA, IMAGE_CONSOLE, IMAGE_PING,
     IMAGE_PONG, IMAGE_WAITER, IPC_MSG_BYTES, KILL_SIGNAL, POWER_REBOOT, POWER_SHUTDOWN,
     PREEMPT_MIN, QUANTUM_TICKS, SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP, STORE_READ_NOTE,
-    STORE_WRITE_NOTE, SYS_EXIT, SYS_GETPID, SYS_KILL, SYS_OPCMD, SYS_POWER, SYS_RECV, SYS_SEND,
-    SYS_SLEEP, SYS_SPAWN, SYS_STORE, SYS_SVC_STATUS, SYS_WAIT, SYS_WRITE, SYS_YIELD,
+    STORE_WRITE_NOTE, SYS_EXIT, SYS_GETPID, SYS_KILL, SYS_NODE, SYS_OPCMD, SYS_POWER, SYS_RECV,
+    SYS_SEND, SYS_SLEEP, SYS_SPAWN, SYS_STORE, SYS_SVC_STATUS, SYS_WAIT, SYS_WRITE, SYS_YIELD,
     WAIT_KILL_BASE, WINDOW_END,
 };
 
@@ -2504,6 +2504,10 @@ mod unified_guest {
         store: crate::storage::StoreState,
         store_dev: VirtioBlk,
         store_queue: crate::storage::RequestQueue,
+        /// NV-08 inventory/health accounting: Buddy RAM
+        /// frames discovered at mount and health queries.
+        ram_frames: u64,
+        node_health_queries: u64,
         kill_pending: u64,
         kill_esrch: u64,
         kill_eperm: u64,
@@ -4105,7 +4109,7 @@ mod unified_guest {
                     // supervised services are already terminal
                     // (checked above); the console service is
                     // stopped next by init over IPC.
-                    for (step, svc) in [(1u64, 3u64), (2, 2), (3, 1)] {
+                    for (step, svc) in [(1u64, 4u64), (2, 3), (3, 2), (4, 1)] {
                         let def = Supervisor::def(svc).unwrap_or_else(|| fail("power", svc));
                         serial::write_str("[RT-POWER-STOP] step=");
                         serial::write_dec_u64(step);
@@ -4141,7 +4145,7 @@ mod unified_guest {
                     serial::write_str(" boot_count=");
                     serial::write_dec_u64(context.store.record.boot_count);
                     serial::write_str(" class=power-stop\r\n");
-                    serial::write_str("[RT-POWER-STOP] step=5 svc=0 name=console pid=");
+                    serial::write_str("[RT-POWER-STOP] step=6 svc=0 name=console pid=");
                     serial::write_dec_u64(context.ipc.receiver(CHAN_CONSOLE_OUT));
                     serial::write_str(" state=running class=stop-next\r\n");
                     frame.rax = 0;
@@ -4241,6 +4245,63 @@ mod unified_guest {
                     }
                 } else {
                     frame.rax = (-EINVAL) as u64;
+                }
+                context.user_frames[slot] = frame;
+                if context.table.syscall_resume(id).is_err() {
+                    fail("state", id);
+                }
+            }
+            SYS_NODE if context.production => {
+                // NV-08 health: init-only. Sample the tick
+                // once; the record and the console line carry
+                // the same stamp, so freshness age is 0 by
+                // construction at the sample instant.
+                if pid != 1 {
+                    frame.rax = (-EPERM) as u64;
+                } else if frame.rsi != IPC_MSG_BYTES as u64 {
+                    frame.rax = (-EINVAL) as u64;
+                } else if !recv_buffer_valid(context, root, frame.rdi) {
+                    frame.rax = (-EFAULT) as u64;
+                } else {
+                    let now = u64::from(exceptions::userpreempt::tick_cell());
+                    let mut services = [(crate::process::ServiceState::Idle, 0u64); 4];
+                    for (index, svc) in services.iter_mut().enumerate() {
+                        let (state, _starts, restarts) = context
+                            .supervisor
+                            .service_health(index as u64 + 1)
+                            .unwrap_or_else(|| fail("node-health", index as u64));
+                        *svc = (state, restarts);
+                    }
+                    let (line, len) = format_health_line(
+                        context.store.record.node_id,
+                        context.store.record.boot_count,
+                        now,
+                        services,
+                        context.ram_frames,
+                    );
+                    copyout(context, root, frame.rdi, &line[..len]);
+                    context.node_health_queries += 1;
+                    serial::write_str("[RT-HEALTH] id=");
+                    serial::write_hex_u64(context.store.record.node_id);
+                    serial::write_str(" boot_count=");
+                    serial::write_dec_u64(context.store.record.boot_count);
+                    serial::write_str(" uptime_ticks=");
+                    serial::write_dec_u64(now);
+                    serial::write_str(" sampled_tick=");
+                    serial::write_dec_u64(now);
+                    serial::write_str(" age_ticks=0 svc=");
+                    for (index, (state, restarts)) in services.iter().enumerate() {
+                        if index > 0 {
+                            serial::write_str(",");
+                        }
+                        serial::write_str(state.as_str());
+                        serial::write_str("/");
+                        serial::write_dec_u64(*restarts);
+                    }
+                    serial::write_str(" cpu=1 ram_frames=");
+                    serial::write_dec_u64(context.ram_frames);
+                    serial::write_str(" dev=blk,com1,lapic\r\n");
+                    frame.rax = len as u64;
                 }
                 context.user_frames[slot] = frame;
                 if context.table.syscall_resume(id).is_err() {
@@ -5129,6 +5190,8 @@ mod unified_guest {
                 }),
                 store_dev: VirtioBlk::absent(),
                 store_queue: crate::storage::RequestQueue::new(),
+                ram_frames: 0,
+                node_health_queries: 0,
                 kill_pending: 0,
                 kill_esrch: 0,
                 kill_eperm: 0,
@@ -5739,23 +5802,25 @@ mod unified_guest {
                 (hhdm_offset + data + 96) as *mut u8,
                 17,
             );
-            // NV-06/NV-07 operator reply strings at +1024,
-            // 64-byte slots (unknown/help/status/spawn/kill/
-            // note-stored/note-empty).
+            // NV-06/NV-07/NV-08 operator reply strings at
+            // +1024, 128-byte slots (unknown/help/status/
+            // spawn/kill/note-stored/note-empty).
             for (offset, text) in [
                 (1024u64, b"unknown command\n".as_slice()),
                 (
-                    1088,
-                    b"commands: help status spawn kill read write reboot shutdown\n".as_slice(),
+                    1152,
+                    b"commands: help health status spawn kill read write reboot shutdown\n"
+                        .as_slice(),
                 ),
                 (
-                    1152,
-                    b"status: faultsvc=failed oksvc=stopped oncesvc=stopped\n".as_slice(),
+                    1280,
+                    b"status: faultsvc=failed oksvc=stopped oncesvc=stopped killsvc=idle\n"
+                        .as_slice(),
                 ),
-                (1216, b"spawn: exit=42\n".as_slice()),
-                (1280, b"kill: status=265\n".as_slice()),
-                (1344, b"note: stored\n".as_slice()),
-                (1408, b"note: empty\n".as_slice()),
+                (1408, b"spawn: exit=42\n".as_slice()),
+                (1536, b"kill: status=265 restarted=1\n".as_slice()),
+                (1664, b"note: stored\n".as_slice()),
+                (1792, b"note: empty\n".as_slice()),
             ] {
                 core::ptr::copy_nonoverlapping(
                     text.as_ptr(),
@@ -5841,8 +5906,8 @@ mod unified_guest {
         // the first dispatch. Absence or any device failure
         // is a classed retained failure: the node contract
         // requires the disk the harness attaches.
-        let store_buddy_before = match manager.audit() {
-            Ok(accounting) => accounting.free_frames(),
+        let (store_buddy_before, store_ram_frames) = match manager.audit() {
+            Ok(accounting) => (accounting.free_frames(), accounting.total_frames()),
             Err(_) => fail("store-audit", 0),
         };
         let queue_allocation = match manager.allocate(2, None) {
@@ -5893,7 +5958,29 @@ mod unified_guest {
         }
         let store_scan = crate::storage::scan_slots(&store_slots);
         let mut store_state = crate::storage::StoreState::mount(&store_scan);
-        let boot_record = store_state.boot_record();
+        // NV-08 node identity: generated at first boot (or
+        // on an NV-07 v1 disk) from the TSC mixed with
+        // discovered device/root facts, persisted in the
+        // boot record, and preserved verbatim thereafter.
+        // A torn identity append falls back to last-good
+        // through the CRC slot scan above.
+        let node_id_generated = !store_state.has_node_id();
+        let tsc: u64;
+        // SAFETY: rdtsc is always available on x86-64 and
+        // has no side effects beyond reading the counter.
+        unsafe {
+            let lo: u32;
+            let hi: u32;
+            core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi,
+                options(nomem, nostack, preserves_flags));
+            tsc = (u64::from(hi) << 32) | u64::from(lo);
+        }
+        let identity_seed = tsc
+            ^ store_dev.capacity_sectors.rotate_left(17)
+            ^ (store_dev.pci_device << 32)
+            ^ production_root
+            ^ store_buddy_before.rotate_left(41);
+        let boot_record = store_state.boot_record_with_identity(identity_seed);
         if !store_append(
             &mut store_dev,
             &mut store_queue,
@@ -5929,6 +6016,23 @@ mod unified_guest {
             " flush=writethrough retained=1\r\n"
         });
         debugcon_write_str("[DEBUG] ZYROS_RUNTIME_STORE_BASE\r\n");
+        // NV-08 identity on the console and in records,
+        // before first dispatch: the demo's boot line.
+        serial::write_str("node: id=");
+        serial::write_hex_u64(store_state.record.node_id);
+        serial::write_str(" boot_count=");
+        serial::write_dec_u64(store_state.record.boot_count);
+        serial::write_str("\r\n");
+        serial::write_str("[RT-NODE-ID] id=");
+        serial::write_hex_u64(store_state.record.node_id);
+        serial::write_str(" boot_count=");
+        serial::write_dec_u64(store_state.record.boot_count);
+        serial::write_str(if node_id_generated {
+            " generated=1 persisted=1\r\n"
+        } else {
+            " generated=0 persisted=1\r\n"
+        });
+        debugcon_write_str("[DEBUG] ZYROS_RUNTIME_NODE_ID\r\n");
 
         // One queue: workers 1-4 then init id 5, all Ready
         // before the single arming, so init is concurrent from
@@ -6001,6 +6105,8 @@ mod unified_guest {
                 store: store_state,
                 store_dev,
                 store_queue,
+                ram_frames: store_ram_frames,
+                node_health_queries: 0,
                 kill_pending: 0,
                 kill_esrch: 0,
                 kill_eperm: 0,
@@ -6475,27 +6581,27 @@ mod unified_guest {
                 && context.spawn.live_or_zombie() == 1;
             let clean = terminal == 0
                 && table.is_clean_production(ticks)
-                && context.getpid == 29
+                && context.getpid == 30
                 && context.init_syscalls == um::PROD_INIT_SYSCALLS_TOTAL
                 && context.syscalls == um::PROD_SYSCALLS_TOTAL
-                && context.spawn_ok == 28
+                && context.spawn_ok == 29
                 && context.spawn_enoent == 1
                 && context.spawn_eagain == 2
-                && context.wait_ok == 28
+                && context.wait_ok == 29
                 && context.wait_echild == 1
-                && context.reaps == 28
+                && context.reaps == 29
                 && context.child_exits == 23
-                && context.child_kills == 5
+                && context.child_kills == 6
                 && context.enosys == 1
-                && context.write_ok == 10
+                && context.write_ok == 11
                 && context.write_efault == 1
                 && context.write_einval == 0
                 && context.write_epipe == 1
                 && context.sleep_einval == 0
                 && context.init_faults == 0
-                && context.ipc.send_ok() == 81
-                && context.ipc.recv_ok() == 184
-                && context.ipc.kernel_sends() == 91
+                && context.ipc.send_ok() == 82
+                && context.ipc.recv_ok() == 193
+                && context.ipc.kernel_sends() == 98
                 && context.ipc.send_eagain() == 1
                 && context.ipc.send_epipe() == 1
                 && context.ipc.send_eperm() == 1
@@ -6504,17 +6610,17 @@ mod unified_guest {
                 && context.ipc_recv_efault == 1
                 && context.ipc_recv_einval == 1
                 && context.ipc.all_queues_empty()
-                && context.console_out_msgs == 102
-                && ((context.store.note_at_boot && context.console_out_bytes == 355)
-                    || (!context.store.note_at_boot && context.console_out_bytes == 349))
+                && context.console_out_msgs == 110
+                && ((context.store.note_at_boot && context.console_out_bytes == 519)
+                    || (!context.store.note_at_boot && context.console_out_bytes == 513))
                 && context.console_line_len == 8
-                && context.console_lines == 10
+                && context.console_lines == 11
                 && context.injected_bytes == CONSOLE_INJECTED.len() as u64
                 && context.serial_bytes == 0
                 && context.console_polls > 0
-                && context.operator.commands() == 9
+                && context.operator.commands() == 10
                 && context.operator.unknown() == 1
-                && context.operator.kills() == 1
+                && context.operator.kills() == 2
                 && context.operator.power() == Some(POWER_SHUTDOWN)
                 && context.kill_esrch == 1
                 && context.kill_eperm == 1
@@ -6522,9 +6628,9 @@ mod unified_guest {
                 && context.opcmd_ptr == 0
                 && context.elf_loads == 2
                 && context.elf_rejects == 1
-                && context.supervisor.starts() == 6
-                && context.supervisor.restarts() == 3
-                && context.supervisor.failed() == 1
+                && context.supervisor.starts() == 8
+                && context.supervisor.restarts() == 4
+                && context.supervisor.failed() == 2
                 && context.supervisor.stopped() == 2
                 && context.supervisor.heartbeats() == 2
                 && context.supervisor.rejects() == 2
@@ -6542,7 +6648,10 @@ mod unified_guest {
                 && context.store_queue.submitted() == 21
                 && context.store_queue.completed() == 21
                 && context.store_queue.refused() == 0
-                && context.store_queue.is_empty();
+                && context.store_queue.is_empty()
+                && context.store.record.node_id != 0
+                && context.node_health_queries == 1
+                && context.ram_frames > 0;
             let non_clean = (terminal == 1 && context.init_faults == 1) || terminal == 2;
             if !common {
                 fail("accounting-common", table.dispatches());
@@ -6552,32 +6661,32 @@ mod unified_guest {
                 // count drift names its counter in the record.
                 for (ok, code) in [
                     (table.is_clean_production(ticks), 1u64),
-                    (context.getpid == 29, 2),
+                    (context.getpid == 30, 2),
                     (context.init_syscalls == um::PROD_INIT_SYSCALLS_TOTAL, 3),
                     (context.syscalls == um::PROD_SYSCALLS_TOTAL, 4),
                     (
-                        context.spawn_ok == 28 && context.wait_ok == 28 && context.reaps == 28,
+                        context.spawn_ok == 29 && context.wait_ok == 29 && context.reaps == 29,
                         5,
                     ),
-                    (context.child_exits == 23 && context.child_kills == 5, 6),
-                    (context.write_ok == 10, 7),
+                    (context.child_exits == 23 && context.child_kills == 6, 6),
+                    (context.write_ok == 11, 7),
                     (
-                        context.ipc.send_ok() == 81 && context.ipc.recv_ok() == 184,
+                        context.ipc.send_ok() == 82 && context.ipc.recv_ok() == 193,
                         8,
                     ),
-                    (context.ipc.kernel_sends() == 91, 9),
+                    (context.ipc.kernel_sends() == 98, 9),
                     (
-                        context.console_out_msgs == 102
-                            && (context.console_out_bytes == 349
-                                || context.console_out_bytes == 355),
+                        context.console_out_msgs == 110
+                            && (context.console_out_bytes == 513
+                                || context.console_out_bytes == 519),
                         10,
                     ),
                     (
-                        context.console_lines == 10 && context.console_line_len == 8,
+                        context.console_lines == 11 && context.console_line_len == 8,
                         11,
                     ),
                     (
-                        context.operator.commands() == 9 && context.operator.kills() == 1,
+                        context.operator.commands() == 10 && context.operator.kills() == 2,
                         12,
                     ),
                     (context.elf_loads == 2 && context.elf_rejects == 1, 13),
@@ -6627,9 +6736,9 @@ mod unified_guest {
                         23,
                     ),
                     (
-                        context.supervisor.starts() == 6
-                            && context.supervisor.restarts() == 3
-                            && context.supervisor.failed() == 1
+                        context.supervisor.starts() == 8
+                            && context.supervisor.restarts() == 4
+                            && context.supervisor.failed() == 2
                             && context.supervisor.stopped() == 2
                             && context.supervisor.heartbeats() == 2
                             && context.supervisor.rejects() == 2
@@ -6867,6 +6976,8 @@ mod unified_guest {
             store_corrupt_slots: context.store.corrupt_slots,
             store_dma_frames: crate::storage::DMA_FRAMES,
             store_requests: context.store_queue.submitted(),
+            node_id: context.store.record.node_id,
+            node_health_queries: context.node_health_queries,
         }
     }
 }
@@ -7791,13 +7902,13 @@ zyros_init_blob_oksvc_done:
         mov rcx, 0x700010003
         cmp rax, rcx
         jne zyros_init_blob_bad
-        // NV-06/NV-07 operator phase (ADR-091/092). The
-        // boot is non-terminating here: init parks in opcmd
-        // for one console line at a time and executes the
-        // parsed command until shutdown/reboot. Scripted
-        // sequence: bogus, help, status, spawn, kill,
-        // read note, write note hello-zyros, read note,
-        // shutdown.
+        // NV-06/NV-07/NV-08 operator phase (ADR-091/092/
+        // 093). The boot is non-terminating here: init parks
+        // in opcmd for one console line at a time and
+        // executes the parsed command until shutdown/
+        // reboot. Scripted sequence: bogus, help, health,
+        // status, spawn, kill, read note,
+        // write note hello-zyros, read note, shutdown.
 zyros_init_blob_op_loop:
         mov eax, 10
         lea rdi, [r12 + 512]
@@ -7821,6 +7932,8 @@ zyros_init_blob_op_loop:
         je zyros_init_blob_op_write_note
         cmp rax, 8
         je zyros_init_blob_op_read_note
+        cmp rax, 9
+        je zyros_init_blob_op_health
         jmp zyros_init_blob_bad
 zyros_init_blob_op_unknown:
         mov eax, 1
@@ -7832,10 +7945,26 @@ zyros_init_blob_op_unknown:
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_help:
         mov eax, 1
-        lea rdi, [r12 + 1088]
-        mov esi, 60
+        lea rdi, [r12 + 1152]
+        mov esi, 67
         int 0x80
-        cmp rax, 60
+        cmp rax, 67
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_op_health:
+        // Node health (NV-08): kernel formats the line
+        // into +768; write it through the console service.
+        mov eax, 14
+        lea rdi, [r12 + 768]
+        mov esi, 128
+        int 0x80
+        cmp rax, 124
+        jne zyros_init_blob_bad
+        mov eax, 1
+        lea rdi, [r12 + 768]
+        mov esi, 124
+        int 0x80
+        cmp rax, 124
         jne zyros_init_blob_bad
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_status:
@@ -7859,10 +7988,10 @@ zyros_init_blob_op_status:
         cmp rax, rcx
         jne zyros_init_blob_bad
         mov eax, 1
-        lea rdi, [r12 + 1152]
-        mov esi, 54
+        lea rdi, [r12 + 1280]
+        mov esi, 67
         int 0x80
-        cmp rax, 54
+        cmp rax, 67
         jne zyros_init_blob_bad
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_spawn:
@@ -7880,20 +8009,26 @@ zyros_init_blob_op_spawn:
         cmp rax, 42
         jne zyros_init_blob_bad
         mov eax, 1
-        lea rdi, [r12 + 1216]
+        lea rdi, [r12 + 1408]
         mov esi, 15
         int 0x80
         cmp rax, 15
         jne zyros_init_blob_bad
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_kill:
-        // Spawn the waiter (image 9: send ch1 + recv ch2 =
-        // mask 66), receive its ack, probe kill errors, then
-        // kill it and reap status 265.
-        xor edx, edx
+        // Kill a supervised service (NV-08): killsvc
+        // (svc 4, waiter image 9, mask 66, on-failure,
+        // max 1 restart, backoff 2). Two cycles: spawn,
+        // ack, kill, reap 265; sleep the backoff; the
+        // supervisor restart runs and is killed again,
+        // exhausting the budget (failed, node stays up).
+        // Kill error probes run on the first cycle only.
+        mov qword ptr [r12 + 176], 0
+zyros_init_blob_op_kill_cycle:
         mov eax, 5
         mov edi, 9
         mov esi, 66
+        mov edx, 4
         int 0x80
         cmp rax, 2
         jb zyros_init_blob_bad
@@ -7910,6 +8045,8 @@ zyros_init_blob_op_kill:
         mov rax, qword ptr [r12 + 160]
         cmp byte ptr [r12 + 513], al
         jne zyros_init_blob_bad
+        cmp qword ptr [r12 + 176], 0
+        jne zyros_init_blob_op_kill_now
         mov eax, 11
         mov edi, 999
         int 0x80
@@ -7920,6 +8057,7 @@ zyros_init_blob_op_kill:
         int 0x80
         cmp rax, -1
         jne zyros_init_blob_bad
+zyros_init_blob_op_kill_now:
         mov eax, 11
         mov rdi, qword ptr [r12 + 160]
         int 0x80
@@ -7930,11 +8068,21 @@ zyros_init_blob_op_kill:
         int 0x80
         cmp rax, 265
         jne zyros_init_blob_bad
-        mov eax, 1
-        lea rdi, [r12 + 1280]
-        mov esi, 17
+        inc qword ptr [r12 + 176]
+        cmp qword ptr [r12 + 176], 2
+        je zyros_init_blob_op_kill_done
+        mov eax, 4
+        mov edi, 2
         int 0x80
-        cmp rax, 17
+        test rax, rax
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_kill_cycle
+zyros_init_blob_op_kill_done:
+        mov eax, 1
+        lea rdi, [r12 + 1536]
+        mov esi, 29
+        int 0x80
+        cmp rax, 29
         jne zyros_init_blob_bad
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_write_note:
@@ -7961,7 +8109,7 @@ zyros_init_blob_note_store:
         cmp rax, qword ptr [r12 + 168]
         jne zyros_init_blob_bad
         mov eax, 1
-        lea rdi, [r12 + 1344]
+        lea rdi, [r12 + 1664]
         mov esi, 13
         int 0x80
         cmp rax, 13
@@ -7994,7 +8142,7 @@ zyros_init_blob_op_read_note:
         jmp zyros_init_blob_op_loop
 zyros_init_blob_note_empty:
         mov eax, 1
-        lea rdi, [r12 + 1408]
+        lea rdi, [r12 + 1792]
         mov esi, 12
         int 0x80
         cmp rax, 12

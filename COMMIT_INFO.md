@@ -1,3 +1,24 @@
+## NV-08 — Node identity, health and Node v0 demo gate
+
+- `feat(runtime): add node identity, health and Node v0 demo gate (NV-08)`
+- Based on `f761b0c` on `main`. NV-07 accepted: PR #30,
+  exact-commit CI green, squash-merged `f761b0c`.
+  Acceptance recorded in STATUS, README,
+  PROJECT_COMPLETION, WBS, ADR-092/093 and the
+  decisions index.
+- NV-08 (ADR-093, no new profile; count stays 34; no
+  `ci.yml` change): persistent node identity in storage
+  record v2 (CRC-covered, v1-compatible, torn-write
+  last-good fallback), `health` command + ABI v0.7
+  `node` (14, init-only) with tick-stamped
+  identity/boot/uptime/service/inventory sample,
+  supervised `killsvc` kill/restart cycle, and
+  `scripts/check_node_v0.py` two-boot demo replay wired
+  through the existing runtime replay checker. Version
+  bumps `0.0.80` -> `0.1.0`. Node v0 wording is exactly
+  a single native node in QEMU, not a usable server OS,
+  no networking; Issue #3 closure proposal in ADR-093.
+
 ## NV-07 — Persistent storage in normal boot
 
 - `feat(runtime): add persistent storage and note commands in normal boot (NV-07)`
