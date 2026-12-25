@@ -26,6 +26,10 @@ DONE = "[DEBUG] ZYROS_BOOTSTRAP_STACK_FINAL_WATERMARK_PASSED\n[DEBUG] ZYROS_BOOT
 class IrqEntryTests(unittest.TestCase):
     def test_complete_software_probe_and_control(self):
         check_boot(BOOT + END, DONE, False)
+        # NV-06 normal control ends with the debug-exit marker.
+        check_boot(BOOT + END, DONE + "[DEBUG] ZYROS_DEBUG_EXIT\n", False)
+        with self.assertRaises(ValueError):
+            check_boot(BOOT + PROBE + END, MARKER + DONE + "[DEBUG] ZYROS_DEBUG_EXIT\n", True)
         check_boot((BOOT + PROBE + END).replace("\n", "\r\n"),
                    (MARKER + DONE).replace("\n", "\r\n"), True)
 

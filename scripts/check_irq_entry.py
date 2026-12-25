@@ -19,6 +19,7 @@ COUNTS = "[IRQ-TIMER] source=software ticks=1 mock_eoi=1 hardware_eoi=0 if=0 sta
 TIMER_DEBUG = "[DEBUG] ZYROS_IRQ_TIMER_PASSED"
 FINAL = "[DEBUG] ZYROS_BOOTSTRAP_STACK_FINAL_WATERMARK_PASSED"
 DONE = "[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE"
+EXIT = "[DEBUG] ZYROS_DEBUG_EXIT"
 HALT = "[ OK ] ZyrOS is alive. CPU halted safely."
 
 
@@ -38,13 +39,18 @@ def check_boot(serial, debug, probe, *, timer=False):
             "inconsistent final stack or insufficient headroom")
     records = [TIMER_PASS, COUNTS] if timer else ([PASS] if probe else [])
     serial_tail = records + [stack, HALT]
+    # NV-06: only the normal control may end with the debug-exit
+    # power marker after DONE; probe profiles never power off.
     debug_tail = ([TIMER_DEBUG if timer else DEBUG] if probe else []) + [FINAL, DONE]
+    if not probe and debug.splitlines()[-1:] == [EXIT]:
+        debug_tail = debug_tail + [EXIT]
     require(serial.splitlines()[-len(serial_tail):] == serial_tail
             and debug.splitlines()[-len(debug_tail):] == debug_tail,
             "incomplete or out-of-order IRQ boot")
     require(serial.count("[IRQ-") == len(records) and debug.count("ZYROS_IRQ_") == int(probe)
             and "[IRQ-" not in debug and "ZYROS_IRQ_" not in serial
-            and serial.count(HALT) == debug.count(DONE) == debug.count(FINAL) == 1,
+            and serial.count(HALT) == debug.count(DONE) == debug.count(FINAL) == 1
+            and debug.count(EXIT) == (0 if probe else int(EXIT in debug_tail)),
             "unexpected or repeated IRQ or boot record")
 
 

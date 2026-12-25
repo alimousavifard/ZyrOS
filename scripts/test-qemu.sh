@@ -178,6 +178,7 @@ timeout --signal=TERM --kill-after=2s "${TIMEOUT_SECONDS}s" \
     -serial "file:$SERIAL_LOG" \
     -debugcon "file:$DEBUGCON_LOG" \
     -global isa-debugcon.iobase=0xe9 \
+    -device isa-debug-exit,iobase=0x501,iosize=0x04 \
     -d guest_errors,cpu_reset \
     -D "$QEMU_LOG" \
     -monitor none \
@@ -194,9 +195,18 @@ while (( SECONDS < QEMU_DEADLINE )); do
   if grep -Fq "$COMPLETION_MARKER" "$COMPLETION_LOG" 2>/dev/null \
       || grep -Fq -e '[DEBUG] ZYROS_APIC_RETAINED_TRANSACTION_FAILED' \
                    -e '[DEBUG] ZYROS_BUDDY_PAGE_TABLE_EXPERIMENT_FAILED' "$DEBUGCON_LOG" 2>/dev/null; then
-    if python3 scripts/qemu_qmp.py --socket "$QMP_SOCKET" --timeout 5; then
+    QEMU_STATE="$(ps -o stat= -p "$QEMU_PID" 2>/dev/null || true)"
+    if [[ "$LOG_PREFIX" == "qemu-normal" && ( -z "$QEMU_STATE" || "$QEMU_STATE" == Z* ) ]]; then
+      echo "[QEMU] terminal marker observed; QEMU already self-exited via debug-exit."
+    elif python3 scripts/qemu_qmp.py --socket "$QMP_SOCKET" --timeout 5; then
       QMP_QUIT_SENT=1
       echo "[QEMU] terminal kernel marker observed; graceful QMP shutdown requested."
+    elif [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
+      # NV-06: the shutdown command exits QEMU itself via
+      # the isa-debug-exit device (status 33) right after
+      # the terminal marker; the status audit below is
+      # authoritative for that path.
+      echo "[QEMU] terminal marker observed; QEMU may have self-exited via debug-exit."
     else
       echo "QEMU TEST FAILED: terminal marker appeared but QMP shutdown could not be requested." >&2
     fi
@@ -1529,7 +1539,7 @@ fi
 # profile only. Capacity-fallback profiles carry exactly one
 # [RT-SKIP]; every other isolated profile carries zero [RT-.
 if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
-  for RT_RECORD in '[RT-BASE]' '[RT-APIC]' '[RT-INIT-BASE]' '[RT-LIVE]' '[RT-INIT-EXIT]' '[RT-RESULT]' '[RT-CONSOLE-LINE]'; do
+  for RT_RECORD in '[RT-BASE]' '[RT-APIC]' '[RT-INIT-BASE]' '[RT-LIVE]' '[RT-INIT-EXIT]' '[RT-RESULT]' '[RT-POWER]' '[RT-KILL]'; do
     if [[ "$(grep -Fc "$RT_RECORD" "$SERIAL_LOG" 2>/dev/null || true)" -ne 1 ]]; then
       echo "BOOT DIAGNOSIS: NV-01b record $RT_RECORD is missing or duplicated in normal boot." >&2
       exit 1
@@ -1543,12 +1553,13 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
     echo "BOOT DIAGNOSIS: NV-01b wake evidence is not exactly eight records." >&2
     exit 1
   fi
-  # NV-03/NV-04/NV-05: IPC + console + ELF + supervision counts.
-  for RT_COUNT in '[RT-INIT-WRITE] 2' '[RT-IPC-SEND] 93' '[RT-IPC-RECV] 93' '[RT-CONSOLE-OUT] 12' '[RT-SPAWN] 26' '[RT-REAP] 26' '[RT-ELF-LOAD] 1' '[RT-ELF-REJECT] 1' '[RT-SVC-START] 6' '[RT-SVC-EXIT] 6' '[RT-SVC-HEARTBEAT] 2' '[RT-SVC-FAILED] 1' '[RT-SVC-REJECT] 2' '[RT-SVC-STATUS] 3'; do
+  # NV-03..NV-06: IPC + console + ELF + supervision +
+  # operator command counts.
+  for RT_COUNT in '[RT-INIT-WRITE] 7' '[RT-IPC-SEND] 138' '[RT-IPC-RECV] 138' '[RT-CONSOLE-OUT] 56' '[RT-CONSOLE-LINE] 7' '[RT-SPAWN] 28' '[RT-REAP] 28' '[RT-ELF-LOAD] 2' '[RT-ELF-REJECT] 1' '[RT-SVC-START] 6' '[RT-SVC-EXIT] 6' '[RT-SVC-HEARTBEAT] 2' '[RT-SVC-FAILED] 1' '[RT-SVC-REJECT] 2' '[RT-SVC-STATUS] 6' '[RT-OP-CMD] 6' '[RT-POWER-STOP] 4'; do
     RT_RECORD="${RT_COUNT% *}"
     RT_EXPECTED="${RT_COUNT##* }"
     if [[ "$(grep -Fc "$RT_RECORD" "$SERIAL_LOG" 2>/dev/null || true)" -ne "$RT_EXPECTED" ]]; then
-      echo "BOOT DIAGNOSIS: NV-03 record $RT_RECORD count is not exactly $RT_EXPECTED in normal boot." >&2
+      echo "BOOT DIAGNOSIS: NV-06 record $RT_RECORD count is not exactly $RT_EXPECTED in normal boot." >&2
       exit 1
     fi
   done
@@ -1560,6 +1571,12 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
     echo "BOOT DIAGNOSIS: NV-04 ELF workload console output is missing." >&2
     exit 1
   fi
+  for OP_TEXT in 'unknown command' 'commands: help status spawn kill reboot shutdown' 'status: faultsvc=failed oksvc=stopped oncesvc=stopped' 'spawn: exit=42' 'kill: status=265' '[RT-POWER] request=shutdown mechanism=debug-exit port=0x501 deferred=finalize'; do
+    if ! grep -Fq "$OP_TEXT" "$SERIAL_LOG" 2>/dev/null; then
+      echo "BOOT DIAGNOSIS: NV-06 operator output missing: $OP_TEXT" >&2
+      exit 1
+    fi
+  done
   if grep -Fq -e '[RT-FAIL]' -e '[RT-SKIP]' -e '[RT-INIT-KILL]' -e '[RT-INIT-LIVE]' -e 'terminal=watchdog' "$SERIAL_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: NV-01b failure, skip, init-kill, watchdog or stale init-live record present in normal boot." >&2
     exit 1
@@ -2124,7 +2141,17 @@ fi
 
 # A terminal marker alone is not sufficient: the complete serial/debugcon
 # acceptance audit below must still pass. Timeout remains a fail-closed watchdog.
-if [[ "$QMP_QUIT_SENT" -ne 1 ]]; then
+# NV-06: normal boot shuts QEMU down itself via the
+# isa-debug-exit device after the terminal marker (status
+# (0x10 << 1) | 1 = 33); every other profile still ends via
+# QMP quit with status 0. A marker-observed race where QMP
+# quit lands first (status 0) is also accepted for normal.
+DEBUG_EXIT_OK=0
+if [[ "$LOG_PREFIX" == "qemu-normal" && "$QEMU_STATUS" -eq 33 ]] \
+    && grep -Fq '[RT-POWER] request=shutdown mechanism=debug-exit' "$SERIAL_LOG" 2>/dev/null; then
+  DEBUG_EXIT_OK=1
+fi
+if [[ "$QMP_QUIT_SENT" -ne 1 && "$DEBUG_EXIT_OK" -ne 1 ]]; then
   if [[ "$QEMU_STATUS" -eq 124 || "$QEMU_STATUS" -eq 137 ]]; then
     echo "QEMU TEST FAILED: completion marker was not observed before the watchdog timeout." >&2
   else
@@ -2134,8 +2161,10 @@ if [[ "$QMP_QUIT_SENT" -ne 1 ]]; then
 fi
 
 if [[ "$QEMU_STATUS" -ne 0 ]]; then
-  echo "QEMU TEST FAILED: QMP shutdown returned unexpected status $QEMU_STATUS." >&2
-  exit 1
+  if [[ "$DEBUG_EXIT_OK" -ne 1 ]]; then
+    echo "QEMU TEST FAILED: QMP shutdown returned unexpected status $QEMU_STATUS." >&2
+    exit 1
+  fi
 fi
 
 if [[ "$EXPECT_RUNTIME_ALLOCATOR_TELEMETRY" == "1" ]]; then

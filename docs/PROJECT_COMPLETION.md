@@ -120,13 +120,16 @@ Run #441 on a stale `[RT-INIT-WRITE]` checker pin
 the Governance check green, squash-merged as `46297a7`.
 NV-04 ELF loader (ADR-089) is accepted: PR #27,
 exact-commit CI green, squash-merged as `8107443`.
-NV-05 service supervision (ADR-090) is the next candidate
-and awaits CI: static service table, restart policies
-never/on-failure/always with budgets and tick backoff,
-heartbeat/exit-watch health, fault-injected service
-marked failed while the node stays up, bounded scripted
-supervised phase until NV-06 scripted shutdown.
-Node v0 is not complete.
+NV-05 service supervision (ADR-090) is accepted: PR #28,
+CI Run #446 passed (4m25s, all 34 profiles), Governance
+check #21 green, squash-merged as `72033aa`. NV-06
+operator commands and shutdown/reboot (ADR-091) is the
+next candidate and awaits CI: console commands parsed
+by `opcmd` and executed by init, operator kill with
+exact accounting, reverse-order service stop, clean
+shutdown via the labelled QEMU debug-exit device, and a
+non-terminating boot until the scripted shutdown
+command (watchdog fail-closed). Node v0 is not complete.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

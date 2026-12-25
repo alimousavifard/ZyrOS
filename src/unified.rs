@@ -126,38 +126,48 @@ pub const PROD_INIT_SLEEP_REQUESTED: u64 = PROD_INIT_SLEEP_TICKS + 4 + 4 + 2;
 /// write probe, -ENOSYS probe.
 #[allow(dead_code)]
 pub const PROD_RESUMES_TOTAL: u64 = 4;
-/// Init script through NV-05: GATE-02b script, NV-02
+/// Init script through NV-06: GATE-02b script, NV-02
 /// spawn/wait cycles and cap proof, NV-03 console/IPC script,
 /// malformed-ELF spawn (-EINVAL), ELF workload spawn/wait
-/// (exit 42), then the bounded supervised phase (faultsvc
+/// (exit 42), the NV-05 supervised phase (faultsvc
 /// 3 starts/2 restarts/failed + refused 4th start, oksvc
 /// 2 starts/1 restart, oncesvc 1 start + refused restart,
-/// 3 svc_status queries, backoff sleeps), console shutdown,
-/// exit(0). 84 init syscalls.
+/// 3 svc_status queries, backoff sleeps), then the NV-06
+/// operator phase: six console commands (bogus/help/status/
+/// spawn/kill/shutdown) parsed by `opcmd`, status queries,
+/// an ELF spawn, a waiter spawn/kill/wait, the shutdown
+/// power request, console stop, exit(0). The boot is
+/// non-terminating until the shutdown command (or the
+/// tick-cap watchdog). 107 init syscalls.
 #[allow(dead_code)]
-pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 84;
-/// Children spawned in the production script (through NV-05).
-pub const PROD_CHILDREN: u64 = 26;
-/// Spawn attempts (26 ok + unknown + at-cap + malformed ELF
+pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 107;
+/// Children spawned in the production script (through NV-06).
+pub const PROD_CHILDREN: u64 = 28;
+/// Spawn attempts (28 ok + unknown + at-cap + malformed ELF
 /// + 2 supervised refusals).
 #[allow(dead_code)]
-pub const PROD_SPAWN_ATTEMPTS: u64 = 31;
-/// Wait calls (26 reaping + one -ECHILD probe).
+pub const PROD_SPAWN_ATTEMPTS: u64 = 33;
+/// Wait calls (28 reaping + one -ECHILD probe).
 #[allow(dead_code)]
-pub const PROD_WAIT_CALLS: u64 = 27;
+pub const PROD_WAIT_CALLS: u64 = 29;
 /// Resumable-syscall + wait/ipc-block transitions across
-/// init and children; each blocking wait/recv counted
-/// instead of its resume. NV-05 adds 27 (supervised spawns,
-/// waits, heartbeat recvs, status queries, refusals and the
-/// supervised children's getpid/send resumes).
-pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 287;
+/// init and children; each blocking wait/recv/opcmd counted
+/// instead of its resume. NV-06 adds 28 (six opcmd blocks,
+/// command writes/queries/spawns/waits/kill probes/power,
+/// the second ELF child's resumes, the waiter's
+/// getpid/send resumes + recv block, and the console
+/// service's recv/write transitions for 44 extra messages).
+pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 403;
 /// Total user syscalls in the production script through
-/// NV-05 (init 84 + children 231).
+/// NV-06 (init 107 + children 325, including the console
+/// service's recv/write pair per output message).
 #[allow(dead_code)]
-pub const PROD_SYSCALLS_TOTAL: u64 = 315;
-/// Entity exits: 4 workers + init + 26 children (fault kills
-/// count as exit transitions).
-pub const PROD_EXITS_TOTAL: u64 = 31;
+pub const PROD_SYSCALLS_TOTAL: u64 = 432;
+/// Entity exits: 4 workers + init + 28 children (fault kills
+/// and the operator kill count as exit transitions; the
+/// operator kill terminates a non-running entity, so the
+/// dispatch-end identity subtracts `killed_nonrunning`).
+pub const PROD_EXITS_TOTAL: u64 = 33;
 /// Exact production yield total across all five entities.
 pub const PROD_YIELDS_TOTAL: u64 = PROD_WORKERS * PROD_WORKER_YIELDS + PROD_INIT_YIELDS;
 /// Exact production sleep/wake total across all five entities.
@@ -339,6 +349,7 @@ pub struct UnifiedTable {
     wait_wakes: u64,
     ipc_switches: u64,
     ipc_wakes: u64,
+    killed_nonrunning: u64,
     // Tick classification counters.
     kernel_worker_ticks: u64,
     user_quantum_ticks: u64,
@@ -407,6 +418,7 @@ impl UnifiedTable {
             wait_wakes: 0,
             ipc_switches: 0,
             ipc_wakes: 0,
+            killed_nonrunning: 0,
             kernel_worker_ticks: 0,
             user_quantum_ticks: 0,
             user_preempt_ticks: 0,
@@ -555,6 +567,13 @@ impl UnifiedTable {
     #[allow(dead_code)]
     pub fn ipc_wakes(&self) -> u64 {
         self.ipc_wakes
+    }
+
+    /// Entities terminated by operator kill while not Running
+    /// (NV-06): counted in `exits` with no dispatch end of
+    /// their own, so the dispatch-end identity subtracts them.
+    pub fn killed_nonrunning(&self) -> u64 {
+        self.killed_nonrunning
     }
 
     #[allow(dead_code)]
@@ -1205,6 +1224,40 @@ impl UnifiedTable {
         Ok(())
     }
 
+    /// Operator kill (NV-06): terminate a non-running user
+    /// entity (Ready queued or Blocked) from another entity's
+    /// syscall context. The entity is dequeued if Ready, its
+    /// wait/ipc block marks are cleared, and it counts in
+    /// `exits` plus `killed_nonrunning` (no dispatch ended
+    /// for it). Running, Exited, worker and unknown entities
+    /// are refused with the table unchanged.
+    pub fn kill_entity(&mut self, id: u64) -> Result<(), UnifiedError> {
+        if self.kind(id) != Some(EntityKind::UserProcess) || self.current == Some(id) {
+            return Err(UnifiedError::IllegalTransition);
+        }
+        match self.state(id) {
+            Some(EntityState::Ready) => {
+                let position = self.queue[..self.queue_len]
+                    .iter()
+                    .position(|&queued| queued == id)
+                    .ok_or(UnifiedError::Queue)?;
+                for index in position..self.queue_len - 1 {
+                    self.queue[index] = self.queue[index + 1];
+                }
+                self.queue_len -= 1;
+            }
+            Some(EntityState::Blocked) => {}
+            _ => return Err(UnifiedError::IllegalTransition),
+        }
+        let entity = self.entity_mut(id).ok_or(UnifiedError::UnknownEntity)?;
+        entity.state = EntityState::Exited;
+        entity.wait_blocked = false;
+        entity.ipc_blocked = false;
+        self.exits += 1;
+        self.killed_nonrunning += 1;
+        Ok(())
+    }
+
     /// Deferred preemption check at heap-lock unlock (KH-02):
     /// if need-resched is pending and the Running worker's
     /// quantum has expired, preempt to the dispatcher now
@@ -1353,6 +1406,8 @@ impl UnifiedTable {
                     + self.wait_switches
                     + self.ipc_switches
                     + self.exits
+                    - self.killed_nonrunning
+            && self.killed_nonrunning == 1
             && self.yields == PROD_YIELDS_TOTAL
             && PROD_WORKER_HEAP_BLOCKS * PROD_WORKERS == 64
             && self.sleep_switches == PROD_SLEEPS_TOTAL
@@ -1363,7 +1418,10 @@ impl UnifiedTable {
             && self.resumes + self.wait_switches + self.ipc_switches
                 == PROD_RESUMES_PLUS_WAIT_BLOCKS
             && self.wait_wakes == self.wait_switches
-            && self.ipc_wakes == self.ipc_switches
+            // The operator-killed waiter was IPC-blocked at
+            // delivery (immediate or deferred to its recv
+            // block), so exactly one IPC block never wakes.
+            && self.ipc_wakes + self.killed_nonrunning == self.ipc_switches
             && self.exits == PROD_EXITS_TOTAL
             && self.first_runs == PROD_EXITS_TOTAL
             && self.created_total == PROD_EXITS_TOTAL
@@ -1568,9 +1626,17 @@ pub struct ProdSnapshot {
     pub console_out_msgs: u64,
     pub console_out_bytes: u64,
     pub console_line_len: u64,
+    pub console_lines: u64,
     pub console_injected_bytes: u64,
     pub console_serial_bytes: u64,
     pub console_polls: u64,
+    pub op_cmds: u64,
+    pub op_unknown: u64,
+    pub op_kills: u64,
+    pub kill_esrch: u64,
+    pub kill_eperm: u64,
+    pub power_shutdown: u64,
+    pub power_reboot: u64,
     pub elf_loads: u64,
     pub elf_rejects: u64,
     pub svc_starts: u64,
@@ -2047,21 +2113,31 @@ mod tests {
                     exited += 1;
                 }
             } else if id > PROD_WORKERS + 1 {
-                // Children share 209 resumes, then exit; slot
-                // is reaped (removed) for reuse by next spawn.
-                if child_resumes < 209 {
+                // Children share 301 resumes plus one IPC
+                // block (the operator-killed waiter), then
+                // exit; slot is reaped (removed) for reuse.
+                if child_resumes < 301 {
                     child_resumes += 1;
                     table.syscall_resume(id).unwrap();
+                } else if table.killed_nonrunning() == 0 {
+                    // Waiter blocks in recv; operator kill
+                    // terminates it non-running.
+                    child_resumes += 1;
+                    table.ipc_current(id).unwrap();
+                    table.kill_entity(id).unwrap();
+                    table.remove_exited(id).unwrap();
+                    children_live -= 1;
+                    exited += 1;
                 } else {
                     table.exit_current(id, 7).unwrap();
                     table.remove_exited(id).unwrap();
                     children_live -= 1;
                     exited += 1;
                 }
-            } else if init_resumes < 78 {
-                // Init resumes 78 + child resumes 209 = 287
+            } else if init_resumes < 101 {
+                // Init resumes/blocks 101 + child 302 = 403
                 // resumes/wait/ipc blocks; init resumes create
-                // the 26 children as slots free up.
+                // the 28 children as slots free up.
                 if spawned < PROD_CHILDREN && children_live < 7 {
                     table.create(EntityKind::UserProcess).unwrap();
                     spawned += 1;
@@ -2145,5 +2221,42 @@ mod tests {
         assert!(table.validate());
         assert_eq!(table.wait_switches(), 1);
         assert_eq!(table.wait_wakes(), 1);
+    }
+    #[test]
+    fn operator_kill_entity_ready_and_blocked() {
+        let mut table = prod_table();
+        // Workers and the running entity cannot be killed.
+        assert_eq!(table.kill_entity(1), Err(UnifiedError::IllegalTransition));
+        assert_eq!(table.kill_entity(99), Err(UnifiedError::IllegalTransition));
+        // Spawn two children; kill one Ready (queued), one
+        // IPC-blocked. Queue and validate stay exact.
+        for id in 1..=PROD_WORKERS {
+            table.dispatch_next().unwrap().unwrap();
+            table.exit_current(id, 0).unwrap();
+        }
+        table.dispatch_next().unwrap().unwrap(); // init running
+        assert_eq!(table.kill_entity(5), Err(UnifiedError::IllegalTransition));
+        assert_eq!(table.create(EntityKind::UserProcess), Ok(6));
+        assert_eq!(table.create(EntityKind::UserProcess), Ok(7));
+        table.syscall_resume(5).unwrap();
+        // FIFO: child 6, child 7, init queued.
+        table.kill_entity(6).unwrap();
+        assert_eq!(table.state(6), Some(EntityState::Exited));
+        assert_eq!(table.killed_nonrunning(), 1);
+        assert!(table.validate());
+        assert_eq!(table.kill_entity(6), Err(UnifiedError::IllegalTransition));
+        table.remove_exited(6).unwrap();
+        // Child 7 blocks in recv, then is killed blocked.
+        assert_eq!(table.dispatch_next().unwrap().unwrap().id, 7);
+        table.ipc_current(7).unwrap();
+        table.kill_entity(7).unwrap();
+        assert_eq!(table.killed_nonrunning(), 2);
+        assert_eq!(table.exits(), 6);
+        assert!(table.validate());
+        table.remove_exited(7).unwrap();
+        assert_eq!(table.dispatch_next().unwrap().unwrap().id, 5);
+        table.exit_current(5, 0).unwrap();
+        assert_eq!(table.exits(), 7);
+        assert!(table.validate());
     }
 }

@@ -1,3 +1,28 @@
+## NV-06 — Operator commands, shutdown/reboot in normal boot
+
+- `feat(runtime): add operator commands and shutdown in normal boot (NV-06)`
+- Based on `72033aa` on `main`. NV-05 accepted: PR #28,
+  exact-commit CI Run #446 green (4m25s, all 34
+  profiles), Governance check #21 green, squash-merged
+  `72033aa`. Acceptance recorded in STATUS, README,
+  PROJECT_COMPLETION, WBS, ADR-090/091 and the decisions
+  index.
+- NV-06 (ADR-091, no new profile; count stays 34; no
+  `ci.yml` change): ABI v0.5 `opcmd`/`kill`/`power`
+  (init-only), ack-based console line delivery with the
+  pure operator parser in `src/process.rs`, scripted
+  bogus/help/status/spawn/kill/shutdown sequence,
+  operator kill of the waiter image at status 265
+  (immediate-or-deferred delivery, exact accounting),
+  reverse-order service stop, clean shutdown exiting
+  QEMU via the labelled isa-debug-exit device (ACPI S5
+  not constructible from the FADT snapshot), reboot via
+  keyboard-controller reset pulse (not script-exercised),
+  non-terminating boot until shutdown with the tick-cap
+  watchdog fail-closed. Checkers/fixtures/harness replay
+  exact `[RT-OP-CMD]`/`[RT-KILL]`/`[RT-POWER*]` records
+  and totals everywhere they are pinned.
+
 ## NV-05 — Service supervision in normal boot
 
 - `feat(runtime): add service supervision in normal boot (NV-05)`

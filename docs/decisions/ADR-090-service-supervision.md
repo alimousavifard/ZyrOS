@@ -1,7 +1,8 @@
 # ADR-090 — Service supervision in normal boot (NV-05)
 
-Status: candidate pending exact-commit CI with all 34 smoke
-profiles. WBS `ZYR.02.03` and `ZYR.03.03`. Version stays
+Status: accepted. PR #28; exact-commit CI Run #446
+passed (4m25s, all 34 profiles), Governance check #21
+green; squash-merged as `72033aa`. WBS `ZYR.02.03` and `ZYR.03.03`. Version stays
 0.0.80. Default ELF (local release build): 588,488 B, sha256
 `6e83290a5ce1002486e14262bbb46ba1ac9170e7ec506d0816a34031708bd620`.
 

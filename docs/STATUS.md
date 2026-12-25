@@ -1,4 +1,59 @@
-## NV-05 — Service supervision candidate pending CI
+## NV-06 — Operator commands, shutdown/reboot candidate pending CI
+
+NV-05 accepted: PR #28, exact-commit CI Run #446 green
+(4m25s, all 34 profiles), Governance check #21 green,
+squash-merged to `main` as `72033aa`.
+
+[ADR-091](decisions/ADR-091-operator-commands-shutdown.md)
+documents NV-06 (`ZYR.02.03`, `ZYR.03.03`): ABI v0.5
+appends `opcmd` (10), `kill` (11) and `power` (12), all
+init-only. Init parks in `opcmd` for one console line;
+the kernel copies and parses it with the pure operator
+model in `src/process.rs` (existing `MODEL=` step
+reused), records `[RT-OP-CMD]`, and init executes the
+command. Console input is ack-based: bytes are consumed
+only while init waits for that line, COM1 polled first,
+injected script labelled `source=injected`. Scripted
+sequence after supervision: `bogus` (unknown, `-EINVAL`),
+`help`, `status` (exact packed `svc_status` words
+re-verified, states reported through the console),
+`spawn` (ELF workload, exit 42), `kill` (waiter image 9
+acked then blocked in recv; `-ESRCH`/`-EPERM` probes;
+killed at status 265, immediate-or-deferred delivery
+with exact accounting), `shutdown`. Normal boot is
+non-terminating until the shutdown command; the
+1024-tick watchdog records `terminal=watchdog`, a
+checker failure. `power` records the request and the
+reverse-order stop (`[RT-POWER-STOP]` oncesvc, oksvc,
+faultsvc already terminal, console stop-next); init
+stops and reaps the console, exits 0
+(`terminal=clean`), and finalize executes the mechanism
+after the final marker: QEMU isa-debug-exit port 0x501
+for shutdown (ACPI S5 is not constructible from the
+current FADT snapshot — no PM1 block, no DSDT `_S5_` —
+so debug-exit is labelled as such, halt fallback),
+keyboard-controller reset pulse for `reboot`
+(implemented and host-modelled, not exercised by the
+scripted sequence). Totals exact: children 28,
+spawn_ok/wait_ok/reaps 28, child_exits 23, child_kills
+5, exits 33, init syscalls 107, total syscalls 432,
+resumes+wait_blocks+ipc_blocks 403, sleeps/wakes 12,
+sleep_requested 122, ipc_send_ok 81, ipc_recv_ok 138,
+ipc_kernel_sends 48, console_out 56 messages / 249
+bytes, console_lines 7, injected_bytes 47, elf_loads 2,
+svc_status_queries 6, op_cmds 6, op_unknown 1, op_kills
+1, power_shutdown 1, power_reboot 0, 486 `[RT-`
+records. Profile count stays 34; no `ci.yml` change
+(the QEMU harness adds the debug-exit device and
+accepts its exit status 33 for the normal profile).
+Default ELF 598,736 B, sha256
+`767a2732bd43bb3540c25c2862652eb3d409d18993e15086123fce127075c426`
+(local release build). Require exact-commit CI with
+all 34 profiles before accepting NV-06. Node v0 is not
+complete: persistent storage and the demo gate remain
+later packages.
+
+## Historical NV-05 candidate before PR #28
 
 NV-04 accepted: PR #27, exact-commit CI green,
 squash-merged to `main` as `8107443`.

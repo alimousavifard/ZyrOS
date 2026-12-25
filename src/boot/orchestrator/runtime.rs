@@ -23,8 +23,10 @@
 //! `terminal=kill` (no restart), non-zero exit
 //! `terminal=fail`, and tick-cap expiry `terminal=watchdog`
 //! (NV-05); the checker rejects all three. NV-05 supervision
-//! runs as a bounded supervised phase inside this boot; the
-//! full non-terminating boot lands with NV-06 shutdown.
+//! and the NV-06 operator phase run inside this boot, which
+//! is non-terminating until the scripted `shutdown` console
+//! command; the recorded power request is handed to
+//! `terminal_checks` for the finalize mechanism.
 //!
 //! Timing evidence is count-based only: tick/EOI/ISR identities,
 //! classification sum, preemption floors, sleep lower bounds and
@@ -742,8 +744,16 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         console_out_msgs: snapshot.console_out_msgs,
         console_out_bytes: snapshot.console_out_bytes,
         console_line_len: snapshot.console_line_len,
+        console_lines: snapshot.console_lines,
         console_injected_bytes: snapshot.console_injected_bytes,
         console_serial_bytes: snapshot.console_serial_bytes,
+        op_cmds: snapshot.op_cmds,
+        op_unknown: snapshot.op_unknown,
+        op_kills: snapshot.op_kills,
+        kill_esrch: snapshot.kill_esrch,
+        kill_eperm: snapshot.kill_eperm,
+        power_shutdown: snapshot.power_shutdown,
+        power_reboot: snapshot.power_reboot,
         init_write_epipe: snapshot.init_write_epipe,
         elf_loads: snapshot.elf_loads,
         elf_rejects: snapshot.elf_rejects,
@@ -902,9 +912,17 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" console_out_msgs=", snapshot.console_out_msgs),
         (" console_out_bytes=", snapshot.console_out_bytes),
         (" console_line_len=", snapshot.console_line_len),
+        (" console_lines=", snapshot.console_lines),
         (" console_injected_bytes=", snapshot.console_injected_bytes),
         (" console_serial_bytes=", snapshot.console_serial_bytes),
         (" console_polls=", snapshot.console_polls),
+        (" op_cmds=", snapshot.op_cmds),
+        (" op_unknown=", snapshot.op_unknown),
+        (" op_kills=", snapshot.op_kills),
+        (" kill_esrch=", snapshot.kill_esrch),
+        (" kill_eperm=", snapshot.kill_eperm),
+        (" power_shutdown=", snapshot.power_shutdown),
+        (" power_reboot=", snapshot.power_reboot),
         (" elf_loads=", snapshot.elf_loads),
         (" elf_rejects=", snapshot.elf_rejects),
         (" svc_starts=", snapshot.svc_starts),
@@ -922,6 +940,13 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
     serial::write_hex_u64(snapshot.init_root);
     serial::write_str(" retained=1 if=0\r\n");
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_DONE\r\n");
+    // NV-06: only a clean terminal executes the recorded
+    // power mechanism, in finalize after the final marker.
+    if snapshot.terminal == 0 && snapshot.power_shutdown == 1 {
+        super::terminal_checks::request_power_exit(1);
+    } else if snapshot.terminal == 0 && snapshot.power_reboot == 1 {
+        super::terminal_checks::request_power_exit(2);
+    }
 
     // Retained permanently: arena, table-frame and init-frame
     // tokens are forgotten, never returned to Buddy. Worker
