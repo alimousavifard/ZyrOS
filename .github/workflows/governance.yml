@@ -1,0 +1,44 @@
+name: Governance
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  governance:
+    name: Governance checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check PR title, labels, and references
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const errors = [];
+            const titleRe = /^(feat|fix|docs|refactor|perf|test|build|ci|security|chore)(\([a-z0-9][a-z0-9-]*\))?!?: .+/;
+            if (!titleRe.test(pr.title)) {
+              errors.push('PR title must follow Conventional Commits: type(scope): summary');
+            }
+            const labels = pr.labels.map((l) => l.name);
+            const count = (prefix) => labels.filter((n) => n.startsWith(prefix)).length;
+            if (count('type: ') !== 1) errors.push('Apply exactly one type: label.');
+            if (count('area: ') !== 1) errors.push('Apply exactly one primary area: label.');
+            if (count('status: ') < 1) errors.push('Apply a status: label.');
+            const body = pr.body || '';
+            const hasRef = /(closes|fixes|resolves)\s+#\d+/i.test(body)
+              || /\b(WBS|ADR)-?\s?[0-9]/i.test(body)
+              || /no issue applies/i.test(body);
+            if (!hasRef) {
+              errors.push('Link an issue (Closes #NNN), cite WBS/ADR, or state why no issue applies.');
+            }
+            if (errors.length > 0) {
+              core.setFailed(errors.join('\n'));
+            } else {
+              core.info('Governance checks passed.');
+            }
