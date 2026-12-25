@@ -23,6 +23,34 @@ pub fn initialize() {
     }
 }
 
+/// NV-03 console input polling: read one received byte if the
+/// 16550 data-ready bit is set, without blocking or enabling
+/// interrupts (IOAPIC routing is deferred). Returns None when
+/// no byte is present; the caller counts every poll.
+/// True when a received byte is waiting (data-ready bit).
+pub fn data_ready() -> bool {
+    // SAFETY: COM1 line-status port read, no side effects.
+    unsafe { read_port(LINE_STATUS) & 0x01 != 0 }
+}
+
+pub fn read_byte_nonblocking() -> Option<u8> {
+    // SAFETY: COM1 line-status/data ports, initialized by
+    // initialize(); reading data only when data-ready is set.
+    unsafe {
+        if read_port(LINE_STATUS) & 0x01 == 0 {
+            return None;
+        }
+        Some(read_port(COM1))
+    }
+}
+
+/// Write raw bytes (console service output path).
+pub fn write_bytes(bytes: &[u8]) {
+    for byte in bytes {
+        write_byte(*byte);
+    }
+}
+
 pub fn write_str(message: &str) {
     for byte in message.bytes() {
         write_byte(byte);

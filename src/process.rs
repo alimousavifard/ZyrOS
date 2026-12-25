@@ -88,6 +88,67 @@ pub const SYS_WAIT: u64 = 6;
 /// Embedded image ids (NV-02): exit-7 child and fault child.
 pub const IMAGE_EXIT7: u64 = 1;
 pub const IMAGE_FAULT: u64 = 2;
+/// Syscall number (ABI v0.3 append, NV-03): send(rdi = channel,
+/// rsi = ptr, rdx = len) -> len, or -EPERM (no send grant),
+/// -EINVAL (unknown channel or len outside 1..=128), -EFAULT
+/// (bad source range), -EAGAIN (bounded queue full) or -EPIPE
+/// (channel receiver terminated). Non-blocking.
+#[allow(dead_code)]
+pub const SYS_SEND: u64 = 7;
+/// Syscall number (ABI v0.3 append, NV-03): recv(rdi = channel,
+/// rsi = ptr, rdx = cap) -> message len. Cap must equal the
+/// fixed 128-byte frame capacity. Blocks in the unified
+/// dispatcher until a message arrives; -EPERM without the recv
+/// grant, -EINVAL unknown channel/cap, -EFAULT bad buffer.
+#[allow(dead_code)]
+pub const SYS_RECV: u64 = 8;
+/// Embedded image ids (NV-03): console service, ping/producer
+/// service and pong/consumer service.
+pub const IMAGE_CONSOLE: u64 = 3;
+pub const IMAGE_PING: u64 = 4;
+pub const IMAGE_PONG: u64 = 5;
+/// Broken pipe: the channel receiver has terminated.
+#[allow(dead_code)]
+pub const EPIPE: i64 = 32;
+/// Receiver slot already claimed by a live process (spawn).
+#[allow(dead_code)]
+pub const EBUSY: i64 = 16;
+/// NV-03 directed IPC channels: 0 console-out (receiver is the
+/// console service), 1 console-in line + service ack (receiver
+/// init), 2 ping/producer to pong/consumer, 3 pong/acks back.
+pub const IPC_CHANNELS: usize = 4;
+pub const CHAN_CONSOLE_OUT: u64 = 0;
+pub const CHAN_CONSOLE_IN: u64 = 1;
+pub const CHAN_PING: u64 = 2;
+pub const CHAN_PONG: u64 = 3;
+/// Fixed message frame capacity in bytes.
+pub const IPC_MSG_BYTES: usize = 128;
+/// Bounded queue depth per channel.
+pub const IPC_QUEUE_DEPTH: usize = 4;
+/// Spawn grant mask bits: send grant for channel c is bit c,
+/// recv grant is bit 4 + c. No other bits are valid; there is
+/// no ambient channel authority.
+pub const fn grant_send(channel: u64) -> u64 {
+    1u64 << channel
+}
+pub const fn grant_recv(channel: u64) -> u64 {
+    1u64 << (4 + channel)
+}
+/// Init's predefined grants (creator of every service): send to
+/// console-out and ping, recv console-in. Init holds no grant
+/// on the pong channel, whose receiver is the ping service.
+pub const INIT_GRANTS: u64 =
+    grant_send(CHAN_CONSOLE_OUT) | grant_recv(CHAN_CONSOLE_IN) | grant_send(CHAN_PING);
+/// Deterministic injected console-input script (NV-03): typed
+/// `statux`, backspace, `s`, carriage return. The guest polls
+/// COM1 first and only consumes these bytes, labelled
+/// `source=injected`, when no serial byte is present; CI has
+/// no serial injection without a workflow change.
+pub const CONSOLE_INJECTED: &[u8] = b"statux\x7fs\r";
+/// Line the script must produce after line discipline.
+pub const CONSOLE_EXPECTED_LINE: &[u8] = b"status";
+/// Maximum console line length in bytes.
+pub const CONSOLE_LINE_BYTES: usize = 128;
 /// Wait-status encoding base for a fault-killed child.
 pub const WAIT_KILL_BASE: u64 = 256;
 /// Maximum accepted sleep duration in ticks.
@@ -972,6 +1033,9 @@ pub struct SpawnEntry {
     /// Exit code, or WAIT_KILL_BASE + fault vector when killed.
     pub status: u64,
     pub killed: bool,
+    /// NV-03 channel grant mask granted at spawn (init holds
+    /// INIT_GRANTS). The only channel authority a process has.
+    pub grants: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -980,6 +1044,8 @@ pub enum SpawnError {
     Again,
     NoChild,
     Illegal,
+    InvalidGrant,
+    ReceiverBusy,
 }
 
 pub struct SpawnTable {
@@ -1007,6 +1073,7 @@ impl SpawnTable {
             state: SpawnState::Live,
             status: 0,
             killed: false,
+            grants: INIT_GRANTS,
         });
         Self {
             entries,
@@ -1040,6 +1107,10 @@ impl SpawnTable {
             .find(|e| e.pid == pid)
     }
 
+    pub fn grants_of(&self, pid: u64) -> u64 {
+        self.entry(pid).map_or(0, |entry| entry.grants)
+    }
+
     pub fn slot_of(&self, pid: u64) -> Option<usize> {
         self.entries
             .iter()
@@ -1049,9 +1120,24 @@ impl SpawnTable {
     /// Validate a spawn without mutating: image known, cap not
     /// reached. The guest constructs frames only after this passes,
     /// then calls `commit_spawn` with the same arguments.
-    pub fn check_spawn(&self, image: u64) -> Result<(), SpawnError> {
-        if image != IMAGE_EXIT7 && image != IMAGE_FAULT {
+    pub fn check_spawn(&self, image: u64, grants: u64) -> Result<(), SpawnError> {
+        if !matches!(
+            image,
+            IMAGE_EXIT7 | IMAGE_FAULT | IMAGE_CONSOLE | IMAGE_PING | IMAGE_PONG
+        ) {
             return Err(SpawnError::NoEnt);
+        }
+        if grants & !0xff != 0 {
+            return Err(SpawnError::InvalidGrant);
+        }
+        // A recv grant may not name a channel whose receiver is
+        // a live process (init included): one receiver per
+        // directed channel. A terminated receiver's slot may be
+        // reclaimed by a later spawn.
+        for entry in self.entries.iter().filter_map(|e| *e) {
+            if entry.state == SpawnState::Live && grants & entry.grants & 0xf0 != 0 {
+                return Err(SpawnError::ReceiverBusy);
+            }
         }
         if self.live_or_zombie() >= MAX_PROCESSES {
             return Err(SpawnError::Again);
@@ -1062,8 +1148,13 @@ impl SpawnTable {
     /// Insert a constructed child; returns (pid, slot). Slot is the
     /// lowest free slot, so a reaped child's slot is reused by the
     /// next spawn while pids keep increasing.
-    pub fn commit_spawn(&mut self, parent: u64, image: u64) -> Result<(u64, usize), SpawnError> {
-        self.check_spawn(image)?;
+    pub fn commit_spawn(
+        &mut self,
+        parent: u64,
+        image: u64,
+        grants: u64,
+    ) -> Result<(u64, usize), SpawnError> {
+        self.check_spawn(image, grants)?;
         let slot = self
             .entries
             .iter()
@@ -1078,6 +1169,7 @@ impl SpawnTable {
             state: SpawnState::Live,
             status: 0,
             killed: false,
+            grants,
         });
         self.spawned += 1;
         Ok((pid, slot))
@@ -1147,6 +1239,431 @@ impl SpawnTable {
             }
         }
         count
+    }
+}
+
+/// NV-03 bounded directed-channel IPC model (ADR-088). Pure and
+/// allocation-free: four channels, each a FIFO of at most
+/// IPC_QUEUE_DEPTH fixed-capacity frames (1..=128 payload
+/// bytes), exactly one receiver (claimed by the recv grant at
+/// spawn; init pre-claims console-in), any number of granted
+/// senders. Send is non-blocking: queue-full is -EAGAIN, a
+/// terminated receiver is -EPIPE. Send before the receiver is
+/// spawned queues (bounded) so init can prove queue-full
+/// before spawning the consumer. Recv blocks (guest dispatcher
+/// state) when the queue is empty. Rejected operations leave
+/// the table unchanged except for their error counters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IpcMessage {
+    pub sender: u64,
+    pub len: usize,
+    pub bytes: [u8; IPC_MSG_BYTES],
+}
+
+impl IpcMessage {
+    pub const EMPTY: Self = Self {
+        sender: 0,
+        len: 0,
+        bytes: [0; IPC_MSG_BYTES],
+    };
+
+    #[allow(dead_code)]
+    pub fn checksum(&self) -> u64 {
+        checksum_fnv1a64(&self.bytes[..self.len])
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IpcError {
+    Perm,
+    Inval,
+    Again,
+    Pipe,
+    /// Recv would block: queue empty, receiver granted.
+    Block,
+}
+
+#[derive(Clone, Copy)]
+struct IpcChannel {
+    queue: [IpcMessage; IPC_QUEUE_DEPTH],
+    head: usize,
+    len: usize,
+    receiver: u64,
+    receiver_dead: bool,
+    blocked_receiver: u64,
+}
+
+impl IpcChannel {
+    const fn new() -> Self {
+        Self {
+            queue: [IpcMessage::EMPTY; IPC_QUEUE_DEPTH],
+            head: 0,
+            len: 0,
+            receiver: 0,
+            receiver_dead: false,
+            blocked_receiver: 0,
+        }
+    }
+}
+
+pub struct IpcTable {
+    channels: [IpcChannel; IPC_CHANNELS],
+    send_ok: u64,
+    recv_ok: u64,
+    kernel_sends: u64,
+    send_eagain: u64,
+    send_epipe: u64,
+    send_eperm: u64,
+    send_einval: u64,
+    recv_eperm: u64,
+    recv_einval: u64,
+    discarded: u64,
+}
+
+impl Default for IpcTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[allow(dead_code)]
+impl IpcTable {
+    /// Fresh table with init (pid 1) as console-in receiver.
+    pub const fn new() -> Self {
+        let mut channels = [IpcChannel::new(); IPC_CHANNELS];
+        channels[CHAN_CONSOLE_IN as usize].receiver = 1;
+        Self {
+            channels,
+            send_ok: 0,
+            recv_ok: 0,
+            kernel_sends: 0,
+            send_eagain: 0,
+            send_epipe: 0,
+            send_eperm: 0,
+            send_einval: 0,
+            recv_eperm: 0,
+            recv_einval: 0,
+            discarded: 0,
+        }
+    }
+
+    pub fn send_ok(&self) -> u64 {
+        self.send_ok
+    }
+    pub fn recv_ok(&self) -> u64 {
+        self.recv_ok
+    }
+    pub fn kernel_sends(&self) -> u64 {
+        self.kernel_sends
+    }
+    pub fn send_eagain(&self) -> u64 {
+        self.send_eagain
+    }
+    pub fn send_epipe(&self) -> u64 {
+        self.send_epipe
+    }
+    pub fn send_eperm(&self) -> u64 {
+        self.send_eperm
+    }
+    pub fn send_einval(&self) -> u64 {
+        self.send_einval
+    }
+    pub fn recv_eperm(&self) -> u64 {
+        self.recv_eperm
+    }
+    pub fn recv_einval(&self) -> u64 {
+        self.recv_einval
+    }
+    pub fn discarded(&self) -> u64 {
+        self.discarded
+    }
+
+    pub fn receiver(&self, channel: u64) -> u64 {
+        if channel as usize >= IPC_CHANNELS {
+            return 0;
+        }
+        self.channels[channel as usize].receiver
+    }
+
+    pub fn receiver_live(&self, channel: u64) -> bool {
+        if channel as usize >= IPC_CHANNELS {
+            return false;
+        }
+        let chan = &self.channels[channel as usize];
+        chan.receiver != 0 && !chan.receiver_dead
+    }
+
+    pub fn queue_len(&self, channel: u64) -> usize {
+        if channel as usize >= IPC_CHANNELS {
+            return 0;
+        }
+        self.channels[channel as usize].len
+    }
+
+    pub fn blocked_receiver(&self, channel: u64) -> u64 {
+        if channel as usize >= IPC_CHANNELS {
+            return 0;
+        }
+        self.channels[channel as usize].blocked_receiver
+    }
+
+    pub fn all_queues_empty(&self) -> bool {
+        self.channels.iter().all(|chan| chan.len == 0)
+    }
+
+    /// Claim receiver slots for a freshly spawned process.
+    /// A dead receiver's channel resets (queue discarded);
+    /// claiming a live receiver is rejected by the spawn
+    /// table before construction, so this cannot conflict.
+    pub fn claim_receivers(&mut self, pid: u64, grants: u64) {
+        for channel in 0..IPC_CHANNELS {
+            if grants & grant_recv(channel as u64) == 0 {
+                continue;
+            }
+            let chan = &mut self.channels[channel];
+            if chan.receiver_dead {
+                self.discarded += chan.len as u64;
+                chan.head = 0;
+                chan.len = 0;
+            }
+            chan.receiver = pid;
+            chan.receiver_dead = false;
+            chan.blocked_receiver = 0;
+        }
+    }
+
+    fn enqueue(&mut self, channel: usize, message: IpcMessage) -> Result<u64, IpcError> {
+        let chan = &mut self.channels[channel];
+        if chan.receiver_dead {
+            return Err(IpcError::Pipe);
+        }
+        if chan.len >= IPC_QUEUE_DEPTH {
+            return Err(IpcError::Again);
+        }
+        let tail = (chan.head + chan.len) % IPC_QUEUE_DEPTH;
+        chan.queue[tail] = message;
+        chan.len += 1;
+        Ok(chan.blocked_receiver)
+    }
+
+    /// Granted send. Returns the blocked receiver pid to wake
+    /// (0 when nobody is blocked; the message stays queued).
+    /// The guest delivers to a woken receiver by dequeueing
+    /// through `deliver_blocked`, preserving FIFO order.
+    pub fn send(
+        &mut self,
+        sender: u64,
+        grants: u64,
+        channel: u64,
+        bytes: &[u8],
+    ) -> Result<u64, IpcError> {
+        if channel as usize >= IPC_CHANNELS || bytes.is_empty() || bytes.len() > IPC_MSG_BYTES {
+            self.send_einval += 1;
+            return Err(IpcError::Inval);
+        }
+        if grants & grant_send(channel) == 0 {
+            self.send_eperm += 1;
+            return Err(IpcError::Perm);
+        }
+        let mut message = IpcMessage::EMPTY;
+        message.sender = sender;
+        message.len = bytes.len();
+        message.bytes[..bytes.len()].copy_from_slice(bytes);
+        match self.enqueue(channel as usize, message) {
+            Ok(wake) => {
+                self.send_ok += 1;
+                Ok(wake)
+            }
+            Err(IpcError::Again) => {
+                self.send_eagain += 1;
+                Err(IpcError::Again)
+            }
+            Err(error) => {
+                self.send_epipe += 1;
+                Err(error)
+            }
+        }
+    }
+
+    /// Kernel-originated send (console echo, completed input
+    /// line): sender pid 0, no grant, same bounded queue.
+    pub fn kernel_send(&mut self, channel: u64, bytes: &[u8]) -> Result<u64, IpcError> {
+        if channel as usize >= IPC_CHANNELS || bytes.is_empty() || bytes.len() > IPC_MSG_BYTES {
+            return Err(IpcError::Inval);
+        }
+        let mut message = IpcMessage::EMPTY;
+        message.sender = 0;
+        message.len = bytes.len();
+        message.bytes[..bytes.len()].copy_from_slice(bytes);
+        let wake = self.enqueue(channel as usize, message)?;
+        self.kernel_sends += 1;
+        Ok(wake)
+    }
+
+    /// Console write enqueue: a granted sender's bytes become
+    /// a console-out message. Counted with kernel sends only
+    /// in the guest's write counters, not send_ok, because it
+    /// entered through the write syscall; the returned wake
+    /// pid is the console service when it is recv-blocked.
+    pub fn console_write(
+        &mut self,
+        sender: u64,
+        grants: u64,
+        bytes: &[u8],
+    ) -> Result<u64, IpcError> {
+        if bytes.is_empty() || bytes.len() > IPC_MSG_BYTES {
+            return Err(IpcError::Inval);
+        }
+        if grants & grant_send(CHAN_CONSOLE_OUT) == 0 {
+            return Err(IpcError::Perm);
+        }
+        if !self.receiver_live(CHAN_CONSOLE_OUT) {
+            return Err(IpcError::Pipe);
+        }
+        let mut message = IpcMessage::EMPTY;
+        message.sender = sender;
+        message.len = bytes.len();
+        message.bytes[..bytes.len()].copy_from_slice(bytes);
+        self.enqueue(CHAN_CONSOLE_OUT as usize, message)
+    }
+
+    fn dequeue(&mut self, channel: usize) -> Option<IpcMessage> {
+        let chan = &mut self.channels[channel];
+        if chan.len == 0 {
+            return None;
+        }
+        let message = chan.queue[chan.head];
+        chan.queue[chan.head] = IpcMessage::EMPTY;
+        chan.head = (chan.head + 1) % IPC_QUEUE_DEPTH;
+        chan.len -= 1;
+        self.recv_ok += 1;
+        Some(message)
+    }
+
+    /// Granted recv: a queued message, or Block (the guest
+    /// parks the caller and records it via `note_blocked`).
+    pub fn recv(&mut self, pid: u64, grants: u64, channel: u64) -> Result<IpcMessage, IpcError> {
+        if channel as usize >= IPC_CHANNELS {
+            self.recv_einval += 1;
+            return Err(IpcError::Inval);
+        }
+        if grants & grant_recv(channel) == 0 || self.channels[channel as usize].receiver != pid {
+            self.recv_eperm += 1;
+            return Err(IpcError::Perm);
+        }
+        match self.dequeue(channel as usize) {
+            Some(message) => Ok(message),
+            None => Err(IpcError::Block),
+        }
+    }
+
+    /// Record that the receiver is parked in a blocking recv.
+    pub fn note_blocked(&mut self, pid: u64, channel: u64) {
+        if (channel as usize) < IPC_CHANNELS {
+            self.channels[channel as usize].blocked_receiver = pid;
+        }
+    }
+
+    /// Deliver the head message to the parked receiver after
+    /// a send woke it. Exactly once: clears the parked mark.
+    pub fn deliver_blocked(&mut self, channel: u64) -> Option<(u64, IpcMessage)> {
+        if channel as usize >= IPC_CHANNELS {
+            return None;
+        }
+        let pid = self.channels[channel as usize].blocked_receiver;
+        if pid == 0 {
+            return None;
+        }
+        let message = self.dequeue(channel as usize)?;
+        self.channels[channel as usize].blocked_receiver = 0;
+        Some((pid, message))
+    }
+
+    /// A process terminated: channels it received on become
+    /// dead pipes (later sends -EPIPE, queued messages stay
+    /// until a new receiver claims and discards them).
+    pub fn terminate(&mut self, pid: u64) {
+        for chan in self.channels.iter_mut() {
+            if chan.receiver == pid {
+                chan.receiver_dead = true;
+                chan.blocked_receiver = 0;
+            }
+        }
+    }
+}
+
+/// NV-03 minimal console line discipline (ADR-088): printable
+/// bytes append (bounded 128) and echo, backspace/DEL removes
+/// one byte and echoes erase, CR/LF completes the line and
+/// echoes CRLF, other control bytes are ignored. Pure model;
+/// the guest owns COM1 polling and echo delivery to the
+/// console service.
+pub struct LineDiscipline {
+    buffer: [u8; CONSOLE_LINE_BYTES],
+    len: usize,
+    dropped: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineEvent {
+    /// Echo these bytes through the console service.
+    Echo([u8; 3], usize),
+    /// Line complete; echo CRLF and deliver the line.
+    Complete,
+    /// Byte ignored (control byte, or backspace on empty).
+    Ignored,
+}
+
+impl Default for LineDiscipline {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LineDiscipline {
+    pub const fn new() -> Self {
+        Self {
+            buffer: [0; CONSOLE_LINE_BYTES],
+            len: 0,
+            dropped: 0,
+        }
+    }
+
+    pub fn line(&self) -> &[u8] {
+        &self.buffer[..self.len]
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    #[allow(dead_code)]
+    pub fn reset(&mut self) {
+        self.len = 0;
+    }
+
+    pub fn feed(&mut self, byte: u8) -> LineEvent {
+        match byte {
+            b'\r' | b'\n' => LineEvent::Complete,
+            0x08 | 0x7f => {
+                if self.len == 0 {
+                    LineEvent::Ignored
+                } else {
+                    self.len -= 1;
+                    LineEvent::Echo([0x08, b' ', 0x08], 3)
+                }
+            }
+            0x20..=0x7e => {
+                if self.len >= CONSOLE_LINE_BYTES {
+                    self.dropped += 1;
+                    return LineEvent::Ignored;
+                }
+                self.buffer[self.len] = byte;
+                self.len += 1;
+                LineEvent::Echo([byte, 0, 0], 1)
+            }
+            _ => LineEvent::Ignored,
+        }
     }
 }
 
@@ -1540,8 +2057,8 @@ mod tests {
     #[test]
     fn spawn_wait_reap_lifecycle_and_slot_reuse() {
         let mut table = SpawnTable::new();
-        assert_eq!(table.check_spawn(99), Err(SpawnError::NoEnt));
-        let (pid, slot) = table.commit_spawn(1, IMAGE_EXIT7).unwrap();
+        assert_eq!(table.check_spawn(99, 0), Err(SpawnError::NoEnt));
+        let (pid, slot) = table.commit_spawn(1, IMAGE_EXIT7, 0).unwrap();
         assert_eq!((pid, slot), (2, 1));
         assert_eq!(table.wait_status(1, pid), Ok(None));
         assert_eq!(table.reap(1, pid), Err(SpawnError::NoChild));
@@ -1551,7 +2068,7 @@ mod tests {
         assert_eq!(table.reap(1, pid), Ok((7, 1, false)));
         assert_eq!(table.wait_status(1, pid), Err(SpawnError::NoChild));
         // Slot reused, pid monotonic.
-        let (pid2, slot2) = table.commit_spawn(1, IMAGE_FAULT).unwrap();
+        let (pid2, slot2) = table.commit_spawn(1, IMAGE_FAULT, 0).unwrap();
         assert_eq!((pid2, slot2), (3, 1));
         table
             .terminate(pid2, WAIT_KILL_BASE + FAULT_VECTOR, true)
@@ -1570,20 +2087,165 @@ mod tests {
     fn spawn_cap_and_orphan_reparent() {
         let mut table = SpawnTable::new();
         for _ in 0..MAX_PROCESSES - 1 {
-            table.commit_spawn(1, IMAGE_EXIT7).unwrap();
+            table.commit_spawn(1, IMAGE_EXIT7, 0).unwrap();
         }
-        assert_eq!(table.check_spawn(IMAGE_EXIT7), Err(SpawnError::Again));
-        assert_eq!(table.check_spawn(99), Err(SpawnError::NoEnt));
+        assert_eq!(table.check_spawn(IMAGE_EXIT7, 0), Err(SpawnError::Again));
+        assert_eq!(table.check_spawn(99, 0), Err(SpawnError::NoEnt));
         assert_eq!(table.unreaped_children(1), 7);
         // Orphans of a non-init parent reparent to init.
         let mut table = SpawnTable::new();
-        let (child, _) = table.commit_spawn(1, IMAGE_EXIT7).unwrap();
-        let (grandchild, _) = table.commit_spawn(child, IMAGE_EXIT7).unwrap();
+        let (child, _) = table.commit_spawn(1, IMAGE_EXIT7, 0).unwrap();
+        let (grandchild, _) = table.commit_spawn(child, IMAGE_EXIT7, 0).unwrap();
         assert_eq!(table.reparent_to_init(child), 1);
         assert_eq!(table.entry(grandchild).unwrap().parent, 1);
         assert_eq!(
             table.wait_status(child, grandchild),
             Err(SpawnError::NoChild)
         );
+    }
+
+    #[test]
+    fn ipc_grants_queue_full_and_fifo() {
+        let mut ipc = IpcTable::new();
+        // No grant: -EPERM class, queue unchanged.
+        assert_eq!(ipc.send(9, 0, CHAN_PING, b"x"), Err(IpcError::Perm));
+        assert_eq!(ipc.recv(9, 0, CHAN_PING), Err(IpcError::Perm));
+        // Unknown channel / bad lengths: -EINVAL class.
+        assert_eq!(ipc.send(1, INIT_GRANTS, 99, b"x"), Err(IpcError::Inval));
+        assert_eq!(
+            ipc.send(1, INIT_GRANTS, CHAN_PING, b""),
+            Err(IpcError::Inval)
+        );
+        assert_eq!(
+            ipc.send(1, INIT_GRANTS, CHAN_PING, &[0u8; 129]),
+            Err(IpcError::Inval)
+        );
+        // Fill before the receiver spawns: depth exactly 4.
+        for seq in 0..4u8 {
+            assert_eq!(ipc.send(1, INIT_GRANTS, CHAN_PING, &[0xf0, seq]), Ok(0));
+        }
+        assert_eq!(
+            ipc.send(1, INIT_GRANTS, CHAN_PING, b"full"),
+            Err(IpcError::Again)
+        );
+        assert_eq!(ipc.queue_len(CHAN_PING), IPC_QUEUE_DEPTH);
+        // Receiver claims and drains in FIFO order, then blocks.
+        let pong_grants = grant_recv(CHAN_PING) | grant_send(CHAN_PONG);
+        ipc.claim_receivers(20, pong_grants);
+        for seq in 0..4u8 {
+            let msg = ipc.recv(20, pong_grants, CHAN_PING).unwrap();
+            assert_eq!(&msg.bytes[..msg.len], &[0xf0, seq]);
+            assert_eq!(msg.sender, 1);
+        }
+        assert_eq!(ipc.recv(20, pong_grants, CHAN_PING), Err(IpcError::Block));
+        // Blocked delivery exactly once.
+        ipc.note_blocked(20, CHAN_PING);
+        assert_eq!(ipc.send(1, INIT_GRANTS, CHAN_PING, b"wake"), Ok(20));
+        let (pid, msg) = ipc.deliver_blocked(CHAN_PING).unwrap();
+        assert_eq!((pid, &msg.bytes[..msg.len]), (20, b"wake".as_slice()));
+        assert_eq!(ipc.deliver_blocked(CHAN_PING), None);
+        assert_eq!((ipc.send_ok(), ipc.recv_ok()), (5, 5));
+        assert_eq!(
+            (ipc.send_eagain(), ipc.send_eperm(), ipc.send_einval()),
+            (1, 1, 3)
+        );
+        assert!(ipc.all_queues_empty());
+    }
+
+    #[test]
+    fn ipc_dead_peer_epipe_and_reclaim() {
+        let mut ipc = IpcTable::new();
+        let grants = grant_recv(CHAN_PONG);
+        ipc.claim_receivers(19, grants);
+        let sender = grant_send(CHAN_PONG);
+        assert_eq!(ipc.send(20, sender, CHAN_PONG, b"hi"), Ok(0));
+        ipc.terminate(19);
+        assert_eq!(ipc.send(20, sender, CHAN_PONG, b"hi"), Err(IpcError::Pipe));
+        assert_eq!(ipc.send_epipe(), 1);
+        assert!(!ipc.receiver_live(CHAN_PONG));
+        // A new receiver reclaims the slot; the stale queued
+        // message is discarded, never delivered to it.
+        ipc.claim_receivers(21, grants);
+        assert_eq!(ipc.discarded(), 1);
+        assert_eq!(ipc.recv(21, grants, CHAN_PONG), Err(IpcError::Block));
+        assert_eq!(ipc.send(20, sender, CHAN_PONG, b"yo"), Ok(0));
+        assert_eq!(ipc.recv(21, grants, CHAN_PONG).unwrap().len, 2);
+    }
+
+    #[test]
+    fn ipc_console_write_requires_live_console() {
+        let mut ipc = IpcTable::new();
+        assert_eq!(
+            ipc.console_write(1, INIT_GRANTS, b"ZYROS-INIT\n"),
+            Err(IpcError::Pipe)
+        );
+        assert_eq!(ipc.console_write(9, 0, b"x"), Err(IpcError::Perm));
+        ipc.claim_receivers(18, grant_recv(CHAN_CONSOLE_OUT));
+        ipc.note_blocked(18, CHAN_CONSOLE_OUT);
+        assert_eq!(ipc.console_write(1, INIT_GRANTS, b"ZYROS-INIT\n"), Ok(18));
+        let (pid, msg) = ipc.deliver_blocked(CHAN_CONSOLE_OUT).unwrap();
+        assert_eq!(pid, 18);
+        assert_eq!(&msg.bytes[..msg.len], b"ZYROS-INIT\n");
+    }
+
+    #[test]
+    fn spawn_grant_validation_and_receiver_conflict() {
+        let mut table = SpawnTable::new();
+        assert_eq!(table.grants_of(1), INIT_GRANTS);
+        assert_eq!(
+            table.check_spawn(IMAGE_PING, 1 << 9),
+            Err(SpawnError::InvalidGrant)
+        );
+        // Init already receives console-in.
+        assert_eq!(
+            table.check_spawn(IMAGE_PONG, grant_recv(CHAN_CONSOLE_IN)),
+            Err(SpawnError::ReceiverBusy)
+        );
+        let (console, _) = table
+            .commit_spawn(1, IMAGE_CONSOLE, grant_recv(CHAN_CONSOLE_OUT))
+            .unwrap();
+        assert_eq!(
+            table.check_spawn(IMAGE_PING, grant_recv(CHAN_CONSOLE_OUT)),
+            Err(SpawnError::ReceiverBusy)
+        );
+        table.terminate(console, 0, false).unwrap();
+        // Zombie receiver no longer blocks reclaim.
+        assert_eq!(
+            table.check_spawn(IMAGE_CONSOLE, grant_recv(CHAN_CONSOLE_OUT)),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn line_discipline_script_and_bounds() {
+        let mut line = LineDiscipline::new();
+        let mut echo = [0u8; 32];
+        let mut echo_len = 0usize;
+        for &byte in CONSOLE_INJECTED {
+            match line.feed(byte) {
+                LineEvent::Echo(bytes, len) => {
+                    echo[echo_len..echo_len + len].copy_from_slice(&bytes[..len]);
+                    echo_len += len;
+                }
+                LineEvent::Complete => {
+                    echo[echo_len..echo_len + 2].copy_from_slice(b"\r\n");
+                    echo_len += 2;
+                }
+                LineEvent::Ignored => {}
+            }
+        }
+        assert_eq!(line.line(), CONSOLE_EXPECTED_LINE);
+        assert_eq!(&echo[..echo_len], b"statux\x08 \x08s\r\n");
+        // Backspace on empty and control bytes are ignored.
+        let mut line = LineDiscipline::new();
+        assert_eq!(line.feed(0x7f), LineEvent::Ignored);
+        assert_eq!(line.feed(0x01), LineEvent::Ignored);
+        // Overflow drops beyond 128 without echo.
+        for _ in 0..CONSOLE_LINE_BYTES {
+            assert!(matches!(line.feed(b'a'), LineEvent::Echo(_, 1)));
+        }
+        assert_eq!(line.feed(b'b'), LineEvent::Ignored);
+        assert_eq!(line.dropped(), 1);
+        assert_eq!(line.line().len(), CONSOLE_LINE_BYTES);
     }
 }

@@ -1,4 +1,52 @@
-## NV-02 — spawn/wait/reap candidate pending CI
+## NV-03 — IPC + console service candidate pending CI
+
+NV-02 accepted: PR #25; exact-commit CI Runs #435, #436
+and #437 failed only on the known `lapic-expiry` host
+flake; Run #438 passed (5m3s, all 34 profiles) and the
+Governance check was green; squash-merged to `main` as
+`b5310da`.
+
+[ADR-088](decisions/ADR-088-ipc-console-service.md)
+documents NV-03 (`ZYR.02.03`, `ZYR.03.03`), implementing
+the design's NV-03a (IPC) and NV-03b (console) coherently
+in one package: syscall ABI v0.3 appends `send` (7) and
+`recv` (8) over four bounded directed channels (depth 4,
+128-byte frames, one receiver, granted senders only;
+capability is the spawn grant mask, no ambient authority).
+Errors are classed: `-EPERM` ungranted, `-EINVAL` unknown
+channel/bad length/cap, `-EFAULT` bad buffer, `-EAGAIN`
+queue-full, `-EPIPE` dead receiver, `-EBUSY` receiver
+conflict at spawn. Recv blocks in the unified dispatcher
+and wakes exactly once on delivery. A console service
+process (image 3) owns serial output: `write` is IPC to
+console with real bytes out (`-EPIPE` before it exists);
+only the console's own write touches COM1. Console input
+polls COM1 in the dispatcher (counted, no IOAPIC yet)
+with minimal line discipline (echo, backspace, 128-char
+line); CI input is a deterministic in-kernel injected
+script (`statux` + backspace + `s` + CR -> `status`),
+labelled `source=injected`, consumed only when no serial
+byte is present, because CI serial injection would need a
+`ci.yml` change. Ping-pong (16 rounds) and
+producer/consumer (32 messages, 8 acked batches, sum
+11440) run between init-spawned services. Totals exact:
+children 19, spawn_ok/wait_ok/reaps 19, child_exits 18,
+child_kills 1, exits 24, init syscalls 59, total syscalls
+274, resumes+wait_blocks+ipc_blocks 253, ipc_send_ok 78,
+ipc_recv_ok 90, console_out 11 messages / 40 bytes.
+Records `[RT-IPC-SEND]`, `[RT-IPC-RECV]`,
+`[RT-CONSOLE-OUT]`, `[RT-CONSOLE-LINE]`; the checker
+replays exact per-channel FIFO sequences. IPC and line
+discipline are host models in `src/process.rs` (existing
+`MODEL=` step reused); profile count stays 34; no
+`ci.yml` change. Default ELF 574,480 B, sha256
+`dd1fdd8eea05046bf4e48c2e7cf92ef70851cccaf0436435824d6bbf16781363`
+(local release build). Require exact-commit CI with all
+34 profiles before accepting NV-03. Node v0 is not
+complete: ELF loader, supervision, operator commands,
+storage and the demo gate remain later packages.
+
+## Historical NV-02 candidate before CI Run #438
 
 NV-01b accepted: PR #22 conflicted with documentation
 standardization and was closed; PR #23 Runs #427/#428

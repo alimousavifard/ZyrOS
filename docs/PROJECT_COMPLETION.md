@@ -109,10 +109,15 @@ passed and squash-merged as `5677a34`. Repository
 Governance is live (PR #24 merged `dbe2ba5`; labels,
 governance/release workflows `316bcd2`/`af5572e`, branch
 protection on `main`). NV-02 spawn/wait/reap (ADR-087,
-ABI v0.2) is the next candidate and awaits CI: init spawns
-embedded-image children, reaps exit/fault statuses, and
-Buddy reclaim is exact across cycles. Node v0 is not
-complete.
+ABI v0.2) is accepted: PR #25, CI Runs #435/#436/#437
+failed only on the `lapic-expiry` host flake, Run #438
+passed (5m3s, all 34 profiles) with the Governance check
+green, squash-merged as `b5310da`. NV-03 IPC + console
+service (ADR-088, ABI v0.3) is the next candidate and
+awaits CI: bounded directed channels with spawn grants,
+ping-pong and producer/consumer proofs, a console service
+owning serial output, and COM1-polled input via a labelled
+injected script. Node v0 is not complete.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.
