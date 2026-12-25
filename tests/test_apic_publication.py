@@ -450,6 +450,7 @@ class GateReplayTests(unittest.TestCase):
                 "[RT-LOAD] id=5 kind=user_process pid=1 root=0x000000000ff46000 user_leaves=6 guard=1 frames=10 kernel_half_equal=1\n"
                 "[RT-LIVE] lvtt=131136 vector=64 spurious_vector=255 syscall_vector=128 quantum=4 workers=4 users=1 entities=5 tick_cap=1024 masked_lvt=0 svr_writes=0 gates_permanent=1 retained=1\n"
                 "[RT-INIT-WRITE] pid=1 len=11 checksum=0x4dcbdaaefdc849ad\n"
+                "[RT-INIT-WRITE] pid=1 len=17 checksum=0xbbe82e431318e959\n"
                 "[RT-INIT-EXIT] pid=1 code=0 dispatches=37 syscalls=7 yields=1 terminal=clean\n"
                 "[RT-WAKE] seq=1 id=1 source=wake-sequence\n"
                 "[RT-WAKE] seq=2 id=2 source=wake-sequence\n"

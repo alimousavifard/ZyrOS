@@ -75,7 +75,10 @@ error discipline are unchanged (`-ENOSYS` unknown,
    serial path. Write before the console exists (or after
    it dies) is `-EPIPE`; ungranted write is `-EPERM`.
    Evidence records remain: `[RT-INIT-WRITE]` per init
-   write, `[RT-CONSOLE-OUT]` per console output message,
+   write (exactly 2 in normal boot: banner + console-line
+   echo; the APIC replay checker pins 2, updated from the
+   pre-NV-03 count of 1 after CI Run #441 caught the stale
+   pin), `[RT-CONSOLE-OUT]` per console output message,
    and the raw bytes themselves in the serial log.
 5. **Console input: COM1 polling + labelled injection.**
    The boot dispatcher polls COM1 (data-ready bit, counted

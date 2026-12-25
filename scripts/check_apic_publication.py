@@ -870,10 +870,14 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
             "normal boot GATE-01 production activation evidence incomplete")
     # NV-01b: normal boot carries the complete unified-runtime
     # set exactly once with a clean terminal state and no
-    # skip/fail/kill or stale second-phase record.
-    for prefix in ("[RT-BASE]", "[RT-APIC]", "[RT-INIT-BASE]", "[RT-LIVE]", "[RT-INIT-WRITE]", "[RT-INIT-EXIT]", "[RT-RESULT]"):
+    # skip/fail/kill or stale second-phase record. NV-03: init
+    # writes twice (banner + console line echo via IPC), so
+    # [RT-INIT-WRITE] is exactly 2, not 1 (ADR-088).
+    for prefix in ("[RT-BASE]", "[RT-APIC]", "[RT-INIT-BASE]", "[RT-LIVE]", "[RT-INIT-EXIT]", "[RT-RESULT]"):
         require(normal.count(prefix) == 1,
                 f"normal boot wrong {prefix} count")
+    require(normal.count("[RT-INIT-WRITE]") == 2,
+            "normal boot wrong [RT-INIT-WRITE] count")
     require(normal.count("[RT-LOAD]") == 5
             and normal.count("[RT-WAKE]") == 8
             and "[RT-FAIL]" not in normal and "[RT-SKIP]" not in normal
