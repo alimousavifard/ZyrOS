@@ -134,13 +134,17 @@ Buddy-accounted DMA, tiny CRC slot filesystem with
 torn-write last-good recovery, boot counter, operator
 `write note`/`read note`, and a two-boot same-disk
 harness proof. NV-08 node identity, health and the
-Node v0 demo gate (ADR-093, version `0.1.0`) is the
-next candidate and awaits CI: persistent identity in
-the CRC record, tick-stamped health/inventory, a
-supervised kill/restart cycle, and a two-boot demo
-replay checker. If it passes, Node v0 is complete
-exactly as a single native node in QEMU — not a
-usable server OS, and with no networking.
+Node v0 demo gate (ADR-093, version `0.1.0`) is
+accepted: PR #31, exact-commit CI Run #455 green
+(5m36s, all 34 profiles), squash-merged as
+`8f0c208`: persistent identity in the CRC record,
+tick-stamped health/inventory, a supervised
+kill/restart cycle, and a two-boot demo replay
+checker. Node v0 is complete exactly as a single
+native node in QEMU — not a usable server OS, and
+with no networking. NW-01 (ADR-094), the host-only
+net protocol model opening the v0.1 networking
+track, is the next candidate and awaits CI.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

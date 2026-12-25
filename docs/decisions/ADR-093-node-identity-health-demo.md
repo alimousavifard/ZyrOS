@@ -1,8 +1,10 @@
 # ADR-093 — Node identity, health and Node v0 demo gate (NV-08)
 
-Status: candidate pending exact-commit CI. NV-07 is
-accepted: PR #30, exact-commit CI green, squash-merged
-to `main` as `f761b0c`. WBS `ZYR.02.03` and
+Status: NV-08 accepted: PR #31, exact-commit CI
+Run #455 green (5m36s, all 34 profiles),
+squash-merged to `main` as `8f0c208`. NV-07 was
+accepted earlier: PR #30, exact-commit CI green,
+squash-merged to `main` as `f761b0c`. WBS `ZYR.02.03` and
 `ZYR.03.03`. Version bumps `0.0.80` -> `0.1.0` for the
 Node v0 demo gate. Profile count stays 34; no new
 profile and no `ci.yml` change: the demo checker is
@@ -127,5 +129,8 @@ usable server OS and there is no networking.
   separately for networking, a general filesystem,
   SMP and physical hardware rather than widening
   Issue #3.
-- Require exact-commit CI with all 34 profiles before
-  accepting NV-08 or claiming Node v0 complete.
+- Node v0 is complete exactly in the scope above:
+  NV-08 was accepted after exact-commit CI Run #455
+  passed with all 34 profiles (PR #31, merged
+  `8f0c208`). Networking is the v0.1 track starting
+  at NW-01 (ADR-094).

@@ -1,4 +1,48 @@
-## NV-08 — Node identity, health and Node v0 demo gate candidate pending CI
+## NW-01 — Net protocol model, host-only candidate pending CI
+
+NV-08 accepted: PR #31, exact-commit CI Run #455
+green (5m36s, all 34 profiles), squash-merged to
+`main` as `8f0c208`, version `0.1.0`. Node v0 is
+complete exactly as contracted in ADR-093.
+
+[ADR-094](decisions/ADR-094-net-protocol-model.md)
+documents NW-01 (`ZYR.04.04`, in progress), opening
+the v0.1 networking track Mimo approved on
+2026-12-26: protocol stack in a supervised ring-3
+net service with the kernel owning only the
+virtio-net device, Ethernet/ARP/IPv4/ICMP echo/UDP
+with no TCP, static addressing (`10.0.2.15/24`,
+gateway `10.0.2.2`), polling, packages NW-01..NW-04
+(ADRs 094-097), version stays `0.1.0` until the
+NW-04 demo gate bumps it to `0.2.0`. NW-01 itself is
+exactly the pure, allocation-free host model
+`src/net.rs`: Ethernet II / ARP / IPv4 / ICMP echo /
+UDP parse+build, RFC 1071 and UDP pseudo-header
+checksums (zero-checksum UDP accepted and recorded),
+a 4-entry ARP cache with tick timeout and exact
+counters, the RX/TX packet-buffer ownership state
+machine for the fixed 8+8 x 2048 B pool (no
+double-post, no use-after-complete, illegal
+transitions rejected and counted, generation-exact
+wrap), and 23 classed drop reasons checked in a
+fixed documented order per layer. Host tests run
+standalone (`rustc --test -D warnings`, new
+`MODEL=` CI step) and `tests/test_net_model.py`
+replays the same classes through an independent
+Python validator with one-field mutations. No
+device, no guest behaviour change, no new records:
+the module is not declared in the guest crate yet
+and the default ELF is byte-identical. Profile
+count stays 34; `ci.yml` needs one added host-model
+step for `src/net.rs` (prepared for Mimo, marker
+step name contains `NV-01 marker`). Honest bound:
+this is not networking — the node still has no
+network interface until NW-02 (device + frame pipe)
+and NW-03 (ring-3 service, ARP + ping) land.
+Require exact-commit CI with all 34 profiles before
+accepting NW-01.
+
+## Historical NV-08 candidate before PR #31
 
 NV-07 accepted: PR #30, exact-commit CI green,
 squash-merged to `main` as `f761b0c`.

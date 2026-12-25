@@ -224,6 +224,14 @@ jobs:
           rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-storage
           build/test-storage
 
+      - name: Test net protocol model on the host (NW-01, NV-01 marker)
+        run: |
+          MODEL=src/net.rs
+          mkdir -p build
+          rustfmt --edition 2021 --check "$MODEL"
+          rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-net
+          build/test-net
+
       - name: Test unified kernel+user dispatcher state machine on the host
         run: |
           MODEL=src/unified.rs

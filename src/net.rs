@@ -1,0 +1,1937 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! NW-01 net protocol model (ADR-094): Ethernet II, ARP,
+//! IPv4, ICMP echo and UDP parse/build, checksums, a
+//! 4-entry ARP cache and the packet-buffer ownership
+//! state machine.
+//!
+//! Pure, allocation-free host model, standalone via
+//! `rustc --test` (new `MODEL=` CI step; see the prepared
+//! `nw01-ci.yml` marker in the package report). This file
+//! is deliberately not declared in the guest crate yet:
+//! NW-01 changes no guest behaviour, emits no records and
+//! leaves the default ELF byte-identical. NW-02 owns the
+//! virtio-net device and frame pipe in the kernel; NW-03
+//! runs this stack in the supervised ring-3 net service
+//! (Mimo approved the v0.1 networking design 2026-12-26:
+//! ring-3 service stack with kernel-owned device, ICMP +
+//! UDP with no TCP, static addressing, polling, NW
+//! naming, version 0.2.0 at the NW-04 demo gate).
+//!
+//! Wire input is untrusted, so every rejection is a
+//! classed drop and the check order is fixed and
+//! documented per layer; a frame that fails two checks
+//! always reports the earlier class:
+//!
+//! - Ethernet: truncated (< 14 B), oversize (> 1514 B),
+//!   ethertype (only ARP `0x0806` / IPv4 `0x0800`),
+//!   bad-source (multicast/broadcast source MAC),
+//!   not-for-us (unicast destination is not ours, or a
+//!   broadcast/multicast destination carries IPv4;
+//!   broadcast/multicast RX is accepted only for ARP).
+//! - ARP: truncated (< 28 B), fields (htype/ptype/hlen/
+//!   plen, multicast sender MAC, zero sender IP),
+//!   opcode (only request 1 / reply 2), conflict
+//!   (sender IP is ours but sender MAC is not: a spoof
+//!   or duplicate-address claim, never learned),
+//!   not-for-us (target IP is not ours and the packet
+//!   is not gratuitous). Ethernet padding past 28 B is
+//!   ignored. Last-reply-wins cache learning is not a
+//!   security property; no trust is claimed from ARP.
+//! - IPv4: truncated (< 20 B), version (!= 4), IHL
+//!   (< 5), options (IHL > 5 rejected), fragment (MF
+//!   set or offset != 0; DF is allowed), header
+//!   checksum, length (total < 20 or past the frame),
+//!   TTL (0), protocol (only ICMP 1 / UDP 17),
+//!   not-for-us (destination IP is not ours), bad-source
+//!   (zero, multicast or broadcast source IP). Padding
+//!   past the total length is ignored.
+//! - ICMP: truncated (< 8 B), type (only echo reply 0 /
+//!   echo request 8), code (!= 0), checksum, then the
+//!   caller's id/seq match for replies.
+//! - UDP: truncated (< 8 B), length (< 8 or past the
+//!   datagram), checksum (pseudo-header included; a
+//!   zero checksum field is accepted per RFC 768 and
+//!   recorded on the parsed datagram), port (source or
+//!   destination port 0). Padding past the UDP length
+//!   is ignored.
+
+/// Ethernet II header length.
+pub const ETH_HEADER_BYTES: usize = 14;
+/// Maximum Ethernet payload (MTU).
+pub const MTU_BYTES: usize = 1500;
+/// Maximum frame this model accepts or builds, header
+/// included, FCS excluded.
+pub const MAX_FRAME_BYTES: usize = ETH_HEADER_BYTES + MTU_BYTES;
+/// Ethertype for IPv4.
+pub const ETHERTYPE_IPV4: u16 = 0x0800;
+/// Ethertype for ARP.
+pub const ETHERTYPE_ARP: u16 = 0x0806;
+/// ARP packet length for Ethernet/IPv4.
+pub const ARP_PACKET_BYTES: usize = 28;
+/// ARP opcode: request.
+pub const ARP_OP_REQUEST: u16 = 1;
+/// ARP opcode: reply.
+pub const ARP_OP_REPLY: u16 = 2;
+/// ARP cache capacity, entries.
+pub const ARP_CACHE_ENTRIES: usize = 4;
+/// ARP entry lifetime in ticks. The model counts ticks
+/// only; NW-03 binds this to the production tick. An
+/// entry is expired when its age exceeds this value.
+pub const ARP_TIMEOUT_TICKS: u64 = 512;
+/// IPv4 header length; options are rejected, so the
+/// header is always exactly this size.
+pub const IPV4_HEADER_BYTES: usize = 20;
+/// Outgoing IPv4 TTL, fixed.
+pub const IPV4_TTL: u8 = 64;
+/// IPv4 protocol number for ICMP.
+pub const IP_PROTO_ICMP: u8 = 1;
+/// IPv4 protocol number for UDP.
+pub const IP_PROTO_UDP: u8 = 17;
+/// ICMP echo reply type.
+pub const ICMP_ECHO_REPLY: u8 = 0;
+/// ICMP echo request type.
+pub const ICMP_ECHO_REQUEST: u8 = 8;
+/// ICMP echo header length.
+pub const ICMP_HEADER_BYTES: usize = 8;
+/// UDP header length.
+pub const UDP_HEADER_BYTES: usize = 8;
+/// Bound UDP echo port in the future net service.
+pub const UDP_ECHO_PORT: u16 = 7777;
+/// Static node IPv4 address (slirp default subnet).
+pub const DEFAULT_IP: Ipv4 = [10, 0, 2, 15];
+/// Static gateway IPv4 address (slirp gateway).
+pub const GATEWAY_IP: Ipv4 = [10, 0, 2, 2];
+/// Broadcast MAC address.
+pub const BROADCAST_MAC: Mac = [0xff; 6];
+/// RX packet buffers in the fixed pool (NW-02 device).
+pub const RX_BUFFERS: usize = 8;
+/// TX packet buffers in the fixed pool (NW-02 device).
+pub const TX_BUFFERS: usize = 8;
+/// Bytes per packet buffer: covers a 1514 B frame plus
+/// the 10 B virtio-net header, page-contained in pairs.
+pub const BUFFER_BYTES: usize = 2048;
+
+/// One Ethernet MAC address.
+pub type Mac = [u8; 6];
+/// One IPv4 address, network byte order.
+pub type Ipv4 = [u8; 4];
+
+/// Why a frame, packet or datagram was dropped. The
+/// string form is the stable class name the Python
+/// mutation suite mirrors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropClass {
+    /// Shorter than the layer header requires.
+    Truncated,
+    /// Longer than `MAX_FRAME_BYTES`.
+    Oversize,
+    /// Ethertype is neither ARP nor IPv4.
+    Ethertype,
+    /// Multicast/broadcast source MAC, or zero,
+    /// multicast or broadcast source IPv4 address.
+    BadSource,
+    /// Destination MAC or IP is not this node.
+    NotForUs,
+    /// ARP htype/ptype/hlen/plen, multicast sender MAC
+    /// or zero sender IP.
+    ArpFields,
+    /// ARP opcode is neither request nor reply.
+    ArpOpcode,
+    /// ARP sender claims our IP from another MAC.
+    ArpConflict,
+    /// IPv4 version is not 4.
+    Ipv4Version,
+    /// IPv4 IHL below the 20-byte minimum.
+    Ipv4Ihl,
+    /// IPv4 options present (IHL > 5).
+    Ipv4Options,
+    /// IPv4 MF set or fragment offset nonzero.
+    Ipv4Fragment,
+    /// IPv4 header checksum mismatch.
+    Ipv4Checksum,
+    /// IPv4 total length below 20 or past the frame.
+    Ipv4Length,
+    /// IPv4 TTL is zero.
+    Ipv4Ttl,
+    /// IPv4 protocol is neither ICMP nor UDP.
+    Ipv4Protocol,
+    /// ICMP type is neither echo reply nor request.
+    IcmpType,
+    /// ICMP code is nonzero.
+    IcmpCode,
+    /// ICMP checksum mismatch.
+    IcmpChecksum,
+    /// ICMP echo reply id/seq does not match the
+    /// outstanding request.
+    IcmpIdSeqMismatch,
+    /// UDP length below 8 or past the datagram.
+    UdpLength,
+    /// UDP checksum mismatch (pseudo-header included).
+    UdpChecksum,
+    /// UDP source or destination port is zero.
+    UdpPort,
+}
+
+impl DropClass {
+    /// Every class, in declaration order; index base for
+    /// `DropCounters`.
+    pub const ALL: [Self; 23] = [
+        Self::Truncated,
+        Self::Oversize,
+        Self::Ethertype,
+        Self::BadSource,
+        Self::NotForUs,
+        Self::ArpFields,
+        Self::ArpOpcode,
+        Self::ArpConflict,
+        Self::Ipv4Version,
+        Self::Ipv4Ihl,
+        Self::Ipv4Options,
+        Self::Ipv4Fragment,
+        Self::Ipv4Checksum,
+        Self::Ipv4Length,
+        Self::Ipv4Ttl,
+        Self::Ipv4Protocol,
+        Self::IcmpType,
+        Self::IcmpCode,
+        Self::IcmpChecksum,
+        Self::IcmpIdSeqMismatch,
+        Self::UdpLength,
+        Self::UdpChecksum,
+        Self::UdpPort,
+    ];
+
+    /// Stable class name for records and fixtures.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Truncated => "truncated",
+            Self::Oversize => "oversize",
+            Self::Ethertype => "ethertype",
+            Self::BadSource => "bad-source",
+            Self::NotForUs => "not-for-us",
+            Self::ArpFields => "arp-fields",
+            Self::ArpOpcode => "arp-opcode",
+            Self::ArpConflict => "arp-conflict",
+            Self::Ipv4Version => "ipv4-version",
+            Self::Ipv4Ihl => "ipv4-ihl",
+            Self::Ipv4Options => "ipv4-options",
+            Self::Ipv4Fragment => "ipv4-fragment",
+            Self::Ipv4Checksum => "ipv4-checksum",
+            Self::Ipv4Length => "ipv4-length",
+            Self::Ipv4Ttl => "ipv4-ttl",
+            Self::Ipv4Protocol => "ipv4-protocol",
+            Self::IcmpType => "icmp-type",
+            Self::IcmpCode => "icmp-code",
+            Self::IcmpChecksum => "icmp-checksum",
+            Self::IcmpIdSeqMismatch => "icmp-id-seq-mismatch",
+            Self::UdpLength => "udp-length",
+            Self::UdpChecksum => "udp-checksum",
+            Self::UdpPort => "udp-port",
+        }
+    }
+
+    const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Exact per-class drop accounting. A flood degrades to
+/// counters, never to unbounded state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DropCounters {
+    counts: [u64; DropClass::ALL.len()],
+}
+
+impl Default for DropCounters {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DropCounters {
+    pub const fn new() -> Self {
+        Self {
+            counts: [0; DropClass::ALL.len()],
+        }
+    }
+
+    /// Record one dropped frame of `class`.
+    pub fn record(&mut self, class: DropClass) {
+        self.counts[class.index()] += 1;
+    }
+
+    /// Drops recorded for one class.
+    pub fn get(&self, class: DropClass) -> u64 {
+        self.counts[class.index()]
+    }
+
+    /// Drops recorded across every class.
+    pub fn total(&self) -> u64 {
+        self.counts.iter().sum()
+    }
+}
+
+/// Internet checksum (RFC 1071) over `bytes`, returned
+/// in host order ready to store big-endian. Odd lengths
+/// are padded with a zero byte, per the RFC.
+pub fn internet_checksum(bytes: &[u8]) -> u16 {
+    let mut sum: u32 = 0;
+    let mut chunks = bytes.chunks_exact(2);
+    for pair in &mut chunks {
+        sum += u32::from(u16::from_be_bytes([pair[0], pair[1]]));
+    }
+    if let [last] = chunks.remainder() {
+        sum += u32::from(*last) << 8;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+/// True when `bytes`, checksum field included, folds to
+/// zero: the standard receive-side verification.
+fn checksum_verifies(bytes: &[u8]) -> bool {
+    internet_checksum(bytes) == 0
+}
+
+/// True for a broadcast or multicast MAC (group bit).
+pub const fn mac_is_group(mac: &Mac) -> bool {
+    mac[0] & 0x01 != 0
+}
+
+fn read_u16(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_be_bytes([bytes[offset], bytes[offset + 1]])
+}
+
+fn write_u16(bytes: &mut [u8], offset: usize, value: u16) {
+    bytes[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
+}
+
+/// One parsed ARP packet (Ethernet/IPv4 only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArpPacket {
+    pub opcode: u16,
+    pub sender_mac: Mac,
+    pub sender_ip: Ipv4,
+    pub target_mac: Mac,
+    pub target_ip: Ipv4,
+}
+
+impl ArpPacket {
+    /// Gratuitous ARP: sender announces its own address.
+    pub fn is_gratuitous(&self) -> bool {
+        self.sender_ip == self.target_ip
+    }
+}
+
+/// One parsed IPv4 packet; `payload` is bounded by the
+/// total length, so Ethernet padding never leaks in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ipv4Packet<'a> {
+    pub src: Ipv4,
+    pub dst: Ipv4,
+    pub protocol: u8,
+    pub ttl: u8,
+    pub identification: u16,
+    pub payload: &'a [u8],
+}
+
+/// One parsed frame, dispatched by ethertype.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParsedFrame<'a> {
+    Arp {
+        src_mac: Mac,
+        packet: ArpPacket,
+    },
+    Ipv4 {
+        src_mac: Mac,
+        packet: Ipv4Packet<'a>,
+    },
+}
+
+/// Parse and class-check one received Ethernet II frame
+/// addressed to this node (`our_mac`, `our_ip`).
+pub fn parse_frame<'a>(
+    frame: &'a [u8],
+    our_mac: &Mac,
+    our_ip: &Ipv4,
+) -> Result<ParsedFrame<'a>, DropClass> {
+    if frame.len() < ETH_HEADER_BYTES {
+        return Err(DropClass::Truncated);
+    }
+    if frame.len() > MAX_FRAME_BYTES {
+        return Err(DropClass::Oversize);
+    }
+    let ethertype = read_u16(frame, 12);
+    if ethertype != ETHERTYPE_ARP && ethertype != ETHERTYPE_IPV4 {
+        return Err(DropClass::Ethertype);
+    }
+    let mut dst_mac = [0u8; 6];
+    dst_mac.copy_from_slice(&frame[0..6]);
+    let mut src_mac = [0u8; 6];
+    src_mac.copy_from_slice(&frame[6..12]);
+    if mac_is_group(&src_mac) {
+        return Err(DropClass::BadSource);
+    }
+    if dst_mac != *our_mac && !(mac_is_group(&dst_mac) && ethertype == ETHERTYPE_ARP) {
+        return Err(DropClass::NotForUs);
+    }
+    let payload = &frame[ETH_HEADER_BYTES..];
+    if ethertype == ETHERTYPE_ARP {
+        Ok(ParsedFrame::Arp {
+            src_mac,
+            packet: parse_arp(payload, our_mac, our_ip)?,
+        })
+    } else {
+        Ok(ParsedFrame::Ipv4 {
+            src_mac,
+            packet: parse_ipv4(payload, our_ip)?,
+        })
+    }
+}
+
+/// Parse one ARP packet payload (see module docs for
+/// the fixed check order).
+pub fn parse_arp(payload: &[u8], our_mac: &Mac, our_ip: &Ipv4) -> Result<ArpPacket, DropClass> {
+    if payload.len() < ARP_PACKET_BYTES {
+        return Err(DropClass::Truncated);
+    }
+    let mut sender_mac = [0u8; 6];
+    sender_mac.copy_from_slice(&payload[8..14]);
+    let mut sender_ip = [0u8; 4];
+    sender_ip.copy_from_slice(&payload[14..18]);
+    if read_u16(payload, 0) != 1
+        || read_u16(payload, 2) != ETHERTYPE_IPV4
+        || payload[4] != 6
+        || payload[5] != 4
+        || mac_is_group(&sender_mac)
+        || sender_ip == [0, 0, 0, 0]
+    {
+        return Err(DropClass::ArpFields);
+    }
+    let opcode = read_u16(payload, 6);
+    if opcode != ARP_OP_REQUEST && opcode != ARP_OP_REPLY {
+        return Err(DropClass::ArpOpcode);
+    }
+    let mut target_mac = [0u8; 6];
+    target_mac.copy_from_slice(&payload[18..24]);
+    let mut target_ip = [0u8; 4];
+    target_ip.copy_from_slice(&payload[24..28]);
+    if sender_ip == *our_ip && sender_mac != *our_mac {
+        return Err(DropClass::ArpConflict);
+    }
+    let packet = ArpPacket {
+        opcode,
+        sender_mac,
+        sender_ip,
+        target_mac,
+        target_ip,
+    };
+    if target_ip != *our_ip && !packet.is_gratuitous() {
+        return Err(DropClass::NotForUs);
+    }
+    Ok(packet)
+}
+
+/// Parse one IPv4 packet payload (see module docs for
+/// the fixed check order).
+pub fn parse_ipv4<'a>(payload: &'a [u8], our_ip: &Ipv4) -> Result<Ipv4Packet<'a>, DropClass> {
+    if payload.len() < IPV4_HEADER_BYTES {
+        return Err(DropClass::Truncated);
+    }
+    if payload[0] >> 4 != 4 {
+        return Err(DropClass::Ipv4Version);
+    }
+    let ihl = payload[0] & 0x0f;
+    if ihl < 5 {
+        return Err(DropClass::Ipv4Ihl);
+    }
+    if ihl > 5 {
+        return Err(DropClass::Ipv4Options);
+    }
+    let flags_fragment = read_u16(payload, 6);
+    if flags_fragment & 0x2000 != 0 || flags_fragment & 0x1fff != 0 {
+        return Err(DropClass::Ipv4Fragment);
+    }
+    if !checksum_verifies(&payload[..IPV4_HEADER_BYTES]) {
+        return Err(DropClass::Ipv4Checksum);
+    }
+    let total_length = usize::from(read_u16(payload, 2));
+    if total_length < IPV4_HEADER_BYTES || total_length > payload.len() {
+        return Err(DropClass::Ipv4Length);
+    }
+    let ttl = payload[8];
+    if ttl == 0 {
+        return Err(DropClass::Ipv4Ttl);
+    }
+    let protocol = payload[9];
+    if protocol != IP_PROTO_ICMP && protocol != IP_PROTO_UDP {
+        return Err(DropClass::Ipv4Protocol);
+    }
+    let mut src = [0u8; 4];
+    src.copy_from_slice(&payload[12..16]);
+    let mut dst = [0u8; 4];
+    dst.copy_from_slice(&payload[16..20]);
+    if dst != *our_ip {
+        return Err(DropClass::NotForUs);
+    }
+    if src == [0, 0, 0, 0] || src[0] >= 224 || src == [255, 255, 255, 255] {
+        return Err(DropClass::BadSource);
+    }
+    Ok(Ipv4Packet {
+        src,
+        dst,
+        protocol,
+        ttl,
+        identification: read_u16(payload, 4),
+        payload: &payload[IPV4_HEADER_BYTES..total_length],
+    })
+}
+
+/// One parsed ICMP echo message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IcmpEcho<'a> {
+    /// `ICMP_ECHO_REQUEST` or `ICMP_ECHO_REPLY`.
+    pub kind: u8,
+    pub identifier: u16,
+    pub sequence: u16,
+    pub payload: &'a [u8],
+}
+
+/// Parse one ICMP echo message (see module docs for the
+/// fixed check order).
+pub fn parse_icmp_echo(payload: &[u8]) -> Result<IcmpEcho<'_>, DropClass> {
+    if payload.len() < ICMP_HEADER_BYTES {
+        return Err(DropClass::Truncated);
+    }
+    let kind = payload[0];
+    if kind != ICMP_ECHO_REPLY && kind != ICMP_ECHO_REQUEST {
+        return Err(DropClass::IcmpType);
+    }
+    if payload[1] != 0 {
+        return Err(DropClass::IcmpCode);
+    }
+    if !checksum_verifies(payload) {
+        return Err(DropClass::IcmpChecksum);
+    }
+    Ok(IcmpEcho {
+        kind,
+        identifier: read_u16(payload, 4),
+        sequence: read_u16(payload, 6),
+        payload: &payload[ICMP_HEADER_BYTES..],
+    })
+}
+
+/// Match an echo reply against the outstanding request:
+/// kind, identifier and sequence must match exactly.
+pub fn match_echo_reply(
+    reply: &IcmpEcho<'_>,
+    identifier: u16,
+    sequence: u16,
+) -> Result<(), DropClass> {
+    if reply.kind != ICMP_ECHO_REPLY || reply.identifier != identifier || reply.sequence != sequence
+    {
+        return Err(DropClass::IcmpIdSeqMismatch);
+    }
+    Ok(())
+}
+
+/// One parsed UDP datagram.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UdpDatagram<'a> {
+    pub src_port: u16,
+    pub dst_port: u16,
+    /// True when the sender used the RFC 768 zero
+    /// checksum ("no checksum"); accepted, but recorded
+    /// so the service can count it.
+    pub zero_checksum: bool,
+    pub payload: &'a [u8],
+}
+
+/// UDP checksum over pseudo-header, header and payload,
+/// with the checksum field of `datagram` taken as zero.
+/// A computed zero is returned as `0xffff`, per RFC 768,
+/// so a built datagram never carries the zero sentinel.
+pub fn udp_checksum(src: &Ipv4, dst: &Ipv4, datagram: &[u8]) -> u16 {
+    let mut sum: u32 = 0;
+    for pair in src.chunks_exact(2).chain(dst.chunks_exact(2)) {
+        sum += u32::from(u16::from_be_bytes([pair[0], pair[1]]));
+    }
+    sum += u32::from(IP_PROTO_UDP);
+    sum += datagram.len() as u32;
+    let mut chunks = datagram.chunks_exact(2);
+    for (index, pair) in (&mut chunks).enumerate() {
+        // Bytes 6..8 are the checksum field itself.
+        if index != 3 {
+            sum += u32::from(u16::from_be_bytes([pair[0], pair[1]]));
+        }
+    }
+    if let [last] = chunks.remainder() {
+        sum += u32::from(*last) << 8;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    let checksum = !(sum as u16);
+    if checksum == 0 {
+        0xffff
+    } else {
+        checksum
+    }
+}
+
+/// Parse one UDP datagram inside an IPv4 packet from
+/// `src` to `dst` (see module docs for the fixed check
+/// order).
+pub fn parse_udp<'a>(
+    src: &Ipv4,
+    dst: &Ipv4,
+    payload: &'a [u8],
+) -> Result<UdpDatagram<'a>, DropClass> {
+    if payload.len() < UDP_HEADER_BYTES {
+        return Err(DropClass::Truncated);
+    }
+    let length = usize::from(read_u16(payload, 4));
+    if length < UDP_HEADER_BYTES || length > payload.len() {
+        return Err(DropClass::UdpLength);
+    }
+    let datagram = &payload[..length];
+    let stored = read_u16(datagram, 6);
+    let zero_checksum = stored == 0;
+    if !zero_checksum && stored != udp_checksum(src, dst, datagram) {
+        return Err(DropClass::UdpChecksum);
+    }
+    let src_port = read_u16(datagram, 0);
+    let dst_port = read_u16(datagram, 2);
+    if src_port == 0 || dst_port == 0 {
+        return Err(DropClass::UdpPort);
+    }
+    Ok(UdpDatagram {
+        src_port,
+        dst_port,
+        zero_checksum,
+        payload: &datagram[UDP_HEADER_BYTES..],
+    })
+}
+
+/// Why a frame could not be built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuildError {
+    /// Output buffer is smaller than the frame.
+    BufferTooSmall,
+    /// Payload exceeds the MTU for its layer.
+    PayloadTooLarge,
+    /// UDP source or destination port is zero.
+    BadPort,
+}
+
+/// Build one Ethernet II frame into `out`; returns the
+/// frame length.
+pub fn build_ethernet(
+    dst_mac: &Mac,
+    src_mac: &Mac,
+    ethertype: u16,
+    payload: &[u8],
+    out: &mut [u8],
+) -> Result<usize, BuildError> {
+    if payload.len() > MTU_BYTES {
+        return Err(BuildError::PayloadTooLarge);
+    }
+    let total = ETH_HEADER_BYTES + payload.len();
+    if out.len() < total {
+        return Err(BuildError::BufferTooSmall);
+    }
+    out[0..6].copy_from_slice(dst_mac);
+    out[6..12].copy_from_slice(src_mac);
+    write_u16(out, 12, ethertype);
+    out[ETH_HEADER_BYTES..total].copy_from_slice(payload);
+    Ok(total)
+}
+
+/// Build one ARP frame (request, reply or gratuitous,
+/// per the fields) into `out`; returns the frame length.
+pub fn build_arp_frame(
+    dst_mac: &Mac,
+    packet: &ArpPacket,
+    out: &mut [u8],
+) -> Result<usize, BuildError> {
+    let mut payload = [0u8; ARP_PACKET_BYTES];
+    write_u16(&mut payload, 0, 1);
+    write_u16(&mut payload, 2, ETHERTYPE_IPV4);
+    payload[4] = 6;
+    payload[5] = 4;
+    write_u16(&mut payload, 6, packet.opcode);
+    payload[8..14].copy_from_slice(&packet.sender_mac);
+    payload[14..18].copy_from_slice(&packet.sender_ip);
+    payload[18..24].copy_from_slice(&packet.target_mac);
+    payload[24..28].copy_from_slice(&packet.target_ip);
+    build_ethernet(dst_mac, &packet.sender_mac, ETHERTYPE_ARP, &payload, out)
+}
+
+/// Build the ARP reply answering `request` from this
+/// node, into `out`; returns the frame length.
+pub fn build_arp_reply(
+    request: &ArpPacket,
+    our_mac: &Mac,
+    our_ip: &Ipv4,
+    out: &mut [u8],
+) -> Result<usize, BuildError> {
+    let reply = ArpPacket {
+        opcode: ARP_OP_REPLY,
+        sender_mac: *our_mac,
+        sender_ip: *our_ip,
+        target_mac: request.sender_mac,
+        target_ip: request.sender_ip,
+    };
+    build_arp_frame(&request.sender_mac, &reply, out)
+}
+
+/// Build one IPv4 frame into `out`: version 4, IHL 5,
+/// DF set, no fragmentation, TTL `IPV4_TTL`, header
+/// checksum computed. Returns the frame length.
+#[allow(clippy::too_many_arguments)]
+pub fn build_ipv4_frame(
+    dst_mac: &Mac,
+    src_mac: &Mac,
+    src: &Ipv4,
+    dst: &Ipv4,
+    protocol: u8,
+    identification: u16,
+    payload: &[u8],
+    out: &mut [u8],
+) -> Result<usize, BuildError> {
+    if payload.len() > MTU_BYTES - IPV4_HEADER_BYTES {
+        return Err(BuildError::PayloadTooLarge);
+    }
+    let total = ETH_HEADER_BYTES + IPV4_HEADER_BYTES + payload.len();
+    if out.len() < total {
+        return Err(BuildError::BufferTooSmall);
+    }
+    let header = ETH_HEADER_BYTES;
+    out[header] = 0x45;
+    out[header + 1] = 0;
+    write_u16(out, header + 2, (IPV4_HEADER_BYTES + payload.len()) as u16);
+    write_u16(out, header + 4, identification);
+    write_u16(out, header + 6, 0x4000); // DF, offset 0.
+    out[header + 8] = IPV4_TTL;
+    out[header + 9] = protocol;
+    write_u16(out, header + 10, 0);
+    out[header + 12..header + 16].copy_from_slice(src);
+    out[header + 16..header + 20].copy_from_slice(dst);
+    let checksum = internet_checksum(&out[header..header + IPV4_HEADER_BYTES]);
+    write_u16(out, header + 10, checksum);
+    out[header + IPV4_HEADER_BYTES..total].copy_from_slice(payload);
+    // Ethernet header last: build_ethernet would need a
+    // second copy of the packet, so write it in place.
+    out[0..6].copy_from_slice(dst_mac);
+    out[6..12].copy_from_slice(src_mac);
+    write_u16(out, 12, ETHERTYPE_IPV4);
+    Ok(total)
+}
+
+/// Build one ICMP echo frame (request or reply) into
+/// `out`; returns the frame length.
+#[allow(clippy::too_many_arguments)]
+pub fn build_icmp_echo_frame(
+    dst_mac: &Mac,
+    src_mac: &Mac,
+    src: &Ipv4,
+    dst: &Ipv4,
+    kind: u8,
+    identifier: u16,
+    sequence: u16,
+    payload: &[u8],
+    out: &mut [u8],
+) -> Result<usize, BuildError> {
+    if payload.len() > MTU_BYTES - IPV4_HEADER_BYTES - ICMP_HEADER_BYTES {
+        return Err(BuildError::PayloadTooLarge);
+    }
+    let mut message = [0u8; MTU_BYTES - IPV4_HEADER_BYTES];
+    let message_len = ICMP_HEADER_BYTES + payload.len();
+    message[0] = kind;
+    message[1] = 0;
+    write_u16(&mut message, 4, identifier);
+    write_u16(&mut message, 6, sequence);
+    message[ICMP_HEADER_BYTES..message_len].copy_from_slice(payload);
+    let checksum = internet_checksum(&message[..message_len]);
+    write_u16(&mut message, 2, checksum);
+    build_ipv4_frame(
+        dst_mac,
+        src_mac,
+        src,
+        dst,
+        IP_PROTO_ICMP,
+        sequence,
+        &message[..message_len],
+        out,
+    )
+}
+
+/// Build one UDP frame into `out` with the pseudo-header
+/// checksum computed (never the zero sentinel); returns
+/// the frame length.
+#[allow(clippy::too_many_arguments)]
+pub fn build_udp_frame(
+    dst_mac: &Mac,
+    src_mac: &Mac,
+    src: &Ipv4,
+    dst: &Ipv4,
+    src_port: u16,
+    dst_port: u16,
+    payload: &[u8],
+    out: &mut [u8],
+) -> Result<usize, BuildError> {
+    if src_port == 0 || dst_port == 0 {
+        return Err(BuildError::BadPort);
+    }
+    if payload.len() > MTU_BYTES - IPV4_HEADER_BYTES - UDP_HEADER_BYTES {
+        return Err(BuildError::PayloadTooLarge);
+    }
+    let mut datagram = [0u8; MTU_BYTES - IPV4_HEADER_BYTES];
+    let datagram_len = UDP_HEADER_BYTES + payload.len();
+    write_u16(&mut datagram, 0, src_port);
+    write_u16(&mut datagram, 2, dst_port);
+    write_u16(&mut datagram, 4, datagram_len as u16);
+    datagram[UDP_HEADER_BYTES..datagram_len].copy_from_slice(payload);
+    let checksum = udp_checksum(src, dst, &datagram[..datagram_len]);
+    write_u16(&mut datagram, 6, checksum);
+    build_ipv4_frame(
+        dst_mac,
+        src_mac,
+        src,
+        dst,
+        IP_PROTO_UDP,
+        0,
+        &datagram[..datagram_len],
+        out,
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ArpEntry {
+    ip: Ipv4,
+    mac: Mac,
+    inserted_tick: u64,
+}
+
+/// Bounded ARP cache: 4 entries, tick timeout, exact
+/// accounting. Learning is last-reply-wins and is not a
+/// security property (see module docs); the conflict
+/// class in `parse_arp` only protects our own address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArpCache {
+    entries: [Option<ArpEntry>; ARP_CACHE_ENTRIES],
+    inserts: u64,
+    updates: u64,
+    evictions: u64,
+    expirations: u64,
+    hits: u64,
+    misses: u64,
+}
+
+impl Default for ArpCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ArpCache {
+    pub const fn new() -> Self {
+        Self {
+            entries: [None; ARP_CACHE_ENTRIES],
+            inserts: 0,
+            updates: 0,
+            evictions: 0,
+            expirations: 0,
+            hits: 0,
+            misses: 0,
+        }
+    }
+
+    fn expired(entry: &ArpEntry, now_tick: u64) -> bool {
+        now_tick.wrapping_sub(entry.inserted_tick) > ARP_TIMEOUT_TICKS
+    }
+
+    /// Learn `ip -> mac` at `now_tick`: refresh an
+    /// existing entry, take a free (or expired) slot, or
+    /// evict the oldest entry (ties: lowest index).
+    pub fn learn(&mut self, ip: Ipv4, mac: Mac, now_tick: u64) {
+        for slot in &mut self.entries {
+            if let Some(entry) = slot {
+                if entry.ip == ip {
+                    entry.mac = mac;
+                    entry.inserted_tick = now_tick;
+                    self.updates += 1;
+                    return;
+                }
+            }
+        }
+        let mut victim: Option<usize> = None;
+        let mut oldest_age = 0u64;
+        for (index, slot) in self.entries.iter().enumerate() {
+            match slot {
+                None => {
+                    victim = Some(index);
+                    break;
+                }
+                Some(entry) if Self::expired(entry, now_tick) => {
+                    victim = Some(index);
+                    self.expirations += 1;
+                    break;
+                }
+                Some(entry) => {
+                    let age = now_tick.wrapping_sub(entry.inserted_tick);
+                    if victim.is_none() || age > oldest_age {
+                        victim = Some(index);
+                        oldest_age = age;
+                    }
+                }
+            }
+        }
+        let index = victim.expect("cache has entries");
+        if self.entries[index].is_some() && !Self::expired(&self.entries[index].unwrap(), now_tick)
+        {
+            self.evictions += 1;
+        }
+        self.entries[index] = Some(ArpEntry {
+            ip,
+            mac,
+            inserted_tick: now_tick,
+        });
+        self.inserts += 1;
+    }
+
+    /// Resolve `ip` at `now_tick`; an expired entry is
+    /// cleared and counted, then reported as a miss.
+    pub fn lookup(&mut self, ip: &Ipv4, now_tick: u64) -> Option<Mac> {
+        for slot in &mut self.entries {
+            if let Some(entry) = *slot {
+                if entry.ip == *ip {
+                    if Self::expired(&entry, now_tick) {
+                        *slot = None;
+                        self.expirations += 1;
+                        self.misses += 1;
+                        return None;
+                    }
+                    self.hits += 1;
+                    return Some(entry.mac);
+                }
+            }
+        }
+        self.misses += 1;
+        None
+    }
+
+    /// Live entries at `now_tick` (expired ones excluded
+    /// but not cleared; clearing is `lookup`/`learn`).
+    pub fn live_entries(&self, now_tick: u64) -> usize {
+        self.entries
+            .iter()
+            .filter(|slot| matches!(slot, Some(entry) if !Self::expired(entry, now_tick)))
+            .count()
+    }
+
+    pub fn inserts(&self) -> u64 {
+        self.inserts
+    }
+
+    pub fn updates(&self) -> u64 {
+        self.updates
+    }
+
+    pub fn evictions(&self) -> u64 {
+        self.evictions
+    }
+
+    pub fn expirations(&self) -> u64 {
+        self.expirations
+    }
+
+    pub fn hits(&self) -> u64 {
+        self.hits
+    }
+
+    pub fn misses(&self) -> u64 {
+        self.misses
+    }
+}
+
+/// Packet-buffer ownership states. RX cycle:
+/// `Free -> DeviceOwned` (posted) `-> Filled` (device
+/// wrote a frame) `-> CopiedOut` (service copied it)
+/// `-> Free` (released for reposting); a classed drop
+/// goes `Filled -> Free` directly. TX mirror:
+/// `Free -> CopiedIn` (service filled it) `->`
+/// `DeviceOwned` (submitted) `-> Free` (completion).
+/// No other transition is legal: no double-post, no
+/// use-after-complete, no release of a device-owned
+/// buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BufferState {
+    Free,
+    DeviceOwned,
+    Filled,
+    CopiedOut,
+    CopiedIn,
+}
+
+/// One rejected ownership transition; the buffer state
+/// is unchanged when this is returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransitionError {
+    pub from: BufferState,
+    /// Name of the attempted operation.
+    pub attempted: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BufferSlot {
+    state: BufferState,
+    /// Frame length while `Filled`/`CopiedIn`/
+    /// `DeviceOwned` (TX); 0 otherwise.
+    len: usize,
+    /// Completed cycles of this buffer; increments on
+    /// every return to `Free` from a finished cycle, so
+    /// wrap/reuse is exact and auditable.
+    generation: u64,
+}
+
+impl BufferSlot {
+    const EMPTY: Self = Self {
+        state: BufferState::Free,
+        len: 0,
+        generation: 0,
+    };
+}
+
+/// Fixed RX/TX packet-buffer pool ownership model. The
+/// kernel device adapter (NW-02) owns the DMA frames;
+/// this core decides which transitions are legal and
+/// keeps exact counters. Buffers are never reclaimed
+/// while device-owned, and service death does not free
+/// them: restart re-posts from the state recorded here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BufferPool {
+    rx: [BufferSlot; RX_BUFFERS],
+    tx: [BufferSlot; TX_BUFFERS],
+    rx_posts: u64,
+    rx_completions: u64,
+    rx_copy_outs: u64,
+    rx_drops: u64,
+    tx_claims: u64,
+    tx_submits: u64,
+    tx_completions: u64,
+    illegal_attempts: u64,
+}
+
+impl Default for BufferPool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BufferPool {
+    pub const fn new() -> Self {
+        Self {
+            rx: [BufferSlot::EMPTY; RX_BUFFERS],
+            tx: [BufferSlot::EMPTY; TX_BUFFERS],
+            rx_posts: 0,
+            rx_completions: 0,
+            rx_copy_outs: 0,
+            rx_drops: 0,
+            tx_claims: 0,
+            tx_submits: 0,
+            tx_completions: 0,
+            illegal_attempts: 0,
+        }
+    }
+
+    fn reject(
+        &mut self,
+        from: BufferState,
+        attempted: &'static str,
+    ) -> Result<(), TransitionError> {
+        self.illegal_attempts += 1;
+        Err(TransitionError { from, attempted })
+    }
+
+    /// Lowest-index free RX buffer, if any.
+    pub fn next_free_rx(&self) -> Option<usize> {
+        self.rx
+            .iter()
+            .position(|slot| slot.state == BufferState::Free)
+    }
+
+    /// Lowest-index free TX buffer, if any. A full TX
+    /// ring is the caller's `-EAGAIN`, never a spin.
+    pub fn next_free_tx(&self) -> Option<usize> {
+        self.tx
+            .iter()
+            .position(|slot| slot.state == BufferState::Free)
+    }
+
+    pub fn rx_state(&self, index: usize) -> BufferState {
+        self.rx[index].state
+    }
+
+    pub fn tx_state(&self, index: usize) -> BufferState {
+        self.tx[index].state
+    }
+
+    /// Frame length recorded for an RX buffer.
+    pub fn rx_len(&self, index: usize) -> usize {
+        self.rx[index].len
+    }
+
+    pub fn rx_generation(&self, index: usize) -> u64 {
+        self.rx[index].generation
+    }
+
+    pub fn tx_generation(&self, index: usize) -> u64 {
+        self.tx[index].generation
+    }
+
+    /// Buffers currently in `state`, both directions.
+    pub fn count_state(&self, state: BufferState) -> usize {
+        self.rx
+            .iter()
+            .chain(self.tx.iter())
+            .filter(|slot| slot.state == state)
+            .count()
+    }
+
+    /// Post RX buffer `index` to the device:
+    /// `Free -> DeviceOwned`.
+    pub fn post_rx(&mut self, index: usize) -> Result<(), TransitionError> {
+        let slot = &mut self.rx[index];
+        if slot.state != BufferState::Free {
+            let from = slot.state;
+            return self.reject(from, "post_rx");
+        }
+        slot.state = BufferState::DeviceOwned;
+        slot.len = 0;
+        self.rx_posts += 1;
+        Ok(())
+    }
+
+    /// Device completed RX buffer `index` with a frame
+    /// of `len` bytes: `DeviceOwned -> Filled`. An
+    /// oversize or runt completion is a classed drop:
+    /// the buffer returns to `Free`, counted, and the
+    /// drop class is returned as the error payload via
+    /// `Err` only for illegal state; oversize returns
+    /// `Ok` after dropping, so the caller reposts.
+    pub fn complete_rx(
+        &mut self,
+        index: usize,
+        len: usize,
+    ) -> Result<Option<DropClass>, TransitionError> {
+        let slot = &mut self.rx[index];
+        if slot.state != BufferState::DeviceOwned {
+            let from = slot.state;
+            return match self.reject(from, "complete_rx") {
+                Ok(()) => unreachable!(),
+                Err(error) => Err(error),
+            };
+        }
+        self.rx_completions += 1;
+        if len < ETH_HEADER_BYTES || len > MAX_FRAME_BYTES {
+            slot.state = BufferState::Free;
+            slot.len = 0;
+            slot.generation += 1;
+            self.rx_drops += 1;
+            let class = if len < ETH_HEADER_BYTES {
+                DropClass::Truncated
+            } else {
+                DropClass::Oversize
+            };
+            return Ok(Some(class));
+        }
+        slot.state = BufferState::Filled;
+        slot.len = len;
+        Ok(None)
+    }
+
+    /// Service copied the frame out of RX buffer
+    /// `index`: `Filled -> CopiedOut`.
+    pub fn copy_out_rx(&mut self, index: usize) -> Result<(), TransitionError> {
+        let slot = &mut self.rx[index];
+        if slot.state != BufferState::Filled {
+            let from = slot.state;
+            return self.reject(from, "copy_out_rx");
+        }
+        slot.state = BufferState::CopiedOut;
+        self.rx_copy_outs += 1;
+        Ok(())
+    }
+
+    /// Release RX buffer `index` for reposting:
+    /// `CopiedOut -> Free`.
+    pub fn release_rx(&mut self, index: usize) -> Result<(), TransitionError> {
+        let slot = &mut self.rx[index];
+        if slot.state != BufferState::CopiedOut {
+            let from = slot.state;
+            return self.reject(from, "release_rx");
+        }
+        slot.state = BufferState::Free;
+        slot.len = 0;
+        slot.generation += 1;
+        Ok(())
+    }
+
+    /// Drop the frame in RX buffer `index` without
+    /// copying it out (classed protocol drop):
+    /// `Filled -> Free`.
+    pub fn drop_rx(&mut self, index: usize) -> Result<(), TransitionError> {
+        let slot = &mut self.rx[index];
+        if slot.state != BufferState::Filled {
+            let from = slot.state;
+            return self.reject(from, "drop_rx");
+        }
+        slot.state = BufferState::Free;
+        slot.len = 0;
+        slot.generation += 1;
+        self.rx_drops += 1;
+        Ok(())
+    }
+
+    /// Claim TX buffer `index` to fill:
+    /// `Free -> CopiedIn`.
+    pub fn claim_tx(&mut self, index: usize) -> Result<(), TransitionError> {
+        let slot = &mut self.tx[index];
+        if slot.state != BufferState::Free {
+            let from = slot.state;
+            return self.reject(from, "claim_tx");
+        }
+        slot.state = BufferState::CopiedIn;
+        slot.len = 0;
+        self.tx_claims += 1;
+        Ok(())
+    }
+
+    /// Submit the filled TX buffer `index` (frame of
+    /// `len` bytes) to the device:
+    /// `CopiedIn -> DeviceOwned`. An out-of-range length
+    /// is refused and the buffer stays `CopiedIn` so
+    /// the caller can fix or abandon it via
+    /// `abandon_tx`.
+    pub fn submit_tx(
+        &mut self,
+        index: usize,
+        len: usize,
+    ) -> Result<Option<DropClass>, TransitionError> {
+        let slot = &mut self.tx[index];
+        if slot.state != BufferState::CopiedIn {
+            let from = slot.state;
+            return match self.reject(from, "submit_tx") {
+                Ok(()) => unreachable!(),
+                Err(error) => Err(error),
+            };
+        }
+        if len < ETH_HEADER_BYTES || len > MAX_FRAME_BYTES {
+            let class = if len < ETH_HEADER_BYTES {
+                DropClass::Truncated
+            } else {
+                DropClass::Oversize
+            };
+            return Ok(Some(class));
+        }
+        slot.state = BufferState::DeviceOwned;
+        slot.len = len;
+        self.tx_submits += 1;
+        Ok(None)
+    }
+
+    /// Abandon a claimed but unsubmitted TX buffer:
+    /// `CopiedIn -> Free`.
+    pub fn abandon_tx(&mut self, index: usize) -> Result<(), TransitionError> {
+        let slot = &mut self.tx[index];
+        if slot.state != BufferState::CopiedIn {
+            let from = slot.state;
+            return self.reject(from, "abandon_tx");
+        }
+        slot.state = BufferState::Free;
+        slot.len = 0;
+        slot.generation += 1;
+        Ok(())
+    }
+
+    /// Device finished transmitting TX buffer `index`:
+    /// `DeviceOwned -> Free`.
+    pub fn complete_tx(&mut self, index: usize) -> Result<(), TransitionError> {
+        let slot = &mut self.tx[index];
+        if slot.state != BufferState::DeviceOwned {
+            let from = slot.state;
+            return self.reject(from, "complete_tx");
+        }
+        slot.state = BufferState::Free;
+        slot.len = 0;
+        slot.generation += 1;
+        self.tx_completions += 1;
+        Ok(())
+    }
+
+    pub fn rx_posts(&self) -> u64 {
+        self.rx_posts
+    }
+
+    pub fn rx_completions(&self) -> u64 {
+        self.rx_completions
+    }
+
+    pub fn rx_copy_outs(&self) -> u64 {
+        self.rx_copy_outs
+    }
+
+    pub fn rx_drops(&self) -> u64 {
+        self.rx_drops
+    }
+
+    pub fn tx_claims(&self) -> u64 {
+        self.tx_claims
+    }
+
+    pub fn tx_submits(&self) -> u64 {
+        self.tx_submits
+    }
+
+    pub fn tx_completions(&self) -> u64 {
+        self.tx_completions
+    }
+
+    pub fn illegal_attempts(&self) -> u64 {
+        self.illegal_attempts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OUR_MAC: Mac = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
+    const PEER_MAC: Mac = [0x52, 0x55, 0x0a, 0x00, 0x02, 0x02];
+
+    fn arp_request_frame() -> ([u8; MAX_FRAME_BYTES], usize) {
+        let mut out = [0u8; MAX_FRAME_BYTES];
+        let request = ArpPacket {
+            opcode: ARP_OP_REQUEST,
+            sender_mac: PEER_MAC,
+            sender_ip: GATEWAY_IP,
+            target_mac: [0; 6],
+            target_ip: DEFAULT_IP,
+        };
+        let len = build_arp_frame(&BROADCAST_MAC, &request, &mut out).unwrap();
+        (out, len)
+    }
+
+    fn icmp_frame(kind: u8, id: u16, seq: u16, payload: &[u8]) -> ([u8; MAX_FRAME_BYTES], usize) {
+        let mut out = [0u8; MAX_FRAME_BYTES];
+        let len = build_icmp_echo_frame(
+            &OUR_MAC,
+            &PEER_MAC,
+            &GATEWAY_IP,
+            &DEFAULT_IP,
+            kind,
+            id,
+            seq,
+            payload,
+            &mut out,
+        )
+        .unwrap();
+        (out, len)
+    }
+
+    fn udp_frame(payload: &[u8]) -> ([u8; MAX_FRAME_BYTES], usize) {
+        let mut out = [0u8; MAX_FRAME_BYTES];
+        let len = build_udp_frame(
+            &OUR_MAC,
+            &PEER_MAC,
+            &GATEWAY_IP,
+            &DEFAULT_IP,
+            40000,
+            UDP_ECHO_PORT,
+            payload,
+            &mut out,
+        )
+        .unwrap();
+        (out, len)
+    }
+
+    #[test]
+    fn checksum_rfc1071_example() {
+        // RFC 1071 worked example.
+        let data = [0x00, 0x01, 0xf2, 0x03, 0xf4, 0xf5, 0xf6, 0xf7];
+        assert_eq!(internet_checksum(&data), 0x220d);
+        assert_eq!(internet_checksum(&[]), 0xffff);
+        assert_eq!(internet_checksum(&[0xff]), 0x00ff);
+    }
+
+    #[test]
+    fn arp_request_round_trip_and_reply() {
+        let (frame, len) = arp_request_frame();
+        assert_eq!(len, ETH_HEADER_BYTES + ARP_PACKET_BYTES);
+        let parsed = parse_frame(&frame[..len], &OUR_MAC, &DEFAULT_IP).unwrap();
+        let ParsedFrame::Arp { src_mac, packet } = parsed else {
+            panic!("expected ARP");
+        };
+        assert_eq!(src_mac, PEER_MAC);
+        assert_eq!(packet.opcode, ARP_OP_REQUEST);
+        assert_eq!(packet.sender_ip, GATEWAY_IP);
+        // Padding to the 60-byte Ethernet minimum is fine.
+        assert!(parse_frame(&frame[..60], &OUR_MAC, &DEFAULT_IP).is_ok());
+        let mut reply = [0u8; MAX_FRAME_BYTES];
+        let reply_len = build_arp_reply(&packet, &OUR_MAC, &DEFAULT_IP, &mut reply).unwrap();
+        // The reply is addressed to the gateway, so parse
+        // it as the gateway would.
+        let parsed = parse_frame(&reply[..reply_len], &PEER_MAC, &GATEWAY_IP).unwrap();
+        let ParsedFrame::Arp { packet, .. } = parsed else {
+            panic!("expected ARP reply");
+        };
+        assert_eq!(packet.opcode, ARP_OP_REPLY);
+        assert_eq!(packet.sender_mac, OUR_MAC);
+        assert_eq!(packet.sender_ip, DEFAULT_IP);
+        assert_eq!(packet.target_ip, GATEWAY_IP);
+    }
+
+    #[test]
+    fn gratuitous_arp_accepted_other_target_dropped() {
+        let mut out = [0u8; MAX_FRAME_BYTES];
+        let gratuitous = ArpPacket {
+            opcode: ARP_OP_REQUEST,
+            sender_mac: PEER_MAC,
+            sender_ip: GATEWAY_IP,
+            target_mac: [0; 6],
+            target_ip: GATEWAY_IP,
+        };
+        let len = build_arp_frame(&BROADCAST_MAC, &gratuitous, &mut out).unwrap();
+        assert!(parse_frame(&out[..len], &OUR_MAC, &DEFAULT_IP).is_ok());
+        let other = ArpPacket {
+            target_ip: [10, 0, 2, 99],
+            ..gratuitous
+        };
+        let len = build_arp_frame(&BROADCAST_MAC, &other, &mut out).unwrap();
+        assert_eq!(
+            parse_frame(&out[..len], &OUR_MAC, &DEFAULT_IP),
+            Err(DropClass::NotForUs)
+        );
+    }
+
+    #[test]
+    fn ethernet_drop_classes_in_order() {
+        let (frame, len) = arp_request_frame();
+        assert_eq!(
+            parse_frame(&frame[..13], &OUR_MAC, &DEFAULT_IP),
+            Err(DropClass::Truncated)
+        );
+        let mut big = [0u8; MAX_FRAME_BYTES + 1];
+        big[..len].copy_from_slice(&frame[..len]);
+        assert_eq!(
+            parse_frame(&big, &OUR_MAC, &DEFAULT_IP),
+            Err(DropClass::Oversize)
+        );
+        let mut mutated = frame;
+        mutated[12] = 0x86;
+        mutated[13] = 0xdd; // IPv6 ethertype: not in v0.1.
+        assert_eq!(
+            parse_frame(&mutated[..len], &OUR_MAC, &DEFAULT_IP),
+            Err(DropClass::Ethertype)
+        );
+        let mut mutated = frame;
+        mutated[6] |= 0x01; // multicast source MAC
+        assert_eq!(
+            parse_frame(&mutated[..len], &OUR_MAC, &DEFAULT_IP),
+            Err(DropClass::BadSource)
+        );
+        let mut mutated = frame;
+        mutated[0..6].copy_from_slice(&[0x52, 0x54, 0x00, 0x99, 0x99, 0x99]);
+        assert_eq!(
+            parse_frame(&mutated[..len], &OUR_MAC, &DEFAULT_IP),
+            Err(DropClass::NotForUs)
+        );
+        // Broadcast destination carrying IPv4 is dropped.
+        let (mut ip_frame, ip_len) = icmp_frame(ICMP_ECHO_REQUEST, 1, 1, b"ping");
+        ip_frame[0..6].copy_from_slice(&BROADCAST_MAC);
+        assert_eq!(
+            parse_frame(&ip_frame[..ip_len], &OUR_MAC, &DEFAULT_IP),
+            Err(DropClass::NotForUs)
+        );
+    }
+
+    #[test]
+    fn arp_drop_classes() {
+        let (frame, len) = arp_request_frame();
+        let payload = &frame[ETH_HEADER_BYTES..len];
+        assert_eq!(
+            parse_arp(&payload[..27], &OUR_MAC, &DEFAULT_IP),
+            Err(DropClass::Truncated)
+        );
+        for (offset, value) in [(1, 2u8), (3, 0x06), (4, 5), (5, 16)] {
+            let mut mutated = [0u8; ARP_PACKET_BYTES];
+            mutated.copy_from_slice(payload);
+            mutated[offset] = value;
+            assert_eq!(
+                parse_arp(&mutated, &OUR_MAC, &DEFAULT_IP),
+                Err(DropClass::ArpFields),
+                "offset {offset}"
+            );
+        }
+        let mut mutated = [0u8; ARP_PACKET_BYTES];
+        mutated.copy_from_slice(payload);
+        mutated[7] = 3; // RARP opcode
+        assert_eq!(
+            parse_arp(&mutated, &OUR_MAC, &DEFAULT_IP),
+            Err(DropClass::ArpOpcode)
+        );
+        // Sender claims our IP from the peer MAC: conflict.
+        let mut mutated = [0u8; ARP_PACKET_BYTES];
+        mutated.copy_from_slice(payload);
+        mutated[14..18].copy_from_slice(&DEFAULT_IP);
+        assert_eq!(
+            parse_arp(&mutated, &OUR_MAC, &DEFAULT_IP),
+            Err(DropClass::ArpConflict)
+        );
+    }
+
+    #[test]
+    fn icmp_echo_round_trip_and_match() {
+        let (frame, len) = icmp_frame(ICMP_ECHO_REPLY, 0x1234, 7, b"zyros-ping");
+        let parsed = parse_frame(&frame[..len], &OUR_MAC, &DEFAULT_IP).unwrap();
+        let ParsedFrame::Ipv4 { packet, .. } = parsed else {
+            panic!("expected IPv4");
+        };
+        assert_eq!(packet.protocol, IP_PROTO_ICMP);
+        assert_eq!(packet.ttl, IPV4_TTL);
+        assert_eq!(packet.src, GATEWAY_IP);
+        let echo = parse_icmp_echo(packet.payload).unwrap();
+        assert_eq!(echo.kind, ICMP_ECHO_REPLY);
+        assert_eq!(echo.payload, b"zyros-ping");
+        assert_eq!(match_echo_reply(&echo, 0x1234, 7), Ok(()));
+        assert_eq!(
+            match_echo_reply(&echo, 0x1234, 8),
+            Err(DropClass::IcmpIdSeqMismatch)
+        );
+        assert_eq!(
+            match_echo_reply(&echo, 0x9999, 7),
+            Err(DropClass::IcmpIdSeqMismatch)
+        );
+    }
+
+    #[test]
+    fn ipv4_drop_classes_in_order() {
+        let (frame, len) = icmp_frame(ICMP_ECHO_REQUEST, 1, 1, b"ping");
+        let payload = &frame[ETH_HEADER_BYTES..len];
+        assert_eq!(
+            parse_ipv4(&payload[..19], &DEFAULT_IP),
+            Err(DropClass::Truncated)
+        );
+        // Mutations that break the header checksum still
+        // report their own earlier class.
+        let cases: [(usize, u8, DropClass); 6] = [
+            (0, 0x65, DropClass::Ipv4Version),
+            (0, 0x44, DropClass::Ipv4Ihl),
+            (0, 0x46, DropClass::Ipv4Options),
+            (6, 0x60, DropClass::Ipv4Fragment), // MF set
+            (7, 0x01, DropClass::Ipv4Fragment), // offset 1
+            (8, 0x00, DropClass::Ipv4Ttl),
+        ];
+        for (offset, value, class) in cases {
+            let mut mutated = [0u8; 64];
+            mutated[..payload.len()].copy_from_slice(payload);
+            mutated[offset] = value;
+            // TTL/protocol/dst/src are checked after the
+            // checksum, so repair it for those cases.
+            if class == DropClass::Ipv4Ttl {
+                write_u16(&mut mutated, 10, 0);
+                let sum = internet_checksum(&mutated[..IPV4_HEADER_BYTES]);
+                write_u16(&mut mutated, 10, sum);
+            }
+            assert_eq!(
+                parse_ipv4(&mutated[..payload.len()], &DEFAULT_IP),
+                Err(class),
+                "offset {offset}"
+            );
+        }
+        let mut mutated = [0u8; 64];
+        mutated[..payload.len()].copy_from_slice(payload);
+        mutated[10] ^= 0xff; // break header checksum only
+        assert_eq!(
+            parse_ipv4(&mutated[..payload.len()], &DEFAULT_IP),
+            Err(DropClass::Ipv4Checksum)
+        );
+        // Total length past the frame, checksum repaired.
+        let mut mutated = [0u8; 64];
+        mutated[..payload.len()].copy_from_slice(payload);
+        write_u16(&mut mutated, 2, 500);
+        write_u16(&mut mutated, 10, 0);
+        let sum = internet_checksum(&mutated[..IPV4_HEADER_BYTES]);
+        write_u16(&mut mutated, 10, sum);
+        assert_eq!(
+            parse_ipv4(&mutated[..payload.len()], &DEFAULT_IP),
+            Err(DropClass::Ipv4Length)
+        );
+        // Protocol, destination and source classes.
+        for (offset, bytes, class) in [
+            (9usize, [6u8, 0, 0, 0], DropClass::Ipv4Protocol),
+            (16, [10, 0, 2, 99], DropClass::NotForUs),
+            (12, [0, 0, 0, 0], DropClass::BadSource),
+            (12, [224, 0, 0, 1], DropClass::BadSource),
+        ] {
+            let mut mutated = [0u8; 64];
+            mutated[..payload.len()].copy_from_slice(payload);
+            let width = if offset == 9 { 1 } else { 4 };
+            mutated[offset..offset + width].copy_from_slice(&bytes[..width]);
+            write_u16(&mut mutated, 10, 0);
+            let sum = internet_checksum(&mutated[..IPV4_HEADER_BYTES]);
+            write_u16(&mut mutated, 10, sum);
+            assert_eq!(
+                parse_ipv4(&mutated[..payload.len()], &DEFAULT_IP),
+                Err(class),
+                "offset {offset}"
+            );
+        }
+    }
+
+    #[test]
+    fn icmp_drop_classes() {
+        let (frame, len) = icmp_frame(ICMP_ECHO_REQUEST, 1, 1, b"ping");
+        let parsed = parse_frame(&frame[..len], &OUR_MAC, &DEFAULT_IP).unwrap();
+        let ParsedFrame::Ipv4 { packet, .. } = parsed else {
+            panic!("expected IPv4");
+        };
+        let message = packet.payload;
+        assert_eq!(parse_icmp_echo(&message[..7]), Err(DropClass::Truncated));
+        let mut mutated = [0u8; 32];
+        mutated[..message.len()].copy_from_slice(message);
+        mutated[0] = 3; // destination unreachable: classed drop
+        assert_eq!(
+            parse_icmp_echo(&mutated[..message.len()]),
+            Err(DropClass::IcmpType)
+        );
+        let mut mutated = [0u8; 32];
+        mutated[..message.len()].copy_from_slice(message);
+        mutated[1] = 1;
+        assert_eq!(
+            parse_icmp_echo(&mutated[..message.len()]),
+            Err(DropClass::IcmpCode)
+        );
+        let mut mutated = [0u8; 32];
+        mutated[..message.len()].copy_from_slice(message);
+        mutated[10] ^= 0x01; // payload flip breaks checksum
+        assert_eq!(
+            parse_icmp_echo(&mutated[..message.len()]),
+            Err(DropClass::IcmpChecksum)
+        );
+    }
+
+    #[test]
+    fn udp_round_trip_odd_and_even_payloads() {
+        for payload in [&b""[..], b"a", b"zyros-udp-echo", &[0xabu8; 1472]] {
+            let (frame, len) = udp_frame(payload);
+            let parsed = parse_frame(&frame[..len], &OUR_MAC, &DEFAULT_IP).unwrap();
+            let ParsedFrame::Ipv4 { packet, .. } = parsed else {
+                panic!("expected IPv4");
+            };
+            assert_eq!(packet.protocol, IP_PROTO_UDP);
+            let datagram = parse_udp(&packet.src, &packet.dst, packet.payload).unwrap();
+            assert_eq!(datagram.src_port, 40000);
+            assert_eq!(datagram.dst_port, UDP_ECHO_PORT);
+            assert!(!datagram.zero_checksum);
+            assert_eq!(datagram.payload, payload);
+        }
+    }
+
+    #[test]
+    fn udp_zero_checksum_accepted_and_recorded() {
+        let (mut frame, len) = udp_frame(b"no-checksum");
+        let udp_at = ETH_HEADER_BYTES + IPV4_HEADER_BYTES;
+        frame[udp_at + 6] = 0;
+        frame[udp_at + 7] = 0;
+        let parsed = parse_frame(&frame[..len], &OUR_MAC, &DEFAULT_IP).unwrap();
+        let ParsedFrame::Ipv4 { packet, .. } = parsed else {
+            panic!("expected IPv4");
+        };
+        let datagram = parse_udp(&packet.src, &packet.dst, packet.payload).unwrap();
+        assert!(datagram.zero_checksum);
+        assert_eq!(datagram.payload, b"no-checksum");
+    }
+
+    #[test]
+    fn udp_drop_classes() {
+        let (frame, len) = udp_frame(b"echo-me");
+        let parsed = parse_frame(&frame[..len], &OUR_MAC, &DEFAULT_IP).unwrap();
+        let ParsedFrame::Ipv4 { packet, .. } = parsed else {
+            panic!("expected IPv4");
+        };
+        let datagram = packet.payload;
+        assert_eq!(
+            parse_udp(&packet.src, &packet.dst, &datagram[..7]),
+            Err(DropClass::Truncated)
+        );
+        let mut mutated = [0u8; 64];
+        mutated[..datagram.len()].copy_from_slice(datagram);
+        write_u16(&mut mutated, 4, 7); // length below header
+        assert_eq!(
+            parse_udp(&packet.src, &packet.dst, &mutated[..datagram.len()]),
+            Err(DropClass::UdpLength)
+        );
+        let mut mutated = [0u8; 64];
+        mutated[..datagram.len()].copy_from_slice(datagram);
+        mutated[10] ^= 0x01; // payload flip breaks checksum
+        assert_eq!(
+            parse_udp(&packet.src, &packet.dst, &mutated[..datagram.len()]),
+            Err(DropClass::UdpChecksum)
+        );
+        // Zero port with a repaired checksum: port class.
+        let mut mutated = [0u8; 64];
+        mutated[..datagram.len()].copy_from_slice(datagram);
+        write_u16(&mut mutated, 0, 0);
+        write_u16(&mut mutated, 6, 0);
+        let sum = udp_checksum(&packet.src, &packet.dst, &mutated[..datagram.len()]);
+        write_u16(&mut mutated, 6, sum);
+        assert_eq!(
+            parse_udp(&packet.src, &packet.dst, &mutated[..datagram.len()]),
+            Err(DropClass::UdpPort)
+        );
+        // Pseudo-header: same datagram, wrong source IP.
+        assert_eq!(
+            parse_udp(&[10, 0, 2, 3], &packet.dst, datagram),
+            Err(DropClass::UdpChecksum)
+        );
+    }
+
+    #[test]
+    fn builders_refuse_oversize_and_bad_ports() {
+        let mut small = [0u8; 32];
+        assert_eq!(
+            build_udp_frame(
+                &PEER_MAC,
+                &OUR_MAC,
+                &DEFAULT_IP,
+                &GATEWAY_IP,
+                UDP_ECHO_PORT,
+                40000,
+                b"hello",
+                &mut small,
+            ),
+            Err(BuildError::BufferTooSmall)
+        );
+        let mut out = [0u8; MAX_FRAME_BYTES];
+        assert_eq!(
+            build_udp_frame(
+                &PEER_MAC,
+                &OUR_MAC,
+                &DEFAULT_IP,
+                &GATEWAY_IP,
+                0,
+                40000,
+                b"hello",
+                &mut out,
+            ),
+            Err(BuildError::BadPort)
+        );
+        let big = [0u8; MTU_BYTES];
+        assert_eq!(
+            build_icmp_echo_frame(
+                &PEER_MAC,
+                &OUR_MAC,
+                &DEFAULT_IP,
+                &GATEWAY_IP,
+                ICMP_ECHO_REQUEST,
+                1,
+                1,
+                &big,
+                &mut out,
+            ),
+            Err(BuildError::PayloadTooLarge)
+        );
+        assert_eq!(
+            build_ethernet(&PEER_MAC, &OUR_MAC, ETHERTYPE_IPV4, &big, &mut out),
+            Ok(MAX_FRAME_BYTES)
+        );
+    }
+
+    #[test]
+    fn drop_counters_exact() {
+        let mut counters = DropCounters::new();
+        counters.record(DropClass::Truncated);
+        counters.record(DropClass::Truncated);
+        counters.record(DropClass::UdpChecksum);
+        assert_eq!(counters.get(DropClass::Truncated), 2);
+        assert_eq!(counters.get(DropClass::UdpChecksum), 1);
+        assert_eq!(counters.get(DropClass::Ethertype), 0);
+        assert_eq!(counters.total(), 3);
+        // Class names are unique and stable.
+        for (index, class) in DropClass::ALL.iter().enumerate() {
+            assert_eq!(class.index(), index);
+            assert!(!class.as_str().is_empty());
+        }
+    }
+
+    #[test]
+    fn arp_cache_learn_lookup_update_expire() {
+        let mut cache = ArpCache::new();
+        assert_eq!(cache.lookup(&GATEWAY_IP, 0), None);
+        cache.learn(GATEWAY_IP, PEER_MAC, 10);
+        assert_eq!(cache.lookup(&GATEWAY_IP, 10), Some(PEER_MAC));
+        // Last reply wins and refreshes the timeout.
+        let moved: Mac = [0x52, 0x55, 0x0a, 0x00, 0x02, 0x03];
+        cache.learn(GATEWAY_IP, moved, 400);
+        assert_eq!(cache.lookup(&GATEWAY_IP, 400), Some(moved));
+        assert_eq!(cache.updates(), 1);
+        // Age == timeout is still live; age > timeout is not.
+        assert_eq!(
+            cache.lookup(&GATEWAY_IP, 400 + ARP_TIMEOUT_TICKS),
+            Some(moved)
+        );
+        assert_eq!(cache.lookup(&GATEWAY_IP, 401 + ARP_TIMEOUT_TICKS), None);
+        assert_eq!(cache.expirations(), 1);
+        assert_eq!(cache.live_entries(401 + ARP_TIMEOUT_TICKS), 0);
+        assert_eq!(cache.hits(), 3);
+        assert_eq!(cache.misses(), 2);
+    }
+
+    #[test]
+    fn arp_cache_eviction_oldest_and_wrap() {
+        let mut cache = ArpCache::new();
+        for index in 0..ARP_CACHE_ENTRIES {
+            cache.learn(
+                [10, 0, 2, 10 + index as u8],
+                [0x52, 0x54, 0, 0, 0, index as u8],
+                100 + index as u64,
+            );
+        }
+        assert_eq!(cache.live_entries(200), ARP_CACHE_ENTRIES);
+        cache.learn([10, 0, 2, 99], PEER_MAC, 200);
+        assert_eq!(cache.evictions(), 1);
+        assert_eq!(cache.lookup(&[10, 0, 2, 10], 200), None);
+        assert_eq!(cache.lookup(&[10, 0, 2, 99], 200), Some(PEER_MAC));
+        // Tick wraparound: inserted just before u64::MAX,
+        // looked up just after.
+        let mut cache = ArpCache::new();
+        cache.learn(GATEWAY_IP, PEER_MAC, u64::MAX - 10);
+        assert_eq!(cache.lookup(&GATEWAY_IP, 20), Some(PEER_MAC));
+        assert_eq!(cache.lookup(&GATEWAY_IP, ARP_TIMEOUT_TICKS), None);
+    }
+
+    #[test]
+    fn buffer_pool_rx_tx_cycles_exact() {
+        let mut pool = BufferPool::new();
+        assert_eq!(pool.count_state(BufferState::Free), RX_BUFFERS + TX_BUFFERS);
+        for index in 0..RX_BUFFERS {
+            assert_eq!(pool.next_free_rx(), Some(index));
+            pool.post_rx(index).unwrap();
+        }
+        assert_eq!(pool.next_free_rx(), None);
+        assert_eq!(pool.complete_rx(0, 60).unwrap(), None);
+        assert_eq!(pool.rx_state(0), BufferState::Filled);
+        assert_eq!(pool.rx_len(0), 60);
+        pool.copy_out_rx(0).unwrap();
+        pool.release_rx(0).unwrap();
+        assert_eq!(pool.rx_state(0), BufferState::Free);
+        assert_eq!(pool.rx_generation(0), 1);
+        // Classed drop path: filled -> free, counted.
+        assert_eq!(pool.complete_rx(1, 42).unwrap(), None);
+        pool.drop_rx(1).unwrap();
+        assert_eq!(pool.rx_drops(), 1);
+        // Oversize and runt completions drop in place.
+        assert_eq!(
+            pool.complete_rx(2, MAX_FRAME_BYTES + 1).unwrap(),
+            Some(DropClass::Oversize)
+        );
+        assert_eq!(pool.rx_state(2), BufferState::Free);
+        assert_eq!(pool.complete_rx(3, 10).unwrap(), Some(DropClass::Truncated));
+        assert_eq!(pool.rx_drops(), 3);
+        // TX mirror cycle.
+        pool.claim_tx(0).unwrap();
+        assert_eq!(pool.submit_tx(0, 100).unwrap(), None);
+        assert_eq!(pool.tx_state(0), BufferState::DeviceOwned);
+        pool.complete_tx(0).unwrap();
+        assert_eq!(pool.tx_state(0), BufferState::Free);
+        assert_eq!(pool.tx_generation(0), 1);
+        // Out-of-range submit is refused, state kept.
+        pool.claim_tx(1).unwrap();
+        assert_eq!(
+            pool.submit_tx(1, MAX_FRAME_BYTES + 1).unwrap(),
+            Some(DropClass::Oversize)
+        );
+        assert_eq!(pool.tx_state(1), BufferState::CopiedIn);
+        pool.abandon_tx(1).unwrap();
+        assert_eq!(pool.tx_state(1), BufferState::Free);
+        assert_eq!(pool.rx_posts(), 8);
+        assert_eq!(pool.rx_completions(), 4);
+        assert_eq!(pool.rx_copy_outs(), 1);
+        assert_eq!(pool.tx_claims(), 2);
+        assert_eq!(pool.tx_submits(), 1);
+        assert_eq!(pool.tx_completions(), 1);
+        assert_eq!(pool.illegal_attempts(), 0);
+    }
+
+    #[test]
+    fn buffer_pool_illegal_transitions_rejected() {
+        let mut pool = BufferPool::new();
+        // Complete/copy/release/drop before posting.
+        assert!(pool.complete_rx(0, 60).is_err());
+        assert!(pool.copy_out_rx(0).is_err());
+        assert!(pool.release_rx(0).is_err());
+        assert!(pool.drop_rx(0).is_err());
+        pool.post_rx(0).unwrap();
+        // Double-post and release while device-owned.
+        assert_eq!(
+            pool.post_rx(0),
+            Err(TransitionError {
+                from: BufferState::DeviceOwned,
+                attempted: "post_rx",
+            })
+        );
+        assert!(pool.release_rx(0).is_err());
+        assert!(pool.copy_out_rx(0).is_err());
+        pool.complete_rx(0, 60).unwrap();
+        // Use-after-complete: second completion, repost
+        // before copy-out/release.
+        assert!(pool.complete_rx(0, 60).is_err());
+        assert!(pool.post_rx(0).is_err());
+        assert!(pool.release_rx(0).is_err());
+        pool.copy_out_rx(0).unwrap();
+        assert!(pool.copy_out_rx(0).is_err());
+        assert!(pool.drop_rx(0).is_err());
+        pool.release_rx(0).unwrap();
+        // TX: submit/complete/abandon before claim, and
+        // double claim/submit/complete.
+        assert!(pool.submit_tx(0, 60).is_err());
+        assert!(pool.complete_tx(0).is_err());
+        assert!(pool.abandon_tx(0).is_err());
+        pool.claim_tx(0).unwrap();
+        assert!(pool.claim_tx(0).is_err());
+        assert!(pool.complete_tx(0).is_err());
+        pool.submit_tx(0, 60).unwrap();
+        assert!(pool.submit_tx(0, 60).is_err());
+        assert!(pool.abandon_tx(0).is_err());
+        pool.complete_tx(0).unwrap();
+        assert!(pool.complete_tx(0).is_err());
+        assert_eq!(pool.illegal_attempts(), 20);
+        // State survived every rejected transition.
+        assert_eq!(pool.count_state(BufferState::Free), RX_BUFFERS + TX_BUFFERS);
+    }
+
+    #[test]
+    fn buffer_pool_wrap_many_cycles() {
+        let mut pool = BufferPool::new();
+        for cycle in 0..100u64 {
+            let rx = pool.next_free_rx().unwrap();
+            pool.post_rx(rx).unwrap();
+            assert_eq!(pool.complete_rx(rx, 60).unwrap(), None);
+            pool.copy_out_rx(rx).unwrap();
+            pool.release_rx(rx).unwrap();
+            assert_eq!(pool.rx_generation(rx), cycle + 1);
+            let tx = pool.next_free_tx().unwrap();
+            pool.claim_tx(tx).unwrap();
+            assert_eq!(pool.submit_tx(tx, 60).unwrap(), None);
+            pool.complete_tx(tx).unwrap();
+            assert_eq!(pool.tx_generation(tx), cycle + 1);
+        }
+        assert_eq!(pool.rx_posts(), 100);
+        assert_eq!(pool.tx_completions(), 100);
+        assert_eq!(pool.illegal_attempts(), 0);
+    }
+}
