@@ -1,8 +1,8 @@
 # ZyrOS Repository Governance Standard
 
-**Status:** Project governance policy  
-**Policy version:** 1.0  
-**Effective:** 2026-12-25  
+**Status:** Project governance policy\
+**Policy version:** 1.0\
+**Effective:** 2026-12-25\
 **Applies to:** All contributors, branches, commits, pull requests, tags, issues, labels, metadata, automation, and repository documentation.
 
 This document defines the conventions and controls that govern work entering the ZyrOS repository. It complements (and does not replace) the [Engineering Standards](ENGINEERING_STANDARDS.md) and [Release Policy](RELEASE_POLICY.md).
