@@ -73,10 +73,14 @@ pub const TABLE_FRAMES: u64 = 5;
 /// Init frames retained: cloned root + PDPT + PD + PT + code +
 /// data + 4 stack pages (guard is a non-present marker).
 pub const INIT_FRAMES: u64 = 10;
-/// Exact Buddy frame delta of the whole runtime construction.
-/// Unchanged by the flip: same arena, stacks, tables, init.
+/// NV-07 DMA frames retained: order-2 virtqueue + bounce frame
+/// (the storage model's `DMA_FRAMES`, duplicated so this
+/// model stays standalone).
+pub const DMA_FRAMES: u64 = 5;
+/// Exact Buddy frame delta of the whole runtime construction:
+/// arena, stacks, tables, init and the NV-07 DMA frames.
 pub const BUDDY_DELTA_FRAMES: u64 =
-    ARENA_FRAMES + WORKERS * STACK_FRAMES_PER_WORKER + TABLE_FRAMES + INIT_FRAMES;
+    ARENA_FRAMES + WORKERS * STACK_FRAMES_PER_WORKER + TABLE_FRAMES + INIT_FRAMES + DMA_FRAMES;
 /// Guard pages in the worker-stack window (one below each stack
 /// plus one trailing guard), all non-present.
 pub const GUARD_PAGES: u64 = WORKERS + 1;
@@ -89,12 +93,12 @@ pub const SLEEP_REQUESTED_TOTAL: u64 = 122;
 /// Resumable syscalls plus blocking waits/ipc/opcmd blocks
 /// across init and children through NV-06; each blocking
 /// wait/recv/opcmd replaces its immediate resume.
-pub const RESUMES_PLUS_WAIT_BLOCKS: u64 = 403;
+pub const RESUMES_PLUS_WAIT_BLOCKS: u64 = 504;
 /// Entity exits: workers + init + 28 children.
 pub const EXITS_TOTAL: u64 = 33;
 /// Total init syscalls including supervision, the operator
 /// phase and exit.
-pub const INIT_SYSCALLS_TOTAL: u64 = 107;
+pub const INIT_SYSCALLS_TOTAL: u64 = 116;
 /// Children spawned/reaped in the production script.
 pub const CHILDREN_TOTAL: u64 = 28;
 /// Locked heap blocks per worker (schedpol script).
@@ -234,6 +238,16 @@ pub struct RuntimeEvidence {
     pub svc_heartbeats: u64,
     pub svc_rejects: u64,
     pub svc_status_queries: u64,
+    pub store_boot_count: u64,
+    pub store_seq: u64,
+    pub store_note_len: u64,
+    pub store_note_at_boot: u64,
+    pub store_reads: u64,
+    pub store_writes: u64,
+    pub store_flushes: u64,
+    pub store_corrupt_slots: u64,
+    pub store_dma_frames: u64,
+    pub store_requests: u64,
     pub buddy_delta_frames: u64,
     pub init_preemptions: u64,
     pub init_dispatches: u64,
@@ -299,17 +313,18 @@ impl RuntimeEvidence {
             && self.child_exits == 23
             && self.child_kills == 5
             && self.ipc_send_ok == 81
-            && self.ipc_recv_ok == 138
-            && self.ipc_kernel_sends == 48
+            && self.ipc_recv_ok == 184
+            && self.ipc_kernel_sends == 91
             && self.ipc_send_eagain == 1
             && self.ipc_send_epipe == 1
-            && self.console_out_msgs == 56
-            && self.console_out_bytes == 249
+            && self.console_out_msgs == 102
+            && ((self.store_note_at_boot == 0 && self.console_out_bytes == 349)
+                || (self.store_note_at_boot == 1 && self.console_out_bytes == 355))
             && self.console_line_len == 8
-            && self.console_lines == 7
-            && self.console_injected_bytes == 47
+            && self.console_lines == 10
+            && self.console_injected_bytes == 90
             && self.console_serial_bytes == 0
-            && self.op_cmds == 6
+            && self.op_cmds == 9
             && self.op_unknown == 1
             && self.op_kills == 1
             && self.kill_esrch == 1
@@ -326,6 +341,15 @@ impl RuntimeEvidence {
             && self.svc_heartbeats == 2
             && self.svc_rejects == 2
             && self.svc_status_queries == 6
+            && self.store_boot_count >= 1
+            && self.store_seq > self.store_boot_count
+            && self.store_seq <= 2 * self.store_boot_count
+            && self.store_note_len == 11
+            && self.store_reads == 2
+            && self.store_writes == 1
+            && self.store_flushes == 3
+            && self.store_dma_frames == DMA_FRAMES
+            && self.store_requests == 21
             && self.buddy_delta_frames == BUDDY_DELTA_FRAMES
             && self.init_preemptions >= MIN_PREEMPTIONS_PER_ENTITY
             && self.init_dispatches
@@ -339,7 +363,7 @@ impl RuntimeEvidence {
             && self.init_sleeps == INIT_SLEEPS
             && self.init_wakes == INIT_SLEEPS
             && self.init_sleep_observed >= INIT_SLEEP_REQUESTED
-            && self.init_write_ok == 7
+            && self.init_write_ok == 10
             && self.init_write_efault == 1
             && self.init_enosys == 1
             && self.init_getpid == 1
@@ -560,17 +584,17 @@ mod tests {
             child_preemptions: 0,
             ipc_blocks: 0,
             ipc_send_ok: 81,
-            ipc_recv_ok: 138,
-            ipc_kernel_sends: 48,
+            ipc_recv_ok: 184,
+            ipc_kernel_sends: 91,
             ipc_send_eagain: 1,
             ipc_send_epipe: 1,
-            console_out_msgs: 56,
-            console_out_bytes: 249,
+            console_out_msgs: 102,
+            console_out_bytes: 355,
             console_line_len: 8,
-            console_lines: 7,
-            console_injected_bytes: 47,
+            console_lines: 10,
+            console_injected_bytes: 90,
             console_serial_bytes: 0,
-            op_cmds: 6,
+            op_cmds: 9,
             op_unknown: 1,
             op_kills: 1,
             kill_esrch: 1,
@@ -587,6 +611,16 @@ mod tests {
             svc_heartbeats: 2,
             svc_rejects: 2,
             svc_status_queries: 6,
+            store_boot_count: 2,
+            store_seq: 4,
+            store_note_len: 11,
+            store_note_at_boot: 1,
+            store_reads: 2,
+            store_writes: 1,
+            store_flushes: 3,
+            store_corrupt_slots: 0,
+            store_dma_frames: DMA_FRAMES,
+            store_requests: 21,
             buddy_delta_frames: BUDDY_DELTA_FRAMES,
             init_preemptions: 10,
             init_dispatches: 10
@@ -599,7 +633,7 @@ mod tests {
             init_sleeps: INIT_SLEEPS,
             init_wakes: INIT_SLEEPS,
             init_sleep_observed: INIT_SLEEP_REQUESTED,
-            init_write_ok: 7,
+            init_write_ok: 10,
             init_write_efault: 1,
             init_enosys: 1,
             init_getpid: 1,
@@ -630,7 +664,7 @@ mod tests {
         assert_eq!(USERS, 1);
         assert_eq!(ENTITIES, 5);
         assert_eq!(TICK_CAP, 1024);
-        assert_eq!(BUDDY_DELTA_FRAMES, 64 + 16 + 5 + 10);
+        assert_eq!(BUDDY_DELTA_FRAMES, 64 + 16 + 5 + 10 + 5);
         assert_eq!(INIT_FRAMES, 10);
         assert_eq!(INIT_PID, 1);
         assert_eq!(GUARD_PAGES, 5);

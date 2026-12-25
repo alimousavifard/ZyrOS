@@ -1,19 +1,49 @@
-## NV-06 — Operator commands and shutdown accepted
+## NV-07 — Persistent storage candidate pending CI
 
-NV-06 accepted: PR #29 merged to `main` as `9bc3353`.
-Exact-commit CI Run `51832457148` passed on the merge commit
-with the 34-profile workflow; PR Governance checks also passed
-on head `5a6ab39`. The accepted scope covers the init-only
-operator command ABI (`help`, `status`, `spawn`, `kill`,
-`shutdown`), ack-based console input, bounded command parsing,
-reverse-order service stop, clean init exit and the QEMU
-shutdown debug-exit marker. Reboot handling is implemented
-and host-modelled but is not exercised by the scripted QEMU
-sequence. Shutdown uses the QEMU isa-debug-exit mechanism,
-not ACPI S5; the current firmware snapshot does not expose a
-usable PM1 block or DSDT `_S5_` definition. This acceptance
-must not be interpreted as a production ACPI poweroff or
-hardware reboot guarantee.
+NV-06 accepted: PR #29, exact-commit CI green after a
+replay-checker fix (#448) and a `lapic-expiry` host
+flake (#449), squash-merged to `main` as `9bc3353`.
+
+[ADR-092](decisions/ADR-092-persistent-storage.md)
+documents NV-07 (`ZYR.02.03`, `ZYR.03.03`): NV-07a pure
+storage model `src/storage.rs` (512-byte sectors, 16
+append slots, CRC-32 records, torn/corrupt newest slot
+falls back to last-good, bounded request queue,
+host-modelled ramdisk); NV-07b legacy/transitional
+virtio-blk over PCI config ports `0xCF8`/`0xCFC`
+(bus-0 scan, I/O BAR, bus mastering, INTx disabled,
+polled completion, flush negotiated when offered),
+5 retained Buddy DMA frames with exact before/after
+audit (Buddy delta 95 -> 100). Mount before first
+dispatch reads all slots and appends a boot-counter
+record; ABI v0.6 `store` (13, init-only) backs operator
+`read note` / `write note <text>` in the scripted
+sequence, so the first read on the second boot of the
+same disk is the persistence proof (`note: empty` ->
+`note: stored` -> reboot -> `note: hello-zyros`,
+boot_count 1 -> 2). Power-stop flushes storage before
+the console stop. Totals exact: children 28, init
+syscalls 116, total syscalls 533,
+resumes+wait_blocks+ipc_blocks 504, ipc_send_ok 81,
+ipc_recv_ok 184, ipc_kernel_sends 91, console_out 102
+messages / 349 bytes fresh / 355 note-at-boot,
+console_lines 10, injected_bytes 90, op_cmds 9, store
+reads 2, writes 1, flushes 3, requests 21, 638 `[RT-`
+records. Honest bounds: normal boot requires the
+attached legacy virtio-blk disk (absence is a classed
+retained failure; modern-only devices are not
+claimed), single-note store (no general filesystem),
+polling only. Profile count stays 34; `ci.yml` needs
+one added host-model step for `src/storage.rs`
+(prepared for Mimo), while the two-boot disk proof
+rides the existing harness and replay checker.
+Default ELF 608,192 B, sha256
+`7d15bd8e8521bf46732eecddecdf4ad4b3a335cf648f874577d9ae1026852452`
+(local release build). Require exact-commit CI with
+all 34 profiles before accepting NV-07. Node v0 is not
+complete: the demo gate (NV-08) remains.
+
+## Historical NV-06 candidate before PR #29
 
 NV-05 accepted: PR #28, exact-commit CI Run #446 green
 (4m25s, all 34 profiles), Governance check #21 green,

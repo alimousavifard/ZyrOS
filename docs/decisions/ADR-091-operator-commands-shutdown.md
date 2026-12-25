@@ -1,7 +1,9 @@
 # ADR-091 — Operator commands, shutdown/reboot in normal boot (NV-06)
 
-Status: candidate pending exact-commit CI with all 34 smoke
-profiles. WBS `ZYR.02.03` and `ZYR.03.03`. Version stays
+Status: accepted. PR #29; exact-commit CI green
+after a replay-checker fix (#448) and a
+`lapic-expiry` host flake (#449); squash-merged as
+`9bc3353` (all 34 profiles). WBS `ZYR.02.03` and `ZYR.03.03`. Version stays
 0.0.80. Default ELF (local release build): 598,736 B, sha256
 `767a2732bd43bb3540c25c2862652eb3d409d18993e15086123fce127075c426`.
 

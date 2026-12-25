@@ -45,6 +45,18 @@ mod sched;
     ))
 ))]
 mod schedpol;
+/// NV-07 (ADR-092): block layer, ramdisk and tiny append-slot
+/// filesystem model; the guest virtio-blk adapter lives in the
+/// unified production engine, so the cfg matches `unified`.
+#[cfg(any(
+    feature = "qemu-unified-sched-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
+))]
+mod storage;
 #[cfg(any(
     feature = "qemu-kernel-threads-test",
     feature = "qemu-kernel-sched-test",

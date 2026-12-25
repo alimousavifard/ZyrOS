@@ -156,6 +156,22 @@ pub const SYS_KILL: u64 = 11;
 /// terminal, -EAGAIN when a request is already recorded.
 #[allow(dead_code)]
 pub const SYS_POWER: u64 = 12;
+/// Syscall number (ABI v0.6 append, NV-07): store(rdi = op,
+/// rsi = ptr, rdx = len/cap) -> bytes or error. Init-only.
+/// Op 0 writes the note (copyin, 1..=64 printable ASCII,
+/// appended to the tiny filesystem and flushed before
+/// returning the length); op 1 reads the note (copyout into
+/// a 64-byte-capable buffer, returns the length, or -ENOENT
+/// when no note is stored). -EPERM non-init, -EINVAL unknown
+/// op or invalid note/cap, -EFAULT bad buffer.
+#[allow(dead_code)]
+pub const SYS_STORE: u64 = 13;
+/// Store operation: write the note.
+#[allow(dead_code)]
+pub const STORE_WRITE_NOTE: u64 = 0;
+/// Store operation: read the note.
+#[allow(dead_code)]
+pub const STORE_READ_NOTE: u64 = 1;
 /// Embedded image id (NV-06): waiter service for the operator
 /// `kill` command: getpid, ack on channel 1, then block in
 /// recv on channel 2 until killed.
@@ -213,14 +229,19 @@ pub const INIT_GRANTS: u64 =
     grant_send(CHAN_CONSOLE_OUT) | grant_recv(CHAN_CONSOLE_IN) | grant_send(CHAN_PING);
 /// Deterministic injected console-input script: the NV-03
 /// first line (`statux`, backspace, `s`, CR -> `status`),
-/// then the NV-06 operator command sequence `bogus`, `help`,
-/// `status`, `spawn`, `kill`, `shutdown`, each CR-terminated.
+/// then the NV-06/NV-07 operator command sequence `bogus`,
+/// `help`, `status`, `spawn`, `kill`, `read note`,
+/// `write note hello-zyros`, `read note`, `shutdown`, each
+/// CR-terminated. The first `read note` proves persistence:
+/// empty on a fresh disk, the stored note after a reboot on
+/// the same disk.
 /// The guest polls COM1 first and only consumes these bytes,
 /// labelled `source=injected`, when no serial byte is present
 /// and init is parked waiting for that line (ack-based, never
 /// sleep-based); CI has no serial injection without a
 /// workflow change.
-pub const CONSOLE_INJECTED: &[u8] = b"statux\x7fs\rbogus\rhelp\rstatus\rspawn\rkill\rshutdown\r";
+pub const CONSOLE_INJECTED: &[u8] =
+    b"statux\x7fs\rbogus\rhelp\rstatus\rspawn\rkill\rread note\rwrite note hello-zyros\rread note\rshutdown\r";
 /// Line the script must produce after line discipline.
 pub const CONSOLE_EXPECTED_LINE: &[u8] = b"status";
 /// Maximum console line length in bytes.
@@ -2566,13 +2587,13 @@ impl Supervisor {
     }
 }
 
-/// NV-06 operator commands (ADR-091). Init is the operator
-/// shell: it parks in `opcmd` for one console line, this pure
-/// model parses the line, and init executes the command with
-/// the existing spawn/wait/svc_status/write machinery plus
-/// the new kill/power syscalls. `write`/`read` note commands
-/// arrive with persistent storage (NV-07) and parse as
-/// unknown until then.
+/// NV-06/NV-07 operator commands (ADR-091/092). Init is the
+/// operator shell: it parks in `opcmd` for one console line,
+/// this pure model parses the line, and init executes the
+/// command with the existing spawn/wait/svc_status/write
+/// machinery plus the kill/power/store syscalls. NV-07 adds
+/// `write note <text>` and `read note` over the tiny
+/// persistent filesystem.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperatorCommand {
     Help,
@@ -2581,6 +2602,8 @@ pub enum OperatorCommand {
     Kill,
     Reboot,
     Shutdown,
+    WriteNote,
+    ReadNote,
     Unknown,
     Empty,
 }
@@ -2596,6 +2619,8 @@ impl OperatorCommand {
             Self::Kill => 4,
             Self::Reboot => 5,
             Self::Shutdown => 6,
+            Self::WriteNote => 7,
+            Self::ReadNote => 8,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -2608,6 +2633,8 @@ impl OperatorCommand {
             Self::Kill => "kill",
             Self::Reboot => "reboot",
             Self::Shutdown => "shutdown",
+            Self::WriteNote => "write-note",
+            Self::ReadNote => "read-note",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -2618,11 +2645,30 @@ impl OperatorCommand {
     }
 }
 
+/// The note text of a `write note <text>` line, if the line
+/// is exactly that shape with a bounded printable note
+/// (the storage model's note contract, duplicated here so
+/// this model stays standalone). Leading/trailing spaces
+/// around the whole line are ignored by the caller shape:
+/// this helper takes the already-trimmed line.
+pub fn note_text(line: &[u8]) -> Option<&[u8]> {
+    let text = line.strip_prefix(b"write note ".as_slice())?;
+    if text.is_empty()
+        || text.len() > 64
+        || !text.iter().all(|&byte| (0x20..=0x7e).contains(&byte))
+        || text.first() == Some(&b' ')
+        || text.last() == Some(&b' ')
+    {
+        return None;
+    }
+    Some(text)
+}
+
 /// Parse one completed console line. Leading/trailing ASCII
-/// spaces are ignored; the command word must match exactly
-/// (no arguments in v0: `spawn` runs the ELF workload,
-/// `kill` runs the waiter kill demo). Anything else,
-/// including `write`/`read` before NV-07, is `Unknown`.
+/// spaces are ignored; the command must match exactly
+/// (`spawn` runs the ELF workload, `kill` runs the waiter
+/// kill demo, `write note <text>` / `read note` are the
+/// NV-07 storage commands). Anything else is `Unknown`.
 pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
     let mut start = 0;
     let mut end = line.len();
@@ -2632,7 +2678,8 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
     while end > start && line[end - 1] == b' ' {
         end -= 1;
     }
-    match &line[start..end] {
+    let trimmed = &line[start..end];
+    match trimmed {
         b"" => OperatorCommand::Empty,
         b"help" => OperatorCommand::Help,
         b"status" => OperatorCommand::Status,
@@ -2640,6 +2687,8 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         b"kill" => OperatorCommand::Kill,
         b"reboot" => OperatorCommand::Reboot,
         b"shutdown" => OperatorCommand::Shutdown,
+        b"read note" => OperatorCommand::ReadNote,
+        _ if note_text(trimmed).is_some() => OperatorCommand::WriteNote,
         _ => OperatorCommand::Unknown,
     }
 }
@@ -3270,13 +3319,13 @@ mod tests {
     #[test]
     fn line_discipline_script_and_bounds() {
         // The full injected script: NV-03 first line, then the
-        // NV-06 operator sequence. The guest resets the line
-        // discipline after each completed line.
+        // NV-06/NV-07 operator sequence. The guest resets the
+        // line discipline after each completed line.
         let mut line = LineDiscipline::new();
-        let mut echo = [0u8; 128];
+        let mut echo = [0u8; 256];
         let mut echo_len = 0usize;
-        let mut lines = [[0u8; 16]; 7];
-        let mut line_lens = [0usize; 7];
+        let mut lines = [[0u8; 32]; 10];
+        let mut line_lens = [0usize; 10];
         let mut completed = 0usize;
         for &byte in CONSOLE_INJECTED {
             match line.feed(byte) {
@@ -3295,13 +3344,16 @@ mod tests {
                 LineEvent::Ignored => {}
             }
         }
-        assert_eq!(completed, 7);
+        assert_eq!(completed, 10);
         assert_eq!(&lines[0][..line_lens[0]], CONSOLE_EXPECTED_LINE);
         assert_eq!(&lines[1][..line_lens[1]], b"bogus");
-        assert_eq!(&lines[6][..line_lens[6]], b"shutdown");
+        assert_eq!(&lines[6][..line_lens[6]], b"read note");
+        assert_eq!(&lines[7][..line_lens[7]], b"write note hello-zyros");
+        assert_eq!(&lines[9][..line_lens[9]], b"shutdown");
+        assert_eq!(CONSOLE_INJECTED.len(), 90);
         assert_eq!(
             &echo[..echo_len],
-            b"statux\x08 \x08s\r\nbogus\r\nhelp\r\nstatus\r\nspawn\r\nkill\r\nshutdown\r\n"
+            b"statux\x08 \x08s\r\nbogus\r\nhelp\r\nstatus\r\nspawn\r\nkill\r\nread note\r\nwrite note hello-zyros\r\nread note\r\nshutdown\r\n"
         );
         // Backspace on empty and control bytes are ignored.
         let mut line = LineDiscipline::new();
@@ -3574,8 +3626,11 @@ mod tests {
             (b"reboot".as_slice(), OperatorCommand::Reboot, 5),
             (b"shutdown".as_slice(), OperatorCommand::Shutdown, 6),
             (b"bogus".as_slice(), OperatorCommand::Unknown, 0),
-            (b"write note hi".as_slice(), OperatorCommand::Unknown, 0),
-            (b"read note".as_slice(), OperatorCommand::Unknown, 0),
+            (b"write note hi".as_slice(), OperatorCommand::WriteNote, 7),
+            (b"read note".as_slice(), OperatorCommand::ReadNote, 8),
+            (b"write note".as_slice(), OperatorCommand::Unknown, 0),
+            (b"write note ".as_slice(), OperatorCommand::Unknown, 0),
+            (b"read notes".as_slice(), OperatorCommand::Unknown, 0),
             (b"spawn elf".as_slice(), OperatorCommand::Unknown, 0),
             (b"STATUS".as_slice(), OperatorCommand::Unknown, 0),
             (b"".as_slice(), OperatorCommand::Empty, 0),
@@ -3595,6 +3650,13 @@ mod tests {
             OperatorCommand::Unknown
         );
         assert_eq!(OperatorCommand::Shutdown.as_str(), "shutdown");
+        assert_eq!(OperatorCommand::WriteNote.as_str(), "write-note");
+        assert_eq!(
+            note_text(b"write note hello-zyros"),
+            Some(b"hello-zyros".as_slice())
+        );
+        assert_eq!(note_text(b"write note  padded"), None);
+        assert_eq!((SYS_STORE, STORE_WRITE_NOTE, STORE_READ_NOTE), (13, 0, 1));
         // ABI v0.5 numbers append, never renumber.
         assert_eq!((SYS_OPCMD, SYS_KILL, SYS_POWER), (10, 11, 12));
         assert_eq!((IMAGE_WAITER, ESRCH, KILL_SIGNAL), (9, 3, 9));

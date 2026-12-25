@@ -165,6 +165,64 @@ elif [[ "$EXPECT_IST_TEST" == "1" ]]; then
   COMPLETION_MARKER='[ OK ] Dedicated IST1 stack switch verified'
 fi
 
+# NV-07: the normal profile carries a legacy virtio-blk disk
+# and boots twice on it. Boot 1 runs on a fresh image (note
+# empty, boot_count=1, writes the note); the audited main run
+# is boot 2 on the same image (note present, boot_count=2),
+# which is the scripted-reboot persistence proof the runtime
+# checker replays from build/qemu-normal-boot1.log plus the
+# normal serial log. No ci.yml change: the disk and both runs
+# live here. QEMU_TEST_DISK_IMAGE overrides the image path
+# (local controls); the fresh-image boot 1 still runs unless
+# QEMU_TEST_SKIP_BOOT1=1 (corruption/reuse controls).
+DISK_ARGS=()
+if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
+  DISK_IMAGE="${QEMU_TEST_DISK_IMAGE:-build/qemu-normal-disk.img}"
+  if [[ "${QEMU_TEST_SKIP_BOOT1:-0}" != "1" ]]; then
+    rm -f "$DISK_IMAGE" build/qemu-normal-boot1.log \
+      build/qemu-normal-boot1-debugcon.log
+    truncate -s 16M "$DISK_IMAGE"
+    echo "[QEMU] NV-07 boot 1 on fresh disk $DISK_IMAGE"
+    set +e
+    timeout --signal=TERM --kill-after=2s "${TIMEOUT_SECONDS}s" \
+      qemu-system-x86_64 \
+        -machine q35 \
+        -smp 1 \
+        -m 256M \
+        -cdrom "$ISO" \
+        -boot d \
+        -display none \
+        -serial "file:build/qemu-normal-boot1.log" \
+        -debugcon "file:build/qemu-normal-boot1-debugcon.log" \
+        -global isa-debugcon.iobase=0xe9 \
+        -device isa-debug-exit,iobase=0x501,iosize=0x04 \
+        -drive "file=$DISK_IMAGE,format=raw,if=none,id=nv07disk,cache=writethrough" \
+        -device virtio-blk-pci,drive=nv07disk,disable-modern=on \
+        -monitor none \
+        -no-reboot \
+        -no-shutdown >build/qemu-normal-boot1-stdout.log 2>&1
+    BOOT1_STATUS=$?
+    set -e
+    if [[ "$BOOT1_STATUS" -ne 33 ]] \
+        || ! grep -Fq '[RT-STORE-BASE]' build/qemu-normal-boot1.log \
+        || ! grep -Eq '\[RT-STORE-BASE\] .*boot_count=1 seq=1 .*note_at_boot=0' \
+            build/qemu-normal-boot1.log \
+        || ! grep -Fq 'note: empty' build/qemu-normal-boot1.log \
+        || ! grep -Fq 'note: stored' build/qemu-normal-boot1.log \
+        || ! grep -Fq 'note: hello-zyros' build/qemu-normal-boot1.log \
+        || ! grep -Fq '[RT-RESULT] terminal=clean' build/qemu-normal-boot1.log; then
+      echo "BOOT DIAGNOSIS: NV-07 boot 1 on the fresh disk failed (status $BOOT1_STATUS)." >&2
+      cat build/qemu-normal-boot1.log 2>/dev/null || true
+      exit 1
+    fi
+    echo "[QEMU] NV-07 boot 1 clean; boot 2 reuses the same disk"
+  fi
+  DISK_ARGS=(
+    -drive "file=$DISK_IMAGE,format=raw,if=none,id=nv07disk,cache=writethrough"
+    -device virtio-blk-pci,drive=nv07disk,disable-modern=on
+  )
+fi
+
 QEMU_START_SECONDS="$SECONDS"
 set +e
 timeout --signal=TERM --kill-after=2s "${TIMEOUT_SECONDS}s" \
@@ -179,6 +237,7 @@ timeout --signal=TERM --kill-after=2s "${TIMEOUT_SECONDS}s" \
     -debugcon "file:$DEBUGCON_LOG" \
     -global isa-debugcon.iobase=0xe9 \
     -device isa-debug-exit,iobase=0x501,iosize=0x04 \
+    "${DISK_ARGS[@]}" \
     -d guest_errors,cpu_reset \
     -D "$QEMU_LOG" \
     -monitor none \
@@ -1539,7 +1598,7 @@ fi
 # profile only. Capacity-fallback profiles carry exactly one
 # [RT-SKIP]; every other isolated profile carries zero [RT-.
 if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
-  for RT_RECORD in '[RT-BASE]' '[RT-APIC]' '[RT-INIT-BASE]' '[RT-LIVE]' '[RT-INIT-EXIT]' '[RT-RESULT]' '[RT-POWER]' '[RT-KILL]'; do
+  for RT_RECORD in '[RT-BASE]' '[RT-APIC]' '[RT-INIT-BASE]' '[RT-STORE-BASE]' '[RT-LIVE]' '[RT-INIT-EXIT]' '[RT-RESULT]' '[RT-POWER]' '[RT-KILL]' '[RT-STORE-WRITE]' '[RT-STORE-FLUSH]'; do
     if [[ "$(grep -Fc "$RT_RECORD" "$SERIAL_LOG" 2>/dev/null || true)" -ne 1 ]]; then
       echo "BOOT DIAGNOSIS: NV-01b record $RT_RECORD is missing or duplicated in normal boot." >&2
       exit 1
@@ -1553,13 +1612,13 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
     echo "BOOT DIAGNOSIS: NV-01b wake evidence is not exactly eight records." >&2
     exit 1
   fi
-  # NV-03..NV-06: IPC + console + ELF + supervision +
-  # operator command counts.
-  for RT_COUNT in '[RT-INIT-WRITE] 7' '[RT-IPC-SEND] 138' '[RT-IPC-RECV] 138' '[RT-CONSOLE-OUT] 56' '[RT-CONSOLE-LINE] 7' '[RT-SPAWN] 28' '[RT-REAP] 28' '[RT-ELF-LOAD] 2' '[RT-ELF-REJECT] 1' '[RT-SVC-START] 6' '[RT-SVC-EXIT] 6' '[RT-SVC-HEARTBEAT] 2' '[RT-SVC-FAILED] 1' '[RT-SVC-REJECT] 2' '[RT-SVC-STATUS] 6' '[RT-OP-CMD] 6' '[RT-POWER-STOP] 4'; do
+  # NV-03..NV-07: IPC + console + ELF + supervision +
+  # operator command + storage counts.
+  for RT_COUNT in '[RT-INIT-WRITE] 10' '[RT-IPC-SEND] 184' '[RT-IPC-RECV] 184' '[RT-CONSOLE-OUT] 102' '[RT-CONSOLE-LINE] 10' '[RT-SPAWN] 28' '[RT-REAP] 28' '[RT-ELF-LOAD] 2' '[RT-ELF-REJECT] 1' '[RT-SVC-START] 6' '[RT-SVC-EXIT] 6' '[RT-SVC-HEARTBEAT] 2' '[RT-SVC-FAILED] 1' '[RT-SVC-REJECT] 2' '[RT-SVC-STATUS] 6' '[RT-OP-CMD] 9' '[RT-POWER-STOP] 4' '[RT-STORE-READ] 2'; do
     RT_RECORD="${RT_COUNT% *}"
     RT_EXPECTED="${RT_COUNT##* }"
     if [[ "$(grep -Fc "$RT_RECORD" "$SERIAL_LOG" 2>/dev/null || true)" -ne "$RT_EXPECTED" ]]; then
-      echo "BOOT DIAGNOSIS: NV-06 record $RT_RECORD count is not exactly $RT_EXPECTED in normal boot." >&2
+      echo "BOOT DIAGNOSIS: NV-07 record $RT_RECORD count is not exactly $RT_EXPECTED in normal boot." >&2
       exit 1
     fi
   done
@@ -1571,9 +1630,9 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
     echo "BOOT DIAGNOSIS: NV-04 ELF workload console output is missing." >&2
     exit 1
   fi
-  for OP_TEXT in 'unknown command' 'commands: help status spawn kill reboot shutdown' 'status: faultsvc=failed oksvc=stopped oncesvc=stopped' 'spawn: exit=42' 'kill: status=265' '[RT-POWER] request=shutdown mechanism=debug-exit port=0x501 deferred=finalize'; do
+  for OP_TEXT in 'unknown command' 'commands: help status spawn kill read write reboot shutdown' 'status: faultsvc=failed oksvc=stopped oncesvc=stopped' 'spawn: exit=42' 'kill: status=265' 'note: stored' 'note: hello-zyros' '[RT-POWER] request=shutdown mechanism=debug-exit port=0x501 deferred=finalize'; do
     if ! grep -Fq "$OP_TEXT" "$SERIAL_LOG" 2>/dev/null; then
-      echo "BOOT DIAGNOSIS: NV-06 operator output missing: $OP_TEXT" >&2
+      echo "BOOT DIAGNOSIS: NV-07 operator output missing: $OP_TEXT" >&2
       exit 1
     fi
   done
@@ -1581,9 +1640,19 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
     echo "BOOT DIAGNOSIS: NV-01b failure, skip, init-kill, watchdog or stale init-live record present in normal boot." >&2
     exit 1
   fi
-  if ! grep -Eq '\[RT-RESULT\] terminal=clean ticks=[1-9][0-9]* .*spurious=0 .*dispatcher_ticks=0 irq_ticks=0 .*buddy_delta=95 .*retained=1 if=0' "$SERIAL_LOG" 2>/dev/null; then
+  if ! grep -Eq '\[RT-RESULT\] terminal=clean ticks=[1-9][0-9]* .*spurious=0 .*dispatcher_ticks=0 irq_ticks=0 .*buddy_delta=100 .*retained=1 if=0' "$SERIAL_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: NV-01b clean terminal evidence is missing or inconsistent." >&2
     exit 1
+  fi
+  # NV-07 boot 2 must see the note boot 1 stored, with the
+  # boot counter incremented (unless a local control skipped
+  # boot 1 on a reused/corrupted image).
+  if [[ "${QEMU_TEST_SKIP_BOOT1:-0}" != "1" ]]; then
+    if ! grep -Eq '\[RT-STORE-BASE\] .*boot_count=2 seq=3 .*note_at_boot=1' "$SERIAL_LOG" 2>/dev/null \
+        || grep -Fq 'note: empty' "$SERIAL_LOG" 2>/dev/null; then
+      echo "BOOT DIAGNOSIS: NV-07 persistence across the scripted reboot is missing." >&2
+      exit 1
+    fi
   fi
   if ! grep -Fq '[DEBUG] ZYROS_RUNTIME_LIVE' "$DEBUGCON_LOG" 2>/dev/null \
       || ! grep -Fq '[DEBUG] ZYROS_RUNTIME_LOAD' "$DEBUGCON_LOG" 2>/dev/null \
