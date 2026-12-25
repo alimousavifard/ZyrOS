@@ -56,6 +56,8 @@ mod schedpol;
     ))
 ))]
 mod thread;
+#[cfg(feature = "qemu-unified-sched-test")]
+mod unified;
 #[cfg(any(
     feature = "qemu-user-mode-test",
     feature = "qemu-user-process-test",

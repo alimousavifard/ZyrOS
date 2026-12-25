@@ -24,6 +24,9 @@ mod schedpol;
 mod schedpol_model;
 mod tick_budget;
 mod timer;
+mod unified;
+#[path = "../../../../unified.rs"]
+mod unified_model;
 mod userpreempt;
 
 use isr::InService;

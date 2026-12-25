@@ -154,6 +154,7 @@ compile_error!(
     ),
     all(
         feature = "qemu-kernel-sched-policy-test",
+        not(feature = "qemu-unified-sched-test"),
         any(
             feature = "qemu-lapic-calibration-test",
             feature = "qemu-lapic-prediction-test",
@@ -214,7 +215,10 @@ mod prediction;
 mod publication;
 #[cfg(feature = "qemu-kernel-sched-test")]
 pub(super) mod sched;
-#[cfg(feature = "qemu-kernel-sched-policy-test")]
+#[cfg(all(
+    feature = "qemu-kernel-sched-policy-test",
+    not(feature = "qemu-unified-sched-test")
+))]
 pub(super) mod schedpol;
 #[cfg(any(
     feature = "qemu-lapic-isr-test",
@@ -225,7 +229,12 @@ pub(super) mod schedpol;
     ))
 ))]
 pub(crate) mod timer;
-#[cfg(feature = "qemu-user-preempt-test")]
+#[cfg(feature = "qemu-unified-sched-test")]
+pub(super) mod unified;
+#[cfg(all(
+    feature = "qemu-user-preempt-test",
+    not(feature = "qemu-unified-sched-test")
+))]
 pub(super) mod userpreempt;
 
 use core::sync::atomic::{AtomicU64, Ordering};

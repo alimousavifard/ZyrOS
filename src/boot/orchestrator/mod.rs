@@ -4543,7 +4543,13 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         &page_table_inspector,
         hhdm_offset,
     ) {
+        #[cfg(feature = "qemu-unified-sched-test")]
+        arch::x86_64::serial::write_str("[USCHED-FAIL] class=context detail=0 retained=1\r\n");
+        #[cfg(not(feature = "qemu-unified-sched-test"))]
         arch::x86_64::serial::write_str("[UPRE-FAIL] class=context detail=0 retained=1\r\n");
+        #[cfg(feature = "qemu-unified-sched-test")]
+        debugcon_write_str("[DEBUG] ZYROS_UNIFIED_SCHED_FAILED\r\n");
+        #[cfg(not(feature = "qemu-unified-sched-test"))]
         debugcon_write_str("[DEBUG] ZYROS_USER_PREEMPT_FAILED\r\n");
         arch::x86_64::halt_forever();
     }
@@ -4564,7 +4570,13 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
 
     #[cfg(feature = "qemu-user-preempt-test")]
     if !user_process::preempt_context::clear_verify() {
+        #[cfg(feature = "qemu-unified-sched-test")]
+        arch::x86_64::serial::write_str("[USCHED-FAIL] class=context detail=1 retained=1\r\n");
+        #[cfg(not(feature = "qemu-unified-sched-test"))]
         arch::x86_64::serial::write_str("[UPRE-FAIL] class=context detail=1 retained=1\r\n");
+        #[cfg(feature = "qemu-unified-sched-test")]
+        debugcon_write_str("[DEBUG] ZYROS_UNIFIED_SCHED_FAILED\r\n");
+        #[cfg(not(feature = "qemu-unified-sched-test"))]
         debugcon_write_str("[DEBUG] ZYROS_USER_PREEMPT_FAILED\r\n");
         arch::x86_64::halt_forever();
     }

@@ -364,6 +364,10 @@ mod guest {
             ))
         ))]
         pub fn zyros_schedpol_trampoline();
+        /// NV-01a first-run trampoline: KS-01b contract, unified
+        /// dispatcher exit path.
+        #[cfg(feature = "qemu-unified-sched-test")]
+        pub fn zyros_unified_trampoline();
     }
 
     core::arch::global_asm!(
@@ -515,6 +519,39 @@ mod guest {
     pub fn schedpol_trampoline_address() -> u64 {
         zyros_schedpol_trampoline as *const () as usize as u64
     }
+
+    // NV-01a (ADR-086): same first-run contract as KS-01b, but the
+    // exit path is the unified dispatcher's, so the unified image
+    // carries no reference to the schedpol exit.
+    #[cfg(feature = "qemu-unified-sched-test")]
+    core::arch::global_asm!(
+        r#"
+        .globl zyros_unified_trampoline
+        .type zyros_unified_trampoline, @function
+    zyros_unified_trampoline:
+        cld
+        mov r12, [rsp]
+        mov rax, [rsp + 8]
+        mov rdi, [rsp + 16]
+        add rsp, 8
+        sti
+        call rax
+        cli
+        mov rdi, r12
+        mov rsi, rax
+        call zyros_unified_thread_exit
+        cli
+    5:
+        hlt
+        jmp 5b
+        .size zyros_unified_trampoline, . - zyros_unified_trampoline
+        "#
+    );
+
+    #[cfg(feature = "qemu-unified-sched-test")]
+    pub fn unified_trampoline_address() -> u64 {
+        zyros_unified_trampoline as *const () as usize as u64
+    }
 }
 
 #[cfg(not(test))]
@@ -535,6 +572,8 @@ pub use guest::sched_trampoline_address;
 pub use guest::schedpol_trampoline_address;
 #[cfg(feature = "qemu-kernel-threads-test")]
 pub use guest::trampoline_address;
+#[cfg(all(not(test), feature = "qemu-unified-sched-test"))]
+pub use guest::unified_trampoline_address;
 
 #[cfg(test)]
 mod tests {

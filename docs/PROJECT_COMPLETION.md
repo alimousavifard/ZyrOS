@@ -88,14 +88,21 @@ Run #405 (`51652696895`, 5m2s, all 33 profiles) on
 2026-12-24: permanent APIC publication into the production
 root, live tick, schedpol Q=4 guarded-stack kernel workers,
 controlled stop `terminal=clean`, everything retained.
-GATE-02b (embedded init pid 1, ADR-085) is the next
-candidate and awaits CI: cloned init root, permanent user
+GATE-02b (embedded init pid 1, ADR-085) accepted in
+exact-commit CI Run #407 (`51658720873`, 12m44s, all 33
+profiles); PR #20 squash-merged to `main` as `80df462` on
+2026-12-24: cloned init root, permanent user
 descriptors/rsp0/syscall gate, getpid/write/compute across
 preemptions/sleep/yield/`-EFAULT`/`-ENOSYS`/exit(0),
 fault kill `terminal=kill` with no restart; Buddy delta
 95 frames; capacity-fallback boots record `[RT-SKIP]`,
-isolated profiles carry zero `[RT-` records, and the
-profile count stays 33.
+isolated profiles carry zero `[RT-` records. NV-01a
+(unified kernel+user dispatcher, ADR-086) is the next
+candidate and awaits CI: one queue with 2 guarded-stack
+kernel workers and 2 user processes on cloned roots plus
+boot idle in the isolated `unified-sched` profile (34th),
+Q=4, tick classification exactly once, count-based
+evidence; production boot unchanged.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

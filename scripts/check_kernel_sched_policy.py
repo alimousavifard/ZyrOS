@@ -154,6 +154,8 @@ def check_schedpol(serial):
             "UM-02a records inside the policy profile")
     require("[UPRE-" not in serial,
             "UM-02b records inside the policy profile")
+    require("[USCHED-" not in serial,
+            "NV-01a records inside the policy profile")
     for marker in ("[SCHEDPOL-BASE]", "[SCHEDPOL-LOAD]", "[SCHEDPOL-RESULT]"):
         require(serial.count(marker) == 1, f"wrong {marker} count")
     require(serial.index("[SCHEDPOL-BASE]") < serial.index("[SCHEDPOL-LOAD]")
@@ -345,6 +347,8 @@ def replay(directory, require_schedpol):
                     f"user-process records outside probe in {path.name}")
             require("[UPRE-" not in data or path.name == "qemu-user-preempt-serial.log",
                     f"user-preempt records outside probe in {path.name}")
+            require("[USCHED-" not in data or path.name == "qemu-unified-sched-serial.log",
+                    f"unified-sched records outside probe in {path.name}")
     if require_schedpol or schedpol_log.exists():
         require(schedpol_log.exists(),
                 "kernel-sched-policy serial log missing")

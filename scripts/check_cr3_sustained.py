@@ -73,6 +73,8 @@ def check_sustained(serial):
             "UM-02a records inside the sustained profile")
     require("[UPRE-" not in serial,
             "UM-02b records inside the sustained profile")
+    require("[USCHED-" not in serial,
+            "NV-01a records inside the sustained profile")
     for prefix in ("[CR3S-BASE]", "[CR3S-LOAD]", "[CR3S-UNDER]",
                    "[CR3S-FAULT]", "[CR3S-RESULT]"):
         require(serial.count(prefix) == 1, f"wrong {prefix} count")
@@ -150,6 +152,8 @@ def replay(directory, require_sustained):
                     f"user-process records outside probe in {path.name}")
             require("[UPRE-" not in data or path.name == "qemu-user-preempt-serial.log",
                     f"user-preempt records outside probe in {path.name}")
+            require("[USCHED-" not in data or path.name == "qemu-unified-sched-serial.log",
+                    f"unified-sched records outside probe in {path.name}")
     if require_sustained or profile_log.exists():
         require(profile_log.exists(), "cr3-sustained serial log missing")
         evidence = check_sustained(

@@ -216,6 +216,14 @@ jobs:
           rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-user-preempt
           build/test-user-preempt
 
+      - name: Test unified kernel+user dispatcher state machine on the host
+        run: |
+          MODEL=src/unified.rs
+          mkdir -p build
+          rustfmt --edition 2021 --check "$MODEL"
+          rustc --edition=2021 --test -D warnings "$MODEL" -o build/test-unified-sched
+          build/test-unified-sched
+
       - name: Test production CR3 gate state machine on the host
         run: |
           MODEL=src/gate.rs
@@ -994,6 +1002,25 @@ jobs:
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh
 
+      - name: Build isolated unified-sched image
+        shell: bash
+        env:
+          ISO_ROOT: build/iso-unified-sched
+          ISO_OUTPUT: build/zyros-unified-sched.iso
+        run: |
+          ELF="build/qemu-kernels/unified-sched"
+          ZYROS_EXPECT_BUDDY_PAGE_TABLE_TEST=1 bash scripts/check-elf-segments.sh "$ELF"
+          KERNEL_PATH="$ELF" bash scripts/make-iso.sh
+
+      - name: Run unified kernel+user dispatcher in QEMU
+        shell: bash
+        env:
+          QEMU_TEST_ISO: build/zyros-unified-sched.iso
+          QEMU_TEST_LOG_PREFIX: qemu-unified-sched
+          QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
+          QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
+        run: bash ./scripts/test-qemu.sh
+
       - name: Build isolated IOAPIC discovery image
         shell: bash
         env:
@@ -1110,7 +1137,7 @@ jobs:
         run: bash ./scripts/test-qemu.sh
 
       - name: Replay Gate A.2 and all APIC device tests
-        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr --require-timer-state --require-restore --require-countdown --require-calibration --require-prediction --require-expiry --require-delivery-prep --require-delivery --require-periodic --require-sched --require-sched-policy --require-cr3-scheduler --require-user-preempt
+        run: python3 scripts/check_apic_publication.py --replay-dir build --require-mask --require-isr --require-timer-state --require-restore --require-countdown --require-calibration --require-prediction --require-expiry --require-delivery-prep --require-delivery --require-periodic --require-sched --require-sched-policy --require-cr3-scheduler --require-user-preempt --require-unified-sched
 
       - name: Replay kernel heap evidence and verify profile isolation
         run: python3 scripts/check_kernel_heap.py --replay-dir build --require-heap
@@ -1138,6 +1165,9 @@ jobs:
 
       - name: Replay user-preempt evidence and verify profile isolation
         run: python3 scripts/check_user_preempt.py --replay-dir build --require-user-preempt
+
+      - name: Replay unified-sched evidence and verify profile isolation
+        run: python3 scripts/check_unified_sched.py --replay-dir build --require-unified-sched
 
       - name: Replay CR3 gate evidence and verify profile isolation
         run: python3 scripts/check_cr3_gate.py --replay-dir build --require-gate
